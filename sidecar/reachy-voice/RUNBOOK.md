@@ -396,8 +396,9 @@ installed files at the pinned install root match the checkout; [P8] the
 DEPLOYED socket at `/usr/local/var/bob/reachy-voice/run/voice.sock` is 0660
 `jarvis-sidecar:jarvis-voice` in a 0750 directory of that owner and group, and
 an outsider's connect is refused; [P9] the socket the agent's `bob.yaml` names
-(`reachy.socket`) completes the `reachy-voice/2` handshake, its first line judged
-by bob's own handshake rules, as bob's own account — it fails by name when
-nothing accepts the connect, when no line arrives within the limit, or when the
-reply is one bob refuses. **A proof that is skipped, fails or is
+(`reachy.socket`) completes the `reachy-voice/2` handshake as bob's own account.
+Its first line is judged by bob's mouth check. The ears check is reported apart,
+and [P9] requires it to be empty. It fails by name when nothing accepts the
+connect, when no line arrives within the limit, or when the reply is not a
+`reachy-voice/2` health line or fails the mouth check. **A proof that is skipped, fails or is
 missing fails the check.**

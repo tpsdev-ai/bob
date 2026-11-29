@@ -9,6 +9,8 @@
   audit per field per connection.
 
   The agent-level `voice.capture` setting accepts only `false` in this release;
-  any other value refuses to load with `VOICE_CAPTURE_UNSUPPORTED`. The new
+  any other value refuses to load with `VOICE_CAPTURE_UNSUPPORTED`. An unknown
+  `voice:` key, or a `voice.capture` other than `false`, refuses load for every
+  agent. The new
   `reachy.wakeModelSha256` and `reachy.sttModelSha256` pins are compared with
   the sidecar's reported model hashes only when capture is on.

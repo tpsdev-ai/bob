@@ -430,6 +430,15 @@ describe("bob#356 V2b — voice.capture accepts only false at config load", () =
     },
   );
 
+  it("an unknown voice: key is refused at load whether or not reachy is declared, naming the key", () => {
+    expect(() =>
+      resolveCapabilities({
+        yamlText: "capabilities: []\n\nvoice:\n  bogus: 1\n",
+        resolveSource: () => "/x",
+      }),
+    ).toThrow(/unknown key "bogus"/);
+  });
+
   it("voice.capture is refused at load whether or not reachy is declared", () => {
     expect(() =>
       resolveCapabilities({
