@@ -2034,8 +2034,8 @@ export function createBobRuntimeFactory(input: BobFactoryInput): CreateAgentSess
     }
 
     // bob#478: a promotion audits every session on the tag before the promoter
-    // goes on, so each session that cannot hold private content is disposed and
-    // the promotion then reports one error naming every failure and ends the
+    // goes on, so disposal is attempted for each failing session and the
+    // promotion then reports one error naming every failure and ends the
     // process before the private value is handed over.
     const unsubscribe = tag.onPrivate({
       label: `the session ${sessionManager.getSessionId()}`,
@@ -2043,8 +2043,11 @@ export function createBobRuntimeFactory(input: BobFactoryInput): CreateAgentSess
       dispose: disposeSession,
       fail: (message) => {
         const log = deps?.log ?? ((m: string) => console.error(m));
-        log(message);
-        (deps?.exit ?? ((code: number) => process.exit(code)))(1);
+        try {
+          log(message);
+        } finally {
+          (deps?.exit ?? ((code: number) => process.exit(code)))(1);
+        }
       },
     });
     // A caller holds one tag across `/new`, `/resume` and `/fork`; each

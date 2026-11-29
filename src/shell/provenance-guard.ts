@@ -107,8 +107,8 @@ export class ProvenanceTag {
   /**
    * Audit this session synchronously when the tag is first promoted to private,
    * after the flip. Every registered audit runs even when an earlier one throws;
-   * each failed session is disposed, and the promotion then reports one error
-   * naming every failure. In production that report ends the process before the
+   * disposal is attempted for each failing session, and the promotion then
+   * reports one error naming every failure. In production that report ends the process before the
    * promoter hands over the private value; a test injects `fail` and sees the
    * error thrown instead. Returns an unsubscribe.
    */
@@ -138,8 +138,8 @@ export class ProvenanceTag {
 
   // A shared tag's promotion audits EVERY registered session before it reports
   // anything: one failing audit must not leave a later session unaudited or
-  // undisposed. Failures are collected, every failed session is disposed, and
-  // the promotion then reports one error naming each failed session.
+  // undisposed. Failures are collected, disposal is attempted for each failing
+  // session, and the promotion then reports one error naming each failed session.
   #auditEverySession(): void {
     const registered = [...this.#onPrivate];
     const failed: Array<{ audit: PromotionAudit; error: unknown }> = [];

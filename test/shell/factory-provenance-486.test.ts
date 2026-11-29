@@ -242,7 +242,11 @@ const privateRefusal = (reason: string) =>
   new RegExp(`refusing a private \\(${reason}\\) session: ${STORE_WRITER} writes to a store`);
 
 /** A scripted session on a shared tag, its dispose counted. */
-async function scriptedOnTag(tag: ProvenanceTag, tools: string[]) {
+async function scriptedOnTag(
+  tag: ProvenanceTag,
+  tools: string[],
+  log: (m: string) => void = () => {},
+) {
   const { config } = resolveRunConfig({ name: AGENT, agentsRoot });
   const exits: number[] = [];
   const built = scripted([...tools]);
@@ -256,7 +260,7 @@ async function scriptedOnTag(tag: ProvenanceTag, tools: string[]) {
     config: { ...config, extensionSources: [], capabilityBySource: {}, resident: false },
     policy: { tools: [...tools], excludeTools: [], resident: false, allowResidentShell: false },
     buildSession: (async () => ({ session: built })) as never,
-    deps: { log: () => {}, exit: (code) => exits.push(code) },
+    deps: { log, exit: (code) => exits.push(code) },
     provenance: tag,
   });
   const cwd = join(agentsRoot, AGENT, "work");
@@ -388,6 +392,21 @@ describe("F2 — the private tool-set rule and the live tag", () => {
       namesSecond: true,
       exits: [1],
     });
+  });
+
+  it("F2e: a promotion failure still exits once when the logger throws", async () => {
+    agent("ollama", "http://127.0.0.1:11434/v1");
+    const tag = new ProvenanceTag();
+    const f = await scriptedOnTag(tag, [STORE_WRITER], () => {
+      throw new Error("logger boom");
+    });
+    let threw = false;
+    try {
+      tag.write("private", "google-read");
+    } catch {
+      threw = true;
+    }
+    expect({ threw, exits: f.exits }).toEqual({ threw: true, exits: [1] });
   });
 });
 
