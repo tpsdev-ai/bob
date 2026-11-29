@@ -448,7 +448,12 @@ describe("the reviewed tool classification (TOOL_EFFECTS)", () => {
 
   it("has no row for a name nothing provides", () => {
     const provided = new Set(providedHere());
-    expect(Object.keys(TOOL_EFFECTS).filter((name) => !provided.has(name))).toEqual([]);
+    // bob#478: `write_soul` is the one exemption, by name. It is bob's setup-only
+    // tool, which no capability provides; its writer row feeds the Google-granted
+    // agent's writer rule.
+    expect(
+      Object.keys(TOOL_EFFECTS).filter((name) => !provided.has(name) && name !== "write_soul"),
+    ).toEqual([]);
   });
 
   it("a resident agent drops exactly the writer rows", () => {
@@ -466,7 +471,10 @@ describe("the reviewed tool classification (TOOL_EFFECTS)", () => {
       "insert_after",
     ]);
     expect(RESIDENT_EXCLUDED_TOOLS).toEqual(
-      Object.keys(TOOL_EFFECTS).filter((name) => TOOL_EFFECTS[name] === "writer"),
+      // bob#478: `write_soul` is exempt by name (setup sessions only).
+      Object.keys(TOOL_EFFECTS).filter(
+        (name) => TOOL_EFFECTS[name] === "writer" && name !== "write_soul",
+      ),
     );
   });
 

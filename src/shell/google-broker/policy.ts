@@ -1,0 +1,418 @@
+// bob#478: the Google read grant, `<hostRoot>/google/<agent>/policy.json`.
+//
+// One shape check per read: every key is known (a policy has no `origins`
+// field), every value checked. Labels are keyed by their stored ID with the
+// name they were ratified under; reserved system labels refuse. Calendar
+// entries must be live and hold exactly the role the grant ratified. No read of
+// this file makes a Google call.
+
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { ensurePrivateDir, entryPresent, GoogleStoreError, writeFileDurable } from "./store.js";
+
+export const GOOGLE_POLICY_VERSION = 1;
+
+/** Round 7's task maxima. A grant may narrow each; none may be raised. */
+export const TASK_MAXIMA = Object.freeze({
+  pages: 3,
+  items: 50,
+  requests: 12,
+  decodedBytes: 256 * 1024,
+  itemBytes: 32 * 1024,
+  queryChars: 512,
+  windowDays: 31,
+});
+export type TaskLimits = { -readonly [K in keyof typeof TASK_MAXIMA]: number };
+
+export interface DailyLimits {
+  readonly requests: number;
+  readonly items: number;
+  readonly decodedBytes: number;
+}
+
+/** System labels no grant or list request may name; a kept message may carry SENT but none of the others (messageKeepable). */
+export const RESERVED_LABEL_IDS: readonly string[] = Object.freeze([
+  "SPAM",
+  "TRASH",
+  "DRAFT",
+  "CHAT",
+  "SENT",
+]);
+/** The longest ratified label name the alias table accepts. */
+export const LABEL_NAME_MAX_CHARS = 64;
+export const MAX_USER_LABELS = 20;
+export const MAX_CALENDARS = 20;
+
+export const READ_OPERATIONS = Object.freeze([
+  "messages.list",
+  "threads.list",
+  "messages.get",
+  "threads.get",
+  "events.list",
+  "events.get",
+] as const);
+export type ReadOperationName = (typeof READ_OPERATIONS)[number];
+
+/** The content fields a grant may let the broker keep. */
+export const GRANT_FIELDS = Object.freeze([
+  "from",
+  "to",
+  "subject",
+  "date",
+  "body",
+  "summary",
+  "start",
+  "end",
+  "location",
+  "description",
+] as const);
+export type GrantField = (typeof GRANT_FIELDS)[number];
+
+export interface GoogleLabel {
+  readonly id: string;
+  readonly name: string;
+}
+
+export interface GoogleCalendarEntry {
+  readonly id: string;
+  /** `own`: the agent's calendar (accessRole owner). `share`: a read-only share (reader). */
+  readonly role: "own" | "share";
+  readonly accessRole: string;
+  readonly deleted: boolean;
+}
+
+export interface GooglePolicy {
+  readonly version: typeof GOOGLE_POLICY_VERSION;
+  readonly issuer: string;
+  readonly agent: string;
+  readonly account: string;
+  readonly principalId: string;
+  readonly dmChannelId: string;
+  readonly operations: readonly ReadOperationName[];
+  readonly calendars: readonly GoogleCalendarEntry[];
+  readonly labels: readonly GoogleLabel[];
+  readonly fields: readonly GrantField[];
+  readonly expiresAt: string;
+  readonly revision: number;
+  readonly limits: { readonly task: Partial<TaskLimits>; readonly daily: DailyLimits };
+  /** The host-ratified private model addresses (LAN-model pins), exact literals. */
+  readonly lanModelPins: readonly string[];
+}
+
+export class GooglePolicyError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "GooglePolicyError";
+  }
+}
+
+const AGENT_NAME = /^[a-z0-9-]{1,64}$/;
+const ISSUER = /^[A-Za-z0-9._@-]{1,128}$/;
+const ACCOUNT = /^[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,189}$/;
+const SNOWFLAKE = /^[0-9]{1,20}$/;
+const LABEL_ID = /^[A-Za-z0-9_-]{1,128}$/;
+const CALENDAR_ID = /^[A-Za-z0-9._@#+-]{1,256}$/;
+const NAME_FORBIDDEN = /[\p{Cc}\p{Zl}\p{Zp}]/u;
+
+const TOP_KEYS = [
+  "version",
+  "issuer",
+  "agent",
+  "account",
+  "principalId",
+  "dmChannelId",
+  "operations",
+  "calendars",
+  "labels",
+  "fields",
+  "expiresAt",
+  "revision",
+  "limits",
+  "lanModelPins",
+] as const;
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function exactKeys(
+  value: Record<string, unknown>,
+  allowed: readonly string[],
+  where: string,
+  required: readonly string[] = allowed,
+): string | undefined {
+  for (const key of Object.keys(value)) {
+    if (key === "origins") return `${where} has an origins field; a grant names no origins`;
+    if (!allowed.includes(key)) return `${where} has an unknown key "${key}"`;
+  }
+  for (const key of required) {
+    if (!Object.hasOwn(value, key)) return `${where} is missing "${key}"`;
+  }
+  return undefined;
+}
+
+function positiveInt(value: unknown, max = Number.MAX_SAFE_INTEGER): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value > 0 && value <= max;
+}
+
+/** Why a ratified label name is refused, or undefined. */
+export function labelNameProblem(name: unknown): string | undefined {
+  if (typeof name !== "string" || name.length === 0)
+    return "a label name must be a non-empty string";
+  if (name.length > LABEL_NAME_MAX_CHARS) {
+    return `a label name exceeds ${LABEL_NAME_MAX_CHARS} characters`;
+  }
+  if (NAME_FORBIDDEN.test(name)) return "a label name holds a control character or line break";
+  return undefined;
+}
+
+/** Why a label ID is refused in a grant or a request, or undefined. */
+export function reservedLabelProblem(id: string): string | undefined {
+  const upper = id.toUpperCase();
+  return RESERVED_LABEL_IDS.includes(upper) ? `the ${upper} label is reserved` : undefined;
+}
+
+/** Why a grant-held calendar entry may not serve an event call, or undefined. */
+export function calendarEntryProblem(entry: GoogleCalendarEntry): string | undefined {
+  if (entry.deleted !== false) return "a calendar entry is deleted";
+  if (entry.accessRole === "freeBusyReader") return "a calendar entry is freeBusyReader";
+  const expected = entry.role === "own" ? "owner" : "reader";
+  if (entry.accessRole !== expected) {
+    return `a ${entry.role} calendar entry must be ${expected}, not ${entry.accessRole}`;
+  }
+  return undefined;
+}
+
+/** Why a LAN-model pin is refused: it must be one exact private IPv4 or ULA IPv6 literal. */
+export function lanModelPinProblem(pin: unknown): string | undefined {
+  if (typeof pin !== "string") return "a LAN-model pin must be a string";
+  let hostname: string;
+  try {
+    hostname = new URL(`http://${pin}/`).hostname;
+  } catch {
+    return "a LAN-model pin is not an address literal";
+  }
+  if (hostname !== pin) return "a LAN-model pin must be written as its exact canonical literal";
+  const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(pin);
+  if (v4) {
+    const [a, b] = [Number(v4[1]), Number(v4[2])];
+    if (a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168)) return undefined;
+    return "a LAN-model pin must be a private (RFC 1918) address";
+  }
+  if (/^\[f[cd][0-9a-f]{2}:[0-9a-f:]*\]$/.test(pin)) return undefined;
+  return "a LAN-model pin must be a private IPv4 or unique-local IPv6 literal";
+}
+
+/** The one shape check every read runs. Returns the problem, or undefined. */
+export function googlePolicyProblem(value: unknown): string | undefined {
+  if (!isRecord(value)) return "the policy is not an object";
+  const top = exactKeys(value, TOP_KEYS, "the policy");
+  if (top) return top;
+  if (value.version !== GOOGLE_POLICY_VERSION) return "the policy version is not supported";
+  if (typeof value.issuer !== "string" || !ISSUER.test(value.issuer)) return "issuer is invalid";
+  if (typeof value.agent !== "string" || !AGENT_NAME.test(value.agent)) return "agent is invalid";
+  if (typeof value.account !== "string" || !ACCOUNT.test(value.account))
+    return "account is invalid";
+  if (typeof value.principalId !== "string" || !SNOWFLAKE.test(value.principalId))
+    return "principalId is invalid";
+  if (typeof value.dmChannelId !== "string" || !SNOWFLAKE.test(value.dmChannelId))
+    return "dmChannelId is invalid";
+  const ops = value.operations;
+  if (
+    !Array.isArray(ops) ||
+    ops.length === 0 ||
+    !ops.every((op) => (READ_OPERATIONS as readonly unknown[]).includes(op)) ||
+    new Set(ops).size !== ops.length
+  ) {
+    return "operations must be distinct read operations";
+  }
+  const cals = value.calendars;
+  if (!Array.isArray(cals) || cals.length > MAX_CALENDARS) return "calendars is invalid";
+  const calIds = new Set<string>();
+  let owns = 0;
+  for (const cal of cals) {
+    if (!isRecord(cal)) return "a calendar entry is not an object";
+    const keys = exactKeys(cal, ["id", "role", "accessRole", "deleted"], "a calendar entry");
+    if (keys) return keys;
+    if (typeof cal.id !== "string" || !CALENDAR_ID.test(cal.id)) return "a calendar id is invalid";
+    if (cal.role !== "own" && cal.role !== "share") return "a calendar role is invalid";
+    if (typeof cal.accessRole !== "string" || typeof cal.deleted !== "boolean") {
+      return "a calendar entry is invalid";
+    }
+    const problem = calendarEntryProblem(cal as unknown as GoogleCalendarEntry);
+    if (problem) return problem;
+    if (calIds.has(cal.id)) return "a calendar id repeats";
+    calIds.add(cal.id);
+    if (cal.role === "own") owns += 1;
+  }
+  if (owns > 1) return "a grant holds at most one own calendar";
+  const labels = value.labels;
+  if (!Array.isArray(labels) || labels.length > MAX_USER_LABELS) return "labels is invalid";
+  const labelIds = new Set<string>();
+  for (const label of labels) {
+    if (!isRecord(label)) return "a label is not an object";
+    const keys = exactKeys(label, ["id", "name"], "a label");
+    if (keys) return keys;
+    if (typeof label.id !== "string" || !LABEL_ID.test(label.id)) return "a label id is invalid";
+    const reserved = reservedLabelProblem(label.id);
+    if (reserved) return reserved;
+    if (label.id.toUpperCase() === "INBOX")
+      return "INBOX is always granted; it is not a user label";
+    const nameProblem = labelNameProblem(label.name);
+    if (nameProblem) return nameProblem;
+    if (labelIds.has(label.id)) return "a label id repeats";
+    labelIds.add(label.id);
+  }
+  const fields = value.fields;
+  if (
+    !Array.isArray(fields) ||
+    !fields.every((f) => (GRANT_FIELDS as readonly unknown[]).includes(f)) ||
+    new Set(fields).size !== fields.length
+  ) {
+    return "fields must be distinct grant fields";
+  }
+  if (typeof value.expiresAt !== "string" || Number.isNaN(Date.parse(value.expiresAt))) {
+    return "expiresAt is not a timestamp";
+  }
+  if (!positiveInt(value.revision)) return "revision must be a positive integer";
+  const limits = value.limits;
+  if (!isRecord(limits)) return "limits is not an object";
+  const limitKeys = exactKeys(limits, ["task", "daily"], "limits");
+  if (limitKeys) return limitKeys;
+  if (!isRecord(limits.task)) return "limits.task is not an object";
+  const taskKeys = exactKeys(limits.task, Object.keys(TASK_MAXIMA), "limits.task", []);
+  if (taskKeys) return taskKeys;
+  for (const [key, max] of Object.entries(TASK_MAXIMA)) {
+    const set = limits.task[key];
+    if (set !== undefined && !positiveInt(set, max)) {
+      return `limits.task.${key} must be a positive integer no larger than ${max}`;
+    }
+  }
+  if (!isRecord(limits.daily)) return "limits.daily is not an object";
+  const dailyKeys = exactKeys(limits.daily, ["requests", "items", "decodedBytes"], "limits.daily");
+  if (dailyKeys) return dailyKeys;
+  for (const key of ["requests", "items", "decodedBytes"]) {
+    if (!positiveInt(limits.daily[key])) return `limits.daily.${key} must be a positive integer`;
+  }
+  const pins = value.lanModelPins;
+  if (!Array.isArray(pins)) return "lanModelPins is not an array";
+  for (const pin of pins) {
+    const problem = lanModelPinProblem(pin);
+    if (problem) return problem;
+  }
+  return undefined;
+}
+
+function deepFreeze<T>(value: T): T {
+  if (value !== null && typeof value === "object" && !Object.isFrozen(value)) {
+    Object.freeze(value);
+    for (const child of Object.values(value)) deepFreeze(child);
+  }
+  return value;
+}
+
+export function googlePolicyDir(hostRoot: string, agent: string): string {
+  if (!AGENT_NAME.test(agent))
+    throw new GooglePolicyError("bob: invalid agent name for a Google policy");
+  return join(hostRoot, "google", agent);
+}
+
+export function googlePolicyPath(hostRoot: string, agent: string): string {
+  return join(googlePolicyDir(hostRoot, agent), "policy.json");
+}
+
+/**
+ * Read and shape-check an agent's Google policy. Undefined ONLY when the
+ * policy's directory entry is absent (ENOENT, and lstat agrees); every other
+ * outcome is the policy or a refusal.
+ */
+export function readGooglePolicy(hostRoot: string, agent: string): GooglePolicy | undefined {
+  const path = googlePolicyPath(hostRoot, agent);
+  let raw: string;
+  try {
+    raw = readFileSync(path, "utf8");
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException)?.code;
+    if (code === "ENOENT" && !entryPresent(path)) return undefined;
+    throw new GooglePolicyError(
+      `bob: the Google policy for "${agent}" at ${path} is unreadable; refusing. Restore it or remove the entry.`,
+    );
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new GooglePolicyError(
+      `bob: the Google policy for "${agent}" at ${path} is not JSON; refusing.`,
+    );
+  }
+  const problem = googlePolicyProblem(parsed);
+  if (problem !== undefined) {
+    throw new GooglePolicyError(
+      `bob: the Google policy for "${agent}" at ${path} is malformed (${problem}); refusing.`,
+    );
+  }
+  const policy = parsed as GooglePolicy;
+  if (policy.agent !== agent) {
+    throw new GooglePolicyError(`bob: the Google policy at ${path} names another agent; refusing.`);
+  }
+  return deepFreeze(policy);
+}
+
+/** Write a policy through a temp file and rename, into directories ensurePrivateDir accepts. */
+export function writeGooglePolicy(hostRoot: string, policy: GooglePolicy): string {
+  const problem = googlePolicyProblem(policy);
+  if (problem !== undefined) {
+    throw new GooglePolicyError(`bob: refusing to write a malformed Google policy (${problem})`);
+  }
+  ensurePrivateDir(join(hostRoot, "google"));
+  const dir = googlePolicyDir(hostRoot, policy.agent);
+  ensurePrivateDir(dir);
+  const path = join(dir, "policy.json");
+  writeFileDurable(path, `${JSON.stringify(policy, null, 2)}\n`);
+  return path;
+}
+
+/** The effective task limits: the maxima, narrowed by the grant. */
+export function effectiveTaskLimits(policy: GooglePolicy): TaskLimits {
+  const out = { ...TASK_MAXIMA } as TaskLimits;
+  for (const key of Object.keys(TASK_MAXIMA) as (keyof TaskLimits)[]) {
+    const set = policy.limits.task[key];
+    if (set !== undefined) out[key] = Math.min(set, TASK_MAXIMA[key]);
+  }
+  return out;
+}
+
+export const INBOX_ALIAS = "INBOX";
+
+/**
+ * The label alias table built at policy load: `INBOX`, then `label1`, `label2`,
+ * … for the grant's ratified labels in grant order. What a planner may see is
+ * the alias and the ratified name; the stored ID stays in `labelIdForAlias`.
+ */
+export function labelAliases(policy: GooglePolicy): readonly { alias: string; name: string }[] {
+  return [
+    { alias: INBOX_ALIAS, name: "Inbox" },
+    ...policy.labels.map((label, i) => ({ alias: `label${i + 1}`, name: label.name })),
+  ];
+}
+
+/** The stored label ID an alias maps to, or undefined for an unknown alias. */
+export function labelIdForAlias(policy: GooglePolicy, alias: string): string | undefined {
+  if (alias === INBOX_ALIAS) return "INBOX";
+  const m = /^label([1-9][0-9]?)$/.exec(alias);
+  if (!m) return undefined;
+  return policy.labels[Number(m[1]) - 1]?.id;
+}
+
+/** `calendar1`, `calendar2`, … for the grant's calendar entries in grant order. */
+export function calendarForAlias(
+  policy: GooglePolicy,
+  alias: string,
+): GoogleCalendarEntry | undefined {
+  const m = /^calendar([1-9][0-9]?)$/.exec(alias);
+  if (!m) return undefined;
+  return policy.calendars[Number(m[1]) - 1];
+}
+
+export { GoogleStoreError };

@@ -1,0 +1,444 @@
+// bob#478 stage 1: the Google policy store and the broker's journal, on real
+// files under a temporary host root.
+
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import {
+  chmodSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { GrantJournal } from "../../src/shell/google-broker/journal.js";
+import {
+  effectiveTaskLimits,
+  googlePolicyPath,
+  LABEL_NAME_MAX_CHARS,
+  RESERVED_LABEL_IDS,
+  readGooglePolicy,
+  TASK_MAXIMA,
+  writeGooglePolicy,
+} from "../../src/shell/google-broker/policy.js";
+import { writeFileDurable } from "../../src/shell/google-broker/store.js";
+import { AGENT, basePolicy, SHARED_CALENDAR } from "./google-fake-478.js";
+
+// A receipt ID, a handle and a cursor in the formats the broker mints.
+const RID = `r${"A".repeat(22)}`;
+const HID = `h${"B".repeat(22)}`;
+const CID = `c${"C".repeat(22)}`;
+
+let hostRoot: string;
+
+beforeEach(() => {
+  hostRoot = mkdtempSync(join(tmpdir(), "bob-478-policy-"));
+});
+
+afterEach(() => {
+  rmSync(hostRoot, { recursive: true, force: true });
+});
+
+const write = (value: unknown) => {
+  const dir = join(hostRoot, "google", AGENT);
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  writeFileSync(
+    join(dir, "policy.json"),
+    typeof value === "string" ? value : JSON.stringify(value),
+  );
+};
+const refusal = (value: unknown): string => {
+  write(value);
+  try {
+    readGooglePolicy(hostRoot, AGENT);
+  } catch (err) {
+    return (err as Error).message;
+  }
+  return "no refusal";
+};
+
+describe("bob#478 policy store", () => {
+  it("no policy entry (ENOENT) reads as no grant; any other read outcome refuses", () => {
+    expect(readGooglePolicy(hostRoot, AGENT)).toBeUndefined();
+    const dir = join(hostRoot, "google", AGENT);
+    mkdirSync(dir, { recursive: true });
+    // A dangling symlink reads ENOENT but its entry is present.
+    symlinkSync(join(hostRoot, "missing-target"), join(dir, "policy.json"));
+    expect(() => readGooglePolicy(hostRoot, AGENT)).toThrow(/unreadable; refusing/);
+    rmSync(join(dir, "policy.json"));
+    mkdirSync(join(dir, "policy.json"));
+    expect(() => readGooglePolicy(hostRoot, AGENT)).toThrow(/unreadable; refusing/);
+    rmSync(join(dir, "policy.json"), { recursive: true });
+    expect(refusal("{oops")).toMatch(/not JSON; refusing/);
+  });
+
+  it("a written policy reads back the same grant; it and its directories have no group or other bits", () => {
+    const path = writeGooglePolicy(hostRoot, basePolicy());
+    writeGooglePolicy(hostRoot, basePolicy({ revision: 2 }));
+    expect(readGooglePolicy(hostRoot, AGENT)?.revision).toBe(2);
+    expect(JSON.parse(readFileSync(path, "utf8")).revision).toBe(2);
+    expect(readdirSync(join(hostRoot, "google", AGENT))).toEqual(["policy.json"]);
+    expect(path).toBe(googlePolicyPath(hostRoot, AGENT));
+    for (const p of [path, join(hostRoot, "google", AGENT), join(hostRoot, "google")]) {
+      expect(statSync(p).mode & 0o077, p).toBe(0);
+    }
+  });
+
+  it("derived: a policy with an unknown key or an origins key refuses, at any level", () => {
+    expect(refusal({ ...basePolicy(), extra: true })).toMatch(/unknown key "extra"/);
+    expect(refusal({ ...basePolicy(), origins: [{ kind: "run" }] })).toMatch(/origins field/);
+    expect(
+      refusal({ ...basePolicy(), labels: [{ id: "Label_1", name: "A", origins: [] }] }),
+    ).toMatch(/origins field/);
+    expect(refusal({ ...basePolicy(), limits: { ...basePolicy().limits, weekly: {} } })).toMatch(
+      /unknown key "weekly"/,
+    );
+    const { revision: _r, ...missing } = basePolicy();
+    expect(refusal(missing)).toMatch(/missing "revision"/);
+  });
+
+  it("policy load refuses a grant naming DRAFT (and every reserved system label)", () => {
+    for (const id of RESERVED_LABEL_IDS) {
+      expect(refusal({ ...basePolicy(), labels: [{ id, name: "Mine" }] })).toMatch(
+        new RegExp(`the ${id} label is reserved`),
+      );
+    }
+    expect(refusal({ ...basePolicy(), labels: [{ id: "draft", name: "Mine" }] })).toMatch(
+      /the DRAFT label is reserved/,
+    );
+    expect(() =>
+      writeGooglePolicy(hostRoot, basePolicy({ labels: [{ id: "DRAFT", name: "d" }] })),
+    ).toThrow(/reserved/);
+  });
+
+  it("derived: a ratified label name that is empty, over the bound, or holds a control character or line break refuses", () => {
+    for (const name of [
+      "",
+      "x".repeat(LABEL_NAME_MAX_CHARS + 1),
+      "Receipts\n",
+      "a\rb",
+      "tab\there",
+      "nul\u0000",
+      "line sep",
+      "para sep",
+      "del\u007f",
+    ]) {
+      expect(refusal({ ...basePolicy(), labels: [{ id: "Label_1", name }] })).toMatch(
+        /a label name/,
+      );
+    }
+    write({ ...basePolicy(), labels: [{ id: "Label_1", name: "x".repeat(LABEL_NAME_MAX_CHARS) }] });
+    expect(readGooglePolicy(hostRoot, AGENT)?.labels[0]?.name.length).toBe(LABEL_NAME_MAX_CHARS);
+  });
+
+  it("ACL upgrades, freeBusyReader, deleted shares and a non-owner own calendar refuse at policy load", () => {
+    const own = basePolicy().calendars[0];
+    for (const [entry, pattern] of [
+      [
+        { id: SHARED_CALENDAR, role: "share", accessRole: "writer", deleted: false },
+        /must be reader, not writer/,
+      ],
+      [
+        { id: SHARED_CALENDAR, role: "share", accessRole: "owner", deleted: false },
+        /must be reader, not owner/,
+      ],
+      [
+        { id: SHARED_CALENDAR, role: "share", accessRole: "freeBusyReader", deleted: false },
+        /freeBusyReader/,
+      ],
+      [{ id: SHARED_CALENDAR, role: "share", accessRole: "reader", deleted: true }, /deleted/],
+    ] as const) {
+      expect(refusal({ ...basePolicy(), calendars: [own, entry] })).toMatch(pattern);
+    }
+    expect(
+      refusal({
+        ...basePolicy(),
+        calendars: [{ id: "a@example.com", role: "own", accessRole: "reader", deleted: false }],
+      }),
+    ).toMatch(/must be owner/);
+  });
+
+  it("LAN-model pins are exact private literals: no CIDR, hostname, public or non-canonical address", () => {
+    for (const pin of [
+      "192.168.1.0/24",
+      "model-host.lan",
+      "8.8.8.8",
+      "192.168.001.20",
+      "127.0.0.1",
+      "[2001:db8::1]",
+      "192.168.1.20:8080",
+      "[fc::1]",
+      "[fd::1]",
+      "[fc1::1]",
+    ]) {
+      expect(refusal({ ...basePolicy(), lanModelPins: [pin] })).toMatch(/LAN-model pin/);
+    }
+    write({
+      ...basePolicy(),
+      lanModelPins: ["10.0.0.5", "172.16.4.4", "192.168.1.20", "[fd00::5]"],
+    });
+    expect(readGooglePolicy(hostRoot, AGENT)?.lanModelPins.length).toBe(4);
+  });
+
+  it("task limits narrow the maxima and never raise them; daily limits are required", () => {
+    expect(
+      refusal({
+        ...basePolicy(),
+        limits: { task: { pages: 4 }, daily: basePolicy().limits.daily },
+      }),
+    ).toMatch(/limits.task.pages/);
+    expect(refusal({ ...basePolicy(), limits: { task: {} } })).toMatch(/missing "daily"/);
+    write({ ...basePolicy(), limits: { task: { items: 5 }, daily: basePolicy().limits.daily } });
+    const policy = readGooglePolicy(hostRoot, AGENT);
+    if (policy === undefined) throw new Error("no policy");
+    expect(effectiveTaskLimits(policy)).toEqual({ ...TASK_MAXIMA, items: 5 });
+  });
+
+  it("a policy naming another agent refuses", () => {
+    expect(refusal({ ...basePolicy(), agent: "agent-b" })).toMatch(/names another agent/);
+  });
+});
+
+describe("bob#478 journal", () => {
+  it("a populated journal whose state.json became a dangling symlink refuses to reopen and resets nothing", () => {
+    const dir = join(hostRoot, "journal");
+    const first = GrantJournal.open(dir);
+    expect(first.reserveRequest("2026-11-28", { requests: 3, items: 10, decodedBytes: 100 })).toBe(
+      true,
+    );
+    first.bumpEpoch();
+    first.close();
+    const state = join(dir, "state.json");
+    const target = join(dir, "missing-target.json");
+    rmSync(state);
+    symlinkSync(target, state);
+    expect(() => GrantJournal.open(dir)).toThrow(/not a regular file; refusing/);
+    // Nothing was written: the link is still there, its target was not created,
+    // and a second open refuses the same way (no lock was left behind).
+    expect(lstatSync(state).isSymbolicLink()).toBe(true);
+    expect(existsSync(target)).toBe(false);
+    expect(() => GrantJournal.open(dir)).toThrow(/not a regular file; refusing/);
+  });
+
+  it("a journal whose state.json is a symlink to a real state file refuses to open, leaving no lock", () => {
+    const dir = join(hostRoot, "journal");
+    const first = GrantJournal.open(dir);
+    first.bumpEpoch();
+    first.close();
+    const state = join(dir, "state.json");
+    const real = join(dir, "real-state.json");
+    renameSync(state, real);
+    symlinkSync(real, state);
+    expect(() => GrantJournal.open(dir)).toThrow(/not a regular file; refusing/);
+    expect(lstatSync(state).isSymbolicLink()).toBe(true);
+    expect(existsSync(join(dir, "writer.lock"))).toBe(false);
+    expect(() => GrantJournal.open(dir)).toThrow(/not a regular file; refusing/);
+  });
+
+  it("without O_NOFOLLOW, a dangling symlink at state.json still refuses to open", () => {
+    const dir = join(hostRoot, "journal");
+    GrantJournal.open(dir).close();
+    const state = join(dir, "state.json");
+    rmSync(state, { force: true });
+    symlinkSync(join(dir, "missing-target.json"), state);
+    expect(() => GrantJournal.open(dir, { noFollow: 0 })).toThrow(/not a regular file; refusing/);
+    expect(existsSync(join(dir, "writer.lock"))).toBe(false);
+  });
+
+  it("a journal whose state.json is a directory refuses to open, leaving no lock", () => {
+    const dir = join(hostRoot, "journal");
+    GrantJournal.open(dir).close();
+    mkdirSync(join(dir, "state.json"));
+    expect(() => GrantJournal.open(dir)).toThrow(/not a regular file; refusing/);
+    expect(existsSync(join(dir, "writer.lock"))).toBe(false);
+    expect(() => GrantJournal.open(dir)).toThrow(/not a regular file; refusing/);
+  });
+
+  it("restart-persistent counters, epoch and pending receipts survive a reopen", () => {
+    const dir = join(hostRoot, "journal");
+    const daily = { requests: 3, items: 10, decodedBytes: 100 };
+    const first = GrantJournal.open(dir);
+    expect(first.reserveRequest("2026-11-28", daily)).toBe(true);
+    expect(first.reserveRequest("2026-11-28", daily)).toBe(true);
+    expect(first.addUsage("2026-11-28", 4, 50, daily)).toBe(true);
+    first.bumpEpoch();
+    first.addPending({
+      kind: "result",
+      receiptId: RID,
+      operation: "messages.list",
+      status: "ok",
+      counts: { items: 1, filtered: 0, requests: 1 },
+      handles: [HID],
+    });
+    first.close();
+    const second = GrantJournal.open(dir);
+    expect(second.daily("2026-11-28")).toEqual({
+      day: "2026-11-28",
+      requests: 2,
+      items: 4,
+      decodedBytes: 50,
+    });
+    expect(second.epoch).toBe(2);
+    expect(second.pending.map((r) => r.receiptId)).toEqual([RID]);
+    expect(second.reserveRequest("2026-11-28", daily)).toBe(true);
+    expect(second.reserveRequest("2026-11-28", daily)).toBe(false);
+    expect(second.addUsage("2026-11-28", 7, 0, daily)).toBe(false);
+    // A new day starts from zero.
+    expect(second.reserveRequest("2026-11-29", daily)).toBe(true);
+    second.close();
+  });
+
+  it("an open that cannot write its lock owner removes that lock, so a later open succeeds", () => {
+    const dir = join(hostRoot, "journal");
+    expect(() =>
+      GrantJournal.open(dir, {
+        writeLockOwner: () => {
+          throw new Error("simulated write failure");
+        },
+      }),
+    ).toThrow(/simulated write failure/);
+    expect(readdirSync(dir)).toEqual([]);
+    GrantJournal.open(dir).close();
+  });
+
+  it("a state write that fails after it may have replaced the file blocks later writes, and a reopen reads the file", () => {
+    const dir = join(hostRoot, "journal");
+    let failNext = false;
+    const journal = GrantJournal.open(dir, {
+      writeState: (path, data) => {
+        writeFileDurable(path, data);
+        if (failNext) {
+          failNext = false;
+          throw new Error("simulated failure after the rename");
+        }
+      },
+    });
+    failNext = true;
+    expect(() =>
+      journal.addPending({
+        kind: "result",
+        receiptId: RID,
+        operation: "messages.list",
+        status: "ok",
+        counts: { items: 1, filtered: 0, requests: 1 },
+        handles: [HID],
+      }),
+    ).toThrow(/after the rename/);
+    expect(() =>
+      journal.reserveRequest("2026-11-01", { requests: 10, items: 10, decodedBytes: 10 }),
+    ).toThrow(/reopen the journal/);
+    journal.close();
+    const reopened = GrantJournal.open(dir);
+    expect(reopened.pending.map((r) => r.receiptId)).toEqual([RID]);
+    reopened.close();
+  });
+
+  it("a journal whose pending or refusal entries are not receipts refuses to open", () => {
+    const dir = join(hostRoot, "journal");
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const result = {
+      kind: "result",
+      receiptId: RID,
+      operation: "messages.list",
+      status: "ok",
+      counts: { items: 1, filtered: 0, requests: 1 },
+      handles: [HID, CID],
+    };
+    const refusal = {
+      kind: "refusal",
+      receiptId: `r${"D".repeat(22)}`,
+      operation: "unknown",
+      status: "WRITE_ENDPOINT",
+    };
+    for (const queues of [
+      { pending: [null], refusals: [] },
+      { pending: [], refusals: [{ kind: "refusal" }] },
+      // A kind its queue does not hold.
+      { pending: [{ ...result, kind: "intent" }], refusals: [] },
+      { pending: [], refusals: [{ ...refusal, kind: "result" }] },
+      // A malformed optional field.
+      { pending: [{ ...result, counts: { items: "1", filtered: 0, requests: 1 } }], refusals: [] },
+      { pending: [{ ...result, handles: [1] }], refusals: [] },
+      { pending: [], refusals: [{ ...refusal, status: 7 }] },
+      // A content field no receipt carries.
+      { pending: [{ ...result, q: "from:sender-a@example.net" }], refusals: [] },
+      // A result missing each field the broker writes.
+      ...(["status", "counts", "handles", "operation"] as const).map((field) => {
+        const { [field]: _dropped, ...rest } = result;
+        return { pending: [rest], refusals: [] };
+      }),
+      // A result whose status or operation is not one the broker writes.
+      { pending: [{ ...result, status: "denied" }], refusals: [] },
+      { pending: [{ ...result, operation: "drafts.create" }], refusals: [] },
+      // A refusal carrying result fields, or a status outside its closed set.
+      { pending: [], refusals: [{ ...refusal, counts: result.counts }] },
+      { pending: [], refusals: [{ ...refusal, handles: [] }] },
+      { pending: [], refusals: [{ ...refusal, status: "SOMETHING_ELSE" }] },
+      // A receipt ID or handle in a format the broker does not mint.
+      { pending: [{ ...result, receiptId: "r1" }], refusals: [] },
+      { pending: [{ ...result, receiptId: `x${RID.slice(1)}` }], refusals: [] },
+      { pending: [{ ...result, handles: ["h1"] }], refusals: [] },
+      { pending: [{ ...result, handles: [`r${HID.slice(1)}`] }], refusals: [] },
+      { pending: [], refusals: [{ ...refusal, receiptId: `${RID}=` }] },
+      // Counts whose keys only join to the right names.
+      { pending: [{ ...result, counts: { "filtered,items,requests": 1 } }], refusals: [] },
+      { pending: [{ ...result, counts: { "filtered,items": 1, requests: 1 } }], refusals: [] },
+      // A refusal whose operation is not one the broker names.
+      { pending: [], refusals: [{ ...refusal, operation: "drafts.create" }] },
+      { pending: [], refusals: [{ ...refusal, operation: 7 }] },
+    ]) {
+      writeFileSync(
+        join(dir, "state.json"),
+        JSON.stringify({
+          version: 1,
+          epoch: 1,
+          daily: { day: "", requests: 0, items: 0, decodedBytes: 0 },
+          ...queues,
+        }),
+      );
+      expect(() => GrantJournal.open(dir)).toThrow(/malformed; refusing/);
+    }
+    // Entries of that shape open.
+    writeFileSync(
+      join(dir, "state.json"),
+      JSON.stringify({
+        version: 1,
+        epoch: 1,
+        daily: { day: "", requests: 0, items: 0, decodedBytes: 0 },
+        pending: [result],
+        refusals: [refusal],
+      }),
+    );
+    GrantJournal.open(dir).close();
+  });
+
+  it("has a single writer: a second open refuses until the first closes", () => {
+    const dir = join(hostRoot, "journal");
+    const first = GrantJournal.open(dir);
+    expect(() => GrantJournal.open(dir)).toThrow(/another writer holds the Google journal/);
+    first.close();
+    GrantJournal.open(dir).close();
+  });
+
+  it("a malformed journal state refuses to open (and leaves no lock behind)", () => {
+    const dir = join(hostRoot, "journal");
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    writeFileSync(join(dir, "state.json"), JSON.stringify({ version: 1, epoch: "1" }));
+    expect(() => GrantJournal.open(dir)).toThrow(/malformed; refusing/);
+    expect(readdirSync(dir)).toEqual(["state.json"]);
+  });
+
+  it("refuses a journal directory other users can read", () => {
+    const dir = join(hostRoot, "journal");
+    mkdirSync(dir, { recursive: true });
+    chmodSync(dir, 0o755);
+    expect(() => GrantJournal.open(dir)).toThrow(/chmod 700/);
+  });
+});
