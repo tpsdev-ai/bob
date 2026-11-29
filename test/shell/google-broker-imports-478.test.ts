@@ -1,9 +1,9 @@
 // bob#478 stage 1: a test-time source scan of src/, a review guard and not a
 // runtime boundary (tests import these modules on purpose). It reads direct
 // import syntax: import declarations, export-from, and direct import() and
-// require() calls. It resolves each specifier with Bun's resolver, refuses a
-// specifier containing `?`, `#`, `\` or `%` and a direct import() or require()
-// whose argument is not a string literal, and flags that syntax when:
+// require() calls. It resolves each relative specifier with Bun's resolver,
+// refuses a specifier containing `?`, `#`, `\` or `%` and a direct import() or
+// require() whose argument is not a string literal, and flags that syntax when:
 //
 //   - a source file other than the broker core (google-broker/core.ts) and the
 //     setup-only module (google-broker/setup.ts, stage 2) reaches
