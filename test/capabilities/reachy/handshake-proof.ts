@@ -1,10 +1,13 @@
 // Refs #360 — the release-host handshake proof helper. As bob's own account,
 // open the socket the agent's `bob.yaml` names (`reachy.socket`), send the
-// `reachy-voice/1` `configure`, and read the health line back. The proof PASSES
-// only when that line passes bob's OWN handshake rules — the shared `checkHealth`
-// (version, profile, wake name, generation, `ok`, and the trained-artifact pair)
-// applied to the FIRST line, exactly as the capability judges a live link. Every
-// wait is bounded, and each failure carries a NAMED reason:
+// `reachy-voice/2` `configure`, and read the health line back. The proof PASSES
+// only when that line passes bob's OWN link rule — the shared mouth check,
+// `checkMouthHealth` (version, profile, wake name, generation and `ok`) applied
+// to the FIRST line, exactly as the capability judges a live link. The shared
+// ears check, `checkEarsHealth`, is REPORTED separately (`ears`: the failed ears
+// fields; empty when they pass): an ears failure refuses capture, never the
+// link, so it does not fail the proof. Every wait is bounded, and each failure
+// carries a NAMED reason:
 //
 //   no-listener         nothing accepted the connect (a refused connect or a
 //                       missing path — Bun reports a refused UNIX-socket connect
@@ -14,8 +17,9 @@
 //                       was accepted but the sidecar answered nothing, or it
 //                       dropped the connection);
 //   handshake-rejected  a line arrived that bob's rules refuse — a first line
-//                       that is not a `reachy-voice/1` health line, or a health
-//                       line whose fields do not match (`detail` names them).
+//                       that is not a `reachy-voice/2` health line, or a health
+//                       line whose mouth fields do not match (`detail` names
+//                       them).
 //
 // The limit is ONE budget covering the `configure` write plus its health reply.
 // The probe reports what a connect and the wire show; it does not diagnose WHY a
@@ -25,10 +29,12 @@
 
 import { UnixSocketReachyClient } from "../../../src/capabilities/reachy/client.js";
 import {
-  checkHealth,
+  checkEarsHealth,
+  checkMouthHealth,
   configureArgs,
   type DecodedLine,
   decodeLine,
+  earsFailureLabel,
   type HandshakeExpectation,
 } from "../../../src/capabilities/reachy/wire.js";
 
@@ -45,6 +51,9 @@ export interface HandshakeProof {
   reason?: HandshakeFailure;
   /** The version the sidecar reported, when a health line arrived. */
   version?: string;
+  /** The ears check, reported apart from the mouth's verdict: the labels of the
+   *  failed ears fields (empty when they pass), when the mouth check passed. */
+  ears?: string[];
   detail?: string;
 }
 
@@ -80,7 +89,7 @@ async function connectClient(
 }
 
 /**
- * Complete the `reachy-voice/1` handshake with the listener on `socket` and
+ * Complete the `reachy-voice/2` handshake with the listener on `socket` and
  * judge its reply by bob's own rules (`expect`). Never throws and never hangs:
  * every wait is bounded, and the result names the failure.
  */
@@ -93,8 +102,8 @@ export async function probeVoiceHandshake(
   const connectMs = opts.connectMs ?? DEFAULT_CONNECT_TIMEOUT_MS;
   const client = new UnixSocketReachyClient({ socket });
   // The FIRST line decides the handshake, as the capability's `handleLine` does
-  // while handshaking: a health line is judged by `checkHealth`, anything else
-  // is refused.
+  // while handshaking: a health line is judged by `checkMouthHealth`, anything
+  // else is refused.
   let deliverLine: (line: DecodedLine) => void = () => {};
   const firstLine = new Promise<DecodedLine>((resolve) => {
     let seen = false;
@@ -166,7 +175,7 @@ export async function probeVoiceHandshake(
       return {
         ok: false,
         reason: "handshake-timeout",
-        detail: `no reachy-voice/1 health line on ${socket} within ${timeoutMs} ms`,
+        detail: `no reachy-voice/2 health line on ${socket} within ${timeoutMs} ms`,
       };
     }
     if (result.kind !== "health") {
@@ -180,7 +189,7 @@ export async function probeVoiceHandshake(
         }`,
       };
     }
-    const bad = checkHealth(result.health, expect);
+    const bad = checkMouthHealth(result.health, expect);
     if (bad.length > 0) {
       return {
         ok: false,
@@ -189,7 +198,8 @@ export async function probeVoiceHandshake(
         detail: `the sidecar on ${socket} reported a health line bob's rules refuse: ${bad.join(", ")}`,
       };
     }
-    return { ok: true, version: result.health.version };
+    const ears = checkEarsHealth(result.health, expect).map(earsFailureLabel);
+    return { ok: true, version: result.health.version, ears };
   } finally {
     if (timer !== undefined) clearTimeout(timer);
     client.disconnect();

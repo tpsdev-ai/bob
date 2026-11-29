@@ -38,9 +38,16 @@ import { EchoGuard } from "../../../src/capabilities/reachy/echo.js";
 import type { OrgEvent, PolicyState } from "../../../src/capabilities/reachy/policy.js";
 import { addressed } from "../../../src/capabilities/reachy/policy.js";
 import {
+  checkEarsHealth,
+  checkMouthHealth,
   decodeLine,
+  EARS_CODES,
+  type EarsFailure,
+  type HandshakeExpectation,
   OVERSIZED_LINE,
+  type SidecarHealth,
   UNRECOGNISED_LINE_REASON,
+  VOICE_PROTOCOL,
 } from "../../../src/capabilities/reachy/wire.js";
 import {
   admitToolCall,
@@ -1020,6 +1027,90 @@ describe("bob#356 V2a — the transcript line's bounds and its named failure rea
     for (const field of ["text", "ts", "wakeHeard", "speakerId"]) {
       expect(reason).toContain(field);
     }
+  });
+});
+
+// ── bob#356 V2b: the health line's `capture` and `ears` fields ──────────────
+describe("bob#356 V2b — decoding the health line's capture and ears fields", () => {
+  const H = "e".repeat(64);
+  const line = (over: Record<string, unknown> = {}) => ({
+    type: "health",
+    protocol: VOICE_PROTOCOL,
+    version: "v",
+    profile: "voice",
+    generation: 1,
+    wakeName: "jarvis",
+    muted: false,
+    ok: true,
+    capture: false,
+    mode: "off",
+    trainedPhrase: null,
+    modelHash: null,
+    ears: { state: "off", code: null, sttModelHash: null },
+    ...over,
+  });
+  const OFF: HandshakeExpectation = {
+    version: "v",
+    profile: "voice",
+    wakeName: "jarvis",
+    generation: 1,
+    capture: false,
+  };
+  const ON: HandshakeExpectation = { ...OFF, capture: true, sttModelSha256: H };
+  /** Decode, require a health line, and return its ears failures by field. */
+  const earsOf = (raw: Record<string, unknown>, expect_ = OFF): string[] => {
+    const decoded = decodeLine(raw);
+    if (decoded.kind !== "health") throw new Error(`expected health, got ${decoded.kind}`);
+    expect(checkMouthHealth(decoded.health, expect_)).toEqual([]);
+    return checkEarsHealth(decoded.health as SidecarHealth, expect_).map(
+      (f: EarsFailure) => f.field,
+    );
+  };
+
+  it("a capture-off line: capture false and ears `off` with a null code and sttModelHash decode and pass", () => {
+    expect(earsOf(line())).toEqual([]);
+  });
+
+  it("`capture` is a boolean; another value decodes as health and fails the ears check by name", () => {
+    for (const capture of ["false", 0, null])
+      expect(earsOf(line({ capture }))).toEqual(["capture"]);
+    expect(earsOf(line({ capture: true }))).toEqual(["capture"]); // differs from bob's
+  });
+
+  it("`ears` is one strict object: a missing, extra or out-of-schema member fails it as `ears`", () => {
+    const ok = { state: "off", code: null, sttModelHash: null };
+    for (const ears of [
+      undefined,
+      "off",
+      null,
+      { state: "off", code: null },
+      { ...ok, extra: 1 },
+      { ...ok, state: "on" },
+      { ...ok, code: "VOICE_SOMETHING_ELSE" },
+      { ...ok, sttModelHash: "XYZ" },
+    ]) {
+      const raw = line({ ears });
+      if (ears === undefined) delete (raw as Record<string, unknown>).ears;
+      expect(earsOf(raw)).toEqual(["ears"]);
+    }
+  });
+
+  it("every code decodes; `error` iff a code", () => {
+    const on = (ears: Record<string, unknown>) => line({ capture: true, mode: "off", ears });
+    for (const code of EARS_CODES) {
+      expect(earsOf(on({ state: "error", code, sttModelHash: H }), ON)).toEqual([]);
+      expect(earsOf(on({ state: "listening", code, sttModelHash: H }), ON)).toEqual(["ears.code"]);
+    }
+    expect(earsOf(on({ state: "error", code: null, sttModelHash: H }), ON)).toContain("ears.code");
+  });
+
+  it("capture off: `ears.state` other than `off`, or a set sttModelHash, fails the ears check", () => {
+    expect(earsOf(line({ ears: { state: "listening", code: null, sttModelHash: null } }))).toEqual([
+      "ears.state",
+    ]);
+    expect(earsOf(line({ ears: { state: "off", code: null, sttModelHash: H } }))).toEqual([
+      "ears.sttModelHash",
+    ]);
   });
 });
 

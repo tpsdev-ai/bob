@@ -11,14 +11,17 @@ requests are not audited actions); this process cannot tell bob's commands
 from another client's, so the socket's permissions (0660, group jarvis-voice)
 are what keep other clients out.
 
-Protocol (reachy-voice/1, one JSON object per line, bob -> sidecar commands
+Protocol (reachy-voice/2, one JSON object per line, bob -> sidecar commands
 {"command": name, "args": {...}}, sidecar -> bob events {"type": ...}):
-  1. bob connects and sends `configure` {protocol, profile, wakeName, generation}.
-     Until it does, every other command is ignored.
+  1. bob connects and sends `configure` {protocol, profile, wakeName,
+     generation, capture}. Until it does, every other command is ignored.
   2. the sidecar answers with a strict health line: its own version and device
-     profile (never bob's), the wake name and generation bob pushed, its wake
-     mode ("off": no ears), trainedPhrase/modelHash (null), its mute (V1: what
-     --device-mute says; the hardware switch is not read) and ok.
+     profile (never bob's), the wake name and generation bob pushed, its mute
+     (what --device-mute says; the hardware switch is not read) and ok (the
+     mouth's status); then its ears part: capture false whatever bob asked
+     (this sidecar has no ears, so bob refuses capture-on ears and the mouth
+     continues), its wake mode ("off"), trainedPhrase/modelHash (null) and
+     ears {state "off", code null, sttModelHash null}.
   3. after that: `say` {text, playbackId} speaks one line; `state` and `health`
      answer with the current health line; another `configure` re-configures.
 
@@ -65,8 +68,8 @@ import subprocess
 import sys
 import tempfile
 
-SIDECAR_VERSION = "0.1.0"
-PROTOCOL = "reachy-voice/1"
+SIDECAR_VERSION = "0.2.0"
+PROTOCOL = "reachy-voice/2"
 PROFILE = "voice"  # the device profile: a speakerphone, no body (V1 drives only the speaker)
 MAX_LINE_BYTES = 64 * 1024
 WAKE_NAME = re.compile(r"^[a-z]+(?:[ -][a-z]+)*$")
@@ -218,12 +221,15 @@ class Session:
             "profile": PROFILE,
             "generation": self.configured["generation"],
             "wakeName": self.configured["wakeName"],
+            "muted": self.device_muted,
+            # The mouth's status: False once an artifact could not be removed.
+            "ok": not self.mouth.dirty,
+            # The ears part: none here, so capture is reported off.
+            "capture": False,
             "mode": "off",
             "trainedPhrase": None,
             "modelHash": None,
-            "muted": self.device_muted,
-            # False once an artifact could not be removed.
-            "ok": not self.mouth.dirty,
+            "ears": {"state": "off", "code": None, "sttModelHash": None},
         }
 
     def handle(self, cmd):
@@ -238,6 +244,7 @@ class Session:
             wake = args.get("wakeName")
             if (
                 args.get("protocol") == PROTOCOL
+                and isinstance(args.get("capture"), bool)
                 and isinstance(gen, int)
                 and not isinstance(gen, bool)
                 and gen >= 1

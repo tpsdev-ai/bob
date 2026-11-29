@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""driven-sidecar — a FAKE reachy-voice/1 sidecar for bob#356 V2a tests.
+"""driven-sidecar — a FAKE reachy-voice/2 sidecar for bob#356 V2a tests.
 
 It is a real process on a real UNIX socket, and it has no ears: apart from the
 health line it answers `configure` with, the test supplies every line it sends.
@@ -23,7 +23,7 @@ import sys
 import threading
 import time
 
-PROTOCOL = "reachy-voice/1"
+PROTOCOL = "reachy-voice/2"
 
 
 def main() -> int:
@@ -58,11 +58,13 @@ def main() -> int:
             "profile": current.get("profile"),
             "generation": current.get("generation"),
             "wakeName": current.get("wakeName"),
+            "muted": False,
+            "ok": True,
+            "capture": False,
             "mode": "off",
             "trainedPhrase": None,
             "modelHash": None,
-            "muted": False,
-            "ok": True,
+            "ears": {"state": "off", "code": None, "sttModelHash": None},
         }
         if extra:
             line.update(extra)

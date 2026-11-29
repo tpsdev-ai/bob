@@ -18,6 +18,7 @@ import { Value } from "typebox/value";
 import {
   assertV1SpeechOrigins,
   DEFAULT_WAKE_NAME,
+  VOICE_CAPTURE_UNSUPPORTED,
   WAKE_NAME_SCHEMA,
 } from "../capabilities/reachy/config.js";
 import { BobYamlError, lineOf, readBlock, readCapabilities } from "./bob-yaml.js";
@@ -170,8 +171,9 @@ export function capabilityConfigEnv(resolution: CapabilityResolution): Record<st
 
 // ─── bob#356: agent-level settings projected into one capability ──────────────
 
-// The keys of the agent-level `voice:` block. One today: the wake name.
-const VOICE_KEYS = ["wakeName"] as const;
+// The keys of the agent-level `voice:` block: the wake name, and capture
+// (bob#356 V2b).
+const VOICE_KEYS = ["wakeName", "capture"] as const;
 
 /** The agent's wake name: bob.yaml `voice.wakeName`, or "jarvis" (the class
  *  name) when the block or the key is absent. Bob-owned: it is the ONLY source,
@@ -201,9 +203,23 @@ export function readVoiceWakeName(yamlText: string): string {
   return name as string;
 }
 
+/** bob#356 V2b: the agent's `voice.capture`. Absent is false, and false is the
+ *  only value this release accepts: any other value throws the named
+ *  VOICE_CAPTURE_UNSUPPORTED refusal at load. Bob-owned, projected into the
+ *  `reachy` capability's config and pushed to the sidecar in `configure`. */
+export function readVoiceCapture(yamlText: string): false {
+  const block = readBlock(yamlText, "voice");
+  if (block === undefined || block.capture === undefined) return false;
+  if (block.capture !== false) {
+    throw new BobYamlError("voice", lineOf(yamlText, /^\s+capture\s*:/), VOICE_CAPTURE_UNSUPPORTED);
+  }
+  return false;
+}
+
 /** Apply the agent-level settings bob projects into a capability's config
- *  block. `reachy` receives the wake name from `voice.wakeName`; its own block
- *  may not set one (two sources of truth is how a device goes silently deaf). */
+ *  block. `reachy` receives the wake name from `voice.wakeName` and capture
+ *  from `voice.capture`; its own block may set neither (two sources of truth
+ *  is how a device goes silently deaf). */
 function projectAgentSettings(
   name: string,
   block: Record<string, unknown>,
@@ -216,7 +232,16 @@ function projectAgentSettings(
       'capability "reachy" config sets wakeName, but the wake name is bob-owned at the agent level: move it to `voice:` → `wakeName:` (bob#356).',
     );
   }
-  return { ...block, wakeName: readVoiceWakeName(yamlText) };
+  if (Object.hasOwn(block, "capture")) {
+    throw new Error(
+      'capability "reachy" config sets capture, but capture is bob-owned at the agent level: move it to `voice:` → `capture:` (bob#356).',
+    );
+  }
+  return {
+    ...block,
+    wakeName: readVoiceWakeName(yamlText),
+    capture: readVoiceCapture(yamlText),
+  };
 }
 
 /** The tools a capability registers under its configured value (bob#356): the
