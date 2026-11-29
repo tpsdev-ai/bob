@@ -149,6 +149,13 @@ interface GrantState {
   readonly handles: Map<string, HandleRecord>;
   readonly cursors: Map<string, CursorRecord>;
   readonly usage: WeakMap<AdmissionToken, TaskUsage>;
+  // The latest observation of each handle; only that observation publishes content.
+  readonly observed: Map<string, number>;
+  observations: number;
+  // Reads between admittedDispatch's entry and return; the journal closes after the last.
+  inFlight: number;
+  // One refusal drain at a time, so a queued refusal is replayed once.
+  draining: boolean;
   closed: boolean;
 }
 
@@ -205,12 +212,20 @@ export function openGoogleGrant(opts: {
     handles: new Map(),
     cursors: new Map(),
     usage: new WeakMap(),
+    observed: new Map(),
+    observations: 0,
+    inFlight: 0,
+    draining: false,
     closed: false,
   });
   return grant;
 }
 
-/** Release the journal lock and forget every handle and held content. */
+/**
+ * Forget every handle and held content, and release the journal lock once the
+ * reads in flight have settled (their result receipts, or pending records, are
+ * written before it is released).
+ */
 export function closeGoogleGrant(grant: GoogleGrant): void {
   const state = grants.get(grant);
   if (state === undefined || state.closed) return;
@@ -218,7 +233,8 @@ export function closeGoogleGrant(grant: GoogleGrant): void {
   state.held.clear();
   state.handles.clear();
   state.cursors.clear();
-  state.journal.close();
+  state.observed.clear();
+  if (state.inFlight === 0) state.journal.close();
 }
 
 /**
@@ -241,14 +257,20 @@ async function writeReceipt(state: GrantState, receipt: BrokerReceipt): Promise<
   } catch {
     return false;
   }
-  // The store is up: send what queued while it was down.
-  for (const queued of [...state.journal.refusals]) {
-    try {
-      await state.receipts.write(queued);
-    } catch {
-      break;
+  // The store is up: send what queued while it was down. One drain at a time.
+  if (state.draining) return true;
+  state.draining = true;
+  try {
+    for (const queued of [...state.journal.refusals]) {
+      try {
+        await state.receipts.write(queued);
+      } catch {
+        break;
+      }
+      state.journal.dropRefusal(queued.receiptId);
     }
-    state.journal.dropRefusal(queued.receiptId);
+  } finally {
+    state.draining = false;
   }
   return true;
 }
@@ -507,6 +529,9 @@ function processResult(
         return { ok: true, minted, items: list.length, filtered: 0, decodedBytes: 0, ...next };
       }
       case "messages.get": {
+        // The response must be the resource the handle is bound to.
+        if (record.id !== state.handles.get(op.handle)?.providerId)
+          return { ok: false, code: "MALFORMED_RESPONSE" };
         const { kept, bytes } = decodeMember(
           record,
           policy,
@@ -524,6 +549,8 @@ function processResult(
         };
       }
       case "threads.get": {
+        if (record.id !== state.handles.get(op.handle)?.providerId)
+          return { ok: false, code: "MALFORMED_RESPONSE" };
         const members = record.messages;
         if (!Array.isArray(members)) return { ok: false, code: "MALFORMED_RESPONSE" };
         // Every member counts against the budget, kept or not.
@@ -557,6 +584,8 @@ function processResult(
       }
       case "events.list":
       case "events.get": {
+        if (op.name === "events.get" && record.id !== state.handles.get(op.handle)?.providerId)
+          return { ok: false, code: "MALFORMED_RESPONSE" };
         const list = op.name === "events.list" ? (record.items ?? []) : [record];
         if (!Array.isArray(list) || list.length > maxItems)
           return { ok: false, code: "MALFORMED_RESPONSE" };
@@ -636,14 +665,20 @@ export async function admittedDispatch(
 ): Promise<BrokerResult> {
   const state = grants.get(grant);
   if (state === undefined || state.closed) return { status: "denied", code: "NO_GRANT" };
-  let outcome: BrokerResult;
+  state.inFlight += 1;
   try {
-    outcome = await dispatchAdmitted(state, admission, operation);
-  } catch {
-    outcome = { status: "denied", code: "UPSTREAM_FAILED" };
+    let outcome: BrokerResult;
+    try {
+      outcome = await dispatchAdmitted(state, admission, operation);
+    } catch {
+      outcome = { status: "denied", code: "UPSTREAM_FAILED" };
+    }
+    if (outcome.status === "denied") return await refuse(state, operation, outcome.code);
+    return outcome;
+  } finally {
+    state.inFlight -= 1;
+    if (state.closed && state.inFlight === 0) state.journal.close();
   }
-  if (outcome.status === "denied") return refuse(state, operation, outcome.code);
-  return outcome;
 }
 
 async function dispatchAdmitted(
@@ -700,37 +735,57 @@ async function dispatchAdmitted(
   let resolved: Extract<Resolution, { ok: true }> | undefined;
   let policy = first.policy;
   let limits = effectiveTaskLimits(policy);
-  for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt += 1) {
-    // Every request and retry re-validates from the policy as it is now.
+  type Prepared =
+    | {
+        ok: true;
+        policy: GooglePolicy;
+        limits: TaskLimits;
+        resolution: Extract<Resolution, { ok: true }>;
+      }
+    | { ok: false; code: BrokerDenial };
+  // The checks every request and retry passes, from the policy as it is now.
+  const prepare = (attempt: number): Prepared => {
     const now = recheck(state, admission, token);
-    if (!now.ok) return denied(now.code);
-    if (!now.policy.operations.includes(op.name)) return denied("OPERATION_NOT_GRANTED");
-    if (state.journal.pending.length > 0) return denied("RECONCILIATION_PENDING");
-    policy = now.policy;
-    limits = effectiveTaskLimits(policy);
-    const resolution = resolve(state, policy, op, token, limits, usage, cursor);
-    if (!resolution.ok) return denied(resolution.code);
-    resolved = resolution;
-    if (attempt === 1 && usage.pages + resolution.pages > limits.pages)
-      return denied("BUDGET_EXHAUSTED");
-    if (usage.requests + 1 > limits.requests) return denied("BUDGET_EXHAUSTED");
-    if (!state.journal.reserveRequest(utcDay(state.now()), policy.limits.daily))
-      return denied("DAILY_LIMIT");
-    usage.requests += 1;
-    if (attempt === 1) usage.pages += resolution.pages;
+    if (!now.ok) return now;
+    if (!now.policy.operations.includes(op.name))
+      return { ok: false, code: "OPERATION_NOT_GRANTED" };
+    if (state.journal.pending.length > 0) return { ok: false, code: "RECONCILIATION_PENDING" };
+    const nowLimits = effectiveTaskLimits(now.policy);
+    const resolution = resolve(state, now.policy, op, token, nowLimits, usage, cursor);
+    if (!resolution.ok) return resolution;
+    if (attempt === 1 && usage.pages + resolution.pages > nowLimits.pages)
+      return { ok: false, code: "BUDGET_EXHAUSTED" };
+    if (usage.requests + 1 > nowLimits.requests) return { ok: false, code: "BUDGET_EXHAUSTED" };
+    if (state.journal.daily(utcDay(state.now())).requests + 1 > now.policy.limits.daily.requests)
+      return { ok: false, code: "DAILY_LIMIT" };
+    return { ok: true, policy: now.policy, limits: nowLimits, resolution };
+  };
+  for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt += 1) {
+    let ready = prepare(attempt);
+    if (!ready.ok) return denied(ready.code);
     if (!intentWritten) {
       const intent: BrokerReceipt = { kind: "intent", receiptId, operation: op.name };
       if (!(await writeReceipt(state, intent))) return denied("RECEIPT_UNAVAILABLE");
       intentWritten = true;
-      const after = recheck(state, admission, token);
-      if (!after.ok) return denied(after.code);
+      // The intent receipt was awaited: check again, immediately before transport.
+      ready = prepare(attempt);
+      if (!ready.ok) return denied(ready.code);
     }
-    outcome = await authorizeAndDispatch(state.services, resolution.request);
+    policy = ready.policy;
+    limits = ready.limits;
+    resolved = ready.resolution;
+    // Charged only for a request that goes to transport, a retry included.
+    if (!state.journal.reserveRequest(utcDay(state.now()), policy.limits.daily))
+      return denied("DAILY_LIMIT");
+    usage.requests += 1;
+    if (attempt === 1) usage.pages += resolved.pages;
+    outcome = await authorizeAndDispatch(state.services, resolved.request);
     // Recheck after the await: a revision or epoch bump while the call was
     // pending discards its result.
     const settled = recheck(state, admission, token);
     if (!settled.ok) return denied(settled.code);
     policy = settled.policy;
+    limits = effectiveTaskLimits(policy);
     if (outcome.kind === "failed" && outcome.retryable && attempt < MAX_ATTEMPTS) continue;
     break;
   }
@@ -740,6 +795,15 @@ async function dispatchAdmitted(
   const maxItems = Number(resolved.request.query.find(([k]) => k === "maxResults")?.[1] ?? 1);
   const processed = processResult(state, policy, op, outcome.json, token, limits, usage, maxItems);
   if (!processed.ok) return denied(processed.code);
+  // This is now the latest observation of every handle it touches.
+  const observation = ++state.observations;
+  for (const [handle] of processed.minted) state.observed.set(handle, observation);
+  if (op.name === "messages.get" || op.name === "threads.get" || op.name === "events.get") {
+    state.observed.set(op.handle, observation);
+  }
+  // A message read that is now filtered keeps nothing, not even an earlier
+  // read's content, whether or not this read's receipt is then written.
+  if (op.name === "messages.get" && processed.filtered > 0) state.held.delete(op.handle);
   if (usage.items + processed.items > limits.items) return denied("BUDGET_EXHAUSTED");
   if (usage.decodedBytes + processed.decodedBytes > limits.decodedBytes)
     return denied("BUDGET_EXHAUSTED");
@@ -785,11 +849,12 @@ async function dispatchAdmitted(
   }
   const final = recheck(state, admission, token);
   if (!final.ok) return denied(final.code);
-  // A message read that is now filtered keeps nothing, not even an earlier read's content.
-  if (op.name === "messages.get" && processed.filtered > 0) state.held.delete(op.handle);
   for (const [handle, record, content] of processed.minted) {
     state.handles.set(handle, record);
-    if (content !== undefined) state.held.set(handle, content);
+    // A later observation of this handle governs its content.
+    if (content !== undefined && state.observed.get(handle) === observation) {
+      state.held.set(handle, content);
+    }
   }
   if (nextCursor !== undefined && processed.nextPageToken !== undefined) {
     state.cursors.set(nextCursor, {

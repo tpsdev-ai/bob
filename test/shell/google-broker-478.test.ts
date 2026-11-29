@@ -24,6 +24,7 @@ import {
 } from "../../src/shell/google-broker/core.js";
 import { authorizeAndDispatch } from "../../src/shell/google-broker/dispatch.js";
 import {
+  type GooglePolicy,
   googlePolicyPath,
   labelAliases,
   writeGooglePolicy,
@@ -94,6 +95,35 @@ function setup(
 }
 
 const inbox = (extra: Record<string, unknown> = {}) => listOp({ labelIds: ["INBOX"], ...extra });
+
+/**
+ * Wait, bounded, until `reached()` holds while `pending` is still running. A
+ * dispatch that settles first fails the test with its result, and the waits
+ * are timers, so the test's own timeout can still fire.
+ */
+async function until(
+  pending: Promise<unknown>,
+  reached: () => boolean,
+  what: string,
+): Promise<void> {
+  let settled: { value: unknown } | undefined;
+  pending.then(
+    (value) => {
+      settled = { value };
+    },
+    (value) => {
+      settled = { value };
+    },
+  );
+  for (let i = 0; i < 2000; i += 1) {
+    if (reached()) return;
+    if (settled !== undefined) {
+      throw new Error(`the dispatch settled before ${what}: ${JSON.stringify(settled.value)}`);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 1));
+  }
+  throw new Error(`${what} was not reached`);
+}
 
 describe("bob#478 broker — callers and origins", () => {
   it("admittedDispatch with a run, cron, mail or voice origin denies, with zero transport calls", async () => {
@@ -605,6 +635,9 @@ describe("bob#478 broker — content filter and no content to the caller", () =>
     );
     if (listed.status !== "ok") throw new Error("list failed");
     const read = await admittedDispatch(t.admission, t.grant, getOp(listed.handles[0] as string));
+    // The read succeeded and the broker holds the body, so the scans below are of a real read.
+    expect(read.status).toBe("ok");
+    expect(JSON.stringify(t.held.get(listed.handles[0] as string))).toContain("secret body");
     const out = JSON.stringify([listed, read]);
     for (const forbidden of [
       "providerMsg0001",
@@ -907,7 +940,7 @@ describe("bob#478 broker — revocation, account, calendars, expiry", () => {
       },
     });
     const pending = admittedDispatch(t.admission, t.grant, inbox());
-    while (t.google.seen.length === 0) await Promise.resolve();
+    await until(pending, () => t.google.seen.length > 0, "the transport call");
     await bumpGrantEpoch(t.grant);
     release();
     expect(await pending).toEqual({ status: "denied", code: "GRANT_STALE" });
@@ -932,7 +965,7 @@ describe("bob#478 broker — revocation, account, calendars, expiry", () => {
       },
     });
     const pending = admittedDispatch(t.admission, t.grant, inbox());
-    while (t.google.seen.length === 0) await Promise.resolve();
+    await until(pending, () => t.google.seen.length > 0, "the transport call");
     writeGooglePolicy(hostRoot, basePolicy({ revision: 2 }));
     release();
     expect(await pending).toEqual({ status: "denied", code: "GRANT_STALE" });
@@ -1027,7 +1060,7 @@ describe("bob#478 broker — revocation, account, calendars, expiry", () => {
       },
     });
     const pending = admittedDispatch(t.admission, t.grant, inbox({ q: "first" }));
-    while (t.google.seen.length === 0) await Promise.resolve();
+    await until(pending, () => t.google.seen.length > 0, "the transport call");
     // Another read finishes meanwhile, and its result receipt fails.
     expect(await admittedDispatch(t.admission, t.grant, inbox({ q: "second" }))).toEqual({
       status: "denied",
@@ -1080,6 +1113,276 @@ describe("bob#478 broker — revocation, account, calendars, expiry", () => {
       });
     }
     expect(t.google.seen).toEqual([]);
+  });
+});
+
+describe("bob#478 broker — review round 4", () => {
+  it("a queued refusal is replayed once when two reads succeed at the same time", async () => {
+    // Each write yields to the timer queue, so the two reads' drains overlap.
+    const receipts = memoryReceipts(
+      undefined,
+      () => new Promise((resolve) => setTimeout(resolve, 2)),
+    );
+    const t = setup({ receipts });
+    receipts.state.down = true;
+    t.live.origin = { kind: "run" };
+    await admittedDispatch(t.admission, t.grant, inbox());
+    receipts.state.down = false;
+    t.live.origin = dmOrigin();
+    const results = await Promise.all([
+      admittedDispatch(t.admission, t.grant, inbox()),
+      admittedDispatch(t.admission, t.grant, inbox()),
+    ]);
+    expect(results.map((r) => r.status)).toEqual(["ok", "ok"]);
+    expect(receipts.written.filter((r) => r.kind === "refusal").length).toBe(1);
+  });
+
+  it("a get whose response is not the handle's resource refuses and keeps nothing", async () => {
+    const t = setup({
+      reply: (req) => {
+        const path = req.url.pathname;
+        if (path.endsWith("/messages")) return { json: { messages: [{ id: "providerMsg0001" }] } };
+        if (path.endsWith("/threads")) return { json: { threads: [{ id: "providerThread0001" }] } };
+        if (path.endsWith("/events"))
+          return { json: { items: [{ id: "providerEvent0001", summary: "s" }] } };
+        if (path.includes("/messages/"))
+          return { json: gmailMessage("providerMsg0002", ["INBOX"]) };
+        if (path.includes("/threads/"))
+          return {
+            json: {
+              id: "providerThread0002",
+              messages: [gmailMessage("providerMsg0003", ["INBOX"])],
+            },
+          };
+        return { json: { id: "providerEvent0002", summary: "other" } };
+      },
+    });
+    const messages = await admittedDispatch(t.admission, t.grant, inbox());
+    const threads = await admittedDispatch(
+      t.admission,
+      t.grant,
+      listOp({ labelIds: ["INBOX"] }, "threads"),
+    );
+    const events = await admittedDispatch(t.admission, t.grant, eventsListOp("calendar1"));
+    if (messages.status !== "ok" || threads.status !== "ok" || events.status !== "ok") {
+      throw new Error("a list failed");
+    }
+    const malformed = { status: "denied", code: "MALFORMED_RESPONSE" };
+    expect(
+      await admittedDispatch(t.admission, t.grant, getOp(messages.handles[0] as string)),
+    ).toEqual(malformed);
+    expect(
+      await admittedDispatch(
+        t.admission,
+        t.grant,
+        getOp(threads.handles[0] as string, { format: "full" }, "threads"),
+      ),
+    ).toEqual(malformed);
+    expect(
+      await admittedDispatch(t.admission, t.grant, {
+        method: "GET",
+        path: `/calendar/v3/calendars/calendar1/events/${events.handles[0]}`,
+      }),
+    ).toEqual(malformed);
+    // The events list held its own item's content; no get added any.
+    expect([...t.held.keys()]).toEqual([events.handles[0]]);
+  });
+
+  it("a failed intent receipt charges neither the task nor the daily request budget", async () => {
+    const receipts = memoryReceipts();
+    receipts.state.failKinds.add("intent");
+    const t = setup({
+      receipts,
+      policy: {
+        limits: {
+          task: { requests: 1 },
+          daily: { requests: 1, items: 100, decodedBytes: 1_000_000 },
+        },
+      },
+    });
+    expect(await admittedDispatch(t.admission, t.grant, inbox())).toEqual({
+      status: "denied",
+      code: "RECEIPT_UNAVAILABLE",
+    });
+    receipts.state.failKinds.clear();
+    expect((await admittedDispatch(t.admission, t.grant, inbox())).status).toBe("ok");
+    expect(t.google.seen.length).toBe(1);
+  });
+
+  it("a same-revision policy rewrite while the intent receipt is written governs the request", async () => {
+    let rewrite: GooglePolicy | undefined;
+    const receipts = memoryReceipts(undefined, (r) => {
+      if (r.kind === "intent" && rewrite !== undefined) {
+        writeGooglePolicy(hostRoot, rewrite);
+        rewrite = undefined;
+      }
+    });
+    const t = setup({ receipts });
+    rewrite = basePolicy({ operations: ["threads.list"] });
+    expect(await admittedDispatch(t.admission, t.grant, inbox())).toEqual({
+      status: "denied",
+      code: "OPERATION_NOT_GRANTED",
+    });
+    expect(t.google.seen).toEqual([]);
+    writeGooglePolicy(hostRoot, basePolicy());
+    rewrite = basePolicy({ limits: { task: { items: 3 }, daily: basePolicy().limits.daily } });
+    expect((await admittedDispatch(t.admission, t.grant, inbox({ maxResults: 50 }))).status).toBe(
+      "ok",
+    );
+    expect(t.google.seen[0]?.url.searchParams.get("maxResults")).toBe("3");
+  });
+
+  it("a pending reconciliation that appears while the intent receipt is written refuses before transport", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let holdNext = true;
+    let intentWaiting = false;
+    const receipts = memoryReceipts(undefined, async (r) => {
+      if (r.kind === "intent" && holdNext) {
+        holdNext = false;
+        intentWaiting = true;
+        await gate;
+      }
+    });
+    receipts.state.failKinds.add("result");
+    const t = setup({ receipts });
+    const pending = admittedDispatch(t.admission, t.grant, inbox({ q: "first" }));
+    await until(pending, () => intentWaiting, "the first read's intent receipt");
+    expect(await admittedDispatch(t.admission, t.grant, inbox({ q: "second" }))).toEqual({
+      status: "denied",
+      code: "RECONCILIATION_PENDING",
+    });
+    release();
+    expect(await pending).toEqual({ status: "denied", code: "RECONCILIATION_PENDING" });
+    expect(t.google.seen.map((r) => r.url.searchParams.get("q"))).toEqual(["second"]);
+  });
+
+  it("a same-revision policy rewrite during the transport await narrows the item check after it", async () => {
+    const t = setup({
+      reply: () => {
+        writeGooglePolicy(
+          hostRoot,
+          basePolicy({ limits: { task: { items: 1 }, daily: basePolicy().limits.daily } }),
+        );
+        return { json: { messages: [{ id: "providerMsg0001" }, { id: "providerMsg0002" }] } };
+      },
+    });
+    expect(await admittedDispatch(t.admission, t.grant, inbox())).toEqual({
+      status: "denied",
+      code: "BUDGET_EXHAUSTED",
+    });
+  });
+
+  it("a grant closed while a read waits on its result receipt keeps that read's pending record for the next grant", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let resultWaiting = false;
+    const receipts = memoryReceipts(undefined, async (r) => {
+      if (r.kind === "result") {
+        resultWaiting = true;
+        await gate;
+        throw new Error("receipt store down");
+      }
+    });
+    const t = setup({ receipts });
+    const pending = admittedDispatch(t.admission, t.grant, inbox());
+    await until(pending, () => resultWaiting, "the result receipt");
+    closeGoogleGrant(t.grant);
+    release();
+    expect((await pending).status).toBe("denied");
+    const google = fakeGoogle(() => LIST_REPLY);
+    const reopened = openGoogleGrant({
+      hostRoot,
+      agent: AGENT,
+      services: google.services,
+      receipts: memoryReceipts().store,
+      now,
+    });
+    opened.push(reopened);
+    const fresh = admissionDouble(dmOrigin());
+    expect(await admittedDispatch(fresh.admission, reopened, inbox())).toEqual({
+      status: "denied",
+      code: "RECONCILIATION_PENDING",
+    });
+    expect(google.seen).toEqual([]);
+  });
+
+  it("a read that finds a held message now filtered removes its content even when its result receipt fails", async () => {
+    let labels = ["INBOX"];
+    const receipts = memoryReceipts();
+    const t = setup({
+      receipts,
+      reply: (req) =>
+        req.url.pathname.endsWith("/messages")
+          ? LIST_REPLY
+          : { json: gmailMessage("m1", labels, { body: "the-body" }) },
+    });
+    const listed = await admittedDispatch(t.admission, t.grant, inbox());
+    if (listed.status !== "ok") throw new Error("list failed");
+    const handle = listed.handles[0] as string;
+    expect((await admittedDispatch(t.admission, t.grant, getOp(handle))).status).toBe("ok");
+    expect(t.held.has(handle)).toBe(true);
+    labels = ["INBOX", "TRASH"];
+    receipts.state.failKinds.add("result");
+    expect(await admittedDispatch(t.admission, t.grant, getOp(handle))).toEqual({
+      status: "denied",
+      code: "RECONCILIATION_PENDING",
+    });
+    expect(t.held.has(handle)).toBe(false);
+  });
+
+  it("an older read of a handle cannot restore its content after a later read found it filtered", async () => {
+    let gets = 0;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let holdNext = false;
+    let olderWaiting = false;
+    const receipts = memoryReceipts(undefined, async (r) => {
+      if (r.kind === "result" && holdNext) {
+        holdNext = false;
+        olderWaiting = true;
+        await gate;
+      }
+    });
+    const t = setup({
+      receipts,
+      reply: (req) => {
+        if (req.url.pathname.endsWith("/messages")) return LIST_REPLY;
+        gets += 1;
+        return {
+          json: gmailMessage("m1", gets === 1 ? ["INBOX"] : ["INBOX", "TRASH"], {
+            body: "stale-body",
+          }),
+        };
+      },
+    });
+    const listed = await admittedDispatch(t.admission, t.grant, inbox());
+    if (listed.status !== "ok") throw new Error("list failed");
+    const handle = listed.handles[0] as string;
+    holdNext = true;
+    const older = admittedDispatch(t.admission, t.grant, getOp(handle));
+    await until(older, () => olderWaiting, "the older read's result receipt");
+    expect(await admittedDispatch(t.admission, t.grant, getOp(handle))).toMatchObject({
+      status: "ok",
+      counts: { filtered: 1 },
+    });
+    release();
+    expect((await older).status).toBe("ok");
+    expect(t.held.has(handle)).toBe(false);
+  });
+
+  it("a list reply whose JSON body is null refuses", async () => {
+    const t = setup({ reply: () => ({ json: null }) });
+    expect(await admittedDispatch(t.admission, t.grant, inbox())).toEqual({
+      status: "denied",
+      code: "MALFORMED_RESPONSE",
+    });
   });
 });
 

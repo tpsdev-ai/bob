@@ -105,15 +105,16 @@ export function decodeMessagePayload(
       parts.push({ filename, mimeType, size });
       return;
     }
-    if (mimeType.startsWith("multipart/")) {
+    // An attachment is metadata only, a multipart one included: its children are not read.
+    const disposition = (headerValue(part, "Content-Disposition") ?? "").trim().toLowerCase();
+    const attachment = filename !== "" || disposition.startsWith("attachment");
+    if (mimeType.startsWith("multipart/") && !attachment) {
       if (!Array.isArray(part.parts)) throw new DecodeRefusal("MALFORMED_PART");
       for (const child of part.parts) walk(child, depth + 1);
       return;
     }
     const data = typeof body.data === "string" ? body.data : "";
     if (!BASE64URL.test(data)) throw new DecodeRefusal("MALFORMED_PART");
-    const disposition = (headerValue(part, "Content-Disposition") ?? "").trim().toLowerCase();
-    const attachment = filename !== "" || disposition.startsWith("attachment");
     if (attachment || !mimeType.startsWith("text/")) {
       const declared = body.size;
       const size =

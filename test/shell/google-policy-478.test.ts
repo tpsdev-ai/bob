@@ -225,6 +225,19 @@ describe("bob#478 journal", () => {
     second.close();
   });
 
+  it("an open that cannot write its lock owner removes that lock, so a later open succeeds", () => {
+    const dir = join(hostRoot, "journal");
+    expect(() =>
+      GrantJournal.open(dir, {
+        writeLockOwner: () => {
+          throw new Error("simulated write failure");
+        },
+      }),
+    ).toThrow(/simulated write failure/);
+    expect(readdirSync(dir)).toEqual([]);
+    GrantJournal.open(dir).close();
+  });
+
   it("has a single writer: a second open refuses until the first closes", () => {
     const dir = join(hostRoot, "journal");
     const first = GrantJournal.open(dir);

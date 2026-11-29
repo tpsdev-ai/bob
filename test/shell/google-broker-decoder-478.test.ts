@@ -108,6 +108,37 @@ describe("bob#478 decoder fixtures", () => {
     }
   });
 
+  it("an attached multipart part is metadata only: its children are not read", () => {
+    const decoded = decodeMessagePayload(
+      {
+        mimeType: "multipart/mixed",
+        parts: [
+          text("outer"),
+          {
+            mimeType: "multipart/alternative",
+            filename: "forwarded.eml",
+            body: { size: 120 },
+            parts: [text("inner-secret")],
+          },
+          {
+            mimeType: "multipart/related",
+            filename: "",
+            headers: [{ name: "Content-Disposition", value: "attachment" }],
+            body: { size: 30 },
+            parts: [text("inner-two")],
+          },
+        ],
+      },
+      BUDGET,
+      HEADERS,
+    );
+    expect(decoded.text).toBe("outer");
+    expect(decoded.parts).toEqual([
+      { filename: "forwarded.eml", mimeType: "multipart/alternative", size: 120 },
+      { filename: "", mimeType: "multipart/related", size: 30 },
+    ]);
+  });
+
   it("a 64 KiB attachment yields metadata only", () => {
     const bytes = Buffer.alloc(64 * 1024, 0x42);
     const decoded = decodeMessagePayload(

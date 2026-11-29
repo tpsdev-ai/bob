@@ -85,7 +85,7 @@ export class GrantJournal {
   }
 
   /** Take the writer lock and load the state. Refuses while another writer holds it. */
-  static open(dir: string): GrantJournal {
+  static open(dir: string, io: { writeLockOwner?: (fd: number) => void } = {}): GrantJournal {
     ensurePrivateDir(dir);
     const lock = join(dir, "writer.lock");
     let fd: number;
@@ -104,10 +104,14 @@ export class GrantJournal {
       throw err;
     }
     try {
-      writeFileSync(fd, `${process.pid}\n`);
-    } finally {
+      (io.writeLockOwner ?? ((d: number) => writeFileSync(d, `${process.pid}\n`)))(fd);
+    } catch (err) {
+      // A lock this open could not initialise is removed, so a later open can proceed.
       closeSync(fd);
+      unlinkSync(lock);
+      throw err;
     }
+    closeSync(fd);
     let state: JournalState;
     try {
       state = GrantJournal.#load(join(dir, "state.json"));

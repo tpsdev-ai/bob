@@ -19,17 +19,59 @@ const DISPATCH = `${BROKER}/dispatch.ts`;
 const DECODER = `${BROKER}/decoder.ts`;
 const DISPATCH_IMPORTERS = new Set([`${BROKER}/core.ts`, `${BROKER}/setup.ts`]);
 
+// A quoted specifier, or a static template literal in import() or require().
 const SPECIFIER =
-  /(?:\b(?:import|export)\b[^;"'`]*?\bfrom\s*|\bimport\s*\(\s*|\brequire\s*\(\s*|\bimport\s+)["']([^"']+)["']/g;
+  /(?:\b(?:import|export)\b[^;"'`]*?\bfrom\s*|\bimport\s*\(\s*|\brequire\s*\(\s*|\bimport\s+)["']([^"']+)["']|\b(?:import|require)\s*\(\s*`([^`$]+)`/g;
 
 /** Every module path (repo-relative, .ts) a source imports or re-exports. */
 function importedModules(file: string, source: string): string[] {
   const out: string[] = [];
   for (const match of source.matchAll(SPECIFIER)) {
-    const spec = match[1] as string;
+    const spec = (match[1] ?? match[2]) as string;
     if (!spec.startsWith(".")) continue;
     const abs = resolve(dirname(join(ROOT, file)), spec).replace(/\.js$/, ".ts");
     out.push(relative(ROOT, abs));
+  }
+  return out;
+}
+
+/** The source with its comments removed; string and template literals are kept. */
+function withoutComments(source: string): string {
+  let out = "";
+  let quote: string | undefined;
+  let i = 0;
+  while (i < source.length) {
+    const c = source[i] as string;
+    const next = source[i + 1];
+    if (quote !== undefined) {
+      out += c;
+      if (c === "\\") {
+        out += next ?? "";
+        i += 2;
+        continue;
+      }
+      if (c === quote) quote = undefined;
+      i += 1;
+      continue;
+    }
+    if (c === '"' || c === "'" || c === "`") {
+      quote = c;
+      out += c;
+      i += 1;
+      continue;
+    }
+    if (c === "/" && next === "/") {
+      const end = source.indexOf("\n", i);
+      i = end === -1 ? source.length : end;
+      continue;
+    }
+    if (c === "/" && next === "*") {
+      const end = source.indexOf("*/", i + 2);
+      i = end === -1 ? source.length : end + 2;
+      continue;
+    }
+    out += c;
+    i += 1;
   }
   return out;
 }
@@ -45,7 +87,7 @@ function boundaryViolations(
   for (const { file, source } of files) {
     if (file === target || allowed(file)) continue;
     if (importedModules(file, source).includes(target)) out.push(`${file} imports ${target}`);
-    else if (new RegExp(`\\b${identifier}\\b`).test(source))
+    else if (new RegExp(`\\b${identifier}\\b`).test(withoutComments(source)))
       out.push(`${file} names ${identifier}`);
   }
   return out;
@@ -76,6 +118,9 @@ describe("bob#478 — the boundary scanner fires", () => {
       'const d = require("./google-broker/dispatch.js");',
       "import {\n  x,\n} from './google-broker/dispatch.js';",
       "const f = mod.authorizeAndDispatch;",
+      'const url = "https://example.test"; const f = mod.authorizeAndDispatch;',
+      'const f = mod["authorizeAndDispatch"];',
+      "const d = await import(`./google-broker/dispatch.js`);",
     ]) {
       expect(
         boundaryViolations(synthetic(source), DISPATCH, "authorizeAndDispatch", () => false),
@@ -83,15 +128,16 @@ describe("bob#478 — the boundary scanner fires", () => {
       ).not.toEqual([]);
     }
   });
-  it("passes a source that does not reach the module", () => {
-    expect(
-      boundaryViolations(
-        synthetic('import { admittedDispatch } from "./google-broker/core.js";'),
-        DISPATCH,
-        "authorizeAndDispatch",
-        () => false,
-      ),
-    ).toEqual([]);
+  it("passes a source that does not reach the module, a comment that names it included", () => {
+    for (const source of [
+      'import { admittedDispatch } from "./google-broker/core.js";',
+      'import { admittedDispatch } from "./google-broker/core.js";\n// authorizeAndDispatch is the internal step\n/* see authorizeAndDispatch */',
+    ]) {
+      expect(
+        boundaryViolations(synthetic(source), DISPATCH, "authorizeAndDispatch", () => false),
+        source,
+      ).toEqual([]);
+    }
   });
   it("reads the real tree (the broker modules are in it)", () => {
     const files = sourceTree().map((f) => f.file);

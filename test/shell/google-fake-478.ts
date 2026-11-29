@@ -70,7 +70,8 @@ export function fakeGoogle(reply: (req: SeenRequest) => FakeReply | Promise<Fake
         const body =
           r.body ??
           (async function* () {
-            yield new TextEncoder().encode(JSON.stringify(r.json ?? {}));
+            // An explicit null is sent as null; only a missing body defaults to {}.
+            yield new TextEncoder().encode(JSON.stringify(r.json === undefined ? {} : r.json));
           })();
         return { status: r.status ?? 200, body };
       },
@@ -84,13 +85,18 @@ export function fakeGoogle(reply: (req: SeenRequest) => FakeReply | Promise<Fake
 }
 
 /** A receipt store the test can take down and bring back. */
-export function memoryReceipts(identity = "bob-google-broker") {
+export function memoryReceipts(
+  identity = "bob-google-broker",
+  // Runs before each write (it may wait, or throw to fail the write).
+  hook?: (receipt: BrokerReceipt) => void | Promise<void>,
+) {
   const written: BrokerReceipt[] = [];
   const state = { down: false, failKinds: new Set<string>() };
   return {
     store: {
       identity,
       async write(receipt: BrokerReceipt) {
+        if (hook !== undefined) await hook(receipt);
         if (state.down || state.failKinds.has(receipt.kind)) throw new Error("receipt store down");
         written.push(receipt);
       },
