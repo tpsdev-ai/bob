@@ -1856,6 +1856,49 @@ describe("bob#478 broker — receipts", () => {
     expect((await admittedDispatch(fresh.admission, reopened, inbox())).status).toBe("ok");
   });
 
+  it("the broker's own pending result and queued refusal survive a reopen, and reconciliation writes exactly those receipts", async () => {
+    type Receipt = Parameters<ReturnType<typeof memoryReceipts>["store"]["write"]>[0];
+    const attempted: Receipt[] = [];
+    const first = memoryReceipts(undefined, (r) => {
+      attempted.push(r);
+    });
+    const t = setup({
+      receipts: first,
+      reply: () => ({ json: { messages: [{ id: "m1" }, { id: "m2" }], nextPageToken: "page-2" } }),
+    });
+    // A read whose result receipt fails leaves a pending result; its handles include a cursor.
+    first.state.failKinds.add("result");
+    expect(await admittedDispatch(t.admission, t.grant, inbox())).toEqual({
+      status: "denied",
+      code: "RECONCILIATION_PENDING",
+    });
+    // A denied read whose refusal cannot reach the store is queued in the journal.
+    first.state.down = true;
+    t.live.origin = { kind: "run" };
+    expect(await admittedDispatch(t.admission, t.grant, inbox())).toEqual({
+      status: "denied",
+      code: "ORIGIN_NOT_ADMITTED",
+    });
+    const result = attempted.filter((r) => r.kind === "result");
+    const refusal = attempted.filter(
+      (r) => r.kind === "refusal" && r.status === "ORIGIN_NOT_ADMITTED",
+    );
+    expect([result.length, refusal.length]).toEqual([1, 1]);
+    expect(result[0]?.handles?.some((h) => h.startsWith("c"))).toBe(true);
+    closeGoogleGrant(t.grant);
+    const second = memoryReceipts();
+    const reopened = openGoogleGrant({
+      hostRoot,
+      agent: AGENT,
+      services: fakeGoogle(() => LIST_REPLY).services,
+      receipts: second.store,
+      now,
+    });
+    opened.push(reopened);
+    expect(await reconcileReceipts(reopened)).toEqual({ remaining: 0 });
+    expect(second.written).toEqual([...result, ...refusal]);
+  });
+
   it("while the store is down, a refusal is queued (up to the cap) when its journal write succeeds, and is sent when the store returns", async () => {
     const receipts = memoryReceipts();
     const t = setup({ receipts });
