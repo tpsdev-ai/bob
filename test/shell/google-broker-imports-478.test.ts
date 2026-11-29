@@ -22,20 +22,25 @@ const DISPATCH = `${BROKER}/dispatch.ts`;
 const DECODER = `${BROKER}/decoder.ts`;
 const DISPATCH_IMPORTERS = new Set([`${BROKER}/core.ts`, `${BROKER}/setup.ts`]);
 
-// A quoted specifier, or a static template literal in import() or require().
-const SPECIFIER =
-  /(?:\b(?:import|export)\b[^;"'`]*?\bfrom\s*|\bimport\s*\(\s*|\brequire\s*\(\s*|\bimport\s+)["']([^"']+)["']|\b(?:import|require)\s*\(\s*`([^`$]+)`/g;
+// The specifiers Bun's parser reports: static imports, export-from, side-effect
+// imports, and import() or require() of a literal. Type-only imports are erased
+// and not reported. A leading `#!` line is blanked, as the parser refuses it.
+const PARSERS = {
+  ts: new Bun.Transpiler({ loader: "ts" }),
+  js: new Bun.Transpiler({ loader: "js" }),
+};
+function specifiers(file: string, source: string): string[] {
+  const parser = /\.[mc]?js$/.test(file) ? PARSERS.js : PARSERS.ts;
+  return parser.scanImports(source.replace(/^#![^\n]*/, "")).map((i) => i.path);
+}
 
-/** The module paths (repo-relative, .ts) a source names in a static specifier. */
+/** The module paths (repo-relative, .ts) a source's relative specifiers name. */
 function importedModules(file: string, source: string): string[] {
-  const out: string[] = [];
-  for (const match of source.matchAll(SPECIFIER)) {
-    const spec = (match[1] ?? match[2]) as string;
-    if (!spec.startsWith(".")) continue;
-    const abs = resolve(dirname(join(ROOT, file)), spec).replace(/\.js$/, ".ts");
-    out.push(relative(ROOT, abs));
-  }
-  return out;
+  return specifiers(file, source)
+    .filter((spec) => spec.startsWith("./") || spec.startsWith("../"))
+    .map((spec) =>
+      relative(ROOT, resolve(dirname(join(ROOT, file)), spec).replace(/\.js$/, ".ts")),
+    );
 }
 
 // An import() or require() whose argument is not one string literal or a static
@@ -61,11 +66,8 @@ function checkable(spec: string): boolean {
   const parts = spec.split("/");
   return PACKAGES.has(spec.startsWith("@") ? parts.slice(0, 2).join("/") : (parts[0] as string));
 }
-function hasUncheckableSpecifier(source: string): boolean {
-  for (const match of source.matchAll(SPECIFIER)) {
-    if (!checkable((match[1] ?? match[2]) as string)) return true;
-  }
-  return false;
+function hasUncheckableSpecifier(file: string, source: string): boolean {
+  return specifiers(file, source).some((spec) => !checkable(spec));
 }
 function hasComputedImport(source: string): boolean {
   for (const call of source.matchAll(DYNAMIC_CALL)) {
@@ -127,10 +129,10 @@ function boundaryViolations(
   for (const { file, source } of files) {
     if (file === target || allowed(file)) continue;
     const code = withoutComments(source);
-    if (importedModules(file, code).includes(target)) out.push(`${file} imports ${target}`);
+    if (importedModules(file, source).includes(target)) out.push(`${file} imports ${target}`);
     else if (hasComputedImport(code))
       out.push(`${file} has an import() or require() with a computed argument`);
-    else if (hasUncheckableSpecifier(code))
+    else if (hasUncheckableSpecifier(file, source))
       out.push(`${file} has a module specifier the scan cannot check`);
     else if (new RegExp(`\\b${identifier}\\b`).test(code)) out.push(`${file} names ${identifier}`);
   }
@@ -190,12 +192,19 @@ describe("bob#478 — the boundary scanner fires", () => {
     for (const source of [
       'import * as d from "./google-broker/dispatch.js?x";',
       'import * as d from "./google-broker/dispatch.js#x";',
+      'import { "serviceFor" as s } from "./google-broker/dispatch.js?x";',
     ]) {
       expect(
         boundaryViolations(synthetic(source), DISPATCH, "authorizeAndDispatch", () => false),
         source,
       ).toEqual(["src/shell/session.ts has a module specifier the scan cannot check"]);
     }
+  });
+  it("finds a string-named re-export of the module", () => {
+    const source = 'export * as "x" from "./google-broker/dispatch.js";';
+    expect(
+      boundaryViolations(synthetic(source), DISPATCH, "authorizeAndDispatch", () => false),
+    ).toEqual(["src/shell/session.ts imports src/shell/google-broker/dispatch.ts"]);
   });
   it("refuses a file: URL or an absolute path to the module, naming the file", () => {
     const absolute = join(ROOT, BROKER, "dispatch.js");
