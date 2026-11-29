@@ -59,9 +59,10 @@ export const PI_BUILTIN_TOOLS = [
 // an extension registers without declaring it can never be active. The setup
 // sessions' bob-owned `write_soul` has a writer row (bob#478) that no capability
 // provides, so ordinary capability and role allowlists cannot name it; the fixed
-// setup policy (SETUP_TOOL_POLICY in session.ts, read + write_soul) can. The row exists for the Google-granted
-// agent's writer rule (private-composition.ts), which exempts it in setup only;
-// the resident exclusion and the edit-evidence writer check exempt it by name.
+// setup policy (SETUP_TOOL_POLICY in session.ts, read + write_soul) can. The
+// row exists for the Google-granted agent's writer rule (private-composition.ts),
+// which exempts it in setup only; the resident exclusion and the edit-evidence
+// writer check exempt it by name.
 //
 //   read-only  reads and reports; changes nothing.
 //   writer     writes a file the model names, or runs a command the model

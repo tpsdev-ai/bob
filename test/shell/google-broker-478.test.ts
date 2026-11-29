@@ -1856,7 +1856,7 @@ describe("bob#478 broker — receipts", () => {
     expect((await admittedDispatch(fresh.admission, reopened, inbox())).status).toBe("ok");
   });
 
-  it("while the store is down, refusals are queued in the journal (up to its cap) and are sent when it returns", async () => {
+  it("while the store is down, a refusal is queued (up to the cap) when its journal write succeeds, and is sent when the store returns", async () => {
     const receipts = memoryReceipts();
     const t = setup({ receipts });
     receipts.state.down = true;
