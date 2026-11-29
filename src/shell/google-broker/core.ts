@@ -2,10 +2,12 @@
 // is the only caller-facing path to a Google read. It takes no origin from its
 // caller: the origin is the admission's bound one, it must be a `discord-dm`
 // turn of the grant's principal in the grant's DM, and the admission token must
-// be live. Every request, page and retry re-reads the policy and re-checks the
-// bound origin, the grant revision and epoch, expiry, the operation and its
-// parameters, the account, the resource and the budgets; after every await it
-// re-checks the bound origin, the live token and the grant again. The caller
+// be live. Before transport, each request and retry re-reads the policy and
+// re-checks the bound origin, the live token, the grant, expiry, the operation,
+// its parameters and the budgets, and does so again after the intent receipt.
+// After transport and before content is published it re-checks the origin, the
+// token and the grant; publication also needs the final policy's operation,
+// fields, labels and calendar. The caller
 // gets a status code, bounded counts and broker-minted handles; content stays
 // broker-held for a later stage's renderer.
 
@@ -523,6 +525,7 @@ function processResult(
   limits: TaskLimits,
   usage: TaskUsage,
   maxItems: number,
+  observation: number,
 ): ProcessOutcome {
   const record = (json ?? {}) as Record<string, unknown>;
   if (json === null || typeof json !== "object" || Array.isArray(json)) {
@@ -583,14 +586,15 @@ function processResult(
         const members = record.messages;
         if (!Array.isArray(members)) return { ok: false, code: "MALFORMED_RESPONSE" };
         // A member now filtered drops the held thread and every held copy of that
-        // member, even if this read then refuses.
+        // member, and marks it filtered at this observation, even if this read then refuses.
         for (const m of members) {
           const seen = m as { id?: unknown; labelIds?: unknown } | null;
           if (messageKeepable(seen?.labelIds, policy)) continue;
           state.held.delete(op.handle);
-          for (const [held, ids] of state.heldIds) {
-            if (typeof seen?.id === "string" && ids.includes(seen.id)) state.held.delete(held);
-          }
+          const id = seen?.id;
+          if (typeof id !== "string") continue;
+          if ((state.filteredAt.get(id) ?? 0) < observation) state.filteredAt.set(id, observation);
+          for (const [held, ids] of state.heldIds) if (ids.includes(id)) state.held.delete(held);
         }
         // Every member counts against the budget, kept or not.
         if (usage.items + members.length > limits.items)
@@ -857,14 +861,25 @@ async function dispatchAdmitted(
     calendarForAlias(policy, op.calendar)?.id !== resolved.calendarId
   )
     return denied("GRANT_STALE");
-  const processed = processResult(state, policy, op, outcome.json, token, limits, usage, maxItems);
-  if (!processed.ok) return denied(processed.code);
-  // Record this observation on each handle it touches, unless a read that began later already did.
-  for (const [handle] of processed.minted) {
-    if (newer(state.observed.get(handle))) state.observed.set(handle, observation);
-  }
+  // A get observes its handle even when its response then refuses.
   if (op.name === "messages.get" || op.name === "threads.get" || op.name === "events.get") {
     if (newer(state.observed.get(op.handle))) state.observed.set(op.handle, observation);
+  }
+  const processed = processResult(
+    state,
+    policy,
+    op,
+    outcome.json,
+    token,
+    limits,
+    usage,
+    maxItems,
+    observation,
+  );
+  if (!processed.ok) return denied(processed.code);
+  // Record this observation on each handle it mints, unless a read that began later already did.
+  for (const [handle] of processed.minted) {
+    if (newer(state.observed.get(handle))) state.observed.set(handle, observation);
   }
   // A message or thread read that finds a message filtered keeps no earlier
   // held content for that handle, whether or not this read's receipt is then written.

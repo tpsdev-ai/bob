@@ -1670,6 +1670,80 @@ describe("bob#478 broker — review round 6", () => {
     }
   });
 
+  it("an older read held in transport publishes nothing after a newer thread read found the message filtered and then refused", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let gets = 0;
+    const t = setup({
+      reply: async (req) => {
+        const path = req.url.pathname;
+        if (path.endsWith("/messages")) return { json: { messages: [{ id: "providerMsg0001" }] } };
+        if (path.endsWith("/threads")) return { json: { threads: [{ id: "providerThread0001" }] } };
+        if (path.includes("/threads/")) {
+          const filtered = gmailMessage("providerMsg0001", ["INBOX", "TRASH"], {
+            body: "the-body",
+          });
+          return { json: { id: "providerThread0001", messages: [filtered, null] } };
+        }
+        gets += 1;
+        await gate;
+        return { json: gmailMessage("providerMsg0001", ["INBOX"], { body: "the-body" }) };
+      },
+    });
+    const listed = await admittedDispatch(t.admission, t.grant, inbox());
+    const threads = await admittedDispatch(
+      t.admission,
+      t.grant,
+      listOp({ labelIds: ["INBOX"] }, "threads"),
+    );
+    if (listed.status !== "ok" || threads.status !== "ok") throw new Error("a list failed");
+    const message = listed.handles[0] as string;
+    const pending = admittedDispatch(t.admission, t.grant, getOp(message));
+    await until(pending, () => gets === 1, "the older read's transport call");
+    const read = getOp(threads.handles[0] as string, { format: "full" }, "threads");
+    expect(await admittedDispatch(t.admission, t.grant, read)).toEqual({
+      status: "denied",
+      code: "MALFORMED_RESPONSE",
+    });
+    release();
+    expect((await pending).status).toBe("ok");
+    expect(t.held.has(message)).toBe(false);
+  });
+
+  it("an older read held in transport publishes nothing after a newer read of the same handle got a malformed response", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let gets = 0;
+    const t = setup({
+      reply: async (req) => {
+        if (req.url.pathname.endsWith("/messages"))
+          return { json: { messages: [{ id: "providerMsg0001" }] } };
+        gets += 1;
+        if (gets === 1) {
+          await gate;
+          return { json: gmailMessage("providerMsg0001", ["INBOX"], { body: "the-body" }) };
+        }
+        return { json: gmailMessage("providerMsg0002", ["INBOX"], { body: "other-body" }) };
+      },
+    });
+    const listed = await admittedDispatch(t.admission, t.grant, inbox());
+    if (listed.status !== "ok") throw new Error("list failed");
+    const message = listed.handles[0] as string;
+    const pending = admittedDispatch(t.admission, t.grant, getOp(message));
+    await until(pending, () => gets === 1, "the older read's transport call");
+    expect(await admittedDispatch(t.admission, t.grant, getOp(message))).toEqual({
+      status: "denied",
+      code: "MALFORMED_RESPONSE",
+    });
+    release();
+    expect((await pending).status).toBe("ok");
+    expect(t.held.has(message)).toBe(false);
+  });
+
   it("a grant whose journal holds a receipt of the wrong shape or ID format refuses to open, and no receipt is written", async () => {
     writeGooglePolicy(hostRoot, basePolicy());
     const dir = join(hostRoot, "google", AGENT, "journal");
@@ -1899,7 +1973,7 @@ describe("bob#478 broker — receipts", () => {
     expect(second.written).toEqual([...result, ...refusal]);
   });
 
-  it("while the store is down, a refusal is queued (up to the cap) when its journal write succeeds, and is sent when the store returns", async () => {
+  it("while the store is down, a refusal is queued (up to the cap) when its journal write succeeds, and is sent on a later successful receipt write", async () => {
     const receipts = memoryReceipts();
     const t = setup({ receipts });
     receipts.state.down = true;
