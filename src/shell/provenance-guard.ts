@@ -66,6 +66,35 @@ function assertReason(reason: unknown): asserts reason is PrivateReason {
 }
 
 /**
+ * One session's promotion audit, registered on a tag the caller may share
+ * across several live sessions.
+ */
+export interface PromotionAudit {
+  /** How a failed promotion names this session. */
+  readonly label: string;
+  /** Throws when this session cannot hold private content. */
+  audit(): void;
+  /** Attempts to dispose this session after `audit` throws. */
+  dispose(): void;
+  /** Reports one failed promotion and ends the process; a test injects it. */
+  fail(message: string): void;
+}
+
+function describeFailure(error: unknown): string {
+  try {
+    return error instanceof Error
+      ? error.message
+      : error === undefined
+        ? "the failure arrived with no error value (rejected with undefined)"
+        : error === null
+          ? "the failure arrived with no error value (rejected with null)"
+          : String(error);
+  } catch {
+    return "the failure arrived with a value that cannot be described";
+  }
+}
+
+/**
  * One session's provenance tag, held by the trusted code that creates the
  * session; the guard reads it on every request. It can be promoted to private
  * but cannot be cleared.
@@ -73,6 +102,22 @@ function assertReason(reason: unknown): asserts reason is PrivateReason {
 export class ProvenanceTag {
   #private = false;
   #reason: PrivateReason | undefined;
+  #onPrivate: PromotionAudit[] = [];
+
+  /**
+   * Audit this session synchronously when the tag is first promoted to private,
+   * after the flip. Every registered audit runs even when an earlier one throws;
+   * disposal is attempted for each failing session, and the promotion then
+   * reports one error naming every failure. In production that report ends the process before the
+   * promoter hands over the private value; a test injects `fail` and sees the
+   * error thrown instead. Returns an unsubscribe.
+   */
+  onPrivate(audit: PromotionAudit): () => void {
+    this.#onPrivate.push(audit);
+    return () => {
+      this.#onPrivate = this.#onPrivate.filter((a) => a !== audit);
+    };
+  }
 
   write(state: "private", reason: PrivateReason): void;
   write(state: "untagged"): void;
@@ -88,6 +133,43 @@ export class ProvenanceTag {
     if (this.#private) return;
     this.#private = true;
     this.#reason = reason;
+    this.#auditEverySession();
+  }
+
+  // A shared tag's promotion audits EVERY registered session before it reports
+  // anything: one failing audit must not leave a later session unaudited; the
+  // promotion attempts disposal of every failing session, including later ones.
+  // Failures are collected, and the promotion then reports one error naming
+  // each failed session.
+  #auditEverySession(): void {
+    const registered = [...this.#onPrivate];
+    const failed: Array<{ audit: PromotionAudit; error: unknown }> = [];
+    for (const audit of registered) {
+      try {
+        audit.audit();
+      } catch (error) {
+        failed.push({ audit, error });
+      }
+    }
+    for (const { audit } of failed) {
+      try {
+        audit.dispose();
+      } catch {
+        // The audit failure is the error that matters; a dispose failure here
+        // must not replace it.
+      }
+    }
+    if (failed.length === 0) return;
+    const message = [
+      `bob: ${failed.length} session${failed.length === 1 ? "" : "s"} cannot hold private content; disposing each and ending the process before another turn can run.`,
+      ...failed.map(({ audit, error }) => `  ${audit.label}: ${describeFailure(error)}`),
+    ].join("\n");
+    try {
+      failed[0].audit.fail(message);
+    } catch {
+      // The promotion failure is the error that matters.
+    }
+    throw new Error(message);
   }
 
   /** A received `{class: "private", value}` envelope makes this session private. */
