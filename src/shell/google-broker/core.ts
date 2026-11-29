@@ -861,7 +861,7 @@ async function dispatchAdmitted(
     calendarForAlias(policy, op.calendar)?.id !== resolved.calendarId
   )
     return denied("GRANT_STALE");
-  // A get observes its handle even when its response then refuses.
+  // A get observes its handle before its response is processed.
   if (op.name === "messages.get" || op.name === "threads.get" || op.name === "events.get") {
     if (newer(state.observed.get(op.handle))) state.observed.set(op.handle, observation);
   }
