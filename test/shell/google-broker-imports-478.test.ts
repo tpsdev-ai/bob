@@ -1,16 +1,18 @@
-// bob#478 stage 1: the broker's import boundaries, read from the source files
-// under src/ (tests import these modules on purpose):
+// bob#478 stage 1: a test-time source scan of src/, a review guard and not a
+// runtime boundary (tests import these modules on purpose). It resolves each
+// static specifier with Bun's resolver, refuses an import() or require() whose
+// argument is not a string literal, and flags:
 //
-//   - `authorizeAndDispatch` (google-broker/dispatch.ts) may be imported only by
-//     the broker core (google-broker/core.ts) and the setup-only module
-//     (google-broker/setup.ts, stage 2);
-//   - the MIME decoder (google-broker/decoder.ts) may be imported only inside
-//     src/shell/google-broker/.
+//   - a source file other than the broker core (google-broker/core.ts) and the
+//     setup-only module (google-broker/setup.ts, stage 2) that imports
+//     `authorizeAndDispatch` (google-broker/dispatch.ts);
+//   - a source file outside src/shell/google-broker/ that imports the MIME
+//     decoder (google-broker/decoder.ts).
 // The scanner is checked on synthetic sources first, so a boundary that cannot
 // fire does not pass as one that holds.
 
 import { describe, expect, it } from "bun:test";
-import { readdirSync, readFileSync } from "node:fs";
+import { readdirSync, readFileSync, realpathSync } from "node:fs";
 import { builtinModules } from "node:module";
 import { dirname, join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -22,34 +24,52 @@ const DISPATCH = `${BROKER}/dispatch.ts`;
 const DECODER = `${BROKER}/decoder.ts`;
 const DISPATCH_IMPORTERS = new Set([`${BROKER}/core.ts`, `${BROKER}/setup.ts`]);
 
-// The specifiers Bun's parser reports: static imports, export-from, side-effect
-// imports, and import() or require() of a literal. Type-only imports are erased
-// and not reported. A leading `#!` line is blanked, as the parser refuses it.
+// The scan reads each file through Bun's transpiler: a real lexer removes
+// comments, regex literals are kept, and literal string concatenations are
+// folded. A leading `#!` line is blanked, as the parser refuses it.
 const PARSERS = {
   ts: new Bun.Transpiler({ loader: "ts" }),
   js: new Bun.Transpiler({ loader: "js" }),
 };
-function specifiers(file: string, source: string): string[] {
-  const parser = /\.[mc]?js$/.test(file) ? PARSERS.js : PARSERS.ts;
-  return parser.scanImports(source.replace(/^#![^\n]*/, "")).map((i) => i.path);
+const parserFor = (file: string) => (/\.[mc]?js$/.test(file) ? PARSERS.js : PARSERS.ts);
+const withoutShebang = (source: string) => source.replace(/^#![^\n]*/, "");
+function transpiled(file: string, source: string): string {
+  return parserFor(file).transformSync(withoutShebang(source));
 }
 
-/** The module paths (repo-relative, .ts) a source's relative specifiers name. */
+// The specifiers Bun's parser reports in the source and in its transpiled form:
+// static imports, export-from, side-effect imports, and import() or require()
+// of a literal. Type-only imports are erased and not reported.
+function specifiers(file: string, source: string): string[] {
+  return [withoutShebang(source), transpiled(file, source)].flatMap((text) =>
+    parserFor(file)
+      .scanImports(text)
+      .map((i) => i.path),
+  );
+}
+
+// A relative specifier is resolved by Bun's resolver from the importing file's
+// directory and compared as a canonical path.
+const ROOT_REAL = realpathSync(ROOT);
+const isRelative = (spec: string) => spec.startsWith("./") || spec.startsWith("../");
+function resolved(file: string, spec: string): string | undefined {
+  try {
+    return relative(ROOT_REAL, realpathSync(Bun.resolveSync(spec, dirname(join(ROOT, file)))));
+  } catch {
+    return undefined;
+  }
+}
+
+/** The modules (repo-relative) a source's relative specifiers resolve to. */
 function importedModules(file: string, source: string): string[] {
   return specifiers(file, source)
-    .filter((spec) => spec.startsWith("./") || spec.startsWith("../"))
-    .map((spec) =>
-      relative(ROOT, resolve(dirname(join(ROOT, file)), spec).replace(/\.js$/, ".ts")),
-    );
+    .filter(isRelative)
+    .flatMap((spec) => resolved(file, spec) ?? []);
 }
 
-// An import() or require() whose argument is not one string literal or a static
-// template literal is refused: its target cannot be read from the source.
-const DYNAMIC_CALL = /\b(?:import|require)\s*\(/g;
-const LITERAL_ARGUMENT = /\s*(?:"[^"\n]*"|'[^'\n]*'|`[^`$]*`)\s*[,)]/y;
-// The only specifiers the scan accepts: a relative path, a node builtin, or a
-// package in package.json's dependencies, none with `?`, `#` or `\`. Any other
-// (`file:`, an absolute path, a URL) is refused.
+// The only specifiers the scan accepts: a relative path that resolves, a node
+// builtin, or a package in package.json's dependencies, none with `?`, `#` or
+// `\`. Any other (`file:`, an absolute path, a URL) is refused.
 const PACKAGES = new Set(
   Object.keys(
     (
@@ -59,63 +79,27 @@ const PACKAGES = new Set(
     ).dependencies,
   ),
 );
-function checkable(spec: string): boolean {
+function checkable(file: string, spec: string): boolean {
   if (/[?#\\]/.test(spec)) return false;
-  if (spec.startsWith("./") || spec.startsWith("../")) return true;
+  if (isRelative(spec)) return resolved(file, spec) !== undefined;
   if (builtinModules.includes(spec.replace(/^node:/, ""))) return true;
   const parts = spec.split("/");
   return PACKAGES.has(spec.startsWith("@") ? parts.slice(0, 2).join("/") : (parts[0] as string));
 }
 function hasUncheckableSpecifier(file: string, source: string): boolean {
-  return specifiers(file, source).some((spec) => !checkable(spec));
-}
-function hasComputedImport(source: string): boolean {
-  for (const call of source.matchAll(DYNAMIC_CALL)) {
-    LITERAL_ARGUMENT.lastIndex = (call.index ?? 0) + call[0].length;
-    if (!LITERAL_ARGUMENT.test(source)) return true;
-  }
-  return false;
+  return specifiers(file, source).some((spec) => !checkable(file, spec));
 }
 
-/** The source with its comments removed; string and template literals are kept. */
-function withoutComments(source: string): string {
-  let out = "";
-  let quote: string | undefined;
-  let i = 0;
-  while (i < source.length) {
-    const c = source[i] as string;
-    const next = source[i + 1];
-    if (quote !== undefined) {
-      out += c;
-      if (c === "\\") {
-        out += next ?? "";
-        i += 2;
-        continue;
-      }
-      if (c === quote) quote = undefined;
-      i += 1;
-      continue;
-    }
-    if (c === '"' || c === "'" || c === "`") {
-      quote = c;
-      out += c;
-      i += 1;
-      continue;
-    }
-    if (c === "/" && next === "/") {
-      const end = source.indexOf("\n", i);
-      i = end === -1 ? source.length : end;
-      continue;
-    }
-    if (c === "/" && next === "*") {
-      const end = source.indexOf("*/", i + 2);
-      i = end === -1 ? source.length : end + 2;
-      continue;
-    }
-    out += c;
-    i += 1;
+// In the transpiled source, an import() or require() whose argument is not one
+// string literal is refused: its target cannot be read from the source.
+const DYNAMIC_CALL = /\b(?:import|require)\s*\(/g;
+const LITERAL_ARGUMENT = /\s*(?:"[^"\n]*"|'[^'\n]*')\s*[,)]/y;
+function hasComputedImport(code: string): boolean {
+  for (const call of code.matchAll(DYNAMIC_CALL)) {
+    LITERAL_ARGUMENT.lastIndex = (call.index ?? 0) + call[0].length;
+    if (!LITERAL_ARGUMENT.test(code)) return true;
   }
-  return out;
+  return false;
 }
 
 /** The source files that import `target` (or name `identifier`) outside `allowed`. */
@@ -128,12 +112,12 @@ function boundaryViolations(
   const out: string[] = [];
   for (const { file, source } of files) {
     if (file === target || allowed(file)) continue;
-    const code = withoutComments(source);
-    if (importedModules(file, source).includes(target)) out.push(`${file} imports ${target}`);
+    const code = transpiled(file, source);
+    if (hasUncheckableSpecifier(file, source))
+      out.push(`${file} has a module specifier the scan cannot check`);
+    else if (importedModules(file, source).includes(target)) out.push(`${file} imports ${target}`);
     else if (hasComputedImport(code))
       out.push(`${file} has an import() or require() with a computed argument`);
-    else if (hasUncheckableSpecifier(file, source))
-      out.push(`${file} has a module specifier the scan cannot check`);
     else if (new RegExp(`\\b${identifier}\\b`).test(code)) out.push(`${file} names ${identifier}`);
   }
   return out;
@@ -175,12 +159,13 @@ describe("bob#478 — the boundary scanner fires", () => {
       ).not.toEqual([]);
     }
   });
-  it("refuses an import() or require() whose argument is computed, naming the file", () => {
+  it("refuses an import() or require() whose argument is not a string literal, naming the file", () => {
     for (const source of [
-      'const d = await import("./google-broker/" + "dispatch.js");',
-      'const d = require("./google-broker/" + "dispatch.js");',
+      'const d = await import("./google-broker/" + name);',
+      'const d = require("./google-broker/" + name);',
       `const d = await import(\`./google-broker/\${name}\`);`,
       `const d = require(\`./google-broker/\${name}\`);`,
+      'const re = /[//]/; const d = require("./google-broker/" + name);',
     ]) {
       expect(
         boundaryViolations(synthetic(source), DISPATCH, "authorizeAndDispatch", () => false),
@@ -193,11 +178,24 @@ describe("bob#478 — the boundary scanner fires", () => {
       'import * as d from "./google-broker/dispatch.js?x";',
       'import * as d from "./google-broker/dispatch.js#x";',
       'import { "serviceFor" as s } from "./google-broker/dispatch.js?x";',
+      'import * as y from "yaml/util?x";',
     ]) {
       expect(
         boundaryViolations(synthetic(source), DISPATCH, "authorizeAndDispatch", () => false),
         source,
       ).toEqual(["src/shell/session.ts has a module specifier the scan cannot check"]);
+    }
+  });
+  it("resolves each specifier: an extensionless one and a folded literal concatenation are found", () => {
+    for (const source of [
+      'const d = require("./google-broker/dispatch");',
+      'import * as d from "./google-broker/dispatch";',
+      'const re = /[//]/; const d = require("./google-broker/" + "dispatch.js");',
+    ]) {
+      expect(
+        boundaryViolations(synthetic(source), DISPATCH, "authorizeAndDispatch", () => false),
+        source,
+      ).toEqual(["src/shell/session.ts imports src/shell/google-broker/dispatch.ts"]);
     }
   });
   it("finds a string-named re-export of the module", () => {
@@ -206,11 +204,12 @@ describe("bob#478 — the boundary scanner fires", () => {
       boundaryViolations(synthetic(source), DISPATCH, "authorizeAndDispatch", () => false),
     ).toEqual(["src/shell/session.ts imports src/shell/google-broker/dispatch.ts"]);
   });
-  it("refuses a file: URL or an absolute path to the module, naming the file", () => {
+  it("refuses a file: URL, an absolute path, or a relative path that does not resolve, naming the file", () => {
     const absolute = join(ROOT, BROKER, "dispatch.js");
     for (const source of [
       `import * as d from "${pathToFileURL(absolute).href}";`,
       `import * as d from "${absolute}";`,
+      'import * as d from "./google-broker/not-a-module.js";',
     ]) {
       expect(
         boundaryViolations(synthetic(source), DISPATCH, "authorizeAndDispatch", () => false),
@@ -241,7 +240,7 @@ describe("bob#478 — the boundary scanner fires", () => {
 });
 
 describe("bob#478 — import boundaries", () => {
-  it("importing authorizeAndDispatch from a source file under src/ other than the broker core and the setup-only module fails", () => {
+  it("the scan of src/ finds no importer of authorizeAndDispatch but the broker core and the setup-only module", () => {
     expect(
       boundaryViolations(sourceTree(), DISPATCH, "authorizeAndDispatch", (f) =>
         DISPATCH_IMPORTERS.has(f),
@@ -249,7 +248,7 @@ describe("bob#478 — import boundaries", () => {
     ).toEqual([]);
   });
 
-  it("importing the decoder from a source file under src/ outside the broker fails", () => {
+  it("the scan of src/ finds no importer of the decoder outside the broker", () => {
     expect(boundaryViolations(sourceTree(), DECODER, "decodeMessagePayload", inBroker)).toEqual([]);
   });
 

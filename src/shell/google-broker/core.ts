@@ -1,5 +1,5 @@
 // bob#478: the read broker's core. `admittedDispatch(admission, grant, operation)`
-// is the only caller-facing path to a Google read. It takes no origin from its
+// is the caller-facing path to a Google read. It takes no origin from its
 // caller: the origin is the admission's bound one, it must be a `discord-dm`
 // turn of the grant's principal in the grant's DM, and the admission token must
 // be live. Before transport, each request and retry re-reads the policy and
@@ -709,7 +709,7 @@ async function refuse(
 }
 
 /**
- * The only caller-facing path to a Google read. Returns a status code, bounded
+ * The caller-facing path to a Google read. Returns a status code, bounded
  * counts and broker-minted handles; never content, provider IDs or a page token.
  */
 export async function admittedDispatch(
