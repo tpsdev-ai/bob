@@ -249,6 +249,7 @@ async function scriptedOnTag(
   tools: string[],
   log: (m: string) => void = () => {},
   disposeError?: Error,
+  onExit?: () => void,
 ) {
   const { config } = resolveRunConfig({ name: AGENT, agentsRoot });
   const exits: number[] = [];
@@ -264,7 +265,13 @@ async function scriptedOnTag(
     config: { ...config, extensionSources: [], capabilityBySource: {}, resident: false },
     policy: { tools: [...tools], excludeTools: [], resident: false, allowResidentShell: false },
     buildSession: (async () => ({ session: built })) as never,
-    deps: { log, exit: (code) => exits.push(code) },
+    deps: {
+      log,
+      exit: (code) => {
+        onExit?.();
+        exits.push(code);
+      },
+    },
     provenance: tag,
   });
   const cwd = join(agentsRoot, AGENT, "work");
@@ -375,8 +382,12 @@ describe("F2 — the private tool-set rule and the live tag", () => {
   it("F2d: a shared tag's promotion audits every session on it and disposes each failure", async () => {
     agent("ollama", "http://127.0.0.1:11434/v1");
     const tag = new ProvenanceTag();
-    const first = await scriptedOnTag(tag, [STORE_WRITER]);
-    const second = await scriptedOnTag(tag, ["mail_send"]);
+    const disposalsAtExit: number[] = [];
+    let first!: Awaited<ReturnType<typeof scriptedOnTag>>;
+    let second!: Awaited<ReturnType<typeof scriptedOnTag>>;
+    const atExit = () => disposalsAtExit.push(first.disposals() + second.disposals());
+    first = await scriptedOnTag(tag, [STORE_WRITER], () => {}, undefined, atExit);
+    second = await scriptedOnTag(tag, ["mail_send"], () => {}, undefined, atExit);
     let message = "no failure";
     try {
       tag.write("private", "google-read");
@@ -389,12 +400,14 @@ describe("F2 — the private tool-set rule and the live tag", () => {
       namesFirst: message.includes(STORE_WRITER),
       namesSecond: message.includes("mail_send"),
       exits: first.exits.concat(second.exits),
+      disposalsAtExit,
     }).toEqual({
       firstDisposed: 1,
       secondDisposed: 1,
       namesFirst: true,
       namesSecond: true,
       exits: [1],
+      disposalsAtExit: [2],
     });
   });
 
