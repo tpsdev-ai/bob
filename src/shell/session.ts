@@ -2033,17 +2033,20 @@ export function createBobRuntimeFactory(input: BobFactoryInput): CreateAgentSess
       throw err;
     }
 
-    // bob#478: a promotion audits the tool set before the promoter goes on, so a
-    // session that cannot hold private content is disposed and the promoting
-    // write throws before the private value is handed over.
-    const unsubscribe = tag.onPrivate(() =>
-      auditOrExit(
-        privateToolAudit,
-        { dispose: disposeSession },
-        deps,
-        "a session promoted to private holds a tool outside its allow-list",
-      ),
-    );
+    // bob#478: a promotion audits every session on the tag before the promoter
+    // goes on, so each session that cannot hold private content is disposed and
+    // the promotion then reports one error naming every failure and ends the
+    // process before the private value is handed over.
+    const unsubscribe = tag.onPrivate({
+      label: `the session ${sessionManager.getSessionId()}`,
+      audit: privateToolAudit,
+      dispose: disposeSession,
+      fail: (message) => {
+        const log = deps?.log ?? ((m: string) => console.error(m));
+        log(message);
+        (deps?.exit ?? ((code: number) => process.exit(code)))(1);
+      },
+    });
     // A caller holds one tag across `/new`, `/resume` and `/fork`; each
     // session's listener must go when that session is disposed, or a later
     // promotion would audit a session that is already gone.

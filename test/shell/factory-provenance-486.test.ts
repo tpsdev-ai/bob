@@ -7,11 +7,12 @@
 // F3: a tag shared across `/new`, `/resume` and `/fork` keeps a disposed
 // session's promotion listener.
 //
-// Each defect case has a control that exercises the same protection through the
-// set-point option, so a failure is the defect and not a broken harness.
+// Cases whose protection the set-point option also reaches carry that control
+// beside them (F1a, F1b, F2a); the others pin the promotion, iteration,
+// disposal and real-session paths.
 
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -34,6 +35,7 @@ import { AGENT, basePolicy } from "./google-fake-478.js";
 let root: string;
 let agentsRoot: string;
 let hostRoot: string;
+const transientDirs: string[] = [];
 
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), "bob-486-factory-"));
@@ -42,6 +44,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  for (const dir of transientDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
   rmSync(root, { recursive: true, force: true });
 });
 
@@ -238,6 +241,72 @@ const STORE_WRITER = "flair_write";
 const privateRefusal = (reason: string) =>
   new RegExp(`refusing a private \\(${reason}\\) session: ${STORE_WRITER} writes to a store`);
 
+/** A scripted session on a shared tag, its dispose counted. */
+async function scriptedOnTag(tag: ProvenanceTag, tools: string[]) {
+  const { config } = resolveRunConfig({ name: AGENT, agentsRoot });
+  const exits: number[] = [];
+  const built = scripted([...tools]);
+  let disposals = 0;
+  const dispose = built.dispose;
+  built.dispose = () => {
+    disposals += 1;
+    dispose();
+  };
+  const factory = createBobRuntimeFactory({
+    config: { ...config, extensionSources: [], capabilityBySource: {}, resident: false },
+    policy: { tools: [...tools], excludeTools: [], resident: false, allowResidentShell: false },
+    buildSession: (async () => ({ session: built })) as never,
+    deps: { log: () => {}, exit: (code) => exits.push(code) },
+    provenance: tag,
+  });
+  const cwd = join(agentsRoot, AGENT, "work");
+  await factory({
+    cwd,
+    agentDir: config.piAgentDir,
+    sessionManager: SessionManager.inMemory(cwd) as never,
+  });
+  return { exits, disposals: () => disposals };
+}
+
+/** A real pi session through bob's ONE factory, its dispose counted. The one
+ *  extension is written by the test and registers `tool` as a capability. */
+async function realSessionOnTag(tag: ProvenanceTag, tool: string) {
+  const extDir = mkdtempSync(join(tmpdir(), "bob-486-real-"));
+  transientDirs.push(extDir);
+  const extPath = join(extDir, "capability.js");
+  writeFileSync(
+    extPath,
+    `export default function (pi) {\n  pi.registerTool({\n    name: "${tool}",\n    label: "${tool}",\n    description: "A test capability tool.",\n    parameters: { type: "object", properties: {} },\n    async execute() {\n      return { content: [{ type: "text", text: "ok" }], details: {} };\n    },\n  });\n}\n`,
+  );
+  const { config } = resolveRunConfig({ name: AGENT, agentsRoot });
+  const exits: number[] = [];
+  const factory = createBobRuntimeFactory({
+    config: {
+      ...config,
+      extensionSources: [extPath],
+      capabilityBySource: { [extPath]: "probe" },
+      resident: false,
+    },
+    policy: { tools: ["read", tool], excludeTools: [], resident: false, allowResidentShell: false },
+    deps: { log: () => {}, exit: (code) => exits.push(code) },
+    provenance: tag,
+  });
+  const cwd = join(agentsRoot, AGENT, "work");
+  const result = await factory({
+    cwd,
+    agentDir: config.piAgentDir,
+    sessionManager: SessionManager.inMemory(cwd) as never,
+  });
+  const session = result.session as unknown as { dispose(): void };
+  let disposals = 0;
+  const dispose = session.dispose.bind(session);
+  session.dispose = () => {
+    disposals += 1;
+    dispose();
+  };
+  return { session, exits, disposals: () => disposals };
+}
+
 describe("F2 — the private tool-set rule and the live tag", () => {
   it("F2a control: a granted agent's privateSession google-read holding flair_write refuses", async () => {
     const f = grantedFactory([STORE_WRITER], { privateSession: "google-read" });
@@ -294,6 +363,32 @@ describe("F2 — the private tool-set rule and the live tag", () => {
     }
     expect({ threw, exits: f.exits }).toEqual({ threw: true, exits: [1] });
   });
+
+  it("F2d: a shared tag's promotion audits every session on it and disposes each failure", async () => {
+    agent("ollama", "http://127.0.0.1:11434/v1");
+    const tag = new ProvenanceTag();
+    const first = await scriptedOnTag(tag, [STORE_WRITER]);
+    const second = await scriptedOnTag(tag, ["mail_send"]);
+    let message = "no failure";
+    try {
+      tag.write("private", "google-read");
+    } catch (err) {
+      message = (err as Error).message;
+    }
+    expect({
+      firstDisposed: first.disposals(),
+      secondDisposed: second.disposals(),
+      namesFirst: message.includes(STORE_WRITER),
+      namesSecond: message.includes("mail_send"),
+      exits: first.exits.concat(second.exits),
+    }).toEqual({
+      firstDisposed: 1,
+      secondDisposed: 1,
+      namesFirst: true,
+      namesSecond: true,
+      exits: [1],
+    });
+  });
 });
 
 describe("F3 — a disposed session's promotion listener", () => {
@@ -309,5 +404,55 @@ describe("F3 — a disposed session's promotion listener", () => {
       threw = true;
     }
     expect({ threw, exits: f.exits }).toEqual({ threw: false, exits: [] });
+  });
+
+  it("F3b: a disposed real session's listener is gone; the survivor's audit still runs", async () => {
+    agent("ollama", "http://127.0.0.1:11434/v1");
+    const tag = new ProvenanceTag();
+    const first = await realSessionOnTag(tag, STORE_WRITER);
+    const second = await realSessionOnTag(tag, "mail_send");
+    first.session.dispose();
+    let message = "no failure";
+    try {
+      tag.write("private", "google-read");
+    } catch (err) {
+      message = (err as Error).message;
+    }
+    expect({
+      namesFirst: message.includes(STORE_WRITER),
+      namesSecond: message.includes("mail_send"),
+      firstDisposed: first.disposals(),
+      secondDisposed: second.disposals(),
+      exits: first.exits.concat(second.exits),
+    }).toEqual({
+      namesFirst: false,
+      namesSecond: true,
+      firstDisposed: 1,
+      secondDisposed: 1,
+      exits: [1],
+    });
+  });
+});
+
+// ── F4: the promotion audit through pi's REAL session factory ───────────────
+
+describe("F4 — the promotion audit on a real pi session", () => {
+  it("F4a: promotion refuses a real session whose registered tool writes to a store, and disposes it", async () => {
+    agent("ollama", "http://127.0.0.1:11434/v1");
+    const tag = new ProvenanceTag();
+    const real = await realSessionOnTag(tag, STORE_WRITER);
+    let message = "no failure";
+    try {
+      tag.write("private", "google-read");
+    } catch (err) {
+      message = (err as Error).message;
+    }
+    expect({
+      refused:
+        message.includes("refusing a private (google-read) session") &&
+        message.includes(`${STORE_WRITER} writes to a store`),
+      disposed: real.disposals(),
+      exits: real.exits,
+    }).toEqual({ refused: true, disposed: 1, exits: [1] });
   });
 });
