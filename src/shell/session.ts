@@ -1597,7 +1597,8 @@ export function createBobRuntimeFactory(input: BobFactoryInput): CreateAgentSess
         ? readGooglePolicy(setPoints.google.hostRoot, setPoints.google.agent)
         : undefined;
     const policy = granted !== undefined ? dropUnclassifiedTools(input.policy) : input.policy;
-    // The provenance guard's install predicate: any configured private set point.
+    // The provenance guard's install predicate: any configured private set point,
+    // or this session's own.
     const guarded =
       granted !== undefined ||
       setPoints?.voiceCapture === true ||

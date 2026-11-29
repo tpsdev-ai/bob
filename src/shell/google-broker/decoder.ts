@@ -3,7 +3,7 @@
 // import it (test/shell/google-broker-imports-478.test.ts).
 //
 // Text parts are decoded within the per-item and task budgets; an attachment
-// (a filename or `Content-Disposition: attachment`) and every non-text part
+// (a filename or `Content-Disposition: attachment`) and every non-text leaf part
 // yield `{filename, mimeType, size}` only, their bytes never decoded. A part
 // carrying an `attachmentId` (content stored outside the message), a tree past
 // the depth or part-count bound, or text past a budget refuses the message.

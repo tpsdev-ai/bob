@@ -4,9 +4,10 @@
 // turn of the grant's principal in the grant's DM, and the admission token must
 // be live. Every request, page and retry re-reads the policy and re-checks the
 // bound origin, the grant revision and epoch, expiry, the operation and its
-// parameters, the account, the resource and the budgets; it does so again after
-// every await. The caller gets a status code, bounded counts and broker-minted
-// handles; content stays broker-held for a later stage's renderer.
+// parameters, the account, the resource and the budgets; after every await it
+// re-checks the bound origin, the live token and the grant again. The caller
+// gets a status code, bounded counts and broker-minted handles; content stays
+// broker-held for a later stage's renderer.
 
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";

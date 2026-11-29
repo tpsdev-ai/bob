@@ -1,7 +1,7 @@
 // bob#478: the Google read grant, `<hostRoot>/google/<agent>/policy.json`.
 //
 // One shape check per read: every key is known (a policy has no `origins`
-// field), every value bounded. Labels are keyed by their stored ID with the
+// field), every value checked. Labels are keyed by their stored ID with the
 // name they were ratified under; reserved system labels refuse. Calendar
 // entries must be live and hold exactly the role the grant ratified. No read of
 // this file makes a Google call.
