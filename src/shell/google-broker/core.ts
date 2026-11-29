@@ -772,7 +772,6 @@ async function dispatchAdmitted(
       if (!ready.ok) return denied(ready.code);
     }
     policy = ready.policy;
-    limits = ready.limits;
     resolved = ready.resolution;
     // Charged only for a request that goes to transport, a retry included.
     if (!state.journal.reserveRequest(utcDay(state.now()), policy.limits.daily))
