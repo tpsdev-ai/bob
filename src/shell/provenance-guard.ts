@@ -65,7 +65,7 @@ function assertReason(reason: unknown): asserts reason is PrivateReason {
 }
 
 /**
- * One session's provenance tag, held by the trusted caller that creates the
+ * One session's provenance tag, held by the trusted code that creates the
  * session; the guard reads it on every request. It can be promoted to private
  * but cannot be cleared.
  */
