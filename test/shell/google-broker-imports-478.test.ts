@@ -1,7 +1,8 @@
 // bob#478 stage 1: a test-time source scan of src/, a review guard and not a
 // runtime boundary (tests import these modules on purpose). It resolves each
-// static specifier with Bun's resolver, refuses an import() or require() whose
-// argument is not a string literal, and flags:
+// static specifier with Bun's resolver, refuses a specifier containing `?`, `#`,
+// `\` or `%` and an import() or require() whose argument is not a string
+// literal, and flags:
 //
 //   - a source file other than the broker core (google-broker/core.ts) and the
 //     setup-only module (google-broker/setup.ts, stage 2) that imports
@@ -68,8 +69,8 @@ function importedModules(file: string, source: string): string[] {
 }
 
 // The only specifiers the scan accepts: a relative path that resolves, a node
-// builtin, or a package in package.json's dependencies, none with `?`, `#` or
-// `\`. Any other (`file:`, an absolute path, a URL) is refused.
+// builtin, or a package in package.json's dependencies, none with `?`, `#`, `\`
+// or `%`. Any other (`file:`, an absolute path, a URL) is refused.
 const PACKAGES = new Set(
   Object.keys(
     (
@@ -80,7 +81,7 @@ const PACKAGES = new Set(
   ),
 );
 function checkable(file: string, spec: string): boolean {
-  if (/[?#\\]/.test(spec)) return false;
+  if (/[?#%\\]/.test(spec)) return false;
   if (isRelative(spec)) return resolved(file, spec) !== undefined;
   if (builtinModules.includes(spec.replace(/^node:/, ""))) return true;
   const parts = spec.split("/");
@@ -173,12 +174,16 @@ describe("bob#478 — the boundary scanner fires", () => {
       ).toEqual(["src/shell/session.ts has an import() or require() with a computed argument"]);
     }
   });
-  it("refuses a specifier with a query or fragment, naming the file", () => {
+  it("refuses a specifier with a query, a fragment, a backslash or a percent escape, naming the file", () => {
     for (const source of [
       'import * as d from "./google-broker/dispatch.js?x";',
       'import * as d from "./google-broker/dispatch.js#x";',
       'import { "serviceFor" as s } from "./google-broker/dispatch.js?x";',
       'import * as y from "yaml/util?x";',
+      'import * as d from "./google-broker\\\\dispatch.js";',
+      'import * as d from "./google-broker/dispatch%2Ejs";',
+      'import * as d from "./google-broker/dispatch%2ejs";',
+      'import * as y from "yaml/util%2Ejs";',
     ]) {
       expect(
         boundaryViolations(synthetic(source), DISPATCH, "authorizeAndDispatch", () => false),
