@@ -3,11 +3,12 @@
 // A session is tagged `private` or `untagged` from evidence, with one reason
 // from a closed union (audit metadata; never read by the resolution below). The
 // tag is held by the trusted code that creates the session; it can be promoted
-// to private and cannot be cleared, and no declassifier exists. A private session's every request through the four
-// ModelRuntime request verbs (`streamSimple`, `stream`, `fetchDeferred`,
-// `cancelDeferred`) resolves its provider row by id, takes auth and endpoint
-// from the row and the endpoint bob bound it to (never from the per-call model
-// object, whose `baseUrl` a capability can change), and is sent only when the
+// to private and cannot be cleared, and no declassifier exists. A private
+// session's every request through the four ModelRuntime request verbs
+// (`streamSimple`, `stream`, `fetchDeferred`, `cancelDeferred`) resolves its
+// provider row by id, takes auth and endpoint from the row and the endpoint bob
+// bound it to (never from the per-call model object, whose `baseUrl` a
+// capability can change), and is sent only when the
 // row is keyless and the endpoint is loopback (`127.0.0.1`, `[::1]`) or a
 // host-ratified literal; anything else is refused with PRIVATE_MODEL_UNAVAILABLE
 // before the wrapped verb is called, with no fallback. pi's compaction and

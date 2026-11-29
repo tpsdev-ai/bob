@@ -39,8 +39,7 @@ function importedModules(file: string, source: string): string[] {
 // template literal is refused: its target cannot be read from the source.
 const DYNAMIC_CALL = /\b(?:import|require)\s*\(/g;
 const LITERAL_ARGUMENT = /\s*(?:"[^"\n]*"|'[^'\n]*'|`[^`$]*`)\s*[,)]/y;
-// A specifier with a query or fragment (`?`, `#`) is refused too: the resolver
-// can load the module it names under another spelling.
+// A specifier with a query or fragment (`?`, `#`) is refused too.
 function hasSuffixedSpecifier(source: string): boolean {
   for (const match of source.matchAll(SPECIFIER)) {
     if (/[?#]/.test((match[1] ?? match[2]) as string)) return true;
