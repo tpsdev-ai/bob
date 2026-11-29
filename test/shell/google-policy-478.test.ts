@@ -10,6 +10,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -223,6 +224,30 @@ describe("bob#478 journal", () => {
     // and a second open refuses the same way (no lock was left behind).
     expect(lstatSync(state).isSymbolicLink()).toBe(true);
     expect(existsSync(target)).toBe(false);
+    expect(() => GrantJournal.open(dir)).toThrow(/not a regular file; refusing/);
+  });
+
+  it("a journal whose state.json is a symlink to a real state file refuses to open, leaving no lock", () => {
+    const dir = join(hostRoot, "journal");
+    const first = GrantJournal.open(dir);
+    first.bumpEpoch();
+    first.close();
+    const state = join(dir, "state.json");
+    const real = join(dir, "real-state.json");
+    renameSync(state, real);
+    symlinkSync(real, state);
+    expect(() => GrantJournal.open(dir)).toThrow(/not a regular file; refusing/);
+    expect(lstatSync(state).isSymbolicLink()).toBe(true);
+    expect(existsSync(join(dir, "writer.lock"))).toBe(false);
+    expect(() => GrantJournal.open(dir)).toThrow(/not a regular file; refusing/);
+  });
+
+  it("a journal whose state.json is a directory refuses to open, leaving no lock", () => {
+    const dir = join(hostRoot, "journal");
+    GrantJournal.open(dir).close();
+    mkdirSync(join(dir, "state.json"));
+    expect(() => GrantJournal.open(dir)).toThrow(/not a regular file; refusing/);
+    expect(existsSync(join(dir, "writer.lock"))).toBe(false);
     expect(() => GrantJournal.open(dir)).toThrow(/not a regular file; refusing/);
   });
 

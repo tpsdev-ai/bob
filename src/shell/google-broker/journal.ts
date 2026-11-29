@@ -9,7 +9,7 @@
 import {
   closeSync,
   constants as fsConstants,
-  lstatSync,
+  fstatSync,
   openSync,
   readFileSync,
   unlinkSync,
@@ -215,29 +215,32 @@ export class GrantJournal {
   }
 
   static #load(path: string): JournalState {
-    // Only an absent entry is fresh state; a symlink (dangling or not) or any
-    // other non-regular file refuses.
-    let regular: boolean;
+    // One open, not following a symlink: only an absent entry is fresh state; a
+    // symlink (dangling or not) or any other non-regular file refuses. The check
+    // and the read use that one descriptor. Where the platform has no
+    // O_NOFOLLOW the flag is 0 (as in confined-read.ts) and only the
+    // regular-file check on the descriptor applies.
+    const notRegular = `bob: the Google journal state at ${path} is not a regular file; refusing`;
+    const unreadable = `bob: the Google journal state at ${path} is unreadable; refusing`;
+    let fd: number;
     try {
-      regular = lstatSync(path).isFile();
+      fd = openSync(
+        path,
+        fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0),
+      );
     } catch (err) {
-      if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return freshState();
-      throw new GoogleStoreError(
-        `bob: the Google journal state at ${path} is unreadable; refusing`,
-      );
-    }
-    if (!regular) {
-      throw new GoogleStoreError(
-        `bob: the Google journal state at ${path} is not a regular file; refusing`,
-      );
+      const code = (err as NodeJS.ErrnoException)?.code;
+      if (code === "ENOENT") return freshState();
+      throw new GoogleStoreError(code === "ELOOP" ? notRegular : unreadable);
     }
     let raw: string;
     try {
-      raw = readFileSync(path, "utf8");
-    } catch {
-      throw new GoogleStoreError(
-        `bob: the Google journal state at ${path} is unreadable; refusing`,
-      );
+      if (!fstatSync(fd).isFile()) throw new GoogleStoreError(notRegular);
+      raw = readFileSync(fd, "utf8");
+    } catch (err) {
+      throw err instanceof GoogleStoreError ? err : new GoogleStoreError(unreadable);
+    } finally {
+      closeSync(fd);
     }
     let parsed: unknown;
     try {
