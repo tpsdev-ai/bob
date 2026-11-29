@@ -229,6 +229,46 @@ describe("bob#356 V1 — the real voice sidecar", () => {
     }
   }, 30_000);
 
+  it("bob#356 V2b: the sidecar refuses a reachy-voice/1 configure and one without a boolean capture; a /2 configure then answers with capture off", async () => {
+    const inst = install();
+    const sc = start(inst, ["--device-mute", "absent"]);
+    await waitFor(() => sc.log().includes("listening"), "listening");
+    // A plain socket: bob's client sends one `configure` per connection.
+    const conn = createConnection(inst.sock);
+    let received = "";
+    conn.on("data", (chunk) => {
+      received += chunk.toString();
+    });
+    try {
+      await new Promise<void>((resolve, reject) => {
+        conn.once("error", reject);
+        conn.once("connect", resolve);
+      });
+      const configure = (args: Record<string, unknown>) =>
+        conn.write(`${JSON.stringify({ command: "configure", args })}\n`);
+      const base = { profile: "voice", wakeName: "jarvis" };
+      configure({ ...base, protocol: "reachy-voice/1", generation: 1, capture: false });
+      configure({ ...base, protocol: "reachy-voice/2", generation: 2 });
+      await waitFor(
+        () => (sc.log().match(/configure\.refused/g)?.length ?? 0) === 2,
+        "both refusals",
+      );
+      expect(received).toBe("");
+      // this sidecar has no ears: it reports capture off even when asked for it
+      configure({ ...base, protocol: "reachy-voice/2", generation: 3, capture: true });
+      await waitFor(() => received.endsWith("\n"), "the health line");
+      expect(JSON.parse(received)).toMatchObject({
+        type: "health",
+        protocol: "reachy-voice/2",
+        generation: 3,
+        capture: false,
+        ears: { state: "off", code: null, sttModelHash: null },
+      });
+    } finally {
+      conn.destroy();
+    }
+  }, 30_000);
+
   it("a bob configured for the BODY is refused by the voice sidecar's own profile report (no downgrade)", async () => {
     const inst = install();
     const sc = start(inst, ["--device-mute", "absent"]);
