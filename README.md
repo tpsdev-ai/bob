@@ -993,18 +993,23 @@ the audit write fails, regardless of the sidecar-reported mute (before the
 handshake, any line but the health reply refuses the link). (`voice-v1.test.ts`;
 `voice-session.test.ts`; `test/shell/voice-origin-356.test.ts`.)
 
-- **The `reachy-voice/1` handshake.** On every connection bob makes, it first sends one
+- **The `reachy-voice/2` handshake.** On every connection bob makes, it first sends one
   control command, `configure` (protocol, profile, the wake name from
-  `voice.wakeName` — default `jarvis`, the only source of the name — and a fresh
-  generation). The first line that arrives before that write SUCCEEDED is held
+  `voice.wakeName` — default `jarvis`, the only source of the name — a fresh
+  generation, and `voice.capture`, which accepts only `false` in this release).
+  The first line that arrives before that write SUCCEEDED is held
   and judged only after it; a second such line refuses the link at once, and so
   does a failed write. The sidecar's
-  strict health line must repeat all four, carry the exact `sidecarVersion`
-  bob pins, and report its wake mode with a consistent trained-artifact pair
-  (`off`: none; `gate-only`: none for this name; `trained`: this name's) and
-  its mute. Until it matches, nothing but control/status traffic moves; a
+  strict health line is judged in two parts. Its mouth part must repeat the
+  protocol, profile, wake name and generation, carry the exact `sidecarVersion`
+  bob pins, report its mute and `ok: true`, and hold no key outside the
+  protocol. Until it matches, nothing but control/status traffic moves; a
   mismatch, a legacy health line or any other line disconnects and attempts a
-  `reachy.link.refused` alarm. Within a failure episode (until a good
+  `reachy.link.refused` alarm. Its ears part (`capture`, the wake mode with a
+  consistent trained-artifact pair — `off`: none; `gate-only`: none for this
+  name; `trained`: this name's — and `ears`) never refuses the link: a failure
+  drops transcripts and attempts one `reachy.ears.refused` audit per field per
+  connection. Within a failure episode (until a good
   handshake) each reason is alarmed once its audit write is RECORDED in that
   episode, whatever other reasons came between (A, B, A writes two alarms). A
   failed write is logged and retried on that reason's next failure under the

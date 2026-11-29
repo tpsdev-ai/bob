@@ -50,9 +50,10 @@ const EXPECT: HandshakeExpectation = {
   profile: "voice",
   wakeName: "jarvis",
   generation: 1,
+  capture: false,
 };
 
-/** A strict `reachy-voice/1` health line, with any field overridden. */
+/** A strict `reachy-voice/2` health line (capture off), with any field overridden. */
 const health = (over: Record<string, unknown> = {}): string =>
   `${JSON.stringify({
     type: "health",
@@ -61,11 +62,13 @@ const health = (over: Record<string, unknown> = {}): string =>
     profile: "voice",
     generation: 1,
     wakeName: "jarvis",
+    muted: false,
+    ok: true,
+    capture: false,
     mode: "off",
     trainedPhrase: null,
     modelHash: null,
-    muted: false,
-    ok: true,
+    ears: { state: "off", code: null, sttModelHash: null },
     ...over,
   })}\n`;
 
@@ -90,10 +93,14 @@ function answering(over: Record<string, unknown> = {}): (socket: Socket) => void
 
 const FAST = { timeoutMs: 300, connectMs: 1_000 };
 
-describe("Refs #360 — the release-host reachy-voice/1 handshake proof", () => {
+describe("Refs #360 — the release-host reachy-voice/2 handshake proof", () => {
   it("passes when the listener completes the handshake with bob's own fields", async () => {
     const path = await listener(answering());
-    expect(await probeVoiceHandshake(path, EXPECT, FAST)).toEqual({ ok: true, version: VERSION });
+    expect(await probeVoiceHandshake(path, EXPECT, FAST)).toEqual({
+      ok: true,
+      version: VERSION,
+      ears: [],
+    });
   });
 
   it("no-listener: a missing socket path fails no-listener", async () => {
@@ -184,13 +191,23 @@ describe("Refs #360 — the release-host reachy-voice/1 handshake proof", () => 
     expect(result.detail).toContain("generation");
   });
 
-  it("handshake-rejected: a health line with an inconsistent artifact pair is refused", async () => {
+  it("bob#356 V2b: the mouth check decides the proof and the ears check is reported apart — an inconsistent artifact pair passes the proof, reported under ears", async () => {
     const path = await listener(
       answering({ mode: "off", trainedPhrase: "jarvis", modelHash: null }),
     );
+    expect(await probeVoiceHandshake(path, EXPECT, FAST)).toEqual({
+      ok: true,
+      version: VERSION,
+      ears: ["trainedPhrase (pair with modelHash)"],
+    });
+  });
+
+  it("bob#356 V2b: a mouth failure rejects the proof even when the ears pass, and the ears are not reported", async () => {
+    const path = await listener(answering({ ok: false }));
     const result = await probeVoiceHandshake(path, EXPECT, FAST);
     expect(result.ok).toBe(false);
     expect(result.reason).toBe("handshake-rejected");
-    expect(result.detail).toContain("trainedPhrase/modelHash pair");
+    expect(result.detail).toContain("ok");
+    expect(result.ears).toBeUndefined();
   });
 });

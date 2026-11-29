@@ -1,4 +1,4 @@
-- **Voice V1, the mouth: a `voice` profile, the versioned `reachy-voice/1` handshake, room speech by bound caller, and a confined local-TTS sidecar (#356).** The `reachy`
+- **Voice V1, the mouth: a `voice` profile, the versioned `reachy-voice/2` handshake, room speech by bound caller, and a confined local-TTS sidecar (#356).** The `reachy`
   capability takes a bob-owned `profile` (`voice`, the default, registers only
   `reachy_say` and `reachy_state`; `reachy` adds `reachy_look` and
   `reachy_frame`; any other value is refused whenever bob loads the capability), and an

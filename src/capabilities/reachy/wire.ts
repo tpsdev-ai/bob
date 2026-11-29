@@ -17,28 +17,34 @@
 //     including speakerId)
 //   {"type":"proposal","action":…,"args":{…},"confidence":num,"inputs":[id]}
 //   {"type":"presence","count":n,"known":[id]}
-//   {"type":"health","protocol":"reachy-voice/1",…}   (bob#356, below)
+//   {"type":"health","protocol":"reachy-voice/2",…}   (bob#356, below)
 //
-// bob#356 V1 — the `reachy-voice/1` handshake. On every connection bob first
+// bob#356 — the `reachy-voice/2` handshake. On every connection bob first
 // sends ONE control command, `configure`, carrying the protocol, bob's profile,
-// bob's wake name and a fresh configuration generation. The sidecar answers with
-// a strict health line that must repeat all four exactly and carry the exact
-// version bob pins (`config.sidecarVersion`). Until that health line is
-// accepted, the connection carries control/status traffic only: bob sends no
-// action. A protocol failure disconnects and attempts an alarm, retrying that
-// reason after a failed write. The comparison is `checkHealth` below.
+// bob's wake name, a fresh configuration generation and bob's `voice.capture`.
+// The sidecar answers with a strict health line that must repeat the profile,
+// wake name and generation exactly and carry the exact version bob pins
+// (`config.sidecarVersion`). Until that health line is accepted, the
+// connection carries control/status traffic only: bob sends no action.
+//
+// bob#356 V2b — health is judged in TWO parts. The MOUTH check
+// (`checkMouthHealth`) refuses the link: a failure disconnects and attempts an
+// alarm, retrying that reason after a failed write. The EARS check
+// (`checkEarsHealth`) refuses capture only: the capability drops transcripts
+// and the mouth continues.
 
 import { type Static, Type } from "typebox";
 import { Value } from "typebox/value";
 import type { ReachyProfile } from "./config.js";
 import { isValidProposal, type PolicyState, type Proposal, type Transcript } from "./policy.js";
 
-/** The wire protocol bob speaks. A sidecar on any other protocol is refused. */
-export const VOICE_PROTOCOL = "reachy-voice/1";
+/** The wire protocol bob speaks. A sidecar on any other protocol (`reachy-voice/1`
+ *  included) is refused. */
+export const VOICE_PROTOCOL = "reachy-voice/2";
 
 /** The sidecar's wake-detection mode, as it ASSERTS it (bob#356 NEW-9: the mode
  *  gates no authority; bob's own name compare stays the gate). Each mode fixes
- *  what the trained-artifact fields may say (`checkHealth`):
+ *  what the trained-artifact fields may say (`checkEarsHealth`):
  *   - `off`: no ears at all — no capture, no wake model, no speech-to-text
  *     (V1). No trained artifact is reported: both fields null.
  *   - `gate-only`: the name gate on transcripts while a model TRAINS (V2). It
@@ -48,6 +54,24 @@ export const VOICE_PROTOCOL = "reachy-voice/1";
  *     the wake name and the model hash is present. */
 export const WAKE_MODES = ["off", "gate-only", "trained"] as const;
 export type WakeMode = (typeof WAKE_MODES)[number];
+
+/** bob#356 V2b: the ears states a sidecar reports in `ears.state`. */
+export const EARS_STATES = ["off", "listening", "playing", "error"] as const;
+export type EarsState = (typeof EARS_STATES)[number];
+
+/** bob#356 V2b: the fixed codes `ears.code` may carry; `error` iff a code. */
+export const EARS_CODES = [
+  "VOICE_DEVICE_UNAVAILABLE",
+  "VOICE_MIC_PERMISSION_REQUIRED",
+  "VOICE_CAPTURE_INCONCLUSIVE",
+  "VOICE_WAKE_MODEL_MISMATCH",
+  "VOICE_MODEL_UNAVAILABLE",
+  "VOICE_PLAYBACK_UNCERTAIN",
+  "VOICE_MUTE_UNREADABLE",
+] as const;
+export type EarsCode = (typeof EARS_CODES)[number];
+
+const SHA256_PATTERN = "^[0-9a-f]{64}$";
 
 const TRANSCRIPT_LINE = Type.Object(
   {
@@ -83,10 +107,55 @@ const PROPOSAL_LINE = Type.Object(
   },
   { additionalProperties: false },
 );
-// bob#356: the strict `reachy-voice/1` health line. Every field except the
-// OPTIONAL `replayEnd` (the stub's end-of-replay marker) is REQUIRED (a legacy
-// `{type:"health",ok:true}` is malformed), every string and number is bounded,
-// and an unknown field is malformed.
+// bob#356 V2b: the EARS fields and their strict schema, the second of the two.
+// Their values are judged by `checkEarsHealth`, never by the mouth.
+const EARS_OBJECT = Type.Object(
+  {
+    state: Type.Union([
+      Type.Literal("off"),
+      Type.Literal("listening"),
+      Type.Literal("playing"),
+      Type.Literal("error"),
+    ]),
+    code: Type.Union([
+      Type.Literal("VOICE_DEVICE_UNAVAILABLE"),
+      Type.Literal("VOICE_MIC_PERMISSION_REQUIRED"),
+      Type.Literal("VOICE_CAPTURE_INCONCLUSIVE"),
+      Type.Literal("VOICE_WAKE_MODEL_MISMATCH"),
+      Type.Literal("VOICE_MODEL_UNAVAILABLE"),
+      Type.Literal("VOICE_PLAYBACK_UNCERTAIN"),
+      Type.Literal("VOICE_MUTE_UNREADABLE"),
+      Type.Null(),
+    ]),
+    // The sha256 of the installed speech-to-text model; null with capture off.
+    sttModelHash: Type.Union([Type.String({ pattern: SHA256_PATTERN }), Type.Null()]),
+  },
+  { additionalProperties: false },
+);
+const EARS_FIELDS = {
+  // The capture the sidecar reports. bob's configured `voice.capture` decides
+  // capture on or off; this value is compared only to raise an ears refusal.
+  capture: Type.Boolean(),
+  mode: Type.Union([Type.Literal("off"), Type.Literal("gate-only"), Type.Literal("trained")]),
+  // The name the installed wake model was trained for, and that model's
+  // sha256 — null when there is none.
+  trainedPhrase: Type.Union([Type.String({ minLength: 1, maxLength: 32 }), Type.Null()]),
+  modelHash: Type.Union([Type.String({ pattern: SHA256_PATTERN }), Type.Null()]),
+  ears: EARS_OBJECT,
+};
+export const EARS_HEALTH = Type.Object(EARS_FIELDS, { additionalProperties: false });
+export type EarsHealth = Static<typeof EARS_HEALTH>;
+type EarsKey = keyof typeof EARS_FIELDS;
+const EARS_KEYS = Object.keys(EARS_FIELDS) as EarsKey[];
+
+// bob#356: the strict `reachy-voice/2` health line: the ENVELOPE and the MOUTH
+// schema. Its top-level keys are the union of the mouth keys, the ears keys and
+// the OPTIONAL `replayEnd` (the stub's end-of-replay marker); any other key is
+// malformed. Every mouth field is REQUIRED on every health line, ears
+// transitions included (a legacy `{type:"health",ok:true}` is malformed), and
+// every mouth string and number is bounded. `ok` is the MOUTH's status. The
+// ears keys are optional here: a missing or malformed ears value fails the
+// ears check, not the envelope.
 export const HEALTH_LINE = Type.Object(
   {
     type: Type.Literal("health"),
@@ -96,16 +165,16 @@ export const HEALTH_LINE = Type.Object(
     // The configuration generation bob pushed on THIS connection.
     generation: Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER }),
     wakeName: Type.String({ minLength: 1, maxLength: 32 }),
-    mode: Type.Union([Type.Literal("off"), Type.Literal("gate-only"), Type.Literal("trained")]),
-    // The name the installed wake model was trained for, and that model's
-    // sha256 — null when there is none.
-    trainedPhrase: Type.Union([Type.String({ minLength: 1, maxLength: 32 }), Type.Null()]),
-    modelHash: Type.Union([Type.String({ pattern: "^[0-9a-f]{64}$" }), Type.Null()]),
-    // The mute the sidecar REPORTS. V1's sidecar does not read the hardware
-    // switch: it reports its operator's `--device-mute` setting.
+    // The mute the sidecar REPORTS. The mouth-only sidecar does not read the
+    // hardware switch: it reports its operator's `--device-mute` setting.
     muted: Type.Boolean(),
     ok: Type.Boolean(),
     replayEnd: Type.Optional(Type.Boolean()),
+    capture: Type.Optional(Type.Unknown()),
+    mode: Type.Optional(Type.Unknown()),
+    trainedPhrase: Type.Optional(Type.Unknown()),
+    modelHash: Type.Optional(Type.Unknown()),
+    ears: Type.Optional(Type.Unknown()),
   },
   { additionalProperties: false },
 );
@@ -225,46 +294,123 @@ export interface HandshakeExpectation {
   profile: ReachyProfile;
   wakeName: string;
   generation: number;
+  /** bob's configured `voice.capture` (bob#356 V2b). It decides capture on or
+   *  off; the sidecar's reported `capture` is compared with it. */
+  capture: boolean;
+  /** The model pins (`reachy.wakeModelSha256`, `reachy.sttModelSha256`),
+   *  compared only when `capture` is on. */
+  wakeModelSha256?: string;
+  sttModelSha256?: string;
 }
 
-/** The control command bob sends first on every connection (bob#356 V1). */
+/** The control command bob sends first on every connection (bob#356). */
 export function configureArgs(expect: HandshakeExpectation): Record<string, unknown> {
   return {
     protocol: VOICE_PROTOCOL,
     profile: expect.profile,
     wakeName: expect.wakeName,
     generation: expect.generation,
+    capture: expect.capture,
   };
 }
 
 /**
- * Compare a decoded health line with what bob pushed. Returns the NAMES of the
- * fields that do not match (never the sidecar's values, so the alarm stays
- * bounded and content-free); an empty list is a match. The rules:
- *   - version, profile, wake name and generation must equal bob's EXACTLY — the
- *     sidecar can neither downgrade nor upgrade the profile;
- *   - `ok` must be true;
- *   - the trained artifact is a PAIR: phrase and hash are both null or both set;
- *   - `off` reports no artifact; `gate-only` reports no artifact for THIS name;
- *     `trained` reports exactly this name's artifact (see WAKE_MODES). The
- *     mode itself grants nothing.
+ * The MOUTH check (a link refusal): compare a decoded health line with what bob
+ * pushed. Returns the NAMES of the fields that do not match (never the
+ * sidecar's values, so the alarm stays bounded and content-free); an empty
+ * list is a match. Version, profile, wake name and generation must equal bob's
+ * EXACTLY (the sidecar can neither downgrade nor upgrade the profile), and `ok`
+ * must be true.
  */
-export function checkHealth(health: SidecarHealth, expect: HandshakeExpectation): string[] {
+export function checkMouthHealth(health: SidecarHealth, expect: HandshakeExpectation): string[] {
   const bad: string[] = [];
   if (health.version !== expect.version) bad.push("version");
   if (health.profile !== expect.profile) bad.push("profile");
   if (health.wakeName !== expect.wakeName) bad.push("wakeName");
   if (health.generation !== expect.generation) bad.push("generation");
   if (health.ok !== true) bad.push("ok");
-  if ((health.trainedPhrase === null) !== (health.modelHash === null)) {
-    bad.push("trainedPhrase/modelHash pair");
-  } else if (health.mode === "off") {
-    if (health.trainedPhrase !== null) bad.push("trainedPhrase (mode off)");
-  } else if (health.mode === "gate-only") {
-    if (health.trainedPhrase === expect.wakeName) bad.push("trainedPhrase (mode gate-only)");
+  return bad;
+}
+
+/** One failed ears field: the field's name and a fixed rule label. */
+export interface EarsFailure {
+  field: string;
+  rule: string;
+}
+
+/** The bounded, content-free label of an ears failure. */
+export function earsFailureLabel(failure: EarsFailure): string {
+  return `${failure.field} (${failure.rule})`;
+}
+
+/**
+ * The EARS check (a capture refusal, never a link refusal). Returns each failed
+ * ears field with a fixed rule label (never the sidecar's values); an empty
+ * list passes. Each ears field must match its strict schema; when one does not,
+ * the schema failures are returned alone. Then:
+ *   - the reported `capture` equals bob's configured `capture`;
+ *   - `ears.state` is `error` iff `ears.code` is set;
+ *   - the trained artifact is a PAIR: phrase and hash are both null or both
+ *     set; `off` reports no artifact; `gate-only` reports no artifact for THIS
+ *     name; `trained` reports exactly this name's artifact (see WAKE_MODES);
+ *   - capture off: `ears.state` is `off` and `ears.sttModelHash` is null, and
+ *     no pin is compared;
+ *   - capture on: `gate-only` fails, `off` needs a code, `ears.sttModelHash`
+ *     is set and equals `sttModelSha256`, and a `trained` model's hash equals
+ *     `wakeModelSha256`. An unset pin fails the comparison.
+ */
+export function checkEarsHealth(
+  health: SidecarHealth,
+  expect: HandshakeExpectation,
+): EarsFailure[] {
+  const line = health as Record<string, unknown>;
+  const malformed = EARS_KEYS.filter((key) => !Value.Check(EARS_FIELDS[key], line[key]));
+  if (malformed.length > 0)
+    return malformed.map((field) => ({ field, rule: "missing or malformed" }));
+  const ears = line as unknown as EarsHealth;
+  const bad: EarsFailure[] = [];
+  if (ears.capture !== expect.capture) {
+    bad.push({ field: "capture", rule: "differs from bob's voice.capture" });
+  }
+  if ((ears.ears.state === "error") !== (ears.ears.code !== null)) {
+    bad.push({ field: "ears.code", rule: "error iff a code" });
+  }
+  if ((ears.trainedPhrase === null) !== (ears.modelHash === null)) {
+    bad.push({ field: "trainedPhrase", rule: "pair with modelHash" });
+  } else if (ears.mode === "off") {
+    if (ears.trainedPhrase !== null) bad.push({ field: "trainedPhrase", rule: "mode off" });
+  } else if (ears.mode === "gate-only") {
+    if (ears.trainedPhrase === expect.wakeName) {
+      bad.push({ field: "trainedPhrase", rule: "mode gate-only" });
+    }
   } else {
-    if (health.trainedPhrase !== expect.wakeName) bad.push("trainedPhrase");
-    if (health.modelHash === null) bad.push("modelHash");
+    if (ears.trainedPhrase !== expect.wakeName)
+      bad.push({ field: "trainedPhrase", rule: "mode trained" });
+    if (ears.modelHash === null) bad.push({ field: "modelHash", rule: "mode trained" });
+  }
+  if (!expect.capture) {
+    if (ears.ears.state !== "off")
+      bad.push({ field: "ears.state", rule: "not off with capture off" });
+    if (ears.ears.sttModelHash !== null) {
+      bad.push({ field: "ears.sttModelHash", rule: "set with capture off" });
+    }
+    return bad;
+  }
+  if (ears.mode === "gate-only") bad.push({ field: "mode", rule: "gate-only with capture on" });
+  if (ears.mode === "off" && ears.ears.code === null) {
+    bad.push({ field: "mode", rule: "off without a code with capture on" });
+  }
+  if (ears.ears.sttModelHash === null) {
+    bad.push({ field: "ears.sttModelHash", rule: "null with capture on" });
+  } else if (ears.ears.sttModelHash !== expect.sttModelSha256) {
+    bad.push({ field: "ears.sttModelHash", rule: "differs from the sttModelSha256 pin" });
+  }
+  if (
+    ears.mode === "trained" &&
+    ears.modelHash !== null &&
+    ears.modelHash !== expect.wakeModelSha256
+  ) {
+    bad.push({ field: "modelHash", rule: "differs from the wakeModelSha256 pin" });
   }
   return bad;
 }

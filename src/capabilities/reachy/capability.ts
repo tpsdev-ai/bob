@@ -7,12 +7,15 @@
 // bob#356 V1 ("mouth first"):
 //   * The tools registered are exactly the bob-owned profile's row
 //     (config.PROFILE_TOOLS): `voice` has no body tools at all.
-//   * Every connection starts with the `reachy-voice/1` handshake (wire.ts):
-//     bob sends `configure`, the sidecar's health must match it exactly, and
-//     until it does the link is control/status only. A mismatch, a legacy
-//     health line or any other line first disconnects and attempts ONE alarm
-//     per reason in each failure episode (see linkRefused: latched only once
-//     recorded in that episode; retried under a stable record id).
+//   * Every connection starts with the `reachy-voice/2` handshake (wire.ts):
+//     bob sends `configure`, the sidecar's health must pass the MOUTH check,
+//     and until it does the link is control/status only. A mouth mismatch, a
+//     legacy health line or any other line first disconnects and attempts ONE
+//     alarm per reason in each failure episode (see linkRefused: latched only
+//     once recorded in that episode; retried under a stable record id).
+//   * bob#356 V2b: an EARS failure (wire.ts `checkEarsHealth`) never refuses
+//     the link: bob's ears view becomes `error`, transcripts drop, and ONE
+//     `reachy.ears.refused` audit is attempted per field per connection.
 //   * Effective mute = bob mute OR the sidecar-reported mute OR no ready link
 //     (unknown/disconnected is muted). No action is sent while muted. The V1
 //     sidecar does not read the hardware switch: it reports what its operator
@@ -45,12 +48,17 @@ import {
   type VoiceReservation,
 } from "./voice-bounds.js";
 import {
-  checkHealth,
+  checkEarsHealth,
+  checkMouthHealth,
   configureArgs,
   type DecodedLine,
   decodeLine,
+  type EarsHealth,
+  type EarsState,
+  earsFailureLabel,
   type HandshakeExpectation,
   type SidecarHealth,
+  VOICE_PROTOCOL,
 } from "./wire.js";
 
 export interface PiLike {
@@ -102,6 +110,12 @@ export interface WireOptions {
   state: PolicyState;
   /** bob#356: the exact sidecar version `health.version` must equal. */
   sidecarVersion: string;
+  /** bob#356 V2b: bob's configured `voice.capture` (default false; the loader
+   *  accepts only false). It decides capture on or off for this core. */
+  capture?: boolean;
+  /** bob#356 V2b: the model pins, compared only when `capture` is on. */
+  wakeModelSha256?: string;
+  sttModelSha256?: string;
   /** bob#356: the origin a tool call is BOUND to (shell/turn-admission.ts
    *  `boundOrigin`): the admitted turn it runs inside, or the origin the
    *  runtime declared for the session (an operator's one-shot run) — or
@@ -155,6 +169,10 @@ export interface LinkState {
   effectiveMuted: boolean;
   /** The last accepted health line — a sidecar ASSERTION, never authority. */
   health: SidecarHealth | null;
+  /** bob#356 V2b: bob's view of the sidecar's ears on this connection — the
+   *  reported `ears.state` when the ears check passed, `error` when it failed,
+   *  null before a health line was accepted. Transcripts drop while `error`. */
+  ears: EarsState | null;
 }
 
 export interface WiredReachy {
@@ -226,6 +244,11 @@ export function wireReachyCapability(opts: WireOptions): WiredReachy {
     // A line that arrived before the `configure` write completed: held, and
     // judged only once that write succeeded (never accepted before it).
     held: { raw: unknown } | undefined;
+    // bob#356 V2b: the ears view, and the ears fields whose refusal audit was
+    // ATTEMPTED on this connection (one attempt per field per connection; a
+    // finite set of field names). Both reset with every connection.
+    ears: EarsState | null;
+    earsRefused: Set<string>;
   } = {
     phase: "disconnected",
     generation: 0,
@@ -235,6 +258,8 @@ export function wireReachyCapability(opts: WireOptions): WiredReachy {
     alarmed: new Set(),
     episodeId: uuid(),
     held: undefined,
+    ears: null,
+    earsRefused: new Set(),
   };
   const effectiveMuted = (): boolean =>
     state.mute || link.phase !== "ready" || link.deviceMuted !== false;
@@ -243,6 +268,9 @@ export function wireReachyCapability(opts: WireOptions): WiredReachy {
     profile: state.profile,
     wakeName: state.wakeName,
     generation: link.generation,
+    capture: opts.capture ?? false,
+    ...(opts.wakeModelSha256 !== undefined ? { wakeModelSha256: opts.wakeModelSha256 } : {}),
+    ...(opts.sttModelSha256 !== undefined ? { sttModelSha256: opts.sttModelSha256 } : {}),
   });
   const callerOrigin = (): TurnOrigin | undefined => opts.readOrigin?.();
   /** The tool-path caller: an admitted turn's origin, plus (for a voice turn)
@@ -327,6 +355,8 @@ export function wireReachyCapability(opts: WireOptions): WiredReachy {
     link.epoch++;
     link.deviceMuted = undefined;
     link.health = null;
+    link.ears = null;
+    link.earsRefused = new Set();
     lastTranscript = null;
     echo.clear();
     voiceUtterances.clear();
@@ -345,7 +375,7 @@ export function wireReachyCapability(opts: WireOptions): WiredReachy {
         id: `evt_reachy.link.refused_${episode}_${createHash("sha256").update(key).digest("hex").slice(0, 16)}`,
         kind: "reachy.link.refused",
         authorId: "jarvis",
-        summary: `refused the sidecar link: ${key} did not match the reachy-voice/1 handshake; disconnected`,
+        summary: `refused the sidecar link: ${key} did not match the ${VOICE_PROTOCOL} handshake; disconnected`,
         targetIds: [],
         createdAt: new Date(tsMs).toISOString(),
         nonce: uuid(),
@@ -436,7 +466,7 @@ export function wireReachyCapability(opts: WireOptions): WiredReachy {
     r.kind === "admitted"
       ? admitted
       : r.kind === "drop"
-        ? "refused: muted (bob mute, sidecar-reported mute, or no ready reachy-voice/1 sidecar link)"
+        ? `refused: muted (bob mute, sidecar-reported mute, or no ready ${VOICE_PROTOCOL} sidecar link)`
         : `refused: ${"reason" in r ? r.reason : r.kind}`;
   const tools = PROFILE_TOOLS[state.profile];
   const register: Record<string, () => void> = {
@@ -527,9 +557,11 @@ export function wireReachyCapability(opts: WireOptions): WiredReachy {
     reg();
   }
 
-  /** The health line was accepted: update what bob knows. A flip of the device
-   *  mute (either way) forgets the last transcript. */
-  function acceptHealth(health: SidecarHealth): void {
+  /** The health line passed the mouth check: update what bob knows, judge the
+   *  ears part and set the ears view (synchronously, before any await), and
+   *  return the failed ears fields not yet audited on this connection. A flip
+   *  of the device mute (either way) forgets the last transcript. */
+  function acceptHealth(health: SidecarHealth): string[] {
     // Every mute TRANSITION (on or off) forgets the last transcript and
     // advances the epoch, so an admission pending across it — even one that
     // flips back before its audit returns — is refused as stale (bob#356).
@@ -541,6 +573,40 @@ export function wireReachyCapability(opts: WireOptions): WiredReachy {
     }
     link.deviceMuted = health.muted;
     link.health = health;
+    const failures = checkEarsHealth(health, expectation());
+    if (failures.length === 0) {
+      link.ears = (health as unknown as EarsHealth).ears.state;
+      return [];
+    }
+    link.ears = "error";
+    const labels = failures.map(earsFailureLabel);
+    log(
+      `reachy: refused the sidecar's ears (${labels.join(", ")}); transcripts dropped, the mouth continues`,
+    );
+    const toAudit: string[] = [];
+    for (const failure of failures) {
+      if (link.earsRefused.has(failure.field)) continue;
+      link.earsRefused.add(failure.field);
+      toAudit.push(earsFailureLabel(failure));
+    }
+    return toAudit;
+  }
+
+  /** Attempt one content-free `reachy.ears.refused` audit for each label. */
+  async function auditEarsRefused(labels: string[]): Promise<void> {
+    for (const label of labels) {
+      const tsMs = state.nowMs();
+      await audit({
+        id: `evt_reachy.ears.refused_${uuid()}`,
+        kind: "reachy.ears.refused",
+        authorId: "jarvis",
+        summary: `refused the sidecar's ears: ${label} failed the ${VOICE_PROTOCOL} ears check; transcripts dropped, the mouth continues`,
+        targetIds: [],
+        createdAt: new Date(tsMs).toISOString(),
+        nonce: uuid(),
+        tsMs,
+      });
+    }
   }
 
   /** bob#356 V2a: submit ONE eligible addressed, unverified transcript for
@@ -641,23 +707,25 @@ export function wireReachyCapability(opts: WireOptions): WiredReachy {
             : `${decoded.kind} before the handshake`,
         ]);
       }
-      const bad = checkHealth(decoded.health, expectation());
+      const bad = checkMouthHealth(decoded.health, expectation());
       if (bad.length > 0) return linkRefused(bad);
       link.phase = "ready";
       link.alarmed = new Set();
       link.episodeId = uuid(); // a good handshake ends the failure episode
-      acceptHealth(decoded.health);
-      log(`reachy: sidecar link ready (reachy-voice/1, generation ${link.generation})`);
+      const earsRefused = acceptHealth(decoded.health);
+      log(`reachy: sidecar link ready (${VOICE_PROTOCOL}, generation ${link.generation})`);
+      await auditEarsRefused(earsRefused);
       return { kind: "none" };
     }
 
-    // Ready. Every later health line must still match exactly; a mismatch, or a
-    // health line that is not reachy-voice/1, fails the link and attempts an alarm,
-    // retrying that reason after a failed write.
+    // Ready. Every later health line must still pass the mouth check; a
+    // mismatch, or a health line that is not reachy-voice/2, fails the link and
+    // attempts an alarm, retrying that reason after a failed write. Its ears
+    // part is judged again (an ears failure keeps the link).
     if (decoded.kind === "health") {
-      const bad = checkHealth(decoded.health, expectation());
+      const bad = checkMouthHealth(decoded.health, expectation());
       if (bad.length > 0) return linkRefused(bad);
-      acceptHealth(decoded.health);
+      await auditEarsRefused(acceptHealth(decoded.health));
       return { kind: "none" };
     }
     if (decoded.kind === "malformed" && decoded.protocol) return linkRefused(["health"]);
@@ -675,6 +743,11 @@ export function wireReachyCapability(opts: WireOptions): WiredReachy {
     if (decoded.kind === "presence") return { kind: "none" }; // the body profile
 
     if (decoded.kind === "transcript") {
+      // bob#356 V2b: while bob's ears view is `error`, transcripts drop.
+      if (link.ears === "error") {
+        log("reachy: dropped a transcript (EARS_REFUSED); not admitted");
+        return { kind: "drop" };
+      }
       // bob#361: the connection epoch this transcript was accepted on. The
       // memory-attempt audit is awaited below; a link that reconnects, or a
       // sidecar-reported mute transition (even on and back off), advances the
@@ -884,6 +957,8 @@ export function wireReachyCapability(opts: WireOptions): WiredReachy {
     link.held = undefined;
     link.deviceMuted = undefined;
     link.health = null;
+    link.ears = null;
+    link.earsRefused = new Set();
     lastTranscript = null;
     echo.clear();
     voiceUtterances.clear();
@@ -912,6 +987,8 @@ export function wireReachyCapability(opts: WireOptions): WiredReachy {
     link.epoch++;
     link.deviceMuted = undefined;
     link.health = null;
+    link.ears = null;
+    link.earsRefused = new Set();
     lastTranscript = null;
     echo.clear();
     voiceUtterances.clear();
@@ -929,6 +1006,7 @@ export function wireReachyCapability(opts: WireOptions): WiredReachy {
       deviceMuted: link.deviceMuted,
       effectiveMuted: effectiveMuted(),
       health: link.health,
+      ears: link.ears,
     }),
     speak: (text: string) => admitAndRun("say", { text }, 1, [], toolCaller()),
     tools,

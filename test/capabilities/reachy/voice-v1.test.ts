@@ -1,7 +1,7 @@
 // bob#356 V1 ("mouth first") — the acceptance list of rev 2.1, against the
 // testable core (fakes; no socket, no sidecar):
 //   authorized say without a transcript; forbidden and stale callers refused;
-//   body tools absent under voice; the reachy-voice/1 handshake (mismatch,
+//   body tools absent under voice; the reachy-voice/2 handshake (mismatch,
 //   attempted bounded alarm, reconnect); mute (bob, device, unknown/disconnected);
 //   an audit failure blocks speech; a send failure is a linked refusal; a
 //   valid presence on a ready voice link with bob mute off attempts a content-free audit.
@@ -32,8 +32,10 @@ import {
 import { reachyManifest } from "../../../src/capabilities/reachy/manifest.js";
 import type { OrgEvent, PolicyState } from "../../../src/capabilities/reachy/policy.js";
 import {
-  checkHealth,
+  checkEarsHealth,
+  checkMouthHealth,
   decodeLine,
+  earsFailureLabel,
   HEALTH_LINE,
   VOICE_PROTOCOL,
 } from "../../../src/capabilities/reachy/wire.js";
@@ -329,8 +331,8 @@ describe("bob#356 V1 — the bob-owned profile", () => {
   });
 });
 
-// ── the reachy-voice/1 wire and handshake ───────────────────────────────────
-describe("bob#356 V1 — the strict reachy-voice/1 health line", () => {
+// ── the reachy-voice/2 wire and handshake ───────────────────────────────────
+describe("bob#356 — the strict reachy-voice/2 health line", () => {
   const good = {
     type: "health",
     protocol: VOICE_PROTOCOL,
@@ -338,13 +340,16 @@ describe("bob#356 V1 — the strict reachy-voice/1 health line", () => {
     profile: "voice",
     generation: 1,
     wakeName: "jarvis",
+    muted: false,
+    ok: true,
+    capture: false,
     mode: "off",
     trainedPhrase: null,
     modelHash: null,
-    muted: false,
-    ok: true,
+    ears: { state: "off", code: null, sttModelHash: null },
   };
-  it("accepts exactly the protocol's fields; legacy, missing, unknown and out-of-bound fields are malformed", () => {
+  it("accepts exactly the protocol's fields; a /1 peer, legacy, missing, unknown and out-of-bound mouth fields are malformed", () => {
+    expect(VOICE_PROTOCOL).toBe("reachy-voice/2");
     expect(Value.Check(HEALTH_LINE, good)).toBe(true);
     expect(decodeLine(good).kind).toBe("health");
     const { version: _v, ...missing } = good;
@@ -352,36 +357,51 @@ describe("bob#356 V1 — the strict reachy-voice/1 health line", () => {
       { type: "health", ok: true }, // the legacy line
       missing,
       { ...good, extra: 1 },
-      { ...good, protocol: "reachy-voice/2" },
+      { ...good, protocol: "reachy-voice/1" }, // a /1 peer
       { ...good, generation: 0 },
-      { ...good, mode: "listening" },
-      { ...good, modelHash: "XYZ" },
       { ...good, wakeName: "x".repeat(33) },
       { ...good, muted: "no" },
     ]) {
       expect(decodeLine(bad)).toMatchObject({ kind: "malformed", protocol: true });
     }
   });
-  it("checkHealth names every mismatched field (never its value)", () => {
-    const expect_ = { version: "v", profile: "voice" as const, wakeName: "jarvis", generation: 3 };
+  it("checkMouthHealth names every mismatched mouth field (never its value)", () => {
+    const expect_ = {
+      version: "v",
+      profile: "voice" as const,
+      wakeName: "jarvis",
+      generation: 3,
+      capture: false,
+    };
     const h = (over: Record<string, unknown>) => ({ ...good, generation: 3, ...over }) as never;
-    expect(checkHealth(h({}), expect_)).toEqual([]);
-    expect(checkHealth(h({ version: "w" }), expect_)).toEqual(["version"]);
-    expect(checkHealth(h({ profile: "reachy" }), expect_)).toEqual(["profile"]);
-    expect(checkHealth(h({ wakeName: "rocky" }), expect_)).toEqual(["wakeName"]);
-    expect(checkHealth(h({ generation: 2 }), expect_)).toEqual(["generation"]);
-    expect(checkHealth(h({ ok: false }), expect_)).toEqual(["ok"]);
+    expect(checkMouthHealth(h({}), expect_)).toEqual([]);
+    expect(checkMouthHealth(h({ version: "w" }), expect_)).toEqual(["version"]);
+    expect(checkMouthHealth(h({ profile: "reachy" }), expect_)).toEqual(["profile"]);
+    expect(checkMouthHealth(h({ wakeName: "rocky" }), expect_)).toEqual(["wakeName"]);
+    expect(checkMouthHealth(h({ generation: 2 }), expect_)).toEqual(["generation"]);
+    expect(checkMouthHealth(h({ ok: false }), expect_)).toEqual(["ok"]);
+    // an ears value is not the mouth's to judge
+    expect(checkMouthHealth(h({ mode: "listening", modelHash: "XYZ" }), expect_)).toEqual([]);
   });
 
-  it("the trained-artifact rule, per mode, with matching and non-matching artifacts", () => {
-    const expect_ = { version: "v", profile: "voice" as const, wakeName: "jarvis", generation: 3 };
+  it("the trained-artifact rule, per mode, with matching and non-matching artifacts (an ears rule)", () => {
+    const expect_ = {
+      version: "v",
+      profile: "voice" as const,
+      wakeName: "jarvis",
+      generation: 3,
+      capture: false,
+    };
     const art = (mode: string, trainedPhrase: string | null, modelHash: string | null) =>
-      checkHealth({ ...good, generation: 3, mode, trainedPhrase, modelHash } as never, expect_);
+      checkEarsHealth(
+        { ...good, generation: 3, mode, trainedPhrase, modelHash } as never,
+        expect_,
+      ).map(earsFailureLabel);
     const H = TEST_MODEL_HASH;
     // the artifact is a pair, in every mode
     for (const mode of ["off", "gate-only", "trained"]) {
-      expect(art(mode, "jarvis", null)).toEqual(["trainedPhrase/modelHash pair"]);
-      expect(art(mode, null, H)).toEqual(["trainedPhrase/modelHash pair"]);
+      expect(art(mode, "jarvis", null)).toEqual(["trainedPhrase (pair with modelHash)"]);
+      expect(art(mode, null, H)).toEqual(["trainedPhrase (pair with modelHash)"]);
     }
     // off: no ears, no artifact
     expect(art("off", null, null)).toEqual([]);
@@ -393,19 +413,31 @@ describe("bob#356 V1 — the strict reachy-voice/1 health line", () => {
     expect(art("gate-only", "jarvis", H)).toEqual(["trainedPhrase (mode gate-only)"]);
     // trained: exactly this name's artifact
     expect(art("trained", "jarvis", H)).toEqual([]);
-    expect(art("trained", "rocky", H)).toEqual(["trainedPhrase"]);
-    expect(art("trained", null, null)).toEqual(["trainedPhrase", "modelHash"]);
+    expect(art("trained", "rocky", H)).toEqual(["trainedPhrase (mode trained)"]);
+    expect(art("trained", null, null)).toEqual([
+      "trainedPhrase (mode trained)",
+      "modelHash (mode trained)",
+    ]);
+    // an out-of-schema mode or hash fails the ears check, not the envelope
+    expect(art("listening", null, null)).toEqual(["mode (missing or malformed)"]);
+    expect(art("off", null, "XYZ")).toEqual(["modelHash (missing or malformed)"]);
   });
 });
 
 describe("bob#356 V1 — the handshake: control/status first, mismatch disconnects and attempts an alarm, reconnect", () => {
-  it("connected() sends ONE control command, `configure`, carrying bob's protocol, profile, wake name and generation", async () => {
+  it("connected() sends ONE control command, `configure`, carrying bob's protocol, profile, wake name, generation and capture", async () => {
     const h = harness();
     await h.wired.connected();
     expect(h.commands.sent).toEqual([
       {
         command: "configure",
-        args: { protocol: VOICE_PROTOCOL, profile: "voice", wakeName: "jarvis", generation: 1 },
+        args: {
+          protocol: VOICE_PROTOCOL,
+          profile: "voice",
+          wakeName: "jarvis",
+          generation: 1,
+          capture: false,
+        },
       },
     ]);
     expect(h.wired.link().phase).toBe("handshaking");
@@ -507,7 +539,7 @@ describe("bob#356 V1 — the handshake: control/status first, mismatch disconnec
     expect(alarms.length).toBe(1);
     // bounded and content-free: EXACTLY the field name, never the sidecar's value
     expect(alarms[0]?.summary).toBe(
-      `refused the sidecar link: ${field} did not match the reachy-voice/1 handshake; disconnected`,
+      `refused the sidecar link: ${field} did not match the reachy-voice/2 handshake; disconnected`,
     );
   });
 

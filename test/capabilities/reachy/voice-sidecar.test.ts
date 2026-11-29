@@ -1,5 +1,5 @@
 // bob#356 V1 — the REAL reachy-voice sidecar (sidecar/reachy-voice/sidecar.py),
-// unconfined, on a supported Unix host with python3: the reachy-voice/1 handshake against
+// unconfined, on a supported Unix host with python3: the reachy-voice/2 handshake against
 // bob's real client and core, and local text-to-speech after which the work
 // directory contains only the stand-in player's observation record.
 // Piper and the OS player are stand-ins (test/fixtures/reachy-voice):
@@ -208,19 +208,66 @@ describe("bob#356 V1 — the real voice sidecar", () => {
     try {
       await waitFor(() => bob.wired.link().phase === "ready", "the handshake");
       expect(bob.wired.link().health).toMatchObject({
-        protocol: "reachy-voice/1",
+        protocol: "reachy-voice/2",
         version: SIDECAR_VERSION,
         profile: "voice",
         wakeName: "jarvis",
         generation: 1,
+        muted: false,
+        ok: true,
+        capture: false,
         mode: "off",
         trainedPhrase: null,
         modelHash: null,
-        muted: false,
-        ok: true,
+        ears: { state: "off", code: null, sttModelHash: null },
       });
+      // a capture-off /2 sidecar passes the ears check: no ears refusal
+      expect(bob.wired.link().ears).toBe("off");
+      expect(bob.store.all.filter((e) => e.kind === "reachy.ears.refused")).toEqual([]);
     } finally {
       bob.client.close();
+    }
+  }, 30_000);
+
+  it("bob#356 V2b: the sidecar refuses a reachy-voice/1 configure and one without a boolean capture; a /2 configure then answers with capture off", async () => {
+    const inst = install();
+    const sc = start(inst, ["--device-mute", "absent"]);
+    await waitFor(() => sc.log().includes("listening"), "listening");
+    // A plain socket: bob's client sends one `configure` per connection.
+    const conn = createConnection(inst.sock);
+    let received = "";
+    conn.on("data", (chunk) => {
+      received += chunk.toString();
+    });
+    try {
+      await new Promise<void>((resolve, reject) => {
+        conn.once("error", reject);
+        conn.once("connect", resolve);
+      });
+      const configure = (args: Record<string, unknown>) =>
+        conn.write(`${JSON.stringify({ command: "configure", args })}\n`);
+      const base = { profile: "voice", wakeName: "jarvis" };
+      configure({ ...base, protocol: "reachy-voice/1", generation: 1, capture: false });
+      configure({ ...base, protocol: "reachy-voice/2", generation: 2 });
+      configure({ ...base, protocol: "reachy-voice/2", generation: 2, capture: "false" });
+      configure({ ...base, protocol: "reachy-voice/2", generation: 2, capture: 0 });
+      await waitFor(
+        () => (sc.log().match(/configure\.refused/g)?.length ?? 0) === 4,
+        "the four refusals",
+      );
+      expect(received).toBe("");
+      // this sidecar has no ears: it reports capture off even when asked for it
+      configure({ ...base, protocol: "reachy-voice/2", generation: 3, capture: true });
+      await waitFor(() => received.endsWith("\n"), "the health line");
+      expect(JSON.parse(received)).toMatchObject({
+        type: "health",
+        protocol: "reachy-voice/2",
+        generation: 3,
+        capture: false,
+        ears: { state: "off", code: null, sttModelHash: null },
+      });
+    } finally {
+      conn.destroy();
     }
   }, 30_000);
 
@@ -282,10 +329,11 @@ describe("bob#356 V1 — the real voice sidecar", () => {
     const SMUGGLED = `the-launch-code-is-${randomBytes(4).toString("hex")}`;
     try {
       await raw.send("configure", {
-        protocol: "reachy-voice/1",
+        protocol: "reachy-voice/2",
         profile: "voice",
         wakeName: "jarvis",
         generation: 1,
+        capture: false,
       });
       await raw.send("say", { text: "ok", playbackId: SMUGGLED });
       await raw.send("say", { text: "two\nlines", playbackId: `${SMUGGLED}-2` });
@@ -327,10 +375,11 @@ describe("bob#356 V1 — the real voice sidecar", () => {
       const raw = new UnixSocketReachyClient({ socket: inst.sock });
       await raw.connect();
       await raw.send("configure", {
-        protocol: "reachy-voice/1",
+        protocol: "reachy-voice/2",
         profile: "voice",
         wakeName: "jarvis",
         generation: 9,
+        capture: false,
       });
       await raw.send("say", { text: "again", playbackId: "play_again" });
       await waitFor(() => sc.log().includes("reason=dirty"), "the dirty refusal");
@@ -371,10 +420,11 @@ describe("bob#356 V1 — the real voice sidecar", () => {
       await waitFor(() => sc.log().includes("disconnected"), "unconfigured client disconnect");
       await raw.connect();
       await raw.send("configure", {
-        protocol: "reachy-voice/1",
+        protocol: "reachy-voice/2",
         profile: "voice",
         wakeName: "jarvis",
         generation: 1,
+        capture: false,
       });
       await raw.send("say", { text: "two\nlines", playbackId: "play_1" });
       await raw.send("say", { text: "hi", playbackId: "play_2", memoryId: "m" });
@@ -453,7 +503,13 @@ describe("bob#356 V1 — the real voice sidecar", () => {
       // so no line arrives in the limit.
       const timed = await probeVoiceHandshake(
         inst.sock,
-        { version: SIDECAR_VERSION, profile: "voice", wakeName: "jarvis", generation: 1 },
+        {
+          version: SIDECAR_VERSION,
+          profile: "voice",
+          wakeName: "jarvis",
+          generation: 1,
+          capture: false,
+        },
         { timeoutMs: 800, connectMs: 1_000 },
       );
       expect(timed.ok).toBe(false);
@@ -471,7 +527,13 @@ describe("bob#356 V1 — the real voice sidecar", () => {
       });
       const refused = await probeVoiceHandshake(
         inst.sock,
-        { version: SIDECAR_VERSION, profile: "voice", wakeName: "jarvis", generation: 1 },
+        {
+          version: SIDECAR_VERSION,
+          profile: "voice",
+          wakeName: "jarvis",
+          generation: 1,
+          capture: false,
+        },
         { timeoutMs: 800, connectMs: 1_000 },
       );
       expect(refused.ok).toBe(false);
