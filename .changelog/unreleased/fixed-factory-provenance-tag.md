@@ -1,0 +1,1 @@
+- **The runtime factory protects a session whose provenance tag comes from the caller or is promoted later (#486).** The provenance guard is installed whenever a tag is supplied, the tool audits read the live tag at creation, bind, reload and promotion, and a disposed session's promotion listener is removed.

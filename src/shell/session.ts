@@ -1597,12 +1597,18 @@ export function createBobRuntimeFactory(input: BobFactoryInput): CreateAgentSess
         ? readGooglePolicy(setPoints.google.hostRoot, setPoints.google.agent)
         : undefined;
     const policy = granted !== undefined ? dropUnclassifiedTools(input.policy) : input.policy;
+    // The session's live tag: the caller's (promotable later) or one of its own,
+    // tagged private now when this session has its own set point.
+    const tag = input.provenance ?? new ProvenanceTag();
+    if (input.privateSession !== undefined) tag.write("private", input.privateSession);
     // The provenance guard's install predicate: any configured private set point,
-    // or this session's own.
+    // this session's own, or a caller-held tag (which can be private already or
+    // be promoted later).
     const guarded =
       granted !== undefined ||
       setPoints?.voiceCapture === true ||
-      input.privateSession !== undefined;
+      input.privateSession !== undefined ||
+      input.provenance !== undefined;
 
     // bob#230: the confined read, decided FIRST — before any environment change,
     // key read or runtime build — so a resident session whose credential list is
@@ -1644,9 +1650,9 @@ export function createBobRuntimeFactory(input: BobFactoryInput): CreateAgentSess
         }),
       );
     }
-    if (input.privateSession !== undefined) {
+    if (tag.isPrivate) {
       assertPrivateSessionTools(
-        input.privateSession,
+        tag.reason as PrivateReason,
         composing.tools.map((t) => t.name),
       );
     }
@@ -1816,8 +1822,6 @@ export function createBobRuntimeFactory(input: BobFactoryInput): CreateAgentSess
     // configured model does not resolve local is refused now, before any
     // provider request.
     if (guarded) {
-      const tag = input.provenance ?? new ProvenanceTag();
-      if (input.privateSession !== undefined) tag.write("private", input.privateSession);
       const binding: ProvenanceBinding = {
         rows:
           row === undefined
@@ -1918,6 +1922,23 @@ export function createBobRuntimeFactory(input: BobFactoryInput): CreateAgentSess
     const assertActive = (session: AuditSession) => {
       assertAllowedToolsActive(session, policy);
     };
+    // What pi composed right now.
+    const composedSurface = () =>
+      sessionWebSurface({
+        extensions: (services.resourceLoader as unknown as AuditExtensions).getExtensions()
+          .extensions,
+        activeTools: (result.session as unknown as AuditSession).getActiveToolNames(),
+        capabilityBySource: config.capabilityBySource,
+      });
+    // bob#478 rule 2 against the LIVE tag: a session that is private now, by its
+    // set point or by a later promotion, holds only its reason's allow-list.
+    const privateToolAudit = () => {
+      if (!tag.isPrivate) return;
+      assertPrivateSessionTools(
+        tag.reason as PrivateReason,
+        composedSurface().tools.map((t) => t.name),
+      );
+    };
     const runAudit = (stage: Exclude<CompositionStage, "configuration">) => {
       // bob#356 V2a: a reload re-runs the extension factories, the gate's included;
       // a gate that does not load again leaves the session ungated, so the
@@ -1925,26 +1946,15 @@ export function createBobRuntimeFactory(input: BobFactoryInput): CreateAgentSess
       assertToolAdmissionGateLoaded(services.resourceLoader, toolAdmissionExt);
       // bob#478: the composition rules again, on what pi composed, at creation
       // and after every bind and reload.
-      if (granted !== undefined || input.privateSession !== undefined) {
-        const surface = sessionWebSurface({
-          extensions: (services.resourceLoader as unknown as AuditExtensions).getExtensions()
-            .extensions,
-          activeTools: (result.session as unknown as AuditSession).getActiveToolNames(),
-          capabilityBySource: config.capabilityBySource,
-        });
-        if (granted !== undefined) {
-          assertGrantedComposition(
-            stage,
-            grantedCompositionProblems(surface, { setup: config.setupSoulPath !== undefined }),
-          );
-        }
-        if (input.privateSession !== undefined) {
-          assertPrivateSessionTools(
-            input.privateSession,
-            surface.tools.map((t) => t.name),
-          );
-        }
+      if (granted !== undefined) {
+        assertGrantedComposition(
+          stage,
+          grantedCompositionProblems(composedSurface(), {
+            setup: config.setupSoulPath !== undefined,
+          }),
+        );
       }
+      privateToolAudit();
       auditCreatedSession(
         result.session as unknown as AuditSession,
         services.resourceLoader,
@@ -2022,6 +2032,27 @@ export function createBobRuntimeFactory(input: BobFactoryInput): CreateAgentSess
       }
       throw err;
     }
+
+    // bob#478: a promotion audits the tool set before the promoter goes on, so a
+    // session that cannot hold private content is disposed and the promoting
+    // write throws before the private value is handed over.
+    const unsubscribe = tag.onPrivate(() =>
+      auditOrExit(
+        privateToolAudit,
+        { dispose: disposeSession },
+        deps,
+        "a session promoted to private holds a tool outside its allow-list",
+      ),
+    );
+    // A caller holds one tag across `/new`, `/resume` and `/fork`; each
+    // session's listener must go when that session is disposed, or a later
+    // promotion would audit a session that is already gone.
+    const sessionDispose = result.session as unknown as { dispose(): void };
+    const originalDispose = sessionDispose.dispose.bind(sessionDispose);
+    sessionDispose.dispose = () => {
+      unsubscribe();
+      originalDispose();
+    };
 
     // bob#214: the output-cap backstop and the between-calls compaction check. A session
     // that cannot carry them is disposed and refused, like a failed audit.

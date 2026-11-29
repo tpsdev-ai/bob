@@ -1,0 +1,313 @@
+// bob#486: the runtime factory protects a session whose provenance tag comes
+// from the caller or is promoted after creation.
+//
+// F1: the guard-install predicate ignores a supplied provenance tag.
+// F2: the private-session tool audits key on the creation option, not the live
+// tag.
+// F3: a tag shared across `/new`, `/resume` and `/fork` keeps a disposed
+// session's promotion listener.
+//
+// Each defect case has a control that exercises the same protection through the
+// set-point option, so a failure is the defect and not a broken harness.
+
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  createAgentSessionFromServices,
+  ModelRuntime,
+  SessionManager,
+} from "@earendil-works/pi-coding-agent";
+import { writeGooglePolicy } from "../../src/shell/google-broker/policy.js";
+import { initAgent } from "../../src/shell/init.js";
+import {
+  functionPropertyNames,
+  isProvenanceGuardVerb,
+  PRIVATE_MODEL_UNAVAILABLE,
+  ProvenanceTag,
+} from "../../src/shell/provenance-guard.js";
+import { resolveRunConfig } from "../../src/shell/run.js";
+import { type BobFactoryInput, createBobRuntimeFactory } from "../../src/shell/session.js";
+import { AGENT, basePolicy } from "./google-fake-478.js";
+
+let root: string;
+let agentsRoot: string;
+let hostRoot: string;
+
+beforeEach(() => {
+  root = mkdtempSync(join(tmpdir(), "bob-486-factory-"));
+  agentsRoot = join(root, "agents");
+  hostRoot = join(root, "host");
+});
+
+afterEach(() => {
+  rmSync(root, { recursive: true, force: true });
+});
+
+function agent(provider: string, baseUrl?: string) {
+  initAgent({
+    name: AGENT,
+    role: "ea",
+    provider,
+    model: provider === "anthropic" ? "claude-sonnet-4-6" : "m",
+    contextWindow: 262_144,
+    ...(baseUrl !== undefined ? { baseUrl } : {}),
+    agentsRoot,
+    flairKeysDir: join(root, ".flair", "keys"),
+    skipFlair: true,
+  });
+}
+
+/** A stub runtime serving `provider` at a hosted endpoint, counting transport calls. */
+async function stubRuntime(provider: string, modelId: string) {
+  const runtime = await ModelRuntime.create({ modelsPath: null });
+  const calls = { n: 0 };
+  runtime.registerProvider(provider, {
+    name: "Stub",
+    apiKey: "stub-key",
+    api: "bob-stub-api",
+    baseUrl: "https://hosted.example/v1",
+    streamSimple: (() => {
+      calls.n += 1;
+      throw new Error("stub transport reached");
+    }) as never,
+    models: [
+      {
+        id: modelId,
+        name: "Stub",
+        api: "bob-stub-api",
+        reasoning: false,
+        input: ["text"],
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+        contextWindow: 262_144,
+        maxTokens: 4096,
+      },
+    ],
+  });
+  return { runtime, calls };
+}
+
+/** Build a real session through bob's ONE factory and keep it. */
+async function buildKept(extra: Partial<BobFactoryInput>, tools: string[] = []) {
+  const { config } = resolveRunConfig({ name: AGENT, agentsRoot });
+  const policy = { tools, excludeTools: [], resident: false, allowResidentShell: false };
+  const factory = createBobRuntimeFactory({
+    config: { ...config, extensionSources: [], capabilityBySource: {} },
+    policy,
+    deps: { log: () => {}, exit: () => {} },
+    buildSession: createAgentSessionFromServices as never,
+    ...extra,
+  });
+  const cwd = join(agentsRoot, AGENT, "work");
+  const result = await factory({
+    cwd,
+    agentDir: config.piAgentDir,
+    sessionManager: SessionManager.inMemory(cwd) as never,
+  });
+  const runtime = result.services.modelRuntime as unknown as Record<string, unknown>;
+  const guardVerbs = functionPropertyNames(runtime).filter((n) =>
+    isProvenanceGuardVerb(runtime[n]),
+  );
+  return {
+    guardVerbs,
+    runtime: result.services.modelRuntime,
+    dispose: () => (result.session as unknown as { dispose(): void }).dispose(),
+  };
+}
+
+/** One streamSimple request on the session's runtime: what came back. */
+async function oneRequest(runtime: ModelRuntime, provider: string, modelId: string) {
+  const model = runtime.getModel(provider, modelId);
+  try {
+    const stream = (
+      runtime as unknown as Record<string, (...a: unknown[]) => unknown>
+    ).streamSimple(model, { messages: [] }, {}) as { result(): Promise<{ errorMessage?: string }> };
+    const message = (await stream.result()) ?? {};
+    return message.errorMessage ?? "sent";
+  } catch (err) {
+    return (err as Error).message;
+  }
+}
+
+describe("F1 — the guard-install predicate and a supplied provenance tag", () => {
+  it("F1a control: the privateSession option refuses a hosted model at creation", async () => {
+    agent("anthropic");
+    const { runtime, calls } = await stubRuntime("anthropic", "claude-sonnet-4-6");
+    await expect(
+      buildKept({ privateSession: "google-read", modelRuntime: runtime }),
+    ).rejects.toThrow(new RegExp(PRIVATE_MODEL_UNAVAILABLE));
+    expect(calls.n).toBe(0);
+  });
+
+  it("F1a: a supplied tag that is already private, with a hosted model, refuses at creation", async () => {
+    agent("anthropic");
+    const { runtime, calls } = await stubRuntime("anthropic", "claude-sonnet-4-6");
+    const tag = new ProvenanceTag();
+    tag.write("private", "google-read");
+    const outcome = await buildKept({ provenance: tag, modelRuntime: runtime }).then(
+      async (b) => {
+        const shape = { created: true, guardVerbs: b.guardVerbs.length };
+        b.dispose();
+        return shape;
+      },
+      (err: Error) => ({ refused: err.message.includes(PRIVATE_MODEL_UNAVAILABLE) }),
+    );
+    expect(outcome).toEqual({ refused: true });
+    expect(calls.n).toBe(0);
+  });
+
+  it("F1b control: with a set point configured, promoting the supplied tag refuses the next request with zero transport", async () => {
+    agent("anthropic");
+    const { runtime, calls } = await stubRuntime("anthropic", "claude-sonnet-4-6");
+    const tag = new ProvenanceTag();
+    const b = await buildKept({
+      provenance: tag,
+      modelRuntime: runtime,
+      privateSetPoints: { voiceCapture: true },
+    });
+    expect(b.guardVerbs.length).toBe(4);
+    tag.write("private", "broker-result");
+    const outcome = await oneRequest(b.runtime, "anthropic", "claude-sonnet-4-6");
+    b.dispose();
+    expect(outcome).toContain(PRIVATE_MODEL_UNAVAILABLE);
+    expect(calls.n).toBe(0);
+  });
+
+  it("F1b: a supplied untagged tag, no set point: after promotion the next request is refused with zero transport", async () => {
+    agent("anthropic");
+    const { runtime, calls } = await stubRuntime("anthropic", "claude-sonnet-4-6");
+    const tag = new ProvenanceTag();
+    const b = await buildKept({ provenance: tag, modelRuntime: runtime });
+    tag.write("private", "broker-result");
+    const outcome = await oneRequest(b.runtime, "anthropic", "claude-sonnet-4-6");
+    const shape = {
+      guardVerbs: b.guardVerbs.length,
+      refused: outcome.includes(PRIVATE_MODEL_UNAVAILABLE),
+      transport: calls.n,
+    };
+    b.dispose();
+    expect(shape).toEqual({ guardVerbs: 4, refused: true, transport: 0 });
+  });
+});
+
+// ── F2: a scripted session whose active tools the test controls ─────────────
+
+function scripted(active: string[]) {
+  return {
+    getActiveToolNames: () => [...active],
+    reload: async () => {},
+    bindExtensions: async () => {},
+    dispose: () => {},
+    agent: { streamFunction: () => undefined },
+    settingsManager: {
+      getCompactionSettings: () => ({ enabled: false, reserveTokens: 1, keepRecentTokens: 1 }),
+    },
+    steer: () => {},
+    subscribe: () => () => {},
+  };
+}
+
+function grantedFactory(tools: string[], extra: Partial<BobFactoryInput>) {
+  agent("ollama", "http://127.0.0.1:11434/v1");
+  writeGooglePolicy(hostRoot, basePolicy());
+  const { config } = resolveRunConfig({ name: AGENT, agentsRoot });
+  const exits: number[] = [];
+  const active = [...tools];
+  const built = scripted(active);
+  const factory = createBobRuntimeFactory({
+    config: { ...config, extensionSources: [], capabilityBySource: {}, resident: false },
+    policy: { tools, excludeTools: [], resident: false, allowResidentShell: false },
+    buildSession: (async () => ({ session: built })) as never,
+    deps: { log: () => {}, exit: (code) => exits.push(code) },
+    privateSetPoints: { google: { hostRoot, agent: AGENT } },
+    ...extra,
+  });
+  const run = () => {
+    const cwd = join(agentsRoot, AGENT, "work");
+    return factory({
+      cwd,
+      agentDir: config.piAgentDir,
+      sessionManager: SessionManager.inMemory(cwd) as never,
+    });
+  };
+  return { run, exits, built, active };
+}
+
+const STORE_WRITER = "flair_write";
+const privateRefusal = (reason: string) =>
+  new RegExp(`refusing a private \\(${reason}\\) session: ${STORE_WRITER} writes to a store`);
+
+describe("F2 — the private tool-set rule and the live tag", () => {
+  it("F2a control: a granted agent's privateSession google-read holding flair_write refuses", async () => {
+    const f = grantedFactory([STORE_WRITER], { privateSession: "google-read" });
+    await expect(f.run()).rejects.toThrow(privateRefusal("google-read"));
+  });
+
+  it("F2a: a granted agent's session created with an already-private supplied tag and flair_write refuses", async () => {
+    const tag = new ProvenanceTag();
+    tag.write("private", "google-read");
+    const f = grantedFactory([STORE_WRITER], { provenance: tag });
+    const outcome = await f.run().then(
+      () => "created",
+      (err: Error) => err.message,
+    );
+    expect(outcome).toMatch(privateRefusal("google-read"));
+  });
+
+  it("F2b control: the untagged granted session holding flair_write is created and its reload passes", async () => {
+    const tag = new ProvenanceTag();
+    const f = grantedFactory([STORE_WRITER], { provenance: tag });
+    await f.run();
+    await f.built.reload();
+    expect(f.exits).toEqual([]);
+  });
+
+  it("F2b: after the tag is promoted, the next reload audit refuses the session holding flair_write", async () => {
+    const tag = new ProvenanceTag();
+    const f = grantedFactory([STORE_WRITER], { provenance: tag });
+    await f.run();
+    try {
+      tag.write("private", "broker-result");
+    } catch {
+      // a promotion-time refusal (F2c) is fine here; this test is about the reload audit
+    }
+    const outcome = await f.built.reload().then(
+      () => "no refusal",
+      (err: Error) => err.message,
+    );
+    expect({
+      exited: f.exits.includes(1),
+      refused: privateRefusal("broker-result").test(outcome),
+    }).toEqual({ exited: true, refused: true });
+  });
+
+  it("F2c: the promotion itself refuses a session holding flair_write, before the promoter can deliver content", async () => {
+    const tag = new ProvenanceTag();
+    const f = grantedFactory([STORE_WRITER], { provenance: tag });
+    await f.run();
+    let threw = false;
+    try {
+      tag.write("private", "google-read");
+    } catch {
+      threw = true;
+    }
+    expect({ threw, exits: f.exits }).toEqual({ threw: true, exits: [1] });
+  });
+});
+
+describe("F3 — a disposed session's promotion listener", () => {
+  it("F3a: after the session is disposed, promoting the shared tag does not run its listener", async () => {
+    const tag = new ProvenanceTag();
+    const f = grantedFactory([STORE_WRITER], { provenance: tag });
+    await f.run();
+    f.built.dispose();
+    let threw = false;
+    try {
+      tag.write("private", "google-read");
+    } catch {
+      threw = true;
+    }
+    expect({ threw, exits: f.exits }).toEqual({ threw: false, exits: [] });
+  });
+});

@@ -73,6 +73,20 @@ function assertReason(reason: unknown): asserts reason is PrivateReason {
 export class ProvenanceTag {
   #private = false;
   #reason: PrivateReason | undefined;
+  #onPrivate: Array<() => void> = [];
+
+  /**
+   * Run `listener` synchronously when this tag is first promoted to private,
+   * after the flip. A listener that throws makes the promoting write throw, so
+   * the promoter stops before it hands over the private value. Returns an
+   * unsubscribe.
+   */
+  onPrivate(listener: () => void): () => void {
+    this.#onPrivate.push(listener);
+    return () => {
+      this.#onPrivate = this.#onPrivate.filter((l) => l !== listener);
+    };
+  }
 
   write(state: "private", reason: PrivateReason): void;
   write(state: "untagged"): void;
@@ -88,6 +102,7 @@ export class ProvenanceTag {
     if (this.#private) return;
     this.#private = true;
     this.#reason = reason;
+    for (const listener of [...this.#onPrivate]) listener();
   }
 
   /** A received `{class: "private", value}` envelope makes this session private. */
