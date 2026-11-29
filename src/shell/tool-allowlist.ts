@@ -23,6 +23,7 @@
 
 import { BobYamlError, lineOf, type ToolsBlock } from "./bob-yaml.js";
 import { BLESSED_CATALOG } from "./capability-catalog.js";
+import { WRITE_SOUL_TOOL } from "./write-soul.js";
 
 // pi's built-in tools. Source: the installed pi-coding-agent, docs/usage.md
 // ("Built-in tools: read, bash, powershell (Windows), edit, write, grep, find,
@@ -56,8 +57,11 @@ export const PI_BUILTIN_TOOLS = [
 // pi built-ins and names in a built capability's `provides.tools`
 // (auditToolNames), and pi enables only the names that allowlist lists. A tool
 // an extension registers without declaring it can never be active. The setup
-// sessions' bob-owned `write_soul` has no row: no allowlist can name it, and
-// the setup policy (SETUP_TOOL_POLICY in session.ts, read + write_soul) is fixed.
+// sessions' bob-owned `write_soul` has a writer row (bob#478) that no capability
+// provides: no allowlist can name it, and the setup policy (SETUP_TOOL_POLICY in
+// session.ts, read + write_soul) is fixed. The row exists for the Google-granted
+// agent's writer rule (private-composition.ts), which exempts it in setup only;
+// the resident exclusion and the edit-evidence writer check exempt it by name.
 //
 //   read-only  reads and reports; changes nothing.
 //   writer     writes a file the model names, or runs a command the model
@@ -91,6 +95,7 @@ export const TOOL_EFFECTS: Readonly<Record<string, ToolEffect>> = Object.freeze(
   write_file: "writer", // anchored-edit: writes a file
   edit_lines: "writer", // anchored-edit: edits a file
   insert_after: "writer", // anchored-edit: edits a file
+  write_soul: "writer", // setup sessions only: writes the agent's soul.md (bob#478)
   flair_write: "effect", // flair: writes a memory
   discord_reply: "effect", // discord: posts a message
   discord_react: "effect", // discord: adds a reaction
@@ -146,7 +151,11 @@ export function residentExclusions(
   provided: readonly string[] = providedToolNames(),
   effects: Readonly<Record<string, ToolEffect>> = TOOL_EFFECTS,
 ): string[] {
-  const writers = Object.keys(effects).filter((name) => effects[name] === "writer");
+  // `write_soul` is exempt by name: it exists in setup sessions only, and its
+  // row (bob#478) must not change any resident agent's exclusion list.
+  const writers = Object.keys(effects).filter(
+    (name) => effects[name] === "writer" && name !== WRITE_SOUL_TOOL,
+  );
   return [...new Set([...writers, ...unclassifiedToolNames(provided, effects)])];
 }
 

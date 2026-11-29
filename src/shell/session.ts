@@ -71,6 +71,7 @@ import {
 } from "./data-class.js";
 import { withEmptyResponseRetry } from "./empty-response.js";
 import { ADMIN_PASS_ENV } from "./flair-pair.js";
+import { readGooglePolicy } from "./google-broker/policy.js";
 import {
   applyModelLimits,
   capOutputStream,
@@ -81,6 +82,20 @@ import {
   requireModelLimits,
   type StreamFunction,
 } from "./model-budget.js";
+import {
+  assertGrantedComposition,
+  assertPrivateSessionTools,
+  type CompositionStage,
+  dropUnclassifiedTools,
+  grantedCompositionProblems,
+} from "./private-composition.js";
+import {
+  assertPrivateModel,
+  installProvenanceGuard,
+  type PrivateReason,
+  type ProvenanceBinding,
+  ProvenanceTag,
+} from "./provenance-guard.js";
 import { piConfigValueEnvVarNames, piCredentialEnvNames } from "./provider-custody.js";
 import {
   assertProviderEndpointAllowed,
@@ -1304,7 +1319,8 @@ export function installSessionAudits(
     reload(options?: unknown): Promise<void>;
     bindExtensions(bindings: unknown): Promise<void>;
   },
-  audit: (outcome: AuditOutcome) => void,
+  // `stage` names the entry point the outcome is for (bob#478).
+  audit: (outcome: AuditOutcome, stage: "reload" | "bind") => void,
 ): void {
   // pi 0.84.3's contract: both are instance methods every mode calls through
   // the instance (agent-session.js :2142, :1831). If a pi upgrade renames
@@ -1314,21 +1330,25 @@ export function installSessionAudits(
       "bob: this pi session has no reload()/bindExtensions() to audit after (the pi 0.84.3 contract bob wraps); refusing to start a session whose reloads and binds would go unaudited",
     );
   }
-  const runThenAudit = async (work: () => Promise<void>): Promise<void> => {
+  const runThenAudit = async (
+    work: () => Promise<void>,
+    stage: "reload" | "bind",
+  ): Promise<void> => {
     try {
       await work();
     } catch (err) {
-      audit({ ok: false, error: err });
+      audit({ ok: false, error: err }, stage);
       return;
     }
-    audit({ ok: true });
+    audit({ ok: true }, stage);
   };
 
   const originalReload = session.reload.bind(session);
-  session.reload = (options?: unknown) => runThenAudit(() => originalReload(options));
+  session.reload = (options?: unknown) => runThenAudit(() => originalReload(options), "reload");
 
   const originalBind = session.bindExtensions.bind(session);
-  session.bindExtensions = (bindings: unknown) => runThenAudit(() => originalBind(bindings));
+  session.bindExtensions = (bindings: unknown) =>
+    runThenAudit(() => originalBind(bindings), "bind");
 }
 
 export interface BobFactoryInput {
@@ -1359,6 +1379,25 @@ export interface BobFactoryInput {
   // The validated provider selection this session was resolved from. The factory
   // derives the on-disk refusal set from ITS rows, never a re-loaded default.
   registry?: ProviderRegistry;
+  // bob#478: the agent's configured private set points. Any one of them (a
+  // Google policy present under the host root, voice capture) puts the
+  // provenance guard on every session this factory builds. A Google policy also
+  // brings the Google-granted composition audits. Absent: neither.
+  privateSetPoints?: PrivateSetPoints;
+  // bob#478: this session's set point. It tags the session private at creation,
+  // with this reason, before any provider request; creation refuses a private
+  // session whose configured model does not resolve local.
+  privateSession?: PrivateReason;
+  // bob#478: the runtime's handle on the session's provenance tag (the runtime
+  // is its only writer). Absent: the factory makes one per session.
+  provenance?: ProvenanceTag;
+}
+
+/** bob#478: the private set points an agent is configured with. */
+export interface PrivateSetPoints {
+  // Read `<hostRoot>/google/<agent>/policy.json`; only an absent entry means none.
+  google?: { hostRoot: string; agent: string };
+  voiceCapture?: boolean;
 }
 
 // Fail the session if bob's OWN guard extension did not load (#145). pi records
@@ -1454,7 +1493,7 @@ export function contractBlockFor(
 // /new, /resume, /fork, /clone and /import, so all of those go through the
 // pinned identity, the isolated sources and the audit.
 export function createBobRuntimeFactory(input: BobFactoryInput): CreateAgentSessionRuntimeFactory {
-  const { config, policy } = input;
+  const { config } = input;
   const deps = input.deps;
   const registry = input.registry ?? DEFAULT_PROVIDER_REGISTRY;
   const runtimeRows = registry
@@ -1548,6 +1587,22 @@ export function createBobRuntimeFactory(input: BobFactoryInput): CreateAgentSess
     // session's directory is pinned too: to "/", below.)
     const agentDir = config.piAgentDir;
 
+    // bob#478: the agent's Google policy, read before this session composes
+    // anything. Only an absent policy entry means "not granted"; any other read
+    // outcome refuses. A Google-granted agent's sessions drop unclassified tool
+    // names. Without a policy, `policy` is the input policy unchanged.
+    const setPoints = input.privateSetPoints;
+    const granted =
+      setPoints?.google !== undefined
+        ? readGooglePolicy(setPoints.google.hostRoot, setPoints.google.agent)
+        : undefined;
+    const policy = granted !== undefined ? dropUnclassifiedTools(input.policy) : input.policy;
+    // The provenance guard's install predicate: any configured private set point.
+    const guarded =
+      granted !== undefined ||
+      setPoints?.voiceCapture === true ||
+      input.privateSession !== undefined;
+
     // bob#230: the confined read, decided FIRST — before any environment change,
     // key read or runtime build — so a resident session whose credential list is
     // unavailable is refused with nothing to undo. Resident = the policy's
@@ -1575,6 +1630,25 @@ export function createBobRuntimeFactory(input: BobFactoryInput): CreateAgentSess
       tools: policy.tools,
       excludeTools: policy.excludeTools,
     });
+    // bob#478: configuration — a Google-granted agent's session holds no writer
+    // (write_soul in setup excepted), unclassified name or web, and its policy
+    // neither lifts the resident shell nor the resident web exclusion; a private
+    // session holds only its set point's tools.
+    if (granted !== undefined) {
+      assertGrantedComposition(
+        "configuration",
+        grantedCompositionProblems(composing, {
+          setup: config.setupSoulPath !== undefined,
+          policy,
+        }),
+      );
+    }
+    if (input.privateSession !== undefined) {
+      assertPrivateSessionTools(
+        input.privateSession,
+        composing.tools.map((t) => t.name),
+      );
+    }
     const webSession = holdsWeb(composing);
     if (webSession) {
       const restored = restoredHistoryEntries(sessionManager);
@@ -1735,6 +1809,32 @@ export function createBobRuntimeFactory(input: BobFactoryInput): CreateAgentSess
         return refreshed;
       };
     }
+    // bob#478: the provenance guard, over the four request verbs, after bob's
+    // own transport wrappers above and before any extension loads below. The
+    // session's set point tags it private here, and a private session whose
+    // configured model does not resolve local is refused now, before any
+    // provider request.
+    if (guarded) {
+      const tag = input.provenance ?? new ProvenanceTag();
+      if (input.privateSession !== undefined) tag.write("private", input.privateSession);
+      const binding: ProvenanceBinding = {
+        rows:
+          row === undefined
+            ? []
+            : [
+                {
+                  runtime: row.runtime,
+                  auth: row.auth,
+                  endpoint: row.auth.kind === "none" ? (baseUrl ?? row.endpoint) : row.endpoint,
+                },
+              ],
+        ratified: granted?.lanModelPins ?? [],
+      };
+      installProvenanceGuard(modelRuntime, { tag, binding });
+      if (tag.isPrivate) {
+        assertPrivateModel(binding, modelRuntime.getModel(config.provider, config.model));
+      }
+    }
     let services: Awaited<ReturnType<typeof createAgentSessionServices>>;
     try {
       services = await createAgentSessionServices({
@@ -1817,11 +1917,33 @@ export function createBobRuntimeFactory(input: BobFactoryInput): CreateAgentSess
     const assertActive = (session: AuditSession) => {
       assertAllowedToolsActive(session, policy);
     };
-    const runAudit = () => {
+    const runAudit = (stage: Exclude<CompositionStage, "configuration">) => {
       // bob#356 V2a: a reload re-runs the extension factories, the gate's included;
       // a gate that does not load again leaves the session ungated, so the
       // reload and bind audit refuses it like creation does.
       assertToolAdmissionGateLoaded(services.resourceLoader, toolAdmissionExt);
+      // bob#478: the composition rules again, on what pi composed, at creation
+      // and after every bind and reload.
+      if (granted !== undefined || input.privateSession !== undefined) {
+        const surface = sessionWebSurface({
+          extensions: (services.resourceLoader as unknown as AuditExtensions).getExtensions()
+            .extensions,
+          activeTools: (result.session as unknown as AuditSession).getActiveToolNames(),
+          capabilityBySource: config.capabilityBySource,
+        });
+        if (granted !== undefined) {
+          assertGrantedComposition(
+            stage,
+            grantedCompositionProblems(surface, { setup: config.setupSoulPath !== undefined }),
+          );
+        }
+        if (input.privateSession !== undefined) {
+          assertPrivateSessionTools(
+            input.privateSession,
+            surface.tools.map((t) => t.name),
+          );
+        }
+      }
       auditCreatedSession(
         result.session as unknown as AuditSession,
         services.resourceLoader,
@@ -1847,7 +1969,7 @@ export function createBobRuntimeFactory(input: BobFactoryInput): CreateAgentSess
     // turn can run on a policy that does not hold — and dispose the session the
     // factory just built, so no connection or timer outlives the refusal.
     try {
-      runAudit();
+      runAudit("creation");
     } catch (err) {
       try {
         (result.session as unknown as { dispose(): void }).dispose();
@@ -1879,9 +2001,9 @@ export function createBobRuntimeFactory(input: BobFactoryInput): CreateAgentSess
           reload(options?: unknown): Promise<void>;
           bindExtensions(bindings: unknown): Promise<void>;
         },
-        (outcome) =>
+        (outcome, stage) =>
           outcome.ok
-            ? auditOrExit(runAudit, { dispose: disposeSession }, deps)
+            ? auditOrExit(() => runAudit(stage), { dispose: disposeSession }, deps)
             : auditOrExit(
                 () => {
                   throw outcome.error;

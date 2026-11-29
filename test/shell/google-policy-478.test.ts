@@ -1,0 +1,247 @@
+// bob#478 stage 1: the Google policy store and the broker's journal, on real
+// files under a temporary host root.
+
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { GrantJournal } from "../../src/shell/google-broker/journal.js";
+import {
+  effectiveTaskLimits,
+  googlePolicyPath,
+  LABEL_NAME_MAX_CHARS,
+  RESERVED_LABEL_IDS,
+  readGooglePolicy,
+  TASK_MAXIMA,
+  writeGooglePolicy,
+} from "../../src/shell/google-broker/policy.js";
+import { AGENT, basePolicy, SHARED_CALENDAR } from "./google-fake-478.js";
+
+let hostRoot: string;
+
+beforeEach(() => {
+  hostRoot = mkdtempSync(join(tmpdir(), "bob-478-policy-"));
+});
+
+afterEach(() => {
+  rmSync(hostRoot, { recursive: true, force: true });
+});
+
+const write = (value: unknown) => {
+  const dir = join(hostRoot, "google", AGENT);
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  writeFileSync(
+    join(dir, "policy.json"),
+    typeof value === "string" ? value : JSON.stringify(value),
+  );
+};
+const refusal = (value: unknown): string => {
+  write(value);
+  try {
+    readGooglePolicy(hostRoot, AGENT);
+  } catch (err) {
+    return (err as Error).message;
+  }
+  return "no refusal";
+};
+
+describe("bob#478 policy store", () => {
+  it("no policy entry (ENOENT) reads as no grant; any other read outcome refuses", () => {
+    expect(readGooglePolicy(hostRoot, AGENT)).toBeUndefined();
+    const dir = join(hostRoot, "google", AGENT);
+    mkdirSync(dir, { recursive: true });
+    // A dangling symlink reads ENOENT but its entry is present.
+    symlinkSync(join(hostRoot, "missing-target"), join(dir, "policy.json"));
+    expect(() => readGooglePolicy(hostRoot, AGENT)).toThrow(/unreadable; refusing/);
+    rmSync(join(dir, "policy.json"));
+    mkdirSync(join(dir, "policy.json"));
+    expect(() => readGooglePolicy(hostRoot, AGENT)).toThrow(/unreadable; refusing/);
+    rmSync(join(dir, "policy.json"), { recursive: true });
+    expect(refusal("{oops")).toMatch(/not JSON; refusing/);
+  });
+
+  it("writes by fsync-and-rename, 0700 directories and a 0600 file, and reads back the same grant", () => {
+    const path = writeGooglePolicy(hostRoot, basePolicy());
+    writeGooglePolicy(hostRoot, basePolicy({ revision: 2 }));
+    expect(readGooglePolicy(hostRoot, AGENT)?.revision).toBe(2);
+    expect(JSON.parse(readFileSync(path, "utf8")).revision).toBe(2);
+    expect(readdirSync(join(hostRoot, "google", AGENT))).toEqual(["policy.json"]);
+    expect(path).toBe(googlePolicyPath(hostRoot, AGENT));
+    expect(statSync(path).mode & 0o777).toBe(0o600);
+    expect(statSync(join(hostRoot, "google", AGENT)).mode & 0o777).toBe(0o700);
+    expect(statSync(join(hostRoot, "google")).mode & 0o777).toBe(0o700);
+  });
+
+  it("derived: a policy with an unknown key or an origins key refuses, at any level", () => {
+    expect(refusal({ ...basePolicy(), extra: true })).toMatch(/unknown key "extra"/);
+    expect(refusal({ ...basePolicy(), origins: [{ kind: "run" }] })).toMatch(/origins field/);
+    expect(
+      refusal({ ...basePolicy(), labels: [{ id: "Label_1", name: "A", origins: [] }] }),
+    ).toMatch(/origins field/);
+    expect(refusal({ ...basePolicy(), limits: { ...basePolicy().limits, weekly: {} } })).toMatch(
+      /unknown key "weekly"/,
+    );
+    const { revision: _r, ...missing } = basePolicy();
+    expect(refusal(missing)).toMatch(/missing "revision"/);
+  });
+
+  it("policy load refuses a grant naming DRAFT (and every reserved system label)", () => {
+    for (const id of RESERVED_LABEL_IDS) {
+      expect(refusal({ ...basePolicy(), labels: [{ id, name: "Mine" }] })).toMatch(
+        new RegExp(`the ${id} label is reserved`),
+      );
+    }
+    expect(refusal({ ...basePolicy(), labels: [{ id: "draft", name: "Mine" }] })).toMatch(
+      /the DRAFT label is reserved/,
+    );
+    expect(() =>
+      writeGooglePolicy(hostRoot, basePolicy({ labels: [{ id: "DRAFT", name: "d" }] })),
+    ).toThrow(/reserved/);
+  });
+
+  it("derived (Sherlock round 7): a ratified label name that is empty, over the bound, or holds a control character or line break refuses", () => {
+    for (const name of [
+      "",
+      "x".repeat(LABEL_NAME_MAX_CHARS + 1),
+      "Receipts\n",
+      "a\rb",
+      "tab\there",
+      "nul\u0000",
+      "line sep",
+      "para sep",
+      "del\u007f",
+    ]) {
+      expect(refusal({ ...basePolicy(), labels: [{ id: "Label_1", name }] })).toMatch(
+        /a label name/,
+      );
+    }
+    write({ ...basePolicy(), labels: [{ id: "Label_1", name: "x".repeat(LABEL_NAME_MAX_CHARS) }] });
+    expect(readGooglePolicy(hostRoot, AGENT)?.labels[0]?.name.length).toBe(LABEL_NAME_MAX_CHARS);
+  });
+
+  it("ACL upgrades, freeBusyReader, deleted shares and a non-owner own calendar refuse at policy load", () => {
+    const own = basePolicy().calendars[0];
+    for (const [entry, pattern] of [
+      [
+        { id: SHARED_CALENDAR, role: "share", accessRole: "writer", deleted: false },
+        /must be reader, not writer/,
+      ],
+      [
+        { id: SHARED_CALENDAR, role: "share", accessRole: "owner", deleted: false },
+        /must be reader, not owner/,
+      ],
+      [
+        { id: SHARED_CALENDAR, role: "share", accessRole: "freeBusyReader", deleted: false },
+        /freeBusyReader/,
+      ],
+      [{ id: SHARED_CALENDAR, role: "share", accessRole: "reader", deleted: true }, /deleted/],
+    ] as const) {
+      expect(refusal({ ...basePolicy(), calendars: [own, entry] })).toMatch(pattern);
+    }
+    expect(
+      refusal({
+        ...basePolicy(),
+        calendars: [{ id: "a@example.com", role: "own", accessRole: "reader", deleted: false }],
+      }),
+    ).toMatch(/must be owner/);
+  });
+
+  it("LAN-model pins are exact private literals: no CIDR, hostname, public or non-canonical address", () => {
+    for (const pin of [
+      "192.168.1.0/24",
+      "model-host.lan",
+      "8.8.8.8",
+      "192.168.001.20",
+      "127.0.0.1",
+      "[2001:db8::1]",
+      "192.168.1.20:8080",
+    ]) {
+      expect(refusal({ ...basePolicy(), lanModelPins: [pin] })).toMatch(/LAN-model pin/);
+    }
+    write({
+      ...basePolicy(),
+      lanModelPins: ["10.0.0.5", "172.16.4.4", "192.168.1.20", "[fd00::5]"],
+    });
+    expect(readGooglePolicy(hostRoot, AGENT)?.lanModelPins.length).toBe(4);
+  });
+
+  it("task limits narrow the maxima and never raise them; daily limits are required", () => {
+    expect(
+      refusal({
+        ...basePolicy(),
+        limits: { task: { pages: 4 }, daily: basePolicy().limits.daily },
+      }),
+    ).toMatch(/limits.task.pages/);
+    expect(refusal({ ...basePolicy(), limits: { task: {} } })).toMatch(/missing "daily"/);
+    write({ ...basePolicy(), limits: { task: { items: 5 }, daily: basePolicy().limits.daily } });
+    const policy = readGooglePolicy(hostRoot, AGENT);
+    if (policy === undefined) throw new Error("no policy");
+    expect(effectiveTaskLimits(policy)).toEqual({ ...TASK_MAXIMA, items: 5 });
+  });
+
+  it("a policy naming another agent refuses", () => {
+    expect(refusal({ ...basePolicy(), agent: "agent-b" })).toMatch(/names another agent/);
+  });
+});
+
+describe("bob#478 journal", () => {
+  it("restart-persistent counters, epoch and pending receipts survive a reopen", () => {
+    const dir = join(hostRoot, "journal");
+    const daily = { requests: 3, items: 10, decodedBytes: 100 };
+    const first = GrantJournal.open(dir);
+    expect(first.reserveRequest("2026-11-28", daily)).toBe(true);
+    expect(first.reserveRequest("2026-11-28", daily)).toBe(true);
+    expect(first.addUsage("2026-11-28", 4, 50, daily)).toBe(true);
+    first.bumpEpoch();
+    first.addPending({ kind: "result", receiptId: "r1", operation: "messages.list" });
+    first.close();
+    const second = GrantJournal.open(dir);
+    expect(second.daily("2026-11-28")).toEqual({
+      day: "2026-11-28",
+      requests: 2,
+      items: 4,
+      decodedBytes: 50,
+    });
+    expect(second.epoch).toBe(2);
+    expect(second.pending.map((r) => r.receiptId)).toEqual(["r1"]);
+    expect(second.reserveRequest("2026-11-28", daily)).toBe(true);
+    expect(second.reserveRequest("2026-11-28", daily)).toBe(false);
+    expect(second.addUsage("2026-11-28", 7, 0, daily)).toBe(false);
+    // A new day starts from zero.
+    expect(second.reserveRequest("2026-11-29", daily)).toBe(true);
+    second.close();
+  });
+
+  it("has a single writer: a second open refuses until the first closes", () => {
+    const dir = join(hostRoot, "journal");
+    const first = GrantJournal.open(dir);
+    expect(() => GrantJournal.open(dir)).toThrow(/another writer holds the Google journal/);
+    first.close();
+    GrantJournal.open(dir).close();
+  });
+
+  it("a malformed journal state refuses to open (and leaves no lock behind)", () => {
+    const dir = join(hostRoot, "journal");
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    writeFileSync(join(dir, "state.json"), JSON.stringify({ version: 1, epoch: "1" }));
+    expect(() => GrantJournal.open(dir)).toThrow(/malformed; refusing/);
+    expect(readdirSync(dir)).toEqual(["state.json"]);
+  });
+
+  it("refuses a journal directory other users can read", () => {
+    const dir = join(hostRoot, "journal");
+    mkdirSync(dir, { recursive: true });
+    chmodSync(dir, 0o755);
+    expect(() => GrantJournal.open(dir)).toThrow(/chmod 700/);
+  });
+});

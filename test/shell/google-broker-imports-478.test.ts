@@ -1,0 +1,125 @@
+// bob#478 stage 1: the broker's import boundaries, read from the source tree.
+//
+//   - `authorizeAndDispatch` (google-broker/dispatch.ts) may be imported only by
+//     the broker core (google-broker/core.ts) and the setup-only module
+//     (google-broker/setup.ts, stage 2);
+//   - the MIME decoder (google-broker/decoder.ts) may be imported only inside
+//     src/shell/google-broker/.
+// The scanner is checked on synthetic sources first, so a boundary that cannot
+// fire does not pass as one that holds.
+
+import { describe, expect, it } from "bun:test";
+import { readdirSync, readFileSync } from "node:fs";
+import { dirname, join, relative, resolve } from "node:path";
+
+const ROOT = resolve(import.meta.dir, "../..");
+const SRC = join(ROOT, "src");
+const BROKER = "src/shell/google-broker";
+const DISPATCH = `${BROKER}/dispatch.ts`;
+const DECODER = `${BROKER}/decoder.ts`;
+const DISPATCH_IMPORTERS = new Set([`${BROKER}/core.ts`, `${BROKER}/setup.ts`]);
+
+const SPECIFIER =
+  /(?:\b(?:import|export)\b[^;"'`]*?\bfrom\s*|\bimport\s*\(\s*|\brequire\s*\(\s*|\bimport\s+)["']([^"']+)["']/g;
+
+/** Every module path (repo-relative, .ts) a source imports or re-exports. */
+function importedModules(file: string, source: string): string[] {
+  const out: string[] = [];
+  for (const match of source.matchAll(SPECIFIER)) {
+    const spec = match[1] as string;
+    if (!spec.startsWith(".")) continue;
+    const abs = resolve(dirname(join(ROOT, file)), spec).replace(/\.js$/, ".ts");
+    out.push(relative(ROOT, abs));
+  }
+  return out;
+}
+
+/** The source files that import `target` (or name `identifier`) outside `allowed`. */
+function boundaryViolations(
+  files: ReadonlyArray<{ file: string; source: string }>,
+  target: string,
+  identifier: string,
+  allowed: (file: string) => boolean,
+): string[] {
+  const out: string[] = [];
+  for (const { file, source } of files) {
+    if (file === target || allowed(file)) continue;
+    if (importedModules(file, source).includes(target)) out.push(`${file} imports ${target}`);
+    else if (new RegExp(`\\b${identifier}\\b`).test(source))
+      out.push(`${file} names ${identifier}`);
+  }
+  return out;
+}
+
+function sourceTree(): Array<{ file: string; source: string }> {
+  const files = readdirSync(SRC, { recursive: true }) as string[];
+  return files
+    .filter((f) => /\.(ts|mts|cts|js|mjs)$/.test(f))
+    .map((f) => {
+      const file = relative(ROOT, join(SRC, f));
+      return { file, source: readFileSync(join(SRC, f), "utf8") };
+    });
+}
+
+const inBroker = (file: string) => file.startsWith(`${BROKER}/`);
+
+describe("bob#478 — the boundary scanner fires", () => {
+  const synthetic = (source: string) => [{ file: "src/shell/session.ts", source }];
+  it("finds static, type-free, re-export, side-effect, dynamic and require forms", () => {
+    for (const source of [
+      'import { authorizeAndDispatch } from "./google-broker/dispatch.js";',
+      'import * as d from "./google-broker/dispatch.js";',
+      'export { authorizeAndDispatch as a } from "./google-broker/dispatch.js";',
+      'export * from "./google-broker/dispatch.js";',
+      'import "./google-broker/dispatch.js";',
+      'const d = await import("./google-broker/dispatch.js");',
+      'const d = require("./google-broker/dispatch.js");',
+      "import {\n  x,\n} from './google-broker/dispatch.js';",
+      "const f = mod.authorizeAndDispatch;",
+    ]) {
+      expect(
+        boundaryViolations(synthetic(source), DISPATCH, "authorizeAndDispatch", () => false),
+        source,
+      ).not.toEqual([]);
+    }
+  });
+  it("passes a source that does not reach the module", () => {
+    expect(
+      boundaryViolations(
+        synthetic('import { admittedDispatch } from "./google-broker/core.js";'),
+        DISPATCH,
+        "authorizeAndDispatch",
+        () => false,
+      ),
+    ).toEqual([]);
+  });
+  it("reads the real tree (the broker modules are in it)", () => {
+    const files = sourceTree().map((f) => f.file);
+    expect(files).toContain(DISPATCH);
+    expect(files).toContain(DECODER);
+    expect(
+      importedModules(`${BROKER}/core.ts`, readFileSync(join(ROOT, BROKER, "core.ts"), "utf8")),
+    ).toContain(DISPATCH);
+  });
+});
+
+describe("bob#478 — import boundaries", () => {
+  it("importing authorizeAndDispatch from any module but the broker core and the setup-only module fails", () => {
+    expect(
+      boundaryViolations(sourceTree(), DISPATCH, "authorizeAndDispatch", (f) =>
+        DISPATCH_IMPORTERS.has(f),
+      ),
+    ).toEqual([]);
+  });
+
+  it("importing the decoder outside the broker fails", () => {
+    expect(boundaryViolations(sourceTree(), DECODER, "decodeMessagePayload", inBroker)).toEqual([]);
+  });
+
+  it("the package export map reaches no shell module", () => {
+    const pkg = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")) as {
+      exports: Record<string, string>;
+    };
+    for (const target of Object.values(pkg.exports)) expect(target).not.toContain("/shell/");
+  });
+});

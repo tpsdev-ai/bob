@@ -17,6 +17,7 @@ import {
 import { join } from "node:path";
 import { gitEnvironment } from "./git-environment.js";
 import { TOOL_EFFECTS } from "./tool-allowlist.js";
+import { WRITE_SOUL_TOOL } from "./write-soul.js";
 
 const COMMAND_RUNNER_TOOLS: ReadonlySet<string> = new Set(["run", "bash", "powershell"]);
 
@@ -25,12 +26,14 @@ export function isCommandRunnerTool(toolName: string): boolean {
   return COMMAND_RUNNER_TOOLS.has(toolName);
 }
 
-/** True when the name is a write-class FILE-EDIT tool. */
+/** True when the name is a write-class FILE-EDIT tool. `write_soul` is exempt
+ *  by name: its writer row (bob#478) does not make it an edit tool. */
 export function isFileEditTool(toolName: string): boolean {
   return (
     Object.hasOwn(TOOL_EFFECTS, toolName) &&
     TOOL_EFFECTS[toolName] === "writer" &&
-    !COMMAND_RUNNER_TOOLS.has(toolName)
+    !COMMAND_RUNNER_TOOLS.has(toolName) &&
+    toolName !== WRITE_SOUL_TOOL
   );
 }
 

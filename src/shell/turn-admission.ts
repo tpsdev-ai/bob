@@ -197,6 +197,14 @@ export function createTurnAdmission(
       } catch (err) {
         return Promise.reject(err);
       }
+      // bob#478 stage 1: a discord-dm origin validates and is then refused. Its
+      // producer and its fresh planner session are a later stage, so no
+      // discord-dm prompt can fall back to the resident session.
+      if (approved.kind === "discord-dm") {
+        return Promise.reject(
+          new Error("bob: a discord-dm turn has no producer in this release; refusing it"),
+        );
+      }
       const isVoice = approved.kind === "voice";
       // bob#356 V2a: a voice-origin turn can be admitted now. Its origin carries
       // `speakerVerified`, which is false in V2a (bob has no speaker

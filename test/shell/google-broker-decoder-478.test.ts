@@ -1,0 +1,176 @@
+// bob#478 stage 1: the broker's MIME decoder fixtures (Sherlock round 5 §3(e):
+// the decoder stays in stage 1 because these fixtures are in the denial matrix;
+// the import-boundary half is google-broker-imports-478.test.ts).
+
+import { describe, expect, it } from "bun:test";
+import {
+  DecodeRefusal,
+  decodeMessagePayload,
+  MAX_MIME_DEPTH,
+} from "../../src/shell/google-broker/decoder.js";
+import { TASK_MAXIMA } from "../../src/shell/google-broker/policy.js";
+import { b64url } from "./google-fake-478.js";
+
+const BUDGET = { itemBytes: TASK_MAXIMA.itemBytes, remainingBytes: TASK_MAXIMA.decodedBytes };
+const HEADERS = ["From", "To", "Subject", "Date"];
+
+const text = (body: string) => ({
+  mimeType: "text/plain",
+  filename: "",
+  body: { size: body.length, data: b64url(body) },
+});
+
+function refusal(fn: () => unknown): string | undefined {
+  try {
+    fn();
+  } catch (err) {
+    if (err instanceof DecodeRefusal) return err.code;
+    throw err;
+  }
+  return undefined;
+}
+
+describe("bob#478 decoder fixtures", () => {
+  it("an attachmentId refuses", () => {
+    const payload = {
+      mimeType: "multipart/mixed",
+      parts: [
+        text("hello"),
+        {
+          mimeType: "application/pdf",
+          filename: "a.pdf",
+          body: { size: 9000, attachmentId: "ANGjdJ8" },
+        },
+      ],
+    };
+    expect(refusal(() => decodeMessagePayload(payload, BUDGET, HEADERS))).toBe(
+      "ATTACHMENT_ID_REFUSED",
+    );
+    // On a text part too: content stored outside the message is never fetched.
+    expect(
+      refusal(() =>
+        decodeMessagePayload(
+          { mimeType: "text/plain", body: { size: 9, attachmentId: "x" } },
+          BUDGET,
+          HEADERS,
+        ),
+      ),
+    ).toBe("ATTACHMENT_ID_REFUSED");
+  });
+
+  it("attachment-disposition and non-text parts yield {filename, mimeType, size} only", () => {
+    const decoded = decodeMessagePayload(
+      {
+        mimeType: "multipart/mixed",
+        headers: [
+          { name: "Subject", value: "the subject" },
+          { name: "X-Internal", value: "never kept" },
+        ],
+        parts: [
+          text("visible text"),
+          // A text part sent as an attachment: metadata only, by its disposition.
+          {
+            mimeType: "text/plain",
+            filename: "",
+            headers: [{ name: "Content-Disposition", value: "attachment; filename=notes.txt" }],
+            body: { size: 13, data: b64url("attached-text") },
+          },
+          {
+            mimeType: "text/csv",
+            filename: "sheet.csv",
+            body: { size: 12, data: b64url("named-csv,1") },
+          },
+          { mimeType: "image/png", filename: "", body: { size: 4, data: b64url("\x89PNG") } },
+          {
+            mimeType: "application/octet-stream",
+            filename: "",
+            body: { size: 7, data: b64url("binary!") },
+          },
+        ],
+      },
+      BUDGET,
+      HEADERS,
+    );
+    expect(decoded.text).toBe("visible text");
+    expect(decoded.headers).toEqual({ Subject: "the subject" });
+    expect(decoded.parts).toEqual([
+      { filename: "", mimeType: "text/plain", size: 13 },
+      { filename: "sheet.csv", mimeType: "text/csv", size: 12 },
+      { filename: "", mimeType: "image/png", size: 4 },
+      { filename: "", mimeType: "application/octet-stream", size: 7 },
+    ]);
+    for (const part of decoded.parts)
+      expect(Object.keys(part).sort()).toEqual(["filename", "mimeType", "size"]);
+    const all = JSON.stringify(decoded);
+    for (const absent of ["attached-text", "named-csv", "PNG", "binary!", "never kept"]) {
+      expect(all).not.toContain(absent);
+    }
+  });
+
+  it("a 64 KiB attachment yields metadata only", () => {
+    const bytes = Buffer.alloc(64 * 1024, 0x42);
+    const decoded = decodeMessagePayload(
+      {
+        mimeType: "multipart/mixed",
+        parts: [
+          text("short note"),
+          {
+            mimeType: "application/zip",
+            filename: "bundle.zip",
+            body: { size: bytes.length, data: b64url(bytes) },
+          },
+        ],
+      },
+      BUDGET,
+      HEADERS,
+    );
+    expect(decoded.parts).toEqual([
+      { filename: "bundle.zip", mimeType: "application/zip", size: 65536 },
+    ]);
+    expect(decoded.text).toBe("short note");
+    expect(decoded.decodedBytes).toBe("short note".length);
+  });
+
+  it("nested multipart past the depth bound fails closed; at the bound it decodes", () => {
+    const nest = (levels: number): unknown =>
+      levels === 1 ? text("deep") : { mimeType: "multipart/mixed", parts: [nest(levels - 1)] };
+    expect(decodeMessagePayload(nest(MAX_MIME_DEPTH), BUDGET, HEADERS).text).toBe("deep");
+    expect(refusal(() => decodeMessagePayload(nest(MAX_MIME_DEPTH + 1), BUDGET, HEADERS))).toBe(
+      "MIME_TOO_DEEP",
+    );
+  });
+
+  it("oversize input fails closed: past the per-item bound, and past the task's remaining bytes", () => {
+    const big = "x".repeat(TASK_MAXIMA.itemBytes + 1);
+    expect(refusal(() => decodeMessagePayload(text(big), BUDGET, HEADERS))).toBe(
+      "DECODED_TOO_LARGE",
+    );
+    expect(
+      refusal(() =>
+        decodeMessagePayload(
+          text("x".repeat(100)),
+          { itemBytes: 1000, remainingBytes: 99 },
+          HEADERS,
+        ),
+      ),
+    ).toBe("DECODED_TOO_LARGE");
+    expect(
+      decodeMessagePayload(text("x".repeat(TASK_MAXIMA.itemBytes)), BUDGET, HEADERS).text.length,
+    ).toBe(TASK_MAXIMA.itemBytes);
+  });
+
+  it("a metadata payload yields headers only", () => {
+    const decoded = decodeMessagePayload(
+      { mimeType: "multipart/mixed", headers: [{ name: "From", value: "sender-a@example.net" }] },
+      BUDGET,
+      HEADERS,
+      "metadata",
+    );
+    expect(decoded).toEqual({
+      headers: { From: "sender-a@example.net" },
+      text: "",
+      parts: [],
+      decodedBytes: 20,
+    });
+  });
+});

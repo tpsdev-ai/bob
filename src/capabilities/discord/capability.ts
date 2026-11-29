@@ -235,6 +235,11 @@ export function wireDiscordCapability(opts: WireOptions): WiredCapability {
           );
         }
         return;
+      // bob#478: the protected DM is served by no tool in this release.
+      case "discord-dm":
+        throw new Error(
+          `discord: refusing to use channel ${channelId} from a discord-dm turn: the protected DM is not served by these tools.`,
+        );
       case "run":
       case "cron":
         return; // not a chat surface: no turn channel to bind to

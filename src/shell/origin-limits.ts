@@ -8,4 +8,6 @@ export const ORIGIN_FIELD_LIMITS = {
   // bob issues both voice identifiers at admission (bob#356 V2a).
   voiceUtteranceId: 64,
   voiceCorrelationId: 64,
+  // bob#478: a Discord user id (a snowflake, digits only), the same bound as a channel id.
+  principalId: 20,
 } as const;
