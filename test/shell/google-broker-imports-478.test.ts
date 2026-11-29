@@ -39,6 +39,14 @@ function importedModules(file: string, source: string): string[] {
 // template literal is refused: its target cannot be read from the source.
 const DYNAMIC_CALL = /\b(?:import|require)\s*\(/g;
 const LITERAL_ARGUMENT = /\s*(?:"[^"\n]*"|'[^'\n]*'|`[^`$]*`)\s*[,)]/y;
+// A specifier with a query or fragment (`?`, `#`) is refused too: the resolver
+// can load the module it names under another spelling.
+function hasSuffixedSpecifier(source: string): boolean {
+  for (const match of source.matchAll(SPECIFIER)) {
+    if (/[?#]/.test((match[1] ?? match[2]) as string)) return true;
+  }
+  return false;
+}
 function hasComputedImport(source: string): boolean {
   for (const call of source.matchAll(DYNAMIC_CALL)) {
     LITERAL_ARGUMENT.lastIndex = (call.index ?? 0) + call[0].length;
@@ -102,6 +110,8 @@ function boundaryViolations(
     if (importedModules(file, code).includes(target)) out.push(`${file} imports ${target}`);
     else if (hasComputedImport(code))
       out.push(`${file} has an import() or require() with a computed argument`);
+    else if (hasSuffixedSpecifier(code))
+      out.push(`${file} has a module specifier with a query or fragment`);
     else if (new RegExp(`\\b${identifier}\\b`).test(code)) out.push(`${file} names ${identifier}`);
   }
   return out;
@@ -148,6 +158,17 @@ describe("bob#478 — the boundary scanner fires", () => {
     expect(
       boundaryViolations(synthetic(source), DISPATCH, "authorizeAndDispatch", () => false),
     ).toEqual(["src/shell/session.ts has an import() or require() with a computed argument"]);
+  });
+  it("refuses a specifier with a query or fragment, naming the file", () => {
+    for (const source of [
+      'import * as d from "./google-broker/dispatch.js?x";',
+      'import * as d from "./google-broker/dispatch.js#x";',
+    ]) {
+      expect(
+        boundaryViolations(synthetic(source), DISPATCH, "authorizeAndDispatch", () => false),
+        source,
+      ).toEqual(["src/shell/session.ts has a module specifier with a query or fragment"]);
+    }
   });
   it("passes a source that does not reach the module, a comment that names it included", () => {
     for (const source of [

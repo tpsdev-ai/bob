@@ -5,9 +5,11 @@
 // gmail capability exists until stage 3, so "beside gmail" is "on an agent
 // with a Google policy"). Its sessions are audited at configuration, creation,
 // bind and reload; each stage is pinned below by its own refusal, in every
-// session kind (resident, run, mail, voice, setup). Creation, bind and reload
-// use a scripted built session (the factory's buildSession seam) whose active
-// tools the test controls; everything else the factory touches is real.
+// session kind (resident, run, mail, voice, setup). The test runs bob's runtime
+// factory (createBobRuntimeFactory) on a real run config and Google policy file.
+// Creation, bind and reload inject a scripted built session (the buildSession
+// seam) whose active tools the test controls; logging and exit are injected
+// callbacks, and no extensions load.
 
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";

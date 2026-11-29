@@ -6,8 +6,9 @@
 // (a filename or `Content-Disposition: attachment`), a part carrying an
 // `attachmentId` (content stored outside the message, never fetched) and every
 // non-text leaf part yield `{filename, mimeType, size}` only, their bytes never
-// decoded; the rest of the message still decodes. A tree past the depth or
-// part-count bound, or text past a budget, refuses the message.
+// decoded; the rest of the message still decodes. In full-format decoding, a
+// tree past the depth or part-count bound, or text past a budget, refuses the
+// message; a metadata read returns headers only and is not walked.
 
 export const MAX_MIME_DEPTH = 8;
 export const MAX_MIME_PARTS = 64;
