@@ -5,8 +5,10 @@
 // F1: the guard-install predicate ignored a supplied provenance tag.
 // F2: the private-session tool audits keyed on the creation option, not the live
 // tag.
-// F3: a tag shared across `/new`, `/resume` and `/fork` kept a disposed
-// session's promotion listener.
+// F3: there was no promotion listener, so a session sharing a tag across
+// `/new`, `/resume` and `/fork` was never audited when the tag was promoted.
+// This PR adds the listener; F3a-F3c test that a disposed session's listener
+// is removed and a surviving session's still runs.
 //
 // Cases whose protection the set-point option also reaches carry that control
 // beside them (F1a, F1b, F2a); the others pin the promotion, iteration,
