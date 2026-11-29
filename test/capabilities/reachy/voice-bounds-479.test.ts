@@ -205,6 +205,7 @@ describe("bob#479 — voice admission bounds, reserved before any await", () => 
     mono += 59_999;
     expect(await w.wired.handleLine(line("jarvis, second"))).toEqual({ kind: "drop" });
     expect(w.wired.lastTranscript()).toBeNull();
+    expect(w.store.all).toEqual([]);
     w.wired.disconnected();
     await w.ready();
     w.jumpWall(86_400_000);
@@ -239,6 +240,7 @@ describe("bob#479 — voice admission bounds, reserved before any await", () => 
     expect(await w.wired.handleLine(line("jarvis, third"))).toEqual({ kind: "drop" });
     expect(w.logs).toContain(capacityFull);
     expect(w.submissions()).toBe(2);
+    expect(w.store.all).toEqual([]);
     releaseFirst();
     expect(await first).toEqual(ADMITTED);
     // The second waited 60 s, past the pending TTL: it never starts.
@@ -250,6 +252,28 @@ describe("bob#479 — voice admission bounds, reserved before any await", () => 
     expect(w.voicePrompts).toEqual(["jarvis, first"]);
     expect(await w.wired.handleLine(line("jarvis, fourth"))).toEqual(ADMITTED);
     expect(w.voicePrompts).toEqual(["jarvis, first", "jarvis, fourth"]);
+    expect(w.store.all.map((e) => e.summary)).toEqual(["refused voice: VOICE_PENDING_EXPIRED"]);
+  }, 10_000);
+
+  it("one pending and none active: a second transcript is dropped", async () => {
+    let mono = 0;
+    let releaseResident!: () => void;
+    const residentHeld = new Promise<void>((resolve) => {
+      releaseResident = resolve;
+    });
+    const w = world({ clock: () => mono, residentPrompt: () => residentHeld });
+    await w.ready();
+    const holding = w.admission.admitTurn({ kind: "cron", job: "hold" }, "hold");
+    const first = w.wired.handleLine(line("jarvis, first")); // pending behind the resident turn
+    mono += 60_000;
+    const second = w.wired.handleLine(line("jarvis, second"));
+    expect(w.submissions()).toBe(1);
+    expect(w.logs).toContain(capacityFull);
+    expect(await second).toEqual({ kind: "drop" });
+    expect(w.store.all).toEqual([]);
+    releaseResident();
+    await holding;
+    await first;
   }, 10_000);
 
   async function queuedFor(waitedMs: number) {
@@ -273,6 +297,9 @@ describe("bob#479 — voice admission bounds, reserved before any await", () => 
     expect(result).toEqual({ kind: "refused", action: "voice", reason: "VOICE_PENDING_EXPIRED" });
     expect(w.voicePrompts).toEqual([]);
     expect(w.store.all.map((e) => e.summary)).toEqual(["refused voice: VOICE_PENDING_EXPIRED"]);
+    // The refusal kept its rate slot.
+    expect(await w.wired.handleLine(line("jarvis, are you there now"))).toEqual({ kind: "drop" });
+    expect(w.logs).toContain(rateLimited);
   }, 10_000);
 
   it("a pending admission that waited 5 s still starts", async () => {
@@ -356,6 +383,9 @@ describe("bob#479 — voice error paths record fixed codes, never error text", (
     expect(w.logs).toContain("reachy: voice turn not admitted (VOICE_ADMISSION_FAILED)");
     expect(JSON.stringify(w.store.all)).not.toContain(SENTINEL);
     expect(w.logs.join("\n")).not.toContain(SENTINEL);
+    // The failed admission kept its rate slot.
+    expect(await w.wired.handleLine(line("jarvis, what time is it now"))).toEqual({ kind: "drop" });
+    expect(w.logs).toContain(rateLimited);
   }, 10_000);
 
   it("a failed refusal audit logs a fixed code, not the store's error", async () => {
