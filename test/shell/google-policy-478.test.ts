@@ -330,6 +330,12 @@ describe("bob#478 journal", () => {
       { pending: [{ ...result, handles: ["h1"] }], refusals: [] },
       { pending: [{ ...result, handles: [`r${HID.slice(1)}`] }], refusals: [] },
       { pending: [], refusals: [{ ...refusal, receiptId: `${RID}=` }] },
+      // Counts whose keys only join to the right names.
+      { pending: [{ ...result, counts: { "filtered,items,requests": 1 } }], refusals: [] },
+      { pending: [{ ...result, counts: { "filtered,items": 1, requests: 1 } }], refusals: [] },
+      // A refusal whose operation is not one the broker names.
+      { pending: [], refusals: [{ ...refusal, operation: "drafts.create" }] },
+      { pending: [], refusals: [{ ...refusal, operation: 7 }] },
     ]) {
       writeFileSync(
         join(dir, "state.json"),

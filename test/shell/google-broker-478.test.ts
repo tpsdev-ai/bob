@@ -1686,6 +1686,8 @@ describe("bob#478 broker — review round 6", () => {
       { kind: "result", receiptId: result.receiptId, operation: "messages.list" },
       { ...result, receiptId: "r1" },
       { ...result, handles: ["h1"] },
+      { ...result, counts: { "filtered,items,requests": 1 } },
+      { ...result, counts: { "filtered,items": 1, requests: 1 } },
     ]) {
       writeFileSync(
         join(dir, "state.json"),

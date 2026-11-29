@@ -149,8 +149,8 @@ function isReceipt(value: unknown, kind: "result" | "refusal"): boolean {
     c !== null &&
     typeof c === "object" &&
     !Array.isArray(c) &&
-    Object.keys(c).sort().join() === "filtered,items,requests" &&
-    Object.values(c).every(isCount)
+    Object.keys(c).length === 3 &&
+    ["filtered", "items", "requests"].every((k) => Object.hasOwn(c, k) && isCount(c[k]))
   );
 }
 
