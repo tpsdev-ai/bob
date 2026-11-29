@@ -104,7 +104,7 @@ export class ProvenanceTag {
   }
 }
 
-/** The process variables that would route a request through a proxy. */
+/** The proxy variables whose presence in the process refuses a private session's request. */
 export const PROXY_VARIABLES = [
   "HTTP_PROXY",
   "HTTPS_PROXY",

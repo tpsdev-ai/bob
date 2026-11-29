@@ -10,6 +10,7 @@ import {
   closeSync,
   constants as fsConstants,
   fstatSync,
+  lstatSync,
   openSync,
   readFileSync,
   unlinkSync,
@@ -176,6 +177,8 @@ export class GrantJournal {
     io: {
       writeLockOwner?: (fd: number) => void;
       writeState?: (path: string, data: string) => void;
+      // The O_NOFOLLOW flag to open state.json with (test seam; 0 is a platform without it).
+      noFollow?: number;
     } = {},
   ): GrantJournal {
     ensurePrivateDir(dir);
@@ -206,7 +209,10 @@ export class GrantJournal {
     closeSync(fd);
     let state: JournalState;
     try {
-      state = GrantJournal.#load(join(dir, "state.json"));
+      state = GrantJournal.#load(
+        join(dir, "state.json"),
+        io.noFollow ?? fsConstants.O_NOFOLLOW ?? 0,
+      );
     } catch (err) {
       unlinkSync(lock);
       throw err;
@@ -214,23 +220,29 @@ export class GrantJournal {
     return new GrantJournal(dir, state, io.writeState);
   }
 
-  static #load(path: string): JournalState {
+  static #load(path: string, noFollow: number): JournalState {
     // One open, not following a symlink: only an absent entry is fresh state; a
     // symlink (dangling or not) or any other non-regular file refuses. The check
     // and the read use that one descriptor. Where the platform has no
-    // O_NOFOLLOW the flag is 0 (as in confined-read.ts) and only the
-    // regular-file check on the descriptor applies.
+    // O_NOFOLLOW the flag is 0 (as in confined-read.ts): a symlink to a regular
+    // file is then followed, and an ENOENT open still refuses when an entry
+    // (a dangling symlink) exists.
     const notRegular = `bob: the Google journal state at ${path} is not a regular file; refusing`;
     const unreadable = `bob: the Google journal state at ${path} is unreadable; refusing`;
     let fd: number;
     try {
-      fd = openSync(
-        path,
-        fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0),
-      );
+      fd = openSync(path, fsConstants.O_RDONLY | noFollow | (fsConstants.O_NONBLOCK ?? 0));
     } catch (err) {
       const code = (err as NodeJS.ErrnoException)?.code;
-      if (code === "ENOENT") return freshState();
+      if (code === "ENOENT") {
+        try {
+          lstatSync(path);
+        } catch (gone) {
+          if ((gone as NodeJS.ErrnoException)?.code === "ENOENT") return freshState();
+          throw new GoogleStoreError(unreadable);
+        }
+        throw new GoogleStoreError(notRegular);
+      }
       throw new GoogleStoreError(code === "ELOOP" ? notRegular : unreadable);
     }
     let raw: string;

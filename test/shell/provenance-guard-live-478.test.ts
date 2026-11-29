@@ -15,11 +15,16 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
+import { writeGooglePolicy } from "../../src/shell/google-broker/policy.js";
 import { initAgent } from "../../src/shell/init.js";
 import { PRIVATE_MODEL_UNAVAILABLE, ProvenanceTag } from "../../src/shell/provenance-guard.js";
 import { resolveRunConfig } from "../../src/shell/run.js";
-import { type BobFactoryInput, createBobRuntimeFactory } from "../../src/shell/session.js";
-import { AGENT } from "./google-fake-478.js";
+import {
+  type BobFactoryInput,
+  createBobRuntimeFactory,
+  SETUP_TOOL_POLICY,
+} from "../../src/shell/session.js";
+import { AGENT, basePolicy } from "./google-fake-478.js";
 
 const LIVE_TIMEOUT_MS = 60_000;
 
@@ -70,6 +75,7 @@ async function liveSession(
   extra: Partial<BobFactoryInput>,
   capabilityText?: string,
   tools: string[] = [],
+  configPatch: Record<string, unknown> = {},
 ) {
   initAgent({
     name: AGENT,
@@ -90,7 +96,7 @@ async function liveSession(
     extensionSources.push(path);
   }
   const factory = createBobRuntimeFactory({
-    config: { ...config, extensionSources, capabilityBySource: {} },
+    config: { ...config, extensionSources, capabilityBySource: {}, ...configPatch },
     policy: { tools, excludeTools: [], resident: false, allowResidentShell: false },
     deps: { log: () => {}, exit: () => {} },
     ...extra,
@@ -227,6 +233,35 @@ describe("bob#478 provenance — a live pi session through bob's factory", () =>
         await session.prompt("hello");
         expect(lastError(session)).toBe("");
         expect(stub.requests).toEqual(["/v1/chat/completions"]);
+      } finally {
+        session.dispose();
+      }
+    },
+    LIVE_TIMEOUT_MS,
+  );
+});
+
+describe("bob#478 composition — a live Google-granted session through bob's factory", () => {
+  it(
+    "the creation and bind audits read what pi composed: a setup session's inline write_soul passes",
+    async () => {
+      const stub = await loopback();
+      const hostRoot = join(root, "host");
+      writeGooglePolicy(hostRoot, basePolicy());
+      const session = (await liveSession(
+        `http://127.0.0.1:${stub.port}/v1`,
+        { privateSetPoints: { google: { hostRoot, agent: AGENT } } },
+        undefined,
+        [...SETUP_TOOL_POLICY.tools],
+        { setupSoulPath: join(agentsRoot, AGENT, "soul.md") },
+      )) as Live & {
+        getActiveToolNames(): string[];
+        bindExtensions(bindings: unknown): Promise<void>;
+      };
+      try {
+        expect(session.getActiveToolNames()).toContain("write_soul");
+        await session.bindExtensions({});
+        expect(stub.requests).toEqual([]);
       } finally {
         session.dispose();
       }

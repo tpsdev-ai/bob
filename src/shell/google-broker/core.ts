@@ -485,6 +485,8 @@ interface Processed {
   items: number;
   filtered: number;
   decodedBytes: number;
+  // The largest single item's decoded bytes (checked against itemBytes).
+  largestItem?: number;
   nextPageToken?: string;
   keptIds?: string[];
   filteredIds?: string[];
@@ -576,6 +578,7 @@ function processResult(
           items: 1,
           filtered: kept === undefined ? 1 : 0,
           decodedBytes: bytes,
+          largestItem: bytes,
           keptIds: kept === undefined ? [] : [handleRecord.providerId],
           filteredIds: kept === undefined ? [handleRecord.providerId] : [],
         };
@@ -604,6 +607,7 @@ function processResult(
         const filteredIds: string[] = [];
         let filtered = 0;
         let bytes = 0;
+        let largest = 0;
         for (const member of members) {
           if (member === null || typeof member !== "object")
             return { ok: false, code: "MALFORMED_RESPONSE" };
@@ -624,6 +628,7 @@ function processResult(
             keptIds.push(memberId);
           }
           bytes += one.bytes;
+          largest = Math.max(largest, one.bytes);
         }
         const handleRecord = state.handles.get(op.handle) as HandleRecord;
         return {
@@ -632,6 +637,7 @@ function processResult(
           items: members.length,
           filtered,
           decodedBytes: bytes,
+          largestItem: largest,
           keptIds,
           filteredIds,
         };
@@ -647,6 +653,7 @@ function processResult(
         if (entry === undefined) return { ok: false, code: "UNKNOWN_CALENDAR" };
         const minted: Processed["minted"] = [];
         let bytes = 0;
+        let largest = 0;
         for (const item of list) {
           const id = (item as { id?: unknown })?.id;
           if (typeof id !== "string" || !EVENT_ID.test(id))
@@ -666,6 +673,7 @@ function processResult(
             return { ok: false, code: "DECODE_REFUSED" };
           }
           bytes += itemBytes;
+          largest = Math.max(largest, itemBytes);
           const handle = op.name === "events.get" ? op.handle : newId("h");
           const handleRecord =
             op.name === "events.get"
@@ -673,7 +681,15 @@ function processResult(
               : { kind: "event" as const, providerId: id, calendar: entry.id, ...base };
           minted.push([handle, handleRecord, { kind: "event", fields }]);
         }
-        return { ok: true, minted, items: list.length, filtered: 0, decodedBytes: bytes, ...next };
+        return {
+          ok: true,
+          minted,
+          items: list.length,
+          filtered: 0,
+          decodedBytes: bytes,
+          largestItem: largest,
+          ...next,
+        };
       }
     }
   } catch (err) {
@@ -953,6 +969,37 @@ async function dispatchAdmitted(
     )
       return denied("GRANT_STALE");
   }
+  // And the final policy's limits: a read past a narrowed task or daily limit,
+  // item size, query length or event window publishes nothing.
+  const finalLimits = effectiveTaskLimits(final.policy);
+  if (
+    usage.items > finalLimits.items ||
+    usage.decodedBytes > finalLimits.decodedBytes ||
+    usage.requests > finalLimits.requests ||
+    usage.pages > finalLimits.pages
+  )
+    return denied("BUDGET_EXHAUSTED");
+  if ((processed.largestItem ?? 0) > finalLimits.itemBytes) return denied("DECODE_REFUSED");
+  const today = state.journal.daily(utcDay(state.now()));
+  const daily = final.policy.limits.daily;
+  if (
+    today.requests > daily.requests ||
+    today.items > daily.items ||
+    today.decodedBytes > daily.decodedBytes
+  )
+    return denied("DAILY_LIMIT");
+  if (
+    (op.name === "messages.list" || op.name === "threads.list") &&
+    op.params.q !== undefined &&
+    op.params.q.length > finalLimits.queryChars
+  )
+    return denied("QUERY_REFUSED");
+  if (
+    op.name === "events.list" &&
+    Date.parse(op.params.timeMax) - Date.parse(op.params.timeMin) >
+      finalLimits.windowDays * 86_400_000
+  )
+    return denied("INVALID_PARAMETER");
   const keptIds = processed.keptIds ?? [];
   for (const [handle, record, content] of processed.minted) {
     state.handles.set(handle, record);

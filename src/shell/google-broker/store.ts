@@ -31,7 +31,7 @@ export function ensurePrivateDir(path: string): void {
   if (!st.isDirectory()) throw new GoogleStoreError(`bob: ${path} is not a directory`);
   if ((st.mode & 0o077) !== 0) {
     throw new GoogleStoreError(
-      `bob: ${path} is readable or writable by other users; set it to 0700 (chmod 700)`,
+      `bob: ${path} has group or other permission bits; set it to 0700 (chmod 700)`,
     );
   }
 }

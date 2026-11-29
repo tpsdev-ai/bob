@@ -242,6 +242,16 @@ describe("bob#478 journal", () => {
     expect(() => GrantJournal.open(dir)).toThrow(/not a regular file; refusing/);
   });
 
+  it("without O_NOFOLLOW, a dangling symlink at state.json still refuses to open", () => {
+    const dir = join(hostRoot, "journal");
+    GrantJournal.open(dir).close();
+    const state = join(dir, "state.json");
+    rmSync(state, { force: true });
+    symlinkSync(join(dir, "missing-target.json"), state);
+    expect(() => GrantJournal.open(dir, { noFollow: 0 })).toThrow(/not a regular file; refusing/);
+    expect(existsSync(join(dir, "writer.lock"))).toBe(false);
+  });
+
   it("a journal whose state.json is a directory refuses to open, leaving no lock", () => {
     const dir = join(hostRoot, "journal");
     GrantJournal.open(dir).close();

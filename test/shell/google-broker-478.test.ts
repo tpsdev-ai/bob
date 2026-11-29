@@ -23,6 +23,7 @@ import {
   reconcileReceipts,
 } from "../../src/shell/google-broker/core.js";
 import { authorizeAndDispatch } from "../../src/shell/google-broker/dispatch.js";
+import type { BrokerOperation } from "../../src/shell/google-broker/operations.js";
 import {
   type GooglePolicy,
   googlePolicyPath,
@@ -1626,6 +1627,69 @@ describe("bob#478 broker — review round 6", () => {
       code: "OPERATION_NOT_GRANTED",
     });
     expect(t.held.size).toBe(0);
+  });
+
+  it("a read whose task or daily limits, item size, query length or event window narrow while its result receipt is written publishes nothing", async () => {
+    const DAILY = { requests: 1000, items: 10_000, decodedBytes: 64 * 1024 * 1024 };
+    const cases: Array<{
+      task?: Record<string, number>;
+      daily?: Record<string, number>;
+      read: "get" | "page" | "query" | "events";
+      code: string;
+    }> = [
+      { task: { items: 1 }, read: "get", code: "BUDGET_EXHAUSTED" },
+      { task: { requests: 1 }, read: "get", code: "BUDGET_EXHAUSTED" },
+      { task: { decodedBytes: 1 }, read: "get", code: "BUDGET_EXHAUSTED" },
+      { task: { pages: 1 }, read: "page", code: "BUDGET_EXHAUSTED" },
+      { task: { itemBytes: 1 }, read: "get", code: "DECODE_REFUSED" },
+      { daily: { items: 1 }, read: "get", code: "DAILY_LIMIT" },
+      { daily: { requests: 1 }, read: "get", code: "DAILY_LIMIT" },
+      { daily: { decodedBytes: 1 }, read: "get", code: "DAILY_LIMIT" },
+      { task: { queryChars: 2 }, read: "query", code: "QUERY_REFUSED" },
+      { task: { windowDays: 1 }, read: "events", code: "INVALID_PARAMETER" },
+    ];
+    for (const c of cases) {
+      for (const g of opened.splice(0)) closeGoogleGrant(g);
+      rmSync(hostRoot, { recursive: true, force: true });
+      hostRoot = mkdtempSync(join(tmpdir(), "bob-478-broker-"));
+      let rewrite: GooglePolicy | undefined;
+      const receipts = memoryReceipts(undefined, (r) => {
+        if (r.kind === "result" && rewrite !== undefined) {
+          writeGooglePolicy(hostRoot, rewrite);
+          rewrite = undefined;
+        }
+      });
+      const t = setup({
+        receipts,
+        reply: (req) => {
+          const path = req.url.pathname;
+          if (path.endsWith("/messages"))
+            return { json: { messages: [{ id: "providerMsg0001" }], nextPageToken: "page-2" } };
+          if (path.includes("/events"))
+            return { json: { items: [{ id: "providerEvent0001", summary: "an event" }] } };
+          return { json: gmailMessage("providerMsg0001", ["INBOX"], { body: "the-body" }) };
+        },
+      });
+      const narrowed = basePolicy({
+        limits: { task: c.task ?? {}, daily: { ...DAILY, ...c.daily } },
+      });
+      let read: BrokerOperation = eventsListOp("calendar2");
+      let handle: string | undefined;
+      if (c.read === "get" || c.read === "page") {
+        const first = await admittedDispatch(t.admission, t.grant, inbox({ maxResults: 1 }));
+        if (first.status !== "ok" || first.cursor === undefined) throw new Error("list failed");
+        handle = first.handles[0] as string;
+        read = c.read === "get" ? getOp(handle) : inbox({ maxResults: 1, cursor: first.cursor });
+      } else if (c.read === "query") {
+        read = inbox({ q: "from:sender-a@example.net" });
+      }
+      rewrite = narrowed;
+      expect(await admittedDispatch(t.admission, t.grant, read), JSON.stringify(c)).toEqual({
+        status: "denied",
+        code: c.code,
+      });
+      expect(t.held.size, JSON.stringify(c)).toBe(0);
+    }
   });
 
   it("an older read held in transport publishes nothing after a newer read found the message filtered, through the same or another handle", async () => {
