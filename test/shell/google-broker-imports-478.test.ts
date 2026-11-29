@@ -3,7 +3,8 @@
 // import syntax: import declarations, export-from, and direct import() and
 // require() calls. It resolves each relative specifier with Bun's resolver,
 // refuses a specifier containing `?`, `#`, `\` or `%` and a direct import() or
-// require() whose argument is not a string literal, and flags that syntax when:
+// require() whose argument is not a string literal in the transpiled source (a
+// literal concatenation folds to one), and flags that syntax when:
 //
 //   - a source file other than the broker core (google-broker/core.ts) and the
 //     setup-only module (google-broker/setup.ts, stage 2) reaches
@@ -166,7 +167,7 @@ describe("bob#478 — the boundary scanner fires", () => {
       ).not.toEqual([]);
     }
   });
-  it("refuses an import() or require() whose argument is not a string literal, naming the file", () => {
+  it("refuses an import() or require() whose transpiled argument is not a string literal, naming the file", () => {
     for (const source of [
       'const d = await import("./google-broker/" + name);',
       'const d = require("./google-broker/" + name);',
@@ -186,6 +187,7 @@ describe("bob#478 — the boundary scanner fires", () => {
       'import * as d from "./google-broker/dispatch.js#x";',
       'import { "serviceFor" as s } from "./google-broker/dispatch.js?x";',
       'import * as y from "yaml/util?x";',
+      'import * as y from "yaml/util#x";',
       'import * as d from "./google-broker\\\\dispatch.js";',
       'import * as d from "./google-broker/dispatch%2Ejs";',
       'import * as d from "./google-broker/dispatch%2ejs";',
@@ -197,7 +199,7 @@ describe("bob#478 — the boundary scanner fires", () => {
       ).toEqual(["src/shell/session.ts has a module specifier the scan cannot check"]);
     }
   });
-  it("resolves each specifier: an extensionless one and a folded literal concatenation are found", () => {
+  it("resolves each relative specifier: an extensionless one and a folded literal concatenation are found", () => {
     for (const source of [
       'const d = require("./google-broker/dispatch");',
       'import * as d from "./google-broker/dispatch";',
