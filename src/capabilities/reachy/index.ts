@@ -11,7 +11,7 @@
 // as its own OS user under a deny-default sandbox profile, started by the
 // operator's launch job (sidecar/reachy-voice/RUNBOOK.md). bob only connects.
 //
-// bob#356 V1: every connection begins with the reachy-voice/1 handshake
+// bob#356: every connection begins with the reachy-voice/2 handshake
 // (capability.ts `connected`), and a dropped or refused connection is retried
 // with a bounded backoff — each retry is a fresh handshake.
 
@@ -40,13 +40,14 @@ import {
 } from "./client.js";
 import { loadConfigFromEnv } from "./config.js";
 import { ACTION_ARG_SCHEMAS, type Decision } from "./policy.js";
+import { VOICE_PROTOCOL } from "./wire.js";
 
 /** The text a voice session's `reachy_say` returns; the resident capability made
  *  the decision. */
 function speechResult(result: Decision, text: string): string {
   if (result.kind === "admitted") return `say: ${text}`;
   if (result.kind === "drop")
-    return "refused: muted (bob mute, sidecar-reported mute, or no ready reachy-voice/1 sidecar link)";
+    return `refused: muted (bob mute, sidecar-reported mute, or no ready ${VOICE_PROTOCOL} sidecar link)`;
   return `refused: ${"reason" in result ? result.reason : result.kind}`;
 }
 
@@ -141,6 +142,9 @@ export default async function (pi: ExtensionAPI): Promise<void> {
     store,
     state,
     sidecarVersion: config.sidecarVersion,
+    capture: config.capture,
+    ...(config.wakeModelSha256 !== undefined ? { wakeModelSha256: config.wakeModelSha256 } : {}),
+    ...(config.sttModelSha256 !== undefined ? { sttModelSha256: config.sttModelSha256 } : {}),
     readOrigin: () =>
       boundOrigin({
         ...(admission ? { admission } : {}),

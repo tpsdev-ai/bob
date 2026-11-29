@@ -330,7 +330,7 @@ describe("bob#356 — the sidecar's synthesis call", () => {
       conn.once("connect", resolve);
     });
     conn.write(
-      `${JSON.stringify({ command: "configure", args: { protocol: "reachy-voice/1", wakeName: "jarvis", generation: 1 } })}\n`,
+      `${JSON.stringify({ command: "configure", args: { protocol: "reachy-voice/2", wakeName: "jarvis", generation: 1, capture: false } })}\n`,
     );
     conn.write(
       `${JSON.stringify({ command: "say", args: { text: "hello", playbackId: "play_1" } })}\n`,

@@ -8,10 +8,12 @@
 // sidecar/reachy-voice/RUNBOOK.md) — bob never launches it.
 //
 // bob#356 V1: the device PROFILE and the wake name are BOB-OWNED. The sidecar
-// reports both in its `reachy-voice/1` health, and a report that differs from
+// reports both in its `reachy-voice/2` health, and a report that differs from
 // this config disconnects and attempts an alarm, retrying that reason after a
 // failed write. The wake name comes from the agent's `voice.wakeName`
 // (capability-loader.ts projects it here); a `reachy:` block cannot set it.
+// bob#356 V2b: so does `capture`, from `voice.capture`, which accepts only
+// false in this release (`assertVoiceCaptureOff`).
 
 import { type Static, Type } from "typebox";
 import { Value } from "typebox/value";
@@ -52,6 +54,17 @@ export const WAKE_NAME_SCHEMA = Type.String({
  *  `discord:<channelId>`. A `voice` origin can never be granted here. */
 export const ROOM_SPEECH_GRANT_PATTERN = "^(?:run|cron:[a-z0-9_-]{1,64}|discord:[0-9]{1,20})$";
 
+/** bob#356 V2b: the named refusal for any `voice.capture` other than false. */
+export const VOICE_CAPTURE_UNSUPPORTED =
+  "VOICE_CAPTURE_UNSUPPORTED: voice.capture accepts only false in this release (capture stays off)";
+
+/** Refuse a `capture` value other than false (absent is false). */
+export function assertVoiceCaptureOff(value: unknown): void {
+  if (value !== undefined && value !== false) throw new Error(VOICE_CAPTURE_UNSUPPORTED);
+}
+
+const SHA256_PIN = Type.String({ pattern: "^[0-9a-f]{64}$" });
+
 export const CONFIG_SCHEMA = Type.Object(
   {
     // Path to the sidecar's UNIX socket.
@@ -70,6 +83,13 @@ export const CONFIG_SCHEMA = Type.Object(
     // The wake name — bob-owned, projected from `voice.wakeName`. A string
     // compare in bob, never the sidecar's flag.
     wakeName: Type.Optional(WAKE_NAME_SCHEMA),
+    // bob#356 V2b: bob-owned, projected from `voice.capture`; only false.
+    capture: Type.Optional(Type.Literal(false)),
+    // bob#356 V2b: the wake and speech-to-text model pins (sha256), compared
+    // with the sidecar's `modelHash` and `ears.sttModelHash` only when capture
+    // is on.
+    wakeModelSha256: Type.Optional(SHA256_PIN),
+    sttModelSha256: Type.Optional(SHA256_PIN),
     // Bob's own mute: no sidecar connection, no transcripts, no proposals, no
     // speech. The sidecar-reported mute is ORed with it.
     mute: Type.Optional(Type.Boolean({ description: "Bob mute: drop every event." })),
@@ -103,6 +123,9 @@ export interface ReachyCapabilityConfig {
   sidecarVersion: string;
   profile: ReachyProfile;
   wakeName: string;
+  capture: false;
+  wakeModelSha256?: string;
+  sttModelSha256?: string;
   mute: boolean;
   roomSpeechOrigins: string[];
   enrolledSpeakers: Record<string, string>;
@@ -124,6 +147,9 @@ export function assertV1SpeechOrigins(config: unknown): void {
 /** Validate a config block and apply the defaults. Throws, naming the field. */
 export function parseConfig(parsed: unknown): ReachyCapabilityConfig {
   assertV1SpeechOrigins(parsed);
+  if (parsed !== null && typeof parsed === "object") {
+    assertVoiceCaptureOff((parsed as Record<string, unknown>).capture);
+  }
   if (!Value.Check(CONFIG_SCHEMA, parsed)) {
     const first = [...Value.Errors(CONFIG_SCHEMA, parsed)][0];
     const where = first?.instancePath ? ` (at ${first.instancePath})` : "";
@@ -137,6 +163,9 @@ export function parseConfig(parsed: unknown): ReachyCapabilityConfig {
     sidecarVersion: c.sidecarVersion,
     profile: c.profile ?? DEFAULT_PROFILE,
     wakeName: c.wakeName ?? DEFAULT_WAKE_NAME,
+    capture: false,
+    ...(c.wakeModelSha256 !== undefined ? { wakeModelSha256: c.wakeModelSha256 } : {}),
+    ...(c.sttModelSha256 !== undefined ? { sttModelSha256: c.sttModelSha256 } : {}),
     mute: c.mute ?? false,
     roomSpeechOrigins: [...(c.roomSpeechOrigins ?? [])],
     enrolledSpeakers: { ...(c.enrolledSpeakers ?? {}) },

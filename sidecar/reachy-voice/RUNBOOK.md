@@ -15,7 +15,7 @@ Files in this directory:
 
 | File | What it is |
 | --- | --- |
-| `sidecar.py` | The sidecar (Python 3.9+, standard library only). Reports version `0.1.0`. |
+| `sidecar.py` | The sidecar (Python 3.9+, standard library only). Reports version `0.2.0`. |
 | `reachy-voice.sb` | The deny-default seatbelt profile it runs under. |
 | `launch.py` | Fixed LaunchDaemon derivation and deployed-plist check. |
 | `piper-entry.py` | Installed as `$PIPER_DIR/piper`: runs piper-tts's CLI under the sidecar's interpreter (step 3). |
@@ -302,7 +302,7 @@ voice:
 
 reachy:
   socket: /usr/local/var/bob/reachy-voice/run/voice.sock
-  sidecarVersion: 0.1.0     # must equal the sidecar's reported version
+  sidecarVersion: 0.2.0     # must equal the sidecar's reported version
   profile: voice            # the default; `reachy` adds the body tools
   roomSpeechOrigins: [discord:<channel id>, cron:<job name>]
 ```
@@ -396,8 +396,9 @@ installed files at the pinned install root match the checkout; [P8] the
 DEPLOYED socket at `/usr/local/var/bob/reachy-voice/run/voice.sock` is 0660
 `jarvis-sidecar:jarvis-voice` in a 0750 directory of that owner and group, and
 an outsider's connect is refused; [P9] the socket the agent's `bob.yaml` names
-(`reachy.socket`) completes the `reachy-voice/1` handshake, its first line judged
-by bob's own handshake rules, as bob's own account — it fails by name when
-nothing accepts the connect, when no line arrives within the limit, or when the
-reply is one bob refuses. **A proof that is skipped, fails or is
+(`reachy.socket`) completes the `reachy-voice/2` handshake as bob's own account.
+Its first line is judged by bob's mouth check. The ears check is reported apart,
+and [P9] requires it to be empty. It fails by name when nothing accepts the
+connect, when no line arrives within the limit, or when the reply is not a
+`reachy-voice/2` health line or fails the mouth check. **A proof that is skipped, fails or is
 missing fails the check.**

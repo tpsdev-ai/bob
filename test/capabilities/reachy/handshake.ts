@@ -1,5 +1,5 @@
 // Test helper (bob#356): bring a wired reachy core to a READY link through the
-// real reachy-voice/1 handshake — bob's `configure`, then a matching health line.
+// real reachy-voice/2 handshake — bob's `configure`, then a matching health line.
 
 import type { ReachyCommands, WiredReachy } from "../../../src/capabilities/reachy/capability.js";
 import { VOICE_PROTOCOL } from "../../../src/capabilities/reachy/wire.js";
@@ -7,7 +7,8 @@ import { VOICE_PROTOCOL } from "../../../src/capabilities/reachy/wire.js";
 export const TEST_SIDECAR_VERSION = "test-sidecar-1";
 export const TEST_MODEL_HASH = "a".repeat(64);
 
-/** A reachy-voice/1 health line for this link (overridable field by field). */
+/** A reachy-voice/2 health line for this link (overridable field by field): a
+ *  capture-off sidecar, its ears `off` with a null code and STT model hash. */
 export function healthLine(
   wired: WiredReachy,
   state: { profile: string; wakeName: string },
@@ -20,11 +21,13 @@ export function healthLine(
     profile: state.profile,
     generation: wired.link().generation,
     wakeName: state.wakeName,
+    muted: false,
+    ok: true,
+    capture: false,
     mode: "off",
     trainedPhrase: null,
     modelHash: null,
-    muted: false,
-    ok: true,
+    ears: { state: "off", code: null, sttModelHash: null },
     ...over,
   };
 }

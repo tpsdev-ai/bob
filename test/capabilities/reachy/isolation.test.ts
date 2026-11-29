@@ -9,7 +9,7 @@
 //        and reads/writes outside the allow-list are refused — each one first
 //        shown to SUCCEED unconfined (a mach service name this macOS does not
 //        register has no control and is excluded; at least two must have one).
-//   [P2] The REAL sidecar under that profile round-trips the reachy-voice/1
+//   [P2] The REAL sidecar under that profile round-trips the reachy-voice/2
 //        handshake and a `say` with bob's REAL client over the one authorized
 //        socket; the speech artifact is 0600 in a 0700 directory while it plays
 //        and gone after; the log carries neither the text nor the playback id.
@@ -39,8 +39,9 @@
 //        jarvis-sidecar, group jarvis-voice, in a 0750 directory of that owner
 //        and group; an outsider's connect is refused.
 //   [P9] The DEPLOYED socket the agent's `bob.yaml` names (`reachy.socket`), as
-//        bob's own account: a completed `reachy-voice/1` handshake whose first
-//        line passes bob's own handshake rules (the shared `checkHealth`). Fails
+//        bob's own account: a completed `reachy-voice/2` handshake whose first
+//        line passes bob's own handshake rules (the shared `checkMouthHealth`
+//        and `checkEarsHealth`). Fails
 //        by name when nothing accepts the connect (`no-listener`), when no line
 //        arrives within the limit (`handshake-timeout`), or when the reply is one
 //        bob refuses (`handshake-rejected`). Run with bob's reachy capability
@@ -265,6 +266,7 @@ const handshakeTarget: {
   version?: string;
   profile?: "voice" | "reachy";
   wakeName?: string;
+  capture?: boolean;
   skip?: string;
 } = (() => {
   if (!AGENT) return { skip: "the agent whose socket to check is not named (BOB_ISOLATION_AGENT)" };
@@ -278,6 +280,7 @@ const handshakeTarget: {
       version: cfg.sidecarVersion,
       profile: cfg.profile,
       wakeName: cfg.wakeName,
+      capture: cfg.capture,
     };
   } catch (err) {
     return {
@@ -600,7 +603,7 @@ async function proveRoundTrip(as: string | undefined) {
     client.onLine((line) => void wired.handleLine(line));
     await client.connect(); // bob's user, as a member of the socket's group
     await wired.connected();
-    await waitFor(() => wired.link().phase === "ready", "the reachy-voice/1 handshake");
+    await waitFor(() => wired.link().phase === "ready", "the reachy-voice/2 handshake");
     expect(wired.link().health?.version).toBe(SIDECAR_VERSION);
     expect(wired.link().health?.mode).toBe("off"); // no ears in V1
 
@@ -838,7 +841,7 @@ describe("reachy-voice isolation — the deployed socket", () => {
 
 describe("reachy-voice isolation — the handshake on the deployed socket", () => {
   proof(
-    "[P9] as bob's own account, the socket the agent's bob.yaml names completes the reachy-voice/1 handshake, and its first line passes bob's own handshake rules; a listener that does not accept the connect, does not answer in time, or answers with a line bob refuses fails with its named reason (run with bob's reachy capability stopped)",
+    "[P9] as bob's own account, the socket the agent's bob.yaml names completes the reachy-voice/2 handshake, and its first line passes bob's mouth check and its ears check; a listener that does not accept the connect, does not answer in time, or answers with a line bob refuses fails with its named reason (run with bob's reachy capability stopped)",
     handshakeSkip,
     async () => {
       const socket = must(handshakeTarget.socket, "the agent's reachy socket");
@@ -850,10 +853,11 @@ describe("reachy-voice isolation — the handshake on the deployed socket", () =
           profile: must(handshakeTarget.profile, "the agent's reachy profile"),
           wakeName: must(handshakeTarget.wakeName, "the agent's wake name"),
           generation: 1,
+          capture: must(handshakeTarget.capture, "the agent's voice.capture"),
         },
         { timeoutMs: 5_000, connectMs: 2_000 },
       );
-      expect(result, result.detail).toEqual({ ok: true, version });
+      expect(result, result.detail).toEqual({ ok: true, version, ears: [] });
     },
     30_000,
   );

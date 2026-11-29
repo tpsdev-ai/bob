@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
 """reachy-stub — the STUB sidecar (bob#180 §5 S3; bob#356 V1 handshake).
 
-Speaks the reachy-voice/1 handshake, then replays a scripted JSON-line event
+Speaks the reachy-voice/2 handshake, then replays a scripted JSON-line event
 file over a UNIX socket. It is UNTRUSTED (spec §3.2): bob applies policy to
 everything it emits. No hardware, no model, no network, no key material.
 
 Protocol (bob#356 V1):
   1. bob connects and sends ONE control command:
-       {"command":"configure","args":{"protocol":"reachy-voice/1","profile":…,
-        "wakeName":…,"generation":n}}
-  2. the stub answers with a strict reachy-voice/1 health line repeating the
+       {"command":"configure","args":{"protocol":"reachy-voice/2","profile":…,
+        "wakeName":…,"generation":n,"capture":false}}
+  2. the stub answers with a strict reachy-voice/2 health line repeating the
      protocol, profile, wake name and generation, plus its own version;
   3. only then does it replay the event file. A replayed line whose string
      value is exactly "$version", "$profile", "$wakeName" or "$generation" gets
@@ -28,7 +28,7 @@ import sys
 import threading
 import time
 
-PROTOCOL = "reachy-voice/1"
+PROTOCOL = "reachy-voice/2"
 
 
 def main() -> int:
@@ -62,11 +62,13 @@ def main() -> int:
             "profile": current["profile"],
             "generation": current["generation"],
             "wakeName": current["wakeName"],
+            "muted": False,
+            "ok": True,
+            "capture": False,
             "mode": "off",
             "trainedPhrase": None,
             "modelHash": None,
-            "muted": False,
-            "ok": True,
+            "ears": {"state": "off", "code": None, "sttModelHash": None},
         }
         if extra:
             line.update(extra)
