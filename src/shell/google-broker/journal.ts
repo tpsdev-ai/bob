@@ -1,10 +1,10 @@
 // bob#478: the broker's single-writer journal, `<hostRoot>/google/<agent>/journal/`.
 //
-// It holds what must survive a restart: the grant epoch, the durable daily
+// It holds what must survive a restart: the grant epoch, the daily
 // counters, result receipts awaiting reconciliation and refusal receipts queued
 // while the receipt store was down. One process holds `writer.lock` (created
-// exclusively); each state change is written to `state.json` by fsync-and-rename
-// before it is used.
+// exclusively); each state change is written to `state.json` (a temp file
+// renamed over it) before the journal uses it.
 
 import {
   closeSync,
@@ -120,11 +120,17 @@ const RESULT_KEYS = "counts,handles,kind,operation,receiptId,status";
 const REFUSAL_KEYS = "kind,operation,receiptId,status";
 const REFUSAL_OPERATIONS: readonly unknown[] = [...READ_OPERATIONS, ...PROBE_OPERATIONS, "unknown"];
 
-// A queue entry must be the receipt the broker writes to that queue, field for field.
+// The formats core.ts's newId mints: a prefix and 16 random bytes in base64url.
+const RECEIPT_ID = /^r[A-Za-z0-9_-]{22}$/;
+const HANDLE = /^[hc][A-Za-z0-9_-]{22}$/;
+
+// Shape validation: a queue entry must have the fields, values and ID formats of
+// the receipts the broker writes to that queue.
 function isReceipt(value: unknown, kind: "result" | "refusal"): boolean {
   if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
   const r = value as Record<string, unknown>;
-  if (r.kind !== kind || typeof r.receiptId !== "string" || r.receiptId === "") return false;
+  if (r.kind !== kind || typeof r.receiptId !== "string" || !RECEIPT_ID.test(r.receiptId))
+    return false;
   const keys = Object.keys(r).sort().join();
   if (kind === "refusal") {
     return (
@@ -139,7 +145,7 @@ function isReceipt(value: unknown, kind: "result" | "refusal"): boolean {
     (READ_OPERATIONS as readonly unknown[]).includes(r.operation) &&
     r.status === "ok" &&
     Array.isArray(r.handles) &&
-    r.handles.every((h) => typeof h === "string") &&
+    r.handles.every((h) => typeof h === "string" && HANDLE.test(h)) &&
     c !== null &&
     typeof c === "object" &&
     !Array.isArray(c) &&
@@ -267,7 +273,7 @@ export class GrantJournal {
     return { ...this.#today(day) };
   }
 
-  /** Reserve one request against the daily limit, durably. False when it would exceed it. */
+  /** Reserve one request against the daily limit. False when it would exceed it. */
   reserveRequest(day: string, limits: DailyLimits): boolean {
     const today = this.#today(day);
     if (today.requests + 1 > limits.requests) return false;
@@ -275,7 +281,7 @@ export class GrantJournal {
     return true;
   }
 
-  /** Count kept items and decoded bytes, durably. False when either would exceed its limit. */
+  /** Count kept items and decoded bytes. False when either would exceed its limit. */
   addUsage(day: string, items: number, decodedBytes: number, limits: DailyLimits): boolean {
     const today = this.#today(day);
     if (today.items + items > limits.items) return false;

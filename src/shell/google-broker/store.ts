@@ -1,7 +1,7 @@
 // bob#478: the broker's on-disk primitives. Directories are created with mode
 // 0700 and files with mode 0600 (requested modes, subject to the umask);
 // ensurePrivateDir refuses a directory with group or other bits. A file is
-// replaced by fsync-and-rename (work/publish.ts).
+// replaced through a temp file and rename.
 
 import { randomBytes } from "node:crypto";
 import {
@@ -36,7 +36,7 @@ export function ensurePrivateDir(path: string): void {
   }
 }
 
-/** Replace `path` with `data`: a new file (mode 0600 requested), fsynced, renamed over it, then the directory fsynced. */
+/** Replace `path` with `data` through a new temp file (mode 0600 requested) renamed over it. */
 export function writeFileDurable(path: string, data: string): void {
   const dir = dirname(path);
   const tmp = join(dir, `.tmp-${process.pid}-${randomBytes(6).toString("hex")}`);

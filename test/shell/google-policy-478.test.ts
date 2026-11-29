@@ -28,6 +28,11 @@ import {
 import { writeFileDurable } from "../../src/shell/google-broker/store.js";
 import { AGENT, basePolicy, SHARED_CALENDAR } from "./google-fake-478.js";
 
+// A receipt ID, a handle and a cursor in the formats the broker mints.
+const RID = `r${"A".repeat(22)}`;
+const HID = `h${"B".repeat(22)}`;
+const CID = `c${"C".repeat(22)}`;
+
 let hostRoot: string;
 
 beforeEach(() => {
@@ -71,16 +76,16 @@ describe("bob#478 policy store", () => {
     expect(refusal("{oops")).toMatch(/not JSON; refusing/);
   });
 
-  it("writes by fsync-and-rename, 0700 directories and a 0600 file, and reads back the same grant", () => {
+  it("a written policy reads back the same grant; it and its directories have no group or other bits", () => {
     const path = writeGooglePolicy(hostRoot, basePolicy());
     writeGooglePolicy(hostRoot, basePolicy({ revision: 2 }));
     expect(readGooglePolicy(hostRoot, AGENT)?.revision).toBe(2);
     expect(JSON.parse(readFileSync(path, "utf8")).revision).toBe(2);
     expect(readdirSync(join(hostRoot, "google", AGENT))).toEqual(["policy.json"]);
     expect(path).toBe(googlePolicyPath(hostRoot, AGENT));
-    expect(statSync(path).mode & 0o777).toBe(0o600);
-    expect(statSync(join(hostRoot, "google", AGENT)).mode & 0o777).toBe(0o700);
-    expect(statSync(join(hostRoot, "google")).mode & 0o777).toBe(0o700);
+    for (const p of [path, join(hostRoot, "google", AGENT), join(hostRoot, "google")]) {
+      expect(statSync(p).mode & 0o077, p).toBe(0);
+    }
   });
 
   it("derived: a policy with an unknown key or an origins key refuses, at any level", () => {
@@ -209,11 +214,11 @@ describe("bob#478 journal", () => {
     first.bumpEpoch();
     first.addPending({
       kind: "result",
-      receiptId: "r1",
+      receiptId: RID,
       operation: "messages.list",
       status: "ok",
       counts: { items: 1, filtered: 0, requests: 1 },
-      handles: ["h1"],
+      handles: [HID],
     });
     first.close();
     const second = GrantJournal.open(dir);
@@ -224,7 +229,7 @@ describe("bob#478 journal", () => {
       decodedBytes: 50,
     });
     expect(second.epoch).toBe(2);
-    expect(second.pending.map((r) => r.receiptId)).toEqual(["r1"]);
+    expect(second.pending.map((r) => r.receiptId)).toEqual([RID]);
     expect(second.reserveRequest("2026-11-28", daily)).toBe(true);
     expect(second.reserveRequest("2026-11-28", daily)).toBe(false);
     expect(second.addUsage("2026-11-28", 7, 0, daily)).toBe(false);
@@ -262,11 +267,11 @@ describe("bob#478 journal", () => {
     expect(() =>
       journal.addPending({
         kind: "result",
-        receiptId: "r1",
+        receiptId: RID,
         operation: "messages.list",
         status: "ok",
         counts: { items: 1, filtered: 0, requests: 1 },
-        handles: ["h1"],
+        handles: [HID],
       }),
     ).toThrow(/after the rename/);
     expect(() =>
@@ -274,7 +279,7 @@ describe("bob#478 journal", () => {
     ).toThrow(/reopen the journal/);
     journal.close();
     const reopened = GrantJournal.open(dir);
-    expect(reopened.pending.map((r) => r.receiptId)).toEqual(["r1"]);
+    expect(reopened.pending.map((r) => r.receiptId)).toEqual([RID]);
     reopened.close();
   });
 
@@ -283,15 +288,15 @@ describe("bob#478 journal", () => {
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     const result = {
       kind: "result",
-      receiptId: "r1",
+      receiptId: RID,
       operation: "messages.list",
       status: "ok",
       counts: { items: 1, filtered: 0, requests: 1 },
-      handles: ["h1"],
+      handles: [HID, CID],
     };
     const refusal = {
       kind: "refusal",
-      receiptId: "r2",
+      receiptId: `r${"D".repeat(22)}`,
       operation: "unknown",
       status: "WRITE_ENDPOINT",
     };
@@ -319,6 +324,12 @@ describe("bob#478 journal", () => {
       { pending: [], refusals: [{ ...refusal, counts: result.counts }] },
       { pending: [], refusals: [{ ...refusal, handles: [] }] },
       { pending: [], refusals: [{ ...refusal, status: "SOMETHING_ELSE" }] },
+      // A receipt ID or handle in a format the broker does not mint.
+      { pending: [{ ...result, receiptId: "r1" }], refusals: [] },
+      { pending: [{ ...result, receiptId: `x${RID.slice(1)}` }], refusals: [] },
+      { pending: [{ ...result, handles: ["h1"] }], refusals: [] },
+      { pending: [{ ...result, handles: [`r${HID.slice(1)}`] }], refusals: [] },
+      { pending: [], refusals: [{ ...refusal, receiptId: `${RID}=` }] },
     ]) {
       writeFileSync(
         join(dir, "state.json"),
@@ -331,7 +342,7 @@ describe("bob#478 journal", () => {
       );
       expect(() => GrantJournal.open(dir)).toThrow(/malformed; refusing/);
     }
-    // The receipts the broker writes open.
+    // Entries of that shape open.
     writeFileSync(
       join(dir, "state.json"),
       JSON.stringify({

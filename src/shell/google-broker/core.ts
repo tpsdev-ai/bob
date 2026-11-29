@@ -39,7 +39,7 @@ import {
   type TaskLimits,
 } from "./policy.js";
 
-/** Where receipts go: a store under the broker's own identity, never the agent's. */
+/** Where receipts go: an injected store that declares an identity other than the agent's. */
 export interface BrokerReceiptStore {
   readonly identity: string;
   write(receipt: BrokerReceipt): Promise<void>;
@@ -206,7 +206,7 @@ export function openGoogleGrant(opts: {
     opts.receipts.identity === opts.agent
   ) {
     throw new GoogleGrantError(
-      "bob: Google receipts need the broker's own identity, not the agent's",
+      "bob: the Google receipt store must declare an identity other than the agent's",
     );
   }
   const journal = GrantJournal.open(join(googlePolicyDir(opts.hostRoot, opts.agent), "journal"));
@@ -582,13 +582,16 @@ function processResult(
           return { ok: false, code: "MALFORMED_RESPONSE" };
         const members = record.messages;
         if (!Array.isArray(members)) return { ok: false, code: "MALFORMED_RESPONSE" };
-        // A member now filtered drops the held thread, even if this read then refuses.
-        if (
-          members.some(
-            (m) => !messageKeepable((m as { labelIds?: unknown } | null)?.labelIds, policy),
-          )
-        )
+        // A member now filtered drops the held thread and every held copy of that
+        // member, even if this read then refuses.
+        for (const m of members) {
+          const seen = m as { id?: unknown; labelIds?: unknown } | null;
+          if (messageKeepable(seen?.labelIds, policy)) continue;
           state.held.delete(op.handle);
+          for (const [held, ids] of state.heldIds) {
+            if (typeof seen?.id === "string" && ids.includes(seen.id)) state.held.delete(held);
+          }
+        }
         // Every member counts against the budget, kept or not.
         if (usage.items + members.length > limits.items)
           return { ok: false, code: "BUDGET_EXHAUSTED" };
@@ -695,7 +698,7 @@ async function refuse(
     try {
       state.journal.queueRefusal(receipt);
     } catch {
-      // the refusal stands whether or not it could be queued
+      // the refusal stands; a failed journal write loses its receipt
     }
   }
   return { status: "denied", code };

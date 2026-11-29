@@ -1387,6 +1387,40 @@ describe("bob#478 broker — review round 4", () => {
     expect(t.held.has(handle)).toBe(false);
   });
 
+  it("a thread read that finds a member filtered and then refuses on a malformed member drops that member's copy under another handle", async () => {
+    const t = setup({
+      reply: (req) => {
+        const path = req.url.pathname;
+        if (path.endsWith("/messages")) return { json: { messages: [{ id: "providerMsg0001" }] } };
+        if (path.endsWith("/threads")) return { json: { threads: [{ id: "providerThread0001" }] } };
+        if (path.includes("/threads/")) {
+          const filtered = gmailMessage("providerMsg0001", ["INBOX", "TRASH"], {
+            body: "the-body",
+          });
+          return { json: { id: "providerThread0001", messages: [filtered, null] } };
+        }
+        return { json: gmailMessage("providerMsg0001", ["INBOX"], { body: "the-body" }) };
+      },
+    });
+    const listed = await admittedDispatch(t.admission, t.grant, inbox());
+    if (listed.status !== "ok") throw new Error("list failed");
+    const message = listed.handles[0] as string;
+    expect((await admittedDispatch(t.admission, t.grant, getOp(message))).status).toBe("ok");
+    expect(t.held.has(message)).toBe(true);
+    const threads = await admittedDispatch(
+      t.admission,
+      t.grant,
+      listOp({ labelIds: ["INBOX"] }, "threads"),
+    );
+    if (threads.status !== "ok") throw new Error("thread list failed");
+    const read = getOp(threads.handles[0] as string, { format: "full" }, "threads");
+    expect(await admittedDispatch(t.admission, t.grant, read)).toEqual({
+      status: "denied",
+      code: "MALFORMED_RESPONSE",
+    });
+    expect(t.held.has(message)).toBe(false);
+  });
+
   it("an older read of a handle cannot restore its content after a later read found it filtered", async () => {
     let gets = 0;
     let release!: () => void;
@@ -1636,25 +1670,39 @@ describe("bob#478 broker — review round 6", () => {
     }
   });
 
-  it("a grant whose journal holds a receipt the broker never writes refuses to open, and nothing is replayed", async () => {
+  it("a grant whose journal holds a receipt of the wrong shape or ID format refuses to open, and no receipt is written", async () => {
     writeGooglePolicy(hostRoot, basePolicy());
     const dir = join(hostRoot, "google", AGENT, "journal");
     mkdirSync(dir, { recursive: true, mode: 0o700 });
-    writeFileSync(
-      join(dir, "state.json"),
-      JSON.stringify({
-        version: 1,
-        epoch: 1,
-        daily: { day: "", requests: 0, items: 0, decodedBytes: 0 },
-        pending: [{ kind: "result", receiptId: "r1", operation: "messages.list" }],
-        refusals: [],
-      }),
-    );
-    const receipts = memoryReceipts();
-    expect(() =>
-      openGoogleGrant({ hostRoot, agent: AGENT, services: {}, receipts: receipts.store, now }),
-    ).toThrow(/malformed; refusing/);
-    expect(receipts.written).toEqual([]);
+    const result = {
+      kind: "result",
+      receiptId: `r${"A".repeat(22)}`,
+      operation: "messages.list",
+      status: "ok",
+      counts: { items: 1, filtered: 0, requests: 1 },
+      handles: [`h${"B".repeat(22)}`],
+    };
+    for (const entry of [
+      { kind: "result", receiptId: result.receiptId, operation: "messages.list" },
+      { ...result, receiptId: "r1" },
+      { ...result, handles: ["h1"] },
+    ]) {
+      writeFileSync(
+        join(dir, "state.json"),
+        JSON.stringify({
+          version: 1,
+          epoch: 1,
+          daily: { day: "", requests: 0, items: 0, decodedBytes: 0 },
+          pending: [entry],
+          refusals: [],
+        }),
+      );
+      const receipts = memoryReceipts();
+      expect(() =>
+        openGoogleGrant({ hostRoot, agent: AGENT, services: {}, receipts: receipts.store, now }),
+      ).toThrow(/malformed; refusing/);
+      expect(receipts.written).toEqual([]);
+    }
   });
 
   it("a cursor minted for one calendar does not continue on a remapped alias", async () => {
@@ -1806,7 +1854,7 @@ describe("bob#478 broker — receipts", () => {
     expect((await admittedDispatch(fresh.admission, reopened, inbox())).status).toBe("ok");
   });
 
-  it("refusals queue locally while the store is down and are sent when it returns", async () => {
+  it("while the store is down, refusals are queued in the journal (up to its cap) and are sent when it returns", async () => {
     const receipts = memoryReceipts();
     const t = setup({ receipts });
     receipts.state.down = true;
@@ -1826,7 +1874,7 @@ describe("bob#478 broker — receipts", () => {
     expect(refusals.map((r) => r.operation)).toEqual(["messages.list", "unknown"]);
   });
 
-  it("receipts are written under the broker's identity, never the agent's", () => {
+  it("the injected receipt store must declare an identity other than the agent's", () => {
     writeGooglePolicy(hostRoot, basePolicy());
     expect(() =>
       openGoogleGrant({
@@ -1835,7 +1883,7 @@ describe("bob#478 broker — receipts", () => {
         services: {},
         receipts: memoryReceipts(AGENT).store,
       }),
-    ).toThrow(/broker's own identity/);
+    ).toThrow(/identity other than the agent's/);
   });
 
   it("an intent, then a result, per read; each holds operation, counts and handles only", async () => {
