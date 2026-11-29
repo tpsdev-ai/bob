@@ -40,7 +40,8 @@
 //        and group; an outsider's connect is refused.
 //   [P9] The DEPLOYED socket the agent's `bob.yaml` names (`reachy.socket`), as
 //        bob's own account: a completed `reachy-voice/2` handshake whose first
-//        line passes bob's own handshake rules (the shared `checkHealth`). Fails
+//        line passes bob's own handshake rules (the shared `checkMouthHealth`
+//        and `checkEarsHealth`). Fails
 //        by name when nothing accepts the connect (`no-listener`), when no line
 //        arrives within the limit (`handshake-timeout`), or when the reply is one
 //        bob refuses (`handshake-rejected`). Run with bob's reachy capability

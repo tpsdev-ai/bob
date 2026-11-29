@@ -249,9 +249,11 @@ describe("bob#356 V1 — the real voice sidecar", () => {
       const base = { profile: "voice", wakeName: "jarvis" };
       configure({ ...base, protocol: "reachy-voice/1", generation: 1, capture: false });
       configure({ ...base, protocol: "reachy-voice/2", generation: 2 });
+      configure({ ...base, protocol: "reachy-voice/2", generation: 2, capture: "false" });
+      configure({ ...base, protocol: "reachy-voice/2", generation: 2, capture: 0 });
       await waitFor(
-        () => (sc.log().match(/configure\.refused/g)?.length ?? 0) === 2,
-        "both refusals",
+        () => (sc.log().match(/configure\.refused/g)?.length ?? 0) === 4,
+        "the four refusals",
       );
       expect(received).toBe("");
       // this sidecar has no ears: it reports capture off even when asked for it

@@ -75,6 +75,10 @@ export function resolveCapabilities(opts: ResolveCapabilitiesOptions): Capabilit
   const lookup = opts.lookup ?? defaultLookup;
   const resolveSource = opts.resolveSource ?? defaultResolveSource;
   const declared = readCapabilities(opts.yamlText);
+  // bob#356 V2b: the agent-level `voice:` block's keys and `voice.capture` are
+  // checked whether or not `reachy` is declared or loaded.
+  assertVoiceKeys(opts.yamlText);
+  readVoiceCapture(opts.yamlText);
   const only = opts.only === undefined ? undefined : new Set(opts.only);
   const names = only === undefined ? declared : declared.filter((n) => only.has(n));
 
@@ -182,15 +186,7 @@ const VOICE_KEYS = ["wakeName", "capture"] as const;
 export function readVoiceWakeName(yamlText: string): string {
   const block = readBlock(yamlText, "voice");
   if (block === undefined) return DEFAULT_WAKE_NAME;
-  for (const key of Object.keys(block)) {
-    if (!(VOICE_KEYS as readonly string[]).includes(key)) {
-      throw new BobYamlError(
-        "voice",
-        lineOf(yamlText, new RegExp(`^\\s+${key}\\s*:`)),
-        `unknown key "${key}" — supported keys are ${VOICE_KEYS.join(", ")}.`,
-      );
-    }
-  }
+  assertVoiceKeys(yamlText);
   const name = block.wakeName;
   if (name === undefined) return DEFAULT_WAKE_NAME;
   if (!Value.Check(WAKE_NAME_SCHEMA, name)) {
@@ -201,6 +197,21 @@ export function readVoiceWakeName(yamlText: string): string {
     );
   }
   return name as string;
+}
+
+/** Throw on a `voice:` block key bob does not know. */
+function assertVoiceKeys(yamlText: string): void {
+  const block = readBlock(yamlText, "voice");
+  if (block === undefined) return;
+  for (const key of Object.keys(block)) {
+    if (!(VOICE_KEYS as readonly string[]).includes(key)) {
+      throw new BobYamlError(
+        "voice",
+        lineOf(yamlText, new RegExp(`^\\s+${key}\\s*:`)),
+        `unknown key "${key}" — supported keys are ${VOICE_KEYS.join(", ")}.`,
+      );
+    }
+  }
 }
 
 /** bob#356 V2b: the agent's `voice.capture`. Absent is false, and false is the

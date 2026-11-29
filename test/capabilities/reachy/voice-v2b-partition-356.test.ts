@@ -195,6 +195,12 @@ describe("bob#356 V2b — Partition: an ears failure refuses capture, never the 
       "mode",
     ],
     [
+      "`off` without a code with capture on",
+      { ...CAPTURE_ON, mode: "off", trainedPhrase: null, modelHash: null },
+      [],
+      "mode",
+    ],
+    [
       "a null `sttModelHash` with capture on",
       earsOn({ sttModelHash: null }),
       [],
@@ -236,6 +242,20 @@ describe("bob#356 V2b — Partition: an ears failure refuses capture, never the 
       expect(c.wired.link().phase).toBe("ready");
     },
   );
+
+  it("a NEW ears failure on a later health line of a ready link: transcripts drop, say works, one reachy.ears.refused", async () => {
+    const c = core({ capture: true });
+    await c.handshake(CAPTURE_ON);
+    expect(c.wired.link().ears).toBe("listening");
+    expect(c.earsRefused()).toEqual([]);
+    await c.wired.handleLine(c.health(earsOn({ sttModelHash: OTHER_HASH })));
+    expect(c.wired.link().phase).toBe("ready");
+    expect(c.wired.link().ears).toBe("error");
+    expect(await c.transcript()).toEqual({ kind: "drop" });
+    expect(c.submitted).toEqual([]);
+    expect(await c.say()).toBe("say: Standup in five minutes.");
+    expect(c.earsRefused().length).toBe(1);
+  });
 
   it("the audit is once per field per CONNECTION: a reconnect with the same failure attempts one more", async () => {
     const c = core({ capture: true });
@@ -401,15 +421,23 @@ describe("bob#356 V2b — voice.capture accepts only false at config load", () =
     }
   });
 
-  it.each([["true"], ['"false"'], ["yes"], ["1"]])(
-    "voice.capture: %s is refused at load with VOICE_CAPTURE_UNSUPPORTED",
+  it.each([["true"], ['"false"'], ["yes"], ["1"], ["null"], [""], ["0"]])(
+    "voice.capture: '%s' is refused at load with VOICE_CAPTURE_UNSUPPORTED",
     (value) => {
-      expect(() => readVoiceCapture(`voice:\n  capture: ${value}\n`)).toThrow(
-        VOICE_CAPTURE_UNSUPPORTED,
-      );
-      expect(() => resolve(yaml([`  capture: ${value}`]))).toThrow(VOICE_CAPTURE_UNSUPPORTED);
+      const line = `  capture: ${value}`.trimEnd();
+      expect(() => readVoiceCapture(`voice:\n${line}\n`)).toThrow(VOICE_CAPTURE_UNSUPPORTED);
+      expect(() => resolve(yaml([line]))).toThrow(VOICE_CAPTURE_UNSUPPORTED);
     },
   );
+
+  it("voice.capture is refused at load whether or not reachy is declared", () => {
+    expect(() =>
+      resolveCapabilities({
+        yamlText: "capabilities: []\n\nvoice:\n  capture: true\n",
+        resolveSource: () => "/x",
+      }),
+    ).toThrow(VOICE_CAPTURE_UNSUPPORTED);
+  });
 
   it("the extension's own config read refuses any capture but false, by the same name", () => {
     expect(() => parseConfig({ socket: "/s", sidecarVersion: "1", capture: true })).toThrow(
@@ -420,6 +448,16 @@ describe("bob#356 V2b — voice.capture accepts only false at config load", () =
         BOB_CAP_REACHY: JSON.stringify({ socket: "/s", sidecarVersion: "1", capture: "true" }),
       }),
     ).toThrow(VOICE_CAPTURE_UNSUPPORTED);
+    for (const capture of [null, "", 0]) {
+      expect(() => parseConfig({ socket: "/s", sidecarVersion: "1", capture })).toThrow(
+        VOICE_CAPTURE_UNSUPPORTED,
+      );
+      expect(() =>
+        loadConfigFromEnv({
+          BOB_CAP_REACHY: JSON.stringify({ socket: "/s", sidecarVersion: "1", capture }),
+        }),
+      ).toThrow(VOICE_CAPTURE_UNSUPPORTED);
+    }
     expect(parseConfig({ socket: "/s", sidecarVersion: "1", capture: false }).capture).toBe(false);
   });
 
@@ -441,5 +479,8 @@ describe("bob#356 V2b — voice.capture accepts only false at config load", () =
     expect(() => parseConfig({ socket: "/s", sidecarVersion: "1", sttModelSha256: "XYZ" })).toThrow(
       /config is invalid \(at \/sttModelSha256\)/,
     );
+    expect(() =>
+      parseConfig({ socket: "/s", sidecarVersion: "1", wakeModelSha256: "XYZ" }),
+    ).toThrow(/config is invalid \(at \/wakeModelSha256\)/);
   });
 });

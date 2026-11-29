@@ -1101,7 +1101,10 @@ describe("bob#356 V2b — decoding the health line's capture and ears fields", (
       expect(earsOf(on({ state: "error", code, sttModelHash: H }), ON)).toEqual([]);
       expect(earsOf(on({ state: "listening", code, sttModelHash: H }), ON)).toEqual(["ears.code"]);
     }
-    expect(earsOf(on({ state: "error", code: null, sttModelHash: H }), ON)).toContain("ears.code");
+    expect(earsOf(on({ state: "error", code: null, sttModelHash: H }), ON)).toEqual([
+      "ears.code",
+      "mode",
+    ]);
   });
 
   it("capture off: `ears.state` other than `off`, or a set sttModelHash, fails the ears check", () => {
