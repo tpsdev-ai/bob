@@ -1,10 +1,11 @@
 // bob#486: the runtime factory protects a session whose provenance tag comes
 // from the caller or is promoted after creation.
 //
-// F1: the guard-install predicate ignores a supplied provenance tag.
-// F2: the private-session tool audits key on the creation option, not the live
+// Before #486:
+// F1: the guard-install predicate ignored a supplied provenance tag.
+// F2: the private-session tool audits keyed on the creation option, not the live
 // tag.
-// F3: a tag shared across `/new`, `/resume` and `/fork` keeps a disposed
+// F3: a tag shared across `/new`, `/resume` and `/fork` kept a disposed
 // session's promotion listener.
 //
 // Cases whose protection the set-point option also reaches carry that control
@@ -241,11 +242,13 @@ const STORE_WRITER = "flair_write";
 const privateRefusal = (reason: string) =>
   new RegExp(`refusing a private \\(${reason}\\) session: ${STORE_WRITER} writes to a store`);
 
-/** A scripted session on a shared tag, its dispose counted. */
+/** A scripted session on a shared tag, its dispose counted; `disposeError`
+ *  makes that dispose throw after counting. */
 async function scriptedOnTag(
   tag: ProvenanceTag,
   tools: string[],
   log: (m: string) => void = () => {},
+  disposeError?: Error,
 ) {
   const { config } = resolveRunConfig({ name: AGENT, agentsRoot });
   const exits: number[] = [];
@@ -255,6 +258,7 @@ async function scriptedOnTag(
   built.dispose = () => {
     disposals += 1;
     dispose();
+    if (disposeError !== undefined) throw disposeError;
   };
   const factory = createBobRuntimeFactory({
     config: { ...config, extensionSources: [], capabilityBySource: {}, resident: false },
@@ -269,7 +273,7 @@ async function scriptedOnTag(
     agentDir: config.piAgentDir,
     sessionManager: SessionManager.inMemory(cwd) as never,
   });
-  return { exits, disposals: () => disposals };
+  return { exits, disposals: () => disposals, built };
 }
 
 /** A real pi session through bob's ONE factory, its dispose counted. The one
@@ -450,6 +454,29 @@ describe("F3 — a disposed session's promotion listener", () => {
       secondDisposed: 1,
       exits: [1],
     });
+  });
+
+  it("F3c: a session whose dispose throws keeps its listener, so the next promotion still audits and refuses it", async () => {
+    agent("ollama", "http://127.0.0.1:11434/v1");
+    const tag = new ProvenanceTag();
+    const f = await scriptedOnTag(tag, [STORE_WRITER], () => {}, new Error("dispose boom"));
+    let disposeThrew = false;
+    try {
+      f.built.dispose();
+    } catch {
+      disposeThrew = true;
+    }
+    let message = "no failure";
+    try {
+      tag.write("private", "google-read");
+    } catch (err) {
+      message = (err as Error).message;
+    }
+    expect({
+      disposeThrew,
+      refused: message.includes(STORE_WRITER),
+      exits: f.exits,
+    }).toEqual({ disposeThrew: true, refused: true, exits: [1] });
   });
 });
 

@@ -2056,8 +2056,8 @@ export function createBobRuntimeFactory(input: BobFactoryInput): CreateAgentSess
     const sessionDispose = result.session as unknown as { dispose(): void };
     const originalDispose = sessionDispose.dispose.bind(sessionDispose);
     sessionDispose.dispose = () => {
-      unsubscribe();
       originalDispose();
+      unsubscribe();
     };
 
     // bob#214: the output-cap backstop and the between-calls compaction check. A session

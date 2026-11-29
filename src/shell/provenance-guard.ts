@@ -74,7 +74,7 @@ export interface PromotionAudit {
   readonly label: string;
   /** Throws when this session cannot hold private content. */
   audit(): void;
-  /** Takes this session down after `audit` throws. */
+  /** Attempts to dispose this session after `audit` throws. */
   dispose(): void;
   /** Reports one failed promotion and ends the process; a test injects it. */
   fail(message: string): void;
@@ -137,9 +137,10 @@ export class ProvenanceTag {
   }
 
   // A shared tag's promotion audits EVERY registered session before it reports
-  // anything: one failing audit must not leave a later session unaudited or
-  // undisposed. Failures are collected, disposal is attempted for each failing
-  // session, and the promotion then reports one error naming each failed session.
+  // anything: one failing audit must not leave a later session unaudited; the
+  // promotion attempts disposal of every failing session, including later ones.
+  // Failures are collected, and the promotion then reports one error naming
+  // each failed session.
   #auditEverySession(): void {
     const registered = [...this.#onPrivate];
     const failed: Array<{ audit: PromotionAudit; error: unknown }> = [];
