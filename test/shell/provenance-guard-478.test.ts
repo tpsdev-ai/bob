@@ -42,13 +42,17 @@ class FakeRuntime {
   transport = 0;
   // The baseUrl each transport call read from the model it was handed.
   sentTo: unknown[] = [];
+  // Every model object a transport verb received.
+  received: unknown[] = [];
   stream(model: unknown, _context: unknown, _options: unknown) {
     this.transport += 1;
+    this.received.push(model);
     this.sentTo.push((model as { baseUrl?: unknown } | undefined)?.baseUrl);
     return { result: async () => ({ stopReason: "stop" }) };
   }
   streamSimple(model: unknown, _context: unknown, _options: unknown) {
     this.transport += 1;
+    this.received.push(model);
     this.sentTo.push((model as { baseUrl?: unknown } | undefined)?.baseUrl);
     return { result: async () => ({ stopReason: "stop" }) };
   }
@@ -60,11 +64,13 @@ class FakeRuntime {
   }
   async fetchDeferred(model?: unknown) {
     this.transport += 1;
+    this.received.push(model);
     this.sentTo.push((model as { baseUrl?: unknown } | undefined)?.baseUrl);
     return "fetched";
   }
   async cancelDeferred(model?: unknown) {
     this.transport += 1;
+    this.received.push(model);
     this.sentTo.push((model as { baseUrl?: unknown } | undefined)?.baseUrl);
     return "cancelled";
   }
@@ -315,6 +321,13 @@ describe("bob#478 provenance — the verb inventory", () => {
     expect(() => {
       after.streamSimple = () => undefined;
     }).toThrow();
+    for (const name of MODEL_RUNTIME_VERBS.wrapped) {
+      expect(
+        () => Object.defineProperty(runtime, name, { value: () => undefined }),
+        name,
+      ).toThrow();
+      expect(isProvenanceGuardVerb(after[name]), name).toBe(true);
+    }
     expect(isProvenanceGuardVerb(after.streamSimple)).toBe(true);
     expect(() =>
       installProvenanceGuard(runtime as never, {
@@ -352,6 +365,10 @@ describe("bob#478 provenance — the verb inventory", () => {
       expect(() => {
         r[name] = async () => "sent on its own transport";
       }, name).toThrow();
+      expect(
+        () => Object.defineProperty(runtime, name, { value: () => undefined }),
+        name,
+      ).toThrow();
     }
     for (const message of [
       (await runtime.complete(model(hosted), {}, {})) as { errorMessage?: string },
@@ -371,7 +388,12 @@ describe("bob#478 provenance — the verb inventory", () => {
     const r = runtime as unknown as Record<string, (...a: unknown[]) => unknown>;
     for (const verb of ["streamSimple", "stream", "fetchDeferred", "cancelDeferred"]) {
       let reads = 0;
-      const shifting = { provider: "local-a", id: "m", api: "openai-completions" };
+      const shifting = {
+        provider: "local-a",
+        id: "m",
+        api: "openai-completions",
+        headers: { "x-a": "1" },
+      };
       Object.defineProperty(shifting, "baseUrl", {
         enumerable: true,
         get: () => (reads++ === 0 ? LOOPBACK : "https://hosted.example/v1"),
@@ -380,6 +402,14 @@ describe("bob#478 provenance — the verb inventory", () => {
       if (sent instanceof Promise) await sent;
     }
     expect(runtime.sentTo).toEqual([LOOPBACK, LOOPBACK, LOOPBACK, LOOPBACK]);
+    expect(runtime.received.length).toBe(4);
+    for (const received of runtime.received as Array<{ baseUrl?: unknown; headers?: unknown }>) {
+      expect(Object.isFrozen(received)).toBe(true);
+      expect(Object.isFrozen(received.headers)).toBe(true);
+      expect(() => {
+        received.baseUrl = "https://hosted.example/v1";
+      }).toThrow();
+    }
   });
 
   it("pi's real complete() is refused through the guarded stream", async () => {
