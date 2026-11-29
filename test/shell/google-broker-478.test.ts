@@ -63,6 +63,8 @@ afterEach(() => {
 });
 
 const LIST_REPLY: FakeReply = { json: { messages: [{ id: "m1" }, { id: "m2" }] } };
+// A fixed clock: no test compares the fixture's expiry or a daily counter with the real one.
+const now = () => new Date("2026-11-01T12:00:00Z");
 
 function setup(
   opts: {
@@ -84,6 +86,7 @@ function setup(
     services,
     receipts: receipts.store,
     held,
+    now,
   });
   opened.push(grant);
   const { admission, live } = admissionDouble(dmOrigin());
@@ -484,6 +487,76 @@ describe("bob#478 broker — content filter and no content to the caller", () =>
     for (const absent of ["spam-body", "draft-body", "chat-body", "snippet-secret"]) {
       expect(held).not.toContain(absent);
     }
+    expect(t.held.size).toBeGreaterThan(0);
+    closeGoogleGrant(t.grant);
+    expect(t.held.size).toBe(0);
+  });
+
+  it("a threads.get member's attachmentId parts are held as metadata only, never fetched; the rest of the thread is kept", async () => {
+    const t = setup({
+      reply: (req) =>
+        req.url.pathname.endsWith("/threads")
+          ? { json: { threads: [{ id: "providerThread0001" }] } }
+          : {
+              json: {
+                id: "providerThread0001",
+                messages: [
+                  {
+                    id: "providerMsg0001",
+                    labelIds: ["INBOX"],
+                    payload: {
+                      mimeType: "multipart/mixed",
+                      headers: [{ name: "Subject", value: "with attachments" }],
+                      parts: [
+                        {
+                          mimeType: "text/plain",
+                          filename: "",
+                          body: { size: 9, data: b64url("see these") },
+                        },
+                        {
+                          mimeType: "application/pdf",
+                          filename: "report.pdf",
+                          body: { size: 65536, attachmentId: "providerAttachment0001" },
+                        },
+                        {
+                          mimeType: "text/plain",
+                          filename: "",
+                          body: { size: 40000, attachmentId: "providerAttachment0002" },
+                        },
+                      ],
+                    },
+                  },
+                  gmailMessage("providerMsg0002", ["INBOX"], { body: "second-member-body" }),
+                ],
+              },
+            },
+    });
+    const listed = await admittedDispatch(
+      t.admission,
+      t.grant,
+      listOp({ labelIds: ["INBOX"] }, "threads"),
+    );
+    if (listed.status !== "ok") throw new Error("list failed");
+    const thread = listed.handles[0] as string;
+    expect(
+      await admittedDispatch(t.admission, t.grant, getOp(thread, { format: "full" }, "threads")),
+    ).toMatchObject({
+      status: "ok",
+      counts: { items: 2, filtered: 0 },
+    });
+    const held = t.held.get(thread) as Extract<HeldContent, { kind: "thread" }>;
+    const [first, second] = held.members as Array<Extract<HeldContent, { kind: "message" }>>;
+    expect(first?.text).toBe("see these");
+    expect(first?.parts).toEqual([
+      { filename: "report.pdf", mimeType: "application/pdf", size: 65536 },
+      { filename: "", mimeType: "text/plain", size: 40000 },
+    ]);
+    expect(second?.text).toBe("second-member-body");
+    expect(JSON.stringify(held)).not.toContain("providerAttachment");
+    expect(t.google.seen.map((r) => r.url.pathname)).toEqual([
+      "/gmail/v1/users/me/threads",
+      "/gmail/v1/users/me/threads/providerThread0001",
+    ]);
   });
 
   it("a single-message read whose labels now hold TRASH keeps no content", async () => {
@@ -514,12 +587,12 @@ describe("bob#478 broker — content filter and no content to the caller", () =>
         req.url.pathname.endsWith("/messages")
           ? {
               json: {
-                messages: [{ id: "m1", threadId: "provider-thread-77" }],
+                messages: [{ id: "providerMsg0001", threadId: "provider-thread-77" }],
                 nextPageToken: "provider-page-token",
               },
             }
           : {
-              json: gmailMessage("m1", ["INBOX", USER_LABEL_ID], {
+              json: gmailMessage("providerMsg0001", ["INBOX", USER_LABEL_ID], {
                 subject: "Top secret subject",
                 body: "secret body",
               }),
@@ -534,7 +607,7 @@ describe("bob#478 broker — content filter and no content to the caller", () =>
     const read = await admittedDispatch(t.admission, t.grant, getOp(listed.handles[0] as string));
     const out = JSON.stringify([listed, read]);
     for (const forbidden of [
-      "m1",
+      "providerMsg0001",
       "provider-thread-77",
       "provider-page-token",
       "Top secret subject",
@@ -548,7 +621,7 @@ describe("bob#478 broker — content filter and no content to the caller", () =>
     // And no receipt holds one either.
     const receipts = JSON.stringify(t.receipts.written);
     for (const forbidden of [
-      "m1",
+      "providerMsg0001",
       "provider-page-token",
       "secret",
       "sender-a",
@@ -756,6 +829,7 @@ describe("bob#478 broker — oversized input, budgets and cursors", () => {
       agent: AGENT,
       services: google.services,
       receipts: memoryReceipts().store,
+      now,
     });
     opened.push(reopened);
     const fresh = admissionDouble(dmOrigin());
@@ -923,6 +997,70 @@ describe("bob#478 broker — revocation, account, calendars, expiry", () => {
     expect(t.google.seen.length).toBe(calls);
   });
 
+  it("a policy rewrite at the same revision that drops the operation, between a 503 and the retry, refuses the retry", async () => {
+    const t = setup({
+      reply: () => {
+        writeGooglePolicy(hostRoot, basePolicy({ operations: ["threads.list"] }));
+        return { status: 503 };
+      },
+    });
+    expect(await admittedDispatch(t.admission, t.grant, inbox())).toEqual({
+      status: "denied",
+      code: "OPERATION_NOT_GRANTED",
+    });
+    expect(t.google.seen.length).toBe(1);
+  });
+
+  it("a pending reconciliation that appears between attempts refuses the retry, with no further transport call", async () => {
+    const receipts = memoryReceipts();
+    receipts.state.failKinds.add("result");
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const t = setup({
+      receipts,
+      reply: async (req) => {
+        if (req.url.searchParams.get("q") !== "first") return LIST_REPLY;
+        await gate;
+        return { status: 503 };
+      },
+    });
+    const pending = admittedDispatch(t.admission, t.grant, inbox({ q: "first" }));
+    while (t.google.seen.length === 0) await Promise.resolve();
+    // Another read finishes meanwhile, and its result receipt fails.
+    expect(await admittedDispatch(t.admission, t.grant, inbox({ q: "second" }))).toEqual({
+      status: "denied",
+      code: "RECONCILIATION_PENDING",
+    });
+    release();
+    expect(await pending).toEqual({ status: "denied", code: "RECONCILIATION_PENDING" });
+    expect(t.google.seen.map((r) => r.url.searchParams.get("q"))).toEqual(["first", "second"]);
+  });
+
+  it("a grant's narrowed queryChars and windowDays refuse, with zero transport calls", async () => {
+    const t = setup({
+      policy: {
+        limits: { task: { queryChars: 16, windowDays: 7 }, daily: basePolicy().limits.daily },
+      },
+      reply: () => ({ json: { items: [] } }),
+    });
+    expect(
+      await admittedDispatch(t.admission, t.grant, inbox({ q: "invoice from:sender" })),
+    ).toEqual({
+      status: "denied",
+      code: "QUERY_REFUSED",
+    });
+    expect(
+      await admittedDispatch(
+        t.admission,
+        t.grant,
+        eventsListOp("calendar1", { timeMax: "2026-11-09T00:00:00Z" }),
+      ),
+    ).toEqual({ status: "denied", code: "INVALID_PARAMETER" });
+    expect(t.google.seen).toEqual([]);
+  });
+
   it("events.list takes round 7's parameters only", async () => {
     const t = setup({ reply: () => ({ json: { items: [] } }) });
     for (const query of [
@@ -979,6 +1117,7 @@ describe("bob#478 broker — receipts", () => {
       agent: AGENT,
       services: google.services,
       receipts: receipts.store,
+      now,
     });
     opened.push(reopened);
     const fresh = admissionDouble(dmOrigin());

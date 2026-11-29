@@ -3,10 +3,11 @@
 // import it (test/shell/google-broker-imports-478.test.ts).
 //
 // Text parts are decoded within the per-item and task budgets; an attachment
-// (a filename or `Content-Disposition: attachment`) and every non-text leaf part
-// yield `{filename, mimeType, size}` only, their bytes never decoded. A part
-// carrying an `attachmentId` (content stored outside the message), a tree past
-// the depth or part-count bound, or text past a budget refuses the message.
+// (a filename or `Content-Disposition: attachment`), a part carrying an
+// `attachmentId` (content stored outside the message, never fetched) and every
+// non-text leaf part yield `{filename, mimeType, size}` only, their bytes never
+// decoded; the rest of the message still decodes. A tree past the depth or
+// part-count bound, or text past a budget, refuses the message.
 
 export const MAX_MIME_DEPTH = 8;
 export const MAX_MIME_PARTS = 64;
@@ -25,7 +26,6 @@ export interface DecodedMessage {
 }
 
 export type DecodeRefusalCode =
-  | "ATTACHMENT_ID_REFUSED"
   | "MIME_TOO_DEEP"
   | "MIME_TOO_MANY_PARTS"
   | "DECODED_TOO_LARGE"
@@ -97,7 +97,14 @@ export function decodeMessagePayload(
     const mimeType = typeof part.mimeType === "string" ? part.mimeType.toLowerCase() : "";
     const filename = typeof part.filename === "string" ? part.filename : "";
     const body = isRecord(part.body) ? part.body : {};
-    if (body.attachmentId !== undefined) throw new DecodeRefusal("ATTACHMENT_ID_REFUSED");
+    // Content stored outside the message: metadata only, never decoded or fetched.
+    if (body.attachmentId !== undefined) {
+      const declared = body.size;
+      const size =
+        typeof declared === "number" && Number.isInteger(declared) && declared >= 0 ? declared : 0;
+      parts.push({ filename, mimeType, size });
+      return;
+    }
     if (mimeType.startsWith("multipart/")) {
       if (!Array.isArray(part.parts)) throw new DecodeRefusal("MALFORMED_PART");
       for (const child of part.parts) walk(child, depth + 1);

@@ -293,8 +293,10 @@ export function isProvenanceGuardVerb(fn: unknown): boolean {
 
 /**
  * Wrap the four request verbs. Installed after bob's own transport wrappers and
- * before any extension loads; the wrapped verbs are then non-writable and
- * non-configurable, so nothing loaded later replaces them.
+ * before any extension loads; the wrapped and delegating verbs are then
+ * non-writable and non-configurable, so nothing loaded later replaces them.
+ * Each request is decided on a frozen plain copy of its model, and that copy is
+ * what the wrapped verb receives (installKeyedComposedApiGuard's pattern).
  */
 export function installProvenanceGuard(
   modelRuntime: ModelRuntime,
@@ -313,6 +315,16 @@ export function installProvenanceGuard(
   const { tag, binding } = input;
   const refusalFor = (model: unknown): string | undefined =>
     tag.isPrivate ? privateModelRefusal(binding, model) : undefined;
+  const snapshot = (model: unknown): unknown => {
+    const copy = structuredClone(model);
+    const freeze = (value: unknown): void => {
+      if (value === null || typeof value !== "object" || Object.isFrozen(value)) return;
+      Object.freeze(value);
+      for (const child of Object.values(value)) freeze(child);
+    };
+    freeze(copy);
+    return copy;
+  };
   const define = (name: string, fn: (...args: unknown[]) => unknown): void => {
     guardVerbs.add(fn);
     Object.defineProperty(modelRuntime, name, {
@@ -325,11 +337,12 @@ export function installProvenanceGuard(
   for (const name of ["streamSimple", "stream"] as const) {
     const original = (runtime[name] as (...args: unknown[]) => unknown).bind(modelRuntime);
     define(name, (model: unknown, context: unknown, options: unknown) => {
-      const refusal = refusalFor(model);
-      if (refusal === undefined) return original(model, context, options);
+      const checked = snapshot(model);
+      const refusal = refusalFor(checked);
+      if (refusal === undefined) return original(checked, context, options);
       // pi builds the error message from the model object, so a malformed one
       // is replaced by an empty object rather than failing the refusal.
-      const shown = model !== null && typeof model === "object" ? model : {};
+      const shown = checked !== null && typeof checked === "object" ? checked : {};
       return lazyStream(shown as never, async () => {
         throw new PrivateModelUnavailableError(refusal);
       });
@@ -338,9 +351,22 @@ export function installProvenanceGuard(
   for (const name of ["fetchDeferred", "cancelDeferred"] as const) {
     const original = (runtime[name] as (...args: unknown[]) => unknown).bind(modelRuntime);
     define(name, (model: unknown, handle: unknown, options: unknown) => {
-      const refusal = refusalFor(model);
-      if (refusal === undefined) return original(model, handle, options);
+      const checked = snapshot(model);
+      const refusal = refusalFor(checked);
+      if (refusal === undefined) return original(checked, handle, options);
       return Promise.reject(new PrivateModelUnavailableError(refusal));
+    });
+  }
+  // The delegating verbs are pinned in place as well, so a later replacement
+  // cannot route around the wrapped verbs they call.
+  for (const name of Object.keys(MODEL_RUNTIME_VERBS.delegating)) {
+    const fn = runtime[name];
+    if (typeof fn !== "function") continue;
+    Object.defineProperty(modelRuntime, name, {
+      value: fn,
+      writable: false,
+      configurable: false,
+      enumerable: true,
     });
   }
   guardedRuntimes.add(modelRuntime);

@@ -165,6 +165,9 @@ describe("bob#478 policy store", () => {
       "127.0.0.1",
       "[2001:db8::1]",
       "192.168.1.20:8080",
+      "[fc::1]",
+      "[fd::1]",
+      "[fc1::1]",
     ]) {
       expect(refusal({ ...basePolicy(), lanModelPins: [pin] })).toMatch(/LAN-model pin/);
     }

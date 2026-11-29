@@ -30,7 +30,7 @@ export interface DailyLimits {
   readonly decodedBytes: number;
 }
 
-/** System labels no grant, list request or kept message may name. */
+/** System labels no grant or list request may name; a kept message may carry SENT but none of the others (messageKeepable). */
 export const RESERVED_LABEL_IDS: readonly string[] = Object.freeze([
   "SPAM",
   "TRASH",
@@ -199,7 +199,7 @@ export function lanModelPinProblem(pin: unknown): string | undefined {
     if (a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168)) return undefined;
     return "a LAN-model pin must be a private (RFC 1918) address";
   }
-  if (/^\[f[cd][0-9a-f]{0,2}:[0-9a-f:]*\]$/.test(pin)) return undefined;
+  if (/^\[f[cd][0-9a-f]{2}:[0-9a-f:]*\]$/.test(pin)) return undefined;
   return "a LAN-model pin must be a private IPv4 or unique-local IPv6 literal";
 }
 

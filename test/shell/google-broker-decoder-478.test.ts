@@ -7,6 +7,7 @@ import {
   DecodeRefusal,
   decodeMessagePayload,
   MAX_MIME_DEPTH,
+  MAX_MIME_PARTS,
 } from "../../src/shell/google-broker/decoder.js";
 import { TASK_MAXIMA } from "../../src/shell/google-broker/policy.js";
 import { b64url } from "./google-fake-478.js";
@@ -31,31 +32,31 @@ function refusal(fn: () => unknown): string | undefined {
 }
 
 describe("bob#478 decoder fixtures", () => {
-  it("an attachmentId refuses", () => {
-    const payload = {
-      mimeType: "multipart/mixed",
-      parts: [
-        text("hello"),
-        {
-          mimeType: "application/pdf",
-          filename: "a.pdf",
-          body: { size: 9000, attachmentId: "ANGjdJ8" },
-        },
-      ],
-    };
-    expect(refusal(() => decodeMessagePayload(payload, BUDGET, HEADERS))).toBe(
-      "ATTACHMENT_ID_REFUSED",
+  it("an attachmentId part yields {filename, mimeType, size} only, and the rest of the message still decodes", () => {
+    const decoded = decodeMessagePayload(
+      {
+        mimeType: "multipart/mixed",
+        parts: [
+          text("hello"),
+          {
+            mimeType: "application/pdf",
+            filename: "a.pdf",
+            body: { size: 9000, attachmentId: "ANGjdJ8" },
+          },
+          // A text part whose content is stored outside the message: never fetched.
+          { mimeType: "text/plain", filename: "", body: { size: 9, attachmentId: "x" } },
+          text(" world"),
+        ],
+      },
+      BUDGET,
+      HEADERS,
     );
-    // On a text part too: content stored outside the message is never fetched.
-    expect(
-      refusal(() =>
-        decodeMessagePayload(
-          { mimeType: "text/plain", body: { size: 9, attachmentId: "x" } },
-          BUDGET,
-          HEADERS,
-        ),
-      ),
-    ).toBe("ATTACHMENT_ID_REFUSED");
+    expect(decoded.text).toBe("hello world");
+    expect(decoded.parts).toEqual([
+      { filename: "a.pdf", mimeType: "application/pdf", size: 9000 },
+      { filename: "", mimeType: "text/plain", size: 9 },
+    ]);
+    expect(JSON.stringify(decoded)).not.toContain("ANGjdJ8");
   });
 
   it("attachment-disposition and non-text parts yield {filename, mimeType, size} only", () => {
@@ -137,6 +138,19 @@ describe("bob#478 decoder fixtures", () => {
     expect(decodeMessagePayload(nest(MAX_MIME_DEPTH), BUDGET, HEADERS).text).toBe("deep");
     expect(refusal(() => decodeMessagePayload(nest(MAX_MIME_DEPTH + 1), BUDGET, HEADERS))).toBe(
       "MIME_TOO_DEEP",
+    );
+  });
+
+  it("a tree of exactly MAX_MIME_PARTS parts (the container counts) decodes; one more refuses", () => {
+    const tree = (parts: number) => ({
+      mimeType: "multipart/mixed",
+      parts: Array.from({ length: parts - 1 }, () => text("x")),
+    });
+    expect(decodeMessagePayload(tree(MAX_MIME_PARTS), BUDGET, HEADERS).text).toBe(
+      "x".repeat(MAX_MIME_PARTS - 1),
+    );
+    expect(refusal(() => decodeMessagePayload(tree(MAX_MIME_PARTS + 1), BUDGET, HEADERS))).toBe(
+      "MIME_TOO_MANY_PARTS",
     );
   });
 

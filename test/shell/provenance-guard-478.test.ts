@@ -40,12 +40,16 @@ import { AGENT, basePolicy } from "./google-fake-478.js";
 
 class FakeRuntime {
   transport = 0;
-  stream(_model: unknown, _context: unknown, _options: unknown) {
+  // The baseUrl each transport call read from the model it was handed.
+  sentTo: unknown[] = [];
+  stream(model: unknown, _context: unknown, _options: unknown) {
     this.transport += 1;
+    this.sentTo.push((model as { baseUrl?: unknown } | undefined)?.baseUrl);
     return { result: async () => ({ stopReason: "stop" }) };
   }
-  streamSimple(_model: unknown, _context: unknown, _options: unknown) {
+  streamSimple(model: unknown, _context: unknown, _options: unknown) {
     this.transport += 1;
+    this.sentTo.push((model as { baseUrl?: unknown } | undefined)?.baseUrl);
     return { result: async () => ({ stopReason: "stop" }) };
   }
   complete(model, context, options) {
@@ -54,12 +58,14 @@ class FakeRuntime {
   completeSimple(model, context, options) {
     return this.streamSimple(model, context, options).result();
   }
-  async fetchDeferred() {
+  async fetchDeferred(model?: unknown) {
     this.transport += 1;
+    this.sentTo.push((model as { baseUrl?: unknown } | undefined)?.baseUrl);
     return "fetched";
   }
-  async cancelDeferred() {
+  async cancelDeferred(model?: unknown) {
     this.transport += 1;
+    this.sentTo.push((model as { baseUrl?: unknown } | undefined)?.baseUrl);
     return "cancelled";
   }
 }
@@ -333,6 +339,47 @@ describe("bob#478 provenance — the verb inventory", () => {
     expect(() =>
       installProvenanceGuard(independent as never, { tag, binding: binding(hosted) }),
     ).toThrow(/complete does not delegate to stream/);
+  });
+
+  it("pins the delegating verbs: reassigning complete or completeSimple throws, and later calls still go through the guard", async () => {
+    const hosted = row({ kind: "login" }, "https://hosted.example/v1");
+    const runtime = new FakeRuntime();
+    const tag = new ProvenanceTag();
+    tag.write("private", "broker-result");
+    installProvenanceGuard(runtime as never, { tag, binding: binding(hosted) });
+    const r = runtime as unknown as Record<string, unknown>;
+    for (const name of ["complete", "completeSimple"]) {
+      expect(() => {
+        r[name] = async () => "sent on its own transport";
+      }, name).toThrow();
+    }
+    for (const message of [
+      (await runtime.complete(model(hosted), {}, {})) as { errorMessage?: string },
+      (await runtime.completeSimple(model(hosted), {}, {})) as { errorMessage?: string },
+    ]) {
+      expect(message.errorMessage).toContain(PRIVATE_MODEL_UNAVAILABLE);
+    }
+    expect(runtime.transport).toBe(0);
+  });
+
+  it("decides on a frozen copy of the model and sends that copy: a baseUrl that turns hosted after its first read makes no hosted call", async () => {
+    const local = row({ kind: "none" }, LOOPBACK);
+    const runtime = new FakeRuntime();
+    const tag = new ProvenanceTag();
+    tag.write("private", "google-read");
+    installProvenanceGuard(runtime as never, { tag, binding: binding(local) });
+    const r = runtime as unknown as Record<string, (...a: unknown[]) => unknown>;
+    for (const verb of ["streamSimple", "stream", "fetchDeferred", "cancelDeferred"]) {
+      let reads = 0;
+      const shifting = { provider: "local-a", id: "m", api: "openai-completions" };
+      Object.defineProperty(shifting, "baseUrl", {
+        enumerable: true,
+        get: () => (reads++ === 0 ? LOOPBACK : "https://hosted.example/v1"),
+      });
+      const sent = (r[verb] as (...a: unknown[]) => unknown)(shifting, {}, {});
+      if (sent instanceof Promise) await sent;
+    }
+    expect(runtime.sentTo).toEqual([LOOPBACK, LOOPBACK, LOOPBACK, LOOPBACK]);
   });
 
   it("pi's real complete() is refused through the guarded stream", async () => {

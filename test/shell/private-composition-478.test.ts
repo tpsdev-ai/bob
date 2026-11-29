@@ -113,6 +113,8 @@ function factoryFor(
   const logs: string[] = [];
   const exits: number[] = [];
   const built = opts.active !== undefined ? scripted(opts.active) : undefined;
+  // What the factory handed pi's session builder.
+  const handed: { tools?: unknown; excludeTools?: unknown } = {};
   const factory = createBobRuntimeFactory({
     config: {
       ...config,
@@ -128,7 +130,15 @@ function factoryFor(
       allowResidentShell: false,
       ...opts.policy,
     },
-    ...(built !== undefined ? { buildSession: (async () => ({ session: built })) as never } : {}),
+    ...(built !== undefined
+      ? {
+          buildSession: (async (o: { tools?: unknown; excludeTools?: unknown }) => {
+            handed.tools = o.tools;
+            handed.excludeTools = o.excludeTools;
+            return { session: built };
+          }) as never,
+        }
+      : {}),
     deps: { log: (m) => logs.push(m), exit: (code) => exits.push(code) },
     ...(opts.google === false ? {} : { privateSetPoints: { google: { hostRoot, agent: AGENT } } }),
     ...(inputs.privateSession !== undefined ? { privateSession: inputs.privateSession } : {}),
@@ -141,7 +151,7 @@ function factoryFor(
       sessionManager: SessionManager.inMemory(cwd) as never,
     });
   };
-  return { run, logs, exits, built };
+  return { run, logs, exits, built, handed };
 }
 
 async function refusalAt(
@@ -244,6 +254,14 @@ describe("bob#478 — a Google-granted agent's composition audits", () => {
     ).toEqual(["mystery_tool is unclassified"]);
   });
 
+  it("the factory drops an unclassified name from a granted agent's policy at configuration", async () => {
+    const f = factoryFor("run", { policyTools: ["read", "mystery_tool"], active: ["read"] });
+    await f.run();
+    expect(f.exits).toEqual([]);
+    expect(f.handed.tools).toEqual(["read", "mystery_tool"]);
+    expect(f.handed.excludeTools).toContain("mystery_tool");
+  });
+
   it("an agent with no Google policy entry gets none of these audits", async () => {
     rmSync(join(hostRoot, "google"), { recursive: true, force: true });
     const f = factoryFor("run", { policyTools: ["read"], active: ["read", "write"] });
@@ -270,6 +288,27 @@ describe("bob#478 — the private-session tool-set rule", () => {
     await expect(withMemory.run()).rejects.toThrow(
       /refusing a private \(voice-transcript\) session: flair_write writes to a store an untagged session can read/,
     );
+  });
+
+  it("a Google-less voice session that comes to hold flair_write refuses at creation, bind and reload", async () => {
+    const reason =
+      "refusing a private (voice-transcript) session: flair_write writes to a store an untagged session can read";
+    const atCreation = factoryFor("voice", {
+      policyTools: ["reachy_say"],
+      active: ["reachy_say", "flair_write"],
+      google: false,
+    });
+    await expect(atCreation.run()).rejects.toThrow(reason);
+    for (const stage of ["bind", "reload"] as const) {
+      const active = ["reachy_say"];
+      const f = factoryFor("voice", { policyTools: ["reachy_say"], active, google: false });
+      await f.run();
+      active.push("flair_write");
+      const session = f.built as ReturnType<typeof scripted>;
+      const call = stage === "bind" ? session.bindExtensions({}) : session.reload();
+      await expect(call, stage).rejects.toThrow(reason);
+      expect(f.exits, stage).toEqual([1]);
+    }
   });
 
   it("a private session holds only its set point's allow-list, and never a store-writing tool", () => {

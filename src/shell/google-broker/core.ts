@@ -78,7 +78,6 @@ export type BrokerDenial =
   | "DAILY_LIMIT"
   | "RECEIPT_UNAVAILABLE"
   | "RECONCILIATION_PENDING"
-  | "LEASE_UNAVAILABLE"
   | "INVALID_REQUEST"
   | "SERVICE_UNAVAILABLE"
   | "REDIRECT_REFUSED"
@@ -105,8 +104,6 @@ export type BrokerResult =
 
 /** Attempts per operation: the first request and at most one retry. */
 export const MAX_ATTEMPTS = 2;
-/** How long a revision or epoch bump waits for in-flight handoffs to clear. */
-export const LEASE_WAIT_MS = 5_000;
 
 type Admission = Pick<TurnAdmission, "readAdmittedOrigin" | "activeAdmission">;
 
@@ -138,40 +135,6 @@ interface CursorRecord {
   consumed: boolean;
 }
 
-class RevisionLease {
-  #shared = 0;
-  #exclusive = false;
-  #waiters: Array<() => void> = [];
-
-  tryShared(): boolean {
-    if (this.#exclusive) return false;
-    this.#shared += 1;
-    return true;
-  }
-
-  releaseShared(): void {
-    this.#shared -= 1;
-    if (this.#shared === 0) for (const wake of this.#waiters.splice(0)) wake();
-  }
-
-  async takeExclusive(waitMs: number): Promise<void> {
-    this.#exclusive = true;
-    if (this.#shared === 0) return;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    await Promise.race([
-      new Promise<void>((resolve) => this.#waiters.push(resolve)),
-      new Promise<void>((resolve) => {
-        timer = setTimeout(resolve, waitMs);
-      }),
-    ]);
-    if (timer !== undefined) clearTimeout(timer);
-  }
-
-  releaseExclusive(): void {
-    this.#exclusive = false;
-  }
-}
-
 interface GrantState {
   readonly hostRoot: string;
   readonly agent: string;
@@ -186,7 +149,6 @@ interface GrantState {
   readonly handles: Map<string, HandleRecord>;
   readonly cursors: Map<string, CursorRecord>;
   readonly usage: WeakMap<AdmissionToken, TaskUsage>;
-  readonly lease: RevisionLease;
   closed: boolean;
 }
 
@@ -243,7 +205,6 @@ export function openGoogleGrant(opts: {
     handles: new Map(),
     cursors: new Map(),
     usage: new WeakMap(),
-    lease: new RevisionLease(),
     closed: false,
   });
   return grant;
@@ -261,19 +222,14 @@ export function closeGoogleGrant(grant: GoogleGrant): void {
 }
 
 /**
- * Bump the grant epoch (revocation's mechanism): new handoffs refuse while it
- * waits, bounded, for in-flight handoffs, and every request decided under the
- * old epoch is refused when it rechecks.
+ * Bump the grant epoch (revocation's mechanism): every request decided under
+ * the old epoch is refused when it rechecks, including after a pending
+ * transport call returns.
  */
 export async function bumpGrantEpoch(grant: GoogleGrant): Promise<void> {
   const state = grants.get(grant);
   if (state === undefined || state.closed) throw new GoogleGrantError("bob: no open grant");
-  await state.lease.takeExclusive(LEASE_WAIT_MS);
-  try {
-    state.journal.bumpEpoch();
-  } finally {
-    state.lease.releaseExclusive();
-  }
+  state.journal.bumpEpoch();
 }
 
 const newId = (prefix: string): string => `${prefix}${randomBytes(16).toString("base64url")}`;
@@ -374,6 +330,8 @@ function resolve(
         if (id === undefined) return { ok: false, code: "UNKNOWN_LABEL" };
         labelIds.push(id);
       }
+      if (op.params.q !== undefined && op.params.q.length > limits.queryChars)
+        return { ok: false, code: "QUERY_REFUSED" };
       if (remaining <= 0) return { ok: false, code: "BUDGET_EXHAUSTED" };
       const max = Math.min(op.params.maxResults ?? limits.items, remaining);
       const query: [string, string][] = [];
@@ -431,6 +389,11 @@ function resolve(
           pages: 0,
         };
       }
+      if (
+        Date.parse(op.params.timeMax) - Date.parse(op.params.timeMin) >
+        limits.windowDays * 86_400_000
+      )
+        return { ok: false, code: "INVALID_PARAMETER" };
       const max = Math.min(op.params.maxResults ?? limits.items, remaining);
       const query: [string, string][] = [
         ["timeMin", op.params.timeMin],
@@ -700,7 +663,6 @@ async function dispatchAdmitted(
   if (!classified.ok) return denied(classified.code);
   const op = classified.op;
   if (op.class === "probe") return denied("PROBE_NOT_ADMITTED");
-  if (!first.policy.operations.includes(op.name)) return denied("OPERATION_NOT_GRANTED");
   if (typeof state.services[serviceFor(op.name)] !== "function") return denied("SERVICE_MISSING");
   let usage = state.usage.get(token);
   if (usage === undefined) {
@@ -742,6 +704,8 @@ async function dispatchAdmitted(
     // Every request and retry re-validates from the policy as it is now.
     const now = recheck(state, admission, token);
     if (!now.ok) return denied(now.code);
+    if (!now.policy.operations.includes(op.name)) return denied("OPERATION_NOT_GRANTED");
+    if (state.journal.pending.length > 0) return denied("RECONCILIATION_PENDING");
     policy = now.policy;
     limits = effectiveTaskLimits(policy);
     const resolution = resolve(state, policy, op, token, limits, usage, cursor);
@@ -761,16 +725,7 @@ async function dispatchAdmitted(
       const after = recheck(state, admission, token);
       if (!after.ok) return denied(after.code);
     }
-    // The revision lease covers the handoff: a bump waits for it, and none can
-    // start between the last check and the transport call.
-    if (!state.lease.tryShared()) return denied("LEASE_UNAVAILABLE");
-    let pending: Promise<DispatchOutcome>;
-    try {
-      pending = authorizeAndDispatch(state.services, resolution.request);
-    } finally {
-      state.lease.releaseShared();
-    }
-    outcome = await pending;
+    outcome = await authorizeAndDispatch(state.services, resolution.request);
     // Recheck after the await: a revision or epoch bump while the call was
     // pending discards its result.
     const settled = recheck(state, admission, token);
