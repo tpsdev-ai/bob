@@ -153,11 +153,18 @@ describe("bob#478 — the boundary scanner fires", () => {
       ).not.toEqual([]);
     }
   });
-  it("refuses an import() whose argument is computed, naming the file", () => {
-    const source = 'const d = await import("./google-broker/" + "dispatch.js");';
-    expect(
-      boundaryViolations(synthetic(source), DISPATCH, "authorizeAndDispatch", () => false),
-    ).toEqual(["src/shell/session.ts has an import() or require() with a computed argument"]);
+  it("refuses an import() or require() whose argument is computed, naming the file", () => {
+    for (const source of [
+      'const d = await import("./google-broker/" + "dispatch.js");',
+      'const d = require("./google-broker/" + "dispatch.js");',
+      `const d = await import(\`./google-broker/\${name}\`);`,
+      `const d = require(\`./google-broker/\${name}\`);`,
+    ]) {
+      expect(
+        boundaryViolations(synthetic(source), DISPATCH, "authorizeAndDispatch", () => false),
+        source,
+      ).toEqual(["src/shell/session.ts has an import() or require() with a computed argument"]);
+    }
   });
   it("refuses a specifier with a query or fragment, naming the file", () => {
     for (const source of [
