@@ -166,6 +166,27 @@ describe("bob#478 provenance — the strict auth×location matrix", () => {
     });
   });
 
+  it("an endpoint with userinfo or a backslash in its authority refuses, even where the URL parser drops it", async () => {
+    for (const endpoint of [
+      String.raw`http://127.1:11434\@127.0.0.1`,
+      String.raw`http://[0:0:0:0:0:0:0:1]:11434\@[::1]`,
+      "http://@127.0.0.1:11434/v1",
+      "http://:@127.0.0.1:11434/v1",
+      String.raw`http://127.0.0.1:11434\@127.0.0.1/v1`,
+    ]) {
+      const r = row({ kind: "none" }, endpoint);
+      expect(await verbsOn(binding(r), model(r)), endpoint).toEqual({
+        outcome: "refused",
+        transport: 0,
+      });
+    }
+    const canonical = row({ kind: "none" }, LOOPBACK);
+    expect(await verbsOn(binding(canonical), model(canonical))).toEqual({
+      outcome: "sent",
+      transport: 4,
+    });
+  });
+
   it("every refuse cell refuses with zero transport calls: keyed loopback, keyed LAN pin, vm/disk/login", async () => {
     const cells: ProvenanceRow[] = [
       row({ kind: "env", variable: "KEY_A" }, LOOPBACK),

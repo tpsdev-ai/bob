@@ -157,14 +157,16 @@ export function privateModelRefusal(
   if (url.protocol !== "http:" && url.protocol !== "https:") {
     return `the endpoint bound for "${row.runtime}" is not http or https`;
   }
-  if (url.username !== "" || url.password !== "") {
-    return `the endpoint bound for "${row.runtime}" carries userinfo`;
+  // Userinfo refuses, and so does an `@` or `\` anywhere in the authority as
+  // written, even where the URL parser drops it or ends the authority there.
+  const authority = /^[a-z][a-z0-9+.-]*:[/\\]*([^/?#]*)/i.exec(row.endpoint)?.[1] ?? "";
+  if (url.username !== "" || url.password !== "" || /[@\\]/.test(authority)) {
+    return `the endpoint bound for "${row.runtime}" carries userinfo or a backslash in its authority`;
   }
-  // The host as written must already be canonical, so a spelling such as 127.1
-  // or 2130706433, which the URL parser normalizes to loopback, refuses.
-  const written = /^[a-z][a-z0-9+.-]*:\/\/(?:[^@/?#]*@)?(\[[^\]]*\]|[^:/?#]*)/i.exec(
-    row.endpoint,
-  )?.[1];
+  // The host as written must already be canonical and come right after the
+  // scheme, so a spelling such as 127.1 or 2130706433, which the URL parser
+  // normalizes to loopback, refuses.
+  const written = /^https?:\/\/(\[[^\]]+\]|[^:/?#\\@]+)(?:[:/?#]|$)/i.exec(row.endpoint)?.[1];
   if (written !== url.hostname) {
     return `the endpoint bound for "${row.runtime}" does not write its host in canonical form`;
   }
