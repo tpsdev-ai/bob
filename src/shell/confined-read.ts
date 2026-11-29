@@ -133,7 +133,7 @@ export const CONFIG_FIELD_CLASSES: Readonly<
     // bob#356: the device profile and the room-speech grants (origin names).
     profile: "not-a-credential",
     wakeName: "not-a-credential",
-    // bob#356 V2b: model pins, sha256 values of public model files.
+    // bob#356 V2b: model pins, sha256 digests of the installed model files (a digest is not a secret).
     wakeModelSha256: "not-a-credential",
     sttModelSha256: "not-a-credential",
     "roomSpeechOrigins/[]": "not-a-credential",
