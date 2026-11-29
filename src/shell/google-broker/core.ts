@@ -801,9 +801,11 @@ async function dispatchAdmitted(
   if (op.name === "messages.get" || op.name === "threads.get" || op.name === "events.get") {
     state.observed.set(op.handle, observation);
   }
-  // A message read that is now filtered keeps nothing, not even an earlier
-  // read's content, whether or not this read's receipt is then written.
-  if (op.name === "messages.get" && processed.filtered > 0) state.held.delete(op.handle);
+  // A message or thread read that finds a message filtered keeps no earlier
+  // held content for that handle, whether or not this read's receipt is then written.
+  if ((op.name === "messages.get" || op.name === "threads.get") && processed.filtered > 0) {
+    state.held.delete(op.handle);
+  }
   if (usage.items + processed.items > limits.items) return denied("BUDGET_EXHAUSTED");
   if (usage.decodedBytes + processed.decodedBytes > limits.decodedBytes)
     return denied("BUDGET_EXHAUSTED");

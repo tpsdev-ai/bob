@@ -1335,6 +1335,46 @@ describe("bob#478 broker — review round 4", () => {
     expect(t.held.has(handle)).toBe(false);
   });
 
+  it("a thread read that finds a member now filtered removes the held thread even when its result receipt fails", async () => {
+    let second = ["INBOX"];
+    const receipts = memoryReceipts();
+    const t = setup({
+      receipts,
+      reply: (req) =>
+        req.url.pathname.endsWith("/threads")
+          ? { json: { threads: [{ id: "providerThread0001" }] } }
+          : {
+              json: {
+                id: "providerThread0001",
+                messages: [
+                  gmailMessage("providerMsg0001", ["INBOX"], { body: "first-member-body" }),
+                  gmailMessage("providerMsg0002", second, { body: "second-member-body" }),
+                ],
+              },
+            },
+    });
+    const listed = await admittedDispatch(
+      t.admission,
+      t.grant,
+      listOp({ labelIds: ["INBOX"] }, "threads"),
+    );
+    if (listed.status !== "ok") throw new Error("list failed");
+    const handle = listed.handles[0] as string;
+    const read = getOp(handle, { format: "full" }, "threads");
+    expect(await admittedDispatch(t.admission, t.grant, read)).toMatchObject({
+      status: "ok",
+      counts: { filtered: 0 },
+    });
+    expect(JSON.stringify(t.held.get(handle))).toContain("second-member-body");
+    second = ["INBOX", "TRASH"];
+    receipts.state.failKinds.add("result");
+    expect(await admittedDispatch(t.admission, t.grant, read)).toEqual({
+      status: "denied",
+      code: "RECONCILIATION_PENDING",
+    });
+    expect(t.held.has(handle)).toBe(false);
+  });
+
   it("an older read of a handle cannot restore its content after a later read found it filtered", async () => {
     let gets = 0;
     let release!: () => void;
