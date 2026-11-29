@@ -204,6 +204,7 @@ describe("bob#479 — voice admission bounds, reserved before any await", () => 
     expect(await w.wired.handleLine(line("jarvis, first"))).toEqual(ADMITTED);
     mono += 59_999;
     expect(await w.wired.handleLine(line("jarvis, second"))).toEqual({ kind: "drop" });
+    expect(w.wired.lastTranscript()).toBeNull();
     w.wired.disconnected();
     await w.ready();
     w.jumpWall(86_400_000);
@@ -278,6 +279,26 @@ describe("bob#479 — voice admission bounds, reserved before any await", () => 
     const { w, result } = await queuedFor(5_000);
     expect(result).toEqual(ADMITTED);
     expect(w.voicePrompts).toEqual(["jarvis, are you there"]);
+  }, 10_000);
+
+  it("a pending admission that is both expired and muted is dropped, with no refusal audit", async () => {
+    let mono = 0;
+    let releaseResident!: () => void;
+    const residentHeld = new Promise<void>((resolve) => {
+      releaseResident = resolve;
+    });
+    const w = world({ clock: () => mono, residentPrompt: () => residentHeld });
+    await w.ready();
+    const holding = w.admission.admitTurn({ kind: "cron", job: "hold" }, "hold");
+    const queued = w.wired.handleLine(line("jarvis, are you there"));
+    mono += 5_001;
+    w.state.mute = true;
+    releaseResident();
+    await holding;
+    expect(await queued).toEqual({ kind: "drop" });
+    expect(w.logs).toContain("reachy: voice turn not admitted (VOICE_MUTED)");
+    expect(w.store.all.filter((e) => e.kind === "reachy.refused")).toEqual([]);
+    expect(w.voicePrompts).toEqual([]);
   }, 10_000);
 });
 
