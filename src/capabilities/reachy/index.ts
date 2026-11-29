@@ -26,6 +26,7 @@ import {
 import { FlairHttpClient } from "../flair/client.js";
 import { loadConfigFromEnv as loadFlairConfig } from "../flair/config.js";
 import {
+  handleLineDetached,
   type MemoryWriter,
   type OrgEventStore,
   type PiLike,
@@ -116,6 +117,9 @@ export default async function (pi: ExtensionAPI): Promise<void> {
     enrolment: config.enrolledSpeakers,
     mute: config.mute,
     roomSpeechOrigins: config.roomSpeechOrigins,
+    // Audit timestamps (and the body's acknowledge interval) only: the echo
+    // window and the voice admission bounds read bob's monotonic clock
+    // (voice-bounds.ts `monotonicMs`), and no gate reads a sidecar `ts`.
     nowMs: () => Date.now(),
     lastAcknowledgeAtMs: undefined as number | undefined,
   };
@@ -156,14 +160,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
     return;
   }
 
-  commands.onLine((line) => {
-    // Detached on purpose (lines are handled as they arrive), but never
-    // unobserved: a rejected handler is caught and logged — no unhandled
-    // rejection — and the run continues.
-    void wired.handleLine(line).catch((err: unknown) => {
-      console.error(`reachy: line handler failed: ${err instanceof Error ? err.message : err}`);
-    });
-  });
+  commands.onLine((line) => handleLineDetached(wired, line, (m) => console.error(m)));
 
   const supervisor = superviseLink({ client: commands, wired });
   // session_shutdown is emitted by pi reload, runtime new/fork/resume and
