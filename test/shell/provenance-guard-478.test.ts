@@ -146,6 +146,26 @@ describe("bob#478 provenance — the strict auth×location matrix", () => {
     }
   });
 
+  it("an endpoint whose host is not written canonically refuses; the canonical spelling resolves local", async () => {
+    for (const endpoint of [
+      "http://127.1:11434/v1",
+      "http://2130706433:11434/v1",
+      "http://0x7f000001:11434/v1",
+      "http://[0:0:0:0:0:0:0:1]:11434/v1",
+    ]) {
+      const r = row({ kind: "none" }, endpoint);
+      expect(await verbsOn(binding(r), model(r)), endpoint).toEqual({
+        outcome: "refused",
+        transport: 0,
+      });
+    }
+    const canonical = row({ kind: "none" }, LOOPBACK);
+    expect(await verbsOn(binding(canonical), model(canonical))).toEqual({
+      outcome: "sent",
+      transport: 4,
+    });
+  });
+
   it("every refuse cell refuses with zero transport calls: keyed loopback, keyed LAN pin, vm/disk/login", async () => {
     const cells: ProvenanceRow[] = [
       row({ kind: "env", variable: "KEY_A" }, LOOPBACK),

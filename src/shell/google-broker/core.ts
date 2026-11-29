@@ -911,6 +911,17 @@ async function dispatchAdmitted(
     policy.labels.some((l) => !final.policy.labels.some((m) => m.id === l.id))
   )
     return denied("GRANT_STALE");
+  // The final policy must still grant the operation and, for an event read, name the same live calendar.
+  if (!final.policy.operations.includes(op.name)) return denied("OPERATION_NOT_GRANTED");
+  if (op.name === "events.list" || op.name === "events.get") {
+    const entry = calendarForAlias(final.policy, op.calendar);
+    if (
+      entry?.id !== resolved.calendarId ||
+      entry === undefined ||
+      calendarEntryProblem(entry) !== undefined
+    )
+      return denied("GRANT_STALE");
+  }
   const keptIds = processed.keptIds ?? [];
   for (const [handle, record, content] of processed.minted) {
     state.handles.set(handle, record);

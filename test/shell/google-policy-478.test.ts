@@ -267,9 +267,25 @@ describe("bob#478 journal", () => {
   it("a journal whose pending or refusal entries are not receipts refuses to open", () => {
     const dir = join(hostRoot, "journal");
     mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const result = { kind: "result", receiptId: "r1", operation: "messages.list" };
+    const refusal = {
+      kind: "refusal",
+      receiptId: "r2",
+      operation: "unknown",
+      status: "WRITE_ENDPOINT",
+    };
     for (const queues of [
       { pending: [null], refusals: [] },
       { pending: [], refusals: [{ kind: "refusal" }] },
+      // A kind its queue does not hold.
+      { pending: [{ ...result, kind: "intent" }], refusals: [] },
+      { pending: [], refusals: [{ ...refusal, kind: "result" }] },
+      // A malformed optional field.
+      { pending: [{ ...result, counts: { items: "1", filtered: 0, requests: 1 } }], refusals: [] },
+      { pending: [{ ...result, handles: [1] }], refusals: [] },
+      { pending: [], refusals: [{ ...refusal, status: 7 }] },
+      // A content field no receipt carries.
+      { pending: [{ ...result, q: "from:sender-a@example.net" }], refusals: [] },
     ]) {
       writeFileSync(
         join(dir, "state.json"),

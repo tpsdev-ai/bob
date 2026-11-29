@@ -158,6 +158,14 @@ export function privateModelRefusal(
   if (url.username !== "" || url.password !== "") {
     return `the endpoint bound for "${row.runtime}" carries userinfo`;
   }
+  // The host as written must already be canonical, so a spelling such as 127.1
+  // or 2130706433, which the URL parser normalizes to loopback, refuses.
+  const written = /^[a-z][a-z0-9+.-]*:\/\/(?:[^@/?#]*@)?(\[[^\]]*\]|[^:/?#]*)/i.exec(
+    row.endpoint,
+  )?.[1];
+  if (written !== url.hostname) {
+    return `the endpoint bound for "${row.runtime}" does not write its host in canonical form`;
+  }
   const host = url.hostname;
   const located = host === "127.0.0.1" || host === "[::1]" || binding.ratified.includes(host);
   if (!located) {

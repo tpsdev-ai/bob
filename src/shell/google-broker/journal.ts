@@ -71,18 +71,33 @@ function isState(value: unknown): value is JournalState {
     isCount(daily.decodedBytes) &&
     Array.isArray(v.pending) &&
     Array.isArray(v.refusals) &&
-    [...v.pending, ...v.refusals].every(isReceipt)
+    v.pending.every((r) => isReceipt(r, "result")) &&
+    v.refusals.every((r) => isReceipt(r, "refusal"))
   );
 }
 
-function isReceipt(value: unknown): boolean {
-  const r = value as Record<string, unknown> | null;
+const RECEIPT_KEYS = ["kind", "receiptId", "operation", "status", "counts", "handles"];
+
+// The exact BrokerReceipt schema, with the kind its queue holds; any other field refuses.
+function isReceipt(value: unknown, kind: "result" | "refusal"): boolean {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
+  const r = value as Record<string, unknown>;
+  if (Object.keys(r).some((key) => !RECEIPT_KEYS.includes(key))) return false;
+  if (r.kind !== kind || typeof r.receiptId !== "string" || typeof r.operation !== "string")
+    return false;
+  if (r.status !== undefined && typeof r.status !== "string") return false;
+  if (
+    r.handles !== undefined &&
+    !(Array.isArray(r.handles) && r.handles.every((h) => typeof h === "string"))
+  )
+    return false;
+  if (r.counts === undefined) return true;
+  const c = r.counts as Record<string, unknown> | null;
   return (
-    r !== null &&
-    typeof r === "object" &&
-    typeof r.receiptId === "string" &&
-    typeof r.operation === "string" &&
-    typeof r.kind === "string"
+    c !== null &&
+    typeof c === "object" &&
+    Object.keys(c).sort().join() === "filtered,items,requests" &&
+    Object.values(c).every(isCount)
   );
 }
 

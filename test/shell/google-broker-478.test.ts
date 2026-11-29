@@ -1565,6 +1565,35 @@ describe("bob#478 broker — review round 6", () => {
     expect(t.held.size).toBe(0);
   });
 
+  it("an event read whose calendar is remapped, or whose operation is dropped, while its result receipt is written publishes nothing", async () => {
+    let rewrite: GooglePolicy | undefined;
+    const receipts = memoryReceipts(undefined, (r) => {
+      if (r.kind === "result" && rewrite !== undefined) {
+        writeGooglePolicy(hostRoot, rewrite);
+        rewrite = undefined;
+      }
+    });
+    const t = setup({
+      receipts,
+      reply: () => ({
+        json: { items: [{ id: "providerEvent0001", summary: "from the first calendar" }] },
+      }),
+    });
+    rewrite = remapped();
+    expect(await admittedDispatch(t.admission, t.grant, eventsListOp("calendar2"))).toEqual({
+      status: "denied",
+      code: "GRANT_STALE",
+    });
+    expect(t.held.size).toBe(0);
+    writeGooglePolicy(hostRoot, basePolicy());
+    rewrite = basePolicy({ operations: ["messages.list"] });
+    expect(await admittedDispatch(t.admission, t.grant, eventsListOp("calendar2"))).toEqual({
+      status: "denied",
+      code: "OPERATION_NOT_GRANTED",
+    });
+    expect(t.held.size).toBe(0);
+  });
+
   it("a cursor minted for one calendar does not continue on a remapped alias", async () => {
     const t = setup({
       reply: () => ({ json: { items: [{ id: "providerEvent0001" }], nextPageToken: "p1" } }),
