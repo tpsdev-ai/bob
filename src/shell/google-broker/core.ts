@@ -169,7 +169,8 @@ interface GrantState {
   readonly heldIds: Map<string, readonly string[]>;
   // Reads between admittedDispatch's entry and return; the journal closes after the last.
   inFlight: number;
-  // One refusal drain at a time, so a queued refusal is replayed once.
+  // One refusal drain at a time, so concurrent drains do not replay a refusal twice;
+  // a refusal whose journal drop then fails can be replayed again.
   draining: boolean;
   closed: boolean;
 }

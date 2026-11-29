@@ -58,7 +58,7 @@ export function grantedCompositionProblems(
 export function assertGrantedComposition(stage: CompositionStage, problems: string[]): void {
   if (problems.length === 0) return;
   throw new Error(
-    `bob: refusing a Google-granted agent's session at ${stage}: ${problems.join("; ")}. A Google-granted agent holds no writer, unclassified name or web in any session.`,
+    `bob: refusing a Google-granted agent's session at ${stage}: ${problems.join("; ")}. A Google-granted agent's sessions hold no writer (setup's ${WRITE_SOUL_TOOL} excepted), unclassified name or web.`,
   );
 }
 

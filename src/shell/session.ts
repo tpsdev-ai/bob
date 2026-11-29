@@ -1388,8 +1388,8 @@ export interface BobFactoryInput {
   // with this reason, before any provider request; creation refuses a private
   // session whose configured model does not resolve local.
   privateSession?: PrivateReason;
-  // bob#478: the runtime's handle on the session's provenance tag (the runtime
-  // is its only writer). Absent: the factory makes one per session.
+  // bob#478: the session's provenance tag, held by the trusted caller; it can be
+  // promoted to private but cannot be cleared. Absent: the factory makes one per session.
   provenance?: ProvenanceTag;
 }
 

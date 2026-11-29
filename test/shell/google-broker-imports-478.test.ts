@@ -23,7 +23,7 @@ const DISPATCH_IMPORTERS = new Set([`${BROKER}/core.ts`, `${BROKER}/setup.ts`]);
 const SPECIFIER =
   /(?:\b(?:import|export)\b[^;"'`]*?\bfrom\s*|\bimport\s*\(\s*|\brequire\s*\(\s*|\bimport\s+)["']([^"']+)["']|\b(?:import|require)\s*\(\s*`([^`$]+)`/g;
 
-/** Every module path (repo-relative, .ts) a source imports or re-exports. */
+/** The module paths (repo-relative, .ts) a source names in a static specifier. */
 function importedModules(file: string, source: string): string[] {
   const out: string[] = [];
   for (const match of source.matchAll(SPECIFIER)) {
@@ -33,6 +33,18 @@ function importedModules(file: string, source: string): string[] {
     out.push(relative(ROOT, abs));
   }
   return out;
+}
+
+// An import() or require() whose argument is not one string literal or a static
+// template literal is refused: its target cannot be read from the source.
+const DYNAMIC_CALL = /\b(?:import|require)\s*\(/g;
+const LITERAL_ARGUMENT = /\s*(?:"[^"\n]*"|'[^'\n]*'|`[^`$]*`)\s*[,)]/y;
+function hasComputedImport(source: string): boolean {
+  for (const call of source.matchAll(DYNAMIC_CALL)) {
+    LITERAL_ARGUMENT.lastIndex = (call.index ?? 0) + call[0].length;
+    if (!LITERAL_ARGUMENT.test(source)) return true;
+  }
+  return false;
 }
 
 /** The source with its comments removed; string and template literals are kept. */
@@ -86,10 +98,11 @@ function boundaryViolations(
   const out: string[] = [];
   for (const { file, source } of files) {
     if (file === target || allowed(file)) continue;
-    if (importedModules(file, withoutComments(source)).includes(target))
-      out.push(`${file} imports ${target}`);
-    else if (new RegExp(`\\b${identifier}\\b`).test(withoutComments(source)))
-      out.push(`${file} names ${identifier}`);
+    const code = withoutComments(source);
+    if (importedModules(file, code).includes(target)) out.push(`${file} imports ${target}`);
+    else if (hasComputedImport(code))
+      out.push(`${file} has an import() or require() with a computed argument`);
+    else if (new RegExp(`\\b${identifier}\\b`).test(code)) out.push(`${file} names ${identifier}`);
   }
   return out;
 }
@@ -129,6 +142,12 @@ describe("bob#478 — the boundary scanner fires", () => {
         source,
       ).not.toEqual([]);
     }
+  });
+  it("refuses an import() whose argument is computed, naming the file", () => {
+    const source = 'const d = await import("./google-broker/" + "dispatch.js");';
+    expect(
+      boundaryViolations(synthetic(source), DISPATCH, "authorizeAndDispatch", () => false),
+    ).toEqual(["src/shell/session.ts has an import() or require() with a computed argument"]);
   });
   it("passes a source that does not reach the module, a comment that names it included", () => {
     for (const source of [
