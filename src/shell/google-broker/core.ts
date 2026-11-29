@@ -132,6 +132,7 @@ interface CursorRecord {
   readonly token: AdmissionToken;
   readonly usage: TaskUsage;
   readonly pageToken: string;
+  readonly calendarId?: string;
   consumed: boolean;
 }
 
@@ -152,6 +153,10 @@ interface GrantState {
   // The latest observation of each handle; only that observation publishes content.
   readonly observed: Map<string, number>;
   observations: number;
+  // Provider message ids: the latest observation that found each one filtered,
+  // and the ids each handle's held content carries.
+  readonly filteredAt: Map<string, number>;
+  readonly heldIds: Map<string, readonly string[]>;
   // Reads between admittedDispatch's entry and return; the journal closes after the last.
   inFlight: number;
   // One refusal drain at a time, so a queued refusal is replayed once.
@@ -214,6 +219,8 @@ export function openGoogleGrant(opts: {
     usage: new WeakMap(),
     observed: new Map(),
     observations: 0,
+    filteredAt: new Map(),
+    heldIds: new Map(),
     inFlight: 0,
     draining: false,
     closed: false,
@@ -234,6 +241,8 @@ export function closeGoogleGrant(grant: GoogleGrant): void {
   state.handles.clear();
   state.cursors.clear();
   state.observed.clear();
+  state.filteredAt.clear();
+  state.heldIds.clear();
   if (state.inFlight === 0) state.journal.close();
 }
 
@@ -314,6 +323,8 @@ function recheck(state: GrantState, admission: Admission, token: AdmissionToken)
 }
 
 const PROVIDER_ID = /^[A-Za-z0-9_-]{1,256}$/;
+// Calendar event ids run to 1024 characters.
+const EVENT_ID = /^[A-Za-z0-9_-]{1,1024}$/;
 
 function paramsKey(op: ClassifiedOperation): string {
   if (op.class !== "read") return "";
@@ -329,7 +340,7 @@ function paramsKey(op: ClassifiedOperation): string {
 }
 
 type Resolution =
-  | { ok: true; request: ProviderRequest; pages: number }
+  | { ok: true; request: ProviderRequest; pages: number; calendarId?: string }
   | { ok: false; code: BrokerDenial };
 
 // Map aliases and handles to the provider IDs the grant stores, from the fresh policy.
@@ -409,6 +420,7 @@ function resolve(
           ok: true,
           request: { name: op.name, path: `${calPath}/${record.providerId}`, query: [] },
           pages: 0,
+          calendarId: entry.id,
         };
       }
       if (
@@ -425,7 +437,12 @@ function resolve(
         ["maxResults", String(max)],
       ];
       if (cursor !== undefined) query.push(["pageToken", cursor.pageToken]);
-      return { ok: true, request: { name: op.name, path: calPath, query }, pages: 1 };
+      return {
+        ok: true,
+        request: { name: op.name, path: calPath, query },
+        pages: 1,
+        calendarId: entry.id,
+      };
     }
   }
 }
@@ -459,6 +476,8 @@ interface Processed {
   filtered: number;
   decodedBytes: number;
   nextPageToken?: string;
+  keptIds?: string[];
+  filteredIds?: string[];
 }
 
 type ProcessOutcome = Processed | { ok: false; code: BrokerDenial };
@@ -546,6 +565,8 @@ function processResult(
           items: 1,
           filtered: kept === undefined ? 1 : 0,
           decodedBytes: bytes,
+          keptIds: kept === undefined ? [] : [handleRecord.providerId],
+          filteredIds: kept === undefined ? [handleRecord.providerId] : [],
         };
       }
       case "threads.get": {
@@ -553,15 +574,26 @@ function processResult(
           return { ok: false, code: "MALFORMED_RESPONSE" };
         const members = record.messages;
         if (!Array.isArray(members)) return { ok: false, code: "MALFORMED_RESPONSE" };
+        // A member now filtered drops the held thread, even if this read then refuses.
+        if (
+          members.some(
+            (m) => !messageKeepable((m as { labelIds?: unknown } | null)?.labelIds, policy),
+          )
+        )
+          state.held.delete(op.handle);
         // Every member counts against the budget, kept or not.
         if (usage.items + members.length > limits.items)
           return { ok: false, code: "BUDGET_EXHAUSTED" };
         const kept: HeldContent[] = [];
+        const keptIds: string[] = [];
+        const filteredIds: string[] = [];
         let filtered = 0;
         let bytes = 0;
         for (const member of members) {
           if (member === null || typeof member !== "object")
             return { ok: false, code: "MALFORMED_RESPONSE" };
+          const memberId = (member as { id?: unknown }).id;
+          if (typeof memberId !== "string") return { ok: false, code: "MALFORMED_RESPONSE" };
           const one = decodeMember(
             member as Record<string, unknown>,
             policy,
@@ -569,8 +601,13 @@ function processResult(
             limits,
             remainingBytes - bytes,
           );
-          if (one.kept === undefined) filtered += 1;
-          else kept.push(one.kept);
+          if (one.kept === undefined) {
+            filtered += 1;
+            filteredIds.push(memberId);
+          } else {
+            kept.push(one.kept);
+            keptIds.push(memberId);
+          }
           bytes += one.bytes;
         }
         const handleRecord = state.handles.get(op.handle) as HandleRecord;
@@ -580,6 +617,8 @@ function processResult(
           items: members.length,
           filtered,
           decodedBytes: bytes,
+          keptIds,
+          filteredIds,
         };
       }
       case "events.list":
@@ -595,7 +634,7 @@ function processResult(
         let bytes = 0;
         for (const item of list) {
           const id = (item as { id?: unknown })?.id;
-          if (typeof id !== "string" || !PROVIDER_ID.test(id))
+          if (typeof id !== "string" || !EVENT_ID.test(id))
             return { ok: false, code: "MALFORMED_RESPONSE" };
           const fields: Record<string, string> = {};
           let itemBytes = 0;
@@ -753,6 +792,8 @@ async function dispatchAdmitted(
     const nowLimits = effectiveTaskLimits(now.policy);
     const resolution = resolve(state, now.policy, op, token, nowLimits, usage, cursor);
     if (!resolution.ok) return resolution;
+    if (cursor !== undefined && cursor.calendarId !== resolution.calendarId)
+      return { ok: false, code: "HOSTILE_CURSOR" };
     if (attempt === 1 && usage.pages + resolution.pages > nowLimits.pages)
       return { ok: false, code: "BUDGET_EXHAUSTED" };
     if (usage.requests + 1 > nowLimits.requests) return { ok: false, code: "BUDGET_EXHAUSTED" };
@@ -765,7 +806,10 @@ async function dispatchAdmitted(
     if (!ready.ok) return denied(ready.code);
     if (!intentWritten) {
       const intent: BrokerReceipt = { kind: "intent", receiptId, operation: op.name };
-      if (!(await writeReceipt(state, intent))) return denied("RECEIPT_UNAVAILABLE");
+      if (!(await writeReceipt(state, intent))) {
+        if (cursor !== undefined) cursor.consumed = false;
+        return denied("RECEIPT_UNAVAILABLE");
+      }
       intentWritten = true;
       // The intent receipt was awaited: check again, immediately before transport.
       ready = prepare(attempt);
@@ -792,6 +836,12 @@ async function dispatchAdmitted(
   if (outcome.kind === "denied") return denied(outcome.code);
   if (outcome.kind === "failed") return denied("UPSTREAM_FAILED");
   const maxItems = Number(resolved.request.query.find(([k]) => k === "maxResults")?.[1] ?? 1);
+  // The response belongs to the calendar the request named, not to a remapped alias.
+  if (
+    (op.name === "events.list" || op.name === "events.get") &&
+    calendarForAlias(policy, op.calendar)?.id !== resolved.calendarId
+  )
+    return denied("GRANT_STALE");
   const processed = processResult(state, policy, op, outcome.json, token, limits, usage, maxItems);
   if (!processed.ok) return denied(processed.code);
   // This is now the latest observation of every handle it touches.
@@ -804,6 +854,11 @@ async function dispatchAdmitted(
   // held content for that handle, whether or not this read's receipt is then written.
   if ((op.name === "messages.get" || op.name === "threads.get") && processed.filtered > 0) {
     state.held.delete(op.handle);
+  }
+  // And every other held copy of a message this read found filtered, whichever handle holds it.
+  for (const id of processed.filteredIds ?? []) {
+    state.filteredAt.set(id, observation);
+    for (const [held, ids] of state.heldIds) if (ids.includes(id)) state.held.delete(held);
   }
   if (usage.items + processed.items > limits.items) return denied("BUDGET_EXHAUSTED");
   if (usage.decodedBytes + processed.decodedBytes > limits.decodedBytes)
@@ -850,11 +905,24 @@ async function dispatchAdmitted(
   }
   const final = recheck(state, admission, token);
   if (!final.ok) return denied(final.code);
+  // The content was staged under `policy`: a field or label the final policy no longer grants refuses it.
+  if (
+    policy.fields.some((f) => !final.policy.fields.includes(f)) ||
+    policy.labels.some((l) => !final.policy.labels.some((m) => m.id === l.id))
+  )
+    return denied("GRANT_STALE");
+  const keptIds = processed.keptIds ?? [];
   for (const [handle, record, content] of processed.minted) {
     state.handles.set(handle, record);
-    // A later observation of this handle governs its content.
-    if (content !== undefined && state.observed.get(handle) === observation) {
+    // A later observation of this handle, or a later filtered observation of a
+    // message it carries, governs its content.
+    if (
+      content !== undefined &&
+      state.observed.get(handle) === observation &&
+      keptIds.every((id) => (state.filteredAt.get(id) ?? 0) < observation)
+    ) {
       state.held.set(handle, content);
+      state.heldIds.set(handle, keptIds);
     }
   }
   if (nextCursor !== undefined && processed.nextPageToken !== undefined) {
@@ -867,6 +935,7 @@ async function dispatchAdmitted(
       token,
       usage,
       pageToken: processed.nextPageToken,
+      ...(resolved.calendarId !== undefined ? { calendarId: resolved.calendarId } : {}),
       consumed: false,
     });
   }

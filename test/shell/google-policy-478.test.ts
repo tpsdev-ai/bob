@@ -25,6 +25,7 @@ import {
   TASK_MAXIMA,
   writeGooglePolicy,
 } from "../../src/shell/google-broker/policy.js";
+import { writeFileDurable } from "../../src/shell/google-broker/store.js";
 import { AGENT, basePolicy, SHARED_CALENDAR } from "./google-fake-478.js";
 
 let hostRoot: string;
@@ -236,6 +237,51 @@ describe("bob#478 journal", () => {
     ).toThrow(/simulated write failure/);
     expect(readdirSync(dir)).toEqual([]);
     GrantJournal.open(dir).close();
+  });
+
+  it("a state write that fails after it may have replaced the file blocks later writes, and a reopen reads the file", () => {
+    const dir = join(hostRoot, "journal");
+    let failNext = false;
+    const journal = GrantJournal.open(dir, {
+      writeState: (path, data) => {
+        writeFileDurable(path, data);
+        if (failNext) {
+          failNext = false;
+          throw new Error("simulated failure after the rename");
+        }
+      },
+    });
+    failNext = true;
+    expect(() =>
+      journal.addPending({ kind: "result", receiptId: "r1", operation: "messages.list" }),
+    ).toThrow(/after the rename/);
+    expect(() =>
+      journal.reserveRequest("2026-11-01", { requests: 10, items: 10, decodedBytes: 10 }),
+    ).toThrow(/reopen the journal/);
+    journal.close();
+    const reopened = GrantJournal.open(dir);
+    expect(reopened.pending.map((r) => r.receiptId)).toEqual(["r1"]);
+    reopened.close();
+  });
+
+  it("a journal whose pending or refusal entries are not receipts refuses to open", () => {
+    const dir = join(hostRoot, "journal");
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    for (const queues of [
+      { pending: [null], refusals: [] },
+      { pending: [], refusals: [{ kind: "refusal" }] },
+    ]) {
+      writeFileSync(
+        join(dir, "state.json"),
+        JSON.stringify({
+          version: 1,
+          epoch: 1,
+          daily: { day: "", requests: 0, items: 0, decodedBytes: 0 },
+          ...queues,
+        }),
+      );
+      expect(() => GrantJournal.open(dir)).toThrow(/malformed; refusing/);
+    }
   });
 
   it("has a single writer: a second open refuses until the first closes", () => {

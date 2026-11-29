@@ -181,12 +181,20 @@ describe("bob#478 broker — callers and origins", () => {
     const t = setup();
     const admission = createTurnAdmission({ log: () => {} });
     const results: unknown[] = [];
-    let settledCall: (() => Promise<unknown>) | undefined;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let late: Promise<unknown[]> | undefined;
     const session = {
       async prompt() {
         results.push(await admittedDispatch(admission, t.grant, inbox()));
-        // A context that inherited this turn, used after the turn settles.
-        settledCall = () => admittedDispatch(admission, t.grant, inbox());
+        // A task that inherits this turn's context, resumed after the turn settles.
+        late = gate.then(async () => [
+          admission.readAdmittedOrigin(),
+          admission.activeAdmission(),
+          await admittedDispatch(admission, t.grant, inbox()),
+        ]);
       },
       subscribe: () => () => {},
       dispose() {},
@@ -195,8 +203,12 @@ describe("bob#478 broker — callers and origins", () => {
     admission.bind(session as never);
     await admission.admitTurn({ kind: "discord", channelId: DM }, "hello");
     expect(results).toEqual([{ status: "denied", code: "ORIGIN_NOT_ADMITTED" }]);
-    expect(settledCall).toBeDefined();
-    expect(await settledCall?.()).toEqual({ status: "denied", code: "ORIGIN_NOT_ADMITTED" });
+    release();
+    expect(await late).toEqual([
+      undefined,
+      undefined,
+      { status: "denied", code: "ORIGIN_NOT_ADMITTED" },
+    ]);
     // And the real admission refuses to admit a discord-dm turn at all (no producer).
     await expect(admission.admitTurn(dmOrigin(), "hi")).rejects.toThrow(
       /discord-dm turn has no producer/,
@@ -1423,6 +1435,233 @@ describe("bob#478 broker — review round 4", () => {
       status: "denied",
       code: "MALFORMED_RESPONSE",
     });
+  });
+});
+
+describe("bob#478 broker — review round 6", () => {
+  const OTHER_SHARE = {
+    id: "other-share@group.calendar.google.com",
+    role: "share",
+    accessRole: "reader",
+    deleted: false,
+  };
+  const remapped = () => basePolicy({ calendars: [basePolicy().calendars[0], OTHER_SHARE] });
+
+  it("a read that finds a message filtered drops every held copy of it, whichever handle holds it", async () => {
+    let labels = ["INBOX"];
+    const t = setup({
+      reply: (req) =>
+        req.url.pathname.endsWith("/messages")
+          ? { json: { messages: [{ id: "providerMsg0001" }] } }
+          : { json: gmailMessage("providerMsg0001", labels, { body: "the-body" }) },
+    });
+    const a = await admittedDispatch(t.admission, t.grant, inbox());
+    const b = await admittedDispatch(t.admission, t.grant, inbox());
+    if (a.status !== "ok" || b.status !== "ok") throw new Error("a list failed");
+    const [hA, hB] = [a.handles[0] as string, b.handles[0] as string];
+    expect(hA).not.toBe(hB);
+    for (const h of [hA, hB])
+      expect((await admittedDispatch(t.admission, t.grant, getOp(h))).status).toBe("ok");
+    expect([t.held.has(hA), t.held.has(hB)]).toEqual([true, true]);
+    labels = ["INBOX", "TRASH"];
+    expect(await admittedDispatch(t.admission, t.grant, getOp(hA))).toMatchObject({
+      status: "ok",
+      counts: { filtered: 1 },
+    });
+    expect([t.held.has(hA), t.held.has(hB)]).toEqual([false, false]);
+  });
+
+  it("an older read through another handle cannot publish a message after a later read found it filtered", async () => {
+    let gets = 0;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let holdNext = false;
+    let olderWaiting = false;
+    const receipts = memoryReceipts(undefined, async (r) => {
+      if (r.kind === "result" && holdNext) {
+        holdNext = false;
+        olderWaiting = true;
+        await gate;
+      }
+    });
+    const t = setup({
+      receipts,
+      reply: (req) => {
+        if (req.url.pathname.endsWith("/messages"))
+          return { json: { messages: [{ id: "providerMsg0001" }] } };
+        gets += 1;
+        return {
+          json: gmailMessage("providerMsg0001", gets === 1 ? ["INBOX"] : ["INBOX", "TRASH"], {
+            body: "stale-body",
+          }),
+        };
+      },
+    });
+    const a = await admittedDispatch(t.admission, t.grant, inbox());
+    const b = await admittedDispatch(t.admission, t.grant, inbox());
+    if (a.status !== "ok" || b.status !== "ok") throw new Error("a list failed");
+    const [hA, hB] = [a.handles[0] as string, b.handles[0] as string];
+    holdNext = true;
+    const older = admittedDispatch(t.admission, t.grant, getOp(hB));
+    await until(older, () => olderWaiting, "the older read's result receipt");
+    expect(await admittedDispatch(t.admission, t.grant, getOp(hA))).toMatchObject({
+      status: "ok",
+      counts: { filtered: 1 },
+    });
+    release();
+    expect((await older).status).toBe("ok");
+    expect(t.held.has(hB)).toBe(false);
+  });
+
+  it("content staged under a field or label the policy then drops is not published", async () => {
+    let rewrite: GooglePolicy | undefined;
+    const receipts = memoryReceipts(undefined, (r) => {
+      if (r.kind === "result" && rewrite !== undefined) {
+        writeGooglePolicy(hostRoot, rewrite);
+        rewrite = undefined;
+      }
+    });
+    const t = setup({
+      receipts,
+      reply: (req) =>
+        req.url.pathname.endsWith("/messages")
+          ? { json: { messages: [{ id: "providerMsg0001" }] } }
+          : {
+              json: gmailMessage("providerMsg0001", ["INBOX", USER_LABEL_ID], { body: "the-body" }),
+            },
+    });
+    const listed = await admittedDispatch(t.admission, t.grant, inbox());
+    if (listed.status !== "ok") throw new Error("list failed");
+    const h = listed.handles[0] as string;
+    for (const narrower of [
+      basePolicy({ fields: ["from", "to", "subject", "date"] }),
+      basePolicy({ labels: [] }),
+    ]) {
+      writeGooglePolicy(hostRoot, basePolicy());
+      rewrite = narrower;
+      expect(await admittedDispatch(t.admission, t.grant, getOp(h))).toEqual({
+        status: "denied",
+        code: "GRANT_STALE",
+      });
+      expect(t.held.has(h)).toBe(false);
+    }
+  });
+
+  it("an events response whose calendar alias was remapped during the call refuses", async () => {
+    const t = setup({
+      reply: () => {
+        writeGooglePolicy(hostRoot, remapped());
+        return {
+          json: { items: [{ id: "providerEvent0001", summary: "from the first calendar" }] },
+        };
+      },
+    });
+    expect(await admittedDispatch(t.admission, t.grant, eventsListOp("calendar2"))).toEqual({
+      status: "denied",
+      code: "GRANT_STALE",
+    });
+    expect(t.held.size).toBe(0);
+  });
+
+  it("a cursor minted for one calendar does not continue on a remapped alias", async () => {
+    const t = setup({
+      reply: () => ({ json: { items: [{ id: "providerEvent0001" }], nextPageToken: "p1" } }),
+    });
+    const first = await admittedDispatch(t.admission, t.grant, eventsListOp("calendar2"));
+    if (first.status !== "ok" || first.cursor === undefined) throw new Error("no cursor");
+    writeGooglePolicy(hostRoot, remapped());
+    expect(
+      await admittedDispatch(
+        t.admission,
+        t.grant,
+        eventsListOp("calendar2", { cursor: first.cursor }),
+      ),
+    ).toEqual({
+      status: "denied",
+      code: "HOSTILE_CURSOR",
+    });
+    expect(t.google.seen.length).toBe(1);
+  });
+
+  it("a continuation whose intent receipt fails keeps its cursor", async () => {
+    const receipts = memoryReceipts();
+    const t = setup({
+      receipts,
+      reply: () => ({ json: { messages: [{ id: "providerMsg0001" }], nextPageToken: "p1" } }),
+    });
+    const first = await admittedDispatch(t.admission, t.grant, inbox());
+    if (first.status !== "ok" || first.cursor === undefined) throw new Error("no cursor");
+    receipts.state.failKinds.add("intent");
+    expect(await admittedDispatch(t.admission, t.grant, inbox({ cursor: first.cursor }))).toEqual({
+      status: "denied",
+      code: "RECEIPT_UNAVAILABLE",
+    });
+    receipts.state.failKinds.clear();
+    expect(
+      (await admittedDispatch(t.admission, t.grant, inbox({ cursor: first.cursor }))).status,
+    ).toBe("ok");
+  });
+
+  it("a Calendar event id of 300 characters lists and reads", async () => {
+    const longId = "a".repeat(300);
+    const t = setup({
+      reply: (req) =>
+        req.url.pathname.endsWith("/events")
+          ? { json: { items: [{ id: longId, summary: "s" }] } }
+          : { json: { id: longId, summary: "s" } },
+    });
+    const listed = await admittedDispatch(t.admission, t.grant, eventsListOp("calendar1"));
+    if (listed.status !== "ok") throw new Error(`list: ${JSON.stringify(listed)}`);
+    const got = await admittedDispatch(t.admission, t.grant, {
+      method: "GET",
+      path: `/calendar/v3/calendars/calendar1/events/${listed.handles[0]}`,
+    });
+    expect(got.status).toBe("ok");
+    expect(t.google.seen[1]?.url.pathname.endsWith(`/events/${longId}`)).toBe(true);
+  });
+
+  it("a thread read that finds a member filtered drops the held thread even when another member then refuses", async () => {
+    let refresh = false;
+    const t = setup({
+      reply: (req) =>
+        req.url.pathname.endsWith("/threads")
+          ? { json: { threads: [{ id: "providerThread0001" }] } }
+          : {
+              json: {
+                id: "providerThread0001",
+                messages: refresh
+                  ? [
+                      {
+                        ...gmailMessage("providerMsg0001", ["INBOX"]),
+                        payload: { mimeType: "text/plain", body: { size: 3, data: "%%%" } },
+                      },
+                      gmailMessage("providerMsg0002", ["INBOX", "TRASH"]),
+                    ]
+                  : [
+                      gmailMessage("providerMsg0001", ["INBOX"]),
+                      gmailMessage("providerMsg0002", ["INBOX"], { body: "second-member-body" }),
+                    ],
+              },
+            },
+    });
+    const listed = await admittedDispatch(
+      t.admission,
+      t.grant,
+      listOp({ labelIds: ["INBOX"] }, "threads"),
+    );
+    if (listed.status !== "ok") throw new Error("list failed");
+    const handle = listed.handles[0] as string;
+    const read = getOp(handle, { format: "full" }, "threads");
+    expect((await admittedDispatch(t.admission, t.grant, read)).status).toBe("ok");
+    expect(t.held.has(handle)).toBe(true);
+    refresh = true;
+    expect(await admittedDispatch(t.admission, t.grant, read)).toEqual({
+      status: "denied",
+      code: "DECODE_REFUSED",
+    });
+    expect(t.held.has(handle)).toBe(false);
   });
 });
 

@@ -56,6 +56,7 @@ const ORIGINS: Readonly<Record<GoogleService, string>> = Object.freeze({
 });
 
 const ID = "[A-Za-z0-9_-]{1,256}";
+const EVENT_ID = "[A-Za-z0-9_-]{1,1024}";
 const CAL = "[A-Za-z0-9._%#+-]{1,512}";
 
 interface Shape {
@@ -101,7 +102,7 @@ const SHAPES: Readonly<Record<ProviderRequest["name"], Shape>> = Object.freeze({
   },
   "events.get": {
     service: "calendar",
-    path: new RegExp(`^/calendar/v3/calendars/${CAL}/events/${ID}$`),
+    path: new RegExp(`^/calendar/v3/calendars/${CAL}/events/${EVENT_ID}$`),
     keys: [],
   },
   "users.getProfile": { service: "gmail", path: /^\/gmail\/v1\/users\/me\/profile$/, keys: [] },

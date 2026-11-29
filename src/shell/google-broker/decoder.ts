@@ -115,6 +115,8 @@ export function decodeMessagePayload(
     }
     const data = typeof body.data === "string" ? body.data : "";
     if (!BASE64URL.test(data)) throw new DecodeRefusal("MALFORMED_PART");
+    // A final group of one symbol encodes no whole byte.
+    if (data.replace(/=+$/, "").length % 4 === 1) throw new DecodeRefusal("MALFORMED_PART");
     if (attachment || !mimeType.startsWith("text/")) {
       const declared = body.size;
       const size =
@@ -128,10 +130,11 @@ export function decodeMessagePayload(
     if (used + Math.floor((data.length * 3) / 4) > limit + 3) {
       throw new DecodeRefusal("DECODED_TOO_LARGE");
     }
-    const decoded = Buffer.from(data, "base64url");
-    used += decoded.length;
+    // Count the text that is kept: invalid UTF-8 becomes wider replacement characters.
+    const decoded = Buffer.from(data, "base64url").toString("utf8");
+    used += Buffer.byteLength(decoded, "utf8");
     if (used > limit) throw new DecodeRefusal("DECODED_TOO_LARGE");
-    text += decoded.toString("utf8");
+    text += decoded;
   };
 
   if (format === "full") walk(payload, 1);

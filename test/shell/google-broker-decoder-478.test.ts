@@ -204,6 +204,33 @@ describe("bob#478 decoder fixtures", () => {
     ).toBe(TASK_MAXIMA.itemBytes);
   });
 
+  it("a base64url body with an incomplete final group refuses; padded and unpadded whole groups decode", () => {
+    expect(
+      refusal(() =>
+        decodeMessagePayload(
+          { mimeType: "text/plain", body: { data: "aGVsbG8AA" } },
+          BUDGET,
+          HEADERS,
+        ),
+      ),
+    ).toBe("MALFORMED_PART");
+    for (const data of ["aGVsbG8", "aGVsbG8="]) {
+      expect(
+        decodeMessagePayload({ mimeType: "text/plain", body: { data } }, BUDGET, HEADERS).text,
+      ).toBe("hello");
+    }
+  });
+
+  it("the byte budget counts the text kept: invalid UTF-8 widens into replacement characters", () => {
+    const invalid = { mimeType: "text/plain", body: { data: b64url(Buffer.from([0xff])) } };
+    expect(
+      refusal(() => decodeMessagePayload(invalid, { itemBytes: 1000, remainingBytes: 2 }, HEADERS)),
+    ).toBe("DECODED_TOO_LARGE");
+    expect(
+      decodeMessagePayload(text("a"), { itemBytes: 1000, remainingBytes: 1 }, HEADERS).text,
+    ).toBe("a");
+  });
+
   it("a metadata payload yields headers only", () => {
     const decoded = decodeMessagePayload(
       { mimeType: "multipart/mixed", headers: [{ name: "From", value: "sender-a@example.net" }] },

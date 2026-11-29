@@ -86,7 +86,8 @@ function boundaryViolations(
   const out: string[] = [];
   for (const { file, source } of files) {
     if (file === target || allowed(file)) continue;
-    if (importedModules(file, source).includes(target)) out.push(`${file} imports ${target}`);
+    if (importedModules(file, withoutComments(source)).includes(target))
+      out.push(`${file} imports ${target}`);
     else if (new RegExp(`\\b${identifier}\\b`).test(withoutComments(source)))
       out.push(`${file} names ${identifier}`);
   }
@@ -121,6 +122,7 @@ describe("bob#478 — the boundary scanner fires", () => {
       'const url = "https://example.test"; const f = mod.authorizeAndDispatch;',
       'const f = mod["authorizeAndDispatch"];',
       "const d = await import(`./google-broker/dispatch.js`);",
+      "import * as d /* it's the transport */ from './google-broker/dispatch.js';",
     ]) {
       expect(
         boundaryViolations(synthetic(source), DISPATCH, "authorizeAndDispatch", () => false),
@@ -132,6 +134,7 @@ describe("bob#478 — the boundary scanner fires", () => {
     for (const source of [
       'import { admittedDispatch } from "./google-broker/core.js";',
       'import { admittedDispatch } from "./google-broker/core.js";\n// authorizeAndDispatch is the internal step\n/* see authorizeAndDispatch */',
+      'import { admittedDispatch } from "./google-broker/core.js";\n// import "./google-broker/dispatch.js";',
     ]) {
       expect(
         boundaryViolations(synthetic(source), DISPATCH, "authorizeAndDispatch", () => false),

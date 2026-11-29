@@ -70,7 +70,19 @@ function isState(value: unknown): value is JournalState {
     isCount(daily.items) &&
     isCount(daily.decodedBytes) &&
     Array.isArray(v.pending) &&
-    Array.isArray(v.refusals)
+    Array.isArray(v.refusals) &&
+    [...v.pending, ...v.refusals].every(isReceipt)
+  );
+}
+
+function isReceipt(value: unknown): boolean {
+  const r = value as Record<string, unknown> | null;
+  return (
+    r !== null &&
+    typeof r === "object" &&
+    typeof r.receiptId === "string" &&
+    typeof r.operation === "string" &&
+    typeof r.kind === "string"
   );
 }
 
@@ -78,14 +90,25 @@ export class GrantJournal {
   readonly #dir: string;
   #state: JournalState;
   #open = true;
+  // Set when a state write failed: what is on disk is then uncertain (the file
+  // may already be replaced), so no further write may proceed from memory.
+  #failed = false;
+  readonly #writeState: (path: string, data: string) => void;
 
-  private constructor(dir: string, state: JournalState) {
+  private constructor(dir: string, state: JournalState, writeState = writeFileDurable) {
     this.#dir = dir;
     this.#state = state;
+    this.#writeState = writeState;
   }
 
   /** Take the writer lock and load the state. Refuses while another writer holds it. */
-  static open(dir: string, io: { writeLockOwner?: (fd: number) => void } = {}): GrantJournal {
+  static open(
+    dir: string,
+    io: {
+      writeLockOwner?: (fd: number) => void;
+      writeState?: (path: string, data: string) => void;
+    } = {},
+  ): GrantJournal {
     ensurePrivateDir(dir);
     const lock = join(dir, "writer.lock");
     let fd: number;
@@ -119,7 +142,7 @@ export class GrantJournal {
       unlinkSync(lock);
       throw err;
     }
-    return new GrantJournal(dir, state);
+    return new GrantJournal(dir, state, io.writeState);
   }
 
   static #load(path: string): JournalState {
@@ -146,7 +169,17 @@ export class GrantJournal {
 
   #commit(next: JournalState): void {
     if (!this.#open) throw new GoogleStoreError("bob: the Google journal is closed");
-    writeFileDurable(join(this.#dir, "state.json"), `${JSON.stringify(next)}\n`);
+    if (this.#failed) {
+      throw new GoogleStoreError(
+        "bob: a Google journal write failed; reopen the journal before it takes another write",
+      );
+    }
+    try {
+      this.#writeState(join(this.#dir, "state.json"), `${JSON.stringify(next)}\n`);
+    } catch (err) {
+      this.#failed = true;
+      throw err;
+    }
     this.#state = next;
   }
 
