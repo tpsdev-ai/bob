@@ -109,7 +109,7 @@ describe("bob#478 policy store", () => {
     ).toThrow(/reserved/);
   });
 
-  it("derived (Sherlock round 7): a ratified label name that is empty, over the bound, or holds a control character or line break refuses", () => {
+  it("derived: a ratified label name that is empty, over the bound, or holds a control character or line break refuses", () => {
     for (const name of [
       "",
       "x".repeat(LABEL_NAME_MAX_CHARS + 1),

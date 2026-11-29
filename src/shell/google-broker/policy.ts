@@ -155,7 +155,7 @@ function positiveInt(value: unknown, max = Number.MAX_SAFE_INTEGER): value is nu
   return typeof value === "number" && Number.isInteger(value) && value > 0 && value <= max;
 }
 
-/** Why a ratified label name is refused, or undefined (Sherlock round 7 note). */
+/** Why a ratified label name is refused, or undefined. */
 export function labelNameProblem(name: unknown): string | undefined {
   if (typeof name !== "string" || name.length === 0)
     return "a label name must be a non-empty string";

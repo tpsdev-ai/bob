@@ -1,5 +1,5 @@
 // bob#478 stage 1: the provenance guard (#289's rule) — the auth×location
-// matrix and URL rules (Kern round 3 precision 1), the verb inventory (precision
+// matrix and URL rules (the round-3 precision note 1), the verb inventory (precision
 // 2), the tag, and the guard's install predicate and creation refusal through
 // bob's ONE factory. The proxy cases under node are in
 // provenance-guard-node-478.test.ts; a live pi session is in
@@ -252,7 +252,7 @@ describe("bob#478 provenance — the strict auth×location matrix", () => {
   });
 });
 
-describe("bob#478 provenance — the verb inventory (Kern round 3 precision 2)", () => {
+describe("bob#478 provenance — the verb inventory", () => {
   it("classifies every ModelRuntime function-valued property of pi's real runtime, and nothing else", async () => {
     const runtime = await ModelRuntime.create({ modelsPath: null });
     const classified = new Set<string>([

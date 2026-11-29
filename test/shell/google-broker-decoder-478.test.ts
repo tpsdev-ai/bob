@@ -1,4 +1,4 @@
-// bob#478 stage 1: the broker's MIME decoder fixtures (Sherlock round 5 §3(e):
+// bob#478 stage 1: the broker's MIME decoder fixtures (the design's round-5 security review, §3(e):
 // the decoder stays in stage 1 because these fixtures are in the denial matrix;
 // the import-boundary half is google-broker-imports-478.test.ts).
 
