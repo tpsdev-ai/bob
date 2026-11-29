@@ -98,7 +98,7 @@ function hasUncheckableSpecifier(file: string, source: string): boolean {
 // In the transpiled source, an import() or require() whose argument is not one
 // string literal is refused: its target cannot be read from the source.
 const DYNAMIC_CALL = /\b(?:import|require)\s*\(/g;
-const LITERAL_ARGUMENT = /\s*(?:"[^"\n]*"|'[^'\n]*')\s*[,)]/y;
+const LITERAL_ARGUMENT = /\s*(?:"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*')\s*[,)]/y;
 function hasComputedImport(code: string): boolean {
   for (const call of code.matchAll(DYNAMIC_CALL)) {
     LITERAL_ARGUMENT.lastIndex = (call.index ?? 0) + call[0].length;
@@ -174,6 +174,10 @@ describe("bob#478 — the boundary scanner fires", () => {
       `const d = await import(\`./google-broker/\${name}\`);`,
       `const d = require(\`./google-broker/\${name}\`);`,
       'const re = /[//]/; const d = require("./google-broker/" + name);',
+      // A conditional argument, which Bun's transpiler splits into two calls.
+      'const d = import("x\\")\')" === target ? "" : target);',
+      // An escaped quote the transpiled literal keeps (it holds all three quote kinds).
+      'const d = import("a\\"),\'`" + target);',
     ]) {
       expect(
         boundaryViolations(synthetic(source), DISPATCH, "authorizeAndDispatch", () => false),
@@ -197,6 +201,15 @@ describe("bob#478 — the boundary scanner fires", () => {
         boundaryViolations(synthetic(source), DISPATCH, "authorizeAndDispatch", () => false),
         source,
       ).toEqual(["src/shell/session.ts has a module specifier the scan cannot check"]);
+    }
+  });
+  it("reads an escaped quote inside a literal argument as part of the literal", () => {
+    const file = "src/shell/session.ts";
+    for (const source of [
+      'const d = import("./a\\"b.js");',
+      'const d = import("./a\\"b\'`.js");',
+    ]) {
+      expect(hasComputedImport(transpiled(file, source)), source).toBe(false);
     }
   });
   it("resolves each relative specifier: an extensionless one and a folded literal concatenation are found", () => {
