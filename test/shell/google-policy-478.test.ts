@@ -4,6 +4,8 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import {
   chmodSync,
+  existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -204,6 +206,26 @@ describe("bob#478 policy store", () => {
 });
 
 describe("bob#478 journal", () => {
+  it("a populated journal whose state.json became a dangling symlink refuses to reopen and resets nothing", () => {
+    const dir = join(hostRoot, "journal");
+    const first = GrantJournal.open(dir);
+    expect(first.reserveRequest("2026-11-28", { requests: 3, items: 10, decodedBytes: 100 })).toBe(
+      true,
+    );
+    first.bumpEpoch();
+    first.close();
+    const state = join(dir, "state.json");
+    const target = join(dir, "missing-target.json");
+    rmSync(state);
+    symlinkSync(target, state);
+    expect(() => GrantJournal.open(dir)).toThrow(/not a regular file; refusing/);
+    // Nothing was written: the link is still there, its target was not created,
+    // and a second open refuses the same way (no lock was left behind).
+    expect(lstatSync(state).isSymbolicLink()).toBe(true);
+    expect(existsSync(target)).toBe(false);
+    expect(() => GrantJournal.open(dir)).toThrow(/not a regular file; refusing/);
+  });
+
   it("restart-persistent counters, epoch and pending receipts survive a reopen", () => {
     const dir = join(hostRoot, "journal");
     const daily = { requests: 3, items: 10, decodedBytes: 100 };

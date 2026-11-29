@@ -9,6 +9,7 @@
 import {
   closeSync,
   constants as fsConstants,
+  lstatSync,
   openSync,
   readFileSync,
   unlinkSync,
@@ -214,11 +215,26 @@ export class GrantJournal {
   }
 
   static #load(path: string): JournalState {
+    // Only an absent entry is fresh state; a symlink (dangling or not) or any
+    // other non-regular file refuses.
+    let regular: boolean;
+    try {
+      regular = lstatSync(path).isFile();
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return freshState();
+      throw new GoogleStoreError(
+        `bob: the Google journal state at ${path} is unreadable; refusing`,
+      );
+    }
+    if (!regular) {
+      throw new GoogleStoreError(
+        `bob: the Google journal state at ${path} is not a regular file; refusing`,
+      );
+    }
     let raw: string;
     try {
       raw = readFileSync(path, "utf8");
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return freshState();
+    } catch {
       throw new GoogleStoreError(
         `bob: the Google journal state at ${path} is unreadable; refusing`,
       );
@@ -281,7 +297,10 @@ export class GrantJournal {
     return true;
   }
 
-  /** Count kept items and decoded bytes. False when either would exceed its limit. */
+  /**
+   * Count processed items, including filtered items, and decoded bytes. False
+   * when either would exceed its limit.
+   */
   addUsage(day: string, items: number, decodedBytes: number, limits: DailyLimits): boolean {
     const today = this.#today(day);
     if (today.items + items > limits.items) return false;
