@@ -1,14 +1,17 @@
 // bob#478 stage 1: a test-time source scan of src/, a review guard and not a
-// runtime boundary (tests import these modules on purpose). It resolves each
-// static specifier with Bun's resolver, refuses a specifier containing `?`, `#`,
-// `\` or `%` and an import() or require() whose argument is not a string
-// literal, and flags:
+// runtime boundary (tests import these modules on purpose). It reads direct
+// import syntax: import declarations, export-from, and direct import() and
+// require() calls. It resolves each specifier with Bun's resolver, refuses a
+// specifier containing `?`, `#`, `\` or `%` and a direct import() or require()
+// whose argument is not a string literal, and flags that syntax when:
 //
 //   - a source file other than the broker core (google-broker/core.ts) and the
-//     setup-only module (google-broker/setup.ts, stage 2) that imports
+//     setup-only module (google-broker/setup.ts, stage 2) reaches
 //     `authorizeAndDispatch` (google-broker/dispatch.ts);
-//   - a source file outside src/shell/google-broker/ that imports the MIME
-//     decoder (google-broker/decoder.ts).
+//   - a source file outside src/shell/google-broker/ reaches the MIME decoder
+//     (google-broker/decoder.ts).
+// Indirect loading, such as an aliased `require` or `createRequire`, is outside
+// the scan.
 // The scanner is checked on synthetic sources first, so a boundary that cannot
 // fire does not pass as one that holds.
 
@@ -103,7 +106,10 @@ function hasComputedImport(code: string): boolean {
   return false;
 }
 
-/** The source files that import `target` (or name `identifier`) outside `allowed`. */
+/**
+ * The source files outside `allowed` whose direct import syntax reaches
+ * `target`, or that name `identifier`.
+ */
 function boundaryViolations(
   files: ReadonlyArray<{ file: string; source: string }>,
   target: string,

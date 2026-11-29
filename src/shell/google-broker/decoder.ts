@@ -1,7 +1,8 @@
 // bob#478: the broker's MIME decoder, over the Gmail API's message part tree.
 // A test-time scan of src/ (test/shell/google-broker-imports-478.test.ts), a
-// review guard and not a runtime boundary, flags an importer outside
-// src/shell/google-broker/.
+// review guard and not a runtime boundary, flags direct import syntax that
+// reaches this module from outside src/shell/google-broker/. Indirect loading,
+// such as an aliased `require` or `createRequire`, is outside the scan.
 //
 // Text parts are decoded within the per-item and task budgets; an attachment
 // (a filename or `Content-Disposition: attachment`), a part carrying an

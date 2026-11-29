@@ -1,8 +1,10 @@
 // bob#478: authorizeAndDispatch, the broker's internal transport step.
 //
 // A test-time scan of src/ (test/shell/google-broker-imports-478.test.ts), a
-// review guard and not a runtime boundary, flags an importer other than the
-// broker core (core.ts) and the setup-only module (stage 2). It takes no
+// review guard and not a runtime boundary, flags direct import syntax that
+// reaches this module from a source file other than the broker core (core.ts)
+// and the setup-only module (stage 2). Indirect loading, such as an aliased
+// `require` or `createRequire`, is outside the scan. It takes no
 // origin: authority is decided before it is called. It alone builds a service
 // transport, validates the provider request again, refuses redirects, and stops
 // reading a response once it passes 1 MiB, before any parse.
