@@ -1,7 +1,8 @@
 // bob#478: authorizeAndDispatch, the broker's internal transport step.
 //
-// Only the broker core (core.ts) and the setup-only module (stage 2) may import
-// this module (test/shell/google-broker-imports-478.test.ts). It takes no
+// Of the source files under src/, only the broker core (core.ts) and the
+// setup-only module (stage 2) may import this module
+// (test/shell/google-broker-imports-478.test.ts). It takes no
 // origin: authority is decided before it is called. It alone builds a service
 // transport, validates the provider request again, refuses redirects, and stops
 // reading a response once it passes 1 MiB, before any parse.

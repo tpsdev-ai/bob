@@ -1,4 +1,5 @@
-// bob#478 stage 1: the broker's import boundaries, read from the source tree.
+// bob#478 stage 1: the broker's import boundaries, read from the source files
+// under src/ (tests import these modules on purpose):
 //
 //   - `authorizeAndDispatch` (google-broker/dispatch.ts) may be imported only by
 //     the broker core (google-broker/core.ts) and the setup-only module
@@ -10,7 +11,9 @@
 
 import { describe, expect, it } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
+import { builtinModules } from "node:module";
 import { dirname, join, relative, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 
 const ROOT = resolve(import.meta.dir, "../..");
 const SRC = join(ROOT, "src");
@@ -39,10 +42,28 @@ function importedModules(file: string, source: string): string[] {
 // template literal is refused: its target cannot be read from the source.
 const DYNAMIC_CALL = /\b(?:import|require)\s*\(/g;
 const LITERAL_ARGUMENT = /\s*(?:"[^"\n]*"|'[^'\n]*'|`[^`$]*`)\s*[,)]/y;
-// A specifier with a query or fragment (`?`, `#`) is refused too.
-function hasSuffixedSpecifier(source: string): boolean {
+// The only specifiers the scan accepts: a relative path, a node builtin, or a
+// package in package.json's dependencies, none with `?`, `#` or `\`. Any other
+// (`file:`, an absolute path, a URL) is refused.
+const PACKAGES = new Set(
+  Object.keys(
+    (
+      JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")) as {
+        dependencies: Record<string, string>;
+      }
+    ).dependencies,
+  ),
+);
+function checkable(spec: string): boolean {
+  if (/[?#\\]/.test(spec)) return false;
+  if (spec.startsWith("./") || spec.startsWith("../")) return true;
+  if (builtinModules.includes(spec.replace(/^node:/, ""))) return true;
+  const parts = spec.split("/");
+  return PACKAGES.has(spec.startsWith("@") ? parts.slice(0, 2).join("/") : (parts[0] as string));
+}
+function hasUncheckableSpecifier(source: string): boolean {
   for (const match of source.matchAll(SPECIFIER)) {
-    if (/[?#]/.test((match[1] ?? match[2]) as string)) return true;
+    if (!checkable((match[1] ?? match[2]) as string)) return true;
   }
   return false;
 }
@@ -109,8 +130,8 @@ function boundaryViolations(
     if (importedModules(file, code).includes(target)) out.push(`${file} imports ${target}`);
     else if (hasComputedImport(code))
       out.push(`${file} has an import() or require() with a computed argument`);
-    else if (hasSuffixedSpecifier(code))
-      out.push(`${file} has a module specifier with a query or fragment`);
+    else if (hasUncheckableSpecifier(code))
+      out.push(`${file} has a module specifier the scan cannot check`);
     else if (new RegExp(`\\b${identifier}\\b`).test(code)) out.push(`${file} names ${identifier}`);
   }
   return out;
@@ -173,7 +194,19 @@ describe("bob#478 — the boundary scanner fires", () => {
       expect(
         boundaryViolations(synthetic(source), DISPATCH, "authorizeAndDispatch", () => false),
         source,
-      ).toEqual(["src/shell/session.ts has a module specifier with a query or fragment"]);
+      ).toEqual(["src/shell/session.ts has a module specifier the scan cannot check"]);
+    }
+  });
+  it("refuses a file: URL or an absolute path to the module, naming the file", () => {
+    const absolute = join(ROOT, BROKER, "dispatch.js");
+    for (const source of [
+      `import * as d from "${pathToFileURL(absolute).href}";`,
+      `import * as d from "${absolute}";`,
+    ]) {
+      expect(
+        boundaryViolations(synthetic(source), DISPATCH, "authorizeAndDispatch", () => false),
+        source,
+      ).toEqual(["src/shell/session.ts has a module specifier the scan cannot check"]);
     }
   });
   it("passes a source that does not reach the module, a comment that names it included", () => {
@@ -199,7 +232,7 @@ describe("bob#478 — the boundary scanner fires", () => {
 });
 
 describe("bob#478 — import boundaries", () => {
-  it("importing authorizeAndDispatch from any module but the broker core and the setup-only module fails", () => {
+  it("importing authorizeAndDispatch from a source file under src/ other than the broker core and the setup-only module fails", () => {
     expect(
       boundaryViolations(sourceTree(), DISPATCH, "authorizeAndDispatch", (f) =>
         DISPATCH_IMPORTERS.has(f),
@@ -207,7 +240,7 @@ describe("bob#478 — import boundaries", () => {
     ).toEqual([]);
   });
 
-  it("importing the decoder outside the broker fails", () => {
+  it("importing the decoder from a source file under src/ outside the broker fails", () => {
     expect(boundaryViolations(sourceTree(), DECODER, "decodeMessagePayload", inBroker)).toEqual([]);
   });
 

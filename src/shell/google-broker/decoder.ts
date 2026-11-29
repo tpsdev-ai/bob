@@ -1,6 +1,6 @@
 // bob#478: the broker's MIME decoder, over the Gmail API's message part tree.
-// It is internal to the broker: no module outside src/shell/google-broker/ may
-// import it (test/shell/google-broker-imports-478.test.ts).
+// No source file under src/ outside src/shell/google-broker/ may import it
+// (test/shell/google-broker-imports-478.test.ts).
 //
 // Text parts are decoded within the per-item and task budgets; an attachment
 // (a filename or `Content-Disposition: attachment`), a part carrying an

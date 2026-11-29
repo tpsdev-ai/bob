@@ -9,7 +9,8 @@
 // factory (createBobRuntimeFactory) on a real run config and Google policy file.
 // Creation, bind and reload inject a scripted built session (the buildSession
 // seam) whose active tools the test controls; logging and exit are injected
-// callbacks, and no extensions load.
+// callbacks. No test-supplied extension loads; the setup case loads the
+// factory's inline write_soul extension.
 
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";

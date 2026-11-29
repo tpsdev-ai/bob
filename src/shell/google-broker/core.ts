@@ -241,8 +241,7 @@ export function openGoogleGrant(opts: {
 
 /**
  * Forget every handle and held content, and release the journal lock once the
- * reads in flight have settled (their result receipts, or pending records, are
- * written before it is released).
+ * reads in flight have settled.
  */
 export function closeGoogleGrant(grant: GoogleGrant): void {
   const state = grants.get(grant);
