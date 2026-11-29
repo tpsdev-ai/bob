@@ -1287,10 +1287,7 @@ describe("bob#356 V2a — mute or disconnect while a voice turn is queued", () =
       await w.wired.connected();
       await w.wired.handleLine(healthLine(w.wired, w.state));
     });
-    expect(result).toMatchObject({ kind: "refused", action: "voice" });
-    expect(JSON.stringify(result)).toContain(
-      "stale: the sidecar link changed while the voice turn waited",
-    );
+    expect(result).toEqual({ kind: "refused", action: "voice", reason: "VOICE_LINK_STALE" });
     expect(world.voicePrompts).toEqual([]);
     expect(world.disposed()).toBe(1); // the fresh session, built then discarded
   });
@@ -1301,10 +1298,7 @@ describe("bob#356 V2a — mute or disconnect while a voice turn is queued", () =
       expect(w.wired.link().effectiveMuted).toBe(true);
       await w.wired.handleLine(healthLine(w.wired, w.state, { muted: false }));
     });
-    expect(result).toMatchObject({ kind: "refused", action: "voice" });
-    expect(JSON.stringify(result)).toContain(
-      "stale: the sidecar link changed while the voice turn waited",
-    );
+    expect(result).toEqual({ kind: "refused", action: "voice", reason: "VOICE_LINK_STALE" });
     expect(world.voicePrompts).toEqual([]);
     expect(world.disposed()).toBe(1); // the fresh session, built then discarded
   });
@@ -1370,7 +1364,7 @@ describe("bob#356 V2a — mute or disconnect while a voice turn is queued", () =
     expect(result).toMatchObject({ kind: "refused", action: "voice" });
     const refused = world.store.all.filter((e) => e.kind === "reachy.refused");
     expect(refused).toHaveLength(1);
-    expect(refused[0]?.summary).toContain("the voice turn failed after it started");
+    expect(refused[0]?.summary).toBe("refused voice: VOICE_ADMISSION_FAILED");
   });
 
   it("a voice session that failed to start after a device mute is REFUSED, with its audit written", async () => {
@@ -1394,7 +1388,7 @@ describe("bob#356 V2a — mute or disconnect while a voice turn is queued", () =
     expect(result).toMatchObject({ kind: "refused", action: "voice" });
     const refused = world.store.all.filter((e) => e.kind === "reachy.refused");
     expect(refused).toHaveLength(1);
-    expect(refused[0]?.summary).toContain("the voice session could not start");
+    expect(refused[0]?.summary).toBe("refused voice: VOICE_ADMISSION_FAILED");
   });
 
   it("beforeStart is checked for a queued NON-voice turn too, when it leaves the queue", async () => {

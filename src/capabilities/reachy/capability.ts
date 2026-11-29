@@ -39,6 +39,12 @@ import {
   type Transcript,
 } from "./policy.js";
 import {
+  monotonicMs,
+  VoiceAdmissionBounds,
+  type VoiceCode,
+  type VoiceReservation,
+} from "./voice-bounds.js";
+import {
   checkHealth,
   configureArgs,
   type DecodedLine,
@@ -116,6 +122,10 @@ export interface WireOptions {
   /** Echo-guard seams (tests): the say-match window and the playback estimate. */
   echoWindowMs?: number;
   playbackMs?: (text: string) => number;
+  /** bob#479: the monotonic duration clock the echo window and the voice
+   *  admission bounds read (default `monotonicMs`). `state.nowMs` stays the
+   *  audit timestamp clock. Test seam. */
+  monotonicMs?: () => number;
   log?: (msg: string) => void;
   /** Id seam (tests): every generated id and nonce comes from here. */
   uuid?: () => string;
@@ -182,8 +192,13 @@ export function wireReachyCapability(opts: WireOptions): WiredReachy {
   const log = opts.log ?? ((m: string) => console.error(m));
   const uuid = opts.uuid ?? (() => randomUUID());
   // The last transcript: read ONLY by the body's rate limit and the memory path,
-  // never by speech, and cleared whenever the link or the mute changes.
+  // never by speech, and cleared whenever the link or the mute changes and when
+  // a voice admission settles.
   let lastTranscript: Transcript | null = null;
+  // bob#479: the echo window and the voice admission bounds read one monotonic
+  // clock, apart from the audit timestamps (`state.nowMs`).
+  const monotonic = opts.monotonicMs ?? monotonicMs;
+  const voiceBounds = new VoiceAdmissionBounds(monotonic);
   // bob#356 V2a: the echo guard, and the addressed assertions this capability
   // recorded for turns in flight, keyed by the bob-issued correlation id.
   const echo = new EchoGuard(opts.echoWindowMs, opts.playbackMs);
@@ -249,10 +264,9 @@ export function wireReachyCapability(opts: WireOptions): WiredReachy {
     try {
       await store.write(event);
       return true;
-    } catch (err) {
-      log(
-        `reachy: could not persist OrgEvent ${event.id} (${err instanceof Error ? err.message : err})`,
-      );
+    } catch {
+      // bob#479: a fixed code, never the store's error text.
+      log(`reachy: could not persist OrgEvent ${event.id} (AUDIT_WRITE_FAILED)`);
       return false;
     }
   }
@@ -403,20 +417,16 @@ export function wireReachyCapability(opts: WireOptions): WiredReachy {
             : "say";
     // bob#356 V2a: record the text of this attempted say for the echo guard,
     // before the send (which can fail).
-    if (isSpeech && typeof args.text === "string") echo.record(args.text, state.nowMs());
+    if (isSpeech && typeof args.text === "string") echo.record(args.text, monotonic());
     // The audit said ADMITTED, so a send that then fails must not look like a
     // delivered command: catch it, log it, and return a LINKED refusal so the
     // caller gets a refusal rather than a rejected promise (round 5 review).
     try {
       await commands.send(cmd, playbackId !== undefined ? { ...args, playbackId } : args);
-    } catch (err) {
-      const detail = err instanceof Error ? err.message : String(err);
-      log(`reachy: command '${decision.action}' admitted but the sidecar send failed: ${detail}`);
-      return refuse(
-        decision.action,
-        `sidecar send failed: ${detail}`,
-        orgEventRecordId(decision.orgEvent),
-      );
+    } catch {
+      // bob#479: fixed text, never the send error's.
+      log(`reachy: command '${decision.action}' admitted but the sidecar send failed`);
+      return refuse(decision.action, "sidecar send failed", orgEventRecordId(decision.orgEvent));
     }
     return { kind: "admitted", action: decision.action };
   }
@@ -539,12 +549,23 @@ export function wireReachyCapability(opts: WireOptions): WiredReachy {
    *  validates and projects it, and may still refuse it (a closed admission, a
    *  stale or muted link when it is due, a voice session that fails to start).
    *  The capability keeps this turn's addressed assertion while the admission
-   *  runs and deletes it after; a call uses it by this turn's correlation id. */
+   *  runs and deletes it after; a call uses it by this turn's correlation id.
+   *  bob#479: the admission bounds (voice-bounds.ts) reserve before the first
+   *  await; the drops and refusals below carry fixed codes. */
   async function admitVoiceTranscript(transcript: Transcript): Promise<DecisionSummary> {
     if (opts.admitVoiceTurn === undefined) {
       log("reachy: an addressed transcript has no voice admission in this core; not admitted");
       return { kind: "none" };
     }
+    // Synchronous, before any await: a transcript over the bounds is dropped
+    // with a fixed-code log line and no audit.
+    const reserved = voiceBounds.reserve();
+    if (typeof reserved === "string") {
+      lastTranscript = null;
+      log(`reachy: dropped an addressed transcript (${reserved}); not admitted`);
+      return { kind: "drop" };
+    }
+    const reservation: VoiceReservation = reserved;
     const utteranceId = `utt_${uuid()}`;
     const correlationId = `corr_${uuid()}`;
     voiceUtterances.set(correlationId, { addressed: true });
@@ -553,11 +574,8 @@ export function wireReachyCapability(opts: WireOptions): WiredReachy {
     // mute or a reconnect while it waited means the transcript belongs to a
     // link that is gone.
     const epoch = link.epoch;
-    // Set when beforeStart refuses the turn because the link is
-    // effectively muted at the starting line (bob's mute, the sidecar-reported
-    // mute, or no ready link). That one refusal is a drop: nothing reached the
-    // room and there is no action to judge.
-    let droppedAtStart = false;
+    // The code beforeStart refused the turn with, if it refused it.
+    let startRefusal: VoiceCode | undefined;
     try {
       await opts.admitVoiceTurn(
         { kind: "voice", speakerVerified: false, utteranceId, correlationId },
@@ -565,31 +583,33 @@ export function wireReachyCapability(opts: WireOptions): WiredReachy {
         {
           beforeStart: () => {
             // Mute first, so a queued mute or a queued disconnect with no
-            // reconnect is a drop; a link that came back ready and unmuted in
-            // a NEW epoch is refused as stale.
-            if (effectiveMuted()) {
-              droppedAtStart = true;
-              return "muted: bob mute, sidecar-reported mute, or no ready link when the voice turn was due";
-            }
-            if (link.epoch !== epoch)
-              return "stale: the sidecar link changed while the voice turn waited";
-            return null;
+            // reconnect is a drop; then the pending TTL; a link that came back
+            // ready and unmuted in a NEW epoch is refused as stale.
+            if (effectiveMuted()) startRefusal = "VOICE_MUTED";
+            else startRefusal = reservation.start() ?? undefined;
+            if (startRefusal === undefined && link.epoch !== epoch)
+              startRefusal = "VOICE_LINK_STALE";
+            return startRefusal ?? null;
           },
         },
       );
       return { kind: "admitted", action: "voice" };
-    } catch (err) {
-      const detail = err instanceof Error ? err.message : String(err);
-      log(`reachy: voice turn admission failed: ${detail}`);
-      // The starting-line mute refusal above is a drop. Another failure returns
-      // a refusal and attempts a `reachy.refused` audit (the refusal is returned
+    } catch {
+      // The starting-line mute refusal is a drop. Another failure returns a
+      // refusal and attempts a `reachy.refused` audit (the refusal is returned
       // when that audit fails), also when the link muted or disconnected before
-      // this catch runs: a stale epoch, a voice session that failed to start, or
-      // a turn that started (and may have attempted a `say`) and then failed.
-      if (droppedAtStart) return { kind: "drop" };
-      return await refuse("voice", `admission failed: ${detail}`);
+      // this catch runs: an expired or stale turn, a voice session that failed
+      // to start, or a turn that started (and may have attempted a `say`) and
+      // then failed. The error's text is neither logged nor persisted.
+      const code: VoiceCode = startRefusal ?? "VOICE_ADMISSION_FAILED";
+      log(`reachy: voice turn not admitted (${code})`);
+      if (code === "VOICE_MUTED") return { kind: "drop" };
+      return await refuse("voice", code);
     } finally {
+      // Capacity comes back; the rate slot does not.
+      reservation.settle();
       voiceUtterances.delete(correlationId);
+      lastTranscript = null;
     }
   }
 
@@ -670,7 +690,7 @@ export function wireReachyCapability(opts: WireOptions): WiredReachy {
       // room transcript eligible for a memory write, even when it matches the
       // enrolment map: the memory path below stays unreachable under `voice`.
       if (state.profile === "voice") {
-        const echoReason = echo.check(decoded.transcript.text, state.nowMs());
+        const echoReason = echo.check(decoded.transcript.text, monotonic());
         if (echoReason !== null) {
           log(`reachy: dropped a transcript (echo guard: ${echoReason}); not admitted`);
           return { kind: "none" };
@@ -913,4 +933,17 @@ export function wireReachyCapability(opts: WireOptions): WiredReachy {
     speak: (text: string) => admitAndRun("say", { text }, 1, [], toolCaller()),
     tools,
   };
+}
+
+/** Hand one socket line to the capability detached (lines are handled as they
+ *  arrive), but never unobserved: a rejected handler is logged with a fixed
+ *  code, never its error text (bob#479), and the run continues. */
+export function handleLineDetached(
+  wired: Pick<WiredReachy, "handleLine">,
+  line: unknown,
+  log: (msg: string) => void,
+): void {
+  void wired.handleLine(line).catch(() => {
+    log("reachy: line handler failed (LINE_HANDLER_FAILED)");
+  });
 }
