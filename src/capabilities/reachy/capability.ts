@@ -195,8 +195,8 @@ export function wireReachyCapability(opts: WireOptions): WiredReachy {
   // never by speech, and cleared whenever the link or the mute changes and when
   // a voice admission settles.
   let lastTranscript: Transcript | null = null;
-  // bob#479: one monotonic clock for durations (the echo window, the voice
-  // admission bounds), apart from the audit timestamps (`state.nowMs`).
+  // bob#479: the echo window and the voice admission bounds read one monotonic
+  // clock, apart from the audit timestamps (`state.nowMs`).
   const monotonic = opts.monotonicMs ?? monotonicMs;
   const voiceBounds = new VoiceAdmissionBounds(monotonic);
   // bob#356 V2a: the echo guard, and the addressed assertions this capability
@@ -551,7 +551,7 @@ export function wireReachyCapability(opts: WireOptions): WiredReachy {
    *  The capability keeps this turn's addressed assertion while the admission
    *  runs and deletes it after; a call uses it by this turn's correlation id.
    *  bob#479: the admission bounds (voice-bounds.ts) reserve before the first
-   *  await, and every outcome is logged or refused with a fixed code. */
+   *  await; the drops and refusals below carry fixed codes. */
   async function admitVoiceTranscript(transcript: Transcript): Promise<DecisionSummary> {
     if (opts.admitVoiceTurn === undefined) {
       log("reachy: an addressed transcript has no voice admission in this core; not admitted");

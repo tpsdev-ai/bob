@@ -9,16 +9,16 @@
 //   * Rate: at most one reservation per VOICE_ADMISSION_INTERVAL_MS. The slot
 //     is taken at reservation and never refunded: not when the admission
 //     settles, not when it is refused or fails.
-//   * Capacity: at most one active and one pending reservation. A reservation
-//     is pending until its turn is due to start (`start()`), active after
-//     that, and gives its capacity back when the admission settles
+//   * Capacity: a reservation is refused while another is pending or two are
+//     in flight. A reservation is pending until `start()` passes it, active
+//     after that, and gives its capacity back when the admission settles
 //     (`settle()`).
-//   * TTL: a reservation still pending VOICE_PENDING_TTL_MS after it was taken
-//     does not start.
+//   * TTL: a reservation pending for more than VOICE_PENDING_TTL_MS does not
+//     start.
 //
 // The bounds belong to the capability instance, not to the sidecar link: a
 // reconnect neither resets the rate slot nor frees capacity. Durations come
-// from bob's own monotonic clock, never the wall clock or a sidecar `ts`.
+// from the clock the capability passes in (`monotonicMs` by default).
 
 export const VOICE_ADMISSION_INTERVAL_MS = 60_000;
 export const VOICE_PENDING_TTL_MS = 5_000;
@@ -43,9 +43,9 @@ export const VOICE_CODES = [
 export type VoiceCode = (typeof VOICE_CODES)[number];
 
 export interface VoiceReservation {
-  /** The turn is due to start. Returns VOICE_PENDING_EXPIRED when the
-   *  reservation waited longer than the TTL (it stays pending), else marks it
-   *  active and returns null. */
+  /** The turn is due to start. Returns VOICE_PENDING_EXPIRED, leaving the
+   *  reservation as it was, when it waited longer than the TTL or has settled;
+   *  otherwise marks it active and returns null. */
   start(): "VOICE_PENDING_EXPIRED" | null;
   /** The admission settled: its capacity comes back. Idempotent. */
   settle(): void;

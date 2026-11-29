@@ -119,7 +119,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
     roomSpeechOrigins: config.roomSpeechOrigins,
     // Audit timestamps (and the body's acknowledge interval) only: the echo
     // window and the voice admission bounds read bob's monotonic clock
-    // (voice-bounds.ts `monotonicMs`), and no gate reads a sidecar `ts`.
+    // (voice-bounds.ts `monotonicMs`), and no gate parses a sidecar `ts`.
     nowMs: () => Date.now(),
     lastAcknowledgeAtMs: undefined as number | undefined,
   };

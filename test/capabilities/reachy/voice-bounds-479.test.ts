@@ -5,8 +5,7 @@
 // the voice session's start, it goes through the REAL turn admission
 // (createTurnAdmission) with fake sessions. Bound cases drive the capability's
 // monotonic clock seam; the echo clock cases keep the production clocks
-// (the default monotonic clock, `state.nowMs` on Date.now) and move the wall
-// clock.
+// (the default monotonic clock, `state.nowMs` on Date.now).
 import { describe, expect, it, spyOn } from "bun:test";
 import {
   handleLineDetached,
