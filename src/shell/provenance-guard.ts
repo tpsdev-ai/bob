@@ -22,6 +22,7 @@
 
 import { lazyStream } from "@earendil-works/pi-ai";
 import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
+import { lanModelPinProblem } from "./google-broker/policy.js";
 import type { ProviderAuth } from "./provider-registry.js";
 
 export const PRIVATE_REASONS = [
@@ -121,7 +122,8 @@ export interface ProvenanceRow {
 
 export interface ProvenanceBinding {
   readonly rows: readonly ProvenanceRow[];
-  /** Host-ratified private address literals, compared exactly (no CIDR, no prefix). */
+  /** Host-ratified private address literals, compared exactly (no CIDR, no prefix); an
+   *  entry that is not a canonical private address literal permits nothing. */
   readonly ratified: readonly string[];
   /** The process environment the proxy check reads (test seam; default process.env). */
   readonly env?: () => Readonly<Record<string, string | undefined>>;
@@ -167,7 +169,10 @@ export function privateModelRefusal(
     return `the endpoint bound for "${row.runtime}" does not write its host in canonical form`;
   }
   const host = url.hostname;
-  const located = host === "127.0.0.1" || host === "[::1]" || binding.ratified.includes(host);
+  const located =
+    host === "127.0.0.1" ||
+    host === "[::1]" ||
+    binding.ratified.some((pin) => pin === host && lanModelPinProblem(pin) === undefined);
   if (!located) {
     return `the endpoint bound for "${row.runtime}" is not loopback or a host-ratified address`;
   }

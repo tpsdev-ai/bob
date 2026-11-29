@@ -10,7 +10,7 @@
 // broker: a filtered message's content is never kept behind a handle.
 
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -1592,6 +1592,69 @@ describe("bob#478 broker — review round 6", () => {
       code: "OPERATION_NOT_GRANTED",
     });
     expect(t.held.size).toBe(0);
+  });
+
+  it("an older read held in transport publishes nothing after a newer read found the message filtered, through the same or another handle", async () => {
+    for (const through of ["same", "another"] as const) {
+      for (const g of opened.splice(0)) closeGoogleGrant(g);
+      rmSync(hostRoot, { recursive: true, force: true });
+      hostRoot = mkdtempSync(join(tmpdir(), "bob-478-broker-"));
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      let gets = 0;
+      const t = setup({
+        reply: async (req) => {
+          if (req.url.pathname.endsWith("/messages"))
+            return { json: { messages: [{ id: "providerMsg0001" }] } };
+          gets += 1;
+          if (gets === 1) {
+            await gate;
+            return { json: gmailMessage("providerMsg0001", ["INBOX"], { body: "stale-body" }) };
+          }
+          return {
+            json: gmailMessage("providerMsg0001", ["INBOX", "TRASH"], { body: "stale-body" }),
+          };
+        },
+      });
+      const a = await admittedDispatch(t.admission, t.grant, inbox());
+      const b = await admittedDispatch(t.admission, t.grant, inbox());
+      if (a.status !== "ok" || b.status !== "ok") throw new Error("a list failed");
+      const older = a.handles[0] as string;
+      const newer = through === "same" ? older : (b.handles[0] as string);
+      const pending = admittedDispatch(t.admission, t.grant, getOp(older));
+      await until(pending, () => gets === 1, "the older read's transport call");
+      expect(await admittedDispatch(t.admission, t.grant, getOp(newer))).toMatchObject({
+        status: "ok",
+        counts: { filtered: 1 },
+      });
+      release();
+      expect((await pending).status, through).toBe("ok");
+      expect(t.held.has(older), through).toBe(false);
+      expect(t.held.has(newer), through).toBe(false);
+    }
+  });
+
+  it("a grant whose journal holds a receipt the broker never writes refuses to open, and nothing is replayed", async () => {
+    writeGooglePolicy(hostRoot, basePolicy());
+    const dir = join(hostRoot, "google", AGENT, "journal");
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    writeFileSync(
+      join(dir, "state.json"),
+      JSON.stringify({
+        version: 1,
+        epoch: 1,
+        daily: { day: "", requests: 0, items: 0, decodedBytes: 0 },
+        pending: [{ kind: "result", receiptId: "r1", operation: "messages.list" }],
+        refusals: [],
+      }),
+    );
+    const receipts = memoryReceipts();
+    expect(() =>
+      openGoogleGrant({ hostRoot, agent: AGENT, services: {}, receipts: receipts.store, now }),
+    ).toThrow(/malformed; refusing/);
+    expect(receipts.written).toEqual([]);
   });
 
   it("a cursor minted for one calendar does not continue on a remapped alias", async () => {

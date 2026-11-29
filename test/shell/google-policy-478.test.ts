@@ -207,7 +207,14 @@ describe("bob#478 journal", () => {
     expect(first.reserveRequest("2026-11-28", daily)).toBe(true);
     expect(first.addUsage("2026-11-28", 4, 50, daily)).toBe(true);
     first.bumpEpoch();
-    first.addPending({ kind: "result", receiptId: "r1", operation: "messages.list" });
+    first.addPending({
+      kind: "result",
+      receiptId: "r1",
+      operation: "messages.list",
+      status: "ok",
+      counts: { items: 1, filtered: 0, requests: 1 },
+      handles: ["h1"],
+    });
     first.close();
     const second = GrantJournal.open(dir);
     expect(second.daily("2026-11-28")).toEqual({
@@ -253,7 +260,14 @@ describe("bob#478 journal", () => {
     });
     failNext = true;
     expect(() =>
-      journal.addPending({ kind: "result", receiptId: "r1", operation: "messages.list" }),
+      journal.addPending({
+        kind: "result",
+        receiptId: "r1",
+        operation: "messages.list",
+        status: "ok",
+        counts: { items: 1, filtered: 0, requests: 1 },
+        handles: ["h1"],
+      }),
     ).toThrow(/after the rename/);
     expect(() =>
       journal.reserveRequest("2026-11-01", { requests: 10, items: 10, decodedBytes: 10 }),
@@ -267,7 +281,14 @@ describe("bob#478 journal", () => {
   it("a journal whose pending or refusal entries are not receipts refuses to open", () => {
     const dir = join(hostRoot, "journal");
     mkdirSync(dir, { recursive: true, mode: 0o700 });
-    const result = { kind: "result", receiptId: "r1", operation: "messages.list" };
+    const result = {
+      kind: "result",
+      receiptId: "r1",
+      operation: "messages.list",
+      status: "ok",
+      counts: { items: 1, filtered: 0, requests: 1 },
+      handles: ["h1"],
+    };
     const refusal = {
       kind: "refusal",
       receiptId: "r2",
@@ -286,6 +307,18 @@ describe("bob#478 journal", () => {
       { pending: [], refusals: [{ ...refusal, status: 7 }] },
       // A content field no receipt carries.
       { pending: [{ ...result, q: "from:sender-a@example.net" }], refusals: [] },
+      // A result missing each field the broker writes.
+      ...(["status", "counts", "handles", "operation"] as const).map((field) => {
+        const { [field]: _dropped, ...rest } = result;
+        return { pending: [rest], refusals: [] };
+      }),
+      // A result whose status or operation is not one the broker writes.
+      { pending: [{ ...result, status: "denied" }], refusals: [] },
+      { pending: [{ ...result, operation: "drafts.create" }], refusals: [] },
+      // A refusal carrying result fields, or a status outside its closed set.
+      { pending: [], refusals: [{ ...refusal, counts: result.counts }] },
+      { pending: [], refusals: [{ ...refusal, handles: [] }] },
+      { pending: [], refusals: [{ ...refusal, status: "SOMETHING_ELSE" }] },
     ]) {
       writeFileSync(
         join(dir, "state.json"),
@@ -298,6 +331,18 @@ describe("bob#478 journal", () => {
       );
       expect(() => GrantJournal.open(dir)).toThrow(/malformed; refusing/);
     }
+    // The receipts the broker writes open.
+    writeFileSync(
+      join(dir, "state.json"),
+      JSON.stringify({
+        version: 1,
+        epoch: 1,
+        daily: { day: "", requests: 0, items: 0, decodedBytes: 0 },
+        pending: [result],
+        refusals: [refusal],
+      }),
+    );
+    GrantJournal.open(dir).close();
   });
 
   it("has a single writer: a second open refuses until the first closes", () => {

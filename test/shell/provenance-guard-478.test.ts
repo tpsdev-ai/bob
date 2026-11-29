@@ -230,6 +230,16 @@ describe("bob#478 provenance — the strict auth×location matrix", () => {
     });
   });
 
+  it("a hostname in a direct binding's ratified set permits nothing", async () => {
+    const r = row({ kind: "none" }, "http://localhost:11434/v1");
+    expect(
+      await verbsOn({ rows: [r], ratified: ["localhost"], env: () => ({}) }, model(r)),
+    ).toEqual({
+      outcome: "refused",
+      transport: 0,
+    });
+  });
+
   it("a near miss of the ratified set refuses (exact literals, no prefix or CIDR)", async () => {
     for (const host of ["192.168.1.2", "192.168.1.200", "192.168.1.20.example", "192.168.1.21"]) {
       const r = row({ kind: "none" }, `http://${host}:8000/v1`);

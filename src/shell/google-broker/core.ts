@@ -20,7 +20,7 @@ import {
   type ProviderRequest,
   serviceFor,
 } from "./dispatch.js";
-import { type BrokerReceipt, GrantJournal } from "./journal.js";
+import { type BrokerReceipt, GrantJournal, type RefusalStatus } from "./journal.js";
 import {
   type BrokerOperation,
   type ClassifiedOperation,
@@ -85,6 +85,14 @@ export type BrokerDenial =
   | "MALFORMED_RESPONSE"
   | "UPSTREAM_FAILED"
   | "DECODE_REFUSED";
+
+// The journal accepts exactly these codes as refusal statuses (a type error otherwise).
+const DENIALS_MATCH: [BrokerDenial] extends [RefusalStatus]
+  ? [RefusalStatus] extends [BrokerDenial]
+    ? true
+    : never
+  : never = true;
+void DENIALS_MATCH;
 
 export interface BrokerCounts {
   readonly items: number;
@@ -769,6 +777,10 @@ async function dispatchAdmitted(
   }
 
   const receiptId = newId("r");
+  // Observation order is the order reads begin, so a read whose transport
+  // returns late is still the older observation.
+  const observation = ++state.observations;
+  const newer = (seen: number | undefined) => seen === undefined || seen < observation;
   let intentWritten = false;
   let outcome: DispatchOutcome | undefined;
   let resolved: Extract<Resolution, { ok: true }> | undefined;
@@ -844,11 +856,12 @@ async function dispatchAdmitted(
     return denied("GRANT_STALE");
   const processed = processResult(state, policy, op, outcome.json, token, limits, usage, maxItems);
   if (!processed.ok) return denied(processed.code);
-  // This is now the latest observation of every handle it touches.
-  const observation = ++state.observations;
-  for (const [handle] of processed.minted) state.observed.set(handle, observation);
+  // Record this observation on each handle it touches, unless a read that began later already did.
+  for (const [handle] of processed.minted) {
+    if (newer(state.observed.get(handle))) state.observed.set(handle, observation);
+  }
   if (op.name === "messages.get" || op.name === "threads.get" || op.name === "events.get") {
-    state.observed.set(op.handle, observation);
+    if (newer(state.observed.get(op.handle))) state.observed.set(op.handle, observation);
   }
   // A message or thread read that finds a message filtered keeps no earlier
   // held content for that handle, whether or not this read's receipt is then written.
@@ -857,7 +870,7 @@ async function dispatchAdmitted(
   }
   // And every other held copy of a message this read found filtered, whichever handle holds it.
   for (const id of processed.filteredIds ?? []) {
-    state.filteredAt.set(id, observation);
+    if (newer(state.filteredAt.get(id))) state.filteredAt.set(id, observation);
     for (const [held, ids] of state.heldIds) if (ids.includes(id)) state.held.delete(held);
   }
   if (usage.items + processed.items > limits.items) return denied("BUDGET_EXHAUSTED");

@@ -359,7 +359,7 @@ export function readGooglePolicy(hostRoot: string, agent: string): GooglePolicy 
   return deepFreeze(policy);
 }
 
-/** Write a policy by fsync-and-rename into a 0700 directory, as a 0600 file. */
+/** Write a policy by fsync-and-rename, into directories ensurePrivateDir accepts. */
 export function writeGooglePolicy(hostRoot: string, policy: GooglePolicy): string {
   const problem = googlePolicyProblem(policy);
   if (problem !== undefined) {

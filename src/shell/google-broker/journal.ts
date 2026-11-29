@@ -3,7 +3,8 @@
 // It holds what must survive a restart: the grant epoch, the durable daily
 // counters, result receipts awaiting reconciliation and refusal receipts queued
 // while the receipt store was down. One process holds `writer.lock` (created
-// exclusively); every change is written by fsync-and-rename before it is used.
+// exclusively); each state change is written to `state.json` by fsync-and-rename
+// before it is used.
 
 import {
   closeSync,
@@ -14,7 +15,8 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
-import type { DailyLimits } from "./policy.js";
+import { PROBE_OPERATIONS } from "./operations.js";
+import { type DailyLimits, READ_OPERATIONS } from "./policy.js";
 import { ensurePrivateDir, GoogleStoreError, writeFileDurable } from "./store.js";
 
 /** A content-free receipt: operation, counts and broker handles only. */
@@ -76,26 +78,71 @@ function isState(value: unknown): value is JournalState {
   );
 }
 
-const RECEIPT_KEYS = ["kind", "receiptId", "operation", "status", "counts", "handles"];
+/** Every status a refusal receipt carries: the broker's denial codes (core.ts BrokerDenial). */
+export const REFUSAL_STATUSES = Object.freeze([
+  "WRITE_ENDPOINT",
+  "UNKNOWN_OPERATION",
+  "INVALID_PARAMETER",
+  "RESERVED_LABEL",
+  "INBOX_REQUIRED",
+  "QUERY_REFUSED",
+  "NO_GRANT",
+  "ORIGIN_NOT_ADMITTED",
+  "NO_LIVE_ADMISSION",
+  "WRONG_PRINCIPAL",
+  "WRONG_CHANNEL",
+  "POLICY_INVALID",
+  "GRANT_STALE",
+  "GRANT_EXPIRED",
+  "OPERATION_NOT_GRANTED",
+  "PROBE_NOT_ADMITTED",
+  "SERVICE_MISSING",
+  "UNKNOWN_HANDLE",
+  "UNKNOWN_LABEL",
+  "UNKNOWN_CALENDAR",
+  "CALENDAR_REFUSED",
+  "HOSTILE_CURSOR",
+  "BUDGET_EXHAUSTED",
+  "DAILY_LIMIT",
+  "RECEIPT_UNAVAILABLE",
+  "RECONCILIATION_PENDING",
+  "INVALID_REQUEST",
+  "SERVICE_UNAVAILABLE",
+  "REDIRECT_REFUSED",
+  "RESPONSE_TOO_LARGE",
+  "MALFORMED_RESPONSE",
+  "UPSTREAM_FAILED",
+  "DECODE_REFUSED",
+] as const);
+export type RefusalStatus = (typeof REFUSAL_STATUSES)[number];
 
-// The exact BrokerReceipt schema, with the kind its queue holds; any other field refuses.
+const RESULT_KEYS = "counts,handles,kind,operation,receiptId,status";
+const REFUSAL_KEYS = "kind,operation,receiptId,status";
+const REFUSAL_OPERATIONS: readonly unknown[] = [...READ_OPERATIONS, ...PROBE_OPERATIONS, "unknown"];
+
+// A queue entry must be the receipt the broker writes to that queue, field for field.
 function isReceipt(value: unknown, kind: "result" | "refusal"): boolean {
   if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
   const r = value as Record<string, unknown>;
-  if (Object.keys(r).some((key) => !RECEIPT_KEYS.includes(key))) return false;
-  if (r.kind !== kind || typeof r.receiptId !== "string" || typeof r.operation !== "string")
-    return false;
-  if (r.status !== undefined && typeof r.status !== "string") return false;
-  if (
-    r.handles !== undefined &&
-    !(Array.isArray(r.handles) && r.handles.every((h) => typeof h === "string"))
-  )
-    return false;
-  if (r.counts === undefined) return true;
+  if (r.kind !== kind || typeof r.receiptId !== "string" || r.receiptId === "") return false;
+  const keys = Object.keys(r).sort().join();
+  if (kind === "refusal") {
+    return (
+      keys === REFUSAL_KEYS &&
+      REFUSAL_OPERATIONS.includes(r.operation) &&
+      (REFUSAL_STATUSES as readonly unknown[]).includes(r.status)
+    );
+  }
   const c = r.counts as Record<string, unknown> | null;
   return (
+    keys === RESULT_KEYS &&
+    (READ_OPERATIONS as readonly unknown[]).includes(r.operation) &&
+    r.status === "ok" &&
+    Array.isArray(r.handles) &&
+    r.handles.every((h) => typeof h === "string") &&
     c !== null &&
     typeof c === "object" &&
+    !Array.isArray(c) &&
     Object.keys(c).sort().join() === "filtered,items,requests" &&
     Object.values(c).every(isCount)
   );
