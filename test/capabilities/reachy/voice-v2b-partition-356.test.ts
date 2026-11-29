@@ -269,7 +269,7 @@ describe("bob#356 V2b — Partition: an ears failure refuses capture, never the 
     expect(await c.say()).toBe("say: Standup in five minutes.");
   });
 
-  it("a `version` mismatch still refuses the link, whatever the ears say", async () => {
+  it("a `version` mismatch still refuses the link", async () => {
     const c = core({ capture: true });
     expect(await c.handshake({ ...CAPTURE_ON, version: "other-sidecar" })).toMatchObject({
       kind: "refused",
