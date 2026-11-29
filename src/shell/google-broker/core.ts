@@ -143,6 +143,8 @@ interface CursorRecord {
   readonly usage: TaskUsage;
   readonly pageToken: string;
   readonly calendarId?: string;
+  // A Gmail list's resolved label IDs (labelKey), compared on each continuation.
+  readonly labelKey?: string;
   consumed: boolean;
 }
 
@@ -350,8 +352,19 @@ function paramsKey(op: ClassifiedOperation): string {
 }
 
 type Resolution =
-  | { ok: true; request: ProviderRequest; pages: number; calendarId?: string }
+  | { ok: true; request: ProviderRequest; pages: number; calendarId?: string; labelKey?: string }
   | { ok: false; code: BrokerDenial };
+
+/** A Gmail list's label aliases resolved under `policy`, as one normalized key. */
+function labelKey(policy: GooglePolicy, aliases: readonly string[]): string | undefined {
+  const ids: string[] = [];
+  for (const alias of aliases) {
+    const id = labelIdForAlias(policy, alias);
+    if (id === undefined) return undefined;
+    ids.push(id);
+  }
+  return JSON.stringify(ids.sort());
+}
 
 // Map aliases and handles to the provider IDs the grant stores, from the fresh policy.
 function resolve(
@@ -384,7 +397,12 @@ function resolve(
       query.push(["includeSpamTrash", "false"]);
       if (cursor !== undefined) query.push(["pageToken", cursor.pageToken]);
       const path = `/gmail/v1/users/me/${op.name === "messages.list" ? "messages" : "threads"}`;
-      return { ok: true, request: { name: op.name, path, query }, pages: 1 };
+      return {
+        ok: true,
+        request: { name: op.name, path, query },
+        pages: 1,
+        labelKey: labelKey(policy, op.params.labelIds),
+      };
     }
     case "messages.get":
     case "threads.get": {
@@ -827,7 +845,10 @@ async function dispatchAdmitted(
     const nowLimits = effectiveTaskLimits(now.policy);
     const resolution = resolve(state, now.policy, op, token, nowLimits, usage, cursor);
     if (!resolution.ok) return resolution;
-    if (cursor !== undefined && cursor.calendarId !== resolution.calendarId)
+    if (
+      cursor !== undefined &&
+      (cursor.calendarId !== resolution.calendarId || cursor.labelKey !== resolution.labelKey)
+    )
       return { ok: false, code: "HOSTILE_CURSOR" };
     if (attempt === 1 && usage.pages + resolution.pages > nowLimits.pages)
       return { ok: false, code: "BUDGET_EXHAUSTED" };
@@ -969,6 +990,12 @@ async function dispatchAdmitted(
     )
       return denied("GRANT_STALE");
   }
+  // A Gmail list publishes only under the label IDs it was dispatched with.
+  if (
+    (op.name === "messages.list" || op.name === "threads.list") &&
+    labelKey(final.policy, op.params.labelIds) !== resolved.labelKey
+  )
+    return denied("GRANT_STALE");
   // And the final policy's limits: a read past a narrowed task or daily limit,
   // item size, query length or event window publishes nothing.
   const finalLimits = effectiveTaskLimits(final.policy);
@@ -1025,6 +1052,7 @@ async function dispatchAdmitted(
       usage,
       pageToken: processed.nextPageToken,
       ...(resolved.calendarId !== undefined ? { calendarId: resolved.calendarId } : {}),
+      ...(resolved.labelKey !== undefined ? { labelKey: resolved.labelKey } : {}),
       consumed: false,
     });
   }

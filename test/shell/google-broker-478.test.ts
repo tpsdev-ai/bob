@@ -1845,6 +1845,51 @@ describe("bob#478 broker — review round 6", () => {
     }
   });
 
+  it("a Gmail cursor does not continue after its label alias is remapped at the same revision", async () => {
+    const t = setup({
+      reply: () => ({ json: { messages: [{ id: "providerMsg0001" }], nextPageToken: "page-2" } }),
+    });
+    const read = (extra: Record<string, unknown> = {}) =>
+      inbox({ labelIds: ["INBOX", "label1"], maxResults: 1, ...extra });
+    const first = await admittedDispatch(t.admission, t.grant, read());
+    if (first.status !== "ok" || first.cursor === undefined) throw new Error("no cursor");
+    writeGooglePolicy(hostRoot, basePolicy({ labels: [{ id: "Label_9999", name: "Receipts" }] }));
+    expect(await admittedDispatch(t.admission, t.grant, read({ cursor: first.cursor }))).toEqual({
+      status: "denied",
+      code: "HOSTILE_CURSOR",
+    });
+    expect(t.google.seen.length).toBe(1);
+  });
+
+  it("a Gmail list whose label is removed or remapped at the same revision during transport publishes nothing", async () => {
+    let next: GooglePolicy | undefined;
+    const t = setup({
+      reply: () => {
+        if (next !== undefined) writeGooglePolicy(hostRoot, next);
+        return { json: { messages: [{ id: "providerMsg0001" }], nextPageToken: "page-2" } };
+      },
+    });
+    // Each read is its own task, so the reads do not share a page budget.
+    const read = (op: BrokerOperation) =>
+      admittedDispatch(admissionDouble(dmOrigin()).admission, t.grant, op);
+    const labelled = inbox({ labelIds: ["INBOX", "label1"] });
+    for (const labels of [[], [{ id: "Label_9999", name: "Receipts" }]]) {
+      writeGooglePolicy(hostRoot, basePolicy());
+      next = basePolicy({ labels });
+      expect(await read(labelled), JSON.stringify(labels)).toEqual({
+        status: "denied",
+        code: "GRANT_STALE",
+      });
+    }
+    // INBOX alone still reads when the user label changes, and so does an unchanged binding.
+    writeGooglePolicy(hostRoot, basePolicy());
+    next = basePolicy({ labels: [] });
+    expect(await read(inbox())).toMatchObject({ status: "ok" });
+    writeGooglePolicy(hostRoot, basePolicy());
+    next = undefined;
+    expect(await read(labelled)).toMatchObject({ status: "ok" });
+  });
+
   it("a cursor minted for one calendar does not continue on a remapped alias", async () => {
     const t = setup({
       reply: () => ({ json: { items: [{ id: "providerEvent0001" }], nextPageToken: "p1" } }),
