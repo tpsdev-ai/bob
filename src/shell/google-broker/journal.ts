@@ -221,12 +221,12 @@ export class GrantJournal {
   }
 
   static #load(path: string, noFollow: number): JournalState {
-    // One open, not following a symlink: only an absent entry is fresh state; a
-    // symlink (dangling or not) or any other non-regular file refuses. The check
-    // and the read use that one descriptor. Where the platform has no
-    // O_NOFOLLOW the flag is 0 (as in confined-read.ts): a symlink to a regular
-    // file is then followed, and an ENOENT open still refuses when an entry
-    // (a dangling symlink) exists.
+    // One open; the check and the read use that one descriptor. Only an absent
+    // entry is fresh state. Where the platform has O_NOFOLLOW, every symlink and
+    // any other non-regular file refuses. Without it the flag is 0 (as in
+    // confined-read.ts): a symlink to a regular file is followed, a dangling
+    // symlink still refuses (an ENOENT open with an existing entry), and any
+    // other non-regular file refuses.
     const notRegular = `bob: the Google journal state at ${path} is not a regular file; refusing`;
     const unreadable = `bob: the Google journal state at ${path} is unreadable; refusing`;
     let fd: number;
