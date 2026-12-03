@@ -225,6 +225,41 @@ describe("bob#485 reconciliation", () => {
     expect(both).toEqual([{ remaining: 0 }, { remaining: 0 }]);
     expect(receipts.written.filter((r) => r.kind === "result").length).toBe(1);
   });
+
+  it("a grant closed while reconciliation writes the first of two pending receipts writes no further one", async () => {
+    writeGooglePolicy(hostRoot, basePolicy());
+    const ids = [`r${"A".repeat(22)}`, `r${"B".repeat(22)}`];
+    const journal = GrantJournal.open(journalDir());
+    for (const receiptId of ids) {
+      journal.addPending({
+        kind: "result",
+        receiptId,
+        operation: "messages.list",
+        status: "ok",
+        counts: { items: 1, filtered: 0, requests: 1 },
+        handles: [`h${"C".repeat(22)}`],
+      });
+    }
+    journal.close();
+    let release: (() => void) | undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let waiting = false;
+    const receipts = memoryReceipts(undefined, async (r) => {
+      if (r.receiptId === ids[0]) {
+        waiting = true;
+        await gate;
+      }
+    });
+    const t = open({ receipts });
+    const reconciling = reconcileReceipts(t.grant);
+    await until(reconciling, () => waiting, "the first pending receipt's write");
+    closeGoogleGrant(t.grant);
+    release?.();
+    expect(await reconciling).toEqual({ remaining: 1 });
+    expect(receipts.written.map((r) => r.receiptId)).toEqual([ids[0]]);
+  });
 });
 
 describe("bob#485 daily limits per UTC date", () => {
@@ -268,6 +303,22 @@ describe("bob#485 daily limits per UTC date", () => {
 });
 
 describe("bob#485 lock release", () => {
+  it("a journal whose lock release fails refuses writes and still holds the lock", () => {
+    const dir = join(hostRoot, "journal");
+    const journal = GrantJournal.open(dir);
+    const lock = join(dir, "writer.lock");
+    const owner = readFileSync(lock, "utf8");
+    // A directory in the lock file's place fails its release.
+    rmSync(lock);
+    mkdirSync(lock);
+    expect(() => journal.close()).toThrow();
+    expect(() => journal.bumpEpoch()).toThrow(/the Google journal is closed/);
+    expect(() => GrantJournal.open(dir)).toThrow(/another writer holds the Google journal/);
+    rmSync(lock, { recursive: true });
+    writeFileSync(lock, owner, { mode: 0o600 });
+    journal.close();
+  });
+
   it("a lock release that fails is retried by closing the grant again; the grant takes no read in between", async () => {
     const t = setup();
     const lock = join(journalDir(), "writer.lock");
