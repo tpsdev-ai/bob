@@ -59,7 +59,23 @@ export const MAX_QUEUED_REFUSALS = 256;
 /** The most UTC dates whose daily counts the journal keeps. */
 export const MAX_DAILY_DATES = 31;
 
-const UTC_DATE = /^\d{4}-\d{2}-\d{2}$/;
+const UTC_DATE = /^(\d{4})-(\d{2})-(\d{2})$/;
+const DAYS_IN_MONTH = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+
+/**
+ * The one date check: a calendar date written "YYYY-MM-DD". 2028-02-29 is one;
+ * 2026-02-29, 2026-02-30 and 2026-99-99 are not.
+ */
+function isUtcDate(value: string): boolean {
+  const m = UTC_DATE.exec(value);
+  if (m === null) return false;
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  const day = Number(m[3]);
+  if (month < 1 || month > 12 || day < 1) return false;
+  const leap = (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
+  return day <= (month === 2 && leap ? 29 : (DAYS_IN_MONTH[month - 1] ?? 0));
+}
 
 function freshState(): JournalState {
   return { version: 2, epoch: 1, daily: {}, dailyFloor: "", pending: [], refusals: [] };
@@ -92,37 +108,57 @@ function isDailyCounts(value: unknown): value is DailyCounts {
   );
 }
 
-function isState(value: unknown): value is JournalState {
-  if (!isPlainObject(value)) return false;
-  const v = value;
+// Why a version 2 state is refused; undefined when it loads.
+function version2Problem(v: Record<string, unknown>): string | undefined {
   const floor = v.dailyFloor;
-  if (typeof floor !== "string" || (floor !== "" && !UTC_DATE.test(floor))) return false;
-  if (!isPlainObject(v.daily)) return false;
+  if (typeof floor !== "string" || (floor !== "" && !isUtcDate(floor))) {
+    return 'its dailyFloor is neither "" nor a calendar date';
+  }
+  if (!isPlainObject(v.daily)) return "its daily counts are not an object";
   const dates = Object.entries(v.daily);
-  return (
-    v.version === 2 &&
-    isCount(v.epoch) &&
-    dates.length <= MAX_DAILY_DATES &&
-    dates.every(([day, counts]) => UTC_DATE.test(day) && day > floor && isDailyCounts(counts)) &&
-    isQueues(v)
-  );
+  if (dates.length > MAX_DAILY_DATES) return `it holds more than ${MAX_DAILY_DATES} dates`;
+  for (const [day, counts] of dates) {
+    if (!isUtcDate(day)) return "a daily counts key is not a calendar date";
+    if (day <= floor) return "a daily counts date is at or before its dailyFloor";
+    if (!isDailyCounts(counts)) return "a date's counts are malformed";
+  }
+  if (!isCount(v.epoch)) return "its epoch is not a count";
+  if (!isQueues(v)) return "its pending or refusal queue is malformed";
+  return undefined;
 }
 
-// Version 1 kept the counts of one date; it loads as that date's entry.
-function migrateVersion1(value: unknown): JournalState | undefined {
-  if (!isPlainObject(value) || value.version !== 1 || !isCount(value.epoch)) return undefined;
-  if (!isPlainObject(value.daily) || !isQueues(value)) return undefined;
-  const { day, ...counts } = value.daily;
-  if (typeof day !== "string" || (day !== "" && !UTC_DATE.test(day))) return undefined;
-  if (!isDailyCounts(counts)) return undefined;
+// Version 1 kept the counts of one date; it loads as that date's entry. Its
+// fresh state is day "" with zero counts, so "" loads as no entry only when
+// every count is zero: counts with no date are refused, never dropped.
+function migrateVersion1(v: Record<string, unknown>): JournalState | string {
+  if (!isCount(v.epoch)) return "its epoch is not a count";
+  if (!isQueues(v)) return "its pending or refusal queue is malformed";
+  if (!isPlainObject(v.daily)) return "its daily counts are not an object";
+  const { day, ...counts } = v.daily;
+  if (!isDailyCounts(counts)) return "its daily counts are malformed";
+  if (day === "") {
+    if (counts.requests !== 0 || counts.items !== 0 || counts.decodedBytes !== 0) {
+      return 'its version 1 counts are not zero but have no date ("")';
+    }
+  } else if (typeof day !== "string" || !isUtcDate(day)) {
+    return "its version 1 day is not a calendar date";
+  }
   return {
     version: 2,
-    epoch: value.epoch,
+    epoch: v.epoch,
     daily: day === "" ? {} : { [day]: counts },
     dailyFloor: "",
-    pending: value.pending as BrokerReceipt[],
-    refusals: value.refusals as BrokerReceipt[],
+    pending: v.pending as BrokerReceipt[],
+    refusals: v.refusals as BrokerReceipt[],
   };
+}
+
+// A parsed state as version 2, or why it is refused.
+function loadState(value: unknown): JournalState | string {
+  if (!isPlainObject(value)) return "it is not an object";
+  if (value.version === 2) return version2Problem(value) ?? (value as unknown as JournalState);
+  if (value.version === 1) return migrateVersion1(value);
+  return "its version is neither 1 nor 2";
 }
 
 /** Every status a refusal receipt carries: the broker's denial codes (core.ts BrokerDenial). */
@@ -206,8 +242,10 @@ export class GrantJournal {
   #state: JournalState;
   #writable = true;
   #lockReleased = false;
-  // Set when a state write failed: what is on disk is then uncertain (the file
-  // may already be replaced), so no further write may proceed from memory.
+  // Set when a state write failed. A failure before the rename leaves the file
+  // as it was; one after it (the directory sync) leaves the file replaced while
+  // memory holds the old state. The error does not say which, so the state on
+  // disk is uncertain: every further write is refused until a reopen reads it.
   #failed = false;
   readonly #writeState: (path: string, data: string) => void;
 
@@ -306,17 +344,18 @@ export class GrantJournal {
     } catch {
       throw new GoogleStoreError(`bob: the Google journal state at ${path} is not JSON; refusing`);
     }
-    if (isState(parsed)) return parsed;
-    const migrated = migrateVersion1(parsed);
-    if (migrated !== undefined) return migrated;
-    throw new GoogleStoreError(`bob: the Google journal state at ${path} is malformed; refusing`);
+    const loaded = loadState(parsed);
+    if (typeof loaded !== "string") return loaded;
+    throw new GoogleStoreError(
+      `bob: the Google journal state at ${path} is malformed; refusing (${loaded})`,
+    );
   }
 
   #commit(next: JournalState): void {
     if (!this.#writable) throw new GoogleStoreError("bob: the Google journal is closed");
     if (this.#failed) {
       throw new GoogleStoreError(
-        "bob: a Google journal write failed; reopen the journal before it takes another write",
+        "bob: a Google journal write failed, so its state on disk is uncertain; close the grant and reopen the journal before it takes another write",
       );
     }
     try {
@@ -330,7 +369,7 @@ export class GrantJournal {
 
   // A date's counts; undefined for a date at or before the floor, whose counts were dropped.
   #counts(day: string): DailyCounts | undefined {
-    if (!UTC_DATE.test(day)) throw new GoogleStoreError(`bob: "${day}" is not a UTC date`);
+    if (!isUtcDate(day)) throw new GoogleStoreError(`bob: "${day}" is not a UTC calendar date`);
     const { daily, dailyFloor } = this.#state;
     if (dailyFloor !== "" && day <= dailyFloor) return undefined;
     return Object.hasOwn(daily, day) ? daily[day] : { requests: 0, items: 0, decodedBytes: 0 };

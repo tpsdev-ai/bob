@@ -2,7 +2,8 @@
 // counts and lock release, through the real journal on disk, and the order of
 // held-content deletions. A directory in
 // place of a journal file makes that file's write (a rename onto it) or its
-// release (an unlink of it) fail.
+// release (an unlink of it) fail. One case fails a write after its rename,
+// through the journal's existing writeState option.
 
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -18,6 +19,7 @@ import {
 } from "../../src/shell/google-broker/core.js";
 import { GrantJournal } from "../../src/shell/google-broker/journal.js";
 import { writeGooglePolicy } from "../../src/shell/google-broker/policy.js";
+import { writeFileDurable } from "../../src/shell/google-broker/store.js";
 import {
   AGENT,
   admissionDouble,
@@ -79,7 +81,12 @@ function setup(
   return open(opts);
 }
 
-/** Wait, bounded, until `reached()` holds while `pending` is still running. */
+/**
+ * Wait, bounded, until `reached()` holds. Each check reads `reached()` before
+ * whether `pending` has settled, so this can return after `pending` settled.
+ * It throws when `pending` settled with `reached()` still false, or after 2000
+ * checks. Each caller's gate keeps `pending` running until the caller opens it.
+ */
 async function until(pending: Promise<unknown>, reached: () => boolean, what: string) {
   let settled = false;
   pending.then(
@@ -170,6 +177,76 @@ describe("bob#485 refusal replay", () => {
     expect(outcome).toEqual({ status: "denied", code: "ORIGIN_NOT_ADMITTED" });
     // The new refusal and the first replayed one; the replay stopped there.
     expect(receipts.written.map((r) => r.kind)).toEqual(["refusal", "refusal"]);
+  });
+
+  it("a refusal clear that fails after its rename leaves the disk state uncertain: the journal refuses every further write until a reopen reads the file", () => {
+    let failAfterRename = false;
+    const journal = GrantJournal.open(journalDir(), {
+      writeState: (path, data) => {
+        writeFileDurable(path, data);
+        if (failAfterRename) throw new Error("simulated failure after the rename");
+      },
+    });
+    const [a, b, c] = ["A", "B", "C"].map((x) => `r${x.repeat(22)}`) as [string, string, string];
+    const refusal = (receiptId: string) =>
+      ({
+        kind: "refusal",
+        receiptId,
+        operation: "messages.list",
+        status: "ORIGIN_NOT_ADMITTED",
+      }) as const;
+    journal.queueRefusal(refusal(a));
+    journal.queueRefusal(refusal(b));
+    failAfterRename = true;
+    expect(() => journal.dropRefusal(a)).toThrow(/after the rename/);
+    failAfterRename = false;
+    // The file holds the cleared queue while memory still holds the old one.
+    const statePath = join(journalDir(), "state.json");
+    const onDisk = readFileSync(statePath, "utf8");
+    const ids = (queue: readonly { receiptId: string }[]) => queue.map((r) => r.receiptId);
+    expect({ disk: ids(JSON.parse(onDisk).refusals), memory: ids(journal.refusals) }).toEqual({
+      disk: [b],
+      memory: [a, b],
+    });
+    const limits = { requests: 10, items: 10, decodedBytes: 10 };
+    const writes: [string, () => unknown][] = [
+      ["dropRefusal", () => journal.dropRefusal(b)],
+      ["queueRefusal", () => journal.queueRefusal(refusal(c))],
+      [
+        "addPending",
+        () =>
+          journal.addPending({
+            kind: "result",
+            receiptId: c,
+            operation: "messages.list",
+            status: "ok",
+            counts: { items: 1, filtered: 0, requests: 1 },
+            handles: [`h${"D".repeat(22)}`],
+          }),
+      ],
+      ["reserveRequest", () => journal.reserveRequest("2026-11-01", limits)],
+      ["addUsage", () => journal.addUsage("2026-11-01", 1, 1, limits)],
+      ["bumpEpoch", () => journal.bumpEpoch()],
+    ];
+    const outcomes = writes.map(([name, write]) => {
+      try {
+        write();
+        return `${name}: written`;
+      } catch (err) {
+        return `${name}: ${(err as Error).message}`;
+      }
+    });
+    expect(outcomes).toEqual(
+      writes.map(([name]) =>
+        expect.stringMatching(new RegExp(`^${name}: .*state on disk is uncertain`)),
+      ),
+    );
+    expect(readFileSync(statePath, "utf8")).toBe(onDisk);
+    // Closing and reopening reads the file: the cleared entry is gone.
+    journal.close();
+    const reopened = GrantJournal.open(journalDir());
+    expect(ids(reopened.refusals)).toEqual([b]);
+    reopened.close();
   });
 });
 

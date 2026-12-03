@@ -535,6 +535,109 @@ describe("bob#478 journal", () => {
     expect(() => GrantJournal.open(dir)).toThrow(/malformed; refusing/);
   });
 
+  it("a version 1 state with no date loads only when its counts are zero; nonzero counts are refused by name", () => {
+    const dir = join(hostRoot, "journal");
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const v1 = (daily: Record<string, unknown>) =>
+      JSON.stringify({ version: 1, epoch: 4, daily, pending: [], refusals: [] });
+    writeFileSync(join(dir, "state.json"), v1({ day: "", requests: 0, items: 0, decodedBytes: 0 }));
+    const fresh = GrantJournal.open(dir);
+    expect(fresh.daily("2026-11-28")).toEqual({
+      day: "2026-11-28",
+      requests: 0,
+      items: 0,
+      decodedBytes: 0,
+    });
+    fresh.close();
+    for (const counts of [
+      { requests: 1, items: 0, decodedBytes: 0 },
+      { requests: 0, items: 2, decodedBytes: 0 },
+      { requests: 0, items: 0, decodedBytes: 3 },
+    ]) {
+      writeFileSync(join(dir, "state.json"), v1({ day: "", ...counts }));
+      expect(() => GrantJournal.open(dir)).toThrow(
+        /malformed; refusing \(its version 1 counts are not zero but have no date \(""\)\)/,
+      );
+      expect(readdirSync(dir)).toEqual(["state.json"]);
+    }
+  });
+
+  it("a date that is not on the calendar is refused wherever the journal reads one; leap dates load", () => {
+    const dir = join(hostRoot, "journal");
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const counts = { requests: 1, items: 0, decodedBytes: 0 };
+    const v2 = (over: Record<string, unknown>) =>
+      JSON.stringify({
+        version: 2,
+        epoch: 1,
+        daily: {},
+        dailyFloor: "",
+        pending: [],
+        refusals: [],
+        ...over,
+      });
+    const v1 = (day: string) =>
+      JSON.stringify({
+        version: 1,
+        epoch: 1,
+        daily: { day, ...counts },
+        pending: [],
+        refusals: [],
+      });
+    const impossible = [
+      "2026-99-99",
+      "2026-02-30",
+      "2026-02-29",
+      "2100-02-29",
+      "2026-04-31",
+      "2026-13-01",
+      "2026-00-10",
+      "2026-01-00",
+    ];
+    const refusedBy = (reason: string) => new RegExp(`malformed; refusing \\(${reason}\\)`);
+    for (const date of impossible) {
+      for (const [state, reason] of [
+        [v2({ dailyFloor: date }), 'its dailyFloor is neither "" nor a calendar date'],
+        [v2({ daily: { [date]: counts } }), "a daily counts key is not a calendar date"],
+        [v1(date), "its version 1 day is not a calendar date"],
+      ] as const) {
+        writeFileSync(join(dir, "state.json"), state);
+        expect(() => GrantJournal.open(dir)).toThrow(refusedBy(reason));
+        expect(readdirSync(dir)).toEqual(["state.json"]);
+      }
+    }
+    // Leap dates load from either version, beside the empty floor.
+    writeFileSync(
+      join(dir, "state.json"),
+      v2({ daily: { "2028-02-29": counts, "2000-02-29": counts }, dailyFloor: "" }),
+    );
+    const leap = GrantJournal.open(dir);
+    expect([leap.daily("2028-02-29"), leap.daily("2000-02-29")]).toEqual([
+      { day: "2028-02-29", ...counts },
+      { day: "2000-02-29", ...counts },
+    ]);
+    // The counts lookup applies the same check.
+    for (const date of impossible) {
+      expect(() => leap.daily(date)).toThrow(`"${date}" is not a UTC calendar date`);
+      expect(() => leap.reserveRequest(date, limits)).toThrow(/is not a UTC calendar date/);
+    }
+    leap.close();
+    writeFileSync(join(dir, "state.json"), v2({ dailyFloor: "2028-02-29" }));
+    const floored = GrantJournal.open(dir);
+    expect(floored.daily("2028-02-29")).toBeUndefined();
+    expect(floored.daily("2028-03-01")).toEqual({
+      day: "2028-03-01",
+      requests: 0,
+      items: 0,
+      decodedBytes: 0,
+    });
+    floored.close();
+    writeFileSync(join(dir, "state.json"), v1("2028-02-29"));
+    const migrated = GrantJournal.open(dir);
+    expect(migrated.daily("2028-02-29")).toEqual({ day: "2028-02-29", ...counts });
+    migrated.close();
+  });
+
   it("refuses a journal directory other users can read", () => {
     const dir = join(hostRoot, "journal");
     mkdirSync(dir, { recursive: true });

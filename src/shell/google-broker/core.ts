@@ -317,8 +317,10 @@ async function writeReceipt(state: GrantState, receipt: BrokerReceipt): Promise<
       } catch {
         break;
       }
-      // A failed clear stops the replay and keeps the entry queued; the write
-      // that started the replay has still succeeded.
+      // A failed clear stops the replay. A failure before the rename leaves the
+      // entry queued; a failure after it leaves the disk state uncertain, so
+      // the journal refuses writes until reopened. Either way the write that
+      // started the replay has still succeeded.
       try {
         state.journal.dropRefusal(queued.receiptId);
       } catch {
@@ -333,9 +335,11 @@ async function writeReceipt(state: GrantState, receipt: BrokerReceipt): Promise<
 
 /**
  * Write each result receipt that failed, from the journal; no read is
- * repeated. One reconciliation runs per grant at a time: a concurrent call
- * shares it. It holds the journal open like a read in flight, and a grant
- * closed meanwhile writes no further pending receipt.
+ * repeated. One reconciliation runs per grant at a time: a call made while the
+ * grant is still open shares a running one, and a call after the grant is
+ * closed is refused. It holds the journal open like a read in flight. A
+ * receipt write started before the close may finish after it; once the grant
+ * is closed, no further pending receipt write is started.
  */
 export async function reconcileReceipts(grant: GoogleGrant): Promise<{ remaining: number }> {
   const state = grants.get(grant);
