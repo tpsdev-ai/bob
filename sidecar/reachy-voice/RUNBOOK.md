@@ -9,7 +9,9 @@ profile `reachy-voice.sb`, and listens on one UNIX socket. For every `say` bob
 SENDS, bob applies its policy and writes its audit record first; a process that
 reaches the socket directly bypasses both (see "What bob's audit covers").
 
-Steps 1–7 need an administrator **once**, at the host; step 8 runs as bob.
+Steps 1–7 need an administrator **once**, at the host, except step 5's
+bootstrap, which an operator repeats after each GUI login of the sidecar
+account; step 8 runs as bob.
 
 Files in this directory:
 
@@ -17,7 +19,11 @@ Files in this directory:
 | --- | --- |
 | `sidecar.py` | The sidecar (Python 3.9+, standard library only). Reports version `0.2.0`. |
 | `reachy-voice.sb` | The deny-default seatbelt profile it runs under. |
-| `launch.py` | Fixed LaunchDaemon derivation and deployed-plist check. |
+| `launch.py` | Fixed derivation of the GUI-domain job and its check (`--check`, run as root; step 5). |
+| `voice-launcher.c` | The microphone grant holder: leads the job and spawns only the profile chain (step 5). |
+| `voice-launcher-Info.plist` | Embedded in the launcher (`__TEXT,__info_plist`): its identifier and `NSMicrophoneUsageDescription`. |
+| `voice-launcher.entitlements` | The launcher's one entitlement, audio input (the hardened runtime withholds it otherwise). |
+| `build-voice-launcher.sh` | Builds, ad-hoc signs and verifies the launcher; prints its identifier, cdhash and sha256. |
 | `piper-entry.py` | Installed as `$PIPER_DIR/piper`: runs piper-tts's CLI under the sidecar's interpreter (step 3). |
 | `piper-requirements.txt` | The pinned wheel set piper-tts is installed from, with a sha256 per wheel (step 3). |
 | `proof.py` | The installed command for release-host separate-user proofs (steps 2–3). |
@@ -260,20 +266,100 @@ The record is trusted only while it and every directory above it
 root-owned, not group- or other-writable, and without write-granting ACLs; on a host where any is not (for
 example an Intel Homebrew `/usr/local/var`), step 8 fails until it is.
 
-## 5. The launch job
+## 5. The launcher and the launch job (the sidecar account's GUI domain)
 
-A LaunchDaemon running the sidecar as `jarvis-sidecar`, under the profile, with
-real paths for the profile parameters and sidecar arguments.
+The sidecar runs as `$SIDECAR_USER` in that account's **GUI domain**
+(`gui/<uid>`), never as a LaunchDaemon: the microphone grant (step 7) is made
+in a GUI session. The job is led by `voice-launcher`, a small signed Mach-O
+that holds the grant, accepts only the fixed command and spawns the profile
+chain as its child. The plist is root-owned in the install tree and carries no
+`UserName` or `GroupName` (the GUI domain runs the job as its account). It is
+not placed in `/Library/LaunchAgents`, which loads for every GUI user, or in
+the account's `~/Library/LaunchAgents`, which the account can write.
+
+**Fail-closed default.** The job runs only while `$SIDECAR_USER` has a GUI login
+session, and only after an operator bootstraps it into that session. Step 1
+creates the account hidden, without a password, login shell or writable home,
+so as created it has no session; how it gets one, and whether anything may
+replace the operator's bootstrap across reboots, is the OQ1 host measurement
+(step 7). Until then nothing runs.
+
+Build the launcher on this host with the Command Line Tools (step 0), install it
+root-owned, and record its sha256. Keep the printed `cdhash` and `sha256` in the
+host's install log: the grant is pinned to the cdhash (step 7).
+
+```sh
+LAUNCHER=/usr/local/libexec/bob/voice-launcher
+PLIST=$INSTALL/dev.tps.reachy-voice.plist
+SIDECAR_UID=$(id -u $SIDECAR_USER)
+BUILT=$(mktemp -d)/voice-launcher
+BUILD_OUT=$($REPO/sidecar/reachy-voice/build-voice-launcher.sh "$BUILT") && printf '%s\n' "$BUILD_OUT"
+SHA256=$(printf '%s\n' "$BUILD_OUT" | sed -n 's/^sha256=//p')
+codesign -dv "$BUILT"   # Identifier=dev.tps.reachy-voice.launcher, flags=0x10002(adhoc,runtime)
+sudo install -o root -g wheel -m 0755 "$BUILT" $LAUNCHER
+printf '%s\n' "$SHA256" | sudo tee $INSTALL/voice-launcher.sha256 >/dev/null
+sudo chown root:wheel $INSTALL/voice-launcher.sha256
+sudo chmod 0644 $INSTALL/voice-launcher.sha256
+```
+
+A host that ran V1's LaunchDaemon: boot it out and remove its plist first
+(`--check` refuses while a plist for the label sits in `/Library/LaunchDaemons`
+or `/Library/LaunchAgents`):
+
+```sh
+sudo launchctl bootout system/dev.tps.reachy-voice
+sudo rm /Library/LaunchDaemons/dev.tps.reachy-voice.plist
+```
+
+Render the plist from the installed `launch.py`, with real paths for the profile
+parameters and sidecar arguments, and check it. **`--check` fails before the
+bootstrap** (`LAUNCH_NOT_LOADED`), so its red-to-green transition after the
+bootstrap is expected:
 
 ```sh
 /usr/bin/env -i DEVELOPER_DIR=/Library/Developer/CommandLineTools /usr/bin/python3 -I \
-  /usr/local/libexec/bob/reachy-voice/launch.py | \
+  $INSTALL/launch.py | \
   /usr/bin/plutil -convert xml1 -o - - | \
-  sudo tee /Library/LaunchDaemons/dev.tps.reachy-voice.plist >/dev/null
-sudo chmod 0644 /Library/LaunchDaemons/dev.tps.reachy-voice.plist
-sudo plutil -lint /Library/LaunchDaemons/dev.tps.reachy-voice.plist
-sudo launchctl bootstrap system /Library/LaunchDaemons/dev.tps.reachy-voice.plist
+  sudo tee $PLIST >/dev/null
+sudo chown root:wheel $PLIST
+sudo chmod 0644 $PLIST
+sudo plutil -lint $PLIST
+sudo /usr/bin/env -i DEVELOPER_DIR=/Library/Developer/CommandLineTools \
+  /usr/bin/python3 -I $INSTALL/launch.py --check   # red: LAUNCH_NOT_LOADED
 ```
+
+**After each GUI login of `$SIDECAR_USER`**, an operator bootstraps the job into
+that session's domain, then runs `--check` again; it must be green:
+
+```sh
+sudo launchctl bootstrap gui/$SIDECAR_UID $PLIST
+sudo /usr/bin/env -i DEVELOPER_DIR=/Library/Developer/CommandLineTools \
+  /usr/bin/python3 -I $INSTALL/launch.py --check   # green: {"interpreter": ..., "domain": "gui/<uid>"}
+```
+
+A root helper may automate the bootstrap only after the host measures that the
+bootstrap accepts this plist and the helper sees the session. The account can
+`launchctl bootout` its own job, which stops the mouth (and, later, the ears):
+that is fail-safe. To stop it as the admin:
+`sudo launchctl bootout gui/$SIDECAR_UID/dev.tps.reachy-voice`.
+
+`--check` runs as root (only root reads every account's launchd domains; any
+other user gets `LAUNCH_CHECK_NOT_ROOT`) and never bootstraps or installs
+anything. Each refusal is a fixed code naming what to do:
+
+| Code | Refused |
+| --- | --- |
+| `LAUNCH_DAEMON_PLIST` | a plist for the label in `/Library/LaunchDaemons` or `/Library/LaunchAgents` |
+| `LAUNCH_USER_KEY` | a plist carrying `UserName` or `GroupName` |
+| `LAUNCH_NOT_LAUNCHER_LED` | a job whose executable is not the launcher's pinned path (a `Program` key, or another `ProgramArguments[0]`) |
+| `LAUNCH_LAUNCHER_PATH` | no regular file at the pinned path, or a path that resolves elsewhere (a link) |
+| `LAUNCH_LAUNCHER_RECORD`, `LAUNCH_LAUNCHER_HASH` | a record that is not one sha256, or a launcher whose sha256 differs from it |
+| `LAUNCH_PLIST_DIFFERS` | a plist that differs from `launch.py`'s derivation |
+| `LAUNCH_NOT_LOADED`, `LAUNCH_LOADED_TWICE`, `LAUNCH_NOT_SIDECAR_GUI_DOMAIN` | the label loaded in zero domains, in two, or in one that is not `gui/<sidecar uid>` (`system`, `user/<uid>`, another account's GUI domain) |
+| `LAUNCH_LOADED_FROM_OTHER_PLIST`, `LAUNCH_DOMAIN_UNREADABLE` | a GUI job loaded from another plist; a domain `launchctl print` cannot read |
+
+It reads `system`, `gui/<sidecar uid>`, `user/<sidecar uid>` and the GUI domain
+of every account with a uid of 500 or more.
 
 The mute bob sees is the **sidecar-reported mute**. V1's sidecar does not read
 the speakerphone's hardware switch: `--device-mute absent` is the operator's
@@ -315,30 +401,59 @@ turn) never speaks. No shipped role allows `reachy_say` yet; a role that does
 is a separate, reviewed change — and the socket's group (above) can still make
 the sidecar speak directly, without bob.
 
-## 7. TCC and the launcher (record; V1 needs no grant)
+## 7. TCC: the microphone grant and its launcher
 
-V1 only plays audio, which needs no privacy (TCC) grant. List and hash candidate
-binaries for V2's microphone grant:
+V1 only plays audio, which needs no privacy (TCC) grant; V2's ears need one.
+macOS refuses to prompt for a platform binary (`/usr/bin/sandbox-exec` is one),
+and a grant to an interpreter covers every script it runs. Never grant sshd, a
+shell, `sandbox-exec` or an interpreter. The grant holder is
+`/usr/local/libexec/bob/voice-launcher` (step 5): identifier
+`dev.tps.reachy-voice.launcher`, `NSMicrophoneUsageDescription` in its embedded
+`__TEXT,__info_plist`, the hardened runtime and the audio-input entitlement. It
+spawns the sidecar as its child and stays alive, so macOS holds it responsible
+for the sidecar's request, and a request names it.
+
+**Ad-hoc signing.** The launcher is signed ad hoc (`codesign -s - -o runtime`);
+a Developer ID signature would change only the signing step. **An ad-hoc grant
+is pinned to the code hash** (the `cdhash` the build prints), so every launcher
+rebuild needs a new record (`--check` refuses `LAUNCH_LAUNCHER_HASH` until
+then), a per-user TCC reset in the sidecar account and fresh consent at that
+account's screen.
+
+**One grant, in the sidecar account.** Before the first request, and after
+every rebuild, reset that account's Microphone decisions (this clears every
+Microphone decision of that account, not only the launcher's):
 
 ```sh
-ls -l /usr/bin/sandbox-exec "$PYTHON"
-shasum -a 256 /usr/bin/sandbox-exec "$PYTHON"
+sudo launchctl asuser $SIDECAR_UID sudo -u $SIDECAR_USER /usr/bin/tccutil reset Microphone
 ```
 
-macOS refuses to prompt for a platform binary (`/usr/bin/sandbox-exec` is one),
-and a grant to an interpreter covers every script it runs. So V2's capture needs
-its own launcher binary — the `voice-launcher` that holds the GUI-session grant
-on rocky today — installed root-owned under `/usr/local/libexec/bob/` with its
-path and sha256 recorded here, and any capture-helper redesign goes back to
-review.
+Installation revokes every other grant to a voice launcher (a preparation build
+in another account, for example) the same way, per account: `tccutil reset
+Microphone` in that account's own session. Verify each reset on the host:
+afterwards **System Settings > Privacy & Security > Microphone** in that account
+lists no voice launcher.
 
-**The measurement V1 owes V2** (rev 2.1, strongest objection): TCC attribution
-and whether the separate `jarvis-sidecar` user can obtain a microphone grant at all, since it
-has no desktop session. Measure it with the speakerphone attached and Nathan at
-the screen; if it cannot, V2 is blocked until a reviewed capture design exists.
+**The one human step: allow Microphone for `voice-launcher` at the sidecar
+account's screen.** With the profile active and no grant, the first capture
+request raises "voice-launcher would like to access the microphone" on that
+account's screen; someone there clicks **Allow**. A missed or denied dialog is
+fixed there in **System Settings > Privacy & Security > Microphone** (switch
+`voice-launcher` on); that list has no "+" button, and an MDM profile cannot
+grant Microphone. In this release the sidecar opens no input (capture is off),
+so no request fires and no dialog appears: the grant is made at the first
+capture request.
 
-Also measure, from the running LaunchDaemon: that one `say` plays on the
-speakerphone (the job's default output device), not another output.
+**Still to measure on the host (OQ1 and attribution):** whether a LaunchDaemon
+instance of the same signed launcher, running as the sidecar account without a
+GUI session, is honoured by a grant made in that account's GUI session; and that
+the request made through the `sandbox-exec` child is attributed to the launcher.
+Both need a microphone request made under this launcher, which spawns only the
+sidecar, so they wait for the first capture request. Until OQ1 is measured and
+reviewed, the job stays in the GUI domain with the operator's bootstrap above.
+
+Also measure, from the running job: that one `say` plays on the speakerphone
+(the session's default output device), not another output.
 
 ## 8. The release-host check (manual prerequisite)
 
@@ -392,7 +507,11 @@ directory) and must EXIST, as must bob's admin-password path (a missing one
 fails the proof), and those plus whichever provider stores exist
 are each a regular file, 0600, owned by the agent, and refused to the sidecar user — this
 process only `stat`s them, and the sidecar user's attempt only opens; [P7] the
-installed files at the pinned install root match the checkout; [P8] the
+installed files at the pinned install root match the checkout, the GUI-domain
+plist matches `launch.py`'s derivation, led by the launcher at its pinned path
+with the sha256 its record holds, and no plist for the label sits in
+`/Library/LaunchDaemons` or `/Library/LaunchAgents` (where launchd loaded the
+label is step 5's `--check`, run as root before this check; it must be green); [P8] the
 DEPLOYED socket at `/usr/local/var/bob/reachy-voice/run/voice.sock` is 0660
 `jarvis-sidecar:jarvis-voice` in a 0750 directory of that owner and group, and
 an outsider's connect is refused; [P9] the socket the agent's `bob.yaml` names

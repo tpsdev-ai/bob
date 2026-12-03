@@ -1,23 +1,43 @@
 import { afterAll, describe, expect, it } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { checkLaunchJob } from "../../../scripts/check-reachy-isolation.mjs";
 
 const DARWIN = process.platform === "darwin";
-const scratch = mkdtempSync(join(tmpdir(), "rv-launch-"));
+// Real paths: the launcher gate compares the pinned path with its realpath.
+const scratch = realpathSync(mkdtempSync(join(tmpdir(), "rv-launch-")));
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 const tool = realpathSync(join(import.meta.dirname, "../../../sidecar/reachy-voice/launch.py"));
 const env = { DEVELOPER_DIR: "/Library/Developer/CommandLineTools" };
+const LAUNCHER_BYTES = "fixture launcher";
+const LAUNCHER_SHA = createHash("sha256").update(LAUNCHER_BYTES).digest("hex");
+
+// Points launch.py's launcher, its record and the forbidden plist paths into
+// `root` (argv[2]), with a launcher file there and its sha256 recorded.
+const PINS = `
+def pin(launch, root):
+    os.makedirs(root, exist_ok=True)
+    launch.LAUNCHER = root + "/voice-launcher"
+    launch.LAUNCHER_RECORD = root + "/voice-launcher.sha256"
+    launch.FORBIDDEN_PLISTS = (root + "/LaunchDaemons/x.plist", root + "/LaunchAgents/x.plist")
+    with open(launch.LAUNCHER, "w") as out:
+        out.write(${JSON.stringify(LAUNCHER_BYTES)})
+    with open(launch.LAUNCHER_RECORD, "w") as out:
+        out.write(${JSON.stringify(`${LAUNCHER_SHA}\n`)})
+`;
 const fixture = `
 import importlib.util,json,os,plistlib,sys
+${PINS}
 spec = importlib.util.spec_from_file_location("launch", sys.argv[1])
 launch = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(launch)
 launch.INSTALL = sys.argv[2] + "/install"
 launch.PIPER_DIR = sys.argv[2] + "/piper"
 launch.STATE = sys.argv[2] + "/state"
+pin(launch, sys.argv[2] + "/launcher")
 os.makedirs(launch.PIPER_DIR, exist_ok=True)
 with open(launch.PIPER_DIR + "/voice.onnx", "wb") as model:
     model.write(b"fixture model")
@@ -69,11 +89,21 @@ function check(mutation: string | number | null, poison = false) {
 describe("P7 fixture plist comparison through checkLaunchJob", () => {
   const launchPath = join(scratch, "fixture-launch.py");
   const plist = join(scratch, "fixture.plist");
-  const expected = { ProgramArguments: ["/fixture/python3", "-I", "/fixture/sidecar.py"] };
+  const pinned = join(scratch, "p7");
+  const head = (python: string) => [join(pinned, "voice-launcher"), python];
   writeFileSync(
     launchPath,
-    `${readFileSync(tool, "utf8")}\ndef launch_spec():\n    return ${JSON.stringify(expected)}\n`,
+    `${readFileSync(tool, "utf8")}
+LAUNCHER = ${JSON.stringify(join(pinned, "voice-launcher"))}
+LAUNCHER_RECORD = ${JSON.stringify(join(pinned, "voice-launcher.sha256"))}
+FORBIDDEN_PLISTS = (${JSON.stringify(join(pinned, "absent.plist"))},)
+def launch_spec():
+    return {"ProgramArguments": ${JSON.stringify([...head("/fixture/python3"), "-I", "/fixture/sidecar.py"])}}
+`,
   );
+  mkdirSync(pinned, { recursive: true });
+  writeFileSync(join(pinned, "voice-launcher"), LAUNCHER_BYTES);
+  writeFileSync(join(pinned, "voice-launcher.sha256"), `${LAUNCHER_SHA}\n`);
 
   it("accepts a matching plist and refuses a changed fixture interpreter", () => {
     for (const interpreter of ["/fixture/python3", "/different/python3"]) {
@@ -84,10 +114,7 @@ describe("P7 fixture plist comparison through checkLaunchJob", () => {
           "-c",
           'import json,plistlib,sys; job=json.loads(sys.argv[2]); plistlib.dump(job,open(sys.argv[1],"wb"),fmt=plistlib.FMT_BINARY)',
           plist,
-          JSON.stringify({
-            ...expected,
-            ProgramArguments: [interpreter, "-I", "/fixture/sidecar.py"],
-          }),
+          JSON.stringify({ ProgramArguments: [...head(interpreter), "-I", "/fixture/sidecar.py"] }),
         ],
         { encoding: "utf8" },
       );
@@ -96,7 +123,7 @@ describe("P7 fixture plist comparison through checkLaunchJob", () => {
       if (interpreter === "/fixture/python3") {
         expect(check()).toEqual({ interpreter });
       } else {
-        expect(check).toThrow("deployed LaunchDaemon differs");
+        expect(check).toThrow("LAUNCH_PLIST_DIFFERS");
       }
     }
   });
@@ -106,7 +133,23 @@ describe.skipIf(!DARWIN)("macOS fixture plist comparison", () => {
   it("accepts the derived plist despite shell path overrides", () => {
     const result = check(null, true);
     expect(result.status, result.stderr).toBe(0);
-    expect(JSON.parse(result.stdout).ProgramArguments).toContain("-I");
+    const job = JSON.parse(result.stdout);
+    expect(job.ProgramArguments).toContain("-I");
+  });
+
+  it("derives a GUI-domain job led by the pinned launcher, with no UserName or GroupName", () => {
+    const result = check(null);
+    expect(result.status, result.stderr).toBe(0);
+    const job = JSON.parse(result.stdout);
+    expect(job.ProgramArguments[0]).toBe(join(scratch, "launcher/voice-launcher"));
+    expect(job.ProgramArguments[1]).toBe("/usr/bin/sandbox-exec");
+    expect(Object.keys(job).sort()).toEqual([
+      "KeepAlive",
+      "Label",
+      "ProgramArguments",
+      "RunAtLoad",
+      "StandardErrorPath",
+    ]);
   });
 
   it("compares the fixture plist interpreter when proof.py reports the expected interpreter", () => {
@@ -120,7 +163,7 @@ describe.skipIf(!DARWIN)("macOS fixture plist comparison", () => {
     const expected = JSON.parse(result.stdout).ProgramArguments as string[];
     expect(expected[expected.indexOf("-I") - 1]).toBe(JSON.parse(report.stdout).real);
     expect(result.status).toBe(1);
-    expect(result.stderr).toContain("deployed LaunchDaemon differs");
+    expect(result.stderr).toContain("LAUNCH_PLIST_DIFFERS");
   });
 
   it("resolves interpreter aliases before comparison", () => {
@@ -128,13 +171,17 @@ describe.skipIf(!DARWIN)("macOS fixture plist comparison", () => {
     expect(result.status, result.stderr).toBe(0);
   });
 
-  it.each(["isolation", "program", "environment"])("refuses a changed %s", (mutation) => {
+  it.each([
+    ["isolation", "LAUNCH_PLIST_DIFFERS"],
+    ["program", "LAUNCH_NOT_LAUNCHER_LED"],
+    ["environment", "LAUNCH_PLIST_DIFFERS"],
+  ])("refuses a changed %s", (mutation, code) => {
     const result = check(mutation);
     expect(result.status).toBe(1);
-    expect(result.stderr).toContain("deployed LaunchDaemon differs");
+    expect(result.stderr).toContain(code);
   });
 
-  it("refuses each changed profile parameter and sidecar path argument", () => {
+  it("refuses each changed launcher, profile parameter and sidecar path argument", () => {
     const result = check(null);
     expect(result.status, result.stderr).toBe(0);
     const args = JSON.parse(result.stdout).ProgramArguments as string[];
@@ -144,7 +191,262 @@ describe.skipIf(!DARWIN)("macOS fixture plist comparison", () => {
     for (const index of positions) {
       const changed = check(index);
       expect(changed.status, `${index}: ${changed.stderr}`).toBe(1);
-      expect(changed.stderr).toContain("deployed LaunchDaemon differs");
+      expect(changed.stderr).toContain(
+        index === 0 ? "LAUNCH_NOT_LAUNCHER_LED" : "LAUNCH_PLIST_DIFFERS",
+      );
     }
+  });
+});
+
+// ─── bob#356 V2b 1a: the re-pinned check's refusals ─────────────────────────
+//
+// Each case gives check_job a derivation (launch_spec) and a deployed plist. In
+// the DRIFT cases the plist equals the derivation, so the comparison with the
+// derivation passes and only the named gate can refuse: each gate holds even
+// if the derivation itself regresses.
+
+const gateFixture = `
+import copy,importlib.util,json,os,plistlib,sys
+${PINS}
+spec = importlib.util.spec_from_file_location("launch", sys.argv[1])
+launch = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(launch)
+root, case = sys.argv[2], sys.argv[3]
+pin(launch, root)
+chain = ["/usr/bin/sandbox-exec", "-f", "/fixture/reachy-voice.sb", "/fixture/python3", "-I", "/fixture/sidecar.py"]
+derived = {"Label": launch.LABEL, "ProgramArguments": [launch.LAUNCHER] + chain, "KeepAlive": True}
+deployed = copy.deepcopy(derived)
+if case == "user-drift":
+    derived["UserName"] = deployed["UserName"] = "jarvis-sidecar"
+elif case == "group-drift":
+    derived["GroupName"] = deployed["GroupName"] = "jarvis-voice"
+elif case == "user-plist":
+    deployed["UserName"] = "jarvis-sidecar"
+elif case == "unled-drift":
+    derived["ProgramArguments"] = deployed["ProgramArguments"] = list(chain)
+elif case == "program-drift":
+    derived["Program"] = deployed["Program"] = "/usr/bin/sandbox-exec"
+elif case == "elsewhere-drift":
+    derived["ProgramArguments"][0] = deployed["ProgramArguments"][0] = root + "/prep/voice-launcher"
+elif case == "launcher-symlink":
+    os.makedirs(root + "/prep")
+    os.rename(launch.LAUNCHER, root + "/prep/voice-launcher")
+    os.symlink(root + "/prep/voice-launcher", launch.LAUNCHER)
+elif case == "launcher-missing":
+    os.unlink(launch.LAUNCHER)
+elif case == "launcher-rebuilt":
+    with open(launch.LAUNCHER, "w") as out:
+        out.write("a rebuilt launcher")
+elif case == "record-malformed":
+    with open(launch.LAUNCHER_RECORD, "w") as out:
+        out.write("not a sha256\\n")
+elif case in ("daemon-plist", "agent-plist"):
+    target = launch.FORBIDDEN_PLISTS[0 if case == "daemon-plist" else 1]
+    os.makedirs(os.path.dirname(target))
+    with open(target, "wb") as out:
+        plistlib.dump(derived, out)
+elif case == "chain":
+    deployed["ProgramArguments"][3] = "/different/reachy-voice.sb"
+launch.launch_spec = lambda: copy.deepcopy(derived)
+path = root + "/job.plist"
+with open(path, "wb") as out:
+    plistlib.dump(deployed, out, fmt=plistlib.FMT_BINARY)
+try:
+    print(json.dumps({"interpreter": launch.check_job(path)}))
+except launch.LaunchCheckError as error:
+    print(json.dumps({"code": error.code}))
+`;
+let caseCount = 0;
+function gate(name: string): { interpreter?: string; code?: string } {
+  const root = join(scratch, `gate-${caseCount++}`);
+  const result = spawnSync("python3", ["-I", "-c", gateFixture, tool, root, name], {
+    encoding: "utf8",
+  });
+  expect(result.status, result.stderr).toBe(0);
+  return JSON.parse(result.stdout);
+}
+
+describe("bob#356 V2b 1a — the re-pinned check refuses", () => {
+  it("accepts a launcher-led plist equal to the derivation, with the recorded launcher", () => {
+    expect(gate("valid")).toEqual({ interpreter: "/fixture/python3" });
+  });
+
+  it.each(["daemon-plist", "agent-plist"])(
+    "a plist for the label where launchd loads it outside the GUI domain (%s)",
+    (name) => {
+      expect(gate(name)).toEqual({ code: "LAUNCH_DAEMON_PLIST" });
+    },
+  );
+
+  it.each(["user-drift", "group-drift", "user-plist"])(
+    "a plist carrying UserName or GroupName (%s)",
+    (name) => {
+      expect(gate(name)).toEqual({ code: "LAUNCH_USER_KEY" });
+    },
+  );
+
+  it.each(["unled-drift", "program-drift", "elsewhere-drift"])(
+    "a plist not led by the pinned launcher (%s)",
+    (name) => {
+      expect(gate(name)).toEqual({ code: "LAUNCH_NOT_LAUNCHER_LED" });
+    },
+  );
+
+  it.each(["launcher-symlink", "launcher-missing"])(
+    "a launcher off the pinned path (%s)",
+    (name) => {
+      expect(gate(name)).toEqual({ code: "LAUNCH_LAUNCHER_PATH" });
+    },
+  );
+
+  it("a launcher whose sha256 differs from the recorded one", () => {
+    expect(gate("launcher-rebuilt")).toEqual({ code: "LAUNCH_LAUNCHER_HASH" });
+  });
+
+  it("a launcher record that is not one sha256", () => {
+    expect(gate("record-malformed")).toEqual({ code: "LAUNCH_LAUNCHER_RECORD" });
+  });
+
+  it("a chain that differs from the derivation", () => {
+    expect(gate("chain")).toEqual({ code: "LAUNCH_PLIST_DIFFERS" });
+  });
+});
+
+// ─── The domain launchd loaded the label in, through an injected runner ─────
+
+const LABEL = "dev.tps.reachy-voice";
+const PLIST = "/usr/local/libexec/bob/reachy-voice/dev.tps.reachy-voice.plist";
+function printed(domain: string, path = PLIST) {
+  return `${domain}/${LABEL} = {
+\tactive count = 1
+\tpath = ${path}
+\ttype = LaunchAgent
+\tstate = running
+
+\tprogram = /usr/local/libexec/bob/voice-launcher
+\targuments = {
+\t\t/usr/local/libexec/bob/voice-launcher
+\t\t/usr/bin/sandbox-exec
+\t}
+
+\tdomain = ${domain} [100015]
+}
+`;
+}
+const NO_SERVICE = (domain: string) => [
+  113,
+  "",
+  `Bad request.\nCould not find service "${LABEL}" in domain for ${domain}\n`,
+];
+const NO_DOMAIN = (domain: string) => [
+  112,
+  "",
+  `Bad request.\nCould not find domain for ${domain}\n`,
+];
+const domainFixture = `
+import importlib.util,json,sys
+spec = importlib.util.spec_from_file_location("launch", sys.argv[1])
+launch = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(launch)
+answers = json.loads(sys.argv[2])
+asked = []
+def runner(args):
+    asked.append(args)
+    target = args[1][: -len("/" + launch.LABEL)]
+    return tuple(answers.get(target, [113, "", "Could not find service"]))
+try:
+    result = {"domain": launch.check_domains(runner, uid=401, uids=[501, 502, 401])}
+except launch.LaunchCheckError as error:
+    result = {"code": error.code}
+result["asked"] = asked
+print(json.dumps(result))
+`;
+function domains(answers: Record<string, unknown[]>) {
+  const result = spawnSync("python3", ["-I", "-c", domainFixture, tool, JSON.stringify(answers)], {
+    encoding: "utf8",
+  });
+  expect(result.status, result.stderr).toBe(0);
+  return JSON.parse(result.stdout) as { domain?: string; code?: string; asked: string[][] };
+}
+
+describe("bob#356 V2b 1a — the check reads the domains the label is loaded in", () => {
+  it("passes for the label in gui/<sidecar uid> only, from the pinned plist", () => {
+    const result = domains({
+      "gui/401": [0, printed("gui/401"), ""],
+      "user/401": NO_SERVICE("uid: 401"),
+      "gui/502": NO_DOMAIN("user gui: 502"),
+    });
+    expect(result.domain).toBe("gui/401");
+    expect(result.asked).toEqual(
+      ["system", "gui/401", "user/401", "gui/501", "gui/502"].map((d) => [
+        "print",
+        `${d}/${LABEL}`,
+      ]),
+    );
+  });
+
+  it("refuses the label loaded in zero domains (before the bootstrap)", () => {
+    expect(domains({ "gui/401": NO_DOMAIN("user gui: 401") }).code).toBe("LAUNCH_NOT_LOADED");
+  });
+
+  it.each([
+    [{ "gui/401": [0, printed("gui/401"), ""], system: [0, printed("system"), ""] }],
+    [{ "gui/401": [0, printed("gui/401"), ""], "user/401": [0, printed("user/401"), ""] }],
+    [{ "gui/401": [0, printed("gui/401"), ""], "gui/501": [0, printed("gui/501"), ""] }],
+  ])("refuses the label loaded in two domains", (answers) => {
+    expect(domains(answers).code).toBe("LAUNCH_LOADED_TWICE");
+  });
+
+  it.each(["system", "user/401", "gui/501"])(
+    "refuses the label loaded only in %s, not the sidecar's GUI domain",
+    (domain) => {
+      expect(domains({ [domain]: [0, printed(domain), ""] }).code).toBe(
+        "LAUNCH_NOT_SIDECAR_GUI_DOMAIN",
+      );
+    },
+  );
+
+  it("refuses a domain it cannot read, instead of reading it as not loaded", () => {
+    const denied = [1, "", "Could not print domain: 1: Operation not permitted\n"];
+    expect(domains({ "gui/401": [0, printed("gui/401"), ""], "gui/501": denied }).code).toBe(
+      "LAUNCH_DOMAIN_UNREADABLE",
+    );
+  });
+
+  it("refuses a GUI-domain job loaded from another plist", () => {
+    const other = "/Users/someone/Library/LaunchAgents/dev.tps.reachy-voice.plist";
+    expect(domains({ "gui/401": [0, printed("gui/401", other), ""] }).code).toBe(
+      "LAUNCH_LOADED_FROM_OTHER_PLIST",
+    );
+  });
+
+  it("--check refuses to run as anyone but root, before reading anything", () => {
+    if (process.getuid?.() === 0) return;
+    const result = spawnSync("python3", ["-I", tool, "--check"], { encoding: "utf8" });
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("LAUNCH_CHECK_NOT_ROOT");
+  });
+});
+
+describe.skipIf(!DARWIN)("bob#356 V2b 1a — the default runner on this host's launchctl", () => {
+  it("reads an absent label as loaded nowhere (exit statuses 112/113), not as unreadable", () => {
+    const code = `
+import importlib.util,json,os,sys
+spec = importlib.util.spec_from_file_location("launch", sys.argv[1])
+launch = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(launch)
+launch.LABEL = "dev.tps.reachy-voice.absent-" + sys.argv[2]
+try:
+    launch.check_domains(uid=os.getuid(), uids=[])
+    print("loaded")
+except launch.LaunchCheckError as error:
+    print(error.code)
+`;
+    const result = spawnSync("/usr/bin/python3", ["-I", "-c", code, tool, `${process.pid}`], {
+      encoding: "utf8",
+      env,
+    });
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout.trim()).toBe("LAUNCH_NOT_LOADED");
   });
 });

@@ -62,10 +62,19 @@ export const CHECK_ENV = ["TMPDIR", "LANG", "BOB_ISOLATION_AGENT"];
 export const PINNED_PYTHON = "/usr/bin/python3";
 export const PINNED_DEVELOPER_DIR = "/Library/Developer/CommandLineTools";
 
+// The deployed GUI-domain job definition (bob#356 V2b 1a), root-owned in the
+// install tree; launch.py's check_job also refuses a plist for the label in
+// /Library/LaunchDaemons or /Library/LaunchAgents. Where launchd loaded the
+// label is `launch.py --check`'s, run as root (RUNBOOK step 5): bob's account
+// cannot read the sidecar account's launchd domain.
+export const LAUNCH_PLIST = "/usr/local/libexec/bob/reachy-voice/dev.tps.reachy-voice.plist";
+export const VOICE_LAUNCHER = "/usr/local/libexec/bob/voice-launcher";
+export const VOICE_LAUNCHER_RECORD = "/usr/local/libexec/bob/reachy-voice/voice-launcher.sha256";
+
 export function checkLaunchJob({
   python = PINNED_PYTHON,
   launchPath = join(ROOT, "sidecar/reachy-voice/launch.py"),
-  plist = "/Library/LaunchDaemons/dev.tps.reachy-voice.plist",
+  plist = LAUNCH_PLIST,
 } = {}) {
   return JSON.parse(
     execFileSync(
