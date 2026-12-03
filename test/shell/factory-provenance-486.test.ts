@@ -517,3 +517,62 @@ describe("F4 — the promotion audit on a real pi session", () => {
     }).toEqual({ refused: true, disposed: 1, exits: [1] });
   });
 });
+
+// ── F5: the creation and bind audits read the live tag (bob#485) ────────────
+
+/** A scripted session on `tag` holding flair_write; `onBuild` runs while pi builds it. */
+async function scriptedBuild(tag: ProvenanceTag, onBuild: () => void = () => {}) {
+  const { config } = resolveRunConfig({ name: AGENT, agentsRoot });
+  const exits: number[] = [];
+  const built = scripted([STORE_WRITER]);
+  const factory = createBobRuntimeFactory({
+    config: { ...config, extensionSources: [], capabilityBySource: {}, resident: false },
+    policy: { tools: [STORE_WRITER], excludeTools: [], resident: false, allowResidentShell: false },
+    buildSession: (async () => {
+      onBuild();
+      return { session: built };
+    }) as never,
+    deps: { log: () => {}, exit: (code) => exits.push(code) },
+    provenance: tag,
+  });
+  const cwd = join(agentsRoot, AGENT, "work");
+  const created = await factory({
+    cwd,
+    agentDir: config.piAgentDir,
+    sessionManager: SessionManager.inMemory(cwd) as never,
+  }).then(
+    () => "created",
+    (err: Error) => err.message,
+  );
+  return { created, exits, built };
+}
+
+describe("F5 — the creation and bind audits read the live tag", () => {
+  it("F5a: a supplied tag promoted while pi builds the session is refused at creation", async () => {
+    agent("ollama", "http://127.0.0.1:11434/v1");
+    const tag = new ProvenanceTag();
+    const s = await scriptedBuild(tag, () => tag.write("private", "google-read"));
+    expect(s.created).toMatch(privateRefusal("google-read"));
+  });
+
+  it("F5b: a supplied tag promoted after creation is refused when the mode binds extensions", async () => {
+    agent("ollama", "http://127.0.0.1:11434/v1");
+    const tag = new ProvenanceTag();
+    const s = await scriptedBuild(tag);
+    expect(s.created).toBe("created");
+    try {
+      tag.write("private", "google-read");
+    } catch {
+      // the promotion audit refuses too (F2c); this case is about the bind audit
+    }
+    const exitsBeforeBind = s.exits.length;
+    const bind = await s.built.bindExtensions().then(
+      () => "no refusal",
+      (err: Error) => err.message,
+    );
+    expect({ exitedAtBind: s.exits.length > exitsBeforeBind, bind }).toEqual({
+      exitedAtBind: true,
+      bind: expect.stringMatching(privateRefusal("google-read")),
+    });
+  });
+});

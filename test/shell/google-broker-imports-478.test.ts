@@ -4,7 +4,8 @@
 // require() calls. It resolves each relative specifier with Bun's resolver,
 // refuses a specifier containing `?`, `#`, `\` or `%` and a direct import() or
 // require() whose argument is not a string literal in the transpiled source (a
-// literal concatenation folds to one), and flags that syntax when:
+// literal concatenation folds to one; text inside a string, template or regex
+// literal is not a call), and flags that syntax when:
 //
 //   - a source file other than the broker core (google-broker/core.ts) and the
 //     setup-only module (google-broker/setup.ts, stage 2) reaches
@@ -99,9 +100,22 @@ function hasUncheckableSpecifier(file: string, source: string): boolean {
 // string literal is refused: its target cannot be read from the source.
 const DYNAMIC_CALL = /\b(?:import|require)\s*\(/g;
 const LITERAL_ARGUMENT = /\s*(?:"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*')\s*[,)]/y;
+// Whether a match at `at` is in code rather than inside a string, template or
+// regex literal: Bun's parser accepts `\\` inserted there only inside a
+// literal. A parse that fails, for any reason, counts as code.
+function inCode(code: string, at: number): boolean {
+  try {
+    PARSERS.js.transformSync(`${code.slice(0, at)}\\\\${code.slice(at)}`);
+    return false;
+  } catch {
+    return true;
+  }
+}
 function hasComputedImport(code: string): boolean {
   for (const call of code.matchAll(DYNAMIC_CALL)) {
-    LITERAL_ARGUMENT.lastIndex = (call.index ?? 0) + call[0].length;
+    const at = call.index ?? 0;
+    if (!inCode(code, at)) continue;
+    LITERAL_ARGUMENT.lastIndex = at + call[0].length;
     if (!LITERAL_ARGUMENT.test(code)) return true;
   }
   return false;
@@ -202,6 +216,24 @@ describe("bob#478 — the boundary scanner fires", () => {
         source,
       ).toEqual(["src/shell/session.ts has a module specifier the scan cannot check"]);
     }
+  });
+  it("passes import() and require() text inside a string, template or regex literal, and finds a call inside a template expression", () => {
+    for (const source of [
+      'const s = "require(name)";',
+      "const s = 'import(name)';",
+      `const s = \`require(\${name})\`;`,
+      "const re = /require(\\w+)/;",
+      "const re = /import(x)/u;",
+    ]) {
+      expect(
+        boundaryViolations(synthetic(source), DISPATCH, "authorizeAndDispatch", () => false),
+        source,
+      ).toEqual([]);
+    }
+    const call = `const s = \`\${require(name)}\`;`;
+    expect(
+      boundaryViolations(synthetic(call), DISPATCH, "authorizeAndDispatch", () => false),
+    ).toEqual(["src/shell/session.ts has an import() or require() with a computed argument"]);
   });
   it("reads an escaped quote inside a literal argument as part of the literal", () => {
     const file = "src/shell/session.ts";

@@ -1,5 +1,6 @@
 // bob#485: the broker journal's refusal replay, reconciliation, per-date daily
-// counts and lock release, through the real journal on disk. A directory in
+// counts and lock release, through the real journal on disk, and the order of
+// held-content deletions. A directory in
 // place of a journal file makes that file's write (a rename onto it) or its
 // release (an unlink of it) fail.
 
@@ -11,6 +12,7 @@ import {
   admittedDispatch,
   closeGoogleGrant,
   type GoogleGrant,
+  type HeldContent,
   openGoogleGrant,
   reconcileReceipts,
 } from "../../src/shell/google-broker/core.js";
@@ -23,8 +25,11 @@ import {
   dmOrigin,
   type FakeReply,
   fakeGoogle,
+  getOp,
+  gmailMessage,
   listOp,
   memoryReceipts,
+  type SeenRequest,
 } from "./google-fake-478.js";
 
 let hostRoot: string;
@@ -47,22 +52,24 @@ const fixedNow = () => new Date("2026-11-01T12:00:00Z");
 function open(
   opts: {
     receipts?: ReturnType<typeof memoryReceipts>;
-    reply?: () => FakeReply | Promise<FakeReply>;
+    reply?: (req: SeenRequest) => FakeReply | Promise<FakeReply>;
     now?: () => Date;
   } = {},
 ) {
   const google = fakeGoogle(opts.reply ?? (() => LIST_REPLY));
   const receipts = opts.receipts ?? memoryReceipts();
+  const held = new Map<string, HeldContent>();
   const grant = openGoogleGrant({
     hostRoot,
     agent: AGENT,
     services: google.services,
     receipts: receipts.store,
+    held,
     now: opts.now ?? fixedNow,
   });
   opened.push(grant);
   const { admission } = admissionDouble(dmOrigin());
-  return { grant, google, receipts, admission };
+  return { grant, google, receipts, admission, held };
 }
 
 function setup(
@@ -283,4 +290,50 @@ describe("bob#485 lock release", () => {
       "ok",
     );
   });
+});
+
+describe("bob#485 held-content deletion order", () => {
+  for (const which of ["messages", "threads"] as const) {
+    it(`an older ${which}.get's filtered result that arrives after a newer read published the message leaves the newer copy held`, async () => {
+      let release: (() => void) | undefined;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      let gets = 0;
+      let olderWaiting = false;
+      const message = (labels: string[]) => gmailMessage("m1", labels, { body: "the-body" });
+      const t = setup({
+        reply: async (req) => {
+          if (req.url.pathname.endsWith(`/${which}`))
+            return { json: which === "messages" ? LIST_REPLY.json : { threads: [{ id: "t1" }] } };
+          gets += 1;
+          // The first get (the older read) returns last, with the message now in TRASH.
+          const labels = gets === 1 ? ["INBOX", "TRASH"] : ["INBOX"];
+          if (gets === 1) {
+            olderWaiting = true;
+            await gate;
+          }
+          return {
+            json:
+              which === "messages" ? message(labels) : { id: "t1", messages: [message(labels)] },
+          };
+        },
+      });
+      const listed = await admittedDispatch(
+        t.admission,
+        t.grant,
+        listOp({ labelIds: ["INBOX"] }, which),
+      );
+      if (listed.status !== "ok") throw new Error("list failed");
+      const handle = listed.handles[0] as string;
+      const op = getOp(handle, { format: "full" }, which);
+      const older = admittedDispatch(t.admission, t.grant, op);
+      await until(older, () => olderWaiting, "the older read's transport");
+      expect((await admittedDispatch(t.admission, t.grant, op)).status).toBe("ok");
+      expect(JSON.stringify(t.held.get(handle))).toContain("the-body");
+      release?.();
+      expect(await older).toMatchObject({ status: "ok", counts: { filtered: 1 } });
+      expect(JSON.stringify(t.held.get(handle))).toContain("the-body");
+    });
+  }
 });

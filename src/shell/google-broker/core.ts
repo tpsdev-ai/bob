@@ -169,6 +169,8 @@ interface GrantState {
   // and the ids each handle's held content carries.
   readonly filteredAt: Map<string, number>;
   readonly heldIds: Map<string, readonly string[]>;
+  // The observation that published each handle's held content.
+  readonly heldAt: Map<string, number>;
   // Reads between admittedDispatch's entry and return, and a running
   // reconciliation; the journal closes after the last.
   inFlight: number;
@@ -237,6 +239,7 @@ export function openGoogleGrant(opts: {
     observations: 0,
     filteredAt: new Map(),
     heldIds: new Map(),
+    heldAt: new Map(),
     inFlight: 0,
     draining: false,
     reconciling: undefined,
@@ -261,6 +264,7 @@ export function closeGoogleGrant(grant: GoogleGrant): void {
     state.observed.clear();
     state.filteredAt.clear();
     state.heldIds.clear();
+    state.heldAt.clear();
   }
   if (state.inFlight === 0) state.journal.close();
 }
@@ -289,6 +293,12 @@ export async function bumpGrantEpoch(grant: GoogleGrant): Promise<void> {
 }
 
 const newId = (prefix: string): string => `${prefix}${randomBytes(16).toString("base64url")}`;
+
+// A filtered result removes a handle's held content only when an older read
+// published it: a newer read's copy stays.
+function dropHeldBefore(state: GrantState, handle: string, observation: number): void {
+  if ((state.heldAt.get(handle) ?? 0) < observation) state.held.delete(handle);
+}
 const utcDay = (d: Date): string => d.toISOString().slice(0, 10);
 
 async function writeReceipt(state: GrantState, receipt: BrokerReceipt): Promise<boolean> {
@@ -658,11 +668,12 @@ function processResult(
         for (const m of members) {
           const seen = m as { id?: unknown; labelIds?: unknown } | null;
           if (messageKeepable(seen?.labelIds, policy)) continue;
-          state.held.delete(op.handle);
+          dropHeldBefore(state, op.handle, observation);
           const id = seen?.id;
           if (typeof id !== "string") continue;
           if ((state.filteredAt.get(id) ?? 0) < observation) state.filteredAt.set(id, observation);
-          for (const [held, ids] of state.heldIds) if (ids.includes(id)) state.held.delete(held);
+          for (const [held, ids] of state.heldIds)
+            if (ids.includes(id)) dropHeldBefore(state, held, observation);
         }
         // Every member counts against the budget, kept or not.
         if (usage.items + members.length > limits.items)
@@ -968,12 +979,13 @@ async function dispatchAdmitted(
   // A message or thread read that finds a message filtered keeps no earlier
   // held content for that handle, whether or not this read's receipt is then written.
   if ((op.name === "messages.get" || op.name === "threads.get") && processed.filtered > 0) {
-    state.held.delete(op.handle);
+    dropHeldBefore(state, op.handle, observation);
   }
   // And every other held copy of a message this read found filtered, whichever handle holds it.
   for (const id of processed.filteredIds ?? []) {
     if (newer(state.filteredAt.get(id))) state.filteredAt.set(id, observation);
-    for (const [held, ids] of state.heldIds) if (ids.includes(id)) state.held.delete(held);
+    for (const [held, ids] of state.heldIds)
+      if (ids.includes(id)) dropHeldBefore(state, held, observation);
   }
   if (usage.items + processed.items > limits.items) return denied("BUDGET_EXHAUSTED");
   if (usage.decodedBytes + processed.decodedBytes > limits.decodedBytes)
@@ -1087,6 +1099,7 @@ async function dispatchAdmitted(
     ) {
       state.held.set(handle, content);
       state.heldIds.set(handle, keptIds);
+      state.heldAt.set(handle, observation);
     }
   }
   if (nextCursor !== undefined && processed.nextPageToken !== undefined) {
