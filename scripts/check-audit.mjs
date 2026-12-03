@@ -181,15 +181,16 @@ export function checkAudit(options = {}) {
   return { ok: problems.length === 0, today, ignore, exceptions, advisories, problems };
 }
 
-function main() {
+/** The CLI: prints the result and returns the exit code; `options` go to checkAudit. */
+export function main(options = {}) {
   let result;
   try {
-    result = checkAudit();
+    result = checkAudit(options);
   } catch (error) {
     console.error(
       `dependency audit could not run: ${error instanceof Error ? `${error.name}: ${error.message}` : error}`,
     );
-    process.exit(2);
+    return 2;
   }
   for (const advisory of result.advisories) {
     console.log(
@@ -203,13 +204,14 @@ function main() {
   }
   if (!result.ok) {
     for (const problem of result.problems) console.error(problem);
-    process.exit(1);
+    return 1;
   }
   console.log(
     `bun audit passed on ${result.today} (UTC) with ${result.ignore.length} dated exception(s) from ${LIST_REL}.`,
   );
+  return 0;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  main();
+  process.exit(main());
 }

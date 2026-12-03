@@ -4,11 +4,20 @@
 // entry lists, and a non-zero bun audit exit. bun audit is replaced by a stub
 // that records its arguments and prints a report in bun audit's JSON shape.
 import { afterEach, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import {
+  copyFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parse as parseYaml } from "yaml";
-import { checkAudit, parseAuditJson, parseExceptions } from "../scripts/check-audit.mjs";
+import { checkAudit, main, parseAuditJson, parseExceptions } from "../scripts/check-audit.mjs";
 
 const REPO = join(import.meta.dir, "..");
 
@@ -157,6 +166,79 @@ test("a malformed exception list is refused", () => {
 test("the checked-in exception list parses", () => {
   expect(() => parseExceptions(readFileSync(join(REPO, LIST), "utf8"))).not.toThrow();
 });
+
+test("the checked-in cross-spawn exception is ignored through 2026-12-06 and fails from 2026-12-07 (UTC)", () => {
+  const lastDay = stubAudit({ "cross-spawn": [CROSS_SPAWN] }, 0);
+  const pass = checkAudit({
+    root: REPO,
+    now: Date.parse("2026-12-06T23:59:59Z"),
+    runAudit: lastDay.runAudit,
+  });
+  expect(lastDay.calls).toEqual([["audit", "--json", "--ignore=GHSA-ghv9-86vm-4v8m"]]);
+  expect(pass.problems).toEqual([]);
+  expect(pass.ok).toBe(true);
+
+  const dayAfter = stubAudit({ "cross-spawn": [CROSS_SPAWN] }, 1);
+  const fail = checkAudit({
+    root: REPO,
+    now: Date.parse("2026-12-07T00:00:00Z"),
+    runAudit: dayAfter.runAudit,
+  });
+  expect(dayAfter.calls).toEqual([["audit", "--json"]]);
+  expect(fail.problems).toEqual([
+    "GHSA-ghv9-86vm-4v8m (cross-spawn): the exception expired after 2026-12-06",
+    "bun audit exited 1",
+  ]);
+  expect(fail.ok).toBe(false);
+});
+
+test("main returns 0 for a pass, 1 for a policy or audit failure, 2 when the check cannot run", () => {
+  const now = noon("2026-12-05");
+  const run = (root: string, report: object, status: number) =>
+    main({ root, now, runAudit: stubAudit(report, status).runAudit });
+  expect(run(fixture([ENTRY]), { "cross-spawn": [CROSS_SPAWN] }, 0)).toBe(0);
+  expect(run(fixture([ENTRY]), {}, 0)).toBe(1);
+  expect(run(fixture([ENTRY]), { "cross-spawn": [CROSS_SPAWN] }, 1)).toBe(1);
+
+  const unreadableList = fixture([]);
+  writeFileSync(join(unreadableList, LIST), "{not json");
+  expect(run(unreadableList, {}, 0)).toBe(2);
+  const garbled = () => ({ status: 1, signal: null, stdout: "not json", stderr: "" });
+  expect(main({ root: fixture([ENTRY]), now, runAudit: garbled })).toBe(2);
+  const killed = () => ({ status: null, signal: "SIGTERM", stdout: "", stderr: "" });
+  expect(main({ root: fixture([ENTRY]), now, runAudit: killed })).toBe(2);
+});
+
+// The script as ci.yml runs it, in a checkout that holds only the script and
+// the list: the entry guard runs main and exits with its code.
+function bareCheckout(list: string | undefined): string {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "bob-check-audit-cli-")));
+  roots.push(root);
+  mkdirSync(join(root, "scripts"));
+  copyFileSync(join(REPO, "scripts", "check-audit.mjs"), join(root, "scripts", "check-audit.mjs"));
+  if (list !== undefined) {
+    mkdirSync(join(root, ".github"));
+    writeFileSync(join(root, LIST), list);
+  }
+  return root;
+}
+
+test("the script exits 2 under bun for a missing or invalid list, and under node", () => {
+  const spawnIn = (root: string, command: string, args: string[]) =>
+    spawnSync(command, [...args, "scripts/check-audit.mjs"], {
+      cwd: root,
+      encoding: "utf8",
+      timeout: 30_000,
+    });
+  for (const list of [undefined, "{not json"]) {
+    const out = spawnIn(bareCheckout(list), process.execPath, ["--no-install"]);
+    expect(out.stderr).toContain("dependency audit could not run");
+    expect(out.status).toBe(2);
+  }
+  const underNode = spawnIn(bareCheckout(JSON.stringify([ENTRY])), "node", []);
+  expect(underNode.stderr).toContain("BunRequired");
+  expect(underNode.status).toBe(2);
+}, 90_000);
 
 test("parseAuditJson reads the package, GHSA id, severity and title", () => {
   expect(parseAuditJson(JSON.stringify({ "cross-spawn": [CROSS_SPAWN] }))).toEqual([
