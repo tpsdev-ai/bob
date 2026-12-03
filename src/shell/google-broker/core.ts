@@ -341,12 +341,12 @@ export async function reconcileReceipts(grant: GoogleGrant): Promise<{ remaining
   const state = grants.get(grant);
   if (state === undefined || state.closed) throw new GoogleGrantError("bob: no open grant");
   if (state.reconciling !== undefined) return state.reconciling;
-  const run = reconcile(state);
-  state.reconciling = run;
+  // A concurrent call only joins this one, so this call clears the slot.
+  state.reconciling = reconcile(state);
   try {
-    return await run;
+    return await state.reconciling;
   } finally {
-    if (state.reconciling === run) state.reconciling = undefined;
+    state.reconciling = undefined;
   }
 }
 
