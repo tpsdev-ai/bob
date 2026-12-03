@@ -330,10 +330,10 @@ describe("bob#485 held-content deletion order", () => {
       const older = admittedDispatch(t.admission, t.grant, op);
       await until(older, () => olderWaiting, "the older read's transport");
       expect((await admittedDispatch(t.admission, t.grant, op)).status).toBe("ok");
-      expect(JSON.stringify(t.held.get(handle))).toContain("the-body");
+      expect(JSON.stringify(t.held.get(handle) ?? "nothing held")).toContain("the-body");
       release?.();
       expect(await older).toMatchObject({ status: "ok", counts: { filtered: 1 } });
-      expect(JSON.stringify(t.held.get(handle))).toContain("the-body");
+      expect(JSON.stringify(t.held.get(handle) ?? "nothing held")).toContain("the-body");
     });
   }
 });
