@@ -80,26 +80,37 @@ const STORE_WRITING_TOOLS: ReadonlySet<string> = new Set([
   "observatory_report",
 ]);
 
-/** Every way a private session's tool names break rule 2. */
+/**
+ * Every way a private session's tool names break rule 2. A session private for
+ * several reasons holds only tools on the allow-list of each one.
+ */
 export function privateSessionToolProblems(
-  reason: PrivateReason,
+  reasons: PrivateReason | readonly PrivateReason[],
   tools: readonly string[],
   effects: Effects = TOOL_EFFECTS,
 ): string[] {
-  const allowed = new Set(PRIVATE_SESSION_TOOLS[reason]);
+  const each: readonly PrivateReason[] = typeof reasons === "string" ? [reasons] : reasons;
   const problems: string[] = [];
   for (const name of tools) {
     if (STORE_WRITING_TOOLS.has(name) || effects[name] === "writer") {
       problems.push(`${name} writes to a store an untagged session can read`);
-    } else if (!allowed.has(name)) {
-      problems.push(`${name} is not on the ${reason} session's tool allow-list`);
+      continue;
+    }
+    for (const reason of each) {
+      if (!PRIVATE_SESSION_TOOLS[reason].includes(name)) {
+        problems.push(`${name} is not on the ${reason} session's tool allow-list`);
+      }
     }
   }
   return problems;
 }
 
-export function assertPrivateSessionTools(reason: PrivateReason, tools: readonly string[]): void {
-  const problems = privateSessionToolProblems(reason, tools);
+export function assertPrivateSessionTools(
+  reasons: PrivateReason | readonly PrivateReason[],
+  tools: readonly string[],
+): void {
+  const problems = privateSessionToolProblems(reasons, tools);
   if (problems.length === 0) return;
-  throw new Error(`bob: refusing a private (${reason}) session: ${problems.join("; ")}.`);
+  const named = typeof reasons === "string" ? reasons : reasons.join(", ");
+  throw new Error(`bob: refusing a private (${named}) session: ${problems.join("; ")}.`);
 }

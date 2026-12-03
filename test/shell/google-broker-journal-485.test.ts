@@ -1,0 +1,286 @@
+// bob#485: the broker journal's refusal replay, reconciliation, per-date daily
+// counts and lock release, through the real journal on disk. A directory in
+// place of a journal file fails that file's write or release for every user,
+// root included.
+
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  admittedDispatch,
+  closeGoogleGrant,
+  type GoogleGrant,
+  openGoogleGrant,
+  reconcileReceipts,
+} from "../../src/shell/google-broker/core.js";
+import { GrantJournal } from "../../src/shell/google-broker/journal.js";
+import { writeGooglePolicy } from "../../src/shell/google-broker/policy.js";
+import {
+  AGENT,
+  admissionDouble,
+  basePolicy,
+  dmOrigin,
+  type FakeReply,
+  fakeGoogle,
+  listOp,
+  memoryReceipts,
+} from "./google-fake-478.js";
+
+let hostRoot: string;
+const opened: GoogleGrant[] = [];
+
+beforeEach(() => {
+  hostRoot = mkdtempSync(join(tmpdir(), "bob-485-journal-"));
+});
+
+afterEach(() => {
+  for (const g of opened.splice(0)) closeGoogleGrant(g);
+  rmSync(hostRoot, { recursive: true, force: true });
+});
+
+const LIST_REPLY: FakeReply = { json: { messages: [{ id: "m1" }, { id: "m2" }] } };
+const inbox = () => listOp({ labelIds: ["INBOX"] });
+const journalDir = () => join(hostRoot, "google", AGENT, "journal");
+const fixedNow = () => new Date("2026-11-01T12:00:00Z");
+
+function open(
+  opts: {
+    receipts?: ReturnType<typeof memoryReceipts>;
+    reply?: () => FakeReply | Promise<FakeReply>;
+    now?: () => Date;
+  } = {},
+) {
+  const google = fakeGoogle(opts.reply ?? (() => LIST_REPLY));
+  const receipts = opts.receipts ?? memoryReceipts();
+  const grant = openGoogleGrant({
+    hostRoot,
+    agent: AGENT,
+    services: google.services,
+    receipts: receipts.store,
+    now: opts.now ?? fixedNow,
+  });
+  opened.push(grant);
+  const { admission } = admissionDouble(dmOrigin());
+  return { grant, google, receipts, admission };
+}
+
+function setup(
+  opts: Parameters<typeof open>[0] & { policy?: Parameters<typeof basePolicy>[0] } = {},
+) {
+  writeGooglePolicy(hostRoot, basePolicy(opts.policy));
+  return open(opts);
+}
+
+/** Wait, bounded, until `reached()` holds while `pending` is still running. */
+async function until(pending: Promise<unknown>, reached: () => boolean, what: string) {
+  let settled = false;
+  pending.then(
+    () => {
+      settled = true;
+    },
+    () => {
+      settled = true;
+    },
+  );
+  for (let i = 0; i < 2000; i += 1) {
+    if (reached()) return;
+    if (settled) throw new Error(`settled before ${what}`);
+    await new Promise((resolve) => setTimeout(resolve, 1));
+  }
+  throw new Error(`${what} was not reached`);
+}
+
+/** Put a directory where state.json is, so the next journal write fails; returns what the file held. */
+function failStateWrites(): string {
+  const state = join(journalDir(), "state.json");
+  const saved = readFileSync(state, "utf8");
+  rmSync(state);
+  mkdirSync(state);
+  return saved;
+}
+
+function restoreState(saved: string): void {
+  const state = join(journalDir(), "state.json");
+  rmSync(state, { recursive: true });
+  writeFileSync(state, saved, { mode: 0o600 });
+}
+
+/** A run-origin caller: every read it makes is refused at the origin. */
+const runCaller = () => admissionDouble({ kind: "run" }).admission;
+
+describe("bob#485 refusal replay", () => {
+  it("a failed clear of a replayed refusal stops the replay and keeps the entry; the read whose result receipt started it returns ok", async () => {
+    const queued: string[] = [];
+    let saved: string | undefined;
+    const receipts = memoryReceipts(undefined, (r) => {
+      if (r.kind !== "refusal") return;
+      if (receipts.state.down) queued.push(r.receiptId);
+      else saved ??= failStateWrites();
+    });
+    let grant: GoogleGrant | undefined;
+    const t = setup({
+      receipts,
+      // While the read is at transport, two refused reads queue their refusals.
+      reply: async () => {
+        receipts.state.down = true;
+        for (let i = 0; i < 2; i += 1)
+          await admittedDispatch(runCaller(), grant as GoogleGrant, inbox());
+        receipts.state.down = false;
+        return LIST_REPLY;
+      },
+    });
+    grant = t.grant;
+    const outcome = await admittedDispatch(t.admission, t.grant, inbox()).then(
+      (r) => r.status,
+      (err: Error) => `rejected: ${err.message}`,
+    );
+    const replayed = receipts.written.filter((r) => r.kind === "refusal").map((r) => r.receiptId);
+    expect({ outcome, queued: queued.length, replayed }).toEqual({
+      outcome: "ok",
+      queued: 2,
+      replayed: [queued[0]],
+    });
+    // With state.json back as it was, the journal still queues both refusals.
+    closeGoogleGrant(t.grant);
+    restoreState(saved as string);
+    const reopened = GrantJournal.open(journalDir());
+    expect(reopened.refusals.map((r) => r.receiptId)).toEqual(queued);
+    reopened.close();
+  });
+
+  it("a refused read whose refusal receipt starts a replay whose clear fails returns its denial", async () => {
+    const receipts = memoryReceipts();
+    const t = setup({ receipts });
+    receipts.state.down = true;
+    for (let i = 0; i < 2; i += 1) await admittedDispatch(runCaller(), t.grant, inbox());
+    receipts.state.down = false;
+    failStateWrites();
+    const outcome = await admittedDispatch(runCaller(), t.grant, inbox()).then(
+      (r) => r,
+      (err: Error) => `rejected: ${err.message}`,
+    );
+    expect(outcome).toEqual({ status: "denied", code: "ORIGIN_NOT_ADMITTED" });
+    // The new refusal and the first replayed one; the replay stopped there.
+    expect(receipts.written.map((r) => r.kind)).toEqual(["refusal", "refusal"]);
+  });
+});
+
+describe("bob#485 reconciliation", () => {
+  /** A grant whose one read left a pending result receipt. */
+  async function withPendingResult(receipts: ReturnType<typeof memoryReceipts>) {
+    const t = setup({ receipts });
+    receipts.state.failKinds.add("result");
+    expect(await admittedDispatch(t.admission, t.grant, inbox())).toEqual({
+      status: "denied",
+      code: "RECONCILIATION_PENDING",
+    });
+    receipts.state.failKinds.delete("result");
+    return t;
+  }
+
+  it("a grant closed while reconciliation writes a pending receipt keeps the lock until that receipt is cleared", async () => {
+    let release: (() => void) | undefined;
+    let waiting = false;
+    let gate: Promise<void> | undefined;
+    const receipts = memoryReceipts(undefined, async (r) => {
+      if (r.kind === "result" && gate !== undefined) {
+        waiting = true;
+        await gate;
+      }
+    });
+    const t = await withPendingResult(receipts);
+    gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const reconciling = reconcileReceipts(t.grant);
+    await until(reconciling, () => waiting, "the pending receipt's write");
+    closeGoogleGrant(t.grant);
+    // The lock is still held: no replacement grant opens yet.
+    expect(() => open()).toThrow(/another writer holds the Google journal/);
+    release?.();
+    expect(await reconciling).toEqual({ remaining: 0 });
+    // The replacement sees no pending receipt: it writes none and its read proceeds.
+    const replacement = open();
+    expect(await reconcileReceipts(replacement.grant)).toEqual({ remaining: 0 });
+    expect(replacement.receipts.written).toEqual([]);
+    expect((await admittedDispatch(replacement.admission, replacement.grant, inbox())).status).toBe(
+      "ok",
+    );
+    expect(receipts.written.filter((r) => r.kind === "result").length).toBe(1);
+  });
+
+  it("two concurrent reconciliations write each pending result receipt once", async () => {
+    // Each store write yields to the timer queue, so the two calls overlap.
+    const receipts = memoryReceipts(undefined, () => new Promise((r) => setTimeout(r, 2)));
+    const t = await withPendingResult(receipts);
+    const both = await Promise.all([reconcileReceipts(t.grant), reconcileReceipts(t.grant)]);
+    expect(both).toEqual([{ remaining: 0 }, { remaining: 0 }]);
+    expect(receipts.written.filter((r) => r.kind === "result").length).toBe(1);
+  });
+});
+
+describe("bob#485 daily limits per UTC date", () => {
+  const limits = { requests: 1, items: 2, decodedBytes: 10 };
+
+  it("a reservation for an earlier UTC date continues that date's request, item and byte counts", () => {
+    const dir = join(hostRoot, "journal");
+    const first = GrantJournal.open(dir);
+    for (const day of ["2026-11-28", "2026-11-29"]) {
+      expect(first.reserveRequest(day, limits)).toBe(true);
+      expect(first.addUsage(day, 2, 10, limits)).toBe(true);
+    }
+    const spent = { day: "2026-11-28", requests: 1, items: 2, decodedBytes: 10 };
+    expect(first.daily("2026-11-28")).toEqual(spent);
+    expect(first.reserveRequest("2026-11-28", limits)).toBe(false);
+    expect(first.addUsage("2026-11-28", 1, 0, limits)).toBe(false);
+    expect(first.addUsage("2026-11-28", 0, 1, limits)).toBe(false);
+    first.close();
+    const second = GrantJournal.open(dir);
+    expect(second.daily("2026-11-28")).toEqual(spent);
+    expect(second.daily("2026-11-29")).toEqual({ ...spent, day: "2026-11-29" });
+    second.close();
+  });
+
+  it("the broker refuses a read when the clock moves back to a date whose daily requests are spent", async () => {
+    let clock = "2026-11-01T23:50:00Z";
+    const t = setup({
+      policy: { limits: { task: {}, daily: { requests: 1, items: 100, decodedBytes: 1_000_000 } } },
+      now: () => new Date(clock),
+    });
+    expect((await admittedDispatch(t.admission, t.grant, inbox())).status).toBe("ok");
+    clock = "2026-11-02T00:10:00Z";
+    expect((await admittedDispatch(t.admission, t.grant, inbox())).status).toBe("ok");
+    clock = "2026-11-01T23:55:00Z";
+    expect(await admittedDispatch(t.admission, t.grant, inbox())).toEqual({
+      status: "denied",
+      code: "DAILY_LIMIT",
+    });
+    expect(t.google.seen.length).toBe(2);
+  });
+});
+
+describe("bob#485 lock release", () => {
+  it("a lock release that fails is retried by closing the grant again; the grant takes no read in between", async () => {
+    const t = setup();
+    const lock = join(journalDir(), "writer.lock");
+    const owner = readFileSync(lock, "utf8");
+    // A directory in the lock file's place fails its release.
+    rmSync(lock);
+    mkdirSync(lock);
+    expect(() => closeGoogleGrant(t.grant)).toThrow();
+    expect(await admittedDispatch(t.admission, t.grant, inbox())).toEqual({
+      status: "denied",
+      code: "NO_GRANT",
+    });
+    expect(() => open()).toThrow(/another writer holds the Google journal/);
+    // The lock file is back; closing the grant again releases it.
+    rmSync(lock, { recursive: true });
+    writeFileSync(lock, owner, { mode: 0o600 });
+    closeGoogleGrant(t.grant);
+    const replacement = open();
+    expect((await admittedDispatch(replacement.admission, replacement.grant, inbox())).status).toBe(
+      "ok",
+    );
+  });
+});

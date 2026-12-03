@@ -1830,9 +1830,10 @@ describe("bob#478 broker — review round 6", () => {
       writeFileSync(
         join(dir, "state.json"),
         JSON.stringify({
-          version: 1,
+          version: 2,
           epoch: 1,
-          daily: { day: "", requests: 0, items: 0, decodedBytes: 0 },
+          daily: {},
+          dailyFloor: "",
           pending: [entry],
           refusals: [],
         }),

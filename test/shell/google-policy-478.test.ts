@@ -18,7 +18,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { GrantJournal } from "../../src/shell/google-broker/journal.js";
+import { GrantJournal, MAX_DAILY_DATES } from "../../src/shell/google-broker/journal.js";
 import {
   effectiveTaskLimits,
   googlePolicyPath,
@@ -397,9 +397,10 @@ describe("bob#478 journal", () => {
       writeFileSync(
         join(dir, "state.json"),
         JSON.stringify({
-          version: 1,
+          version: 2,
           epoch: 1,
-          daily: { day: "", requests: 0, items: 0, decodedBytes: 0 },
+          daily: {},
+          dailyFloor: "",
           ...queues,
         }),
       );
@@ -409,9 +410,10 @@ describe("bob#478 journal", () => {
     writeFileSync(
       join(dir, "state.json"),
       JSON.stringify({
-        version: 1,
+        version: 2,
         epoch: 1,
-        daily: { day: "", requests: 0, items: 0, decodedBytes: 0 },
+        daily: {},
+        dailyFloor: "",
         pending: [result],
         refusals: [refusal],
       }),
@@ -433,6 +435,104 @@ describe("bob#478 journal", () => {
     writeFileSync(join(dir, "state.json"), JSON.stringify({ version: 1, epoch: "1" }));
     expect(() => GrantJournal.open(dir)).toThrow(/malformed; refusing/);
     expect(readdirSync(dir)).toEqual(["state.json"]);
+  });
+
+  // bob#485: daily counts per UTC date, at most MAX_DAILY_DATES of them.
+  const limits = { requests: 1, items: 2, decodedBytes: 10 };
+  const day = (n: number) =>
+    new Date(Date.UTC(2026, 9, 1) + n * 86_400_000).toISOString().slice(0, 10);
+
+  it(`past ${MAX_DAILY_DATES} dates the oldest is dropped, and no reservation is made for it or an earlier date`, () => {
+    const dir = join(hostRoot, "journal");
+    const first = GrantJournal.open(dir);
+    for (let n = 1; n <= MAX_DAILY_DATES + 1; n += 1) {
+      expect(first.reserveRequest(day(n), limits)).toBe(true);
+    }
+    first.close();
+    const second = GrantJournal.open(dir);
+    // day(1) was dropped: it and day(0) refuse; day(2) keeps its count.
+    expect(second.daily(day(1))).toBeUndefined();
+    expect(second.reserveRequest(day(1), limits)).toBe(false);
+    expect(second.reserveRequest(day(0), limits)).toBe(false);
+    expect(second.addUsage(day(0), 0, 0, limits)).toBe(false);
+    expect(second.daily(day(2))).toEqual({ day: day(2), requests: 1, items: 0, decodedBytes: 0 });
+    second.close();
+  });
+
+  it(`with ${MAX_DAILY_DATES} dates held, a new date older than each of them is refused and nothing is written`, () => {
+    const dir = join(hostRoot, "journal");
+    const journal = GrantJournal.open(dir);
+    for (let n = 10; n < 10 + MAX_DAILY_DATES; n += 1) journal.reserveRequest(day(n), limits);
+    const before = readFileSync(join(dir, "state.json"), "utf8");
+    expect(journal.reserveRequest(day(5), limits)).toBe(false);
+    expect(readFileSync(join(dir, "state.json"), "utf8")).toBe(before);
+    journal.close();
+  });
+
+  it("the load check refuses per-date counts that are malformed, too many, or at or before the floor", () => {
+    const dir = join(hostRoot, "journal");
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const counts = { requests: 1, items: 0, decodedBytes: 0 };
+    const many = Object.fromEntries(
+      Array.from({ length: MAX_DAILY_DATES + 1 }, (_, n) => [
+        new Date(Date.UTC(2026, 0, 1) + n * 86_400_000).toISOString().slice(0, 10),
+        counts,
+      ]),
+    );
+    const state = (over: Record<string, unknown>) =>
+      JSON.stringify({
+        version: 2,
+        epoch: 1,
+        daily: {},
+        dailyFloor: "",
+        pending: [],
+        refusals: [],
+        ...over,
+      });
+    for (const bad of [
+      { daily: { "2026-11-1": counts } },
+      { daily: { "2026-11-01": { ...counts, extra: 0 } } },
+      { daily: { "2026-11-01": { ...counts, items: -1 } } },
+      { daily: [counts] },
+      { daily: many },
+      { daily: { "2026-11-01": counts }, dailyFloor: "2026-11-01" },
+      { dailyFloor: "yesterday" },
+      { version: 3 },
+    ]) {
+      writeFileSync(join(dir, "state.json"), state(bad));
+      expect(() => GrantJournal.open(dir)).toThrow(/malformed; refusing/);
+    }
+    writeFileSync(
+      join(dir, "state.json"),
+      state({ daily: { "2026-11-02": counts }, dailyFloor: "2026-11-01" }),
+    );
+    GrantJournal.open(dir).close();
+  });
+
+  it("a version 1 journal loads as its one date's counts", () => {
+    const dir = join(hostRoot, "journal");
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const v1 = (daily: Record<string, unknown>) =>
+      JSON.stringify({ version: 1, epoch: 4, daily, pending: [], refusals: [] });
+    writeFileSync(
+      join(dir, "state.json"),
+      v1({ day: "2026-11-28", requests: 1, items: 2, decodedBytes: 3 }),
+    );
+    const journal = GrantJournal.open(dir);
+    expect(journal.epoch).toBe(4);
+    expect(journal.daily("2026-11-28")).toEqual({
+      day: "2026-11-28",
+      requests: 1,
+      items: 2,
+      decodedBytes: 3,
+    });
+    expect(journal.reserveRequest("2026-11-28", limits)).toBe(false);
+    journal.close();
+    writeFileSync(
+      join(dir, "state.json"),
+      v1({ day: "28 Nov", requests: 1, items: 2, decodedBytes: 3 }),
+    );
+    expect(() => GrantJournal.open(dir)).toThrow(/malformed; refusing/);
   });
 
   it("refuses a journal directory other users can read", () => {

@@ -1,7 +1,7 @@
 // bob#478 (#289's rule): the provenance guard on a session's model transport.
 //
-// A session is tagged `private` or `untagged` from evidence, with one reason
-// from a closed union (audit metadata; never read by the resolution below). The
+// A session is tagged `private` or `untagged` from evidence, with the reasons
+// it was made private for, from a closed union (never read by the resolution below). The
 // tag is held by the trusted code that creates the session; it can be promoted
 // to private and cannot be cleared, and no declassifier exists. A private
 // session's every request through the four ModelRuntime request verbs
@@ -101,12 +101,13 @@ function describeFailure(error: unknown): string {
  */
 export class ProvenanceTag {
   #private = false;
-  #reason: PrivateReason | undefined;
+  #reasons: PrivateReason[] = [];
   #onPrivate: PromotionAudit[] = [];
 
   /**
-   * Audit this session synchronously when the tag is first promoted to private,
-   * after the flip. Every registered audit runs even when an earlier one throws;
+   * Audit this session synchronously when the tag is promoted to private, and
+   * again when a private tag records another reason, after the tag changes.
+   * Every registered audit runs even when an earlier one throws;
    * disposal is attempted for each failing session, and the promotion then
    * reports one error naming every failure. In production that report ends the process before the
    * promoter hands over the private value; a test injects `fail` and sees the
@@ -130,9 +131,9 @@ export class ProvenanceTag {
     }
     if (state !== "private") throw new Error("bob: a session's tag is private or untagged");
     assertReason(reason);
-    if (this.#private) return;
+    if (this.#reasons.includes(reason)) return;
     this.#private = true;
-    this.#reason = reason;
+    this.#reasons = [...this.#reasons, reason];
     this.#auditEverySession();
   }
 
@@ -181,8 +182,14 @@ export class ProvenanceTag {
     return this.#private;
   }
 
+  /** The first reason this tag was made private for. */
   get reason(): PrivateReason | undefined {
-    return this.#reason;
+    return this.#reasons[0];
+  }
+
+  /** Every reason this tag was made private for, in the order received. */
+  get reasons(): readonly PrivateReason[] {
+    return [...this.#reasons];
   }
 }
 
