@@ -1,7 +1,7 @@
 // bob#485: the broker journal's refusal replay, reconciliation, per-date daily
 // counts and lock release, through the real journal on disk. A directory in
-// place of a journal file fails that file's write or release for every user,
-// root included.
+// place of a journal file makes that file's write (a rename onto it) or its
+// release (an unlink of it) fail.
 
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";

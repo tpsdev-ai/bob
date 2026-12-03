@@ -325,7 +325,7 @@ async function writeReceipt(state: GrantState, receipt: BrokerReceipt): Promise<
  * Write each result receipt that failed, from the journal; no read is
  * repeated. One reconciliation runs per grant at a time: a concurrent call
  * shares it. It holds the journal open like a read in flight, and a grant
- * closed meanwhile starts no further write.
+ * closed meanwhile writes no further pending receipt.
  */
 export async function reconcileReceipts(grant: GoogleGrant): Promise<{ remaining: number }> {
   const state = grants.get(grant);
