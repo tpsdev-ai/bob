@@ -189,5 +189,7 @@ jobs:
       - name: Lockfile release-age bake
         run: bun --no-install scripts/check-lockfile-release-age.mjs
       - run: sfw bun install --frozen-lockfile
+      # bun audit, with the dated exceptions in .github/audit-exceptions.json
+      # ignored until they expire; an expired or unused entry fails the step.
       - name: Check for known vulnerabilities
-        run: bun audit
+        run: bun --no-install scripts/check-audit.mjs
