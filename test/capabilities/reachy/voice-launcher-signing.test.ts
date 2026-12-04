@@ -12,8 +12,9 @@
 //
 // macOS with BOB_SIGNING_PROOFS=1 (set by the CI job only): throwaway
 // keychains under $RUNNER_TEMP, each holding self-signed or local-CA
-// identities, used through the real `security`. Each is checked with
-// existsSync before every call that names it and deleted after the file.
+// identities, used through the real `security`. After creation, each
+// keychain file is checked with existsSync before later `security` calls that
+// name it; cleanup deletes each test keychain that exists.
 // Signing with the real Apple-issued Developer ID identity is host-only
 // (RUNBOOK step 5); the proof below signs with a self-signed identity.
 
