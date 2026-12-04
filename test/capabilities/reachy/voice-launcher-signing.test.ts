@@ -88,9 +88,13 @@ let copies = 0;
  * TEAM_ID set to `team` when given and, when `shim` is set, every `security`
  * and `codesign` call sent to a shim that logs it to `calls.log`. The shim
  * answers find-identity from `all.txt` (or `valid.txt` for -v) and
- * find-certificate from `certificates.pem`, runs `on-<verb>` first when that
- * file exists, and fails every codesign call after writing its arguments,
- * one per line, to `codesign.args`. With `details` instead, only codesign is
+ * find-certificate from `certificates.pem` and list-keychains from
+ * `search.txt`, and runs `on-<verb>` first when that file exists. The
+ * codesign shim writes a signing call's (`-f -s`) arguments, one per line,
+ * to `codesign.args`; it then fails every codesign call, or, with
+ * `shim: "complete"`, signs ad hoc in place of the identity, reports the
+ * Developer ID fields of `team` for `-d --verbose=4`, exits 0 for `-v -R`
+ * and runs the real codesign for the rest. With `details` instead, only codesign is
  * shimmed: `-d --verbose=4` answers `details` on stderr, `-v -R` writes its
  * arguments to `requirement.args` and exits 0 when `satisfied` (else the
  * real codesign runs it), and every other call runs the real codesign.

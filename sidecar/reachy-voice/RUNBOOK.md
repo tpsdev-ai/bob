@@ -673,7 +673,8 @@ Also measure, from the running job: that one `say` plays on the speakerphone
 (the session's default output device), not another output.
 
 **Decommission.** When the launcher is retired, remove its grant in the sidecar
-account (a Developer ID grant outlives the binary it was made for):
+account (a grant keyed to the requirement or the identifier, not to a
+cdhash, would outlive the binary it was made for):
 
 ```sh
 sudo launchctl asuser $SIDECAR_UID sudo -u $SIDECAR_USER /usr/bin/tccutil reset Microphone dev.tps.reachy-voice.launcher
