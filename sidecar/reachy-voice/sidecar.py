@@ -40,8 +40,10 @@ Speech (local text-to-speech with Piper, played from memory):
     directory>/lib). After the import, the real paths of sounddevice, its cffi
     binding (_sounddevice, _cffi_backend, and cffi or _sounddevice_data when
     loaded) and the PortAudio library it loaded must all be under lib's real
-    path, and that library must be the one its wheel bundles there; at
-    startup an output stream is opened and closed at the voice's rate. Any of
+    path, and that library's real path must be where its wheel bundles it
+    (lib/_sounddevice_data/portaudio-binaries/libportaudio.dylib). Startup
+    checks that path, not the bytes; install and the release check compare
+    the bytes with portaudio.sha256. At startup an output stream is opened and closed at the voice's rate. Any of
     these failing refuses startup, as a model-hash mismatch does.
   - Nothing captured: this process never opens an input device.
   - Speech files an earlier version left in --work-dir (tts-*) are removed at
@@ -248,9 +250,9 @@ def inside(path, root):
 
 def load_output(piper):
     """sounddevice from the Piper install's lib, bound to the PortAudio library
-    its wheel bundles there; None when it is missing, fails to import, or when
-    it, its cffi binding or the PortAudio library it loaded resolves outside
-    lib's real path. Only lib is searched for sounddevice itself."""
+    at the path its wheel bundles it at; None when it is missing, fails to
+    import, when it or its cffi binding resolves outside lib's real path, or
+    when the PortAudio library it loaded is not at that path. Only lib is searched for sounddevice itself."""
     lib = os.path.realpath(os.path.join(os.path.dirname(os.path.realpath(piper)), "lib"))
     spec = importlib.machinery.PathFinder.find_spec("sounddevice", [lib])
     if spec is None or spec.loader is None:

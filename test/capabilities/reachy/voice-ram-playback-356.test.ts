@@ -1,9 +1,11 @@
 // bob#356 V2b 1a — RAM playback. The REAL sidecar (sidecar/reachy-voice/sidecar.py)
 // with the stand-in Piper and the stand-in sounddevice (voice-output-fakes.ts):
 // Piper's PCM is played from memory with the work directory empty throughout
-// and tempfile never called; each refusal plays nothing; startup refuses an
-// unusable sample rate, a sounddevice or PortAudio library from outside the
-// Piper install, and an output stream that does not open. Then the profile's
+// and none of tempfile's seven creation helpers called; each refusal before
+// the output stream is created plays nothing, and a write failure
+// (say.play_failed) is logged after whatever the stream accepted; startup
+// refuses an unusable sample rate, a sounddevice or PortAudio library whose
+// path is outside the Piper install (or not the wheel's PortAudio path), and an output stream that does not open. Then the profile's
 // afplay deny: a source pin on every platform, and the real profile under the
 // real sandbox-exec on macOS. Nothing here opens an audio device or plays
 // sound. Node built-ins only: the macOS launcher job runs it without an install.
@@ -165,7 +167,7 @@ describe("bob#356 V2b 1a — speech plays from memory", () => {
     expect(r.stderr).toContain("tempfile-called");
   });
 
-  it("plays Piper's exact PCM at the voice's rate, int16, one channel, on the default device; the work directory has no entry during synthesis, playback or after; tempfile is never called", async () => {
+  it("plays Piper's exact PCM at the voice's rate, int16, one channel, on the default device; the work directory has no entry during synthesis, playback or after; none of tempfile's seven creation helpers is called", async () => {
     const inst = install();
     const sc = start(inst);
     await waitFor(() => sc.log().includes("listening"), "listening");

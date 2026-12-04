@@ -421,8 +421,9 @@ file and runs no player (the profile denies `/usr/bin/afplay`). It refuses to
 start when `voice.onnx.json` names no `audio.sample_rate` it can play, when
 sounddevice, its cffi binding (`_sounddevice`, `_cffi_backend`, and `cffi` or
 `_sounddevice_data` when loaded) or the PortAudio library it loaded resolves,
-by real path, outside `$PIPER_DIR/lib`, when that library is not the one its
-wheel bundles there, when no output stream opens at that rate, or while a speech
+by real path, outside `$PIPER_DIR/lib`, when that library's real path is not
+where its wheel bundles it (startup compares the path; install and the release
+check compare its bytes with `portaudio.sha256`), when no output stream opens at that rate, or while a speech
 file an earlier version left cannot be removed. Its log names a digest of each
 playback id, never the id itself.
 
