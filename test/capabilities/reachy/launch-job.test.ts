@@ -471,8 +471,8 @@ print(json.dumps([launch.LABEL, launch.PLIST, launch.LAUNCHER, launch.LAUNCHER_R
 const LEAF = "0123456789abcdef0123456789abcdef01234567";
 const TEAM = "ABCDE12345";
 const NOTAFTER = "2031-12-04T12:00:00Z";
-// The clock every gate call with a fixed-date record runs at, so that only
-// the real-clock expiry test meets the real clock.
+// The clock every non-expiry gate call with a fixed-date record runs at, so
+// that only the real-clock expiry test meets the real clock.
 const BEFORE_NOTAFTER = "2030-01-01T00:00:00+00:00";
 const DEVELOPER_ID_RECORD = `mode=developer-id\nsha256=SHA256\nleaf=${LEAF}\nnotafter=${NOTAFTER}\n`;
 const REQUIREMENT =
