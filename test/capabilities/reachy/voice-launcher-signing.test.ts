@@ -14,7 +14,8 @@
 // keychains under $RUNNER_TEMP, each holding self-signed or local-CA
 // identities, used through the real `security`. After creation, each
 // keychain file is checked with existsSync before later `security` calls that
-// name it; cleanup deletes each test keychain that exists.
+// name it; cleanup calls `security delete-keychain` for each test keychain
+// that exists.
 // Signing with the real Apple-issued Developer ID identity is host-only
 // (RUNBOOK step 5); the proof below signs with a self-signed identity.
 

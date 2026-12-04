@@ -31,9 +31,11 @@
 # requirement naming this one certificate. The script takes no keychain
 # password: the operator unlocks the keychain at the terminal first. Its
 # first `security` call sets the keychain to lock after 300 s idle and on
-# sleep; from then on it locks the keychain when it exits. Next it puts the
-# keychain first on the user's keychain search list, unless it is on it
-# already, and sets the list back when it exits: codesign found no identity
+# sleep; from then on, when it exits, it attempts to lock the keychain if the
+# file still exists and warns BUILD_KEYCHAIN_NOT_LOCKED if that attempt fails.
+# Next it puts the keychain first on the user's keychain search list, unless
+# it is on it already, and on exit attempts to restore the saved list, warning
+# BUILD_SEARCH_LIST_NOT_RESTORED if that fails: codesign found no identity
 # in a keychain off that list, --keychain or not. It prints the three lines
 # above, then:
 #

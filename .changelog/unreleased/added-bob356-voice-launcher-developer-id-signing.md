@@ -7,7 +7,8 @@
   certificate that is not Developer ID Application for the Team ID pinned in
   `launch.py`, and, while that Team ID is empty (as shipped), any Developer ID
   build. While it runs, the build puts that keychain on the user's keychain
-  search list and sets the list back on exit. Without the two flags the build
+  search list and attempts to restore the saved list on exit, warning
+  `BUILD_SEARCH_LIST_NOT_RESTORED` if that fails. Without the two flags the build
   stays ad hoc. The launcher's install
   record moves to `voice-launcher.record` and names its signing mode: write it
   again (RUNBOOK step 5). `launch.py --check` checks a Developer ID launcher
