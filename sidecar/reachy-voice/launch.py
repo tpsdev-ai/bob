@@ -40,6 +40,12 @@ DSCL = "/usr/bin/dscl"
 # domain (the account has no session), no such service in it. Any other
 # failure is unreadable, and the check fails closed.
 NOT_LOADED = (112, 113)
+# For a gui/<uid> domain only: "Domain does not support specified action".
+# Measured as root on a hosted macOS runner, root's and service accounts' gui/
+# domains answer it (their user/ domains answer 112 or 113), and launchd
+# refuses a bootstrap into such a gui/ domain with the same status, so it holds
+# no job. Not accepted from system or any user/ domain.
+NO_GUI_SESSION = 125
 SHA256 = re.compile(r"[0-9a-f]{64}\n?")
 
 
@@ -220,7 +226,9 @@ def check_domains(runner=run_launchctl, uid=None, uids=None, lister=list_directo
         status, out, _ = runner(["print", domain + "/" + LABEL])
         if status == 0:
             loaded[domain] = out
-        elif status not in NOT_LOADED:
+        elif status in NOT_LOADED or (domain.startswith("gui/") and status == NO_GUI_SESSION):
+            continue
+        else:
             raise LaunchCheckError(
                 "LAUNCH_DOMAIN_UNREADABLE",
                 "launchctl print " + domain + "/" + LABEL + " exited " + str(status) + "; run --check as root",

@@ -427,6 +427,34 @@ describe("bob#356 V2b 1a — the check reads every account's domains", () => {
     );
   });
 
+  it("reads 125 from a gui/ domain as no GUI session there (measured as root: root's and service accounts' gui/ domains)", () => {
+    const noGui = [
+      125,
+      "",
+      "Could not print domain: 125: Domain does not support specified action\n",
+    ];
+    const answers = { ...loadedIn("gui/401"), "gui/0": noGui, "gui/1": noGui, "gui/70": noGui };
+    expect(domains(answers).domain).toBe("gui/401");
+    expect(domains({ "gui/401": noGui, "gui/0": noGui }).code).toBe("LAUNCH_NOT_LOADED");
+    expect(domains({ ...loadedIn("gui/401", "user/70"), "gui/70": noGui }).code).toBe(
+      "LAUNCH_LOADED_TWICE",
+    );
+  });
+
+  it.each(["system", "user/401", "user/70", "user/0"])(
+    "refuses 125 from %s: only a gui/ domain may answer it",
+    (domain) => {
+      const noGui = [
+        125,
+        "",
+        "Could not print domain: 125: Domain does not support specified action\n",
+      ];
+      expect(domains({ ...loadedIn("gui/401"), [domain]: noGui }).code).toBe(
+        "LAUNCH_DOMAIN_UNREADABLE",
+      );
+    },
+  );
+
   it("refuses a GUI-domain job loaded from another plist", () => {
     const other = "/Users/someone/Library/LaunchAgents/dev.tps.reachy-voice.plist";
     expect(domains({ "gui/401": [0, printed("gui/401", other), ""] }).code).toBe(

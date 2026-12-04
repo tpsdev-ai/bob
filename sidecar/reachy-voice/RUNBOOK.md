@@ -370,7 +370,11 @@ executed or times out.
 It reads `system` and both the `gui/<uid>` and the `user/<uid>` domain of every
 account in the local directory (`dscl . -list /Users UniqueID`), service
 accounts included, and requires the label loaded exactly once, in
-`gui/<sidecar uid>`.
+`gui/<sidecar uid>`. Exit 112 (no such domain) and 113 (no such service) mean
+"not loaded there", and so does 125 from a `gui/` domain only: an account
+without a GUI session (root and service accounts answer it as root, and launchd
+refuses a bootstrap there with the same status). Any other status refuses with
+`LAUNCH_DOMAIN_UNREADABLE`.
 
 The mute bob sees is the **sidecar-reported mute**. V1's sidecar does not read
 the speakerphone's hardware switch: `--device-mute absent` is the operator's

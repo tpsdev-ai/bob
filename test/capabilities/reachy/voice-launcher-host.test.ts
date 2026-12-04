@@ -111,8 +111,10 @@ try:
         result = {"domain": launch.check_domains(runner, uid=case["uid"], uids=[case["uid"]])}
 except launch.LaunchCheckError as error:
     result = {"code": error.code, "detail": str(error)}
+read = survey or statuses
 result["read"] = len(statuses)
-result["unusual"] = {d: s for d, s in (survey or statuses).items() if s not in (112, 113)}
+result["noGui"] = sorted(d for d, s in read.items() if d.startswith("gui/") and s == launch.NO_GUI_SESSION)
+result["unusual"] = {d: s for d, s in read.items() if s not in launch.NOT_LOADED and d not in result["noGui"]}
 print(json.dumps(result))
 `;
 type Checked = {
@@ -120,8 +122,10 @@ type Checked = {
   code?: string;
   detail?: string;
   read: number;
+  noGui: string[];
   unusual: Record<string, number>;
 };
+const sudo = (args: string[]) => spawnSync("/usr/bin/sudo", ["-n", ...args], { encoding: "utf8" });
 function check(label: string, plist: string, uid: number, asRoot = false): Checked {
   const input = JSON.stringify({ label, plist, uid, all: asRoot });
   const python = ["/usr/bin/python3", "-I", "-c", CHECK, LAUNCH, input];
@@ -183,7 +187,9 @@ describe.skipIf(!LAUNCHD_PROOFS)(
         // launchd loads a user/<uid> job only with this session type.
         const background = join(scratch, `${label}.background.plist`);
         writePlist(background, { ...job, LimitLoadToSessionType: "Background" });
+        // A root-owned copy, for the system domain and the refused gui/ bootstraps.
         const systemCopy = join(scratch, `${label}.system.plist`);
+        const refusedGui: string[] = [];
         try {
           const bootstrapped = launchctl(["bootstrap", `gui/${uid}`, plist]);
           expect(bootstrapped.status, bootstrapped.stderr).toBe(0);
@@ -199,11 +205,42 @@ describe.skipIf(!LAUNCHD_PROOFS)(
             "LAUNCH_LOADED_FROM_OTHER_PLIST",
           );
           if (ROOT_PROOFS) {
-            // As root: every account in the directory, service accounts included.
+            // As root: every account in the directory, service accounts
+            // included. Every status is 112 or 113 except the job's own 0 and
+            // 125 from gui/ domains of accounts without a GUI session.
             const all = check(label, plist, uid, true);
+            console.log(
+              `as root: ${all.read} domains read; gui/ domains answering 125: ${all.noGui.join(" ")}`,
+            );
             expect(all.unusual, all.detail).toEqual({ [`gui/${uid}`]: 0 });
             expect(all.domain, all.detail).toBe(`gui/${uid}`);
             expect(all.read).toBeGreaterThan(3);
+            // Such a gui/ domain holds no job: launchd refuses a bootstrap
+            // into it with the same 125 (root's, and one service account's).
+            const installed = sudo([
+              "/usr/bin/install",
+              "-o",
+              "root",
+              "-g",
+              "wheel",
+              "-m",
+              "0644",
+              plist,
+              systemCopy,
+            ]);
+            expect(installed.status, installed.stderr).toBe(0);
+            const probed = [
+              ...new Set([
+                all.noGui.find((d) => d === "gui/0"),
+                all.noGui.find((d) => d !== "gui/0"),
+              ]),
+            ];
+            expect(probed.filter(Boolean).length, all.noGui.join(" ")).toBeGreaterThan(0);
+            for (const domain of probed.filter((d): d is string => Boolean(d))) {
+              refusedGui.push(domain);
+              const refused = sudo(["/bin/launchctl", "bootstrap", domain, systemCopy]);
+              expect(refused.status, `${domain}: ${refused.stderr}`).toBe(125);
+            }
           }
 
           // launchd itself refuses the label in user/<uid> while it is in
@@ -212,35 +249,12 @@ describe.skipIf(!LAUNCHD_PROOFS)(
 
           if (ROOT_PROOFS) {
             // A duplicate launchd does allow: a system-domain copy beside it.
-            const installed = spawnSync(
-              "/usr/bin/sudo",
-              [
-                "-n",
-                "/usr/bin/install",
-                "-o",
-                "root",
-                "-g",
-                "wheel",
-                "-m",
-                "0644",
-                plist,
-                systemCopy,
-              ],
-              { encoding: "utf8" },
-            );
-            expect(installed.status, installed.stderr).toBe(0);
-            const system = spawnSync(
-              "/usr/bin/sudo",
-              ["-n", "/bin/launchctl", "bootstrap", "system", systemCopy],
-              {
-                encoding: "utf8",
-              },
-            );
+            const system = sudo(["/bin/launchctl", "bootstrap", "system", systemCopy]);
             expect(system.status, system.stderr).toBe(0);
             const twice = check(label, plist, uid, true);
             expect(twice.code, twice.detail).toBe("LAUNCH_LOADED_TWICE");
             expect(twice.unusual).toEqual({ system: 0, [`gui/${uid}`]: 0 });
-            spawnSync("/usr/bin/sudo", ["-n", "/bin/launchctl", "bootout", `system/${label}`]);
+            sudo(["/bin/launchctl", "bootout", `system/${label}`]);
           }
 
           // Alone in user/<uid>: loaded once, in a non-GUI domain.
@@ -252,8 +266,10 @@ describe.skipIf(!LAUNCHD_PROOFS)(
           launchctl(["bootout", `user/${uid}/${label}`]);
           launchctl(["bootout", `gui/${uid}/${label}`]);
           if (ROOT_PROOFS) {
-            spawnSync("/usr/bin/sudo", ["-n", "/bin/launchctl", "bootout", `system/${label}`]);
-            spawnSync("/usr/bin/sudo", ["-n", "/bin/rm", "-f", systemCopy]);
+            for (const domain of refusedGui)
+              sudo(["/bin/launchctl", "bootout", `${domain}/${label}`]);
+            sudo(["/bin/launchctl", "bootout", `system/${label}`]);
+            sudo(["/bin/rm", "-f", systemCopy]);
           }
         }
         for (const domain of [`gui/${uid}`, `user/${uid}`, "system"]) {
