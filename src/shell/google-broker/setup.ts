@@ -25,8 +25,12 @@
 // operator to run bob google revoke. Otherwise, including when the policy on
 // disk is absent or not active, for each keychain entry written it first
 // attempts to revoke that entry's refresh token at Google and deletes the
-// entry only once Google revoked it (200, or 400 invalid_token); otherwise it
-// keeps the entry and says so, so bob google revoke can retry. It then
+// entry only once Google revoked it (200, or 400 invalid_token). Otherwise it
+// reads the entry back: when it holds that token, the entry is kept and the
+// operator is told to retry with bob google revoke; when it is absent, holds
+// another token or cannot be read, it says no stored entry could be confirmed
+// and gives the manual remedy (remove bob's access on the Google account's
+// third-party connections page). It then
 // attempts to revoke the other tokens held for rollback (for each consent
 // whose token was not written, its refresh token, else its access token, plus
 // any malformed token Google returned), and reports each step that fails.
@@ -466,6 +470,20 @@ async function revokeMinted(opts: SetupOptions, token: Secret): Promise<boolean>
   }
 }
 
+/** True only when the service's keychain entry can be read and holds `token`. */
+async function entryHolds(
+  opts: SetupOptions,
+  service: GoogleCredentialService,
+  token: Secret,
+): Promise<boolean> {
+  try {
+    const stored = await opts.keychain.read(opts.agent, service);
+    return stored !== undefined && stored.reveal() === token.reveal();
+  } catch {
+    return false;
+  }
+}
+
 /** What one setup attempt has done, for its rollback. */
 interface Attempt {
   readonly minted: Secret[];
@@ -653,8 +671,11 @@ async function steps(opts: SetupOptions, attempt: Attempt): Promise<void> {
  * the operator is sent to `bob google revoke`; a policy at another revision
  * that is absent or not active does not stop cleanup. Cleanup then, for each
  * entry written, attempts to revoke its refresh token at Google and deletes the
- * entry only once Google revoked it (200, or 400 invalid_token); on any other
- * outcome the entry is kept, so `bob google revoke` can retry. It then attempts
+ * entry only once Google revoked it (200, or 400 invalid_token). On any other
+ * outcome the entry is kept; it is read back, and only an entry that holds that
+ * token is reported as kept for `bob google revoke` to retry. An entry that is
+ * absent, holds another token or cannot be read gets the manual remedy instead
+ * (a write can fail before it stores anything). It then attempts
  * to revoke the other tokens held for rollback (for each consent whose token
  * was not written, its refresh token, else its access token, plus any
  * malformed token Google returned), and reports each step that fails. The disabled policy becomes `revoked` only when
@@ -717,8 +738,12 @@ async function rollBack(
     handled.add(token);
     if (!(await revokeMinted(opts, token))) {
       clean = false;
+      // A retry is promised only for an entry confirmed to hold this token: the
+      // write may have failed before storing it, and revoke would find nothing.
       say(
-        `  ${service}: Google did not confirm the refresh token's revocation; keychain entry bob/${opts.agent}/${service} kept: run bob google revoke to retry`,
+        (await entryHolds(opts, service, token))
+          ? `  ${service}: Google did not confirm the refresh token's revocation; keychain entry bob/${opts.agent}/${service} kept: run bob google revoke to retry`
+          : `  ${service}: Google did not confirm the refresh token's revocation, and no keychain entry bob/${opts.agent}/${service} holding it could be confirmed: remove bob's access on the Google account's third-party connections page (myaccount.google.com/connections)`,
       );
       continue;
     }

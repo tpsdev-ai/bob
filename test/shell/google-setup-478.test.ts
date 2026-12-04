@@ -2018,3 +2018,47 @@ describe("bob#478 stage 2 round 14 — the state check, the rollback order and t
     expect(entryPresent(googlePolicyPath(hostRoot, AGENT))).toBe(false);
   }, 5_000);
 });
+
+describe("bob#478 stage 2 round 15 — a retry is promised only for a confirmed entry", () => {
+  /** A keychain whose gmail write fails, before storing (`before`) or after (`after`). */
+  function failingGmailWrite(when: "before" | "after") {
+    const k = memoryKeychain();
+    const keychain = {
+      ...k,
+      store: {
+        ...k.store,
+        write: async (agent: string, service: "gmail" | "calendar", token: Secret) => {
+          if (service === "gmail" && when === "before") throw new Error("keychain write failed");
+          await k.store.write(agent, service, token);
+          if (service === "gmail") throw new Error("keychain write reported a failure");
+        },
+      },
+    };
+    return { k, keychain };
+  }
+  const google503 = () => setupGoogle({ revoke: () => ({ status: 503, json: {} }) });
+  const KEPT = `  gmail: Google did not confirm the refresh token's revocation; keychain entry bob/${AGENT}/gmail kept: run bob google revoke to retry`;
+  const MANUAL = `  gmail: Google did not confirm the refresh token's revocation, and no keychain entry bob/${AGENT}/gmail holding it could be confirmed: remove bob's access on the Google account's third-party connections page (myaccount.google.com/connections)`;
+
+  it("(R15 1a) a gmail keychain write that fails before storing, with Google's revocation failing: no entry, so the manual remedy, not a retry", async () => {
+    const t = failingGmailWrite("before");
+    const r = await drive({ google: google503(), keychain: t.keychain });
+    expect(r.code).toBe(1);
+    expect(t.k.entries.size).toBe(0);
+    expect(r.lines).toContain(MANUAL);
+    expect(r.lines).not.toContain(KEPT);
+    expect(r.text).not.toContain("1//gmail-refresh");
+    expect(revokedTokens(r.google.seen)).toEqual(["1//gmail-refresh", "1//calendar-refresh"]);
+  });
+
+  it("(R15 1b) a gmail keychain write that stores and then throws, with Google's revocation failing: the entry holds the token, so it is kept for bob google revoke", async () => {
+    const t = failingGmailWrite("after");
+    const r = await drive({ google: google503(), keychain: t.keychain });
+    expect(r.code).toBe(1);
+    expect([...t.k.entries.keys()]).toEqual([`bob/${AGENT}/gmail`]);
+    expect(t.k.entries.get(`bob/${AGENT}/gmail`)?.reveal()).toBe("1//gmail-refresh");
+    expect(r.lines).toContain(KEPT);
+    expect(r.lines).not.toContain(MANUAL);
+    expect(r.text).not.toContain("1//gmail-refresh");
+  });
+});
