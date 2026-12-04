@@ -543,7 +543,8 @@ Scratch cleanup runs as bob (`rmSync(base, { recursive: true, force: true })`),
 without sudo. P4 grants bob inherited cleanup ACLs on its scratch directory;
 bob's OS permissions still apply outside scratch.
 
-No CI workflow runs this (CI is Linux; the seatbelt proofs are macOS-only). Run
+No CI workflow runs this (the hosted macOS job runs the launcher's tests, not
+this check, which needs bob's account session on this host). Run
 it on this host, from the reviewed checkout, before the sidecar ships, in bob's
 account session ($AGENT_USER logged in, with its own HOME; never as root and
 never from the admin shell). **Stop bob's reachy capability first**: [P9] speaks

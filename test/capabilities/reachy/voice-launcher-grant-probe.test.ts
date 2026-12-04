@@ -2,18 +2,23 @@
 //
 // No case here opens the microphone. Each harness is compiled from the
 // launcher's source with SIDECAR_USER and CONSOLE_PATH defined so that the
-// checks under test are the ones that fail, in one of two kinds:
+// checks under test are the ones that fail, in one of three kinds:
 //
 //   - stub harnesses define PROBE_CAPTURE to a stub, so the source's capture
 //     function is not compiled in. The stub writes "stub: capture reached" to
 //     stderr: a refusal case passes only when it never ran.
-//   - capture harnesses keep the source's capture function and its callback
-//     and rename every AudioQueue and run-loop call they make (and the
-//     run-loop mode constant) to a fake defined here, which hands synthetic
-//     buffers to the real callback.
+//   - fake-loop capture harnesses keep the source's capture function and its
+//     callback and rename every AudioQueue and run-loop call they make (and
+//     the run-loop mode constant) to a fake defined here, which hands
+//     synthetic buffers to the real callback.
+//   - real-loop capture harnesses rename only the AudioQueue calls. They keep
+//     the real CFRunLoopRunInMode and CFAbsoluteTimeGetCurrent, and the fake
+//     queue hands synthetic buffers to the real callback from a real
+//     run-loop timer.
 //
-// The import-table case checks that neither kind imports an AudioQueue
-// symbol. Every pseudo-terminal run gets SIGALRM blocked and ignored from its
+// One import-table case checks that the stub and fake-loop harnesses import
+// no AudioQueue symbol; another checks that the real-loop harness imports the
+// run loop, its timer and the clock, and no AudioQueue symbol. Every pseudo-terminal run gets SIGALRM blocked and ignored from its
 // parent. Running the release binary with --grant-probe is a host proof
 // (voice-launcher-host.test.ts).
 
