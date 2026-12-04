@@ -41,9 +41,21 @@ import {
   type TaskLimits,
 } from "./policy.js";
 
-/** Where receipts go: an injected store that declares an identity other than the agent's. */
+/**
+ * Where receipts go: an injected store that declares an identity other than
+ * the agent's. Delivery is at least once: a `receiptId` may be delivered more
+ * than once. When a journal clear fails after the store accepted a receipt,
+ * the entry stays in the journal and a later replay or reconciliation (also
+ * from a replacement grant) writes it again. A store treats a repeated
+ * `receiptId` as already written: it deduplicates by `receiptId`.
+ */
 export interface BrokerReceiptStore {
   readonly identity: string;
+  /**
+   * Write one receipt. The same `receiptId` may arrive more than once, after
+   * a journal clear fails; a repeated `receiptId` is already written, so the
+   * store deduplicates by it.
+   */
   write(receipt: BrokerReceipt): Promise<void>;
 }
 

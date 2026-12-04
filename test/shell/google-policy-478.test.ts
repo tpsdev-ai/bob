@@ -535,6 +535,50 @@ describe("bob#478 journal", () => {
     expect(() => GrantJournal.open(dir)).toThrow(/malformed; refusing/);
   });
 
+  it("a version 1 journal's pending and refusal queues and epoch carry over in order", () => {
+    const dir = join(hostRoot, "journal");
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const pending = ["E", "F"].map((c, n) => ({
+      kind: "result",
+      receiptId: `r${c.repeat(22)}`,
+      operation: "messages.list",
+      status: "ok",
+      counts: { items: n + 1, filtered: n, requests: 1 },
+      handles: [`h${c.repeat(22)}`],
+    }));
+    const refusals = [
+      {
+        kind: "refusal",
+        receiptId: `r${"G".repeat(22)}`,
+        operation: "unknown",
+        status: "WRITE_ENDPOINT",
+      },
+      {
+        kind: "refusal",
+        receiptId: `r${"H".repeat(22)}`,
+        operation: "messages.list",
+        status: "ORIGIN_NOT_ADMITTED",
+      },
+    ];
+    writeFileSync(
+      join(dir, "state.json"),
+      JSON.stringify({
+        version: 1,
+        epoch: 7,
+        daily: { day: "2026-11-28", requests: 1, items: 2, decodedBytes: 3 },
+        pending,
+        refusals,
+      }),
+    );
+    const journal = GrantJournal.open(dir);
+    expect({ epoch: journal.epoch, pending: journal.pending, refusals: journal.refusals }).toEqual({
+      epoch: 7,
+      pending,
+      refusals,
+    });
+    journal.close();
+  });
+
   it("a version 1 state with no date loads only when its counts are zero; nonzero counts are refused by name", () => {
     const dir = join(hostRoot, "journal");
     mkdirSync(dir, { recursive: true, mode: 0o700 });

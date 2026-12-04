@@ -386,7 +386,7 @@ describe("bob#485 reconciliation", () => {
     expect(receipts.written.filter((r) => r.kind === "result").length).toBe(1);
   });
 
-  it("two concurrent reconciliations write each pending result receipt once", async () => {
+  it("two concurrent reconciliations share one pass and do not both write a pending result receipt", async () => {
     // Each store write yields to the timer queue, so the two calls overlap.
     const receipts = memoryReceipts(undefined, () => new Promise((r) => setTimeout(r, 2)));
     const t = await withPendingResult(receipts);
@@ -429,6 +429,83 @@ describe("bob#485 reconciliation", () => {
     expect(await reconciling).toEqual({ remaining: 1 });
     expect(receipts.written.map((r) => r.receiptId)).toEqual([ids[0]]);
   });
+
+  // Delivery is at least once (BrokerReceiptStore): the store sees this
+  // receiptId twice. Root ignores the directory's mode, so it is skipped there.
+  it.skipIf(process.getuid?.() === 0)(
+    "a result receipt the store accepted whose pending clear fails before its rename is presented again by a replacement grant, and the queued refusal is kept",
+    async () => {
+      let readOnly = false;
+      let storeWrites = 0;
+      const receipts = memoryReceipts(undefined, (r) => {
+        storeWrites += 1;
+        // The clear after this write cannot create its temp file.
+        if (r.kind === "result" && readOnly) chmodSync(journalDir(), 0o500);
+      });
+      const t = await withPendingResult(receipts);
+      // A refusal queues while the store is down, and the replay cannot deliver it.
+      receipts.state.down = true;
+      await admittedDispatch(runCaller(), t.grant, inbox());
+      receipts.state.down = false;
+      receipts.state.failKinds.add("refusal");
+      const statePath = join(journalDir(), "state.json");
+      const before = JSON.parse(readFileSync(statePath, "utf8"));
+      expect([before.pending.length, before.refusals.length]).toEqual([1, 1]);
+      const earlier = receipts.written.length;
+      const since = () => receiptIds(receipts.written.slice(earlier));
+      readOnly = true;
+      let first: string;
+      let onDisk: { pending: string[]; refusals: string[] };
+      try {
+        first = await reconcileReceipts(t.grant).then(
+          (r) => JSON.stringify(r),
+          (err: Error) => `rejected: ${err.message}`,
+        );
+        const disk = JSON.parse(readFileSync(statePath, "utf8"));
+        onDisk = { pending: receiptIds(disk.pending), refusals: receiptIds(disk.refusals) };
+      } finally {
+        readOnly = false;
+        chmodSync(journalDir(), 0o700);
+      }
+      // The store accepted the result; its clear failed before the rename, so
+      // state.json still holds both entries as they were.
+      expect({ first, written: since(), onDisk }).toEqual({
+        first: expect.stringMatching(/^rejected: EACCES/),
+        written: receiptIds(before.pending),
+        onDisk: { pending: receiptIds(before.pending), refusals: receiptIds(before.refusals) },
+      });
+      // Nothing is written after the close: a call then is refused.
+      closeGoogleGrant(t.grant);
+      const writesAtClose = storeWrites;
+      const stateAtClose = readFileSync(statePath, "utf8");
+      await expect(reconcileReceipts(t.grant)).rejects.toThrow(/no open grant/);
+      expect({ writes: storeWrites, state: readFileSync(statePath, "utf8") }).toEqual({
+        writes: writesAtClose,
+        state: stateAtClose,
+      });
+      // A replacement grant presents the same result receipt again, then
+      // delivers the refusal that stayed queued, and clears both.
+      receipts.state.failKinds.delete("refusal");
+      const replacement = open({ receipts });
+      expect(await reconcileReceipts(replacement.grant)).toEqual({ remaining: 0 });
+      const results = receipts.written.slice(earlier).filter((r) => r.kind === "result");
+      const after = JSON.parse(readFileSync(statePath, "utf8"));
+      // Both deliveries of the result are the journaled entry itself.
+      expect({
+        written: since(),
+        results,
+        queues: [after.pending.length, after.refusals.length],
+      }).toEqual({
+        written: [
+          ...receiptIds(before.pending),
+          ...receiptIds(before.pending),
+          ...receiptIds(before.refusals),
+        ],
+        results: [before.pending[0], before.pending[0]],
+        queues: [0, 0],
+      });
+    },
+  );
 });
 
 describe("bob#485 daily limits per UTC date", () => {
