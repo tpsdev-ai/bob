@@ -44,10 +44,11 @@ import {
 /**
  * Where receipts go: an injected store that declares an identity other than
  * the agent's. Delivery is at least once: a `receiptId` may be delivered more
- * than once. When a journal clear fails after the store accepted a receipt,
- * the entry stays in the journal and a later replay or reconciliation (also
- * from a replacement grant) writes it again. A store treats a repeated
- * `receiptId` as already written: it deduplicates by `receiptId`.
+ * than once. When a journal clear fails before its rename after the store
+ * accepted a receipt, the entry stays in `state.json` and a later replay or
+ * reconciliation, including one from a replacement grant, writes it again. A
+ * store treats a repeated `receiptId` as already written: it deduplicates by
+ * `receiptId`.
  */
 export interface BrokerReceiptStore {
   readonly identity: string;

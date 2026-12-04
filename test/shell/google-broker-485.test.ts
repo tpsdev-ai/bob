@@ -3,7 +3,7 @@
 // held-content deletions. A directory in
 // place of a journal file makes that file's write (a rename onto it) or its
 // release (an unlink of it) fail. One case fails a write after its rename,
-// through the journal's existing writeState option, and one makes the journal
+// through the journal's existing writeState option, and two make the journal
 // directory read-only, so a write fails at its temp file, before the rename,
 // with the original state.json in place.
 
