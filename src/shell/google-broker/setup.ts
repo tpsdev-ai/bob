@@ -672,8 +672,8 @@ async function steps(opts: SetupOptions, attempt: Attempt): Promise<void> {
  * that is absent or not active does not stop cleanup. Cleanup then, for each
  * entry written, attempts to revoke its refresh token at Google and deletes the
  * entry only once Google revoked it (200, or 400 invalid_token). On any other
- * outcome the entry is kept; it is read back, and only an entry that holds that
- * token is reported as kept for `bob google revoke` to retry. An entry that is
+ * outcome it deletes nothing (an attempted write may have stored nothing); the
+ * entry is read back, and only an entry that holds that token is reported as kept for `bob google revoke` to retry. An entry that is
  * absent, holds another token or cannot be read gets the manual remedy instead
  * (a write can fail before it stores anything). It then attempts
  * to revoke the other tokens held for rollback (for each consent whose token
