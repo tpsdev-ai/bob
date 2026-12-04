@@ -1,8 +1,9 @@
 - **Google read broker: journal, reconciliation, daily-limit, lock-release and held-content ordering fixes, and private sessions checked against every private reason (#485, #488).**
   A journal clear that fails during a refusal replay stops the replay. A
-  failure before the rename leaves the entry queued; a failure after it leaves
-  the disk state uncertain, so the journal refuses writes until reopened. The
-  receipt write that started the replay still succeeds. Reconciliation holds
+  failure before the rename leaves the original state file, and the entry
+  queued in it; a failure after it leaves the disk state uncertain, so the
+  journal refuses writes until reopened. The receipt write that started the
+  replay still succeeds. Reconciliation holds
   the journal lock until its last journal update, and one reconciliation runs
   per grant at a time. Daily request, item and byte counts are kept per UTC
   date, for at most 31 dates, and a reservation for a date whose counts were

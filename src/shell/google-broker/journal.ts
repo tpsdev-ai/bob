@@ -242,10 +242,11 @@ export class GrantJournal {
   #state: JournalState;
   #writable = true;
   #lockReleased = false;
-  // Set when a state write failed. A failure before the rename leaves the file
-  // as it was; one after it (the directory sync) leaves the file replaced while
-  // memory holds the old state. The error does not say which, so the state on
-  // disk is uncertain: every further write is refused until a reopen reads it.
+  // Set by every state-file write that throws. A failure before the rename
+  // leaves the file as it was; one after it (the directory sync) leaves the
+  // file replaced while memory holds the old state. The error does not say
+  // which, so the state on disk is uncertain: every further write is refused
+  // until a reopen reads it.
   #failed = false;
   readonly #writeState: (path: string, data: string) => void;
 

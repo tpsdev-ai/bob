@@ -3,10 +3,20 @@
 // held-content deletions. A directory in
 // place of a journal file makes that file's write (a rename onto it) or its
 // release (an unlink of it) fail. One case fails a write after its rename,
-// through the journal's existing writeState option.
+// through the journal's existing writeState option, and one makes the journal
+// directory read-only, so a write fails at its temp file, before the rename,
+// with the original state.json in place.
 
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -105,32 +115,44 @@ async function until(pending: Promise<unknown>, reached: () => boolean, what: st
   throw new Error(`${what} was not reached`);
 }
 
-/** Put a directory where state.json is, so the next journal write fails; returns what the file held. */
-function failStateWrites(): string {
+/** Put a directory where state.json is, so the next journal write fails at its rename. */
+function failStateWrites(): void {
   const state = join(journalDir(), "state.json");
-  const saved = readFileSync(state, "utf8");
   rmSync(state);
   mkdirSync(state);
-  return saved;
 }
 
-function restoreState(saved: string): void {
-  const state = join(journalDir(), "state.json");
-  rmSync(state, { recursive: true });
-  writeFileSync(state, saved, { mode: 0o600 });
+/** How `p` has settled once the callbacks already queued have run, or "pending". */
+async function settledNow(p: Promise<unknown>): Promise<string> {
+  const pending = Symbol("pending");
+  const outcome = await Promise.race([
+    p.then(
+      () => "resolved",
+      (err: Error) => `rejected: ${err.message}`,
+    ),
+    new Promise<symbol>((resolve) => setImmediate(() => resolve(pending))),
+  ]);
+  return outcome === pending ? "pending" : (outcome as string);
 }
+
+const receiptIds = (queue: readonly { receiptId: string }[]) => queue.map((r) => r.receiptId);
 
 /** A run-origin caller: every read it makes is refused at the origin. */
 const runCaller = () => admissionDouble({ kind: "run" }).admission;
 
 describe("bob#485 refusal replay", () => {
-  it("a failed clear of a replayed refusal stops the replay and keeps the entry; the read whose result receipt started it returns ok", async () => {
+  // The rename onto a directory fails. This case runs as root too, where the
+  // read-only-directory case below is skipped; it does not show what stays on disk.
+  it("a replayed refusal's clear that fails at its rename stops the replay; the read whose result receipt started it returns ok", async () => {
     const queued: string[] = [];
-    let saved: string | undefined;
+    let failing = false;
     const receipts = memoryReceipts(undefined, (r) => {
       if (r.kind !== "refusal") return;
       if (receipts.state.down) queued.push(r.receiptId);
-      else saved ??= failStateWrites();
+      else if (!failing) {
+        failing = true;
+        failStateWrites();
+      }
     });
     let grant: GoogleGrant | undefined;
     const t = setup({
@@ -155,13 +177,63 @@ describe("bob#485 refusal replay", () => {
       queued: 2,
       replayed: [queued[0]],
     });
-    // With state.json back as it was, the journal still queues both refusals.
-    closeGoogleGrant(t.grant);
-    restoreState(saved as string);
-    const reopened = GrantJournal.open(journalDir());
-    expect(reopened.refusals.map((r) => r.receiptId)).toEqual(queued);
-    reopened.close();
   });
+
+  // Root ignores the directory's mode, so there the temp file would be created.
+  it.skipIf(process.getuid?.() === 0)(
+    "a replayed refusal's clear that fails before its rename leaves the original state.json, with the entry still queued in it",
+    async () => {
+      const queued: string[] = [];
+      let readOnly = false;
+      const receipts = memoryReceipts(undefined, (r) => {
+        if (r.kind !== "refusal") return;
+        if (receipts.state.down) queued.push(r.receiptId);
+        else if (!readOnly) {
+          // The clear's temp file cannot be created; state.json stays as it is.
+          readOnly = true;
+          chmodSync(journalDir(), 0o500);
+        }
+      });
+      let grant: GoogleGrant | undefined;
+      const t = setup({
+        receipts,
+        reply: async () => {
+          receipts.state.down = true;
+          for (let i = 0; i < 2; i += 1)
+            await admittedDispatch(runCaller(), grant as GoogleGrant, inbox());
+          receipts.state.down = false;
+          return LIST_REPLY;
+        },
+      });
+      grant = t.grant;
+      let onDisk: string[];
+      let outcome: string;
+      try {
+        outcome = await admittedDispatch(t.admission, t.grant, inbox()).then(
+          (r) => r.status,
+          (err: Error) => `rejected: ${err.message}`,
+        );
+        onDisk = receiptIds(
+          JSON.parse(readFileSync(join(journalDir(), "state.json"), "utf8")).refusals,
+        );
+      } finally {
+        chmodSync(journalDir(), 0o700);
+      }
+      const replayed = receiptIds(receipts.written.filter((r) => r.kind === "refusal"));
+      expect({ outcome, queued: queued.length, replayed, onDisk }).toEqual({
+        outcome: "ok",
+        queued: 2,
+        replayed: [queued[0]],
+        onDisk: queued,
+      });
+      // The close released the lock and no temp file was left; a reopen reads both entries.
+      closeGoogleGrant(t.grant);
+      expect(readdirSync(journalDir())).toEqual(["state.json"]);
+      const reopened = GrantJournal.open(journalDir());
+      expect(receiptIds(reopened.refusals)).toEqual(queued);
+      reopened.close();
+    },
+  );
 
   it("a refused read whose refusal receipt starts a replay whose clear fails returns its denial", async () => {
     const receipts = memoryReceipts();
@@ -267,7 +339,9 @@ describe("bob#485 reconciliation", () => {
     let release: (() => void) | undefined;
     let waiting = false;
     let gate: Promise<void> | undefined;
+    let storeWrites = 0;
     const receipts = memoryReceipts(undefined, async (r) => {
+      storeWrites += 1;
       if (r.kind === "result" && gate !== undefined) {
         waiting = true;
         await gate;
@@ -280,10 +354,28 @@ describe("bob#485 reconciliation", () => {
     const reconciling = reconcileReceipts(t.grant);
     await until(reconciling, () => waiting, "the pending receipt's write");
     closeGoogleGrant(t.grant);
+    const statePath = join(journalDir(), "state.json");
+    // A call after the close, while the running one waits at its gate, is
+    // refused at once: it neither joins the running one nor writes anything.
+    let attempts = storeWrites;
+    let state = readFileSync(statePath, "utf8");
+    expect(await settledNow(reconcileReceipts(t.grant))).toMatch(/^rejected: .*no open grant/);
+    expect({ attempts: storeWrites, state: readFileSync(statePath, "utf8") }).toEqual({
+      attempts,
+      state,
+    });
     // The lock is still held: no replacement grant opens yet.
     expect(() => open()).toThrow(/another writer holds the Google journal/);
     release?.();
     expect(await reconciling).toEqual({ remaining: 0 });
+    // After the running one settles, a call is refused the same way.
+    attempts = storeWrites;
+    state = readFileSync(statePath, "utf8");
+    await expect(reconcileReceipts(t.grant)).rejects.toThrow(/no open grant/);
+    expect({ attempts: storeWrites, state: readFileSync(statePath, "utf8") }).toEqual({
+      attempts,
+      state,
+    });
     // The replacement sees no pending receipt: it writes none and its read proceeds.
     const replacement = open();
     expect(await reconcileReceipts(replacement.grant)).toEqual({ remaining: 0 });

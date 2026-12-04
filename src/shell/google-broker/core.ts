@@ -318,9 +318,10 @@ async function writeReceipt(state: GrantState, receipt: BrokerReceipt): Promise<
         break;
       }
       // A failed clear stops the replay. A failure before the rename leaves the
-      // entry queued; a failure after it leaves the disk state uncertain, so
-      // the journal refuses writes until reopened. Either way the write that
-      // started the replay has still succeeded.
+      // original state file, and the entry queued in it; a failure after it
+      // leaves the disk state uncertain, so the journal refuses writes until
+      // reopened. Either way the write that started the replay has still
+      // succeeded.
       try {
         state.journal.dropRefusal(queued.receiptId);
       } catch {
