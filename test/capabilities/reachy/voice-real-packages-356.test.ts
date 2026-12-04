@@ -5,8 +5,10 @@
 // `voice.onnx.json`. These tests run the REAL piper-entry.py on that voice, the
 // REAL sounddevice with the PortAudio library its wheel bundles, and the REAL
 // sidecar's startup. Without the lane they skip; the macOS job fails a skip.
-// The sidecar's startup opens and closes an output stream writing nothing, and
-// only in that job; physical output stays a host check (RUNBOOK step 7).
+// A child first opens and closes a real output stream at the voice's rate,
+// writing nothing: when that opens, the sidecar's startup must listen; when it
+// does not, the sidecar must refuse to start. Only in that job; physical output
+// stays a host check (RUNBOOK step 7).
 // Node built-ins and the repository's own release-check module only.
 import { afterAll, describe, expect, it } from "bun:test";
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
@@ -122,22 +124,34 @@ print(json.dumps({
     expect(createHash("sha256").update(bytes).digest("hex")).toBe(pin?.sha256 as string);
   }, 60_000);
 
-  it("the real sidecar's startup through the real module: with an output device it opens and closes a stream at the voice's rate and listens; with none it refuses to start", async () => {
+  it("the real sidecar's startup through the real module: when a probe child opens and closes a real output stream at the voice's rate, the sidecar listens; when it cannot, the sidecar refuses with its fixed message", async () => {
     const work = workDir();
+    // The sidecar's own startup check, in a child: open and close, write nothing.
     const probe = py(
-      `import sys
+      `import json, sys
 sys.path.insert(0, sys.argv[1])
 import sounddevice
 try:
-    print(sounddevice.query_devices(kind="output")["name"])
+    device = sounddevice.query_devices(kind="output")["name"]
 except Exception as err:
-    print("none:", type(err).__name__)`,
-      [lib],
+    device = "none (" + type(err).__name__ + ")"
+try:
+    sounddevice.RawOutputStream(samplerate=int(sys.argv[2]), channels=1, dtype="int16").close()
+    opened = True
+except Exception as err:
+    opened = False
+print(json.dumps({"device": device, "opened": opened}))`,
+      [lib, String(rate())],
       work,
     );
     expect(probe.status, probe.stderr.toString()).toBe(0);
-    const device = probe.stdout.toString().trim();
-    console.log(`output device on this runner: ${device}`);
+    const { device, opened } = JSON.parse(probe.stdout.toString()) as {
+      device: string;
+      opened: boolean;
+    };
+    console.log(
+      `startup branch: ${opened ? "a stream opens" : "no stream opens"} at ${rate()} Hz on this runner (output device: ${device})`,
+    );
     const sock = join(work, "..", "s.sock");
     const sha = createHash("sha256").update(readFileSync(model)).digest("hex");
     const proc = spawn(
@@ -174,7 +188,7 @@ except Exception as err:
       if (Date.now() > until) throw new Error(`no startup outcome: ${log}`);
       await new Promise((r) => setTimeout(r, 50));
     }
-    if (device.startsWith("none:")) {
+    if (!opened) {
       while (exit === undefined) await new Promise((r) => setTimeout(r, 50));
       expect(exit).not.toBe(0);
       expect(log).toContain(

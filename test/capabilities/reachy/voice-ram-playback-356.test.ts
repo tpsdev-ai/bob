@@ -11,6 +11,7 @@ import { afterAll, describe, expect, it } from "bun:test";
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
+  appendFileSync,
   chmodSync,
   mkdirSync,
   mkdtempSync,
@@ -358,6 +359,14 @@ _libname = ${JSON.stringify(join(inst.lib, "_sounddevice_data", "portaudio-binar
       mkdirSync(outside);
       renameSync(join(inst.lib, name), join(outside, name));
       symlinkSync(join(outside, name), join(inst.lib, name));
+      if (name === "sounddevice.py") {
+        // The stand-in derives _libname from its real directory; name lib's
+        // library instead, so only the module's real path can refuse it.
+        appendFileSync(
+          join(outside, name),
+          `\n_libname = ${JSON.stringify(join(inst.lib, "_sounddevice_data", "portaudio-binaries", "libportaudio.dylib"))}\n`,
+        );
+      }
       expect(await refused(inst)).toContain(NOT_LOCAL);
     },
     30_000,
@@ -372,15 +381,19 @@ _libname = ${JSON.stringify(join(inst.lib, "_sounddevice_data", "portaudio-binar
     expect(await refused(inst, { RV_TEST_SYS_PATH: decoy })).toContain(NOT_LOCAL);
   }, 30_000);
 
-  it("a cffi already loaded from outside lib", async () => {
-    const inst = install();
-    const decoy = join(inst.base, "decoy");
-    mkdirSync(join(decoy, "cffi"), { recursive: true });
-    writeFileSync(join(decoy, "cffi", "__init__.py"), "# cffi outside lib\n");
-    expect(await refused(inst, { RV_TEST_SYS_PATH: decoy, RV_TEST_PREIMPORT: "cffi" })).toContain(
-      NOT_LOCAL,
-    );
-  }, 30_000);
+  it.each(["cffi", "_sounddevice_data"])(
+    "a %s already loaded from outside lib",
+    async (pkg) => {
+      const inst = install();
+      const decoy = join(inst.base, "decoy");
+      mkdirSync(join(decoy, pkg), { recursive: true });
+      writeFileSync(join(decoy, pkg, "__init__.py"), `# ${pkg} outside lib\n`);
+      expect(await refused(inst, { RV_TEST_SYS_PATH: decoy, RV_TEST_PREIMPORT: pkg })).toContain(
+        NOT_LOCAL,
+      );
+    },
+    30_000,
+  );
 
   it.each(["libname-none", "libname-number"])(
     "a sounddevice whose _libname is not a string (%s), without a TypeError",

@@ -50,7 +50,9 @@ function python(): string {
  *  chunks. Under the sidecar, which passes no such variables, both records go
  *  beside the stub (imported.json, obs.json). $PIPER_STUB_WIDTH or a `width-4`
  *  file beside it sets the chunks' sample width (default 2);
- *  $PIPER_STUB_CHANNELS or a `channels-2` file their channel count (default 1). */
+ *  $PIPER_STUB_CHANNELS or a `channels-2` file their channel count (default 1);
+ *  $PIPER_STUB_SECOND_CHANNELS or a `second-channels-2` file the second
+ *  chunk's alone, after a valid first chunk. */
 const STUB = `
 import json, os, sys
 
@@ -71,10 +73,12 @@ def setting(variable, marker, value, default):
 record("PIPER_IMPORTED", "imported.json", {"cwd": os.getcwd(), "stdoutIsStderr": os.path.sameopenfile(1, 2)})
 
 class _Chunk:
-    def __init__(self, data):
+    def __init__(self, data, second=False):
         self.audio_int16_bytes = data
         self.sample_width = setting("PIPER_STUB_WIDTH", "width-4", 4, 2)
         self.sample_channels = setting("PIPER_STUB_CHANNELS", "channels-2", 2, 1)
+        if second:
+            self.sample_channels = setting("PIPER_STUB_SECOND_CHANNELS", "second-channels-2", 2, self.sample_channels)
         self.sample_rate = 16000
 
 class PiperVoice:
@@ -95,7 +99,7 @@ class PiperVoice:
         })
         print("a library's own output")
         yield _Chunk(b"\\x01\\x00\\x02\\x00")
-        yield _Chunk(b"\\x03\\x00")
+        yield _Chunk(b"\\x03\\x00", second=True)
 `;
 
 function layout() {
@@ -200,7 +204,7 @@ describe("bob#356 — the installed Piper entry script", () => {
     ["32-bit mono", { PIPER_STUB_WIDTH: "4" }],
     ["16-bit with two channels", { PIPER_STUB_CHANNELS: "2" }],
   ])(
-    "refuses a chunk that is %s: exit 3, nothing on stdout",
+    "refuses a first chunk that is %s: exit 3 with the stderr line (no chunk precedes it on stdout)",
     (_, env) => {
       const l = layout();
       const r = runEntry(l, ["--model", l.model], env);
@@ -210,6 +214,14 @@ describe("bob#356 — the installed Piper entry script", () => {
     },
     30_000,
   );
+
+  it("streams: a valid chunk then a two-channel one exits 3, with stdout holding exactly the valid chunk's bytes", () => {
+    const l = layout();
+    const r = runEntry(l, ["--model", l.model], { PIPER_STUB_SECOND_CHANNELS: "2" });
+    expect(r.status).toBe(3);
+    expect([...r.stdout]).toEqual([1, 0, 2, 0]);
+    expect(r.stderr).toContain("piper: a chunk is not 16-bit mono");
+  }, 30_000);
 
   it("refuses --output_file, the earlier shape, before importing piper and without creating that file", () => {
     const l = layout();
@@ -437,6 +449,17 @@ describe("bob#356 — the sidecar's synthesis call", () => {
     const { log, work } = await realEntrySay("channels-2");
     expect(log).toContain(`say.synth_failed playback=${digest("play_1")}`);
     expect(outputEvents(log).filter((e) => e.event === "write")).toEqual([]);
+    expect(readdirSync(work)).toEqual([]);
+  }, 30_000);
+
+  it("the real entry with a valid chunk then a two-channel one (it streams the first, then exits 3): say.synth_failed, nothing written to the output, the work directory unchanged", async () => {
+    const { log, work } = await realEntrySay("second-channels-2");
+    expect(log).toContain(`say.synth_failed playback=${digest("play_1")}`);
+    // Only the startup check's open and close: no stream for the say, no write.
+    expect(outputEvents(log)).toEqual([
+      { event: "open", samplerate: 16000, channels: 1, dtype: "int16", device: null },
+      { event: "close" },
+    ]);
     expect(readdirSync(work)).toEqual([]);
   }, 30_000);
 });
