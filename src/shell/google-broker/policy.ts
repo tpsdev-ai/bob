@@ -6,11 +6,26 @@
 // entries must be live and hold exactly the role the grant ratified. No read of
 // this file makes a Google call.
 
-import { readFileSync } from "node:fs";
+import {
+  closeSync,
+  constants as fsConstants,
+  openSync,
+  readFileSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { ensurePrivateDir, entryPresent, GoogleStoreError, writeFileDurable } from "./store.js";
 
-export const GOOGLE_POLICY_VERSION = 1;
+export const GOOGLE_POLICY_VERSION = 2;
+
+/**
+ * Whether the grant may be used. Only `active` admits a dispatch; `bob google
+ * revoke` writes `revoking`, then `revoked` once both credentials are revoked
+ * and deleted. A running broker sees it because every check re-reads this file.
+ */
+export const GOOGLE_POLICY_STATUSES = Object.freeze(["active", "revoking", "revoked"] as const);
+export type GooglePolicyStatus = (typeof GOOGLE_POLICY_STATUSES)[number];
 
 /** Round 7's task maxima. A grant may narrow each; none may be raised. */
 export const TASK_MAXIMA = Object.freeze({
@@ -83,6 +98,7 @@ export interface GoogleCalendarEntry {
 
 export interface GooglePolicy {
   readonly version: typeof GOOGLE_POLICY_VERSION;
+  readonly status: GooglePolicyStatus;
   readonly issuer: string;
   readonly agent: string;
   readonly account: string;
@@ -116,6 +132,7 @@ const NAME_FORBIDDEN = /[\p{Cc}\p{Zl}\p{Zp}]/u;
 
 const TOP_KEYS = [
   "version",
+  "status",
   "issuer",
   "agent",
   "account",
@@ -206,9 +223,15 @@ export function lanModelPinProblem(pin: unknown): string | undefined {
 /** The one shape check every read runs. Returns the problem, or undefined. */
 export function googlePolicyProblem(value: unknown): string | undefined {
   if (!isRecord(value)) return "the policy is not an object";
+  if (value.version === 1) {
+    return "policy version 1 is not supported; write a new policy with bob google setup";
+  }
+  if (value.version !== GOOGLE_POLICY_VERSION) return "the policy version is not supported";
   const top = exactKeys(value, TOP_KEYS, "the policy");
   if (top) return top;
-  if (value.version !== GOOGLE_POLICY_VERSION) return "the policy version is not supported";
+  if (!(GOOGLE_POLICY_STATUSES as readonly unknown[]).includes(value.status)) {
+    return "status must be active, revoking or revoked";
+  }
   if (typeof value.issuer !== "string" || !ISSUER.test(value.issuer)) return "issuer is invalid";
   if (typeof value.agent !== "string" || !AGENT_NAME.test(value.agent)) return "agent is invalid";
   if (typeof value.account !== "string" || !ACCOUNT.test(value.account))
@@ -371,6 +394,60 @@ export function writeGooglePolicy(hostRoot: string, policy: GooglePolicy): strin
   const path = join(dir, "policy.json");
   writeFileDurable(path, `${JSON.stringify(policy, null, 2)}\n`);
   return path;
+}
+
+/** Attempts to take the policy lock, and the wait between them. */
+export const POLICY_LOCK_ATTEMPTS = 100;
+export const POLICY_LOCK_WAIT_MS = 50;
+
+/**
+ * Run `fn` holding the agent's policy lock (`policy.lock`, created
+ * exclusively). Setup and revoke, the policy's only writers, take it to read
+ * and replace the policy, so neither writes over a policy the other changed.
+ * A lock still held after the bounded wait refuses, naming the file.
+ */
+export async function withGooglePolicyLock<T>(
+  hostRoot: string,
+  agent: string,
+  fn: () => T | Promise<T>,
+  attempts = POLICY_LOCK_ATTEMPTS,
+): Promise<T> {
+  ensurePrivateDir(join(hostRoot, "google"));
+  const dir = googlePolicyDir(hostRoot, agent);
+  ensurePrivateDir(dir);
+  const lock = join(dir, "policy.lock");
+  let fd: number | undefined;
+  for (let i = 0; i < attempts && fd === undefined; i += 1) {
+    try {
+      fd = openSync(
+        lock,
+        fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_WRONLY | fsConstants.O_NOFOLLOW,
+        0o600,
+      );
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code !== "EEXIST") throw err;
+      await new Promise((resolve) => setTimeout(resolve, POLICY_LOCK_WAIT_MS));
+    }
+  }
+  if (fd === undefined) {
+    throw new GooglePolicyError(
+      `bob: another bob google command holds ${lock}; if none is running, remove that file`,
+    );
+  }
+  try {
+    writeFileSync(fd, `${process.pid}\n`);
+  } finally {
+    closeSync(fd);
+  }
+  try {
+    return await fn();
+  } finally {
+    try {
+      unlinkSync(lock);
+    } catch {
+      // a lock that could not be removed refuses the next writer, naming the file
+    }
+  }
 }
 
 /** The effective task limits: the maxima, narrowed by the grant. */

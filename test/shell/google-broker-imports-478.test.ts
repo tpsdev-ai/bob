@@ -11,7 +11,11 @@
 //     setup-only module (google-broker/setup.ts, stage 2) reaches
 //     `authorizeAndDispatch` (google-broker/dispatch.ts);
 //   - a source file outside src/shell/google-broker/ reaches the MIME decoder
-//     (google-broker/decoder.ts).
+//     (google-broker/decoder.ts);
+//   - (stage 2) a source file outside src/shell/google-broker/ and the one CLI
+//     glue module (src/shell/google-command.ts) reaches a credential module
+//     (keychain.ts, credentials.ts, transport.ts, revoke.ts), and a source file
+//     other than src/cli.ts reaches the CLI glue module.
 // Indirect loading, such as an aliased `require` or `createRequire`, is outside
 // the scan.
 // The scanner is checked on synthetic sources first, so a boundary that cannot
@@ -29,6 +33,14 @@ const BROKER = "src/shell/google-broker";
 const DISPATCH = `${BROKER}/dispatch.ts`;
 const DECODER = `${BROKER}/decoder.ts`;
 const DISPATCH_IMPORTERS = new Set([`${BROKER}/core.ts`, `${BROKER}/setup.ts`]);
+const GLUE = "src/shell/google-command.ts";
+// Each stage-2 credential module and an identifier it exports.
+const CREDENTIAL_MODULES: ReadonlyArray<readonly [string, string]> = [
+  [`${BROKER}/keychain.ts`, "SecurityKeychain"],
+  [`${BROKER}/credentials.ts`, "accessTokenFor"],
+  [`${BROKER}/transport.ts`, "sendToGoogle"],
+  [`${BROKER}/revoke.ts`, "revokeGoogleGrant"],
+];
 
 // The scan reads each file through Bun's transpiler: a real lexer removes
 // ordinary comments (a legal `/*! ... */` comment is kept), regex literals
@@ -309,6 +321,32 @@ describe("bob#478 — import boundaries", () => {
 
   it("the scan of src/ finds no importer of the decoder outside the broker", () => {
     expect(boundaryViolations(sourceTree(), DECODER, "decodeMessagePayload", inBroker)).toEqual([]);
+  });
+
+  it.each(CREDENTIAL_MODULES)(
+    "the scan of src/ finds no importer of %s outside the broker and the CLI glue module",
+    (target, identifier) => {
+      expect(
+        boundaryViolations(sourceTree(), target, identifier, (f) => inBroker(f) || f === GLUE),
+      ).toEqual([]);
+    },
+  );
+
+  it("the scan of src/ finds no importer of the CLI glue module but src/cli.ts", () => {
+    expect(
+      boundaryViolations(sourceTree(), GLUE, "runGoogleCommand", (f) => f === "src/cli.ts"),
+    ).toEqual([]);
+  });
+
+  it("the credential modules and the glue are in the scanned tree, with the edges the scan reads", () => {
+    const files = sourceTree().map((f) => f.file);
+    for (const [target] of CREDENTIAL_MODULES) expect(files).toContain(target);
+    expect(importedModules(GLUE, readFileSync(join(ROOT, GLUE), "utf8"))).toContain(
+      `${BROKER}/revoke.ts`,
+    );
+    expect(importedModules("src/cli.ts", readFileSync(join(ROOT, "src/cli.ts"), "utf8"))).toContain(
+      GLUE,
+    );
   });
 
   it("the package export map reaches no shell module", () => {

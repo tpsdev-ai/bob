@@ -9,6 +9,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { providerBaseUrlRefusal } from "./shell/bob-yaml.js";
+import { runGoogleCommand } from "./shell/google-command.js";
 import {
   type Args,
   adoptAgent,
@@ -125,6 +126,9 @@ Commands:
                              --provider <p> --model <m> --no-flair
   position adopt <n>  Bind an EXISTING agent to a position (--as <position>).
   position diff <n>   Show the ratified baseline vs the current effective config.
+  google revoke       Disable an agent's Google read grant, then revoke its Google
+                      credentials and delete their keychain entries. Rerun it
+                      until it reports "revoked". Flags: --agent <id>
   launch <name>       The agent's session, with its resolved role tool
                       allowlist. This is what bin/<name> runs.
                       Takes at most ONE prompt (a multi-word one needs quotes).
@@ -871,6 +875,8 @@ async function main(): Promise<number> {
         );
         return 2;
       }
+      case "google":
+        return await runGoogleCommand(args.positional, args.flags);
       case "help":
       case "--help":
       case "-h":

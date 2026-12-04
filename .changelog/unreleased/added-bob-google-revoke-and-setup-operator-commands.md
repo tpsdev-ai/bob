@@ -1,0 +1,1 @@
+- **`bob google revoke`, an operator command that disables an agent's Google grant and revokes its stored Google credentials.** It marks the grant revoking before anything else, then revokes each Google token and deletes its macOS keychain entry; a step that fails is reported and finished by running the command again. No agent session can read Google yet.

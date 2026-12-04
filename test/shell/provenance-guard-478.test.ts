@@ -659,6 +659,19 @@ describe("bob#478 provenance — install predicate and creation refusal", () => 
     ).toEqual([...MODEL_RUNTIME_VERBS.wrapped].sort());
   });
 
+  it("a revoking or revoked agent keeps its guard: a non-active policy still counts as granted on the session path", async () => {
+    agent("ollama", "http://127.0.0.1:11434/v1");
+    for (const status of ["revoking", "revoked"]) {
+      writeGooglePolicy(hostRoot, basePolicy({ status }));
+      expect(
+        (
+          await build({ privateSetPoints: { google: { hostRoot, agent: AGENT } } })
+        ).guardVerbs.sort(),
+        status,
+      ).toEqual([...MODEL_RUNTIME_VERBS.wrapped].sort());
+    }
+  });
+
   it("a capture-enabled, Google-less agent's hosted-configured voice session refuses at creation (PRIVATE_MODEL_UNAVAILABLE, zero transport calls)", async () => {
     agent("anthropic");
     const { runtime, calls } = await stubRuntime("anthropic", "claude-sonnet-4-6");

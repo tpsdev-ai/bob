@@ -14,6 +14,7 @@
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import type { AdmissionToken, TurnAdmission } from "../turn-admission.js";
+import { clearCachedTokens } from "./credentials.js";
 import { DecodeRefusal, decodeMessagePayload } from "./decoder.js";
 import {
   authorizeAndDispatch,
@@ -80,6 +81,7 @@ export type BrokerDenial =
   | "WRONG_CHANNEL"
   | "POLICY_INVALID"
   | "GRANT_STALE"
+  | "GRANT_REVOKED"
   | "GRANT_EXPIRED"
   | "OPERATION_NOT_GRANTED"
   | "PROBE_NOT_ADMITTED"
@@ -223,6 +225,11 @@ export function openGoogleGrant(opts: {
   if (policy === undefined) {
     throw new GoogleGrantError(`bob: agent "${opts.agent}" has no Google policy`);
   }
+  if (policy.status !== "active") {
+    throw new GoogleGrantError(
+      `bob: agent "${opts.agent}"'s Google grant is ${policy.status}; run bob google setup to grant it again`,
+    );
+  }
   if (
     typeof opts.receipts?.identity !== "string" ||
     opts.receipts.identity === "" ||
@@ -297,11 +304,13 @@ function settle(state: GrantState): void {
 /**
  * Bump the grant epoch (revocation's mechanism): every request decided under
  * the old epoch is refused when it rechecks, including after a pending
- * transport call returns.
+ * transport call returns. It also clears this process's cached access tokens
+ * for the agent.
  */
 export async function bumpGrantEpoch(grant: GoogleGrant): Promise<void> {
   const state = grants.get(grant);
   if (state === undefined || state.closed) throw new GoogleGrantError("bob: no open grant");
+  clearCachedTokens(state.agent);
   state.journal.bumpEpoch();
 }
 
@@ -397,6 +406,8 @@ function recheck(state: GrantState, admission: Admission, token: AdmissionToken)
     return { ok: false, code: "POLICY_INVALID" };
   }
   if (policy === undefined) return { ok: false, code: "NO_GRANT" };
+  // Revocation's disable: any status but active refuses, at any revision.
+  if (policy.status !== "active") return { ok: false, code: "GRANT_REVOKED" };
   if (policy.revision !== state.revision || policy.account !== state.account) {
     return { ok: false, code: "GRANT_STALE" };
   }
