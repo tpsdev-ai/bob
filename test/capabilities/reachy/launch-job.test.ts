@@ -366,6 +366,37 @@ print(launch.LAUNCHER_OWNER, oct(launch.LAUNCHER_MODE))
     expect(shipped.stdout).toBe("0 0o755\n");
   });
 
+  it("the unmodified module ships the fixed label, plist, launcher, record and forbidden paths", () => {
+    // The fixtures above replace these; this reads them from launch.py as shipped.
+    const shipped = spawnSync(
+      "python3",
+      [
+        "-I",
+        "-c",
+        `
+import importlib.util,json,sys
+spec = importlib.util.spec_from_file_location("launch", sys.argv[1])
+launch = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(launch)
+print(json.dumps([launch.LABEL, launch.PLIST, launch.LAUNCHER, launch.LAUNCHER_RECORD, list(launch.FORBIDDEN_PLISTS)]))
+`,
+        tool,
+      ],
+      { encoding: "utf8" },
+    );
+    expect(shipped.status, shipped.stderr).toBe(0);
+    expect(JSON.parse(shipped.stdout)).toEqual([
+      "dev.tps.reachy-voice",
+      "/usr/local/libexec/bob/reachy-voice/dev.tps.reachy-voice.plist",
+      "/usr/local/libexec/bob/voice-launcher",
+      "/usr/local/libexec/bob/reachy-voice/voice-launcher.sha256",
+      [
+        "/Library/LaunchDaemons/dev.tps.reachy-voice.plist",
+        "/Library/LaunchAgents/dev.tps.reachy-voice.plist",
+      ],
+    ]);
+  });
+
   it("a launcher whose sha256 differs from the recorded one", () => {
     expect(gate("launcher-rebuilt")).toEqual({ code: "LAUNCH_LAUNCHER_HASH" });
   });

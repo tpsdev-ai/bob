@@ -270,8 +270,8 @@ example an Intel Homebrew `/usr/local/var`), step 8 fails until it is.
 ## 5. The launcher and the launch job (the sidecar account's GUI domain)
 
 The launch job is configured for `$SIDECAR_USER`'s **GUI domain**
-(`gui/<uid>`), where it runs once that account has a GUI session and an
-operator bootstraps it; it is never a LaunchDaemon and has no system-domain
+(`gui/<uid>`), configured to start (`RunAtLoad` and `KeepAlive` true) when an
+operator bootstraps it into that account's GUI session; it is never a LaunchDaemon and has no system-domain
 fallback: the microphone grant (step 7) is made in a GUI session. The job is
 led by `voice-launcher`, a small signed Mach-O that is the intended grant
 holder and spawns the profile chain as its child. The launcher accepts only
@@ -284,12 +284,12 @@ does not derive; `--check` compares the deployed plist with the derivation. The 
 not placed in `/Library/LaunchAgents`, which loads for every GUI user, or in
 the account's `~/Library/LaunchAgents`, which the account can write.
 
-**Fail-closed default.** The job runs only while `$SIDECAR_USER` has a GUI login
-session, and only after an operator bootstraps it into that session. Step 1
+**Fail-closed default.** The job is loaded only by an operator's bootstrap into
+`$SIDECAR_USER`'s GUI login session. Step 1
 creates the account hidden, without a password, login shell or writable home,
 so as created it has no session; how it gets one, and whether anything may
 replace the operator's bootstrap across reboots, is the OQ1 host measurement
-(step 7). Until then nothing runs.
+(step 7). Until then nothing bootstraps it.
 
 Build the launcher on this host with the Command Line Tools (step 0), install it
 root-owned, and record its sha256. Keep the printed `cdhash` and `sha256` in the
@@ -346,8 +346,8 @@ sudo /usr/bin/env -i DEVELOPER_DIR=/Library/Developer/CommandLineTools \
 
 A root helper may automate the bootstrap only after the host measures that the
 bootstrap accepts this plist and the helper sees the session. The account can
-`launchctl bootout` its own job, which stops the mouth (and, later, the ears):
-that is fail-safe. To stop it as the admin:
+`launchctl bootout` its own job to unload it; that is fail-safe (a host step,
+not exercised by this change's proofs, whose temporary jobs never start). To stop it as the admin:
 `sudo launchctl bootout gui/$SIDECAR_UID/dev.tps.reachy-voice`.
 
 `--check` runs as root (only root reads every account's launchd domains; any
@@ -385,8 +385,8 @@ gui/$SIDECAR_UID/dev.tps.reachy-voice` and bootstrap it again. `--check`
 compares only the loaded job's program and arguments with the derivation, so
 it refuses `LAUNCH_LIVE_JOB_DIFFERS` when the command drifted, not when only
 another setting (`KeepAlive`, `RunAtLoad`, a log path) did. A launcher rebuild
-at its fixed path changes neither; the bootout and bootstrap restart the job
-on the new binary.
+at its fixed path changes neither; the bootout and bootstrap load the job
+again, configured as before, with the new binary at the same path.
 
 The mute bob sees is the **sidecar-reported mute**. V1's sidecar does not read
 the speakerphone's hardware switch: `--device-mute absent` is the operator's
