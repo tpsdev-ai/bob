@@ -14,7 +14,8 @@
 // keychains under $RUNNER_TEMP, each holding self-signed or local-CA
 // identities, used through the real `security`. Each is checked with
 // existsSync before every call that names it and deleted after the file.
-// Signing with an identity from a keychain is host-only (RUNBOOK step 5).
+// Signing with the real Apple-issued Developer ID identity is host-only
+// (RUNBOOK step 5); the proof below signs with a self-signed identity.
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { spawnSync } from "node:child_process";

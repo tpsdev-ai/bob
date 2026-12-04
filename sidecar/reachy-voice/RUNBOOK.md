@@ -297,8 +297,9 @@ replace the operator's bootstrap across reboots, is the OQ1 host measurement
 Build the launcher on this host with the Command Line Tools (step 0), install it
 root-owned, and write its install record: the signing mode and the sha256 the
 build printed. Keep the build's output in the host's install log: an ad-hoc
-grant is pinned to the cdhash, a Developer ID grant to the designated
-requirement (step 7).
+grant is pinned to the cdhash; a Developer ID signature carries the designated
+requirement, and whether TCC keys the grant to it is a host measurement
+(step 7).
 
 ```sh
 LAUNCHER=/usr/local/libexec/bob/voice-launcher
@@ -376,8 +377,9 @@ The import, once, by the operator on the signing host:
 Each build, in place of the ad-hoc one above: unlock the keychain at the
 terminal (it prompts), then build. Once
 the script uses the keychain, it sets it to lock after 300 s idle and on sleep,
-and locks it when it exits (if it cannot, it prints `BUILD_KEYCHAIN_NOT_LOCKED`:
-lock it by hand). While it runs it also puts the keychain first on the user's
+and locks it when it exits (if that lock attempt fails, it prints
+`BUILD_KEYCHAIN_NOT_LOCKED`: lock it by hand; if the keychain file is gone by
+then, it attempts no lock and prints nothing). While it runs it also puts the keychain first on the user's
 keychain search list, unless it is on it already, and sets the list back when
 it exits: codesign found no identity in a keychain off that list, `--keychain`
 or not (if it cannot set the list back, it prints
@@ -569,8 +571,9 @@ After such a rebuild, record the new build's sha256 and update the record when
 it differs; until the measurement is made, a probe that reads 0 after a
 rebuild means reset and re-consent. Reset and re-consent once at the switch from ad hoc to
 Developer ID, and again whenever the Team ID, the identifier, the leaf
-certificate (a renewal included) or the requirement changes. A green probe
-(below) shows that the probed binary captured nonzero audio; which identity
+certificate (a renewal included) or the requirement changes. A probe whose
+output reads `nonzero_frames=1` (below) shows that the probed binary captured
+nonzero audio (the probe exits 0 for `nonzero_frames=0` too); which identity
 TCC granted is read from the dialog and from System Settings, a host
 measurement. `--check` refuses a Developer ID launcher at and after the
 record's `notafter` (`LAUNCH_LAUNCHER_CERT_EXPIRED`); codesign does not enforce
