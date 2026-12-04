@@ -731,6 +731,24 @@ describe.skipIf(!DARWIN)("bob#356 V2b 1a — the Developer ID gates (shim, no ke
     },
   );
 
+  it("stops before its first security call when the keychain is gone after the plist checks (BUILD_KEYCHAIN_MISSING)", () => {
+    const copy = copyInputs({ team: TEAM, shim: true });
+    const keychain = join(copy.dir, "voice.keychain-db");
+    writeFileSync(keychain, "");
+    // The last step before the keychain is first used: remove the file there.
+    const at = '\nnamed=$(/usr/bin/plutil -extract CFBundleIdentifier raw -o - "$INFO"';
+    const text = readFileSync(copy.script, "utf8");
+    expect(text.split(at).length - 1).toBe(1);
+    writeFileSync(copy.script, text.replace(at, `\n/bin/rm -f '${keychain}'${at}`));
+    const target = join(copy.dir, "out");
+    const run = copy.run(["--identity", good.sha1, "--keychain", keychain, target]);
+    expect(run.stderr).toBe(refusal("BUILD_KEYCHAIN_MISSING"));
+    expect(run.status).toBe(1);
+    expect(run.stdout).toBe("");
+    expect(existsSync(target)).toBe(false);
+    expect(run.calls).toEqual([]);
+  });
+
   it("stops before codesign when the keychain is gone after the valid-only listing (BUILD_KEYCHAIN_MISSING)", () => {
     // The -v listing is the second find-identity: remove the file on that one.
     const run = shimBuild(good, {
