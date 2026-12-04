@@ -221,9 +221,17 @@ class Mouth:
         if len(pcm) % SAMPLE_BYTES:
             log("say.synth_misaligned", playback=tag)
             return False
+        # Not a with-block: sounddevice's __enter__ starts the stream, and a
+        # start that raises skips __exit__, which would leave the native stream
+        # open. The stream is closed in every case once it exists.
         try:
-            with self.output.RawOutputStream(samplerate=self.rate, channels=1, dtype="int16") as stream:
+            stream = self.output.RawOutputStream(samplerate=self.rate, channels=1, dtype="int16")
+            try:
+                stream.start()
                 stream.write(pcm)
+                stream.stop()  # plays out what the stream accepted
+            finally:
+                stream.close()
         except Exception as err:  # sounddevice raises PortAudioError and others
             log("say.play_failed", playback=tag, error=type(err).__name__)
             return False
@@ -445,7 +453,7 @@ def main(argv=None):
     output = load_output(opts.piper)
     if output is None:
         raise SystemExit(
-            "reachy-voice: sounddevice, its cffi binding and its PortAudio library do not all load from the Piper install's lib"
+            "reachy-voice: sounddevice, its cffi binding or its PortAudio library is missing, outside the Piper install's lib, or not at the wheel's bundled path"
         )
     try:
         output.RawOutputStream(samplerate=rate, channels=1, dtype="int16").close()

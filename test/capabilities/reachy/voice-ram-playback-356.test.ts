@@ -82,8 +82,10 @@ if os.environ.get("RV_TEST_SYNTH_TIMEOUT"):
     raise SystemExit(sidecar.main(sys.argv[1:]))
 runpy.run_path(sys.argv[0], run_name="__main__")
 `;
+// The stand-in's open event for a stream at the voice's rate, int16, one channel, the default device.
+const OPENED = { event: "open", samplerate: FAKE_RATE, channels: 1, dtype: "int16", device: null };
 const NOT_LOCAL =
-  "reachy-voice: sounddevice, its cffi binding and its PortAudio library do not all load from the Piper install's lib";
+  "reachy-voice: sounddevice, its cffi binding or its PortAudio library is missing, outside the Piper install's lib, or not at the wheel's bundled path";
 
 function install() {
   const base = realpathSync(mkdtempSync(join(tmpdir(), "rv-ram-")));
@@ -172,14 +174,7 @@ describe("bob#356 V2b 1a — speech plays from memory", () => {
     const sc = start(inst);
     await waitFor(() => sc.log().includes("listening"), "listening");
     // The startup check: one stream opened and closed, nothing written.
-    const opened = {
-      event: "open",
-      samplerate: FAKE_RATE,
-      channels: 1,
-      dtype: "int16",
-      device: null,
-    };
-    expect(outputEvents(sc.log())).toEqual([opened, { event: "close" }]);
+    expect(outputEvents(sc.log())).toEqual([OPENED, { event: "close" }]);
     const conn = await configured(inst.sock);
     const sampled: string[][] = [];
     try {
@@ -193,7 +188,7 @@ describe("bob#356 V2b 1a — speech plays from memory", () => {
     }
     const pcm = knownPcm("hello there");
     expect(outputEvents(sc.log()).slice(2)).toEqual([
-      opened,
+      OPENED,
       {
         event: "write",
         bytes: pcm.length,
@@ -201,6 +196,7 @@ describe("bob#356 V2b 1a — speech plays from memory", () => {
         started: true,
         workEntries: [],
       },
+      { event: "stop" },
       { event: "close" },
     ]);
     // What Piper saw while it ran: exactly --model M, HOME the work directory, empty.
@@ -250,7 +246,7 @@ describe("bob#356 V2b 1a — speech plays from memory", () => {
     expect(sc.log()).not.toContain("tempfile-called");
   }, 30_000);
 
-  it("a stream that fails to play is say.play_failed, and the sidecar keeps serving", async () => {
+  it("a stream whose write() raises is closed exactly once and not stopped; it is say.play_failed, and the sidecar keeps serving", async () => {
     const inst = install();
     const sc = start(inst);
     await waitFor(() => sc.log().includes("listening"), "listening");
@@ -264,6 +260,25 @@ describe("bob#356 V2b 1a — speech plays from memory", () => {
     }
     expect(sc.log()).toContain(`say.play_failed error=PortAudioError playback=${digest("play_1")}`);
     expect(outputEvents(sc.log()).filter((e) => e.event === "write")).toEqual([]);
+    // After the startup check's open and close: the say's stream, closed once, not stopped.
+    expect(outputEvents(sc.log()).slice(2)).toEqual([OPENED, { event: "close" }]);
+    expect(sc.exit()).toBeUndefined();
+  }, 30_000);
+
+  it("a stream whose start() raises is closed exactly once, nothing is written, it is say.play_failed, and the sidecar keeps serving", async () => {
+    const inst = install();
+    const sc = start(inst);
+    await waitFor(() => sc.log().includes("listening"), "listening");
+    writeFileSync(join(inst.lib, "start-fails"), "");
+    const conn = await configured(inst.sock);
+    try {
+      say(conn, "hello", "play_1");
+      await waitFor(() => sc.log().includes("say.play_failed"), "the failure");
+    } finally {
+      conn.destroy();
+    }
+    expect(sc.log()).toContain(`say.play_failed error=PortAudioError playback=${digest("play_1")}`);
+    expect(outputEvents(sc.log()).slice(2)).toEqual([OPENED, { event: "close" }]);
     expect(sc.exit()).toBeUndefined();
   }, 30_000);
 });
@@ -349,23 +364,24 @@ _libname = ${JSON.stringify(join(inst.lib, "_sounddevice_data", "portaudio-binar
     expect(log).not.toContain("decoy-sounddevice imported");
   }, 30_000);
 
-  it("a sounddevice bound to a PortAudio library outside the Piper install", async () => {
+  it("a sounddevice whose reported _libname is a path outside the Piper install", async () => {
     const inst = install();
     writeFileSync(join(inst.lib, "portaudio-elsewhere"), "");
     expect(await refused(inst)).toContain(NOT_LOCAL);
   }, 30_000);
 
-  it("a sounddevice bound to a library inside lib at a path other than the wheel's", async () => {
+  it("a sounddevice whose reported _libname is a marker file inside lib, not the wheel's PortAudio path", async () => {
     const inst = install();
-    // The trigger file is the library: a regular file in lib, at lib's top level.
+    // The stand-in reports the marker file itself as _libname: a regular file
+    // at lib's top level. Nothing is loaded from it.
     writeFileSync(
       join(inst.lib, "portaudio-wrong-path-in-lib"),
-      "a library in lib, not the wheel's\n",
+      "a marker file in lib, not the wheel's PortAudio path\n",
     );
     expect(await refused(inst)).toContain(NOT_LOCAL);
   }, 30_000);
 
-  it("the wheel's PortAudio path in lib that is a symlink to a library outside lib (its real path decides)", async () => {
+  it("the wheel's PortAudio path in lib as a symlink to the placeholder moved outside lib (its real path decides)", async () => {
     const inst = install();
     const bundled = join(inst.lib, "_sounddevice_data", "portaudio-binaries", "libportaudio.dylib");
     const outside = join(inst.base, "outside-libportaudio.dylib");
@@ -383,8 +399,8 @@ _libname = ${JSON.stringify(join(inst.lib, "_sounddevice_data", "portaudio-binar
       renameSync(join(inst.lib, name), join(outside, name));
       symlinkSync(join(outside, name), join(inst.lib, name));
       if (name === "sounddevice.py") {
-        // The stand-in derives _libname from its real directory; name lib's
-        // library instead, so only the module's real path can refuse it.
+        // The stand-in derives _libname from its real directory; report lib's
+        // placeholder path instead, so only the module's real path can refuse it.
         appendFileSync(
           join(outside, name),
           `\n_libname = ${JSON.stringify(join(inst.lib, "_sounddevice_data", "portaudio-binaries", "libportaudio.dylib"))}\n`,

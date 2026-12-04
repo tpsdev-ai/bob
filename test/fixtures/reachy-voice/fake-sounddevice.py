@@ -1,17 +1,20 @@
 # A stand-in for sounddevice 0.5.6 (bob#356 tests), installed as
 # <the stand-in Piper install>/lib/sounddevice.py, where the sidecar imports it
-# from. It opens no device and plays nothing. It reports each stream it opens,
-# each write and each close as one line on stderr, the sidecar's log:
+# from. It opens no device, loads no library and plays nothing. It reports each
+# stream it opens, each write, each stop and each close as one line on stderr,
+# the sidecar's log:
 #   fake-sounddevice: {"event": "open", "samplerate": ..., "channels": ..., "dtype": ..., "device": ...}
 #   fake-sounddevice: {"event": "write", "bytes": N, "sha256": ..., "started": ..., "workEntries": [...]}
+#   fake-sounddevice: {"event": "stop"} and {"event": "close"}
 # A write lists the sidecar's --work-dir as it plays. Like sounddevice, it
 # imports its binding, _sounddevice, which imports _cffi_backend (stand-ins
 # beside it). A file beside this one picks a failure: open-fails (opening a
-# stream raises PortAudioError), write-fails (a write raises it),
-# portaudio-elsewhere (_libname names a library outside this directory),
-# portaudio-wrong-path-in-lib (_libname names that file itself, in this
-# directory but not at the wheel's path), libname-none and libname-number
-# (_libname is None or 42).
+# stream raises PortAudioError), start-fails (start() raises it), write-fails
+# (a write raises it), portaudio-elsewhere (the reported _libname is a path
+# outside this directory), portaudio-wrong-path-in-lib (the reported _libname
+# is that marker file, in this directory but not at the wheel's PortAudio
+# path), libname-none and libname-number (_libname is None or 42). _libname is
+# only reported: nothing is loaded from it.
 import hashlib
 import json
 import os
@@ -23,7 +26,7 @@ _HERE = os.path.dirname(os.path.realpath(__file__))
 if os.path.exists(os.path.join(_HERE, "portaudio-elsewhere")):
     _libname = "/usr/local/lib/libportaudio.dylib"
 elif os.path.exists(os.path.join(_HERE, "portaudio-wrong-path-in-lib")):
-    _libname = os.path.join(_HERE, "portaudio-wrong-path-in-lib")  # a regular file in lib, not the wheel's path
+    _libname = os.path.join(_HERE, "portaudio-wrong-path-in-lib")  # the marker file, not the wheel's path
 elif os.path.exists(os.path.join(_HERE, "libname-none")):
     _libname = None
 elif os.path.exists(os.path.join(_HERE, "libname-number")):
@@ -55,12 +58,20 @@ class RawOutputStream:
         self.started = False
         _report("open", samplerate=samplerate, channels=channels, dtype=dtype, device=device)
 
+    # As in sounddevice 0.5.6: entering starts the stream, and leaving stops
+    # and closes it; a start that raises in __enter__ skips __exit__.
     def __enter__(self):
-        self.started = True
+        self.start()
         return self
 
     def __exit__(self, *exc):
+        self.stop()
         self.close()
+
+    def start(self):
+        if os.path.exists(os.path.join(_HERE, "start-fails")):
+            raise PortAudioError("Error starting stream")
+        self.started = True
 
     def write(self, data):
         if os.path.exists(os.path.join(_HERE, "write-fails")):
@@ -73,6 +84,9 @@ class RawOutputStream:
             workEntries=_work_entries(),
         )
         return False
+
+    def stop(self):
+        _report("stop")
 
     def close(self):
         _report("close")
