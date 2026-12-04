@@ -46,7 +46,11 @@ import {
   readGooglePolicy,
   writeGooglePolicy,
 } from "../../src/shell/google-broker/policy.js";
-import { flairReceiptStore, receiptRecordId } from "../../src/shell/google-broker/receipts.js";
+import {
+  flairReceiptStore,
+  RECEIPT_WRITE_TIMEOUT_MS,
+  receiptRecordId,
+} from "../../src/shell/google-broker/receipts.js";
 import { revokeGoogleGrant } from "../../src/shell/google-broker/revoke.js";
 import {
   createSetupClosure,
@@ -1167,17 +1171,24 @@ describe("bob#478 stage 2 round 2 — the lifecycle lock (setup)", () => {
       egress: revokeSide.egress,
       out: () => {},
     });
-    let r: Awaited<ReturnType<typeof drive>> | undefined;
+    let joined: { code?: number; error?: unknown } = {};
     try {
       await until(() => g.parked);
-      r = await drive();
+      const r = await drive();
+      expect(r.code).toBe(1);
+      expect(r.text).toContain(googleLifecycleLockPath(hostRoot, AGENT));
+      expect(r.google.seen).toEqual([]);
     } finally {
+      // (R14 7) Join the parked revoke before teardown, whatever failed above; a
+      // failure above stays the one reported (this block does not throw).
       g.release();
+      joined = await revoking.then(
+        (code) => ({ code }),
+        (error: unknown) => ({ error }),
+      );
     }
-    expect(r?.code).toBe(1);
-    expect(r?.text).toContain(googleLifecycleLockPath(hostRoot, AGENT));
-    expect(r?.google.seen).toEqual([]);
-    expect(await revoking).toBe(0);
+    if (joined.error !== undefined) throw joined.error;
+    expect(joined.code).toBe(0);
     expect(k.entries.size).toBe(0);
   });
 
@@ -1874,4 +1885,136 @@ describe("bob#478 stage 2 — the canary", () => {
       }
     }
   }, 30_000);
+});
+
+describe("bob#478 stage 2 round 14 — the state check, the rollback order and the receipt deadline", () => {
+  it("(R14 2) a wrong state of the expected byte length, through the real callback listener, ends setup: no token exchange and nothing stored", async () => {
+    let lengths: number[] = [];
+    const r = await drive({
+      act: (auth, code) => {
+        const expected = auth.searchParams.get("state") ?? "";
+        const wrong = `${expected.slice(0, -1)}${expected.endsWith("A") ? "B" : "A"}`;
+        lengths = [Buffer.byteLength(expected), Buffer.byteLength(wrong)];
+        return `${auth.searchParams.get("redirect_uri")}/?code=${code}&state=${wrong}`;
+      },
+    });
+    expect(lengths).toEqual([43, 43]);
+    expect(r.code).toBe(1);
+    expect(r.text).toContain("state does not match; no code was exchanged");
+    expect(r.google.seen.filter((s) => s.url === TOKEN_URL)).toEqual([]);
+    expect(r.google.seen).toEqual([]);
+    expect(r.keychain.entries.size).toBe(0);
+    expect(entryPresent(googlePolicyPath(hostRoot, AGENT))).toBe(false);
+  });
+
+  /** Deletes from the keychain and revokes at Google, logged in one sequence. */
+  function tracked(revokeReply: (token: string) => FakeReply) {
+    const events: string[] = [];
+    const k = memoryKeychain();
+    const keychain = {
+      ...k,
+      store: {
+        ...k.store,
+        delete: async (agent: string, service: "gmail" | "calendar") => {
+          events.push(`delete ${service}`);
+          return k.store.delete(agent, service);
+        },
+      },
+    };
+    const google = setupGoogle({
+      revoke: (token) => {
+        events.push(`revoke ${token}`);
+        return revokeReply(token);
+      },
+    });
+    return { events, k, keychain, google };
+  }
+  const failPolicyWrite = (): never => {
+    throw new Error("disk full");
+  };
+
+  it("(R14 5) a 503 on the gmail revoke during rollback keeps the gmail entry and names it and the retry path; calendar, revoked, is deleted; a later bob google revoke revokes and removes the kept entry", async () => {
+    const t = tracked((token) =>
+      token === "1//gmail-refresh" ? { status: 503, json: {} } : { status: 200 },
+    );
+    const r = await drive({ google: t.google, keychain: t.keychain, writePolicy: failPolicyWrite });
+    expect(r.code).toBe(1);
+    expect(t.events).toEqual([
+      "revoke 1//gmail-refresh",
+      "revoke 1//calendar-refresh",
+      "delete calendar",
+    ]);
+    expect([...t.k.entries.keys()]).toEqual([`bob/${AGENT}/gmail`]);
+    expect(t.k.entries.get(`bob/${AGENT}/gmail`)?.reveal()).toBe("1//gmail-refresh");
+    expect(r.lines).toContain(
+      `  gmail: Google did not confirm the refresh token's revocation; keychain entry bob/${AGENT}/gmail kept: run bob google revoke to retry`,
+    );
+    expect(r.text).not.toContain("token(s) this setup obtained");
+    // The retry: revoke needs no policy; it revokes the kept token, then removes its entry.
+    const retry = setupGoogle();
+    const code = await revokeGoogleGrant({
+      hostRoot,
+      agent: AGENT,
+      keychain: t.k.store,
+      egress: retry.egress,
+      out: () => {},
+    });
+    expect(code).toBe(0);
+    expect(revokedTokens(retry.seen)).toEqual(["1//gmail-refresh"]);
+    expect(t.k.entries.size).toBe(0);
+  });
+
+  it("(R14 5) a gmail revoke answered 400 invalid_token, or 200, is followed by the entry's delete; the rollback is clean", async () => {
+    const replies: FakeReply[] = [
+      { status: 400, json: { error: "invalid_token" } },
+      { status: 200 },
+    ];
+    for (const reply of replies) {
+      const t = tracked((token) => (token === "1//gmail-refresh" ? reply : { status: 200 }));
+      const r = await drive({
+        google: t.google,
+        keychain: t.keychain,
+        writePolicy: failPolicyWrite,
+      });
+      expect(r.code).toBe(1);
+      expect(t.events, String(reply.status)).toEqual([
+        "revoke 1//gmail-refresh",
+        "delete gmail",
+        "revoke 1//calendar-refresh",
+        "delete calendar",
+      ]);
+      expect(t.k.entries.size).toBe(0);
+      expect(r.text).toContain("revoked 2 token(s) this setup obtained");
+    }
+  });
+
+  it("(R14 6) a receipt write to a Flair that never answers fails at the store's injected bound: setup refuses at its first probe and rolls back", async () => {
+    expect(RECEIPT_WRITE_TIMEOUT_MS).toBe(10_000);
+    const { privateKey } = generateKeyPairSync("ed25519");
+    const keyFile = join(hostRoot, "operator-a.key");
+    writeFileSync(keyFile, privateKey.export({ type: "pkcs8", format: "pem" }), { mode: 0o600 });
+    let puts = 0;
+    const client = new FlairHttpClient({
+      url: "http://127.0.0.1:9",
+      agentId: "operator-a",
+      keyFile,
+      fetchImpl: () => {
+        puts += 1;
+        return new Promise(() => {});
+      },
+    });
+    const store = flairReceiptStore(client, "operator-a", 50);
+    const started = Date.now();
+    const r = await drive({
+      receipts: { store } as unknown as ReturnType<typeof memoryReceipts>,
+    });
+    expect(Date.now() - started).toBeLessThan(2_000);
+    expect(r.code).toBe(1);
+    expect(r.text).toContain("the users.getProfile probe failed (RECEIPT_UNAVAILABLE)");
+    expect(puts).toBe(1);
+    expect(r.google.seen.some((s) => new URL(s.url).pathname === PROFILE)).toBe(false);
+    expect(revokedTokens(r.google.seen)).toEqual(["1//gmail-refresh"]);
+    expect(r.keychain.entries.size).toBe(0);
+    expect(entryPresent(googlePolicyPath(hostRoot, AGENT))).toBe(false);
+  }, 5_000);
 });

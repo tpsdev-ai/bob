@@ -20,6 +20,8 @@ export interface ReceiptRecordClient {
       readonly id: string;
       readonly durability: "persistent";
       readonly visibility: "private";
+      /** bob's own deadline for this write: the client rejects once it passes. */
+      readonly timeoutMs: number;
       /** Flair's Memory.metadata is a String JSON blob: always serialized. */
       readonly metadata: string;
     },
@@ -30,9 +32,17 @@ export interface ReceiptRecordClient {
 export const receiptRecordId = (kind: string, receiptId: string): string =>
   `google-receipt-${kind}-${receiptId}`;
 
+/**
+ * How long one receipt write may take. A Flair that does not answer fails the
+ * write at this bound, so setup refuses and rolls back instead of waiting on
+ * the runtime's own fetch timeouts while it holds the lifecycle lock.
+ */
+export const RECEIPT_WRITE_TIMEOUT_MS = 10_000;
+
 export function flairReceiptStore(
   client: ReceiptRecordClient,
   identity: string,
+  timeoutMs: number = RECEIPT_WRITE_TIMEOUT_MS,
 ): BrokerReceiptStore {
   const written = new Set<string>();
   return {
@@ -45,6 +55,7 @@ export function flairReceiptStore(
         durability: "persistent",
         visibility: "private",
         metadata: JSON.stringify({ kind: "google-broker-receipt", receiptKind: receipt.kind }),
+        timeoutMs,
       });
       written.add(id);
     },

@@ -218,9 +218,11 @@ export function fakeEgress(
       };
       seen.push(req);
       const r = await reply(req);
-      // fetch with redirect "error" rejects on a 3xx; it never resolves with one.
+      // fetch with redirect "error" rejects on a redirect status (301, 302, 303,
+      // 307 or 308); another 3xx, such as 304, resolves and reaches the callers'
+      // status checks.
       const status = r.status ?? 200;
-      if (status >= 300 && status < 400 && init.redirect === "error") {
+      if (FETCH_REDIRECT_STATUSES.includes(status) && init.redirect === "error") {
         throw Object.assign(new TypeError("fetch failed"), {
           cause: new Error("unexpected redirect"),
         });
@@ -235,6 +237,9 @@ export function fakeEgress(
   };
   return { egress, seen, env };
 }
+
+/** The statuses fetch rejects under redirect "error" (the Fetch standard's redirect statuses). */
+export const FETCH_REDIRECT_STATUSES: readonly number[] = [301, 302, 303, 307, 308];
 
 export const TOKEN_URL = "https://oauth2.googleapis.com/token";
 export const REVOKE_URL = "https://oauth2.googleapis.com/revoke";

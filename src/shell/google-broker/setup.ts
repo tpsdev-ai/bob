@@ -23,10 +23,13 @@
 // be read, or an active policy at another revision replaced it, it keeps the
 // credentials and tells the
 // operator to run bob google revoke. Otherwise, including when the policy on
-// disk is absent or not active, it attempts to delete any entry written and
-// revoke, for each consent, one token (its refresh token, else its access
-// token) and any malformed token Google returned, and reports each step that
-// fails.
+// disk is absent or not active, for each keychain entry written it first
+// attempts to revoke that entry's refresh token at Google and deletes the
+// entry only once Google revoked it (200, or 400 invalid_token); otherwise it
+// keeps the entry and says so, so bob google revoke can retry. It then
+// attempts to revoke the other tokens held for rollback (for each consent
+// whose token was not written, its refresh token, else its access token, plus
+// any malformed token Google returned), and reports each step that fails.
 
 import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -466,7 +469,8 @@ async function revokeMinted(opts: SetupOptions, token: Secret): Promise<boolean>
 /** What one setup attempt has done, for its rollback. */
 interface Attempt {
   readonly minted: Secret[];
-  readonly written: GoogleCredentialService[];
+  /** Each keychain entry this attempt wrote (or began to write), with its refresh token. */
+  readonly written: Array<readonly [GoogleCredentialService, Secret]>;
   /** The policy revision this attempt handed to the policy writer. */
   committing?: number;
 }
@@ -632,7 +636,7 @@ async function steps(opts: SetupOptions, attempt: Attempt): Promise<void> {
       }
     }
     for (const [service, token] of tokens) {
-      attempt.written.push(service);
+      attempt.written.push([service, token]);
       await opts.keychain.write(opts.agent, service, token);
     }
     attempt.committing = policy.revision;
@@ -647,11 +651,14 @@ async function steps(opts: SetupOptions, attempt: Attempt): Promise<void> {
  * the policy lock), before any credential is deleted. When that fails, the policy cannot be read, or an
  * active policy at another revision replaced it, nothing else is touched and
  * the operator is sent to `bob google revoke`; a policy at another revision
- * that is absent or not active does not stop cleanup. Cleanup then attempts to
- * delete each entry written and revoke the tokens held for rollback (one per
- * consent, its refresh token else its access token, plus any malformed token
- * Google returned), and reports each step that fails. The disabled policy becomes `revoked` only when all of that
- * succeeded. Output never stops this: `say` swallows errors.
+ * that is absent or not active does not stop cleanup. Cleanup then, for each
+ * entry written, attempts to revoke its refresh token at Google and deletes the
+ * entry only once Google revoked it (200, or 400 invalid_token); on any other
+ * outcome the entry is kept, so `bob google revoke` can retry. It then attempts
+ * to revoke the other tokens held for rollback (for each consent whose token
+ * was not written, its refresh token, else its access token, plus any
+ * malformed token Google returned), and reports each step that fails. The disabled policy becomes `revoked` only when
+ * all of that succeeded. Output never stops this: `say` swallows errors.
  */
 async function rollBack(
   opts: SetupOptions,
@@ -703,7 +710,18 @@ async function rollBack(
     if (outcome === "disabled") say(`  policy this setup wrote: disabled (revision ${disabled})`);
   }
   let clean = true;
-  for (const service of attempt.written) {
+  // Revoke before delete: an entry is the only local copy of its refresh token,
+  // so it is deleted only once Google revoked that token.
+  const handled = new Set<Secret>();
+  for (const [service, token] of attempt.written) {
+    handled.add(token);
+    if (!(await revokeMinted(opts, token))) {
+      clean = false;
+      say(
+        `  ${service}: Google did not confirm the refresh token's revocation; keychain entry bob/${opts.agent}/${service} kept: run bob google revoke to retry`,
+      );
+      continue;
+    }
     try {
       await opts.keychain.delete(opts.agent, service);
     } catch {
@@ -714,6 +732,7 @@ async function rollBack(
     }
   }
   for (const token of attempt.minted) {
+    if (handled.has(token)) continue;
     if (!(await revokeMinted(opts, token))) {
       clean = false;
       say(
@@ -721,9 +740,8 @@ async function rollBack(
       );
     }
   }
-  if (attempt.minted.length > 0 && clean) {
-    say(`  revoked ${attempt.minted.length} token(s) this setup obtained`);
-  }
+  const obtained = new Set<Secret>([...handled, ...attempt.minted]).size;
+  if (obtained > 0 && clean) say(`  revoked ${obtained} token(s) this setup obtained`);
   if (disabled === undefined) return;
   const revision = disabled;
   let finished = false;

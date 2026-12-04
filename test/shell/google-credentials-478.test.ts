@@ -21,8 +21,10 @@ import {
   accessTokenFor,
   cachedTokenCount,
   clearCachedTokens,
+  EXPIRY_MARGIN_MS,
   googleBrokerServices,
   googleClientPath,
+  MAX_TOKEN_LIFETIME_MS,
   readOAuthClient,
 } from "../../src/shell/google-broker/credentials.js";
 import { RESPONSE_LIMIT_BYTES } from "../../src/shell/google-broker/dispatch.js";
@@ -35,6 +37,7 @@ import { exchangeCode } from "../../src/shell/google-broker/oauth.js";
 import { writeGooglePolicy } from "../../src/shell/google-broker/policy.js";
 import { revokeGoogleGrant } from "../../src/shell/google-broker/revoke.js";
 import {
+  AUTH_RESPONSE_LIMIT_BYTES,
   bearerTransport,
   GOOGLE_REQUEST_TIMEOUT_MS,
   type GoogleEgress,
@@ -50,6 +53,7 @@ import {
   CLIENT_SECRET,
   dmOrigin,
   type FakeReply,
+  FETCH_REDIRECT_STATUSES,
   fakeEgress,
   formOf,
   listOp,
@@ -65,6 +69,8 @@ const ENDPOINT_REFUSED =
   "GOOGLE_ENDPOINT_REFUSED: the request's URL, method, redirect setting or bearer placement is not allowed";
 const TOKEN_FAILED =
   "GOOGLE_TOKEN_FAILED: the Google token request failed or returned no usable access token";
+const REDIRECT_REFUSED =
+  "GOOGLE_REDIRECT_REFUSED: Google answered with a redirect, which bob does not follow";
 
 /**
  * The message a promise rejects with. `toThrow(string)` matches a substring,
@@ -640,4 +646,165 @@ describe("bob#478 stage 2 round 3 — the Google request deadline", () => {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   }, 10_000);
+});
+
+describe("bob#478 stage 2 round 14 — redirect parity, the auth response bound and the cached-token expiry", () => {
+  const exchange = (egress: GoogleEgress) =>
+    exchangeCode(egress, {
+      client: { clientId: CLIENT_ID, clientSecret: new Secret(CLIENT_SECRET) },
+      code: new Secret("code-a"),
+      verifier: new Secret("v".repeat(43)),
+      redirectUri: "http://127.0.0.1:1234",
+    });
+  const outcome = (p: Promise<{ status: number }>) =>
+    p.then(
+      (r) => `resolved ${r.status}`,
+      (e: unknown) => `rejected ${e instanceof Error ? e.message : String(e)}`,
+    );
+  /** One Gmail list through a grant whose services send through `egress`. */
+  async function dispatchVia(egress: GoogleEgress) {
+    writeOAuthClient(hostRoot);
+    writeGooglePolicy(hostRoot, basePolicy());
+    clearCachedTokens(AGENT);
+    const k = memoryKeychain();
+    k.entries.set(`bob/${AGENT}/gmail`, new Secret("1//refresh-gmail"));
+    const ctx = { hostRoot, agent: AGENT, keychain: k.store, egress, now };
+    const grant = openGoogleGrant({
+      hostRoot,
+      agent: AGENT,
+      services: googleBrokerServices(ctx),
+      receipts: memoryReceipts().store,
+      now,
+    });
+    try {
+      return await admittedDispatch(
+        admissionDouble(dmOrigin()).admission,
+        grant,
+        listOp({ labelIds: ["INBOX"] }),
+      );
+    } finally {
+      closeGoogleGrant(grant);
+    }
+  }
+
+  it("(R14 1) the seam fake rejects exactly fetch's five redirect statuses: for each 3xx, a token POST through the real fetch and through the fake ends the same way, and a 304 resolves in both", async () => {
+    expect(FETCH_REDIRECT_STATUSES).toEqual([301, 302, 303, 307, 308]);
+    const form = new URLSearchParams({ grant_type: "refresh_token" });
+    for (const status of [301, 302, 303, 304, 307, 308]) {
+      const google = await realFetchGoogle(() => ({ status }));
+      try {
+        const real = await outcome(
+          sendToGoogle(google.egress, { method: "POST", url: TOKEN_URL, form }),
+        );
+        const fake = await outcome(
+          sendToGoogle(fakeEgress(() => ({ status })).egress, {
+            method: "POST",
+            url: TOKEN_URL,
+            form,
+          }),
+        );
+        expect(fake, String(status)).toBe(real);
+        if (status === 304) expect(real).toBe("resolved 304");
+        else expect(real, String(status)).toStartWith("rejected GOOGLE_REDIRECT_REFUSED: ");
+      } finally {
+        await google.close();
+      }
+    }
+  });
+
+  it("(R14 1) a 304, which fetch resolves, is refused by the callers' status checks through the real fetch and the fake alike: the token endpoint's 3xx check (GOOGLE_REDIRECT_REFUSED) and dispatch's REDIRECT_REFUSED denial", async () => {
+    const tokenSide = await realFetchGoogle(() => ({ status: 304 }));
+    try {
+      expect(await rejection(exchange(tokenSide.egress))).toBe(REDIRECT_REFUSED);
+      expect(tokenSide.hits).toEqual(["/token"]);
+    } finally {
+      await tokenSide.close();
+    }
+    expect(await rejection(exchange(fakeEgress(() => ({ status: 304 })).egress))).toBe(
+      REDIRECT_REFUSED,
+    );
+    const apiSide = await realFetchGoogle((path) =>
+      path === "/token"
+        ? { status: 200, json: { access_token: "ya29.access", expires_in: 3599 } }
+        : { status: 304 },
+    );
+    try {
+      expect(await dispatchVia(apiSide.egress)).toMatchObject({
+        status: "denied",
+        code: "REDIRECT_REFUSED",
+      });
+      expect(apiSide.hits).toEqual(["/token", "/gmail/v1/users/me/messages"]);
+    } finally {
+      await apiSide.close();
+    }
+    const fake = fakeEgress((req) =>
+      req.url === TOKEN_URL
+        ? { json: { access_token: "ya29.access", expires_in: 3599 } }
+        : { status: 304 },
+    );
+    expect(await dispatchVia(fake.egress)).toMatchObject({
+      status: "denied",
+      code: "REDIRECT_REFUSED",
+    });
+    expect(fake.seen.map((s) => new URL(s.url).pathname)).toEqual([
+      "/token",
+      "/gmail/v1/users/me/messages",
+    ]);
+  });
+
+  it("(R14 3) a token response that is valid but over the size bound through an unrelated padding field is GOOGLE_TOKEN_FAILED, and its stream is read only to the first chunk past the bound; without the padding it is accepted", async () => {
+    expect(AUTH_RESPONSE_LIMIT_BYTES).toBe(64 * 1024);
+    const CHUNK = 4096;
+    const streamOf = (json: unknown, pulled: { bytes: number }): FakeReply => ({
+      body: (async function* () {
+        const bytes = new TextEncoder().encode(JSON.stringify(json));
+        for (let i = 0; i < bytes.length; i += CHUNK) {
+          const chunk = bytes.subarray(i, i + CHUNK);
+          pulled.bytes += chunk.byteLength;
+          yield chunk;
+        }
+      })(),
+    });
+    const valid = { access_token: "ya29.padded", expires_in: 3599, token_type: "Bearer" };
+    const control = { bytes: 0 };
+    const accepted = context(() => streamOf(valid, control));
+    expect((await accessTokenFor(accepted.ctx, "gmail")).reveal()).toBe("ya29.padded");
+    clearCachedTokens(AGENT);
+    const padded = { ...valid, padding: "p".repeat(4 * AUTH_RESPONSE_LIMIT_BYTES) };
+    const pulled = { bytes: 0 };
+    const { ctx } = context(() => streamOf(padded, pulled));
+    expect(await rejection(accessTokenFor(ctx, "gmail"))).toBe(TOKEN_FAILED);
+    expect(cachedTokenCount(AGENT)).toBe(0);
+    expect(pulled.bytes).toBeGreaterThan(AUTH_RESPONSE_LIMIT_BYTES);
+    expect(pulled.bytes).toBeLessThanOrEqual(AUTH_RESPONSE_LIMIT_BYTES + CHUNK);
+  });
+
+  it("(R14 4) a cached token is reused until its computed expiry (the issued lifetime, capped at one hour, less a one-minute margin) and refreshed from that instant on", async () => {
+    expect([MAX_TOKEN_LIFETIME_MS, EXPIRY_MARGIN_MS]).toEqual([60 * 60 * 1000, 60 * 1000]);
+    const cases = [
+      [3599, 3_599_000 - 60_000],
+      [7200, 3_600_000 - 60_000],
+    ] as const;
+    for (const [expiresIn, lifetimeMs] of cases) {
+      clearCachedTokens(AGENT);
+      let t = Date.parse("2026-11-01T12:00:00Z");
+      const { g, ctx } = context((req) =>
+        req.url === TOKEN_URL
+          ? { json: { access_token: `ya29.access-${++issued}`, expires_in: expiresIn } }
+          : { json: {} },
+      );
+      const clocked = { ...ctx, now: () => new Date(t) };
+      const first = (await accessTokenFor(clocked, "gmail")).reveal();
+      t += lifetimeMs - 1;
+      expect((await accessTokenFor(clocked, "gmail")).reveal(), `${expiresIn} s, before`).toBe(
+        first,
+      );
+      expect(g.seen).toHaveLength(1);
+      t += 1;
+      expect((await accessTokenFor(clocked, "gmail")).reveal(), `${expiresIn} s, at`).not.toBe(
+        first,
+      );
+      expect(g.seen.filter((s) => s.url === TOKEN_URL)).toHaveLength(2);
+    }
+  });
 });

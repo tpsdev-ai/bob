@@ -161,8 +161,8 @@ function activePolicy(ctx: CredentialContext): GooglePolicy {
 }
 
 /** The longest an issued access token is held, and how long before its expiry it is dropped. */
-const MAX_TOKEN_LIFETIME_MS = 60 * 60 * 1000;
-const EXPIRY_MARGIN_MS = 60 * 1000;
+export const MAX_TOKEN_LIFETIME_MS = 60 * 60 * 1000;
+export const EXPIRY_MARGIN_MS = 60 * 1000;
 
 async function refresh(
   ctx: CredentialContext,
