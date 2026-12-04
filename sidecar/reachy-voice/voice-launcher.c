@@ -26,12 +26,12 @@
  *
  * Any other argv, and any run as root (the plist carries no UserName, so a
  * job loaded into the system domain would otherwise run the sidecar as root),
- * is refused with a fixed code on stderr and exit status 64. Nothing is
- * spawned on a refusal. The launcher never execs: it spawns the chain as a
- * child (run_child) with a fixed environment, default signal dispositions, an
- * empty signal mask and only fds 0-2, forwards SIGTERM, SIGINT, SIGHUP and
- * SIGQUIT to it, stays alive until it exits and exits with its status. Its
- * only child is /usr/bin/sandbox-exec.
+ * is refused with a fixed code on stderr and exit status 64. The launcher
+ * never execs: it spawns the chain as a child (run_child) with a fixed
+ * environment, default signal dispositions, an empty signal mask and only
+ * fds 0-2, forwards SIGTERM, SIGINT, SIGHUP and SIGQUIT to it, stays alive
+ * until it exits and exits with its status. Its only child is
+ * /usr/bin/sandbox-exec.
  */
 
 #include <errno.h>

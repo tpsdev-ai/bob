@@ -1,7 +1,7 @@
 // bob#356 V2b slice 1a: the voice-launcher, the intended microphone grant holder.
 //
 // On every platform, the launcher's source Info.plist, its entitlement file and
-// its compiled-in install paths are checked. Reading the embedded Info.plist
+// its source install-path constants are checked. Reading the embedded Info.plist
 // and entitlement back from a built binary is macOS-only. On macOS the build
 // script runs for real (clang, ad-hoc codesign with the hardened runtime), the
 // built binary is read back and run with refused argv (its exit status and
