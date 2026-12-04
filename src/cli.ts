@@ -133,7 +133,9 @@ Commands:
                              --flair-url <url>
   google revoke       Disable an agent's Google read grant, then revoke its Google
                       credentials and delete their keychain entries. Rerun it
-                      until it reports "revoked". Flags: --agent <id>
+                      until it reports "revoked"; if it reports the policy
+                      unreadable, restore or remove the policy file first.
+                      Flags: --agent <id>
   launch <name>       The agent's session, with its resolved role tool
                       allowlist. This is what bin/<name> runs.
                       Takes at most ONE prompt (a multi-word one needs quotes).

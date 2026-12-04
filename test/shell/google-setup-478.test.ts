@@ -951,6 +951,35 @@ describe("bob#478 stage 2 round 3 — setup's commit check and its rollback when
   });
 });
 
+describe("bob#478 stage 2 round 6 — an incomplete token response", () => {
+  it("(R6 2) a refresh token without an access token: the refusal names the access token, the minted refresh token is revoked, nothing is stored", async () => {
+    const k = memoryKeychain();
+    const r = await drive({
+      keychain: k,
+      google: setupGoogle({
+        exchange: (_form, service) => ({
+          json: {
+            refresh_token: `1//${service}-refresh`,
+            expires_in: 3599,
+            scope: GOOGLE_SCOPES[service],
+            token_type: "Bearer",
+          },
+        }),
+      }),
+    });
+    expect(r.code).toBe(1);
+    expect(r.text).toContain(
+      "setup refused: Google issued no access token for the gmail consent (TOKEN_RESPONSE_INCOMPLETE); nothing was stored",
+    );
+    expect(r.text).not.toContain("no refresh token");
+    expect(revokedTokens(r.google.seen)).toEqual(["1//gmail-refresh"]);
+    expect(r.text).toContain("  revoked 1 token(s) this setup obtained");
+    expect(k.entries.size).toBe(0);
+    expect(entryPresent(googlePolicyPath(hostRoot, AGENT))).toBe(false);
+    expect(r.text).toMatch(/policy on disk: none \(/);
+  });
+});
+
 describe("bob#478 stage 2 round 2 — the lifecycle lock (setup)", () => {
   it("L: a second setup refuses while the first holds the lifecycle lock, before any Google request", async () => {
     const g = gate();

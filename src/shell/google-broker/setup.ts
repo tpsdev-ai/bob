@@ -426,10 +426,18 @@ async function consent(
         `Google granted a scope set other than the one ${service} read-only scope (an extra scope is rejected)`,
       );
     }
-    if (tokens.refreshToken === undefined || tokens.accessToken === undefined) {
-      throw new SetupRefusal(`Google issued no refresh token for the ${service} consent`);
+    const { accessToken, refreshToken } = tokens;
+    if (refreshToken === undefined || accessToken === undefined) {
+      // Name exactly the token(s) missing, under one fixed code.
+      const missing = [
+        ...(refreshToken === undefined ? ["refresh token"] : []),
+        ...(accessToken === undefined ? ["access token"] : []),
+      ];
+      throw new SetupRefusal(
+        `Google issued no ${missing.join(" and no ")} for the ${service} consent (TOKEN_RESPONSE_INCOMPLETE); nothing was stored`,
+      );
     }
-    return { access: tokens.accessToken, refresh: tokens.refreshToken };
+    return { access: accessToken, refresh: refreshToken };
   } finally {
     listener.close();
   }

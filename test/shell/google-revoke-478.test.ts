@@ -649,9 +649,8 @@ describe("bob#478 stage 2 round 2 — revoke's pin, the lifecycle lock, step (7)
         },
       });
       expect(code, String(newPolicy)).toBe(1);
-      expect(lines.join("\n")).toContain(
-        "the grant changed or could not be compared while revoke ran; rerun bob google revoke (the rerun disables and revokes the current grant)",
-      );
+      expect(lines).toContain("the grant changed or could not be compared while revoke ran");
+      expect(lines.at(-1)).toBe("rerun bob google revoke once the error above is resolved");
       expect(revokeCalls(g.seen)).toEqual([]);
       expect(k.entries.get(`bob/${AGENT}/gmail`)?.reveal()).toBe("1//new-gmail");
       expect(k.entries.get(`bob/${AGENT}/calendar`)?.reveal()).toBe("1//new-calendar");
@@ -758,9 +757,8 @@ describe("bob#478 stage 2 round 3 — revoke's comparison reads and its lock err
         expect(text).toContain(
           "  gmail: the keychain entry could not be re-read (GOOGLE_KEYCHAIN_UNAVAILABLE)",
         );
-        expect(text).toContain(
-          "the grant changed or could not be compared while revoke ran; rerun bob google revoke (the rerun disables and revokes the current grant)",
-        );
+        expect(lines).toContain("the grant changed or could not be compared while revoke ran");
+        expect(lines.at(-1)).toBe("rerun bob google revoke once the error above is resolved");
         expect(text).not.toContain("no credential remains");
         expect(g.seen).toEqual([]);
         expect(state.deletes).toBe(0);
@@ -796,4 +794,33 @@ describe("bob#478 stage 2 round 3 — revoke's comparison reads and its lock err
     expect(k.entries.size).toBe(2);
     expect(status()).toBe("revoking");
   }, 30_000);
+});
+
+describe("bob#478 stage 2 round 6 — revoke's remedy follows the policy on disk", () => {
+  it("(R6 1) a policy that turns unreadable after the pin: the remedy is to restore or remove it, then rerun; nothing revoked or deleted", async () => {
+    writeGooglePolicy(hostRoot, basePolicy());
+    const path = googlePolicyPath(hostRoot, AGENT);
+    const k = seededKeychain();
+    const g = google();
+    const lines: string[] = [];
+    const code = await revokeGoogleGrant({
+      hostRoot,
+      agent: AGENT,
+      keychain: k.store,
+      egress: g.egress,
+      out: (line) => {
+        lines.push(line);
+        if (line === "use disabled") writeFileSync(path, "{ not json", { mode: 0o600 });
+      },
+    });
+    expect(code).toBe(1);
+    expect(lines.slice(-3)).toEqual([
+      "the grant changed or could not be compared while revoke ran",
+      `  policy on disk: unreadable (${path})`,
+      `restore or remove ${path}, then rerun bob google revoke`,
+    ]);
+    expect(lines.join("\n")).not.toContain("the error above is resolved");
+    expect(g.seen).toEqual([]);
+    expect(k.entries.size).toBe(2);
+  });
 });

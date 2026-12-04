@@ -514,6 +514,17 @@ export function sameGoogleAccount(got: string, account: string): boolean {
  * command runs do not.
  */
 export async function describeGooglePolicyOnDisk(hostRoot: string, agent: string): Promise<string> {
+  return (await inspectGooglePolicyOnDisk(hostRoot, agent)).line;
+}
+
+/** The same reading, with its kind, for output whose remedy depends on it. */
+export async function inspectGooglePolicyOnDisk(
+  hostRoot: string,
+  agent: string,
+): Promise<{
+  readonly kind: "status" | "none" | "unreadable" | "not-read";
+  readonly line: string;
+}> {
   const path = googlePolicyPath(hostRoot, agent);
   try {
     return await withGooglePolicyLock(hostRoot, agent, () => {
@@ -521,13 +532,21 @@ export async function describeGooglePolicyOnDisk(hostRoot: string, agent: string
       try {
         current = readGooglePolicy(hostRoot, agent);
       } catch {
-        return `policy on disk: unreadable (${path})`;
+        return { kind: "unreadable" as const, line: `policy on disk: unreadable (${path})` };
       }
-      if (current === undefined) return `policy on disk: none (${path})`;
-      return `policy on disk: status ${current.status}, revision ${current.revision} (${path})`;
+      if (current === undefined) {
+        return { kind: "none" as const, line: `policy on disk: none (${path})` };
+      }
+      return {
+        kind: "status" as const,
+        line: `policy on disk: status ${current.status}, revision ${current.revision} (${path})`,
+      };
     });
   } catch (err) {
-    return `policy on disk: not read (${err instanceof Error ? err.message : String(err)})`;
+    return {
+      kind: "not-read" as const,
+      line: `policy on disk: not read (${err instanceof Error ? err.message : String(err)})`,
+    };
   }
 }
 

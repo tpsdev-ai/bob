@@ -33,6 +33,7 @@ import {
   type GooglePolicy,
   googlePolicyDir,
   googlePolicyPath,
+  inspectGooglePolicyOnDisk,
   readGooglePolicy,
   sameGoogleAccount,
   takeGoogleLifecycleLock,
@@ -293,10 +294,18 @@ export async function revokeGoogleGrant(opts: RevokeOptions): Promise<number> {
       return fail(`  ${message(err)}`, "nothing was revoked or deleted; rerun bob google revoke");
     }
     if (changed !== false) {
-      return fail(
-        ...(typeof changed === "string" ? [changed] : []),
-        "the grant changed or could not be compared while revoke ran; rerun bob google revoke (the rerun disables and revokes the current grant)",
+      // The remedy depends on what the on-disk line reports: a rerun leaves an
+      // unreadable policy unreadable, so that one is restored or removed first.
+      if (typeof changed === "string") out(changed);
+      out("the grant changed or could not be compared while revoke ran");
+      const onDisk = await inspectGooglePolicyOnDisk(opts.hostRoot, opts.agent);
+      out(`  ${onDisk.line}`);
+      out(
+        onDisk.kind === "unreadable"
+          ? `restore or remove ${path}, then rerun bob google revoke`
+          : "rerun bob google revoke once the error above is resolved",
       );
+      return 1;
     }
     const pending: string[] = epoch.done ? [] : ["journal epoch bump"];
     for (const service of CREDENTIAL_SERVICES) {
