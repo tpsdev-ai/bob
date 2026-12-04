@@ -102,10 +102,8 @@ function hasUncheckableSpecifier(file: string, source: string): boolean {
 const DYNAMIC_CALL = /\b(?:import|require)\s*\(/g;
 const LITERAL_ARGUMENT = /\s*(?:"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*')\s*[,)]/y;
 // Whether a match at `at` is in code: the probe inserts `\\` there and
-// transpiles. A parse that succeeds (the insertion landed inside a string,
-// template or regex literal, or inside a comment Bun keeps, such as
-// `/*! ... */`) counts as not code; a parse that fails, for any reason,
-// counts as code.
+// transpiles. A parse that succeeds counts as not code; a parse that fails,
+// for any reason, counts as code.
 function inCode(code: string, at: number): boolean {
   try {
     PARSERS.js.transformSync(`${code.slice(0, at)}\\\\${code.slice(at)}`);
