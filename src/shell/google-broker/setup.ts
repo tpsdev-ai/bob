@@ -19,8 +19,8 @@
 // keychain entries and the policy LAST. Any failure after a token was minted
 // first tries to disable a policy this attempt may have committed; if that
 // cannot be confirmed it keeps the credentials and tells the operator to run
-// bob google revoke. Otherwise it attempts to revoke each minted token and
-// delete any entry written, and reports each step that fails.
+// bob google revoke. Otherwise it attempts to delete any entry written and
+// revoke each minted token, and reports each step that fails.
 
 import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
