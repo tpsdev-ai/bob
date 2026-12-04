@@ -944,5 +944,93 @@ describe.skipIf(!SIGNING_PROOFS)(
     it("refuses a Developer ID-named identity from a CA macOS does not trust, after every certificate gate passed (BUILD_IDENTITY_INVALID)", () => {
       expect(developerIdBuild(local, localKeychain).stderr).toBe(refusal("BUILD_IDENTITY_INVALID"));
     }, 120_000);
+
+    // DIAGNOSTIC (round 2, temporary): why codesign finds no identity for the
+    // throwaway identity. Logs one DIAG line per attempt; asserts only setup.
+    it("DIAGNOSTIC: codesign identity lookup for the throwaway identity", () => {
+      const run = (cmd: string, args: string[], timeout = 60_000) => {
+        const r = spawnSync(cmd, args, { encoding: "utf8", timeout });
+        return `status=${r.status} signal=${r.signal} out=${JSON.stringify((r.stdout ?? "").slice(0, 800))} err=${JSON.stringify((r.stderr ?? "").slice(0, 800))}`;
+      };
+      const log = (label: string, text: string) => console.log(`DIAG ${label}: ${text}`);
+      const binary = join(root, "diag-voice-launcher");
+      const built = spawnSync(BUILD, [binary], { encoding: "utf8" });
+      expect(built.status, built.stderr).toBe(0);
+      unlock(lone);
+      const pem = join(root, "certs", "self.pem");
+      const sign = (hash: string) => {
+        expect(existsSync(lone)).toBe(true);
+        return run("/usr/bin/codesign", [
+          "-f",
+          "-s",
+          hash,
+          "--keychain",
+          lone,
+          "-o",
+          "runtime",
+          "--timestamp=none",
+          "-i",
+          IDENTIFIER,
+          "--entitlements",
+          join(DIR, "voice-launcher.entitlements"),
+          `-r=designated => ${expectedRequirement(self.sha1, TEAM)}`,
+          binary,
+        ]);
+      };
+      const listed = spawnSync("/usr/bin/security", ["list-keychains", "-d", "user"], {
+        encoding: "utf8",
+      })
+        .stdout.split("\n")
+        .map((line) => line.trim().replace(/^"|"$/g, ""))
+        .filter(Boolean);
+      const onList = listed.some(
+        (path) => path === lone || (existsSync(path) && realpathSync(path) === lone),
+      );
+      const setList = (paths: string[]) => {
+        for (const path of paths) expect(existsSync(path), path).toBe(true);
+        return run("/usr/bin/security", ["list-keychains", "-d", "user", "-s", ...paths]);
+      };
+      const toggled = onList ? listed.filter((path) => path !== lone) : [lone, ...listed];
+      log("lone", lone);
+      log("search-list", JSON.stringify(listed));
+      log("on-list", String(onList));
+      expect(existsSync(lone)).toBe(true);
+      log("find-identity", run("/usr/bin/security", ["find-identity", "-p", "codesigning", lone]));
+      log("A lowercase, list as created, no trust", sign(self.sha1));
+      log("B uppercase, list as created, no trust", sign(self.sha1.toUpperCase()));
+      log("C set toggled list", setList(toggled));
+      log("C lowercase, list toggled, no trust", sign(self.sha1));
+      log("C restore list", setList(listed));
+      expect(existsSync(lone)).toBe(true);
+      log(
+        "D add-trusted-cert",
+        run(
+          "/usr/bin/security",
+          ["add-trusted-cert", "-r", "trustRoot", "-p", "codeSign", "-k", lone, pem],
+          30_000,
+        ),
+      );
+      expect(existsSync(lone)).toBe(true);
+      log(
+        "D find-identity -v",
+        run("/usr/bin/security", ["find-identity", "-v", "-p", "codesigning", lone]),
+      );
+      log("D lowercase, list as created, trust", sign(self.sha1));
+      log("E set toggled list", setList(toggled));
+      log("E lowercase, list toggled, trust", sign(self.sha1));
+      log("E restore list", setList(listed));
+      log("F codesign -dv", run("/usr/bin/codesign", ["-dv", "--verbose=4", binary]));
+      log("F codesign -d -r-", run("/usr/bin/codesign", ["-d", "-r-", binary]));
+      log(
+        "F -R own",
+        run("/usr/bin/codesign", ["-v", "-R", `=certificate leaf = H"${self.sha1}"`, binary]),
+      );
+      log(
+        "F -R other",
+        run("/usr/bin/codesign", ["-v", "-R", `=certificate leaf = H"${LEAF}"`, binary]),
+      );
+      log("G remove-trusted-cert", run("/usr/bin/security", ["remove-trusted-cert", pem], 30_000));
+      log("G final list", run("/usr/bin/security", ["list-keychains", "-d", "user"]));
+    }, 600_000);
   },
 );
