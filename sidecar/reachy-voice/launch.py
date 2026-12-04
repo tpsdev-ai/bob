@@ -25,10 +25,17 @@ PIPER_DIR = "/usr/local/libexec/bob/piper"
 STATE = "/usr/local/var/bob/reachy-voice"
 # The GUI-domain job definition, root-owned in the install tree.
 PLIST = "/usr/local/libexec/bob/reachy-voice/dev.tps.reachy-voice.plist"
-# The grant holder (voice-launcher.c), root-owned, and its sha256 as recorded
-# at install from build-voice-launcher.sh's output.
+# The grant holder (voice-launcher.c), root-owned, and its install record:
+# the signing mode and sha256 build-voice-launcher.sh printed, and for a
+# Developer ID launcher its certificate's SHA-1 and NotAfter (RUNBOOK step 5).
 LAUNCHER = "/usr/local/libexec/bob/voice-launcher"
-LAUNCHER_RECORD = "/usr/local/libexec/bob/reachy-voice/voice-launcher.sha256"
+LAUNCHER_RECORD = "/usr/local/libexec/bob/reachy-voice/voice-launcher.record"
+LAUNCHER_IDENTIFIER = "dev.tps.reachy-voice.launcher"
+# The Apple Team ID of the launcher's Developer ID certificate (its subject
+# OU), read by build-voice-launcher.sh too. Empty until the certificate is
+# imported: Developer ID mode refuses while it is not ten digits or capitals.
+TEAM_ID = ""
+CODESIGN = "/usr/bin/codesign"
 # How RUNBOOK step 5 installs the launcher: root:wheel, mode 0755, so the
 # sidecar account can execute it and no account but root can rewrite it.
 LAUNCHER_OWNER = 0
@@ -53,7 +60,13 @@ NOT_LOADED = (112, 113)
 # refuses a bootstrap into such a gui/ domain with the same status, so it holds
 # no job. Never accepted from system or any user/ domain.
 NO_GUI_SESSION = 125
-SHA256 = re.compile(r"[0-9a-f]{64}\n?")
+TEAM_ID_FORMAT = re.compile(r"[0-9A-Z]{10}")
+LEAF_FORMAT = re.compile(r"[0-9a-f]{40}")
+ADHOC_RECORD = re.compile(r"mode=adhoc\nsha256=([0-9a-f]{64})\n?")
+DEVELOPER_ID_RECORD = re.compile(
+    r"mode=developer-id\nsha256=([0-9a-f]{64})\nleaf=([0-9a-f]{40})\n"
+    r"notafter=([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z)\n?"
+)
 
 
 class LaunchCheckError(ValueError):
@@ -67,6 +80,90 @@ class LaunchCheckError(ValueError):
 def file_sha256(path):
     with open(path, "rb") as source:
         return hashlib.sha256(source.read()).hexdigest()
+
+
+def expected_requirement(leaf, team=None):
+    """The designated requirement a Developer ID launcher must satisfy: the
+    identifier, an Apple-anchored Developer ID chain, the Team ID and the one
+    leaf certificate whose SHA-1 is leaf. build-voice-launcher.sh signs with
+    the same text."""
+    team = TEAM_ID if team is None else team
+    if not TEAM_ID_FORMAT.fullmatch(team):
+        raise LaunchCheckError(
+            "LAUNCH_TEAM_UNSET", "launch.py pins no Team ID (TEAM_ID); a Developer ID launcher cannot be checked"
+        )
+    if not LEAF_FORMAT.fullmatch(leaf):
+        raise LaunchCheckError("LAUNCH_LAUNCHER_RECORD", "the recorded leaf is not 40 lowercase hex digits")
+    return (
+        'identifier "' + LAUNCHER_IDENTIFIER + '" and anchor apple generic'
+        " and certificate 1[field.1.2.840.113635.100.6.2.6]"
+        " and certificate leaf[field.1.2.840.113635.100.6.1.13]"
+        ' and certificate leaf[subject.OU] = "' + team + '" and certificate leaf = H"' + leaf + '"'
+    )
+
+
+def read_launcher_record():
+    """The install record: {"mode": "adhoc", "sha256"} or {"mode": "developer-id", "sha256", "leaf", "notafter"}."""
+    try:
+        with open(LAUNCHER_RECORD, encoding="ascii") as source:
+            recorded = source.read()
+    except (OSError, ValueError):
+        recorded = ""
+    adhoc = ADHOC_RECORD.fullmatch(recorded)
+    if adhoc:
+        return {"mode": "adhoc", "sha256": adhoc.group(1)}
+    developer_id = DEVELOPER_ID_RECORD.fullmatch(recorded)
+    if developer_id:
+        sha256, leaf, notafter = developer_id.groups()
+        return {"mode": "developer-id", "sha256": sha256, "leaf": leaf, "notafter": notafter}
+    raise LaunchCheckError(
+        "LAUNCH_LAUNCHER_RECORD",
+        LAUNCHER_RECORD + " must hold mode= and the sha256 build-voice-launcher.sh printed, and for "
+        "mode=developer-id its leaf= and notafter= (RUNBOOK step 5)",
+    )
+
+
+def run_codesign(args):
+    done = subprocess.run(
+        [CODESIGN] + args, stdin=subprocess.DEVNULL, capture_output=True, env={}, timeout=30
+    )
+    return done.returncode, done.stdout.decode("utf-8", "replace"), done.stderr.decode("utf-8", "replace")
+
+
+def check_launcher_signing(record, runner=None):
+    """The launcher is signed the way its record says: under a Developer ID
+    record it satisfies expected_requirement for the recorded leaf (codesign
+    -v -R); under an ad-hoc record codesign reads it as ad-hoc."""
+    runner = run_codesign if runner is None else runner
+    if record["mode"] == "developer-id":
+        requirement = expected_requirement(record["leaf"])
+        status, _, _ = runner(["-v", "-R", "=" + requirement, LAUNCHER])
+        if status != 0:
+            raise LaunchCheckError(
+                "LAUNCH_LAUNCHER_REQUIREMENT",
+                LAUNCHER + " does not satisfy " + requirement + " (codesign -v -R exited " + str(status)
+                + "); rebuild and sign it with the recorded certificate, or record the one it carries, "
+                "then reset and re-consent (RUNBOOK step 7)",
+            )
+        return
+    status, _, details = runner(["-d", "--verbose=2", LAUNCHER])
+    if status != 0 or "Signature=adhoc" not in details.splitlines():
+        raise LaunchCheckError(
+            "LAUNCH_LAUNCHER_REQUIREMENT",
+            LAUNCHER + " is not signed ad hoc, as its record says; record the mode it was built with (RUNBOOK step 5)",
+        )
+
+
+def launcher_audit(runner=None):
+    """For --check's output: the record and the launcher's designated
+    requirement as codesign renders it, which nothing compares."""
+    runner = run_codesign if runner is None else runner
+    status, designated, _ = runner(["-d", "-r-", LAUNCHER])
+    if status != 0:
+        raise LaunchCheckError(
+            "LAUNCH_LAUNCHER_REQUIREMENT", "codesign -d -r- " + LAUNCHER + " exited " + str(status)
+        )
+    return dict(read_launcher_record(), designated=designated.strip())
 
 
 def launch_spec():
@@ -154,22 +251,14 @@ def check_job(path):
             + format(mode, "04o")
             + "; install it root:wheel mode 0755 (RUNBOOK step 5)",
         )
-    try:
-        with open(LAUNCHER_RECORD, encoding="ascii") as source:
-            recorded = source.read()
-    except (OSError, ValueError):
-        recorded = ""
-    if not SHA256.fullmatch(recorded):
-        raise LaunchCheckError(
-            "LAUNCH_LAUNCHER_RECORD",
-            LAUNCHER_RECORD + " must hold the sha256 build-voice-launcher.sh printed",
-        )
-    if file_sha256(LAUNCHER) != recorded.strip():
+    record = read_launcher_record()
+    if file_sha256(LAUNCHER) != record["sha256"]:
         raise LaunchCheckError(
             "LAUNCH_LAUNCHER_HASH",
             LAUNCHER + " is not the launcher whose sha256 was recorded; a rebuilt launcher needs a new record, "
             "a TCC reset and fresh consent (RUNBOOK step 7)",
         )
+    check_launcher_signing(record)
     expected = launch_spec()
     index = expected["ProgramArguments"].index("-I") - 1
     interpreter = None
@@ -327,7 +416,8 @@ if __name__ == "__main__":
                     "LAUNCH_CHECK_NOT_ROOT", "run --check as root: only root reads every account's launchd domains"
                 )
             interpreter = check_job(PLIST)
-            json.dump({"interpreter": interpreter, "domain": check_domains()}, sys.stdout)
+            domain = check_domains()
+            json.dump({"interpreter": interpreter, "domain": domain, "launcher": launcher_audit()}, sys.stdout)
         elif not sys.argv[1:]:
             json.dump(launch_spec(), sys.stdout)
         else:
