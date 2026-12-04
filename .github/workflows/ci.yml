@@ -113,9 +113,9 @@ jobs:
   # it into the runner account's GUI domain to run launch.py's domain and
   # live-job checks on real launchctl output; with no GUI session that step
   # FAILS (NO_GUI_SESSION) rather than skipping. It never requests the
-  # microphone. Every step runs on every run of this workflow: there is no
-  # path selector, so no change can turn the proofs off while the job stays
-  # green. scripts/junit-no-skips.sh fails the proof step when its JUnit report
+  # microphone. Its proof steps have no path or step condition: they run on
+  # every pull request, push and workflow_dispatch run when the steps before
+  # them succeed. scripts/junit-no-skips.sh fails the proof step when its JUnit report
   # holds a skipped test, no test, or is missing (test/junit-no-skips.test.ts
   # runs it on real bun reports in the Linux unit suite). No dependency
   # install: the files it tests (and the local check script they import) use

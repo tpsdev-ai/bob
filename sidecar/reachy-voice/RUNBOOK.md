@@ -354,8 +354,8 @@ not exercised by this change's proofs, whose temporary jobs never start). To sto
 
 `--check` runs as root (only root reads every account's launchd domains; any
 other user gets `LAUNCH_CHECK_NOT_ROOT`) and never bootstraps or installs
-anything. Each validation refusal below exits 1 with its fixed code and names
-what to do. Other failures also exit nonzero but carry none of these codes: a
+anything. Each validation refusal below exits 1 with its fixed code and a
+detail. Other failures also exit nonzero but carry none of these codes: a
 missing or malformed plist file, and a `launchctl` or `dscl` that cannot be
 executed or times out.
 

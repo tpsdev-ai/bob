@@ -57,7 +57,7 @@ SHA256 = re.compile(r"[0-9a-f]{64}\n?")
 
 
 class LaunchCheckError(ValueError):
-    """A refusal: a fixed code and what the operator must do."""
+    """A refusal: a fixed code and a detail."""
 
     def __init__(self, code, detail):
         super().__init__(code + ": " + detail)
