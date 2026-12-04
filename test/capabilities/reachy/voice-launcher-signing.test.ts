@@ -713,7 +713,8 @@ describe.skipIf(!DARWIN)("bob#356 V2b 1a — the Developer ID gates (shim, no ke
 
   // The keychain file disappears during one call: the next call that would
   // name it is never made (macOS security would use the login keychain), and
-  // the exit does not lock it; a search list already changed is set back.
+  // the exit does not lock it; after a list change was attempted, these cases
+  // assert a `list-keychains -s` call with the saved list.
   it.each([
     ["set-keychain-settings", "set-keychain-settings", 2, false],
     ["reading the search list", "list-keychains", 2, false],

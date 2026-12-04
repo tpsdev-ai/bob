@@ -648,7 +648,8 @@ requirement=<its designated requirement>
 example, no grant honoured, or a silent or muted input). `identifier`,
 `cdhash`, `teamid` and `requirement` are the code identity the probe ran as;
 compare the cdhash with the build's (step 5), and for a Developer ID launcher
-the Team ID and the leaf hash in the requirement with the record's.
+`teamid` with the `TEAM_ID` pinned in `launch.py`, and the leaf hash in the
+requirement with the record's `leaf`.
 The probe does not print which identity TCC attributed the request to: read
 that from the dialog and from **System Settings > Privacy & Security >
 Microphone** in that account, and record it with the probe's output.
