@@ -5,8 +5,9 @@
 // must match the grant's account before any other probe; a fixed budget
 // counts every probe sent; each probe is sent through authorizeAndDispatch
 // with an intent receipt before it and a result receipt after, under the
-// operator's identity (the grant's issuer), and the receipts hold the
-// operation, a status and counts only. It returns to setup a yes/no match,
+// operator's identity (the grant's issuer); the result receipt is attempted
+// after the probe. A receipt holds its kind, its receiptId, the operation, an
+// optional status and counts, never provider content. It returns to setup a yes/no match,
 // the IDs of the operator-named labels, or a calendar's id, accessRole and
 // deleted flag, never message, profile or event content.
 //
@@ -16,9 +17,10 @@
 // be the grant's account), one calendarList.get per grant calendar, then, under
 // the policy lock and only over the policy state setup started from, both
 // keychain entries and the policy LAST. Any failure after a token was minted
-// first disables a policy this attempt committed, then attempts to revoke each
-// minted token and delete any entry written, reports each step that fails, and
-// leaves no active policy.
+// first tries to disable a policy this attempt may have committed; if that
+// cannot be confirmed it keeps the credentials and tells the operator to run
+// bob google revoke. Otherwise it attempts to revoke each minted token and
+// delete any entry written, and reports each step that fails.
 
 import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";

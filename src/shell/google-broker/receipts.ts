@@ -1,9 +1,10 @@
 // bob#478 stage 2: a BrokerReceiptStore over a Flair client. Each receipt is a
 // private, persistent record under the client's authenticated identity. An
 // intent and its result share a receiptId, so the record id is derived from
-// the kind AND the receiptId. Delivery is at least once (core.ts): a repeated
-// (kind, receiptId) is already written, so this store writes it once and a
-// repeat reaches the same record id.
+// the kind AND the receiptId. A broker receipt queued in the journal may be
+// delivered more than once (core.ts): a repeated (kind, receiptId) is already
+// written, so this store writes it once and a repeat reaches the same record
+// id. Setup's receipts are not queued.
 
 import type { BrokerReceiptStore } from "./core.js";
 

@@ -383,7 +383,7 @@ describe("bob#478 stage 2 — bob google revoke on a fake credential", () => {
     }
   });
 
-  it("revoke with an absent or a malformed policy still revokes and deletes any present entries, and reports what it found", async () => {
+  it("revoke with an absent or a malformed policy, its locks free and Google answering, revokes and deletes any present entries, and reports what it found", async () => {
     const k = seededKeychain();
     const absent = await revoke(k.store, google().egress);
     expect(absent.code).toBe(0);

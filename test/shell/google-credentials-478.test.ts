@@ -267,7 +267,7 @@ describe("bob#478 stage 2 — the token refresh", () => {
     expect(cachedTokenCount(AGENT)).toBe(0);
   });
 
-  it("the Desktop client file: the installed form only, mode 0600; web and missing refuse", () => {
+  it("the Desktop client file: the installed form only, owner-only (the fixture is 0600); web and missing refuse", () => {
     writeOAuthClient(hostRoot);
     expect(readOAuthClient(hostRoot).clientId).toBe(CLIENT_ID);
     chmodSync(googleClientPath(hostRoot), 0o644);

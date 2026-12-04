@@ -210,9 +210,11 @@ async function refresh(
 
 /**
  * An access token for one service. A cached token is served only while the
- * policy on disk is active at the revision it was issued under; otherwise it
- * is cleared and a new one is issued, and the policy is checked again after
- * that await before the token is cached or returned.
+ * policy on disk is active at the revision it was issued under. A missing,
+ * unreadable or non-active policy clears the agent's cached tokens and
+ * refuses; an active policy at a new revision, or an expired token, is
+ * refreshed, and the policy is checked again after that await before the token
+ * is cached or returned.
  */
 export async function accessTokenFor(
   ctx: CredentialContext,

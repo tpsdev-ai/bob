@@ -558,7 +558,7 @@ describe("bob#478 stage 2 — bob google setup", () => {
     expect([policy?.status, policy?.revision]).toEqual(["active", 8]);
   });
 
-  it("DC2: a probe failure mid-setup leaves no policy, no keychain entry and no journal, and revokes every minted token", async () => {
+  it("DC2: a probe failure mid-setup leaves no policy, no keychain entry and no journal, and, with Google answering, revokes every minted token", async () => {
     const r = await drive({
       google: setupGoogle({
         calendar: (id) => ({ json: { id, accessRole: id === OWN_CALENDAR ? "owner" : "writer" } }),

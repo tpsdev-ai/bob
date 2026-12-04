@@ -240,7 +240,9 @@ async function finish(opts: RevokeOptions, revision: number): Promise<boolean> {
 export async function revokeGoogleGrant(opts: RevokeOptions): Promise<number> {
   const out = opts.out;
   const path = googlePolicyPath(opts.hostRoot, opts.agent);
-  // Every non-zero exit ends with the status actually on disk, never a claimed one.
+  // Every handled non-zero exit ends with an attempt to read the status on disk
+  // under the policy lock: that status, or why it could not be read, never a
+  // claimed one.
   const fail = async (...lines: string[]): Promise<number> => {
     for (const line of lines) out(line);
     out(`  ${await describeGooglePolicyOnDisk(opts.hostRoot, opts.agent)}`);

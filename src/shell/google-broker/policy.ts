@@ -22,7 +22,7 @@ export const GOOGLE_POLICY_VERSION = 2;
 /**
  * Whether the grant may be used. Only `active` admits a dispatch; `bob google
  * revoke` writes `revoking`, then `revoked` once both credentials are revoked
- * and deleted. A running broker sees it because every check re-reads this file.
+ * and deleted and the journal epoch is bumped. A running broker sees it because every check re-reads this file.
  */
 export const GOOGLE_POLICY_STATUSES = Object.freeze(["active", "revoking", "revoked"] as const);
 export type GooglePolicyStatus = (typeof GOOGLE_POLICY_STATUSES)[number];
@@ -504,7 +504,8 @@ export function sameGoogleAccount(got: string, account: string): boolean {
 
 /**
  * The policy as it is on disk now, read under the policy lock, as one line for
- * a command's output. A command that exits non-zero prints this instead of
+ * a command's output, or why it could not be read (the lock not obtained, the
+ * file unreadable). A command that exits non-zero prints this instead of
  * claiming a status.
  */
 export async function describeGooglePolicyOnDisk(hostRoot: string, agent: string): Promise<string> {
@@ -564,9 +565,10 @@ function lifecycleHeldMessage(lock: string, isRunning: (pid: number) => boolean)
 
 /**
  * Take the agent's lifecycle lock without waiting (O_EXCL create, the holder
- * pid written). A held lock refuses at once with its holder pid, the path and
- * whether that pid is running. It is never taken over and never removed by
- * anyone but its holder.
+ * pid written). A held lock refuses at once with the path and the pid written
+ * in it: a readable pid is probed and reported as running or not, an
+ * unreadable one is reported as unknown. Its holder removes it when it
+ * finishes; a lock left behind is never taken over or removed automatically.
  */
 export function takeGoogleLifecycleLock(
   hostRoot: string,

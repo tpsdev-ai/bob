@@ -48,8 +48,8 @@ import {
  * than once. When a journal clear fails before its rename after the store
  * accepted a receipt, the entry stays in `state.json` and a later replay or
  * reconciliation, including one from a replacement grant, writes it again. A
- * store treats a repeated `receiptId` as already written: it deduplicates by
- * `receiptId`.
+ * store treats a repeated (kind, `receiptId`) as already written: an intent
+ * and its result share a `receiptId`, so it deduplicates by the pair.
  */
 export interface BrokerReceiptStore {
   readonly identity: string;
