@@ -29,6 +29,10 @@ const DIR = realpathSync(join(import.meta.dirname, "../../../sidecar/reachy-voic
 const BUILD = join(DIR, "build-voice-launcher.sh");
 const LAUNCH = join(DIR, "launch.py");
 const ENV = { DEVELOPER_DIR: "/Library/Developer/CommandLineTools" };
+// bun's default is 5 s; as root the survey and the check read system plus the
+// gui/ and user/ domains of every account in the directory (a hosted runner
+// lists about a hundred service accounts), one launchctl print each.
+const HOST_PROOF_TIMEOUT = 180_000;
 const scratch = realpathSync(mkdtempSync(join(tmpdir(), "rv-launcher-host-")));
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 
@@ -63,15 +67,19 @@ print(json.dumps(launch.launch_spec()["ProgramArguments"][1:]))
 describe.skipIf(!ROOT_PROOFS)(
   "bob#356 V2b 1a — the launcher under real root (BOB_ROOT_PROOFS)",
   () => {
-    it("refuses to run as root, with the fixed code and exit 64, for the fixed command and for any other", () => {
-      const path = built();
-      for (const argv of [derivedChain(), ["--help"]]) {
-        const result = spawnSync("/usr/bin/sudo", ["-n", path, ...argv], { encoding: "utf8" });
-        expect(result.status, result.stderr).toBe(64);
-        expect(result.stderr).toBe("voice-launcher: VOICE_LAUNCHER_ROOT_REFUSED\n");
-        expect(result.stdout).toBe("");
-      }
-    });
+    it(
+      "refuses to run as root, with the fixed code and exit 64, for the fixed command and for any other",
+      () => {
+        const path = built();
+        for (const argv of [derivedChain(), ["--help"]]) {
+          const result = spawnSync("/usr/bin/sudo", ["-n", path, ...argv], { encoding: "utf8" });
+          expect(result.status, result.stderr).toBe(64);
+          expect(result.stderr).toBe("voice-launcher: VOICE_LAUNCHER_ROOT_REFUSED\n");
+          expect(result.stdout).toBe("");
+        }
+      },
+      HOST_PROOF_TIMEOUT,
+    );
   },
 );
 
@@ -152,104 +160,108 @@ function writePlist(path: string, job: Record<string, unknown>) {
 describe.skipIf(!LAUNCHD_PROOFS)(
   "bob#356 V2b 1a — a real job led by the built launcher (BOB_LAUNCHD_PROOFS)",
   () => {
-    it("is reported in gui/<uid>, refused from another plist, refused alone in user/<uid>, and refused beside a system copy", () => {
-      const uid = process.getuid?.() as number;
-      const session = launchctl(["print", `gui/${uid}`]);
-      if (session.status !== 0) {
-        throw new Error(
-          `NO_GUI_SESSION: launchctl print gui/${uid} exited ${session.status}: this account has no GUI session, so the GUI-domain bootstrap proof cannot run (it is not skipped)`,
-        );
-      }
-      const label = `dev.tps.reachy-voice.proof-${process.pid}`;
-      // Never started: no RunAtLoad, no KeepAlive, no other trigger.
-      const job = {
-        Label: label,
-        ProgramArguments: [built(), ...derivedChain()],
-        RunAtLoad: false,
-        KeepAlive: false,
-      };
-      const plist = join(scratch, `${label}.plist`);
-      writePlist(plist, job);
-      // launchd loads a user/<uid> job only with this session type.
-      const background = join(scratch, `${label}.background.plist`);
-      writePlist(background, { ...job, LimitLoadToSessionType: "Background" });
-      const systemCopy = join(scratch, `${label}.system.plist`);
-      try {
-        const bootstrapped = launchctl(["bootstrap", `gui/${uid}`, plist]);
-        expect(bootstrapped.status, bootstrapped.stderr).toBe(0);
-        const printed = launchctl(["print", `gui/${uid}/${label}`]);
-        expect(printed.status, printed.stderr).toBe(0);
-        expect(printed.stdout).toContain(`\tpath = ${plist}\n`);
-        expect(printed.stdout).toContain(`\tprogram = ${built()}\n`);
-
-        const reported = check(label, plist, uid);
-        expect(reported.domain, reported.detail).toBe(`gui/${uid}`);
-        expect(reported.unusual).toEqual({ [`gui/${uid}`]: 0 });
-        expect(check(label, join(scratch, "another.plist"), uid).code).toBe(
-          "LAUNCH_LOADED_FROM_OTHER_PLIST",
-        );
-        if (ROOT_PROOFS) {
-          // As root: every account in the directory, service accounts included.
-          const all = check(label, plist, uid, true);
-          expect(all.unusual, all.detail).toEqual({ [`gui/${uid}`]: 0 });
-          expect(all.domain, all.detail).toBe(`gui/${uid}`);
-          expect(all.read).toBeGreaterThan(3);
-        }
-
-        // launchd itself refuses the label in user/<uid> while it is in
-        // gui/<uid> (measured: exit 5), so that duplicate cannot be made.
-        expect(launchctl(["bootstrap", `user/${uid}`, background]).status).not.toBe(0);
-
-        if (ROOT_PROOFS) {
-          // A duplicate launchd does allow: a system-domain copy beside it.
-          const installed = spawnSync(
-            "/usr/bin/sudo",
-            [
-              "-n",
-              "/usr/bin/install",
-              "-o",
-              "root",
-              "-g",
-              "wheel",
-              "-m",
-              "0644",
-              plist,
-              systemCopy,
-            ],
-            { encoding: "utf8" },
+    it(
+      "is reported in gui/<uid>, refused from another plist, refused alone in user/<uid>, and refused beside a system copy",
+      () => {
+        const uid = process.getuid?.() as number;
+        const session = launchctl(["print", `gui/${uid}`]);
+        if (session.status !== 0) {
+          throw new Error(
+            `NO_GUI_SESSION: launchctl print gui/${uid} exited ${session.status}: this account has no GUI session, so the GUI-domain bootstrap proof cannot run (it is not skipped)`,
           );
-          expect(installed.status, installed.stderr).toBe(0);
-          const system = spawnSync(
-            "/usr/bin/sudo",
-            ["-n", "/bin/launchctl", "bootstrap", "system", systemCopy],
-            {
-              encoding: "utf8",
-            },
-          );
-          expect(system.status, system.stderr).toBe(0);
-          const twice = check(label, plist, uid, true);
-          expect(twice.code, twice.detail).toBe("LAUNCH_LOADED_TWICE");
-          expect(twice.unusual).toEqual({ system: 0, [`gui/${uid}`]: 0 });
-          spawnSync("/usr/bin/sudo", ["-n", "/bin/launchctl", "bootout", `system/${label}`]);
         }
+        const label = `dev.tps.reachy-voice.proof-${process.pid}`;
+        // Never started: no RunAtLoad, no KeepAlive, no other trigger.
+        const job = {
+          Label: label,
+          ProgramArguments: [built(), ...derivedChain()],
+          RunAtLoad: false,
+          KeepAlive: false,
+        };
+        const plist = join(scratch, `${label}.plist`);
+        writePlist(plist, job);
+        // launchd loads a user/<uid> job only with this session type.
+        const background = join(scratch, `${label}.background.plist`);
+        writePlist(background, { ...job, LimitLoadToSessionType: "Background" });
+        const systemCopy = join(scratch, `${label}.system.plist`);
+        try {
+          const bootstrapped = launchctl(["bootstrap", `gui/${uid}`, plist]);
+          expect(bootstrapped.status, bootstrapped.stderr).toBe(0);
+          const printed = launchctl(["print", `gui/${uid}/${label}`]);
+          expect(printed.status, printed.stderr).toBe(0);
+          expect(printed.stdout).toContain(`\tpath = ${plist}\n`);
+          expect(printed.stdout).toContain(`\tprogram = ${built()}\n`);
 
-        // Alone in user/<uid>: loaded once, in a non-GUI domain.
-        expect(launchctl(["bootout", `gui/${uid}/${label}`]).status).toBe(0);
-        const user = launchctl(["bootstrap", `user/${uid}`, background]);
-        expect(user.status, user.stderr).toBe(0);
-        expect(check(label, background, uid).code).toBe("LAUNCH_NOT_SIDECAR_GUI_DOMAIN");
-      } finally {
-        launchctl(["bootout", `user/${uid}/${label}`]);
-        launchctl(["bootout", `gui/${uid}/${label}`]);
-        if (ROOT_PROOFS) {
-          spawnSync("/usr/bin/sudo", ["-n", "/bin/launchctl", "bootout", `system/${label}`]);
-          spawnSync("/usr/bin/sudo", ["-n", "/bin/rm", "-f", systemCopy]);
+          const reported = check(label, plist, uid);
+          expect(reported.domain, reported.detail).toBe(`gui/${uid}`);
+          expect(reported.unusual).toEqual({ [`gui/${uid}`]: 0 });
+          expect(check(label, join(scratch, "another.plist"), uid).code).toBe(
+            "LAUNCH_LOADED_FROM_OTHER_PLIST",
+          );
+          if (ROOT_PROOFS) {
+            // As root: every account in the directory, service accounts included.
+            const all = check(label, plist, uid, true);
+            expect(all.unusual, all.detail).toEqual({ [`gui/${uid}`]: 0 });
+            expect(all.domain, all.detail).toBe(`gui/${uid}`);
+            expect(all.read).toBeGreaterThan(3);
+          }
+
+          // launchd itself refuses the label in user/<uid> while it is in
+          // gui/<uid> (measured: exit 5), so that duplicate cannot be made.
+          expect(launchctl(["bootstrap", `user/${uid}`, background]).status).not.toBe(0);
+
+          if (ROOT_PROOFS) {
+            // A duplicate launchd does allow: a system-domain copy beside it.
+            const installed = spawnSync(
+              "/usr/bin/sudo",
+              [
+                "-n",
+                "/usr/bin/install",
+                "-o",
+                "root",
+                "-g",
+                "wheel",
+                "-m",
+                "0644",
+                plist,
+                systemCopy,
+              ],
+              { encoding: "utf8" },
+            );
+            expect(installed.status, installed.stderr).toBe(0);
+            const system = spawnSync(
+              "/usr/bin/sudo",
+              ["-n", "/bin/launchctl", "bootstrap", "system", systemCopy],
+              {
+                encoding: "utf8",
+              },
+            );
+            expect(system.status, system.stderr).toBe(0);
+            const twice = check(label, plist, uid, true);
+            expect(twice.code, twice.detail).toBe("LAUNCH_LOADED_TWICE");
+            expect(twice.unusual).toEqual({ system: 0, [`gui/${uid}`]: 0 });
+            spawnSync("/usr/bin/sudo", ["-n", "/bin/launchctl", "bootout", `system/${label}`]);
+          }
+
+          // Alone in user/<uid>: loaded once, in a non-GUI domain.
+          expect(launchctl(["bootout", `gui/${uid}/${label}`]).status).toBe(0);
+          const user = launchctl(["bootstrap", `user/${uid}`, background]);
+          expect(user.status, user.stderr).toBe(0);
+          expect(check(label, background, uid).code).toBe("LAUNCH_NOT_SIDECAR_GUI_DOMAIN");
+        } finally {
+          launchctl(["bootout", `user/${uid}/${label}`]);
+          launchctl(["bootout", `gui/${uid}/${label}`]);
+          if (ROOT_PROOFS) {
+            spawnSync("/usr/bin/sudo", ["-n", "/bin/launchctl", "bootout", `system/${label}`]);
+            spawnSync("/usr/bin/sudo", ["-n", "/bin/rm", "-f", systemCopy]);
+          }
         }
-      }
-      for (const domain of [`gui/${uid}`, `user/${uid}`, "system"]) {
-        expect(launchctl(["print", `${domain}/${label}`]).status, domain).not.toBe(0);
-      }
-      expect(readFileSync(plist, "utf8")).toContain(label);
-    });
+        for (const domain of [`gui/${uid}`, `user/${uid}`, "system"]) {
+          expect(launchctl(["print", `${domain}/${label}`]).status, domain).not.toBe(0);
+        }
+        expect(readFileSync(plist, "utf8")).toContain(label);
+      },
+      HOST_PROOF_TIMEOUT,
+    );
   },
 );
