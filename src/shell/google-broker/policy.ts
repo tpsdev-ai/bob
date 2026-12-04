@@ -6,11 +6,26 @@
 // entries must be live and hold exactly the role the grant ratified. No read of
 // this file makes a Google call.
 
-import { readFileSync } from "node:fs";
+import {
+  closeSync,
+  constants as fsConstants,
+  openSync,
+  readFileSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { ensurePrivateDir, entryPresent, GoogleStoreError, writeFileDurable } from "./store.js";
 
-export const GOOGLE_POLICY_VERSION = 1;
+export const GOOGLE_POLICY_VERSION = 2;
+
+/**
+ * Whether the grant may be used. Only `active` admits a dispatch; `bob google
+ * revoke` writes `revoking`, then `revoked` once both credentials are revoked
+ * and deleted and the journal epoch is bumped. A running broker sees it because every check re-reads this file.
+ */
+export const GOOGLE_POLICY_STATUSES = Object.freeze(["active", "revoking", "revoked"] as const);
+export type GooglePolicyStatus = (typeof GOOGLE_POLICY_STATUSES)[number];
 
 /** Round 7's task maxima. A grant may narrow each; none may be raised. */
 export const TASK_MAXIMA = Object.freeze({
@@ -83,6 +98,7 @@ export interface GoogleCalendarEntry {
 
 export interface GooglePolicy {
   readonly version: typeof GOOGLE_POLICY_VERSION;
+  readonly status: GooglePolicyStatus;
   readonly issuer: string;
   readonly agent: string;
   readonly account: string;
@@ -116,6 +132,7 @@ const NAME_FORBIDDEN = /[\p{Cc}\p{Zl}\p{Zp}]/u;
 
 const TOP_KEYS = [
   "version",
+  "status",
   "issuer",
   "agent",
   "account",
@@ -206,9 +223,15 @@ export function lanModelPinProblem(pin: unknown): string | undefined {
 /** The one shape check every read runs. Returns the problem, or undefined. */
 export function googlePolicyProblem(value: unknown): string | undefined {
   if (!isRecord(value)) return "the policy is not an object";
+  if (value.version === 1) {
+    return "policy version 1 is not supported: revoke any remaining credentials with bob google revoke, move the unsupported policy file aside, then rerun bob google setup";
+  }
+  if (value.version !== GOOGLE_POLICY_VERSION) return "the policy version is not supported";
   const top = exactKeys(value, TOP_KEYS, "the policy");
   if (top) return top;
-  if (value.version !== GOOGLE_POLICY_VERSION) return "the policy version is not supported";
+  if (!(GOOGLE_POLICY_STATUSES as readonly unknown[]).includes(value.status)) {
+    return "status must be active, revoking or revoked";
+  }
   if (typeof value.issuer !== "string" || !ISSUER.test(value.issuer)) return "issuer is invalid";
   if (typeof value.agent !== "string" || !AGENT_NAME.test(value.agent)) return "agent is invalid";
   if (typeof value.account !== "string" || !ACCOUNT.test(value.account))
@@ -373,6 +396,64 @@ export function writeGooglePolicy(hostRoot: string, policy: GooglePolicy): strin
   return path;
 }
 
+/** Attempts to take the policy lock, and the wait between them. */
+export const POLICY_LOCK_ATTEMPTS = 100;
+export const POLICY_LOCK_WAIT_MS = 50;
+
+/**
+ * Run `fn` holding the agent's policy lock (`policy.lock`, created
+ * exclusively). Setup and revoke, the policy's only writers, take it to read
+ * and replace the policy, so each command's locked read-and-replace section
+ * runs alone. Setup reads the policy before it takes the lock and, under the
+ * lock, compares that earlier read with the policy on disk before it writes;
+ * revoke disables the current readable policy, including one setup wrote, and
+ * leaves an unreadable one in place.
+ * A lock still held after the bounded wait refuses, naming the file.
+ */
+export async function withGooglePolicyLock<T>(
+  hostRoot: string,
+  agent: string,
+  fn: () => T | Promise<T>,
+  attempts = POLICY_LOCK_ATTEMPTS,
+): Promise<T> {
+  ensurePrivateDir(join(hostRoot, "google"));
+  const dir = googlePolicyDir(hostRoot, agent);
+  ensurePrivateDir(dir);
+  const lock = join(dir, "policy.lock");
+  let fd: number | undefined;
+  for (let i = 0; i < attempts && fd === undefined; i += 1) {
+    try {
+      fd = openSync(
+        lock,
+        fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_WRONLY | fsConstants.O_NOFOLLOW,
+        0o600,
+      );
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code !== "EEXIST") throw err;
+      await new Promise((resolve) => setTimeout(resolve, POLICY_LOCK_WAIT_MS));
+    }
+  }
+  if (fd === undefined) {
+    throw new GooglePolicyError(
+      `bob: ${lock} exists (held by a running command or left behind); if no bob google command for this agent is running, remove it and rerun`,
+    );
+  }
+  try {
+    writeFileSync(fd, `${process.pid}\n`);
+  } finally {
+    closeSync(fd);
+  }
+  try {
+    return await fn();
+  } finally {
+    try {
+      unlinkSync(lock);
+    } catch {
+      // a lock that could not be removed refuses the next writer, naming the file
+    }
+  }
+}
+
 /** The effective task limits: the maxima, narrowed by the grant. */
 export function effectiveTaskLimits(policy: GooglePolicy): TaskLimits {
   const out = { ...TASK_MAXIMA } as TaskLimits;
@@ -416,3 +497,148 @@ export function calendarForAlias(
 }
 
 export { GoogleStoreError };
+
+/**
+ * Whether a Google address is the grant's account: both trimmed and
+ * lowercased, with no dot, plus or googlemail folding.
+ */
+export function sameGoogleAccount(got: string, account: string): boolean {
+  return got.trim().toLowerCase() === account.trim().toLowerCase();
+}
+
+/**
+ * The policy as it is on disk now, read under the policy lock, as one line for
+ * a command's output, or why it could not be read (the lock not obtained, the
+ * file unreadable). A handled setup or revoke failure that calls this prints
+ * it instead of claiming a status; usage errors and failures before the
+ * command runs do not.
+ */
+export async function describeGooglePolicyOnDisk(hostRoot: string, agent: string): Promise<string> {
+  return (await inspectGooglePolicyOnDisk(hostRoot, agent)).line;
+}
+
+/** The same reading, with its kind, for output whose remedy depends on it. */
+export async function inspectGooglePolicyOnDisk(
+  hostRoot: string,
+  agent: string,
+): Promise<{
+  readonly kind: "status" | "none" | "unreadable" | "not-read";
+  readonly line: string;
+}> {
+  const path = googlePolicyPath(hostRoot, agent);
+  try {
+    return await withGooglePolicyLock(hostRoot, agent, () => {
+      let current: GooglePolicy | undefined;
+      try {
+        current = readGooglePolicy(hostRoot, agent);
+      } catch {
+        return { kind: "unreadable" as const, line: `policy on disk: unreadable (${path})` };
+      }
+      if (current === undefined) {
+        return { kind: "none" as const, line: `policy on disk: none (${path})` };
+      }
+      return {
+        kind: "status" as const,
+        line: `policy on disk: status ${current.status}, revision ${current.revision} (${path})`,
+      };
+    });
+  } catch (err) {
+    return {
+      kind: "not-read" as const,
+      line: `policy on disk: not read (${err instanceof Error ? err.message : String(err)})`,
+    };
+  }
+}
+
+/** `<hostRoot>/google/<agent>/lifecycle.lock`: held by setup and revoke, never by the broker. */
+export function googleLifecycleLockPath(hostRoot: string, agent: string): string {
+  return join(googlePolicyDir(hostRoot, agent), "lifecycle.lock");
+}
+
+export interface GoogleLifecycleLease {
+  /** Remove the lock file, if it still names this process. */
+  release(): void;
+}
+
+/** Whether a process with this pid is running (EPERM: it is, under another user). */
+export function processIsRunning(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException)?.code === "EPERM";
+  }
+}
+
+function lifecycleHeldMessage(lock: string, isRunning: (pid: number) => boolean): string {
+  let pid: number | undefined;
+  try {
+    const text = readFileSync(lock, "utf8").trim();
+    if (/^[1-9][0-9]{0,9}$/.test(text)) pid = Number(text);
+  } catch {
+    // unreadable: reported below as an unknown holder
+  }
+  if (pid === undefined) {
+    return `bob: ${lock} exists and the pid in it is unreadable; if no bob google command for this agent is running, remove ${lock} and rerun`;
+  }
+  if (isRunning(pid)) {
+    // A running pid may be an unrelated process that reused it: not named the holder.
+    return `bob: ${lock} names pid ${pid}, which is running; if it is a bob google command for this agent, rerun once it finishes, otherwise remove ${lock} and rerun`;
+  }
+  return `bob: ${lock} names pid ${pid}, but no process ${pid} is running: remove ${lock} and rerun`;
+}
+
+/**
+ * Take the agent's lifecycle lock without waiting (O_EXCL create, the holder
+ * pid written). A held lock refuses at once with the path and the pid written
+ * in it: a readable pid is probed and reported as running or not, an
+ * unreadable one is reported as unknown. Its holder removes it when it
+ * finishes; a lock left behind is never taken over or removed automatically.
+ */
+export function takeGoogleLifecycleLock(
+  hostRoot: string,
+  agent: string,
+  isRunning: (pid: number) => boolean = processIsRunning,
+): GoogleLifecycleLease {
+  ensurePrivateDir(join(hostRoot, "google"));
+  ensurePrivateDir(googlePolicyDir(hostRoot, agent));
+  const lock = googleLifecycleLockPath(hostRoot, agent);
+  let fd: number;
+  try {
+    fd = openSync(
+      lock,
+      fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_WRONLY | fsConstants.O_NOFOLLOW,
+      0o600,
+    );
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === "EEXIST") {
+      throw new GooglePolicyError(lifecycleHeldMessage(lock, isRunning));
+    }
+    throw new GooglePolicyError(`bob: cannot create ${lock}: ${(err as Error).message}`);
+  }
+  const holder = String(process.pid);
+  try {
+    writeFileSync(fd, `${holder}\n`);
+  } catch (err) {
+    closeSync(fd);
+    try {
+      unlinkSync(lock);
+    } catch {
+      // the next taker reports the file, naming it
+    }
+    throw new GooglePolicyError(`bob: cannot write ${lock}: ${(err as Error).message}`);
+  }
+  closeSync(fd);
+  let released = false;
+  return {
+    release() {
+      if (released) return;
+      released = true;
+      try {
+        if (readFileSync(lock, "utf8").trim() === holder) unlinkSync(lock);
+      } catch {
+        // already gone, or unreadable: never remove a lock this process cannot confirm is its own
+      }
+    },
+  };
+}

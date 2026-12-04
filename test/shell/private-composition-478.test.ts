@@ -265,6 +265,16 @@ describe("bob#478 — a Google-granted agent's composition audits", () => {
     expect(f.handed.excludeTools).toContain("mystery_tool");
   });
 
+  it("a revoking or revoked agent's sessions still drop an unclassified name", async () => {
+    for (const status of ["revoking", "revoked"]) {
+      writeGooglePolicy(hostRoot, basePolicy({ status }));
+      const f = factoryFor("run", { policyTools: ["read", "mystery_tool"], active: ["read"] });
+      await f.run();
+      expect(f.exits, status).toEqual([]);
+      expect(f.handed.excludeTools, status).toContain("mystery_tool");
+    }
+  });
+
   it("an agent with no Google policy entry gets none of these audits", async () => {
     rmSync(join(hostRoot, "google"), { recursive: true, force: true });
     const f = factoryFor("run", { policyTools: ["read"], active: ["read", "write"] });

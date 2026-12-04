@@ -1,6 +1,8 @@
 // bob#478 stage 1: the fake Google transport and grant fixtures the broker tests
 // share. No network: every "Google" reply is scripted here.
 
+import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import type { BrokerReceipt } from "../../src/shell/google-broker/journal.js";
 import type { GooglePolicy } from "../../src/shell/google-broker/policy.js";
 import type { TurnOrigin } from "../../src/shell/turn-origin.js";
@@ -15,7 +17,8 @@ export const SHARED_CALENDAR = "team-share@group.calendar.google.com";
 
 export function basePolicy(over: Partial<Record<keyof GooglePolicy, unknown>> = {}): GooglePolicy {
   return {
-    version: 1,
+    version: 2,
+    status: "active",
     issuer: "operator-a",
     agent: AGENT,
     account: ACCOUNT,
@@ -174,3 +177,100 @@ export const eventsListOp = (calendar: string, query: Record<string, unknown> = 
     ...query,
   } as Record<string, string>,
 });
+
+// bob#478 stage 2: the fake `fetch` behind the production transport, and the
+// Desktop client file. Requests and replies follow Google's documented shapes;
+// nothing here reaches a network.
+
+export interface SeenFetch {
+  readonly url: string;
+  readonly method: string;
+  readonly headers: Readonly<Record<string, string>>;
+  readonly body: string | undefined;
+  readonly redirect: string;
+  readonly initKeys: readonly string[];
+}
+
+/** A scripted GoogleEgress: every fetch is recorded; `env` is what the proxy check reads. */
+export function fakeEgress(
+  reply: (req: SeenFetch) => FakeReply | Promise<FakeReply>,
+  env: Record<string, string | undefined> = {},
+) {
+  const seen: SeenFetch[] = [];
+  const egress = {
+    env: () => env,
+    fetch: async (
+      url: string,
+      init: {
+        method: string;
+        headers: Readonly<Record<string, string>>;
+        body?: string;
+        redirect: string;
+      },
+    ) => {
+      const req: SeenFetch = {
+        url,
+        method: init.method,
+        headers: { ...init.headers },
+        body: init.body,
+        redirect: init.redirect,
+        initKeys: Object.keys(init).sort(),
+      };
+      seen.push(req);
+      const r = await reply(req);
+      // fetch with redirect "error" rejects on a redirect status (301, 302, 303,
+      // 307 or 308); another 3xx, such as 304, resolves and reaches the callers'
+      // status checks.
+      const status = r.status ?? 200;
+      if (FETCH_REDIRECT_STATUSES.includes(status) && init.redirect === "error") {
+        throw Object.assign(new TypeError("fetch failed"), {
+          cause: new Error("unexpected redirect"),
+        });
+      }
+      const body =
+        r.body ??
+        (async function* () {
+          yield new TextEncoder().encode(JSON.stringify(r.json === undefined ? {} : r.json));
+        })();
+      return { status, body };
+    },
+  };
+  return { egress, seen, env };
+}
+
+/** The statuses fetch rejects under redirect "error" (the Fetch standard's redirect statuses). */
+export const FETCH_REDIRECT_STATUSES: readonly number[] = [301, 302, 303, 307, 308];
+
+export const TOKEN_URL = "https://oauth2.googleapis.com/token";
+export const REVOKE_URL = "https://oauth2.googleapis.com/revoke";
+export const CLIENT_ID = "client-a.apps.example.com";
+export const CLIENT_SECRET = "client-secret-a";
+
+/** The form fields of a recorded POST. */
+export const formOf = (req: SeenFetch): Record<string, string> =>
+  Object.fromEntries(new URLSearchParams(req.body ?? ""));
+
+/** Write `<hostRoot>/google/oauth-client.json` (mode 0600), the Desktop client's `installed` form. */
+export function writeOAuthClient(hostRoot: string, client?: unknown): string {
+  const dir = join(hostRoot, "google");
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  chmodSync(dir, 0o700);
+  const path = join(dir, "oauth-client.json");
+  writeFileSync(
+    path,
+    JSON.stringify(
+      client ?? {
+        installed: {
+          client_id: CLIENT_ID,
+          client_secret: CLIENT_SECRET,
+          auth_uri: "https://accounts.google.com/o/oauth2/auth",
+          token_uri: TOKEN_URL,
+          redirect_uris: ["http://localhost"],
+        },
+      },
+    ),
+    { mode: 0o600 },
+  );
+  chmodSync(path, 0o600);
+  return path;
+}
