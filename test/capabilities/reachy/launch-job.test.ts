@@ -579,13 +579,17 @@ describe("bob#356 V2b 1a — the job launchd holds runs the derived command", ()
 // ─── The directory listing and the sidecar account, as units ───────────────
 
 const unitFixture = `
-import importlib.util,json,sys,types
+import getpass,importlib.util,json,os,sys,types
 spec = importlib.util.spec_from_file_location("launch", sys.argv[1])
 launch = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(launch)
 case = json.loads(sys.argv[2])
 try:
-    if case["unit"] == "directory":
+    if case["unit"] == "sidecar-real":
+        # The production default lookup (pwd.getpwnam), no stub.
+        launch.SIDECAR_USER = getpass.getuser() if case["user"] is None else case["user"]
+        result = {"uid": launch.sidecar_uid(), "self": os.getuid()}
+    elif case["unit"] == "directory":
         result = {"uids": launch.directory_uids(lambda: case["listing"])}
     elif case["unit"] == "dscl":
         launch.DSCL = case["dscl"]
@@ -637,6 +641,28 @@ describe("bob#356 V2b 1a — directory_uids and sidecar_uid", () => {
   it("finds the sidecar account's uid, and refuses a host without it", () => {
     expect(unit({ unit: "sidecar", accounts: { "jarvis-sidecar": 401 } })).toEqual({ uid: 401 });
     expect(unit({ unit: "sidecar", accounts: { alice: 501 } })).toEqual({
+      code: "LAUNCH_NO_SIDECAR_USER",
+    });
+  });
+
+  // The same function with its real default lookup (pwd.getpwnam), on every
+  // platform. Read-only: the sidecar account itself is never looked up here.
+  it("with the real lookup, finds this account's own uid by its name", () => {
+    const result = unit({ unit: "sidecar-real", user: null });
+    expect(result.uid).toBe(result.self);
+    expect(result.uid).toBe(process.getuid?.());
+  });
+
+  it("with the real lookup, finds nobody's uid as `id -u nobody` prints it", () => {
+    const id = spawnSync("id", ["-u", "nobody"], { encoding: "utf8" });
+    expect(id.status, id.stderr).toBe(0);
+    const expected = Number(id.stdout.trim());
+    expect(Number.isInteger(expected)).toBe(true);
+    expect(unit({ unit: "sidecar-real", user: "nobody" }).uid).toBe(expected);
+  });
+
+  it("with the real lookup, refuses a name no account can have (':' and '/')", () => {
+    expect(unit({ unit: "sidecar-real", user: "no:such/account" })).toEqual({
       code: "LAUNCH_NO_SIDECAR_USER",
     });
   });
