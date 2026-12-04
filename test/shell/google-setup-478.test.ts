@@ -910,6 +910,45 @@ describe("bob#478 stage 2 round 3 — setup's commit check and its rollback when
     expect(k.entries.size).toBe(2);
     expect(revokedTokens(r.google.seen)).toEqual([]);
   }, 30_000);
+
+  it("(R4 1) a committed policy replaced by a newer ACTIVE revision before the rollback: no keychain delete, no token revoke, run bob google revoke", async () => {
+    const k = countingKeychain();
+    const r = await drive({
+      keychain: k,
+      writePolicy: (root, policy) => {
+        writeGooglePolicy(root, policy);
+        writeGooglePolicy(root, basePolicy({ revision: 5 }));
+        throw new Error("directory fsync failed");
+      },
+    });
+    expect(r.code).toBe(1);
+    expect(r.text).toContain(
+      "the policy on disk is active at revision 5, not the revision this setup wrote (1); nothing was revoked or deleted: run bob google revoke",
+    );
+    expect(r.text).toMatch(/policy on disk: status active, revision 5 /);
+    expect(k.state.deletes).toBe(0);
+    expect(k.entries.size).toBe(2);
+    expect(revokedTokens(r.google.seen)).toEqual([]);
+  });
+
+  it("(R4 1) a committed policy replaced by a revoking revision before the rollback: cleanup deletes the entries and revokes the minted tokens", async () => {
+    const k = countingKeychain();
+    const r = await drive({
+      keychain: k,
+      writePolicy: (root, policy) => {
+        writeGooglePolicy(root, policy);
+        writeGooglePolicy(root, basePolicy({ status: "revoking", revision: 2 }));
+        throw new Error("directory fsync failed");
+      },
+    });
+    expect(r.code).toBe(1);
+    expect(r.text).not.toContain("nothing was revoked or deleted");
+    expect(k.state.deletes).toBe(2);
+    expect(k.entries.size).toBe(0);
+    expect(revokedTokens(r.google.seen)).toEqual(["1//gmail-refresh", "1//calendar-refresh"]);
+    const policy = readGooglePolicy(hostRoot, AGENT);
+    expect([policy?.status, policy?.revision]).toEqual(["revoking", 2]);
+  });
 });
 
 describe("bob#478 stage 2 round 2 — the lifecycle lock (setup)", () => {
@@ -1012,6 +1051,20 @@ describe("bob#478 stage 2 round 2 — the lifecycle lock (setup)", () => {
     expect(r?.google.seen).toEqual([]);
     expect(await revoking).toBe(0);
     expect(k.entries.size).toBe(0);
+  });
+
+  it("(R4 2) a lifecycle lock whose pid is unreadable refuses setup, saying only what is known, and stays in place", async () => {
+    mkdirSync(join(hostRoot, "google"), { mode: 0o700 });
+    mkdirSync(googlePolicyDir(hostRoot, AGENT), { mode: 0o700 });
+    const lock = googleLifecycleLockPath(hostRoot, AGENT);
+    writeFileSync(lock, "not-a-pid\n", { mode: 0o600 });
+    const r = await drive();
+    expect(r.code).toBe(1);
+    expect(r.text).toContain(
+      `bob: ${lock} exists and the pid in it is unreadable; if no bob google command for this agent is running, remove ${lock} and rerun`,
+    );
+    expect(r.google.seen).toEqual([]);
+    expect(readFileSync(lock, "utf8")).toBe("not-a-pid\n");
   });
 
   it("L: a stale lifecycle lock (its pid is not running) refuses setup with the remedy, and stays in place", async () => {

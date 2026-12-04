@@ -430,7 +430,9 @@ describe("bob#478 stage 2 — bob google revoke on a fake credential", () => {
     expect(r.lines).not.toContain("use disabled");
     expect(r.text).toContain("the disable did not complete and no credential was revoked");
     expect(r.text).toMatch(/policy on disk: not read \(.*policy\.lock/);
-    expect(r.text).toContain("policy.lock");
+    expect(r.text).toContain(
+      `bob: ${lock} exists (held by a running command or left behind); if no bob google command for this agent is running, remove it and rerun`,
+    );
     expect(g.seen).toEqual([]);
     expect(k.entries.size).toBe(2);
     expect(status()).toBe("active");

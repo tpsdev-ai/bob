@@ -431,7 +431,7 @@ export async function withGooglePolicyLock<T>(
   }
   if (fd === undefined) {
     throw new GooglePolicyError(
-      `bob: another bob google command holds ${lock}; if none is running, remove that file`,
+      `bob: ${lock} exists (held by a running command or left behind); if no bob google command for this agent is running, remove it and rerun`,
     );
   }
   try {
@@ -555,7 +555,7 @@ function lifecycleHeldMessage(lock: string, isRunning: (pid: number) => boolean)
     // unreadable: reported below as an unknown holder
   }
   if (pid === undefined) {
-    return `bob: another bob google command holds ${lock} and its holder pid is unreadable; if no bob google command for this agent is running, remove ${lock} and rerun`;
+    return `bob: ${lock} exists and the pid in it is unreadable; if no bob google command for this agent is running, remove ${lock} and rerun`;
   }
   if (isRunning(pid)) {
     // A running pid may be an unrelated process that reused it: not named the holder.

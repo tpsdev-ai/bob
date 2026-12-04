@@ -18,8 +18,8 @@
 // the policy lock and only over the policy state setup started from, both
 // keychain entries and the policy LAST. Any failure after a token was minted
 // first tries to disable a policy this attempt may have committed; if that
-// cannot be confirmed it keeps the credentials and tells the operator to run
-// bob google revoke. Otherwise it attempts to delete any entry written and
+// cannot be confirmed, or an active policy at another revision replaced it, it
+// keeps the credentials and tells the operator to run bob google revoke. Otherwise it attempts to delete any entry written and
 // revoke each minted token, and reports each step that fails.
 
 import { randomBytes } from "node:crypto";
@@ -623,8 +623,9 @@ async function steps(opts: SetupOptions, attempt: Attempt): Promise<void> {
 /**
  * Undo a failed attempt. A policy this attempt committed is disabled first
  * (status `revoking` at revision+1, under the policy lock), before any
- * credential is deleted; when it cannot be, nothing else is touched and the
- * operator is sent to `bob google revoke`. Then each entry written is deleted
+ * credential is deleted; when it cannot be, or an active policy at another
+ * revision replaced it, nothing else is touched and the operator is sent to
+ * `bob google revoke`. Then each entry written is deleted
  * and each minted token revoked. The disabled policy becomes `revoked` only
  * when all of that succeeded. Output never stops this: `say` swallows errors.
  */
@@ -636,7 +637,8 @@ async function rollBack(
   let disabled: number | undefined;
   if (attempt.committing !== undefined) {
     const committing = attempt.committing;
-    let outcome: "disabled" | "not-ours" | "unreadable";
+    let outcome: "disabled" | "not-ours" | "active-other" | "unreadable";
+    let other: number | undefined;
     try {
       outcome = await withGooglePolicyLock(opts.hostRoot, opts.agent, () => {
         let current: GooglePolicy | undefined;
@@ -645,7 +647,13 @@ async function rollBack(
         } catch {
           return "unreadable" as const;
         }
-        if (current?.revision !== committing) return "not-ours" as const;
+        if (current?.revision !== committing) {
+          // Not the policy this attempt wrote. Cleanup goes on only when none is
+          // active (absent, or disabled by a revoke); an active one stops it.
+          if (current?.status !== "active") return "not-ours" as const;
+          other = current.revision;
+          return "active-other" as const;
+        }
         disabled = committing + 1;
         writeGooglePolicy(opts.hostRoot, { ...current, status: "revoking", revision: disabled });
         return "disabled" as const;
@@ -659,6 +667,12 @@ async function rollBack(
     if (outcome === "unreadable") {
       say(
         "  the policy is unreadable, so setup cannot tell whether it wrote it; nothing was revoked or deleted: run bob google revoke",
+      );
+      return;
+    }
+    if (outcome === "active-other") {
+      say(
+        `  the policy on disk is active at revision ${other}, not the revision this setup wrote (${committing}); nothing was revoked or deleted: run bob google revoke`,
       );
       return;
     }
