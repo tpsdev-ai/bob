@@ -115,24 +115,39 @@ print(json.dumps(launch.launch_spec()["ProgramArguments"]))
   return args.slice(1);
 }
 
+// Defined before the source in each harness here: the grant probe's capture
+// and identity become stubs, so neither is compiled in (no harness here runs
+// the probe; voice-launcher-grant-probe.test.ts does).
+const NO_PROBE = `#include <stddef.h>
+#define PROBE_CAPTURE no_capture
+#define PROBE_IDENTITY no_identity
+static long no_capture(void) { return -1; }
+struct signing_identity;
+static int no_identity(struct signing_identity *identity) {
+    (void)identity;
+    return 0;
+}
+`;
+
 let harnessPath: string | undefined;
 // The validator, compiled from the same source with its main renamed: prints
-// the refusal code, or ACCEPTED, for argv[2..] run as uid argv[1].
-function validate(uid: number, args: string[]): string {
+// the refusal code, else GRANT_PROBE for the probe's token or ACCEPTED for the
+// chain, for argv[3..] run as uid argv[1] and euid argv[2] (euid defaults to uid).
+function validate(uid: number, args: string[], euid = uid): string {
   if (!harnessPath) {
     const dir = join(scratch, "harness");
     mkdirSync(dir);
     const source = join(dir, "harness.c");
     writeFileSync(
       source,
-      `#define main voice_launcher_main
+      `${NO_PROBE}#define main voice_launcher_main
 #include ${JSON.stringify(SOURCE)}
 #undef main
 #include <stdlib.h>
 int main(int argc, char **argv) {
-    uid_t uid = (uid_t)strtoul(argv[1], NULL, 10);
-    const char *refused = refusal(argc - 2, argv + 2, uid, uid);
-    puts(refused ? refused : "ACCEPTED");
+    uid_t uid = (uid_t)strtoul(argv[1], NULL, 10), euid = (uid_t)strtoul(argv[2], NULL, 10);
+    const char *refused = refusal(argc - 3, argv + 3, uid, euid);
+    puts(refused ? refused : grant_probe_command(argc - 3, argv + 3) ? "GRANT_PROBE" : "ACCEPTED");
     return 0;
 }
 `,
@@ -145,7 +160,7 @@ int main(int argc, char **argv) {
     );
     expect(cc.status, cc.stderr).toBe(0);
   }
-  const result = spawnSync(harnessPath, [`${uid}`, ...args], { encoding: "utf8" });
+  const result = spawnSync(harnessPath, [`${uid}`, `${euid}`, ...args], { encoding: "utf8" });
   expect(result.status, result.stderr).toBe(0);
   return result.stdout.trim();
 }
@@ -293,7 +308,7 @@ describe.skipIf(!DARWIN)("bob#356 V2b 1a — the build script", () => {
       chmodSync(shim, 0o755);
       const script = join(dir, "build-voice-launcher.sh");
       const text = readFileSync(script, "utf8");
-      expect(text.split("/usr/bin/codesign ").length - 1).toBe(4);
+      expect(text.split("/usr/bin/codesign ").length - 1).toBe(6);
       writeFileSync(script, text.replaceAll("/usr/bin/codesign ", `${shim} `));
     });
     expect(result.status, result.stderr).toBe(1);
@@ -332,6 +347,8 @@ function crafted(name: string): string {
     mkdirSync(craftedDir);
     const cc = (out: string, plistPath?: string) => {
       const args = ["clang", "-std=c11", "-O2", "-o", join(craftedDir as string, out), SOURCE];
+      args.push("-framework", "CoreFoundation", "-framework", "Security");
+      args.push("-framework", "AudioToolbox");
       if (plistPath) args.push(`-Wl,-sectcreate,__TEXT,__info_plist,${plistPath}`);
       const result = spawnSync("/usr/bin/xcrun", args, { encoding: "utf8" });
       expect(result.status, result.stderr).toBe(0);
@@ -420,9 +437,20 @@ describe.skipIf(!DARWIN)(
   },
 );
 
-describe.skipIf(!DARWIN)("bob#356 V2b 1a — the launcher accepts one command shape", () => {
+describe.skipIf(!DARWIN)("bob#356 V2b 1a — the launcher's two argv shapes", () => {
   it("accepts launch.py's chain", () => {
     expect(validate(501, derivedChain())).toBe("ACCEPTED");
+  });
+
+  it("refuses the earlier release's chain, which passed the player as a PLAYER= parameter and a --player pair", () => {
+    const chain = derivedChain();
+    expect(chain.filter((arg) => /player|afplay/i.test(arg))).toEqual([]);
+    const earlier = [...chain];
+    const tts = earlier.findIndex((arg) => arg.startsWith("TTS_DIR="));
+    expect(tts).toBeGreaterThan(-1);
+    earlier.splice(tts + 1, 0, "-D", "PLAYER=/usr/bin/afplay");
+    earlier.splice(earlier.indexOf("--device-mute"), 0, "--player", "/usr/bin/afplay");
+    expect(validate(501, earlier)).toBe("VOICE_LAUNCHER_ARGV_REFUSED");
   });
 
   it("checks the Python version and model hash for form only, accepting values launch.py does not derive here", () => {
@@ -496,8 +524,39 @@ describe.skipIf(!DARWIN)("bob#356 V2b 1a — the launcher accepts one command sh
     }
   });
 
-  it("refuses to run as root, whatever the argv", () => {
-    expect(validate(0, derivedChain())).toBe("VOICE_LAUNCHER_ROOT_REFUSED");
+  it("accepts the grant probe's one token, and nothing else that carries it", () => {
+    expect(validate(501, ["--grant-probe"])).toBe("GRANT_PROBE");
+    const chain = derivedChain();
+    for (const argv of [
+      ["--grant-probe", "--grant-probe"],
+      ["--grant-probe", ""],
+      ["--grant-probe", "x"],
+      ["x", "--grant-probe"],
+      ["--grant-probe=1"],
+      ["--grant-probex"],
+      ["--grant-prob"],
+      ["-grant-probe"],
+      ["--GRANT-PROBE"],
+      [" --grant-probe"],
+      ["--grant-probe", ...chain],
+      [...chain, "--grant-probe"],
+    ]) {
+      expect(validate(501, argv), JSON.stringify(argv)).toBe("VOICE_LAUNCHER_ARGV_REFUSED");
+    }
+  });
+
+  it("refuses to run as root (uid or euid 0), whatever the argv", () => {
+    for (const argv of [derivedChain(), ["--grant-probe"]]) {
+      for (const [uid, euid] of [
+        [0, 0],
+        [501, 0],
+        [0, 501],
+      ]) {
+        expect(validate(uid, argv, euid), `uid ${uid} euid ${euid}`).toBe(
+          "VOICE_LAUNCHER_ROOT_REFUSED",
+        );
+      }
+    }
   });
 
   it("the built binary refuses the listed invalid argv with exit 64, the fixed refusal on stderr and nothing on stdout", () => {
@@ -594,7 +653,7 @@ function childTools() {
     writeFileSync(join(dir, "probe.c"), PROBE);
     writeFileSync(
       join(dir, "harness.c"),
-      `#define main voice_launcher_main
+      `${NO_PROBE}#define main voice_launcher_main
 #include ${JSON.stringify(SOURCE)}
 #undef main
 #include <fcntl.h>

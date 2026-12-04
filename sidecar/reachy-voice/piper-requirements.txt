@@ -1,11 +1,18 @@
-# piper-tts and every dependency, for CPython 3.9 on macOS arm64, wheels only.
-# Generated with:
+# piper-tts, sounddevice and every dependency, for CPython 3.9 on macOS arm64,
+# wheels only. Generated with:
 #   pip download --platform macosx_11_0_arm64 --python-version 3.9 \
 #     --implementation cp --only-binary=:all: piper-tts==1.8.0
+#   pip download --platform macosx_11_0_arm64 --python-version 3.9 \
+#     --implementation cp --only-binary=:all: sounddevice==0.5.6
 #   pip hash <each downloaded wheel>
+# sounddevice's wheel bundles the PortAudio library; portaudio.sha256 records it.
 # RUNBOOK step 3 installs it with --no-deps --only-binary=:all: --require-hashes.
 piper-tts==1.8.0 \
     --hash=sha256:33e7425933e9290fe651ae127916ed1ca6104cfa3d94e9049295dd3a5c449382
+sounddevice==0.5.6 \
+    --hash=sha256:e3aef00ad8b1d1740eb66d9a7671eab88a4d2b8fa4ab33498d742e63b65c309c
+cffi==2.0.0 \
+    --hash=sha256:de8dad4425a6ca6e4e5e297b27b5c824ecc7581910bf9aee86cb6835e6812aa7
 coloredlogs==15.0.1 \
     --hash=sha256:612ee75c546f53e92e70049c9dbfcc18c935a2b9a53b66085ce9ef6a6e5c0934
 flatbuffers==25.12.19 \
@@ -24,5 +31,7 @@ pathvalidate==3.3.1 \
     --hash=sha256:5263baab691f8e1af96092fa5137ee17df5bdfbd6cff1fcac4d6ef4bc2e1735f
 protobuf==6.33.6 \
     --hash=sha256:9720e6961b251bde64edfdab7d500725a2af5280f3f4c87e57c0208376aa8c3a
+pycparser==2.23 \
+    --hash=sha256:e5c6e8d3fbad53479cab09ac03729e0a9faf2bee3db8208a550daf5af81a5934
 sympy==1.14.0 \
     --hash=sha256:e091cc3e99d2141a0ba2847328f5479b05d94a6635cb96148ccb3f34671bd8f5

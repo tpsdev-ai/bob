@@ -24,22 +24,29 @@ const env = { DEVELOPER_DIR: "/Library/Developer/CommandLineTools" };
 const LAUNCHER_BYTES = "fixture launcher";
 const LAUNCHER_SHA = createHash("sha256").update(LAUNCHER_BYTES).digest("hex");
 
+// An ad-hoc install record for the fixture launcher.
+const ADHOC_RECORD = `mode=adhoc\nsha256=${LAUNCHER_SHA}\n`;
 // Points launch.py's launcher, its record and the forbidden plist paths into
-// `root` (argv[2]), with a launcher file there and its sha256 recorded. The
-// launcher is installed mode 0755, as RUNBOOK step 5 does; a test cannot chown
-// to root, so the owner the check expects is the test account.
+// `root` (argv[2]), with a launcher file there and an ad-hoc record of its
+// sha256. The launcher is installed mode 0755, as RUNBOOK step 5 does; a test
+// cannot chown to root, so the owner the check expects is the test account.
+// The fixture launcher is not a Mach-O, so codesign is replaced by a fake
+// that reads it as ad-hoc; the cases marked real below run the real codesign.
 const PINS = `
+def fake_adhoc_codesign(args):
+    return (0, "", "Signature=adhoc\\n") if args[:2] == ["-d", "--verbose=2"] else (1, "", "")
 def pin(launch, root):
     os.makedirs(root, exist_ok=True)
     launch.LAUNCHER = root + "/voice-launcher"
-    launch.LAUNCHER_RECORD = root + "/voice-launcher.sha256"
+    launch.LAUNCHER_RECORD = root + "/voice-launcher.record"
     launch.FORBIDDEN_PLISTS = (root + "/LaunchDaemons/x.plist", root + "/LaunchAgents/x.plist")
     with open(launch.LAUNCHER, "w") as out:
         out.write(${JSON.stringify(LAUNCHER_BYTES)})
     os.chmod(launch.LAUNCHER, 0o755)
     launch.LAUNCHER_OWNER = os.getuid()
     with open(launch.LAUNCHER_RECORD, "w") as out:
-        out.write(${JSON.stringify(`${LAUNCHER_SHA}\n`)})
+        out.write(${JSON.stringify(ADHOC_RECORD)})
+    launch.run_codesign = fake_adhoc_codesign
 `;
 const fixture = `
 import importlib.util,json,os,plistlib,sys
@@ -71,6 +78,11 @@ elif mutation == "alias":
     if os.path.lexists(alias): os.unlink(alias)
     os.symlink(args[args.index("-I") - 1], alias)
     args[args.index("-I") - 1] = alias
+elif mutation == "player":
+    at = args.index("-I") - 1
+    args[at:at] = ["-D", "PLAYER=/usr/bin/afplay"]
+    at = args.index("--device-mute")
+    args[at:at] = ["--player", "/usr/bin/afplay"]
 elif isinstance(mutation, int):
     args[mutation] = "/different"
 path = sys.argv[2] + "/job.plist"
@@ -108,8 +120,10 @@ describe("P7 fixture plist comparison through checkLaunchJob", () => {
     launchPath,
     `${readFileSync(tool, "utf8")}
 LAUNCHER = ${JSON.stringify(join(pinned, "voice-launcher"))}
-LAUNCHER_RECORD = ${JSON.stringify(join(pinned, "voice-launcher.sha256"))}
+LAUNCHER_RECORD = ${JSON.stringify(join(pinned, "voice-launcher.record"))}
 LAUNCHER_OWNER = os.getuid()
+def run_codesign(args):
+    return (0, "", "Signature=adhoc\\n") if args[:2] == ["-d", "--verbose=2"] else (1, "", "")
 FORBIDDEN_PLISTS = (${JSON.stringify(join(pinned, "absent.plist"))},)
 def launch_spec():
     return {"ProgramArguments": ${JSON.stringify([...head("/fixture/python3"), "-I", "/fixture/sidecar.py"])}}
@@ -118,7 +132,7 @@ def launch_spec():
   mkdirSync(pinned, { recursive: true });
   writeFileSync(join(pinned, "voice-launcher"), LAUNCHER_BYTES);
   chmodSync(join(pinned, "voice-launcher"), 0o755);
-  writeFileSync(join(pinned, "voice-launcher.sha256"), `${LAUNCHER_SHA}\n`);
+  writeFileSync(join(pinned, "voice-launcher.record"), ADHOC_RECORD);
 
   it("accepts a matching plist and refuses a changed fixture interpreter", () => {
     for (const interpreter of ["/fixture/python3", "/different/python3"]) {
@@ -169,6 +183,16 @@ describe.skipIf(!DARWIN)("macOS fixture plist comparison", () => {
     // starting it is a host step, not proven here.
     expect(job.RunAtLoad).toBe(true);
     expect(job.KeepAlive).toBe(true);
+    // bob#356 V2b: speech plays from memory; the derivation names no player.
+    expect((job.ProgramArguments as string[]).filter((arg) => /player|afplay/i.test(arg))).toEqual(
+      [],
+    );
+  });
+
+  it("refuses the derived plist with the earlier release's --player pair and PLAYER parameter (LAUNCH_PLAYER_ARGUMENT)", () => {
+    const result = check("player");
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("LAUNCH_PLAYER_ARGUMENT");
   });
 
   it("compares the fixture plist interpreter when proof.py reports the expected interpreter", () => {
@@ -214,7 +238,9 @@ describe.skipIf(!DARWIN)("macOS fixture plist comparison", () => {
         index === 0 ? "LAUNCH_NOT_LAUNCHER_LED" : "LAUNCH_PLIST_DIFFERS",
       );
     }
-  });
+    // One python3 run per argument (about 15): past bun's 5 s default on a
+    // hosted macOS runner once.
+  }, 30_000);
 });
 
 // ─── bob#356 V2b 1a: the re-pinned check's refusals ─────────────────────────
@@ -225,13 +251,36 @@ describe.skipIf(!DARWIN)("macOS fixture plist comparison", () => {
 // if the derivation itself regresses.
 
 const gateFixture = `
-import copy,importlib.util,json,os,plistlib,sys
+import copy,datetime,importlib.util,json,os,plistlib,shutil,sys
 ${PINS}
 spec = importlib.util.spec_from_file_location("launch", sys.argv[1])
 launch = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(launch)
+real_codesign = launch.run_codesign
 root, case = sys.argv[2], sys.argv[3]
 pin(launch, root)
+# Signing options (argv[4]): "real", a built launcher to install in place of the
+# fixture one, checked with the real codesign; "record", the record to write
+# (SHA256 stands for the installed launcher's sha256); "team", TEAM_ID; and
+# "codesign", a fake codesign's answer {"status", "stderr"}, whose calls are
+# returned; "now", the clock (an ISO time); "detail", return the refusal's text.
+options = json.loads(sys.argv[4]) if len(sys.argv) > 4 else {}
+calls = []
+if "real" in options:
+    shutil.copyfile(options["real"], launch.LAUNCHER)
+    launch.run_codesign = real_codesign
+if "record" in options:
+    with open(launch.LAUNCHER_RECORD, "w") as out:
+        out.write(options["record"].replace("SHA256", launch.file_sha256(launch.LAUNCHER)))
+if "team" in options:
+    launch.TEAM_ID = options["team"]
+if "now" in options:
+    launch.utc_now = lambda: datetime.datetime.fromisoformat(options["now"])
+if "codesign" in options:
+    def fake_codesign(args):
+        calls.append(args)
+        return (options["codesign"]["status"], "", options["codesign"].get("stderr", ""))
+    launch.run_codesign = fake_codesign
 chain = ["/usr/bin/sandbox-exec", "-f", "/fixture/reachy-voice.sb", "/fixture/python3", "-I", "/fixture/sidecar.py"]
 derived = {"Label": launch.LABEL, "ProgramArguments": [launch.LAUNCHER] + chain, "KeepAlive": True}
 deployed = copy.deepcopy(derived)
@@ -272,24 +321,57 @@ elif case in ("daemon-plist", "agent-plist"):
         plistlib.dump(derived, out)
 elif case == "chain":
     deployed["ProgramArguments"][3] = "/different/reachy-voice.sb"
+elif case == "player-drift":
+    derived["ProgramArguments"] += ["--player", "/usr/bin/afplay"]
+    deployed["ProgramArguments"] += ["--player", "/usr/bin/afplay"]
+elif case == "player-equals-drift":
+    derived["ProgramArguments"] += ["--player=/usr/bin/afplay"]
+    deployed["ProgramArguments"] += ["--player=/usr/bin/afplay"]
+elif case == "player-parameter-drift":
+    for job in (derived, deployed):
+        job["ProgramArguments"][4:4] = ["-D", "PLAYER=/usr/bin/afplay"]
 launch.launch_spec = lambda: copy.deepcopy(derived)
 path = root + "/job.plist"
 with open(path, "wb") as out:
     plistlib.dump(deployed, out, fmt=plistlib.FMT_BINARY)
 try:
-    print(json.dumps({"interpreter": launch.check_job(path)}))
+    outcome = {"interpreter": launch.check_job(path)}
 except launch.LaunchCheckError as error:
-    refused = {"code": error.code}
-    if error.code == "LAUNCH_LAUNCHER_MODE":
-        refused["detail"] = str(error)
-    print(json.dumps(refused))
+    outcome = {"code": error.code}
+    if error.code == "LAUNCH_LAUNCHER_MODE" or "detail" in options:
+        outcome["detail"] = str(error)
+if "codesign" in options:
+    outcome["calls"] = calls
+if "audit" in options:
+    outcome["audit"] = launch.launcher_audit()
+print(json.dumps(outcome))
 `;
 let caseCount = 0;
-function gate(name: string): { interpreter?: string; code?: string } {
+type Signing = {
+  real?: string;
+  record?: string;
+  team?: string;
+  codesign?: { status: number; stderr?: string };
+  audit?: true;
+  now?: string;
+  detail?: true;
+};
+function gate(
+  name: string,
+  signing: Signing = {},
+): {
+  interpreter?: string;
+  code?: string;
+  detail?: string;
+  calls?: string[][];
+  audit?: Record<string, string>;
+} {
   const root = join(scratch, `gate-${caseCount++}`);
-  const result = spawnSync("python3", ["-I", "-c", gateFixture, tool, root, name], {
-    encoding: "utf8",
-  });
+  const result = spawnSync(
+    "python3",
+    ["-I", "-c", gateFixture, tool, root, name, JSON.stringify(signing)],
+    { encoding: "utf8" },
+  );
   expect(result.status, result.stderr).toBe(0);
   return JSON.parse(result.stdout);
 }
@@ -389,7 +471,7 @@ print(json.dumps([launch.LABEL, launch.PLIST, launch.LAUNCHER, launch.LAUNCHER_R
       "dev.tps.reachy-voice",
       "/usr/local/libexec/bob/reachy-voice/dev.tps.reachy-voice.plist",
       "/usr/local/libexec/bob/voice-launcher",
-      "/usr/local/libexec/bob/reachy-voice/voice-launcher.sha256",
+      "/usr/local/libexec/bob/reachy-voice/voice-launcher.record",
       [
         "/Library/LaunchDaemons/dev.tps.reachy-voice.plist",
         "/Library/LaunchAgents/dev.tps.reachy-voice.plist",
@@ -398,17 +480,453 @@ print(json.dumps([launch.LABEL, launch.PLIST, launch.LAUNCHER, launch.LAUNCHER_R
   });
 
   it("a launcher whose sha256 differs from the recorded one", () => {
-    expect(gate("launcher-rebuilt")).toEqual({ code: "LAUNCH_LAUNCHER_HASH" });
+    const outcome = gate("launcher-rebuilt", { detail: true });
+    expect(outcome.code).toBe("LAUNCH_LAUNCHER_HASH");
+    // Under an ad-hoc record a rebuild changes the code hash the grant is pinned to.
+    expect(outcome.detail).toMatch(
+      /^LAUNCH_LAUNCHER_HASH: \/\S+\/voice-launcher is not the launcher whose sha256 was recorded; a rebuilt launcher needs a new record, a TCC reset and fresh consent \(RUNBOOK step 7\)$/,
+    );
   });
 
-  it("a launcher record that is not one sha256", () => {
+  it("a launcher record that does not parse", () => {
     expect(gate("record-malformed")).toEqual({ code: "LAUNCH_LAUNCHER_RECORD" });
   });
 
   it("a chain that differs from the derivation", () => {
     expect(gate("chain")).toEqual({ code: "LAUNCH_PLIST_DIFFERS" });
   });
+
+  it.each(["player-drift", "player-equals-drift", "player-parameter-drift"])(
+    "a plist that passes --player or a PLAYER= parameter, even one equal to the derivation (%s)",
+    (name) => {
+      expect(gate(name)).toEqual({ code: "LAUNCH_PLAYER_ARGUMENT" });
+    },
+  );
+
+  it("pins LAUNCH_PLAYER_ARGUMENT in the RUNBOOK's code table", () => {
+    const runbook = readFileSync(
+      join(import.meta.dirname, "../../../sidecar/reachy-voice/RUNBOOK.md"),
+      "utf8",
+    );
+    expect(runbook).toMatch(/^\| `LAUNCH_PLAYER_ARGUMENT` \| /m);
+  });
 });
+
+// ─── bob#356 V2b 1a: the launcher's signing, as its record names it ─────────
+
+const LEAF = "0123456789abcdef0123456789abcdef01234567";
+const TEAM = "ABCDE12345";
+const NOTAFTER = "2031-12-04T12:00:00Z";
+// The clock every non-expiry gate call with a fixed-date record runs at, so
+// that only the real-clock expiry test meets the real clock.
+const BEFORE_NOTAFTER = "2030-01-01T00:00:00+00:00";
+const DEVELOPER_ID_RECORD = `mode=developer-id\nsha256=SHA256\nleaf=${LEAF}\nnotafter=${NOTAFTER}\n`;
+const REQUIREMENT =
+  'identifier "dev.tps.reachy-voice.launcher" and anchor apple generic' +
+  " and certificate 1[field.1.2.840.113635.100.6.2.6]" +
+  " and certificate leaf[field.1.2.840.113635.100.6.1.13]" +
+  ` and certificate leaf[subject.OU] = "${TEAM}" and certificate leaf = H"${LEAF}"`;
+
+/** launch.py's expected_requirement(leaf, team), or the code it raises; team null: the shipped TEAM_ID. */
+function expectedRequirement(leaf: string, team: string | null): string {
+  const result = spawnSync(
+    "python3",
+    [
+      "-I",
+      "-c",
+      `
+import importlib.util,json,sys
+spec = importlib.util.spec_from_file_location("launch", sys.argv[1])
+launch = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(launch)
+team = json.loads(sys.argv[3])
+try:
+    print(launch.expected_requirement(sys.argv[2], *([] if team is None else [team])))
+except launch.LaunchCheckError as error:
+    print(error.code)
+`,
+      tool,
+      leaf,
+      JSON.stringify(team),
+    ],
+    { encoding: "utf8" },
+  );
+  expect(result.status, result.stderr).toBe(0);
+  return result.stdout.replace(/\n$/, "");
+}
+
+describe("bob#356 V2b 1a — the launcher's signing record and requirement", () => {
+  it("builds the expected requirement from the identifier, the Team ID and the leaf SHA-1", () => {
+    expect(expectedRequirement(LEAF, TEAM)).toBe(REQUIREMENT);
+  });
+
+  it("refuses a Team ID that is not ten digits or capitals, the shipped empty one included", () => {
+    for (const team of [
+      null,
+      "",
+      "abcde12345",
+      "ABCDE1234",
+      "ABCDE123456",
+      'ABCDE1234"',
+      "ABCDE1234\n",
+    ]) {
+      expect(expectedRequirement(LEAF, team), JSON.stringify(team)).toBe("LAUNCH_TEAM_UNSET");
+    }
+    expect(expectedRequirement(LEAF.toUpperCase(), TEAM)).toBe("LAUNCH_LAUNCHER_RECORD");
+  });
+
+  it.each([
+    ["the bare sha256 an earlier record held", "SHA256\n"],
+    ["no sha256", "mode=adhoc\n"],
+    ["an ad-hoc record with a leaf", `mode=adhoc\nsha256=SHA256\nleaf=${LEAF}\n`],
+    ["a Developer ID record without notafter", `mode=developer-id\nsha256=SHA256\nleaf=${LEAF}\n`],
+    ["an uppercase leaf", DEVELOPER_ID_RECORD.replace(LEAF, LEAF.toUpperCase())],
+    [
+      "an openssl-format notafter",
+      DEVELOPER_ID_RECORD.replace(NOTAFTER, "Dec  4 12:00:00 2031 GMT"),
+    ],
+    ["another mode", "mode=developer-id-g1\nsha256=SHA256\n"],
+    [
+      "a notafter that is not a time",
+      DEVELOPER_ID_RECORD.replace(NOTAFTER, "2031-02-30T12:00:00Z"),
+    ],
+  ])("refuses a record holding %s (LAUNCH_LAUNCHER_RECORD)", (_name, record) => {
+    expect(gate("valid", { record, team: TEAM, now: BEFORE_NOTAFTER })).toEqual({
+      code: "LAUNCH_LAUNCHER_RECORD",
+    });
+  });
+
+  it("under a Developer ID record, asks codesign -v -R for the expected requirement and accepts its 0", () => {
+    expect(
+      gate("valid", {
+        record: DEVELOPER_ID_RECORD,
+        team: TEAM,
+        codesign: { status: 0 },
+        now: BEFORE_NOTAFTER,
+      }),
+    ).toEqual({
+      interpreter: "/fixture/python3",
+      calls: [["-v", "-R", `=${REQUIREMENT}`, expect.stringMatching(/\/voice-launcher$/)]],
+    });
+  });
+
+  it("under a Developer ID record, refuses when codesign -v -R does not exit 0 (LAUNCH_LAUNCHER_REQUIREMENT)", () => {
+    for (const status of [1, 3]) {
+      expect(
+        gate("valid", {
+          record: DEVELOPER_ID_RECORD,
+          team: TEAM,
+          codesign: { status },
+          now: BEFORE_NOTAFTER,
+        }).code,
+      ).toBe("LAUNCH_LAUNCHER_REQUIREMENT");
+    }
+  });
+
+  it("under a Developer ID record, tells the operator to rebuild with the recorded identity and to reset only on a change", () => {
+    expect(
+      gate("valid", {
+        record: DEVELOPER_ID_RECORD,
+        team: TEAM,
+        codesign: { status: 3 },
+        detail: true,
+        now: BEFORE_NOTAFTER,
+      }).detail,
+    ).toMatch(
+      /\(codesign -v -R exited 3\); rebuild it with the recorded identity and update the record; reset and re-consent only if the Team ID, the identifier, the leaf certificate or the requirement changed \(RUNBOOK step 7\)$/,
+    );
+  });
+
+  it("under a Developer ID record, refuses at and after the recorded NotAfter, before any codesign call (LAUNCH_LAUNCHER_CERT_EXPIRED)", () => {
+    for (const now of ["2031-12-04T12:00:00+00:00", "2031-12-05T12:00:00+00:00"]) {
+      const outcome = gate("valid", {
+        record: DEVELOPER_ID_RECORD,
+        team: TEAM,
+        codesign: { status: 0 },
+        now,
+        detail: true,
+      });
+      expect(outcome.code, now).toBe("LAUNCH_LAUNCHER_CERT_EXPIRED");
+      expect(outcome.detail).toContain(`expired at ${NOTAFTER} (the record's notafter)`);
+      expect(outcome.calls).toEqual([]);
+    }
+    expect(
+      gate("valid", {
+        record: DEVELOPER_ID_RECORD,
+        team: TEAM,
+        codesign: { status: 0 },
+        now: "2031-12-04T11:59:59+00:00",
+      }).interpreter,
+    ).toBe("/fixture/python3");
+  });
+
+  it("under a Developer ID record, compares the recorded NotAfter with the real clock: expired yesterday refuses, valid tomorrow passes", () => {
+    const day = (offset: number) =>
+      `${new Date(Date.now() + offset * 86_400_000).toISOString().slice(0, 19)}Z`;
+    const record = (notafter: string) => DEVELOPER_ID_RECORD.replace(NOTAFTER, notafter);
+    expect(gate("valid", { record: record(day(-1)), team: TEAM, codesign: { status: 0 } })).toEqual(
+      { code: "LAUNCH_LAUNCHER_CERT_EXPIRED", calls: [] },
+    );
+    expect(
+      gate("valid", { record: record(day(1)), team: TEAM, codesign: { status: 0 } }).interpreter,
+    ).toBe("/fixture/python3");
+  });
+
+  it("under a Developer ID record, refuses while launch.py pins no Team ID, before any codesign call (LAUNCH_TEAM_UNSET)", () => {
+    expect(
+      gate("valid", { record: DEVELOPER_ID_RECORD, codesign: { status: 0 }, now: BEFORE_NOTAFTER }),
+    ).toEqual({
+      code: "LAUNCH_TEAM_UNSET",
+      calls: [],
+    });
+  });
+
+  it("under an ad-hoc record, refuses a launcher codesign does not read as ad-hoc (LAUNCH_LAUNCHER_REQUIREMENT)", () => {
+    const developerId = `Authority=Developer ID Application: Example (${TEAM})\nTeamIdentifier=${TEAM}\n`;
+    expect(gate("valid", { codesign: { status: 0, stderr: developerId } })).toEqual({
+      code: "LAUNCH_LAUNCHER_REQUIREMENT",
+      calls: [["-d", "--verbose=2", expect.stringMatching(/\/voice-launcher$/)]],
+    });
+    expect(gate("valid", { codesign: { status: 1, stderr: "Signature=adhoc\n" } }).code).toBe(
+      "LAUNCH_LAUNCHER_REQUIREMENT",
+    );
+  });
+
+  it("refuses the audit when codesign -d -r- exits nonzero (LAUNCH_LAUNCHER_REQUIREMENT)", () => {
+    const audit = (status: number) => {
+      const result = spawnSync(
+        "python3",
+        [
+          "-I",
+          "-c",
+          `
+import importlib.util,json,sys
+spec = importlib.util.spec_from_file_location("launch", sys.argv[1])
+launch = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(launch)
+launch.LAUNCHER_RECORD = sys.argv[3]
+calls = []
+def runner(args):
+    calls.append(args)
+    return (int(sys.argv[2]), "designated => cdhash H\\"00\\"\\n", "")
+try:
+    print(json.dumps({"audit": launch.launcher_audit(runner), "calls": calls}))
+except launch.LaunchCheckError as error:
+    print(json.dumps({"code": error.code, "calls": calls}))
+`,
+          tool,
+          String(status),
+          join(scratch, "no-such-record"),
+        ],
+        { encoding: "utf8" },
+      );
+      expect(result.status, result.stderr).toBe(0);
+      return JSON.parse(result.stdout);
+    };
+    const call = [["-d", "-r-", "/usr/local/libexec/bob/voice-launcher"]];
+    expect(audit(1)).toEqual({ code: "LAUNCH_LAUNCHER_REQUIREMENT", calls: call });
+    // Status 0 goes on to read the record, which is missing here.
+    expect(audit(0)).toEqual({ code: "LAUNCH_LAUNCHER_RECORD", calls: call });
+  });
+
+  // The --check entry point, run as a process: check_job, check_domains and
+  // the effective uid are stubbed, and codesign is an injected runner, so
+  // nothing reads a real install or launchd.
+  function checkCommand(record: string, auditStatus: number) {
+    const root = join(scratch, `check-command-${caseCount++}`);
+    const result = spawnSync(
+      "python3",
+      [
+        "-I",
+        "-c",
+        `
+import importlib.util,json,os,sys
+${PINS}
+spec = importlib.util.spec_from_file_location("launch", sys.argv[1])
+launch = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(launch)
+root = sys.argv[2]
+pin(launch, root)
+with open(launch.LAUNCHER_RECORD, "w") as out:
+    out.write(sys.argv[3])
+calls = []
+def check_job(path):
+    calls.append(["check_job", path])
+    return "/fixture/python3"
+def check_domains():
+    calls.append(["check_domains"])
+    return "gui/501"
+def runner(args):
+    calls.append(["codesign"] + args)
+    if args[:2] == ["-d", "-r-"]:
+        return (int(sys.argv[4]), "designated => cdhash H\\"${"0".repeat(40)}\\"\\n", "")
+    return (1, "", "")
+launch.check_job = check_job
+launch.check_domains = check_domains
+launch.run_codesign = runner
+os.geteuid = lambda: 0
+try:
+    launch.main(["--check"])
+finally:
+    with open(root + "/calls.json", "w") as out:
+        json.dump(calls, out)
+`,
+        tool,
+        root,
+        record,
+        String(auditStatus),
+      ],
+      { encoding: "utf8" },
+    );
+    let calls: string[][];
+    try {
+      calls = JSON.parse(readFileSync(join(root, "calls.json"), "utf8"));
+    } catch {
+      throw new Error(`the --check harness wrote no call log: ${result.stderr}`);
+    }
+    return { status: result.status, stdout: result.stdout, stderr: result.stderr, calls, root };
+  }
+
+  it("--check prints the record and launcher.designated with the job's interpreter and domain", () => {
+    const designated = `designated => cdhash H"${"0".repeat(40)}"`;
+    const developerId = DEVELOPER_ID_RECORD.replace("SHA256", LAUNCHER_SHA);
+    for (const [record, fields] of [
+      [ADHOC_RECORD, { mode: "adhoc", sha256: LAUNCHER_SHA }],
+      [developerId, { mode: "developer-id", sha256: LAUNCHER_SHA, leaf: LEAF, notafter: NOTAFTER }],
+    ] as const) {
+      const run = checkCommand(record, 0);
+      expect(run.stderr).toBe("");
+      expect(run.status).toBe(0);
+      expect(JSON.parse(run.stdout)).toEqual({
+        interpreter: "/fixture/python3",
+        domain: "gui/501",
+        launcher: { ...fields, designated },
+      });
+      expect(run.calls).toEqual([
+        ["check_job", "/usr/local/libexec/bob/reachy-voice/dev.tps.reachy-voice.plist"],
+        ["check_domains"],
+        ["codesign", "-d", "-r-", `${run.root}/voice-launcher`],
+      ]);
+    }
+  });
+
+  it("main([]) prints the derived job as JSON and nothing else", () => {
+    // launch_spec is stubbed: the real derivation reads the installed tree.
+    const result = spawnSync(
+      "python3",
+      [
+        "-I",
+        "-c",
+        `
+import importlib.util,json,sys
+spec = importlib.util.spec_from_file_location("launch", sys.argv[1])
+launch = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(launch)
+derived = []
+def launch_spec():
+    derived.append(1)
+    return {"Label": "dev.tps.reachy-voice", "ProgramArguments": ["/fixture/voice-launcher", "-D", "NAME=value"], "KeepAlive": True}
+launch.launch_spec = launch_spec
+launch.main([])
+if derived != [1]:
+    sys.stderr.write("launch_spec was called %d times\\n" % len(derived))
+`,
+        tool,
+      ],
+      { encoding: "utf8" },
+    );
+    expect(result.stderr).toBe("");
+    expect(result.status).toBe(0);
+    expect(result.stdout).toBe(
+      '{"Label": "dev.tps.reachy-voice", "ProgramArguments": ["/fixture/voice-launcher", "-D", "NAME=value"], "KeepAlive": true}',
+    );
+  });
+
+  // launch.py as a script, through its __main__ dispatch. --check as a script
+  // is the non-root refusal test below; nothing else runs it, because past
+  // that refusal it reads the host's launchd domains.
+  it("runs as a script: an unsupported argument exits 1 with the usage line and prints nothing", () => {
+    const result = spawnSync("python3", ["-I", tool, "--unsupported"], { encoding: "utf8" });
+    expect(result.stderr).toBe("usage: launch.py [--check]\n");
+    expect(result.stdout).toBe("");
+    expect(result.status).toBe(1);
+  });
+
+  it("--check exits 1 with the audit's code when codesign -d -r- fails, and prints no JSON (LAUNCH_LAUNCHER_REQUIREMENT)", () => {
+    const run = checkCommand(ADHOC_RECORD, 1);
+    expect(run.status).toBe(1);
+    expect(run.stdout).toBe("");
+    expect(run.stderr).toBe(
+      `launch.py --check: LAUNCH_LAUNCHER_REQUIREMENT: codesign -d -r- ${run.root}/voice-launcher exited 1\n`,
+    );
+    expect(run.calls.at(-1)).toEqual(["codesign", "-d", "-r-", `${run.root}/voice-launcher`]);
+  });
+
+  it("checks the sha256 before the signing, and does not send a Developer ID rebuild to a TCC reset", () => {
+    const outcome = gate("launcher-rebuilt", {
+      record: DEVELOPER_ID_RECORD,
+      team: TEAM,
+      codesign: { status: 0 },
+      now: BEFORE_NOTAFTER,
+      detail: true,
+    });
+    expect(outcome.code).toBe("LAUNCH_LAUNCHER_HASH");
+    expect(outcome.calls).toEqual([]);
+    expect(outcome.detail).toMatch(
+      /^LAUNCH_LAUNCHER_HASH: \/\S+\/voice-launcher is not the launcher whose sha256 was recorded; update the record with the new build's sha256 \(RUNBOOK step 5\), and reset and re-consent only if the Team ID, the identifier, the leaf certificate or the requirement changed \(RUNBOOK step 7\)$/,
+    );
+    expect(outcome.detail).not.toContain("TCC reset");
+  });
+});
+
+describe.skipIf(!DARWIN)(
+  "bob#356 V2b 1a — the launcher's signing through the real codesign on a real ad-hoc build",
+  () => {
+    let built: string | undefined;
+    function adhocLauncher(): string {
+      if (!built) {
+        const path = join(scratch, "real-launcher", "voice-launcher");
+        mkdirSync(join(scratch, "real-launcher"));
+        const result = spawnSync(
+          join(import.meta.dirname, "../../../sidecar/reachy-voice/build-voice-launcher.sh"),
+          [path],
+          { encoding: "utf8" },
+        );
+        expect(result.status, result.stderr).toBe(0);
+        built = path;
+      }
+      return built;
+    }
+
+    it("refuses an ad-hoc launcher under a Developer ID record (LAUNCH_LAUNCHER_REQUIREMENT)", () => {
+      expect(
+        gate("valid", {
+          real: adhocLauncher(),
+          record: DEVELOPER_ID_RECORD,
+          team: TEAM,
+          now: BEFORE_NOTAFTER,
+        }),
+      ).toEqual({ code: "LAUNCH_LAUNCHER_REQUIREMENT" });
+    });
+
+    it("accepts an ad-hoc launcher under an ad-hoc record, and its audit carries codesign's rendering of its requirement", () => {
+      const cdhash = /^CDHash=([0-9a-f]{40})$/m.exec(
+        spawnSync("/usr/bin/codesign", ["-d", "--verbose=4", adhocLauncher()], {
+          encoding: "utf8",
+        }).stderr,
+      )?.[1];
+      expect(cdhash).toBeDefined();
+      const outcome = gate("valid", {
+        real: adhocLauncher(),
+        record: "mode=adhoc\nsha256=SHA256\n",
+        audit: true,
+      });
+      expect(outcome.interpreter).toBe("/fixture/python3");
+      expect(outcome.audit?.mode).toBe("adhoc");
+      expect(outcome.audit?.designated).toContain(`cdhash H"${cdhash}"`);
+    });
+  },
+);
 
 // ─── The domains launchd loaded the label in, through an injected runner ────
 
@@ -643,6 +1161,21 @@ describe("bob#356 V2b 1a — the job launchd holds runs the derived command", ()
     expect(domains(loaded(derived), LISTING, derived).domain).toBe("gui/401");
     expect(domains(loaded(aliased), LISTING, derived).code).toBe("LAUNCH_LIVE_JOB_DIFFERS");
   });
+
+  it.each([
+    ["the --player pair", ["--player", "/usr/bin/afplay"]],
+    ["--player=", ["--player=/usr/bin/afplay"]],
+    ["the PLAYER parameter", ["-D", "PLAYER=/usr/bin/afplay"]],
+    ["a joined -DPLAYER=", ["-DPLAYER=/usr/bin/afplay"]],
+  ])(
+    "refuses a live job that passes %s with LAUNCH_PLAYER_ARGUMENT, even when it equals the derivation",
+    (_, extra) => {
+      const derived = [...DERIVED, ...extra];
+      expect(domains(live(derived[0] as string, derived), LISTING, derived).code).toBe(
+        "LAUNCH_PLAYER_ARGUMENT",
+      );
+    },
+  );
 
   it("refuses a print with no program or arguments block", () => {
     const bare = `gui/401/${LABEL} = {\n\tpath = ${PLIST}\n\tstate = not running\n}\n`;

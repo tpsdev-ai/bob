@@ -18,15 +18,16 @@ Files in this directory:
 
 | File | What it is |
 | --- | --- |
-| `sidecar.py` | The sidecar (Python 3.9+, standard library only). Reports version `0.2.0`. |
+| `sidecar.py` | The sidecar (Python 3.9+; it plays speech with sounddevice from `$PIPER_DIR/lib`). Reports version `0.2.0`. |
 | `reachy-voice.sb` | The deny-default seatbelt profile it runs under. |
 | `launch.py` | Fixed derivation of the GUI-domain job and its check (`--check`, run as root; step 5). |
-| `voice-launcher.c` | The intended microphone grant holder: leads the job and spawns only the profile-chain shape (step 5). |
+| `voice-launcher.c` | The intended microphone grant holder: leads the job and spawns only the profile-chain shape (step 5); with `--grant-probe` alone it spawns nothing and makes one microphone request (step 7). |
 | `voice-launcher-Info.plist` | Embedded in the launcher (`__TEXT,__info_plist`): its identifier and `NSMicrophoneUsageDescription`. |
 | `voice-launcher.entitlements` | The launcher's one entitlement, audio input (the hardened runtime withholds it otherwise). |
 | `build-voice-launcher.sh` | Builds, ad-hoc signs and verifies the launcher; prints its identifier, cdhash and sha256. |
-| `piper-entry.py` | Installed as `$PIPER_DIR/piper`: runs piper-tts's CLI under the sidecar's interpreter (step 3). |
-| `piper-requirements.txt` | The pinned wheel set piper-tts is installed from, with a sha256 per wheel (step 3). |
+| `piper-entry.py` | Installed as `$PIPER_DIR/piper`: synthesizes with piper-tts under the sidecar's interpreter, raw PCM on stdout (step 3). |
+| `piper-requirements.txt` | The pinned wheel set piper-tts and sounddevice are installed from, with a sha256 per wheel (step 3). |
+| `portaudio.sha256` | The sha256 of the PortAudio library the sounddevice wheel bundles, by its path under `$PIPER_DIR/lib` (steps 3 and 8). |
 | `proof.py` | The installed command for release-host separate-user proofs (steps 2–3). |
 | `egress-probe.py` | Confined via `proof.py`; the test runs its source directly as bob with `PY -I -c <source> <spec-json>` for the unconfined control. |
 | `RUNBOOK.md` | This file. |
@@ -116,7 +117,7 @@ The `nobody` line is the OUTSIDER: the proof shows a user outside
 deployed mode and group, [P8] on the deployed one).
 
 **Re-review this rule before V2 grants `jarvis-sidecar` the microphone.** The
-`sidecar` subcommand runs a proof's stand-in Piper and player as that user,
+`sidecar` subcommand runs a proof's stand-in Piper and output module as that user,
 confined by the profile — which allows
 the audio HAL; once that user holds the microphone, that is a capture path
 around bob's gates.
@@ -147,6 +148,12 @@ if sudo test -e "$PIPER_DIR/lib.new" || sudo test -L "$PIPER_DIR/lib.new" ||
 elif sudo /usr/bin/python3 -I -m pip install --no-deps --only-binary=:all: --require-hashes \
   --no-compile --target "$PIPER_DIR/lib.new" -r $REPO/sidecar/reachy-voice/piper-requirements.txt; then
   PIPER_INSTALL=ok
+  # The PortAudio library the sounddevice wheel bundles, against its pin,
+  # before the new lib replaces the old one.
+  (cd "$PIPER_DIR/lib.new" && /usr/bin/shasum -a 256 -s -c "$REPO/sidecar/reachy-voice/portaudio.sha256") ||
+    PIPER_INSTALL=portaudio-mismatch
+fi
+if [ "$PIPER_INSTALL" = ok ]; then
   # Absent is fine; any other inspection failure is a distinct state and stops.
   PIPER_LIB_STATE=$(sudo /usr/bin/python3 -I -c '
 import os, sys
@@ -204,6 +211,8 @@ if [ "$PIPER_INSTALL" = ok ]; then
 fi
 if [ "$PIPER_INSTALL" = swap-dir-present ]; then
   echo "reachy-voice: $PIPER_DIR/lib.new or $PIPER_DIR/lib.old exists after the cleanup step; refusing to start the swap. Remove or inspect it and rerun this step." >&2
+elif [ "$PIPER_INSTALL" = portaudio-mismatch ]; then
+  echo "reachy-voice: the PortAudio library in $PIPER_DIR/lib.new does not match portaudio.sha256 (PIPER_INSTALL=portaudio-mismatch); $PIPER_DIR/lib was not replaced. Stop here." >&2
 elif [ "$PIPER_INSTALL" = restore-failed ]; then
   echo "reachy-voice: the swap failed and the previous $PIPER_DIR/lib could not be moved back from $PIPER_DIR/lib.old (PIPER_INSTALL=restore-failed). $PIPER_DIR/lib may be missing. Stop here: inspect both directories and move the good one to $PIPER_DIR/lib by hand before rerunning this step; the entry install did not run." >&2
 elif [ "$PIPER_INSTALL" = install-failed ]; then
@@ -214,7 +223,8 @@ elif [ "$PIPER_INSTALL" != ok ]; then
   echo "reachy-voice: the Piper install did not complete ($PIPER_INSTALL). Stop here and rerun this step; the entry install did not run." >&2
 fi
 if [ "$PIPER_INSTALL" = ok ]; then
-  shasum -a 256 $INSTALL/* $PIPER_DIR/piper $PIPER_DIR/voice.onnx
+  shasum -a 256 $INSTALL/* $PIPER_DIR/piper $PIPER_DIR/voice.onnx \
+    $PIPER_DIR/lib/_sounddevice_data/portaudio-binaries/libportaudio.dylib
 fi
 [ "$PIPER_INSTALL" = ok ]
 ```
@@ -239,16 +249,18 @@ a `RECORD` that resolves outside `lib` or has no line for its own path. A hashle
 line is accepted only for the distribution's own `RECORD` and for a `.pyc` under
 `__pycache__` that pip recompiled at install (its bytes can differ from the
 wheel's copy, so the hashed line for that same path is not compared). A file `RECORD` does
-not list is not enumerated. `--piper-model-sha256`
+not list is not enumerated. The PortAudio library at the path `portaudio.sha256`
+names under `lib` must resolve inside `lib` and match that sha256; step 3 checks
+the same pin before the swap. `--piper-model-sha256`
 is the voice model's: the sidecar refuses to start when the model differs, and
 when `--work-dir` is not an absolute path.
 
 ## 4. State directories
 
-The sidecar's speech files go in the work directory: each is 0600, removed
-after playback, and any it left behind (named `tts-*`) is removed at startup —
-or the sidecar refuses to start. The sidecar enforces nothing about other
-files there; keep the directory to the sidecar user. The socket directory
+The work directory is Piper's working directory and HOME; the sidecar writes
+no speech file. Speech files an earlier version left there (named `tts-*`) are
+removed at startup, or the sidecar refuses to start. The sidecar enforces
+nothing about other files there; keep the directory to the sidecar user. The socket directory
 lets the `jarvis-voice` group reach the socket.
 
 ```sh
@@ -274,8 +286,9 @@ The launch job is configured for `$SIDECAR_USER`'s **GUI domain**
 bootstrapped into that account's GUI session; it is never a LaunchDaemon and has no system-domain
 fallback: the microphone grant (step 7) is made in a GUI session. The job is
 led by `voice-launcher`, a small signed Mach-O that is the intended grant
-holder and spawns the profile chain as its child. The launcher accepts only
-the shape of the command `launch.py` derives: every token is fixed except the
+holder and spawns the profile chain as its child. Apart from `--grant-probe`
+alone (step 7), the launcher accepts only the shape of the command `launch.py`
+derives: every token is fixed except the
 Command Line Tools Python version and the model sha256, which it checks for
 form only (any version of one to three digits, a dot and one to three digits;
 any 64 lowercase hex digits) and
@@ -294,8 +307,14 @@ replace the operator's bootstrap across reboots, is the OQ1 host measurement
 (step 7). Until then this procedure does not bootstrap it.
 
 Build the launcher on this host with the Command Line Tools (step 0), install it
-root-owned, and record its sha256. Keep the printed `cdhash` and `sha256` in the
-host's install log: the grant is pinned to the cdhash (step 7).
+root-owned, and write its install record: the signing mode and the sha256 the
+build printed. Keep the build's output in the host's install log: an ad-hoc
+grant is pinned to the cdhash; a Developer ID signature carries the designated
+requirement, and whether TCC keys the grant to it is a host measurement
+(step 7). The build that drops the player from the launcher's fixed command
+changes its source, so its cdhash and sha256 differ from the earlier build's:
+a host updating to it rebuilds, writes its install record, renders the plist
+again below, and does step 7's reset and consent.
 
 ```sh
 LAUNCHER=/usr/local/libexec/bob/voice-launcher
@@ -306,10 +325,112 @@ BUILD_OUT=$($REPO/sidecar/reachy-voice/build-voice-launcher.sh "$BUILT") && prin
 SHA256=$(printf '%s\n' "$BUILD_OUT" | sed -n 's/^sha256=//p')
 codesign -dv "$BUILT"   # Identifier=dev.tps.reachy-voice.launcher, flags=0x10002(adhoc,runtime)
 sudo install -o root -g wheel -m 0755 "$BUILT" $LAUNCHER
-printf '%s\n' "$SHA256" | sudo tee $INSTALL/voice-launcher.sha256 >/dev/null
-sudo chown root:wheel $INSTALL/voice-launcher.sha256
-sudo chmod 0644 $INSTALL/voice-launcher.sha256
+printf 'mode=adhoc\nsha256=%s\n' "$SHA256" | sudo tee $INSTALL/voice-launcher.record >/dev/null
+sudo chown root:wheel $INSTALL/voice-launcher.record
+sudo chmod 0644 $INSTALL/voice-launcher.record
 ```
+
+**Developer ID signing.** With `--identity <SHA-1> --keychain <path>` the build
+signs with a Developer ID Application identity instead of ad hoc, with the
+hardened runtime, no timestamp and an explicit designated requirement:
+
+```
+identifier "dev.tps.reachy-voice.launcher" and anchor apple generic
+and certificate 1[field.1.2.840.113635.100.6.2.6]
+and certificate leaf[field.1.2.840.113635.100.6.1.13]
+and certificate leaf[subject.OU] = "<TEAM_ID>" and certificate leaf = H"<the certificate's SHA-1>"
+```
+
+`TEAM_ID` is pinned once, in `launch.py`; the build script reads it from
+there. It is empty until the certificate is imported, and while it is, the
+build, `--verify --identity` and `--check` under a Developer ID record refuse
+(`BUILD_TEAM_UNSET`, `LAUNCH_TEAM_UNSET`). Set it in its own change after the
+import below. Signing with the real Developer ID is a host step: CI exercises
+the gates with self-signed and locally issued certificates only.
+
+The import, once, by the operator on the signing host:
+
+1. Create a dedicated keychain file, owned by the operator, mode 0600, and
+   exclude it from backups. `security create-keychain` prompts for its
+   password at the terminal; never put the password in an argument, the
+   environment, a file or the repo.
+
+   ```sh
+   KEYCHAIN=$HOME/Library/Keychains/voice-launcher-signing.keychain-db
+   security create-keychain "$KEYCHAIN"
+   test -f "$KEYCHAIN" && chmod 0600 "$KEYCHAIN" && tmutil addexclusion "$KEYCHAIN"
+   ```
+
+2. Check that the certificate's public key is the CSR key's: compare the
+   digests, and print nothing else from the key.
+
+   ```sh
+   openssl x509 -inform DER -in <the .cer> -noout -pubkey | openssl pkey -pubin -outform DER | shasum -a 256
+   openssl pkey -in <the key file> -pubout -outform DER | shasum -a 256   # the same digest
+   ```
+
+3. Import the key, non-extractable and with `/usr/bin/codesign` in its access
+   list, then the certificate, and let codesign use the key without a dialog
+   (this prompts for the keychain password at the terminal). `find-identity`
+   must list exactly one valid identity. A chain macOS cannot complete lists
+   none: then install Apple's Developer ID G2 intermediate certificate in a
+   keychain on the user's search list (`security list-keychains`): codesign
+   builds the chain it embeds from that list, and searches the `--keychain`
+   file for it only when that file is on the list too (`man codesign`).
+
+   ```sh
+   test -f "$KEYCHAIN" && security import <the key file> -k "$KEYCHAIN" -x -T /usr/bin/codesign
+   test -f "$KEYCHAIN" && security import <the .cer> -k "$KEYCHAIN"
+   test -f "$KEYCHAIN" && security set-key-partition-list -S apple-tool:,apple: -s "$KEYCHAIN"
+   test -f "$KEYCHAIN" && security find-identity -v -p codesigning "$KEYCHAIN"
+   ```
+
+4. Delete the plaintext key file with `rm` (not to the Trash), then verify
+   that no copy of the key remains on disk, the Trash included, so that the
+   key exists only as the non-exportable item in that keychain.
+
+Each build, in place of the ad-hoc one above: unlock the keychain at the
+terminal (it prompts), then build. Once
+the script uses the keychain, it sets it to lock after 300 s idle and on sleep,
+and, when it exits, attempts to lock it (if that lock attempt fails, it prints
+`BUILD_KEYCHAIN_NOT_LOCKED`: lock it by hand; if the keychain file is gone by
+then, it attempts no lock and prints nothing). While it runs it also puts the keychain first on the user's
+keychain search list, unless it is on it already, and attempts to restore the
+saved list when it exits: codesign found no identity in a keychain off that list, `--keychain`
+or not (if that restore fails, it prints
+`BUILD_SEARCH_LIST_NOT_RESTORED`: if `security list-keychains -d user` still
+lists the dedicated keychain, set the list again without it,
+`security list-keychains -d user -s <the other paths it prints>`). Record the mode, sha256, leaf and NotAfter it printed, and
+put the certificate's NotAfter in the calendar (step 7):
+
+```sh
+test -f "$KEYCHAIN" && security unlock-keychain "$KEYCHAIN"
+BUILT=$(mktemp -d)/voice-launcher
+BUILD_OUT=$($REPO/sidecar/reachy-voice/build-voice-launcher.sh \
+  --identity <the certificate's SHA-1> --keychain "$KEYCHAIN" "$BUILT") && printf '%s\n' "$BUILD_OUT"
+sudo install -o root -g wheel -m 0755 "$BUILT" $LAUNCHER
+{ printf 'mode=developer-id\n'; printf '%s\n' "$BUILD_OUT" | sed -n -E '/^(sha256|leaf|notafter)=/p'; } |
+  sudo tee $INSTALL/voice-launcher.record >/dev/null
+sudo chown root:wheel $INSTALL/voice-launcher.record
+sudo chmod 0644 $INSTALL/voice-launcher.record
+```
+
+Each refusal exits 1 with its fixed code and writes no launcher:
+
+| Code | Refused |
+| --- | --- |
+| `BUILD_IDENTITY_FORMAT` | an `--identity` that is not 40 hex digits |
+| `BUILD_IDENTITY_KEYCHAIN_PAIR` | `--identity` without `--keychain`, or the reverse |
+| `BUILD_KEYCHAIN_NOT_ABSOLUTE`, `BUILD_KEYCHAIN_MISSING` | a relative keychain path; no keychain file at the path (checked before every `security` or `codesign` call that names it) |
+| `BUILD_TEAM_UNSET` | no Team ID pinned in `launch.py` |
+| `BUILD_KEYCHAIN_SETTINGS` | a keychain whose lock settings cannot be set |
+| `BUILD_SEARCH_LIST` | a user keychain search list that cannot be read, holds a line that is not a quoted path, or cannot be set |
+| `BUILD_IDENTITY_NOT_UNIQUE` | a keychain whose code-signing identities are not exactly the one named |
+| `BUILD_NOT_DEVELOPER_ID` | an identity whose certificate the keychain does not hold, is not named Developer ID Application, names an issuer other than Developer ID Certification Authority (G2), or lacks the codeSigning extended key usage; with `--verify --identity`, a launcher whose flags are not exactly `runtime` (an ad-hoc one included) or whose first authority is not a Developer ID Application certificate |
+| `BUILD_TEAM_MISMATCH` | a certificate whose subject OU, or a launcher whose authority or `TeamIdentifier`, names another Team ID |
+| `BUILD_CERTIFICATE_NOT_CURRENT` | a certificate outside its validity period |
+| `BUILD_IDENTITY_INVALID` | an identity `find-identity -v` does not list as valid (for example an incomplete chain: install the G2 intermediate, import step 3) |
+| `BUILD_REQUIREMENT_MISMATCH` | a signed launcher that does not satisfy the requirement above (`codesign -v -R`) |
 
 A host that ran V1's LaunchDaemon: boot it out and remove its plist first
 (`--check` refuses while a plist for the label sits in `/Library/LaunchDaemons`
@@ -343,7 +464,7 @@ that session's domain, then runs `--check` again; it must be green:
 ```sh
 sudo launchctl bootstrap gui/$SIDECAR_UID $PLIST
 sudo /usr/bin/env -i DEVELOPER_DIR=/Library/Developer/CommandLineTools \
-  /usr/bin/python3 -I $INSTALL/launch.py --check   # green: {"interpreter": ..., "domain": "gui/<uid>"}
+  /usr/bin/python3 -I $INSTALL/launch.py --check   # green: {"interpreter": ..., "domain": "gui/<uid>", "launcher": ...}
 ```
 
 A root helper may automate the bootstrap only after the host measures that the
@@ -366,7 +487,11 @@ executed or times out.
 | `LAUNCH_NOT_LAUNCHER_LED` | a job whose executable is not the launcher's pinned path (a `Program` key, or another `ProgramArguments[0]`) |
 | `LAUNCH_LAUNCHER_PATH` | no regular file at the pinned path, or a path that resolves elsewhere (a link) |
 | `LAUNCH_LAUNCHER_MODE` | a launcher not owned by root or not mode exactly 0755 (a 0644 file the sidecar account cannot execute, a group- or other-writable one) |
-| `LAUNCH_LAUNCHER_RECORD`, `LAUNCH_LAUNCHER_HASH` | a record that is not one sha256, or a launcher whose sha256 differs from it |
+| `LAUNCH_LAUNCHER_RECORD`, `LAUNCH_LAUNCHER_HASH` | a record that is not `mode=adhoc` and a sha256, or `mode=developer-id`, a sha256, a leaf SHA-1 and a NotAfter that is a UTC time; a launcher whose sha256 differs from it |
+| `LAUNCH_TEAM_UNSET` | a Developer ID record while `launch.py` pins no Team ID |
+| `LAUNCH_LAUNCHER_CERT_EXPIRED` | a Developer ID record whose `notafter` is now or past |
+| `LAUNCH_LAUNCHER_REQUIREMENT` | under a Developer ID record, a launcher that does not satisfy the requirement built from the identifier, `TEAM_ID` and the recorded leaf (`codesign -v -R`), an ad-hoc one included; under an ad-hoc record, a launcher `codesign` does not read as ad hoc |
+| `LAUNCH_PLAYER_ARGUMENT` | a plist, or a loaded job, whose arguments pass `--player` or a `PLAYER=` profile parameter (an earlier release's job: render the plist again, boot the job out and bootstrap it) |
 | `LAUNCH_PLIST_DIFFERS` | a plist that differs from `launch.py`'s derivation after resolving the interpreter path |
 | `LAUNCH_NOT_LOADED`, `LAUNCH_LOADED_TWICE`, `LAUNCH_NOT_SIDECAR_GUI_DOMAIN` | the label loaded in zero domains, in two, or in one that is not `gui/<sidecar uid>` (`system`, `user/<uid>`, another account's GUI domain) |
 | `LAUNCH_LOADED_FROM_OTHER_PLIST`, `LAUNCH_DOMAIN_UNREADABLE` | a GUI job loaded from another plist; a domain whose `launchctl print` exits nonzero with any status but 112 or 113 (from any domain) or 125 (from a `gui/` domain only; `system` and `user/` domains never accept it) |
@@ -397,11 +522,17 @@ statement that no capture device is read in V1, and the sidecar then reports
 and bob refuses every `say`. V2 replaces this with the HID mute reader; a
 software-only mute does not qualify.
 
-The sidecar fails closed on its speech files: it refuses to start while a stale
-one cannot be removed. After a playback cleanup failure, dirty state refuses
-later speech until a clean restart. It attempts an immediate `ok: false` health
-update on a live connection; a broken socket makes it fail. Its log names a
-digest of each playback id, never the id itself.
+The sidecar plays speech from memory: it reads Piper's PCM into memory and plays
+it with sounddevice on the session's default output device; it writes no speech
+file and runs no player (the profile denies `/usr/bin/afplay`). It refuses to
+start when `voice.onnx.json` names no `audio.sample_rate` it can play, when
+sounddevice, its cffi binding (`_sounddevice`, `_cffi_backend`, and `cffi` or
+`_sounddevice_data` when loaded) or the PortAudio library it loaded resolves,
+by real path, outside `$PIPER_DIR/lib`, when that library's real path is not
+where its wheel bundles it (startup compares the path; install and the release
+check compare its bytes with `portaudio.sha256`), when no output stream opens at that rate, or while a speech
+file an earlier version left cannot be removed. Its log names a digest of each
+playback id, never the id itself.
 
 The log is content-free (including event names, playback-id digests, error classes — never the
 spoken text). Core dumps are disabled in the process.
@@ -441,21 +572,46 @@ shell, `sandbox-exec` or an interpreter. The intended grant holder is
 `__TEXT,__info_plist`, the hardened runtime and the audio-input entitlement. It
 spawns the sidecar as its child and stays alive so that macOS can hold it
 responsible for the sidecar's request and name it in the request. **That
-attribution is unverified:** the grant probe (the next slice-1a change)
-measures it on the host, and nothing here relies on it until then.
+attribution is unverified**, and nothing here relies on it.
 
-**Ad-hoc signing.** The launcher is signed ad hoc (`codesign -s - -o runtime`);
-a Developer ID signature would change the signing step, and with it the
-launcher record, the grant procedure, its verification and the tests. **An ad-hoc grant
-is pinned to the code hash** (the `cdhash` the build prints), so a rebuild that
-changes it needs a new record (`--check` refuses `LAUNCH_LAUNCHER_HASH` until
-the record matches), a per-user TCC reset in the sidecar account and fresh
-consent at that account's screen. As operator policy, do all three after every
-rebuild, whether or not the hash changed.
+**Ad-hoc signing.** Without `--identity`, the launcher is signed ad hoc
+(`codesign -s - -o runtime`). **An ad-hoc grant is pinned to the code hash**
+(the `cdhash` the build prints), so a rebuild that changes it needs a new
+record (`--check` refuses `LAUNCH_LAUNCHER_HASH` until the record matches), a
+per-user TCC reset in the sidecar account and fresh consent at that account's
+screen. As operator policy for an ad-hoc launcher, do all three after every
+rebuild, whether or not the hash changed. The build that adds `--grant-probe`
+(below) changes the launcher's source, so its cdhash and sha256 differ from
+the earlier build's.
 
-**One grant, in the sidecar account.** Before the first request, and after
-every rebuild, reset that account's Microphone decisions (this clears every
-Microphone decision of that account, not only the launcher's):
+**Developer ID signing (step 5).** The launcher is signed with a designated
+requirement naming the identifier, the Team ID and the one leaf certificate;
+another Developer ID certificate under the same team does not satisfy it.
+That TCC keys the grant to this requirement, so that it survives a rebuild
+signed with the same certificate, is a host measurement not yet observed.
+After such a rebuild, record the new build's sha256 and update the record when
+it differs; until the measurement is made, a probe that reads 0 after a
+rebuild means reset and re-consent. Reset and re-consent once at the switch from ad hoc to
+Developer ID, and again whenever the Team ID, the identifier, the leaf
+certificate (a renewal included) or the requirement changes. A probe whose
+output reads `nonzero_frames=1` (below) shows that the probed binary captured
+nonzero audio (the probe exits 0 for `nonzero_frames=0` too); which identity
+TCC granted is read from the dialog and from System Settings, a host
+measurement. `--check` refuses a Developer ID launcher at and after the
+record's `notafter` (`LAUNCH_LAUNCHER_CERT_EXPIRED`); codesign does not enforce
+the certificate's expiry for this signature. Calendar the certificate's
+NotAfter (the record's `notafter`), and before it re-sign, update the record
+and re-consent.
+Notarizing or shipping the launcher would make a secure timestamp mandatory.
+
+**Consent** happens only after `--check` passes both pins,
+`LAUNCH_LAUNCHER_HASH` and `LAUNCH_LAUNCHER_REQUIREMENT`, on the build being
+granted.
+
+**One grant, in the sidecar account.** Before the first request, and whenever
+the policy above calls for a reset, reset that account's Microphone decisions
+(this clears every Microphone decision of that account, not only the
+launcher's):
 
 ```sh
 sudo launchctl asuser $SIDECAR_UID sudo -u $SIDECAR_USER /usr/bin/tccutil reset Microphone
@@ -475,20 +631,113 @@ appears and that it names the launcher (not `sandbox-exec` or Python) before
 anyone clicks **Allow**; if it names anything else, deny it and stop. A missed or denied dialog is
 fixed there in **System Settings > Privacy & Security > Microphone** (switch
 `voice-launcher` on); that list has no "+" button, and an MDM profile cannot
-grant Microphone. In this release the sidecar opens no input (capture is off),
-so no request fires and no dialog appears: the grant is made at the first
-capture request.
+grant Microphone. In this release the sidecar opens no input (capture is off):
+the one request is the grant probe's.
+
+**The grant probe.** `voice-launcher --grant-probe` makes one microphone
+request from the installed launcher itself. Run it as `$SIDECAR_USER`, at a
+terminal in that account's console session, after installing the build (step 5)
+and the reset above:
+
+```sh
+/usr/local/libexec/bob/voice-launcher --grant-probe
+```
+
+The probe reads `XPC_SERVICE_NAME` set to anything other than `0` (the value
+macOS gives a process not started as a service, which interactive shells carry)
+as a launchd context. Run it as it is: never unset or change the variable to
+get past the check. Before
+any audio call it refuses, with a fixed code on stderr and the exit status shown:
+root (`VOICE_LAUNCHER_ROOT_REFUSED`, 64); a uid that is not `$SIDECAR_USER`'s,
+or no such account (`VOICE_LAUNCHER_PROBE_NOT_SIDECAR`, 65); `XPC_SERVICE_NAME`
+set to anything other than `0`, or parent pid 1 (`VOICE_LAUNCHER_PROBE_LAUNCHD`, 66); stdin or stdout not
+a terminal (`VOICE_LAUNCHER_PROBE_NO_TTY`, 67); `/dev/console` not owned by
+`$SIDECAR_USER` (`VOICE_LAUNCHER_PROBE_CONSOLE`, 68); no signing identifier,
+cdhash or designated requirement (`VOICE_LAUNCHER_PROBE_NO_IDENTITY`, 69). It then opens the default
+input for 1 s (`VOICE_LAUNCHER_PROBE_CAPTURE_FAILED`, 70, when it cannot; a
+watchdog ends it with exit status 72 and no message if the capture has
+not returned 2 s after it began) and prints:
+
+```
+nonzero_frames=1
+identifier=dev.tps.reachy-voice.launcher
+cdhash=<the cdhash it ran as>
+teamid=<its Team ID, or none for an ad-hoc launcher>
+requirement=<its designated requirement>
+```
+
+`nonzero_frames=1`: a frame with a nonzero sample arrived; `0`: none did (for
+example, no grant honoured, or a silent or muted input). `identifier`,
+`cdhash`, `teamid` and `requirement` are the code identity the probe ran as;
+compare the cdhash with the build's (step 5), and for a Developer ID launcher
+`teamid` with the `TEAM_ID` pinned in `launch.py`, and the leaf hash in the
+requirement with the record's `leaf`.
+The probe does not print which identity TCC attributed the request to: read
+that from the dialog and from **System Settings > Privacy & Security >
+Microphone** in that account, and record it with the probe's output.
 
 **Still to measure on the host (OQ1 and attribution):** whether a LaunchDaemon
 instance of the same signed launcher, running as the sidecar account without a
 GUI session, is honoured by a grant made in that account's GUI session; and that
 the request made through the `sandbox-exec` child is attributed to the launcher.
-Both need a microphone request made under this launcher, which spawns only the
-sidecar, so they wait for the first capture request. Until OQ1 is measured and
-reviewed, the job stays in the GUI domain with the operator's bootstrap above.
+The grant probe refuses when `XPC_SERVICE_NAME` is set to anything other than
+`0` or its parent is pid 1, and makes its request from the launcher itself, so
+it is not the LaunchDaemon test (a separate host acceptance step) and measures
+neither. Those two signals are depth, not a boundary: a descendant of a launchd
+job that clears the variable and supplies a pseudo-terminal is not detected.
+The sidecar's Seatbelt exec deny is what keeps the sidecar from running it. **Decision rule, fixed before the
+measurement:** if a system-domain instance is not honoured by the GUI-session
+grant, the job stays in the GUI domain and whether the sidecar account keeps a
+persistent session is the host owner's call; no other architecture is adopted
+after the result. Until OQ1 is measured and reviewed, the job stays in the GUI
+domain with the operator's bootstrap above.
 
-Also measure, from the running job: that one `say` plays on the speakerphone
-(the session's default output device), not another output.
+**Playback, on the host.** CI's macOS job installs the pinned wheels and runs
+the real piper call on a small test voice and the sidecar's startup with the
+real sounddevice, unconfined, writing no audio. Only the host proves the
+installed voice, the speakerphone as the output device and the profile's audio
+output services with a real stream. First the piper
+call as the sidecar makes it (piper-tts 1.8.0's `PiperVoice.synthesize`, each
+chunk's `audio_int16_bytes`): it prints a nonzero, even byte count, and adds no
+entry to the work directory:
+
+```sh
+sudo ls -A $STATE/work > /tmp/voice-work-before
+printf 'Hello from the voice sidecar.' | sudo -u $SIDECAR_USER /usr/bin/env -i HOME=$STATE/work \
+  $PYTHON -I $PIPER_DIR/piper --model $PIPER_DIR/voice.onnx | wc -c
+sudo ls -A $STATE/work | diff /tmp/voice-work-before -   # prints nothing
+```
+
+Then one `say` from the running job, with bob's reachy capability stopped (the
+sidecar serves one connection at a time). Run this as bob's account; it prints
+the health line:
+
+```sh
+sudo -u $AGENT_USER $PYTHON -I -c '
+import json, socket, sys
+s = socket.socket(socket.AF_UNIX)
+s.connect(sys.argv[1])
+for command, args in (
+    ("configure", {"protocol": "reachy-voice/2", "profile": "voice", "wakeName": "jarvis", "generation": 1, "capture": False}),
+    ("say", {"text": "Hello from the voice sidecar.", "playbackId": "host-check"}),
+):
+    s.sendall((json.dumps({"command": command, "args": args}) + "\n").encode())
+s.shutdown(socket.SHUT_WR)
+print(s.recv(65536).decode().strip())
+' $STATE/run/voice.sock
+```
+
+It must be heard on the speakerphone (the session's default output device),
+not another output. While it plays, `sudo ls -A $STATE/work | diff
+/tmp/voice-work-before -` prints nothing (no new entry); afterwards `sudo grep -c say.spoken $STATE/log/sidecar.log` counts it.
+
+**Decommission.** When the launcher is retired, remove its grant in the sidecar
+account (a grant keyed to the requirement or the identifier, not to a
+cdhash, would outlive the binary it was made for):
+
+```sh
+sudo launchctl asuser $SIDECAR_UID sudo -u $SIDECAR_USER /usr/bin/tccutil reset Microphone dev.tps.reachy-voice.launcher
+```
 
 ## 8. The release-host check (manual prerequisite)
 
@@ -496,7 +745,8 @@ Scratch cleanup runs as bob (`rmSync(base, { recursive: true, force: true })`),
 without sudo. P4 grants bob inherited cleanup ACLs on its scratch directory;
 bob's OS permissions still apply outside scratch.
 
-No CI workflow runs this (CI is Linux; the seatbelt proofs are macOS-only). Run
+No CI workflow runs this (the hosted macOS job runs the launcher's tests, not
+this check, which needs bob's account session on this host). Run
 it on this host, from the reviewed checkout, before the sidecar ships, in bob's
 account session ($AGENT_USER logged in, with its own HOME; never as root and
 never from the admin shell). **Stop bob's reachy capability first**: [P9] speaks
@@ -542,9 +792,13 @@ directory) and must EXIST, as must bob's admin-password path (a missing one
 fails the proof), and those plus whichever provider stores exist
 are each a regular file, 0600, owned by the agent, and refused to the sidecar user — this
 process only `stat`s them, and the sidecar user's attempt only opens; [P7] the
-installed files at the pinned install root match the checkout, the GUI-domain
+installed files at the pinned install root match the checkout, the installed
+Piper entry equals `piper-entry.py`, the installed wheels (piper-tts,
+sounddevice and their dependencies) are the pinned set with files matching
+their RECORD hashes, the PortAudio library sounddevice bundles matches
+`portaudio.sha256`, the GUI-domain
 plist matches `launch.py`'s derivation, led by the launcher at its pinned path
-with the sha256 its record holds, and no plist for the label sits in
+with the sha256 and the signing its record holds, and no plist for the label sits in
 `/Library/LaunchDaemons` or `/Library/LaunchAgents` (where launchd loaded the
 label is step 5's `--check`, run as root before this check; it must be green); [P8] the
 DEPLOYED socket at `/usr/local/var/bob/reachy-voice/run/voice.sock` is 0660

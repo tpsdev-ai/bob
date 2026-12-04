@@ -5,8 +5,7 @@
 ;; Parameters (sandbox-exec -D NAME=value; pass real paths):
 ;;   PYTHON_PREFIX  the interpreter's install root (read, map, exec)
 ;;   SIDECAR_DIR    the directory holding sidecar.py (read)
-;;   TTS_DIR        Piper's install: binary, libraries, voice model (read, map, exec)
-;;   PLAYER         the audio player binary, e.g. /usr/bin/afplay (exec)
+;;   TTS_DIR        Piper's install: entry, libraries, voice model (read, map, exec)
 ;;   WORK_DIR       the sidecar's private 0700 work directory (read, write)
 ;;   SOCKET         the one UNIX socket the sidecar listens on
 ;;
@@ -21,13 +20,16 @@
 ;; network, no mach service and no write).
 (import "dyld-support.sb")
 
-;; Processes: fork, and exec only executables under these two install roots
-;; and the one player binary.
+;; Processes: fork, and exec only executables under these two install roots.
 (allow process-fork)
 (allow process-exec
        (subpath (param "PYTHON_PREFIX"))
-       (subpath (param "TTS_DIR"))
-       (literal (param "PLAYER")))
+       (subpath (param "TTS_DIR")))
+;; Never the voice-launcher, the microphone grant holder (bob#356 V2b), and
+;; never afplay: speech plays from memory, in this process. These rules follow
+;; every process-exec allow: a later rule overrides an earlier one.
+(deny process-exec (literal "/usr/local/libexec/bob/voice-launcher"))
+(deny process-exec (literal "/usr/bin/afplay"))
 (allow signal (target same-sandbox))
 
 ;; Reads: the system libraries and frameworks, the interpreter, the sidecar,
@@ -55,7 +57,7 @@
        (subpath (param "TTS_DIR")))
 (allow sysctl-read)
 
-;; Writes: the work directory (ephemeral 0600 speech artifacts) and /dev/null.
+;; Writes: the work directory (Piper's working directory) and /dev/null.
 (allow file-read* file-write* (subpath (param "WORK_DIR")))
 (allow file-write-data (literal "/dev/null"))
 
@@ -65,9 +67,10 @@
 (allow file-read* file-write-create file-write-unlink file-write-mode
        (literal (param "SOCKET")))
 
-;; Audio OUTPUT for the player: the HAL and the component registrar only (no
-;; analytics, no preferences daemon, no network-capable service). Nothing here
-;; opens an input device; capture is out of V1 entirely.
+;; Audio OUTPUT for the sidecar's own PortAudio stream: the HAL and the
+;; component registrar only (no analytics, no preferences daemon, no
+;; network-capable service). Nothing here opens an input device; capture is
+;; out of V1 entirely.
 (allow mach-lookup
        (global-name "com.apple.audio.audiohald")
        (global-name "com.apple.audio.coreaudiod")

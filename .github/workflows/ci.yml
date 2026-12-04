@@ -109,7 +109,9 @@ jobs:
   # bob#356 V2b 1a: the voice-launcher on a hosted macOS runner (every other
   # job here is Linux, where the launcher cannot be built). It builds the
   # launcher with the repo's script and reads the signed binary back, runs it
-  # under real root (refused, exit 64), and bootstraps temporary jobs led by
+  # under real root (refused, exit 64), runs its --grant-probe as the runner
+  # account (refused, exit 65), runs the Developer ID signing gates on
+  # throwaway keychains under $RUNNER_TEMP (BOB_SIGNING_PROOFS), and bootstraps temporary jobs led by
   # it into the runner account's GUI domain to run launch.py's domain and
   # live-job checks on real launchctl output; with no GUI session that step
   # FAILS (NO_GUI_SESSION) rather than skipping. It never requests the
@@ -150,16 +152,61 @@ jobs:
             echo "::error::NO_GUI_SESSION: gui/$(id -u) does not exist on this runner; the GUI-domain bootstrap proof cannot run"
             exit 1
           fi
-      - name: Launcher, root-refusal and launchd proofs (no skips)
+      # The real-package lane (bob#356): the pinned wheel set, installed with
+      # RUNBOOK step 3's pip flags (hashes required) by a venv's pip, and a real
+      # Piper voice, laid out as a Piper directory. pip's download cache and the
+      # voice are cached; --require-hashes and shasum check them after every
+      # restore. The voice is one of the smallest in Piper's voice repository
+      # (x_low, 16 kHz), pinned by revision and sha256: the RUNBOOK leaves the
+      # production voice to the operator, so there is no pinned one to fetch.
+      - name: Real-package lane cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/bob-piper-lane
+          key: piper-lane-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('sidecar/reachy-voice/piper-requirements.txt') }}-e88cf290
+      - name: Real-package lane (pinned wheels and a real voice)
+        env:
+          LANE: ${{ runner.temp }}/piper-lane
+          VOICE_REVISION: 9642c3d66c983be64ac78d7c95eaa30aee17f638
+          VOICE_PATH: de/de_DE/eva_k/x_low/de_DE-eva_k-x_low
+          VOICE_ONNX_SHA256: e88cf290fbfb768bf111330d2e8a46e376b0d85e3423a28bfebbc863a260dad8
+          VOICE_CONFIG_SHA256: ef14b3dcb279ab4b18422a7a132877bee7a148821bd91152fb7ae9c4b3d79625
+        run: |
+          set -eu
+          cache="$HOME/.cache/bob-piper-lane"
+          mkdir -p "$cache/pip" "$cache/voice" "$LANE"
+          /usr/bin/python3 -I -m venv "$RUNNER_TEMP/piper-venv"
+          PIP_CACHE_DIR="$cache/pip" "$RUNNER_TEMP/piper-venv/bin/python" -I -m pip install \
+            --disable-pip-version-check --no-deps --only-binary=:all: --require-hashes \
+            --no-compile --target "$LANE/lib" -r sidecar/reachy-voice/piper-requirements.txt
+          for ext in onnx onnx.json; do
+            if [ ! -f "$cache/voice/voice.$ext" ]; then
+              curl -fsSL --retry 3 -o "$cache/voice/voice.$ext" \
+                "https://huggingface.co/rhasspy/piper-voices/resolve/$VOICE_REVISION/$VOICE_PATH.$ext"
+            fi
+          done
+          printf '%s  %s\n%s  %s\n' "$VOICE_ONNX_SHA256" "$cache/voice/voice.onnx" \
+            "$VOICE_CONFIG_SHA256" "$cache/voice/voice.onnx.json" | shasum -a 256 -c
+          cp "$cache/voice/voice.onnx" "$cache/voice/voice.onnx.json" "$LANE/"
+          cp sidecar/reachy-voice/piper-entry.py "$LANE/piper"
+          echo "voice: $VOICE_PATH at $VOICE_REVISION"
+      - name: Launcher, root-refusal, launchd and real-package proofs (no skips)
         env:
           BOB_ROOT_PROOFS: "1"
           BOB_LAUNCHD_PROOFS: "1"
+          BOB_GRANT_PROBE_PROOFS: "1"
+          BOB_SIGNING_PROOFS: "1"
+          BOB_REACHY_PIPER_LANE: ${{ runner.temp }}/piper-lane
         run: |
           set -eu
           report="$RUNNER_TEMP/launcher-proofs.xml"
           bun test test/capabilities/reachy/voice-launcher.test.ts \
             test/capabilities/reachy/voice-launcher-host.test.ts \
+            test/capabilities/reachy/voice-launcher-grant-probe.test.ts \
+            test/capabilities/reachy/voice-launcher-signing.test.ts \
             test/capabilities/reachy/launch-job.test.ts \
+            test/capabilities/reachy/voice-ram-playback-356.test.ts \
+            test/capabilities/reachy/voice-real-packages-356.test.ts \
             --reporter=junit --reporter-outfile="$report"
           scripts/junit-no-skips.sh "$report"
 

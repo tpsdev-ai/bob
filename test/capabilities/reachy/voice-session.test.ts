@@ -3,7 +3,7 @@
 // `reachy`), bob's real config resolution, resource loader and session factory,
 // the REAL reachy extension (the built package), the REAL voice sidecar on a
 // UNIX socket, and bob's real Flair client. What is NOT production: a scripted
-// model that calls `reachy_say`; stand-in Piper and player programs; an HTTP
+// model that calls `reachy_say`; stand-in Piper and sounddevice; an HTTP
 // Flair double (flair-double.ts) that verifies the request signature and
 // enforces Flair's Memory owner guard; and the session factory's tool policy —
 // no shipped role allows a reachy tool yet, so the factory is handed the reachy
@@ -19,7 +19,7 @@
 //     link, and the replacement extension handshakes on the freed sidecar.
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
-import { createHash, generateKeyPairSync, type KeyObject, randomBytes } from "node:crypto";
+import { generateKeyPairSync, type KeyObject } from "node:crypto";
 import {
   chmodSync,
   existsSync,
@@ -44,10 +44,10 @@ import { runAgent, runLaunch } from "../../../src/shell/run.js";
 import { createBobRuntimeFactory } from "../../../src/shell/session.js";
 import { type FlairDouble, startFlairDouble } from "./flair-double.js";
 import { must } from "./handshake.js";
+import { installVoiceFakes } from "./voice-output-fakes.js";
 
 const REPO = join(import.meta.dirname, "..", "..", "..");
 const SIDECAR = join(REPO, "sidecar", "reachy-voice", "sidecar.py");
-const FIXTURES = join(REPO, "test", "fixtures", "reachy-voice");
 const BUILT = join(REPO, "dist", "capabilities", "reachy", "index.js");
 const SIDECAR_VERSION = /^SIDECAR_VERSION = "([^"]+)"$/m.exec(readFileSync(SIDECAR, "utf8"))?.[1];
 const STUB_PROVIDER = "bob-stub";
@@ -84,7 +84,7 @@ afterAll(() => {
   rmSync(root, { recursive: true, force: true });
 });
 
-/** The REAL voice sidecar (stand-in Piper and player) on its own socket: it
+/** The REAL voice sidecar (stand-in Piper and sounddevice) on its own socket: it
  *  serves ONE connection at a time, and a finished in-process session keeps
  *  its link until its process exits, so each test gets its own. */
 async function startSidecar(tag: string): Promise<string> {
@@ -92,15 +92,7 @@ async function startSidecar(tag: string): Promise<string> {
   const py = python();
   const tts = join(root, `tts-${tag}`);
   mkdirSync(tts);
-  writeFileSync(join(tts, "piper"), readFileSync(join(FIXTURES, "fake-piper.py")));
-  chmodSync(join(tts, "piper"), 0o644);
-  writeFileSync(
-    join(tts, "player"),
-    `#!${py} -I\n${readFileSync(join(FIXTURES, "fake-player.py"), "utf8")}`,
-  );
-  chmodSync(join(tts, "player"), 0o755);
-  const model = randomBytes(64);
-  writeFileSync(join(tts, "model.onnx"), model);
+  const { sha } = installVoiceFakes(tts);
   const sock = join(root, `${tag}.sock`);
   sidecar?.kill();
   sidecar = spawn(
@@ -117,9 +109,7 @@ async function startSidecar(tag: string): Promise<string> {
       "--piper-model",
       join(tts, "model.onnx"),
       "--piper-model-sha256",
-      createHash("sha256").update(model).digest("hex"),
-      "--player",
-      join(tts, "player"),
+      sha,
       "--device-mute",
       "absent",
     ],
