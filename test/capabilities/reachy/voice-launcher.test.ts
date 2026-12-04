@@ -442,6 +442,17 @@ describe.skipIf(!DARWIN)("bob#356 V2b 1a — the launcher's two argv shapes", ()
     expect(validate(501, derivedChain())).toBe("ACCEPTED");
   });
 
+  it("refuses the earlier release's chain, which passed the player as a PLAYER= parameter and a --player pair", () => {
+    const chain = derivedChain();
+    expect(chain.filter((arg) => /player|afplay/i.test(arg))).toEqual([]);
+    const earlier = [...chain];
+    const tts = earlier.findIndex((arg) => arg.startsWith("TTS_DIR="));
+    expect(tts).toBeGreaterThan(-1);
+    earlier.splice(tts + 1, 0, "-D", "PLAYER=/usr/bin/afplay");
+    earlier.splice(earlier.indexOf("--device-mute"), 0, "--player", "/usr/bin/afplay");
+    expect(validate(501, earlier)).toBe("VOICE_LAUNCHER_ARGV_REFUSED");
+  });
+
   it("checks the Python version and model hash for form only, accepting values launch.py does not derive here", () => {
     const chain = derivedChain();
     const versions =

@@ -933,8 +933,6 @@ describe.skipIf(!DARWIN)("bob#356 V2b 1a — the profile's launcher deny under s
           "-D",
           `TTS_DIR=${root}`,
           "-D",
-          "PLAYER=/usr/bin/afplay",
-          "-D",
           `WORK_DIR=${root}`,
           "-D",
           `SOCKET=${join(root, "voice.sock")}`,

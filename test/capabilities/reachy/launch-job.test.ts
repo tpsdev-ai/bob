@@ -78,6 +78,11 @@ elif mutation == "alias":
     if os.path.lexists(alias): os.unlink(alias)
     os.symlink(args[args.index("-I") - 1], alias)
     args[args.index("-I") - 1] = alias
+elif mutation == "player":
+    at = args.index("-I") - 1
+    args[at:at] = ["-D", "PLAYER=/usr/bin/afplay"]
+    at = args.index("--device-mute")
+    args[at:at] = ["--player", "/usr/bin/afplay"]
 elif isinstance(mutation, int):
     args[mutation] = "/different"
 path = sys.argv[2] + "/job.plist"
@@ -178,6 +183,16 @@ describe.skipIf(!DARWIN)("macOS fixture plist comparison", () => {
     // starting it is a host step, not proven here.
     expect(job.RunAtLoad).toBe(true);
     expect(job.KeepAlive).toBe(true);
+    // bob#356 V2b: speech plays from memory; the derivation names no player.
+    expect((job.ProgramArguments as string[]).filter((arg) => /player|afplay/i.test(arg))).toEqual(
+      [],
+    );
+  });
+
+  it("refuses the derived plist with the earlier release's --player pair and PLAYER parameter (LAUNCH_PLAYER_ARGUMENT)", () => {
+    const result = check("player");
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("LAUNCH_PLAYER_ARGUMENT");
   });
 
   it("compares the fixture plist interpreter when proof.py reports the expected interpreter", () => {
@@ -223,7 +238,9 @@ describe.skipIf(!DARWIN)("macOS fixture plist comparison", () => {
         index === 0 ? "LAUNCH_NOT_LAUNCHER_LED" : "LAUNCH_PLIST_DIFFERS",
       );
     }
-  });
+    // One python3 run per argument (about 15): past bun's 5 s default on a
+    // hosted macOS runner once.
+  }, 30_000);
 });
 
 // ─── bob#356 V2b 1a: the re-pinned check's refusals ─────────────────────────
@@ -304,6 +321,15 @@ elif case in ("daemon-plist", "agent-plist"):
         plistlib.dump(derived, out)
 elif case == "chain":
     deployed["ProgramArguments"][3] = "/different/reachy-voice.sb"
+elif case == "player-drift":
+    derived["ProgramArguments"] += ["--player", "/usr/bin/afplay"]
+    deployed["ProgramArguments"] += ["--player", "/usr/bin/afplay"]
+elif case == "player-equals-drift":
+    derived["ProgramArguments"] += ["--player=/usr/bin/afplay"]
+    deployed["ProgramArguments"] += ["--player=/usr/bin/afplay"]
+elif case == "player-parameter-drift":
+    for job in (derived, deployed):
+        job["ProgramArguments"][4:4] = ["-D", "PLAYER=/usr/bin/afplay"]
 launch.launch_spec = lambda: copy.deepcopy(derived)
 path = root + "/job.plist"
 with open(path, "wb") as out:
@@ -463,6 +489,21 @@ print(json.dumps([launch.LABEL, launch.PLIST, launch.LAUNCHER, launch.LAUNCHER_R
 
   it("a chain that differs from the derivation", () => {
     expect(gate("chain")).toEqual({ code: "LAUNCH_PLIST_DIFFERS" });
+  });
+
+  it.each(["player-drift", "player-equals-drift", "player-parameter-drift"])(
+    "a plist that passes --player or a PLAYER= parameter, even one equal to the derivation (%s)",
+    (name) => {
+      expect(gate(name)).toEqual({ code: "LAUNCH_PLAYER_ARGUMENT" });
+    },
+  );
+
+  it("pins LAUNCH_PLAYER_ARGUMENT in the RUNBOOK's code table", () => {
+    const runbook = readFileSync(
+      join(import.meta.dirname, "../../../sidecar/reachy-voice/RUNBOOK.md"),
+      "utf8",
+    );
+    expect(runbook).toMatch(/^\| `LAUNCH_PLAYER_ARGUMENT` \| /m);
   });
 });
 
@@ -1110,6 +1151,21 @@ describe("bob#356 V2b 1a — the job launchd holds runs the derived command", ()
     expect(domains(loaded(derived), LISTING, derived).domain).toBe("gui/401");
     expect(domains(loaded(aliased), LISTING, derived).code).toBe("LAUNCH_LIVE_JOB_DIFFERS");
   });
+
+  it.each([
+    ["the --player pair", ["--player", "/usr/bin/afplay"]],
+    ["--player=", ["--player=/usr/bin/afplay"]],
+    ["the PLAYER parameter", ["-D", "PLAYER=/usr/bin/afplay"]],
+    ["a joined -DPLAYER=", ["-DPLAYER=/usr/bin/afplay"]],
+  ])(
+    "refuses a live job that passes %s with LAUNCH_PLAYER_ARGUMENT, even when it equals the derivation",
+    (_, extra) => {
+      const derived = [...DERIVED, ...extra];
+      expect(domains(live(derived[0] as string, derived), LISTING, derived).code).toBe(
+        "LAUNCH_PLAYER_ARGUMENT",
+      );
+    },
+  );
 
   it("refuses a print with no program or arguments block", () => {
     const bare = `gui/401/${LABEL} = {\n\tpath = ${PLIST}\n\tstate = not running\n}\n`;

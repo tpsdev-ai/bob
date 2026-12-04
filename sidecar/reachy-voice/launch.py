@@ -201,7 +201,6 @@ def launch_spec():
         raise ValueError("launch derivation requires the isolated Command Line Tools interpreter")
     prefix = os.path.commonpath([python, real(sys.base_prefix)])
     install, piper, state = real(INSTALL), real(PIPER_DIR), real(STATE)
-    player = real("/usr/bin/afplay")
     work, socket = real(state + "/work"), real(state + "/run/voice.sock")
     model = real(piper + "/voice.onnx")
     model_sha = file_sha256(model)
@@ -210,7 +209,6 @@ def launch_spec():
         ("PYTHON_PREFIX", prefix),
         ("SIDECAR_DIR", install),
         ("TTS_DIR", piper),
-        ("PLAYER", player),
         ("WORK_DIR", work),
         ("SOCKET", socket),
     ]:
@@ -219,7 +217,7 @@ def launch_spec():
         python, "-I", real(install + "/sidecar.py"),
         "--socket", socket, "--work-dir", work,
         "--piper", real(piper + "/piper"), "--piper-model", model,
-        "--piper-model-sha256", model_sha, "--player", player,
+        "--piper-model-sha256", model_sha,
         "--device-mute", "absent", "--socket-mode", "0660",
     ])
     return {
@@ -229,6 +227,20 @@ def launch_spec():
         "RunAtLoad": True,
         "StandardErrorPath": real(state + "/log/sidecar.log"),
     }
+
+
+# The removed audio player (bob#356 V2b): its sidecar argument and profile parameter.
+PLAYER_ARGUMENT = re.compile(r"--player(=.*)?|(-D)?PLAYER=.*", re.DOTALL)
+
+
+def check_no_player(args, where):
+    """Refuse a command that still passes the removed player."""
+    if any(isinstance(arg, str) and PLAYER_ARGUMENT.fullmatch(arg) for arg in args):
+        raise LaunchCheckError(
+            "LAUNCH_PLAYER_ARGUMENT",
+            where + " passes --player or a PLAYER= parameter, which this sidecar no longer takes; "
+            "render the plist from this launch.py, boot the job out and bootstrap it again (RUNBOOK step 5)",
+        )
 
 
 def check_job(path):
@@ -251,6 +263,8 @@ def check_job(path):
                 "the deployed plist carries " + key + "; a GUI-domain job runs as its account and names none",
             )
     args = deployed.get("ProgramArguments")
+    if isinstance(args, list):
+        check_no_player(args, "the deployed plist")
     if "Program" in deployed or not isinstance(args, list) or not args or args[0] != LAUNCHER:
         raise LaunchCheckError(
             "LAUNCH_NOT_LAUNCHER_LED",
@@ -378,6 +392,7 @@ def check_live_job(domain, output, expected):
     derivation exactly: no path in them is resolved, since the launcher accepts
     only the exact interpreter string and refuses an alias of it."""
     program, args = live_job(output)
+    check_no_player([program] + (args or []), "the job launchd holds in " + domain)
     if program != expected[0] or args != expected:
         raise LaunchCheckError(
             "LAUNCH_LIVE_JOB_DIFFERS",

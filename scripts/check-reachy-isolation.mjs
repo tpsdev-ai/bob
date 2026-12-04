@@ -387,9 +387,56 @@ function statSafe(p) {
   }
 }
 
-// The reviewed Piper entry script and its pinned wheel set.
+// The reviewed Piper entry script, its pinned wheel set, and the sha256 of the
+// PortAudio library the pinned sounddevice wheel bundles.
 export const PIPER_ENTRY_SOURCE = join(ROOT, "sidecar/reachy-voice/piper-entry.py");
 export const PIPER_REQUIREMENTS = join(ROOT, "sidecar/reachy-voice/piper-requirements.txt");
+export const PORTAUDIO_RECORD = join(ROOT, "sidecar/reachy-voice/portaudio.sha256");
+
+/**
+ * The PortAudio pin, `<sha256>  <path relative to lib>` on one line (the
+ * `shasum -a 256` format RUNBOOK step 3 checks with `-c`): { sha256, path },
+ * or undefined when the record cannot be read or holds anything else.
+ */
+export function pinnedPortAudio(record = PORTAUDIO_RECORD) {
+  let text;
+  try {
+    text = readFileSync(record, "utf8");
+  } catch {
+    return undefined;
+  }
+  const m = /^([0-9a-f]{64}) {2}([^\s/][^\s]*)\n?$/.exec(text);
+  if (!m || m[2].split("/").includes("..")) return undefined;
+  return { sha256: m[1], path: m[2] };
+}
+
+/** The installed PortAudio library against its pin: problems, none when it matches. */
+function portAudioProblems(lib, record) {
+  const pin = pinnedPortAudio(record);
+  if (!pin) return [`the PortAudio pin cannot be read from ${record}`];
+  const library = join(lib, pin.path);
+  let realLib;
+  let realLibrary;
+  try {
+    realLib = realpathSync(lib);
+    realLibrary = realpathSync(library);
+  } catch {
+    return [`${library} cannot be read`];
+  }
+  if (!realLibrary.startsWith(realLib + sep)) {
+    return [`${library} resolves outside ${lib} (${realLibrary})`];
+  }
+  let bytes;
+  try {
+    bytes = readFileSync(realLibrary);
+  } catch {
+    return [`${library} cannot be read`];
+  }
+  if (createHash("sha256").update(bytes).digest("hex") !== pin.sha256) {
+    return [`${library} does not match the sha256 in ${record}`];
+  }
+  return [];
+}
 
 /** The pinned piper-tts version from the requirements file, or undefined. */
 export function pinnedPiperVersion(requirements = PIPER_REQUIREMENTS) {
@@ -591,12 +638,15 @@ function recordProblems(lib, distInfo) {
  * hashless row — a path listed there without a hash is accepted only for the
  * distribution's own RECORD or for that bytecode. A RECORD that resolves
  * outside `lib` or has no line for its own path is refused, as is a RECORD entry
- * inside `lib` whose real path resolves outside it. `owners` is a seam for tests.
+ * inside `lib` whose real path resolves outside it. The PortAudio library at
+ * the path portaudio.sha256 names under `lib` must resolve inside `lib` and
+ * match that sha256. `owners` is a seam for tests.
  */
 export function piperInstallProblems({
   piperDir = "/usr/local/libexec/bob/piper",
   entrySource = PIPER_ENTRY_SOURCE,
   requirements = PIPER_REQUIREMENTS,
+  portaudioRecord = PORTAUDIO_RECORD,
   owners = [0],
 } = {}) {
   // Resolve once: a relative piperDir would leave `lib` relative while every
@@ -694,6 +744,7 @@ export function piperInstallProblems({
       }
     }
     for (const { dir } of installedDists.values()) problems.push(...recordProblems(lib, dir));
+    problems.push(...portAudioProblems(lib, portaudioRecord));
   }
   return problems;
 }
