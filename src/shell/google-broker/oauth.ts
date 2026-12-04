@@ -171,8 +171,9 @@ export interface ExchangedTokens {
   readonly accessToken: Secret | undefined;
   readonly refreshToken: Secret | undefined;
   /**
-   * Tokens present in the response that fail the character check. Never used,
-   * logged, stored or echoed: held only so setup can attempt to revoke them.
+   * Nonempty token strings in the response that fail the character check.
+   * Never used for access, logged, stored or echoed: passed only to setup's
+   * rollback revocation.
    */
   readonly unusable: readonly Secret[];
   /** The response's `scope`, as Google sent it. */

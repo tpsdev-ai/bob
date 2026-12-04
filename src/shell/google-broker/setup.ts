@@ -24,7 +24,9 @@
 // credentials and tells the
 // operator to run bob google revoke. Otherwise, including when the policy on
 // disk is absent or not active, it attempts to delete any entry written and
-// revoke each minted token, and reports each step that fails.
+// revoke, for each consent, one token (its refresh token, else its access
+// token) and any malformed token Google returned, and reports each step that
+// fails.
 
 import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -642,8 +644,9 @@ async function steps(opts: SetupOptions, attempt: Attempt): Promise<void> {
  * active policy at another revision replaced it, nothing else is touched and
  * the operator is sent to `bob google revoke`; a policy at another revision
  * that is absent or not active does not stop cleanup. Cleanup then attempts to
- * delete each entry written and revoke each minted token, and reports each
- * step that fails. The disabled policy becomes `revoked` only when all of that
+ * delete each entry written and revoke the tokens held for rollback (one per
+ * consent, its refresh token else its access token, plus any malformed token
+ * Google returned), and reports each step that fails. The disabled policy becomes `revoked` only when all of that
  * succeeded. Output never stops this: `say` swallows errors.
  */
 async function rollBack(
