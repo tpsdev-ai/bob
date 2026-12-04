@@ -106,6 +106,63 @@ jobs:
         env:
           BOB_REQUIRE_RUNBOOK_PIP: "1"
 
+  # bob#356 V2b 1a: the voice-launcher on a hosted macOS runner (every other
+  # job here is Linux, where the launcher cannot be built). It builds the
+  # launcher with the repo's script and reads the signed binary back, runs it
+  # under real root (refused, exit 64), and bootstraps temporary jobs led by
+  # it into the runner account's GUI domain to run launch.py's domain and
+  # live-job checks on real launchctl output; with no GUI session that step
+  # FAILS (NO_GUI_SESSION) rather than skipping. It never requests the
+  # microphone. Its proof steps have no path or step condition: they run on
+  # every pull request, push and workflow_dispatch run when the steps before
+  # them succeed. scripts/junit-no-skips.sh fails the proof step when its JUnit report
+  # holds a skipped test, no test, or is missing (test/junit-no-skips.test.ts
+  # runs it on real bun reports in the Linux unit suite). No dependency
+  # install: the files it tests (and the local check script they import) use
+  # only bun and node built-ins.
+  macos-launcher:
+    name: macOS Voice Launcher Proofs
+    runs-on: macos-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: "1.4.4"
+      - name: Lockfile release-age bake
+        run: bun --no-install scripts/check-lockfile-release-age.mjs
+      - name: Build the launcher and read it back
+        run: |
+          set -eu
+          sw_vers
+          xcode-select -p
+          sidecar/reachy-voice/build-voice-launcher.sh "$RUNNER_TEMP/voice-launcher"
+          sidecar/reachy-voice/build-voice-launcher.sh --verify "$RUNNER_TEMP/voice-launcher"
+          codesign -dv "$RUNNER_TEMP/voice-launcher" 2>&1 | grep -E '^(Identifier|CodeDirectory|Signature|Info.plist)'
+      - name: GUI session for the runner account
+        run: |
+          if launchctl print "gui/$(id -u)" > /dev/null 2>&1; then
+            echo "gui/$(id -u): a GUI session exists; the launchd proof bootstraps into it"
+          else
+            echo "::error::NO_GUI_SESSION: gui/$(id -u) does not exist on this runner; the GUI-domain bootstrap proof cannot run"
+            exit 1
+          fi
+      - name: Launcher, root-refusal and launchd proofs (no skips)
+        env:
+          BOB_ROOT_PROOFS: "1"
+          BOB_LAUNCHD_PROOFS: "1"
+        run: |
+          set -eu
+          report="$RUNNER_TEMP/launcher-proofs.xml"
+          bun test test/capabilities/reachy/voice-launcher.test.ts \
+            test/capabilities/reachy/voice-launcher-host.test.ts \
+            test/capabilities/reachy/launch-job.test.ts \
+            --reporter=junit --reporter-outfile="$report"
+          scripts/junit-no-skips.sh "$report"
+
   # The whole-suite leak check (#221) runs in ITS OWN job: it spawns a second,
   # complete suite with a fresh TMPDIR, which would slow the unit job down. The
   # unit suite keeps the leak test OPT-IN (it skips unless BOB_LEAK_CHECK=1), so

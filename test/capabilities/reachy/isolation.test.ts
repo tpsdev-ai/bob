@@ -33,8 +33,12 @@
 //        present. Every one present must be a regular file.
 //   [P7] The INSTALLED sidecar, profile and proof tooling (at the pinned
 //        install root) are the reviewed files (sha256 equal to this checkout's)
-//        and root-owned, not writable by anyone else. The installed plist
-//        must match launch.py's fixed V1 derivation.
+//        and root-owned, not writable by anyone else. The installed GUI-domain
+//        plist must match launch.py's fixed derivation, led by the
+//        voice-launcher at its pinned path with the recorded sha256, and no
+//        plist for the label may sit in /Library/LaunchDaemons or
+//        /Library/LaunchAgents (bob#356 V2b 1a). Where launchd loaded the label
+//        is `launch.py --check`'s, run as root (RUNBOOK step 5).
 //   [P8] The DEPLOYED socket (the pinned state root): 0660, owner
 //        jarvis-sidecar, group jarvis-voice, in a 0750 directory of that owner
 //        and group; an outsider's connect is refused.
@@ -75,11 +79,14 @@ import { dirname, isAbsolute, join } from "node:path";
 import {
   chainProblems,
   checkLaunchJob,
+  LAUNCH_PLIST,
   PINNED_DEVELOPER_DIR,
   PINNED_PYTHON,
   piperInstallProblems,
   releaseTrustProblems,
   treeProblems,
+  VOICE_LAUNCHER,
+  VOICE_LAUNCHER_RECORD,
 } from "../../../scripts/check-reachy-isolation.mjs";
 import {
   type OrgEventStore,
@@ -760,7 +767,7 @@ describe("reachy-voice isolation — #180 S1 key-read proof", () => {
   );
 
   proof(
-    "[P7] the deployed plist matches the fixed launch derivation; the INSTALLED sidecar, profile and proof tooling equal this checkout's; the installed Piper entry equals `piper-entry.py`, is root-owned, and its piper-tts is the pinned version; they, the pinned /usr/bin/python3 and what it resolves to (interpreter, base-prefix tree, every sys.path entry), the Piper directory and the deployment record are trusted along their FULL path chains (root-owned, not group/other-writable, no write-granting ACL)",
+    "[P7] the deployed plist matches the fixed launch derivation, led by the pinned voice-launcher with its recorded sha256, and no LaunchDaemon or LaunchAgents plist exists for the label; the INSTALLED sidecar, profile and proof tooling equal this checkout's; the installed Piper entry equals `piper-entry.py`, is root-owned, and its piper-tts is the pinned version; they, the pinned /usr/bin/python3 and what it resolves to (interpreter, base-prefix tree, every sys.path entry), the Piper directory and the deployment record are trusted along their FULL path chains (root-owned, not group/other-writable, no write-granting ACL)",
     installedSkip || userSkip,
     () => {
       for (const f of INSTALLED_FILES) {
@@ -786,9 +793,10 @@ describe("reachy-voice isolation — #180 S1 key-read proof", () => {
       const report = runAsUser(SIDECAR_USER, proofPy, ["interp"]);
       expect(report.status, report.stderr).toBe(0);
       const interp = JSON.parse(report.stdout);
-      const deployedPlist = "/Library/LaunchDaemons/dev.tps.reachy-voice.plist";
-      expect(chainProblems(deployedPlist)).toEqual([]);
-      expect(statSync(deployedPlist).isFile()).toBe(true);
+      for (const path of [LAUNCH_PLIST, VOICE_LAUNCHER, VOICE_LAUNCHER_RECORD]) {
+        expect(chainProblems(path), path).toEqual([]);
+        expect(statSync(path).isFile(), path).toBe(true);
+      }
       const deployed = checkLaunchJob();
       expect(chainProblems(deployed.interpreter)).toEqual([]);
       expect(statSync(deployed.interpreter).isFile()).toBe(true);
