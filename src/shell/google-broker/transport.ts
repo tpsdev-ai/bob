@@ -1,7 +1,8 @@
 // bob#478 stage 2: every request bob sends to Google goes through sendToGoogle.
 // Per request, before any request is made, it refuses while a proxy variable
 // is set in the process (the provenance guard's variables and presence rule),
-// and refuses any URL but the fixed Google endpoints; it never follows a
+// and refuses any URL other than the two fixed OAuth endpoints (token and
+// revoke) or a path under the allowed API origins; it never follows a
 // redirect, and it hands the body back as a stream so the caller's bounded
 // read applies. The broker's transport adds the Authorization header here and
 // nowhere else. Errors carry a fixed code and message, never provider text.
