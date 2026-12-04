@@ -3,8 +3,9 @@
 // interface: an in-memory store (tests) and an adapter over /usr/bin/security
 // that names one explicit keychain file on every call. A token never enters
 // argv: it is written as hex on the stdin of `security -i` and read from the
-// child's stdout; neither stream is logged or put in an error. Item-not-found
-// is `absent`; every other failure is GOOGLE_KEYCHAIN_UNAVAILABLE. There is no
+// child's stdout; neither stream is logged or put in an error. On a read or a
+// delete, item-not-found is `absent`; every other failure, and any failure of a
+// write, is GOOGLE_KEYCHAIN_UNAVAILABLE. There is no
 // plaintext fallback. The keychain protects a token at rest; it does not
 // isolate it from a process running as the same user.
 

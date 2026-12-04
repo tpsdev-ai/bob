@@ -110,8 +110,8 @@ async function disableAndPin(opts: RevokeOptions): Promise<Pin> {
 }
 
 // The grant as it is now against the pin: the policy re-read under the policy
-// lock, then each keychain entry. Any difference means another command changed
-// the grant after the pin. A keychain re-read that fails is not a match: it
+// lock, then each keychain entry. Any difference means the grant changed after
+// the pin. A keychain re-read that fails is not a match: it
 // returns the line naming the entry, and revoke aborts. A service whose pin is
 // itself a keychain error is not compared: revoke neither sends nor deletes
 // anything for it.

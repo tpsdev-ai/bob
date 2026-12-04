@@ -44,8 +44,9 @@ import {
 
 /**
  * Where receipts go: an injected store that declares an identity other than
- * the agent's. Delivery is at least once: a `receiptId` may be delivered more
- * than once. When a journal clear fails before its rename after the store
+ * the agent's. A receipt can be delivered more than once (a `receiptId` may
+ * reach the store again), and a queued one is written only by a later write or
+ * a reconciliation. When a journal clear fails before its rename after the store
  * accepted a receipt, the entry stays in `state.json` and a later replay or
  * reconciliation, including one from a replacement grant, writes it again. A
  * store treats a repeated (kind, `receiptId`) as already written: an intent

@@ -465,7 +465,7 @@ describe("bob#478 stage 2 — bob google setup", () => {
     for (const u of r.urls) expect(u.origin).toBe("https://accounts.google.com");
   });
 
-  it("DERIVED: an extra scope in the token response is rejected and the minted token revoked", async () => {
+  it("DERIVED: an extra scope in the token response is rejected and, with Google answering, the minted token revoked", async () => {
     const both = `${GOOGLE_SCOPES.gmail} ${GOOGLE_SCOPES.calendar}`;
     const r = await drive({
       google: setupGoogle({
@@ -580,7 +580,7 @@ describe("bob#478 stage 2 — bob google setup", () => {
     });
   });
 
-  it("DC2: a policy-write failure deletes the keychain entries just written and revokes the tokens", async () => {
+  it("DC2: with Google answering, a policy-write failure deletes the keychain entries just written and revokes the tokens", async () => {
     const r = await drive({
       writePolicy: () => {
         throw new Error("disk full");
@@ -654,7 +654,7 @@ describe("bob#478 stage 2 round 2 — the calendar token's account and the calen
     expect(r.code, r.text).toBe(0);
   });
 
-  it("(7) a mismatch refuses before any keychain or policy write, revokes the minted tokens and prints both values", async () => {
+  it("(7) a mismatch refuses before any keychain or policy write, prints both values and, with Google answering, revokes the minted tokens", async () => {
     const r = await drive({
       google: setupGoogle({
         primary: () => ({ json: { id: "human-a@example.com", accessRole: "owner" } }),
