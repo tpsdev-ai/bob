@@ -403,10 +403,11 @@ export const POLICY_LOCK_WAIT_MS = 50;
 /**
  * Run `fn` holding the agent's policy lock (`policy.lock`, created
  * exclusively). Setup and revoke, the policy's only writers, take it to read
- * and replace the policy, so their reads and writes do not interleave. Setup
- * also writes only over the policy state it started from (compared under
- * this lock); revoke reads and disables whatever policy is current, including
- * one setup wrote.
+ * and replace the policy, so each command's locked read-and-replace section
+ * runs alone. Setup reads the policy before it takes the lock and, under the
+ * lock, compares that earlier read with the policy on disk before it writes;
+ * revoke disables the current readable policy, including one setup wrote, and
+ * leaves an unreadable one in place.
  * A lock still held after the bounded wait refuses, naming the file.
  */
 export async function withGooglePolicyLock<T>(
