@@ -436,9 +436,11 @@ def check_domains(runner=run_launchctl, uid=None, uids=None, lister=list_directo
     return domain
 
 
-if __name__ == "__main__":
+def main(argv):
+    """The command line: no argument prints the derived job, --check checks
+    the deployed one. A refusal exits 1 with its code on stderr."""
     try:
-        if sys.argv[1:] == ["--check"]:
+        if argv == ["--check"]:
             if os.geteuid() != 0:
                 raise LaunchCheckError(
                     "LAUNCH_CHECK_NOT_ROOT", "run --check as root: only root reads every account's launchd domains"
@@ -446,9 +448,13 @@ if __name__ == "__main__":
             interpreter = check_job(PLIST)
             domain = check_domains()
             json.dump({"interpreter": interpreter, "domain": domain, "launcher": launcher_audit()}, sys.stdout)
-        elif not sys.argv[1:]:
+        elif not argv:
             json.dump(launch_spec(), sys.stdout)
         else:
             raise SystemExit("usage: launch.py [--check]")
     except LaunchCheckError as error:
         raise SystemExit("launch.py --check: " + str(error))
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

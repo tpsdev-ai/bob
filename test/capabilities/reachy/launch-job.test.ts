@@ -683,6 +683,97 @@ except launch.LaunchCheckError as error:
     expect(audit(0)).toEqual({ code: "LAUNCH_LAUNCHER_RECORD", calls: call });
   });
 
+  // The --check entry point, run as a process: check_job, check_domains and
+  // the effective uid are stubbed, and codesign is an injected runner, so
+  // nothing reads a real install or launchd.
+  function checkCommand(record: string, auditStatus: number) {
+    const root = join(scratch, `check-command-${caseCount++}`);
+    const result = spawnSync(
+      "python3",
+      [
+        "-I",
+        "-c",
+        `
+import importlib.util,json,os,sys
+${PINS}
+spec = importlib.util.spec_from_file_location("launch", sys.argv[1])
+launch = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(launch)
+root = sys.argv[2]
+pin(launch, root)
+with open(launch.LAUNCHER_RECORD, "w") as out:
+    out.write(sys.argv[3])
+calls = []
+def check_job(path):
+    calls.append(["check_job", path])
+    return "/fixture/python3"
+def check_domains():
+    calls.append(["check_domains"])
+    return "gui/501"
+def runner(args):
+    calls.append(["codesign"] + args)
+    if args[:2] == ["-d", "-r-"]:
+        return (int(sys.argv[4]), "designated => cdhash H\\"${"0".repeat(40)}\\"\\n", "")
+    return (1, "", "")
+launch.check_job = check_job
+launch.check_domains = check_domains
+launch.run_codesign = runner
+os.geteuid = lambda: 0
+try:
+    launch.main(["--check"])
+finally:
+    with open(root + "/calls.json", "w") as out:
+        json.dump(calls, out)
+`,
+        tool,
+        root,
+        record,
+        String(auditStatus),
+      ],
+      { encoding: "utf8" },
+    );
+    let calls: string[][];
+    try {
+      calls = JSON.parse(readFileSync(join(root, "calls.json"), "utf8"));
+    } catch {
+      throw new Error(`the --check harness wrote no call log: ${result.stderr}`);
+    }
+    return { status: result.status, stdout: result.stdout, stderr: result.stderr, calls, root };
+  }
+
+  it("--check prints the record and launcher.designated with the job's interpreter and domain", () => {
+    const designated = `designated => cdhash H"${"0".repeat(40)}"`;
+    const developerId = DEVELOPER_ID_RECORD.replace("SHA256", LAUNCHER_SHA);
+    for (const [record, fields] of [
+      [ADHOC_RECORD, { mode: "adhoc", sha256: LAUNCHER_SHA }],
+      [developerId, { mode: "developer-id", sha256: LAUNCHER_SHA, leaf: LEAF, notafter: NOTAFTER }],
+    ] as const) {
+      const run = checkCommand(record, 0);
+      expect(run.stderr).toBe("");
+      expect(run.status).toBe(0);
+      expect(JSON.parse(run.stdout)).toEqual({
+        interpreter: "/fixture/python3",
+        domain: "gui/501",
+        launcher: { ...fields, designated },
+      });
+      expect(run.calls).toEqual([
+        ["check_job", "/usr/local/libexec/bob/reachy-voice/dev.tps.reachy-voice.plist"],
+        ["check_domains"],
+        ["codesign", "-d", "-r-", `${run.root}/voice-launcher`],
+      ]);
+    }
+  });
+
+  it("--check exits 1 with the audit's code when codesign -d -r- fails, and prints no JSON (LAUNCH_LAUNCHER_REQUIREMENT)", () => {
+    const run = checkCommand(ADHOC_RECORD, 1);
+    expect(run.status).toBe(1);
+    expect(run.stdout).toBe("");
+    expect(run.stderr).toBe(
+      `launch.py --check: LAUNCH_LAUNCHER_REQUIREMENT: codesign -d -r- ${run.root}/voice-launcher exited 1\n`,
+    );
+    expect(run.calls.at(-1)).toEqual(["codesign", "-d", "-r-", `${run.root}/voice-launcher`]);
+  });
+
   it("checks the sha256 before the signing", () => {
     expect(
       gate("launcher-rebuilt", {
