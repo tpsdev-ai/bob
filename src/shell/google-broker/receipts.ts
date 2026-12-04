@@ -2,9 +2,10 @@
 // private, persistent record under the client's authenticated identity. An
 // intent and its result share a receiptId, so the record id is derived from
 // the kind AND the receiptId. A broker receipt queued in the journal may be
-// delivered more than once (core.ts). One store instance sends a repeated
-// (kind, receiptId) once; a new instance (after a restart) sends another PUT,
-// which reaches the same record id. Setup's receipts are not queued.
+// delivered more than once (core.ts). One store instance does not resend a
+// (kind, receiptId) whose earlier write completed; overlapping writes of the
+// same pair, or a new instance (after a restart), send another PUT, which
+// reaches the same record id. Setup's receipts are not queued.
 
 import type { BrokerReceiptStore } from "./core.js";
 

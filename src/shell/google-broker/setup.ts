@@ -1,7 +1,8 @@
 // bob#478 stage 2: `bob google setup` and its setup closure, the broker's
 // third layer. The closure admits only the three probes (users.getProfile,
-// users.labels.list, calendarList.get) as GETs: any other name, a read among
-// them, or another method refuses before transport. getProfile goes first and
+// users.labels.list, calendarList.get) as GETs: any other name, a broker read
+// operation outside those three probes, or another method refuses before
+// transport. getProfile goes first and
 // must match the grant's account before any other probe; a fixed budget
 // counts every probe sent; each probe is sent through authorizeAndDispatch
 // with an intent receipt before it and a result receipt after, under the
@@ -17,9 +18,10 @@
 // be the grant's account), one calendarList.get per grant calendar, then, under
 // the policy lock and only over the policy state setup started from, both
 // keychain entries and the policy LAST. Any failure after a token was minted
-// first disables a policy this attempt may have committed, if it is still on
-// disk; if that disable fails, the policy cannot be read, or an active policy
-// at another revision replaced it, it keeps the credentials and tells the
+// first attempts to disable a policy this attempt may have committed, only
+// when that revision is still on disk; if that disable fails, the policy cannot
+// be read, or an active policy at another revision replaced it, it keeps the
+// credentials and tells the
 // operator to run bob google revoke. Otherwise, including when the policy on
 // disk is absent or not active, it attempts to delete any entry written and
 // revoke each minted token, and reports each step that fails.
@@ -623,9 +625,9 @@ async function steps(opts: SetupOptions, attempt: Attempt): Promise<void> {
 }
 
 /**
- * Undo a failed attempt. A policy this attempt committed is disabled first
- * (status `revoking` at revision+1, under the policy lock), before any
- * credential is deleted. When that fails, the policy cannot be read, or an
+ * Undo a failed attempt. When the revision this attempt committed is still on
+ * disk, it first attempts to disable it (status `revoking` at revision+1, under
+ * the policy lock), before any credential is deleted. When that fails, the policy cannot be read, or an
  * active policy at another revision replaced it, nothing else is touched and
  * the operator is sent to `bob google revoke`; a policy at another revision
  * that is absent or not active does not stop cleanup. Cleanup then attempts to
