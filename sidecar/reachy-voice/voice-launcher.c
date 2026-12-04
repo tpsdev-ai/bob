@@ -270,7 +270,7 @@ static int run_child(const char *path, char *const *args) {
  * Before any audio call it refuses, in this order, each with a fixed code on
  * stderr and a fixed exit status: root (refusal, above); a uid or euid that is
  * not SIDECAR_USER's, or no such account; a launchd context (XPC_SERVICE_NAME
- * set, or parent pid 1); stdin or stdout not a terminal; CONSOLE_PATH not owned
+ * set to anything other than "0", or parent pid 1); stdin or stdout not a terminal; CONSOLE_PATH not owned
  * by SIDECAR_USER, or a failed stat(2) of it; no signing identifier or cdhash.
  * A watchdog armed before the capture ends the process with its own code if
  * the capture has not returned WATCHDOG_SECONDS later. These checks run inside
@@ -286,13 +286,14 @@ static const struct probe_code LAUNCHD = {"VOICE_LAUNCHER_PROBE_LAUNCHD", EXIT_P
 static const struct probe_code NO_TTY = {"VOICE_LAUNCHER_PROBE_NO_TTY", EXIT_PROBE_NO_TTY};
 static const struct probe_code CONSOLE = {"VOICE_LAUNCHER_PROBE_CONSOLE", EXIT_PROBE_CONSOLE};
 
-/* The probe's refusal for this process, or NULL when every check passes. */
-static const struct probe_code *probe_refusal(void) {
+/* The probe's refusal for a process with this uid and euid (main passes
+ * getuid() and geteuid()), or NULL when every check passes. */
+static const struct probe_code *probe_refusal(uid_t uid, uid_t euid) {
     const struct passwd *account = getpwnam(SIDECAR_USER);
-    if (account == NULL || getuid() != account->pw_uid || geteuid() != account->pw_uid)
-        return &NOT_SIDECAR;
+    if (account == NULL || uid != account->pw_uid || euid != account->pw_uid) return &NOT_SIDECAR;
     uid_t sidecar = account->pw_uid;
-    if (getenv("XPC_SERVICE_NAME") != NULL || getppid() == 1) return &LAUNCHD;
+    const char *service = getenv("XPC_SERVICE_NAME");
+    if ((service != NULL && strcmp(service, "0") != 0) || getppid() == 1) return &LAUNCHD;
     if (!isatty(STDIN_FILENO) || !isatty(STDOUT_FILENO)) return &NO_TTY;
     struct stat console;
     if (stat(CONSOLE_PATH, &console) != 0 || console.st_uid != sidecar) return &CONSOLE;
@@ -420,8 +421,8 @@ static void arm_watchdog(void) {
     alarm(WATCHDOG_SECONDS);
 }
 
-static int grant_probe(void) {
-    const struct probe_code *refused = probe_refusal();
+static int grant_probe(uid_t uid, uid_t euid) {
+    const struct probe_code *refused = probe_refusal(uid, euid);
     if (refused != NULL) {
         fprintf(stderr, "voice-launcher: %s\n", refused->code);
         return refused->status;
@@ -443,11 +444,12 @@ static int grant_probe(void) {
 }
 
 int main(int argc, char **argv) {
-    const char *refused = refusal(argc - 1, argv + 1, getuid(), geteuid());
+    uid_t uid = getuid(), euid = geteuid();
+    const char *refused = refusal(argc - 1, argv + 1, uid, euid);
     if (refused != NULL) {
         fprintf(stderr, "voice-launcher: %s\n", refused);
         return EXIT_REFUSED;
     }
-    if (grant_probe_command(argc - 1, argv + 1)) return grant_probe();
+    if (grant_probe_command(argc - 1, argv + 1)) return grant_probe(uid, euid);
     return run_child(COMMAND[0].text, argv + 1);
 }

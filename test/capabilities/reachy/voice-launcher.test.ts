@@ -131,8 +131,8 @@ static int no_identity(char *identifier, size_t identifier_size, char *cdhash, s
 let harnessPath: string | undefined;
 // The validator, compiled from the same source with its main renamed: prints
 // the refusal code, else GRANT_PROBE for the probe's token or ACCEPTED for the
-// chain, for argv[2..] run as uid argv[1].
-function validate(uid: number, args: string[]): string {
+// chain, for argv[3..] run as uid argv[1] and euid argv[2] (euid defaults to uid).
+function validate(uid: number, args: string[], euid = uid): string {
   if (!harnessPath) {
     const dir = join(scratch, "harness");
     mkdirSync(dir);
@@ -144,9 +144,9 @@ function validate(uid: number, args: string[]): string {
 #undef main
 #include <stdlib.h>
 int main(int argc, char **argv) {
-    uid_t uid = (uid_t)strtoul(argv[1], NULL, 10);
-    const char *refused = refusal(argc - 2, argv + 2, uid, uid);
-    puts(refused ? refused : grant_probe_command(argc - 2, argv + 2) ? "GRANT_PROBE" : "ACCEPTED");
+    uid_t uid = (uid_t)strtoul(argv[1], NULL, 10), euid = (uid_t)strtoul(argv[2], NULL, 10);
+    const char *refused = refusal(argc - 3, argv + 3, uid, euid);
+    puts(refused ? refused : grant_probe_command(argc - 3, argv + 3) ? "GRANT_PROBE" : "ACCEPTED");
     return 0;
 }
 `,
@@ -159,7 +159,7 @@ int main(int argc, char **argv) {
     );
     expect(cc.status, cc.stderr).toBe(0);
   }
-  const result = spawnSync(harnessPath, [`${uid}`, ...args], { encoding: "utf8" });
+  const result = spawnSync(harnessPath, [`${uid}`, `${euid}`, ...args], { encoding: "utf8" });
   expect(result.status, result.stderr).toBe(0);
   return result.stdout.trim();
 }
@@ -533,9 +533,18 @@ describe.skipIf(!DARWIN)("bob#356 V2b 1a — the launcher's two argv shapes", ()
     }
   });
 
-  it("refuses to run as root, whatever the argv", () => {
-    expect(validate(0, derivedChain())).toBe("VOICE_LAUNCHER_ROOT_REFUSED");
-    expect(validate(0, ["--grant-probe"])).toBe("VOICE_LAUNCHER_ROOT_REFUSED");
+  it("refuses to run as root (uid or euid 0), whatever the argv", () => {
+    for (const argv of [derivedChain(), ["--grant-probe"]]) {
+      for (const [uid, euid] of [
+        [0, 0],
+        [501, 0],
+        [0, 501],
+      ]) {
+        expect(validate(uid, argv, euid), `uid ${uid} euid ${euid}`).toBe(
+          "VOICE_LAUNCHER_ROOT_REFUSED",
+        );
+      }
+    }
   });
 
   it("the built binary refuses the listed invalid argv with exit 64, the fixed refusal on stderr and nothing on stdout", () => {

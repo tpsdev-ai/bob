@@ -1,17 +1,33 @@
 // bob#356 V2b slice 1a: the voice-launcher's grant probe (`--grant-probe`).
 //
 // No case here opens the microphone. Each harness is compiled from the
-// launcher's source with PROBE_CAPTURE defined to a stub, so the source's
-// capture function is not compiled into it (the import-table case checks
-// that), and with SIDECAR_USER and CONSOLE_PATH defined so that the one check
-// under test is the one that fails. The stub writes "stub: capture reached" to
-// stderr: a refusal case passes only when it never ran. Every pseudo-terminal
-// run gets SIGALRM blocked and ignored from its parent. Running the release binary
-// with --grant-probe is a host proof (voice-launcher-host.test.ts).
+// launcher's source with SIDECAR_USER and CONSOLE_PATH defined so that the
+// checks under test are the ones that fail, in one of two kinds:
+//
+//   - stub harnesses define PROBE_CAPTURE to a stub, so the source's capture
+//     function is not compiled in. The stub writes "stub: capture reached" to
+//     stderr: a refusal case passes only when it never ran.
+//   - capture harnesses keep the source's capture function and its callback
+//     and rename every AudioQueue and run-loop call they make (and the
+//     run-loop mode constant) to a fake defined here, which hands synthetic
+//     buffers to the real callback.
+//
+// The import-table case checks that neither kind imports an AudioQueue
+// symbol. Every pseudo-terminal run gets SIGALRM blocked and ignored from its
+// parent. Running the release binary with --grant-probe is a host proof
+// (voice-launcher-host.test.ts).
 
 import { afterAll, describe, expect, it } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 
@@ -89,13 +105,132 @@ describe("bob#356 V2b 1a — the grant probe's production values and the sidecar
 
 // ─── macOS: the harness runs ────────────────────────────────────────────────
 
+const SCENARIOS = [
+  "nonzero",
+  "silent",
+  "open-fails",
+  "allocate-fails",
+  "enqueue-fails",
+  "start-fails",
+  "no-delivery",
+] as const;
+type Scenario = (typeof SCENARIOS)[number];
 type Variant = {
   user?: string;
   console?: string;
   frames?: number;
   sleep?: number;
   identity?: false;
+  /** main takes the uid and euid from argv[1] and argv[2] and calls grant_probe. */
+  ids?: true;
+  /** A capture harness running this scenario instead of a stub harness. */
+  capture?: Scenario;
 };
+
+// Renamed before any header is read, so the SDK declares the fakes instead.
+const FAKED = [
+  "AudioQueueNewInput",
+  "AudioQueueAllocateBuffer",
+  "AudioQueueEnqueueBuffer",
+  "AudioQueueStart",
+  "AudioQueueStop",
+  "AudioQueueDispose",
+  "CFRunLoopGetCurrent",
+  "CFRunLoopRunInMode",
+  "CFAbsoluteTimeGetCurrent",
+  "kCFRunLoopDefaultMode",
+];
+// The fakes: each scenario fails the one call it names, or (nonzero, silent)
+// delivers three 1600-sample buffers per run-loop pass, the second with only
+// its last sample nonzero in the nonzero scenario; no-delivery blocks the run
+// loop for 5 s. The clock advances by the time the capture asks the run loop
+// for, so a capture ends after one pass.
+const FAKES = `
+const CFRunLoopMode fake_kCFRunLoopDefaultMode = NULL;
+enum { FAKE_NONZERO, FAKE_SILENT, FAKE_OPEN_FAILS, FAKE_ALLOCATE_FAILS, FAKE_ENQUEUE_FAILS,
+       FAKE_START_FAILS, FAKE_NO_DELIVERY };
+static char fake_loop, fake_queue;
+static AudioQueueInputCallback fake_callback;
+static void *fake_data;
+static SInt16 fake_storage[3][1600];
+static AudioQueueBuffer fake_buffers[3] = {
+    {.mAudioDataBytesCapacity = sizeof fake_storage[0], .mAudioData = fake_storage[0]},
+    {.mAudioDataBytesCapacity = sizeof fake_storage[1], .mAudioData = fake_storage[1]},
+    {.mAudioDataBytesCapacity = sizeof fake_storage[2], .mAudioData = fake_storage[2]},
+};
+static int fake_allocated, fake_started, fake_queued_count;
+static AudioQueueBufferRef fake_queued[8];
+static CFAbsoluteTime fake_now = 1000.0;
+
+CFRunLoopRef fake_CFRunLoopGetCurrent(void) { return (CFRunLoopRef)(void *)&fake_loop; }
+CFAbsoluteTime fake_CFAbsoluteTimeGetCurrent(void) { return fake_now; }
+OSStatus fake_AudioQueueNewInput(const AudioStreamBasicDescription *format,
+                                 AudioQueueInputCallback callback, void *data, CFRunLoopRef loop,
+                                 CFStringRef mode, UInt32 flags, AudioQueueRef *queue) {
+    (void)format; (void)loop; (void)mode; (void)flags;
+    if (SCENARIO == FAKE_OPEN_FAILS) return -50;
+    fake_callback = callback;
+    fake_data = data;
+    *queue = (AudioQueueRef)(void *)&fake_queue;
+    return noErr;
+}
+OSStatus fake_AudioQueueAllocateBuffer(AudioQueueRef queue, UInt32 size, AudioQueueBufferRef *buffer) {
+    (void)queue; (void)size;
+    if (SCENARIO == FAKE_ALLOCATE_FAILS || fake_allocated == 3) {
+        *buffer = NULL;
+        return -50;
+    }
+    *buffer = &fake_buffers[fake_allocated++];
+    return noErr;
+}
+OSStatus fake_AudioQueueEnqueueBuffer(AudioQueueRef queue, AudioQueueBufferRef buffer, UInt32 count,
+                                      const AudioStreamPacketDescription *descriptions) {
+    (void)queue; (void)count; (void)descriptions;
+    if (SCENARIO == FAKE_ENQUEUE_FAILS && !fake_started) return -50;
+    if (buffer != NULL && fake_queued_count < 8) fake_queued[fake_queued_count++] = buffer;
+    return noErr;
+}
+OSStatus fake_AudioQueueStart(AudioQueueRef queue, const AudioTimeStamp *start) {
+    (void)queue; (void)start;
+    if (SCENARIO == FAKE_START_FAILS) return -50;
+    fake_started = 1;
+    return noErr;
+}
+OSStatus fake_AudioQueueStop(AudioQueueRef queue, Boolean immediate) {
+    (void)queue; (void)immediate;
+    fake_started = 0;
+    return noErr;
+}
+OSStatus fake_AudioQueueDispose(AudioQueueRef queue, Boolean immediate) {
+    (void)queue; (void)immediate;
+    return noErr;
+}
+static void fake_deliver(int last_nonzero) {
+    if (fake_queued_count == 0 || fake_callback == NULL) return;
+    AudioQueueBufferRef buffer = fake_queued[0];
+    fake_queued_count--;
+    memmove(fake_queued, fake_queued + 1, sizeof fake_queued[0] * (size_t)fake_queued_count);
+    SInt16 *samples = buffer->mAudioData;
+    memset(samples, 0, buffer->mAudioDataBytesCapacity);
+    if (last_nonzero) samples[buffer->mAudioDataBytesCapacity / sizeof *samples - 1] = 0x4d47;
+    buffer->mAudioDataByteSize = buffer->mAudioDataBytesCapacity;
+    static const AudioTimeStamp fake_time;
+    fake_callback(fake_data, (AudioQueueRef)(void *)&fake_queue, buffer, &fake_time, 0, NULL);
+}
+CFRunLoopRunResult fake_CFRunLoopRunInMode(CFRunLoopMode mode, CFTimeInterval seconds,
+                                           Boolean handled) {
+    (void)mode; (void)handled;
+    if (SCENARIO == FAKE_NO_DELIVERY) {
+        sleep(5);
+    } else if (fake_started) {
+        fake_deliver(0);
+        fake_deliver(SCENARIO == FAKE_NONZERO);
+        fake_deliver(0);
+    }
+    fake_now += seconds;
+    return kCFRunLoopRunTimedOut;
+}
+`;
 const harnesses = new Map<string, string>();
 const HARNESS_IDENTIFIER = "test.voice-launcher.grant-probe";
 /** A harness compiled from the launcher's source, ad-hoc signed. */
@@ -112,13 +247,20 @@ function harness(name: string, variant: Variant = {}): string {
     "#include <unistd.h>",
     `#define SIDECAR_USER ${JSON.stringify(variant.user ?? userInfo().username)}`,
     `#define CONSOLE_PATH ${JSON.stringify(consolePath)}`,
-    "#define PROBE_CAPTURE stub_capture",
-    "static long stub_capture(void) {",
-    `    fputs(${JSON.stringify(STUB)}, stderr);`,
-    variant.sleep ? `    sleep(${variant.sleep});` : "",
-    `    return ${variant.frames ?? 480};`,
-    "}",
   ];
+  if (variant.capture) {
+    lines.push(`#define SCENARIO ${SCENARIOS.indexOf(variant.capture)}`);
+    for (const name of FAKED) lines.push(`#define ${name} fake_${name}`);
+  } else {
+    lines.push(
+      "#define PROBE_CAPTURE stub_capture",
+      "static long stub_capture(void) {",
+      `    fputs(${JSON.stringify(STUB)}, stderr);`,
+      variant.sleep ? `    sleep(${variant.sleep});` : "",
+      `    return ${variant.frames ?? 480};`,
+      "}",
+    );
+  }
   if (variant.identity === false) {
     lines.push(
       "#define PROBE_IDENTITY no_identity",
@@ -128,7 +270,20 @@ function harness(name: string, variant: Variant = {}): string {
       "}",
     );
   }
-  lines.push(`#include ${JSON.stringify(SOURCE)}`, "");
+  if (variant.ids) lines.push("#define main voice_launcher_main");
+  lines.push(`#include ${JSON.stringify(SOURCE)}`);
+  if (variant.capture) lines.push(FAKES);
+  if (variant.ids) {
+    lines.push(
+      "#undef main",
+      "#include <stdlib.h>",
+      "int main(int argc, char **argv) {",
+      "    if (argc != 3) return 99;",
+      "    return grant_probe((uid_t)strtoul(argv[1], NULL, 10), (uid_t)strtoul(argv[2], NULL, 10));",
+      "}",
+    );
+  }
+  lines.push("");
   writeFileSync(join(dir, "harness.c"), lines.join("\n"));
   const path = join(dir, "harness");
   const cc = spawnSync(
@@ -161,23 +316,29 @@ function harness(name: string, variant: Variant = {}): string {
   return path;
 }
 
-// Runs the harness with --grant-probe: stdin and stdout on a pseudo-terminal
-// (both, one or neither), stderr on a pipe, env PATH only (plus
-// XPC_SERVICE_NAME when given), SIGALRM blocked and ignored. Bounded at 10 s.
+// Runs the harness (with --grant-probe unless other arguments are given):
+// stdin and stdout on a pseudo-terminal (both, one or neither), stderr on a
+// pipe, env PATH only (plus XPC_SERVICE_NAME when given, and TMPDIR when a run
+// directory, also its working directory, is given), SIGALRM blocked and
+// ignored. Bounded at 10 s.
 const PTY = `
 import json, os, select, signal, subprocess, sys, time, tty
-terminals, xpc, *argv = sys.argv[1:]
+terminals, xpc, rundir, *argv = sys.argv[1:]
 signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGALRM})
 signal.signal(signal.SIGALRM, signal.SIG_IGN)
 env = {"PATH": "/usr/bin:/bin"}
 if xpc != "-":
     env["XPC_SERVICE_NAME"] = xpc
+cwd = None
+if rundir != "-":
+    cwd = rundir
+    env["TMPDIR"] = rundir + "/"
 master, slave = os.openpty()
 tty.setraw(slave)
 stdin = slave if terminals in ("both", "stdin") else subprocess.DEVNULL
 stdout = slave if terminals in ("both", "stdout") else subprocess.PIPE
 started = time.monotonic()
-child = subprocess.Popen(argv, stdin=stdin, stdout=stdout, stderr=subprocess.PIPE, env=env)
+child = subprocess.Popen(argv, stdin=stdin, stdout=stdout, stderr=subprocess.PIPE, env=env, cwd=cwd)
 os.close(slave)
 streams = {master: b"", child.stderr.fileno(): b""}
 if child.stdout is not None:
@@ -204,10 +365,12 @@ out = streams[master] + (streams[child.stdout.fileno()] if child.stdout is not N
 print(json.dumps({"status": status, "stdout": out.decode(), "stderr": streams[child.stderr.fileno()].decode(), "seconds": time.monotonic() - started}))
 `;
 type Run = { status: number; stdout: string; stderr: string; seconds: number };
-function probe(path: string, terminals = "both", xpc = "-"): Run {
+type Options = { terminals?: string; xpc?: string; dir?: string; args?: string[] };
+function probe(path: string, options: Options = {}): Run {
+  const { terminals = "both", xpc = "-", dir = "-", args = ["--grant-probe"] } = options;
   const result = spawnSync(
     "/usr/bin/python3",
-    ["-I", "-c", PTY, terminals, xpc, path, "--grant-probe"],
+    ["-I", "-c", PTY, terminals, xpc, dir, path, ...args],
     { encoding: "utf8", timeout: 15_000 },
   );
   expect(result.status, result.stderr).toBe(0);
@@ -301,10 +464,32 @@ describe.skipIf(!DARWIN)(
       );
     });
 
-    it("refuses a launchd context: XPC_SERVICE_NAME set, whatever its value (66)", () => {
+    it("refuses when only the uid or only the euid is the sidecar account's (65)", () => {
+      const path = harness("ids", { ids: true });
+      const sidecar = `${userInfo().uid}`;
+      const other = `${userInfo().uid + 1}`;
+      for (const args of [
+        [sidecar, other],
+        [other, sidecar],
+      ]) {
+        expectRefused(probe(path, { args }), "NOT_SIDECAR", 65);
+      }
+      const both = probe(path, { args: [sidecar, sidecar] });
+      expect(both.stderr).toBe(STUB);
+      expect(both.status).toBe(0);
+    });
+
+    it('lets XPC_SERVICE_NAME="0" through the launchd check', () => {
+      const run = probe(harness("pass"), { xpc: "0" });
+      expect(run.stderr).toBe(STUB);
+      expect(run.stdout).toMatch(/^nonzero_frames=1\nidentifier=\S+\ncdhash=[0-9a-f]{40}\n$/);
+      expect(run.status).toBe(0);
+    });
+
+    it("refuses a launchd context: XPC_SERVICE_NAME set to any other value, empty included (66)", () => {
       const path = harness("pass");
-      for (const value of ["0", "dev.example.job", ""]) {
-        expectRefused(probe(path, "both", value), "LAUNCHD", 66);
+      for (const value of ["dev.example.job", "", "00"]) {
+        expectRefused(probe(path, { xpc: value }), "LAUNCHD", 66);
       }
     });
 
@@ -324,7 +509,7 @@ describe.skipIf(!DARWIN)(
     it("refuses unless stdin and stdout are both terminals (67)", () => {
       const path = harness("pass");
       for (const terminals of ["stdin", "stdout", "none"]) {
-        expectRefused(probe(path, terminals), "NO_TTY", 67);
+        expectRefused(probe(path, { terminals }), "NO_TTY", 67);
       }
     });
 
@@ -356,7 +541,35 @@ describe.skipIf(!DARWIN)(
       expect(run.seconds).toBeLessThan(4);
     }, 20_000);
 
-    it("the harness imports no audio queue function; the release build imports AudioQueueNewInput", () => {
+    it("checks in the documented order: each adjacent pair failing together gives the earlier code", () => {
+      const other = `${userInfo().uid + 1}`;
+      // another account, with a terminal and a launchd label: 65 before 66
+      expectRefused(
+        probe(harness("ids", { ids: true }), { args: [other, other], xpc: "dev.example.job" }),
+        "NOT_SIDECAR",
+        65,
+      );
+      // a launchd label and no terminal: 66 before 67
+      expectRefused(
+        probe(harness("pass"), { xpc: "dev.example.job", terminals: "none" }),
+        "LAUNCHD",
+        66,
+      );
+      // no terminal and a console another account owns: 67 before 68
+      expectRefused(
+        probe(harness("root-console", { console: "/dev/null" }), { terminals: "none" }),
+        "NO_TTY",
+        67,
+      );
+      // a console another account owns and no signing identity: 68 before 69
+      expectRefused(
+        probe(harness("root-console-no-identity", { console: "/dev/null", identity: false })),
+        "CONSOLE",
+        68,
+      );
+    });
+
+    it("the harnesses import no audio queue function; the release build imports AudioQueueNewInput", () => {
       const imports = (path: string) => {
         const nm = spawnSync("/usr/bin/xcrun", ["nm", "-u", path], { encoding: "utf8" });
         expect(nm.status, nm.stderr).toBe(0);
@@ -365,12 +578,66 @@ describe.skipIf(!DARWIN)(
       const harnessImports = imports(harness("pass"));
       expect(harnessImports).toContain("_SecCodeCopySelf");
       expect(harnessImports.filter((symbol) => symbol.startsWith("_AudioQueue"))).toEqual([]);
+      const captureImports = imports(harness("capture-nonzero", { capture: "nonzero" }));
+      expect(captureImports).toContain("_SecCodeCopySelf");
+      expect(
+        captureImports.filter((symbol) =>
+          /^_(AudioQueue|CFRunLoop|CFAbsoluteTime|kCFRunLoop)/.test(symbol),
+        ),
+      ).toEqual([]);
       const release = join(scratch, "release", "voice-launcher");
       mkdirSync(join(scratch, "release"));
       const built = spawnSync(BUILD, [release], { encoding: "utf8" });
       expect(built.status, built.stderr).toBe(0);
       expect(imports(release)).toContain("_AudioQueueNewInput");
     });
+  },
+);
+
+// ─── macOS: the real capture function against fakes ─────────────────────────
+
+describe.skipIf(!DARWIN)(
+  "bob#356 V2b 1a — the grant probe's capture function (capture harness)",
+  () => {
+    /** A capture run in its own empty directory (cwd and TMPDIR), which must stay empty. */
+    function capture(scenario: Scenario): Run {
+      const dir = join(scratch, `run-${scenario}`);
+      mkdirSync(dir);
+      const run = probe(harness(`capture-${scenario}`, { capture: scenario }), { dir });
+      expect(readdirSync(dir)).toEqual([]);
+      return run;
+    }
+    const fields = (bit: 0 | 1) =>
+      new RegExp(
+        `^nonzero_frames=${bit}\\nidentifier=${HARNESS_IDENTIFIER.replaceAll(".", "\\.")}\\ncdhash=[0-9a-f]{40}\\n$`,
+      );
+
+    it("prints nonzero_frames=1 when a delivered buffer holds a nonzero sample, and nothing else anywhere", () => {
+      const run = capture("nonzero");
+      expect(run.stdout).toMatch(fields(1));
+      expect(run.stderr).toBe("");
+      expect(run.status).toBe(0);
+    });
+
+    it("prints nonzero_frames=0 when every delivered buffer is silent", () => {
+      const run = capture("silent");
+      expect(run.stdout).toMatch(fields(0));
+      expect(run.stderr).toBe("");
+      expect(run.status).toBe(0);
+    });
+
+    it.each(["open-fails", "allocate-fails", "enqueue-fails", "start-fails"] as const)(
+      "reports the capture failed (70) when the %s",
+      (scenario) => {
+        expectRefused(capture(scenario), "CAPTURE_FAILED", 70);
+      },
+    );
+
+    it("ends a run loop that never delivers with the watchdog's code (72)", () => {
+      const run = capture("no-delivery");
+      expectRefused(run, "WATCHDOG", 72);
+      expect(run.seconds).toBeLessThan(4);
+    }, 20_000);
   },
 );
 
