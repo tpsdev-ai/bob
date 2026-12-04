@@ -50,7 +50,11 @@ export const REFRESH_TOKEN = /^[A-Za-z0-9._~+/=-]{1,2048}$/;
 
 export const GOOGLE_KEYCHAIN_UNAVAILABLE = "GOOGLE_KEYCHAIN_UNAVAILABLE";
 
-/** Any keychain outcome but success or item-not-found. The detail is a fixed string. */
+/**
+ * Any keychain failure except item-not-found on a read or a delete (which is
+ * `absent`); on a write, item-not-found is a failure too. The detail is a
+ * fixed string.
+ */
 export class GoogleKeychainError extends Error {
   readonly code = GOOGLE_KEYCHAIN_UNAVAILABLE;
   constructor(detail: string) {

@@ -931,7 +931,7 @@ describe("bob#478 stage 2 round 3 — setup's commit check and its rollback when
     expect(revokedTokens(r.google.seen)).toEqual([]);
   });
 
-  it("(R4 1) a committed policy replaced by a revoking revision before the rollback: cleanup deletes the entries and revokes the minted tokens", async () => {
+  it("(R4 1) a committed policy replaced by a revoking revision before the rollback: cleanup goes on and, with the keychain and Google answering, deletes the entries and revokes the minted tokens", async () => {
     const k = countingKeychain();
     const r = await drive({
       keychain: k,

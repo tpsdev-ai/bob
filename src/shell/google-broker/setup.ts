@@ -17,9 +17,11 @@
 // be the grant's account), one calendarList.get per grant calendar, then, under
 // the policy lock and only over the policy state setup started from, both
 // keychain entries and the policy LAST. Any failure after a token was minted
-// first tries to disable a policy this attempt may have committed; if that
-// cannot be confirmed, or an active policy at another revision replaced it, it
-// keeps the credentials and tells the operator to run bob google revoke. Otherwise it attempts to delete any entry written and
+// first disables a policy this attempt may have committed, if it is still on
+// disk; if that disable fails, the policy cannot be read, or an active policy
+// at another revision replaced it, it keeps the credentials and tells the
+// operator to run bob google revoke. Otherwise, including when the policy on
+// disk is absent or not active, it attempts to delete any entry written and
 // revoke each minted token, and reports each step that fails.
 
 import { randomBytes } from "node:crypto";
@@ -623,11 +625,13 @@ async function steps(opts: SetupOptions, attempt: Attempt): Promise<void> {
 /**
  * Undo a failed attempt. A policy this attempt committed is disabled first
  * (status `revoking` at revision+1, under the policy lock), before any
- * credential is deleted; when it cannot be, or an active policy at another
- * revision replaced it, nothing else is touched and the operator is sent to
- * `bob google revoke`. Then each entry written is deleted
- * and each minted token revoked. The disabled policy becomes `revoked` only
- * when all of that succeeded. Output never stops this: `say` swallows errors.
+ * credential is deleted. When that fails, the policy cannot be read, or an
+ * active policy at another revision replaced it, nothing else is touched and
+ * the operator is sent to `bob google revoke`; a policy at another revision
+ * that is absent or not active does not stop cleanup. Cleanup then attempts to
+ * delete each entry written and revoke each minted token, and reports each
+ * step that fails. The disabled policy becomes `revoked` only when all of that
+ * succeeded. Output never stops this: `say` swallows errors.
  */
 async function rollBack(
   opts: SetupOptions,

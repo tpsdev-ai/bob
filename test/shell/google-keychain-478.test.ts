@@ -119,7 +119,7 @@ describe("bob#478 stage 2 — the keychain store", () => {
     });
   });
 
-  it("a keychain exit other than not-found is GOOGLE_KEYCHAIN_UNAVAILABLE, never absent; not-found is absent", async () => {
+  it("a keychain exit other than not-found is GOOGLE_KEYCHAIN_UNAVAILABLE, never absent; not-found on a read or a delete is absent", async () => {
     await withKeychainFile(async (path) => {
       for (const code of [1, 51, 128, 152, null]) {
         const fake = fakeSecurity(() => ({ code, stdout: "" }));
