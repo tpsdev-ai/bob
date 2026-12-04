@@ -485,15 +485,17 @@ terminal in that account's console session, after installing the build (step 5)
 and the reset above:
 
 ```sh
-env -u XPC_SERVICE_NAME /usr/local/libexec/bob/voice-launcher --grant-probe
+/usr/local/libexec/bob/voice-launcher --grant-probe
 ```
 
-The probe reads `XPC_SERVICE_NAME`, set to any value, as a launchd context, and
-interactive shells can carry `XPC_SERVICE_NAME=0`; `env -u` removes it. Before
+The probe reads `XPC_SERVICE_NAME` set to anything other than `0` (the value
+macOS gives a process not started as a service, which interactive shells carry)
+as a launchd context. Run it as it is: never unset or change the variable to
+get past the check. Before
 any audio call it refuses, with a fixed code on stderr and the exit status shown:
 root (`VOICE_LAUNCHER_ROOT_REFUSED`, 64); a uid that is not `$SIDECAR_USER`'s,
 or no such account (`VOICE_LAUNCHER_PROBE_NOT_SIDECAR`, 65); `XPC_SERVICE_NAME`
-set or parent pid 1 (`VOICE_LAUNCHER_PROBE_LAUNCHD`, 66); stdin or stdout not
+set to anything other than `0`, or parent pid 1 (`VOICE_LAUNCHER_PROBE_LAUNCHD`, 66); stdin or stdout not
 a terminal (`VOICE_LAUNCHER_PROBE_NO_TTY`, 67); `/dev/console` not owned by
 `$SIDECAR_USER` (`VOICE_LAUNCHER_PROBE_CONSOLE`, 68); no signing identifier or
 cdhash (`VOICE_LAUNCHER_PROBE_NO_IDENTITY`, 69). It then opens the default
@@ -519,8 +521,12 @@ Microphone** in that account, and record it with the probe's output.
 instance of the same signed launcher, running as the sidecar account without a
 GUI session, is honoured by a grant made in that account's GUI session; and that
 the request made through the `sandbox-exec` child is attributed to the launcher.
-The grant probe refuses a launchd context and makes its request from the
-launcher itself, so it measures neither. **Decision rule, fixed before the
+The grant probe refuses when `XPC_SERVICE_NAME` is set to anything other than
+`0` or its parent is pid 1, and makes its request from the launcher itself, so
+it is not the LaunchDaemon test (a separate host acceptance step) and measures
+neither. Those two signals are depth, not a boundary: a descendant of a launchd
+job that clears the variable and supplies a pseudo-terminal is not detected.
+The sidecar's Seatbelt exec deny is what keeps the sidecar from running it. **Decision rule, fixed before the
 measurement:** if a system-domain instance is not honoured by the GUI-session
 grant, the job stays in the GUI domain and whether the sidecar account keeps a
 persistent session is the host owner's call; no other architecture is adopted
