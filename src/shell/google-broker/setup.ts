@@ -439,7 +439,7 @@ async function consent(
         ...(accessToken === undefined ? ["usable access token"] : []),
       ];
       throw new SetupRefusal(
-        `Google issued no ${missing.join(" and no ")} for the ${service} consent (TOKEN_RESPONSE_INCOMPLETE); nothing was stored`,
+        `Google issued no ${missing.join(" and no ")} for the ${service} consent (TOKEN_RESPONSE_INCOMPLETE); no credentials or policy were written`,
       );
     }
     return { access: accessToken, refresh: refreshToken };
@@ -606,7 +606,9 @@ async function steps(opts: SetupOptions, attempt: Attempt): Promise<void> {
     try {
       current = readGooglePolicy(opts.hostRoot, opts.agent);
     } catch {
-      throw new SetupRefusal("the policy became unreadable while setup ran; nothing was stored");
+      throw new SetupRefusal(
+        "the policy became unreadable while setup ran; no credentials or policy were written",
+      );
     }
     // The whole parsed policy, not only its status and revision: an edit at the
     // same status and revision is a change too.
@@ -614,16 +616,18 @@ async function steps(opts: SetupOptions, attempt: Attempt): Promise<void> {
       prior === undefined ? current === undefined : isDeepStrictEqual(current, prior);
     if (!unchanged) {
       throw new SetupRefusal(
-        "the policy changed while setup ran (a revoke or another setup); nothing was stored",
+        "the policy changed while setup ran (a revoke or another setup); no credentials or policy were written",
       );
     }
     if (!(Date.parse(grant.expiresAt) > clock().getTime())) {
-      throw new SetupRefusal("the grant's expiresAt passed while setup ran; nothing was stored");
+      throw new SetupRefusal(
+        "the grant's expiresAt passed while setup ran; no credentials or policy were written",
+      );
     }
     for (const service of CREDENTIAL_SERVICES) {
       if ((await opts.keychain.read(opts.agent, service)) !== undefined) {
         throw new SetupRefusal(
-          `the keychain entry bob/${opts.agent}/${service} appeared while setup ran; nothing was stored`,
+          `the keychain entry bob/${opts.agent}/${service} appeared while setup ran; no credentials or policy were written`,
         );
       }
     }

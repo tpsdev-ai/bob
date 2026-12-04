@@ -823,7 +823,9 @@ describe("bob#478 stage 2 round 2 — the commit and its rollback", () => {
       },
     });
     expect(r.code).toBe(1);
-    expect(r.text).toContain("the grant's expiresAt passed while setup ran; nothing was stored");
+    expect(r.text).toContain(
+      "the grant's expiresAt passed while setup ran; no credentials or policy were written",
+    );
     expect(r.keychain.entries.size).toBe(0);
     expect(entryPresent(googlePolicyPath(hostRoot, AGENT))).toBe(false);
     expect(revokedTokens(r.google.seen)).toHaveLength(2);
@@ -997,21 +999,21 @@ describe("bob#478 stage 2 rounds 6 and 7 — an incomplete or unusable token res
     [
       "no refresh token",
       { access_token: ACCESS },
-      "setup refused: Google issued no usable refresh token for the gmail consent (TOKEN_RESPONSE_INCOMPLETE); nothing was stored",
+      "setup refused: Google issued no usable refresh token for the gmail consent (TOKEN_RESPONSE_INCOMPLETE); no credentials or policy were written",
       "no usable access token",
       [ACCESS],
     ],
     [
       "no access token",
       { refresh_token: REFRESH },
-      "setup refused: Google issued no usable access token for the gmail consent (TOKEN_RESPONSE_INCOMPLETE); nothing was stored",
+      "setup refused: Google issued no usable access token for the gmail consent (TOKEN_RESPONSE_INCOMPLETE); no credentials or policy were written",
       "no usable refresh token",
       [REFRESH],
     ],
     [
       "neither token",
       {},
-      "setup refused: Google issued no usable refresh token and no usable access token for the gmail consent (TOKEN_RESPONSE_INCOMPLETE); nothing was stored",
+      "setup refused: Google issued no usable refresh token and no usable access token for the gmail consent (TOKEN_RESPONSE_INCOMPLETE); no credentials or policy were written",
       undefined,
       [],
     ],
@@ -1043,7 +1045,7 @@ describe("bob#478 stage 2 rounds 6 and 7 — an incomplete or unusable token res
     });
     expect(r.code).toBe(1);
     expect(r.lines).toContain(
-      "setup refused: Google issued no usable refresh token for the gmail consent (TOKEN_RESPONSE_INCOMPLETE); nothing was stored",
+      "setup refused: Google issued no usable refresh token for the gmail consent (TOKEN_RESPONSE_INCOMPLETE); no credentials or policy were written",
     );
     expect(revokedTokens(r.google.seen)).toContain(MALFORMED);
     expect(revokedTokens(r.google.seen)).toContain(ACCESS);
@@ -1065,7 +1067,7 @@ describe("bob#478 stage 2 rounds 6 and 7 — an incomplete or unusable token res
     });
     expect(r.code).toBe(1);
     expect(r.lines).toContain(
-      "setup refused: Google issued no usable access token for the gmail consent (TOKEN_RESPONSE_INCOMPLETE); nothing was stored",
+      "setup refused: Google issued no usable access token for the gmail consent (TOKEN_RESPONSE_INCOMPLETE); no credentials or policy were written",
     );
     expect(r.text).not.toContain("no usable refresh token");
     expect(revokedTokens(r.google.seen).sort()).toEqual([MALFORMED, REFRESH].sort());
