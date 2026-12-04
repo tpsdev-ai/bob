@@ -3,7 +3,8 @@
 // random state. The redirect lands on a listener bound to 127.0.0.1 only, on
 // an ephemeral port, that accepts one bounded GET and closes. The endpoints
 // are constants: the client file's `auth_uri` and `token_uri` are never used.
-// The code, the verifier and every token stay in memory, as Secrets.
+// Within this module the code, the verifier and every token stay in memory,
+// as Secrets; setup later writes the refresh tokens to the keychain.
 
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { createServer } from "node:http";
