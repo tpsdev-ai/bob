@@ -57,8 +57,8 @@ export interface BrokerReceiptStore {
   readonly identity: string;
   /**
    * Write one receipt. The same `receiptId` may arrive more than once, after
-   * a journal clear fails; a repeated `receiptId` is already written, so the
-   * store deduplicates by it.
+   * a journal clear fails; a repeated (kind, `receiptId`) is already written,
+   * so the store deduplicates by that pair, within one store instance.
    */
   write(receipt: BrokerReceipt): Promise<void>;
 }

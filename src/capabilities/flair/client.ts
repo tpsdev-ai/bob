@@ -187,8 +187,9 @@ export interface FlairWriteOptions {
   supersedes?: string;
   visibility?: string;
   authorId?: string;
-  // Flair's Memory.metadata is a String JSON blob. A string is forwarded
-  // unchanged; an object is forwarded as before (bob#497 tracks that path).
+  // Flair's Memory.metadata is a String JSON blob. A nonempty string is
+  // forwarded unchanged (an empty one is omitted); an object is forwarded as
+  // before (bob#497 tracks that path).
   metadata?: Record<string, unknown> | string;
   tags?: string[];
   subject?: string;
