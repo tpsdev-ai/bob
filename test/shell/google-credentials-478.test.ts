@@ -687,7 +687,7 @@ describe("bob#478 stage 2 round 14 — redirect parity, the auth response bound 
     }
   }
 
-  it("(R14 1) the seam fake rejects exactly fetch's five redirect statuses: for each 3xx, a token POST through the real fetch and through the fake ends the same way, and a 304 resolves in both", async () => {
+  it("(R14 1) the seam fake rejects exactly fetch's five redirect statuses: for 301, 302, 303, 304, 307 and 308, a token POST through the real fetch and through the fake ends the same way, and a 304 resolves in both", async () => {
     expect(FETCH_REDIRECT_STATUSES).toEqual([301, 302, 303, 307, 308]);
     const form = new URLSearchParams({ grant_type: "refresh_token" });
     for (const status of [301, 302, 303, 304, 307, 308]) {

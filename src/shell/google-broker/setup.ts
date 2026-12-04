@@ -710,8 +710,8 @@ async function rollBack(
     if (outcome === "disabled") say(`  policy this setup wrote: disabled (revision ${disabled})`);
   }
   let clean = true;
-  // Revoke before delete: an entry is the only local copy of its refresh token,
-  // so it is deleted only once Google revoked that token.
+  // Revoke before delete: once setup exits, an entry is the only local copy of
+  // its refresh token, so it is deleted only once Google revoked that token.
   const handled = new Set<Secret>();
   for (const [service, token] of attempt.written) {
     handled.add(token);
