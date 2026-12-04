@@ -31,8 +31,9 @@ const DECODER = `${BROKER}/decoder.ts`;
 const DISPATCH_IMPORTERS = new Set([`${BROKER}/core.ts`, `${BROKER}/setup.ts`]);
 
 // The scan reads each file through Bun's transpiler: a real lexer removes
-// comments, regex literals are kept, and literal string concatenations are
-// folded. A leading `#!` line is blanked, as the parser refuses it.
+// ordinary comments (a legal `/*! ... */` comment is kept), regex literals
+// are kept, and literal string concatenations are folded. A leading `#!`
+// line is blanked, as the parser refuses it.
 const PARSERS = {
   ts: new Bun.Transpiler({ loader: "ts" }),
   js: new Bun.Transpiler({ loader: "js" }),
@@ -100,9 +101,11 @@ function hasUncheckableSpecifier(file: string, source: string): boolean {
 // string literal is refused: its target cannot be read from the source.
 const DYNAMIC_CALL = /\b(?:import|require)\s*\(/g;
 const LITERAL_ARGUMENT = /\s*(?:"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*')\s*[,)]/y;
-// Whether a match at `at` is in code rather than inside a string, template or
-// regex literal: Bun's parser accepts `\\` inserted there only inside a
-// literal. A parse that fails, for any reason, counts as code.
+// Whether a match at `at` is in code: the probe inserts `\\` there and
+// transpiles. A parse that succeeds (the insertion landed inside a string,
+// template or regex literal, or inside a comment Bun keeps, such as
+// `/*! ... */`) counts as not code; a parse that fails, for any reason,
+// counts as code.
 function inCode(code: string, at: number): boolean {
   try {
     PARSERS.js.transformSync(`${code.slice(0, at)}\\\\${code.slice(at)}`);
