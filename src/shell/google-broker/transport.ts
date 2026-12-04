@@ -22,7 +22,8 @@ export const AUTH_RESPONSE_LIMIT_BYTES = 64 * 1024;
 const MESSAGES = Object.freeze({
   GOOGLE_TRANSPORT_PROXY_REFUSED:
     "a proxy variable (HTTP_PROXY, HTTPS_PROXY or ALL_PROXY, in either case) is set in this process; bob sends no Google request while one is set",
-  GOOGLE_ENDPOINT_REFUSED: "the request's URL, method or redirect setting is not allowed",
+  GOOGLE_ENDPOINT_REFUSED:
+    "the request's URL, method, redirect setting or bearer placement is not allowed",
   GOOGLE_REQUEST_FAILED: "the request to Google failed",
   GOOGLE_REDIRECT_REFUSED: "Google answered with a redirect, which bob does not follow",
   GOOGLE_REAUTH_REQUIRED: "Google refused the stored credential; rerun bob google setup",

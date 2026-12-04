@@ -62,9 +62,22 @@ import {
 let hostRoot: string;
 const opened: GoogleGrant[] = [];
 const ENDPOINT_REFUSED =
-  "GOOGLE_ENDPOINT_REFUSED: the request's URL, method or redirect setting is not allowed";
+  "GOOGLE_ENDPOINT_REFUSED: the request's URL, method, redirect setting or bearer placement is not allowed";
 const TOKEN_FAILED =
   "GOOGLE_TOKEN_FAILED: the Google token request failed or returned no usable access token";
+
+/**
+ * The message a promise rejects with. `toThrow(string)` matches a substring,
+ * so a full message is pinned with `expect(await rejection(p)).toBe(...)`.
+ */
+async function rejection(p: Promise<unknown>): Promise<string> {
+  try {
+    await p;
+  } catch (err) {
+    return err instanceof Error ? err.message : String(err);
+  }
+  throw new Error("expected a rejection, but the promise resolved");
+}
 
 beforeEach(() => {
   hostRoot = mkdtempSync(join(tmpdir(), "bob-478-cred-"));
@@ -175,9 +188,10 @@ describe("bob#478 stage 2 — the proxy refusal (bun)", () => {
         "GOOGLE_ENDPOINT_REFUSED",
       );
     }
-    await expect(
-      sendToGoogle(g.egress, { method: "POST", url: TOKEN_URL, bearer }),
-    ).rejects.toThrow("GOOGLE_ENDPOINT_REFUSED");
+    // (R9 1) A bearer token placed on an OAuth endpoint: the full message.
+    expect(
+      await rejection(sendToGoogle(g.egress, { method: "POST", url: TOKEN_URL, bearer })),
+    ).toBe(ENDPOINT_REFUSED);
     const transport = bearerTransport(g.egress, async () => bearer);
     await expect(
       transport.request({ method: "GET", url: "https://evil.example/x", redirect: "error" }),
@@ -185,7 +199,7 @@ describe("bob#478 stage 2 — the proxy refusal (bun)", () => {
     expect(g.seen).toEqual([]);
   });
 
-  it("(R7 3) a wrong method on an allowed API URL refuses with the URL, method or redirect message, before any token or request", async () => {
+  it("(R7 3) a wrong method on an allowed API URL refuses with the full endpoint-refusal message, before any token or request", async () => {
     const g = fakeEgress(() => ({ json: {} }));
     let tokenAsked = false;
     const transport = bearerTransport(g.egress, async () => {
@@ -197,7 +211,7 @@ describe("bob#478 stage 2 — the proxy refusal (bun)", () => {
       url: "https://gmail.googleapis.com/gmail/v1/users/me/messages",
       redirect: "error",
     } as unknown as Parameters<typeof transport.request>[0];
-    await expect(transport.request(input)).rejects.toThrow(ENDPOINT_REFUSED);
+    expect(await rejection(transport.request(input))).toBe(ENDPOINT_REFUSED);
     expect(tokenAsked).toBe(false);
     expect(g.seen).toEqual([]);
   });
@@ -217,10 +231,12 @@ describe("bob#478 stage 2 round 8 — the full refusal messages", () => {
       { method: "POST", url: api, redirect: "error" },
       { method: "GET", url: api, redirect: "follow" },
     ]) {
-      await expect(
-        transport.request(input as unknown as Parameters<typeof transport.request>[0]),
+      expect(
+        await rejection(
+          transport.request(input as unknown as Parameters<typeof transport.request>[0]),
+        ),
         JSON.stringify(input),
-      ).rejects.toThrow(ENDPOINT_REFUSED);
+      ).toBe(ENDPOINT_REFUSED);
     }
     expect(tokenAsked).toBe(false);
     expect(g.seen).toEqual([]);
@@ -238,14 +254,16 @@ describe("bob#478 stage 2 round 8 — the full refusal messages", () => {
     ];
     for (const reply of replies) {
       const g = fakeEgress(() => reply);
-      await expect(
-        exchangeCode(g.egress, {
-          client: { clientId: CLIENT_ID, clientSecret: new Secret(CLIENT_SECRET) },
-          code: new Secret("code-a"),
-          verifier: new Secret("v".repeat(43)),
-          redirectUri: "http://127.0.0.1:1234",
-        }),
-      ).rejects.toThrow(TOKEN_FAILED);
+      expect(
+        await rejection(
+          exchangeCode(g.egress, {
+            client: { clientId: CLIENT_ID, clientSecret: new Secret(CLIENT_SECRET) },
+            code: new Secret("code-a"),
+            verifier: new Secret("v".repeat(43)),
+            redirectUri: "http://127.0.0.1:1234",
+          }),
+        ),
+      ).toBe(TOKEN_FAILED);
     }
   });
 });
@@ -318,9 +336,12 @@ describe("bob#478 stage 2 — the token refresh", () => {
       // (R8 3) Present but malformed: the refresh path's character check.
       [{ json: { access_token: "ya29 not a token!", expires_in: 3599 } }, TOKEN_FAILED],
     ];
-    for (const [reply, code] of cases) {
+    for (const [reply, expected] of cases) {
       const { ctx } = context(() => reply);
-      await expect(accessTokenFor(ctx, "gmail"), code).rejects.toThrow(code);
+      const message = await rejection(accessTokenFor(ctx, "gmail"));
+      // A GOOGLE_TOKEN_FAILED case pins the whole message; a redirect, its code.
+      if (expected === TOKEN_FAILED) expect(message).toBe(TOKEN_FAILED);
+      else expect(message, expected).toStartWith(`${expected}: `);
       expect(cachedTokenCount(AGENT)).toBe(0);
     }
   });
