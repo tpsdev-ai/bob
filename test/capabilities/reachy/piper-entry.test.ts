@@ -177,7 +177,7 @@ function runEntryInProcess(
 }
 
 describe("bob#356 — the installed Piper entry script", () => {
-  it("accepts exactly --model M: PiperVoice.load(M) and synthesize(text) from HOME, lib first on sys.path; stdout is only the chunks' audio_int16_bytes; no file", () => {
+  it("accepts exactly --model M: PiperVoice.load(M) and synthesize(text) from HOME, lib first on sys.path; stdout is only the chunks' audio_int16_bytes; no file in the work directory", () => {
     const l = layout();
     const r = runEntry(l, ["--model", l.model]);
     expect(r.status, r.stderr).toBe(0);

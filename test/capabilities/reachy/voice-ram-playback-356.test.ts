@@ -51,7 +51,9 @@ function python(): string {
   ).stdout.trim();
 }
 
-// Runs the sidecar (argv[1]) with every tempfile entry point replaced by one
+// Runs the sidecar (argv[1]) with tempfile's seven file and directory creators (mkstemp, mkdtemp, mktemp,
+// NamedTemporaryFile, TemporaryFile, SpooledTemporaryFile, TemporaryDirectory)
+// each replaced by one
 // that writes "tempfile-called" to stderr and raises, after putting
 // $RV_TEST_SYS_PATH, when set, first on sys.path and importing the modules
 // $RV_TEST_PREIMPORT names. With $RV_TEST_SYNTH_TIMEOUT it loads the sidecar as
