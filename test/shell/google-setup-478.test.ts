@@ -465,7 +465,7 @@ describe("bob#478 stage 2 — bob google setup", () => {
     for (const u of r.urls) expect(u.origin).toBe("https://accounts.google.com");
   });
 
-  it("DERIVED: an extra scope in the token response is rejected and, with Google answering, the minted token revoked", async () => {
+  it("DERIVED: an extra scope in the token response is rejected and, with Google answering, its rollback token revoked", async () => {
     const both = `${GOOGLE_SCOPES.gmail} ${GOOGLE_SCOPES.calendar}`;
     const r = await drive({
       google: setupGoogle({
@@ -558,7 +558,7 @@ describe("bob#478 stage 2 — bob google setup", () => {
     expect([policy?.status, policy?.revision]).toEqual(["active", 8]);
   });
 
-  it("DC2: a probe failure mid-setup leaves no policy, no keychain entry and no journal, and, with Google answering, revokes every minted token", async () => {
+  it("DC2: a probe failure mid-setup leaves no policy, no keychain entry and no journal, and, with Google answering, revokes the rollback tokens (one per consent)", async () => {
     const r = await drive({
       google: setupGoogle({
         calendar: (id) => ({ json: { id, accessRole: id === OWN_CALENDAR ? "owner" : "writer" } }),
@@ -580,7 +580,7 @@ describe("bob#478 stage 2 — bob google setup", () => {
     });
   });
 
-  it("DC2: with Google answering, a policy-write failure deletes the keychain entries just written and revokes the tokens", async () => {
+  it("DC2: with Google answering, a policy-write failure deletes the keychain entries just written and revokes the rollback tokens", async () => {
     const r = await drive({
       writePolicy: () => {
         throw new Error("disk full");
@@ -654,7 +654,7 @@ describe("bob#478 stage 2 round 2 — the calendar token's account and the calen
     expect(r.code, r.text).toBe(0);
   });
 
-  it("(7) a mismatch refuses before any keychain or policy write, prints both values and, with Google answering, revokes the minted tokens", async () => {
+  it("(7) a mismatch refuses before any keychain or policy write, prints both values and, with Google answering, revokes the rollback tokens", async () => {
     const r = await drive({
       google: setupGoogle({
         primary: () => ({ json: { id: "human-a@example.com", accessRole: "owner" } }),
@@ -718,7 +718,7 @@ describe("bob#478 stage 2 round 2 — the calendar token's account and the calen
 });
 
 describe("bob#478 stage 2 round 2 — the commit and its rollback", () => {
-  it("(3) a policy write that commits and then throws: the committed policy is disabled before any credential is deleted, and marked revoked once every token is revoked and every entry deleted", async () => {
+  it("(3) a policy write that commits and then throws: the committed policy is disabled before any credential is deleted, and marked revoked once every rollback token is revoked and every entry deleted", async () => {
     const k = memoryKeychain();
     const order: string[] = [];
     const tracking = {
@@ -823,7 +823,7 @@ describe("bob#478 stage 2 round 2 — the commit and its rollback", () => {
 });
 
 describe("bob#478 stage 2 round 3 — setup's commit check and its rollback when it cannot disable", () => {
-  it("(2) an edit at the same status and revision before the commit: setup refuses, stores nothing and revokes what it minted", async () => {
+  it("(2) an edit at the same status and revision before the commit: setup refuses, stores nothing and revokes its rollback tokens", async () => {
     writeGooglePolicy(hostRoot, basePolicy({ status: "revoked", revision: 3 }));
     const edited = basePolicy({
       status: "revoked",
@@ -931,7 +931,7 @@ describe("bob#478 stage 2 round 3 — setup's commit check and its rollback when
     expect(revokedTokens(r.google.seen)).toEqual([]);
   });
 
-  it("(R4 1) a committed policy replaced by a revoking revision before the rollback: cleanup goes on and, with the keychain and Google answering, deletes the entries and revokes the minted tokens", async () => {
+  it("(R4 1) a committed policy replaced by a revoking revision before the rollback: cleanup goes on and, with the keychain and Google answering, deletes the entries and revokes the rollback tokens", async () => {
     const k = countingKeychain();
     const r = await drive({
       keychain: k,
