@@ -312,7 +312,7 @@ describe("bob#356 V2b 1a — the re-pinned check refuses", () => {
   });
 });
 
-// ─── The domain launchd loaded the label in, through an injected runner ─────
+// ─── The domains launchd loaded the label in, through an injected runner ────
 
 const LABEL = "dev.tps.reachy-voice";
 const PLIST = "/usr/local/libexec/bob/reachy-voice/dev.tps.reachy-voice.plist";
@@ -333,82 +333,96 @@ function printed(domain: string, path = PLIST) {
 }
 `;
 }
-const NO_SERVICE = (domain: string) => [
-  113,
-  "",
-  `Bad request.\nCould not find service "${LABEL}" in domain for ${domain}\n`,
-];
 const NO_DOMAIN = (domain: string) => [
   112,
   "",
   `Bad request.\nCould not find domain for ${domain}\n`,
+];
+// A fixture `dscl . -list /Users UniqueID`: service accounts (root, daemon,
+// _www, nobody as -2) and two login accounts besides the sidecar (401).
+const LISTING = [
+  "_www                    70",
+  "bob                     502",
+  "daemon                  1",
+  "alice                   501",
+  "jarvis-sidecar          401",
+  "nobody                  -2",
+  "root                    0",
+  "",
+].join("\n");
+const OTHERS = [0, 1, 70, 501, 502, 4294967294];
+const QUERY_SET = [
+  "system",
+  "gui/401",
+  "user/401",
+  ...OTHERS.flatMap((uid) => [`gui/${uid}`, `user/${uid}`]),
 ];
 const domainFixture = `
 import importlib.util,json,sys
 spec = importlib.util.spec_from_file_location("launch", sys.argv[1])
 launch = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(launch)
-answers = json.loads(sys.argv[2])
+case = json.loads(sys.argv[2])
 asked = []
 def runner(args):
     asked.append(args)
     target = args[1][: -len("/" + launch.LABEL)]
-    return tuple(answers.get(target, [113, "", "Could not find service"]))
+    return tuple(case["answers"].get(target, [113, "", "Could not find service"]))
 try:
-    result = {"domain": launch.check_domains(runner, uid=401, uids=[501, 502, 401])}
+    result = {"domain": launch.check_domains(runner, uid=401, lister=lambda: case["listing"])}
 except launch.LaunchCheckError as error:
     result = {"code": error.code}
 result["asked"] = asked
 print(json.dumps(result))
 `;
-function domains(answers: Record<string, unknown[]>) {
-  const result = spawnSync("python3", ["-I", "-c", domainFixture, tool, JSON.stringify(answers)], {
-    encoding: "utf8",
-  });
+function domains(answers: Record<string, unknown[]>, listing = LISTING) {
+  const result = spawnSync(
+    "python3",
+    ["-I", "-c", domainFixture, tool, JSON.stringify({ answers, listing })],
+    { encoding: "utf8" },
+  );
   expect(result.status, result.stderr).toBe(0);
   return JSON.parse(result.stdout) as { domain?: string; code?: string; asked: string[][] };
 }
+const loadedIn = (...where: string[]) =>
+  Object.fromEntries(where.map((domain) => [domain, [0, printed(domain), ""]]));
 
-describe("bob#356 V2b 1a — the check reads the domains the label is loaded in", () => {
-  it("passes for the label in gui/<sidecar uid> only, from the pinned plist", () => {
-    const result = domains({
-      "gui/401": [0, printed("gui/401"), ""],
-      "user/401": NO_SERVICE("uid: 401"),
-      "gui/502": NO_DOMAIN("user gui: 502"),
-    });
+describe("bob#356 V2b 1a — the check reads every account's domains", () => {
+  it("reads system and the gui/ and user/ domains of every listed account, service accounts included", () => {
+    const result = domains(loadedIn("gui/401"));
     expect(result.domain).toBe("gui/401");
-    expect(result.asked).toEqual(
-      ["system", "gui/401", "user/401", "gui/501", "gui/502"].map((d) => [
-        "print",
-        `${d}/${LABEL}`,
-      ]),
-    );
+    expect(result.asked).toEqual(QUERY_SET.map((d) => ["print", `${d}/${LABEL}`]));
   });
 
-  it("refuses the label loaded in zero domains (before the bootstrap)", () => {
-    expect(domains({ "gui/401": NO_DOMAIN("user gui: 401") }).code).toBe("LAUNCH_NOT_LOADED");
+  it("refuses the label absent from every domain (before the bootstrap)", () => {
+    const result = domains({ "gui/401": NO_DOMAIN("user gui: 401") });
+    expect(result.code).toBe("LAUNCH_NOT_LOADED");
+    expect(result.asked).toHaveLength(QUERY_SET.length);
   });
 
   it.each([
-    [{ "gui/401": [0, printed("gui/401"), ""], system: [0, printed("system"), ""] }],
-    [{ "gui/401": [0, printed("gui/401"), ""], "user/401": [0, printed("user/401"), ""] }],
-    [{ "gui/401": [0, printed("gui/401"), ""], "gui/501": [0, printed("gui/501"), ""] }],
-  ])("refuses the label loaded in two domains", (answers) => {
-    expect(domains(answers).code).toBe("LAUNCH_LOADED_TWICE");
+    ["system"],
+    ["user/401"],
+    ["gui/501"],
+    ["user/501"],
+    ["gui/502"],
+    ["user/70"],
+    ["user/0"],
+    ["user/4294967294"],
+  ])("refuses a duplicate in %s beside gui/401", (duplicate) => {
+    expect(domains(loadedIn("gui/401", duplicate)).code).toBe("LAUNCH_LOADED_TWICE");
   });
 
-  it.each(["system", "user/401", "gui/501"])(
+  it.each(["system", "user/401", "gui/501", "user/501", "user/70"])(
     "refuses the label loaded only in %s, not the sidecar's GUI domain",
     (domain) => {
-      expect(domains({ [domain]: [0, printed(domain), ""] }).code).toBe(
-        "LAUNCH_NOT_SIDECAR_GUI_DOMAIN",
-      );
+      expect(domains(loadedIn(domain)).code).toBe("LAUNCH_NOT_SIDECAR_GUI_DOMAIN");
     },
   );
 
   it("refuses a domain it cannot read, instead of reading it as not loaded", () => {
     const denied = [1, "", "Could not print domain: 1: Operation not permitted\n"];
-    expect(domains({ "gui/401": [0, printed("gui/401"), ""], "gui/501": denied }).code).toBe(
+    expect(domains({ ...loadedIn("gui/401"), "user/70": denied }).code).toBe(
       "LAUNCH_DOMAIN_UNREADABLE",
     );
   });
@@ -428,25 +442,110 @@ describe("bob#356 V2b 1a — the check reads the domains the label is loaded in"
   });
 });
 
-describe.skipIf(!DARWIN)("bob#356 V2b 1a — the default runner on this host's launchctl", () => {
-  it("reads an absent label as loaded nowhere (exit statuses 112/113), not as unreadable", () => {
-    const code = `
-import importlib.util,json,os,sys
+// ─── The directory listing and the sidecar account, as units ───────────────
+
+const unitFixture = `
+import importlib.util,json,sys,types
 spec = importlib.util.spec_from_file_location("launch", sys.argv[1])
 launch = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(launch)
-launch.LABEL = "dev.tps.reachy-voice.absent-" + sys.argv[2]
+case = json.loads(sys.argv[2])
 try:
-    launch.check_domains(uid=os.getuid(), uids=[])
-    print("loaded")
+    if case["unit"] == "directory":
+        result = {"uids": launch.directory_uids(lambda: case["listing"])}
+    else:
+        accounts = case["accounts"]
+        def lookup(name):
+            if name not in accounts:
+                raise KeyError(name)
+            return types.SimpleNamespace(pw_uid=accounts[name])
+        result = {"uid": launch.sidecar_uid(lookup)}
 except launch.LaunchCheckError as error:
-    print(error.code)
+    result = {"code": error.code}
+print(json.dumps(result))
 `;
-    const result = spawnSync("/usr/bin/python3", ["-I", "-c", code, tool, `${process.pid}`], {
-      encoding: "utf8",
-      env,
+function unit(input: Record<string, unknown>) {
+  const result = spawnSync("python3", ["-I", "-c", unitFixture, tool, JSON.stringify(input)], {
+    encoding: "utf8",
+  });
+  expect(result.status, result.stderr).toBe(0);
+  return JSON.parse(result.stdout);
+}
+
+describe("bob#356 V2b 1a — directory_uids and sidecar_uid", () => {
+  it("lists every account's uid, service accounts included, nobody as its unsigned uid", () => {
+    expect(unit({ unit: "directory", listing: LISTING })).toEqual({
+      uids: [0, 1, 70, 401, 501, 502, 4294967294],
     });
-    expect(result.status, result.stderr).toBe(0);
-    expect(result.stdout.trim()).toBe("LAUNCH_NOT_LOADED");
+  });
+
+  it.each([
+    ["a line without a uid", "root 0\njust-a-name\n"],
+    ["a uid that is not a number", "root 0\nalice five\n"],
+    ["an empty listing", "\n"],
+  ])("refuses %s", (_, listing) => {
+    expect(unit({ unit: "directory", listing })).toEqual({ code: "LAUNCH_DIRECTORY_UNREADABLE" });
+  });
+
+  it("finds the sidecar account's uid, and refuses a host without it", () => {
+    expect(unit({ unit: "sidecar", accounts: { "jarvis-sidecar": 401 } })).toEqual({ uid: 401 });
+    expect(unit({ unit: "sidecar", accounts: { alice: 501 } })).toEqual({
+      code: "LAUNCH_NO_SIDECAR_USER",
+    });
+  });
+});
+
+// ─── The default runner and lister on this host (read-only) ─────────────────
+
+const hostFixture = `
+import importlib.util,json,os,re,sys
+spec = importlib.util.spec_from_file_location("launch", sys.argv[1])
+launch = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(launch)
+label = sys.argv[2]
+result = {"uids": launch.directory_uids()}
+status, out, _ = launch.run_launchctl(["print", "system/" + label])
+source = re.search(r"^\\tpath = (.*)$", out, re.MULTILINE)
+result["status"], result["path"] = status, source.group(1) if source else None
+launch.LABEL = label
+try:
+    launch.check_domains(uid=os.getuid(), uids=[os.getuid()])
+    result["code"] = None
+except launch.LaunchCheckError as error:
+    result["code"] = error.code
+print(json.dumps(result))
+`;
+function host(label: string) {
+  const result = spawnSync("/usr/bin/python3", ["-I", "-c", hostFixture, tool, label], {
+    encoding: "utf8",
+    env,
+  });
+  expect(result.status, result.stderr).toBe(0);
+  return JSON.parse(result.stdout) as {
+    uids: number[];
+    status: number;
+    path: string | null;
+    code: string | null;
+  };
+}
+
+describe.skipIf(!DARWIN)("bob#356 V2b 1a — the default runner and lister on this host", () => {
+  it("lists this host's accounts with dscl, root and this account included", () => {
+    const { uids } = host(`dev.tps.reachy-voice.absent-${process.pid}`);
+    expect(uids).toContain(0);
+    expect(uids).toContain(process.getuid?.() ?? -1);
+  });
+
+  it("reads an absent label as loaded nowhere (exit statuses 112/113), not as unreadable", () => {
+    const result = host(`dev.tps.reachy-voice.absent-${process.pid}`);
+    expect(result.status).toBe(113);
+    expect(result.code).toBe("LAUNCH_NOT_LOADED");
+  });
+
+  it("reads a real system daemon's launchctl print: exit 0, a plist path, refused as not the sidecar's GUI domain", () => {
+    const result = host("com.apple.logd");
+    expect(result.status).toBe(0);
+    expect(result.path).toMatch(/^\/.+\.plist$/);
+    expect(result.code).toBe("LAUNCH_NOT_SIDECAR_GUI_DOMAIN");
   });
 });

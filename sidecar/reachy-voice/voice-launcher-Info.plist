@@ -7,6 +7,6 @@
 	<key>CFBundleName</key>
 	<string>voice-launcher</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>The reachy-voice sidecar listens for its wake word through this microphone.</string>
+	<string>Once capture is enabled, the reachy-voice sidecar will use the microphone to listen for its wake word.</string>
 </dict>
 </plist>

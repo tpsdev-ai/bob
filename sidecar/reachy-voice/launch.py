@@ -1,10 +1,12 @@
 """Fixed launch-job derivation and check; run with /usr/bin/python3 -I and a fixed env.
 
 With no argument it prints the job definition (JSON; RUNBOOK step 5 converts
-it to the plist). The job runs in the sidecar account's GUI domain, led by the
-signed voice-launcher, which spawns the sandbox-exec chain (bob#356 V2b 1a).
-With --check, run as root, it verifies the deployed job, the launcher and the
-domain launchd loaded the label in. It never bootstraps or installs anything.
+it to the plist). The job is configured for the sidecar account's GUI domain,
+where it runs once that account has a GUI session and an operator bootstraps
+it; it is led by the signed voice-launcher, which spawns the sandbox-exec chain
+(bob#356 V2b 1a). With --check, run as root, it verifies the deployed job, the
+launcher and the domains launchd loaded the label in. It never bootstraps or
+installs anything.
 """
 
 import hashlib
@@ -33,6 +35,7 @@ FORBIDDEN_PLISTS = (
 )
 SIDECAR_USER = "jarvis-sidecar"
 LAUNCHCTL = "/bin/launchctl"
+DSCL = "/usr/bin/dscl"
 # `launchctl print` exit statuses that mean "not loaded there": no such
 # domain (the account has no session), no such service in it. Any other
 # failure is unreadable, and the check fails closed.
@@ -156,24 +159,62 @@ def run_launchctl(args):
     return done.returncode, done.stdout.decode("utf-8", "replace"), done.stderr.decode("utf-8", "replace")
 
 
-def sidecar_uid():
+def sidecar_uid(lookup=pwd.getpwnam):
     try:
-        return pwd.getpwnam(SIDECAR_USER).pw_uid
+        return lookup(SIDECAR_USER).pw_uid
     except KeyError:
         raise LaunchCheckError("LAUNCH_NO_SIDECAR_USER", "no account named " + SIDECAR_USER + " (RUNBOOK step 1)")
 
 
-def login_uids():
-    return [entry.pw_uid for entry in pwd.getpwall() if 500 <= entry.pw_uid < 0x80000000]
+def list_directory():
+    """`dscl . -list /Users UniqueID`: every account in the local directory."""
+    done = subprocess.run(
+        [DSCL, ".", "-list", "/Users", "UniqueID"],
+        stdin=subprocess.DEVNULL, capture_output=True, env={}, timeout=30,
+    )
+    if done.returncode != 0:
+        raise LaunchCheckError(
+            "LAUNCH_DIRECTORY_UNREADABLE", "dscl . -list /Users UniqueID exited " + str(done.returncode)
+        )
+    return done.stdout.decode("utf-8", "replace")
 
 
-def check_domains(runner=run_launchctl, uid=None, uids=None):
-    """The label is loaded in gui/<sidecar uid> and in no other domain read."""
+ACCOUNT_LINE = re.compile(r"(\S+)\s+(-?[0-9]+)")
+
+
+def directory_uids(lister=list_directory):
+    """Every uid the local directory lists, service accounts included, as the
+    kernel's unsigned uid (dscl lists nobody as -2)."""
+    uids = set()
+    for line in lister().splitlines():
+        if not line.strip():
+            continue
+        account = ACCOUNT_LINE.fullmatch(line.strip())
+        if account is None:
+            raise LaunchCheckError("LAUNCH_DIRECTORY_UNREADABLE", "an account line dscl printed is not <name> <uid>")
+        uids.add(int(account.group(2)) & 0xFFFFFFFF)
+    if not uids:
+        raise LaunchCheckError("LAUNCH_DIRECTORY_UNREADABLE", "dscl listed no accounts")
+    return sorted(uids)
+
+
+def query_domains(uid, uids):
+    """system, then gui/ and user/ of the sidecar account, then of every other account."""
+    domains = ["system", "gui/%d" % uid, "user/%d" % uid]
+    for other in sorted(set(uids) - {uid}):
+        domains += ["gui/%d" % other, "user/%d" % other]
+    return domains
+
+
+def check_domains(runner=run_launchctl, uid=None, uids=None, lister=list_directory):
+    """The label is loaded exactly once among the domains read, in gui/<sidecar uid>.
+
+    It reads system and the gui/ and user/ domains of every account in the
+    local directory (uids, when given, replaces that listing)."""
     uid = sidecar_uid() if uid is None else uid
-    uids = login_uids() if uids is None else uids
+    uids = directory_uids(lister) if uids is None else uids
     expected = "gui/%d" % uid
-    domains = ["system", expected, "user/%d" % uid]
-    domains += ["gui/%d" % other for other in sorted(set(uids) - {uid})]
+    domains = query_domains(uid, uids)
     loaded = {}
     for domain in domains:
         status, out, _ = runner(["print", domain + "/" + LABEL])

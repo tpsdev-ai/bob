@@ -1,29 +1,37 @@
 /*
- * voice-launcher: the reachy-voice sidecar's microphone grant holder
- * (bob#356 V2b, slice 1a).
+ * voice-launcher: the reachy-voice sidecar's intended microphone grant holder
+ * (bob#356 V2b, slice 1a). Capture is off in this release; nothing it starts
+ * requests the microphone yet.
  *
- * macOS attributes a microphone request to the "responsible" process. A
- * platform binary (/usr/bin/sandbox-exec) cannot hold a grant, and a grant to
- * an interpreter covers every script it runs, so the launch job is led by this
+ * macOS attributes a microphone request to a "responsible" process. A platform
+ * binary (/usr/bin/sandbox-exec) cannot hold a grant, and a grant to an
+ * interpreter covers every script it runs, so the launch job is led by this
  * small signed Mach-O instead. It carries NSMicrophoneUsageDescription in an
- * embedded __TEXT,__info_plist, so the one grant names it and nothing else.
+ * embedded __TEXT,__info_plist. That a request made by the sandbox-exec child
+ * is attributed to this launcher is UNVERIFIED until the grant probe measures
+ * it on the host (RUNBOOK step 7).
  *
- * Because the grant holder makes whatever it spawns responsible to that grant,
- * it spawns ONE command: the sandbox-exec chain launch.py derives. Every token
- * of that chain is fixed here, except two values the host derives:
+ * It spawns ONE command shape: launch.py's sandbox-exec chain. Every token of
+ * that chain is fixed here except two, which the launcher checks only for
+ * form and does not derive:
  *
- *   - the Command Line Tools Python version V (digits, a dot, digits), which
- *     fixes PYTHON_PREFIX to CLT_PYTHON/Versions/V and the interpreter to
- *     CLT_PYTHON/Versions/V/bin/pythonV;
- *   - the voice model's sha256: 64 lowercase hexadecimal digits.
+ *   - a Python version V (one to three digits, a dot, one to three digits),
+ *     which fixes PYTHON_PREFIX to CLT_PYTHON/Versions/V and the interpreter
+ *     to CLT_PYTHON/Versions/V/bin/pythonV;
+ *   - a model sha256: any 64 lowercase hexadecimal digits.
+ *
+ * So it also accepts a version or a hash other than the ones launch.py derives
+ * on this host; launch.py --check compares the deployed plist with the
+ * derivation itself.
  *
  * Any other argv, and any run as root (the plist carries no UserName, so a
  * job loaded into the system domain would otherwise run the sidecar as root),
  * is refused with a fixed code on stderr and exit status 64. Nothing is
  * spawned on a refusal. The launcher never execs: it spawns the chain as a
- * child with a fixed environment, forwards termination signals to it, stays
- * alive until it exits and exits with its status. It never runs a shell or an
- * interpreter directly; its only child is /usr/bin/sandbox-exec.
+ * child (run_child) with a fixed environment, default signal dispositions, an
+ * empty signal mask and only fds 0-2, forwards SIGTERM, SIGINT, SIGHUP and
+ * SIGQUIT to it, stays alive until it exits and exits with its status. Its
+ * only child is /usr/bin/sandbox-exec.
  */
 
 #include <errno.h>
@@ -162,13 +170,11 @@ static void forward(int signal_number) {
     if (pid > 0) kill(pid, signal_number);
 }
 
-int main(int argc, char **argv) {
-    const char *refused = refusal(argc - 1, argv + 1, getuid(), geteuid());
-    if (refused != NULL) {
-        fprintf(stderr, "voice-launcher: %s\n", refused);
-        return EXIT_REFUSED;
-    }
-
+/* Spawn path with args as a child and wait for it: a fixed environment,
+ * default dispositions, an empty signal mask and only fds 0-2 in the child;
+ * the forwarded signals passed on to it; its status returned (128 + the
+ * signal number when a signal ended it). main passes the validated command. */
+static int run_child(const char *path, char *const *args) {
     /* Hold the forwarded signals until the child's pid is known. */
     sigset_t forwarded, empty;
     sigemptyset(&forwarded);
@@ -200,7 +206,7 @@ int main(int argc, char **argv) {
     for (int fd = 0; fd <= 2; fd++) setup |= posix_spawn_file_actions_addinherit_np(&files, fd);
     pid_t pid = 0;
     int spawned = setup ? EINVAL
-                        : posix_spawn(&pid, COMMAND[0].text, &files, &attributes, argv + 1, CHILD_ENV);
+                        : posix_spawn(&pid, path, &files, &attributes, args, CHILD_ENV);
     posix_spawn_file_actions_destroy(&files);
     posix_spawnattr_destroy(&attributes);
     if (spawned != 0) {
@@ -220,4 +226,13 @@ int main(int argc, char **argv) {
     if (WIFEXITED(status)) return WEXITSTATUS(status);
     if (WIFSIGNALED(status)) return 128 + WTERMSIG(status);
     return 1;
+}
+
+int main(int argc, char **argv) {
+    const char *refused = refusal(argc - 1, argv + 1, getuid(), geteuid());
+    if (refused != NULL) {
+        fprintf(stderr, "voice-launcher: %s\n", refused);
+        return EXIT_REFUSED;
+    }
+    return run_child(COMMAND[0].text, argv + 1);
 }

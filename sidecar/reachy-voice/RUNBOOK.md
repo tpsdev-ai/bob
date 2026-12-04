@@ -268,11 +268,16 @@ example an Intel Homebrew `/usr/local/var`), step 8 fails until it is.
 
 ## 5. The launcher and the launch job (the sidecar account's GUI domain)
 
-The sidecar runs as `$SIDECAR_USER` in that account's **GUI domain**
-(`gui/<uid>`), never as a LaunchDaemon: the microphone grant (step 7) is made
-in a GUI session. The job is led by `voice-launcher`, a small signed Mach-O
-that holds the grant, accepts only the fixed command and spawns the profile
-chain as its child. The plist is root-owned in the install tree and carries no
+The launch job is configured for `$SIDECAR_USER`'s **GUI domain**
+(`gui/<uid>`), where it runs once that account has a GUI session and an
+operator bootstraps it; it is never a LaunchDaemon and has no system-domain
+fallback: the microphone grant (step 7) is made in a GUI session. The job is
+led by `voice-launcher`, a small signed Mach-O that is the intended grant
+holder and spawns the profile chain as its child. The launcher accepts only
+the shape of the command `launch.py` derives: every token is fixed except the
+Command Line Tools Python version and the model sha256, which it checks for
+form only (any version of the form `N.N`, any 64 lowercase hex digits) and
+does not derive; `--check` compares the deployed plist with the derivation. The plist is root-owned in the install tree and carries no
 `UserName` or `GroupName` (the GUI domain runs the job as its account). It is
 not placed in `/Library/LaunchAgents`, which loads for every GUI user, or in
 the account's `~/Library/LaunchAgents`, which the account can write.
@@ -345,7 +350,10 @@ that is fail-safe. To stop it as the admin:
 
 `--check` runs as root (only root reads every account's launchd domains; any
 other user gets `LAUNCH_CHECK_NOT_ROOT`) and never bootstraps or installs
-anything. Each refusal is a fixed code naming what to do:
+anything. Each validation refusal below exits 1 with its fixed code and names
+what to do. Other failures also exit nonzero but carry none of these codes: a
+missing or malformed plist file, and a `launchctl` or `dscl` that cannot be
+executed or times out.
 
 | Code | Refused |
 | --- | --- |
@@ -357,9 +365,12 @@ anything. Each refusal is a fixed code naming what to do:
 | `LAUNCH_PLIST_DIFFERS` | a plist that differs from `launch.py`'s derivation |
 | `LAUNCH_NOT_LOADED`, `LAUNCH_LOADED_TWICE`, `LAUNCH_NOT_SIDECAR_GUI_DOMAIN` | the label loaded in zero domains, in two, or in one that is not `gui/<sidecar uid>` (`system`, `user/<uid>`, another account's GUI domain) |
 | `LAUNCH_LOADED_FROM_OTHER_PLIST`, `LAUNCH_DOMAIN_UNREADABLE` | a GUI job loaded from another plist; a domain `launchctl print` cannot read |
+| `LAUNCH_NO_SIDECAR_USER`, `LAUNCH_DIRECTORY_UNREADABLE` | no `$SIDECAR_USER` account; a local directory listing that `dscl` cannot produce or that does not parse |
 
-It reads `system`, `gui/<sidecar uid>`, `user/<sidecar uid>` and the GUI domain
-of every account with a uid of 500 or more.
+It reads `system` and both the `gui/<uid>` and the `user/<uid>` domain of every
+account in the local directory (`dscl . -list /Users UniqueID`), service
+accounts included, and requires the label loaded exactly once, in
+`gui/<sidecar uid>`.
 
 The mute bob sees is the **sidecar-reported mute**. V1's sidecar does not read
 the speakerphone's hardware switch: `--device-mute absent` is the operator's
@@ -410,11 +421,14 @@ shell, `sandbox-exec` or an interpreter. The grant holder is
 `/usr/local/libexec/bob/voice-launcher` (step 5): identifier
 `dev.tps.reachy-voice.launcher`, `NSMicrophoneUsageDescription` in its embedded
 `__TEXT,__info_plist`, the hardened runtime and the audio-input entitlement. It
-spawns the sidecar as its child and stays alive, so macOS holds it responsible
-for the sidecar's request, and a request names it.
+spawns the sidecar as its child and stays alive so that macOS can hold it
+responsible for the sidecar's request and name it in the request. **That
+attribution is unverified:** the grant probe (the next slice-1a change)
+measures it on the host, and nothing here relies on it until then.
 
 **Ad-hoc signing.** The launcher is signed ad hoc (`codesign -s - -o runtime`);
-a Developer ID signature would change only the signing step. **An ad-hoc grant
+a Developer ID signature would change the signing step, and with it the
+launcher record, the grant procedure, its verification and the tests. **An ad-hoc grant
 is pinned to the code hash** (the `cdhash` the build prints), so every launcher
 rebuild needs a new record (`--check` refuses `LAUNCH_LAUNCHER_HASH` until
 then), a per-user TCC reset in the sidecar account and fresh consent at that
@@ -428,16 +442,18 @@ Microphone decision of that account, not only the launcher's):
 sudo launchctl asuser $SIDECAR_UID sudo -u $SIDECAR_USER /usr/bin/tccutil reset Microphone
 ```
 
-Installation revokes every other grant to a voice launcher (a preparation build
-in another account, for example) the same way, per account: `tccutil reset
-Microphone` in that account's own session. Verify each reset on the host:
-afterwards **System Settings > Privacy & Security > Microphone** in that account
-lists no voice launcher.
+Installing does not revoke a grant in any other account. If a voice launcher
+was ever granted in another account (a preparation build, for example), reset
+and verify that account separately, one account at a time: run `tccutil reset
+Microphone` in that account's own session, then check that **System Settings >
+Privacy & Security > Microphone** in that account lists no voice launcher.
 
 **The one human step: allow Microphone for `voice-launcher` at the sidecar
-account's screen.** With the profile active and no grant, the first capture
-request raises "voice-launcher would like to access the microphone" on that
-account's screen; someone there clicks **Allow**. A missed or denied dialog is
+account's screen.** Host check, not a guaranteed outcome: with the profile
+active and no grant, the first capture request is expected to raise a consent
+dialog on that account's screen naming `voice-launcher`. Confirm that a dialog
+appears and that it names the launcher (not `sandbox-exec` or Python) before
+anyone clicks **Allow**; if it names anything else, deny it and stop. A missed or denied dialog is
 fixed there in **System Settings > Privacy & Security > Microphone** (switch
 `voice-launcher` on); that list has no "+" button, and an MDM profile cannot
 grant Microphone. In this release the sidecar opens no input (capture is off),
