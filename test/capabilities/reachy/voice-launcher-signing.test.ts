@@ -7,14 +7,14 @@
 // macOS: the identity and certificate gates, through a copy of the script
 // whose `security` and `codesign` calls go to a logging shim that answers
 // from fixture files (no keychain exists in these cases); certificates from a
-// local CA named like Apple's Developer ID CA; and --verify --identity on a
-// real ad-hoc build.
+// local CA named like Apple's Developer ID CA; --verify --identity on a real
+// ad-hoc build; and the requirement through the real csreq and codesign.
 //
 // macOS with BOB_SIGNING_PROOFS=1 (set by the CI job only): throwaway
 // keychains under $RUNNER_TEMP, each holding self-signed or local-CA
-// identities, used through the real `security` and `codesign`. Each is
-// checked with existsSync before every call that names it and deleted after
-// the file. Signing with a real Developer ID is host-only (RUNBOOK step 5).
+// identities, used through the real `security`. Each is checked with
+// existsSync before every call that names it and deleted after the file.
+// Signing with an identity from a keychain is host-only (RUNBOOK step 5).
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { spawnSync } from "node:child_process";
@@ -681,6 +681,53 @@ describe.skipIf(!DARWIN)("bob#356 V2b 1a — --verify in Developer ID mode", () 
   }, 60_000);
 });
 
+// ─── macOS: the requirement through the real csreq and codesign ─────────────
+
+describe.skipIf(!DARWIN)(
+  "bob#356 V2b 1a — the designated requirement, real csreq and codesign",
+  () => {
+    it("compiles the requirement the build signs with, in the -r=designated form", () => {
+      const requirement = expectedRequirement(LEAF, TEAM);
+      const compiled = spawnSync("/usr/bin/csreq", [`-r=designated => ${requirement}`, "-t"], {
+        encoding: "utf8",
+        timeout: 60_000,
+      });
+      expect(compiled.status, compiled.stderr).toBe(0);
+      expect(compiled.stdout).toContain(`identifier "${IDENTIFIER}" and anchor apple generic`);
+      expect(compiled.stdout).toContain(`certificate leaf[subject.OU] = ${TEAM}`);
+      expect(compiled.stdout).toContain(`certificate leaf = H"${LEAF}"`);
+    });
+
+    it("codesign -v -R: an Apple-signed binary satisfies a requirement naming its leaf certificate's SHA-1, and fails one naming another", () => {
+      const dir = join(scratch, "apple-signed");
+      mkdirSync(dir);
+      const extracted = spawnSync(
+        "/usr/bin/codesign",
+        ["-d", `--extract-certificates=${join(dir, "certificate")}`, "/bin/ls"],
+        { encoding: "utf8", timeout: 60_000 },
+      );
+      expect(extracted.status, extracted.stderr).toBe(0);
+      const leaf = createHash("sha1")
+        .update(readFileSync(join(dir, "certificate0")))
+        .digest("hex");
+      const test = (hash: string) =>
+        spawnSync(
+          "/usr/bin/codesign",
+          ["-v", "-R", `=anchor apple and certificate leaf = H"${hash}"`, "/bin/ls"],
+          {
+            encoding: "utf8",
+            timeout: 60_000,
+          },
+        );
+      const own = test(leaf);
+      expect(own.status, own.stderr).toBe(0);
+      const other = test(LEAF);
+      expect(other.status, other.stderr).toBe(3);
+      expect(other.stderr).toContain("failed to satisfy");
+    });
+  },
+);
+
 // ─── macOS: --verify --identity's checks, codesign -d answered by a shim ────
 //
 // A real ad-hoc build, so the real codesign verifies the signature and reads
@@ -886,22 +933,6 @@ describe.skipIf(!SIGNING_PROOFS)(
       return result;
     }
 
-    /** An ad-hoc build, re-signed with `identity` from `path` and these codesign flags. */
-    function resigned(name: string, identity: Certificate, path: string, flags: string[]) {
-      const binary = join(root, `${name}-voice-launcher`);
-      const build = spawnSync(BUILD, [binary], { encoding: "utf8" });
-      expect(build.status, build.stderr).toBe(0);
-      unlock(path);
-      expect(existsSync(path)).toBe(true);
-      const sign = spawnSync(
-        "/usr/bin/codesign",
-        ["-f", "-s", identity.sha1, "--keychain", path, ...flags, binary],
-        { encoding: "utf8", timeout: 60_000 },
-      );
-      expect(sign.status, sign.stderr).toBe(0);
-      return binary;
-    }
-
     it("refuses a self-signed code-signing identity as not Developer ID (BUILD_NOT_DEVELOPER_ID)", () => {
       expect(developerIdBuild(self, lone).stderr).toBe(refusal("BUILD_NOT_DEVELOPER_ID"));
     }, 120_000);
@@ -912,44 +943,6 @@ describe.skipIf(!SIGNING_PROOFS)(
 
     it("refuses a Developer ID-named identity from a CA macOS does not trust, after every certificate gate passed (BUILD_IDENTITY_INVALID)", () => {
       expect(developerIdBuild(local, localKeychain).stderr).toBe(refusal("BUILD_IDENTITY_INVALID"));
-    }, 120_000);
-
-    it("codesign -v -R: a copy signed with an explicit requirement naming its leaf satisfies it, and fails it for another leaf", () => {
-      const requirement = (leaf: string) =>
-        `identifier "${IDENTIFIER}" and certificate leaf = H"${leaf}"`;
-      const binary = resigned("requirement", self, lone, [
-        "-o",
-        "runtime",
-        "--timestamp=none",
-        "-i",
-        IDENTIFIER,
-        `-r=designated => ${requirement(self.sha1)}`,
-      ]);
-      const test = (leaf: string) =>
-        spawnSync("/usr/bin/codesign", ["-v", "-R", `=${requirement(leaf)}`, binary], {
-          encoding: "utf8",
-        });
-      const own = test(self.sha1);
-      expect(own.status, own.stderr).toBe(0);
-      const other = test(LEAF);
-      expect(other.status, other.stderr).toBe(3);
-      expect(other.stderr).toContain("failed to satisfy");
-    }, 120_000);
-
-    it("--verify --identity refuses a launcher signed by a self-signed identity (BUILD_NOT_DEVELOPER_ID)", () => {
-      const binary = resigned("self-verify", self, lone, [
-        "-o",
-        "runtime",
-        "--timestamp=none",
-        "-i",
-        IDENTIFIER,
-        "--entitlements",
-        join(DIR, "voice-launcher.entitlements"),
-      ]);
-      const copy = copyInputs({ team: TEAM });
-      const result = copy.run(["--verify", "--identity", self.sha1, binary]);
-      expect(result.stderr).toBe(refusal("BUILD_NOT_DEVELOPER_ID"));
-      expect(result.status).toBe(1);
     }, 120_000);
   },
 );

@@ -357,8 +357,10 @@ The import, once, by the operator on the signing host:
    list, then the certificate, and let codesign use the key without a dialog
    (this prompts for the keychain password at the terminal). `find-identity`
    must list exactly one valid identity. A chain macOS cannot complete lists
-   none: then import Apple's Developer ID G2 intermediate certificate into the
-   same keychain.
+   none: then install Apple's Developer ID G2 intermediate certificate in a
+   keychain on the user's search list (`security list-keychains`). codesign
+   builds the chain it embeds from that list, not from `--keychain` (see
+   `--keychain` in `man codesign`).
 
    ```sh
    test -f "$KEYCHAIN" && security import <the key file> -k "$KEYCHAIN" -x -T /usr/bin/codesign
@@ -403,7 +405,7 @@ Each refusal exits 1 with its fixed code and writes no launcher:
 | `BUILD_NOT_DEVELOPER_ID` | an identity whose certificate the keychain does not hold, is not named Developer ID Application, names an issuer other than Developer ID Certification Authority (G2), or lacks the codeSigning extended key usage; with `--verify --identity`, a launcher whose flags are not exactly `runtime` (an ad-hoc one included) or whose first authority is not a Developer ID Application certificate |
 | `BUILD_TEAM_MISMATCH` | a certificate whose subject OU, or a launcher whose authority or `TeamIdentifier`, names another Team ID |
 | `BUILD_CERTIFICATE_NOT_CURRENT` | a certificate outside its validity period |
-| `BUILD_IDENTITY_INVALID` | an identity `find-identity -v` does not list as valid (for example an untrusted chain: import the G2 intermediate) |
+| `BUILD_IDENTITY_INVALID` | an identity `find-identity -v` does not list as valid (for example an incomplete chain: install the G2 intermediate, import step 3) |
 | `BUILD_REQUIREMENT_MISMATCH` | a signed launcher that does not satisfy the requirement above (`codesign -v -R`) |
 
 A host that ran V1's LaunchDaemon: boot it out and remove its plist first
