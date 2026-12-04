@@ -1652,7 +1652,7 @@ export function createBobRuntimeFactory(input: BobFactoryInput): CreateAgentSess
     }
     if (tag.isPrivate) {
       assertPrivateSessionTools(
-        tag.reason as PrivateReason,
+        tag.reasons,
         composing.tools.map((t) => t.name),
       );
     }
@@ -1931,11 +1931,11 @@ export function createBobRuntimeFactory(input: BobFactoryInput): CreateAgentSess
         capabilityBySource: config.capabilityBySource,
       });
     // bob#478 rule 2 against the LIVE tag: a session that is private now, by its
-    // set point or by a later promotion, holds only its reason's allow-list.
+    // set point or by a later promotion, holds only tools every recorded reason allows.
     const privateToolAudit = () => {
       if (!tag.isPrivate) return;
       assertPrivateSessionTools(
-        tag.reason as PrivateReason,
+        tag.reasons,
         composedSurface().tools.map((t) => t.name),
       );
     };

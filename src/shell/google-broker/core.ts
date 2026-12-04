@@ -41,9 +41,22 @@ import {
   type TaskLimits,
 } from "./policy.js";
 
-/** Where receipts go: an injected store that declares an identity other than the agent's. */
+/**
+ * Where receipts go: an injected store that declares an identity other than
+ * the agent's. Delivery is at least once: a `receiptId` may be delivered more
+ * than once. When a journal clear fails before its rename after the store
+ * accepted a receipt, the entry stays in `state.json` and a later replay or
+ * reconciliation, including one from a replacement grant, writes it again. A
+ * store treats a repeated `receiptId` as already written: it deduplicates by
+ * `receiptId`.
+ */
 export interface BrokerReceiptStore {
   readonly identity: string;
+  /**
+   * Write one receipt. The same `receiptId` may arrive more than once, after
+   * a journal clear fails; a repeated `receiptId` is already written, so the
+   * store deduplicates by it.
+   */
   write(receipt: BrokerReceipt): Promise<void>;
 }
 
@@ -169,11 +182,16 @@ interface GrantState {
   // and the ids each handle's held content carries.
   readonly filteredAt: Map<string, number>;
   readonly heldIds: Map<string, readonly string[]>;
-  // Reads between admittedDispatch's entry and return; the journal closes after the last.
+  // The observation that published each handle's held content.
+  readonly heldAt: Map<string, number>;
+  // Reads between admittedDispatch's entry and return, and a running
+  // reconciliation; the journal closes after the last.
   inFlight: number;
   // One refusal drain at a time, so concurrent drains do not replay a refusal twice;
   // a refusal whose journal drop then fails can be replayed again.
   draining: boolean;
+  // The running reconciliation, which a concurrent call shares.
+  reconciling: Promise<{ remaining: number }> | undefined;
   closed: boolean;
 }
 
@@ -234,8 +252,10 @@ export function openGoogleGrant(opts: {
     observations: 0,
     filteredAt: new Map(),
     heldIds: new Map(),
+    heldAt: new Map(),
     inFlight: 0,
     draining: false,
+    reconciling: undefined,
     closed: false,
   });
   return grant;
@@ -243,19 +263,35 @@ export function openGoogleGrant(opts: {
 
 /**
  * Forget every handle and held content, and release the journal lock once the
- * reads in flight have settled.
+ * reads and reconciliation in flight have settled. A release that failed is
+ * tried again by closing the grant again.
  */
 export function closeGoogleGrant(grant: GoogleGrant): void {
   const state = grants.get(grant);
-  if (state === undefined || state.closed) return;
-  state.closed = true;
-  state.held.clear();
-  state.handles.clear();
-  state.cursors.clear();
-  state.observed.clear();
-  state.filteredAt.clear();
-  state.heldIds.clear();
+  if (state === undefined) return;
+  if (!state.closed) {
+    state.closed = true;
+    state.held.clear();
+    state.handles.clear();
+    state.cursors.clear();
+    state.observed.clear();
+    state.filteredAt.clear();
+    state.heldIds.clear();
+    state.heldAt.clear();
+  }
   if (state.inFlight === 0) state.journal.close();
+}
+
+// The last read or reconciliation of a closed grant releases the journal lock.
+// A release that throws leaves the lock held; closing the grant again retries it.
+function settle(state: GrantState): void {
+  state.inFlight -= 1;
+  if (!state.closed || state.inFlight > 0) return;
+  try {
+    state.journal.close();
+  } catch {
+    // the lock stays held until a later closeGoogleGrant releases it
+  }
 }
 
 /**
@@ -270,6 +306,12 @@ export async function bumpGrantEpoch(grant: GoogleGrant): Promise<void> {
 }
 
 const newId = (prefix: string): string => `${prefix}${randomBytes(16).toString("base64url")}`;
+
+// A filtered result removes a handle's held content only when an older read
+// published it: a newer read's copy stays.
+function dropHeldBefore(state: GrantState, handle: string, observation: number): void {
+  if ((state.heldAt.get(handle) ?? 0) < observation) state.held.delete(handle);
+}
 const utcDay = (d: Date): string => d.toISOString().slice(0, 10);
 
 async function writeReceipt(state: GrantState, receipt: BrokerReceipt): Promise<boolean> {
@@ -288,7 +330,16 @@ async function writeReceipt(state: GrantState, receipt: BrokerReceipt): Promise<
       } catch {
         break;
       }
-      state.journal.dropRefusal(queued.receiptId);
+      // A failed clear stops the replay. A failure before the rename leaves the
+      // original state file, and the entry queued in it; a failure after it
+      // leaves the disk state uncertain, so the journal refuses writes until
+      // reopened. Either way the write that started the replay has still
+      // succeeded.
+      try {
+        state.journal.dropRefusal(queued.receiptId);
+      } catch {
+        break;
+      }
     }
   } finally {
     state.draining = false;
@@ -296,15 +347,39 @@ async function writeReceipt(state: GrantState, receipt: BrokerReceipt): Promise<
   return true;
 }
 
-/** Write each result receipt that failed, from the journal; no read is repeated. */
+/**
+ * Write each result receipt that failed, from the journal; no read is
+ * repeated. One reconciliation runs per grant at a time: a call made while the
+ * grant is still open shares a running one, and a call after the grant is
+ * closed is refused. It holds the journal open like a read in flight. A
+ * receipt write started before the close may finish after it; once the grant
+ * is closed, no further pending receipt write is started.
+ */
 export async function reconcileReceipts(grant: GoogleGrant): Promise<{ remaining: number }> {
   const state = grants.get(grant);
   if (state === undefined || state.closed) throw new GoogleGrantError("bob: no open grant");
-  for (const pending of [...state.journal.pending]) {
-    if (!(await writeReceipt(state, pending))) break;
-    state.journal.clearPending(pending.receiptId);
+  if (state.reconciling !== undefined) return state.reconciling;
+  // A concurrent call only joins this one, so this call clears the slot.
+  state.reconciling = reconcile(state);
+  try {
+    return await state.reconciling;
+  } finally {
+    state.reconciling = undefined;
   }
-  return { remaining: state.journal.pending.length };
+}
+
+async function reconcile(state: GrantState): Promise<{ remaining: number }> {
+  state.inFlight += 1;
+  try {
+    for (const pending of [...state.journal.pending]) {
+      if (state.closed) break;
+      if (!(await writeReceipt(state, pending))) break;
+      state.journal.clearPending(pending.receiptId);
+    }
+    return { remaining: state.journal.pending.length };
+  } finally {
+    settle(state);
+  }
 }
 
 type Check = { ok: true; policy: GooglePolicy } | { ok: false; code: BrokerDenial };
@@ -611,11 +686,12 @@ function processResult(
         for (const m of members) {
           const seen = m as { id?: unknown; labelIds?: unknown } | null;
           if (messageKeepable(seen?.labelIds, policy)) continue;
-          state.held.delete(op.handle);
+          dropHeldBefore(state, op.handle, observation);
           const id = seen?.id;
           if (typeof id !== "string") continue;
           if ((state.filteredAt.get(id) ?? 0) < observation) state.filteredAt.set(id, observation);
-          for (const [held, ids] of state.heldIds) if (ids.includes(id)) state.held.delete(held);
+          for (const [held, ids] of state.heldIds)
+            if (ids.includes(id)) dropHeldBefore(state, held, observation);
         }
         // Every member counts against the budget, kept or not.
         if (usage.items + members.length > limits.items)
@@ -764,8 +840,7 @@ export async function admittedDispatch(
     if (outcome.status === "denied") return await refuse(state, operation, outcome.code);
     return outcome;
   } finally {
-    state.inFlight -= 1;
-    if (state.closed && state.inFlight === 0) state.journal.close();
+    settle(state);
   }
 }
 
@@ -853,7 +928,8 @@ async function dispatchAdmitted(
     if (attempt === 1 && usage.pages + resolution.pages > nowLimits.pages)
       return { ok: false, code: "BUDGET_EXHAUSTED" };
     if (usage.requests + 1 > nowLimits.requests) return { ok: false, code: "BUDGET_EXHAUSTED" };
-    if (state.journal.daily(utcDay(state.now())).requests + 1 > now.policy.limits.daily.requests)
+    const today = state.journal.daily(utcDay(state.now()));
+    if (today === undefined || today.requests + 1 > now.policy.limits.daily.requests)
       return { ok: false, code: "DAILY_LIMIT" };
     return { ok: true, policy: now.policy, limits: nowLimits, resolution };
   };
@@ -921,12 +997,13 @@ async function dispatchAdmitted(
   // A message or thread read that finds a message filtered keeps no earlier
   // held content for that handle, whether or not this read's receipt is then written.
   if ((op.name === "messages.get" || op.name === "threads.get") && processed.filtered > 0) {
-    state.held.delete(op.handle);
+    dropHeldBefore(state, op.handle, observation);
   }
   // And every other held copy of a message this read found filtered, whichever handle holds it.
   for (const id of processed.filteredIds ?? []) {
     if (newer(state.filteredAt.get(id))) state.filteredAt.set(id, observation);
-    for (const [held, ids] of state.heldIds) if (ids.includes(id)) state.held.delete(held);
+    for (const [held, ids] of state.heldIds)
+      if (ids.includes(id)) dropHeldBefore(state, held, observation);
   }
   if (usage.items + processed.items > limits.items) return denied("BUDGET_EXHAUSTED");
   if (usage.decodedBytes + processed.decodedBytes > limits.decodedBytes)
@@ -1010,6 +1087,7 @@ async function dispatchAdmitted(
   const today = state.journal.daily(utcDay(state.now()));
   const daily = final.policy.limits.daily;
   if (
+    today === undefined ||
     today.requests > daily.requests ||
     today.items > daily.items ||
     today.decodedBytes > daily.decodedBytes
@@ -1039,6 +1117,7 @@ async function dispatchAdmitted(
     ) {
       state.held.set(handle, content);
       state.heldIds.set(handle, keptIds);
+      state.heldAt.set(handle, observation);
     }
   }
   if (nextCursor !== undefined && processed.nextPageToken !== undefined) {
