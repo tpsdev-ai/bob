@@ -9,7 +9,9 @@
 # beside it). A file beside this one picks a failure: open-fails (opening a
 # stream raises PortAudioError), write-fails (a write raises it),
 # portaudio-elsewhere (_libname names a library outside this directory),
-# libname-none and libname-number (_libname is None or 42).
+# portaudio-wrong-path-in-lib (_libname names that file itself, in this
+# directory but not at the wheel's path), libname-none and libname-number
+# (_libname is None or 42).
 import hashlib
 import json
 import os
@@ -20,6 +22,8 @@ import _sounddevice  # noqa: F401  (sounddevice: from _sounddevice import ffi)
 _HERE = os.path.dirname(os.path.realpath(__file__))
 if os.path.exists(os.path.join(_HERE, "portaudio-elsewhere")):
     _libname = "/usr/local/lib/libportaudio.dylib"
+elif os.path.exists(os.path.join(_HERE, "portaudio-wrong-path-in-lib")):
+    _libname = os.path.join(_HERE, "portaudio-wrong-path-in-lib")  # a regular file in lib, not the wheel's path
 elif os.path.exists(os.path.join(_HERE, "libname-none")):
     _libname = None
 elif os.path.exists(os.path.join(_HERE, "libname-number")):

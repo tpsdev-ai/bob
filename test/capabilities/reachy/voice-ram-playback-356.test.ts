@@ -355,6 +355,25 @@ _libname = ${JSON.stringify(join(inst.lib, "_sounddevice_data", "portaudio-binar
     expect(await refused(inst)).toContain(NOT_LOCAL);
   }, 30_000);
 
+  it("a sounddevice bound to a library inside lib at a path other than the wheel's", async () => {
+    const inst = install();
+    // The trigger file is the library: a regular file in lib, at lib's top level.
+    writeFileSync(
+      join(inst.lib, "portaudio-wrong-path-in-lib"),
+      "a library in lib, not the wheel's\n",
+    );
+    expect(await refused(inst)).toContain(NOT_LOCAL);
+  }, 30_000);
+
+  it("the wheel's PortAudio path in lib that is a symlink to a library outside lib (its real path decides)", async () => {
+    const inst = install();
+    const bundled = join(inst.lib, "_sounddevice_data", "portaudio-binaries", "libportaudio.dylib");
+    const outside = join(inst.base, "outside-libportaudio.dylib");
+    renameSync(bundled, outside);
+    symlinkSync(outside, bundled);
+    expect(await refused(inst)).toContain(NOT_LOCAL);
+  }, 30_000);
+
   it.each(["sounddevice.py", "_sounddevice.py", "_cffi_backend.py"])(
     "a %s in lib that is a symlink to a file outside lib (its real path decides)",
     async (name) => {
