@@ -1,19 +1,19 @@
 /*
  * voice-launcher: the reachy-voice sidecar's intended microphone grant holder
- * (bob#356 V2b, slice 1a). Capture is off in this release; nothing it starts
- * requests the microphone yet.
+ * (bob#356 V2b, slice 1a). Capture is off in this release: nothing it starts
+ * requests the microphone. Its grant probe (below) does, when an operator
+ * runs it.
  *
  * macOS attributes a microphone request to a "responsible" process. A platform
  * binary (/usr/bin/sandbox-exec) cannot hold a grant, and a grant to an
  * interpreter covers every script it runs, so the launch job is led by this
  * small signed Mach-O instead. It carries NSMicrophoneUsageDescription in an
  * embedded __TEXT,__info_plist. That a request made by the sandbox-exec child
- * is attributed to this launcher is UNVERIFIED until the grant probe measures
- * it on the host (RUNBOOK step 7).
+ * is attributed to this launcher is UNVERIFIED.
  *
- * It spawns ONE command shape: launch.py's sandbox-exec chain. Every token of
- * that chain is fixed here except two, which the launcher checks only for
- * form and does not derive:
+ * It accepts two argv shapes. The first is launch.py's sandbox-exec chain.
+ * Every token of that chain is fixed here except two, which the launcher
+ * checks only for form and does not derive:
  *
  *   - a Python version V (one to three digits, a dot, one to three digits),
  *     which fixes PYTHON_PREFIX to CLT_PYTHON/Versions/V and the interpreter
@@ -22,24 +22,28 @@
  *
  * So it also accepts a version or a hash other than the ones launch.py derives
  * on this host; launch.py --check compares the deployed plist with the
- * derivation itself.
+ * derivation itself. The second is the single token --grant-probe (RUNBOOK
+ * step 7), described at grant_probe.
  *
  * Any other argv, and any run as root (the plist carries no UserName, so a
  * job loaded into the system domain would otherwise run the sidecar as root),
- * is refused with a fixed code on stderr and exit status 64. The launcher
- * never execs: it spawns the chain as a child (run_child) with a fixed
- * environment, default signal dispositions, an empty signal mask and only
- * fds 0-2, forwards SIGTERM, SIGINT, SIGHUP and SIGQUIT to it, stays alive
+ * is refused with a fixed code on stderr and exit status 64. For the chain the
+ * launcher never execs: it spawns the chain as a child (run_child) with a
+ * fixed environment, default signal dispositions, an empty signal mask and
+ * only fds 0-2, forwards SIGTERM, SIGINT, SIGHUP and SIGQUIT to it, stays alive
  * until it exits and exits with its status. Its only child is
  * /usr/bin/sandbox-exec.
  */
 
 #include <errno.h>
+#include <pwd.h>
 #include <signal.h>
 #include <spawn.h>
 #include <stddef.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -50,8 +54,27 @@
 #define CLT_PYTHON "/Library/Developer/CommandLineTools/Library/Frameworks/Python3.framework"
 #define VERSIONS CLT_PYTHON "/Versions/"
 
+/* The grant probe's account and console. Its test harnesses define other
+ * values; build-voice-launcher.sh defines none. */
+#ifndef SIDECAR_USER
+#define SIDECAR_USER "jarvis-sidecar"
+#endif
+#ifndef CONSOLE_PATH
+#define CONSOLE_PATH "/dev/console"
+#endif
+#define GRANT_PROBE "--grant-probe"
+#define CAPTURE_SECONDS 1.0
+#define WATCHDOG_SECONDS 2
+
 #define EXIT_REFUSED 64
+#define EXIT_PROBE_NOT_SIDECAR 65
+#define EXIT_PROBE_LAUNCHD 66
+#define EXIT_PROBE_NO_TTY 67
+#define EXIT_PROBE_CONSOLE 68
+#define EXIT_PROBE_NO_IDENTITY 69
+#define EXIT_PROBE_CAPTURE_FAILED 70
 #define EXIT_SPAWN_FAILED 71
+#define EXIT_PROBE_WATCHDOG 72
 
 enum kind { LITERAL, PREFIX_PARAM, INTERPRETER, MODEL_SHA256 };
 
@@ -154,10 +177,16 @@ static int fixed_command(int count, char *const *args) {
     return 1;
 }
 
-/* The fixed refusal code for this invocation, or NULL when it may spawn. */
+/* 1 when args (argv without argv[0]) is the grant probe's one token, else 0. */
+static int grant_probe_command(int count, char *const *args) {
+    return count == 1 && strcmp(args[0], GRANT_PROBE) == 0;
+}
+
+/* The fixed refusal code for this invocation, or NULL when it may run. */
 static const char *refusal(int count, char *const *args, uid_t uid, uid_t euid) {
     if (uid == 0 || euid == 0) return "VOICE_LAUNCHER_ROOT_REFUSED";
-    if (!fixed_command(count, args)) return "VOICE_LAUNCHER_ARGV_REFUSED";
+    if (!grant_probe_command(count, args) && !fixed_command(count, args))
+        return "VOICE_LAUNCHER_ARGV_REFUSED";
     return NULL;
 }
 
@@ -228,11 +257,197 @@ static int run_child(const char *path, char *const *args) {
     return 1;
 }
 
+/* ─── the grant probe ─────────────────────────────────────────────────────
+ *
+ * voice-launcher --grant-probe opens the default input for CAPTURE_SECONDS and
+ * prints two things on stdout: whether a frame with a nonzero sample arrived
+ * (nonzero_frames=1 or 0), and the code identity it ran as (identifier= and
+ * cdhash=, read from the Security framework on itself). The samples stay in
+ * the audio queue's buffers: the probe counts them, and copies, writes, prints
+ * or sends none. Which identity TCC attributed the request to is not read
+ * here: the operator reads it on the host (RUNBOOK step 7).
+ *
+ * Before any audio call it refuses, in this order, each with a fixed code on
+ * stderr and a fixed exit status: root (refusal, above); a uid or euid that is
+ * not SIDECAR_USER's, or no such account; a launchd context (XPC_SERVICE_NAME
+ * set, or parent pid 1); stdin or stdout not a terminal; CONSOLE_PATH not owned
+ * by SIDECAR_USER, or a failed stat(2) of it; no signing identifier or cdhash.
+ * A watchdog armed before the capture ends the process with its own code if
+ * the capture has not returned WATCHDOG_SECONDS later. These checks run inside
+ * the process they guard: they are depth, not the boundary. */
+
+struct probe_code {
+    const char *code;
+    int status;
+};
+static const struct probe_code NOT_SIDECAR = {"VOICE_LAUNCHER_PROBE_NOT_SIDECAR",
+                                                 EXIT_PROBE_NOT_SIDECAR};
+static const struct probe_code LAUNCHD = {"VOICE_LAUNCHER_PROBE_LAUNCHD", EXIT_PROBE_LAUNCHD};
+static const struct probe_code NO_TTY = {"VOICE_LAUNCHER_PROBE_NO_TTY", EXIT_PROBE_NO_TTY};
+static const struct probe_code CONSOLE = {"VOICE_LAUNCHER_PROBE_CONSOLE", EXIT_PROBE_CONSOLE};
+
+/* The probe's refusal for this process, or NULL when every check passes. */
+static const struct probe_code *probe_refusal(void) {
+    const struct passwd *account = getpwnam(SIDECAR_USER);
+    if (account == NULL || getuid() != account->pw_uid || geteuid() != account->pw_uid)
+        return &NOT_SIDECAR;
+    uid_t sidecar = account->pw_uid;
+    if (getenv("XPC_SERVICE_NAME") != NULL || getppid() == 1) return &LAUNCHD;
+    if (!isatty(STDIN_FILENO) || !isatty(STDOUT_FILENO)) return &NO_TTY;
+    struct stat console;
+    if (stat(CONSOLE_PATH, &console) != 0 || console.st_uid != sidecar) return &CONSOLE;
+    return NULL;
+}
+
+#ifndef PROBE_IDENTITY
+#include <CoreFoundation/CoreFoundation.h>
+#include <Security/Security.h>
+
+/* This process's signing identifier and cdhash (lowercase hex), from the
+ * Security framework on itself; 0 when either is missing or does not fit. */
+static int code_identity(char *identifier, size_t identifier_size, char *cdhash,
+                         size_t cdhash_size) {
+    SecCodeRef self = NULL;
+    CFDictionaryRef information = NULL;
+    int found = 0;
+    if (SecCodeCopySelf(kSecCSDefaultFlags, &self) == errSecSuccess &&
+        SecCodeCopySigningInformation(self, kSecCSSigningInformation, &information) ==
+            errSecSuccess) {
+        CFTypeRef name = CFDictionaryGetValue(information, kSecCodeInfoIdentifier);
+        CFTypeRef unique = CFDictionaryGetValue(information, kSecCodeInfoUnique);
+        if (name != NULL && CFGetTypeID(name) == CFStringGetTypeID() && unique != NULL &&
+            CFGetTypeID(unique) == CFDataGetTypeID() &&
+            CFStringGetCString(name, identifier, (CFIndex)identifier_size,
+                               kCFStringEncodingUTF8)) {
+            CFIndex length = CFDataGetLength(unique);
+            const UInt8 *bytes = CFDataGetBytePtr(unique);
+            if (identifier[0] != '\0' && length > 0 && (size_t)length * 2 < cdhash_size) {
+                for (CFIndex i = 0; i < length; i++) snprintf(cdhash + 2 * i, 3, "%02x", bytes[i]);
+                found = 1;
+            }
+        }
+    }
+    if (information != NULL) CFRelease(information);
+    if (self != NULL) CFRelease(self);
+    return found;
+}
+#define PROBE_IDENTITY code_identity
+#endif
+
+#ifndef PROBE_CAPTURE
+#include <AudioToolbox/AudioToolbox.h>
+
+struct capture {
+    int running;
+    long nonzero;
+};
+
+/* Count the buffer's frames with a nonzero sample (mono: one sample a frame)
+ * and hand the buffer back to the queue. */
+static void captured(void *data, AudioQueueRef queue, AudioQueueBufferRef buffer,
+                     const AudioTimeStamp *start, UInt32 packets,
+                     const AudioStreamPacketDescription *descriptions) {
+    (void)start;
+    (void)packets;
+    (void)descriptions;
+    struct capture *capture = data;
+    const SInt16 *samples = buffer->mAudioData;
+    UInt32 count = buffer->mAudioDataByteSize / sizeof *samples;
+    for (UInt32 i = 0; i < count; i++)
+        if (samples[i] != 0) capture->nonzero++;
+    if (capture->running) AudioQueueEnqueueBuffer(queue, buffer, 0, NULL);
+}
+
+/* Open the default input for CAPTURE_SECONDS: the number of frames with a
+ * nonzero sample, or -1 when the input cannot be opened or started. */
+static long capture_nonzero_frames(void) {
+    AudioStreamBasicDescription format;
+    memset(&format, 0, sizeof format);
+    format.mSampleRate = 16000;
+    format.mFormatID = kAudioFormatLinearPCM;
+    format.mFormatFlags = kLinearPCMFormatFlagIsSignedInteger | kLinearPCMFormatFlagIsPacked;
+    format.mBitsPerChannel = 16;
+    format.mChannelsPerFrame = 1;
+    format.mFramesPerPacket = 1;
+    format.mBytesPerFrame = 2;
+    format.mBytesPerPacket = 2;
+    struct capture capture = {1, 0};
+    AudioQueueRef queue = NULL;
+    if (AudioQueueNewInput(&format, captured, &capture, CFRunLoopGetCurrent(),
+                           kCFRunLoopDefaultMode, 0, &queue) != noErr)
+        return -1;
+    int ready = 1;
+    for (int i = 0; i < 3 && ready; i++) {
+        AudioQueueBufferRef buffer = NULL;
+        ready = AudioQueueAllocateBuffer(queue, 3200, &buffer) == noErr &&
+                AudioQueueEnqueueBuffer(queue, buffer, 0, NULL) == noErr;
+    }
+    long nonzero = -1;
+    if (ready && AudioQueueStart(queue, NULL) == noErr) {
+        CFAbsoluteTime end = CFAbsoluteTimeGetCurrent() + CAPTURE_SECONDS;
+        for (CFTimeInterval left = CAPTURE_SECONDS; left > 0;
+             left = end - CFAbsoluteTimeGetCurrent())
+            CFRunLoopRunInMode(kCFRunLoopDefaultMode, left, false);
+        capture.running = 0;
+        AudioQueueStop(queue, true);
+        nonzero = capture.nonzero;
+    }
+    AudioQueueDispose(queue, true);
+    return nonzero;
+}
+#define PROBE_CAPTURE capture_nonzero_frames
+#endif
+
+static void watchdog(int signal_number) {
+    static const char message[] = "voice-launcher: VOICE_LAUNCHER_PROBE_WATCHDOG\n";
+    (void)signal_number;
+    ssize_t written = write(STDERR_FILENO, message, sizeof message - 1);
+    (void)written;
+    _exit(EXIT_PROBE_WATCHDOG);
+}
+
+/* SIGALRM handled and unblocked, whatever this process inherited, then armed. */
+static void arm_watchdog(void) {
+    struct sigaction action;
+    memset(&action, 0, sizeof action);
+    action.sa_handler = watchdog;
+    sigemptyset(&action.sa_mask);
+    sigaction(SIGALRM, &action, NULL);
+    sigset_t alarm_only;
+    sigemptyset(&alarm_only);
+    sigaddset(&alarm_only, SIGALRM);
+    sigprocmask(SIG_UNBLOCK, &alarm_only, NULL);
+    alarm(WATCHDOG_SECONDS);
+}
+
+static int grant_probe(void) {
+    const struct probe_code *refused = probe_refusal();
+    if (refused != NULL) {
+        fprintf(stderr, "voice-launcher: %s\n", refused->code);
+        return refused->status;
+    }
+    char identifier[256], cdhash[129];
+    if (!PROBE_IDENTITY(identifier, sizeof identifier, cdhash, sizeof cdhash)) {
+        fprintf(stderr, "voice-launcher: VOICE_LAUNCHER_PROBE_NO_IDENTITY\n");
+        return EXIT_PROBE_NO_IDENTITY;
+    }
+    arm_watchdog();
+    long nonzero = PROBE_CAPTURE();
+    alarm(0);
+    if (nonzero < 0) {
+        fprintf(stderr, "voice-launcher: VOICE_LAUNCHER_PROBE_CAPTURE_FAILED\n");
+        return EXIT_PROBE_CAPTURE_FAILED;
+    }
+    printf("nonzero_frames=%d\nidentifier=%s\ncdhash=%s\n", nonzero > 0, identifier, cdhash);
+    return fflush(stdout) == 0 ? 0 : 1;
+}
+
 int main(int argc, char **argv) {
     const char *refused = refusal(argc - 1, argv + 1, getuid(), geteuid());
     if (refused != NULL) {
         fprintf(stderr, "voice-launcher: %s\n", refused);
         return EXIT_REFUSED;
     }
+    if (grant_probe_command(argc - 1, argv + 1)) return grant_probe();
     return run_child(COMMAND[0].text, argv + 1);
 }

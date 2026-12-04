@@ -28,6 +28,9 @@
        (subpath (param "PYTHON_PREFIX"))
        (subpath (param "TTS_DIR"))
        (literal (param "PLAYER")))
+;; Never the voice-launcher, the microphone grant holder (bob#356 V2b). This
+;; rule follows every process-exec allow: a later rule overrides an earlier one.
+(deny process-exec (literal "/usr/local/libexec/bob/voice-launcher"))
 (allow signal (target same-sandbox))
 
 ;; Reads: the system libraries and frameworks, the interpreter, the sidecar,
