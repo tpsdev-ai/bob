@@ -22,11 +22,11 @@ export const AUTH_RESPONSE_LIMIT_BYTES = 64 * 1024;
 const MESSAGES = Object.freeze({
   GOOGLE_TRANSPORT_PROXY_REFUSED:
     "a proxy variable (HTTP_PROXY, HTTPS_PROXY or ALL_PROXY, in either case) is set in this process; bob sends no Google request while one is set",
-  GOOGLE_ENDPOINT_REFUSED: "the request is not for a fixed Google endpoint",
+  GOOGLE_ENDPOINT_REFUSED: "the request's URL or method is not allowed",
   GOOGLE_REQUEST_FAILED: "the request to Google failed",
   GOOGLE_REDIRECT_REFUSED: "Google answered with a redirect, which bob does not follow",
   GOOGLE_REAUTH_REQUIRED: "Google refused the stored credential; rerun bob google setup",
-  GOOGLE_TOKEN_FAILED: "Google did not issue an access token",
+  GOOGLE_TOKEN_FAILED: "Google did not issue a usable access token",
   GOOGLE_CLIENT_INVALID: "the OAuth client file is missing or invalid",
   GOOGLE_POLICY_INVALID: "the agent's Google policy is unreadable",
   GOOGLE_NO_GRANT: "the agent has no Google policy",

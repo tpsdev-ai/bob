@@ -951,32 +951,76 @@ describe("bob#478 stage 2 round 3 — setup's commit check and its rollback when
   });
 });
 
-describe("bob#478 stage 2 round 6 — an incomplete token response", () => {
-  it("(R6 2) a refresh token without an access token: the refusal names the access token, the minted refresh token is revoked, nothing is stored", async () => {
-    const k = memoryKeychain();
-    const r = await drive({
-      keychain: k,
-      google: setupGoogle({
-        exchange: (_form, service) => ({
-          json: {
-            refresh_token: `1//${service}-refresh`,
-            expires_in: 3599,
-            scope: GOOGLE_SCOPES[service],
-            token_type: "Bearer",
-          },
-        }),
+describe("bob#478 stage 2 rounds 6 and 7 — an incomplete or unusable token response", () => {
+  /** The gmail consent's token response with the given fields; calendar is never reached. */
+  const respond = (fields: Record<string, unknown>) =>
+    setupGoogle({
+      exchange: (_form, service) => ({
+        json: { expires_in: 3599, scope: GOOGLE_SCOPES[service], token_type: "Bearer", ...fields },
       }),
     });
+  const ACCESS = "ya29.gmail-access";
+  const REFRESH = "1//gmail-refresh";
+
+  const cases: Array<[string, Record<string, unknown>, string, string | undefined, string[]]> = [
+    [
+      "no refresh token",
+      { access_token: ACCESS },
+      "setup refused: Google issued no usable refresh token for the gmail consent (TOKEN_RESPONSE_INCOMPLETE); nothing was stored",
+      "no usable access token",
+      [ACCESS],
+    ],
+    [
+      "no access token",
+      { refresh_token: REFRESH },
+      "setup refused: Google issued no usable access token for the gmail consent (TOKEN_RESPONSE_INCOMPLETE); nothing was stored",
+      "no usable refresh token",
+      [REFRESH],
+    ],
+    [
+      "neither token",
+      {},
+      "setup refused: Google issued no usable refresh token and no usable access token for the gmail consent (TOKEN_RESPONSE_INCOMPLETE); nothing was stored",
+      undefined,
+      [],
+    ],
+  ];
+
+  it.each(cases)(
+    "(R7 1) %s: the exact refusal, a revocation attempt for whatever was issued, nothing stored",
+    async (_name, fields, line, absent, revoked) => {
+      const k = memoryKeychain();
+      const r = await drive({ keychain: k, google: respond(fields) });
+      expect(r.code).toBe(1);
+      expect(r.lines).toContain(line);
+      if (absent !== undefined) expect(r.text).not.toContain(absent);
+      expect(revokedTokens(r.google.seen)).toEqual(revoked);
+      expect(k.entries.size).toBe(0);
+      expect(entryPresent(googlePolicyPath(hostRoot, AGENT))).toBe(false);
+      expect(r.text).toMatch(/policy on disk: none \(/);
+    },
+  );
+
+  it("(R7 2) a refresh token present but malformed: no usable refresh token, a revocation is attempted with that exact string, nothing stored, the string in no output or receipt", async () => {
+    const MALFORMED = "1//not a token; it has spaces!";
+    const k = memoryKeychain();
+    const receipts = memoryReceipts("operator-a");
+    const r = await drive({
+      keychain: k,
+      receipts,
+      google: respond({ access_token: ACCESS, refresh_token: MALFORMED }),
+    });
     expect(r.code).toBe(1);
-    expect(r.text).toContain(
-      "setup refused: Google issued no access token for the gmail consent (TOKEN_RESPONSE_INCOMPLETE); nothing was stored",
+    expect(r.lines).toContain(
+      "setup refused: Google issued no usable refresh token for the gmail consent (TOKEN_RESPONSE_INCOMPLETE); nothing was stored",
     );
-    expect(r.text).not.toContain("no refresh token");
-    expect(revokedTokens(r.google.seen)).toEqual(["1//gmail-refresh"]);
-    expect(r.text).toContain("  revoked 1 token(s) this setup obtained");
+    expect(revokedTokens(r.google.seen)).toContain(MALFORMED);
+    expect(revokedTokens(r.google.seen)).toContain(ACCESS);
     expect(k.entries.size).toBe(0);
     expect(entryPresent(googlePolicyPath(hostRoot, AGENT))).toBe(false);
-    expect(r.text).toMatch(/policy on disk: none \(/);
+    expect(r.text).not.toContain(MALFORMED);
+    expect(r.text).not.toContain("not a token");
+    expect(JSON.stringify(receipts.written)).not.toContain("not a token");
   });
 });
 

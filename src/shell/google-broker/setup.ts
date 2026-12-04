@@ -421,6 +421,9 @@ async function consent(
     });
     const revocable = tokens.refreshToken ?? tokens.accessToken;
     if (revocable !== undefined) minted.push(revocable);
+    // A token present but unusable is held only for this attempt's rollback,
+    // which attempts to revoke it; it is never logged, stored or echoed.
+    for (const token of tokens.unusable) minted.push(token);
     if (tokens.scope !== GOOGLE_SCOPES[service]) {
       throw new SetupRefusal(
         `Google granted a scope set other than the one ${service} read-only scope (an extra scope is rejected)`,
@@ -430,8 +433,8 @@ async function consent(
     if (refreshToken === undefined || accessToken === undefined) {
       // Name exactly the token(s) missing, under one fixed code.
       const missing = [
-        ...(refreshToken === undefined ? ["refresh token"] : []),
-        ...(accessToken === undefined ? ["access token"] : []),
+        ...(refreshToken === undefined ? ["usable refresh token"] : []),
+        ...(accessToken === undefined ? ["usable access token"] : []),
       ];
       throw new SetupRefusal(
         `Google issued no ${missing.join(" and no ")} for the ${service} consent (TOKEN_RESPONSE_INCOMPLETE); nothing was stored`,

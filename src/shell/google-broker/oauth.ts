@@ -170,6 +170,11 @@ function parseCallback(method: string | undefined, rawUrl: string | undefined): 
 export interface ExchangedTokens {
   readonly accessToken: Secret | undefined;
   readonly refreshToken: Secret | undefined;
+  /**
+   * Tokens present in the response that fail the character check. Never used,
+   * logged, stored or echoed: held only so setup can attempt to revoke them.
+   */
+  readonly unusable: readonly Secret[];
   /** The response's `scope`, as Google sent it. */
   readonly scope: string | undefined;
 }
@@ -204,13 +209,17 @@ export async function exchangeCode(
   const json = await readAuthJson(response.body);
   if (response.status !== 200 || json === undefined)
     throw new GoogleAuthError("GOOGLE_TOKEN_FAILED");
-  const access = json.access_token;
-  const refresh = json.refresh_token;
+  const unusable: Secret[] = [];
+  const accept = (value: unknown, shape: RegExp): Secret | undefined => {
+    if (typeof value !== "string" || value === "") return undefined;
+    if (shape.test(value)) return new Secret(value);
+    unusable.push(new Secret(value));
+    return undefined;
+  };
   return {
-    accessToken:
-      typeof access === "string" && ACCESS_TOKEN.test(access) ? new Secret(access) : undefined,
-    refreshToken:
-      typeof refresh === "string" && REFRESH_TOKEN.test(refresh) ? new Secret(refresh) : undefined,
+    accessToken: accept(json.access_token, ACCESS_TOKEN),
+    refreshToken: accept(json.refresh_token, REFRESH_TOKEN),
+    unusable,
     scope: typeof json.scope === "string" ? json.scope : undefined,
   };
 }

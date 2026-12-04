@@ -180,6 +180,25 @@ describe("bob#478 stage 2 — the proxy refusal (bun)", () => {
     ).rejects.toThrow("GOOGLE_ENDPOINT_REFUSED");
     expect(g.seen).toEqual([]);
   });
+
+  it("(R7 3) a wrong method on an allowed API URL refuses with the URL-or-method message, before any token or request", async () => {
+    const g = fakeEgress(() => ({ json: {} }));
+    let tokenAsked = false;
+    const transport = bearerTransport(g.egress, async () => {
+      tokenAsked = true;
+      return new Secret("ya29.fixed");
+    });
+    const input = {
+      method: "POST",
+      url: "https://gmail.googleapis.com/gmail/v1/users/me/messages",
+      redirect: "error",
+    } as unknown as Parameters<typeof transport.request>[0];
+    await expect(transport.request(input)).rejects.toThrow(
+      "GOOGLE_ENDPOINT_REFUSED: the request's URL or method is not allowed",
+    );
+    expect(tokenAsked).toBe(false);
+    expect(g.seen).toEqual([]);
+  });
 });
 
 describe("bob#478 stage 2 — the token refresh", () => {
