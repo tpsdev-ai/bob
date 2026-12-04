@@ -315,23 +315,23 @@ function parsedOrNull(body: string | undefined): Record<string, unknown> | null 
   }
 }
 
-/** True for a string that parses as JSON: Flair's Memory.metadata contract. */
-function isJsonString(v: unknown): boolean {
-  if (typeof v !== "string") return false;
-  try {
-    JSON.parse(v);
-    return true;
-  } catch {
-    return false;
+/**
+ * The seam fake's Flair reply. Flair's Memory.metadata is a String that Flair
+ * stores verbatim and never parses, so a Memory PUT whose metadata is present
+ * and not a string gets a fixed 400; any string, JSON or not, is accepted.
+ */
+async function flairMemoryFakeReply(
+  url: string,
+  init: { method: string; body?: string },
+): Promise<{ ok: boolean; status: number; text(): Promise<string> }> {
+  if (init.method === "PUT" && new URL(url).pathname.startsWith("/Memory/")) {
+    const body = parsedOrNull(init.body);
+    if (body !== null && "metadata" in body && typeof body.metadata !== "string") {
+      return { ok: false, status: 400, text: async () => "metadata must be a string" };
+    }
   }
+  return { ok: true, status: 200, text: async () => "{}" };
 }
-
-/** The seam fake's fixed refusal of a Memory PUT whose metadata is not a JSON string. */
-const FLAIR_METADATA_400 = {
-  ok: false,
-  status: 400,
-  text: async () => "metadata must be a String JSON blob",
-};
 
 describe("bob#478 stage 2 — bob google setup", () => {
   it("a full fake setup: gmail consent, getProfile, labels, calendar consent, one calendarList.get per calendar, both keychain entries, then the policy", async () => {
@@ -1540,12 +1540,8 @@ describe("bob#478 stage 2 — bob google setup (CLI glue) and receipts", () => {
       keyFile,
       fetchImpl: async (url, init) => {
         sent.push({ url, method: init.method, headers: { ...init.headers }, body: init.body });
-        // (R10 1) Flair's Memory.metadata is a String JSON blob: a Memory PUT whose
-        // metadata is not a string that parses as JSON gets a fixed 400.
-        if (init.method === "PUT" && new URL(url).pathname.startsWith("/Memory/")) {
-          if (!isJsonString(parsedOrNull(init.body)?.metadata)) return FLAIR_METADATA_400;
-        }
-        return { ok: true, status: 200, text: async () => "{}" };
+        // (R11 1) A Memory PUT whose metadata is present and not a string gets a 400.
+        return flairMemoryFakeReply(url, init);
       },
     });
     // The receipts setup hands the store, so each body's content is compared with them.
@@ -1620,7 +1616,22 @@ describe("bob#478 stage 2 — bob google setup (CLI glue) and receipts", () => {
       new URL(sent[0]?.url ?? "").pathname,
     );
     expect(store.identity).toBe("operator-a");
-    // The fake refuses what the store sent before round 10: object metadata.
+  });
+
+  it("(R11 1) the seam fake follows Flair's metadata contract: an ordinary non-JSON string and no metadata are accepted; object metadata, which the store sent before round 10, gets the 400", async () => {
+    const { privateKey } = generateKeyPairSync("ed25519");
+    const keyFile = join(hostRoot, "operator-a.key");
+    writeFileSync(keyFile, privateKey.export({ type: "pkcs8", format: "pem" }), { mode: 0o600 });
+    const client = new FlairHttpClient({
+      url: "http://127.0.0.1:9",
+      agentId: "operator-a",
+      keyFile,
+      fetchImpl: flairMemoryFakeReply,
+    });
+    expect(
+      await client.write("{}", { id: "plain-metadata", metadata: "an ordinary string, not JSON" }),
+    ).toMatchObject({ id: "plain-metadata" });
+    expect(await client.write("{}", { id: "no-metadata" })).toMatchObject({ id: "no-metadata" });
     await expect(
       client.write("{}", { id: "object-metadata", metadata: { kind: "google-broker-receipt" } }),
     ).rejects.toThrow("-> 400");
