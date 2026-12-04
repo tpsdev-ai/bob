@@ -1,8 +1,8 @@
 # A stand-in for the Piper entry (bob#356 tests). The sidecar runs it under its
 # own interpreter (-I <this file> --model M, the work directory its HOME and
 # working directory), with the text on stdin, so tests install it 0644 with no
-# shebang. It writes known PCM to stdout: the samples 1, 0 repeated 160 times
-# per character of text. These texts pick another outcome:
+# shebang. It writes known PCM to stdout: the s16le sample value 1 repeated
+# 160 times per character of text. These texts pick another outcome:
 #   piper-fails   exit 5, no output
 #   piper-silent  exit 0, no output
 #   piper-odd     3 bytes
