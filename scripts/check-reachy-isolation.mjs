@@ -69,7 +69,7 @@ export const PINNED_DEVELOPER_DIR = "/Library/Developer/CommandLineTools";
 // cannot read the sidecar account's launchd domain.
 export const LAUNCH_PLIST = "/usr/local/libexec/bob/reachy-voice/dev.tps.reachy-voice.plist";
 export const VOICE_LAUNCHER = "/usr/local/libexec/bob/voice-launcher";
-export const VOICE_LAUNCHER_RECORD = "/usr/local/libexec/bob/reachy-voice/voice-launcher.sha256";
+export const VOICE_LAUNCHER_RECORD = "/usr/local/libexec/bob/reachy-voice/voice-launcher.record";
 
 export function checkLaunchJob({
   python = PINNED_PYTHON,

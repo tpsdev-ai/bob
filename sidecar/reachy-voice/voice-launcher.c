@@ -257,8 +257,10 @@ static int run_child(const char *path, char *const *args) {
  *
  * voice-launcher --grant-probe opens the default input for CAPTURE_SECONDS and
  * prints two things on stdout: whether a frame with a nonzero sample arrived
- * (nonzero_frames=1 or 0), and the code identity it ran as (identifier= and
- * cdhash=, read from the Security framework on itself). The samples stay in
+ * (nonzero_frames=1 or 0), and the code identity it ran as (identifier=,
+ * cdhash=, teamid= and requirement=, read from the Security framework on
+ * itself; teamid=none when the signature carries no Team ID, as an ad-hoc one
+ * does; requirement= is its designated requirement). The samples stay in
  * the audio queue's buffers: the probe counts them, and copies, writes, prints
  * or sends none. Which identity TCC attributed the request to is not read
  * here: the operator reads it on the host (RUNBOOK step 7).
@@ -268,7 +270,7 @@ static int run_child(const char *path, char *const *args) {
  * not SIDECAR_USER's, or no such account; a launchd context (XPC_SERVICE_NAME
  * set to anything other than "0", or parent pid 1); stdin or stdout not a
  * terminal; CONSOLE_PATH not owned by SIDECAR_USER, or a failed stat(2) of it;
- * no signing identifier or cdhash.
+ * no signing identifier, cdhash or designated requirement.
  * A watchdog armed before the capture ends the process with its own exit
  * status, and no message, if the capture has not returned WATCHDOG_SECONDS
  * later: its handler does no I/O, so a full stderr cannot hold the process
@@ -299,34 +301,63 @@ static const struct probe_code *probe_refusal(uid_t uid, uid_t euid) {
     return NULL;
 }
 
+/* The code identity the probe prints. */
+struct signing_identity {
+    char identifier[256];
+    char cdhash[129];
+    char teamid[64];
+    char requirement[2048];
+};
+
 #ifndef PROBE_IDENTITY
 #include <CoreFoundation/CoreFoundation.h>
 #include <Security/Security.h>
 
-/* This process's signing identifier and cdhash (lowercase hex), from the
- * Security framework on itself; 0 when either is missing or does not fit. */
-static int code_identity(char *identifier, size_t identifier_size, char *cdhash,
-                         size_t cdhash_size) {
+/* This process's signing identifier, cdhash (lowercase hex), Team ID ("none"
+ * when absent) and designated requirement, from the Security framework on
+ * itself; 0 when the identifier, the cdhash or the requirement is missing or
+ * does not fit, or a Team ID present does not fit. */
+static int code_identity(struct signing_identity *identity) {
     SecCodeRef self = NULL;
     CFDictionaryRef information = NULL;
+    CFStringRef requirement = NULL;
     int found = 0;
     if (SecCodeCopySelf(kSecCSDefaultFlags, &self) == errSecSuccess &&
-        SecCodeCopySigningInformation(self, kSecCSSigningInformation, &information) ==
-            errSecSuccess) {
+        SecCodeCopySigningInformation(self,
+                                      kSecCSSigningInformation | kSecCSRequirementInformation,
+                                      &information) == errSecSuccess) {
         CFTypeRef name = CFDictionaryGetValue(information, kSecCodeInfoIdentifier);
         CFTypeRef unique = CFDictionaryGetValue(information, kSecCodeInfoUnique);
+        CFTypeRef team = CFDictionaryGetValue(information, kSecCodeInfoTeamIdentifier);
+        CFTypeRef designated =
+            CFDictionaryGetValue(information, kSecCodeInfoDesignatedRequirement);
+        int team_read =
+            team == NULL ? snprintf(identity->teamid, sizeof identity->teamid, "none") > 0
+                         : CFGetTypeID(team) == CFStringGetTypeID() &&
+                               CFStringGetCString(team, identity->teamid,
+                                                  (CFIndex)sizeof identity->teamid,
+                                                  kCFStringEncodingUTF8);
+        if (designated != NULL && CFGetTypeID(designated) == SecRequirementGetTypeID() &&
+            SecRequirementCopyString((SecRequirementRef)designated, kSecCSDefaultFlags,
+                                     &requirement) != errSecSuccess)
+            requirement = NULL;
         if (name != NULL && CFGetTypeID(name) == CFStringGetTypeID() && unique != NULL &&
-            CFGetTypeID(unique) == CFDataGetTypeID() &&
-            CFStringGetCString(name, identifier, (CFIndex)identifier_size,
-                               kCFStringEncodingUTF8)) {
+            CFGetTypeID(unique) == CFDataGetTypeID() && team_read && requirement != NULL &&
+            CFStringGetCString(name, identity->identifier, (CFIndex)sizeof identity->identifier,
+                               kCFStringEncodingUTF8) &&
+            CFStringGetCString(requirement, identity->requirement,
+                               (CFIndex)sizeof identity->requirement, kCFStringEncodingUTF8)) {
             CFIndex length = CFDataGetLength(unique);
             const UInt8 *bytes = CFDataGetBytePtr(unique);
-            if (identifier[0] != '\0' && length > 0 && (size_t)length * 2 < cdhash_size) {
-                for (CFIndex i = 0; i < length; i++) snprintf(cdhash + 2 * i, 3, "%02x", bytes[i]);
+            if (identity->identifier[0] != '\0' && identity->requirement[0] != '\0' &&
+                length > 0 && (size_t)length * 2 < sizeof identity->cdhash) {
+                for (CFIndex i = 0; i < length; i++)
+                    snprintf(identity->cdhash + 2 * i, 3, "%02x", bytes[i]);
                 found = 1;
             }
         }
     }
+    if (requirement != NULL) CFRelease(requirement);
     if (information != NULL) CFRelease(information);
     if (self != NULL) CFRelease(self);
     return found;
@@ -424,8 +455,8 @@ static int grant_probe(uid_t uid, uid_t euid) {
         fprintf(stderr, "voice-launcher: %s\n", refused->code);
         return refused->status;
     }
-    char identifier[256], cdhash[129];
-    if (!PROBE_IDENTITY(identifier, sizeof identifier, cdhash, sizeof cdhash)) {
+    struct signing_identity identity;
+    if (!PROBE_IDENTITY(&identity)) {
         fprintf(stderr, "voice-launcher: VOICE_LAUNCHER_PROBE_NO_IDENTITY\n");
         return EXIT_PROBE_NO_IDENTITY;
     }
@@ -436,7 +467,8 @@ static int grant_probe(uid_t uid, uid_t euid) {
         fprintf(stderr, "voice-launcher: VOICE_LAUNCHER_PROBE_CAPTURE_FAILED\n");
         return EXIT_PROBE_CAPTURE_FAILED;
     }
-    printf("nonzero_frames=%d\nidentifier=%s\ncdhash=%s\n", nonzero > 0, identifier, cdhash);
+    printf("nonzero_frames=%d\nidentifier=%s\ncdhash=%s\nteamid=%s\nrequirement=%s\n", nonzero > 0,
+           identity.identifier, identity.cdhash, identity.teamid, identity.requirement);
     return fflush(stdout) == 0 ? 0 : 1;
 }
 

@@ -122,8 +122,9 @@ const NO_PROBE = `#include <stddef.h>
 #define PROBE_CAPTURE no_capture
 #define PROBE_IDENTITY no_identity
 static long no_capture(void) { return -1; }
-static int no_identity(char *identifier, size_t identifier_size, char *cdhash, size_t cdhash_size) {
-    (void)identifier; (void)identifier_size; (void)cdhash; (void)cdhash_size;
+struct signing_identity;
+static int no_identity(struct signing_identity *identity) {
+    (void)identity;
     return 0;
 }
 `;
@@ -307,7 +308,7 @@ describe.skipIf(!DARWIN)("bob#356 V2b 1a — the build script", () => {
       chmodSync(shim, 0o755);
       const script = join(dir, "build-voice-launcher.sh");
       const text = readFileSync(script, "utf8");
-      expect(text.split("/usr/bin/codesign ").length - 1).toBe(4);
+      expect(text.split("/usr/bin/codesign ").length - 1).toBe(6);
       writeFileSync(script, text.replaceAll("/usr/bin/codesign ", `${shim} `));
     });
     expect(result.status, result.stderr).toBe(1);

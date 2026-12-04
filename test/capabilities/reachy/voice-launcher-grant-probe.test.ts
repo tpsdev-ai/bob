@@ -393,8 +393,9 @@ function harness(name: string, variant: Variant = {}): string {
   if (variant.identity === false) {
     lines.push(
       "#define PROBE_IDENTITY no_identity",
-      "static int no_identity(char *identifier, size_t identifier_size, char *cdhash, size_t cdhash_size) {",
-      "    (void)identifier; (void)identifier_size; (void)cdhash; (void)cdhash_size;",
+      "struct signing_identity;",
+      "static int no_identity(struct signing_identity *identity) {",
+      "    (void)identity;",
       "    return 0;",
       "}",
     );
@@ -597,7 +598,7 @@ function expectRefused(run: Run, code: string, status: number) {
 describe.skipIf(!DARWIN)(
   "bob#356 V2b 1a — the grant probe's refusals and passing runs (harness)",
   () => {
-    it("passes every check as the console's own account on a terminal: prints the bit and its own identifier and cdhash", () => {
+    it("passes every check as the console's own account on a terminal: prints the bit, its own identifier and cdhash, teamid=none and its designated requirement", () => {
       const path = harness("pass");
       const run = probe(path);
       const details = spawnSync("/usr/bin/codesign", ["-d", "--verbose=4", path], {
@@ -609,7 +610,7 @@ describe.skipIf(!DARWIN)(
       expect(/^Identifier=(\S+)$/m.exec(details.stderr)?.[1]).toBe(HARNESS_IDENTIFIER);
       expect(run.stderr).toBe(STUB);
       expect(run.stdout).toBe(
-        `nonzero_frames=1\nidentifier=${HARNESS_IDENTIFIER}\ncdhash=${cdhash}\n`,
+        `nonzero_frames=1\nidentifier=${HARNESS_IDENTIFIER}\ncdhash=${cdhash}\nteamid=none\nrequirement=cdhash H"${cdhash}"\n`,
       );
       expect(run.status).toBe(0);
     });
@@ -617,7 +618,9 @@ describe.skipIf(!DARWIN)(
     it("prints nonzero_frames=0 when no frame with a nonzero sample arrived", () => {
       const run = probe(harness("silent", { frames: 0 }));
       expect(run.stderr).toBe(STUB);
-      expect(run.stdout).toMatch(/^nonzero_frames=0\nidentifier=\S+\ncdhash=[0-9a-f]{40}\n$/);
+      expect(run.stdout).toMatch(
+        /^nonzero_frames=0\nidentifier=\S+\ncdhash=([0-9a-f]{40})\nteamid=none\nrequirement=cdhash H"\1"\n$/,
+      );
       expect(run.status).toBe(0);
     });
 
@@ -648,7 +651,9 @@ describe.skipIf(!DARWIN)(
     it('lets XPC_SERVICE_NAME="0" through the launchd check', () => {
       const run = probe(harness("pass"), { xpc: "0" });
       expect(run.stderr).toBe(STUB);
-      expect(run.stdout).toMatch(/^nonzero_frames=1\nidentifier=\S+\ncdhash=[0-9a-f]{40}\n$/);
+      expect(run.stdout).toMatch(
+        /^nonzero_frames=1\nidentifier=\S+\ncdhash=([0-9a-f]{40})\nteamid=none\nrequirement=cdhash H"\1"\n$/,
+      );
       expect(run.status).toBe(0);
     });
 
@@ -778,7 +783,7 @@ describe.skipIf(!DARWIN)(
     }
     const fields = (bit: 0 | 1) =>
       new RegExp(
-        `^nonzero_frames=${bit}\\nidentifier=${HARNESS_IDENTIFIER.replaceAll(".", "\\.")}\\ncdhash=[0-9a-f]{40}\\n$`,
+        `^nonzero_frames=${bit}\\nidentifier=${HARNESS_IDENTIFIER.replaceAll(".", "\\.")}\\ncdhash=([0-9a-f]{40})\\nteamid=none\\nrequirement=cdhash H"\\1"\\n$`,
       );
 
     it("prints nonzero_frames=1 when a delivered buffer holds a nonzero sample, and no sample bytes on stdout, stderr or in its working directory", () => {

@@ -110,7 +110,8 @@ jobs:
   # job here is Linux, where the launcher cannot be built). It builds the
   # launcher with the repo's script and reads the signed binary back, runs it
   # under real root (refused, exit 64), runs its --grant-probe as the runner
-  # account (refused, exit 65), and bootstraps temporary jobs led by
+  # account (refused, exit 65), runs the Developer ID signing gates on
+  # throwaway keychains under $RUNNER_TEMP (BOB_SIGNING_PROOFS), and bootstraps temporary jobs led by
   # it into the runner account's GUI domain to run launch.py's domain and
   # live-job checks on real launchctl output; with no GUI session that step
   # FAILS (NO_GUI_SESSION) rather than skipping. It never requests the
@@ -194,6 +195,7 @@ jobs:
           BOB_ROOT_PROOFS: "1"
           BOB_LAUNCHD_PROOFS: "1"
           BOB_GRANT_PROBE_PROOFS: "1"
+          BOB_SIGNING_PROOFS: "1"
           BOB_REACHY_PIPER_LANE: ${{ runner.temp }}/piper-lane
         run: |
           set -eu
@@ -201,6 +203,7 @@ jobs:
           bun test test/capabilities/reachy/voice-launcher.test.ts \
             test/capabilities/reachy/voice-launcher-host.test.ts \
             test/capabilities/reachy/voice-launcher-grant-probe.test.ts \
+            test/capabilities/reachy/voice-launcher-signing.test.ts \
             test/capabilities/reachy/launch-job.test.ts \
             test/capabilities/reachy/voice-ram-playback-356.test.ts \
             test/capabilities/reachy/voice-real-packages-356.test.ts \

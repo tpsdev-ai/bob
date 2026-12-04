@@ -307,12 +307,14 @@ replace the operator's bootstrap across reboots, is the OQ1 host measurement
 (step 7). Until then this procedure does not bootstrap it.
 
 Build the launcher on this host with the Command Line Tools (step 0), install it
-root-owned, and record its sha256. Keep the printed `cdhash` and `sha256` in the
-host's install log: the grant is pinned to the cdhash (step 7). The build that
-drops the player from the launcher's fixed command changes its source, so its
-cdhash and sha256 differ from the earlier build's: a host updating to it
-rebuilds, records, renders the plist again below, and does step 7's reset and
-consent.
+root-owned, and write its install record: the signing mode and the sha256 the
+build printed. Keep the build's output in the host's install log: an ad-hoc
+grant is pinned to the cdhash; a Developer ID signature carries the designated
+requirement, and whether TCC keys the grant to it is a host measurement
+(step 7). The build that drops the player from the launcher's fixed command
+changes its source, so its cdhash and sha256 differ from the earlier build's:
+a host updating to it rebuilds, writes its install record, renders the plist
+again below, and does step 7's reset and consent.
 
 ```sh
 LAUNCHER=/usr/local/libexec/bob/voice-launcher
@@ -323,10 +325,112 @@ BUILD_OUT=$($REPO/sidecar/reachy-voice/build-voice-launcher.sh "$BUILT") && prin
 SHA256=$(printf '%s\n' "$BUILD_OUT" | sed -n 's/^sha256=//p')
 codesign -dv "$BUILT"   # Identifier=dev.tps.reachy-voice.launcher, flags=0x10002(adhoc,runtime)
 sudo install -o root -g wheel -m 0755 "$BUILT" $LAUNCHER
-printf '%s\n' "$SHA256" | sudo tee $INSTALL/voice-launcher.sha256 >/dev/null
-sudo chown root:wheel $INSTALL/voice-launcher.sha256
-sudo chmod 0644 $INSTALL/voice-launcher.sha256
+printf 'mode=adhoc\nsha256=%s\n' "$SHA256" | sudo tee $INSTALL/voice-launcher.record >/dev/null
+sudo chown root:wheel $INSTALL/voice-launcher.record
+sudo chmod 0644 $INSTALL/voice-launcher.record
 ```
+
+**Developer ID signing.** With `--identity <SHA-1> --keychain <path>` the build
+signs with a Developer ID Application identity instead of ad hoc, with the
+hardened runtime, no timestamp and an explicit designated requirement:
+
+```
+identifier "dev.tps.reachy-voice.launcher" and anchor apple generic
+and certificate 1[field.1.2.840.113635.100.6.2.6]
+and certificate leaf[field.1.2.840.113635.100.6.1.13]
+and certificate leaf[subject.OU] = "<TEAM_ID>" and certificate leaf = H"<the certificate's SHA-1>"
+```
+
+`TEAM_ID` is pinned once, in `launch.py`; the build script reads it from
+there. It is empty until the certificate is imported, and while it is, the
+build, `--verify --identity` and `--check` under a Developer ID record refuse
+(`BUILD_TEAM_UNSET`, `LAUNCH_TEAM_UNSET`). Set it in its own change after the
+import below. Signing with the real Developer ID is a host step: CI exercises
+the gates with self-signed and locally issued certificates only.
+
+The import, once, by the operator on the signing host:
+
+1. Create a dedicated keychain file, owned by the operator, mode 0600, and
+   exclude it from backups. `security create-keychain` prompts for its
+   password at the terminal; never put the password in an argument, the
+   environment, a file or the repo.
+
+   ```sh
+   KEYCHAIN=$HOME/Library/Keychains/voice-launcher-signing.keychain-db
+   security create-keychain "$KEYCHAIN"
+   test -f "$KEYCHAIN" && chmod 0600 "$KEYCHAIN" && tmutil addexclusion "$KEYCHAIN"
+   ```
+
+2. Check that the certificate's public key is the CSR key's: compare the
+   digests, and print nothing else from the key.
+
+   ```sh
+   openssl x509 -inform DER -in <the .cer> -noout -pubkey | openssl pkey -pubin -outform DER | shasum -a 256
+   openssl pkey -in <the key file> -pubout -outform DER | shasum -a 256   # the same digest
+   ```
+
+3. Import the key, non-extractable and with `/usr/bin/codesign` in its access
+   list, then the certificate, and let codesign use the key without a dialog
+   (this prompts for the keychain password at the terminal). `find-identity`
+   must list exactly one valid identity. A chain macOS cannot complete lists
+   none: then install Apple's Developer ID G2 intermediate certificate in a
+   keychain on the user's search list (`security list-keychains`): codesign
+   builds the chain it embeds from that list, and searches the `--keychain`
+   file for it only when that file is on the list too (`man codesign`).
+
+   ```sh
+   test -f "$KEYCHAIN" && security import <the key file> -k "$KEYCHAIN" -x -T /usr/bin/codesign
+   test -f "$KEYCHAIN" && security import <the .cer> -k "$KEYCHAIN"
+   test -f "$KEYCHAIN" && security set-key-partition-list -S apple-tool:,apple: -s "$KEYCHAIN"
+   test -f "$KEYCHAIN" && security find-identity -v -p codesigning "$KEYCHAIN"
+   ```
+
+4. Delete the plaintext key file with `rm` (not to the Trash), then verify
+   that no copy of the key remains on disk, the Trash included, so that the
+   key exists only as the non-exportable item in that keychain.
+
+Each build, in place of the ad-hoc one above: unlock the keychain at the
+terminal (it prompts), then build. Once
+the script uses the keychain, it sets it to lock after 300 s idle and on sleep,
+and, when it exits, attempts to lock it (if that lock attempt fails, it prints
+`BUILD_KEYCHAIN_NOT_LOCKED`: lock it by hand; if the keychain file is gone by
+then, it attempts no lock and prints nothing). While it runs it also puts the keychain first on the user's
+keychain search list, unless it is on it already, and attempts to restore the
+saved list when it exits: codesign found no identity in a keychain off that list, `--keychain`
+or not (if that restore fails, it prints
+`BUILD_SEARCH_LIST_NOT_RESTORED`: if `security list-keychains -d user` still
+lists the dedicated keychain, set the list again without it,
+`security list-keychains -d user -s <the other paths it prints>`). Record the mode, sha256, leaf and NotAfter it printed, and
+put the certificate's NotAfter in the calendar (step 7):
+
+```sh
+test -f "$KEYCHAIN" && security unlock-keychain "$KEYCHAIN"
+BUILT=$(mktemp -d)/voice-launcher
+BUILD_OUT=$($REPO/sidecar/reachy-voice/build-voice-launcher.sh \
+  --identity <the certificate's SHA-1> --keychain "$KEYCHAIN" "$BUILT") && printf '%s\n' "$BUILD_OUT"
+sudo install -o root -g wheel -m 0755 "$BUILT" $LAUNCHER
+{ printf 'mode=developer-id\n'; printf '%s\n' "$BUILD_OUT" | sed -n -E '/^(sha256|leaf|notafter)=/p'; } |
+  sudo tee $INSTALL/voice-launcher.record >/dev/null
+sudo chown root:wheel $INSTALL/voice-launcher.record
+sudo chmod 0644 $INSTALL/voice-launcher.record
+```
+
+Each refusal exits 1 with its fixed code and writes no launcher:
+
+| Code | Refused |
+| --- | --- |
+| `BUILD_IDENTITY_FORMAT` | an `--identity` that is not 40 hex digits |
+| `BUILD_IDENTITY_KEYCHAIN_PAIR` | `--identity` without `--keychain`, or the reverse |
+| `BUILD_KEYCHAIN_NOT_ABSOLUTE`, `BUILD_KEYCHAIN_MISSING` | a relative keychain path; no keychain file at the path (checked before every `security` or `codesign` call that names it) |
+| `BUILD_TEAM_UNSET` | no Team ID pinned in `launch.py` |
+| `BUILD_KEYCHAIN_SETTINGS` | a keychain whose lock settings cannot be set |
+| `BUILD_SEARCH_LIST` | a user keychain search list that cannot be read, holds a line that is not a quoted path, or cannot be set |
+| `BUILD_IDENTITY_NOT_UNIQUE` | a keychain whose code-signing identities are not exactly the one named |
+| `BUILD_NOT_DEVELOPER_ID` | an identity whose certificate the keychain does not hold, is not named Developer ID Application, names an issuer other than Developer ID Certification Authority (G2), or lacks the codeSigning extended key usage; with `--verify --identity`, a launcher whose flags are not exactly `runtime` (an ad-hoc one included) or whose first authority is not a Developer ID Application certificate |
+| `BUILD_TEAM_MISMATCH` | a certificate whose subject OU, or a launcher whose authority or `TeamIdentifier`, names another Team ID |
+| `BUILD_CERTIFICATE_NOT_CURRENT` | a certificate outside its validity period |
+| `BUILD_IDENTITY_INVALID` | an identity `find-identity -v` does not list as valid (for example an incomplete chain: install the G2 intermediate, import step 3) |
+| `BUILD_REQUIREMENT_MISMATCH` | a signed launcher that does not satisfy the requirement above (`codesign -v -R`) |
 
 A host that ran V1's LaunchDaemon: boot it out and remove its plist first
 (`--check` refuses while a plist for the label sits in `/Library/LaunchDaemons`
@@ -360,7 +464,7 @@ that session's domain, then runs `--check` again; it must be green:
 ```sh
 sudo launchctl bootstrap gui/$SIDECAR_UID $PLIST
 sudo /usr/bin/env -i DEVELOPER_DIR=/Library/Developer/CommandLineTools \
-  /usr/bin/python3 -I $INSTALL/launch.py --check   # green: {"interpreter": ..., "domain": "gui/<uid>"}
+  /usr/bin/python3 -I $INSTALL/launch.py --check   # green: {"interpreter": ..., "domain": "gui/<uid>", "launcher": ...}
 ```
 
 A root helper may automate the bootstrap only after the host measures that the
@@ -383,7 +487,10 @@ executed or times out.
 | `LAUNCH_NOT_LAUNCHER_LED` | a job whose executable is not the launcher's pinned path (a `Program` key, or another `ProgramArguments[0]`) |
 | `LAUNCH_LAUNCHER_PATH` | no regular file at the pinned path, or a path that resolves elsewhere (a link) |
 | `LAUNCH_LAUNCHER_MODE` | a launcher not owned by root or not mode exactly 0755 (a 0644 file the sidecar account cannot execute, a group- or other-writable one) |
-| `LAUNCH_LAUNCHER_RECORD`, `LAUNCH_LAUNCHER_HASH` | a record that is not one sha256, or a launcher whose sha256 differs from it |
+| `LAUNCH_LAUNCHER_RECORD`, `LAUNCH_LAUNCHER_HASH` | a record that is not `mode=adhoc` and a sha256, or `mode=developer-id`, a sha256, a leaf SHA-1 and a NotAfter that is a UTC time; a launcher whose sha256 differs from it |
+| `LAUNCH_TEAM_UNSET` | a Developer ID record while `launch.py` pins no Team ID |
+| `LAUNCH_LAUNCHER_CERT_EXPIRED` | a Developer ID record whose `notafter` is now or past |
+| `LAUNCH_LAUNCHER_REQUIREMENT` | under a Developer ID record, a launcher that does not satisfy the requirement built from the identifier, `TEAM_ID` and the recorded leaf (`codesign -v -R`), an ad-hoc one included; under an ad-hoc record, a launcher `codesign` does not read as ad hoc |
 | `LAUNCH_PLAYER_ARGUMENT` | a plist, or a loaded job, whose arguments pass `--player` or a `PLAYER=` profile parameter (an earlier release's job: render the plist again, boot the job out and bootstrap it) |
 | `LAUNCH_PLIST_DIFFERS` | a plist that differs from `launch.py`'s derivation after resolving the interpreter path |
 | `LAUNCH_NOT_LOADED`, `LAUNCH_LOADED_TWICE`, `LAUNCH_NOT_SIDECAR_GUI_DOMAIN` | the label loaded in zero domains, in two, or in one that is not `gui/<sidecar uid>` (`system`, `user/<uid>`, another account's GUI domain) |
@@ -467,20 +574,44 @@ spawns the sidecar as its child and stays alive so that macOS can hold it
 responsible for the sidecar's request and name it in the request. **That
 attribution is unverified**, and nothing here relies on it.
 
-**Ad-hoc signing.** The launcher is signed ad hoc (`codesign -s - -o runtime`);
-a Developer ID signature would change the signing step, and with it the
-launcher record, the grant procedure, its verification and the tests. **An ad-hoc grant
-is pinned to the code hash** (the `cdhash` the build prints), so a rebuild that
-changes it needs a new record (`--check` refuses `LAUNCH_LAUNCHER_HASH` until
-the record matches), a per-user TCC reset in the sidecar account and fresh
-consent at that account's screen. As operator policy, do all three after every
+**Ad-hoc signing.** Without `--identity`, the launcher is signed ad hoc
+(`codesign -s - -o runtime`). **An ad-hoc grant is pinned to the code hash**
+(the `cdhash` the build prints), so a rebuild that changes it needs a new
+record (`--check` refuses `LAUNCH_LAUNCHER_HASH` until the record matches), a
+per-user TCC reset in the sidecar account and fresh consent at that account's
+screen. As operator policy for an ad-hoc launcher, do all three after every
 rebuild, whether or not the hash changed. The build that adds `--grant-probe`
 (below) changes the launcher's source, so its cdhash and sha256 differ from
 the earlier build's.
 
-**One grant, in the sidecar account.** Before the first request, and after
-every rebuild, reset that account's Microphone decisions (this clears every
-Microphone decision of that account, not only the launcher's):
+**Developer ID signing (step 5).** The launcher is signed with a designated
+requirement naming the identifier, the Team ID and the one leaf certificate;
+another Developer ID certificate under the same team does not satisfy it.
+That TCC keys the grant to this requirement, so that it survives a rebuild
+signed with the same certificate, is a host measurement not yet observed.
+After such a rebuild, record the new build's sha256 and update the record when
+it differs; until the measurement is made, a probe that reads 0 after a
+rebuild means reset and re-consent. Reset and re-consent once at the switch from ad hoc to
+Developer ID, and again whenever the Team ID, the identifier, the leaf
+certificate (a renewal included) or the requirement changes. A probe whose
+output reads `nonzero_frames=1` (below) shows that the probed binary captured
+nonzero audio (the probe exits 0 for `nonzero_frames=0` too); which identity
+TCC granted is read from the dialog and from System Settings, a host
+measurement. `--check` refuses a Developer ID launcher at and after the
+record's `notafter` (`LAUNCH_LAUNCHER_CERT_EXPIRED`); codesign does not enforce
+the certificate's expiry for this signature. Calendar the certificate's
+NotAfter (the record's `notafter`), and before it re-sign, update the record
+and re-consent.
+Notarizing or shipping the launcher would make a secure timestamp mandatory.
+
+**Consent** happens only after `--check` passes both pins,
+`LAUNCH_LAUNCHER_HASH` and `LAUNCH_LAUNCHER_REQUIREMENT`, on the build being
+granted.
+
+**One grant, in the sidecar account.** Before the first request, and whenever
+the policy above calls for a reset, reset that account's Microphone decisions
+(this clears every Microphone decision of that account, not only the
+launcher's):
 
 ```sh
 sudo launchctl asuser $SIDECAR_UID sudo -u $SIDECAR_USER /usr/bin/tccutil reset Microphone
@@ -521,8 +652,8 @@ root (`VOICE_LAUNCHER_ROOT_REFUSED`, 64); a uid that is not `$SIDECAR_USER`'s,
 or no such account (`VOICE_LAUNCHER_PROBE_NOT_SIDECAR`, 65); `XPC_SERVICE_NAME`
 set to anything other than `0`, or parent pid 1 (`VOICE_LAUNCHER_PROBE_LAUNCHD`, 66); stdin or stdout not
 a terminal (`VOICE_LAUNCHER_PROBE_NO_TTY`, 67); `/dev/console` not owned by
-`$SIDECAR_USER` (`VOICE_LAUNCHER_PROBE_CONSOLE`, 68); no signing identifier or
-cdhash (`VOICE_LAUNCHER_PROBE_NO_IDENTITY`, 69). It then opens the default
+`$SIDECAR_USER` (`VOICE_LAUNCHER_PROBE_CONSOLE`, 68); no signing identifier,
+cdhash or designated requirement (`VOICE_LAUNCHER_PROBE_NO_IDENTITY`, 69). It then opens the default
 input for 1 s (`VOICE_LAUNCHER_PROBE_CAPTURE_FAILED`, 70, when it cannot; a
 watchdog ends it with exit status 72 and no message if the capture has
 not returned 2 s after it began) and prints:
@@ -531,12 +662,16 @@ not returned 2 s after it began) and prints:
 nonzero_frames=1
 identifier=dev.tps.reachy-voice.launcher
 cdhash=<the cdhash it ran as>
+teamid=<its Team ID, or none for an ad-hoc launcher>
+requirement=<its designated requirement>
 ```
 
 `nonzero_frames=1`: a frame with a nonzero sample arrived; `0`: none did (for
-example, no grant honoured, or a silent or muted input). `identifier` and
-`cdhash` are the code identity the probe ran as; compare the cdhash with the
-build's (step 5).
+example, no grant honoured, or a silent or muted input). `identifier`,
+`cdhash`, `teamid` and `requirement` are the code identity the probe ran as;
+compare the cdhash with the build's (step 5), and for a Developer ID launcher
+`teamid` with the `TEAM_ID` pinned in `launch.py`, and the leaf hash in the
+requirement with the record's `leaf`.
 The probe does not print which identity TCC attributed the request to: read
 that from the dialog and from **System Settings > Privacy & Security >
 Microphone** in that account, and record it with the probe's output.
@@ -595,6 +730,14 @@ print(s.recv(65536).decode().strip())
 It must be heard on the speakerphone (the session's default output device),
 not another output. While it plays, `sudo ls -A $STATE/work | diff
 /tmp/voice-work-before -` prints nothing (no new entry); afterwards `sudo grep -c say.spoken $STATE/log/sidecar.log` counts it.
+
+**Decommission.** When the launcher is retired, remove its grant in the sidecar
+account (a grant keyed to the requirement or the identifier, not to a
+cdhash, would outlive the binary it was made for):
+
+```sh
+sudo launchctl asuser $SIDECAR_UID sudo -u $SIDECAR_USER /usr/bin/tccutil reset Microphone dev.tps.reachy-voice.launcher
+```
 
 ## 8. The release-host check (manual prerequisite)
 
@@ -655,7 +798,7 @@ sounddevice and their dependencies) are the pinned set with files matching
 their RECORD hashes, the PortAudio library sounddevice bundles matches
 `portaudio.sha256`, the GUI-domain
 plist matches `launch.py`'s derivation, led by the launcher at its pinned path
-with the sha256 its record holds, and no plist for the label sits in
+with the sha256 and the signing its record holds, and no plist for the label sits in
 `/Library/LaunchDaemons` or `/Library/LaunchAgents` (where launchd loaded the
 label is step 5's `--check`, run as root before this check; it must be green); [P8] the
 DEPLOYED socket at `/usr/local/var/bob/reachy-voice/run/voice.sock` is 0660
