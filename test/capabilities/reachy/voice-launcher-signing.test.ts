@@ -580,13 +580,13 @@ describe.skipIf(!DARWIN)("bob#356 V2b 1a — the Developer ID gates (shim, no ke
     `security find-certificate -a -p ${keychain}`,
   ];
   const valid = (keychain: string) => `security find-identity -v -p codesigning ${keychain}`;
-  /** The exit: the search list set back, then the keychain locked. */
+  /** The exit's calls: setting the saved search list, then lock-keychain. */
   const tail = (keychain: string) => [
     `security list-keychains -d user -s ${LISTED}`,
     `security lock-keychain ${keychain}`,
   ];
 
-  it("reaches codesign only with the identity, keychain, runtime, no timestamp and the requirement launch.py builds, and locks the keychain on exit", () => {
+  it("reaches codesign only with the identity, keychain, runtime, no timestamp and the requirement launch.py builds, and calls lock-keychain on exit", () => {
     const run = shimBuild(good);
     // The shim fails the signing call itself.
     expect(run.stderr).toBe(refusal("BUILD_SIGNATURE_INVALID"));
@@ -771,7 +771,7 @@ describe.skipIf(!DARWIN)("bob#356 V2b 1a — the Developer ID gates (shim, no ke
     ]);
   }, 60_000);
 
-  it("refuses a keychain whose lock settings cannot be set, and still locks it on exit (BUILD_KEYCHAIN_SETTINGS)", () => {
+  it("refuses a keychain whose lock settings cannot be set, and still calls lock-keychain on exit (BUILD_KEYCHAIN_SETTINGS)", () => {
     const run = shimBuild(good, { on: { "set-keychain-settings": "exit 1\n" } });
     expect(run.stderr).toBe(refusal("BUILD_KEYCHAIN_SETTINGS"));
     expect(run.calls).toEqual([head(run.keychain)[0], tail(run.keychain)[1]]);
@@ -785,7 +785,7 @@ describe.skipIf(!DARWIN)("bob#356 V2b 1a — the Developer ID gates (shim, no ke
     expect(run.calls.at(-1)).toBe(tail(run.keychain)[1]);
   }, 60_000);
 
-  it("puts the keychain first on the search list for the build and sets the list back on exit, paths with spaces included", () => {
+  it("puts the keychain first on the search list for the build and calls list-keychains to set the saved list on exit, paths with spaces included", () => {
     const spaced = "/fixture/Shared Keychains/a b.keychain-db";
     const run = shimBuild(good, {
       search: `    "${spaced}"\n    "${LISTED}"\n`,

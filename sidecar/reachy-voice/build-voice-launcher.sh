@@ -200,8 +200,8 @@ keychain_present() {
 	[ -f "$KEYCHAIN" ] || refuse "BUILD_KEYCHAIN_MISSING"
 }
 
-# Puts the keychain first on the user's keychain search list until the
-# script exits: codesign found no signing identity in a keychain off that
+# Puts the keychain first on the user's keychain search list; the EXIT trap
+# attempts to restore the saved list: codesign found no signing identity in a keychain off that
 # list, with or without --keychain, and builds the chain it embeds from that
 # list (man codesign). A keychain already on the list leaves the list as it is.
 search_list_add() {

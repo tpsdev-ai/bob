@@ -377,12 +377,12 @@ The import, once, by the operator on the signing host:
 Each build, in place of the ad-hoc one above: unlock the keychain at the
 terminal (it prompts), then build. Once
 the script uses the keychain, it sets it to lock after 300 s idle and on sleep,
-and locks it when it exits (if that lock attempt fails, it prints
+and, when it exits, attempts to lock it (if that lock attempt fails, it prints
 `BUILD_KEYCHAIN_NOT_LOCKED`: lock it by hand; if the keychain file is gone by
 then, it attempts no lock and prints nothing). While it runs it also puts the keychain first on the user's
-keychain search list, unless it is on it already, and sets the list back when
-it exits: codesign found no identity in a keychain off that list, `--keychain`
-or not (if it cannot set the list back, it prints
+keychain search list, unless it is on it already, and attempts to restore the
+saved list when it exits: codesign found no identity in a keychain off that list, `--keychain`
+or not (if that restore fails, it prints
 `BUILD_SEARCH_LIST_NOT_RESTORED`: if `security list-keychains -d user` still
 lists the dedicated keychain, set the list again without it,
 `security list-keychains -d user -s <the other paths it prints>`). Record the mode, sha256, leaf and NotAfter it printed, and
