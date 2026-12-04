@@ -14,8 +14,9 @@
 //     (google-broker/decoder.ts);
 //   - (stage 2) a source file outside src/shell/google-broker/ and the one CLI
 //     glue module (src/shell/google-command.ts) reaches a credential module
-//     (keychain.ts, credentials.ts, transport.ts, revoke.ts), and a source file
-//     other than src/cli.ts reaches the CLI glue module.
+//     (keychain.ts, credentials.ts, transport.ts, revoke.ts) or a setup module
+//     (oauth.ts, setup.ts, receipts.ts), and a source file other than
+//     src/cli.ts reaches the CLI glue module.
 // Indirect loading, such as an aliased `require` or `createRequire`, is outside
 // the scan.
 // The scanner is checked on synthetic sources first, so a boundary that cannot
@@ -40,6 +41,9 @@ const CREDENTIAL_MODULES: ReadonlyArray<readonly [string, string]> = [
   [`${BROKER}/credentials.ts`, "accessTokenFor"],
   [`${BROKER}/transport.ts`, "sendToGoogle"],
   [`${BROKER}/revoke.ts`, "revokeGoogleGrant"],
+  [`${BROKER}/oauth.ts`, "listenForCallback"],
+  [`${BROKER}/setup.ts`, "runGoogleSetup"],
+  [`${BROKER}/receipts.ts`, "flairReceiptStore"],
 ];
 
 // The scan reads each file through Bun's transpiler: a real lexer removes

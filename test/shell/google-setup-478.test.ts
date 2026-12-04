@@ -1,0 +1,1173 @@
+// bob#478 stage 2: `bob google setup` and its setup closure, on a fake Google
+// `fetch` and an in-memory keychain. The browser is played by the test: it
+// reads the printed authorization URL and sends one real HTTP request to the
+// loopback listener. The policy, its lock and the client file are real files.
+
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { createHash } from "node:crypto";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { get } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  admittedDispatch,
+  closeGoogleGrant,
+  openGoogleGrant,
+} from "../../src/shell/google-broker/core.js";
+import {
+  accessTokenFor,
+  clearCachedTokens,
+  googleBrokerServices,
+  googleClientPath,
+} from "../../src/shell/google-broker/credentials.js";
+import { RESPONSE_LIMIT_BYTES } from "../../src/shell/google-broker/dispatch.js";
+import {
+  ITEM_NOT_FOUND_EXIT,
+  memoryKeychain,
+  openLoginKeychain,
+  Secret,
+  SecurityKeychain,
+  type SecurityRun,
+} from "../../src/shell/google-broker/keychain.js";
+import {
+  authorizationUrl,
+  GOOGLE_AUTH_ENDPOINT,
+  GOOGLE_SCOPES,
+  listenForCallback,
+} from "../../src/shell/google-broker/oauth.js";
+import { PROBE_OPERATIONS } from "../../src/shell/google-broker/operations.js";
+import {
+  googlePolicyDir,
+  googlePolicyPath,
+  READ_OPERATIONS,
+  readGooglePolicy,
+  writeGooglePolicy,
+} from "../../src/shell/google-broker/policy.js";
+import { flairReceiptStore, receiptRecordId } from "../../src/shell/google-broker/receipts.js";
+import { revokeGoogleGrant } from "../../src/shell/google-broker/revoke.js";
+import {
+  createSetupClosure,
+  runGoogleSetup,
+  type SetupProbeRequest,
+} from "../../src/shell/google-broker/setup.js";
+import { entryPresent } from "../../src/shell/google-broker/store.js";
+import { runGoogleCommand } from "../../src/shell/google-command.js";
+import {
+  ACCOUNT,
+  AGENT,
+  admissionDouble,
+  basePolicy,
+  CLIENT_ID,
+  CLIENT_SECRET,
+  DM,
+  dmOrigin,
+  type FakeReply,
+  fakeEgress,
+  fakeGoogle,
+  formOf,
+  HUMAN,
+  listOp,
+  memoryReceipts,
+  OWN_CALENDAR,
+  REVOKE_URL,
+  type SeenFetch,
+  SHARED_CALENDAR,
+  TOKEN_URL,
+  USER_LABEL_ID,
+  writeOAuthClient,
+} from "./google-fake-478.js";
+
+let hostRoot: string;
+
+beforeEach(() => {
+  hostRoot = mkdtempSync(join(tmpdir(), "bob-478-setup-"));
+  clearCachedTokens(AGENT);
+});
+
+afterEach(() => {
+  clearCachedTokens(AGENT);
+  rmSync(hostRoot, { recursive: true, force: true });
+});
+
+const now = () => new Date("2026-11-01T12:00:00Z");
+const PROFILE = "/gmail/v1/users/me/profile";
+const LABELS = "/gmail/v1/users/me/labels";
+const calendarPath = (id: string) => `/calendar/v3/users/me/calendarList/${encodeURIComponent(id)}`;
+
+function grantRequest(over: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    issuer: "operator-a",
+    agent: AGENT,
+    account: ACCOUNT,
+    principalId: HUMAN,
+    dmChannelId: DM,
+    operations: [
+      "messages.list",
+      "threads.list",
+      "messages.get",
+      "threads.get",
+      "events.list",
+      "events.get",
+    ],
+    calendars: [
+      { id: OWN_CALENDAR, role: "own" },
+      { id: SHARED_CALENDAR, role: "share" },
+    ],
+    labels: ["Receipts"],
+    fields: ["from", "to", "subject", "date", "body", "summary", "start", "end"],
+    expiresAt: "2099-01-01T00:00:00Z",
+    limits: { task: {}, daily: { requests: 1000, items: 10_000, decodedBytes: 64 * 1024 * 1024 } },
+    lanModelPins: ["192.168.1.20"],
+    ...over,
+  };
+}
+
+interface GoogleOver {
+  exchange?: (form: Record<string, string>, service: "gmail" | "calendar") => FakeReply;
+  revoke?: (token: string) => FakeReply;
+  profile?: () => FakeReply;
+  labels?: () => FakeReply;
+  calendar?: (id: string) => FakeReply;
+}
+
+/** Google, faked for setup: the token endpoint exchanges the code the browser was handed. */
+function setupGoogle(over: GoogleOver = {}, env: Record<string, string | undefined> = {}) {
+  const consents = new Map<string, "gmail" | "calendar">();
+  const g = fakeEgress((req: SeenFetch): FakeReply => {
+    if (req.url === TOKEN_URL) {
+      const form = formOf(req);
+      const service = consents.get(form.code ?? "") ?? "gmail";
+      if (over.exchange !== undefined) return over.exchange(form, service);
+      return {
+        json: {
+          access_token: `ya29.${service}-access`,
+          refresh_token: `1//${service}-refresh`,
+          expires_in: 3599,
+          scope: GOOGLE_SCOPES[service],
+          token_type: "Bearer",
+        },
+      };
+    }
+    if (req.url === REVOKE_URL) return over.revoke?.(formOf(req).token ?? "") ?? { status: 200 };
+    const path = new URL(req.url).pathname;
+    if (path === PROFILE) {
+      return (
+        over.profile?.() ?? {
+          json: {
+            emailAddress: ACCOUNT,
+            messagesTotal: 4321,
+            threadsTotal: 321,
+            historyId: "98765",
+          },
+        }
+      );
+    }
+    if (path === LABELS) {
+      return (
+        over.labels?.() ?? {
+          json: {
+            labels: [
+              { id: "INBOX", name: "INBOX", type: "system" },
+              { id: "SENT", name: "SENT", type: "system" },
+              { id: USER_LABEL_ID, name: "Receipts", type: "user" },
+            ],
+          },
+        }
+      );
+    }
+    if (path.startsWith("/calendar/v3/users/me/calendarList/")) {
+      const id = decodeURIComponent(path.slice("/calendar/v3/users/me/calendarList/".length));
+      return (
+        over.calendar?.(id) ?? {
+          json: {
+            id,
+            accessRole: id === OWN_CALENDAR ? "owner" : "reader",
+            summary: "a private summary",
+          },
+        }
+      );
+    }
+    if (path === "/gmail/v1/users/me/messages")
+      return { json: { messages: [{ id: "m1" }], resultSizeEstimate: 1 } };
+    return { status: 404, json: {} };
+  }, env);
+  return { ...g, consents };
+}
+
+/** One real GET to the loopback listener, as a browser following the redirect. */
+function browse(url: string): Promise<{ status: number; body: string }> {
+  return new Promise((resolve, reject) => {
+    const req = get(url, (res) => {
+      let body = "";
+      res.setEncoding("utf8");
+      res.on("data", (chunk: string) => {
+        body += chunk;
+      });
+      res.on("end", () => resolve({ status: res.statusCode ?? 0, body }));
+    });
+    req.on("error", reject);
+    req.setTimeout(5_000, () => req.destroy(new Error("browse timed out")));
+  });
+}
+
+type Act = (auth: URL, code: string) => string | undefined;
+
+/**
+ * The operator's terminal: records each line, and for each printed
+ * authorization URL plays the browser (by default: consent, then the redirect
+ * with the right state and a code).
+ */
+function terminal(consents: Map<string, "gmail" | "calendar">, act?: Act) {
+  const lines: string[] = [];
+  const urls: URL[] = [];
+  const out = (line: string) => {
+    lines.push(line);
+    if (!line.startsWith(GOOGLE_AUTH_ENDPOINT)) return;
+    const auth = new URL(line);
+    urls.push(auth);
+    const scope = auth.searchParams.get("scope") ?? "";
+    const service = scope === GOOGLE_SCOPES.calendar ? "calendar" : "gmail";
+    const code = `code-${service}-${consents.size + 1}`;
+    consents.set(code, service);
+    const redirect = auth.searchParams.get("redirect_uri") ?? "";
+    const target =
+      act?.(auth, code) ??
+      `${redirect}/?state=${encodeURIComponent(auth.searchParams.get("state") ?? "")}&code=${code}&scope=${encodeURIComponent(scope)}`;
+    setTimeout(() => {
+      browse(target).catch(() => {
+        // a listener that already closed refuses the connection; setup reports it
+      });
+    }, 0);
+  };
+  return { lines, urls, out };
+}
+
+function writeGrant(over: Record<string, unknown> = {}): string {
+  const path = join(hostRoot, "grant-request.json");
+  writeFileSync(path, JSON.stringify(grantRequest(over)));
+  return path;
+}
+
+async function drive(
+  opts: {
+    google?: ReturnType<typeof setupGoogle>;
+    keychain?: ReturnType<typeof memoryKeychain>;
+    receipts?: ReturnType<typeof memoryReceipts>;
+    grant?: Record<string, unknown>;
+    act?: Act;
+    consentTimeoutMs?: number;
+    writePolicy?: (hostRoot: string, policy: never) => string;
+    client?: unknown;
+  } = {},
+) {
+  writeOAuthClient(hostRoot, opts.client);
+  const google = opts.google ?? setupGoogle();
+  const keychain = opts.keychain ?? memoryKeychain();
+  const receipts = opts.receipts ?? memoryReceipts("operator-a");
+  const term = terminal(google.consents, opts.act);
+  const code = await runGoogleSetup({
+    hostRoot,
+    agent: AGENT,
+    grantPath: writeGrant(opts.grant),
+    keychain: keychain.store,
+    egress: google.egress,
+    receipts: () => receipts.store,
+    out: term.out,
+    now,
+    consentTimeoutMs: opts.consentTimeoutMs ?? 5_000,
+    ...(opts.writePolicy !== undefined ? { writePolicy: opts.writePolicy } : {}),
+  });
+  return { code, google, keychain, receipts, ...term, text: term.lines.join("\n") };
+}
+
+const apiPaths = (seen: readonly SeenFetch[]) =>
+  seen.map((s) =>
+    s.url === TOKEN_URL
+      ? `token:${formOf(s).grant_type}`
+      : s.url === REVOKE_URL
+        ? "revoke"
+        : new URL(s.url).pathname,
+  );
+
+describe("bob#478 stage 2 — bob google setup", () => {
+  it("a full fake setup: gmail consent, getProfile, labels, calendar consent, one calendarList.get per calendar, both keychain entries, then the policy", async () => {
+    const r = await drive();
+    expect(r.code, r.text).toBe(0);
+    expect(apiPaths(r.google.seen)).toEqual([
+      "token:authorization_code",
+      PROFILE,
+      LABELS,
+      "token:authorization_code",
+      calendarPath(OWN_CALENDAR),
+      calendarPath(SHARED_CALENDAR),
+    ]);
+    expect(r.keychain.entries.get(`bob/${AGENT}/gmail`)?.reveal()).toBe("1//gmail-refresh");
+    expect(r.keychain.entries.get(`bob/${AGENT}/calendar`)?.reveal()).toBe("1//calendar-refresh");
+    const policy = readGooglePolicy(hostRoot, AGENT);
+    expect([policy?.status, policy?.revision, policy?.version]).toEqual(["active", 1, 2]);
+    expect(policy?.labels).toEqual([{ id: USER_LABEL_ID, name: "Receipts" }]);
+    expect(policy?.calendars).toEqual([
+      { id: OWN_CALENDAR, role: "own", accessRole: "owner", deleted: false },
+      { id: SHARED_CALENDAR, role: "share", accessRole: "reader", deleted: false },
+    ]);
+    // Output: match yes/no, counts and the policy path; no address, label or calendar ID, no profile counts.
+    expect(r.lines).toContain("  account matches the grant: yes");
+    expect(r.lines).toContain("  labels resolved: 1");
+    expect(r.lines).toContain("  calendars verified: 2");
+    expect(r.text).toContain(googlePolicyPath(hostRoot, AGENT));
+    for (const hidden of [
+      ACCOUNT,
+      USER_LABEL_ID,
+      SHARED_CALENDAR,
+      "4321",
+      "98765",
+      "a private summary",
+    ]) {
+      expect(r.text).not.toContain(hidden);
+    }
+    // Receipts: an intent and a result per probe, under the operator, content-free.
+    expect(r.receipts.written.map((x) => `${x.kind}:${x.operation}:${x.status ?? ""}`)).toEqual([
+      "intent:users.getProfile:",
+      "result:users.getProfile:ok",
+      "intent:users.labels.list:",
+      "result:users.labels.list:ok",
+      "intent:calendarList.get:",
+      "result:calendarList.get:ok",
+      "intent:calendarList.get:",
+      "result:calendarList.get:ok",
+    ]);
+    const receiptText = JSON.stringify(r.receipts.written);
+    for (const hidden of [
+      ACCOUNT,
+      USER_LABEL_ID,
+      "Receipts",
+      OWN_CALENDAR,
+      SHARED_CALENDAR,
+      "4321",
+      "98765",
+    ]) {
+      expect(receiptText).not.toContain(hidden);
+    }
+  });
+
+  it("DERIVED: the auth URL holds exactly one scope, no include_granted_scopes, offline access, prompt=consent, S256 and a 127.0.0.1 redirect", async () => {
+    const r = await drive();
+    expect(r.code).toBe(0);
+    expect(r.urls.map((u) => u.searchParams.get("scope"))).toEqual([
+      GOOGLE_SCOPES.gmail,
+      GOOGLE_SCOPES.calendar,
+    ]);
+    for (const u of r.urls) {
+      expect(`${u.origin}${u.pathname}`).toBe("https://accounts.google.com/o/oauth2/v2/auth");
+      expect([...u.searchParams.keys()].sort()).toEqual(
+        [
+          "access_type",
+          "client_id",
+          "code_challenge",
+          "code_challenge_method",
+          "prompt",
+          "redirect_uri",
+          "response_type",
+          "scope",
+          "state",
+        ].sort(),
+      );
+      expect(u.searchParams.get("scope")?.split(" ")).toHaveLength(1);
+      expect(u.searchParams.has("include_granted_scopes")).toBe(false);
+      expect(u.searchParams.get("access_type")).toBe("offline");
+      expect(u.searchParams.get("prompt")).toBe("consent");
+      expect(u.searchParams.get("code_challenge_method")).toBe("S256");
+      expect(u.searchParams.get("response_type")).toBe("code");
+      expect(u.searchParams.get("client_id")).toBe(CLIENT_ID);
+      expect(u.searchParams.get("redirect_uri")).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
+      expect(Buffer.from(u.searchParams.get("state") ?? "", "base64url")).toHaveLength(32);
+    }
+  });
+
+  it("DERIVED PKCE: challenge = base64url(SHA-256(verifier)), no padding; the verifier (43-128 characters) is sent in the exchange with the code, client and redirect", async () => {
+    const r = await drive();
+    expect(r.code).toBe(0);
+    const exchanges = r.google.seen.filter((s) => s.url === TOKEN_URL).map(formOf);
+    expect(exchanges).toHaveLength(2);
+    for (const [i, form] of exchanges.entries()) {
+      const challenge = r.urls[i]?.searchParams.get("code_challenge");
+      expect(form.code_verifier).toMatch(/^[A-Za-z0-9._~-]{43,128}$/);
+      expect(challenge).toBe(
+        createHash("sha256")
+          .update(form.code_verifier ?? "")
+          .digest("base64url"),
+      );
+      expect(challenge).not.toContain("=");
+      expect(Object.keys(form).sort()).toEqual(
+        [
+          "client_id",
+          "client_secret",
+          "code",
+          "code_verifier",
+          "grant_type",
+          "redirect_uri",
+        ].sort(),
+      );
+      expect([form.grant_type, form.client_id, form.client_secret]).toEqual([
+        "authorization_code",
+        CLIENT_ID,
+        CLIENT_SECRET,
+      ]);
+      expect(form.redirect_uri).toBe(r.urls[i]?.searchParams.get("redirect_uri") ?? "");
+    }
+  });
+
+  it("DERIVED: a wrong or missing state ends setup and exchanges no code", async () => {
+    for (const state of ["wrong-state", undefined]) {
+      const r = await drive({
+        act: (auth, code) =>
+          `${auth.searchParams.get("redirect_uri")}/?code=${code}${state === undefined ? "" : `&state=${state}`}`,
+      });
+      expect(r.code, String(state)).toBe(1);
+      expect(r.text).toContain("state does not match; no code was exchanged");
+      expect(r.google.seen).toEqual([]);
+      expect(r.keychain.entries.size).toBe(0);
+      expect(entryPresent(googlePolicyPath(hostRoot, AGENT))).toBe(false);
+    }
+  });
+
+  it("DERIVED: a hostile token_uri or auth_uri in the client file is never requested", async () => {
+    const r = await drive({
+      client: {
+        installed: {
+          client_id: CLIENT_ID,
+          client_secret: CLIENT_SECRET,
+          token_uri: "https://evil.example/token",
+          auth_uri: "https://evil.example/auth",
+        },
+      },
+    });
+    expect(r.code).toBe(0);
+    for (const s of r.google.seen) expect(s.url).not.toContain("evil.example");
+    for (const u of r.urls) expect(u.origin).toBe("https://accounts.google.com");
+  });
+
+  it("DERIVED: an extra scope in the token response is rejected and the minted token revoked", async () => {
+    const both = `${GOOGLE_SCOPES.gmail} ${GOOGLE_SCOPES.calendar}`;
+    const r = await drive({
+      google: setupGoogle({
+        exchange: (_form, service) => ({
+          json: {
+            access_token: `ya29.${service}-access`,
+            refresh_token: `1//${service}-refresh`,
+            expires_in: 3599,
+            scope: both,
+          },
+        }),
+      }),
+    });
+    expect(r.code).toBe(1);
+    expect(r.text).toContain("an extra scope is rejected");
+    expect(apiPaths(r.google.seen)).toEqual(["token:authorization_code", "revoke"]);
+    expect(formOf(r.google.seen[1] as SeenFetch).token).toBe("1//gmail-refresh");
+    expect(r.keychain.entries.size).toBe(0);
+    expect(entryPresent(googlePolicyPath(hostRoot, AGENT))).toBe(false);
+  });
+
+  it("DERIVED: a getProfile address other than the grant's account (the configured human's included) is rejected and nothing is stored; case alone matches", async () => {
+    for (const [email, ok] of [
+      ["human-a@example.com", false],
+      ["agent.a@example.com", false],
+      ["agent-a+x@example.com", false],
+      ["AGENT-A@Example.COM", true],
+    ] as const) {
+      rmSync(googlePolicyDir(hostRoot, AGENT), { recursive: true, force: true });
+      const r = await drive({
+        google: setupGoogle({ profile: () => ({ json: { emailAddress: email } }) }),
+      });
+      expect(r.code, email).toBe(ok ? 0 : 1);
+      if (ok) continue;
+      expect(r.text).toContain("the signed-in Google account is not the grant's account");
+      expect(r.keychain.entries.size).toBe(0);
+      expect(entryPresent(googlePolicyPath(hostRoot, AGENT))).toBe(false);
+      expect(apiPaths(r.google.seen)).toEqual(["token:authorization_code", PROFILE, "revoke"]);
+    }
+  });
+
+  it("DERIVED: a 3xx from the token endpoint at the exchange or from a probe refuses", async () => {
+    const atToken = await drive({
+      google: setupGoogle({ exchange: () => ({ status: 302, json: {} }) }),
+    });
+    expect(atToken.code).toBe(1);
+    expect(atToken.text).toContain("GOOGLE_REDIRECT_REFUSED");
+    const atProbe = await drive({
+      google: setupGoogle({ profile: () => ({ status: 301, json: {} }) }),
+    });
+    expect(atProbe.code).toBe(1);
+    expect(atProbe.text).toContain("the users.getProfile probe failed (REDIRECT_REFUSED)");
+    for (const s of atProbe.google.seen) expect(s.redirect).toBe("error");
+  });
+
+  it("DERIVED: setup refuses over an active or revoking policy, an unreadable policy or an existing keychain entry, requesting nothing", async () => {
+    for (const status of ["active", "revoking"]) {
+      writeGooglePolicy(hostRoot, basePolicy({ status }));
+      const r = await drive();
+      expect(r.code, status).toBe(1);
+      expect(r.text).toContain(
+        `the agent's Google grant is ${status}; run bob google revoke first`,
+      );
+      expect(r.google.seen).toEqual([]);
+      expect(r.urls).toEqual([]);
+    }
+    writeFileSync(googlePolicyPath(hostRoot, AGENT), "{");
+    const unreadable = await drive();
+    expect(unreadable.code).toBe(1);
+    expect(unreadable.text).toContain("is not JSON");
+    rmSync(googlePolicyPath(hostRoot, AGENT));
+    for (const service of ["gmail", "calendar"] as const) {
+      const k = memoryKeychain();
+      k.entries.set(`bob/${AGENT}/${service}`, new Secret("1//left-behind"));
+      const r = await drive({ keychain: k });
+      expect(r.code, service).toBe(1);
+      expect(r.text).toContain(
+        `the keychain entry bob/${AGENT}/${service} exists; run bob google revoke first`,
+      );
+      expect(r.google.seen).toEqual([]);
+      expect(k.entries.get(`bob/${AGENT}/${service}`)?.reveal()).toBe("1//left-behind");
+    }
+  });
+
+  it("setup over a revoked policy writes revision prior+1", async () => {
+    writeGooglePolicy(hostRoot, basePolicy({ status: "revoked", revision: 7 }));
+    const r = await drive();
+    expect(r.code, r.text).toBe(0);
+    const policy = readGooglePolicy(hostRoot, AGENT);
+    expect([policy?.status, policy?.revision]).toEqual(["active", 8]);
+  });
+
+  it("DC2: a probe failure mid-setup leaves no policy, no keychain entry and no journal, and revokes every minted token", async () => {
+    const r = await drive({
+      google: setupGoogle({
+        calendar: (id) => ({ json: { id, accessRole: id === OWN_CALENDAR ? "owner" : "writer" } }),
+      }),
+    });
+    expect(r.code).toBe(1);
+    expect(r.text).toContain("grant calendar 2: a share calendar entry must be reader, not writer");
+    expect(r.keychain.entries.size).toBe(0);
+    expect(entryPresent(googlePolicyPath(hostRoot, AGENT))).toBe(false);
+    expect(entryPresent(join(googlePolicyDir(hostRoot, AGENT), "journal"))).toBe(false);
+    const revoked = r.google.seen.filter((s) => s.url === REVOKE_URL).map((s) => formOf(s).token);
+    expect(revoked).toEqual(["1//gmail-refresh", "1//calendar-refresh"]);
+    expect(r.text).toContain("revoked 2 token(s) this setup obtained");
+    // The probe whose result setup refused is receipted.
+    expect(r.receipts.written.at(-1)).toMatchObject({
+      kind: "result",
+      operation: "calendarList.get",
+      status: "ok",
+    });
+  });
+
+  it("DC2: a policy-write failure deletes the keychain entries just written and revokes the tokens", async () => {
+    const r = await drive({
+      writePolicy: () => {
+        throw new Error("disk full");
+      },
+    });
+    expect(r.code).toBe(1);
+    expect(r.keychain.entries.size).toBe(0);
+    expect(entryPresent(googlePolicyPath(hostRoot, AGENT))).toBe(false);
+    expect(r.google.seen.filter((s) => s.url === REVOKE_URL)).toHaveLength(2);
+    expect(r.text).not.toContain("disk full");
+  });
+
+  it("a remote revoke failure during cleanup says so, with the remedy", async () => {
+    const r = await drive({
+      google: setupGoogle({
+        profile: () => ({ json: { emailAddress: "human-a@example.com" } }),
+        revoke: () => ({ status: 503, json: {} }),
+      }),
+    });
+    expect(r.code).toBe(1);
+    expect(r.text).toContain(
+      "remove the app's access in the Google account's third-party access settings",
+    );
+  });
+
+  it("DC5: a setup parked before its policy write while revoke completes refuses, stores nothing, and the policy stays revoked", async () => {
+    writeGooglePolicy(hostRoot, basePolicy({ status: "revoked", revision: 3 }));
+    const k = memoryKeychain();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let parked = false;
+    const parking = {
+      ...k,
+      store: {
+        ...k.store,
+        write: async (agent: string, service: "gmail" | "calendar", token: Secret) => {
+          await k.store.write(agent, service, token);
+          if (service === "calendar") {
+            parked = true;
+            await gate;
+          }
+        },
+      },
+    };
+    const google = setupGoogle();
+    const running = drive({ keychain: parking, google });
+    for (let i = 0; i < 5000 && !parked; i += 1) await new Promise((res) => setTimeout(res, 1));
+    expect(parked).toBe(true);
+    const lines: string[] = [];
+    const revoked = await revokeGoogleGrant({
+      hostRoot,
+      agent: AGENT,
+      keychain: k.store,
+      egress: google.egress,
+      out: (line) => lines.push(line),
+    });
+    expect(revoked).toBe(0);
+    release();
+    const r = await running;
+    expect(r.code).toBe(1);
+    expect(r.text).toContain("the policy changed while setup ran");
+    const policy = readGooglePolicy(hostRoot, AGENT);
+    expect([policy?.status, policy?.revision]).toEqual(["revoked", 5]);
+    expect(k.entries.size).toBe(0);
+  });
+});
+
+describe("bob#478 stage 2 — the setup closure", () => {
+  function closure(
+    reply: (path: string) => FakeReply = (path) =>
+      path === PROFILE ? { json: { emailAddress: ACCOUNT } } : { json: { labels: [] } },
+    receipts = memoryReceipts("operator-a"),
+    calendars = 2,
+  ) {
+    const fake = fakeGoogle((req) => reply(req.url.pathname));
+    const c = createSetupClosure({
+      services: fake.services,
+      receipts: receipts.store,
+      issuer: "operator-a",
+      agent: AGENT,
+      account: ACCOUNT,
+      labels: [],
+      calendars,
+    });
+    return { c, fake, receipts };
+  }
+  const get = (name: string, path: string): SetupProbeRequest => ({ method: "GET", name, path });
+  const READ_PATHS: Record<string, string> = {
+    "messages.list": "/gmail/v1/users/me/messages",
+    "threads.list": "/gmail/v1/users/me/threads",
+    "messages.get": "/gmail/v1/users/me/messages/m1",
+    "threads.get": "/gmail/v1/users/me/threads/t1",
+    "events.list": `/calendar/v3/calendars/${encodeURIComponent(OWN_CALENDAR)}/events`,
+    "events.get": `/calendar/v3/calendars/${encodeURIComponent(OWN_CALENDAR)}/events/e1`,
+  };
+
+  it("Stage 2: the setup closure reaches no `messages.*`, `threads.*` or `events.*`, and no session obtains it (setup calling a read): every read operation and a non-GET refuse before transport", async () => {
+    const t = closure();
+    expect(await t.c.probe(get("users.getProfile", PROFILE))).toEqual({
+      ok: true,
+      name: "users.getProfile",
+      matches: true,
+    });
+    const before = t.fake.seen.length;
+    expect(Object.keys(READ_PATHS).sort()).toEqual([...READ_OPERATIONS].sort());
+    for (const [name, path] of Object.entries(READ_PATHS)) {
+      expect(await t.c.probe(get(name, path)), name).toEqual({
+        ok: false,
+        code: "PROBE_NOT_ALLOWED",
+      });
+    }
+    for (const method of ["POST", "DELETE", "PUT"]) {
+      expect(await t.c.probe({ method, name: "users.labels.list", path: LABELS })).toEqual({
+        ok: false,
+        code: "WRITE_ENDPOINT",
+      });
+    }
+    expect(await t.c.probe(get("users.messages.send", "/gmail/v1/users/me/messages/send"))).toEqual(
+      {
+        ok: false,
+        code: "PROBE_NOT_ALLOWED",
+      },
+    );
+    expect(t.fake.seen.length).toBe(before);
+    expect(t.fake.seen.map((s) => s.url.pathname)).toEqual([PROFILE]);
+    // Refused probes are receipted too.
+    expect(t.receipts.written.filter((x) => x.kind === "refusal").map((x) => x.status)).toEqual([
+      ...Array(6).fill("PROBE_NOT_ALLOWED"),
+      ...Array(3).fill("WRITE_ENDPOINT"),
+      "PROBE_NOT_ALLOWED",
+    ]);
+    expect([...PROBE_OPERATIONS].sort()).toEqual([
+      "calendarList.get",
+      "users.getProfile",
+      "users.labels.list",
+    ]);
+  });
+
+  it("DERIVED: users.labels.list or calendarList.get before a matching getProfile refuses, with zero transport calls", async () => {
+    const t = closure((path) =>
+      path === PROFILE
+        ? { json: { emailAddress: "human-a@example.com" } }
+        : { json: { labels: [] } },
+    );
+    for (const req of [
+      get("users.labels.list", LABELS),
+      get("calendarList.get", calendarPath(OWN_CALENDAR)),
+    ]) {
+      expect(await t.c.probe(req)).toEqual({ ok: false, code: "PROFILE_FIRST" });
+    }
+    expect(await t.c.probe(get("users.getProfile", PROFILE))).toEqual({
+      ok: true,
+      name: "users.getProfile",
+      matches: false,
+    });
+    expect(await t.c.probe(get("users.labels.list", LABELS))).toEqual({
+      ok: false,
+      code: "PROFILE_FIRST",
+    });
+    expect(t.fake.seen.map((s) => s.url.pathname)).toEqual([PROFILE]);
+  });
+
+  it("DERIVED: a probe whose intent receipt fails is not sent", async () => {
+    const receipts = memoryReceipts("operator-a");
+    receipts.state.failKinds.add("intent");
+    const t = closure(undefined, receipts);
+    expect(await t.c.probe(get("users.getProfile", PROFILE))).toEqual({
+      ok: false,
+      code: "RECEIPT_UNAVAILABLE",
+    });
+    expect(t.fake.seen).toEqual([]);
+  });
+
+  it("DERIVED: the setup budget (one getProfile, one users.labels.list, one calendarList.get per grant calendar) refuses the next probe", async () => {
+    const t = closure((path) =>
+      path === PROFILE
+        ? { json: { emailAddress: ACCOUNT } }
+        : path === LABELS
+          ? { json: { labels: [] } }
+          : { json: { accessRole: "owner" } },
+    );
+    expect((await t.c.probe(get("users.getProfile", PROFILE))).ok).toBe(true);
+    expect(await t.c.probe(get("users.getProfile", PROFILE))).toEqual({
+      ok: false,
+      code: "SETUP_BUDGET",
+    });
+    expect((await t.c.probe(get("users.labels.list", LABELS))).ok).toBe(true);
+    expect(await t.c.probe(get("users.labels.list", LABELS))).toEqual({
+      ok: false,
+      code: "SETUP_BUDGET",
+    });
+    for (let i = 0; i < 2; i += 1) {
+      expect((await t.c.probe(get("calendarList.get", calendarPath(OWN_CALENDAR)))).ok).toBe(true);
+    }
+    expect(await t.c.probe(get("calendarList.get", calendarPath(OWN_CALENDAR)))).toEqual({
+      ok: false,
+      code: "SETUP_BUDGET",
+    });
+    expect(t.fake.seen).toHaveLength(4);
+  });
+
+  it("returns only a match, the operator-named labels' IDs, or a calendar's accessRole and deleted flag; a system or missing label refuses naming it", async () => {
+    const fake = fakeGoogle((req) =>
+      req.url.pathname === PROFILE
+        ? { json: { emailAddress: ACCOUNT, messagesTotal: 9, threadsTotal: 8, historyId: "7" } }
+        : req.url.pathname === LABELS
+          ? {
+              json: {
+                labels: [
+                  { id: "INBOX", name: "Inbox-like", type: "system" },
+                  { id: "Label_9", name: "Travel", type: "user" },
+                ],
+              },
+            }
+          : { json: { id: OWN_CALENDAR, accessRole: "owner", deleted: true, summary: "x" } },
+    );
+    const make = (labels: string[]) =>
+      createSetupClosure({
+        services: fake.services,
+        receipts: memoryReceipts("operator-a").store,
+        issuer: "operator-a",
+        agent: AGENT,
+        account: ACCOUNT,
+        labels,
+        calendars: 1,
+      });
+    const c = make(["Travel"]);
+    expect(await c.probe(get("users.getProfile", PROFILE))).toEqual({
+      ok: true,
+      name: "users.getProfile",
+      matches: true,
+    });
+    expect(await c.probe(get("users.labels.list", LABELS))).toEqual({
+      ok: true,
+      name: "users.labels.list",
+      labels: [{ id: "Label_9", name: "Travel" }],
+    });
+    expect(await c.probe(get("calendarList.get", calendarPath(OWN_CALENDAR)))).toEqual({
+      ok: true,
+      name: "calendarList.get",
+      accessRole: "owner",
+      deleted: true,
+    });
+    for (const [name, code] of [
+      ["Inbox-like", "LABEL_NOT_USER"],
+      ["Missing", "LABEL_NOT_FOUND"],
+    ] as const) {
+      const other = make([name]);
+      await other.probe(get("users.getProfile", PROFILE));
+      expect(await other.probe(get("users.labels.list", LABELS))).toEqual({
+        ok: false,
+        code,
+        label: name,
+      });
+    }
+  });
+
+  it("refuses a receipt store whose identity is not the grant's issuer, or is the agent", () => {
+    for (const [identity, issuer] of [
+      ["someone-else", "operator-a"],
+      [AGENT, AGENT],
+    ]) {
+      expect(() =>
+        createSetupClosure({
+          services: {},
+          receipts: memoryReceipts(identity).store,
+          issuer: issuer as string,
+          agent: AGENT,
+          account: ACCOUNT,
+          labels: [],
+          calendars: 0,
+        }),
+      ).toThrow("setup receipts must be written under the grant's issuer");
+    }
+  });
+});
+
+describe("bob#478 stage 2 — the consent listener", () => {
+  it("DERIVED: listens on 127.0.0.1 only, answers ONE GET with a fixed content-free page and closes", async () => {
+    const listener = await listenForCallback(5_000);
+    expect(listener.address).toBe("127.0.0.1");
+    expect(listener.redirectUri).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
+    const reply = await browse(`${listener.redirectUri}/?state=s1&code=code-1`);
+    expect(reply.status).toBe(200);
+    expect(reply.body).toBe(
+      "bob: the Google consent step is finished. You can close this window.\n",
+    );
+    const result = await listener.result;
+    expect(result.kind).toBe("code");
+    expect(result.kind === "code" && result.code.reveal()).toBe("code-1");
+    expect(result.kind === "code" && result.state).toBe("s1");
+    await expect(browse(`${listener.redirectUri}/?state=s1&code=code-2`)).rejects.toThrow();
+  });
+
+  it("an error redirect is a denial; another path or an oversized URL is invalid; no request within the bounded wait is a timeout", async () => {
+    const denied = await listenForCallback(5_000);
+    await browse(`${denied.redirectUri}/?error=access_denied&state=s1`);
+    expect(await denied.result).toEqual({ kind: "denied", state: "s1" });
+    const wrongPath = await listenForCallback(5_000);
+    await browse(`${wrongPath.redirectUri}/favicon.ico?code=c&state=s`);
+    expect(await wrongPath.result).toEqual({ kind: "invalid" });
+    const huge = await listenForCallback(5_000);
+    await browse(`${huge.redirectUri}/?state=s&code=${"c".repeat(5_000)}`).catch(() => undefined);
+    expect(await huge.result).toEqual({ kind: "invalid" });
+    const quiet = await listenForCallback(50);
+    expect(await quiet.result).toEqual({ kind: "timeout" });
+  });
+
+  it("no consent within the bounded wait ends setup with nothing stored", async () => {
+    const r = await drive({ act: () => "http://127.0.0.1:9/unused", consentTimeoutMs: 100 });
+    expect(r.code).toBe(1);
+    expect(r.text).toContain("no gmail consent arrived in time");
+    expect(r.google.seen).toEqual([]);
+  });
+
+  it("authorizationUrl uses the fixed endpoint", () => {
+    const url = new URL(
+      authorizationUrl({
+        clientId: CLIENT_ID,
+        redirectUri: "http://127.0.0.1:1234",
+        service: "gmail",
+        state: "s",
+        challenge: "c",
+      }),
+    );
+    expect(`${url.origin}${url.pathname}`).toBe(GOOGLE_AUTH_ENDPOINT);
+  });
+});
+
+describe("bob#478 stage 2 — bob google setup (CLI glue) and receipts", () => {
+  function io(keychain: () => Promise<never>) {
+    const out: string[] = [];
+    const err: string[] = [];
+    const google = setupGoogle();
+    return {
+      out,
+      err,
+      google,
+      io: {
+        hostRoot,
+        egress: google.egress,
+        keychain,
+        receipts: () => memoryReceipts("operator-a").store,
+        out: (l: string) => out.push(l),
+        err: (l: string) => err.push(l),
+      },
+    };
+  }
+
+  it("DERIVED: off darwin setup refuses and writes no token file, and requests nothing", async () => {
+    writeOAuthClient(hostRoot);
+    const grant = writeGrant();
+    const before = readdirSync(hostRoot, { recursive: true }).sort();
+    const t = io(() => openLoginKeychain("linux") as Promise<never>);
+    const code = await runGoogleCommand(
+      ["setup"],
+      { agent: AGENT, grant, "operator-key": "/keys/operator-a.key" },
+      t.io,
+    );
+    expect(code).toBe(1);
+    expect(t.err.join("\n")).toContain("GOOGLE_KEYCHAIN_UNAVAILABLE");
+    expect(t.err.join("\n")).toContain("nothing was written");
+    expect(readdirSync(hostRoot, { recursive: true }).sort()).toEqual(before);
+    expect(t.google.seen).toEqual([]);
+  });
+
+  it("usage errors exit 2: a missing --grant or --operator-key, or a flag setup does not take", async () => {
+    for (const [flags, why] of [
+      [{ agent: AGENT, "operator-key": "/k" }, "missing --grant <file>"],
+      [{ agent: AGENT, grant: "/g" }, "missing --operator-key <file>"],
+      [
+        { agent: AGENT, grant: "/g", "operator-key": "/k", force: true },
+        "unexpected argument --force",
+      ],
+    ] as const) {
+      const t = io(async () => {
+        throw new Error("not reached");
+      });
+      expect(await runGoogleCommand(["setup"], flags, t.io)).toBe(2);
+      expect(t.err.join("\n")).toContain(why);
+    }
+  });
+
+  it("DC7: the Flair receipt store writes a repeated receiptId once: one stored record", async () => {
+    const records = new Map<string, string>();
+    let calls = 0;
+    const client = {
+      async write(content: string, opts: { id: string }) {
+        calls += 1;
+        records.set(opts.id, content);
+        return { id: opts.id };
+      },
+    };
+    const store = flairReceiptStore(client, "operator-a");
+    const receipt = {
+      kind: "intent" as const,
+      receiptId: "rAAAAAAAAAAAAAAAAAAAAAA",
+      operation: "users.getProfile",
+    };
+    await store.write(receipt);
+    await store.write(receipt);
+    expect(calls).toBe(1);
+    expect([...records.keys()]).toEqual([receiptRecordId(receipt.receiptId)]);
+    // A second store (a restart) delivering the same receiptId reaches the same record.
+    await flairReceiptStore(client, "operator-a").write(receipt);
+    expect(records.size).toBe(1);
+    expect(store.identity).toBe("operator-a");
+  });
+
+  it("the setup probe's bounded read applies through the production transport", async () => {
+    const r = await drive({
+      google: setupGoogle({
+        profile: () => ({
+          body: (async function* () {
+            for (let i = 0; i < 64; i += 1) yield new Uint8Array(64 * 1024);
+          })(),
+        }),
+      }),
+    });
+    expect(r.code).toBe(1);
+    expect(r.text).toContain("the users.getProfile probe failed (RESPONSE_TOO_LARGE)");
+    expect(RESPONSE_LIMIT_BYTES).toBe(1024 * 1024);
+  });
+});
+
+describe("bob#478 stage 2 — the canary", () => {
+  it("(H) a full fake setup, a read through the production transport and a revoke leave no client secret, code, verifier, access or refresh token in any file, spawn argv, environment value, output, error or receipt", async () => {
+    const C = {
+      clientSecret: "canary-client-secret-q7",
+      code: "canary-code-w3",
+      verifier: "canaryVerifierCanaryVerifierCanaryVerifier0",
+      access: "canary-access-token-r5",
+      refresh: "canary-refresh-token-t9",
+    };
+    // The injected random source yields the canary verifier for each PKCE call.
+    expect(Buffer.from(C.verifier, "base64url").toString("base64url")).toBe(C.verifier);
+    expect(C.verifier).toHaveLength(43);
+    let draws = 0;
+    const random = (size: number) => {
+      draws += 1;
+      return draws % 2 === 1 ? Buffer.from(C.verifier, "base64url") : Buffer.alloc(size, draws);
+    };
+    const home = join(hostRoot, "home");
+    const root = join(home, ".bob", "host");
+    mkdirSync(root, { recursive: true, mode: 0o700 });
+    writeOAuthClient(root, { installed: { client_id: CLIENT_ID, client_secret: C.clientSecret } });
+    const grantPath = join(home, "grant-request.json");
+    writeFileSync(grantPath, JSON.stringify(grantRequest()));
+    // The real keychain adapter over a recording fake of /usr/bin/security.
+    const keychainFile = join(home, "fake.keychain-db");
+    writeFileSync(keychainFile, "");
+    const items = new Map<string, string>();
+    const spawns: Array<readonly string[]> = [];
+    const run: SecurityRun = async (args, stdin) => {
+      spawns.push(args);
+      const flag = (list: readonly string[], f: string) => list[list.indexOf(f) + 1] ?? "";
+      if (args[0] === "-i") {
+        const words = (stdin ?? "").trim().split(/\s+/);
+        items.set(flag(words, "-s"), Buffer.from(flag(words, "-X"), "hex").toString("utf8"));
+        return { code: 0, stdout: "" };
+      }
+      const value = items.get(flag(args, "-s"));
+      if (value === undefined) return { code: ITEM_NOT_FOUND_EXIT, stdout: "" };
+      if (args[0] === "delete-generic-password") items.delete(flag(args, "-s"));
+      return { code: 0, stdout: args[0] === "find-generic-password" ? `${value}\n` : "" };
+    };
+    const keychain = new SecurityKeychain({ keychainPath: keychainFile, run });
+    let refreshReply: FakeReply = {
+      json: { access_token: `${C.access}-refreshed`, expires_in: 3599 },
+    };
+    const google = setupGoogle({
+      exchange: (form, service) =>
+        form.grant_type === "authorization_code"
+          ? {
+              json: {
+                access_token: `${C.access}-${service}`,
+                refresh_token: `${C.refresh}-${service}`,
+                expires_in: 3599,
+                scope: GOOGLE_SCOPES[service],
+              },
+            }
+          : refreshReply,
+    });
+    const term = terminal(google.consents, (auth) => {
+      const n = google.consents.size;
+      const scope = auth.searchParams.get("scope") ?? "";
+      google.consents.set(
+        `${C.code}-${n}`,
+        scope === GOOGLE_SCOPES.calendar ? "calendar" : "gmail",
+      );
+      return `${auth.searchParams.get("redirect_uri")}/?state=${encodeURIComponent(auth.searchParams.get("state") ?? "")}&code=${C.code}-${n}&scope=${encodeURIComponent(scope)}`;
+    });
+    const receipts = memoryReceipts("operator-a");
+    const err: string[] = [];
+    const errors: unknown[] = [];
+    const io = {
+      hostRoot: root,
+      egress: google.egress,
+      keychain: async () => keychain,
+      receipts: () => receipts.store,
+      out: term.out,
+      err: (l: string) => err.push(l),
+      setup: { random, now, consentTimeoutMs: 5_000 },
+    };
+    const printed: string[] = [];
+    const original = {
+      out: process.stdout.write.bind(process.stdout),
+      err: process.stderr.write.bind(process.stderr),
+      log: console.log,
+      error: console.error,
+    };
+    process.stdout.write = ((chunk: unknown) => {
+      printed.push(String(chunk));
+      return true;
+    }) as never;
+    process.stderr.write = ((chunk: unknown) => {
+      printed.push(String(chunk));
+      return true;
+    }) as never;
+    console.log = (...a: unknown[]) => printed.push(a.map(String).join(" "));
+    console.error = (...a: unknown[]) => printed.push(a.map(String).join(" "));
+    try {
+      expect(
+        await runGoogleCommand(
+          ["setup"],
+          { agent: AGENT, grant: grantPath, "operator-key": "/k" },
+          io,
+        ),
+      ).toBe(0);
+      expect(items.size).toBe(2);
+      const ctx = { hostRoot: root, agent: AGENT, keychain, egress: google.egress, now };
+      const grant = openGoogleGrant({
+        hostRoot: root,
+        agent: AGENT,
+        services: googleBrokerServices(ctx),
+        receipts: receipts.store,
+        now,
+      });
+      try {
+        const read = await admittedDispatch(
+          admissionDouble(dmOrigin()).admission,
+          grant,
+          listOp({ labelIds: ["INBOX"] }),
+        );
+        expect(read.status, JSON.stringify(read)).toBe("ok");
+      } finally {
+        closeGoogleGrant(grant);
+      }
+      // A refusal carrying the stored refresh token's outcome: Google refuses it.
+      clearCachedTokens(AGENT);
+      refreshReply = {
+        status: 400,
+        json: { error: "invalid_grant", error_description: C.refresh },
+      };
+      await accessTokenFor(ctx, "gmail").catch((e: unknown) => errors.push(e));
+      expect(errors).toHaveLength(1);
+      expect(await runGoogleCommand(["revoke"], { agent: AGENT }, io)).toBe(0);
+      expect(items.size).toBe(0);
+      await accessTokenFor(ctx, "gmail").catch((e: unknown) => errors.push(e));
+      expect(errors).toHaveLength(2);
+    } catch (e) {
+      errors.push(e);
+      throw e;
+    } finally {
+      process.stdout.write = original.out;
+      process.stderr.write = original.err;
+      console.log = original.log;
+      console.error = original.error;
+    }
+    // Google was sent each value where it belongs (so the canaries were live)...
+    const sent = google.seen
+      .map((s) => `${s.url} ${s.body ?? ""} ${JSON.stringify(s.headers)}`)
+      .join("\n");
+    for (const value of Object.values(C)) expect(sent).toContain(value);
+    // ...and none of them appears anywhere else.
+    // The operator's client file is the client secret's source; every other file is scanned.
+    const files = (readdirSync(home, { recursive: true }) as string[])
+      .map((f) => join(home, f))
+      .filter((f) => f !== googleClientPath(root));
+    const fileText = files
+      .map((f) => {
+        try {
+          return readFileSync(f, "latin1");
+        } catch {
+          return "";
+        }
+      })
+      .join("\n");
+    expect(files.some((f) => f.endsWith("policy.json"))).toBe(true);
+    const places: Record<string, string> = {
+      files: fileText,
+      argv: spawns.map((a) => a.join(" ")).join("\n"),
+      env: Object.values(process.env).join("\n"),
+      output: [...term.lines, ...err, ...printed].join("\n"),
+      errors: errors
+        .map((e) => `${(e as Error)?.message}\n${(e as Error)?.stack}\n${String(e)}`)
+        .join("\n"),
+      receipts: JSON.stringify(receipts.written),
+    };
+    for (const [where, text] of Object.entries(places)) {
+      for (const [name, value] of Object.entries(C)) {
+        expect(text.includes(value), `${name} in ${where}`).toBe(false);
+      }
+    }
+  }, 30_000);
+});

@@ -126,6 +126,11 @@ Commands:
                              --provider <p> --model <m> --no-flair
   position adopt <n>  Bind an EXISTING agent to a position (--as <position>).
   position diff <n>   Show the ratified baseline vs the current effective config.
+  google setup        Grant an agent read-only Gmail and Calendar access: two
+                      consents in a browser, then probes that check the account,
+                      labels and calendars; tokens go to the macOS login keychain.
+                      Flags: --agent <id> --grant <file> --operator-key <file>
+                             --flair-url <url>
   google revoke       Disable an agent's Google read grant, then revoke its Google
                       credentials and delete their keychain entries. Rerun it
                       until it reports "revoked". Flags: --agent <id>

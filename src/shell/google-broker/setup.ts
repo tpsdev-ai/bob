@@ -1,0 +1,609 @@
+// bob#478 stage 2: `bob google setup` and its setup closure, the broker's
+// third layer. The closure admits only the three probes (users.getProfile,
+// users.labels.list, calendarList.get) as GETs: any other name, a read among
+// them, or another method refuses before transport. getProfile goes first and
+// must match the grant's account before any other probe; a fixed budget
+// counts every probe sent; each probe is sent through authorizeAndDispatch
+// with an intent receipt before it and a result receipt after, under the
+// operator's identity (the grant's issuer), and the receipts hold the
+// operation, a status and counts only. It returns to setup a yes/no match,
+// the IDs of the operator-named labels, or a calendar's accessRole and deleted
+// flag, never message, profile or event content.
+//
+// Setup: gmail consent, getProfile, users.labels.list, calendar consent, one
+// calendarList.get per grant calendar, then both keychain entries, then the
+// policy LAST (under the policy lock, only over the policy state setup started
+// from). Any failure after a token was minted revokes each minted token,
+// deletes any entry written and writes no policy.
+
+import { randomBytes } from "node:crypto";
+import { readFileSync } from "node:fs";
+import type { BrokerReceiptStore } from "./core.js";
+import { readOAuthClient } from "./credentials.js";
+import {
+  authorizeAndDispatch,
+  type BrokerTransport,
+  type DispatchOutcome,
+  type GoogleService,
+} from "./dispatch.js";
+import type { BrokerReceipt } from "./journal.js";
+import {
+  CREDENTIAL_SERVICES,
+  type GoogleCredentialService,
+  GoogleKeychainError,
+  type RefreshTokenStore,
+  type Secret,
+} from "./keychain.js";
+import {
+  authorizationUrl,
+  exchangeCode,
+  GOOGLE_SCOPES,
+  listenForCallback,
+  newPkce,
+  newState,
+  type RandomBytes,
+  stateMatches,
+} from "./oauth.js";
+import { PROBE_OPERATIONS, type ProbeOperationName } from "./operations.js";
+import {
+  calendarEntryProblem,
+  type GoogleCalendarEntry,
+  type GoogleLabel,
+  type GooglePolicy,
+  GooglePolicyError,
+  googlePolicyPath,
+  googlePolicyProblem,
+  labelNameProblem,
+  MAX_CALENDARS,
+  READ_OPERATIONS,
+  readGooglePolicy,
+  reservedLabelProblem,
+  withGooglePolicyLock,
+  writeGooglePolicy,
+} from "./policy.js";
+import {
+  bearerTransport,
+  GOOGLE_REVOKE_ENDPOINT,
+  GoogleAuthError,
+  type GoogleEgress,
+  readAuthJson,
+  sendToGoogle,
+} from "./transport.js";
+
+// ─── The setup closure ──────────────────────────────────────────────────────
+
+export interface SetupProbeRequest {
+  readonly method: string;
+  readonly name: string;
+  readonly path: string;
+}
+
+export type SetupProbeResult =
+  | { readonly ok: true; readonly name: "users.getProfile"; readonly matches: boolean }
+  | {
+      readonly ok: true;
+      readonly name: "users.labels.list";
+      readonly labels: readonly GoogleLabel[];
+    }
+  | {
+      readonly ok: true;
+      readonly name: "calendarList.get";
+      readonly accessRole: string;
+      readonly deleted: boolean;
+    }
+  | { readonly ok: false; readonly code: string; readonly label?: string };
+
+export interface SetupClosure {
+  probe(request: SetupProbeRequest): Promise<SetupProbeResult>;
+}
+
+export interface SetupClosureOptions {
+  /** Each service's transport, read at every probe (calendar is added after its consent). */
+  readonly services: Readonly<Partial<Record<GoogleService, () => BrokerTransport>>>;
+  /** The operator's receipt store: its identity is the grant's issuer, never the agent. */
+  readonly receipts: BrokerReceiptStore;
+  readonly issuer: string;
+  readonly agent: string;
+  readonly account: string;
+  /** The operator-named user labels to resolve. */
+  readonly labels: readonly string[];
+  /** How many calendarList.get probes the grant needs (capped at MAX_CALENDARS). */
+  readonly calendars: number;
+}
+
+const LABEL_ID = /^[A-Za-z0-9_-]{1,128}$/;
+const newReceiptId = (): string => `r${randomBytes(16).toString("base64url")}`;
+const known = (name: unknown): string =>
+  [...READ_OPERATIONS, ...PROBE_OPERATIONS].includes(name as never) ? (name as string) : "unknown";
+
+/** Build the setup closure. Only `bob google setup` builds one. */
+export function createSetupClosure(opts: SetupClosureOptions): SetupClosure {
+  if (
+    typeof opts.receipts?.identity !== "string" ||
+    opts.receipts.identity !== opts.issuer ||
+    opts.receipts.identity === opts.agent
+  ) {
+    throw new GooglePolicyError(
+      "bob: setup receipts must be written under the grant's issuer, an identity other than the agent's",
+    );
+  }
+  const budget: Record<ProbeOperationName, number> = {
+    "users.getProfile": 1,
+    "users.labels.list": 1,
+    "calendarList.get": Math.min(Math.max(opts.calendars, 0), MAX_CALENDARS),
+  };
+  const used: Record<ProbeOperationName, number> = {
+    "users.getProfile": 0,
+    "users.labels.list": 0,
+    "calendarList.get": 0,
+  };
+  let matched = false;
+
+  const write = async (receipt: BrokerReceipt): Promise<boolean> => {
+    try {
+      await opts.receipts.write(receipt);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  const refuse = async (operation: string, code: string): Promise<SetupProbeResult> => {
+    // A refusal is receipted best-effort; it stands either way.
+    await write({ kind: "refusal", receiptId: newReceiptId(), operation, status: code });
+    return { ok: false, code };
+  };
+
+  return {
+    async probe(request) {
+      const name = request?.name;
+      if (request?.method !== "GET") return refuse(known(name), "WRITE_ENDPOINT");
+      if (!(PROBE_OPERATIONS as readonly unknown[]).includes(name)) {
+        return refuse(known(name), "PROBE_NOT_ALLOWED");
+      }
+      const probe = name as ProbeOperationName;
+      if (probe !== "users.getProfile" && !matched) return refuse(probe, "PROFILE_FIRST");
+      if (used[probe] >= budget[probe]) return refuse(probe, "SETUP_BUDGET");
+      used[probe] += 1;
+      const receiptId = newReceiptId();
+      if (!(await write({ kind: "intent", receiptId, operation: probe }))) {
+        return { ok: false, code: "RECEIPT_UNAVAILABLE" };
+      }
+      const outcome = await authorizeAndDispatch(opts.services, {
+        name: probe,
+        path: request.path,
+        query: [],
+      });
+      const { result, items } = project(probe, outcome, opts);
+      const recorded = await write({
+        kind: "result",
+        receiptId,
+        operation: probe,
+        status: result.ok ? "ok" : result.code,
+        counts: { items, filtered: 0, requests: 1 },
+      });
+      if (!recorded) return { ok: false, code: "RECEIPT_UNAVAILABLE" };
+      if (result.ok && result.name === "users.getProfile" && result.matches) matched = true;
+      return result;
+    },
+  };
+}
+
+function project(
+  probe: ProbeOperationName,
+  outcome: DispatchOutcome,
+  opts: SetupClosureOptions,
+): { result: SetupProbeResult; items: number } {
+  if (outcome.kind === "denied") return { result: { ok: false, code: outcome.code }, items: 0 };
+  if (outcome.kind === "failed")
+    return { result: { ok: false, code: "UPSTREAM_FAILED" }, items: 0 };
+  const json = outcome.json as Record<string, unknown> | null;
+  const malformed = { result: { ok: false, code: "MALFORMED_RESPONSE" } as const, items: 0 };
+  if (json === null || typeof json !== "object") return malformed;
+  if (probe === "users.getProfile") {
+    if (typeof json.emailAddress !== "string") return malformed;
+    const matches = json.emailAddress.toLowerCase() === opts.account.toLowerCase();
+    return { result: { ok: true, name: probe, matches }, items: 1 };
+  }
+  if (probe === "users.labels.list") {
+    const all = Array.isArray(json.labels) ? json.labels : undefined;
+    if (all === undefined) return malformed;
+    const labels: GoogleLabel[] = [];
+    for (const name of opts.labels) {
+      const found = all.filter(
+        (l): l is { id: unknown; name: unknown; type: unknown } =>
+          l !== null && typeof l === "object" && (l as { name?: unknown }).name === name,
+      );
+      if (found.length !== 1) {
+        return { result: { ok: false, code: "LABEL_NOT_FOUND", label: name }, items: all.length };
+      }
+      const label = found[0] as { id: unknown; type: unknown };
+      if (
+        label.type !== "user" ||
+        typeof label.id !== "string" ||
+        !LABEL_ID.test(label.id) ||
+        reservedLabelProblem(label.id) !== undefined ||
+        label.id.toUpperCase() === "INBOX"
+      ) {
+        return { result: { ok: false, code: "LABEL_NOT_USER", label: name }, items: all.length };
+      }
+      labels.push({ id: label.id, name });
+    }
+    return { result: { ok: true, name: probe, labels }, items: all.length };
+  }
+  if (typeof json.accessRole !== "string") return malformed;
+  return {
+    result: { ok: true, name: probe, accessRole: json.accessRole, deleted: json.deleted === true },
+    items: 1,
+  };
+}
+
+// ─── bob google setup ───────────────────────────────────────────────────────
+
+/** How long setup waits for each consent's redirect. */
+export const CONSENT_TIMEOUT_MS = 5 * 60 * 1000;
+
+export interface SetupOptions {
+  readonly hostRoot: string;
+  readonly agent: string;
+  /** The operator's grant request file. */
+  readonly grantPath: string;
+  readonly keychain: RefreshTokenStore;
+  readonly egress: GoogleEgress;
+  /** The receipt store for an identity (production: Flair, signed as that identity). */
+  readonly receipts: (identity: string) => BrokerReceiptStore;
+  readonly out: (line: string) => void;
+  readonly now?: () => Date;
+  readonly random?: RandomBytes;
+  readonly consentTimeoutMs?: number;
+  /** Writes the policy (test seam; default writeGooglePolicy). */
+  readonly writePolicy?: (hostRoot: string, policy: GooglePolicy) => string;
+}
+
+/** A refusal setup reports as is: its message names no token. */
+class SetupRefusal extends Error {}
+
+interface GrantRequest {
+  readonly issuer: string;
+  readonly account: string;
+  readonly principalId: string;
+  readonly dmChannelId: string;
+  readonly operations: GooglePolicy["operations"];
+  readonly calendars: readonly { readonly id: string; readonly role: "own" | "share" }[];
+  readonly labels: readonly string[];
+  readonly fields: GooglePolicy["fields"];
+  readonly expiresAt: string;
+  readonly limits: GooglePolicy["limits"];
+  readonly lanModelPins: readonly string[];
+}
+
+const GRANT_KEYS = [
+  "issuer",
+  "agent",
+  "account",
+  "principalId",
+  "dmChannelId",
+  "operations",
+  "calendars",
+  "labels",
+  "fields",
+  "expiresAt",
+  "limits",
+  "lanModelPins",
+];
+
+const isRecord = (v: unknown): v is Record<string, unknown> =>
+  v !== null && typeof v === "object" && !Array.isArray(v);
+
+function readGrantRequest(path: string, agent: string, now: Date): GrantRequest {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(readFileSync(path, "utf8"));
+  } catch {
+    throw new SetupRefusal(`the grant request at ${path} is unreadable or not JSON`);
+  }
+  if (!isRecord(parsed)) throw new SetupRefusal("the grant request is not an object");
+  for (const key of Object.keys(parsed)) {
+    if (key === "origins")
+      throw new SetupRefusal("the grant request has an origins field; a grant names no origins");
+    if (!GRANT_KEYS.includes(key))
+      throw new SetupRefusal(`the grant request has an unknown key "${key}"`);
+  }
+  for (const key of GRANT_KEYS) {
+    if (!Object.hasOwn(parsed, key))
+      throw new SetupRefusal(`the grant request is missing "${key}"`);
+  }
+  if (parsed.agent !== agent) throw new SetupRefusal("the grant request names another agent");
+  if (parsed.issuer === agent) throw new SetupRefusal("the grant's issuer must not be the agent");
+  const cals = parsed.calendars;
+  if (!Array.isArray(cals)) throw new SetupRefusal("the grant request's calendars is not an array");
+  for (const cal of cals) {
+    if (!isRecord(cal) || Object.keys(cal).sort().join() !== "id,role") {
+      throw new SetupRefusal("each grant calendar is exactly {id, role}");
+    }
+  }
+  const labels = parsed.labels;
+  if (!Array.isArray(labels)) throw new SetupRefusal("the grant request's labels is not an array");
+  for (const name of labels) {
+    const problem = labelNameProblem(name);
+    if (problem) throw new SetupRefusal(`the grant request is invalid: ${problem}`);
+  }
+  if (new Set(labels).size !== labels.length) throw new SetupRefusal("a label name repeats");
+  // Every other field is checked by the policy's own shape check, on a candidate
+  // with placeholder label IDs and the access each calendar role needs.
+  const candidate = {
+    version: 2,
+    status: "active",
+    ...parsed,
+    calendars: cals.map((c) => ({
+      id: c.id,
+      role: c.role,
+      accessRole: c.role === "own" ? "owner" : "reader",
+      deleted: false,
+    })),
+    labels: labels.map((name, i) => ({ id: `Label_${i + 1}`, name })),
+    revision: 1,
+  };
+  const problem = googlePolicyProblem(candidate);
+  if (problem) throw new SetupRefusal(`the grant request is invalid: ${problem}`);
+  if (!(Date.parse(parsed.expiresAt as string) > now.getTime())) {
+    throw new SetupRefusal("the grant request's expiresAt is not in the future");
+  }
+  return parsed as unknown as GrantRequest;
+}
+
+interface Consented {
+  readonly access: Secret;
+  readonly refresh: Secret;
+}
+
+async function consent(
+  opts: SetupOptions,
+  client: ReturnType<typeof readOAuthClient>,
+  service: GoogleCredentialService,
+  minted: Secret[],
+): Promise<Consented> {
+  const listener = await listenForCallback(opts.consentTimeoutMs ?? CONSENT_TIMEOUT_MS);
+  try {
+    const pkce = newPkce(opts.random);
+    const state = newState(opts.random);
+    const step = service === "gmail" ? 1 : 2;
+    opts.out(
+      `Consent ${step} of 2 (${service}, read-only). Open this URL in a browser signed in to the grant's account:`,
+    );
+    opts.out(
+      authorizationUrl({
+        clientId: client.clientId,
+        redirectUri: listener.redirectUri,
+        service,
+        state,
+        challenge: pkce.challenge,
+      }),
+    );
+    const result = await listener.result;
+    if (result.kind === "timeout") throw new SetupRefusal(`no ${service} consent arrived in time`);
+    if (result.kind === "invalid") {
+      throw new SetupRefusal(
+        "the consent redirect was not a valid callback; no code was exchanged",
+      );
+    }
+    if (!stateMatches(result.state, state)) {
+      throw new SetupRefusal("the consent redirect's state does not match; no code was exchanged");
+    }
+    if (result.kind === "denied") throw new SetupRefusal(`the ${service} consent was not granted`);
+    const tokens = await exchangeCode(opts.egress, {
+      client,
+      code: result.code,
+      verifier: pkce.verifier,
+      redirectUri: listener.redirectUri,
+    });
+    const revocable = tokens.refreshToken ?? tokens.accessToken;
+    if (revocable !== undefined) minted.push(revocable);
+    if (tokens.scope !== GOOGLE_SCOPES[service]) {
+      throw new SetupRefusal(
+        `Google granted a scope set other than the one ${service} read-only scope (an extra scope is rejected)`,
+      );
+    }
+    if (tokens.refreshToken === undefined || tokens.accessToken === undefined) {
+      throw new SetupRefusal(`Google issued no refresh token for the ${service} consent`);
+    }
+    return { access: tokens.accessToken, refresh: tokens.refreshToken };
+  } finally {
+    listener.close();
+  }
+}
+
+async function revokeMinted(opts: SetupOptions, token: Secret): Promise<boolean> {
+  try {
+    const response = await sendToGoogle(opts.egress, {
+      method: "POST",
+      url: GOOGLE_REVOKE_ENDPOINT,
+      form: new URLSearchParams({ token: token.reveal() }),
+    });
+    if (response.status === 200) return true;
+    if (response.status !== 400) return false;
+    return (await readAuthJson(response.body))?.error === "invalid_token";
+  } catch {
+    return false;
+  }
+}
+
+async function steps(
+  opts: SetupOptions,
+  minted: Secret[],
+  written: GoogleCredentialService[],
+): Promise<void> {
+  const now = (opts.now ?? (() => new Date()))();
+  const grant = readGrantRequest(opts.grantPath, opts.agent, now);
+  const client = readOAuthClient(opts.hostRoot);
+  let prior: GooglePolicy | undefined;
+  try {
+    prior = readGooglePolicy(opts.hostRoot, opts.agent);
+  } catch (err) {
+    throw new SetupRefusal(
+      `${err instanceof Error ? err.message : "the existing policy is unreadable"} Run bob google revoke, or restore the policy.`,
+    );
+  }
+  if (prior?.status === "active" || prior?.status === "revoking") {
+    throw new SetupRefusal(
+      `the agent's Google grant is ${prior.status}; run bob google revoke first`,
+    );
+  }
+  for (const service of CREDENTIAL_SERVICES) {
+    if ((await opts.keychain.read(opts.agent, service)) !== undefined) {
+      throw new SetupRefusal(
+        `the keychain entry bob/${opts.agent}/${service} exists; run bob google revoke first`,
+      );
+    }
+  }
+  const services: Partial<Record<GoogleService, () => BrokerTransport>> = {};
+  const closure = createSetupClosure({
+    services,
+    receipts: opts.receipts(grant.issuer),
+    issuer: grant.issuer,
+    agent: opts.agent,
+    account: grant.account,
+    labels: grant.labels,
+    calendars: grant.calendars.length,
+  });
+
+  const gmail = await consent(opts, client, "gmail", minted);
+  services.gmail = () => bearerTransport(opts.egress, async () => gmail.access);
+  const profile = await closure.probe({
+    method: "GET",
+    name: "users.getProfile",
+    path: "/gmail/v1/users/me/profile",
+  });
+  if (!profile.ok) throw new SetupRefusal(`the users.getProfile probe failed (${profile.code})`);
+  if (profile.name !== "users.getProfile" || !profile.matches) {
+    throw new SetupRefusal("the signed-in Google account is not the grant's account");
+  }
+  opts.out("  account matches the grant: yes");
+  const listed = await closure.probe({
+    method: "GET",
+    name: "users.labels.list",
+    path: "/gmail/v1/users/me/labels",
+  });
+  if (!listed.ok) {
+    throw new SetupRefusal(
+      listed.label !== undefined
+        ? `the grant's label "${listed.label}" is not one user label of the account (${listed.code})`
+        : `the users.labels.list probe failed (${listed.code})`,
+    );
+  }
+  if (listed.name !== "users.labels.list") throw new SetupRefusal("the labels probe failed");
+  const labels = listed.labels;
+  opts.out(`  labels resolved: ${labels.length}`);
+
+  const calendar = await consent(opts, client, "calendar", minted);
+  services.calendar = () => bearerTransport(opts.egress, async () => calendar.access);
+  const calendars: GoogleCalendarEntry[] = [];
+  for (const [i, cal] of grant.calendars.entries()) {
+    const got = await closure.probe({
+      method: "GET",
+      name: "calendarList.get",
+      path: `/calendar/v3/users/me/calendarList/${encodeURIComponent(cal.id)}`,
+    });
+    if (!got.ok)
+      throw new SetupRefusal(
+        `the calendarList.get probe for grant calendar ${i + 1} failed (${got.code})`,
+      );
+    if (got.name !== "calendarList.get") throw new SetupRefusal("the calendar probe failed");
+    const entry = { id: cal.id, role: cal.role, accessRole: got.accessRole, deleted: got.deleted };
+    const problem = calendarEntryProblem(entry);
+    if (problem !== undefined) throw new SetupRefusal(`grant calendar ${i + 1}: ${problem}`);
+    calendars.push(entry);
+  }
+  opts.out(`  calendars verified: ${calendars.length}`);
+
+  const tokens: ReadonlyArray<readonly [GoogleCredentialService, Secret]> = [
+    ["gmail", gmail.refresh],
+    ["calendar", calendar.refresh],
+  ];
+  for (const [service, token] of tokens) {
+    written.push(service);
+    await opts.keychain.write(opts.agent, service, token);
+  }
+  const policy: GooglePolicy = {
+    version: 2,
+    status: "active",
+    issuer: grant.issuer,
+    agent: opts.agent,
+    account: grant.account,
+    principalId: grant.principalId,
+    dmChannelId: grant.dmChannelId,
+    operations: grant.operations,
+    calendars,
+    labels,
+    fields: grant.fields,
+    expiresAt: grant.expiresAt,
+    revision: (prior?.revision ?? 0) + 1,
+    limits: grant.limits,
+    lanModelPins: grant.lanModelPins,
+  };
+  const path = await withGooglePolicyLock(opts.hostRoot, opts.agent, async () => {
+    let current: GooglePolicy | undefined;
+    try {
+      current = readGooglePolicy(opts.hostRoot, opts.agent);
+    } catch {
+      throw new SetupRefusal("the policy became unreadable while setup ran; nothing was stored");
+    }
+    const unchanged =
+      prior === undefined
+        ? current === undefined
+        : current?.revision === prior.revision && current.status === prior.status;
+    if (!unchanged) {
+      throw new SetupRefusal(
+        "the policy changed while setup ran (a revoke or another setup); nothing was stored",
+      );
+    }
+    for (const [service, token] of tokens) {
+      if ((await opts.keychain.read(opts.agent, service))?.reveal() !== token.reveal()) {
+        throw new SetupRefusal("a keychain entry changed while setup ran; nothing was stored");
+      }
+    }
+    return (opts.writePolicy ?? writeGooglePolicy)(opts.hostRoot, policy);
+  });
+  opts.out(`  policy: ${path} (status active, revision ${policy.revision})`);
+}
+
+/** Run `bob google setup` for one agent. Returns the exit code. */
+export async function runGoogleSetup(opts: SetupOptions): Promise<number> {
+  const minted: Secret[] = [];
+  const written: GoogleCredentialService[] = [];
+  opts.out(`bob google setup ${opts.agent}`);
+  try {
+    await steps(opts, minted, written);
+    opts.out("setup complete");
+    return 0;
+  } catch (err) {
+    const known =
+      err instanceof SetupRefusal ||
+      err instanceof GoogleAuthError ||
+      err instanceof GoogleKeychainError ||
+      err instanceof GooglePolicyError;
+    opts.out(`setup refused: ${known ? (err as Error).message : "an unexpected error"}`);
+  }
+  let clean = true;
+  for (const service of written) {
+    try {
+      await opts.keychain.delete(opts.agent, service);
+    } catch {
+      clean = false;
+      opts.out(
+        `  the keychain entry bob/${opts.agent}/${service} could not be deleted: run bob google revoke`,
+      );
+    }
+  }
+  for (const token of minted) {
+    if (!(await revokeMinted(opts, token))) {
+      clean = false;
+      opts.out(
+        "  a Google token this setup obtained could not be revoked: remove the app's access in the Google account's third-party access settings",
+      );
+    }
+  }
+  if (minted.length > 0 && clean)
+    opts.out(`  revoked ${minted.length} token(s) this setup obtained`);
+  opts.out(`no policy was written (${googlePolicyPath(opts.hostRoot, opts.agent)})`);
+  return 1;
+}
