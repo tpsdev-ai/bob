@@ -381,9 +381,9 @@ lock it by hand). While it runs it also puts the keychain first on the user's
 keychain search list, unless it is on it already, and sets the list back when
 it exits: codesign found no identity in a keychain off that list, `--keychain`
 or not (if it cannot set the list back, it prints
-`BUILD_SEARCH_LIST_NOT_RESTORED`: the keychain is still first on the list, so
-set the list again without it, `security list-keychains -d user -s <the other
-paths that security list-keychains -d user prints>`). Record the mode, sha256, leaf and NotAfter it printed, and
+`BUILD_SEARCH_LIST_NOT_RESTORED`: if `security list-keychains -d user` still
+lists the dedicated keychain, set the list again without it,
+`security list-keychains -d user -s <the other paths it prints>`). Record the mode, sha256, leaf and NotAfter it printed, and
 put the certificate's NotAfter in the calendar (step 7):
 
 ```sh
