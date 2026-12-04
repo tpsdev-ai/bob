@@ -1022,6 +1022,28 @@ describe("bob#478 stage 2 rounds 6 and 7 — an incomplete or unusable token res
     expect(r.text).not.toContain("not a token");
     expect(JSON.stringify(receipts.written)).not.toContain("not a token");
   });
+
+  it("(R8 1) an access token present but malformed, with a valid refresh token: no usable access token, both revocations requested, nothing stored, the string in no output or receipt", async () => {
+    const MALFORMED = "ya29 not a token; it has spaces!";
+    const k = memoryKeychain();
+    const receipts = memoryReceipts("operator-a");
+    const r = await drive({
+      keychain: k,
+      receipts,
+      google: respond({ access_token: MALFORMED, refresh_token: REFRESH }),
+    });
+    expect(r.code).toBe(1);
+    expect(r.lines).toContain(
+      "setup refused: Google issued no usable access token for the gmail consent (TOKEN_RESPONSE_INCOMPLETE); nothing was stored",
+    );
+    expect(r.text).not.toContain("no usable refresh token");
+    expect(revokedTokens(r.google.seen).sort()).toEqual([MALFORMED, REFRESH].sort());
+    expect(k.entries.size).toBe(0);
+    expect(entryPresent(googlePolicyPath(hostRoot, AGENT))).toBe(false);
+    expect(r.text).not.toContain(MALFORMED);
+    expect(r.text).not.toContain("not a token");
+    expect(JSON.stringify(receipts.written)).not.toContain("not a token");
+  });
 });
 
 describe("bob#478 stage 2 round 2 — the lifecycle lock (setup)", () => {
