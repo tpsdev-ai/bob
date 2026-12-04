@@ -303,6 +303,36 @@ const apiPaths = (seen: readonly SeenFetch[]) =>
         : new URL(s.url).pathname,
   );
 
+/** A Memory PUT body parsed, or null when it is not a JSON object. */
+function parsedOrNull(body: string | undefined): Record<string, unknown> | null {
+  try {
+    const v: unknown = JSON.parse(body ?? "");
+    return v !== null && typeof v === "object" && !Array.isArray(v)
+      ? (v as Record<string, unknown>)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+/** True for a string that parses as JSON: Flair's Memory.metadata contract. */
+function isJsonString(v: unknown): boolean {
+  if (typeof v !== "string") return false;
+  try {
+    JSON.parse(v);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** The seam fake's fixed refusal of a Memory PUT whose metadata is not a JSON string. */
+const FLAIR_METADATA_400 = {
+  ok: false,
+  status: 400,
+  text: async () => "metadata must be a String JSON blob",
+};
+
 describe("bob#478 stage 2 — bob google setup", () => {
   it("a full fake setup: gmail consent, getProfile, labels, calendar consent, one calendarList.get per calendar, both keychain entries, then the policy", async () => {
     const r = await drive();
@@ -1494,7 +1524,7 @@ describe("bob#478 stage 2 — bob google setup (CLI glue) and receipts", () => {
     }
   });
 
-  it("(1) + DC7: over the real FlairHttpClient wired into the setup closure, an intent and its result are two signed PUTs requesting private, persistent records under the issuer; one store instance does not resend a (kind, receiptId) after its write completed, and a new instance sends it again to the same record id", async () => {
+  it("(1) + DC7: over the real FlairHttpClient wired into the setup closure, an intent and its result are two signed PUTs requesting private, persistent records under the issuer, with string metadata; one store instance does not resend a (kind, receiptId) after its write completed, and a new instance sends it again to the same record id", async () => {
     const { privateKey, publicKey } = generateKeyPairSync("ed25519");
     const keyFile = join(hostRoot, "operator-a.key");
     writeFileSync(keyFile, privateKey.export({ type: "pkcs8", format: "pem" }), { mode: 0o600 });
@@ -1510,10 +1540,24 @@ describe("bob#478 stage 2 — bob google setup (CLI glue) and receipts", () => {
       keyFile,
       fetchImpl: async (url, init) => {
         sent.push({ url, method: init.method, headers: { ...init.headers }, body: init.body });
+        // (R10 1) Flair's Memory.metadata is a String JSON blob: a Memory PUT whose
+        // metadata is not a string that parses as JSON gets a fixed 400.
+        if (init.method === "PUT" && new URL(url).pathname.startsWith("/Memory/")) {
+          if (!isJsonString(parsedOrNull(init.body)?.metadata)) return FLAIR_METADATA_400;
+        }
         return { ok: true, status: 200, text: async () => "{}" };
       },
     });
-    const store = flairReceiptStore(client, "operator-a");
+    // The receipts setup hands the store, so each body's content is compared with them.
+    const inner = flairReceiptStore(client, "operator-a");
+    const given: unknown[] = [];
+    const store: typeof inner = {
+      identity: inner.identity,
+      async write(receipt) {
+        given.push(receipt);
+        await inner.write(receipt);
+      },
+    };
     const fake = fakeGoogle(() => ({ json: { emailAddress: ACCOUNT } }));
     const closure = createSetupClosure({
       services: fake.services,
@@ -1538,12 +1582,18 @@ describe("bob#478 stage 2 — bob google setup (CLI glue) and receipts", () => {
       expect(id).toBe(`google-receipt-${receipt.kind}-${receipt.receiptId}`);
       const path = `/Memory/${encodeURIComponent(id)}`;
       expect([x.method, new URL(x.url).pathname]).toEqual(["PUT", path]);
-      expect(bodies[i]).toMatchObject({
+      // (R10 1) The exact body: these fields and no others; metadata is the JSON string.
+      expect(bodies[i]).toEqual({
         id,
         agentId: "operator-a",
+        content: JSON.stringify(given[i]),
         durability: "persistent",
         visibility: "private",
-        metadata: { kind: "google-broker-receipt", receiptKind: receipt.kind },
+        metadata: [
+          '{"kind":"google-broker-receipt","receiptKind":"intent"}',
+          '{"kind":"google-broker-receipt","receiptKind":"result"}',
+        ][i],
+        createdAt: expect.any(String),
       });
       // Signed as the grant's issuer: TPS-Ed25519 <agentId>:<ts>:<nonce>:<sig> over agentId:ts:nonce:METHOD:path.
       const header = x.headers.Authorization ?? "";
@@ -1570,6 +1620,48 @@ describe("bob#478 stage 2 — bob google setup (CLI glue) and receipts", () => {
       new URL(sent[0]?.url ?? "").pathname,
     );
     expect(store.identity).toBe("operator-a");
+    // The fake refuses what the store sent before round 10: object metadata.
+    await expect(
+      client.write("{}", { id: "object-metadata", metadata: { kind: "google-broker-receipt" } }),
+    ).rejects.toThrow("-> 400");
+  });
+
+  it("(R10 1) a non-2xx from Flair's Memory endpoint fails the receipt write: the store's write rejects and the setup probe stops at its intent receipt with RECEIPT_UNAVAILABLE, before any Google request", async () => {
+    const { privateKey } = generateKeyPairSync("ed25519");
+    const keyFile = join(hostRoot, "operator-a.key");
+    writeFileSync(keyFile, privateKey.export({ type: "pkcs8", format: "pem" }), { mode: 0o600 });
+    const puts: string[] = [];
+    const client = new FlairHttpClient({
+      url: "http://127.0.0.1:9",
+      agentId: "operator-a",
+      keyFile,
+      fetchImpl: async (url, init) => {
+        puts.push(`${init.method} ${new URL(url).pathname}`);
+        return { ok: false, status: 503, text: async () => "unavailable" };
+      },
+    });
+    const store = flairReceiptStore(client, "operator-a");
+    await expect(
+      store.write({ kind: "intent", receiptId: "r-1", operation: "users.getProfile" }),
+    ).rejects.toThrow("-> 503");
+    const fake = fakeGoogle(() => ({ json: { emailAddress: ACCOUNT } }));
+    const closure = createSetupClosure({
+      services: fake.services,
+      receipts: store,
+      issuer: "operator-a",
+      agent: AGENT,
+      account: ACCOUNT,
+      labels: [],
+      calendars: 0,
+    });
+    expect(await closure.probe({ method: "GET", name: "users.getProfile", path: PROFILE })).toEqual(
+      { ok: false, code: "RECEIPT_UNAVAILABLE" },
+    );
+    expect(fake.seen).toEqual([]);
+    expect(puts).toEqual([
+      `PUT /Memory/${receiptRecordId("intent", "r-1")}`,
+      expect.stringMatching(/^PUT \/Memory\/google-receipt-intent-/),
+    ]);
   });
 
   it("the setup probe's bounded read applies through the production transport", async () => {

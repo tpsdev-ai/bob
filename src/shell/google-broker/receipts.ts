@@ -1,7 +1,10 @@
-// bob#478 stage 2: a BrokerReceiptStore over a Flair client. Each receipt is a
-// private, persistent record under the client's authenticated identity. An
-// intent and its result share a receiptId, so the record id is derived from
-// the kind AND the receiptId. A broker receipt queued in the journal may be
+// bob#478 stage 2: a BrokerReceiptStore over a Flair client. Each receipt is
+// sent as a signed PUT to Flair's Memory endpoint, requesting a private,
+// persistent record under the client's authenticated identity; a non-2xx reply
+// is a failure (the client rejects, so the store's write rejects). What is
+// tested is the body sent and that failure; whether a real Flair accepts the
+// body is not tested here (bob#497). An intent and its result share a
+// receiptId, so the record id is derived from the kind AND the receiptId. A broker receipt queued in the journal may be
 // delivered more than once (core.ts). One store instance does not resend a
 // (kind, receiptId) whose earlier write completed; overlapping writes of the
 // same pair, or a new instance (after a restart), send another PUT, which
@@ -17,12 +20,13 @@ export interface ReceiptRecordClient {
       readonly id: string;
       readonly durability: "persistent";
       readonly visibility: "private";
-      readonly metadata: Record<string, unknown>;
+      /** Flair's Memory.metadata is a String JSON blob: always serialized. */
+      readonly metadata: string;
     },
   ): Promise<unknown>;
 }
 
-/** The Flair record id a receipt is written under: one per (kind, receiptId). */
+/** The Flair record id a receipt's PUT requests: one per (kind, receiptId). */
 export const receiptRecordId = (kind: string, receiptId: string): string =>
   `google-receipt-${kind}-${receiptId}`;
 
@@ -40,7 +44,7 @@ export function flairReceiptStore(
         id,
         durability: "persistent",
         visibility: "private",
-        metadata: { kind: "google-broker-receipt", receiptKind: receipt.kind },
+        metadata: JSON.stringify({ kind: "google-broker-receipt", receiptKind: receipt.kind }),
       });
       written.add(id);
     },

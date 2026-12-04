@@ -318,7 +318,8 @@ export function flairMemoryWriter(client: {
       durability?: string;
       visibility?: string;
       authorId?: string;
-      metadata?: Record<string, unknown>;
+      // The client also accepts string metadata (bob#478); reachy sends an object.
+      metadata?: Record<string, unknown> | string;
     },
   ): Promise<{ id: string }>;
 }): MemoryWriter {
@@ -346,7 +347,8 @@ export function flairOrgEventStore(client: {
       durability?: string;
       visibility?: string;
       authorId?: string;
-      metadata?: Record<string, unknown>;
+      // The client also accepts string metadata (bob#478); reachy sends an object.
+      metadata?: Record<string, unknown> | string;
     },
   ): Promise<{ id: string }>;
   /** The exact-id read: GET /Memory/<id> (bob's FlairHttpClient.get). */
