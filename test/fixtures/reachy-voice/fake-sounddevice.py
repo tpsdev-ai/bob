@@ -8,8 +8,9 @@
 #   fake-sounddevice: {"event": "stop"} and {"event": "close"}
 # A write lists the sidecar's --work-dir as it plays. Like sounddevice, it
 # imports its binding, _sounddevice, which imports _cffi_backend (stand-ins
-# beside it). A file beside this one picks a failure: open-fails (opening a
-# stream raises PortAudioError), start-fails (start() raises it), write-fails
+# beside it). A file beside this one picks a failure: import-fails (the import
+# raises OSError, as sounddevice's does when PortAudio does not load),
+# open-fails (opening a stream raises PortAudioError), start-fails (start() raises it), write-fails
 # (a write raises it), portaudio-elsewhere (the reported _libname is a path
 # outside this directory), portaudio-wrong-path-in-lib (the reported _libname
 # is that marker file, in this directory but not at the wheel's PortAudio
@@ -23,6 +24,8 @@ import sys
 import _sounddevice  # noqa: F401  (sounddevice: from _sounddevice import ffi)
 
 _HERE = os.path.dirname(os.path.realpath(__file__))
+if os.path.exists(os.path.join(_HERE, "import-fails")):
+    raise OSError("PortAudio library not found")
 if os.path.exists(os.path.join(_HERE, "portaudio-elsewhere")):
     _libname = "/usr/local/lib/libportaudio.dylib"
 elif os.path.exists(os.path.join(_HERE, "portaudio-wrong-path-in-lib")):

@@ -447,6 +447,15 @@ _libname = ${JSON.stringify(join(inst.lib, "_sounddevice_data", "portaudio-binar
     30_000,
   );
 
+  it("a sounddevice whose import raises OSError (as an unloadable PortAudio does), without a traceback", async () => {
+    const inst = install();
+    writeFileSync(join(inst.lib, "import-fails"), "");
+    const log = await refused(inst);
+    expect(log).toContain(NOT_LOCAL);
+    expect(log).not.toContain("Traceback");
+    expect(log).not.toContain("PortAudio library not found");
+  }, 30_000);
+
   it("an output stream that does not open at the voice's rate", async () => {
     const inst = install();
     writeFileSync(join(inst.lib, "open-fails"), "");
