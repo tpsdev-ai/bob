@@ -24,6 +24,7 @@ import {
 } from "../../src/shell/google-broker/credentials.js";
 import { RESPONSE_LIMIT_BYTES } from "../../src/shell/google-broker/dispatch.js";
 import {
+  GoogleKeychainError,
   ITEM_NOT_FOUND_EXIT,
   memoryKeychain,
   openLoginKeychain,
@@ -2060,5 +2061,61 @@ describe("bob#478 stage 2 round 15 — a retry is promised only for a confirmed 
     expect(r.lines).toContain(KEPT);
     expect(r.lines).not.toContain(MANUAL);
     expect(r.text).not.toContain("1//gmail-refresh");
+  });
+
+  it("(R16 1a) after a gmail write attempt the entry holds a different token, with Google's revocation failing: the manual remedy, no retry promise, and that entry untouched", async () => {
+    const k = memoryKeychain();
+    const keychain = {
+      ...k,
+      store: {
+        ...k.store,
+        write: async (agent: string, service: "gmail" | "calendar", token: Secret) => {
+          if (service !== "gmail") return k.store.write(agent, service, token);
+          // Another writer's token is in the entry; this write stored nothing.
+          k.entries.set(`bob/${agent}/gmail`, new Secret("1//other-refresh"));
+          throw new Error("keychain write failed");
+        },
+      },
+    };
+    const r = await drive({ google: google503(), keychain });
+    expect(r.code).toBe(1);
+    expect(r.lines).toContain(MANUAL);
+    expect(r.lines).not.toContain(KEPT);
+    expect(r.text).not.toContain("kept: run bob google revoke");
+    expect(r.text).not.toContain("1//gmail-refresh");
+    expect(r.text).not.toContain("1//other-refresh");
+    expect([...k.entries.keys()]).toEqual([`bob/${AGENT}/gmail`]);
+    expect(k.entries.get(`bob/${AGENT}/gmail`)?.reveal()).toBe("1//other-refresh");
+  });
+
+  it("(R16 1b) a gmail write that fails, then a keychain read-back that throws, with Google's revocation failing: setup resolves to 1 with the manual remedy, no retry promise, and still attempts the remaining revocations", async () => {
+    const k = memoryKeychain();
+    let attempted = false;
+    const keychain = {
+      ...k,
+      store: {
+        ...k.store,
+        read: async (agent: string, service: "gmail" | "calendar") => {
+          if (attempted) throw new GoogleKeychainError("a keychain read failed");
+          return k.store.read(agent, service);
+        },
+        write: async (agent: string, service: "gmail" | "calendar", token: Secret) => {
+          attempted = true;
+          if (service === "gmail") throw new Error("keychain write failed");
+          return k.store.write(agent, service, token);
+        },
+      },
+    };
+    const google = google503();
+    const run = drive({ google, keychain });
+    await expect(run).resolves.toMatchObject({ code: 1 });
+    const r = await run;
+    expect(r.lines).toContain(MANUAL);
+    expect(r.lines).not.toContain(KEPT);
+    expect(r.text).not.toContain("kept: run bob google revoke");
+    expect(r.text).not.toContain("1//gmail-refresh");
+    expect(r.text).not.toContain("1//calendar-refresh");
+    expect(revokedTokens(google.seen)).toEqual(["1//gmail-refresh", "1//calendar-refresh"]);
+    expect(k.entries.size).toBe(0);
   });
 });
