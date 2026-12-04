@@ -633,7 +633,7 @@ async function rollBack(
   let disabled: number | undefined;
   if (attempt.committing !== undefined) {
     const committing = attempt.committing;
-    let outcome: "disabled" | "not-ours" | "unreadable" = "not-ours";
+    let outcome: "disabled" | "not-ours" | "unreadable";
     try {
       outcome = await withGooglePolicyLock(opts.hostRoot, opts.agent, () => {
         let current: GooglePolicy | undefined;
