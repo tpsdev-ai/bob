@@ -4,5 +4,11 @@
     "package": "cross-spawn",
     "reason": "Windows-only batch-file spawning; bob runs on macOS and Linux; the fixed cross-spawn passes the 7-day bake on 2026-12-05",
     "expires": "2026-12-06"
+  },
+  {
+    "advisory": "GHSA-m6qr-m48x-3xhh",
+    "package": "cross-spawn",
+    "reason": "Windows-only argument injection; bob runs on macOS and Linux; fixed in the same cross-spawn 7.1.0, which passes the 7-day bake on 2026-12-05",
+    "expires": "2026-12-06"
   }
 ]
