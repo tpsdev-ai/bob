@@ -8,6 +8,7 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -407,10 +408,10 @@ except launch.LaunchCheckError as error:
 result["asked"] = asked
 print(json.dumps(result))
 `;
-function domains(answers: Record<string, unknown[]>, listing = LISTING) {
+function domains(answers: Record<string, unknown[]>, listing = LISTING, derived = DERIVED) {
   const result = spawnSync(
     "python3",
-    ["-I", "-c", domainFixture, tool, JSON.stringify({ answers, listing, derived: DERIVED })],
+    ["-I", "-c", domainFixture, tool, JSON.stringify({ answers, listing, derived })],
     { encoding: "utf8" },
   );
   expect(result.status, result.stderr).toBe(0);
@@ -531,6 +532,27 @@ describe("bob#356 V2b 1a — the job launchd holds runs the derived command", ()
     ["no arguments at all", DERIVED[0], []],
   ])("refuses %s with LAUNCH_LIVE_JOB_DIFFERS", (_, program, args) => {
     expect(domains(live(program, args)).code).toBe("LAUNCH_LIVE_JOB_DIFFERS");
+  });
+
+  it("refuses a live interpreter argument that is an alias (a symlink) of the derived one: no path is resolved", () => {
+    // The derivation's interpreter is a real file; the live job names a real
+    // symlink to it. The launcher accepts only the exact string, so the check
+    // must too.
+    const dir = join(scratch, "live-alias");
+    mkdirSync(dir);
+    const real = join(dir, "python3.9");
+    const alias = join(dir, "python-alias");
+    writeFileSync(real, "");
+    symlinkSync(real, alias);
+    expect(realpathSync(alias)).toBe(real);
+    const at = DERIVED.indexOf("-I") - 1;
+    const derived = DERIVED.map((arg, i) => (i === at ? real : arg));
+    const aliased = derived.map((arg, i) => (i === at ? alias : arg));
+    const loaded = (args: string[]) => ({
+      "gui/401": [0, printed("gui/401", PLIST, args), ""],
+    });
+    expect(domains(loaded(derived), LISTING, derived).domain).toBe("gui/401");
+    expect(domains(loaded(aliased), LISTING, derived).code).toBe("LAUNCH_LIVE_JOB_DIFFERS");
   });
 
   it("refuses a print with no program or arguments block", () => {

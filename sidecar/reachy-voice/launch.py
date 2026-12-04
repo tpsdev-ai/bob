@@ -234,11 +234,10 @@ def live_job(output):
 def check_live_job(domain, output, expected):
     """The job launchd holds is the derived command. check_job reads the plist
     on disk; a plist replaced after the bootstrap does not change the job
-    launchd loaded from it. The interpreter path is resolved as in check_job."""
+    launchd loaded from it. The live program and arguments must equal the
+    derivation exactly: no path in them is resolved, since the launcher accepts
+    only the exact interpreter string and refuses an alias of it."""
     program, args = live_job(output)
-    index = expected.index("-I") - 1
-    if args is not None and len(args) > index:
-        args[index] = os.path.realpath(args[index])
     if program != expected[0] or args != expected:
         raise LaunchCheckError(
             "LAUNCH_LIVE_JOB_DIFFERS",

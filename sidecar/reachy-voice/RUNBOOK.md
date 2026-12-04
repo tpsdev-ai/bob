@@ -367,7 +367,7 @@ executed or times out.
 | `LAUNCH_PLIST_DIFFERS` | a plist that differs from `launch.py`'s derivation after resolving the interpreter path |
 | `LAUNCH_NOT_LOADED`, `LAUNCH_LOADED_TWICE`, `LAUNCH_NOT_SIDECAR_GUI_DOMAIN` | the label loaded in zero domains, in two, or in one that is not `gui/<sidecar uid>` (`system`, `user/<uid>`, another account's GUI domain) |
 | `LAUNCH_LOADED_FROM_OTHER_PLIST`, `LAUNCH_DOMAIN_UNREADABLE` | a GUI job loaded from another plist; a domain whose `launchctl print` exits nonzero with any status but 112 or 113 (from any domain) or 125 (from a `gui/` domain only; `system` and `user/` domains never accept it) |
-| `LAUNCH_LIVE_JOB_DIFFERS` | a loaded job whose program or arguments, as `launchctl print` shows them (interpreter path resolved), differ from the derivation: a stale job whose plist was replaced after its bootstrap. Boot it out and bootstrap the plist again |
+| `LAUNCH_LIVE_JOB_DIFFERS` | a loaded job whose program or arguments, as `launchctl print` shows them, differ from the derivation: a stale job whose plist was replaced after its bootstrap. Boot it out and bootstrap the plist again |
 | `LAUNCH_NO_SIDECAR_USER`, `LAUNCH_DIRECTORY_UNREADABLE` | no `$SIDECAR_USER` account; a local directory listing that `dscl` cannot produce or that does not parse |
 
 It reads `system` and both the `gui/<uid>` and the `user/<uid>` domain of every
