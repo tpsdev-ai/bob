@@ -403,7 +403,10 @@ export const POLICY_LOCK_WAIT_MS = 50;
 /**
  * Run `fn` holding the agent's policy lock (`policy.lock`, created
  * exclusively). Setup and revoke, the policy's only writers, take it to read
- * and replace the policy, so neither writes over a policy the other changed.
+ * and replace the policy, so their reads and writes do not interleave. Setup
+ * also writes only over the policy state it started from (compared under
+ * this lock); revoke reads and disables whatever policy is current, including
+ * one setup wrote.
  * A lock still held after the bounded wait refuses, naming the file.
  */
 export async function withGooglePolicyLock<T>(
@@ -505,8 +508,9 @@ export function sameGoogleAccount(got: string, account: string): boolean {
 /**
  * The policy as it is on disk now, read under the policy lock, as one line for
  * a command's output, or why it could not be read (the lock not obtained, the
- * file unreadable). A command that exits non-zero prints this instead of
- * claiming a status.
+ * file unreadable). A handled setup or revoke failure that calls this prints
+ * it instead of claiming a status; usage errors and failures before the
+ * command runs do not.
  */
 export async function describeGooglePolicyOnDisk(hostRoot: string, agent: string): Promise<string> {
   const path = googlePolicyPath(hostRoot, agent);

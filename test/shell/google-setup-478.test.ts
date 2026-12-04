@@ -1110,7 +1110,7 @@ describe("bob#478 stage 2 — the setup closure", () => {
     "events.get": `/calendar/v3/calendars/${encodeURIComponent(OWN_CALENDAR)}/events/e1`,
   };
 
-  it("Stage 2: the setup closure reaches no `messages.*`, `threads.*` or `events.*`, and no session obtains it (setup calling a read): every read operation and a non-GET refuse before transport", async () => {
+  it("Stage 2: the setup closure reaches no `messages.*`, `threads.*` or `events.*`, and no session obtains it (setup calling a read): every broker read operation outside the three named probes, and a non-GET, refuse before transport", async () => {
     const t = closure();
     expect(await t.c.probe(get("users.getProfile", PROFILE))).toEqual({
       ok: true,
@@ -1464,7 +1464,8 @@ describe("bob#478 stage 2 — bob google setup (CLI glue) and receipts", () => {
         ),
       ).toBe(true);
     }
-    // A replayed (kind, receiptId) is not sent again; a restarted store reaches the same record id.
+    // A pair replayed after its first write completes is not resent by that store instance; a
+    // restarted store reaches the same record id.
     await store.write(receipts[0]);
     await store.write(receipts[1]);
     expect(sent).toHaveLength(2);

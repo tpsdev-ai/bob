@@ -1,6 +1,6 @@
-// bob#478 stage 2: the `bob google` route in the BUILT CLI. The other google
-// tests call runGoogleCommand directly, and the import scan checks only the
-// import, so neither fails if the `google` arm leaves the dispatcher. These
+// bob#478 stage 2: the `bob google` route in the BUILT CLI. The existing
+// command tests call runGoogleCommand directly, other tests exercise
+// lower-level functions, and the import scan checks only the import, so neither fails if the `google` arm leaves the dispatcher. These
 // spawn dist/cli.js (built by `bun run test` before the suite, as the other
 // built-CLI tests rely on) with invocations that refuse on their arguments,
 // before any keychain, network or bob state write, and assert each handler's own
