@@ -9,6 +9,7 @@ launcher and the domains launchd loaded the label in. It never bootstraps or
 installs anything.
 """
 
+import datetime
 import hashlib
 import json
 import os
@@ -102,8 +103,14 @@ def expected_requirement(leaf, team=None):
     )
 
 
+def utc_now():
+    """The current time, UTC (the tests replace it)."""
+    return datetime.datetime.now(datetime.timezone.utc)
+
+
 def read_launcher_record():
-    """The install record: {"mode": "adhoc", "sha256"} or {"mode": "developer-id", "sha256", "leaf", "notafter"}."""
+    """The install record: {"mode": "adhoc", "sha256"} or {"mode": "developer-id", "sha256", "leaf",
+    "notafter"}, notafter the certificate's NotAfter as a UTC YYYY-MM-DDTHH:MM:SSZ that parses."""
     try:
         with open(LAUNCHER_RECORD, encoding="ascii") as source:
             recorded = source.read()
@@ -115,12 +122,23 @@ def read_launcher_record():
     developer_id = DEVELOPER_ID_RECORD.fullmatch(recorded)
     if developer_id:
         sha256, leaf, notafter = developer_id.groups()
+        try:
+            notafter_time(notafter)
+        except ValueError:
+            developer_id = None
+    if developer_id:
         return {"mode": "developer-id", "sha256": sha256, "leaf": leaf, "notafter": notafter}
     raise LaunchCheckError(
         "LAUNCH_LAUNCHER_RECORD",
         LAUNCHER_RECORD + " must hold mode= and the sha256 build-voice-launcher.sh printed, and for "
         "mode=developer-id its leaf= and notafter= (RUNBOOK step 5)",
     )
+
+
+def notafter_time(notafter):
+    """A record's notafter (YYYY-MM-DDTHH:MM:SSZ) as an aware UTC datetime; ValueError if it is not a time."""
+    parsed = datetime.datetime.strptime(notafter, "%Y-%m-%dT%H:%M:%SZ")
+    return parsed.replace(tzinfo=datetime.timezone.utc)
 
 
 def run_codesign(args):
@@ -132,18 +150,28 @@ def run_codesign(args):
 
 def check_launcher_signing(record, runner=None):
     """The launcher is signed the way its record says: under a Developer ID
-    record it satisfies expected_requirement for the recorded leaf (codesign
-    -v -R); under an ad-hoc record codesign reads it as ad-hoc."""
+    record its certificate's recorded NotAfter is still ahead (codesign does
+    not enforce it for this untimestamped signature) and it satisfies
+    expected_requirement for the recorded leaf (codesign -v -R); under an
+    ad-hoc record codesign reads it as ad-hoc."""
     runner = run_codesign if runner is None else runner
     if record["mode"] == "developer-id":
         requirement = expected_requirement(record["leaf"])
+        if utc_now() >= notafter_time(record["notafter"]):
+            raise LaunchCheckError(
+                "LAUNCH_LAUNCHER_CERT_EXPIRED",
+                "the launcher's certificate expired at " + record["notafter"] + " (the record's notafter); "
+                "re-sign it with a current certificate, write the record again, then reset and re-consent "
+                "(RUNBOOK step 7)",
+            )
         status, _, _ = runner(["-v", "-R", "=" + requirement, LAUNCHER])
         if status != 0:
             raise LaunchCheckError(
                 "LAUNCH_LAUNCHER_REQUIREMENT",
                 LAUNCHER + " does not satisfy " + requirement + " (codesign -v -R exited " + str(status)
-                + "); rebuild and sign it with the recorded certificate, or record the one it carries, "
-                "then reset and re-consent (RUNBOOK step 7)",
+                + "); rebuild it with the recorded identity and update the record; reset and re-consent "
+                "only if the Team ID, the identifier, the leaf certificate or the requirement changed "
+                "(RUNBOOK step 7)",
             )
         return
     status, _, details = runner(["-d", "--verbose=2", LAUNCHER])

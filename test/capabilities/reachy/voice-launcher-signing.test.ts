@@ -49,6 +49,8 @@ const IDENTIFIER = "dev.tps.reachy-voice.launcher";
 const TEAM = "ABCDE12345";
 const OTHER_TEAM = "ZZZZZ99999";
 const LEAF = "0123456789abcdef0123456789abcdef01234567";
+/** The search list the security shim reports. */
+const LISTED = "/fixture/Library/Keychains/login.keychain-db";
 const OPENSSL = "/usr/bin/openssl";
 const scratch = realpathSync(mkdtempSync(join(tmpdir(), "rv-signing-")));
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
@@ -93,7 +95,7 @@ let copies = 0;
  * real codesign runs it), and every other call runs the real codesign.
  */
 function copyInputs(
-  how: { team?: string; shim?: boolean; details?: string; satisfied?: boolean } = {},
+  how: { team?: string; shim?: boolean | "complete"; details?: string; satisfied?: boolean } = {},
 ) {
   const dir = join(scratch, `copy-${copies++}`);
   mkdirSync(dir);
@@ -111,8 +113,15 @@ function copyInputs(
       security,
       `#!/bin/sh
 printf 'security %s\\n' "$*" >> '${dir}/calls.log'
-[ ! -f '${dir}/on-'"$1" ] || /bin/sh '${dir}/on-'"$1" "$@"
+if [ -f '${dir}/on-'"$1" ]; then
+	/bin/sh '${dir}/on-'"$1" "$@" || exit $?
+fi
 case $1 in
+list-keychains)
+	case " $* " in
+	*" -s "*) ;;
+	*) /bin/cat '${dir}/search.txt' ;;
+	esac ;;
 find-identity)
 	case " $* " in
 	*" -v "*) /bin/cat '${dir}/valid.txt' ;;
@@ -124,19 +133,37 @@ set-keychain-settings | lock-keychain) ;;
 esac
 `,
     );
+    writeFileSync(join(dir, "search.txt"), `    "${LISTED}"\n`);
     const codesign = join(dir, "codesign-shim");
+    // "complete": the signing call signs ad hoc instead, -d --verbose=4
+    // reports the Developer ID fields of TEAM_ID, and -v -R exits 0 (an
+    // Apple-anchored signature is host-only); the rest is the real codesign.
+    const complete = `case "$1 $2" in
+"-f -s")
+	for last in "$@"; do :; done
+	exec /usr/bin/codesign -f -s - -o runtime -i ${IDENTIFIER} --entitlements '${dir}/voice-launcher.entitlements' "$last" 2>/dev/null ;;
+"-d --verbose=4")
+	/usr/bin/codesign "$@" 2>&1 | /usr/bin/sed -e 's/flags=0x10002(adhoc,runtime)/flags=0x10000(runtime)/' \\
+		-e 's/^Signature=adhoc$/Authority=Developer ID Application: Example Person (${how.team})/' \\
+		-e 's/^TeamIdentifier=not set$/TeamIdentifier=${how.team}/' >&2
+	exit 0 ;;
+"-v -R") exit 0 ;;
+esac
+exec /usr/bin/codesign "$@"
+`;
     writeFileSync(
       codesign,
       `#!/bin/sh
 printf 'codesign %s %s\\n' "$1" "$2" >> '${dir}/calls.log'
-printf '%s\\n' "$@" > '${dir}/codesign.args'
-exit 1
-`,
+case "$1 $2" in
+"-f -s") printf '%s\\n' "$@" > '${dir}/codesign.args' ;;
+esac
+${how.shim === "complete" ? complete : "exit 1\n"}`,
     );
     chmodSync(security, 0o755);
     chmodSync(codesign, 0o755);
     const text = readFileSync(script, "utf8");
-    expect(text.split("/usr/bin/security ").length - 1).toBe(5);
+    expect(text.split("/usr/bin/security ").length - 1).toBe(8);
     expect(text.split("/usr/bin/codesign ").length - 1).toBe(6);
     writeFileSync(
       script,
@@ -246,19 +273,27 @@ describe("bob#356 V2b 1a — Developer ID arguments, refused before any keychain
     expect(existsSync(target)).toBe(false);
   });
 
-  it("refuses Developer ID while launch.py pins no Team ID, with no security or codesign call (BUILD_TEAM_UNSET)", () => {
-    const copy = copyInputs({ shim: true });
-    const keychain = join(copy.dir, "present.keychain-db");
-    writeFileSync(keychain, "");
-    const built = copy.run(["--identity", LEAF, "--keychain", keychain, join(copy.dir, "out")]);
-    expect(built.stderr).toBe(refusal("BUILD_TEAM_UNSET"));
-    expect(built.status).toBe(1);
-    const verified = copy.run(["--verify", "--identity", LEAF, copy.script]);
-    expect(verified.stderr).toBe(refusal("BUILD_TEAM_UNSET"));
-    expect(built.calls).toEqual([]);
-    expect(verified.calls).toEqual([]);
-    expect(existsSync(join(copy.dir, "out"))).toBe(false);
-  });
+  it.each([
+    ["the shipped empty one", ""],
+    ["ten characters with lowercase letters", "abcde12345"],
+    ["ten characters with a quote", 'ABCDE1234"'],
+  ])(
+    "refuses Developer ID while launch.py's Team ID is %s, with no security or codesign call (BUILD_TEAM_UNSET)",
+    (_name, team) => {
+      expect(team === "" || team.length === 10).toBe(true);
+      const copy = copyInputs({ team, shim: true });
+      const keychain = join(copy.dir, "present.keychain-db");
+      writeFileSync(keychain, "");
+      const built = copy.run(["--identity", LEAF, "--keychain", keychain, join(copy.dir, "out")]);
+      expect(built.stderr).toBe(refusal("BUILD_TEAM_UNSET"));
+      expect(built.status).toBe(1);
+      const verified = copy.run(["--verify", "--identity", LEAF, copy.script]);
+      expect(verified.stderr).toBe(refusal("BUILD_TEAM_UNSET"));
+      expect(built.calls).toEqual([]);
+      expect(verified.calls).toEqual([]);
+      expect(existsSync(join(copy.dir, "out"))).toBe(false);
+    },
+  );
 
   it("launch.py pins TEAM_ID empty and the build script's identifier", () => {
     const launch = readFileSync(LAUNCH, "utf8");
@@ -270,7 +305,15 @@ describe("bob#356 V2b 1a — Developer ID arguments, refused before any keychain
 
 // ─── Certificates (macOS openssl) ───────────────────────────────────────────
 
-type Certificate = { name: string; pem: string; key: string; sha1: string; subject: string };
+type Certificate = {
+  name: string;
+  pem: string;
+  key: string;
+  sha1: string;
+  subject: string;
+  /** Its NotAfter as YYYY-MM-DDTHH:MM:SSZ (certificates a local CA issues). */
+  notAfter?: string;
+};
 
 function openssl(args: string[], cwd: string) {
   const result = spawnSync(OPENSSL, args, { cwd, encoding: "utf8", timeout: 60_000 });
@@ -356,13 +399,17 @@ ${LEAF_EXTENSIONS}`,
   );
   const issue = (
     name: string,
-    subject: { cn: string; ou: string },
+    subject: { cn: string; ou: string; secondCN?: string },
     how: { from?: number; to?: number; extensions?: string } = {},
   ): Certificate => {
+    const names = subject.secondCN
+      ? `0.CN = ${subject.cn}\n1.CN = ${subject.secondCN}`
+      : `CN = ${subject.cn}`;
     writeFileSync(
       join(dir, `${name}.cnf`),
-      `[req]\ndistinguished_name = dn\nprompt = no\n[dn]\nCN = ${subject.cn}\nOU = ${subject.ou}\nO = Example Person\nC = US\n`,
+      `[req]\ndistinguished_name = dn\nprompt = no\n[dn]\n${names}\nOU = ${subject.ou}\nO = Example Person\nC = US\n`,
     );
+    const end = stamp(how.to ?? 30);
     openssl(
       [
         "req",
@@ -396,7 +443,7 @@ ${LEAF_EXTENSIONS}`,
         "-startdate",
         stamp(how.from ?? -1),
         "-enddate",
-        stamp(how.to ?? 30),
+        end,
         "-extensions",
         how.extensions ?? "leaf",
         "-notext",
@@ -404,7 +451,15 @@ ${LEAF_EXTENSIONS}`,
       dir,
     );
     const pem = readFileSync(join(dir, `${name}.pem`), "utf8");
-    return { name, pem, key: join(dir, `${name}.key`), sha1: sha1(pem), subject: subject.cn };
+    const notAfter = end.replace(/^(\d{4})(\d\d)(\d\d)(\d\d)(\d\d)(\d\d)Z$/, "$1-$2-$3T$4:$5:$6Z");
+    return {
+      name,
+      pem,
+      key: join(dir, `${name}.key`),
+      sha1: sha1(pem),
+      subject: subject.cn,
+      notAfter,
+    };
   };
   return { ca: readFileSync(join(dir, "ca.pem"), "utf8"), issue };
 }
@@ -476,11 +531,16 @@ describe.skipIf(!DARWIN)("bob#356 V2b 1a — the Developer ID gates (shim, no ke
       held?: string;
       on?: Record<string, string>;
       plist?: (text: string) => string;
+      search?: string;
+      complete?: true;
     } = {},
   ) {
-    const copy = copyInputs({ team: TEAM, shim: true });
+    const copy = copyInputs({ team: TEAM, shim: how.complete ? "complete" : true });
     const keychain = join(copy.dir, "voice.keychain-db");
     writeFileSync(keychain, "");
+    if (how.search !== undefined) {
+      writeFileSync(join(copy.dir, "search.txt"), how.search.replaceAll("KEYCHAIN", keychain));
+    }
     if (how.plist) {
       const info = join(copy.dir, "voice-launcher-Info.plist");
       writeFileSync(info, how.plist(readFileSync(info, "utf8")));
@@ -490,20 +550,33 @@ describe.skipIf(!DARWIN)("bob#356 V2b 1a — the Developer ID gates (shim, no ke
     writeFileSync(join(copy.dir, "valid.txt"), lists.valid);
     writeFileSync(join(copy.dir, "certificates.pem"), how.held ?? `${identity.pem}${authority.ca}`);
     for (const [verb, body] of Object.entries(how.on ?? {})) {
-      writeFileSync(join(copy.dir, `on-${verb}`), body.replaceAll("KEYCHAIN", keychain));
+      writeFileSync(
+        join(copy.dir, `on-${verb}`),
+        body.replaceAll("KEYCHAIN", keychain).replaceAll("DIR", copy.dir),
+      );
     }
     const target = join(copy.dir, "out");
     const result = copy.run(["--identity", identity.sha1, "--keychain", keychain, target]);
-    expect(existsSync(target)).toBe(false);
-    expect(result.status).toBe(1);
-    expect(result.stdout).toBe("");
-    return { ...result, keychain, dir: copy.dir };
+    if (!how.complete) {
+      expect(existsSync(target)).toBe(false);
+      expect(result.status).toBe(1);
+      expect(result.stdout).toBe("");
+    }
+    return { ...result, keychain, dir: copy.dir, target };
   }
 
   const head = (keychain: string) => [
     `security set-keychain-settings -lu -t 300 ${keychain}`,
+    "security list-keychains -d user",
+    `security list-keychains -d user -s ${keychain} ${LISTED}`,
     `security find-identity -p codesigning ${keychain}`,
     `security find-certificate -a -p ${keychain}`,
+  ];
+  const valid = (keychain: string) => `security find-identity -v -p codesigning ${keychain}`;
+  /** The exit: the search list set back, then the keychain locked. */
+  const tail = (keychain: string) => [
+    `security list-keychains -d user -s ${LISTED}`,
+    `security lock-keychain ${keychain}`,
   ];
 
   it("reaches codesign only with the identity, keychain, runtime, no timestamp and the requirement launch.py builds, and locks the keychain on exit", () => {
@@ -512,9 +585,9 @@ describe.skipIf(!DARWIN)("bob#356 V2b 1a — the Developer ID gates (shim, no ke
     expect(run.stderr).toBe(refusal("BUILD_SIGNATURE_INVALID"));
     expect(run.calls).toEqual([
       ...head(run.keychain),
-      `security find-identity -v -p codesigning ${run.keychain}`,
+      valid(run.keychain),
       "codesign -f -s",
-      `security lock-keychain ${run.keychain}`,
+      ...tail(run.keychain),
     ]);
     const args = readFileSync(join(run.dir, "codesign.args"), "utf8").split("\n").slice(0, -1);
     expect(args.slice(0, -1)).toEqual([
@@ -550,10 +623,7 @@ describe.skipIf(!DARWIN)("bob#356 V2b 1a — the Developer ID gates (shim, no ke
     const other = authority.issue(`other-${copies}`, DEVELOPER_ID);
     const run = shimBuild(good, how(other));
     expect(run.stderr).toBe(refusal("BUILD_IDENTITY_NOT_UNIQUE"));
-    expect(run.calls).toEqual([
-      ...head(run.keychain).slice(0, 2),
-      `security lock-keychain ${run.keychain}`,
-    ]);
+    expect(run.calls).toEqual([...head(run.keychain).slice(0, 4), ...tail(run.keychain)]);
   });
 
   it.each([
@@ -563,6 +633,7 @@ describe.skipIf(!DARWIN)("bob#356 V2b 1a — the Developer ID gates (shim, no ke
     ["names an issuer other than Developer ID Certification Authority", "other-issuer"],
     ["lacks the codeSigning extended key usage", "client-auth"],
     ["is not among the certificates the keychain holds, another Developer ID one is", "not-held"],
+    ["has a second CN after its Developer ID Application one", "two-cn"],
   ])(
     "refuses a certificate that %s (BUILD_NOT_DEVELOPER_ID)",
     (_name, kind) => {
@@ -585,6 +656,8 @@ describe.skipIf(!DARWIN)("bob#356 V2b 1a — the Developer ID gates (shim, no ke
           cn: "Example Certification Authority",
           ou: "G2",
         }).issue("other-issuer", DEVELOPER_ID);
+      } else if (kind === "two-cn") {
+        identity = authority.issue("two-cn", { ...DEVELOPER_ID, secondCN: "Example Second Name" });
       } else if (kind === "client-auth") {
         identity = authority.issue("client-auth", DEVELOPER_ID, { extensions: "client" });
       } else {
@@ -592,7 +665,7 @@ describe.skipIf(!DARWIN)("bob#356 V2b 1a — the Developer ID gates (shim, no ke
       }
       const run = shimBuild(identity, { held });
       expect(run.stderr).toBe(refusal("BUILD_NOT_DEVELOPER_ID"));
-      expect(run.calls).toEqual([...head(run.keychain), `security lock-keychain ${run.keychain}`]);
+      expect(run.calls).toEqual([...head(run.keychain), ...tail(run.keychain)]);
     },
     60_000,
   );
@@ -613,7 +686,7 @@ describe.skipIf(!DARWIN)("bob#356 V2b 1a — the Developer ID gates (shim, no ke
     });
     const run = shimBuild(other);
     expect(run.stderr).toBe(refusal("BUILD_TEAM_MISMATCH"));
-    expect(run.calls).toEqual([...head(run.keychain), `security lock-keychain ${run.keychain}`]);
+    expect(run.calls).toEqual([...head(run.keychain), ...tail(run.keychain)]);
   });
 
   it.each([
@@ -622,31 +695,41 @@ describe.skipIf(!DARWIN)("bob#356 V2b 1a — the Developer ID gates (shim, no ke
   ])("refuses a certificate that is %s (BUILD_CERTIFICATE_NOT_CURRENT)", (name, from, to) => {
     const run = shimBuild(authority.issue(name.replaceAll(" ", "-"), DEVELOPER_ID, { from, to }));
     expect(run.stderr).toBe(refusal("BUILD_CERTIFICATE_NOT_CURRENT"));
-    expect(run.calls).toEqual([...head(run.keychain), `security lock-keychain ${run.keychain}`]);
+    expect(run.calls).toEqual([...head(run.keychain), ...tail(run.keychain)]);
   });
 
   it("refuses an identity the valid-only listing does not name (BUILD_IDENTITY_INVALID)", () => {
     const run = shimBuild(good, { valid: [] });
     expect(run.stderr).toBe(refusal("BUILD_IDENTITY_INVALID"));
-    expect(run.calls).toEqual([
-      ...head(run.keychain),
-      `security find-identity -v -p codesigning ${run.keychain}`,
-      `security lock-keychain ${run.keychain}`,
-    ]);
+    expect(run.calls).toEqual([...head(run.keychain), valid(run.keychain), ...tail(run.keychain)]);
   });
 
   // The keychain file disappears during one call: the next call that would
   // name it is never made (macOS security would use the login keychain), and
-  // the exit does not lock it.
+  // the exit does not lock it; a search list already changed is set back.
   it.each([
-    ["set-keychain-settings", 1],
-    ["find-identity", 2],
-    ["find-certificate", 3],
-  ])("stops when the keychain is gone after %s (BUILD_KEYCHAIN_MISSING)", (verb, made) => {
-    const run = shimBuild(good, { on: { [verb]: "/bin/rm -f 'KEYCHAIN'\n" } });
-    expect(run.stderr).toBe(refusal("BUILD_KEYCHAIN_MISSING"));
-    expect(run.calls).toEqual(head(run.keychain).slice(0, made));
-  });
+    ["set-keychain-settings", "set-keychain-settings", 2, false],
+    ["reading the search list", "list-keychains", 2, false],
+    [
+      "setting the search list",
+      "list-keychains",
+      3,
+      true,
+      `case " $* " in *" -s "*) /bin/rm -f 'KEYCHAIN' ;; esac\n`,
+    ],
+    ["find-identity", "find-identity", 4, true],
+    ["find-certificate", "find-certificate", 5, true],
+  ])(
+    "stops when the keychain is gone after %s (BUILD_KEYCHAIN_MISSING)",
+    (_name, verb, made, restored, hook = "/bin/rm -f 'KEYCHAIN'\n") => {
+      const run = shimBuild(good, { on: { [verb as string]: hook as string } });
+      expect(run.stderr).toBe(refusal("BUILD_KEYCHAIN_MISSING"));
+      expect(run.calls).toEqual([
+        ...head(run.keychain).slice(0, made as number),
+        ...(restored ? tail(run.keychain).slice(0, 1) : []),
+      ]);
+    },
+  );
 
   it("stops before codesign when the keychain is gone after the valid-only listing (BUILD_KEYCHAIN_MISSING)", () => {
     // The -v listing is the second find-identity: remove the file on that one.
@@ -658,8 +741,152 @@ describe.skipIf(!DARWIN)("bob#356 V2b 1a — the Developer ID gates (shim, no ke
     expect(run.stderr).toBe(refusal("BUILD_KEYCHAIN_MISSING"));
     expect(run.calls).toEqual([
       ...head(run.keychain),
-      `security find-identity -v -p codesigning ${run.keychain}`,
+      valid(run.keychain),
+      ...tail(run.keychain).slice(0, 1),
     ]);
+  }, 60_000);
+
+  it("refuses a keychain whose lock settings cannot be set, and still locks it on exit (BUILD_KEYCHAIN_SETTINGS)", () => {
+    const run = shimBuild(good, { on: { "set-keychain-settings": "exit 1\n" } });
+    expect(run.stderr).toBe(refusal("BUILD_KEYCHAIN_SETTINGS"));
+    expect(run.calls).toEqual([head(run.keychain)[0], tail(run.keychain)[1]]);
+  });
+
+  it("warns when the keychain cannot be locked on exit (BUILD_KEYCHAIN_NOT_LOCKED)", () => {
+    const run = shimBuild(good, { on: { "lock-keychain": "exit 1\n" } });
+    expect(run.stderr).toBe(
+      `${refusal("BUILD_SIGNATURE_INVALID")}build-voice-launcher: BUILD_KEYCHAIN_NOT_LOCKED\n`,
+    );
+    expect(run.calls.at(-1)).toBe(tail(run.keychain)[1]);
+  }, 60_000);
+
+  it("puts the keychain first on the search list for the build and sets the list back on exit, paths with spaces included", () => {
+    const spaced = "/fixture/Shared Keychains/a b.keychain-db";
+    const run = shimBuild(good, {
+      search: `    "${spaced}"\n    "${LISTED}"\n`,
+      on: {
+        "list-keychains": `case " $* " in *" -s "*) printf '%s\\n' "$@" >> 'DIR/list-args'; printf -- '--\\n' >> 'DIR/list-args' ;; esac\n`,
+      },
+    });
+    expect(run.stderr).toBe(refusal("BUILD_SIGNATURE_INVALID"));
+    const sets = readFileSync(join(run.dir, "list-args"), "utf8").split("--\n").slice(0, -1);
+    expect(sets).toEqual([
+      `list-keychains\n-d\nuser\n-s\n${run.keychain}\n${spaced}\n${LISTED}\n`,
+      `list-keychains\n-d\nuser\n-s\n${spaced}\n${LISTED}\n`,
+    ]);
+  }, 60_000);
+
+  it("leaves a search list that already holds the keychain as it is", () => {
+    const run = shimBuild(good, { search: `    "${LISTED}"\n    "KEYCHAIN"\n` });
+    expect(run.stderr).toBe(refusal("BUILD_SIGNATURE_INVALID"));
+    expect(run.calls).toEqual([
+      ...head(run.keychain).slice(0, 2),
+      ...head(run.keychain).slice(3),
+      valid(run.keychain),
+      "codesign -f -s",
+      tail(run.keychain)[1],
+    ]);
+  }, 60_000);
+
+  it.each([
+    [
+      "cannot be read",
+      { on: { "list-keychains": `case " $* " in *" -s "*) ;; *) exit 1 ;; esac\n` } },
+      false,
+    ],
+    [
+      "holds a line that is not a quoted path",
+      { search: `    "${LISTED}"\n    unquoted\n` },
+      false,
+    ],
+    [
+      "cannot be set",
+      { on: { "list-keychains": `case " $* " in *" -s "*) exit 1 ;; esac\n` } },
+      true,
+    ],
+  ])("refuses a search list that %s (BUILD_SEARCH_LIST)", (_name, how, set) => {
+    const run = shimBuild(good, how as { on?: Record<string, string>; search?: string });
+    expect(run.stderr).toBe(
+      set
+        ? `${refusal("BUILD_SEARCH_LIST")}build-voice-launcher: BUILD_SEARCH_LIST_NOT_RESTORED\n`
+        : refusal("BUILD_SEARCH_LIST"),
+    );
+    expect(run.calls).toEqual(
+      set
+        ? [...head(run.keychain).slice(0, 3), ...tail(run.keychain)]
+        : [...head(run.keychain).slice(0, 2), tail(run.keychain)[1]],
+    );
+  });
+
+  it("warns when the search list cannot be set back on exit (BUILD_SEARCH_LIST_NOT_RESTORED)", () => {
+    const run = shimBuild(good, {
+      on: { "list-keychains": `[ "$4" != "-s" ] || [ "$5" = 'KEYCHAIN' ] || exit 1\n` },
+    });
+    expect(run.stderr).toBe(
+      `${refusal("BUILD_SIGNATURE_INVALID")}build-voice-launcher: BUILD_SEARCH_LIST_NOT_RESTORED\n`,
+    );
+    expect(run.calls.slice(-2)).toEqual(tail(run.keychain));
+  }, 60_000);
+
+  it("completes a Developer ID build: exits 0 and prints the seven lines, and RUNBOOK step 5's record of them reads back", () => {
+    const run = shimBuild(good, { complete: true });
+    expect(run.stderr).toBe("");
+    expect(run.status).toBe(0);
+    const cdhash = /^CDHash=([0-9a-f]{40})$/m.exec(
+      spawnSync("/usr/bin/codesign", ["-d", "--verbose=4", run.target], { encoding: "utf8" })
+        .stderr,
+    )?.[1];
+    const sha256 = createHash("sha256").update(readFileSync(run.target)).digest("hex");
+    expect(good.notAfter).toMatch(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/);
+    expect(run.stdout).toBe(
+      [
+        `identifier=${IDENTIFIER}`,
+        `cdhash=${cdhash}`,
+        `sha256=${sha256}`,
+        `teamid=${TEAM}`,
+        `requirement=${expectedRequirement(good.sha1, TEAM)}`,
+        `leaf=${good.sha1}`,
+        `notafter=${good.notAfter}`,
+        "",
+      ].join("\n"),
+    );
+    expect(run.calls.slice(-2)).toEqual(tail(run.keychain));
+    // RUNBOOK step 5's record pipeline, as written there, on this output.
+    const runbook = readFileSync(join(DIR, "RUNBOOK.md"), "utf8");
+    const pipeline = /^(\{ printf 'mode=developer-id\\n'; .*?; \}) \|$/m.exec(runbook)?.[1];
+    expect(pipeline).toBeDefined();
+    const record = spawnSync("/bin/sh", ["-c", pipeline as string], {
+      encoding: "utf8",
+      env: { PATH: "/usr/bin:/bin", BUILD_OUT: run.stdout.replace(/\n$/, "") },
+    });
+    expect(record.status, record.stderr).toBe(0);
+    const recordFile = join(run.dir, "voice-launcher.record");
+    writeFileSync(recordFile, record.stdout);
+    const read = spawnSync(
+      "python3",
+      [
+        "-I",
+        "-c",
+        `
+import importlib.util,json,sys
+spec = importlib.util.spec_from_file_location("launch", sys.argv[1])
+launch = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(launch)
+launch.LAUNCHER_RECORD = sys.argv[2]
+print(json.dumps(launch.read_launcher_record()))
+`,
+        LAUNCH,
+        recordFile,
+      ],
+      { encoding: "utf8" },
+    );
+    expect(read.status, read.stderr).toBe(0);
+    expect(JSON.parse(read.stdout)).toEqual({
+      mode: "developer-id",
+      sha256,
+      leaf: good.sha1,
+      notafter: good.notAfter,
+    });
   }, 60_000);
 });
 
@@ -945,92 +1172,73 @@ describe.skipIf(!SIGNING_PROOFS)(
       expect(developerIdBuild(local, localKeychain).stderr).toBe(refusal("BUILD_IDENTITY_INVALID"));
     }, 120_000);
 
-    // DIAGNOSTIC (round 2, temporary): why codesign finds no identity for the
-    // throwaway identity. Logs one DIAG line per attempt; asserts only setup.
-    it("DIAGNOSTIC: codesign identity lookup for the throwaway identity", () => {
-      const run = (cmd: string, args: string[], timeout = 60_000) => {
-        const r = spawnSync(cmd, args, { encoding: "utf8", timeout });
-        return `status=${r.status} signal=${r.signal} out=${JSON.stringify((r.stdout ?? "").slice(0, 800))} err=${JSON.stringify((r.stderr ?? "").slice(0, 800))}`;
-      };
-      const log = (label: string, text: string) => console.log(`DIAG ${label}: ${text}`);
-      const binary = join(root, "diag-voice-launcher");
+    it("signs with the build's own codesign command line: the keychain off the search list finds no identity, the build puts it on, signs, and sets the list back", () => {
+      const searchList = () =>
+        spawnSync("/usr/bin/security", ["list-keychains", "-d", "user"], { encoding: "utf8" })
+          .stdout;
+      const before = searchList();
+      expect(before).not.toContain(lone);
+      unlock(lone);
+      // codesign alone, --keychain or not, finds no identity off the list.
+      const binary = join(root, "unlisted-voice-launcher");
       const built = spawnSync(BUILD, [binary], { encoding: "utf8" });
       expect(built.status, built.stderr).toBe(0);
-      unlock(lone);
-      const pem = join(root, "certs", "self.pem");
-      const sign = (hash: string) => {
-        expect(existsSync(lone)).toBe(true);
-        return run("/usr/bin/codesign", [
-          "-f",
-          "-s",
-          hash,
-          "--keychain",
-          lone,
-          "-o",
-          "runtime",
-          "--timestamp=none",
-          "-i",
-          IDENTIFIER,
-          "--entitlements",
-          join(DIR, "voice-launcher.entitlements"),
-          `-r=designated => ${expectedRequirement(self.sha1, TEAM)}`,
-          binary,
-        ]);
-      };
-      const listed = spawnSync("/usr/bin/security", ["list-keychains", "-d", "user"], {
+      expect(existsSync(lone)).toBe(true);
+      const unlisted = spawnSync(
+        "/usr/bin/codesign",
+        ["-f", "-s", self.sha1, "--keychain", lone, binary],
+        { encoding: "utf8", timeout: 60_000 },
+      );
+      expect(unlisted.status).toBe(1);
+      expect(unlisted.stderr).toContain("no identity found");
+      // The identity and certificate gates need an Apple-issued identity and
+      // verify() an Apple-anchored signature: this copy skips those two calls,
+      // so its search-list handling, signing line and exit run as written.
+      const copy = copyInputs({ team: TEAM });
+      const text = readFileSync(copy.script, "utf8");
+      expect(text.split("\n\tcheck_identity\n").length - 1).toBe(1);
+      expect(text.split('\nverify "$BINARY"\n').length - 1).toBe(1);
+      writeFileSync(
+        copy.script,
+        text
+          .replace("\n\tcheck_identity\n", "\n\tNOTAFTER=2099-01-01T00:00:00Z\n")
+          .replace('\nverify "$BINARY"\n', "\ncdhash=unverified sha256=unverified\n"),
+      );
+      const target = join(root, "signed-voice-launcher");
+      expect(existsSync(lone)).toBe(true);
+      const result = copy.run(["--identity", self.sha1, "--keychain", lone, target]);
+      expect(result.stderr).toBe("");
+      expect(result.status).toBe(0);
+      expect(searchList()).toBe(before);
+      const details = spawnSync("/usr/bin/codesign", ["-d", "--verbose=4", target], {
         encoding: "utf8",
-      })
-        .stdout.split("\n")
-        .map((line) => line.trim().replace(/^"|"$/g, ""))
-        .filter(Boolean);
-      const onList = listed.some(
-        (path) => path === lone || (existsSync(path) && realpathSync(path) === lone),
+      }).stderr;
+      expect(details).toMatch(/^CodeDirectory .*flags=0x[0-9a-f]+\(runtime\) /m);
+      expect(details).not.toContain("adhoc");
+      expect(details).toContain(`Identifier=${IDENTIFIER}\n`);
+      expect(details).toContain("Authority=Voice Launcher Test Signing\n");
+      const designated = spawnSync("/usr/bin/codesign", ["-d", "-r-", target], {
+        encoding: "utf8",
+      });
+      expect(designated.status, designated.stderr).toBe(0);
+      const compiled = spawnSync(
+        "/usr/bin/csreq",
+        [`-r=designated => ${expectedRequirement(self.sha1, TEAM)}`, "-t"],
+        { encoding: "utf8" },
       );
-      const setList = (paths: string[]) => {
-        for (const path of paths) expect(existsSync(path), path).toBe(true);
-        return run("/usr/bin/security", ["list-keychains", "-d", "user", "-s", ...paths]);
-      };
-      const toggled = onList ? listed.filter((path) => path !== lone) : [lone, ...listed];
-      log("lone", lone);
-      log("search-list", JSON.stringify(listed));
-      log("on-list", String(onList));
-      expect(existsSync(lone)).toBe(true);
-      log("find-identity", run("/usr/bin/security", ["find-identity", "-p", "codesigning", lone]));
-      log("A lowercase, list as created, no trust", sign(self.sha1));
-      log("B uppercase, list as created, no trust", sign(self.sha1.toUpperCase()));
-      log("C set toggled list", setList(toggled));
-      log("C lowercase, list toggled, no trust", sign(self.sha1));
-      log("C restore list", setList(listed));
-      expect(existsSync(lone)).toBe(true);
-      log(
-        "D add-trusted-cert",
-        run(
-          "/usr/bin/security",
-          ["add-trusted-cert", "-r", "trustRoot", "-p", "codeSign", "-k", lone, pem],
-          30_000,
-        ),
-      );
-      expect(existsSync(lone)).toBe(true);
-      log(
-        "D find-identity -v",
-        run("/usr/bin/security", ["find-identity", "-v", "-p", "codesigning", lone]),
-      );
-      log("D lowercase, list as created, trust", sign(self.sha1));
-      log("E set toggled list", setList(toggled));
-      log("E lowercase, list toggled, trust", sign(self.sha1));
-      log("E restore list", setList(listed));
-      log("F codesign -dv", run("/usr/bin/codesign", ["-dv", "--verbose=4", binary]));
-      log("F codesign -d -r-", run("/usr/bin/codesign", ["-d", "-r-", binary]));
-      log(
-        "F -R own",
-        run("/usr/bin/codesign", ["-v", "-R", `=certificate leaf = H"${self.sha1}"`, binary]),
-      );
-      log(
-        "F -R other",
-        run("/usr/bin/codesign", ["-v", "-R", `=certificate leaf = H"${LEAF}"`, binary]),
-      );
-      log("G remove-trusted-cert", run("/usr/bin/security", ["remove-trusted-cert", pem], 30_000));
-      log("G final list", run("/usr/bin/security", ["list-keychains", "-d", "user"]));
-    }, 600_000);
+      expect(compiled.status, compiled.stderr).toBe(0);
+      expect(designated.stdout).toBe(compiled.stdout);
+      const test = (hash: string) =>
+        spawnSync(
+          "/usr/bin/codesign",
+          ["-v", "-R", `=identifier "${IDENTIFIER}" and certificate leaf = H"${hash}"`, target],
+          { encoding: "utf8" },
+        );
+      const own = test(self.sha1);
+      expect(own.status, own.stderr).toBe(0);
+      const other = test(LEAF);
+      expect(other.status).toBe(3);
+      expect(other.stderr).toContain("failed to satisfy");
+    }, 300_000);
   },
 );

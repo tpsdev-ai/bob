@@ -234,7 +234,7 @@ describe.skipIf(!DARWIN)("macOS fixture plist comparison", () => {
 // if the derivation itself regresses.
 
 const gateFixture = `
-import copy,importlib.util,json,os,plistlib,shutil,sys
+import copy,datetime,importlib.util,json,os,plistlib,shutil,sys
 ${PINS}
 spec = importlib.util.spec_from_file_location("launch", sys.argv[1])
 launch = importlib.util.module_from_spec(spec)
@@ -246,7 +246,7 @@ pin(launch, root)
 # fixture one, checked with the real codesign; "record", the record to write
 # (SHA256 stands for the installed launcher's sha256); "team", TEAM_ID; and
 # "codesign", a fake codesign's answer {"status", "stderr"}, whose calls are
-# returned.
+# returned; "now", the clock (an ISO time); "detail", return the refusal's text.
 options = json.loads(sys.argv[4]) if len(sys.argv) > 4 else {}
 calls = []
 if "real" in options:
@@ -257,6 +257,8 @@ if "record" in options:
         out.write(options["record"].replace("SHA256", launch.file_sha256(launch.LAUNCHER)))
 if "team" in options:
     launch.TEAM_ID = options["team"]
+if "now" in options:
+    launch.utc_now = lambda: datetime.datetime.fromisoformat(options["now"])
 if "codesign" in options:
     def fake_codesign(args):
         calls.append(args)
@@ -310,7 +312,7 @@ try:
     outcome = {"interpreter": launch.check_job(path)}
 except launch.LaunchCheckError as error:
     outcome = {"code": error.code}
-    if error.code == "LAUNCH_LAUNCHER_MODE":
+    if error.code == "LAUNCH_LAUNCHER_MODE" or "detail" in options:
         outcome["detail"] = str(error)
 if "codesign" in options:
     outcome["calls"] = calls
@@ -325,6 +327,8 @@ type Signing = {
   team?: string;
   codesign?: { status: number; stderr?: string };
   audit?: true;
+  now?: string;
+  detail?: true;
 };
 function gate(
   name: string,
@@ -332,6 +336,7 @@ function gate(
 ): {
   interpreter?: string;
   code?: string;
+  detail?: string;
   calls?: string[][];
   audit?: Record<string, string>;
 } {
@@ -532,6 +537,10 @@ describe("bob#356 V2b 1a — the launcher's signing record and requirement", () 
       DEVELOPER_ID_RECORD.replace(NOTAFTER, "Dec  4 12:00:00 2031 GMT"),
     ],
     ["another mode", "mode=developer-id-g1\nsha256=SHA256\n"],
+    [
+      "a notafter that is not a time",
+      DEVELOPER_ID_RECORD.replace(NOTAFTER, "2031-02-30T12:00:00Z"),
+    ],
   ])("refuses a record holding %s (LAUNCH_LAUNCHER_RECORD)", (_name, record) => {
     expect(gate("valid", { record, team: TEAM })).toEqual({ code: "LAUNCH_LAUNCHER_RECORD" });
   });
@@ -553,6 +562,54 @@ describe("bob#356 V2b 1a — the launcher's signing record and requirement", () 
     }
   });
 
+  it("under a Developer ID record, tells the operator to rebuild with the recorded identity and to reset only on a change", () => {
+    expect(
+      gate("valid", {
+        record: DEVELOPER_ID_RECORD,
+        team: TEAM,
+        codesign: { status: 3 },
+        detail: true,
+      }).detail,
+    ).toMatch(
+      /\(codesign -v -R exited 3\); rebuild it with the recorded identity and update the record; reset and re-consent only if the Team ID, the identifier, the leaf certificate or the requirement changed \(RUNBOOK step 7\)$/,
+    );
+  });
+
+  it("under a Developer ID record, refuses at and after the recorded NotAfter, before any codesign call (LAUNCH_LAUNCHER_CERT_EXPIRED)", () => {
+    for (const now of ["2031-12-04T12:00:00+00:00", "2031-12-05T12:00:00+00:00"]) {
+      const outcome = gate("valid", {
+        record: DEVELOPER_ID_RECORD,
+        team: TEAM,
+        codesign: { status: 0 },
+        now,
+        detail: true,
+      });
+      expect(outcome.code, now).toBe("LAUNCH_LAUNCHER_CERT_EXPIRED");
+      expect(outcome.detail).toContain(`expired at ${NOTAFTER} (the record's notafter)`);
+      expect(outcome.calls).toEqual([]);
+    }
+    expect(
+      gate("valid", {
+        record: DEVELOPER_ID_RECORD,
+        team: TEAM,
+        codesign: { status: 0 },
+        now: "2031-12-04T11:59:59+00:00",
+      }).interpreter,
+    ).toBe("/fixture/python3");
+  });
+
+  it("under a Developer ID record, compares the recorded NotAfter with the real clock: expired yesterday refuses, valid tomorrow passes", () => {
+    const day = (offset: number) =>
+      `${new Date(Date.now() + offset * 86_400_000).toISOString().slice(0, 19)}Z`;
+    const record = (notafter: string) => DEVELOPER_ID_RECORD.replace(NOTAFTER, notafter);
+    expect(gate("valid", { record: record(day(-1)), team: TEAM, codesign: { status: 0 } })).toEqual(
+      { code: "LAUNCH_LAUNCHER_CERT_EXPIRED", calls: [] },
+    );
+    expect(
+      gate("valid", { record: record(day(1)), team: TEAM, codesign: { status: 0 } }).interpreter,
+    ).toBe("/fixture/python3");
+  });
+
   it("under a Developer ID record, refuses while launch.py pins no Team ID, before any codesign call (LAUNCH_TEAM_UNSET)", () => {
     expect(gate("valid", { record: DEVELOPER_ID_RECORD, codesign: { status: 0 } })).toEqual({
       code: "LAUNCH_TEAM_UNSET",
@@ -569,6 +626,43 @@ describe("bob#356 V2b 1a — the launcher's signing record and requirement", () 
     expect(gate("valid", { codesign: { status: 1, stderr: "Signature=adhoc\n" } }).code).toBe(
       "LAUNCH_LAUNCHER_REQUIREMENT",
     );
+  });
+
+  it("refuses the audit when codesign -d -r- exits nonzero (LAUNCH_LAUNCHER_REQUIREMENT)", () => {
+    const audit = (status: number) => {
+      const result = spawnSync(
+        "python3",
+        [
+          "-I",
+          "-c",
+          `
+import importlib.util,json,sys
+spec = importlib.util.spec_from_file_location("launch", sys.argv[1])
+launch = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(launch)
+launch.LAUNCHER_RECORD = sys.argv[3]
+calls = []
+def runner(args):
+    calls.append(args)
+    return (int(sys.argv[2]), "designated => cdhash H\\"00\\"\\n", "")
+try:
+    print(json.dumps({"audit": launch.launcher_audit(runner), "calls": calls}))
+except launch.LaunchCheckError as error:
+    print(json.dumps({"code": error.code, "calls": calls}))
+`,
+          tool,
+          String(status),
+          join(scratch, "no-such-record"),
+        ],
+        { encoding: "utf8" },
+      );
+      expect(result.status, result.stderr).toBe(0);
+      return JSON.parse(result.stdout);
+    };
+    const call = [["-d", "-r-", "/usr/local/libexec/bob/voice-launcher"]];
+    expect(audit(1)).toEqual({ code: "LAUNCH_LAUNCHER_REQUIREMENT", calls: call });
+    // Status 0 goes on to read the record, which is missing here.
+    expect(audit(0)).toEqual({ code: "LAUNCH_LAUNCHER_RECORD", calls: call });
   });
 
   it("checks the sha256 before the signing", () => {

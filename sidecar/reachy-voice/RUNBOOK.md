@@ -377,7 +377,12 @@ Each build, in place of the ad-hoc one above: unlock the keychain at the
 terminal (it prompts), then build. Once
 the script uses the keychain, it sets it to lock after 300 s idle and on sleep,
 and locks it when it exits (if it cannot, it prints `BUILD_KEYCHAIN_NOT_LOCKED`:
-lock it by hand). Record the mode, sha256, leaf and NotAfter it printed, and
+lock it by hand). While it runs it also puts the keychain first on the user's
+keychain search list, unless it is on it already, and sets the list back when
+it exits: codesign found no identity in a keychain off that list, `--keychain`
+or not (if it cannot set the list back, it prints
+`BUILD_SEARCH_LIST_NOT_RESTORED`: compare `security list-keychains -d user`
+with the list before the build). Record the mode, sha256, leaf and NotAfter it printed, and
 put the certificate's NotAfter in the calendar (step 7):
 
 ```sh
@@ -401,6 +406,7 @@ Each refusal exits 1 with its fixed code and writes no launcher:
 | `BUILD_KEYCHAIN_NOT_ABSOLUTE`, `BUILD_KEYCHAIN_MISSING` | a relative keychain path; no keychain file at the path (checked before every `security` or `codesign` call that names it) |
 | `BUILD_TEAM_UNSET` | no Team ID pinned in `launch.py` |
 | `BUILD_KEYCHAIN_SETTINGS` | a keychain whose lock settings cannot be set |
+| `BUILD_SEARCH_LIST` | a user keychain search list that cannot be read, holds a line that is not a quoted path, or cannot be set |
 | `BUILD_IDENTITY_NOT_UNIQUE` | a keychain whose code-signing identities are not exactly the one named |
 | `BUILD_NOT_DEVELOPER_ID` | an identity whose certificate the keychain does not hold, is not named Developer ID Application, names an issuer other than Developer ID Certification Authority (G2), or lacks the codeSigning extended key usage; with `--verify --identity`, a launcher whose flags are not exactly `runtime` (an ad-hoc one included) or whose first authority is not a Developer ID Application certificate |
 | `BUILD_TEAM_MISMATCH` | a certificate whose subject OU, or a launcher whose authority or `TeamIdentifier`, names another Team ID |
@@ -463,8 +469,9 @@ executed or times out.
 | `LAUNCH_NOT_LAUNCHER_LED` | a job whose executable is not the launcher's pinned path (a `Program` key, or another `ProgramArguments[0]`) |
 | `LAUNCH_LAUNCHER_PATH` | no regular file at the pinned path, or a path that resolves elsewhere (a link) |
 | `LAUNCH_LAUNCHER_MODE` | a launcher not owned by root or not mode exactly 0755 (a 0644 file the sidecar account cannot execute, a group- or other-writable one) |
-| `LAUNCH_LAUNCHER_RECORD`, `LAUNCH_LAUNCHER_HASH` | a record that is not `mode=adhoc` and a sha256, or `mode=developer-id`, a sha256, a leaf SHA-1 and a NotAfter; a launcher whose sha256 differs from it |
+| `LAUNCH_LAUNCHER_RECORD`, `LAUNCH_LAUNCHER_HASH` | a record that is not `mode=adhoc` and a sha256, or `mode=developer-id`, a sha256, a leaf SHA-1 and a NotAfter that is a UTC time; a launcher whose sha256 differs from it |
 | `LAUNCH_TEAM_UNSET` | a Developer ID record while `launch.py` pins no Team ID |
+| `LAUNCH_LAUNCHER_CERT_EXPIRED` | a Developer ID record whose `notafter` is now or past |
 | `LAUNCH_LAUNCHER_REQUIREMENT` | under a Developer ID record, a launcher that does not satisfy the requirement built from the identifier, `TEAM_ID` and the recorded leaf (`codesign -v -R`), an ad-hoc one included; under an ad-hoc record, a launcher `codesign` does not read as ad hoc |
 | `LAUNCH_PLIST_DIFFERS` | a plist that differs from `launch.py`'s derivation after resolving the interpreter path |
 | `LAUNCH_NOT_LOADED`, `LAUNCH_LOADED_TWICE`, `LAUNCH_NOT_SIDECAR_GUI_DOMAIN` | the label loaded in zero domains, in two, or in one that is not `gui/<sidecar uid>` (`system`, `user/<uid>`, another account's GUI domain) |
@@ -564,9 +571,11 @@ Developer ID, and again whenever the Team ID, the identifier, the leaf
 certificate (a renewal included) or the requirement changes. A green probe
 (below) shows that the probed binary captured nonzero audio; which identity
 TCC granted is read from the dialog and from System Settings, a host
-measurement. The signature carries no timestamp, so it stops validating when
-the certificate expires: calendar the certificate's NotAfter (the record's
-`notafter`), and before it re-sign, update the record and re-consent.
+measurement. `--check` refuses a Developer ID launcher at and after the
+record's `notafter` (`LAUNCH_LAUNCHER_CERT_EXPIRED`); codesign does not enforce
+the certificate's expiry for this signature. Calendar the certificate's
+NotAfter (the record's `notafter`), and before it re-sign, update the record
+and re-consent.
 Notarizing or shipping the launcher would make a secure timestamp mandatory.
 
 **Consent** happens only after `--check` passes both pins,

@@ -31,8 +31,11 @@
 # requirement naming this one certificate. The script takes no keychain
 # password: the operator unlocks the keychain at the terminal first. Its
 # first `security` call sets the keychain to lock after 300 s idle and on
-# sleep; from then on it locks the keychain when it exits. It prints the three
-# lines above, then:
+# sleep; from then on it locks the keychain when it exits. Next it puts the
+# keychain first on the user's keychain search list, unless it is on it
+# already, and sets the list back when it exits: codesign found no identity
+# in a keychain off that list, --keychain or not. It prints the three lines
+# above, then:
 #
 #   teamid=<TEAM_ID>
 #   requirement=<the designated requirement it signed with and verified>
@@ -49,8 +52,8 @@
 # audio-input entitlement (or with another), the embedded usage string or the
 # embedded identifier, an invalid signature, an output path that is relative
 # or exists; for Developer ID, the BUILD_IDENTITY_*, BUILD_KEYCHAIN_*,
-# BUILD_TEAM_*, BUILD_NOT_DEVELOPER_ID, BUILD_CERTIFICATE_NOT_CURRENT and
-# BUILD_REQUIREMENT_MISMATCH codes below.
+# BUILD_SEARCH_LIST, BUILD_TEAM_*, BUILD_NOT_DEVELOPER_ID,
+# BUILD_CERTIFICATE_NOT_CURRENT and BUILD_REQUIREMENT_MISMATCH codes below.
 # An ad-hoc grant is pinned to the code hash: a rebuild that changes it needs a
 # TCC reset and fresh consent (RUNBOOK step 7). A Developer ID build is signed
 # with a designated requirement naming one certificate; whether TCC keys the
@@ -166,8 +169,22 @@ else
 fi
 
 LOCK=
+LISTED=
 WORK=$(/usr/bin/mktemp -d "${TMPDIR:-/tmp}/voice-launcher.XXXXXX")
+# Sets the user's keychain search list back to the paths in
+# $WORK/search-list, one per line: the list as search_list_add read it.
+restore_search_list() {
+	set --
+	while IFS= read -r listed_path; do
+		set -- "$@" "$listed_path"
+	done <"$WORK/search-list"
+	/usr/bin/security list-keychains -d user -s "$@"
+}
 cleanup() {
+	if [ -n "$LISTED" ]; then
+		restore_search_list ||
+			printf 'build-voice-launcher: BUILD_SEARCH_LIST_NOT_RESTORED\n' >&2
+	fi
 	if [ -n "$LOCK" ] && [ -f "$KEYCHAIN" ]; then
 		/usr/bin/security lock-keychain "$KEYCHAIN" ||
 			printf 'build-voice-launcher: BUILD_KEYCHAIN_NOT_LOCKED\n' >&2
@@ -179,6 +196,27 @@ trap 'exit 1' HUP INT TERM
 
 keychain_present() {
 	[ -f "$KEYCHAIN" ] || refuse "BUILD_KEYCHAIN_MISSING"
+}
+
+# Puts the keychain first on the user's keychain search list until the
+# script exits: codesign finds a signing identity only in a keychain on that
+# list, with or without --keychain, and builds the chain it embeds from it.
+# A keychain already on the list leaves the list as it is.
+search_list_add() {
+	current=$(/usr/bin/security list-keychains -d user) || refuse "BUILD_SEARCH_LIST"
+	printf '%s\n' "$current" | /usr/bin/sed -n 's/^[[:space:]]*"\(.*\)"$/\1/p' >"$WORK/search-list"
+	[ "$(printf '%s\n' "$current" | /usr/bin/grep -c .)" = "$(/usr/bin/grep -c '' "$WORK/search-list")" ] ||
+		refuse "BUILD_SEARCH_LIST"
+	if /usr/bin/grep -Fqx -- "$KEYCHAIN" "$WORK/search-list"; then
+		return 0
+	fi
+	set -- "$KEYCHAIN"
+	while IFS= read -r listed_path; do
+		set -- "$@" "$listed_path"
+	done <"$WORK/search-list"
+	keychain_present
+	LISTED=1
+	/usr/bin/security list-keychains -d user -s "$@" || refuse "BUILD_SEARCH_LIST"
 }
 
 # The SHA-1s (uppercase) of the identities a find-identity listing names.
@@ -331,6 +369,7 @@ if [ -n "$IDENTITY_GIVEN" ]; then
 	LOCK=1
 	keychain_present
 	/usr/bin/security set-keychain-settings -lu -t 300 "$KEYCHAIN" || refuse "BUILD_KEYCHAIN_SETTINGS"
+	search_list_add
 	check_identity
 fi
 
