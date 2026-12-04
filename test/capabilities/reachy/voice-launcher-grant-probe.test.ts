@@ -144,8 +144,12 @@ const FAKED = [
 // delivers three 1600-sample buffers per run-loop pass, the second with only
 // its last sample nonzero in the nonzero scenario; no-delivery blocks the run
 // loop for 5 s. The clock advances by the time the capture asks the run loop
-// for, so a capture ends after one pass.
-const FAKES = `
+// for, so a capture ends after one pass. The input-queue call writes the format
+// it was passed and the armed SIGALRM timer (getitimer, whole seconds rounded
+// up) to FAKE_RECORD, and the stop call appends the total run-loop interval the
+// capture asked for.
+const FAKES = String.raw`
+#include <sys/time.h>
 const CFRunLoopMode fake_kCFRunLoopDefaultMode = NULL;
 enum { FAKE_NONZERO, FAKE_SILENT, FAKE_OPEN_FAILS, FAKE_ALLOCATE_FAILS, FAKE_ENQUEUE_FAILS,
        FAKE_START_FAILS, FAKE_NO_DELIVERY };
@@ -161,13 +165,30 @@ static AudioQueueBuffer fake_buffers[3] = {
 static int fake_allocated, fake_started, fake_queued_count;
 static AudioQueueBufferRef fake_queued[8];
 static CFAbsoluteTime fake_now = 1000.0;
+static CFTimeInterval fake_run_total;
 
 CFRunLoopRef fake_CFRunLoopGetCurrent(void) { return (CFRunLoopRef)(void *)&fake_loop; }
 CFAbsoluteTime fake_CFAbsoluteTimeGetCurrent(void) { return fake_now; }
 OSStatus fake_AudioQueueNewInput(const AudioStreamBasicDescription *format,
                                  AudioQueueInputCallback callback, void *data, CFRunLoopRef loop,
                                  CFStringRef mode, UInt32 flags, AudioQueueRef *queue) {
-    (void)format; (void)loop; (void)mode; (void)flags;
+    (void)loop; (void)mode; (void)flags;
+    struct itimerval armed;
+    getitimer(ITIMER_REAL, &armed);
+    FILE *record = fopen(FAKE_RECORD, "w");
+    if (record != NULL) {
+        UInt32 id = format->mFormatID;
+        fprintf(record,
+                "rate=%g format=%c%c%c%c flags=%u bits=%u channels=%u frame_bytes=%u "
+                "packet_frames=%u packet_bytes=%u alarm=%ld\n",
+                format->mSampleRate, (int)(id >> 24 & 0xff), (int)(id >> 16 & 0xff),
+                (int)(id >> 8 & 0xff), (int)(id & 0xff), (unsigned)format->mFormatFlags,
+                (unsigned)format->mBitsPerChannel, (unsigned)format->mChannelsPerFrame,
+                (unsigned)format->mBytesPerFrame, (unsigned)format->mFramesPerPacket,
+                (unsigned)format->mBytesPerPacket,
+                (long)armed.it_value.tv_sec + (armed.it_value.tv_usec > 0));
+        fclose(record);
+    }
     if (SCENARIO == FAKE_OPEN_FAILS) return -50;
     fake_callback = callback;
     fake_data = data;
@@ -199,6 +220,11 @@ OSStatus fake_AudioQueueStart(AudioQueueRef queue, const AudioTimeStamp *start) 
 OSStatus fake_AudioQueueStop(AudioQueueRef queue, Boolean immediate) {
     (void)queue; (void)immediate;
     fake_started = 0;
+    FILE *record = fopen(FAKE_RECORD, "a");
+    if (record != NULL) {
+        fprintf(record, "run=%.6f\n", fake_run_total);
+        fclose(record);
+    }
     return noErr;
 }
 OSStatus fake_AudioQueueDispose(AudioQueueRef queue, Boolean immediate) {
@@ -227,6 +253,7 @@ CFRunLoopRunResult fake_CFRunLoopRunInMode(CFRunLoopMode mode, CFTimeInterval se
         fake_deliver(SCENARIO == FAKE_NONZERO);
         fake_deliver(0);
     }
+    fake_run_total += seconds;
     fake_now += seconds;
     return kCFRunLoopRunTimedOut;
 }
@@ -250,6 +277,7 @@ function harness(name: string, variant: Variant = {}): string {
   ];
   if (variant.capture) {
     lines.push(`#define SCENARIO ${SCENARIOS.indexOf(variant.capture)}`);
+    lines.push(`#define FAKE_RECORD ${JSON.stringify(join(dir, "record"))}`);
     for (const name of FAKED) lines.push(`#define ${name} fake_${name}`);
   } else {
     lines.push(
@@ -538,7 +566,8 @@ describe.skipIf(!DARWIN)(
       expect(run.stderr).toBe(STUB + refused("WATCHDOG"));
       expect(run.stdout).toBe("");
       expect(run.status).toBe(72);
-      expect(run.seconds).toBeLessThan(4);
+      expect(run.seconds).toBeGreaterThanOrEqual(1.9);
+      expect(run.seconds).toBeLessThan(2.9);
     }, 20_000);
 
     it("checks in the documented order: each adjacent pair failing together gives the earlier code", () => {
@@ -600,8 +629,8 @@ describe.skipIf(!DARWIN)(
   "bob#356 V2b 1a — the grant probe's capture function (capture harness)",
   () => {
     /** A capture run in its own empty directory (cwd and TMPDIR), which must stay empty. */
-    function capture(scenario: Scenario): Run {
-      const dir = join(scratch, `run-${scenario}`);
+    function capture(scenario: Scenario, name: string = scenario): Run {
+      const dir = join(scratch, `run-${name}`);
       mkdirSync(dir);
       const run = probe(harness(`capture-${scenario}`, { capture: scenario }), { dir });
       expect(readdirSync(dir)).toEqual([]);
@@ -617,6 +646,16 @@ describe.skipIf(!DARWIN)(
       expect(run.stdout).toMatch(fields(1));
       expect(run.stderr).toBe("");
       expect(run.status).toBe(0);
+    });
+
+    it("asks the input queue for 16 kHz mono 16-bit signed integer PCM with the 2 s watchdog armed, and the run loop for 1 s in total", () => {
+      const run = capture("nonzero", "nonzero-record");
+      expect(run.status).toBe(0);
+      // flags 12: kLinearPCMFormatFlagIsSignedInteger (4) | kLinearPCMFormatFlagIsPacked (8)
+      expect(readFileSync(join(scratch, "harness-capture-nonzero", "record"), "utf8")).toBe(
+        "rate=16000 format=lpcm flags=12 bits=16 channels=1 frame_bytes=2 packet_frames=1 packet_bytes=2 alarm=2\n" +
+          "run=1.000000\n",
+      );
     });
 
     it("prints nonzero_frames=0 when every delivered buffer is silent", () => {
@@ -636,7 +675,8 @@ describe.skipIf(!DARWIN)(
     it("ends a run loop that never delivers with the watchdog's code (72)", () => {
       const run = capture("no-delivery");
       expectRefused(run, "WATCHDOG", 72);
-      expect(run.seconds).toBeLessThan(4);
+      expect(run.seconds).toBeGreaterThanOrEqual(1.9);
+      expect(run.seconds).toBeLessThan(2.9);
     }, 20_000);
   },
 );
