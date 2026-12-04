@@ -52,7 +52,7 @@ verify() {
 	binary=$1
 	/usr/bin/codesign --verify --strict "$binary" 2>/dev/null || refuse "BUILD_SIGNATURE_INVALID"
 	details=$(/usr/bin/codesign -d --verbose=4 "$binary" 2>&1) || refuse "BUILD_SIGNATURE_INVALID"
-	printf '%s\n' "$details" | /usr/bin/grep -qx "Identifier=$IDENTIFIER" ||
+	printf '%s\n' "$details" | /usr/bin/grep -Fqx "Identifier=$IDENTIFIER" ||
 		refuse "BUILD_IDENTIFIER_MISMATCH"
 	printf '%s\n' "$details" | /usr/bin/grep -Eq '^CodeDirectory .*flags=0x[0-9a-f]+\(adhoc,runtime\)' ||
 		refuse "BUILD_NOT_ADHOC_RUNTIME"
@@ -67,7 +67,8 @@ verify() {
 	/bin/rm -f "$WORK/embedded.plist"
 	/usr/bin/xcrun segedit "$binary" -extract __TEXT __info_plist "$WORK/embedded.plist" 2>/dev/null ||
 		refuse "BUILD_NO_MICROPHONE_USAGE_DESCRIPTION"
-	embedded=$(/usr/bin/plutil -extract NSMicrophoneUsageDescription raw -o - "$WORK/embedded.plist" 2>/dev/null) ||
+	embedded=$(/usr/bin/plutil -extract NSMicrophoneUsageDescription raw -expect string -o - \
+		"$WORK/embedded.plist" 2>/dev/null) ||
 		refuse "BUILD_NO_MICROPHONE_USAGE_DESCRIPTION"
 	[ -n "$embedded" ] || refuse "BUILD_NO_MICROPHONE_USAGE_DESCRIPTION"
 	named=$(/usr/bin/plutil -extract CFBundleIdentifier raw -o - "$WORK/embedded.plist" 2>/dev/null) ||
@@ -100,7 +101,7 @@ INFO=$HERE/voice-launcher-Info.plist
 ENTITLEMENTS=$HERE/voice-launcher.entitlements
 
 # The usage string and the identifier, in the plist that gets embedded.
-usage=$(/usr/bin/plutil -extract NSMicrophoneUsageDescription raw -o - "$INFO" 2>/dev/null) ||
+usage=$(/usr/bin/plutil -extract NSMicrophoneUsageDescription raw -expect string -o - "$INFO" 2>/dev/null) ||
 	refuse "BUILD_NO_MICROPHONE_USAGE_DESCRIPTION"
 [ -n "$usage" ] || refuse "BUILD_NO_MICROPHONE_USAGE_DESCRIPTION"
 named=$(/usr/bin/plutil -extract CFBundleIdentifier raw -o - "$INFO" 2>/dev/null) ||

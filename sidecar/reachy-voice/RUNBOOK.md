@@ -363,6 +363,7 @@ executed or times out.
 | `LAUNCH_USER_KEY` | a plist carrying `UserName` or `GroupName` |
 | `LAUNCH_NOT_LAUNCHER_LED` | a job whose executable is not the launcher's pinned path (a `Program` key, or another `ProgramArguments[0]`) |
 | `LAUNCH_LAUNCHER_PATH` | no regular file at the pinned path, or a path that resolves elsewhere (a link) |
+| `LAUNCH_LAUNCHER_MODE` | a launcher not owned by root or not mode exactly 0755 (a 0644 file the sidecar account cannot execute, a group- or other-writable one) |
 | `LAUNCH_LAUNCHER_RECORD`, `LAUNCH_LAUNCHER_HASH` | a record that is not one sha256, or a launcher whose sha256 differs from it |
 | `LAUNCH_PLIST_DIFFERS` | a plist that differs from `launch.py`'s derivation after resolving the interpreter path |
 | `LAUNCH_NOT_LOADED`, `LAUNCH_LOADED_TWICE`, `LAUNCH_NOT_SIDECAR_GUI_DOMAIN` | the label loaded in zero domains, in two, or in one that is not `gui/<sidecar uid>` (`system`, `user/<uid>`, another account's GUI domain) |

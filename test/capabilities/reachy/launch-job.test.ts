@@ -25,7 +25,9 @@ const LAUNCHER_BYTES = "fixture launcher";
 const LAUNCHER_SHA = createHash("sha256").update(LAUNCHER_BYTES).digest("hex");
 
 // Points launch.py's launcher, its record and the forbidden plist paths into
-// `root` (argv[2]), with a launcher file there and its sha256 recorded.
+// `root` (argv[2]), with a launcher file there and its sha256 recorded. The
+// launcher is installed mode 0755, as RUNBOOK step 5 does; a test cannot chown
+// to root, so the owner the check expects is the test account.
 const PINS = `
 def pin(launch, root):
     os.makedirs(root, exist_ok=True)
@@ -34,6 +36,8 @@ def pin(launch, root):
     launch.FORBIDDEN_PLISTS = (root + "/LaunchDaemons/x.plist", root + "/LaunchAgents/x.plist")
     with open(launch.LAUNCHER, "w") as out:
         out.write(${JSON.stringify(LAUNCHER_BYTES)})
+    os.chmod(launch.LAUNCHER, 0o755)
+    launch.LAUNCHER_OWNER = os.getuid()
     with open(launch.LAUNCHER_RECORD, "w") as out:
         out.write(${JSON.stringify(`${LAUNCHER_SHA}\n`)})
 `;
@@ -105,6 +109,7 @@ describe("P7 fixture plist comparison through checkLaunchJob", () => {
     `${readFileSync(tool, "utf8")}
 LAUNCHER = ${JSON.stringify(join(pinned, "voice-launcher"))}
 LAUNCHER_RECORD = ${JSON.stringify(join(pinned, "voice-launcher.sha256"))}
+LAUNCHER_OWNER = os.getuid()
 FORBIDDEN_PLISTS = (${JSON.stringify(join(pinned, "absent.plist"))},)
 def launch_spec():
     return {"ProgramArguments": ${JSON.stringify([...head("/fixture/python3"), "-I", "/fixture/sidecar.py"])}}
@@ -112,6 +117,7 @@ def launch_spec():
   );
   mkdirSync(pinned, { recursive: true });
   writeFileSync(join(pinned, "voice-launcher"), LAUNCHER_BYTES);
+  chmodSync(join(pinned, "voice-launcher"), 0o755);
   writeFileSync(join(pinned, "voice-launcher.sha256"), `${LAUNCHER_SHA}\n`);
 
   it("accepts a matching plist and refuses a changed fixture interpreter", () => {
@@ -243,6 +249,12 @@ elif case == "launcher-symlink":
     os.symlink(root + "/prep/voice-launcher", launch.LAUNCHER)
 elif case == "launcher-missing":
     os.unlink(launch.LAUNCHER)
+elif case == "launcher-0644":
+    os.chmod(launch.LAUNCHER, 0o644)
+elif case == "launcher-0775":
+    os.chmod(launch.LAUNCHER, 0o775)
+elif case == "launcher-owner":
+    launch.LAUNCHER_OWNER = os.lstat(launch.LAUNCHER).st_uid + 1
 elif case == "launcher-rebuilt":
     with open(launch.LAUNCHER, "w") as out:
         out.write("a rebuilt launcher")
@@ -263,7 +275,10 @@ with open(path, "wb") as out:
 try:
     print(json.dumps({"interpreter": launch.check_job(path)}))
 except launch.LaunchCheckError as error:
-    print(json.dumps({"code": error.code}))
+    refused = {"code": error.code}
+    if error.code == "LAUNCH_LAUNCHER_MODE":
+        refused["detail"] = str(error)
+    print(json.dumps(refused))
 `;
 let caseCount = 0;
 function gate(name: string): { interpreter?: string; code?: string } {
@@ -307,6 +322,45 @@ describe("bob#356 V2b 1a — the re-pinned check refuses", () => {
       expect(gate(name)).toEqual({ code: "LAUNCH_LAUNCHER_PATH" });
     },
   );
+
+  it.each([
+    ["launcher-0644", "0644"],
+    ["launcher-0775", "0775"],
+  ])("a launcher installed other than 0755 (%s)", (name, mode) => {
+    expect(gate(name)).toEqual({
+      code: "LAUNCH_LAUNCHER_MODE",
+      detail: expect.stringMatching(
+        new RegExp(
+          `/voice-launcher is owned by uid ${process.getuid?.()} with mode ${mode}; install it root:wheel mode 0755 \\(RUNBOOK step 5\\)$`,
+        ),
+      ),
+    });
+  });
+
+  it("a launcher not owned by the install owner, which the shipped check pins to root", () => {
+    expect(gate("launcher-owner")).toEqual({
+      code: "LAUNCH_LAUNCHER_MODE",
+      detail: expect.stringMatching(/ with mode 0755; install it root:wheel mode 0755 /),
+    });
+    const shipped = spawnSync(
+      "python3",
+      [
+        "-I",
+        "-c",
+        `
+import importlib.util,sys
+spec = importlib.util.spec_from_file_location("launch", sys.argv[1])
+launch = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(launch)
+print(launch.LAUNCHER_OWNER, oct(launch.LAUNCHER_MODE))
+`,
+        tool,
+      ],
+      { encoding: "utf8" },
+    );
+    expect(shipped.status, shipped.stderr).toBe(0);
+    expect(shipped.stdout).toBe("0 0o755\n");
+  });
 
   it("a launcher whose sha256 differs from the recorded one", () => {
     expect(gate("launcher-rebuilt")).toEqual({ code: "LAUNCH_LAUNCHER_HASH" });
@@ -579,7 +633,7 @@ describe("bob#356 V2b 1a — the job launchd holds runs the derived command", ()
 // ─── The directory listing and the sidecar account, as units ───────────────
 
 const unitFixture = `
-import getpass,importlib.util,json,os,sys,types
+import importlib.util,json,os,pwd,sys,types
 spec = importlib.util.spec_from_file_location("launch", sys.argv[1])
 launch = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(launch)
@@ -587,7 +641,7 @@ case = json.loads(sys.argv[2])
 try:
     if case["unit"] == "sidecar-real":
         # The production default lookup (pwd.getpwnam), no stub.
-        launch.SIDECAR_USER = getpass.getuser() if case["user"] is None else case["user"]
+        launch.SIDECAR_USER = pwd.getpwuid(os.getuid()).pw_name if case["user"] is None else case["user"]
         result = {"uid": launch.sidecar_uid(), "self": os.getuid()}
     elif case["unit"] == "directory":
         result = {"uids": launch.directory_uids(lambda: case["listing"])}

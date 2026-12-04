@@ -232,6 +232,18 @@ describe.skipIf(!DARWIN)("bob#356 V2b 1a — the build script", () => {
         plutil(["-remove", "NSMicrophoneUsageDescription", join(dir, "voice-launcher-Info.plist")]),
     ],
     [
+      "a plist whose NSMicrophoneUsageDescription is the integer 1",
+      "BUILD_NO_MICROPHONE_USAGE_DESCRIPTION",
+      (dir: string) =>
+        plutil([
+          "-replace",
+          "NSMicrophoneUsageDescription",
+          "-integer",
+          "1",
+          join(dir, "voice-launcher-Info.plist"),
+        ]),
+    ],
+    [
       "a plist naming another CFBundleIdentifier",
       "BUILD_IDENTIFIER_MISMATCH",
       (dir: string) =>
@@ -330,6 +342,9 @@ function crafted(name: string): string {
     const noUsageInfo = join(craftedDir, "no-usage-info.plist");
     copyFileSync(INFO, noUsageInfo);
     plutil(["-remove", "NSMicrophoneUsageDescription", noUsageInfo]);
+    const integerUsageInfo = join(craftedDir, "integer-usage-info.plist");
+    copyFileSync(INFO, integerUsageInfo);
+    plutil(["-replace", "NSMicrophoneUsageDescription", "-integer", "1", integerUsageInfo]);
     const extra = join(craftedDir, "extra.entitlements");
     copyFileSync(ENTITLEMENTS, extra);
     plutil(["-insert", "com\\.apple\\.security\\.device\\.camera", "-bool", "true", extra]);
@@ -337,6 +352,7 @@ function crafted(name: string): string {
     cc("no-plist");
     cc("other-plist", otherInfo);
     cc("no-usage-plist", noUsageInfo);
+    cc("integer-usage-plist", integerUsageInfo);
     const sign = (from: string, to: string, flags: string[]) => {
       copyFileSync(join(craftedDir as string, from), join(craftedDir as string, to));
       const result = spawnSync(
@@ -357,6 +373,14 @@ function crafted(name: string): string {
     sign("no-plist", "no-embedded-plist", [...runtime, ...id, ...audio]);
     sign("other-plist", "embedded-other-identifier", [...runtime, ...id, ...audio]);
     sign("no-usage-plist", "embedded-no-usage", [...runtime, ...id, ...audio]);
+    sign("integer-usage-plist", "embedded-integer-usage", [...runtime, ...id, ...audio]);
+    // The identifier with each dot a dash: a regex match would accept it.
+    sign("base", "dash-identifier", [
+      ...runtime,
+      "--identifier",
+      "dev-tps-reachy-voice-launcher",
+      ...audio,
+    ]);
     sign("base", "tampered", [...runtime, ...id, ...audio]);
     const tampered = readFileSync(join(craftedDir, "tampered"));
     tampered[0x3000] ^= 0xff;
@@ -385,6 +409,8 @@ describe.skipIf(!DARWIN)(
       ["no-embedded-plist", "BUILD_NO_MICROPHONE_USAGE_DESCRIPTION"],
       ["embedded-other-identifier", "BUILD_IDENTIFIER_MISMATCH"],
       ["embedded-no-usage", "BUILD_NO_MICROPHONE_USAGE_DESCRIPTION"],
+      ["embedded-integer-usage", "BUILD_NO_MICROPHONE_USAGE_DESCRIPTION"],
+      ["dash-identifier", "BUILD_IDENTIFIER_MISMATCH"],
     ])("refuses a launcher that is %s with %s", (name, code) => {
       const result = spawnSync(BUILD, ["--verify", crafted(name)], { encoding: "utf8" });
       expect(result.status).toBe(1);
@@ -433,20 +459,32 @@ describe.skipIf(!DARWIN)("bob#356 V2b 1a — the launcher accepts one command sh
     const versions =
       "/Library/Developer/CommandLineTools/Library/Frameworks/Python3.framework/Versions/";
     expect(prefix.startsWith(versions)).toBe(true);
-    expect(chain[pythonAt]).toBe(`${prefix}/bin/python${prefix.slice(versions.length)}`);
+    const version = prefix.slice(versions.length);
+    expect(chain[pythonAt]).toBe(`${prefix}/bin/python${version}`);
+    // A well-formed version that is never the host's: the derived minor plus one.
+    const [major, minor] = version.split(".");
+    const other = `${major}.${Number(minor) + 1}`;
+    expect(other).toMatch(/^[0-9]{1,3}\.[0-9]{1,3}$/);
+    expect(other).not.toBe(version);
+    // Both tokens moved to that version together are accepted, so each case
+    // below that moves only one is refused for the mismatch, not the form.
+    const both = [...chain];
+    both[prefixAt] = `PYTHON_PREFIX=${versions}${other}`;
+    both[pythonAt] = `${versions}${other}/bin/python${other}`;
+    expect(validate(501, both)).toBe("ACCEPTED");
     const variants: [number, string][] = [
       [prefixAt, "PYTHON_PREFIX=/"],
       [prefixAt, "PYTHON_PREFIX=/usr/local"],
       [prefixAt, "PYTHON_PREFIX=/Library/Developer/CommandLineTools"],
       [prefixAt, `PYTHON_PREFIX=${prefix}/`],
       [prefixAt, `PYTHON_PREFIX=${versions}3.9/../../../../..`],
-      [prefixAt, `PYTHON_PREFIX=${versions}3.10`],
+      [prefixAt, `PYTHON_PREFIX=${versions}${other}`],
       [prefixAt, `PYTHON_PREFIX=${versions}3`],
       [pythonAt, "/bin/sh"],
       [pythonAt, `${prefix}/bin/pip3`],
       [pythonAt, `${prefix}/bin/python3`],
       [pythonAt, `${prefix}/../../../../../../../bin/sh`],
-      [pythonAt, `${versions}3.8/bin/python3.8`],
+      [pythonAt, `${versions}${other}/bin/python${other}`],
       [shaAt, "0123456789ABCDEF".repeat(4)],
       [shaAt, "0".repeat(63)],
       [shaAt, "0".repeat(65)],
@@ -487,14 +525,19 @@ describe.skipIf(!DARWIN)("bob#356 V2b 1a — the launcher accepts one command sh
     "the built binary spawns /usr/bin/sandbox-exec for the fixed command and exits with its status",
     () => {
       const { path } = build();
-      const result = spawnSync(path, derivedChain(), { encoding: "utf8" });
+      const chain = derivedChain();
+      expect(chain[0]).toBe("/usr/bin/sandbox-exec");
+      const result = spawnSync(path, chain, { encoding: "utf8" });
       // No installed profile on this host: sandbox-exec itself reports it.
       expect(result.stderr).toContain(
         "sandbox-exec: /usr/local/libexec/bob/reachy-voice/reachy-voice.sb",
       );
       expect(result.stderr).not.toContain("VOICE_LAUNCHER");
-      expect(result.status).not.toBe(0);
-      expect(result.status).not.toBe(64);
+      // sandbox-exec run directly with the same arguments (the same missing
+      // profile): the launcher exits with exactly that status.
+      const direct = spawnSync("/usr/bin/sandbox-exec", chain.slice(1), { encoding: "utf8" });
+      expect(direct.status, direct.stderr).not.toBeNull();
+      expect(result.status).toBe(direct.status);
     },
   );
 });

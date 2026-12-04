@@ -15,6 +15,7 @@ import os
 import plistlib
 import pwd
 import re
+import stat
 import subprocess
 import sys
 
@@ -28,6 +29,10 @@ PLIST = "/usr/local/libexec/bob/reachy-voice/dev.tps.reachy-voice.plist"
 # at install from build-voice-launcher.sh's output.
 LAUNCHER = "/usr/local/libexec/bob/voice-launcher"
 LAUNCHER_RECORD = "/usr/local/libexec/bob/reachy-voice/voice-launcher.sha256"
+# How RUNBOOK step 5 installs the launcher: root:wheel, mode 0755, so the
+# sidecar account can execute it and no account but root can rewrite it.
+LAUNCHER_OWNER = 0
+LAUNCHER_MODE = 0o755
 # launchd loads these for the system domain and for every GUI user.
 FORBIDDEN_PLISTS = (
     "/Library/LaunchDaemons/dev.tps.reachy-voice.plist",
@@ -130,6 +135,24 @@ def check_job(path):
         raise LaunchCheckError(
             "LAUNCH_LAUNCHER_PATH",
             LAUNCHER + " is missing or resolves elsewhere; install the built launcher there, not a link",
+        )
+    try:
+        installed = os.lstat(LAUNCHER)
+    except OSError:
+        raise LaunchCheckError(
+            "LAUNCH_LAUNCHER_PATH",
+            LAUNCHER + " is missing or resolves elsewhere; install the built launcher there, not a link",
+        ) from None
+    mode = stat.S_IMODE(installed.st_mode)
+    if installed.st_uid != LAUNCHER_OWNER or mode != LAUNCHER_MODE:
+        raise LaunchCheckError(
+            "LAUNCH_LAUNCHER_MODE",
+            LAUNCHER
+            + " is owned by uid "
+            + str(installed.st_uid)
+            + " with mode "
+            + format(mode, "04o")
+            + "; install it root:wheel mode 0755 (RUNBOOK step 5)",
         )
     try:
         with open(LAUNCHER_RECORD, encoding="ascii") as source:
