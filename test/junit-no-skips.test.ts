@@ -104,3 +104,13 @@ it(
   },
   NESTED_TIMEOUT,
 );
+
+it.each([
+  ["no report", [] as string[]],
+  ["two reports", ["a.xml", "b.xml"]],
+])("refuses a call with %s as a usage error, exit 2", (_name, args) => {
+  const result = spawnSync(SCRIPT, args, { encoding: "utf8", timeout: NESTED_TIMEOUT });
+  expect(result.status).toBe(2);
+  expect(result.stdout).toBe("");
+  expect(result.stderr).toBe("usage: junit-no-skips.sh <report.xml>\n");
+});
