@@ -38,13 +38,8 @@
   the sidecar's 0660 `jarvis-voice` socket can make it speak without bob. The
   `voice` turn origin is in the origin union, its validation, projection and
   label, and is not admitted until V2. The new sidecar (`sidecar/reachy-voice/`)
-  speaks with local Piper through an ephemeral 0600 file in a 0700 directory
-  that it removes after playback (a failed cleanup may leave it on disk, and the
-  sidecar then refuses later speech), under a deny-default seatbelt profile as its own
-  `jarvis-sidecar` user; it refuses to start when a stale speech file cannot be
-  removed. After a playback cleanup failure, dirty state refuses later speech
-  and it attempts an immediate `ok: false` health update on a live connection;
-  a broken socket makes it fail. It logs only a truncated digest of each
+  speaks with local Piper under a deny-default seatbelt profile as its own
+  `jarvis-sidecar` user. It logs only a truncated digest of each
   playback id. Its runbook gives the one-time admin steps,
   including a sudoers rule that names one installed proof command, and
   `bun run check:reachy-isolation` — a manual release-host prerequisite no CI

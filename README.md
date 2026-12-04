@@ -1045,15 +1045,17 @@ handshake, any line but the health reply refuses the link). (`voice-v1.test.ts`;
 - **The `voice` turn origin** exists in the origin union, its validation,
   projection and label, and is NOT admitted yet (its tool admission and
   disposable session are V2).
-- **The sidecar** (`sidecar/reachy-voice/`) speaks with local Piper through an
-  ephemeral 0600 file in a 0700 directory that it removes after playback (a
-  failed cleanup may leave it on disk, and the sidecar then refuses later
-  speech), under a
-  deny-default seatbelt profile, as its own `jarvis-sidecar` user; it refuses to
-  start when a stale speech file cannot be removed. After a playback cleanup
-  failure, dirty state refuses later speech and it attempts an immediate
-  `ok: false` health update on a live connection; a broken socket makes it fail.
-  It logs only a truncated
+- **The sidecar** (`sidecar/reachy-voice/`) speaks with local Piper from
+  memory, under a deny-default seatbelt profile, as its own `jarvis-sidecar`
+  user: Piper's 16-bit PCM comes back over a pipe and plays through the
+  sidecar's own output stream (sounddevice and the PortAudio library its pinned
+  wheel bundles, checked by sha256), so no speech file is written and no player
+  runs (the profile denies `/usr/bin/afplay`). It refuses to start when the
+  voice's sample rate is unusable, when sounddevice, its cffi binding or the
+  PortAudio library it loaded resolves, by real path, outside the Piper
+  install's `lib`, or when no output stream opens; a say whose
+  synthesis fails, is empty or misaligned, or runs past the longest say plays
+  nothing. It logs only a truncated
   sha256 digest of the (sender-chosen) playback id — which keeps the id out of
   the log but does not stop a guess of a short one. Its runbook gives the
   one-time admin steps.

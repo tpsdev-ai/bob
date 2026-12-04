@@ -18,15 +18,16 @@ Files in this directory:
 
 | File | What it is |
 | --- | --- |
-| `sidecar.py` | The sidecar (Python 3.9+, standard library only). Reports version `0.2.0`. |
+| `sidecar.py` | The sidecar (Python 3.9+; it plays speech with sounddevice from `$PIPER_DIR/lib`). Reports version `0.2.0`. |
 | `reachy-voice.sb` | The deny-default seatbelt profile it runs under. |
 | `launch.py` | Fixed derivation of the GUI-domain job and its check (`--check`, run as root; step 5). |
 | `voice-launcher.c` | The intended microphone grant holder: leads the job and spawns only the profile-chain shape (step 5); with `--grant-probe` alone it spawns nothing and makes one microphone request (step 7). |
 | `voice-launcher-Info.plist` | Embedded in the launcher (`__TEXT,__info_plist`): its identifier and `NSMicrophoneUsageDescription`. |
 | `voice-launcher.entitlements` | The launcher's one entitlement, audio input (the hardened runtime withholds it otherwise). |
 | `build-voice-launcher.sh` | Builds, ad-hoc signs and verifies the launcher; prints its identifier, cdhash and sha256. |
-| `piper-entry.py` | Installed as `$PIPER_DIR/piper`: runs piper-tts's CLI under the sidecar's interpreter (step 3). |
-| `piper-requirements.txt` | The pinned wheel set piper-tts is installed from, with a sha256 per wheel (step 3). |
+| `piper-entry.py` | Installed as `$PIPER_DIR/piper`: synthesizes with piper-tts under the sidecar's interpreter, raw PCM on stdout (step 3). |
+| `piper-requirements.txt` | The pinned wheel set piper-tts and sounddevice are installed from, with a sha256 per wheel (step 3). |
+| `portaudio.sha256` | The sha256 of the PortAudio library the sounddevice wheel bundles, by its path under `$PIPER_DIR/lib` (steps 3 and 8). |
 | `proof.py` | The installed command for release-host separate-user proofs (steps 2–3). |
 | `egress-probe.py` | Confined via `proof.py`; the test runs its source directly as bob with `PY -I -c <source> <spec-json>` for the unconfined control. |
 | `RUNBOOK.md` | This file. |
@@ -116,7 +117,7 @@ The `nobody` line is the OUTSIDER: the proof shows a user outside
 deployed mode and group, [P8] on the deployed one).
 
 **Re-review this rule before V2 grants `jarvis-sidecar` the microphone.** The
-`sidecar` subcommand runs a proof's stand-in Piper and player as that user,
+`sidecar` subcommand runs a proof's stand-in Piper and output module as that user,
 confined by the profile — which allows
 the audio HAL; once that user holds the microphone, that is a capture path
 around bob's gates.
@@ -147,6 +148,12 @@ if sudo test -e "$PIPER_DIR/lib.new" || sudo test -L "$PIPER_DIR/lib.new" ||
 elif sudo /usr/bin/python3 -I -m pip install --no-deps --only-binary=:all: --require-hashes \
   --no-compile --target "$PIPER_DIR/lib.new" -r $REPO/sidecar/reachy-voice/piper-requirements.txt; then
   PIPER_INSTALL=ok
+  # The PortAudio library the sounddevice wheel bundles, against its pin,
+  # before the new lib replaces the old one.
+  (cd "$PIPER_DIR/lib.new" && /usr/bin/shasum -a 256 -s -c "$REPO/sidecar/reachy-voice/portaudio.sha256") ||
+    PIPER_INSTALL=portaudio-mismatch
+fi
+if [ "$PIPER_INSTALL" = ok ]; then
   # Absent is fine; any other inspection failure is a distinct state and stops.
   PIPER_LIB_STATE=$(sudo /usr/bin/python3 -I -c '
 import os, sys
@@ -204,6 +211,8 @@ if [ "$PIPER_INSTALL" = ok ]; then
 fi
 if [ "$PIPER_INSTALL" = swap-dir-present ]; then
   echo "reachy-voice: $PIPER_DIR/lib.new or $PIPER_DIR/lib.old exists after the cleanup step; refusing to start the swap. Remove or inspect it and rerun this step." >&2
+elif [ "$PIPER_INSTALL" = portaudio-mismatch ]; then
+  echo "reachy-voice: the PortAudio library in $PIPER_DIR/lib.new does not match portaudio.sha256 (PIPER_INSTALL=portaudio-mismatch); $PIPER_DIR/lib was not replaced. Stop here." >&2
 elif [ "$PIPER_INSTALL" = restore-failed ]; then
   echo "reachy-voice: the swap failed and the previous $PIPER_DIR/lib could not be moved back from $PIPER_DIR/lib.old (PIPER_INSTALL=restore-failed). $PIPER_DIR/lib may be missing. Stop here: inspect both directories and move the good one to $PIPER_DIR/lib by hand before rerunning this step; the entry install did not run." >&2
 elif [ "$PIPER_INSTALL" = install-failed ]; then
@@ -214,7 +223,8 @@ elif [ "$PIPER_INSTALL" != ok ]; then
   echo "reachy-voice: the Piper install did not complete ($PIPER_INSTALL). Stop here and rerun this step; the entry install did not run." >&2
 fi
 if [ "$PIPER_INSTALL" = ok ]; then
-  shasum -a 256 $INSTALL/* $PIPER_DIR/piper $PIPER_DIR/voice.onnx
+  shasum -a 256 $INSTALL/* $PIPER_DIR/piper $PIPER_DIR/voice.onnx \
+    $PIPER_DIR/lib/_sounddevice_data/portaudio-binaries/libportaudio.dylib
 fi
 [ "$PIPER_INSTALL" = ok ]
 ```
@@ -239,16 +249,18 @@ a `RECORD` that resolves outside `lib` or has no line for its own path. A hashle
 line is accepted only for the distribution's own `RECORD` and for a `.pyc` under
 `__pycache__` that pip recompiled at install (its bytes can differ from the
 wheel's copy, so the hashed line for that same path is not compared). A file `RECORD` does
-not list is not enumerated. `--piper-model-sha256`
+not list is not enumerated. The PortAudio library at the path `portaudio.sha256`
+names under `lib` must resolve inside `lib` and match that sha256; step 3 checks
+the same pin before the swap. `--piper-model-sha256`
 is the voice model's: the sidecar refuses to start when the model differs, and
 when `--work-dir` is not an absolute path.
 
 ## 4. State directories
 
-The sidecar's speech files go in the work directory: each is 0600, removed
-after playback, and any it left behind (named `tts-*`) is removed at startup —
-or the sidecar refuses to start. The sidecar enforces nothing about other
-files there; keep the directory to the sidecar user. The socket directory
+The work directory is Piper's working directory and HOME; the sidecar writes
+no speech file. Speech files an earlier version left there (named `tts-*`) are
+removed at startup, or the sidecar refuses to start. The sidecar enforces
+nothing about other files there; keep the directory to the sidecar user. The socket directory
 lets the `jarvis-voice` group reach the socket.
 
 ```sh
@@ -296,7 +308,11 @@ replace the operator's bootstrap across reboots, is the OQ1 host measurement
 
 Build the launcher on this host with the Command Line Tools (step 0), install it
 root-owned, and record its sha256. Keep the printed `cdhash` and `sha256` in the
-host's install log: the grant is pinned to the cdhash (step 7).
+host's install log: the grant is pinned to the cdhash (step 7). The build that
+drops the player from the launcher's fixed command changes its source, so its
+cdhash and sha256 differ from the earlier build's: a host updating to it
+rebuilds, records, renders the plist again below, and does step 7's reset and
+consent.
 
 ```sh
 LAUNCHER=/usr/local/libexec/bob/voice-launcher
@@ -368,6 +384,7 @@ executed or times out.
 | `LAUNCH_LAUNCHER_PATH` | no regular file at the pinned path, or a path that resolves elsewhere (a link) |
 | `LAUNCH_LAUNCHER_MODE` | a launcher not owned by root or not mode exactly 0755 (a 0644 file the sidecar account cannot execute, a group- or other-writable one) |
 | `LAUNCH_LAUNCHER_RECORD`, `LAUNCH_LAUNCHER_HASH` | a record that is not one sha256, or a launcher whose sha256 differs from it |
+| `LAUNCH_PLAYER_ARGUMENT` | a plist, or a loaded job, whose arguments pass `--player` or a `PLAYER=` profile parameter (an earlier release's job: render the plist again, boot the job out and bootstrap it) |
 | `LAUNCH_PLIST_DIFFERS` | a plist that differs from `launch.py`'s derivation after resolving the interpreter path |
 | `LAUNCH_NOT_LOADED`, `LAUNCH_LOADED_TWICE`, `LAUNCH_NOT_SIDECAR_GUI_DOMAIN` | the label loaded in zero domains, in two, or in one that is not `gui/<sidecar uid>` (`system`, `user/<uid>`, another account's GUI domain) |
 | `LAUNCH_LOADED_FROM_OTHER_PLIST`, `LAUNCH_DOMAIN_UNREADABLE` | a GUI job loaded from another plist; a domain whose `launchctl print` exits nonzero with any status but 112 or 113 (from any domain) or 125 (from a `gui/` domain only; `system` and `user/` domains never accept it) |
@@ -398,11 +415,17 @@ statement that no capture device is read in V1, and the sidecar then reports
 and bob refuses every `say`. V2 replaces this with the HID mute reader; a
 software-only mute does not qualify.
 
-The sidecar fails closed on its speech files: it refuses to start while a stale
-one cannot be removed. After a playback cleanup failure, dirty state refuses
-later speech until a clean restart. It attempts an immediate `ok: false` health
-update on a live connection; a broken socket makes it fail. Its log names a
-digest of each playback id, never the id itself.
+The sidecar plays speech from memory: it reads Piper's PCM into memory and plays
+it with sounddevice on the session's default output device; it writes no speech
+file and runs no player (the profile denies `/usr/bin/afplay`). It refuses to
+start when `voice.onnx.json` names no `audio.sample_rate` it can play, when
+sounddevice, its cffi binding (`_sounddevice`, `_cffi_backend`, and `cffi` or
+`_sounddevice_data` when loaded) or the PortAudio library it loaded resolves,
+by real path, outside `$PIPER_DIR/lib`, when that library's real path is not
+where its wheel bundles it (startup compares the path; install and the release
+check compare its bytes with `portaudio.sha256`), when no output stream opens at that rate, or while a speech
+file an earlier version left cannot be removed. Its log names a digest of each
+playback id, never the id itself.
 
 The log is content-free (including event names, playback-id digests, error classes — never the
 spoken text). Core dumps are disabled in the process.
@@ -534,8 +557,44 @@ persistent session is the host owner's call; no other architecture is adopted
 after the result. Until OQ1 is measured and reviewed, the job stays in the GUI
 domain with the operator's bootstrap above.
 
-Also measure, from the running job: that one `say` plays on the speakerphone
-(the session's default output device), not another output.
+**Playback, on the host.** CI's macOS job installs the pinned wheels and runs
+the real piper call on a small test voice and the sidecar's startup with the
+real sounddevice, unconfined, writing no audio. Only the host proves the
+installed voice, the speakerphone as the output device and the profile's audio
+output services with a real stream. First the piper
+call as the sidecar makes it (piper-tts 1.8.0's `PiperVoice.synthesize`, each
+chunk's `audio_int16_bytes`): it prints a nonzero, even byte count, and adds no
+entry to the work directory:
+
+```sh
+sudo ls -A $STATE/work > /tmp/voice-work-before
+printf 'Hello from the voice sidecar.' | sudo -u $SIDECAR_USER /usr/bin/env -i HOME=$STATE/work \
+  $PYTHON -I $PIPER_DIR/piper --model $PIPER_DIR/voice.onnx | wc -c
+sudo ls -A $STATE/work | diff /tmp/voice-work-before -   # prints nothing
+```
+
+Then one `say` from the running job, with bob's reachy capability stopped (the
+sidecar serves one connection at a time). Run this as bob's account; it prints
+the health line:
+
+```sh
+sudo -u $AGENT_USER $PYTHON -I -c '
+import json, socket, sys
+s = socket.socket(socket.AF_UNIX)
+s.connect(sys.argv[1])
+for command, args in (
+    ("configure", {"protocol": "reachy-voice/2", "profile": "voice", "wakeName": "jarvis", "generation": 1, "capture": False}),
+    ("say", {"text": "Hello from the voice sidecar.", "playbackId": "host-check"}),
+):
+    s.sendall((json.dumps({"command": command, "args": args}) + "\n").encode())
+s.shutdown(socket.SHUT_WR)
+print(s.recv(65536).decode().strip())
+' $STATE/run/voice.sock
+```
+
+It must be heard on the speakerphone (the session's default output device),
+not another output. While it plays, `sudo ls -A $STATE/work | diff
+/tmp/voice-work-before -` prints nothing (no new entry); afterwards `sudo grep -c say.spoken $STATE/log/sidecar.log` counts it.
 
 ## 8. The release-host check (manual prerequisite)
 
@@ -590,7 +649,11 @@ directory) and must EXIST, as must bob's admin-password path (a missing one
 fails the proof), and those plus whichever provider stores exist
 are each a regular file, 0600, owned by the agent, and refused to the sidecar user — this
 process only `stat`s them, and the sidecar user's attempt only opens; [P7] the
-installed files at the pinned install root match the checkout, the GUI-domain
+installed files at the pinned install root match the checkout, the installed
+Piper entry equals `piper-entry.py`, the installed wheels (piper-tts,
+sounddevice and their dependencies) are the pinned set with files matching
+their RECORD hashes, the PortAudio library sounddevice bundles matches
+`portaudio.sha256`, the GUI-domain
 plist matches `launch.py`'s derivation, led by the launcher at its pinned path
 with the sha256 its record holds, and no plist for the label sits in
 `/Library/LaunchDaemons` or `/Library/LaunchAgents` (where launchd loaded the

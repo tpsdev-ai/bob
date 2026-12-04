@@ -1,9 +1,9 @@
 // bob#356 V1 — the REAL reachy-voice sidecar (sidecar/reachy-voice/sidecar.py),
 // unconfined, on a supported Unix host with python3: the reachy-voice/2 handshake against
-// bob's real client and core, and local text-to-speech after which the work
-// directory contains only the stand-in player's observation record.
-// Piper and the OS player are stand-ins (test/fixtures/reachy-voice):
-// what is under test is the sidecar's artifact handling, not the voice.
+// bob's real client and core, and local text-to-speech played from memory,
+// after which the work directory is empty.
+// Piper and sounddevice are stand-ins (voice-output-fakes.ts): what is under
+// test is the sidecar, not the voice.
 // The same sidecar under the deny-default profile, and as its own user, is
 // isolation.test.ts.
 import { afterAll, describe, expect, it } from "bun:test";
@@ -32,12 +32,12 @@ import { UnixSocketReachyClient } from "../../../src/capabilities/reachy/client.
 import type { OrgEvent, PolicyState } from "../../../src/capabilities/reachy/policy.js";
 import { must } from "./handshake.js";
 import { probeVoiceHandshake } from "./handshake-proof.js";
+import { installVoiceFakes, knownPcm, outputEvents } from "./voice-output-fakes.js";
 
 const digest = (id: string) => createHash("sha256").update(id).digest("hex").slice(0, 16);
 
 const REPO = join(import.meta.dirname, "..", "..", "..");
 const SIDECAR = join(REPO, "sidecar", "reachy-voice", "sidecar.py");
-const FIXTURES = join(REPO, "test", "fixtures", "reachy-voice");
 const SIDECAR_SOURCE = readFileSync(SIDECAR, "utf8");
 const SIDECAR_VERSION = /^SIDECAR_VERSION = "([^"]+)"$/m.exec(SIDECAR_SOURCE)?.[1] ?? "";
 
@@ -64,24 +64,14 @@ function install() {
   scratch.push(base);
   const tts = join(base, "tts");
   mkdirSync(tts, { mode: 0o755 });
-  // Piper is a Python stand-in: the sidecar runs it under its own interpreter,
-  // so the installed file is 0644 and carries no shebang. The player is exec'd.
-  writeFileSync(join(tts, "piper"), readFileSync(join(FIXTURES, "fake-piper.py")));
-  chmodSync(join(tts, "piper"), 0o644);
-  writeFileSync(
-    join(tts, "player"),
-    `#!${py} -I\n${readFileSync(join(FIXTURES, "fake-player.py"), "utf8")}`,
-  );
-  chmodSync(join(tts, "player"), 0o755);
-  const model = randomBytes(64);
-  writeFileSync(join(tts, "model.onnx"), model);
+  const { sha } = installVoiceFakes(tts);
   return {
     py,
     base,
     tts,
     work: join(base, "work"),
     sock: join(base, "s.sock"),
-    sha: createHash("sha256").update(model).digest("hex"),
+    sha,
   };
 }
 
@@ -103,8 +93,6 @@ function start(
     join(inst.tts, "model.onnx"),
     "--piper-model-sha256",
     over.sha ?? inst.sha,
-    "--player",
-    join(inst.tts, "player"),
     ...extra,
   ];
   const proc = spawn(inst.py, argv, { stdio: ["ignore", "ignore", "pipe"] });
@@ -188,7 +176,6 @@ async function connectBob(inst: ReturnType<typeof install>, profile: "voice" | "
   return { pi, store, wired, client };
 }
 
-const AUDIO = /\.(wav|wave|ogg|flac|mp3|aiff?|caf|m4a|pcm|raw)$/i;
 function filesUnder(dir: string): string[] {
   const out: string[] = [];
   for (const e of readdirSync(dir, { withFileTypes: true })) {
@@ -290,7 +277,7 @@ describe("bob#356 V1 — the real voice sidecar", () => {
     }
   }, 30_000);
 
-  it("speaks through an EPHEMERAL 0600 artifact in a 0700 dir, removes it, and logs no spoken text", async () => {
+  it("speaks from memory: Piper's PCM reaches the output, the work directory stays empty, and no spoken text is logged", async () => {
     const inst = install();
     const sc = start(inst, ["--device-mute", "absent"]);
     await waitFor(() => sc.log().includes("listening"), "listening");
@@ -301,11 +288,17 @@ describe("bob#356 V1 — the real voice sidecar", () => {
       const out = await bob.pi.tools.get("reachy_say")?.execute("tc", { text: `hi ${SECRET}` });
       expect(out.content[0]?.text).toBe(`say: hi ${SECRET}`);
       await waitFor(() => sc.log().includes("say.spoken"), "the playback");
-      const files = filesUnder(inst.work);
-      expect(files.map((f) => f.slice(inst.work.length + 1))).toEqual(["player-obs.jsonl"]);
-      expect(files.some((f) => AUDIO.test(f))).toBe(false);
-      const obs = JSON.parse(readFileSync(must(files[0], "the record"), "utf8").trim());
-      expect(obs).toMatchObject({ mode: "0o600", dirMode: "0o700", riff: true, inWorkDir: true });
+      expect(filesUnder(inst.work)).toEqual([]);
+      const pcm = knownPcm(`hi ${SECRET}`);
+      expect(outputEvents(sc.log()).filter((e) => e.event === "write")).toEqual([
+        {
+          event: "write",
+          bytes: pcm.length,
+          sha256: createHash("sha256").update(pcm).digest("hex"),
+          started: true,
+          workEntries: [],
+        },
+      ]);
       expect(sc.log()).not.toContain(SECRET);
       // the playback id is logged only as a digest
       const say = bob.store.all.find((e) => e.kind === "reachy.say");
@@ -343,50 +336,6 @@ describe("bob#356 V1 — the real voice sidecar", () => {
       expect(sc.log()).toContain(`playback=${digest(SMUGGLED)}`);
     } finally {
       raw.close();
-    }
-  }, 30_000);
-
-  it("FAIL CLOSED: cleanup failure sends ok=false on this live connection and refuses later speech", async () => {
-    const inst = install();
-    const sc = start(inst, ["--device-mute", "absent"]);
-    await waitFor(() => sc.log().includes("listening"), "listening");
-    writeFileSync(join(inst.work, "sabotage-cleanup"), "");
-    const bob = await connectBob(inst);
-    try {
-      await waitFor(() => bob.wired.link().phase === "ready", "the handshake");
-      const out = await must(bob.pi.tools.get("reachy_say"), "reachy_say").execute("tc", {
-        text: "hello",
-      });
-      expect(out.content[0]?.text).toBe("say: hello");
-      await waitFor(() => sc.log().includes("say.cleanup_failed"), "the cleanup failure");
-      // This live connection delivers the update; bob refuses the link.
-      await waitFor(
-        () => bob.store.all.some((e) => e.kind === "reachy.link.refused"),
-        "bob's refusal",
-      );
-      expect(
-        must(
-          bob.store.all.find((e) => e.kind === "reachy.link.refused"),
-          "the alarm",
-        ).summary,
-      ).toContain("ok did not match");
-      expect(bob.wired.link().phase).toBe("disconnected");
-      // a direct client cannot make it speak again
-      const raw = new UnixSocketReachyClient({ socket: inst.sock });
-      await raw.connect();
-      await raw.send("configure", {
-        protocol: "reachy-voice/2",
-        profile: "voice",
-        wakeName: "jarvis",
-        generation: 9,
-        capture: false,
-      });
-      await raw.send("say", { text: "again", playbackId: "play_again" });
-      await waitFor(() => sc.log().includes("reason=dirty"), "the dirty refusal");
-      expect(sc.log().match(/say\.spoken/g)?.length).toBe(1);
-      raw.close();
-    } finally {
-      bob.client.close();
     }
   }, 30_000);
 
@@ -438,8 +387,7 @@ describe("bob#356 V1 — the real voice sidecar", () => {
       expect(sc.log()).not.toContain(`say.spoken playback=${digest("play_1")}`);
       expect(sc.log()).not.toContain(`say.spoken playback=${digest("play_2")}`);
       expect(sc.log()).not.toContain(`say.spoken playback=${digest("play_3")}`);
-      const obs = readFileSync(join(inst.work, "player-obs.jsonl"), "utf8").trim().split("\n");
-      expect(obs.length).toBe(1);
+      expect(outputEvents(sc.log()).filter((e) => e.event === "write").length).toBe(1);
     } finally {
       raw.close();
     }
@@ -545,11 +493,14 @@ describe("bob#356 V1 — the real voice sidecar", () => {
   }, 30_000);
 
   it("contains no audio-capture code path (V1 has no ears)", () => {
-    // A static guard beside the fs audits: the sidecar names no input-device API.
+    // A static guard beside the fs audits: the sidecar names no input-device
+    // API, and the one sounddevice stream it opens is an output stream.
+    expect(SIDECAR_SOURCE.match(/\w*Stream\(/g)).toEqual(["RawOutputStream(", "RawOutputStream("]);
     for (const api of [
-      "sounddevice",
       "pyaudio",
       "InputStream",
+      "playrec",
+      ".rec(",
       "AVAudioRecorder",
       "AVCaptureDevice",
       "arecord",

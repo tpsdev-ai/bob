@@ -25,6 +25,7 @@ import { dirname, isAbsolute, join, relative } from "node:path";
 import {
   ACL_UNCHECKED,
   pinnedPiperVersion,
+  pinnedPortAudio,
   piperInstallProblems,
   readDeploymentRecord,
   releaseTrustProblems,
@@ -37,6 +38,8 @@ const INSTALLED = ["sidecar.py", "reachy-voice.sb", "proof.py", "egress-probe.py
 // The pinned wheel set, as piper-requirements.txt names it.
 const PINNED: Array<[string, string]> = [
   ["piper-tts", "1.8.0"],
+  ["sounddevice", "0.5.6"],
+  ["cffi", "2.0.0"],
   ["coloredlogs", "15.0.1"],
   ["flatbuffers", "25.12.19"],
   ["humanfriendly", "10.0"],
@@ -46,8 +49,12 @@ const PINNED: Array<[string, string]> = [
   ["packaging", "26.3"],
   ["pathvalidate", "3.3.1"],
   ["protobuf", "6.33.6"],
+  ["pycparser", "2.23"],
   ["sympy", "1.14.0"],
 ];
+// The PortAudio library the fixture's sounddevice bundles, and its pin.
+const PORTAUDIO = "_sounddevice_data/portaudio-binaries/libportaudio.dylib";
+const PORTAUDIO_BYTES = "fixture portaudio\n";
 const scratch: string[] = [];
 afterAll(() => {
   for (const d of scratch) {
@@ -124,6 +131,12 @@ function fixture() {
   file(join(f, "source/piper-entry.py"));
   file(join(f, "state/agent-user"), 0o644, "bob\n");
   for (const [name, version] of PINNED) installDistribution(f, name, version);
+  file(join(f, "piper/lib", PORTAUDIO), 0o644, PORTAUDIO_BYTES);
+  file(
+    join(f, "source/portaudio.sha256"),
+    0o644,
+    `${createHash("sha256").update(PORTAUDIO_BYTES).digest("hex")}  ${PORTAUDIO}\n`,
+  );
   // mkdir's mode is masked by umask: set every directory explicitly
   for (const d of [
     "usr",
@@ -476,6 +489,7 @@ describe("bob#356 [P7] — the installed Piper entry and its pinned version", ()
   const args = (f: string) => ({
     piperDir: join(f, "piper"),
     entrySource: join(f, "source/piper-entry.py"),
+    portaudioRecord: join(f, "source/portaudio.sha256"),
     owners: [0, ME],
   });
 
@@ -483,6 +497,47 @@ describe("bob#356 [P7] — the installed Piper entry and its pinned version", ()
     const { f } = fixture();
     expect(piperInstallProblems(args(f))).toEqual([]);
     expect(pinnedPiperVersion()).toBe("1.8.0");
+  });
+
+  it("the shipped PortAudio pin names the library sounddevice 0.5.6's wheel bundles, by sha256", () => {
+    expect(pinnedPortAudio()).toEqual({
+      sha256: "f48bedb7f4f79c0ca050776afe943458555db7341e0dae00511d109ccde907c0",
+      path: PORTAUDIO,
+    });
+  });
+
+  it("a PortAudio library that differs from its pin is refused", () => {
+    const { f } = fixture();
+    writeFileSync(join(f, "piper/lib", PORTAUDIO), "another library\n");
+    expect(piperInstallProblems(args(f))).toEqual([
+      `${f}/piper/lib/${PORTAUDIO} does not match the sha256 in ${f}/source/portaudio.sha256`,
+    ]);
+  });
+
+  it("a missing PortAudio library, or one that resolves outside lib, is refused", () => {
+    const { f } = fixture();
+    const library = join(f, "piper/lib", PORTAUDIO);
+    rmSync(library);
+    expect(piperInstallProblems(args(f))).toEqual([`${library} cannot be read`]);
+    writeFileSync(join(f, "outside.dylib"), PORTAUDIO_BYTES);
+    symlinkSync(join(f, "outside.dylib"), library);
+    expect(piperInstallProblems(args(f))).toEqual([
+      `${library} resolves outside ${f}/piper/lib (${f}/outside.dylib)`,
+    ]);
+  });
+
+  it.each([
+    ["missing", null],
+    ["two spaces missing", `${"ab".repeat(32)} x.dylib\n`],
+    ["a path climbing out of lib", `${"ab".repeat(32)}  ../x.dylib\n`],
+    ["an absolute path", `${"ab".repeat(32)}  /x.dylib\n`],
+    ["two lines", `${"ab".repeat(32)}  x.dylib\n${"cd".repeat(32)}  y.dylib\n`],
+  ])("a PortAudio pin that is %s cannot be read, and is refused", (_, body) => {
+    const { f } = fixture();
+    const pin = join(f, "source/portaudio.sha256");
+    rmSync(pin);
+    if (body !== null) writeFileSync(pin, body);
+    expect(piperInstallProblems(args(f))).toEqual([`the PortAudio pin cannot be read from ${pin}`]);
   });
 
   it("an entry that differs from the reviewed script is refused", () => {
