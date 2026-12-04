@@ -21,7 +21,7 @@ Files in this directory:
 | `sidecar.py` | The sidecar (Python 3.9+, standard library only). Reports version `0.2.0`. |
 | `reachy-voice.sb` | The deny-default seatbelt profile it runs under. |
 | `launch.py` | Fixed derivation of the GUI-domain job and its check (`--check`, run as root; step 5). |
-| `voice-launcher.c` | The intended microphone grant holder: leads the job and spawns only the profile-chain shape (step 5). |
+| `voice-launcher.c` | The intended microphone grant holder: leads the job and spawns only the profile-chain shape (step 5); with `--grant-probe` alone it spawns nothing and makes one microphone request (step 7). |
 | `voice-launcher-Info.plist` | Embedded in the launcher (`__TEXT,__info_plist`): its identifier and `NSMicrophoneUsageDescription`. |
 | `voice-launcher.entitlements` | The launcher's one entitlement, audio input (the hardened runtime withholds it otherwise). |
 | `build-voice-launcher.sh` | Builds, ad-hoc signs and verifies the launcher; prints its identifier, cdhash and sha256. |
@@ -274,8 +274,9 @@ The launch job is configured for `$SIDECAR_USER`'s **GUI domain**
 bootstrapped into that account's GUI session; it is never a LaunchDaemon and has no system-domain
 fallback: the microphone grant (step 7) is made in a GUI session. The job is
 led by `voice-launcher`, a small signed Mach-O that is the intended grant
-holder and spawns the profile chain as its child. The launcher accepts only
-the shape of the command `launch.py` derives: every token is fixed except the
+holder and spawns the profile chain as its child. Apart from `--grant-probe`
+alone (step 7), the launcher accepts only the shape of the command `launch.py`
+derives: every token is fixed except the
 Command Line Tools Python version and the model sha256, which it checks for
 form only (any version of one to three digits, a dot and one to three digits;
 any 64 lowercase hex digits) and
@@ -441,8 +442,7 @@ shell, `sandbox-exec` or an interpreter. The intended grant holder is
 `__TEXT,__info_plist`, the hardened runtime and the audio-input entitlement. It
 spawns the sidecar as its child and stays alive so that macOS can hold it
 responsible for the sidecar's request and name it in the request. **That
-attribution is unverified:** the grant probe (the next slice-1a change)
-measures it on the host, and nothing here relies on it until then.
+attribution is unverified**, and nothing here relies on it.
 
 **Ad-hoc signing.** The launcher is signed ad hoc (`codesign -s - -o runtime`);
 a Developer ID signature would change the signing step, and with it the
@@ -451,7 +451,9 @@ is pinned to the code hash** (the `cdhash` the build prints), so a rebuild that
 changes it needs a new record (`--check` refuses `LAUNCH_LAUNCHER_HASH` until
 the record matches), a per-user TCC reset in the sidecar account and fresh
 consent at that account's screen. As operator policy, do all three after every
-rebuild, whether or not the hash changed.
+rebuild, whether or not the hash changed. The build that adds `--grant-probe`
+(below) changes the launcher's source, so its cdhash and sha256 differ from
+the earlier build's.
 
 **One grant, in the sidecar account.** Before the first request, and after
 every rebuild, reset that account's Microphone decisions (this clears every
@@ -475,17 +477,62 @@ appears and that it names the launcher (not `sandbox-exec` or Python) before
 anyone clicks **Allow**; if it names anything else, deny it and stop. A missed or denied dialog is
 fixed there in **System Settings > Privacy & Security > Microphone** (switch
 `voice-launcher` on); that list has no "+" button, and an MDM profile cannot
-grant Microphone. In this release the sidecar opens no input (capture is off),
-so no request fires and no dialog appears: the grant is made at the first
-capture request.
+grant Microphone. In this release the sidecar opens no input (capture is off):
+the one request is the grant probe's.
+
+**The grant probe.** `voice-launcher --grant-probe` makes one microphone
+request from the installed launcher itself. Run it as `$SIDECAR_USER`, at a
+terminal in that account's console session, after installing the build (step 5)
+and the reset above:
+
+```sh
+/usr/local/libexec/bob/voice-launcher --grant-probe
+```
+
+The probe reads `XPC_SERVICE_NAME` set to anything other than `0` (the value
+macOS gives a process not started as a service, which interactive shells carry)
+as a launchd context. Run it as it is: never unset or change the variable to
+get past the check. Before
+any audio call it refuses, with a fixed code on stderr and the exit status shown:
+root (`VOICE_LAUNCHER_ROOT_REFUSED`, 64); a uid that is not `$SIDECAR_USER`'s,
+or no such account (`VOICE_LAUNCHER_PROBE_NOT_SIDECAR`, 65); `XPC_SERVICE_NAME`
+set to anything other than `0`, or parent pid 1 (`VOICE_LAUNCHER_PROBE_LAUNCHD`, 66); stdin or stdout not
+a terminal (`VOICE_LAUNCHER_PROBE_NO_TTY`, 67); `/dev/console` not owned by
+`$SIDECAR_USER` (`VOICE_LAUNCHER_PROBE_CONSOLE`, 68); no signing identifier or
+cdhash (`VOICE_LAUNCHER_PROBE_NO_IDENTITY`, 69). It then opens the default
+input for 1 s (`VOICE_LAUNCHER_PROBE_CAPTURE_FAILED`, 70, when it cannot; a
+watchdog ends it with exit status 72 and no message if the capture has
+not returned 2 s after it began) and prints:
+
+```
+nonzero_frames=1
+identifier=dev.tps.reachy-voice.launcher
+cdhash=<the cdhash it ran as>
+```
+
+`nonzero_frames=1`: a frame with a nonzero sample arrived; `0`: none did (for
+example, no grant honoured, or a silent or muted input). `identifier` and
+`cdhash` are the code identity the probe ran as; compare the cdhash with the
+build's (step 5).
+The probe does not print which identity TCC attributed the request to: read
+that from the dialog and from **System Settings > Privacy & Security >
+Microphone** in that account, and record it with the probe's output.
 
 **Still to measure on the host (OQ1 and attribution):** whether a LaunchDaemon
 instance of the same signed launcher, running as the sidecar account without a
 GUI session, is honoured by a grant made in that account's GUI session; and that
 the request made through the `sandbox-exec` child is attributed to the launcher.
-Both need a microphone request made under this launcher, which spawns only the
-sidecar, so they wait for the first capture request. Until OQ1 is measured and
-reviewed, the job stays in the GUI domain with the operator's bootstrap above.
+The grant probe refuses when `XPC_SERVICE_NAME` is set to anything other than
+`0` or its parent is pid 1, and makes its request from the launcher itself, so
+it is not the LaunchDaemon test (a separate host acceptance step) and measures
+neither. Those two signals are depth, not a boundary: a descendant of a launchd
+job that clears the variable and supplies a pseudo-terminal is not detected.
+The sidecar's Seatbelt exec deny is what keeps the sidecar from running it. **Decision rule, fixed before the
+measurement:** if a system-domain instance is not honoured by the GUI-session
+grant, the job stays in the GUI domain and whether the sidecar account keeps a
+persistent session is the host owner's call; no other architecture is adopted
+after the result. Until OQ1 is measured and reviewed, the job stays in the GUI
+domain with the operator's bootstrap above.
 
 Also measure, from the running job: that one `say` plays on the speakerphone
 (the session's default output device), not another output.
@@ -496,7 +543,8 @@ Scratch cleanup runs as bob (`rmSync(base, { recursive: true, force: true })`),
 without sudo. P4 grants bob inherited cleanup ACLs on its scratch directory;
 bob's OS permissions still apply outside scratch.
 
-No CI workflow runs this (CI is Linux; the seatbelt proofs are macOS-only). Run
+No CI workflow runs this (the hosted macOS job runs the launcher's tests, not
+this check, which needs bob's account session on this host). Run
 it on this host, from the reviewed checkout, before the sidecar ships, in bob's
 account session ($AGENT_USER logged in, with its own HOME; never as root and
 never from the admin shell). **Stop bob's reachy capability first**: [P9] speaks

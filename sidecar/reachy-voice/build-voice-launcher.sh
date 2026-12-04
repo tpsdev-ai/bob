@@ -111,6 +111,7 @@ named=$(/usr/bin/plutil -extract CFBundleIdentifier raw -o - "$INFO" 2>/dev/null
 BINARY=$WORK/voice-launcher
 /usr/bin/xcrun clang -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror \
 	-o "$BINARY" "$SOURCE" \
+	-framework CoreFoundation -framework Security -framework AudioToolbox \
 	-Wl,-sectcreate,__TEXT,__info_plist,"$INFO"
 /usr/bin/codesign --sign - --options runtime --identifier "$IDENTIFIER" \
 	--entitlements "$ENTITLEMENTS" --force "$BINARY" 2>/dev/null ||

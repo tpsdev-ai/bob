@@ -14,20 +14,25 @@
 //                         NO_GUI_SESSION: a skipped proof is not a pass. No job
 //                         ever runs (no RunAtLoad, no KeepAlive) and each is
 //                         booted out afterwards.
+//   BOB_GRANT_PROBE_PROOFS=1  runs the built launcher with --grant-probe as
+//                         this account (not the sidecar account, no terminal)
+//                         and asserts the refusal.
 //
-// Neither ever runs the microphone. Both are skipped, by name, when their
-// variable is unset; the CI job sets both. They bootstrap and run sudo, so
-// they belong to the CI runner, not to a developer's or a production host.
+// None ever runs the microphone. Each is skipped, by name, when its variable
+// is unset; the CI job sets all three. They bootstrap, run sudo or run the
+// release binary's probe, so they belong to the CI runner, not to a
+// developer's or a production host.
 
 import { afterAll, describe, expect, it } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 
 const DARWIN = process.platform === "darwin";
 const ROOT_PROOFS = DARWIN && process.env.BOB_ROOT_PROOFS === "1";
 const LAUNCHD_PROOFS = DARWIN && process.env.BOB_LAUNCHD_PROOFS === "1";
+const GRANT_PROBE_PROOFS = DARWIN && process.env.BOB_GRANT_PROBE_PROOFS === "1";
 const DIR = realpathSync(join(import.meta.dirname, "../../../sidecar/reachy-voice"));
 const BUILD = join(DIR, "build-voice-launcher.sh");
 const LAUNCH = join(DIR, "launch.py");
@@ -74,12 +79,33 @@ describe.skipIf(!ROOT_PROOFS)(
       "refuses to run as root, with the fixed code and exit 64, for the fixed command and for any other",
       () => {
         const path = built();
-        for (const argv of [derivedChain(), ["--help"]]) {
+        for (const argv of [derivedChain(), ["--help"], ["--grant-probe"]]) {
           const result = spawnSync("/usr/bin/sudo", ["-n", path, ...argv], { encoding: "utf8" });
           expect(result.status, result.stderr).toBe(64);
           expect(result.stderr).toBe("voice-launcher: VOICE_LAUNCHER_ROOT_REFUSED\n");
           expect(result.stdout).toBe("");
         }
+      },
+      HOST_PROOF_TIMEOUT,
+    );
+  },
+);
+
+describe.skipIf(!GRANT_PROBE_PROOFS)(
+  "bob#356 V2b 1a — the built launcher's grant probe as this account (BOB_GRANT_PROBE_PROOFS)",
+  () => {
+    it(
+      "refuses --grant-probe for an account that is not the sidecar account, with no terminal (65)",
+      () => {
+        expect(userInfo().username).not.toBe("jarvis-sidecar");
+        const result = spawnSync(built(), ["--grant-probe"], {
+          encoding: "utf8",
+          stdio: ["pipe", "pipe", "pipe"],
+          timeout: 15_000,
+        });
+        expect(result.status, result.stderr).toBe(65);
+        expect(result.stderr).toBe("voice-launcher: VOICE_LAUNCHER_PROBE_NOT_SIDECAR\n");
+        expect(result.stdout).toBe("");
       },
       HOST_PROOF_TIMEOUT,
     );

@@ -109,7 +109,8 @@ jobs:
   # bob#356 V2b 1a: the voice-launcher on a hosted macOS runner (every other
   # job here is Linux, where the launcher cannot be built). It builds the
   # launcher with the repo's script and reads the signed binary back, runs it
-  # under real root (refused, exit 64), and bootstraps temporary jobs led by
+  # under real root (refused, exit 64), runs its --grant-probe as the runner
+  # account (refused, exit 65), and bootstraps temporary jobs led by
   # it into the runner account's GUI domain to run launch.py's domain and
   # live-job checks on real launchctl output; with no GUI session that step
   # FAILS (NO_GUI_SESSION) rather than skipping. It never requests the
@@ -154,11 +155,13 @@ jobs:
         env:
           BOB_ROOT_PROOFS: "1"
           BOB_LAUNCHD_PROOFS: "1"
+          BOB_GRANT_PROBE_PROOFS: "1"
         run: |
           set -eu
           report="$RUNNER_TEMP/launcher-proofs.xml"
           bun test test/capabilities/reachy/voice-launcher.test.ts \
             test/capabilities/reachy/voice-launcher-host.test.ts \
+            test/capabilities/reachy/voice-launcher-grant-probe.test.ts \
             test/capabilities/reachy/launch-job.test.ts \
             --reporter=junit --reporter-outfile="$report"
           scripts/junit-no-skips.sh "$report"
