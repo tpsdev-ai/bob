@@ -612,7 +612,7 @@ describe.skipIf(!DARWIN)(
         `^nonzero_frames=${bit}\\nidentifier=${HARNESS_IDENTIFIER.replaceAll(".", "\\.")}\\ncdhash=[0-9a-f]{40}\\n$`,
       );
 
-    it("prints nonzero_frames=1 when a delivered buffer holds a nonzero sample, and nothing else anywhere", () => {
+    it("prints nonzero_frames=1 when a delivered buffer holds a nonzero sample, and no sample bytes on stdout, stderr or in its working directory", () => {
       const run = capture("nonzero");
       expect(run.stdout).toMatch(fields(1));
       expect(run.stderr).toBe("");
