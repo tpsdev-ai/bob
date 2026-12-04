@@ -991,7 +991,7 @@ describe("bob#478 stage 2 — bob google setup (CLI glue) and receipts", () => {
 });
 
 describe("bob#478 stage 2 — the canary", () => {
-  it("(H) a full fake setup, a read through the production transport and a revoke leave no client secret, code, verifier, access or refresh token in any file, spawn argv, environment value, output, error or receipt", async () => {
+  it("(H) a full fake setup, a read through the production transport and a revoke leave no plaintext client secret, code, verifier, access or refresh token in any scanned file (every file except the OAuth client file, which holds the client secret by design), spawn argv, environment value, output, error or receipt", async () => {
     const C = {
       clientSecret: "canary-client-secret-q7",
       code: "canary-code-w3",

@@ -46,7 +46,10 @@ export function newState(random: RandomBytes = randomBytes): string {
   return random(32).toString("base64url");
 }
 
-/** True only when `got` equals `expected`, compared in constant time. */
+/**
+ * True only when `got` equals `expected`. Values of equal length are compared
+ * with timingSafeEqual; a length mismatch refuses.
+ */
 export function stateMatches(got: string | undefined, expected: string): boolean {
   if (typeof got !== "string") return false;
   const a = Buffer.from(got, "utf8");

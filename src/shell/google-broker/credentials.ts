@@ -1,8 +1,8 @@
 // bob#478 stage 2: access tokens, held only in this process's memory per
-// (agent, service). Every request for a token re-reads the policy; a cached
-// token is served only while the status is active and the revision is the one
-// it was issued under, and anything else clears the agent's cached tokens and
-// refuses. A refresh reads the refresh token from the keychain and posts it to
+// (agent, service). Every request for a token re-reads the policy. A missing,
+// unreadable or non-active policy clears all of the agent's cached tokens and
+// refuses; an active policy at a new revision, or an expired token, drops that
+// service's cached token and refreshes it. A refresh reads the refresh token from the keychain and posts it to
 // the fixed token endpoint; the policy is read again after that await. Google's
 // invalid_grant is GOOGLE_REAUTH_REQUIRED: nothing here starts a consent,
 // opens a listener or prints an authorization URL.

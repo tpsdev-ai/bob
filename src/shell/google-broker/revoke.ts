@@ -1,14 +1,15 @@
-// bob#478 stage 2: `bob google revoke`. In order, each step durable before the
-// next: (1) write the policy with status `revoking` at revision+1, under the
-// policy lock (a running broker re-reads the policy on every check, so this
+// bob#478 stage 2: `bob google revoke`. In order, with the policy disable
+// durable before any remote work: (1) when a readable policy exists, write it
+// with status `revoking` at revision+1, under the policy lock (a running broker re-reads the policy on every check, so this
 // refuses its next one, and every cursor binds the old revision); (2) bump the
 // journal epoch through the journal's writer lock, or, when a running process
-// holds that lock, report it and go on; (3) clear this process's cached access
+// holds that lock, report it and go on (the bump stays pending); (3) clear this process's cached access
 // tokens; (4) print "use disabled". Then for each of gmail and calendar: (5)
 // revoke the refresh token at Google's revoke endpoint, and (6) delete its
 // keychain entry only once Google revoked it, so a pending service keeps the
 // entry a rerun needs. (7) The policy becomes `revoked` only when the epoch and
-// both services are done. A rerun completes whatever remains. Revoke needs no
+// both services are done. A rerun, once the
+// cause of a failure is resolved, completes whatever remains. Revoke needs no
 // Flair and no readable policy to revoke credentials.
 
 import { join } from "node:path";

@@ -13,8 +13,9 @@
 // Setup: gmail consent, getProfile, users.labels.list, calendar consent, one
 // calendarList.get per grant calendar, then both keychain entries, then the
 // policy LAST (under the policy lock, only over the policy state setup started
-// from). Any failure after a token was minted revokes each minted token,
-// deletes any entry written and writes no policy.
+// from). Any failure after a token was minted attempts to revoke each minted
+// token and delete any entry written, reports each step that fails, and leaves
+// no active policy.
 
 import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
