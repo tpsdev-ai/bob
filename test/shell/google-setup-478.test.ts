@@ -316,9 +316,10 @@ function parsedOrNull(body: string | undefined): Record<string, unknown> | null 
 }
 
 /**
- * The seam fake's Flair reply. Flair's Memory.metadata is a String that Flair
- * stores verbatim and never parses, so a Memory PUT whose metadata is present
- * and not a string gets a fixed 400; any string, JSON or not, is accepted.
+ * The seam fake's Flair reply. It models metadata typing for this PR's
+ * untagged receipt PUTs, where Flair's Memory.metadata is a String field: a
+ * Memory PUT whose metadata is present and not a string gets a fixed 400; a
+ * non-JSON string is accepted.
  */
 async function flairMemoryFakeReply(
   url: string,
@@ -1618,7 +1619,7 @@ describe("bob#478 stage 2 — bob google setup (CLI glue) and receipts", () => {
     expect(store.identity).toBe("operator-a");
   });
 
-  it("(R11 1) the seam fake follows Flair's metadata contract: an ordinary non-JSON string and no metadata are accepted; object metadata, which the store sent before round 10, gets the 400", async () => {
+  it("(R11 1) the seam fake models metadata typing for untagged receipt PUTs: an ordinary non-JSON string and no metadata are accepted; object metadata, which the store sent before round 10, gets the 400", async () => {
     const { privateKey } = generateKeyPairSync("ed25519");
     const keyFile = join(hostRoot, "operator-a.key");
     writeFileSync(keyFile, privateKey.export({ type: "pkcs8", format: "pem" }), { mode: 0o600 });
