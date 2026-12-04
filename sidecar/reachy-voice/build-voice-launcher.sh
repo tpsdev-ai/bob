@@ -52,8 +52,9 @@
 # BUILD_TEAM_*, BUILD_NOT_DEVELOPER_ID, BUILD_CERTIFICATE_NOT_CURRENT and
 # BUILD_REQUIREMENT_MISMATCH codes below.
 # An ad-hoc grant is pinned to the code hash: a rebuild that changes it needs a
-# TCC reset and fresh consent (RUNBOOK step 7). A Developer ID grant follows
-# the designated requirement instead.
+# TCC reset and fresh consent (RUNBOOK step 7). A Developer ID build is signed
+# with a designated requirement naming one certificate; whether TCC keys the
+# grant to it across rebuilds is a host measurement (RUNBOOK step 7).
 set -eu
 umask 022
 # Byte ranges in the patterns below, whatever the caller's locale.

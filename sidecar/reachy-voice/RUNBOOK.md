@@ -552,15 +552,19 @@ rebuild, whether or not the hash changed. The build that adds `--grant-probe`
 (below) changes the launcher's source, so its cdhash and sha256 differ from
 the earlier build's.
 
-**Developer ID signing (step 5).** A Developer ID grant follows the designated
-requirement: the identifier, the Team ID and the one leaf certificate. Another
-Developer ID certificate under the same team does not satisfy it. A rebuild
-signed with the same certificate still needs a new record (its sha256
-changes), but no reset. Reset and re-consent once at the switch from ad hoc to
+**Developer ID signing (step 5).** The launcher is signed with a designated
+requirement naming the identifier, the Team ID and the one leaf certificate;
+another Developer ID certificate under the same team does not satisfy it.
+That TCC keys the grant to this requirement, so that it survives a rebuild
+signed with the same certificate, is a host measurement not yet observed.
+After such a rebuild, record the new build's sha256 and update the record when
+it differs; until the measurement is made, a probe that reads 0 after a
+rebuild means reset and re-consent. Reset and re-consent once at the switch from ad hoc to
 Developer ID, and again whenever the Team ID, the identifier, the leaf
 certificate (a renewal included) or the requirement changes. A green probe
-(below) then means an active grant for the probed cdhash under the pinned
-requirement. The signature carries no timestamp, so it stops validating when
+(below) shows that the probed binary captured nonzero audio; which identity
+TCC granted is read from the dialog and from System Settings, a host
+measurement. The signature carries no timestamp, so it stops validating when
 the certificate expires: calendar the certificate's NotAfter (the record's
 `notafter`), and before it re-sign, update the record and re-consent.
 Notarizing or shipping the launcher would make a secure timestamp mandatory.
