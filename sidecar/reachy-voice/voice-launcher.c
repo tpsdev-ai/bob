@@ -270,8 +270,9 @@ static int run_child(const char *path, char *const *args) {
  * Before any audio call it refuses, in this order, each with a fixed code on
  * stderr and a fixed exit status: root (refusal, above); a uid or euid that is
  * not SIDECAR_USER's, or no such account; a launchd context (XPC_SERVICE_NAME
- * set to anything other than "0", or parent pid 1); stdin or stdout not a terminal; CONSOLE_PATH not owned
- * by SIDECAR_USER, or a failed stat(2) of it; no signing identifier or cdhash.
+ * set to anything other than "0", or parent pid 1); stdin or stdout not a
+ * terminal; CONSOLE_PATH not owned by SIDECAR_USER, or a failed stat(2) of it;
+ * no signing identifier or cdhash.
  * A watchdog armed before the capture ends the process with its own code if
  * the capture has not returned WATCHDOG_SECONDS later. These checks run inside
  * the process they guard: they are depth, not the boundary. */
