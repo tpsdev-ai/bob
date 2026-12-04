@@ -119,9 +119,10 @@ export async function sendToGoogle(
     });
     return { status: response.status, body: response.body };
   } catch (err) {
-    // fetch with redirect "error" REJECTS on a 3xx (it never resolves with
-    // one): bun names it UnexpectedRedirect, node "unexpected redirect" in the
-    // cause. The same test as the model transport's (src/shell/session.ts).
+    // fetch with redirect "error" REJECTS on a redirect status (301, 302, 303,
+    // 307 or 308); another 3xx, such as 304, resolves and reaches the callers'
+    // status checks. bun names the rejection UnexpectedRedirect, node
+    // "unexpected redirect" in the cause. The same test as the model transport's (src/shell/session.ts).
     if (/redirect/i.test(errorText(err))) throw new GoogleAuthError("GOOGLE_REDIRECT_REFUSED");
     throw new GoogleAuthError("GOOGLE_REQUEST_FAILED");
   }
