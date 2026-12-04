@@ -6,7 +6,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { chmodSync, mkdtempSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
-import type { AddressInfo } from "node:net";
+import { type AddressInfo, createServer as createNetServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { inspect } from "node:util";
@@ -36,6 +36,7 @@ import { writeGooglePolicy } from "../../src/shell/google-broker/policy.js";
 import { revokeGoogleGrant } from "../../src/shell/google-broker/revoke.js";
 import {
   bearerTransport,
+  GOOGLE_REQUEST_TIMEOUT_MS,
   type GoogleEgress,
   globalGoogleFetch,
   sendToGoogle,
@@ -501,4 +502,43 @@ describe("bob#478 stage 2 round 2 — a 3xx through the real fetch", () => {
       await google.close();
     }
   });
+});
+
+describe("bob#478 stage 2 round 3 — the Google request deadline", () => {
+  it("(3) the production deadline is 30 s", () => {
+    expect(GOOGLE_REQUEST_TIMEOUT_MS).toBe(30_000);
+  });
+
+  it("(3) a 127.0.0.1 server that accepts and never answers, through the real fetch, with a short injected deadline: GOOGLE_REQUEST_FAILED within a few deadlines", async () => {
+    const sockets = new Set<Socket>();
+    const server = createNetServer((socket) => {
+      sockets.add(socket);
+      socket.on("error", () => {});
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+    const { port } = server.address() as AddressInfo;
+    const egress: GoogleEgress = {
+      env: () => ({}),
+      timeoutMs: 300,
+      fetch: (url, init) =>
+        globalGoogleFetch(`http://127.0.0.1:${port}${new URL(url).pathname}`, init),
+    };
+    try {
+      const started = Date.now();
+      await expect(
+        sendToGoogle(egress, {
+          method: "POST",
+          url: TOKEN_URL,
+          form: new URLSearchParams({ grant_type: "refresh_token" }),
+        }),
+      ).rejects.toThrow("GOOGLE_REQUEST_FAILED");
+      const elapsed = Date.now() - started;
+      expect(elapsed).toBeGreaterThanOrEqual(250);
+      expect(elapsed).toBeLessThan(3_000);
+      expect(sockets.size).toBe(1);
+    } finally {
+      for (const socket of sockets) socket.destroy();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  }, 10_000);
 });

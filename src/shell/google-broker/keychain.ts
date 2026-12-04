@@ -118,12 +118,16 @@ export interface SecurityResult {
 /** One security call: its argv (after the executable) and an optional stdin. */
 export type SecurityRun = (args: readonly string[], stdin?: string) => Promise<SecurityResult>;
 
-/** Run /usr/bin/security with a timeout. Stdout is returned to the caller only; stderr is dropped. */
-export function runSecurity(timeoutMs = SECURITY_TIMEOUT_MS): SecurityRun {
+/**
+ * Run /usr/bin/security with a timeout. Stdout is returned to the caller only;
+ * stderr is dropped. The executable is a seam for tests (a stand-in that never
+ * exits); production always runs SECURITY.
+ */
+export function runSecurity(timeoutMs = SECURITY_TIMEOUT_MS, executable = SECURITY): SecurityRun {
   return (args, stdin) =>
     new Promise((resolve) => {
       const child = execFile(
-        SECURITY,
+        executable,
         [...args],
         { timeout: timeoutMs, killSignal: "SIGKILL", maxBuffer: 64 * 1024, encoding: "utf8" },
         (err, stdout) => {

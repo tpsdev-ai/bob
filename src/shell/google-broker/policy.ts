@@ -558,7 +558,8 @@ function lifecycleHeldMessage(lock: string, isRunning: (pid: number) => boolean)
     return `bob: another bob google command holds ${lock} and its holder pid is unreadable; if no bob google command for this agent is running, remove ${lock} and rerun`;
   }
   if (isRunning(pid)) {
-    return `bob: another bob google command (pid ${pid}, running) holds ${lock}; rerun once it finishes`;
+    // A running pid may be an unrelated process that reused it: not named the holder.
+    return `bob: ${lock} names pid ${pid}, which is running; if it is a bob google command for this agent, rerun once it finishes, otherwise remove ${lock} and rerun`;
   }
   return `bob: ${lock} names pid ${pid}, but no process ${pid} is running: remove ${lock} and rerun`;
 }

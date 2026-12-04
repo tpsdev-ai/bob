@@ -6,7 +6,7 @@
 
 import { describe, expect, it } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { existsSync, lstatSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { inspect } from "node:util";
@@ -19,6 +19,7 @@ import {
   openLoginKeychain,
   runSecurity,
   SECURITY,
+  SECURITY_TIMEOUT_MS,
   Secret,
   SecurityKeychain,
   type SecurityResult,
@@ -262,4 +263,39 @@ describe(`bob#478 stage 2 — the real keychain round trip (${SKIP_REASON})`, ()
     },
     60_000,
   );
+});
+
+describe("bob#478 stage 2 round 3 — the security-call deadline", () => {
+  it("(3) the production deadline is 15 s", () => {
+    expect(SECURITY_TIMEOUT_MS).toBe(15_000);
+  });
+
+  it("(3) a stand-in for security that never exits, with a short injected deadline, is killed and the read is GOOGLE_KEYCHAIN_UNAVAILABLE", async () => {
+    // A test-only executable given as the security path; the real
+    // /usr/bin/security is never run here.
+    const dir = mkdtempSync(join(tmpdir(), "bob-478-stall-"));
+    try {
+      const exe = join(dir, "stalled-security");
+      const pidFile = join(dir, "pid");
+      writeFileSync(exe, `#!/bin/sh\necho $$ > "${pidFile}"\nexec sleep 30\n`, { mode: 0o755 });
+      const file = join(dir, "placeholder.keychain-db");
+      writeFileSync(file, "", { mode: 0o600 });
+      const kc = new SecurityKeychain({ keychainPath: file, run: runSecurity(300, exe) });
+      const started = Date.now();
+      const err = await kc.read(AGENT, "gmail").then(
+        () => undefined,
+        (e: unknown) => e,
+      );
+      const elapsed = Date.now() - started;
+      expect(err).toBeInstanceOf(GoogleKeychainError);
+      expect((err as GoogleKeychainError).code).toBe(GOOGLE_KEYCHAIN_UNAVAILABLE);
+      expect(elapsed).toBeGreaterThanOrEqual(250);
+      expect(elapsed).toBeLessThan(3_000);
+      const pid = Number(readFileSync(pidFile, "utf8").trim());
+      expect(pid).toBeGreaterThan(0);
+      expect(() => process.kill(pid, 0)).toThrow();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 10_000);
 });

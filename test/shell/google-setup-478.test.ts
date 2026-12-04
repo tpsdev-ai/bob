@@ -822,6 +822,96 @@ describe("bob#478 stage 2 round 2 — the commit and its rollback", () => {
   });
 });
 
+describe("bob#478 stage 2 round 3 — setup's commit check and its rollback when it cannot disable", () => {
+  it("(2) an edit at the same status and revision before the commit: setup refuses, stores nothing and revokes what it minted", async () => {
+    writeGooglePolicy(hostRoot, basePolicy({ status: "revoked", revision: 3 }));
+    const edited = basePolicy({
+      status: "revoked",
+      revision: 3,
+      expiresAt: "2098-06-01T00:00:00Z",
+    });
+    const g = gate();
+    const k = memoryKeychain();
+    const google = setupGoogle({ calendar: parkOn(SHARED_CALENDAR, g) });
+    const running = drive({ keychain: k, google });
+    try {
+      await until(() => g.parked);
+      writeGooglePolicy(hostRoot, edited);
+    } finally {
+      g.release();
+    }
+    const r = await running;
+    expect(r.code).toBe(1);
+    expect(r.text).toContain("the policy changed while setup ran");
+    expect(k.entries.size).toBe(0);
+    expect(readGooglePolicy(hostRoot, AGENT)).toEqual(edited);
+    expect(revokedTokens(r.google.seen)).toEqual(["1//gmail-refresh", "1//calendar-refresh"]);
+  });
+
+  /** A keychain whose deletes are counted. */
+  function countingKeychain() {
+    const k = memoryKeychain();
+    const state = { deletes: 0 };
+    return {
+      ...k,
+      state,
+      store: {
+        ...k.store,
+        delete: async (agent: string, service: "gmail" | "calendar") => {
+          state.deletes += 1;
+          return k.store.delete(agent, service);
+        },
+      },
+    };
+  }
+
+  it("(6) a committed policy made unreadable before the throw: no keychain delete, no token revoke, run bob google revoke", async () => {
+    const k = countingKeychain();
+    const r = await drive({
+      keychain: k,
+      writePolicy: (root, policy) => {
+        writeGooglePolicy(root, policy);
+        writeFileSync(googlePolicyPath(root, AGENT), "{ not json", { mode: 0o600 });
+        throw new Error("directory fsync failed");
+      },
+    });
+    expect(r.code).toBe(1);
+    expect(r.text).toContain(
+      "the policy is unreadable, so setup cannot tell whether it wrote it; nothing was revoked or deleted: run bob google revoke",
+    );
+    expect(r.text).toMatch(/policy on disk: unreadable \(/);
+    expect(k.state.deletes).toBe(0);
+    expect(k.entries.size).toBe(2);
+    expect(revokedTokens(r.google.seen)).toEqual([]);
+  });
+
+  it("(6) a policy lock held during the rollback: no keychain delete, no token revoke, run bob google revoke", async () => {
+    const k = countingKeychain();
+    const lock = join(googlePolicyDir(hostRoot, AGENT), "policy.lock");
+    const r = await drive({
+      keychain: k,
+      writePolicy: (root, policy) => {
+        writeGooglePolicy(root, policy);
+        throw new Error("directory fsync failed");
+      },
+      outThrows: (line) => {
+        // Another holder takes the policy lock before the rollback, and lets go
+        // once the rollback has reported.
+        if (line.startsWith("setup refused")) writeFileSync(lock, "1\n", { mode: 0o600 });
+        if (line.includes("could not be disabled")) rmSync(lock);
+        return false;
+      },
+    });
+    expect(r.code).toBe(1);
+    expect(r.text).toContain("could not be disabled");
+    expect(r.text).toContain("nothing was revoked or deleted: run bob google revoke");
+    expect(r.text).toMatch(/policy on disk: status active, revision 1 /);
+    expect(k.state.deletes).toBe(0);
+    expect(k.entries.size).toBe(2);
+    expect(revokedTokens(r.google.seen)).toEqual([]);
+  }, 30_000);
+});
+
 describe("bob#478 stage 2 round 2 — the lifecycle lock (setup)", () => {
   it("L: a second setup refuses while the first holds the lifecycle lock, before any Google request", async () => {
     const g = gate();
@@ -848,7 +938,9 @@ describe("bob#478 stage 2 round 2 — the lifecycle lock (setup)", () => {
     expect(code2).toBe(1);
     const text = term2.lines.join("\n");
     expect(text).toContain(googleLifecycleLockPath(hostRoot, AGENT));
-    expect(text).toContain(`(pid ${process.pid}, running)`);
+    expect(text).toContain(
+      `bob: ${googleLifecycleLockPath(hostRoot, AGENT)} names pid ${process.pid}, which is running; if it is a bob google command for this agent, rerun once it finishes, otherwise remove ${googleLifecycleLockPath(hostRoot, AGENT)} and rerun`,
+    );
     expect(google2.seen).toEqual([]);
     expect(term2.urls).toEqual([]);
     expect((await first).code).toBe(0);

@@ -111,8 +111,11 @@ async function disableAndPin(opts: RevokeOptions): Promise<Pin> {
 
 // The grant as it is now against the pin: the policy re-read under the policy
 // lock, then each keychain entry. Any difference means another command changed
-// the grant after the pin.
-async function grantChanged(opts: RevokeOptions, pin: Pin): Promise<boolean> {
+// the grant after the pin. A keychain re-read that fails is not a match: it
+// returns the line naming the entry, and revoke aborts. A service whose pin is
+// itself a keychain error is not compared: revoke neither sends nor deletes
+// anything for it.
+async function grantChanged(opts: RevokeOptions, pin: Pin): Promise<boolean | string> {
   const policyChanged = await withGooglePolicyLock(opts.hostRoot, opts.agent, () => {
     let current: GooglePolicy | undefined;
     try {
@@ -131,7 +134,9 @@ async function grantChanged(opts: RevokeOptions, pin: Pin): Promise<boolean> {
     const pinned = pin.tokens.get(service);
     if (pinned instanceof GoogleKeychainError) continue;
     const now = await readToken(opts, service);
-    if (now instanceof GoogleKeychainError) continue;
+    if (now instanceof GoogleKeychainError) {
+      return `  ${service}: the keychain entry could not be re-read (${now.code})`;
+    }
     if (now?.reveal() !== pinned?.reveal()) return true;
   }
   return false;
@@ -281,9 +286,16 @@ export async function revokeGoogleGrant(opts: RevokeOptions): Promise<number> {
     return fail(`  ${message(err)}`, "nothing was revoked or deleted; rerun bob google revoke");
   }
   try {
-    if (await grantChanged(opts, pin)) {
+    let changed: boolean | string;
+    try {
+      changed = await grantChanged(opts, pin);
+    } catch (err) {
+      return fail(`  ${message(err)}`, "nothing was revoked or deleted; rerun bob google revoke");
+    }
+    if (changed !== false) {
       return fail(
-        "the grant changed while revoke ran; rerun bob google revoke (the rerun disables and revokes the current grant)",
+        ...(typeof changed === "string" ? [changed] : []),
+        "the grant changed or could not be compared while revoke ran; rerun bob google revoke (the rerun disables and revokes the current grant)",
       );
     }
     const pending: string[] = epoch.done ? [] : ["journal epoch bump"];

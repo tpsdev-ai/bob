@@ -24,6 +24,7 @@
 
 import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { isDeepStrictEqual } from "node:util";
 import type { BrokerReceiptStore } from "./core.js";
 import { readOAuthClient } from "./credentials.js";
 import {
@@ -590,10 +591,10 @@ async function steps(opts: SetupOptions, attempt: Attempt): Promise<void> {
     } catch {
       throw new SetupRefusal("the policy became unreadable while setup ran; nothing was stored");
     }
+    // The whole parsed policy, not only its status and revision: an edit at the
+    // same status and revision is a change too.
     const unchanged =
-      prior === undefined
-        ? current === undefined
-        : current?.revision === prior.revision && current.status === prior.status;
+      prior === undefined ? current === undefined : isDeepStrictEqual(current, prior);
     if (!unchanged) {
       throw new SetupRefusal(
         "the policy changed while setup ran (a revoke or another setup); nothing was stored",

@@ -648,7 +648,7 @@ describe("bob#478 stage 2 round 2 — revoke's pin, the lifecycle lock, step (7)
       });
       expect(code, String(newPolicy)).toBe(1);
       expect(lines.join("\n")).toContain(
-        "the grant changed while revoke ran; rerun bob google revoke (the rerun disables and revokes the current grant)",
+        "the grant changed or could not be compared while revoke ran; rerun bob google revoke (the rerun disables and revokes the current grant)",
       );
       expect(revokeCalls(g.seen)).toEqual([]);
       expect(k.entries.get(`bob/${AGENT}/gmail`)?.reveal()).toBe("1//new-gmail");
@@ -711,4 +711,87 @@ describe("bob#478 stage 2 round 2 — revoke's pin, the lifecycle lock, step (7)
     expect(k.entries.size).toBe(2);
     expect(readFileSync(lock, "utf8")).toBe(`${dead}\n`);
   });
+});
+
+describe("bob#478 stage 2 round 3 — revoke's comparison reads and its lock errors", () => {
+  /** A keychain whose reads throw once failReads is set, and whose deletes are counted. */
+  function flakyKeychain(seed: boolean) {
+    const k = seed ? seededKeychain() : memoryKeychain();
+    const state = { failReads: false, deletes: 0 };
+    const store: RefreshTokenStore = {
+      ...k.store,
+      read: async (agent, service) => {
+        if (state.failReads) throw new GoogleKeychainError("a keychain read failed (exit 36)");
+        return k.store.read(agent, service);
+      },
+      delete: async (agent, service) => {
+        state.deletes += 1;
+        return k.store.delete(agent, service);
+      },
+    };
+    return { k, state, store };
+  }
+
+  for (const withPolicy of [true, false]) {
+    for (const entryChanges of [true, false]) {
+      it(`(1) ${withPolicy ? "active-policy" : "no-policy"} pin, entry ${entryChanges ? "changed" : "unchanged"}: a comparison read that throws aborts with exit 1, no Google request and no deletion`, async () => {
+        if (withPolicy) writeGooglePolicy(hostRoot, basePolicy());
+        const { k, state, store } = flakyKeychain(withPolicy);
+        const g = google();
+        const lines: string[] = [];
+        const code = await revokeGoogleGrant({
+          hostRoot,
+          agent: AGENT,
+          keychain: store,
+          egress: g.egress,
+          out: (line) => {
+            lines.push(line);
+            if (line !== "use disabled") return;
+            if (entryChanges) k.entries.set(`bob/${AGENT}/gmail`, new Secret("1//new-gmail"));
+            state.failReads = true;
+          },
+        });
+        const text = lines.join("\n");
+        expect(code).toBe(1);
+        expect(text).toContain(
+          "  gmail: the keychain entry could not be re-read (GOOGLE_KEYCHAIN_UNAVAILABLE)",
+        );
+        expect(text).toContain(
+          "the grant changed or could not be compared while revoke ran; rerun bob google revoke (the rerun disables and revokes the current grant)",
+        );
+        expect(text).not.toContain("no credential remains");
+        expect(g.seen).toEqual([]);
+        expect(state.deletes).toBe(0);
+        if (entryChanges)
+          expect(k.entries.get(`bob/${AGENT}/gmail`)?.reveal()).toBe("1//new-gmail");
+        expect(k.entries.size).toBe(withPolicy || entryChanges ? (withPolicy ? 2 : 1) : 0);
+      });
+    }
+  }
+
+  it("(5) a policy lock held at revoke's post-lock check resolves to 1 (not a rejection): nothing revoked or deleted, the on-disk line printed", async () => {
+    writeGooglePolicy(hostRoot, basePolicy());
+    const lock = join(googlePolicyDir(hostRoot, AGENT), "policy.lock");
+    const { k, state, store } = flakyKeychain(true);
+    const g = google();
+    const lines: string[] = [];
+    const code = await revokeGoogleGrant({
+      hostRoot,
+      agent: AGENT,
+      keychain: store,
+      egress: g.egress,
+      out: (line) => {
+        lines.push(line);
+        if (line === "use disabled") writeFileSync(lock, "1\n", { mode: 0o600 });
+      },
+    });
+    const text = lines.join("\n");
+    expect(code).toBe(1);
+    expect(text).toContain("nothing was revoked or deleted; rerun bob google revoke");
+    expect(text).toMatch(/policy on disk: not read \(.*policy\.lock/);
+    expect(g.seen).toEqual([]);
+    expect(state.deletes).toBe(0);
+    expect(k.entries.size).toBe(2);
+    expect(status()).toBe("revoking");
+  }, 30_000);
 });

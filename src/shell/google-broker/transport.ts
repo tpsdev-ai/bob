@@ -60,6 +60,8 @@ export interface GoogleEgress {
   readonly fetch: GoogleFetch;
   /** The environment the proxy check reads, on every request (default process.env). */
   readonly env?: () => Readonly<Record<string, string | undefined>>;
+  /** Each request's deadline in milliseconds (default GOOGLE_REQUEST_TIMEOUT_MS; tests shorten it). */
+  readonly timeoutMs?: number;
 }
 
 /** The global fetch, as a GoogleFetch. */
@@ -111,7 +113,7 @@ export async function sendToGoogle(
       headers,
       ...(request.form !== undefined ? { body: request.form.toString() } : {}),
       redirect: "error",
-      signal: AbortSignal.timeout(GOOGLE_REQUEST_TIMEOUT_MS),
+      signal: AbortSignal.timeout(egress.timeoutMs ?? GOOGLE_REQUEST_TIMEOUT_MS),
     });
     return { status: response.status, body: response.body };
   } catch (err) {
