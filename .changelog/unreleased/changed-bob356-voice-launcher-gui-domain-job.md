@@ -1,8 +1,9 @@
 - **The voice sidecar's launch job is configured for its account's GUI domain, led by a signed `voice-launcher`, instead of a LaunchDaemon (#356).**
-  It is configured to start (`RunAtLoad` and `KeepAlive` true) when an
-  operator bootstraps it into that account's GUI session; nothing bootstraps
-  it before that, launchd starting it is a host step this change does not
-  prove, and there is no system-domain fallback. Rebuild the launch job by RUNBOOK step 5: build the
+  It is configured to start (`RunAtLoad` and `KeepAlive` true) when
+  bootstrapped into that account's GUI session. This installation has no
+  automatic bootstrap: the documented procedure has an operator bootstrap it.
+  launchd starting it is a host step this change does not prove, and there is
+  no system-domain fallback. Rebuild the launch job by RUNBOOK step 5: build the
   launcher with `build-voice-launcher.sh` (ad hoc, hardened runtime; it reads
   the signed binary back and prints the cdhash and sha256), install it at
   `/usr/local/libexec/bob/voice-launcher`, root-owned with mode 0755, with

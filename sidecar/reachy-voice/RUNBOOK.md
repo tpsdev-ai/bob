@@ -270,8 +270,8 @@ example an Intel Homebrew `/usr/local/var`), step 8 fails until it is.
 ## 5. The launcher and the launch job (the sidecar account's GUI domain)
 
 The launch job is configured for `$SIDECAR_USER`'s **GUI domain**
-(`gui/<uid>`), configured to start (`RunAtLoad` and `KeepAlive` true) when an
-operator bootstraps it into that account's GUI session; it is never a LaunchDaemon and has no system-domain
+(`gui/<uid>`), configured to start (`RunAtLoad` and `KeepAlive` true) when
+bootstrapped into that account's GUI session; it is never a LaunchDaemon and has no system-domain
 fallback: the microphone grant (step 7) is made in a GUI session. The job is
 led by `voice-launcher`, a small signed Mach-O that is the intended grant
 holder and spawns the profile chain as its child. The launcher accepts only
@@ -284,12 +284,14 @@ does not derive; `--check` compares the deployed plist with the derivation. The 
 not placed in `/Library/LaunchAgents`, which loads for every GUI user, or in
 the account's `~/Library/LaunchAgents`, which the account can write.
 
-**Fail-closed default.** The job is loaded only by an operator's bootstrap into
-`$SIDECAR_USER`'s GUI login session. Step 1
+**Fail-closed default.** This installation has no automatic bootstrap: the
+procedure below has an operator bootstrap the job into `$SIDECAR_USER`'s GUI
+login session. `--check` verifies the loaded domain, plist path and command,
+not who loaded it. Step 1
 creates the account hidden, without a password, login shell or writable home,
 so as created it has no session; how it gets one, and whether anything may
 replace the operator's bootstrap across reboots, is the OQ1 host measurement
-(step 7). Until then nothing bootstraps it.
+(step 7). Until then this procedure does not bootstrap it.
 
 Build the launcher on this host with the Command Line Tools (step 0), install it
 root-owned, and record its sha256. Keep the printed `cdhash` and `sha256` in the

@@ -2,8 +2,8 @@
 
 With no argument it prints the job definition (JSON; RUNBOOK step 5 converts
 it to the plist). The job is configured for the sidecar account's GUI domain,
-to start when an operator bootstraps it into that account's GUI session; it is
-led by the signed voice-launcher, which spawns the sandbox-exec chain
+to start when bootstrapped into that account's GUI session (the RUNBOOK has an
+operator do that; nothing here bootstraps it); it is led by the signed voice-launcher, which spawns the sandbox-exec chain
 (bob#356 V2b 1a). With --check, run as root, it verifies the deployed job, the
 launcher and the domains launchd loaded the label in. It never bootstraps or
 installs anything.
