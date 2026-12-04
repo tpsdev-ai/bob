@@ -454,7 +454,7 @@ def main(argv=None):
     output = load_output(opts.piper)
     if output is None:
         raise SystemExit(
-            "reachy-voice: sounddevice, its cffi binding or its PortAudio library is missing, outside the Piper install's lib, or not at the wheel's bundled path"
+            "reachy-voice: sounddevice, its cffi binding or its PortAudio library is missing, failed to load, is outside the Piper install's lib, or is not at the wheel's bundled path"
         )
     try:
         output.RawOutputStream(samplerate=rate, channels=1, dtype="int16").close()

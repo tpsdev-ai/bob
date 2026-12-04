@@ -86,7 +86,7 @@ runpy.run_path(sys.argv[0], run_name="__main__")
 // The stand-in's open event for a stream at the voice's rate, int16, one channel, the default device.
 const OPENED = { event: "open", samplerate: FAKE_RATE, channels: 1, dtype: "int16", device: null };
 const NOT_LOCAL =
-  "reachy-voice: sounddevice, its cffi binding or its PortAudio library is missing, outside the Piper install's lib, or not at the wheel's bundled path";
+  "reachy-voice: sounddevice, its cffi binding or its PortAudio library is missing, failed to load, is outside the Piper install's lib, or is not at the wheel's bundled path";
 
 function install() {
   const base = realpathSync(mkdtempSync(join(tmpdir(), "rv-ram-")));
