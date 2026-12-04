@@ -764,6 +764,16 @@ finally:
     }
   });
 
+  // launch.py as a script, through its __main__ dispatch. --check as a script
+  // is the non-root refusal test below; nothing else runs it, because past
+  // that refusal it reads the host's launchd domains.
+  it("runs as a script: an unsupported argument exits 1 with the usage line and prints nothing", () => {
+    const result = spawnSync("python3", ["-I", tool, "--unsupported"], { encoding: "utf8" });
+    expect(result.stderr).toBe("usage: launch.py [--check]\n");
+    expect(result.stdout).toBe("");
+    expect(result.status).toBe(1);
+  });
+
   it("--check exits 1 with the audit's code when codesign -d -r- fails, and prints no JSON (LAUNCH_LAUNCHER_REQUIREMENT)", () => {
     const run = checkCommand(ADHOC_RECORD, 1);
     expect(run.status).toBe(1);
