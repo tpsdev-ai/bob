@@ -165,6 +165,10 @@ describe.skipIf(!DARWIN)("macOS fixture plist comparison", () => {
       "RunAtLoad",
       "StandardErrorPath",
     ]);
+    // Configured to start when bootstrapped and to restart if it exits; launchd
+    // starting it is a host step, not proven here.
+    expect(job.RunAtLoad).toBe(true);
+    expect(job.KeepAlive).toBe(true);
   });
 
   it("compares the fixture plist interpreter when proof.py reports the expected interpreter", () => {
