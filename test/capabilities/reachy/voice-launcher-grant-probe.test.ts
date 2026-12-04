@@ -266,7 +266,7 @@ function expectRefused(run: Run, code: string, status: number) {
 }
 
 describe.skipIf(!DARWIN)(
-  "bob#356 V2b 1a — the grant probe's refusals and its one pass (harness)",
+  "bob#356 V2b 1a — the grant probe's refusals and passing runs (harness)",
   () => {
     it("passes every check as the console's own account on a terminal: prints the bit and its own identifier and cdhash", () => {
       const path = harness("pass");
@@ -328,7 +328,7 @@ describe.skipIf(!DARWIN)(
       }
     });
 
-    it("refuses a console that the sidecar account does not own, or that cannot be read (68)", () => {
+    it("refuses a console that the sidecar account does not own, or whose stat fails (68)", () => {
       expectRefused(probe(harness("root-console", { console: "/dev/null" })), "CONSOLE", 68);
       expectRefused(
         probe(harness("no-console", { console: join(scratch, "absent", "console") })),

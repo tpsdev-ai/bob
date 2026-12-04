@@ -274,8 +274,9 @@ The launch job is configured for `$SIDECAR_USER`'s **GUI domain**
 bootstrapped into that account's GUI session; it is never a LaunchDaemon and has no system-domain
 fallback: the microphone grant (step 7) is made in a GUI session. The job is
 led by `voice-launcher`, a small signed Mach-O that is the intended grant
-holder and spawns the profile chain as its child. The launcher accepts only
-the shape of the command `launch.py` derives: every token is fixed except the
+holder and spawns the profile chain as its child. Apart from `--grant-probe`
+alone (step 7), the launcher accepts only the shape of the command `launch.py`
+derives: every token is fixed except the
 Command Line Tools Python version and the model sha256, which it checks for
 form only (any version of one to three digits, a dot and one to three digits;
 any 64 lowercase hex digits) and
