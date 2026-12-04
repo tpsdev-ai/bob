@@ -8,7 +8,8 @@
 // path is outside the Piper install (or not the wheel's PortAudio path), and an output stream that does not open. Then the profile's
 // afplay deny: a source pin on every platform, and the real profile under the
 // real sandbox-exec on macOS. Nothing here opens an audio device or plays
-// sound. Node built-ins only: the macOS launcher job runs it without an install.
+// sound. Node built-ins and Bun's test module only: the macOS launcher job runs
+// it without an install.
 import { afterAll, describe, expect, it } from "bun:test";
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -246,7 +247,7 @@ describe("bob#356 V2b 1a — speech plays from memory", () => {
     expect(sc.log()).not.toContain("tempfile-called");
   }, 30_000);
 
-  it("a stream whose write() raises is closed exactly once and not stopped; it is say.play_failed, and the sidecar keeps serving", async () => {
+  it("a stream whose write() raises is closed exactly once and not stopped; it is say.play_failed, and the sidecar has not exited", async () => {
     const inst = install();
     const sc = start(inst);
     await waitFor(() => sc.log().includes("listening"), "listening");
@@ -265,7 +266,7 @@ describe("bob#356 V2b 1a — speech plays from memory", () => {
     expect(sc.exit()).toBeUndefined();
   }, 30_000);
 
-  it("a stream whose start() raises is closed exactly once, nothing is written, it is say.play_failed, and the sidecar keeps serving", async () => {
+  it("a stream whose start() raises is closed exactly once, nothing is written, it is say.play_failed, and the sidecar has not exited", async () => {
     const inst = install();
     const sc = start(inst);
     await waitFor(() => sc.log().includes("listening"), "listening");

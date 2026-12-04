@@ -9,7 +9,8 @@
 // writing nothing: when that opens, the sidecar's startup must listen; when it
 // does not, the sidecar must refuse to start. Only in that job; physical output
 // stays a host check (RUNBOOK step 7).
-// Node built-ins and the repository's own release-check module only.
+// Node built-ins, Bun's test module and the repository's own release-check
+// module only.
 import { afterAll, describe, expect, it } from "bun:test";
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";

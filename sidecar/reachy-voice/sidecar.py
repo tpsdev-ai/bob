@@ -223,7 +223,8 @@ class Mouth:
             return False
         # Not a with-block: sounddevice's __enter__ starts the stream, and a
         # start that raises skips __exit__, which would leave the native stream
-        # open. The stream is closed in every case once it exists.
+        # open. Once the stream is constructed, close() is called in every case,
+        # including after start() or write() raises.
         try:
             stream = self.output.RawOutputStream(samplerate=self.rate, channels=1, dtype="int16")
             try:
