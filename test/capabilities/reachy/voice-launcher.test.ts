@@ -436,7 +436,7 @@ describe.skipIf(!DARWIN)(
   },
 );
 
-describe.skipIf(!DARWIN)("bob#356 V2b 1a — the launcher accepts the fixed chain and --grant-probe alone", () => {
+describe.skipIf(!DARWIN)("bob#356 V2b 1a — the launcher's two argv shapes", () => {
   it("accepts launch.py's chain", () => {
     expect(validate(501, derivedChain())).toBe("ACCEPTED");
   });
