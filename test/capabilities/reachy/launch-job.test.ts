@@ -764,6 +764,38 @@ finally:
     }
   });
 
+  it("main([]) prints the derived job as JSON and nothing else", () => {
+    // launch_spec is stubbed: the real derivation reads the installed tree.
+    const result = spawnSync(
+      "python3",
+      [
+        "-I",
+        "-c",
+        `
+import importlib.util,json,sys
+spec = importlib.util.spec_from_file_location("launch", sys.argv[1])
+launch = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(launch)
+derived = []
+def launch_spec():
+    derived.append(1)
+    return {"Label": "dev.tps.reachy-voice", "ProgramArguments": ["/fixture/voice-launcher", "-D", "NAME=value"], "KeepAlive": True}
+launch.launch_spec = launch_spec
+launch.main([])
+if derived != [1]:
+    sys.stderr.write("launch_spec was called %d times\\n" % len(derived))
+`,
+        tool,
+      ],
+      { encoding: "utf8" },
+    );
+    expect(result.stderr).toBe("");
+    expect(result.status).toBe(0);
+    expect(result.stdout).toBe(
+      '{"Label": "dev.tps.reachy-voice", "ProgramArguments": ["/fixture/voice-launcher", "-D", "NAME=value"], "KeepAlive": true}',
+    );
+  });
+
   // launch.py as a script, through its __main__ dispatch. --check as a script
   // is the non-root refusal test below; nothing else runs it, because past
   // that refusal it reads the host's launchd domains.
