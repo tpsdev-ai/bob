@@ -1,7 +1,8 @@
 // bob#478 stage 2: a BrokerReceiptStore over a Flair client. Each receipt is a
-// private, persistent record under the client's authenticated identity, with
-// a record id derived from its receiptId. Delivery is at least once (core.ts):
-// a repeated receiptId is already written, so this store writes it once and a
+// private, persistent record under the client's authenticated identity. An
+// intent and its result share a receiptId, so the record id is derived from
+// the kind AND the receiptId. Delivery is at least once (core.ts): a repeated
+// (kind, receiptId) is already written, so this store writes it once and a
 // repeat reaches the same record id.
 
 import type { BrokerReceiptStore } from "./core.js";
@@ -19,8 +20,9 @@ export interface ReceiptRecordClient {
   ): Promise<unknown>;
 }
 
-/** The Flair record id a receipt is written under. */
-export const receiptRecordId = (receiptId: string): string => `google-receipt-${receiptId}`;
+/** The Flair record id a receipt is written under: one per (kind, receiptId). */
+export const receiptRecordId = (kind: string, receiptId: string): string =>
+  `google-receipt-${kind}-${receiptId}`;
 
 export function flairReceiptStore(
   client: ReceiptRecordClient,
@@ -30,14 +32,15 @@ export function flairReceiptStore(
   return {
     identity,
     async write(receipt) {
-      if (written.has(receipt.receiptId)) return;
+      const id = receiptRecordId(receipt.kind, receipt.receiptId);
+      if (written.has(id)) return;
       await client.write(JSON.stringify(receipt), {
-        id: receiptRecordId(receipt.receiptId),
+        id,
         durability: "persistent",
         visibility: "private",
         metadata: { kind: "google-broker-receipt", receiptKind: receipt.kind },
       });
-      written.add(receipt.receiptId);
+      written.add(id);
     },
   };
 }

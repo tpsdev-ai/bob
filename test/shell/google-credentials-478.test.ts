@@ -5,6 +5,8 @@
 
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { chmodSync, mkdtempSync, rmSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { inspect } from "node:util";
@@ -24,11 +26,18 @@ import {
   readOAuthClient,
 } from "../../src/shell/google-broker/credentials.js";
 import { RESPONSE_LIMIT_BYTES } from "../../src/shell/google-broker/dispatch.js";
-import { memoryKeychain, Secret } from "../../src/shell/google-broker/keychain.js";
+import {
+  memoryKeychain,
+  type RefreshTokenStore,
+  Secret,
+} from "../../src/shell/google-broker/keychain.js";
+import { exchangeCode } from "../../src/shell/google-broker/oauth.js";
 import { writeGooglePolicy } from "../../src/shell/google-broker/policy.js";
+import { revokeGoogleGrant } from "../../src/shell/google-broker/revoke.js";
 import {
   bearerTransport,
   type GoogleEgress,
+  globalGoogleFetch,
   sendToGoogle,
 } from "../../src/shell/google-broker/transport.js";
 import { PROXY_VARIABLES } from "../../src/shell/provenance-guard.js";
@@ -326,6 +335,170 @@ describe("bob#478 stage 2 — the production transport under the broker", () => 
     ]) {
       expect(shown).not.toContain(token.reveal());
       expect(shown).not.toContain(REFRESH);
+    }
+  });
+});
+
+describe("bob#478 stage 2 round 2 — the recheck before the token POST", () => {
+  it("(2) a refresh parked on its keychain read while revoke disables the grant posts nothing and refuses", async () => {
+    writeOAuthClient(hostRoot);
+    writeGooglePolicy(hostRoot, basePolicy());
+    const k = memoryKeychain();
+    k.entries.set(`bob/${AGENT}/gmail`, new Secret("1//refresh-gmail"));
+    let release!: () => void;
+    let parked = false;
+    const opened = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const parking: RefreshTokenStore = {
+      ...k.store,
+      read: async (agent, service) => {
+        parked = true;
+        await opened;
+        return k.store.read(agent, service);
+      },
+    };
+    const g = fakeEgress(() => ({ json: { access_token: "ya29.after-revoke", expires_in: 3599 } }));
+    const pending = accessTokenFor(
+      { hostRoot, agent: AGENT, keychain: parking, egress: g.egress, now },
+      "gmail",
+    );
+    pending.catch(() => {});
+    try {
+      for (let i = 0; i < 5000 && !parked; i += 1) await new Promise((res) => setTimeout(res, 1));
+      expect(parked).toBe(true);
+      // Revoke step (1): status revoking at revision+1.
+      writeGooglePolicy(hostRoot, basePolicy({ status: "revoking", revision: 2 }));
+    } finally {
+      release();
+    }
+    await expect(pending).rejects.toThrow("GRANT_REVOKED");
+    expect(g.seen).toEqual([]);
+    expect(cachedTokenCount(AGENT)).toBe(0);
+  });
+});
+
+/** A 127.0.0.1 server playing Google's endpoints, reached through the REAL fetch. */
+async function realFetchGoogle(route: (path: string) => { status: number; json?: unknown }) {
+  const hits: string[] = [];
+  const server = createServer((req, res) => {
+    const path = new URL(req.url ?? "/", "http://127.0.0.1").pathname;
+    hits.push(path);
+    const r = route(path);
+    if (r.status >= 300 && r.status < 400) {
+      res.writeHead(r.status, { location: "http://127.0.0.1:9/elsewhere" });
+      res.end();
+      return;
+    }
+    res.writeHead(r.status, { "content-type": "application/json" });
+    res.end(JSON.stringify(r.json ?? {}));
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+  const { port } = server.address() as AddressInfo;
+  const egress: GoogleEgress = {
+    env: () => ({}),
+    fetch: (url, init) => {
+      const u = new URL(url);
+      return globalGoogleFetch(`http://127.0.0.1:${port}${u.pathname}${u.search}`, init);
+    },
+  };
+  return {
+    egress,
+    hits,
+    close: () => new Promise<void>((resolve) => server.close(() => resolve())),
+  };
+}
+
+describe("bob#478 stage 2 round 2 — a 3xx through the real fetch", () => {
+  it("(14) token refresh: GOOGLE_REDIRECT_REFUSED, one request", async () => {
+    writeOAuthClient(hostRoot);
+    writeGooglePolicy(hostRoot, basePolicy());
+    const k = memoryKeychain();
+    k.entries.set(`bob/${AGENT}/gmail`, new Secret("1//refresh-gmail"));
+    const google = await realFetchGoogle(() => ({ status: 302 }));
+    try {
+      await expect(
+        accessTokenFor(
+          { hostRoot, agent: AGENT, keychain: k.store, egress: google.egress, now },
+          "gmail",
+        ),
+      ).rejects.toThrow("GOOGLE_REDIRECT_REFUSED");
+      expect(google.hits).toEqual(["/token"]);
+    } finally {
+      await google.close();
+    }
+  });
+
+  it("(14) code exchange: GOOGLE_REDIRECT_REFUSED", async () => {
+    const google = await realFetchGoogle(() => ({ status: 307 }));
+    try {
+      await expect(
+        exchangeCode(google.egress, {
+          client: { clientId: CLIENT_ID, clientSecret: new Secret(CLIENT_SECRET) },
+          code: new Secret("code-a"),
+          verifier: new Secret("v".repeat(43)),
+          redirectUri: "http://127.0.0.1:1234",
+        }),
+      ).rejects.toThrow("GOOGLE_REDIRECT_REFUSED");
+      expect(google.hits).toEqual(["/token"]);
+    } finally {
+      await google.close();
+    }
+  });
+
+  it("(14) revoke: the service stays pending with GOOGLE_REDIRECT_REFUSED and its entry kept", async () => {
+    writeGooglePolicy(hostRoot, basePolicy());
+    const k = memoryKeychain();
+    k.entries.set(`bob/${AGENT}/gmail`, new Secret("1//refresh-gmail"));
+    const google = await realFetchGoogle(() => ({ status: 302 }));
+    const lines: string[] = [];
+    try {
+      const code = await revokeGoogleGrant({
+        hostRoot,
+        agent: AGENT,
+        keychain: k.store,
+        egress: google.egress,
+        out: (line) => lines.push(line),
+      });
+      expect(code).toBe(1);
+      expect(lines).toContain(
+        "  gmail: remote revocation pending (GOOGLE_REDIRECT_REFUSED); keychain entry kept",
+      );
+      expect(k.entries.size).toBe(1);
+    } finally {
+      await google.close();
+    }
+  });
+
+  it("(14) admittedDispatch: a 3xx from the API is denied REDIRECT_REFUSED and not retried", async () => {
+    writeOAuthClient(hostRoot);
+    writeGooglePolicy(hostRoot, basePolicy());
+    const k = memoryKeychain();
+    k.entries.set(`bob/${AGENT}/gmail`, new Secret("1//refresh-gmail"));
+    const google = await realFetchGoogle((path) =>
+      path === "/token"
+        ? { status: 200, json: { access_token: "ya29.access", expires_in: 3599 } }
+        : { status: 302 },
+    );
+    try {
+      const ctx = { hostRoot, agent: AGENT, keychain: k.store, egress: google.egress, now };
+      const grant = openGoogleGrant({
+        hostRoot,
+        agent: AGENT,
+        services: googleBrokerServices(ctx),
+        receipts: memoryReceipts().store,
+        now,
+      });
+      opened.push(grant);
+      const result = await admittedDispatch(
+        admissionDouble(dmOrigin()).admission,
+        grant,
+        listOp({ labelIds: ["INBOX"] }),
+      );
+      expect(result).toMatchObject({ status: "denied", code: "REDIRECT_REFUSED" });
+      expect(google.hits.filter((p) => p !== "/token")).toEqual(["/gmail/v1/users/me/messages"]);
+    } finally {
+      await google.close();
     }
   });
 });

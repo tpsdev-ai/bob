@@ -4,6 +4,7 @@
 // policy, its lock and the journal are real files under a temp host root.
 
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -30,6 +31,7 @@ import {
 } from "../../src/shell/google-broker/keychain.js";
 import {
   type GooglePolicy,
+  googleLifecycleLockPath,
   googlePolicyDir,
   googlePolicyPath,
   readGooglePolicy,
@@ -197,7 +199,11 @@ describe("bob#478 stage 2 — the policy status", () => {
           receipts: memoryReceipts().store,
           now,
         }),
-      ).toThrow(`Google grant is ${s}; run bob google setup`);
+      ).toThrow(
+        s === "revoking"
+          ? "Google grant is revoking; finish it with bob google revoke"
+          : "Google grant is revoked; run bob google setup",
+      );
     }
   });
 
@@ -208,7 +214,7 @@ describe("bob#478 stage 2 — the policy status", () => {
     const cases: Array<[unknown, string]> = [
       [
         { ...noStatus, version: 1 },
-        "version 1 is not supported; write a new policy with bob google setup",
+        "policy version 1 is not supported: revoke any remaining credentials with bob google revoke, move the unsupported policy file aside, then rerun bob google setup",
       ],
       [noStatus, 'is missing "status"'],
       [{ ...noStatus, status: "enabled" }, "status must be active, revoking or revoked"],
@@ -288,7 +294,8 @@ describe("bob#478 stage 2 — bob google revoke on a fake credential", () => {
     const r = await revoke(k.store, g.egress);
     expect(r.code).toBe(1);
     expect(r.text).toMatch(/journal: epoch bump pending: .*writer\.lock/);
-    expect(r.text).toContain("pending: journal epoch bump; the policy stays revoking");
+    expect(r.text).toContain("pending: journal epoch bump");
+    expect(r.text).toMatch(/policy on disk: status revoking, revision 2 /);
     expect(r.lines).toContain("use disabled");
     expect(status()).toBe("revoking");
     // Disable and cursor invalidation: a new read and the live cursor both refuse, with no API call.
@@ -421,7 +428,8 @@ describe("bob#478 stage 2 — bob google revoke on a fake credential", () => {
     const r = await revoke(k.store, g.egress);
     expect(r.code).toBe(1);
     expect(r.lines).not.toContain("use disabled");
-    expect(r.text).toContain("use NOT disabled");
+    expect(r.text).toContain("the disable did not complete and no credential was revoked");
+    expect(r.text).toMatch(/policy on disk: not read \(.*policy\.lock/);
     expect(r.text).toContain("policy.lock");
     expect(g.seen).toEqual([]);
     expect(k.entries.size).toBe(2);
@@ -576,5 +584,131 @@ describe("bob#478 stage 2 — bob google revoke (CLI glue)", () => {
     expect(k.entries.size).toBe(2);
     const services: GoogleCredentialService[] = ["gmail", "calendar"];
     for (const s of services) expect(await k.store.read(AGENT, s)).toBeInstanceOf(Secret);
+  });
+});
+
+describe("bob#478 stage 2 round 2 — revoke's pin, the lifecycle lock, step (7) and a shared account", () => {
+  const revokeCalls = (seen: readonly SeenFetch[]) => seen.filter((x) => x.url === REVOKE_URL);
+
+  it("(6) step (7) writes revoked only over this run's revoking revision: a policy changed during the remote revoke is left as it is, exit 1", async () => {
+    writeGooglePolicy(hostRoot, basePolicy());
+    const k = seededKeychain();
+    let changed = false;
+    const g = google({
+      revoke: () => {
+        if (!changed) {
+          changed = true;
+          writeGooglePolicy(hostRoot, basePolicy({ status: "revoking", revision: 9 }));
+        }
+        return { status: 200 };
+      },
+    });
+    const r = await revoke(k.store, g.egress);
+    expect(r.code).toBe(1);
+    expect(r.text).toContain("the policy changed while revoke ran; rerun bob google revoke");
+    expect(r.text).toMatch(/policy on disk: status revoking, revision 9 /);
+    const policy = readGooglePolicy(hostRoot, AGENT);
+    expect([policy?.status, policy?.revision]).toEqual(["revoking", 9]);
+  });
+
+  it("(12) one note line when another agent's policy on this host names the same account, and none otherwise", async () => {
+    writeGooglePolicy(hostRoot, basePolicy());
+    writeGooglePolicy(hostRoot, basePolicy({ agent: "agent-b", account: "AGENT-A@Example.com" }));
+    writeGooglePolicy(hostRoot, basePolicy({ agent: "agent-c", account: "agent-c@example.com" }));
+    const shared = await revoke(seededKeychain().store, google().egress);
+    expect(shared.code).toBe(0);
+    expect(shared.lines.filter((l) => l.includes("note:"))).toEqual([
+      `  note: agent "agent-b" on this host also holds a grant for this Google account; under the host's one OAuth client, revoking this grant can invalidate that agent's refresh token too`,
+    ]);
+    rmSync(googlePolicyDir(hostRoot, "agent-b"), { recursive: true, force: true });
+    const alone = await revoke(seededKeychain().store, google().egress);
+    expect(alone.code).toBe(0);
+    expect(alone.lines.filter((l) => l.includes("note:"))).toEqual([]);
+  });
+
+  it("L pin: a commit between revoke's disable and its lifecycle lock (new tokens, with or without a new policy) aborts revoke; the new entries and tokens are untouched", async () => {
+    for (const newPolicy of [true, false]) {
+      writeGooglePolicy(hostRoot, basePolicy({ revision: 1 }));
+      const k = seededKeychain();
+      const g = google();
+      const lines: string[] = [];
+      const code = await revokeGoogleGrant({
+        hostRoot,
+        agent: AGENT,
+        keychain: k.store,
+        egress: g.egress,
+        out: (line) => {
+          lines.push(line);
+          if (line !== "use disabled") return;
+          // Another writer's commit lands between the disable and the lifecycle lock.
+          k.entries.set(`bob/${AGENT}/gmail`, new Secret("1//new-gmail"));
+          k.entries.set(`bob/${AGENT}/calendar`, new Secret("1//new-calendar"));
+          if (newPolicy) writeGooglePolicy(hostRoot, basePolicy({ revision: 7 }));
+        },
+      });
+      expect(code, String(newPolicy)).toBe(1);
+      expect(lines.join("\n")).toContain(
+        "the grant changed while revoke ran; rerun bob google revoke (the rerun disables and revokes the current grant)",
+      );
+      expect(revokeCalls(g.seen)).toEqual([]);
+      expect(k.entries.get(`bob/${AGENT}/gmail`)?.reveal()).toBe("1//new-gmail");
+      expect(k.entries.get(`bob/${AGENT}/calendar`)?.reveal()).toBe("1//new-calendar");
+      const policy = readGooglePolicy(hostRoot, AGENT);
+      expect([policy?.status, policy?.revision]).toEqual(
+        newPolicy ? ["active", 7] : ["revoking", 2],
+      );
+    }
+  });
+
+  it("L: while revoke A holds the lifecycle lock, revoke B exits 1 and revokes or deletes nothing", async () => {
+    const k = seededKeychain();
+    let release!: () => void;
+    let parked = false;
+    const opened = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const gA = google({
+      revoke: async () => {
+        parked = true;
+        await opened;
+        return { status: 200 };
+      },
+    });
+    const a = revoke(k.store, gA.egress);
+    const gB = google();
+    let b: Awaited<ReturnType<typeof revoke>> | undefined;
+    let entriesAfterB = -1;
+    try {
+      for (let i = 0; i < 5000 && !parked; i += 1) await new Promise((res) => setTimeout(res, 1));
+      expect(parked).toBe(true);
+      b = await revoke(k.store, gB.egress);
+      entriesAfterB = k.entries.size;
+    } finally {
+      release();
+    }
+    expect(b?.code).toBe(1);
+    expect(b?.text).toContain(googleLifecycleLockPath(hostRoot, AGENT));
+    expect(b?.text).toContain("nothing was revoked or deleted");
+    expect(gB.seen).toEqual([]);
+    expect(entriesAfterB).toBe(2);
+    expect((await a).code).toBe(0);
+    expect(k.entries.size).toBe(0);
+  });
+
+  it("L: a stale lifecycle lock (its pid is not running) refuses revoke after the disable, with the remedy, and stays in place", async () => {
+    writeGooglePolicy(hostRoot, basePolicy());
+    const dead = spawnSync(process.execPath, ["--version"]).pid;
+    const lock = googleLifecycleLockPath(hostRoot, AGENT);
+    writeFileSync(lock, `${dead}\n`, { mode: 0o600 });
+    const k = seededKeychain();
+    const g = google();
+    const r = await revoke(k.store, g.egress);
+    expect(r.code).toBe(1);
+    expect(r.text).toContain(`no process ${dead} is running: remove ${lock} and rerun`);
+    expect(r.text).toMatch(/policy on disk: status revoking, revision 2 /);
+    expect(status()).toBe("revoking");
+    expect(g.seen).toEqual([]);
+    expect(k.entries.size).toBe(2);
+    expect(readFileSync(lock, "utf8")).toBe(`${dead}\n`);
   });
 });

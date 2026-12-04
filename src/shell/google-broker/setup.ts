@@ -7,15 +7,18 @@
 // with an intent receipt before it and a result receipt after, under the
 // operator's identity (the grant's issuer), and the receipts hold the
 // operation, a status and counts only. It returns to setup a yes/no match,
-// the IDs of the operator-named labels, or a calendar's accessRole and deleted
-// flag, never message, profile or event content.
+// the IDs of the operator-named labels, or a calendar's id, accessRole and
+// deleted flag, never message, profile or event content.
 //
-// Setup: gmail consent, getProfile, users.labels.list, calendar consent, one
-// calendarList.get per grant calendar, then both keychain entries, then the
-// policy LAST (under the policy lock, only over the policy state setup started
-// from). Any failure after a token was minted attempts to revoke each minted
-// token and delete any entry written, reports each step that fails, and leaves
-// no active policy.
+// Setup holds the agent's lifecycle lock from before any Google request
+// through commit or rollback. Setup: gmail consent, getProfile,
+// users.labels.list, calendar consent, calendarList.get("primary") (its id must
+// be the grant's account), one calendarList.get per grant calendar, then, under
+// the policy lock and only over the policy state setup started from, both
+// keychain entries and the policy LAST. Any failure after a token was minted
+// first disables a policy this attempt committed, then attempts to revoke each
+// minted token and delete any entry written, reports each step that fails, and
+// leaves no active policy.
 
 import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -48,17 +51,19 @@ import {
 import { PROBE_OPERATIONS, type ProbeOperationName } from "./operations.js";
 import {
   calendarEntryProblem,
+  describeGooglePolicyOnDisk,
   type GoogleCalendarEntry,
   type GoogleLabel,
   type GooglePolicy,
   GooglePolicyError,
-  googlePolicyPath,
   googlePolicyProblem,
   labelNameProblem,
   MAX_CALENDARS,
   READ_OPERATIONS,
   readGooglePolicy,
   reservedLabelProblem,
+  sameGoogleAccount,
+  takeGoogleLifecycleLock,
   withGooglePolicyLock,
   writeGooglePolicy,
 } from "./policy.js";
@@ -89,6 +94,8 @@ export type SetupProbeResult =
   | {
       readonly ok: true;
       readonly name: "calendarList.get";
+      /** The calendar's `id` as Google returned it (the primary check compares it). */
+      readonly id: string | undefined;
       readonly accessRole: string;
       readonly deleted: boolean;
     }
@@ -131,7 +138,8 @@ export function createSetupClosure(opts: SetupClosureOptions): SetupClosure {
   const budget: Record<ProbeOperationName, number> = {
     "users.getProfile": 1,
     "users.labels.list": 1,
-    "calendarList.get": Math.min(Math.max(opts.calendars, 0), MAX_CALENDARS),
+    // One per grant calendar, plus the `primary` identity check.
+    "calendarList.get": Math.min(Math.max(opts.calendars, 0), MAX_CALENDARS) + 1,
   };
   const used: Record<ProbeOperationName, number> = {
     "users.getProfile": 0,
@@ -202,7 +210,7 @@ function project(
   if (json === null || typeof json !== "object") return malformed;
   if (probe === "users.getProfile") {
     if (typeof json.emailAddress !== "string") return malformed;
-    const matches = json.emailAddress.toLowerCase() === opts.account.toLowerCase();
+    const matches = sameGoogleAccount(json.emailAddress, opts.account);
     return { result: { ok: true, name: probe, matches }, items: 1 };
   }
   if (probe === "users.labels.list") {
@@ -232,8 +240,15 @@ function project(
     return { result: { ok: true, name: probe, labels }, items: all.length };
   }
   if (typeof json.accessRole !== "string") return malformed;
+  if (Object.hasOwn(json, "deleted") && typeof json.deleted !== "boolean") return malformed;
   return {
-    result: { ok: true, name: probe, accessRole: json.accessRole, deleted: json.deleted === true },
+    result: {
+      ok: true,
+      name: probe,
+      id: typeof json.id === "string" ? json.id : undefined,
+      accessRole: json.accessRole,
+      deleted: json.deleted === true,
+    },
     items: 1,
   };
 }
@@ -428,20 +443,29 @@ async function revokeMinted(opts: SetupOptions, token: Secret): Promise<boolean>
   }
 }
 
-async function steps(
-  opts: SetupOptions,
-  minted: Secret[],
-  written: GoogleCredentialService[],
-): Promise<void> {
-  const now = (opts.now ?? (() => new Date()))();
-  const grant = readGrantRequest(opts.grantPath, opts.agent, now);
+/** What one setup attempt has done, for its rollback. */
+interface Attempt {
+  readonly minted: Secret[];
+  readonly written: GoogleCredentialService[];
+  /** The policy revision this attempt handed to the policy writer. */
+  committing?: number;
+}
+
+const CALENDAR_PRIMARY_PATH = "/calendar/v3/users/me/calendarList/primary";
+
+async function steps(opts: SetupOptions, attempt: Attempt): Promise<void> {
+  const clock = opts.now ?? (() => new Date());
+  const grant = readGrantRequest(opts.grantPath, opts.agent, clock());
   const client = readOAuthClient(opts.hostRoot);
   let prior: GooglePolicy | undefined;
   try {
     prior = readGooglePolicy(opts.hostRoot, opts.agent);
   } catch (err) {
+    const why = err instanceof Error ? err.message : "the existing policy is unreadable";
     throw new SetupRefusal(
-      `${err instanceof Error ? err.message : "the existing policy is unreadable"} Run bob google revoke, or restore the policy.`,
+      why.includes("bob google revoke")
+        ? why
+        : `${why} Run bob google revoke, or restore the policy.`,
     );
   }
   if (prior?.status === "active" || prior?.status === "revoking") {
@@ -467,7 +491,7 @@ async function steps(
     calendars: grant.calendars.length,
   });
 
-  const gmail = await consent(opts, client, "gmail", minted);
+  const gmail = await consent(opts, client, "gmail", attempt.minted);
   services.gmail = () => bearerTransport(opts.egress, async () => gmail.access);
   const profile = await closure.probe({
     method: "GET",
@@ -495,8 +519,25 @@ async function steps(
   const labels = listed.labels;
   opts.out(`  labels resolved: ${labels.length}`);
 
-  const calendar = await consent(opts, client, "calendar", minted);
+  const calendar = await consent(opts, client, "calendar", attempt.minted);
   services.calendar = () => bearerTransport(opts.egress, async () => calendar.access);
+  // The calendar token's account, for every grant: its primary calendar's id.
+  const primary = await closure.probe({
+    method: "GET",
+    name: "calendarList.get",
+    path: CALENDAR_PRIMARY_PATH,
+  });
+  if (!primary.ok || primary.name !== "calendarList.get") {
+    throw new SetupRefusal(
+      `the calendar token's primary calendar could not be read (${primary.ok ? "MALFORMED_RESPONSE" : primary.code}); the grant's account is "${grant.account}"`,
+    );
+  }
+  if (primary.id === undefined || !sameGoogleAccount(primary.id, grant.account)) {
+    throw new SetupRefusal(
+      `the calendar token's primary calendar is "${primary.id ?? "(no id)"}", not the grant's account "${grant.account}"`,
+    );
+  }
+  opts.out("  calendar account matches the grant: yes");
   const calendars: GoogleCalendarEntry[] = [];
   for (const [i, cal] of grant.calendars.entries()) {
     const got = await closure.probe({
@@ -520,10 +561,6 @@ async function steps(
     ["gmail", gmail.refresh],
     ["calendar", calendar.refresh],
   ];
-  for (const [service, token] of tokens) {
-    written.push(service);
-    await opts.keychain.write(opts.agent, service, token);
-  }
   const policy: GooglePolicy = {
     version: 2,
     status: "active",
@@ -541,6 +578,9 @@ async function steps(
     limits: grant.limits,
     lanModelPins: grant.lanModelPins,
   };
+  // The commit: under the policy lock, only over the policy state setup started
+  // from, with the grant unexpired and both entries still absent; then both
+  // keychain entries, then the policy.
   const path = await withGooglePolicyLock(opts.hostRoot, opts.agent, async () => {
     let current: GooglePolicy | undefined;
     try {
@@ -557,54 +597,155 @@ async function steps(
         "the policy changed while setup ran (a revoke or another setup); nothing was stored",
       );
     }
-    for (const [service, token] of tokens) {
-      if ((await opts.keychain.read(opts.agent, service))?.reveal() !== token.reveal()) {
-        throw new SetupRefusal("a keychain entry changed while setup ran; nothing was stored");
+    if (!(Date.parse(grant.expiresAt) > clock().getTime())) {
+      throw new SetupRefusal("the grant's expiresAt passed while setup ran; nothing was stored");
+    }
+    for (const service of CREDENTIAL_SERVICES) {
+      if ((await opts.keychain.read(opts.agent, service)) !== undefined) {
+        throw new SetupRefusal(
+          `the keychain entry bob/${opts.agent}/${service} appeared while setup ran; nothing was stored`,
+        );
       }
     }
+    for (const [service, token] of tokens) {
+      attempt.written.push(service);
+      await opts.keychain.write(opts.agent, service, token);
+    }
+    attempt.committing = policy.revision;
     return (opts.writePolicy ?? writeGooglePolicy)(opts.hostRoot, policy);
   });
   opts.out(`  policy: ${path} (status active, revision ${policy.revision})`);
 }
 
-/** Run `bob google setup` for one agent. Returns the exit code. */
-export async function runGoogleSetup(opts: SetupOptions): Promise<number> {
-  const minted: Secret[] = [];
-  const written: GoogleCredentialService[] = [];
-  opts.out(`bob google setup ${opts.agent}`);
-  try {
-    await steps(opts, minted, written);
-    opts.out("setup complete");
-    return 0;
-  } catch (err) {
-    const known =
-      err instanceof SetupRefusal ||
-      err instanceof GoogleAuthError ||
-      err instanceof GoogleKeychainError ||
-      err instanceof GooglePolicyError;
-    opts.out(`setup refused: ${known ? (err as Error).message : "an unexpected error"}`);
+/**
+ * Undo a failed attempt. A policy this attempt committed is disabled first
+ * (status `revoking` at revision+1, under the policy lock), before any
+ * credential is deleted; when it cannot be, nothing else is touched and the
+ * operator is sent to `bob google revoke`. Then each entry written is deleted
+ * and each minted token revoked. The disabled policy becomes `revoked` only
+ * when all of that succeeded. Output never stops this: `say` swallows errors.
+ */
+async function rollBack(
+  opts: SetupOptions,
+  attempt: Attempt,
+  say: (line: string) => void,
+): Promise<void> {
+  let disabled: number | undefined;
+  if (attempt.committing !== undefined) {
+    const committing = attempt.committing;
+    let outcome: "disabled" | "not-ours" | "unreadable" = "not-ours";
+    try {
+      outcome = await withGooglePolicyLock(opts.hostRoot, opts.agent, () => {
+        let current: GooglePolicy | undefined;
+        try {
+          current = readGooglePolicy(opts.hostRoot, opts.agent);
+        } catch {
+          return "unreadable" as const;
+        }
+        if (current?.revision !== committing) return "not-ours" as const;
+        disabled = committing + 1;
+        writeGooglePolicy(opts.hostRoot, { ...current, status: "revoking", revision: disabled });
+        return "disabled" as const;
+      });
+    } catch (err) {
+      say(
+        `  the policy this setup may have written could not be disabled (${err instanceof Error ? err.message : String(err)}); nothing was revoked or deleted: run bob google revoke`,
+      );
+      return;
+    }
+    if (outcome === "unreadable") {
+      say(
+        "  the policy is unreadable, so setup cannot tell whether it wrote it; nothing was revoked or deleted: run bob google revoke",
+      );
+      return;
+    }
+    if (outcome === "disabled") say(`  policy this setup wrote: disabled (revision ${disabled})`);
   }
   let clean = true;
-  for (const service of written) {
+  for (const service of attempt.written) {
     try {
       await opts.keychain.delete(opts.agent, service);
     } catch {
       clean = false;
-      opts.out(
+      say(
         `  the keychain entry bob/${opts.agent}/${service} could not be deleted: run bob google revoke`,
       );
     }
   }
-  for (const token of minted) {
+  for (const token of attempt.minted) {
     if (!(await revokeMinted(opts, token))) {
       clean = false;
-      opts.out(
+      say(
         "  a Google token this setup obtained could not be revoked: remove the app's access in the Google account's third-party access settings",
       );
     }
   }
-  if (minted.length > 0 && clean)
-    opts.out(`  revoked ${minted.length} token(s) this setup obtained`);
-  opts.out(`no policy was written (${googlePolicyPath(opts.hostRoot, opts.agent)})`);
-  return 1;
+  if (attempt.minted.length > 0 && clean) {
+    say(`  revoked ${attempt.minted.length} token(s) this setup obtained`);
+  }
+  if (disabled === undefined) return;
+  const revision = disabled;
+  let finished = false;
+  if (clean) {
+    try {
+      finished = await withGooglePolicyLock(opts.hostRoot, opts.agent, () => {
+        let current: GooglePolicy | undefined;
+        try {
+          current = readGooglePolicy(opts.hostRoot, opts.agent);
+        } catch {
+          return false;
+        }
+        if (current?.status !== "revoking" || current.revision !== revision) return false;
+        writeGooglePolicy(opts.hostRoot, { ...current, status: "revoked", revision: revision + 1 });
+        return true;
+      });
+    } catch {
+      finished = false;
+    }
+  }
+  if (!finished) say("  the policy this setup wrote is not marked revoked: run bob google revoke");
+}
+
+/** Run `bob google setup` for one agent. Returns the exit code. */
+export async function runGoogleSetup(opts: SetupOptions): Promise<number> {
+  // Output that fails (a closed pipe) must never stop a rollback.
+  const say = (line: string): void => {
+    try {
+      opts.out(line);
+    } catch {
+      // nothing to report it to
+    }
+  };
+  say(`bob google setup ${opts.agent}`);
+  let lease: ReturnType<typeof takeGoogleLifecycleLock>;
+  try {
+    lease = takeGoogleLifecycleLock(opts.hostRoot, opts.agent);
+  } catch (err) {
+    say(`setup refused: ${err instanceof Error ? err.message : String(err)}`);
+    say("nothing was requested from Google and nothing was stored");
+    return 1;
+  }
+  const attempt: Attempt = { minted: [], written: [] };
+  try {
+    try {
+      await steps(opts, attempt);
+    } catch (err) {
+      const known =
+        err instanceof SetupRefusal ||
+        err instanceof GoogleAuthError ||
+        err instanceof GoogleKeychainError ||
+        err instanceof GooglePolicyError;
+      say(`setup refused: ${known ? (err as Error).message : "an unexpected error"}`);
+      try {
+        await rollBack(opts, attempt, say);
+      } finally {
+        say(`  ${await describeGooglePolicyOnDisk(opts.hostRoot, opts.agent)}`);
+      }
+      return 1;
+    }
+    say("setup complete");
+    return 0;
+  } finally {
+    lease.release();
+  }
 }

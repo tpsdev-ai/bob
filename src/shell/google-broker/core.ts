@@ -227,7 +227,9 @@ export function openGoogleGrant(opts: {
   }
   if (policy.status !== "active") {
     throw new GoogleGrantError(
-      `bob: agent "${opts.agent}"'s Google grant is ${policy.status}; run bob google setup to grant it again`,
+      policy.status === "revoking"
+        ? `bob: agent "${opts.agent}"'s Google grant is revoking; finish it with bob google revoke`
+        : `bob: agent "${opts.agent}"'s Google grant is ${policy.status}; run bob google setup to grant it again`,
     );
   }
   if (

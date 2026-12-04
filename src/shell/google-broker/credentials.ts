@@ -167,10 +167,17 @@ const EXPIRY_MARGIN_MS = 60 * 1000;
 async function refresh(
   ctx: CredentialContext,
   service: GoogleCredentialService,
+  revision: number,
 ): Promise<{ token: Secret; lifetimeMs: number }> {
   const client = readOAuthClient(ctx.hostRoot);
   const refreshToken = await ctx.keychain.read(ctx.agent, service);
   if (refreshToken === undefined) throw new GoogleAuthError("GOOGLE_REAUTH_REQUIRED");
+  // The keychain read is an await: a revoke may have disabled the grant during
+  // it, so the policy is checked again before the refresh token is posted.
+  if (activePolicy(ctx).revision !== revision) {
+    holder.clear(ctx.agent);
+    throw new GoogleAuthError("GRANT_STALE");
+  }
   const form = new URLSearchParams({
     grant_type: "refresh_token",
     refresh_token: refreshToken.reveal(),
@@ -218,7 +225,7 @@ export async function accessTokenFor(
     if (cached.revision === policy.revision && now() < cached.expiresAt) return cached.token;
     holder.delete(ctx.agent, service);
   }
-  const issued = await refresh(ctx, service);
+  const issued = await refresh(ctx, service, policy.revision);
   const after = activePolicy(ctx);
   if (after.revision !== policy.revision) {
     holder.clear(ctx.agent);

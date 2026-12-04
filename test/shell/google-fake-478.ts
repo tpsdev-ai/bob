@@ -218,12 +218,19 @@ export function fakeEgress(
       };
       seen.push(req);
       const r = await reply(req);
+      // fetch with redirect "error" rejects on a 3xx; it never resolves with one.
+      const status = r.status ?? 200;
+      if (status >= 300 && status < 400 && init.redirect === "error") {
+        throw Object.assign(new TypeError("fetch failed"), {
+          cause: new Error("unexpected redirect"),
+        });
+      }
       const body =
         r.body ??
         (async function* () {
           yield new TextEncoder().encode(JSON.stringify(r.json === undefined ? {} : r.json));
         })();
-      return { status: r.status ?? 200, body };
+      return { status, body };
     },
   };
   return { egress, seen, env };

@@ -4,11 +4,13 @@
 // loopback listener. The policy, its lock and the client file are real files.
 
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { createHash } from "node:crypto";
+import { spawnSync } from "node:child_process";
+import { createHash, generateKeyPairSync, verify } from "node:crypto";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { get } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { FlairHttpClient } from "../../src/capabilities/flair/client.js";
 import {
   admittedDispatch,
   closeGoogleGrant,
@@ -37,6 +39,7 @@ import {
 } from "../../src/shell/google-broker/oauth.js";
 import { PROBE_OPERATIONS } from "../../src/shell/google-broker/operations.js";
 import {
+  googleLifecycleLockPath,
   googlePolicyDir,
   googlePolicyPath,
   READ_OPERATIONS,
@@ -124,16 +127,18 @@ function grantRequest(over: Record<string, unknown> = {}): Record<string, unknow
 
 interface GoogleOver {
   exchange?: (form: Record<string, string>, service: "gmail" | "calendar") => FakeReply;
-  revoke?: (token: string) => FakeReply;
-  profile?: () => FakeReply;
+  revoke?: (token: string) => FakeReply | Promise<FakeReply>;
+  profile?: () => FakeReply | Promise<FakeReply>;
   labels?: () => FakeReply;
-  calendar?: (id: string) => FakeReply;
+  calendar?: (id: string) => FakeReply | Promise<FakeReply>;
+  /** calendarList.get("primary"): by default the grant's account. */
+  primary?: () => FakeReply | Promise<FakeReply>;
 }
 
 /** Google, faked for setup: the token endpoint exchanges the code the browser was handed. */
 function setupGoogle(over: GoogleOver = {}, env: Record<string, string | undefined> = {}) {
   const consents = new Map<string, "gmail" | "calendar">();
-  const g = fakeEgress((req: SeenFetch): FakeReply => {
+  const g = fakeEgress(async (req: SeenFetch): Promise<FakeReply> => {
     if (req.url === TOKEN_URL) {
       const form = formOf(req);
       const service = consents.get(form.code ?? "") ?? "gmail";
@@ -177,6 +182,9 @@ function setupGoogle(over: GoogleOver = {}, env: Record<string, string | undefin
     }
     if (path.startsWith("/calendar/v3/users/me/calendarList/")) {
       const id = decodeURIComponent(path.slice("/calendar/v3/users/me/calendarList/".length));
+      if (id === "primary") {
+        return over.primary?.() ?? { json: { id: ACCOUNT, accessRole: "owner", primary: true } };
+      }
       return (
         over.calendar?.(id) ?? {
           json: {
@@ -258,6 +266,9 @@ async function drive(
     consentTimeoutMs?: number;
     writePolicy?: (hostRoot: string, policy: never) => string;
     client?: unknown;
+    now?: () => Date;
+    /** Output that throws for the lines it matches (a closed pipe). */
+    outThrows?: (line: string) => boolean;
   } = {},
 ) {
   writeOAuthClient(hostRoot, opts.client);
@@ -272,8 +283,11 @@ async function drive(
     keychain: keychain.store,
     egress: google.egress,
     receipts: () => receipts.store,
-    out: term.out,
-    now,
+    out: (line: string) => {
+      term.out(line);
+      if (opts.outThrows?.(line)) throw new Error("output closed");
+    },
+    now: opts.now ?? now,
     consentTimeoutMs: opts.consentTimeoutMs ?? 5_000,
     ...(opts.writePolicy !== undefined ? { writePolicy: opts.writePolicy } : {}),
   });
@@ -298,6 +312,7 @@ describe("bob#478 stage 2 — bob google setup", () => {
       PROFILE,
       LABELS,
       "token:authorization_code",
+      calendarPath("primary"),
       calendarPath(OWN_CALENDAR),
       calendarPath(SHARED_CALENDAR),
     ]);
@@ -312,6 +327,7 @@ describe("bob#478 stage 2 — bob google setup", () => {
     ]);
     // Output: match yes/no, counts and the policy path; no address, label or calendar ID, no profile counts.
     expect(r.lines).toContain("  account matches the grant: yes");
+    expect(r.lines).toContain("  calendar account matches the grant: yes");
     expect(r.lines).toContain("  labels resolved: 1");
     expect(r.lines).toContain("  calendars verified: 2");
     expect(r.text).toContain(googlePolicyPath(hostRoot, AGENT));
@@ -331,6 +347,8 @@ describe("bob#478 stage 2 — bob google setup", () => {
       "result:users.getProfile:ok",
       "intent:users.labels.list:",
       "result:users.labels.list:ok",
+      "intent:calendarList.get:",
+      "result:calendarList.get:ok",
       "intent:calendarList.get:",
       "result:calendarList.get:ok",
       "intent:calendarList.get:",
@@ -587,48 +605,334 @@ describe("bob#478 stage 2 — bob google setup", () => {
       "remove the app's access in the Google account's third-party access settings",
     );
   });
+});
 
-  it("DC5: a setup parked before its policy write while revoke completes refuses, stores nothing, and the policy stays revoked", async () => {
-    writeGooglePolicy(hostRoot, basePolicy({ status: "revoked", revision: 3 }));
-    const k = memoryKeychain();
-    let release!: () => void;
-    const gate = new Promise<void>((resolve) => {
-      release = resolve;
+/** A gate a fake reply waits on; the test releases it in a finally. */
+function gate() {
+  let release!: () => void;
+  let parked = false;
+  const opened = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  return {
+    get parked() {
+      return parked;
+    },
+    release: () => release(),
+    async wait() {
+      parked = true;
+      await opened;
+    },
+  };
+}
+
+async function until(condition: () => boolean): Promise<void> {
+  for (let i = 0; i < 5000 && !condition(); i += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 1));
+  }
+  expect(condition()).toBe(true);
+}
+
+/** A calendarList.get reply that parks on the given calendar. */
+const parkOn =
+  (calendar: string, g: ReturnType<typeof gate>) =>
+  async (id: string): Promise<FakeReply> => {
+    if (id === calendar) await g.wait();
+    return { json: { id, accessRole: id === OWN_CALENDAR ? "owner" : "reader" } };
+  };
+
+const revokedTokens = (seen: readonly SeenFetch[]) =>
+  seen.filter((x) => x.url === REVOKE_URL).map((x) => formOf(x).token);
+
+describe("bob#478 stage 2 round 2 — the calendar token's account and the calendar entry", () => {
+  it("(7) every grant: calendarList.get primary must return the grant's account, both trimmed and lowercased; a case-only difference passes", async () => {
+    const r = await drive({
+      google: setupGoogle({
+        primary: () => ({ json: { id: "  AGENT-A@Example.COM ", accessRole: "owner" } }),
+      }),
     });
-    let parked = false;
-    const parking = {
+    expect(r.code, r.text).toBe(0);
+  });
+
+  it("(7) a mismatch refuses before any keychain or policy write, revokes the minted tokens and prints both values", async () => {
+    const r = await drive({
+      google: setupGoogle({
+        primary: () => ({ json: { id: "human-a@example.com", accessRole: "owner" } }),
+      }),
+    });
+    expect(r.code).toBe(1);
+    expect(r.text).toContain(
+      `the calendar token's primary calendar is "human-a@example.com", not the grant's account "${ACCOUNT}"`,
+    );
+    expect(r.keychain.entries.size).toBe(0);
+    expect(entryPresent(googlePolicyPath(hostRoot, AGENT))).toBe(false);
+    expect(revokedTokens(r.google.seen)).toEqual(["1//gmail-refresh", "1//calendar-refresh"]);
+    expect(apiPaths(r.google.seen)).not.toContain(calendarPath(OWN_CALENDAR));
+  });
+
+  it("(7) a missing id or an API error refuses fail-closed, naming the grant's account", async () => {
+    for (const reply of [
+      { json: { accessRole: "owner" } },
+      { status: 403, json: {} },
+      { status: 500, json: {} },
+    ]) {
+      const r = await drive({ google: setupGoogle({ primary: () => reply }) });
+      expect(r.code, JSON.stringify(reply)).toBe(1);
+      expect(r.text).toContain(`"${ACCOUNT}"`);
+      expect(r.text).toMatch(/primary calendar (is "\(no id\)"|could not be read)/);
+      expect(r.keychain.entries.size).toBe(0);
+      expect(entryPresent(googlePolicyPath(hostRoot, AGENT))).toBe(false);
+      expect(revokedTokens(r.google.seen)).toHaveLength(2);
+    }
+  });
+
+  it("(7) a grant with no own calendar is now checked", async () => {
+    const grant = { calendars: [{ id: SHARED_CALENDAR, role: "share" }] };
+    const bad = await drive({
+      grant,
+      google: setupGoogle({
+        primary: () => ({ json: { id: "other-a@example.com", accessRole: "owner" } }),
+      }),
+    });
+    expect(bad.code).toBe(1);
+    expect(bad.text).toContain(`"other-a@example.com", not the grant's account "${ACCOUNT}"`);
+    const ok = await drive({ grant });
+    expect(ok.code, ok.text).toBe(0);
+    expect(apiPaths(ok.google.seen)).toContain(calendarPath("primary"));
+  });
+
+  it("(10) a calendar response whose deleted is present and not a boolean refuses", async () => {
+    const r = await drive({
+      google: setupGoogle({
+        calendar: (id) => ({
+          json: { id, accessRole: id === OWN_CALENDAR ? "owner" : "reader", deleted: "false" },
+        }),
+      }),
+    });
+    expect(r.code).toBe(1);
+    expect(r.text).toContain(
+      "the calendarList.get probe for grant calendar 1 failed (MALFORMED_RESPONSE)",
+    );
+    expect(entryPresent(googlePolicyPath(hostRoot, AGENT))).toBe(false);
+  });
+});
+
+describe("bob#478 stage 2 round 2 — the commit and its rollback", () => {
+  it("(3) a policy write that commits and then throws: the committed policy is disabled before any credential is deleted, and marked revoked once every token is revoked and every entry deleted", async () => {
+    const k = memoryKeychain();
+    const order: string[] = [];
+    const tracking = {
       ...k,
       store: {
         ...k.store,
-        write: async (agent: string, service: "gmail" | "calendar", token: Secret) => {
-          await k.store.write(agent, service, token);
-          if (service === "calendar") {
-            parked = true;
-            await gate;
-          }
+        delete: async (agent: string, service: "gmail" | "calendar") => {
+          order.push(`delete ${service} [${readGooglePolicy(hostRoot, AGENT)?.status}]`);
+          return k.store.delete(agent, service);
         },
       },
     };
-    const google = setupGoogle();
-    const running = drive({ keychain: parking, google });
-    for (let i = 0; i < 5000 && !parked; i += 1) await new Promise((res) => setTimeout(res, 1));
-    expect(parked).toBe(true);
-    const lines: string[] = [];
-    const revoked = await revokeGoogleGrant({
-      hostRoot,
-      agent: AGENT,
-      keychain: k.store,
-      egress: google.egress,
-      out: (line) => lines.push(line),
+    const r = await drive({
+      keychain: tracking,
+      writePolicy: (root, policy) => {
+        writeGooglePolicy(root, policy);
+        throw new Error("directory fsync failed");
+      },
     });
-    expect(revoked).toBe(0);
-    release();
+    expect(r.code).toBe(1);
+    expect(order).toEqual(["delete gmail [revoking]", "delete calendar [revoking]"]);
+    expect(k.entries.size).toBe(0);
+    expect(revokedTokens(r.google.seen)).toEqual(["1//gmail-refresh", "1//calendar-refresh"]);
+    const policy = readGooglePolicy(hostRoot, AGENT);
+    expect([policy?.status, policy?.revision]).toEqual(["revoked", 3]);
+    expect(r.text).toMatch(/policy on disk: status revoked, revision 3 /);
+    expect(r.text).not.toContain("directory fsync failed");
+  });
+
+  it("(3) when a minted token cannot be revoked, the committed policy stays revoking and the operator is sent to bob google revoke", async () => {
+    const r = await drive({
+      google: setupGoogle({ revoke: () => ({ status: 503, json: {} }) }),
+      writePolicy: (root, policy) => {
+        writeGooglePolicy(root, policy);
+        throw new Error("directory fsync failed");
+      },
+    });
+    expect(r.code).toBe(1);
+    expect(r.text).toContain(
+      "the policy this setup wrote is not marked revoked: run bob google revoke",
+    );
+    const policy = readGooglePolicy(hostRoot, AGENT);
+    expect([policy?.status, policy?.revision]).toEqual(["revoking", 2]);
+    expect(r.text).toMatch(/policy on disk: status revoking, revision 2 /);
+  });
+
+  it("(3) an output failure does not skip the rollback", async () => {
+    let closed = false;
+    const r = await drive({
+      outThrows: (line) => {
+        if (line.startsWith("  calendars verified")) closed = true;
+        return closed;
+      },
+    });
+    expect(r.code).toBe(1);
+    expect(revokedTokens(r.google.seen)).toEqual(["1//gmail-refresh", "1//calendar-refresh"]);
+    expect(r.keychain.entries.size).toBe(0);
+    expect(entryPresent(googlePolicyPath(hostRoot, AGENT))).toBe(false);
+  });
+
+  it("(8) a grant whose expiresAt passes during consent refuses at the commit and rolls back", async () => {
+    let t = Date.parse("2026-11-01T12:00:00Z");
+    const r = await drive({
+      grant: { expiresAt: "2026-11-01T12:30:00Z" },
+      now: () => new Date(t),
+      act: (auth) => {
+        if (auth.searchParams.get("scope") === GOOGLE_SCOPES.calendar) {
+          t = Date.parse("2026-11-01T13:00:00Z");
+        }
+        return undefined;
+      },
+    });
+    expect(r.code).toBe(1);
+    expect(r.text).toContain("the grant's expiresAt passed while setup ran; nothing was stored");
+    expect(r.keychain.entries.size).toBe(0);
+    expect(entryPresent(googlePolicyPath(hostRoot, AGENT))).toBe(false);
+    expect(revokedTokens(r.google.seen)).toHaveLength(2);
+  });
+
+  it("(4) a setup paused before its commit while another writer commits refuses without overwriting or deleting the live entries, and revokes only what it minted", async () => {
+    const g = gate();
+    const k = memoryKeychain();
+    const google = setupGoogle({ calendar: parkOn(SHARED_CALENDAR, g) });
+    const running = drive({ keychain: k, google });
+    try {
+      await until(() => g.parked);
+      // Another writer's commit lands: both entries, then an active policy.
+      k.entries.set(`bob/${AGENT}/gmail`, new Secret("1//live-gmail"));
+      k.entries.set(`bob/${AGENT}/calendar`, new Secret("1//live-calendar"));
+      writeGooglePolicy(hostRoot, basePolicy());
+    } finally {
+      g.release();
+    }
     const r = await running;
     expect(r.code).toBe(1);
     expect(r.text).toContain("the policy changed while setup ran");
-    const policy = readGooglePolicy(hostRoot, AGENT);
-    expect([policy?.status, policy?.revision]).toEqual(["revoked", 5]);
+    expect(k.entries.get(`bob/${AGENT}/gmail`)?.reveal()).toBe("1//live-gmail");
+    expect(k.entries.get(`bob/${AGENT}/calendar`)?.reveal()).toBe("1//live-calendar");
+    expect(revokedTokens(r.google.seen)).toEqual(["1//gmail-refresh", "1//calendar-refresh"]);
+    expect(readGooglePolicy(hostRoot, AGENT)?.status).toBe("active");
+  });
+});
+
+describe("bob#478 stage 2 round 2 — the lifecycle lock (setup)", () => {
+  it("L: a second setup refuses while the first holds the lifecycle lock, before any Google request", async () => {
+    const g = gate();
+    const first = drive({ google: setupGoogle({ calendar: parkOn(SHARED_CALENDAR, g) }) });
+    const google2 = setupGoogle();
+    const term2 = terminal(google2.consents);
+    let code2 = -1;
+    try {
+      await until(() => g.parked);
+      code2 = await runGoogleSetup({
+        hostRoot,
+        agent: AGENT,
+        grantPath: join(hostRoot, "grant-request.json"),
+        keychain: memoryKeychain().store,
+        egress: google2.egress,
+        receipts: () => memoryReceipts("operator-a").store,
+        out: term2.out,
+        now,
+        consentTimeoutMs: 5_000,
+      });
+    } finally {
+      g.release();
+    }
+    expect(code2).toBe(1);
+    const text = term2.lines.join("\n");
+    expect(text).toContain(googleLifecycleLockPath(hostRoot, AGENT));
+    expect(text).toContain(`(pid ${process.pid}, running)`);
+    expect(google2.seen).toEqual([]);
+    expect(term2.urls).toEqual([]);
+    expect((await first).code).toBe(0);
+  });
+
+  it("L: revoke while a setup holds the lock disables, exits 1 and revokes or deletes nothing; that setup then fails its unchanged check and rolls back only what it minted", async () => {
+    writeGooglePolicy(hostRoot, basePolicy({ status: "revoked", revision: 3 }));
+    const g = gate();
+    const k = memoryKeychain();
+    const google = setupGoogle({ calendar: parkOn(SHARED_CALENDAR, g) });
+    const running = drive({ keychain: k, google });
+    const lines: string[] = [];
+    let code = -1;
+    let revokesDuringRevoke = -1;
+    try {
+      await until(() => g.parked);
+      code = await revokeGoogleGrant({
+        hostRoot,
+        agent: AGENT,
+        keychain: k.store,
+        egress: google.egress,
+        out: (line) => lines.push(line),
+      });
+      revokesDuringRevoke = revokedTokens(google.seen).length;
+    } finally {
+      g.release();
+    }
+    expect(code).toBe(1);
+    expect(revokesDuringRevoke).toBe(0);
+    const text = lines.join("\n");
+    expect(text).toContain(googleLifecycleLockPath(hostRoot, AGENT));
+    expect(text).toContain("nothing was revoked or deleted");
+    expect(text).toMatch(/policy on disk: status revoking, revision 4 /);
+    const r = await running;
+    expect(r.code).toBe(1);
+    expect(r.text).toContain("the policy changed while setup ran");
+    expect(revokedTokens(google.seen)).toEqual(["1//gmail-refresh", "1//calendar-refresh"]);
     expect(k.entries.size).toBe(0);
+    const policy = readGooglePolicy(hostRoot, AGENT);
+    expect([policy?.status, policy?.revision]).toEqual(["revoking", 4]);
+  });
+
+  it("L: a setup refuses while a no-policy revoke holds the lock", async () => {
+    const g = gate();
+    const k = memoryKeychain();
+    k.entries.set(`bob/${AGENT}/gmail`, new Secret("1//old-gmail"));
+    const revokeSide = setupGoogle({
+      revoke: async () => {
+        await g.wait();
+        return { status: 200 };
+      },
+    });
+    const revoking = revokeGoogleGrant({
+      hostRoot,
+      agent: AGENT,
+      keychain: k.store,
+      egress: revokeSide.egress,
+      out: () => {},
+    });
+    let r: Awaited<ReturnType<typeof drive>> | undefined;
+    try {
+      await until(() => g.parked);
+      r = await drive();
+    } finally {
+      g.release();
+    }
+    expect(r?.code).toBe(1);
+    expect(r?.text).toContain(googleLifecycleLockPath(hostRoot, AGENT));
+    expect(r?.google.seen).toEqual([]);
+    expect(await revoking).toBe(0);
+    expect(k.entries.size).toBe(0);
+  });
+
+  it("L: a stale lifecycle lock (its pid is not running) refuses setup with the remedy, and stays in place", async () => {
+    const dead = spawnSync(process.execPath, ["--version"]).pid;
+    mkdirSync(join(hostRoot, "google"), { mode: 0o700 });
+    mkdirSync(googlePolicyDir(hostRoot, AGENT), { mode: 0o700 });
+    const lock = googleLifecycleLockPath(hostRoot, AGENT);
+    writeFileSync(lock, `${dead}\n`, { mode: 0o600 });
+    const r = await drive();
+    expect(r.code).toBe(1);
+    expect(r.text).toContain(`no process ${dead} is running: remove ${lock} and rerun`);
+    expect(r.google.seen).toEqual([]);
+    expect(readFileSync(lock, "utf8")).toBe(`${dead}\n`);
   });
 });
 
@@ -738,7 +1042,7 @@ describe("bob#478 stage 2 — the setup closure", () => {
     expect(t.fake.seen).toEqual([]);
   });
 
-  it("DERIVED: the setup budget (one getProfile, one users.labels.list, one calendarList.get per grant calendar) refuses the next probe", async () => {
+  it("DERIVED: the setup budget (one getProfile, one users.labels.list, one calendarList.get per grant calendar plus the primary check) refuses the next probe", async () => {
     const t = closure((path) =>
       path === PROFILE
         ? { json: { emailAddress: ACCOUNT } }
@@ -756,6 +1060,7 @@ describe("bob#478 stage 2 — the setup closure", () => {
       ok: false,
       code: "SETUP_BUDGET",
     });
+    expect((await t.c.probe(get("calendarList.get", calendarPath("primary")))).ok).toBe(true);
     for (let i = 0; i < 2; i += 1) {
       expect((await t.c.probe(get("calendarList.get", calendarPath(OWN_CALENDAR)))).ok).toBe(true);
     }
@@ -763,10 +1068,10 @@ describe("bob#478 stage 2 — the setup closure", () => {
       ok: false,
       code: "SETUP_BUDGET",
     });
-    expect(t.fake.seen).toHaveLength(4);
+    expect(t.fake.seen).toHaveLength(5);
   });
 
-  it("returns only a match, the operator-named labels' IDs, or a calendar's accessRole and deleted flag; a system or missing label refuses naming it", async () => {
+  it("returns only a match, the operator-named labels' IDs, or a calendar's id, accessRole and deleted flag; a system or missing label refuses naming it", async () => {
     const fake = fakeGoogle((req) =>
       req.url.pathname === PROFILE
         ? { json: { emailAddress: ACCOUNT, messagesTotal: 9, threadsTotal: 8, historyId: "7" } }
@@ -805,6 +1110,7 @@ describe("bob#478 stage 2 — the setup closure", () => {
     expect(await c.probe(get("calendarList.get", calendarPath(OWN_CALENDAR)))).toEqual({
       ok: true,
       name: "calendarList.get",
+      id: OWN_CALENDAR,
       accessRole: "owner",
       deleted: true,
     });
@@ -948,29 +1254,80 @@ describe("bob#478 stage 2 — bob google setup (CLI glue) and receipts", () => {
     }
   });
 
-  it("DC7: the Flair receipt store writes a repeated receiptId once: one stored record", async () => {
-    const records = new Map<string, string>();
-    let calls = 0;
-    const client = {
-      async write(content: string, opts: { id: string }) {
-        calls += 1;
-        records.set(opts.id, content);
-        return { id: opts.id };
+  it("(1) + DC7: over the real FlairHttpClient wired into the setup closure, an intent and its result are two signed, private, persistent records under the issuer; a replayed (kind, receiptId) is not sent twice", async () => {
+    const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+    const keyFile = join(hostRoot, "operator-a.key");
+    writeFileSync(keyFile, privateKey.export({ type: "pkcs8", format: "pem" }), { mode: 0o600 });
+    const sent: Array<{
+      url: string;
+      method: string;
+      headers: Record<string, string>;
+      body?: string;
+    }> = [];
+    const client = new FlairHttpClient({
+      url: "http://127.0.0.1:9",
+      agentId: "operator-a",
+      keyFile,
+      fetchImpl: async (url, init) => {
+        sent.push({ url, method: init.method, headers: { ...init.headers }, body: init.body });
+        return { ok: true, status: 200, text: async () => "{}" };
       },
-    };
+    });
     const store = flairReceiptStore(client, "operator-a");
-    const receipt = {
-      kind: "intent" as const,
-      receiptId: "rAAAAAAAAAAAAAAAAAAAAAA",
-      operation: "users.getProfile",
-    };
-    await store.write(receipt);
-    await store.write(receipt);
-    expect(calls).toBe(1);
-    expect([...records.keys()]).toEqual([receiptRecordId(receipt.receiptId)]);
-    // A second store (a restart) delivering the same receiptId reaches the same record.
-    await flairReceiptStore(client, "operator-a").write(receipt);
-    expect(records.size).toBe(1);
+    const fake = fakeGoogle(() => ({ json: { emailAddress: ACCOUNT } }));
+    const closure = createSetupClosure({
+      services: fake.services,
+      receipts: store,
+      issuer: "operator-a",
+      agent: AGENT,
+      account: ACCOUNT,
+      labels: [],
+      calendars: 0,
+    });
+    expect(
+      await closure.probe({ method: "GET", name: "users.getProfile", path: PROFILE }),
+    ).toMatchObject({ ok: true, matches: true });
+    expect(sent).toHaveLength(2);
+    const bodies = sent.map((x) => JSON.parse(x.body ?? "{}"));
+    const receipts = bodies.map((b) => JSON.parse(b.content));
+    expect(receipts.map((x) => x.kind)).toEqual(["intent", "result"]);
+    expect(receipts[0].receiptId).toBe(receipts[1].receiptId);
+    for (const [i, x] of sent.entries()) {
+      const receipt = receipts[i];
+      const id = receiptRecordId(receipt.kind, receipt.receiptId);
+      expect(id).toBe(`google-receipt-${receipt.kind}-${receipt.receiptId}`);
+      const path = `/Memory/${encodeURIComponent(id)}`;
+      expect([x.method, new URL(x.url).pathname]).toEqual(["PUT", path]);
+      expect(bodies[i]).toMatchObject({
+        id,
+        agentId: "operator-a",
+        durability: "persistent",
+        visibility: "private",
+        metadata: { kind: "google-broker-receipt", receiptKind: receipt.kind },
+      });
+      // Signed as the grant's issuer: TPS-Ed25519 <agentId>:<ts>:<nonce>:<sig> over agentId:ts:nonce:METHOD:path.
+      const header = x.headers.Authorization ?? "";
+      const [scheme, fields] = header.split(" ");
+      const [agentId, ts, nonce, sig] = (fields ?? "").split(":");
+      expect([scheme, agentId]).toEqual(["TPS-Ed25519", "operator-a"]);
+      expect(
+        verify(
+          null,
+          Buffer.from(`${agentId}:${ts}:${nonce}:PUT:${path}`),
+          publicKey,
+          Buffer.from(sig ?? "", "base64"),
+        ),
+      ).toBe(true);
+    }
+    // A replayed (kind, receiptId) is not sent again; a restarted store reaches the same record id.
+    await store.write(receipts[0]);
+    await store.write(receipts[1]);
+    expect(sent).toHaveLength(2);
+    await flairReceiptStore(client, "operator-a").write(receipts[0]);
+    expect(sent).toHaveLength(3);
+    expect(new URL(sent[2]?.url ?? "http://x/").pathname).toBe(
+      new URL(sent[0]?.url ?? "").pathname,
+    );
     expect(store.identity).toBe("operator-a");
   });
 

@@ -6,7 +6,7 @@
 
 import { describe, expect, it } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { inspect } from "node:util";
@@ -223,6 +223,8 @@ describe(`bob#478 stage 2 — the real keychain round trip (${SKIP_REASON})`, ()
         return real(args, stdin);
       };
       try {
+        // create-keychain is the one call that names a file not there yet: it creates it.
+        expect(existsSync(path)).toBe(false);
         execFileSync(SECURITY, ["create-keychain", "-p", "throwaway-test-password", path], {
           timeout: 10_000,
           stdio: "ignore",
@@ -246,7 +248,11 @@ describe(`bob#478 stage 2 — the real keychain round trip (${SKIP_REASON})`, ()
         }
       } finally {
         try {
-          execFileSync(SECURITY, ["delete-keychain", path], { timeout: 10_000, stdio: "ignore" });
+          // Never name a keychain file that is not there (security can fall back
+          // to the default keychain); the file is checked first.
+          if (lstatSync(path, { throwIfNoEntry: false })?.isFile()) {
+            execFileSync(SECURITY, ["delete-keychain", path], { timeout: 10_000, stdio: "ignore" });
+          }
         } finally {
           rmSync(dir, { recursive: true, force: true });
         }

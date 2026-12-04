@@ -66,6 +66,15 @@ export interface GoogleEgress {
 export const globalGoogleFetch: GoogleFetch = (url, init) =>
   fetch(url, init) as unknown as ReturnType<GoogleFetch>;
 
+function errorText(err: unknown): string {
+  try {
+    const e = err as { message?: unknown; code?: unknown; cause?: { message?: unknown } } | null;
+    return `${String(e?.message ?? "")} ${String(e?.code ?? "")} ${String(e?.cause?.message ?? "")}`;
+  } catch {
+    return "";
+  }
+}
+
 function isApiUrl(url: string): boolean {
   return API_ORIGINS.some((origin) => url.startsWith(`${origin}/`));
 }
@@ -105,7 +114,11 @@ export async function sendToGoogle(
       signal: AbortSignal.timeout(GOOGLE_REQUEST_TIMEOUT_MS),
     });
     return { status: response.status, body: response.body };
-  } catch {
+  } catch (err) {
+    // fetch with redirect "error" REJECTS on a 3xx (it never resolves with
+    // one): bun names it UnexpectedRedirect, node "unexpected redirect" in the
+    // cause. The same test as the model transport's (src/shell/session.ts).
+    if (/redirect/i.test(errorText(err))) throw new GoogleAuthError("GOOGLE_REDIRECT_REFUSED");
     throw new GoogleAuthError("GOOGLE_REQUEST_FAILED");
   }
 }

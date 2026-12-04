@@ -175,9 +175,15 @@ export async function authorizeAndDispatch(
   let response: TransportResponse;
   try {
     response = await build().request({ method: "GET", url, redirect: "error" });
-  } catch {
+  } catch (err) {
+    // The production transport reports a redirect as GOOGLE_REDIRECT_REFUSED
+    // (fetch with redirect "error" rejects on a 3xx): refused, never retried.
+    if ((err as { code?: unknown } | null)?.code === "GOOGLE_REDIRECT_REFUSED") {
+      return { kind: "denied", code: "REDIRECT_REFUSED" };
+    }
     return { kind: "failed", status: 0, retryable: true };
   }
+  // Defence in depth: a transport that resolves with a 3xx status is refused too.
   if (response.status >= 300 && response.status < 400) {
     return { kind: "denied", code: "REDIRECT_REFUSED" };
   }
