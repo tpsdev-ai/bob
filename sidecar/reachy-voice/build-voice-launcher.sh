@@ -199,9 +199,9 @@ keychain_present() {
 }
 
 # Puts the keychain first on the user's keychain search list until the
-# script exits: codesign finds a signing identity only in a keychain on that
-# list, with or without --keychain, and builds the chain it embeds from it.
-# A keychain already on the list leaves the list as it is.
+# script exits: codesign found no signing identity in a keychain off that
+# list, with or without --keychain, and builds the chain it embeds from that
+# list (man codesign). A keychain already on the list leaves the list as it is.
 search_list_add() {
 	current=$(/usr/bin/security list-keychains -d user) || refuse "BUILD_SEARCH_LIST"
 	printf '%s\n' "$current" | /usr/bin/sed -n 's/^[[:space:]]*"\(.*\)"$/\1/p' >"$WORK/search-list"
