@@ -56,9 +56,10 @@ import {
 export interface BrokerReceiptStore {
   readonly identity: string;
   /**
-   * Write one receipt. The same `receiptId` may arrive more than once, after
-   * a journal clear fails; a repeated (kind, `receiptId`) is already written,
-   * so the store deduplicates by that pair, within one store instance.
+   * Write one receipt. A (kind, `receiptId`) may arrive again, after a
+   * journal clear fails. The Flair-backed store skips it only after an earlier
+   * write completed in the same instance; overlapping calls or a new instance
+   * may send another PUT.
    */
   write(receipt: BrokerReceipt): Promise<void>;
 }
