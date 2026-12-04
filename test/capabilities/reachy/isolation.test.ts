@@ -103,10 +103,10 @@ import { probeVoiceHandshake } from "./handshake-proof.js";
 import { deriveActiveCredentials } from "./isolation-credentials.js";
 import { PINNED_PIPER_DIR, PINNED_STATE_DIR, proof, releaseRoots } from "./isolation-gate.js";
 import { assertConfinementProbeKeys, MACH_SERVICES } from "./probe-keys.js";
+import { installVoiceFakes, outputEvents } from "./voice-output-fakes.js";
 
 const REPO = join(import.meta.dirname, "..", "..", "..");
 const SIDECAR_SRC = join(REPO, "sidecar", "reachy-voice");
-const FIXTURES = join(REPO, "test", "fixtures", "reachy-voice");
 const REQUIRED = process.env.BOB_REQUIRE_ISOLATION_PROOFS === "1";
 // sudo, id and sandbox-exec by ABSOLUTE path, always. In required mode the
 // interpreter is PINNED to Apple's /usr/bin/python3 (run -I), so no required
@@ -136,8 +136,6 @@ const SIDECAR_VERSION = /^SIDECAR_VERSION = "([^"]+)"$/m.exec(
   readFileSync(join(SIDECAR_SRC, "sidecar.py"), "utf8"),
 )?.[1];
 const MIN_MACH_CONTROLS = 2;
-const AUDIO_MAGIC = ["RIFF", "OggS", "fLaC", "ID3", "FORM"];
-const AUDIO_EXT = /\.(wav|wave|ogg|oga|opus|flac|mp3|aif|aiff|caf|m4a|pcm|raw)$/i;
 const digest = (id: string) => createHash("sha256").update(id).digest("hex").slice(0, 16);
 
 // The interpreter the sudoers rule names. In required mode it is ONLY
@@ -175,8 +173,8 @@ const PY = (() => {
 })();
 // What PY RESOLVES to (on macOS /usr/bin/python3 is a shim that execs the
 // Command Line Tools interpreter). Anything executed INSIDE the sandbox (the
-// stand-in Piper and player) names this one: the profile allows that exec
-// under the interpreter's install root, which the shim is not.
+// stand-in Piper) names this one: the profile allows that exec under the
+// interpreter's install root, which the shim is not.
 const PY_REAL = (() => {
   if (!PY) return "";
   const r = spawnSync(PY, ["-I", "-c", "import os,sys;print(os.path.realpath(sys.executable))"], {
@@ -314,7 +312,7 @@ afterAll(() => {
 interface Layout {
   base: string;
   sd: string; // a copy of the sidecar directory (sidecar, profile, proof tooling)
-  tts: string; // the stand-in Piper install: piper, player, model
+  tts: string; // the stand-in Piper install: piper, lib (stand-in sounddevice), model
   side: string; // where the sidecar creates its work dir and socket
   work: string;
   sock: string;
@@ -358,16 +356,7 @@ function layout(shared: { group?: number } | false): Layout {
     copyFileSync(join(SIDECAR_SRC, f), join(sd, f));
     chmodSync(join(sd, f), 0o644);
   }
-  // Piper is a Python stand-in the sidecar runs under its own interpreter:
-  // installed 0644, no shebang. The player is exec'd directly.
-  writeFileSync(join(tts, "piper"), readFileSync(join(FIXTURES, "fake-piper.py")));
-  chmodSync(join(tts, "piper"), 0o644);
-  const playerBody = readFileSync(join(FIXTURES, "fake-player.py"), "utf8");
-  writeFileSync(join(tts, "player"), `#!${PY_REAL} -I\n${playerBody}`);
-  chmodSync(join(tts, "player"), 0o755);
-  const model = randomBytes(64);
-  writeFileSync(join(tts, "model.onnx"), model);
-  chmodSync(join(tts, "model.onnx"), 0o644);
+  const { sha: modelSha } = installVoiceFakes(tts);
   writeFileSync(join(outside, "control-0644"), "fixture-control-not-a-secret\n");
   chmodSync(join(outside, "control-0644"), 0o644);
   return {
@@ -378,7 +367,7 @@ function layout(shared: { group?: number } | false): Layout {
     work: join(side, "work"),
     sock: join(side, "s.sock"),
     outside,
-    modelSha: createHash("sha256").update(model).digest("hex"),
+    modelSha,
   };
 }
 
@@ -625,29 +614,14 @@ async function proveRoundTrip(as: string | undefined) {
     );
     await waitFor(() => log.includes(`say.spoken playback=${digest(playbackId)}`), "the playback");
 
-    // Scan the work directory as the sidecar's user, under the profile.
+    // Scan the work directory as the sidecar's user, under the profile: empty.
     const audit = await probe(l, as, true, { listAudio: [l.work] });
-    const files = audit.listAudio?.files ?? [];
-    // Only the stand-in player's observation record remains in the work directory.
-    expect(files.map((f) => f.slice(l.work.length + 1))).toEqual(["player-obs.jsonl"]);
-    for (const f of files) expect(AUDIO_EXT.test(f), f).toBe(false);
-    if (!separate) {
-      for (const f of files) {
-        const head = readFileSync(f).subarray(0, 4).toString("latin1");
-        expect(
-          AUDIO_MAGIC.some((m) => head.startsWith(m)),
-          f,
-        ).toBe(false);
-      }
-      // What the player was handed WHILE it played: 0600, in a 0700 dir under
-      // the work dir, owned by the sidecar's user, a real waveform.
-      const obs = JSON.parse(
-        must(readFileSync(must(files[0], "the record"), "utf8").trim().split("\n")[0], "a line"),
-      );
-      expect(obs).toMatchObject({ mode: "0o600", dirMode: "0o700", riff: true, inWorkDir: true });
-      expect(obs.uid).toBe(process.getuid?.());
-      expect((statSync(l.work).mode & 0o777).toString(8)).toBe("700");
-    }
+    expect(audit.listAudio?.files).toEqual([]);
+    // The stand-in output was handed the speech in memory, the work directory
+    // empty while it played.
+    const writes = outputEvents(log).filter((e) => e.event === "write");
+    expect(writes.map((e) => e.workEntries)).toEqual([[]]);
+    if (!separate) expect((statSync(l.work).mode & 0o777).toString(8)).toBe("700");
     // Separately check stderr for raw text and playback id.
     expect(log).not.toContain(SECRET);
     expect(log).not.toContain(playbackId);
@@ -767,7 +741,7 @@ describe("reachy-voice isolation — #180 S1 key-read proof", () => {
   );
 
   proof(
-    "[P7] the deployed plist matches the fixed launch derivation, led by the pinned voice-launcher with its recorded sha256, and no LaunchDaemon or LaunchAgents plist exists for the label; the INSTALLED sidecar, profile and proof tooling equal this checkout's; the installed Piper entry equals `piper-entry.py`, is root-owned, and its piper-tts is the pinned version; they, the pinned /usr/bin/python3 and what it resolves to (interpreter, base-prefix tree, every sys.path entry), the Piper directory and the deployment record are trusted along their FULL path chains (root-owned, not group/other-writable, no write-granting ACL)",
+    "[P7] the deployed plist matches the fixed launch derivation, led by the pinned voice-launcher with its recorded sha256, and no LaunchDaemon or LaunchAgents plist exists for the label; the INSTALLED sidecar, profile and proof tooling equal this checkout's; the installed Piper entry equals `piper-entry.py` and is root-owned, its installed wheels are the pinned set with files matching their RECORD hashes, and the PortAudio library sounddevice bundles matches `portaudio.sha256`; they, the pinned /usr/bin/python3 and what it resolves to (interpreter, base-prefix tree, every sys.path entry), the Piper directory and the deployment record are trusted along their FULL path chains (root-owned, not group/other-writable, no write-granting ACL)",
     installedSkip || userSkip,
     () => {
       for (const f of INSTALLED_FILES) {

@@ -22,8 +22,9 @@ the caller chose outside the sandbox (bob#356 round 2):
                             own user, without sudo.
   sidecar <tts_dir> <work_dir> <socket> <model_sha256> <socket_mode>
                             run THIS directory's sidecar under THIS directory's
-                            profile, with a test's stand-in Piper and player
-                            (executed confined, as the sidecar would run Piper).
+                            profile, with a test's stand-in Piper and output
+                            module in <tts_dir> (run confined, as the sidecar
+                            runs Piper).
   interp                    report the interpreter THIS process runs under:
                             sys.executable and its resolved path, the resolved
                             base prefix, the isolated flag, and every sys.path
@@ -70,8 +71,6 @@ def profile_args(tts_dir, work_dir, sock):
         f"SIDECAR_DIR={HERE}",
         "-D",
         f"TTS_DIR={tts_dir}",
-        "-D",
-        f"PLAYER={os.path.join(tts_dir, 'player')}",
         "-D",
         f"WORK_DIR={work_dir}",
         "-D",
@@ -188,8 +187,6 @@ def cmd_sidecar(tts_dir, work_dir, sock, model_sha, socket_mode):
         os.path.join(tts_dir, "model.onnx"),
         "--piper-model-sha256",
         model_sha,
-        "--player",
-        os.path.join(tts_dir, "player"),
         "--device-mute",
         "absent",
         "--socket-mode",

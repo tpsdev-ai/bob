@@ -1,20 +1,21 @@
 # SPDX-FileCopyrightText: tpsdev-ai
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The Piper entry script installed as $PIPER_DIR/piper (reachy-voice, V1).
+"""The Piper entry script installed as $PIPER_DIR/piper (reachy-voice).
 
-It stands in for the Piper binary: the sidecar runs it under its own pinned
-interpreter, with the text to speak on stdin, as
+The sidecar runs it under its own pinned interpreter, with the text to speak
+on stdin and its work directory as HOME, as
 
-    python3 -I <this file> --model MODEL --output_file OUTPUT
+    python3 -I <this file> --model MODEL
 
-It accepts exactly that argv shape, with absolute paths in both values. It puts
-the piper-tts install in <this file's real directory>/lib first on sys.path,
-changes to the output file's directory (piper-tts 1.8.0 reads Path.cwd() in
-main(), and the seatbelt profile lets it read the work directory), and calls
-piper-tts's CLI with -m MODEL -f OUTPUT. piper-tts 1.8.0's main() returns on
-success and raises on failure, so the status is 0 or non-zero rather than a code
-Piper chooses: 2, this script's own refusal, is the only non-zero status it
-sets.
+It accepts exactly that argv shape, with MODEL an absolute path, and an
+absolute HOME; anything else exits 2 with a fixed line on stderr before piper
+is imported. It puts the piper-tts install in <this file's real directory>/lib
+first on sys.path, changes to HOME (piper-tts 1.8.0 reads Path.cwd() when
+piper.voice is imported), loads the voice with PiperVoice.load(MODEL) (its
+config is MODEL.json), and writes each AudioChunk that
+PiperVoice.synthesize(text) yields as its audio_int16_bytes: raw 16-bit mono
+PCM at the voice's sample rate, on stdout. A chunk that is not 16-bit mono
+exits 3. It creates no file.
 
 This file is GPL-3.0-or-later because it imports piper-tts. bob's npm package
 does not include sidecar/, so it does not ship in the package.
@@ -23,22 +24,35 @@ does not include sidecar/, so it does not ship in the package.
 import os
 import sys
 
+USAGE = "usage: piper --model MODEL (MODEL an absolute path)\n"
+
 
 def main(argv):
-    if len(argv) != 4 or argv[0] != "--model" or argv[2] != "--output_file":
-        sys.stderr.write("usage: piper --model MODEL --output_file OUTPUT\n")
+    if len(argv) != 2 or argv[0] != "--model" or not os.path.isabs(argv[1]):
+        sys.stderr.write(USAGE)
         return 2
-    model, output = argv[1], argv[3]
-    if not os.path.isabs(model) or not os.path.isabs(output):
-        sys.stderr.write("piper: --model and --output_file must be absolute paths\n")
+    home = os.environ.get("HOME", "")
+    if not os.path.isabs(home):
+        sys.stderr.write("piper: HOME must be an absolute path\n")
         return 2
+    model = argv[1]
+    # PCM goes to a private copy of stdout; anything a library prints goes to
+    # stderr instead, so it cannot reach the speaker as samples.
+    pcm = os.fdopen(os.dup(1), "wb")
+    os.dup2(2, 1)
     directory = os.path.dirname(os.path.realpath(__file__))
     sys.path.insert(0, os.path.join(directory, "lib"))
-    os.chdir(os.path.dirname(os.path.abspath(output)))
-    from piper.__main__ import main as piper_main
+    os.chdir(home)
+    from piper import PiperVoice
 
-    sys.argv = ["piper", "-m", model, "-f", output]
-    piper_main()
+    text = sys.stdin.buffer.read().decode("utf-8")
+    voice = PiperVoice.load(model)
+    for chunk in voice.synthesize(text):
+        if chunk.sample_width != 2 or chunk.sample_channels != 1:
+            sys.stderr.write("piper: a chunk is not 16-bit mono\n")
+            return 3
+        pcm.write(chunk.audio_int16_bytes)
+    pcm.flush()
     return 0
 
 

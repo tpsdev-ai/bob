@@ -25,23 +25,24 @@ Protocol (reachy-voice/2, one JSON object per line, bob -> sidecar commands
   3. after that: `say` {text, playbackId} speaks one line; `state` and `health`
      answer with the current health line; another `configure` re-configures.
 
-Speech (local text-to-speech with Piper):
+Speech (local text-to-speech with Piper, played from memory):
   - the text is validated again here (one line, 1-500 characters);
   - Piper is the entry script at --piper, run as sys.executable -I <--piper>
-    --model M --output_file W from the speech file's directory; it writes the
-    waveform into a fresh 0700 directory under --work-dir, to a
-    file created 0600 before Piper opens it (and the process umask is 077);
-  - the OS player plays that file; then the sidecar removes the file and its
-    directory. If that removal FAILS, the artifact can remain on disk: the
-    sidecar then fails closed (below). Those speech files are the only audio
-    it writes; it also creates its socket and writes its (content-free) log.
+    --model M with --work-dir as its HOME and working directory; it reads the
+    text on stdin and writes raw s16le mono PCM to stdout;
+  - the sidecar reads that PCM into memory, refusing (nothing played) more
+    than MAX_SPEECH_SECONDS of it at the voice's sample rate, and plays it
+    with sounddevice on the default output device, at the rate the voice's
+    config (M.json, audio.sample_rate) names, int16, one channel. No speech
+    file is written; the sidecar creates its socket and writes its
+    (content-free) log.
+  - sounddevice is imported from the Piper install's lib (<--piper's real
+    directory>/lib), with the PortAudio library its wheel bundles there; at
+    startup an output stream is opened and closed at the voice's rate. Any of
+    these failing refuses startup, as a model-hash mismatch does.
   - Nothing captured: this process never opens an input device.
-  - FAIL CLOSED (bob#356 round 1): leftover artifacts from a crash are removed
-    at startup, and a sidecar that cannot remove them refuses to start. A
-    removal that fails after playback is logged, the sidecar stops speaking,
-    and attempts an immediate ok=false health update on a live connection.
-    A broken socket makes the update fail; dirty state refuses later speech
-    until restart and a successful startup sweep.
+  - Speech files an earlier version left in --work-dir (tts-*) are removed at
+    startup; a sidecar that cannot remove them refuses to start.
 
 Logs are content-free, including event names, a DIGEST of the playback id (the id is
 sender-chosen, so it is never logged verbatim), and error CLASSES — never the
@@ -49,24 +50,27 @@ spoken text, never a path inside an artifact. Core dumps are disabled.
 
 Usage (normally via the operator's launcher; see RUNBOOK.md):
   sidecar.py --socket PATH --work-dir PATH --piper PATH --piper-model PATH
-             --piper-model-sha256 HEX --player PATH [--device-mute unknown|absent]
+             --piper-model-sha256 HEX [--device-mute unknown|absent]
              [--socket-mode 0660]
 
-Python 3.9+, standard library only.
+Python 3.9+: the standard library, and sounddevice from the Piper install.
 """
 
 import argparse
 import hashlib
+import importlib.machinery
+import importlib.util
 import json
 import os
 import re
 import resource
+import select
 import shutil
 import socket
 import stat
 import subprocess
 import sys
-import tempfile
+import time
 
 SIDECAR_VERSION = "0.2.0"
 PROTOCOL = "reachy-voice/2"
@@ -77,8 +81,15 @@ PLAYBACK_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 SHA256 = re.compile(r"^[0-9a-f]{64}$")
 TTS_DIR_PREFIX = "tts-"
 SYNTH_TIMEOUT_S = 30
-PLAY_TIMEOUT_S = 60
-# Piper/player environment: inherited LANG, fixed PATH, work-directory HOME.
+MAX_TEXT_CHARS = 500
+# The most speech one say may produce: 0.25 s per character of the longest
+# text. It bounds the PCM read from Piper.
+MAX_SPEECH_SECONDS = MAX_TEXT_CHARS // 4
+SAMPLE_BYTES = 2  # s16le, one channel
+SAMPLE_RATES = range(8000, 48001)  # what the voice config may name
+# The PortAudio library sounddevice's wheel bundles, under the Piper install's lib.
+PORTAUDIO = os.path.join("_sounddevice_data", "portaudio-binaries", "libportaudio.dylib")
+# Piper environment: inherited LANG, fixed PATH, work-directory HOME.
 CHILD_ENV_KEYS = ("LANG",)
 
 
@@ -114,21 +125,21 @@ def private_dir(path):
 
 
 class Mouth:
-    """Piper -> an ephemeral 0600 waveform -> the OS player -> cleanup attempt."""
+    """Piper -> PCM in memory -> the default output device."""
 
-    def __init__(self, work_dir, piper, model, player):
+    def __init__(self, work_dir, piper, model, rate, output):
         self.work_dir = work_dir
         self.piper = piper
         self.model = model
-        self.player = player
+        self.rate = rate
+        self.output = output  # the sounddevice module
+        self.max_pcm = MAX_SPEECH_SECONDS * rate * SAMPLE_BYTES
         self.env = {k: os.environ[k] for k in CHILD_ENV_KEYS if k in os.environ}
         self.env["PATH"] = "/usr/bin:/bin"
         self.env["HOME"] = work_dir
 
-    dirty = False  # set when an artifact could not be removed
-
     def sweep(self):
-        """Remove artifacts a crash left behind. Raises
+        """Remove speech artifacts an earlier version left behind. Raises
         when one cannot be removed — the caller refuses to start."""
         for name in os.listdir(self.work_dir):
             if name.startswith(TTS_DIR_PREFIX):
@@ -137,68 +148,110 @@ class Mouth:
                 if os.path.lexists(path):
                     raise OSError("a stale speech artifact survived removal")
 
-    def _remove(self, tts_dir, tag):
-        """Remove one utterance's artifact directory; on failure, go dirty."""
+    def synthesize(self, text):
+        """Piper's PCM for text and None, or None and a fixed refusal code.
+        Raises subprocess.TimeoutExpired after SYNTH_TIMEOUT_S."""
+        deadline = time.monotonic() + SYNTH_TIMEOUT_S
+        proc = subprocess.Popen(
+            [sys.executable, "-I", self.piper, "--model", self.model],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            env=self.env,
+            cwd=self.work_dir,
+        )
         try:
-            shutil.rmtree(tts_dir)
-        except OSError as err:
-            log("say.cleanup_failed", playback=tag, error=type(err).__name__)
-            self.dirty = True
-            return
-        if os.path.lexists(tts_dir):
-            log("say.cleanup_failed", playback=tag, error="Survived")
-            self.dirty = True
+            try:
+                proc.stdin.write(text.encode("utf-8"))
+                proc.stdin.close()
+            except BrokenPipeError:
+                pass  # Piper exited without reading; its status says why
+            chunks = []
+            size = 0
+            fd = proc.stdout.fileno()
+            # Ends at end of output, past max_pcm bytes, or at the deadline.
+            while True:
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    raise subprocess.TimeoutExpired(self.piper, SYNTH_TIMEOUT_S)
+                if not select.select([fd], [], [], left)[0]:
+                    continue
+                chunk = os.read(fd, 1 << 16)
+                if not chunk:
+                    break
+                size += len(chunk)
+                if size > self.max_pcm:
+                    return None, "say.synth_too_long"
+                chunks.append(chunk)
+            rc = proc.wait(timeout=max(0.0, deadline - time.monotonic()))
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+            proc.stdout.close()
+        if rc != 0:
+            return None, "say.synth_failed"
+        return b"".join(chunks), None
 
     def speak(self, text, playback_id):
         tag = digest(playback_id)
-        tts_dir = tempfile.mkdtemp(prefix=TTS_DIR_PREFIX, dir=self.work_dir)
         try:
-            os.chmod(tts_dir, 0o700)
-            wav = os.path.join(tts_dir, "speech.wav")
-            fd = os.open(wav, os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0), 0o600)
-            os.close(fd)
-            synth = subprocess.run(
-                [sys.executable, "-I", self.piper, "--model", self.model, "--output_file", wav],
-                input=text.encode("utf-8"),
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                env=self.env,
-                cwd=tts_dir,
-                timeout=SYNTH_TIMEOUT_S,
-                check=False,
-            )
-            if synth.returncode != 0:
-                log("say.synth_failed", playback=tag, rc=synth.returncode)
-                return False
-            st = os.lstat(wav)
-            if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid() or stat.S_IMODE(st.st_mode) != 0o600:
-                log("say.artifact_refused", playback=tag)
-                return False
-            if st.st_size == 0:
-                log("say.synth_empty", playback=tag)
-                return False
-            play = subprocess.run(
-                [self.player, wav],
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                env=self.env,
-                timeout=PLAY_TIMEOUT_S,
-                check=False,
-            )
-            if play.returncode != 0:
-                log("say.play_failed", playback=tag, rc=play.returncode)
-                return False
-            log("say.spoken", playback=tag)
-            return True
+            pcm, refused = self.synthesize(text)
         except subprocess.TimeoutExpired:
             log("say.timeout", playback=tag)
             return False
         except OSError as err:
             log("say.error", playback=tag, error=type(err).__name__)
             return False
-        finally:
-            self._remove(tts_dir, tag)
+        if refused:
+            log(refused, playback=tag)
+            return False
+        if not pcm:
+            log("say.synth_empty", playback=tag)
+            return False
+        if len(pcm) % SAMPLE_BYTES:
+            log("say.synth_misaligned", playback=tag)
+            return False
+        try:
+            with self.output.RawOutputStream(samplerate=self.rate, channels=1, dtype="int16") as stream:
+                stream.write(pcm)
+        except Exception as err:  # sounddevice raises PortAudioError and others
+            log("say.play_failed", playback=tag, error=type(err).__name__)
+            return False
+        log("say.spoken", playback=tag)
+        return True
+
+
+def voice_rate(model):
+    """audio.sample_rate from the voice's config (MODEL.json), or None."""
+    try:
+        with open(model + ".json", encoding="utf-8") as fh:
+            rate = json.load(fh)["audio"]["sample_rate"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    if isinstance(rate, int) and not isinstance(rate, bool) and rate in SAMPLE_RATES:
+        return rate
+    return None
+
+
+def load_output(piper):
+    """sounddevice from the Piper install's lib, bound to the PortAudio library
+    its wheel bundles there; None when either is missing or comes from
+    anywhere else. Only lib is searched for the module itself."""
+    lib = os.path.realpath(os.path.join(os.path.dirname(os.path.realpath(piper)), "lib"))
+    spec = importlib.machinery.PathFinder.find_spec("sounddevice", [lib])
+    if spec is None or spec.loader is None:
+        return None
+    sys.path.insert(0, lib)  # its own imports (cffi, its PortAudio binding) from the same lib
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["sounddevice"] = module
+    try:
+        spec.loader.exec_module(module)
+    except Exception:  # an unloadable PortAudio raises OSError; a missing dependency ImportError
+        return None
+    if os.path.realpath(getattr(module, "_libname", "")) != os.path.join(lib, PORTAUDIO):
+        return None
+    return module
 
 
 class Session:
@@ -222,8 +275,8 @@ class Session:
             "generation": self.configured["generation"],
             "wakeName": self.configured["wakeName"],
             "muted": self.device_muted,
-            # The mouth's status: False once an artifact could not be removed.
-            "ok": not self.mouth.dirty,
+            # The mouth's status: no speech file exists to leave behind.
+            "ok": True,
             # The ears part: none here, so capture is reported off.
             "capture": False,
             "mode": "off",
@@ -278,7 +331,7 @@ class Session:
             tag = digest(playback_id)
             if (
                 not isinstance(text, str)
-                or not (1 <= len(text) <= 500)
+                or not (1 <= len(text) <= MAX_TEXT_CHARS)
                 or "\r" in text
                 or "\n" in text
             ):
@@ -287,13 +340,7 @@ class Session:
             if self.device_muted:
                 log("say.muted", playback=tag)
                 return
-            if self.mouth.dirty:
-                log("say.refused", playback=tag, reason="dirty")
-                return
             self.mouth.speak(text, playback_id)
-            if self.mouth.dirty:
-                # Attempt an immediate health update on the live connection.
-                self.send(self.health())
             return
         log("command.unsupported")
 
@@ -340,7 +387,6 @@ def main(argv=None):
     ap.add_argument("--piper", required=True)
     ap.add_argument("--piper-model", required=True)
     ap.add_argument("--piper-model-sha256", required=True)
-    ap.add_argument("--player", required=True)
     ap.add_argument(
         "--device-mute",
         choices=("unknown", "absent"),
@@ -367,13 +413,21 @@ def main(argv=None):
         raise SystemExit("reachy-voice: --work-dir must be an absolute path")
     if not (os.path.isfile(opts.piper) and os.access(opts.piper, os.R_OK)):
         raise SystemExit("reachy-voice: --piper must be a readable file")
-    if not (os.path.isfile(opts.player) and os.access(opts.player, os.X_OK)):
-        raise SystemExit("reachy-voice: --player must be an executable file")
     if sha256_file(opts.piper_model) != opts.piper_model_sha256:
         raise SystemExit("reachy-voice: the Piper model does not match its pinned sha256")
+    rate = voice_rate(opts.piper_model)
+    if rate is None:
+        raise SystemExit("reachy-voice: the voice config has no audio.sample_rate the sidecar can play")
+    output = load_output(opts.piper)
+    if output is None:
+        raise SystemExit("reachy-voice: sounddevice and its PortAudio library do not load from the Piper install")
+    try:
+        output.RawOutputStream(samplerate=rate, channels=1, dtype="int16").close()
+    except Exception:  # sounddevice raises PortAudioError and others
+        raise SystemExit("reachy-voice: no output stream opens at the voice's sample rate; refusing to start") from None
     private_dir(opts.work_dir)
 
-    mouth = Mouth(opts.work_dir, opts.piper, opts.piper_model, opts.player)
+    mouth = Mouth(opts.work_dir, opts.piper, opts.piper_model, rate, output)
     try:
         mouth.sweep()
     except OSError:

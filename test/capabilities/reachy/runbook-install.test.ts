@@ -41,10 +41,17 @@ function step3Block(text: string): string {
   return block[1];
 }
 
-const BLOCK = step3Block(readFileSync(RUNBOOK, "utf8")).replaceAll("<voice>", "voice");
+// The PortAudio pin the block checks: the repository's, replaced here by a
+// fixture pin, since the stand-in installs hold a fixture library.
+const PORTAUDIO_PIN = '"$REPO/sidecar/reachy-voice/portaudio.sha256"';
+const RUNBOOK_BLOCK = step3Block(readFileSync(RUNBOOK, "utf8")).replaceAll("<voice>", "voice");
+const BLOCK = RUNBOOK_BLOCK.replace(PORTAUDIO_PIN, '"$PORTAUDIO_RECORD"');
+const PORTAUDIO = "_sounddevice_data/portaudio-binaries/libportaudio.dylib";
+const PORTAUDIO_BYTES = "fixture portaudio\n";
 
 // A `sudo` stand-in. It drops the ownership flags and the root chown; the pip
-// install becomes a directory with one file; and the SHIM_FAIL_* variables
+// install becomes a directory with one file and the fixture PortAudio library
+// (other bytes with SHIM_OTHER_PORTAUDIO=1); and the SHIM_FAIL_* variables
 // fail the inspection or one of the renames, instead of moving anything.
 const SHIM = `#!/bin/bash
 set -u
@@ -99,8 +106,13 @@ if [ "$1" = /usr/bin/python3 ]; then
       esac
     done
     if [ "\${SHIM_FAIL_PIP:-0}" = 1 ]; then exit 1; fi
-    mkdir -p "$target"
+    mkdir -p "$target/_sounddevice_data/portaudio-binaries"
     printf "installed\\n" > "$target/installed.txt"
+    if [ "\${SHIM_OTHER_PORTAUDIO:-0}" = 1 ]; then
+      printf "another library\\n" > "$target/${PORTAUDIO}"
+    else
+      printf "fixture portaudio\\n" > "$target/${PORTAUDIO}"
+    fi
     exit 0
   fi
   if [ "\${2:-}" = "-I" ] && [ "\${3:-}" = "-c" ]; then
@@ -134,6 +146,7 @@ exec "$@"
 
 type Injection = {
   pip?: boolean;
+  portaudio?: boolean;
   inspect?: boolean;
   move?: boolean;
   swap?: "fail" | "occupied";
@@ -159,6 +172,11 @@ function run(
   writeFileSync(join(piper, "voice.onnx.json"), "{}\n");
   writeFileSync(join(d, "voice.onnx"), "voice\n");
   writeFileSync(join(d, "voice.onnx.json"), "{}\n");
+  const portaudioRecord = join(d, "portaudio.sha256");
+  writeFileSync(
+    portaudioRecord,
+    `${createHash("sha256").update(PORTAUDIO_BYTES).digest("hex")}  ${PORTAUDIO}\n`,
+  );
   if (seed.libOld) {
     mkdirSync(join(piper, "lib.old"), { mode: 0o755 });
     writeFileSync(join(piper, "lib.old/old.txt"), "old\n");
@@ -173,6 +191,8 @@ function run(
     INSTALL: join(d, "install"),
     REPO: ROOT,
     SHIM_FAIL_PIP: inject.pip ? "1" : "0",
+    SHIM_OTHER_PORTAUDIO: inject.portaudio ? "1" : "0",
+    PORTAUDIO_RECORD: portaudioRecord,
     SHIM_FAIL_INSPECT: inject.inspect ? "1" : "0",
     SHIM_FAIL_MOVE: inject.move ? "1" : "0",
     SHIM_FAIL_SWAP: inject.swap ? "1" : "0",
@@ -202,6 +222,7 @@ function run(
   };
   return {
     piper,
+    portaudioRecord,
     status: r.status,
     output: `${r.stdout ?? ""}${r.stderr ?? ""}`,
     state,
@@ -220,6 +241,9 @@ function run(
 
 describe("bob#356 — RUNBOOK step 3's failure orders", () => {
   it("runs the block the RUNBOOK holds, not a copy", () => {
+    // Only the PortAudio pin's path is replaced, once.
+    expect(RUNBOOK_BLOCK.split(PORTAUDIO_PIN).length - 1).toBe(1);
+    expect(BLOCK).toBe(RUNBOOK_BLOCK.replace(PORTAUDIO_PIN, '"$PORTAUDIO_RECORD"'));
     expect(BLOCK).toContain("PIPER_INSTALL=failed");
     expect(BLOCK).toContain("swap-dir-present");
     expect(BLOCK).toContain("inspect-failed");
@@ -235,6 +259,23 @@ describe("bob#356 — RUNBOOK step 3's failure orders", () => {
     expect(r.libOld).toBe(false);
     expect(r.entry).toBe(readFileSync(join(ROOT, "sidecar/reachy-voice/piper-entry.py"), "utf8"));
     expect(r.output).toMatch(/[0-9a-f]{64} {2}.*\/piper\/piper/);
+    const portaudio = createHash("sha256").update(PORTAUDIO_BYTES).digest("hex");
+    expect(r.output).toContain(`${portaudio}  ${r.piper}/lib/${PORTAUDIO}`);
+  });
+
+  it("a PortAudio library that does not match its pin stops the install before the swap", () => {
+    const r = run({ portaudio: true });
+    expect(r.state).toBe("portaudio-mismatch");
+    expect(r.status).not.toBe(0);
+    expect(r.lib).toBe(true);
+    expect(r.installed).toBe(false);
+    expect(r.libNew).toBe(true);
+    expect(r.libOld).toBe(false);
+    expect(r.entry).toBe("old entry\n");
+    expect(r.voice).toBe("old voice\n");
+    expect(r.output).toContain(
+      "does not match portaudio.sha256 (PIPER_INSTALL=portaudio-mismatch)",
+    );
   });
 
   it("runs pip with --no-compile", () => {
@@ -362,6 +403,7 @@ import base64, hashlib, sys, zipfile
 info = "fixture_pkg-1.0.dist-info"
 files = {
     "fixture_pkg/__init__.py": b"VALUE = 1\\n",
+    "_sounddevice_data/portaudio-binaries/libportaudio.dylib": b"fixture portaudio\\n",
     info + "/METADATA": b"Metadata-Version: 2.1\\nName: fixture-pkg\\nVersion: 1.0\\n",
     info + "/WHEEL": b"Wheel-Version: 1.0\\nGenerator: bob-test\\nRoot-Is-Purelib: true\\nTag: py3-none-any\\n",
 }
@@ -414,7 +456,14 @@ describe("bob#356 — RUNBOOK step 3 with real pip, verified by piperInstallProb
       const r = run({}, {}, { env });
       expect(r.state).toBe("ok");
       expect(r.status).toBe(0);
-      expect(piperInstallProblems({ piperDir: r.piper, requirements, owners: [ME] })).toEqual([]);
+      expect(
+        piperInstallProblems({
+          piperDir: r.piper,
+          requirements,
+          portaudioRecord: r.portaudioRecord,
+          owners: [ME],
+        }),
+      ).toEqual([]);
     },
     120_000,
   );
@@ -430,7 +479,12 @@ describe("bob#356 — RUNBOOK step 3 with real pip, verified by piperInstallProb
       expect(r.state).toBe("ok");
       expect(r.status).toBe(0);
       const lib = join(r.piper, "lib");
-      const problems = piperInstallProblems({ piperDir: r.piper, requirements, owners: [ME] });
+      const problems = piperInstallProblems({
+        piperDir: r.piper,
+        requirements,
+        portaudioRecord: r.portaudioRecord,
+        owners: [ME],
+      });
       expect(problems).toHaveLength(1);
       const m = /^(.+) is listed in (.+) without a hash$/.exec(problems[0] ?? "");
       expect(m?.[1]).toEndWith(".pyc");
@@ -449,7 +503,14 @@ describe("bob#356 — RUNBOOK step 3 with real pip, verified by piperInstallProb
       expect(r.state).toBe("ok");
       const source = join(r.piper, "lib/fixture_pkg/__init__.py");
       writeFileSync(source, readFileSync(source, "utf8").replace("VALUE = 1", "VALUE = 2"));
-      expect(piperInstallProblems({ piperDir: r.piper, requirements, owners: [ME] })).toEqual([
+      expect(
+        piperInstallProblems({
+          piperDir: r.piper,
+          requirements,
+          portaudioRecord: r.portaudioRecord,
+          owners: [ME],
+        }),
+      ).toEqual([
         `${source} does not match the hash in ${join(r.piper, "lib/fixture_pkg-1.0.dist-info/RECORD")}`,
       ]);
     },

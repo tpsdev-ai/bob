@@ -163,6 +163,7 @@ jobs:
             test/capabilities/reachy/voice-launcher-host.test.ts \
             test/capabilities/reachy/voice-launcher-grant-probe.test.ts \
             test/capabilities/reachy/launch-job.test.ts \
+            test/capabilities/reachy/voice-ram-playback-356.test.ts \
             --reporter=junit --reporter-outfile="$report"
           scripts/junit-no-skips.sh "$report"
 
