@@ -273,9 +273,11 @@ static int run_child(const char *path, char *const *args) {
  * set to anything other than "0", or parent pid 1); stdin or stdout not a
  * terminal; CONSOLE_PATH not owned by SIDECAR_USER, or a failed stat(2) of it;
  * no signing identifier or cdhash.
- * A watchdog armed before the capture ends the process with its own code if
- * the capture has not returned WATCHDOG_SECONDS later. These checks run inside
- * the process they guard: they are depth, not the boundary. */
+ * A watchdog armed before the capture ends the process with its own exit
+ * status, and no message, if the capture has not returned WATCHDOG_SECONDS
+ * later: its handler does no I/O, so a full stderr cannot hold the process
+ * open. These checks run inside the process they guard: they are depth, not
+ * the boundary. */
 
 struct probe_code {
     const char *code;
@@ -400,11 +402,9 @@ static long capture_nonzero_frames(void) {
 #define PROBE_CAPTURE capture_nonzero_frames
 #endif
 
+/* No I/O here: a write to a full stderr would block past the cap. */
 static void watchdog(int signal_number) {
-    static const char message[] = "voice-launcher: VOICE_LAUNCHER_PROBE_WATCHDOG\n";
     (void)signal_number;
-    ssize_t written = write(STDERR_FILENO, message, sizeof message - 1);
-    (void)written;
     _exit(EXIT_PROBE_WATCHDOG);
 }
 

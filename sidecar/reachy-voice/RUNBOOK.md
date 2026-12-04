@@ -501,7 +501,7 @@ a terminal (`VOICE_LAUNCHER_PROBE_NO_TTY`, 67); `/dev/console` not owned by
 `$SIDECAR_USER` (`VOICE_LAUNCHER_PROBE_CONSOLE`, 68); no signing identifier or
 cdhash (`VOICE_LAUNCHER_PROBE_NO_IDENTITY`, 69). It then opens the default
 input for 1 s (`VOICE_LAUNCHER_PROBE_CAPTURE_FAILED`, 70, when it cannot; a
-watchdog ends it with `VOICE_LAUNCHER_PROBE_WATCHDOG`, 72, if the capture has
+watchdog ends it with exit status 72 and no message if the capture has
 not returned 2 s after it began) and prints:
 
 ```

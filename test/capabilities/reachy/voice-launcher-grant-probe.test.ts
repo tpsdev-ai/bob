@@ -125,6 +125,8 @@ type Variant = {
   ids?: true;
   /** A capture harness running this scenario instead of a stub harness. */
   capture?: Scenario;
+  /** The capture harness fakes only the AudioQueue calls (REAL_LOOP_FAKES). */
+  loop?: "real";
 };
 
 // Renamed before any header is read, so the SDK declares the fakes instead.
@@ -258,6 +260,96 @@ CFRunLoopRunResult fake_CFRunLoopRunInMode(CFRunLoopMode mode, CFTimeInterval se
     return kCFRunLoopRunTimedOut;
 }
 `;
+// The real-loop fakes replace only the AudioQueue calls: the capture runs the
+// real CFRunLoopRunInMode against the real clock. Starting the queue adds a real
+// CFRunLoopTimer, every 0.1 s (one 1600-sample buffer at 16 kHz), to the run
+// loop and mode the capture gave the input-queue call; each tick hands one
+// queued buffer to the real callback, the second with only its last sample
+// nonzero in the nonzero scenario. The stop call writes the buffers delivered
+// and the real time since the start to FAKE_RECORD.
+const REAL_LOOP_FAKES = String.raw`
+enum { FAKE_NONZERO, FAKE_SILENT };
+static char fake_queue;
+static AudioQueueInputCallback fake_callback;
+static void *fake_data;
+static CFRunLoopRef fake_loop;
+static CFRunLoopMode fake_mode;
+static CFRunLoopTimerRef fake_timer;
+static CFAbsoluteTime fake_started_at;
+static SInt16 fake_storage[3][1600];
+static AudioQueueBuffer fake_buffers[3] = {
+    {.mAudioDataBytesCapacity = sizeof fake_storage[0], .mAudioData = fake_storage[0]},
+    {.mAudioDataBytesCapacity = sizeof fake_storage[1], .mAudioData = fake_storage[1]},
+    {.mAudioDataBytesCapacity = sizeof fake_storage[2], .mAudioData = fake_storage[2]},
+};
+static int fake_allocated, fake_queued_count, fake_delivered;
+static AudioQueueBufferRef fake_queued[8];
+
+OSStatus fake_AudioQueueNewInput(const AudioStreamBasicDescription *format,
+                                 AudioQueueInputCallback callback, void *data, CFRunLoopRef loop,
+                                 CFStringRef mode, UInt32 flags, AudioQueueRef *queue) {
+    (void)format; (void)flags;
+    fake_callback = callback;
+    fake_data = data;
+    fake_loop = loop;
+    fake_mode = mode != NULL ? mode : kCFRunLoopCommonModes;
+    *queue = (AudioQueueRef)(void *)&fake_queue;
+    return noErr;
+}
+OSStatus fake_AudioQueueAllocateBuffer(AudioQueueRef queue, UInt32 size, AudioQueueBufferRef *buffer) {
+    (void)queue; (void)size;
+    if (fake_allocated == 3) {
+        *buffer = NULL;
+        return -50;
+    }
+    *buffer = &fake_buffers[fake_allocated++];
+    return noErr;
+}
+OSStatus fake_AudioQueueEnqueueBuffer(AudioQueueRef queue, AudioQueueBufferRef buffer, UInt32 count,
+                                      const AudioStreamPacketDescription *descriptions) {
+    (void)queue; (void)count; (void)descriptions;
+    if (buffer != NULL && fake_queued_count < 8) fake_queued[fake_queued_count++] = buffer;
+    return noErr;
+}
+static void fake_tick(CFRunLoopTimerRef timer, void *info) {
+    (void)timer; (void)info;
+    if (fake_queued_count == 0) return;
+    AudioQueueBufferRef buffer = fake_queued[0];
+    fake_queued_count--;
+    memmove(fake_queued, fake_queued + 1, sizeof fake_queued[0] * (size_t)fake_queued_count);
+    SInt16 *samples = buffer->mAudioData;
+    memset(samples, 0, buffer->mAudioDataBytesCapacity);
+    if (SCENARIO == FAKE_NONZERO && fake_delivered == 1)
+        samples[buffer->mAudioDataBytesCapacity / sizeof *samples - 1] = 0x4d47;
+    buffer->mAudioDataByteSize = buffer->mAudioDataBytesCapacity;
+    fake_delivered++;
+    static const AudioTimeStamp fake_time;
+    fake_callback(fake_data, (AudioQueueRef)(void *)&fake_queue, buffer, &fake_time, 0, NULL);
+}
+OSStatus fake_AudioQueueStart(AudioQueueRef queue, const AudioTimeStamp *start) {
+    (void)queue; (void)start;
+    fake_started_at = CFAbsoluteTimeGetCurrent();
+    fake_timer = CFRunLoopTimerCreate(NULL, fake_started_at + 0.1, 0.1, 0, 0, fake_tick, NULL);
+    CFRunLoopAddTimer(fake_loop, fake_timer, fake_mode);
+    return noErr;
+}
+OSStatus fake_AudioQueueStop(AudioQueueRef queue, Boolean immediate) {
+    (void)queue; (void)immediate;
+    CFTimeInterval elapsed = CFAbsoluteTimeGetCurrent() - fake_started_at;
+    CFRunLoopTimerInvalidate(fake_timer);
+    FILE *record = fopen(FAKE_RECORD, "w");
+    if (record != NULL) {
+        fprintf(record, "delivered=%d elapsed=%.3f\n", fake_delivered, elapsed);
+        fclose(record);
+    }
+    return noErr;
+}
+OSStatus fake_AudioQueueDispose(AudioQueueRef queue, Boolean immediate) {
+    (void)queue; (void)immediate;
+    if (fake_timer != NULL) CFRelease(fake_timer);
+    return noErr;
+}
+`;
 const harnesses = new Map<string, string>();
 const HARNESS_IDENTIFIER = "test.voice-launcher.grant-probe";
 /** A harness compiled from the launcher's source, ad-hoc signed. */
@@ -278,7 +370,11 @@ function harness(name: string, variant: Variant = {}): string {
   if (variant.capture) {
     lines.push(`#define SCENARIO ${SCENARIOS.indexOf(variant.capture)}`);
     lines.push(`#define FAKE_RECORD ${JSON.stringify(join(dir, "record"))}`);
-    for (const name of FAKED) lines.push(`#define ${name} fake_${name}`);
+    for (const name of FAKED) {
+      if (variant.loop !== "real" || name.startsWith("AudioQueue")) {
+        lines.push(`#define ${name} fake_${name}`);
+      }
+    }
   } else {
     lines.push(
       "#define PROBE_CAPTURE stub_capture",
@@ -300,7 +396,7 @@ function harness(name: string, variant: Variant = {}): string {
   }
   if (variant.ids) lines.push("#define main voice_launcher_main");
   lines.push(`#include ${JSON.stringify(SOURCE)}`);
-  if (variant.capture) lines.push(FAKES);
+  if (variant.capture) lines.push(variant.loop === "real" ? REAL_LOOP_FAKES : FAKES);
   if (variant.ids) {
     lines.push(
       "#undef main",
@@ -346,12 +442,13 @@ function harness(name: string, variant: Variant = {}): string {
 
 // Runs the harness (with --grant-probe unless other arguments are given):
 // stdin and stdout on a pseudo-terminal (both, one or neither), stderr on a
-// pipe, env PATH only (plus XPC_SERVICE_NAME when given, and TMPDIR when a run
+// pipe (or, given "full", a pipe filled to capacity that nothing reads; the
+// child gets it back in blocking mode), env PATH only (plus XPC_SERVICE_NAME when given, and TMPDIR when a run
 // directory, also its working directory, is given), SIGALRM blocked and
 // ignored. Bounded at 10 s.
 const PTY = `
 import json, os, select, signal, subprocess, sys, time, tty
-terminals, xpc, rundir, *argv = sys.argv[1:]
+terminals, xpc, rundir, errmode, *argv = sys.argv[1:]
 signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGALRM})
 signal.signal(signal.SIGALRM, signal.SIG_IGN)
 env = {"PATH": "/usr/bin:/bin"}
@@ -365,10 +462,26 @@ master, slave = os.openpty()
 tty.setraw(slave)
 stdin = slave if terminals in ("both", "stdin") else subprocess.DEVNULL
 stdout = slave if terminals in ("both", "stdout") else subprocess.PIPE
+stderr = subprocess.PIPE
+filled = 0
+if errmode == "full":
+    err_r, stderr = os.pipe()
+    os.set_blocking(stderr, False)
+    for size in (65536, 4096, 512, 1):
+        while True:
+            try:
+                filled += os.write(stderr, b"x" * size)
+            except BlockingIOError:
+                break
+    os.set_blocking(stderr, True)
 started = time.monotonic()
-child = subprocess.Popen(argv, stdin=stdin, stdout=stdout, stderr=subprocess.PIPE, env=env, cwd=cwd)
+child = subprocess.Popen(argv, stdin=stdin, stdout=stdout, stderr=stderr, env=env, cwd=cwd)
 os.close(slave)
-streams = {master: b"", child.stderr.fileno(): b""}
+if errmode == "full":
+    os.close(stderr)
+streams = {master: b""}
+if child.stderr is not None:
+    streams[child.stderr.fileno()] = b""
 if child.stdout is not None:
     streams[child.stdout.fileno()] = b""
 pending = set(streams)
@@ -390,15 +503,28 @@ except subprocess.TimeoutExpired:
     child.kill()
     status = child.wait()
 out = streams[master] + (streams[child.stdout.fileno()] if child.stdout is not None else b"")
-print(json.dumps({"status": status, "stdout": out.decode(), "stderr": streams[child.stderr.fileno()].decode(), "seconds": time.monotonic() - started}))
+err = streams[child.stderr.fileno()] if child.stderr is not None else b""
+print(json.dumps({"status": status, "stdout": out.decode(), "stderr": err.decode(), "seconds": time.monotonic() - started, "filled": filled}))
 `;
-type Run = { status: number; stdout: string; stderr: string; seconds: number };
-type Options = { terminals?: string; xpc?: string; dir?: string; args?: string[] };
+type Run = { status: number; stdout: string; stderr: string; seconds: number; filled: number };
+type Options = {
+  terminals?: string;
+  xpc?: string;
+  dir?: string;
+  stderr?: "pipe" | "full";
+  args?: string[];
+};
 function probe(path: string, options: Options = {}): Run {
-  const { terminals = "both", xpc = "-", dir = "-", args = ["--grant-probe"] } = options;
+  const {
+    terminals = "both",
+    xpc = "-",
+    dir = "-",
+    stderr = "pipe",
+    args = ["--grant-probe"],
+  } = options;
   const result = spawnSync(
     "/usr/bin/python3",
-    ["-I", "-c", PTY, terminals, xpc, dir, path, ...args],
+    ["-I", "-c", PTY, terminals, xpc, dir, stderr, path, ...args],
     { encoding: "utf8", timeout: 15_000 },
   );
   expect(result.status, result.stderr).toBe(0);
@@ -449,6 +575,13 @@ while pending and time.monotonic() < deadline:
             pending.discard(fd)
 print(json.dumps({"stdout": streams[out_r].decode(), "stderr": streams[err_r].decode(), "ended": not pending}))
 `;
+
+/** The undefined symbols a binary imports (nm -u). */
+function imports(path: string): string[] {
+  const nm = spawnSync("/usr/bin/xcrun", ["nm", "-u", path], { encoding: "utf8" });
+  expect(nm.status, nm.stderr).toBe(0);
+  return nm.stdout.split("\n");
+}
 
 function expectRefused(run: Run, code: string, status: number) {
   expect(run.stderr).toBe(refused(code));
@@ -563,7 +696,7 @@ describe.skipIf(!DARWIN)(
 
     it("ends a capture that overruns with the watchdog's code, though its parent blocked and ignored SIGALRM (72)", () => {
       const run = probe(harness("overrun", { sleep: 5 }));
-      expect(run.stderr).toBe(STUB + refused("WATCHDOG"));
+      expect(run.stderr).toBe(STUB);
       expect(run.stdout).toBe("");
       expect(run.status).toBe(72);
       expect(run.seconds).toBeGreaterThanOrEqual(1.9);
@@ -599,11 +732,6 @@ describe.skipIf(!DARWIN)(
     });
 
     it("the harnesses import no audio queue function; the release build imports AudioQueueNewInput", () => {
-      const imports = (path: string) => {
-        const nm = spawnSync("/usr/bin/xcrun", ["nm", "-u", path], { encoding: "utf8" });
-        expect(nm.status, nm.stderr).toBe(0);
-        return nm.stdout.split("\n");
-      };
       const harnessImports = imports(harness("pass"));
       expect(harnessImports).toContain("_SecCodeCopySelf");
       expect(harnessImports.filter((symbol) => symbol.startsWith("_AudioQueue"))).toEqual([]);
@@ -629,10 +757,17 @@ describe.skipIf(!DARWIN)(
   "bob#356 V2b 1a — the grant probe's capture function (capture harness)",
   () => {
     /** A capture run in its own empty directory (cwd and TMPDIR), which must stay empty. */
-    function capture(scenario: Scenario, name: string = scenario): Run {
-      const dir = join(scratch, `run-${name}`);
+    function capture(
+      scenario: Scenario,
+      how: { name?: string; loop?: "real"; stderr?: "full" } = {},
+    ): Run {
+      const kind = how.loop === "real" ? "real-loop" : "capture";
+      const dir = join(scratch, `run-${how.name ?? `${kind}-${scenario}`}`);
       mkdirSync(dir);
-      const run = probe(harness(`capture-${scenario}`, { capture: scenario }), { dir });
+      const run = probe(harness(`${kind}-${scenario}`, { capture: scenario, loop: how.loop }), {
+        dir,
+        stderr: how.stderr,
+      });
       expect(readdirSync(dir)).toEqual([]);
       return run;
     }
@@ -649,7 +784,7 @@ describe.skipIf(!DARWIN)(
     });
 
     it("asks the input queue for 16 kHz mono 16-bit signed integer PCM with the 2 s watchdog armed, and the run loop for 1 s in total", () => {
-      const run = capture("nonzero", "nonzero-record");
+      const run = capture("nonzero", { name: "nonzero-record" });
       expect(run.status).toBe(0);
       // flags 12: kLinearPCMFormatFlagIsSignedInteger (4) | kLinearPCMFormatFlagIsPacked (8)
       expect(readFileSync(join(scratch, "harness-capture-nonzero", "record"), "utf8")).toBe(
@@ -674,10 +809,64 @@ describe.skipIf(!DARWIN)(
 
     it("ends a run loop that never delivers with the watchdog's code (72)", () => {
       const run = capture("no-delivery");
-      expectRefused(run, "WATCHDOG", 72);
+      expect(run.stderr).toBe("");
+      expect(run.stdout).toBe("");
+      expect(run.status).toBe(72);
       expect(run.seconds).toBeGreaterThanOrEqual(1.9);
       expect(run.seconds).toBeLessThan(2.9);
     }, 20_000);
+
+    it("ends a run loop that never delivers with 72 within the same bound when stderr is a full pipe nobody reads", () => {
+      const run = capture("no-delivery", { name: "no-delivery-full-stderr", stderr: "full" });
+      expect(run.filled).toBeGreaterThanOrEqual(16_384);
+      expect(run.stdout).toBe("");
+      expect(run.status).toBe(72);
+      expect(run.seconds).toBeGreaterThanOrEqual(1.9);
+      expect(run.seconds).toBeLessThan(2.9);
+    }, 20_000);
+
+    /** The real-loop harness's record: buffers delivered and real seconds from start to stop. */
+    function realLoopRecord(scenario: Scenario): { delivered: number; elapsed: number } {
+      const text = readFileSync(join(scratch, `harness-real-loop-${scenario}`, "record"), "utf8");
+      const match = /^delivered=(\d+) elapsed=(\d+\.\d{3})\n$/.exec(text);
+      expect(match, text).not.toBeNull();
+      return { delivered: Number(match?.[1]), elapsed: Number(match?.[2]) };
+    }
+
+    it.each([
+      ["nonzero", 1],
+      ["silent", 0],
+    ] as const)(
+      "on the real run loop and clock, captures for about 1 s from buffers a run-loop timer delivers in the capture's mode (%s: nonzero_frames=%d)",
+      (scenario, bit) => {
+        const run = capture(scenario, { loop: "real" });
+        expect(run.stdout).toMatch(fields(bit));
+        expect(run.stderr).toBe("");
+        expect(run.status).toBe(0);
+        const { delivered, elapsed } = realLoopRecord(scenario);
+        // The timer asks for 0.1 s; macOS may coalesce it (5 or 6 a second, measured).
+        expect(delivered).toBeGreaterThanOrEqual(2);
+        expect(delivered).toBeLessThanOrEqual(11);
+        expect(elapsed).toBeGreaterThanOrEqual(0.9);
+        expect(elapsed).toBeLessThan(1.5);
+      },
+      20_000,
+    );
+
+    it("the real-loop harness imports the run loop, its timer and the clock, and no audio queue function", () => {
+      const realImports = imports(
+        harness("real-loop-nonzero", { capture: "nonzero", loop: "real" }),
+      );
+      expect(realImports).toEqual(
+        expect.arrayContaining([
+          "_CFRunLoopRunInMode",
+          "_CFAbsoluteTimeGetCurrent",
+          "_CFRunLoopTimerCreate",
+          "_SecCodeCopySelf",
+        ]),
+      );
+      expect(realImports.filter((symbol) => symbol.startsWith("_AudioQueue"))).toEqual([]);
+    });
   },
 );
 
