@@ -295,10 +295,15 @@ def check_job(path):
         )
     record = read_launcher_record()
     if file_sha256(LAUNCHER) != record["sha256"]:
+        if record["mode"] == "developer-id":
+            remedy = (
+                "update the record with the new build's sha256 (RUNBOOK step 5), and reset and re-consent only if "
+                "the Team ID, the identifier, the leaf certificate or the requirement changed (RUNBOOK step 7)"
+            )
+        else:
+            remedy = "a rebuilt launcher needs a new record, a TCC reset and fresh consent (RUNBOOK step 7)"
         raise LaunchCheckError(
-            "LAUNCH_LAUNCHER_HASH",
-            LAUNCHER + " is not the launcher whose sha256 was recorded; a rebuilt launcher needs a new record, "
-            "a TCC reset and fresh consent (RUNBOOK step 7)",
+            "LAUNCH_LAUNCHER_HASH", LAUNCHER + " is not the launcher whose sha256 was recorded; " + remedy
         )
     check_launcher_signing(record)
     expected = launch_spec()

@@ -480,7 +480,12 @@ print(json.dumps([launch.LABEL, launch.PLIST, launch.LAUNCHER, launch.LAUNCHER_R
   });
 
   it("a launcher whose sha256 differs from the recorded one", () => {
-    expect(gate("launcher-rebuilt")).toEqual({ code: "LAUNCH_LAUNCHER_HASH" });
+    const outcome = gate("launcher-rebuilt", { detail: true });
+    expect(outcome.code).toBe("LAUNCH_LAUNCHER_HASH");
+    // Under an ad-hoc record a rebuild changes the code hash the grant is pinned to.
+    expect(outcome.detail).toMatch(
+      /^LAUNCH_LAUNCHER_HASH: \/\S+\/voice-launcher is not the launcher whose sha256 was recorded; a rebuilt launcher needs a new record, a TCC reset and fresh consent \(RUNBOOK step 7\)$/,
+    );
   });
 
   it("a launcher record that does not parse", () => {
@@ -857,15 +862,20 @@ if derived != [1]:
     expect(run.calls.at(-1)).toEqual(["codesign", "-d", "-r-", `${run.root}/voice-launcher`]);
   });
 
-  it("checks the sha256 before the signing", () => {
-    expect(
-      gate("launcher-rebuilt", {
-        record: DEVELOPER_ID_RECORD,
-        team: TEAM,
-        codesign: { status: 0 },
-        now: BEFORE_NOTAFTER,
-      }),
-    ).toEqual({ code: "LAUNCH_LAUNCHER_HASH", calls: [] });
+  it("checks the sha256 before the signing, and does not send a Developer ID rebuild to a TCC reset", () => {
+    const outcome = gate("launcher-rebuilt", {
+      record: DEVELOPER_ID_RECORD,
+      team: TEAM,
+      codesign: { status: 0 },
+      now: BEFORE_NOTAFTER,
+      detail: true,
+    });
+    expect(outcome.code).toBe("LAUNCH_LAUNCHER_HASH");
+    expect(outcome.calls).toEqual([]);
+    expect(outcome.detail).toMatch(
+      /^LAUNCH_LAUNCHER_HASH: \/\S+\/voice-launcher is not the launcher whose sha256 was recorded; update the record with the new build's sha256 \(RUNBOOK step 5\), and reset and re-consent only if the Team ID, the identifier, the leaf certificate or the requirement changed \(RUNBOOK step 7\)$/,
+    );
+    expect(outcome.detail).not.toContain("TCC reset");
   });
 });
 
