@@ -87,7 +87,7 @@ describe.skipIf(!ROOT_PROOFS)(
 );
 
 // check_domains against real launchctl output: LABEL and PLIST point at the
-// temporary job. argv: launch.py, case JSON {label, plist, uid, all}.
+// temporary job. argv: launch.py, case JSON {label, plist, uid, derived, all, skipLive}.
 const CHECK = `
 import importlib.util,json,sys
 spec = importlib.util.spec_from_file_location("launch", sys.argv[1])

@@ -25,7 +25,8 @@
 # audio-input entitlement (or with another), the embedded usage string or the
 # embedded identifier, an invalid signature, an output path that is relative
 # or exists. An ad-hoc grant is pinned to the
-# code hash: every rebuild needs a TCC reset and fresh consent (RUNBOOK step 7).
+# code hash: a rebuild that changes it needs a TCC reset and fresh consent, and
+# the RUNBOOK (step 7) does both after every rebuild.
 set -eu
 umask 022
 

@@ -1,11 +1,12 @@
 // bob#356 V2b slice 1a: the voice-launcher, the intended microphone grant holder.
 //
-// The launcher's embedded Info.plist, its entitlement and its compiled-in
-// install paths are checked on every platform. On macOS the build script runs
-// for real (clang, ad-hoc codesign with the hardened runtime), the built binary
-// is run with refused argv (it spawns nothing on a refusal), and the argv
-// validator is driven through a harness compiled from the same source, so the
-// accepted command is proven without starting a sidecar.
+// On every platform, the launcher's source Info.plist, its entitlement file and
+// its compiled-in install paths are checked. Reading the embedded Info.plist
+// and entitlement back from a built binary is macOS-only. On macOS the build
+// script runs for real (clang, ad-hoc codesign with the hardened runtime), the
+// built binary is read back and run with refused argv (it spawns nothing on a
+// refusal), and the argv validator is driven through a harness compiled from
+// the same source, so the accepted command is proven without starting a sidecar.
 
 import { afterAll, describe, expect, it } from "bun:test";
 import { spawn, spawnSync } from "node:child_process";

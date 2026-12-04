@@ -378,9 +378,14 @@ accounts included, and requires the label loaded exactly once, in
 without a GUI session (root and service accounts answer it as root, and launchd
 refuses a bootstrap there with the same status). Any other status refuses with
 `LAUNCH_DOMAIN_UNREADABLE`. The plist checks read the file on disk, and
-launchd keeps the job it loaded: after replacing the plist (a launcher rebuild,
-an update), `sudo launchctl bootout gui/$SIDECAR_UID/dev.tps.reachy-voice` and
-bootstrap it again, or `--check` refuses `LAUNCH_LIVE_JOB_DIFFERS`.
+launchd keeps the job it loaded: after every replacement of the plist or the
+launcher (a rebuild, an update), `sudo launchctl bootout
+gui/$SIDECAR_UID/dev.tps.reachy-voice` and bootstrap it again. `--check`
+compares only the loaded job's program and arguments with the derivation, so
+it refuses `LAUNCH_LIVE_JOB_DIFFERS` when the command drifted, not when only
+another setting (`KeepAlive`, `RunAtLoad`, a log path) did. A launcher rebuild
+at its fixed path changes neither; the bootout and bootstrap restart the job
+on the new binary.
 
 The mute bob sees is the **sidecar-reported mute**. V1's sidecar does not read
 the speakerphone's hardware switch: `--device-mute absent` is the operator's
@@ -427,7 +432,7 @@ the sidecar speak directly, without bob.
 V1 only plays audio, which needs no privacy (TCC) grant; V2's ears need one.
 macOS refuses to prompt for a platform binary (`/usr/bin/sandbox-exec` is one),
 and a grant to an interpreter covers every script it runs. Never grant sshd, a
-shell, `sandbox-exec` or an interpreter. The grant holder is
+shell, `sandbox-exec` or an interpreter. The intended grant holder is
 `/usr/local/libexec/bob/voice-launcher` (step 5): identifier
 `dev.tps.reachy-voice.launcher`, `NSMicrophoneUsageDescription` in its embedded
 `__TEXT,__info_plist`, the hardened runtime and the audio-input entitlement. It
@@ -439,10 +444,11 @@ measures it on the host, and nothing here relies on it until then.
 **Ad-hoc signing.** The launcher is signed ad hoc (`codesign -s - -o runtime`);
 a Developer ID signature would change the signing step, and with it the
 launcher record, the grant procedure, its verification and the tests. **An ad-hoc grant
-is pinned to the code hash** (the `cdhash` the build prints), so every launcher
-rebuild needs a new record (`--check` refuses `LAUNCH_LAUNCHER_HASH` until
-then), a per-user TCC reset in the sidecar account and fresh consent at that
-account's screen.
+is pinned to the code hash** (the `cdhash` the build prints), so a rebuild that
+changes it needs a new record (`--check` refuses `LAUNCH_LAUNCHER_HASH` until
+the record matches), a per-user TCC reset in the sidecar account and fresh
+consent at that account's screen. As operator policy, do all three after every
+rebuild, whether or not the hash changed.
 
 **One grant, in the sidecar account.** Before the first request, and after
 every rebuild, reset that account's Microphone decisions (this clears every
