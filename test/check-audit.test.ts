@@ -37,6 +37,16 @@ const CROSS_SPAWN = {
   cwe: ["CWE-78"],
   cvss: { score: 0, vectorString: null },
 };
+// bun audit's report for the second checked-in entry (2026-12-04).
+const CROSS_SPAWN_ARGS = {
+  id: 1251546,
+  url: "https://github.com/advisories/GHSA-m6qr-m48x-3xhh",
+  title: "cross-spawn: Argument injection on Windows via backslashes before a double quote",
+  severity: "high",
+  vulnerable_versions: ">=7.0.4 <7.1.0",
+  cwe: ["CWE-88"],
+  cvss: { score: 0, vectorString: null },
+};
 const WS = {
   id: 1251030,
   url: "https://github.com/advisories/GHSA-37g9-w4hg-h9qr",
@@ -167,18 +177,20 @@ test("the checked-in exception list parses", () => {
   expect(() => parseExceptions(readFileSync(join(REPO, LIST), "utf8"))).not.toThrow();
 });
 
-test("the checked-in cross-spawn exception is ignored through 2026-12-06 and fails from 2026-12-07 (UTC)", () => {
-  const lastDay = stubAudit({ "cross-spawn": [CROSS_SPAWN] }, 0);
+test("the checked-in cross-spawn exceptions are ignored through 2026-12-06 and fail from 2026-12-07 (UTC)", () => {
+  const lastDay = stubAudit({ "cross-spawn": [CROSS_SPAWN, CROSS_SPAWN_ARGS] }, 0);
   const pass = checkAudit({
     root: REPO,
     now: Date.parse("2026-12-06T23:59:59Z"),
     runAudit: lastDay.runAudit,
   });
-  expect(lastDay.calls).toEqual([["audit", "--json", "--ignore=GHSA-ghv9-86vm-4v8m"]]);
+  expect(lastDay.calls).toEqual([
+    ["audit", "--json", "--ignore=GHSA-ghv9-86vm-4v8m", "--ignore=GHSA-m6qr-m48x-3xhh"],
+  ]);
   expect(pass.problems).toEqual([]);
   expect(pass.ok).toBe(true);
 
-  const dayAfter = stubAudit({ "cross-spawn": [CROSS_SPAWN] }, 1);
+  const dayAfter = stubAudit({ "cross-spawn": [CROSS_SPAWN, CROSS_SPAWN_ARGS] }, 1);
   const fail = checkAudit({
     root: REPO,
     now: Date.parse("2026-12-07T00:00:00Z"),
@@ -187,6 +199,7 @@ test("the checked-in cross-spawn exception is ignored through 2026-12-06 and fai
   expect(dayAfter.calls).toEqual([["audit", "--json"]]);
   expect(fail.problems).toEqual([
     "GHSA-ghv9-86vm-4v8m (cross-spawn): the exception expired after 2026-12-06",
+    "GHSA-m6qr-m48x-3xhh (cross-spawn): the exception expired after 2026-12-06",
     "bun audit exited 1",
   ]);
   expect(fail.ok).toBe(false);
