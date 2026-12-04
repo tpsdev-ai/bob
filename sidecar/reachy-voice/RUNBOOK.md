@@ -562,13 +562,14 @@ real sounddevice, unconfined, writing no audio. Only the host proves the
 installed voice, the speakerphone as the output device and the profile's audio
 output services with a real stream. First the piper
 call as the sidecar makes it (piper-tts 1.8.0's `PiperVoice.synthesize`, each
-chunk's `audio_int16_bytes`): it prints a nonzero, even byte count, and the
-work directory stays empty:
+chunk's `audio_int16_bytes`): it prints a nonzero, even byte count, and adds no
+entry to the work directory:
 
 ```sh
+sudo ls -A $STATE/work > /tmp/voice-work-before
 printf 'Hello from the voice sidecar.' | sudo -u $SIDECAR_USER /usr/bin/env -i HOME=$STATE/work \
   $PYTHON -I $PIPER_DIR/piper --model $PIPER_DIR/voice.onnx | wc -c
-sudo ls -A $STATE/work   # prints nothing
+sudo ls -A $STATE/work | diff /tmp/voice-work-before -   # prints nothing
 ```
 
 Then one `say` from the running job, with bob's reachy capability stopped (the
@@ -591,8 +592,8 @@ print(s.recv(65536).decode().strip())
 ```
 
 It must be heard on the speakerphone (the session's default output device),
-not another output. While it plays, `sudo ls -A $STATE/work` prints nothing;
-afterwards `sudo grep -c say.spoken $STATE/log/sidecar.log` counts it.
+not another output. While it plays, `sudo ls -A $STATE/work | diff
+/tmp/voice-work-before -` prints nothing (no new entry); afterwards `sudo grep -c say.spoken $STATE/log/sidecar.log` counts it.
 
 ## 8. The release-host check (manual prerequisite)
 

@@ -15,7 +15,7 @@ piper.voice is imported), loads the voice with PiperVoice.load(MODEL) (its
 config is MODEL.json), and writes each AudioChunk that
 PiperVoice.synthesize(text) yields as its audio_int16_bytes: raw 16-bit mono
 PCM at the voice's sample rate, on stdout. A chunk that is not 16-bit mono
-exits 3. It creates no file.
+exits 3. The entry itself writes the speech to no file, only to stdout.
 
 This file is GPL-3.0-or-later because it imports piper-tts. bob's npm package
 does not include sidecar/, so it does not ship in the package.
