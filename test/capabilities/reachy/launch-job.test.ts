@@ -1,7 +1,15 @@
 import { afterAll, describe, expect, it } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { checkLaunchJob } from "../../../scripts/check-reachy-isolation.mjs";
@@ -316,17 +324,41 @@ describe("bob#356 V2b 1a — the re-pinned check refuses", () => {
 
 const LABEL = "dev.tps.reachy-voice";
 const PLIST = "/usr/local/libexec/bob/reachy-voice/dev.tps.reachy-voice.plist";
-function printed(domain: string, path = PLIST) {
+// The derived ProgramArguments the fixtures hold (shape of launch_spec()).
+const CLT = "/Library/Developer/CommandLineTools/Library/Frameworks/Python3.framework/Versions/3.9";
+const DERIVED = [
+  "/usr/local/libexec/bob/voice-launcher",
+  "/usr/bin/sandbox-exec",
+  "-f",
+  "/usr/local/libexec/bob/reachy-voice/reachy-voice.sb",
+  "-D",
+  `PYTHON_PREFIX=${CLT}`,
+  "-D",
+  "SOCKET=/usr/local/var/bob/reachy-voice/run/voice.sock",
+  `${CLT}/bin/python3.9`,
+  "-I",
+  "/usr/local/libexec/bob/reachy-voice/sidecar.py",
+  "--socket",
+  "/usr/local/var/bob/reachy-voice/run/voice.sock",
+  "--piper-model-sha256",
+  "ab".repeat(32),
+];
+// A `launchctl print <domain>/<label>` in the format measured on macOS: the
+// program line, then one tab-indented line per argument (argv[0] included),
+// then other blocks such as the environment.
+function printed(domain: string, path = PLIST, args = DERIVED, program = args[0]) {
   return `${domain}/${LABEL} = {
-\tactive count = 1
+\tactive count = 0
 \tpath = ${path}
 \ttype = LaunchAgent
-\tstate = running
+\tstate = not running
 
-\tprogram = /usr/local/libexec/bob/voice-launcher
+\tprogram = ${program}
 \targuments = {
-\t\t/usr/local/libexec/bob/voice-launcher
-\t\t/usr/bin/sandbox-exec
+${args.map((arg) => `\t\t${arg}\n`).join("")}\t}
+
+\tenvironment = {
+\t\tXPC_SERVICE_NAME => ${LABEL}
 \t}
 
 \tdomain = ${domain} [100015]
@@ -369,7 +401,7 @@ def runner(args):
     target = args[1][: -len("/" + launch.LABEL)]
     return tuple(case["answers"].get(target, [113, "", "Could not find service"]))
 try:
-    result = {"domain": launch.check_domains(runner, uid=401, lister=lambda: case["listing"])}
+    result = {"domain": launch.check_domains(runner, uid=401, lister=lambda: case["listing"], derived=case["derived"])}
 except launch.LaunchCheckError as error:
     result = {"code": error.code}
 result["asked"] = asked
@@ -378,7 +410,7 @@ print(json.dumps(result))
 function domains(answers: Record<string, unknown[]>, listing = LISTING) {
   const result = spawnSync(
     "python3",
-    ["-I", "-c", domainFixture, tool, JSON.stringify({ answers, listing })],
+    ["-I", "-c", domainFixture, tool, JSON.stringify({ answers, listing, derived: DERIVED })],
     { encoding: "utf8" },
   );
   expect(result.status, result.stderr).toBe(0);
@@ -470,6 +502,58 @@ describe("bob#356 V2b 1a — the check reads every account's domains", () => {
   });
 });
 
+// ─── The job launchd holds, against the derivation ─────────────────────────
+
+describe("bob#356 V2b 1a — the job launchd holds runs the derived command", () => {
+  const live = (program: string, args: string[]) => ({
+    "gui/401": [0, printed("gui/401", PLIST, args, program), ""],
+  });
+
+  it("passes a live job whose program and arguments are the derivation", () => {
+    expect(domains(live(DERIVED[0], DERIVED)).domain).toBe("gui/401");
+  });
+
+  it.each([
+    [
+      "another program (a stale job: the plist at the pinned path replaced after the bootstrap)",
+      "/usr/bin/true",
+      DERIVED,
+    ],
+    ["another argv[0]", DERIVED[0], ["/usr/bin/true", ...DERIVED.slice(1)]],
+    [
+      "one argument changed",
+      DERIVED[0],
+      DERIVED.map((arg) => (arg === "--socket" ? "--socket-elsewhere" : arg)),
+    ],
+    ["the model hash changed", DERIVED[0], [...DERIVED.slice(0, -1), "cd".repeat(32)]],
+    ["an argument added", DERIVED[0], [...DERIVED, "--extra"]],
+    ["an argument dropped", DERIVED[0], DERIVED.slice(0, -1)],
+    ["no arguments at all", DERIVED[0], []],
+  ])("refuses %s with LAUNCH_LIVE_JOB_DIFFERS", (_, program, args) => {
+    expect(domains(live(program, args)).code).toBe("LAUNCH_LIVE_JOB_DIFFERS");
+  });
+
+  it("refuses a print with no program or arguments block", () => {
+    const bare = `gui/401/${LABEL} = {\n\tpath = ${PLIST}\n\tstate = not running\n}\n`;
+    expect(domains({ "gui/401": [0, bare, ""] }).code).toBe("LAUNCH_LIVE_JOB_DIFFERS");
+  });
+
+  it("reads a recorded print's program and arguments, and nothing from other blocks", () => {
+    // The program and arguments lines are recorded verbatim on macOS 27.2.1
+    // (launchctl print gui/<uid>/com.apple.UserEventAgent-Aqua); the lines
+    // around them are trimmed to the same structure.
+    const recorded =
+      "gui/501/com.apple.UserEventAgent-Aqua = {\n\tactive count = 1\n" +
+      "\tprogram = /usr/libexec/UserEventAgent\n\targuments = {\n" +
+      "\t\t/usr/libexec/UserEventAgent\n\t\t(Aqua)\n\t}\n\n" +
+      "\tenvironment = {\n\t\tXPC_SERVICE_NAME => com.apple.UserEventAgent-Aqua\n\t}\n}\n";
+    expect(unit({ unit: "live", output: recorded })).toEqual({
+      program: "/usr/libexec/UserEventAgent",
+      args: ["/usr/libexec/UserEventAgent", "(Aqua)"],
+    });
+  });
+});
+
 // ─── The directory listing and the sidecar account, as units ───────────────
 
 const unitFixture = `
@@ -481,6 +565,12 @@ case = json.loads(sys.argv[2])
 try:
     if case["unit"] == "directory":
         result = {"uids": launch.directory_uids(lambda: case["listing"])}
+    elif case["unit"] == "dscl":
+        launch.DSCL = case["dscl"]
+        result = {"uids": launch.directory_uids()}
+    elif case["unit"] == "live":
+        program, args = launch.live_job(case["output"])
+        result = {"program": program, "args": args}
     else:
         accounts = case["accounts"]
         def lookup(name):
@@ -513,6 +603,13 @@ describe("bob#356 V2b 1a — directory_uids and sidecar_uid", () => {
     ["an empty listing", "\n"],
   ])("refuses %s", (_, listing) => {
     expect(unit({ unit: "directory", listing })).toEqual({ code: "LAUNCH_DIRECTORY_UNREADABLE" });
+  });
+
+  it("refuses a dscl that exits nonzero, whatever it printed", () => {
+    const stub = join(scratch, "dscl-fails");
+    writeFileSync(stub, "#!/bin/sh\necho 'root 0'\nexit 1\n");
+    chmodSync(stub, 0o755);
+    expect(unit({ unit: "dscl", dscl: stub })).toEqual({ code: "LAUNCH_DIRECTORY_UNREADABLE" });
   });
 
   it("finds the sidecar account's uid, and refuses a host without it", () => {

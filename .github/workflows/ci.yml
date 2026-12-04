@@ -109,14 +109,17 @@ jobs:
   # bob#356 V2b 1a: the voice-launcher on a hosted macOS runner (every other
   # job here is Linux, where the launcher cannot be built). It builds the
   # launcher with the repo's script and reads the signed binary back, runs it
-  # under real root (refused, exit 64), and bootstraps a temporary job led by
-  # it into the runner account's GUI domain to run launch.py's domain check on
-  # real launchctl output; with no GUI session that step FAILS (NO_GUI_SESSION)
-  # rather than skipping. It never requests the microphone. Its proofs run only
-  # when a path they cover changed: sidecar/reachy-voice/**,
-  # test/capabilities/reachy/**, or this workflow file, so dropping the job
-  # here is itself a change it runs on. No dependency install: the files it
-  # tests import only bun and node built-ins.
+  # under real root (refused, exit 64), and bootstraps temporary jobs led by
+  # it into the runner account's GUI domain to run launch.py's domain and
+  # live-job checks on real launchctl output; with no GUI session that step
+  # FAILS (NO_GUI_SESSION) rather than skipping. It never requests the
+  # microphone. Its proofs run when a covered path changed
+  # (sidecar/reachy-voice/**, test/capabilities/reachy/**, or this workflow
+  # file), and also whenever there is no range to compare: a workflow_dispatch
+  # run, or a `git diff --name-only` of the pull request's base...HEAD or the
+  # push's before..HEAD that fails (a before or base commit the checkout does
+  # not hold). No dependency install: the files it tests (and the local check
+  # script they import) use only bun and node built-ins.
   macos-launcher:
     name: macOS Voice Launcher Proofs
     runs-on: macos-latest

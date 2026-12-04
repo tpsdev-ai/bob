@@ -9,9 +9,10 @@ profile `reachy-voice.sb`, and listens on one UNIX socket. For every `say` bob
 SENDS, bob applies its policy and writes its audit record first; a process that
 reaches the socket directly bypasses both (see "What bob's audit covers").
 
-Steps 1–7 need an administrator **once**, at the host, except step 5's
-bootstrap, which an operator repeats after each GUI login of the sidecar
-account; step 8 runs as bob.
+Steps 1–7 need an administrator **once** for the initial installation, at the
+host. A launcher rebuild and a TCC reset repeat the admin steps that steps 5
+and 7 describe, and an operator repeats step 5's bootstrap after each GUI
+login of the sidecar account; step 8 runs as bob.
 
 Files in this directory:
 
@@ -20,7 +21,7 @@ Files in this directory:
 | `sidecar.py` | The sidecar (Python 3.9+, standard library only). Reports version `0.2.0`. |
 | `reachy-voice.sb` | The deny-default seatbelt profile it runs under. |
 | `launch.py` | Fixed derivation of the GUI-domain job and its check (`--check`, run as root; step 5). |
-| `voice-launcher.c` | The microphone grant holder: leads the job and spawns only the profile chain (step 5). |
+| `voice-launcher.c` | The intended microphone grant holder: leads the job and spawns only the profile-chain shape (step 5). |
 | `voice-launcher-Info.plist` | Embedded in the launcher (`__TEXT,__info_plist`): its identifier and `NSMicrophoneUsageDescription`. |
 | `voice-launcher.entitlements` | The launcher's one entitlement, audio input (the hardened runtime withholds it otherwise). |
 | `build-voice-launcher.sh` | Builds, ad-hoc signs and verifies the launcher; prints its identifier, cdhash and sha256. |
@@ -276,7 +277,8 @@ led by `voice-launcher`, a small signed Mach-O that is the intended grant
 holder and spawns the profile chain as its child. The launcher accepts only
 the shape of the command `launch.py` derives: every token is fixed except the
 Command Line Tools Python version and the model sha256, which it checks for
-form only (any version of the form `N.N`, any 64 lowercase hex digits) and
+form only (any version of one to three digits, a dot and one to three digits;
+any 64 lowercase hex digits) and
 does not derive; `--check` compares the deployed plist with the derivation. The plist is root-owned in the install tree and carries no
 `UserName` or `GroupName` (the GUI domain runs the job as its account). It is
 not placed in `/Library/LaunchAgents`, which loads for every GUI user, or in
@@ -362,9 +364,10 @@ executed or times out.
 | `LAUNCH_NOT_LAUNCHER_LED` | a job whose executable is not the launcher's pinned path (a `Program` key, or another `ProgramArguments[0]`) |
 | `LAUNCH_LAUNCHER_PATH` | no regular file at the pinned path, or a path that resolves elsewhere (a link) |
 | `LAUNCH_LAUNCHER_RECORD`, `LAUNCH_LAUNCHER_HASH` | a record that is not one sha256, or a launcher whose sha256 differs from it |
-| `LAUNCH_PLIST_DIFFERS` | a plist that differs from `launch.py`'s derivation |
+| `LAUNCH_PLIST_DIFFERS` | a plist that differs from `launch.py`'s derivation after resolving the interpreter path |
 | `LAUNCH_NOT_LOADED`, `LAUNCH_LOADED_TWICE`, `LAUNCH_NOT_SIDECAR_GUI_DOMAIN` | the label loaded in zero domains, in two, or in one that is not `gui/<sidecar uid>` (`system`, `user/<uid>`, another account's GUI domain) |
-| `LAUNCH_LOADED_FROM_OTHER_PLIST`, `LAUNCH_DOMAIN_UNREADABLE` | a GUI job loaded from another plist; a domain `launchctl print` cannot read |
+| `LAUNCH_LOADED_FROM_OTHER_PLIST`, `LAUNCH_DOMAIN_UNREADABLE` | a GUI job loaded from another plist; a domain whose `launchctl print` exits nonzero with any status but 112 or 113 (from any domain) or 125 (from a `gui/` domain only; `system` and `user/` domains never accept it) |
+| `LAUNCH_LIVE_JOB_DIFFERS` | a loaded job whose program or arguments, as `launchctl print` shows them (interpreter path resolved), differ from the derivation: a stale job whose plist was replaced after its bootstrap. Boot it out and bootstrap the plist again |
 | `LAUNCH_NO_SIDECAR_USER`, `LAUNCH_DIRECTORY_UNREADABLE` | no `$SIDECAR_USER` account; a local directory listing that `dscl` cannot produce or that does not parse |
 
 It reads `system` and both the `gui/<uid>` and the `user/<uid>` domain of every
@@ -374,7 +377,10 @@ accounts included, and requires the label loaded exactly once, in
 "not loaded there", and so does 125 from a `gui/` domain only: an account
 without a GUI session (root and service accounts answer it as root, and launchd
 refuses a bootstrap there with the same status). Any other status refuses with
-`LAUNCH_DOMAIN_UNREADABLE`.
+`LAUNCH_DOMAIN_UNREADABLE`. The plist checks read the file on disk, and
+launchd keeps the job it loaded: after replacing the plist (a launcher rebuild,
+an update), `sudo launchctl bootout gui/$SIDECAR_UID/dev.tps.reachy-voice` and
+bootstrap it again, or `--check` refuses `LAUNCH_LIVE_JOB_DIFFERS`.
 
 The mute bob sees is the **sidecar-reported mute**. V1's sidecar does not read
 the speakerphone's hardware switch: `--device-mute absent` is the operator's

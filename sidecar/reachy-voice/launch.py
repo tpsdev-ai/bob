@@ -36,15 +36,17 @@ FORBIDDEN_PLISTS = (
 SIDECAR_USER = "jarvis-sidecar"
 LAUNCHCTL = "/bin/launchctl"
 DSCL = "/usr/bin/dscl"
-# `launchctl print` exit statuses that mean "not loaded there": no such
-# domain (the account has no session), no such service in it. Any other
-# failure is unreadable, and the check fails closed.
+# `launchctl print` exit statuses that mean "not loaded there", from any
+# domain: 112 (no such domain: the account has no session) and 113 (no such
+# service in it). The only other exception is NO_GUI_SESSION below, from gui/
+# domains alone. Any other nonzero status is unreadable, and the check fails
+# closed (LAUNCH_DOMAIN_UNREADABLE).
 NOT_LOADED = (112, 113)
 # For a gui/<uid> domain only: "Domain does not support specified action".
 # Measured as root on a hosted macOS runner, root's and service accounts' gui/
 # domains answer it (their user/ domains answer 112 or 113), and launchd
 # refuses a bootstrap into such a gui/ domain with the same status, so it holds
-# no job. Not accepted from system or any user/ domain.
+# no job. Never accepted from system or any user/ domain.
 NO_GUI_SESSION = 125
 SHA256 = re.compile(r"[0-9a-f]{64}\n?")
 
@@ -212,11 +214,46 @@ def query_domains(uid, uids):
     return domains
 
 
-def check_domains(runner=run_launchctl, uid=None, uids=None, lister=list_directory):
-    """The label is loaded exactly once among the domains read, in gui/<sidecar uid>.
+LIVE_PROGRAM = re.compile(r"^\tprogram = (.*)$", re.MULTILINE)
+LIVE_ARGUMENTS = re.compile(r"^\targuments = \{\n((?:\t\t.*\n)*)\t\}$", re.MULTILINE)
+
+
+def live_job(output):
+    r"""The program and arguments launchd holds for a loaded job, read from its
+    `launchctl print`: a `\tprogram = <path>` line, and `\targuments = {`
+    with one `\t\t<argument>` line per argument (argv[0] included), closed
+    by `\t}`. None for either that is absent."""
+    program = LIVE_PROGRAM.search(output)
+    arguments = LIVE_ARGUMENTS.search(output)
+    return (
+        program.group(1) if program else None,
+        [line[2:] for line in arguments.group(1).splitlines()] if arguments else None,
+    )
+
+
+def check_live_job(domain, output, expected):
+    """The job launchd holds is the derived command. check_job reads the plist
+    on disk; a plist replaced after the bootstrap does not change the job
+    launchd loaded from it. The interpreter path is resolved as in check_job."""
+    program, args = live_job(output)
+    index = expected.index("-I") - 1
+    if args is not None and len(args) > index:
+        args[index] = os.path.realpath(args[index])
+    if program != expected[0] or args != expected:
+        raise LaunchCheckError(
+            "LAUNCH_LIVE_JOB_DIFFERS",
+            "the job launchd holds in " + domain + " does not run the derived command; boot it out and "
+            "bootstrap " + PLIST + " again (RUNBOOK step 5)",
+        )
+
+
+def check_domains(runner=run_launchctl, uid=None, uids=None, lister=list_directory, derived=None):
+    """The label is loaded exactly once among the domains read, in gui/<sidecar uid>,
+    from the pinned plist, and the job launchd holds runs the derived command.
 
     It reads system and the gui/ and user/ domains of every account in the
-    local directory (uids, when given, replaces that listing)."""
+    local directory (uids, when given, replaces that listing). derived, when
+    given, replaces launch_spec()'s ProgramArguments."""
     uid = sidecar_uid() if uid is None else uid
     uids = directory_uids(lister) if uids is None else uids
     expected = "gui/%d" % uid
@@ -256,6 +293,7 @@ def check_domains(runner=run_launchctl, uid=None, uids=None, lister=list_directo
             "LAUNCH_LOADED_FROM_OTHER_PLIST",
             expected + "/" + LABEL + " was not loaded from " + PLIST + "; boot it out and bootstrap that plist",
         )
+    check_live_job(domain, output, launch_spec()["ProgramArguments"] if derived is None else derived)
     return domain
 
 

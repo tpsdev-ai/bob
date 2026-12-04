@@ -1,4 +1,4 @@
-// bob#356 V2b slice 1a: the voice-launcher, the microphone grant holder.
+// bob#356 V2b slice 1a: the voice-launcher, the intended microphone grant holder.
 //
 // The launcher's embedded Info.plist, its entitlement and its compiled-in
 // install paths are checked on every platform. On macOS the build script runs
@@ -11,6 +11,7 @@ import { afterAll, describe, expect, it } from "bun:test";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
+  chmodSync,
   copyFileSync,
   existsSync,
   mkdirSync,
@@ -198,18 +199,11 @@ describe.skipIf(!DARWIN)("bob#356 V2b 1a — the build script", () => {
     const { path, status, stderr } = build();
     expect(status, stderr).toBe(0);
     const entitlements = join(scratch, "read-back-entitlements.plist");
-    const dumped = spawnSync(
-      "/bin/sh",
-      [
-        "-c",
-        'exec /usr/bin/codesign -d --entitlements - --xml "$1" > "$2"',
-        "sh",
-        path,
-        entitlements,
-      ],
-      { encoding: "utf8" },
-    );
+    const dumped = spawnSync("/usr/bin/codesign", ["-d", "--entitlements", "-", "--xml", path], {
+      encoding: "utf8",
+    });
     expect(dumped.status, dumped.stderr).toBe(0);
+    writeFileSync(entitlements, dumped.stdout);
     expect(plist(entitlements)).toEqual({ "com.apple.security.device.audio-input": true });
     const embedded = join(scratch, "read-back-info.plist");
     const extracted = spawnSync(
@@ -269,6 +263,35 @@ describe.skipIf(!DARWIN)("bob#356 V2b 1a — the build script", () => {
     expect(result.status, result.stderr).toBe(1);
     expect(result.stderr).toBe(`build-voice-launcher: ${code}\n`);
     expect(existsSync(result.target)).toBe(false);
+  });
+
+  it("refuses an entitlements dump that fails after the signature verified, with its fixed code and writes no launcher", () => {
+    // The copied script's codesign calls go through a shim that logs each
+    // call, runs the real codesign, and fails only the entitlements dump.
+    let calls = "";
+    const result = buildCopy("dump-fails", (dir) => {
+      const shim = join(dir, "codesign-shim");
+      calls = join(dir, "codesign-calls.log");
+      writeFileSync(
+        shim,
+        `#!/bin/sh\nprintf '%s\\n' "$*" >> '${calls}'\ncase " $* " in *" --entitlements - --xml "*) exit 3 ;; esac\nexec /usr/bin/codesign "$@"\n`,
+      );
+      chmodSync(shim, 0o755);
+      const script = join(dir, "build-voice-launcher.sh");
+      const text = readFileSync(script, "utf8");
+      expect(text.split("/usr/bin/codesign ").length - 1).toBe(4);
+      writeFileSync(script, text.replaceAll("/usr/bin/codesign ", `${shim} `));
+    });
+    expect(result.status, result.stderr).toBe(1);
+    expect(result.stderr).toBe("build-voice-launcher: BUILD_NO_AUDIO_INPUT_ENTITLEMENT\n");
+    expect(existsSync(result.target)).toBe(false);
+    const log = readFileSync(calls, "utf8").trim().split("\n");
+    expect(log.map((line) => line.split(" ").slice(0, 2).join(" "))).toEqual([
+      "--sign -",
+      "--verify --strict",
+      "-d --verbose=4",
+      "-d --entitlements",
+    ]);
   });
 
   it("refuses a relative output path and writes nothing there", () => {

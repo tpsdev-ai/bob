@@ -20,4 +20,6 @@
   It reads `system` and both the `gui/<uid>` and the `user/<uid>` domain of
   every account in the local directory, service accounts included, and
   refuses the label loaded in none of them, in two, or in one other than the
-  sidecar account's GUI domain. Capture stays off: no microphone input opens.
+  sidecar account's GUI domain. It also refuses a loaded job whose program or
+  arguments differ from the derivation (a plist replaced after the bootstrap):
+  boot it out and bootstrap again. Capture stays off: no microphone input opens.
