@@ -358,9 +358,9 @@ The import, once, by the operator on the signing host:
    (this prompts for the keychain password at the terminal). `find-identity`
    must list exactly one valid identity. A chain macOS cannot complete lists
    none: then install Apple's Developer ID G2 intermediate certificate in a
-   keychain on the user's search list (`security list-keychains`). codesign
-   builds the chain it embeds from that list, not from `--keychain` (see
-   `--keychain` in `man codesign`).
+   keychain on the user's search list (`security list-keychains`): codesign
+   builds the chain it embeds from that list, and searches the `--keychain`
+   file for it only when that file is on the list too (`man codesign`).
 
    ```sh
    test -f "$KEYCHAIN" && security import <the key file> -k "$KEYCHAIN" -x -T /usr/bin/codesign
