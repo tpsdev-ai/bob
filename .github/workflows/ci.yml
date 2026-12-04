@@ -155,8 +155,8 @@ jobs:
       # RUNBOOK step 3's pip flags (hashes required) by a venv's pip, and a real
       # Piper voice, laid out as a Piper directory. pip's download cache and the
       # voice are cached; --require-hashes and shasum check them after every
-      # restore. The voice is the smallest in Piper's voice repository (x_low,
-      # 16 kHz), pinned by revision and sha256: the RUNBOOK leaves the
+      # restore. The voice is one of the smallest in Piper's voice repository
+      # (x_low, 16 kHz), pinned by revision and sha256: the RUNBOOK leaves the
       # production voice to the operator, so there is no pinned one to fetch.
       - name: Real-package lane cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
