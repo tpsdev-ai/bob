@@ -1,10 +1,10 @@
 // bob#478: the broker's single-writer journal, `<hostRoot>/google/<agent>/journal/`.
 //
 // It holds what must survive a restart: the grant epoch, the daily
-// counters, result receipts awaiting reconciliation and refusal receipts queued
-// while the receipt store was down. One process holds `writer.lock` (created
-// exclusively); each state change is written to `state.json` (a temp file
-// renamed over it) before the journal uses it.
+// counters per UTC date, result receipts awaiting reconciliation and refusal
+// receipts queued while the receipt store was down. One process holds
+// `writer.lock` (created exclusively); each state change is written to
+// `state.json` (a temp file renamed over it) before the journal uses it.
 
 import {
   closeSync,
@@ -35,10 +35,20 @@ export interface BrokerReceipt {
   readonly handles?: readonly string[];
 }
 
+interface DailyCounts {
+  requests: number;
+  items: number;
+  decodedBytes: number;
+}
+
 interface JournalState {
-  version: 1;
+  version: 2;
   epoch: number;
-  daily: { day: string; requests: number; items: number; decodedBytes: number };
+  // The counts of each UTC date ("YYYY-MM-DD"), for at most MAX_DAILY_DATES dates.
+  daily: Record<string, DailyCounts>;
+  // The latest date whose counts were dropped ("" for none): no reservation is
+  // made for it or an earlier date.
+  dailyFloor: string;
   pending: BrokerReceipt[];
   refusals: BrokerReceipt[];
 }
@@ -46,38 +56,109 @@ interface JournalState {
 /** The most refusal receipts held locally while the store is down. */
 export const MAX_QUEUED_REFUSALS = 256;
 
+/** The most UTC dates whose daily counts the journal keeps. */
+export const MAX_DAILY_DATES = 31;
+
+const UTC_DATE = /^(\d{4})-(\d{2})-(\d{2})$/;
+const DAYS_IN_MONTH = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+
+/**
+ * The one date check: a calendar date written "YYYY-MM-DD". 2028-02-29 is one;
+ * 2026-02-29, 2026-02-30 and 2026-99-99 are not.
+ */
+function isUtcDate(value: string): boolean {
+  const m = UTC_DATE.exec(value);
+  if (m === null) return false;
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  const day = Number(m[3]);
+  if (month < 1 || month > 12 || day < 1) return false;
+  const leap = (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
+  return day <= (month === 2 && leap ? 29 : (DAYS_IN_MONTH[month - 1] ?? 0));
+}
+
 function freshState(): JournalState {
-  return {
-    version: 1,
-    epoch: 1,
-    daily: { day: "", requests: 0, items: 0, decodedBytes: 0 },
-    pending: [],
-    refusals: [],
-  };
+  return { version: 2, epoch: 1, daily: {}, dailyFloor: "", pending: [], refusals: [] };
 }
 
 function isCount(value: unknown): value is number {
   return typeof value === "number" && Number.isInteger(value) && value >= 0;
 }
 
-function isState(value: unknown): value is JournalState {
-  if (value === null || typeof value !== "object") return false;
-  const v = value as Record<string, unknown>;
-  const daily = v.daily as Record<string, unknown> | undefined;
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function isQueues(v: Record<string, unknown>): boolean {
   return (
-    v.version === 1 &&
-    isCount(v.epoch) &&
-    daily !== null &&
-    typeof daily === "object" &&
-    typeof daily.day === "string" &&
-    isCount(daily.requests) &&
-    isCount(daily.items) &&
-    isCount(daily.decodedBytes) &&
     Array.isArray(v.pending) &&
     Array.isArray(v.refusals) &&
     v.pending.every((r) => isReceipt(r, "result")) &&
     v.refusals.every((r) => isReceipt(r, "refusal"))
   );
+}
+
+function isDailyCounts(value: unknown): value is DailyCounts {
+  return (
+    isPlainObject(value) &&
+    Object.keys(value).sort().join() === "decodedBytes,items,requests" &&
+    isCount(value.requests) &&
+    isCount(value.items) &&
+    isCount(value.decodedBytes)
+  );
+}
+
+// Why a version 2 state is refused; undefined when it loads.
+function version2Problem(v: Record<string, unknown>): string | undefined {
+  const floor = v.dailyFloor;
+  if (typeof floor !== "string" || (floor !== "" && !isUtcDate(floor))) {
+    return 'its dailyFloor is neither "" nor a calendar date';
+  }
+  if (!isPlainObject(v.daily)) return "its daily counts are not an object";
+  const dates = Object.entries(v.daily);
+  if (dates.length > MAX_DAILY_DATES) return `it holds more than ${MAX_DAILY_DATES} dates`;
+  for (const [day, counts] of dates) {
+    if (!isUtcDate(day)) return "a daily counts key is not a calendar date";
+    if (day <= floor) return "a daily counts date is at or before its dailyFloor";
+    if (!isDailyCounts(counts)) return "a date's counts are malformed";
+  }
+  if (!isCount(v.epoch)) return "its epoch is not a count";
+  if (!isQueues(v)) return "its pending or refusal queue is malformed";
+  return undefined;
+}
+
+// Version 1 kept the counts of one date; it loads as that date's entry. Its
+// fresh state is day "" with zero counts, so "" loads as no entry only when
+// every count is zero: counts with no date are refused, never dropped.
+function migrateVersion1(v: Record<string, unknown>): JournalState | string {
+  if (!isCount(v.epoch)) return "its epoch is not a count";
+  if (!isQueues(v)) return "its pending or refusal queue is malformed";
+  if (!isPlainObject(v.daily)) return "its daily counts are not an object";
+  const { day, ...counts } = v.daily;
+  if (!isDailyCounts(counts)) return "its daily counts are malformed";
+  if (day === "") {
+    if (counts.requests !== 0 || counts.items !== 0 || counts.decodedBytes !== 0) {
+      return 'its version 1 counts are not zero but have no date ("")';
+    }
+  } else if (typeof day !== "string" || !isUtcDate(day)) {
+    return "its version 1 day is not a calendar date";
+  }
+  return {
+    version: 2,
+    epoch: v.epoch,
+    daily: day === "" ? {} : { [day]: counts },
+    dailyFloor: "",
+    pending: v.pending as BrokerReceipt[],
+    refusals: v.refusals as BrokerReceipt[],
+  };
+}
+
+// A parsed state as version 2, or why it is refused.
+function loadState(value: unknown): JournalState | string {
+  if (!isPlainObject(value)) return "it is not an object";
+  if (value.version === 2) return version2Problem(value) ?? (value as unknown as JournalState);
+  if (value.version === 1) return migrateVersion1(value);
+  return "its version is neither 1 nor 2";
 }
 
 /** Every status a refusal receipt carries: the broker's denial codes (core.ts BrokerDenial). */
@@ -159,9 +240,13 @@ function isReceipt(value: unknown, kind: "result" | "refusal"): boolean {
 export class GrantJournal {
   readonly #dir: string;
   #state: JournalState;
-  #open = true;
-  // Set when a state write failed: what is on disk is then uncertain (the file
-  // may already be replaced), so no further write may proceed from memory.
+  #writable = true;
+  #lockReleased = false;
+  // Set by every state-file write that throws. A failure before the rename
+  // leaves the file as it was; one after it (the directory sync) leaves the
+  // file replaced while memory holds the old state. The error does not say
+  // which, so the state on disk is uncertain: every further write is refused
+  // until a reopen reads it.
   #failed = false;
   readonly #writeState: (path: string, data: string) => void;
 
@@ -260,17 +345,18 @@ export class GrantJournal {
     } catch {
       throw new GoogleStoreError(`bob: the Google journal state at ${path} is not JSON; refusing`);
     }
-    if (!isState(parsed)) {
-      throw new GoogleStoreError(`bob: the Google journal state at ${path} is malformed; refusing`);
-    }
-    return parsed;
+    const loaded = loadState(parsed);
+    if (typeof loaded !== "string") return loaded;
+    throw new GoogleStoreError(
+      `bob: the Google journal state at ${path} is malformed; refusing (${loaded})`,
+    );
   }
 
   #commit(next: JournalState): void {
-    if (!this.#open) throw new GoogleStoreError("bob: the Google journal is closed");
+    if (!this.#writable) throw new GoogleStoreError("bob: the Google journal is closed");
     if (this.#failed) {
       throw new GoogleStoreError(
-        "bob: a Google journal write failed; reopen the journal before it takes another write",
+        "bob: a Google journal write failed, so its state on disk is uncertain; close the grant and reopen the journal before it takes another write",
       );
     }
     try {
@@ -282,10 +368,27 @@ export class GrantJournal {
     this.#state = next;
   }
 
-  #today(day: string): JournalState["daily"] {
-    return this.#state.daily.day === day
-      ? this.#state.daily
-      : { day, requests: 0, items: 0, decodedBytes: 0 };
+  // A date's counts; undefined for a date at or before the floor, whose counts were dropped.
+  #counts(day: string): DailyCounts | undefined {
+    if (!isUtcDate(day)) throw new GoogleStoreError(`bob: "${day}" is not a UTC calendar date`);
+    const { daily, dailyFloor } = this.#state;
+    if (dailyFloor !== "" && day <= dailyFloor) return undefined;
+    return Object.hasOwn(daily, day) ? daily[day] : { requests: 0, items: 0, decodedBytes: 0 };
+  }
+
+  // Commit a date's new counts, dropping the oldest dates past MAX_DAILY_DATES.
+  // False, with nothing written, when that drops this date itself.
+  #commitCounts(day: string, counts: DailyCounts): boolean {
+    const daily = { ...this.#state.daily, [day]: counts };
+    const dates = Object.keys(daily).sort();
+    let dailyFloor = this.#state.dailyFloor;
+    for (const dropped of dates.slice(0, Math.max(0, dates.length - MAX_DAILY_DATES))) {
+      delete daily[dropped];
+      dailyFloor = dropped;
+    }
+    if (!Object.hasOwn(daily, day)) return false;
+    this.#commit({ ...this.#state, daily, dailyFloor });
+    return true;
   }
 
   get epoch(): number {
@@ -300,16 +403,17 @@ export class GrantJournal {
     return this.#state.refusals;
   }
 
-  daily(day: string): Readonly<JournalState["daily"]> {
-    return { ...this.#today(day) };
+  /** A UTC date's counts; undefined when they were dropped, and no reservation is made for that date. */
+  daily(day: string): Readonly<DailyCounts & { day: string }> | undefined {
+    const counts = this.#counts(day);
+    return counts === undefined ? undefined : { day, ...counts };
   }
 
   /** Reserve one request against the daily limit. False when it would exceed it. */
   reserveRequest(day: string, limits: DailyLimits): boolean {
-    const today = this.#today(day);
-    if (today.requests + 1 > limits.requests) return false;
-    this.#commit({ ...this.#state, daily: { ...today, requests: today.requests + 1 } });
-    return true;
+    const today = this.#counts(day);
+    if (today === undefined || today.requests + 1 > limits.requests) return false;
+    return this.#commitCounts(day, { ...today, requests: today.requests + 1 });
   }
 
   /**
@@ -317,18 +421,15 @@ export class GrantJournal {
    * when either would exceed its limit.
    */
   addUsage(day: string, items: number, decodedBytes: number, limits: DailyLimits): boolean {
-    const today = this.#today(day);
+    const today = this.#counts(day);
+    if (today === undefined) return false;
     if (today.items + items > limits.items) return false;
     if (today.decodedBytes + decodedBytes > limits.decodedBytes) return false;
-    this.#commit({
-      ...this.#state,
-      daily: {
-        ...today,
-        items: today.items + items,
-        decodedBytes: today.decodedBytes + decodedBytes,
-      },
+    return this.#commitCounts(day, {
+      ...today,
+      items: today.items + items,
+      decodedBytes: today.decodedBytes + decodedBytes,
     });
-    return true;
   }
 
   bumpEpoch(): number {
@@ -360,14 +461,18 @@ export class GrantJournal {
     });
   }
 
-  /** Release the writer lock. */
+  /**
+   * Refuse further writes and release the writer lock. A release that throws
+   * leaves the lock held, and a later close tries it again.
+   */
   close(): void {
-    if (!this.#open) return;
-    this.#open = false;
+    this.#writable = false;
+    if (this.#lockReleased) return;
     try {
       unlinkSync(join(this.#dir, "writer.lock"));
     } catch (err) {
       if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") throw err;
     }
+    this.#lockReleased = true;
   }
 }

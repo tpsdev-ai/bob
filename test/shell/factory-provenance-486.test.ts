@@ -286,8 +286,9 @@ async function scriptedOnTag(
 }
 
 /** A real pi session through bob's ONE factory, its dispose counted. The one
- *  extension is written by the test and registers `tool` as a capability. */
-async function realSessionOnTag(tag: ProvenanceTag, tool: string) {
+ *  extension is written by the test and registers `tool` as a capability;
+ *  `otherTools` are the other tool names the policy allows. */
+async function realSessionOnTag(tag: ProvenanceTag, tool: string, otherTools: string[] = ["read"]) {
   const extDir = mkdtempSync(join(tmpdir(), "bob-486-real-"));
   transientDirs.push(extDir);
   const extPath = join(extDir, "capability.js");
@@ -304,7 +305,12 @@ async function realSessionOnTag(tag: ProvenanceTag, tool: string) {
       capabilityBySource: { [extPath]: "probe" },
       resident: false,
     },
-    policy: { tools: ["read", tool], excludeTools: [], resident: false, allowResidentShell: false },
+    policy: {
+      tools: [...otherTools, tool],
+      excludeTools: [],
+      resident: false,
+      allowResidentShell: false,
+    },
     deps: { log: () => {}, exit: (code) => exits.push(code) },
     provenance: tag,
   });
@@ -515,5 +521,105 @@ describe("F4 — the promotion audit on a real pi session", () => {
       disposed: real.disposals(),
       exits: real.exits,
     }).toEqual({ refused: true, disposed: 1, exits: [1] });
+  });
+
+  it("F4b: on a real session, a tool the first recorded reason allows and the second forbids is refused when the second is recorded (bob#488)", async () => {
+    agent("ollama", "http://127.0.0.1:11434/v1");
+    const tag = new ProvenanceTag();
+    const say = "reachy_say";
+    const real = await realSessionOnTag(tag, say, []);
+    const record = (reason: "voice-transcript" | "google-read") => {
+      try {
+        tag.write("private", reason);
+        return "recorded";
+      } catch (err) {
+        return (err as Error).message;
+      }
+    };
+    // voice-transcript's allow-list holds reachy_say; google-read's holds no tool.
+    const first = record("voice-transcript");
+    const firstDisposals = real.disposals();
+    const second = record("google-read");
+    expect({
+      first,
+      firstDisposals,
+      reasons: tag.reasons,
+      second,
+      disposed: real.disposals(),
+      exits: real.exits,
+    }).toEqual({
+      first: "recorded",
+      firstDisposals: 0,
+      reasons: ["voice-transcript", "google-read"],
+      second: expect.stringMatching(
+        new RegExp(
+          `refusing a private \\(voice-transcript, google-read\\) session: ${say} is not on the google-read session's tool allow-list\\.$`,
+        ),
+      ),
+      disposed: 1,
+      exits: [1],
+    });
+  });
+});
+
+// ── F5: the creation and bind audits read the live tag (bob#485) ────────────
+// A scripted session drives both stages: a scripted buildSession stands in for
+// pi's session factory, and the test calls the scripted session's
+// bindExtensions itself. F4 covers a real pi session.
+
+/** A scripted session on `tag` holding flair_write; `onBuild` runs inside the scripted buildSession. */
+async function scriptedBuild(tag: ProvenanceTag, onBuild: () => void = () => {}) {
+  const { config } = resolveRunConfig({ name: AGENT, agentsRoot });
+  const exits: number[] = [];
+  const built = scripted([STORE_WRITER]);
+  const factory = createBobRuntimeFactory({
+    config: { ...config, extensionSources: [], capabilityBySource: {}, resident: false },
+    policy: { tools: [STORE_WRITER], excludeTools: [], resident: false, allowResidentShell: false },
+    buildSession: (async () => {
+      onBuild();
+      return { session: built };
+    }) as never,
+    deps: { log: () => {}, exit: (code) => exits.push(code) },
+    provenance: tag,
+  });
+  const cwd = join(agentsRoot, AGENT, "work");
+  const created = await factory({
+    cwd,
+    agentDir: config.piAgentDir,
+    sessionManager: SessionManager.inMemory(cwd) as never,
+  }).then(
+    () => "created",
+    (err: Error) => err.message,
+  );
+  return { created, exits, built };
+}
+
+describe("F5 — the creation and bind audits read the live tag", () => {
+  it("F5a: a supplied tag promoted inside a scripted buildSession is refused at creation", async () => {
+    agent("ollama", "http://127.0.0.1:11434/v1");
+    const tag = new ProvenanceTag();
+    const s = await scriptedBuild(tag, () => tag.write("private", "google-read"));
+    expect(s.created).toMatch(privateRefusal("google-read"));
+  });
+
+  it("F5b: a supplied tag promoted after creation is refused when the scripted session's bindExtensions runs", async () => {
+    agent("ollama", "http://127.0.0.1:11434/v1");
+    const tag = new ProvenanceTag();
+    const s = await scriptedBuild(tag);
+    expect(s.created).toBe("created");
+    try {
+      tag.write("private", "google-read");
+    } catch {
+      // the promotion audit refuses too (F2c); this case is about the bind audit
+    }
+    const exitsBeforeBind = s.exits.length;
+    const bind = await s.built.bindExtensions().then(
+      () => "no refusal",
+      (err: Error) => err.message,
+    );
+    expect({ exitedAtBind: s.exits.length > exitsBeforeBind, bind }).toEqual({
+      exitedAtBind: true,
+      bind: expect.stringMatching(privateRefusal("google-read")),
+    });
   });
 });
