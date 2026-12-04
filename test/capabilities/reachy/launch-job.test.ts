@@ -471,6 +471,9 @@ print(json.dumps([launch.LABEL, launch.PLIST, launch.LAUNCHER, launch.LAUNCHER_R
 const LEAF = "0123456789abcdef0123456789abcdef01234567";
 const TEAM = "ABCDE12345";
 const NOTAFTER = "2031-12-04T12:00:00Z";
+// The clock every gate call with a fixed-date record runs at, so that only
+// the real-clock expiry test meets the real clock.
+const BEFORE_NOTAFTER = "2030-01-01T00:00:00+00:00";
 const DEVELOPER_ID_RECORD = `mode=developer-id\nsha256=SHA256\nleaf=${LEAF}\nnotafter=${NOTAFTER}\n`;
 const REQUIREMENT =
   'identifier "dev.tps.reachy-voice.launcher" and anchor apple generic' +
@@ -542,12 +545,19 @@ describe("bob#356 V2b 1a — the launcher's signing record and requirement", () 
       DEVELOPER_ID_RECORD.replace(NOTAFTER, "2031-02-30T12:00:00Z"),
     ],
   ])("refuses a record holding %s (LAUNCH_LAUNCHER_RECORD)", (_name, record) => {
-    expect(gate("valid", { record, team: TEAM })).toEqual({ code: "LAUNCH_LAUNCHER_RECORD" });
+    expect(gate("valid", { record, team: TEAM, now: BEFORE_NOTAFTER })).toEqual({
+      code: "LAUNCH_LAUNCHER_RECORD",
+    });
   });
 
   it("under a Developer ID record, asks codesign -v -R for the expected requirement and accepts its 0", () => {
     expect(
-      gate("valid", { record: DEVELOPER_ID_RECORD, team: TEAM, codesign: { status: 0 } }),
+      gate("valid", {
+        record: DEVELOPER_ID_RECORD,
+        team: TEAM,
+        codesign: { status: 0 },
+        now: BEFORE_NOTAFTER,
+      }),
     ).toEqual({
       interpreter: "/fixture/python3",
       calls: [["-v", "-R", `=${REQUIREMENT}`, expect.stringMatching(/\/voice-launcher$/)]],
@@ -557,7 +567,12 @@ describe("bob#356 V2b 1a — the launcher's signing record and requirement", () 
   it("under a Developer ID record, refuses when codesign -v -R does not exit 0 (LAUNCH_LAUNCHER_REQUIREMENT)", () => {
     for (const status of [1, 3]) {
       expect(
-        gate("valid", { record: DEVELOPER_ID_RECORD, team: TEAM, codesign: { status } }).code,
+        gate("valid", {
+          record: DEVELOPER_ID_RECORD,
+          team: TEAM,
+          codesign: { status },
+          now: BEFORE_NOTAFTER,
+        }).code,
       ).toBe("LAUNCH_LAUNCHER_REQUIREMENT");
     }
   });
@@ -569,6 +584,7 @@ describe("bob#356 V2b 1a — the launcher's signing record and requirement", () 
         team: TEAM,
         codesign: { status: 3 },
         detail: true,
+        now: BEFORE_NOTAFTER,
       }).detail,
     ).toMatch(
       /\(codesign -v -R exited 3\); rebuild it with the recorded identity and update the record; reset and re-consent only if the Team ID, the identifier, the leaf certificate or the requirement changed \(RUNBOOK step 7\)$/,
@@ -611,7 +627,9 @@ describe("bob#356 V2b 1a — the launcher's signing record and requirement", () 
   });
 
   it("under a Developer ID record, refuses while launch.py pins no Team ID, before any codesign call (LAUNCH_TEAM_UNSET)", () => {
-    expect(gate("valid", { record: DEVELOPER_ID_RECORD, codesign: { status: 0 } })).toEqual({
+    expect(
+      gate("valid", { record: DEVELOPER_ID_RECORD, codesign: { status: 0 }, now: BEFORE_NOTAFTER }),
+    ).toEqual({
       code: "LAUNCH_TEAM_UNSET",
       calls: [],
     });
@@ -671,6 +689,7 @@ except launch.LaunchCheckError as error:
         record: DEVELOPER_ID_RECORD,
         team: TEAM,
         codesign: { status: 0 },
+        now: BEFORE_NOTAFTER,
       }),
     ).toEqual({ code: "LAUNCH_LAUNCHER_HASH", calls: [] });
   });
@@ -697,7 +716,12 @@ describe.skipIf(!DARWIN)(
 
     it("refuses an ad-hoc launcher under a Developer ID record (LAUNCH_LAUNCHER_REQUIREMENT)", () => {
       expect(
-        gate("valid", { real: adhocLauncher(), record: DEVELOPER_ID_RECORD, team: TEAM }),
+        gate("valid", {
+          real: adhocLauncher(),
+          record: DEVELOPER_ID_RECORD,
+          team: TEAM,
+          now: BEFORE_NOTAFTER,
+        }),
       ).toEqual({ code: "LAUNCH_LAUNCHER_REQUIREMENT" });
     });
 
