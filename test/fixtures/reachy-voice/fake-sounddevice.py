@@ -4,18 +4,26 @@
 # each write and each close as one line on stderr, the sidecar's log:
 #   fake-sounddevice: {"event": "open", "samplerate": ..., "channels": ..., "dtype": ..., "device": ...}
 #   fake-sounddevice: {"event": "write", "bytes": N, "sha256": ..., "started": ..., "workEntries": [...]}
-# A write lists the sidecar's --work-dir as it plays. A file beside this one
-# picks a failure: open-fails (opening a stream raises PortAudioError),
-# write-fails (a write raises it), portaudio-elsewhere (_libname names a
-# library outside this directory).
+# A write lists the sidecar's --work-dir as it plays. Like sounddevice, it
+# imports its binding, _sounddevice, which imports _cffi_backend (stand-ins
+# beside it). A file beside this one picks a failure: open-fails (opening a
+# stream raises PortAudioError), write-fails (a write raises it),
+# portaudio-elsewhere (_libname names a library outside this directory),
+# libname-none and libname-number (_libname is None or 42).
 import hashlib
 import json
 import os
 import sys
 
+import _sounddevice  # noqa: F401  (sounddevice: from _sounddevice import ffi)
+
 _HERE = os.path.dirname(os.path.realpath(__file__))
 if os.path.exists(os.path.join(_HERE, "portaudio-elsewhere")):
     _libname = "/usr/local/lib/libportaudio.dylib"
+elif os.path.exists(os.path.join(_HERE, "libname-none")):
+    _libname = None
+elif os.path.exists(os.path.join(_HERE, "libname-number")):
+    _libname = 42
 else:
     _libname = os.path.join(_HERE, "_sounddevice_data", "portaudio-binaries", "libportaudio.dylib")
 

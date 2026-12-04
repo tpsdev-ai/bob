@@ -17,7 +17,9 @@ import {
   readdirSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { createConnection, type Socket } from "node:net";
@@ -50,9 +52,11 @@ function python(): string {
 
 // Runs the sidecar (argv[1]) with every tempfile entry point replaced by one
 // that writes "tempfile-called" to stderr and raises, after putting
-// $RV_TEST_SYS_PATH, when set, first on sys.path.
+// $RV_TEST_SYS_PATH, when set, first on sys.path and importing the modules
+// $RV_TEST_PREIMPORT names. With $RV_TEST_SYNTH_TIMEOUT it loads the sidecar as
+// a module, sets its synthesis deadline (seconds) and calls its main.
 const GUARD = `
-import os, runpy, sys, tempfile
+import importlib.util, os, runpy, sys, tempfile
 def refuse(*args, **kwargs):
     sys.stderr.write("tempfile-called\\n")
     sys.stderr.flush()
@@ -62,9 +66,19 @@ for name in ("mkstemp", "mkdtemp", "mktemp", "NamedTemporaryFile", "TemporaryFil
     setattr(tempfile, name, refuse)
 if os.environ.get("RV_TEST_SYS_PATH"):
     sys.path.insert(0, os.environ["RV_TEST_SYS_PATH"])
+for name in filter(None, os.environ.get("RV_TEST_PREIMPORT", "").split(",")):
+    __import__(name)
 sys.argv = sys.argv[1:]
+if os.environ.get("RV_TEST_SYNTH_TIMEOUT"):
+    spec = importlib.util.spec_from_file_location("reachy_sidecar", sys.argv[0])
+    sidecar = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(sidecar)
+    sidecar.SYNTH_TIMEOUT_S = float(os.environ["RV_TEST_SYNTH_TIMEOUT"])
+    raise SystemExit(sidecar.main(sys.argv[1:]))
 runpy.run_path(sys.argv[0], run_name="__main__")
 `;
+const NOT_LOCAL =
+  "reachy-voice: sounddevice, its cffi binding and its PortAudio library do not all load from the Piper install's lib";
 
 function install() {
   const base = realpathSync(mkdtempSync(join(tmpdir(), "rv-ram-")));
@@ -249,6 +263,38 @@ describe("bob#356 V2b 1a — speech plays from memory", () => {
   }, 30_000);
 });
 
+describe("bob#356 V2b 1a — a Piper that stalls", () => {
+  it("times out at the synthesis deadline: say.timeout, the child killed and reaped, nothing played, and the sidecar keeps serving", async () => {
+    const inst = install();
+    // A 1 s deadline; the stand-in Piper writes 4 bytes, then stalls 20 s.
+    const sc = start(inst, { RV_TEST_SYNTH_TIMEOUT: "1" });
+    await waitFor(() => sc.log().includes("listening"), "listening", 5_000);
+    const conn = await configured(inst.sock);
+    try {
+      say(conn, "piper-stalls", "play_stall");
+      say(conn, "ok", "play_ok");
+      await waitFor(
+        () => sc.log().includes(`say.spoken playback=${digest("play_ok")}`),
+        "the control",
+        8_000,
+      );
+    } finally {
+      conn.destroy();
+    }
+    expect(sc.log()).toContain(`say.timeout playback=${digest("play_stall")}`);
+    const pids = readFileSync(join(inst.tts, "piper-obs.jsonl"), "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line).pid as number);
+    expect(pids.length).toBe(2);
+    // Gone, not a zombie: kill(pid, 0) on an unreaped child still succeeds.
+    expect(() => process.kill(pids[0] as number, 0)).toThrow(/ESRCH/);
+    const writes = outputEvents(sc.log()).filter((e) => e.event === "write");
+    expect(writes.map((e) => e.bytes)).toEqual([knownPcm("ok").length]);
+    expect(readdirSync(inst.work)).toEqual([]);
+  }, 12_000);
+});
+
 describe("bob#356 V2b 1a — startup refuses what it cannot play", () => {
   async function refused(inst: Install, env: Record<string, string> = {}) {
     const sc = start(inst, env);
@@ -294,19 +340,59 @@ _libname = ${JSON.stringify(join(inst.lib, "_sounddevice_data", "portaudio-binar
 `,
     );
     const log = await refused(inst, { RV_TEST_SYS_PATH: decoy });
-    expect(log).toContain(
-      "reachy-voice: sounddevice and its PortAudio library do not load from the Piper install",
-    );
+    expect(log).toContain(NOT_LOCAL);
     expect(log).not.toContain("decoy-sounddevice imported");
   }, 30_000);
 
   it("a sounddevice bound to a PortAudio library outside the Piper install", async () => {
     const inst = install();
     writeFileSync(join(inst.lib, "portaudio-elsewhere"), "");
-    expect(await refused(inst)).toContain(
-      "reachy-voice: sounddevice and its PortAudio library do not load from the Piper install",
+    expect(await refused(inst)).toContain(NOT_LOCAL);
+  }, 30_000);
+
+  it.each(["sounddevice.py", "_sounddevice.py", "_cffi_backend.py"])(
+    "a %s in lib that is a symlink to a file outside lib (its real path decides)",
+    async (name) => {
+      const inst = install();
+      const outside = join(inst.base, "outside");
+      mkdirSync(outside);
+      renameSync(join(inst.lib, name), join(outside, name));
+      symlinkSync(join(outside, name), join(inst.lib, name));
+      expect(await refused(inst)).toContain(NOT_LOCAL);
+    },
+    30_000,
+  );
+
+  it("a cffi backend found on sys.path outside lib, when lib has none", async () => {
+    const inst = install();
+    rmSync(join(inst.lib, "_cffi_backend.py"));
+    const decoy = join(inst.base, "decoy");
+    mkdirSync(decoy);
+    writeFileSync(join(decoy, "_cffi_backend.py"), "# a cffi backend outside lib\n");
+    expect(await refused(inst, { RV_TEST_SYS_PATH: decoy })).toContain(NOT_LOCAL);
+  }, 30_000);
+
+  it("a cffi already loaded from outside lib", async () => {
+    const inst = install();
+    const decoy = join(inst.base, "decoy");
+    mkdirSync(join(decoy, "cffi"), { recursive: true });
+    writeFileSync(join(decoy, "cffi", "__init__.py"), "# cffi outside lib\n");
+    expect(await refused(inst, { RV_TEST_SYS_PATH: decoy, RV_TEST_PREIMPORT: "cffi" })).toContain(
+      NOT_LOCAL,
     );
   }, 30_000);
+
+  it.each(["libname-none", "libname-number"])(
+    "a sounddevice whose _libname is not a string (%s), without a TypeError",
+    async (marker) => {
+      const inst = install();
+      writeFileSync(join(inst.lib, marker), "");
+      const log = await refused(inst);
+      expect(log).toContain(NOT_LOCAL);
+      expect(log).not.toContain("Traceback");
+    },
+    30_000,
+  );
 
   it("an output stream that does not open at the voice's rate", async () => {
     const inst = install();

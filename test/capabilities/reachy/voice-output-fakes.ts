@@ -2,8 +2,9 @@
 // with in tests. Into `tts` it writes the stand-in Piper entry (`piper`, 0644,
 // no shebang: the sidecar runs it under its own interpreter), a random voice
 // model with its config at FAKE_RATE, and in `lib` the stand-in sounddevice
-// module and a placeholder for the PortAudio library it names. Nothing here
-// opens an audio device or plays sound. Node built-ins only.
+// module, stand-ins for its cffi binding (_sounddevice, _cffi_backend) and a
+// placeholder for the PortAudio library it names. Nothing here opens an audio
+// device or plays sound. Node built-ins only.
 import { createHash, randomBytes } from "node:crypto";
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -26,6 +27,11 @@ export function installVoiceFakes(tts: string): { sha: string } {
     readFileSync(join(FIXTURES, "fake-sounddevice.py")),
   );
   writeFileSync(
+    join(tts, "lib", "_sounddevice.py"),
+    "import _cffi_backend  # noqa: F401\nffi = None\n",
+  );
+  writeFileSync(join(tts, "lib", "_cffi_backend.py"), "# a stand-in for cffi's backend\n");
+  writeFileSync(
     join(tts, "lib", "_sounddevice_data", "portaudio-binaries", "libportaudio.dylib"),
     "a placeholder: the stand-in sounddevice loads no library\n",
   );
@@ -35,7 +41,13 @@ export function installVoiceFakes(tts: string): { sha: string } {
     join(tts, "model.onnx.json"),
     JSON.stringify({ audio: { sample_rate: FAKE_RATE } }),
   );
-  for (const f of ["model.onnx", "model.onnx.json", "lib/sounddevice.py"]) {
+  for (const f of [
+    "model.onnx",
+    "model.onnx.json",
+    "lib/sounddevice.py",
+    "lib/_sounddevice.py",
+    "lib/_cffi_backend.py",
+  ]) {
     chmodSync(join(tts, f), 0o644);
   }
   return { sha: createHash("sha256").update(model).digest("hex") };

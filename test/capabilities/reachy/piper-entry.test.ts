@@ -4,6 +4,7 @@
 // (voice-output-fakes.ts) stands in for Piper in the sidecar test.
 import { afterAll, describe, expect, it } from "bun:test";
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
   chmodSync,
   copyFileSync,
@@ -19,12 +20,13 @@ import {
 import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { installVoiceFakes } from "./voice-output-fakes.js";
+import { installVoiceFakes, outputEvents } from "./voice-output-fakes.js";
 
 const REPO = join(import.meta.dirname, "..", "..", "..");
 const ENTRY = join(REPO, "sidecar", "reachy-voice", "piper-entry.py");
 const SIDECAR = join(REPO, "sidecar", "reachy-voice", "sidecar.py");
 const USAGE = "usage: piper --model MODEL (MODEL an absolute path)\n";
+const digest = (id: string) => createHash("sha256").update(id).digest("hex").slice(0, 16);
 
 const scratch: string[] = [];
 const procs: ChildProcess[] = [];
@@ -45,18 +47,34 @@ function python(): string {
  *  is fd 2's file in $PIPER_IMPORTED; synthesize() records what the entry
  *  called (load and synthesize arguments, cwd, isolated flag, interpreter,
  *  `sys.path[0]`) in $PIPER_OBS, prints a line of its own, and yields two
- *  chunks ($PIPER_STUB_WIDTH sets their sample width, default 2). */
+ *  chunks. Under the sidecar, which passes no such variables, both records go
+ *  beside the stub (imported.json, obs.json). $PIPER_STUB_WIDTH or a `width-4`
+ *  file beside it sets the chunks' sample width (default 2);
+ *  $PIPER_STUB_CHANNELS or a `channels-2` file their channel count (default 1). */
 const STUB = `
 import json, os, sys
 
-with open(os.environ["PIPER_IMPORTED"], "w", encoding="utf-8") as mark:
-    json.dump({"cwd": os.getcwd(), "stdoutIsStderr": os.path.sameopenfile(1, 2)}, mark)
+HERE = os.path.dirname(os.path.realpath(__file__))
+
+def record(variable, name, value):
+    try:
+        with open(os.environ.get(variable) or os.path.join(HERE, name), "w", encoding="utf-8") as out:
+            json.dump(value, out)
+    except OSError:
+        pass
+
+def setting(variable, marker, value, default):
+    if variable in os.environ:
+        return int(os.environ[variable])
+    return value if os.path.exists(os.path.join(HERE, marker)) else default
+
+record("PIPER_IMPORTED", "imported.json", {"cwd": os.getcwd(), "stdoutIsStderr": os.path.sameopenfile(1, 2)})
 
 class _Chunk:
     def __init__(self, data):
         self.audio_int16_bytes = data
-        self.sample_width = int(os.environ.get("PIPER_STUB_WIDTH", "2"))
-        self.sample_channels = 1
+        self.sample_width = setting("PIPER_STUB_WIDTH", "width-4", 4, 2)
+        self.sample_channels = setting("PIPER_STUB_CHANNELS", "channels-2", 2, 1)
         self.sample_rate = 16000
 
 class PiperVoice:
@@ -67,15 +85,14 @@ class PiperVoice:
         return voice
 
     def synthesize(self, text, syn_config=None, **kwargs):
-        with open(os.environ["PIPER_OBS"], "w", encoding="utf-8") as obs:
-            json.dump({
-                "load": self.loaded,
-                "synthesize": [text, syn_config, sorted(kwargs)],
-                "cwd": os.getcwd(),
-                "isolated": sys.flags.isolated,
-                "executable": os.path.realpath(sys.executable),
-                "path0": sys.path[0],
-            }, obs)
+        record("PIPER_OBS", "obs.json", {
+            "load": self.loaded,
+            "synthesize": [text, syn_config, sorted(kwargs)],
+            "cwd": os.getcwd(),
+            "isolated": sys.flags.isolated,
+            "executable": os.path.realpath(sys.executable),
+            "path0": sys.path[0],
+        })
         print("a library's own output")
         yield _Chunk(b"\\x01\\x00\\x02\\x00")
         yield _Chunk(b"\\x03\\x00")
@@ -179,13 +196,20 @@ describe("bob#356 — the installed Piper entry script", () => {
     expect(readdirSync(l.work)).toEqual([]);
   }, 30_000);
 
-  it("refuses a chunk that is not 16-bit mono: exit 3, nothing on stdout", () => {
-    const l = layout();
-    const r = runEntry(l, ["--model", l.model], { PIPER_STUB_WIDTH: "4" });
-    expect(r.status).toBe(3);
-    expect(r.stdout.length).toBe(0);
-    expect(r.stderr).toContain("piper: a chunk is not 16-bit mono");
-  }, 30_000);
+  it.each([
+    ["32-bit mono", { PIPER_STUB_WIDTH: "4" }],
+    ["16-bit with two channels", { PIPER_STUB_CHANNELS: "2" }],
+  ])(
+    "refuses a chunk that is %s: exit 3, nothing on stdout",
+    (_, env) => {
+      const l = layout();
+      const r = runEntry(l, ["--model", l.model], env);
+      expect(r.status).toBe(3);
+      expect(r.stdout.length).toBe(0);
+      expect(r.stderr).toContain("piper: a chunk is not 16-bit mono");
+    },
+    30_000,
+  );
 
   it("refuses --output_file, the earlier shape, before importing piper and without creating that file", () => {
     const l = layout();
@@ -312,8 +336,107 @@ describe("bob#356 — the sidecar's synthesis call", () => {
         home: work,
         isolated: 1,
         executable: py,
+        pid: expect.any(Number),
         homeEntries: [],
       },
     ]);
+  }, 30_000);
+
+  /** The REAL sidecar running the REAL entry: the entry copied in as `piper`,
+   *  the stub piper package and the stand-in sounddevice in its lib. */
+  async function realEntrySay(marker: string | null) {
+    const base = realpathSync(mkdtempSync(join(tmpdir(), "rv-piper-seam-")));
+    scratch.push(base);
+    const tts = join(base, "tts");
+    mkdirSync(tts, { mode: 0o755 });
+    const { sha } = installVoiceFakes(tts);
+    copyFileSync(ENTRY, join(tts, "piper"));
+    mkdirSync(join(tts, "lib", "piper"));
+    writeFileSync(join(tts, "lib", "piper", "__init__.py"), STUB);
+    if (marker) writeFileSync(join(tts, "lib", "piper", marker), "");
+    const work = join(base, "work");
+    mkdirSync(work, { mode: 0o700 });
+    chmodSync(work, 0o700);
+    const sock = join(base, "s.sock");
+    const proc = spawn(
+      python(),
+      [
+        "-I",
+        SIDECAR,
+        "--socket",
+        sock,
+        "--work-dir",
+        work,
+        "--piper",
+        join(tts, "piper"),
+        "--piper-model",
+        join(tts, "model.onnx"),
+        "--piper-model-sha256",
+        sha,
+        "--device-mute",
+        "absent",
+      ],
+      { stdio: ["ignore", "ignore", "pipe"] },
+    );
+    procs.push(proc);
+    let log = "";
+    proc.stderr?.on("data", (b: Buffer) => {
+      log += b.toString();
+    });
+    const until = Date.now() + 10_000;
+    while (!log.includes("listening")) {
+      if (Date.now() > until) throw new Error(`the sidecar never listened: ${log}`);
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    const conn = createConnection(sock);
+    await new Promise<void>((resolve, reject) => {
+      conn.once("error", reject);
+      conn.once("connect", resolve);
+    });
+    conn.write(
+      `${JSON.stringify({ command: "configure", args: { protocol: "reachy-voice/2", wakeName: "jarvis", generation: 1, capture: false } })}\n`,
+    );
+    conn.write(
+      `${JSON.stringify({ command: "say", args: { text: "hello", playbackId: "play_1" } })}\n`,
+    );
+    const done = Date.now() + 15_000;
+    while (!new RegExp(`say\\.\\w+ .*playback=${digest("play_1")}`).test(log)) {
+      if (Date.now() > done) throw new Error(`no say outcome: ${log}`);
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    conn.destroy();
+    return { log, tts, work };
+  }
+
+  it("the real entry under the real sidecar: the chunks' exact bytes reach the output, a library's print neither corrupts the PCM nor reaches the sidecar log, and the work directory stays empty", async () => {
+    const { log, tts, work } = await realEntrySay(null);
+    expect(log).toContain(`say.spoken playback=${digest("play_1")}`);
+    const pcm = Buffer.from([1, 0, 2, 0, 3, 0]);
+    expect(outputEvents(log).filter((e) => e.event === "write")).toEqual([
+      {
+        event: "write",
+        bytes: pcm.length,
+        sha256: createHash("sha256").update(pcm).digest("hex"),
+        started: true,
+        workEntries: [],
+      },
+    ]);
+    expect(log).not.toContain("a library's own output");
+    // The stub ran under the real entry, from the work directory, with fd 1 moved.
+    const seen = JSON.parse(readFileSync(join(tts, "lib", "piper", "obs.json"), "utf8"));
+    expect(seen.load).toEqual([join(tts, "model.onnx"), null, []]);
+    expect(seen.cwd).toBe(realpathSync(work));
+    expect(JSON.parse(readFileSync(join(tts, "lib", "piper", "imported.json"), "utf8"))).toEqual({
+      cwd: realpathSync(work),
+      stdoutIsStderr: true,
+    });
+    expect(readdirSync(work)).toEqual([]);
+  }, 30_000);
+
+  it("the real entry's refusal of a two-channel chunk (exit 3) is say.synth_failed, and nothing reaches the output", async () => {
+    const { log, work } = await realEntrySay("channels-2");
+    expect(log).toContain(`say.synth_failed playback=${digest("play_1")}`);
+    expect(outputEvents(log).filter((e) => e.event === "write")).toEqual([]);
+    expect(readdirSync(work)).toEqual([]);
   }, 30_000);
 });

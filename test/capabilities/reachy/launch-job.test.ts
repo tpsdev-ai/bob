@@ -229,7 +229,9 @@ describe.skipIf(!DARWIN)("macOS fixture plist comparison", () => {
         index === 0 ? "LAUNCH_NOT_LAUNCHER_LED" : "LAUNCH_PLIST_DIFFERS",
       );
     }
-  });
+    // One python3 run per argument (about 15): past bun's 5 s default on a
+    // hosted macOS runner once.
+  }, 30_000);
 });
 
 // ─── bob#356 V2b 1a: the re-pinned check's refusals ─────────────────────────

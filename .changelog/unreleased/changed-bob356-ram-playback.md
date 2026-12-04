@@ -6,9 +6,9 @@
   and plays it at the voice config's `audio.sample_rate` through sounddevice
   0.5.6. A say whose synthesis fails or is empty, misaligned or too long plays
   nothing and logs its own code. The sidecar refuses to start when the voice
-  config has no usable sample rate, when sounddevice or its PortAudio library
-  does not load from the Piper install, or when no output stream opens at that
-  rate. sounddevice, cffi and pycparser join the hash-pinned Piper wheels, and
+  config has no usable sample rate, when sounddevice, its cffi binding or the
+  PortAudio library it loaded resolves, by real path, outside the Piper
+  install's `lib`, or when no output stream opens at that rate. sounddevice, cffi and pycparser join the hash-pinned Piper wheels, and
   `portaudio.sha256` pins the PortAudio library the wheel bundles: RUNBOOK
   step 3 stops the install on a mismatch and the release check refuses one.
   `--player` and the profile's `PLAYER` parameter are gone, the profile denies

@@ -419,8 +419,10 @@ The sidecar plays speech from memory: it reads Piper's PCM into memory and plays
 it with sounddevice on the session's default output device; it writes no speech
 file and runs no player (the profile denies `/usr/bin/afplay`). It refuses to
 start when `voice.onnx.json` names no `audio.sample_rate` it can play, when
-sounddevice and the PortAudio library its wheel bundles do not load from
-`$PIPER_DIR/lib`, when no output stream opens at that rate, or while a speech
+sounddevice, its cffi binding (`_sounddevice`, `_cffi_backend`, and `cffi` or
+`_sounddevice_data` when loaded) or the PortAudio library it loaded resolves,
+by real path, outside `$PIPER_DIR/lib`, when that library is not the one its
+wheel bundles there, when no output stream opens at that rate, or while a speech
 file an earlier version left cannot be removed. Its log names a digest of each
 playback id, never the id itself.
 
@@ -554,9 +556,11 @@ persistent session is the host owner's call; no other architecture is adopted
 after the result. Until OQ1 is measured and reviewed, the job stays in the GUI
 domain with the operator's bootstrap above.
 
-**Playback, on the host.** Only the host proves the real piper call, the real
-output device and the profile's audio output services with a real stream; the
-CI tests use a stand-in Piper and a stand-in output module. First the piper
+**Playback, on the host.** CI's macOS job installs the pinned wheels and runs
+the real piper call on a small test voice and the sidecar's startup with the
+real sounddevice, unconfined, writing no audio. Only the host proves the
+installed voice, the speakerphone as the output device and the profile's audio
+output services with a real stream. First the piper
 call as the sidecar makes it (piper-tts 1.8.0's `PiperVoice.synthesize`, each
 chunk's `audio_int16_bytes`): it prints a nonzero, even byte count, and the
 work directory stays empty:

@@ -37,7 +37,10 @@ Speech (local text-to-speech with Piper, played from memory):
     file is written; the sidecar creates its socket and writes its
     (content-free) log.
   - sounddevice is imported from the Piper install's lib (<--piper's real
-    directory>/lib), with the PortAudio library its wheel bundles there; at
+    directory>/lib). After the import, the real paths of sounddevice, its cffi
+    binding (_sounddevice, _cffi_backend, and cffi or _sounddevice_data when
+    loaded) and the PortAudio library it loaded must all be under lib's real
+    path, and that library must be the one its wheel bundles there; at
     startup an output stream is opened and closed at the voice's rate. Any of
     these failing refuses startup, as a model-hash mismatch does.
   - Nothing captured: this process never opens an input device.
@@ -89,6 +92,10 @@ SAMPLE_BYTES = 2  # s16le, one channel
 SAMPLE_RATES = range(8000, 48001)  # what the voice config may name
 # The PortAudio library sounddevice's wheel bundles, under the Piper install's lib.
 PORTAUDIO = os.path.join("_sounddevice_data", "portaudio-binaries", "libportaudio.dylib")
+# The modules importing sounddevice always loads: it and its cffi binding.
+OUTPUT_MODULES = ("sounddevice", "_sounddevice", "_cffi_backend")
+# Loaded by some paths; each must come from lib too when it is.
+OUTPUT_PACKAGES = ("cffi", "_sounddevice_data")
 # Piper environment: inherited LANG, fixed PATH, work-directory HOME.
 CHILD_ENV_KEYS = ("LANG",)
 
@@ -234,22 +241,37 @@ def voice_rate(model):
     return None
 
 
+def inside(path, root):
+    """True when path is a string whose real path is under the real directory root."""
+    return isinstance(path, str) and os.path.realpath(path).startswith(root + os.sep)
+
+
 def load_output(piper):
     """sounddevice from the Piper install's lib, bound to the PortAudio library
-    its wheel bundles there; None when either is missing or comes from
-    anywhere else. Only lib is searched for the module itself."""
+    its wheel bundles there; None when it is missing, fails to import, or when
+    it, its cffi binding or the PortAudio library it loaded resolves outside
+    lib's real path. Only lib is searched for sounddevice itself."""
     lib = os.path.realpath(os.path.join(os.path.dirname(os.path.realpath(piper)), "lib"))
     spec = importlib.machinery.PathFinder.find_spec("sounddevice", [lib])
     if spec is None or spec.loader is None:
         return None
-    sys.path.insert(0, lib)  # its own imports (cffi, its PortAudio binding) from the same lib
+    sys.path.insert(0, lib)  # its own imports (its cffi binding) are looked up there first
     module = importlib.util.module_from_spec(spec)
     sys.modules["sounddevice"] = module
     try:
         spec.loader.exec_module(module)
     except Exception:  # an unloadable PortAudio raises OSError; a missing dependency ImportError
         return None
-    if os.path.realpath(getattr(module, "_libname", "")) != os.path.join(lib, PORTAUDIO):
+    # Where each module actually came from, by real path: a symlink in lib, or
+    # a module found or already loaded elsewhere, is refused.
+    for name in OUTPUT_MODULES:
+        if not inside(getattr(sys.modules.get(name), "__file__", None), lib):
+            return None
+    for name, loaded in list(sys.modules.items()):
+        if name.split(".")[0] in OUTPUT_PACKAGES and not inside(getattr(loaded, "__file__", None), lib):
+            return None
+    libname = getattr(module, "_libname", None)
+    if not isinstance(libname, str) or os.path.realpath(libname) != os.path.join(lib, PORTAUDIO):
         return None
     return module
 
@@ -420,7 +442,9 @@ def main(argv=None):
         raise SystemExit("reachy-voice: the voice config has no audio.sample_rate the sidecar can play")
     output = load_output(opts.piper)
     if output is None:
-        raise SystemExit("reachy-voice: sounddevice and its PortAudio library do not load from the Piper install")
+        raise SystemExit(
+            "reachy-voice: sounddevice, its cffi binding and its PortAudio library do not all load from the Piper install's lib"
+        )
     try:
         output.RawOutputStream(samplerate=rate, channels=1, dtype="int16").close()
     except Exception:  # sounddevice raises PortAudioError and others

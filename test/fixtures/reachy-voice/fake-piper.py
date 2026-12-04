@@ -7,12 +7,14 @@
 #   piper-silent  exit 0, no output
 #   piper-odd     3 bytes
 #   piper-floods  64 KiB writes until the pipe closes, at most 1024 of them
+#   piper-stalls  4 bytes, then 20 s with stdout open
 # When it can (unconfined), it appends what it saw to piper-obs.jsonl beside
-# itself: its argv, cwd, HOME, isolated flag, interpreter and the HOME
+# itself: its argv, cwd, HOME, isolated flag, interpreter, pid and the HOME
 # directory's entries while it ran.
 import json
 import os
 import sys
+import time
 
 text = sys.stdin.buffer.read().decode("utf-8")
 home = os.environ.get("HOME", "")
@@ -22,6 +24,7 @@ seen = {
     "home": home,
     "isolated": sys.flags.isolated,
     "executable": os.path.realpath(sys.executable),
+    "pid": os.getpid(),
     "homeEntries": sorted(os.listdir(home)) if home else None,
 }
 try:
@@ -37,6 +40,11 @@ if text == "piper-silent":
     sys.exit(0)
 if text == "piper-odd":
     pcm.write(b"\x01\x00\x01")
+    sys.exit(0)
+if text == "piper-stalls":
+    pcm.write(b"\x01\x00\x01\x00")
+    pcm.flush()
+    time.sleep(20)
     sys.exit(0)
 if text == "piper-floods":
     for _ in range(1024):
