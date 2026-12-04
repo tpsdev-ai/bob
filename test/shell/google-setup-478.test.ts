@@ -1399,7 +1399,7 @@ describe("bob#478 stage 2 — bob google setup (CLI glue) and receipts", () => {
     }
   });
 
-  it("(1) + DC7: over the real FlairHttpClient wired into the setup closure, an intent and its result are two signed, private, persistent records under the issuer; a replayed (kind, receiptId) is not sent twice", async () => {
+  it("(1) + DC7: over the real FlairHttpClient wired into the setup closure, an intent and its result are two signed PUTs requesting private, persistent records under the issuer; one store instance does not resend a replayed (kind, receiptId), and a new instance sends it to the same record id", async () => {
     const { privateKey, publicKey } = generateKeyPairSync("ed25519");
     const keyFile = join(hostRoot, "operator-a.key");
     writeFileSync(keyFile, privateKey.export({ type: "pkcs8", format: "pem" }), { mode: 0o600 });
