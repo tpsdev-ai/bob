@@ -119,7 +119,7 @@ static int python_version(const char *value) {
     return minor >= 1 && minor <= 3 && value[major + 1 + minor] == '\0';
 }
 
-/* 1 when args (argv without argv[0]) is the fixed command, else 0. */
+/* 1 when args (argv without argv[0]) has the fixed command shape, else 0. */
 static int fixed_command(int count, char *const *args) {
     if (count < 0 || (size_t)count != COMMAND_LENGTH) return 0;
     const char *version = NULL;

@@ -4,9 +4,10 @@
 // its compiled-in install paths are checked. Reading the embedded Info.plist
 // and entitlement back from a built binary is macOS-only. On macOS the build
 // script runs for real (clang, ad-hoc codesign with the hardened runtime), the
-// built binary is read back and run with refused argv (it spawns nothing on a
-// refusal), and the argv validator is driven through a harness compiled from
-// the same source, so the accepted command is proven without starting a sidecar.
+// built binary is read back and run with refused argv (its exit status and
+// output are checked), and the argv validator is driven through a harness
+// compiled from the same source, so the accepted command is proven without
+// starting a sidecar.
 
 import { afterAll, describe, expect, it } from "bun:test";
 import { spawn, spawnSync } from "node:child_process";
@@ -53,7 +54,7 @@ function plist(path: string): Record<string, unknown> {
 }
 
 describe("bob#356 V2b 1a — the launcher's identity and grant surface", () => {
-  it("embeds an Info.plist with NSMicrophoneUsageDescription and the fixed identifier", () => {
+  it("the source Info.plist has NSMicrophoneUsageDescription and the fixed identifier", () => {
     const info = plist(INFO);
     expect(typeof info.NSMicrophoneUsageDescription).toBe("string");
     expect((info.NSMicrophoneUsageDescription as string).trim()).not.toBe("");
@@ -61,11 +62,11 @@ describe("bob#356 V2b 1a — the launcher's identity and grant surface", () => {
     expect(info.CFBundleIdentifier).toBe(IDENTIFIER);
   });
 
-  it("is entitled to audio input and nothing else", () => {
+  it("the source entitlements file grants audio input and nothing else", () => {
     expect(plist(ENTITLEMENTS)).toEqual({ "com.apple.security.device.audio-input": true });
   });
 
-  it("compiles in the install paths launch.py derives", () => {
+  it("the source's install path constants match the paths launch.py derives", () => {
     const c = readFileSync(SOURCE, "utf8");
     const py = readFileSync(LAUNCH, "utf8");
     for (const [cName, pyName] of [
@@ -393,7 +394,7 @@ describe.skipIf(!DARWIN)(
   },
 );
 
-describe.skipIf(!DARWIN)("bob#356 V2b 1a — the launcher accepts only the fixed command", () => {
+describe.skipIf(!DARWIN)("bob#356 V2b 1a — the launcher accepts one command shape", () => {
   it("accepts launch.py's chain", () => {
     expect(validate(501, derivedChain())).toBe("ACCEPTED");
   });
@@ -411,7 +412,7 @@ describe.skipIf(!DARWIN)("bob#356 V2b 1a — the launcher accepts only the fixed
     expect(validate(501, changed)).toBe("ACCEPTED");
   });
 
-  it("refuses the chain with any one token changed, dropped or added", () => {
+  it("refuses the chain with any one token altered by an appended character or dropped, or with a token added", () => {
     const chain = derivedChain();
     for (let i = 0; i < chain.length; i++) {
       const changed = [...chain];
@@ -461,7 +462,7 @@ describe.skipIf(!DARWIN)("bob#356 V2b 1a — the launcher accepts only the fixed
     expect(validate(0, derivedChain())).toBe("VOICE_LAUNCHER_ROOT_REFUSED");
   });
 
-  it("the built binary refuses any other argv with the fixed code, exit 64, and spawns nothing", () => {
+  it("the built binary refuses the listed invalid argv with exit 64, the fixed refusal on stderr and nothing on stdout", () => {
     const { path, status, stderr } = build();
     expect(status, stderr).toBe(0);
     const chain = derivedChain();

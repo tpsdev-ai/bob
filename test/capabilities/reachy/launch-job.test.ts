@@ -281,7 +281,7 @@ describe("bob#356 V2b 1a — the re-pinned check refuses", () => {
   });
 
   it.each(["daemon-plist", "agent-plist"])(
-    "a plist for the label where launchd loads it outside the GUI domain (%s)",
+    "a plist for the label in either forbidden /Library launch directory (%s)",
     (name) => {
       expect(gate(name)).toEqual({ code: "LAUNCH_DAEMON_PLIST" });
     },
