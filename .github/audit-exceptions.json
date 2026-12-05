@@ -1,14 +1,8 @@
 [
   {
-    "advisory": "GHSA-ghv9-86vm-4v8m",
-    "package": "cross-spawn",
-    "reason": "Windows-only batch-file spawning; bob runs on macOS and Linux; the fixed cross-spawn passes the 7-day bake on 2026-12-05",
-    "expires": "2026-12-06"
-  },
-  {
-    "advisory": "GHSA-m6qr-m48x-3xhh",
-    "package": "cross-spawn",
-    "reason": "Windows-only argument injection; bob runs on macOS and Linux; fixed in the same cross-spawn 7.1.0, which passes the 7-day bake on 2026-12-05",
-    "expires": "2026-12-06"
+    "advisory": "GHSA-3924-r96c-gp9w",
+    "package": "minimatch",
+    "reason": "Proto-key cache-weighting issue in minimatch's shared matcher cache (low); fixed only in 11.0.10, which passes the 7-day release-age bake on 2026-12-07; the minimatch override moves to 11.0.10 then and this entry is removed",
+    "expires": "2026-12-08"
   }
 ]
