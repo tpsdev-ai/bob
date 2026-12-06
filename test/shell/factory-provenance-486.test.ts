@@ -28,12 +28,16 @@ import { initAgent } from "../../src/shell/init.js";
 import {
   functionPropertyNames,
   isProvenanceGuardVerb,
+  MODEL_RUNTIME_VERBS,
   PRIVATE_MODEL_UNAVAILABLE,
   ProvenanceTag,
 } from "../../src/shell/provenance-guard.js";
 import { resolveRunConfig } from "../../src/shell/run.js";
 import { type BobFactoryInput, createBobRuntimeFactory } from "../../src/shell/session.js";
 import { AGENT, basePolicy } from "./google-fake-478.js";
+
+/** The verbs the guard puts in place: the wrapped and the refused ones. */
+const GUARD_VERB_COUNT = MODEL_RUNTIME_VERBS.wrapped.length + MODEL_RUNTIME_VERBS.refused.length;
 
 let root: string;
 let agentsRoot: string;
@@ -172,7 +176,7 @@ describe("F1 — the guard-install predicate and a supplied provenance tag", () 
       modelRuntime: runtime,
       privateSetPoints: { voiceCapture: true },
     });
-    expect(b.guardVerbs.length).toBe(4);
+    expect(b.guardVerbs.length).toBe(GUARD_VERB_COUNT);
     tag.write("private", "broker-result");
     const outcome = await oneRequest(b.runtime, "anthropic", "claude-sonnet-4-6");
     b.dispose();
@@ -193,7 +197,7 @@ describe("F1 — the guard-install predicate and a supplied provenance tag", () 
       transport: calls.n,
     };
     b.dispose();
-    expect(shape).toEqual({ guardVerbs: 4, refused: true, transport: 0 });
+    expect(shape).toEqual({ guardVerbs: GUARD_VERB_COUNT, refused: true, transport: 0 });
   });
 });
 

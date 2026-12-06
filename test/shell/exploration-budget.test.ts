@@ -40,7 +40,7 @@ type ScriptedCall =
   | { tool: string; error?: boolean | "unknown"; result?: unknown; args?: Record<string, unknown> };
 
 const editResults: Record<string, object> = {
-  write: { content: [{ type: "text", text: "Successfully wrote 0 bytes to f.ts" }] },
+  write: { content: [{ type: "text", text: "Successfully wrote to f.ts" }] },
   edit: {
     content: [{ type: "text", text: "edited f.ts" }],
     details: { diff: "-1 before\n+1 after" },

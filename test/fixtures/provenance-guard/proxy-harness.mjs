@@ -27,6 +27,10 @@ function fakeRuntime() {
     runtime.transport += 1;
     return { result: async () => ({ stopReason: "stop" }) };
   };
+  runtime.streamDeferred = () => {
+    runtime.transport += 1;
+    return { result: async () => ({ stopReason: "stop" }) };
+  };
   runtime.fetchDeferred = async () => {
     runtime.transport += 1;
   };
@@ -48,7 +52,7 @@ async function verbs() {
     },
   });
   const outcomes = [];
-  for (const verb of ["streamSimple", "stream"]) {
+  for (const verb of ["streamSimple", "stream", "streamDeferred"]) {
     const message = await runtime[verb](model, {}, {}).result();
     outcomes.push(
       String(message?.errorMessage ?? "").includes(PRIVATE_MODEL_UNAVAILABLE) ? "refused" : "sent",

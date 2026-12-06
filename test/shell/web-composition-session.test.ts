@@ -246,7 +246,7 @@ describe("the system prompt a web session sends names no agent workspace or pi i
     );
     try {
       expect(built.cwd).toBe(agent.cwd);
-      expect(built.session.systemPrompt).toContain(`Current working directory: ${agent.cwd}`);
+      expect(built.session.systemPrompt).toContain(`<cwd>\n${agent.cwd}\n</cwd>`);
       expect(built.session.systemPrompt).toContain(MARKER);
       expect(built.session.systemPrompt).toContain("pi-coding-agent");
     } finally {

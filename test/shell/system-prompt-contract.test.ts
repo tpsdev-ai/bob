@@ -5,6 +5,7 @@
 // the block itself, and enforced at the request boundary by a guard that sees
 // the payload LAST and fails the turn like a failed audit.
 import { describe, expect, it } from "bun:test";
+import { normalizeContext } from "@earendil-works/pi-ai";
 import { isolatedLoaderOptions } from "../../src/shell/session.js";
 import {
   appendContractOverride,
@@ -64,7 +65,7 @@ interface ProviderProbe {
   load: () => Promise<{ streamSimple: StreamSimple }>;
   apiKey?: string;
   /** Google's adapter refuses `options.fetch` outright
-   *  (pi-ai 0.84.3 api/google-generative-ai.js), so that probe patches
+   *  (pi-ai api/google-generative-ai.js), so that probe patches
    *  globalThis.fetch instead of passing one. */
   globalFetch?: boolean;
   options?: Record<string, unknown>;
@@ -77,17 +78,19 @@ const CODEX_PROBE_TOKEN = `eyJhbGciOiJub25lIn0.${Buffer.from(
 ).toString("base64")}.sig`;
 
 /**
- * The payload pi-ai 0.84.3 really builds for one provider API, captured at
+ * The payload pi-ai 1.7.0 really builds for one provider API, captured at
  * `onPayload` — the seam pi routes to `before_provider_request`, which is
  * exactly where bob's guard sits. The request is allowed to fail (a stub fetch
- * answers 400); only the payload matters here.
+ * answers 400); only the payload matters here. A provider takes pi's
+ * normalized transcript (the system prompt as its leading system message), as
+ * pi's model runtime hands it one.
  */
 async function payloadFor(probe: ProviderProbe, systemPrompt: string): Promise<unknown> {
   const api = await probe.load();
-  const context = {
+  const context = normalizeContext({
     systemPrompt,
     messages: [{ role: "user", content: [{ type: "text", text: "hi" }], timestamp: 0 }],
-  };
+  });
   const fetchStub = async (): Promise<Response> =>
     new Response("{}", { status: 400, headers: { "content-type": "application/json" } });
   let captured: unknown;
@@ -112,7 +115,7 @@ async function payloadFor(probe: ProviderProbe, systemPrompt: string): Promise<u
   return captured;
 }
 
-/** Every provider API pi-ai 0.84.3 ships a payload builder for. */
+/** The pi-ai 1.7.0 chat APIs this suite probes, each through pi-ai's own adapter. */
 const PROVIDER_PROBES: ProviderProbe[] = [
   {
     name: "Anthropic Messages (`system` blocks)",
@@ -359,7 +362,7 @@ describe("the request check: the payload's DECODED string values, never a serial
   });
 });
 
-describe("the guard across the payload of EVERY provider pi-ai 0.84.3 ships", () => {
+describe("the guard across the payload of each probed pi-ai 1.7.0 chat API", () => {
   // Real payloads, built by pi-ai's own adapter for each API and captured at
   // `onPayload` — the seam pi routes to `before_provider_request`, which is
   // where bob's guard sits. This is the round-2 defect pinned: a guard that

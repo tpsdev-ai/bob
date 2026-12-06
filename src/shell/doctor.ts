@@ -563,9 +563,22 @@ export function runDoctor(opts: DoctorOptions): DoctorReport {
         fix: `add "name: <provider>" under "provider:" in ${bobYamlPath}, then re-run 'bob doctor ${opts.name}'`,
       });
     } else if (providerName !== undefined) {
-      const piProvider = mapBobProviderToPi(providerName, opts.registry);
+      let piProvider: string | undefined;
+      try {
+        piProvider = mapBobProviderToPi(providerName, opts.registry);
+      } catch (err) {
+        // A provider bob refuses to select (pi's azure or typesafe) is a config
+        // error a session refuses too: FAIL with the remedy.
+        checks.push({
+          name: "subscription auth",
+          status: "fail",
+          detail: err instanceof Error ? err.message : String(err),
+          fix: `choose another provider.name in ${bobYamlPath}, then re-run 'bob doctor ${opts.name}'`,
+        });
+      }
       const row = providerRecord(providerName, opts.registry);
       if (
+        piProvider !== undefined &&
         (row === undefined || row.auth.kind === "login") &&
         SUBSCRIPTION_PROVIDERS.has(piProvider)
       ) {

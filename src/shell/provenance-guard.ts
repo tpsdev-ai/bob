@@ -284,15 +284,40 @@ export function assertPrivateModel(binding: ProvenanceBinding, model: unknown): 
 // ── the verb inventory ───────────────────────────────────────────────────────
 
 /**
- * Every function-valued ModelRuntime property, classified (pi 0.84.3). `wrapped`
+ * Every function-valued ModelRuntime property, classified (pi 1.7.0). `wrapped`
  * are the request verbs the guard replaces; `delegating` are verbs whose whole
- * body calls a wrapped verb on the same runtime; `notTransport` send no model
- * request. A property in none of them refuses the install, as bob refuses other
- * pi contract drift.
+ * body calls a wrapped verb on the same runtime; `refused` are verbs the guard
+ * replaces with a refusal (virtual-model routing, image generation,
+ * classification); `notTransport` send no model request. A property in none of
+ * them refuses the install, as bob refuses other pi contract drift.
+ * `pinned` names the notTransport verbs that decide a request's provider, model
+ * or credential: the guard pins them in place as it installs.
  */
 export const MODEL_RUNTIME_VERBS = Object.freeze({
-  wrapped: Object.freeze(["streamSimple", "stream", "fetchDeferred", "cancelDeferred"] as const),
+  wrapped: Object.freeze([
+    "streamSimple",
+    "stream",
+    "streamDeferred",
+    "fetchDeferred",
+    "cancelDeferred",
+  ] as const),
   delegating: Object.freeze({ complete: "stream", completeSimple: "streamSimple" } as const),
+  refused: Object.freeze([
+    "resolveModel",
+    "registerVirtualModel",
+    "unregisterVirtualModel",
+    "generateImages",
+    "classify",
+  ] as const),
+  pinned: Object.freeze([
+    "prepareRequest",
+    "getAuth",
+    "checkAuth",
+    "getModel",
+    "composeProvider",
+    "recomposeProvider",
+    "rebuildProviders",
+  ] as const),
   notTransport: Object.freeze([
     "configureRadiusProviders",
     "providerIds",
@@ -331,6 +356,15 @@ export const MODEL_RUNTIME_VERBS = Object.freeze({
     "registerNativeProvider",
     "registerProvider",
     "unregisterProvider",
+    "composeProvider",
+    "getAllAvailable",
+    "getAllModels",
+    "getAvailableOfType",
+    "getModelOfType",
+    "getModelsOfType",
+    "getPhysicalModel",
+    "markProvisionallyConfigured",
+    "settleCredentialWrites",
   ] as const),
 });
 
@@ -370,6 +404,7 @@ export function modelRuntimeVerbProblems(runtime: object): string[] {
   const known = new Set<string>([
     ...MODEL_RUNTIME_VERBS.wrapped,
     ...Object.keys(MODEL_RUNTIME_VERBS.delegating),
+    ...MODEL_RUNTIME_VERBS.refused,
     ...MODEL_RUNTIME_VERBS.notTransport,
   ]);
   const problems: string[] = [];
@@ -377,7 +412,7 @@ export function modelRuntimeVerbProblems(runtime: object): string[] {
     if (!known.has(name)) problems.push(`${name} is not in the verb inventory`);
   }
   const record = runtime as Record<string, unknown>;
-  for (const name of MODEL_RUNTIME_VERBS.wrapped) {
+  for (const name of [...MODEL_RUNTIME_VERBS.wrapped, ...MODEL_RUNTIME_VERBS.pinned]) {
     if (typeof record[name] !== "function") problems.push(`${name} is not a function`);
   }
   for (const [name, target] of Object.entries(MODEL_RUNTIME_VERBS.delegating)) {
@@ -398,9 +433,10 @@ export function isProvenanceGuardVerb(fn: unknown): boolean {
 }
 
 /**
- * Wrap the four request verbs. Installed after bob's own transport wrappers and
- * before any extension loads; the wrapped and delegating verbs are then
- * non-writable and non-configurable, so nothing loaded later replaces them.
+ * Wrap the request verbs and refuse the refused ones. Installed after bob's own
+ * transport wrappers and before any extension loads; the wrapped, delegating,
+ * refused and pinned verbs are then non-writable and non-configurable, so
+ * nothing loaded later replaces them.
  * Each request is decided on a frozen plain copy of its model, and that copy is
  * what the wrapped verb receives (installKeyedComposedApiGuard's pattern).
  */
@@ -415,7 +451,7 @@ export function installProvenanceGuard(
   const problems = modelRuntimeVerbProblems(modelRuntime);
   if (problems.length > 0) {
     throw new Error(
-      `bob: refusing to guard a model runtime outside the pi 0.84.3 verb inventory (${problems.join("; ")}); a private session would have an unguarded request path`,
+      `bob: refusing to guard a model runtime outside the pi 1.7.0 verb inventory (${problems.join("; ")}); a private session would have an unguarded request path`,
     );
   }
   const { tag, binding } = input;
@@ -454,6 +490,18 @@ export function installProvenanceGuard(
       });
     });
   }
+  {
+    const original = (runtime.streamDeferred as (...args: unknown[]) => unknown).bind(modelRuntime);
+    define("streamDeferred", (model: unknown, handle: unknown, options: unknown) => {
+      const checked = snapshot(model);
+      const refusal = refusalFor(checked);
+      if (refusal === undefined) return original(checked, handle, options);
+      const shown = checked !== null && typeof checked === "object" ? checked : {};
+      return lazyStream(shown as never, async () => {
+        throw new PrivateModelUnavailableError(refusal);
+      });
+    });
+  }
   for (const name of ["fetchDeferred", "cancelDeferred"] as const) {
     const original = (runtime[name] as (...args: unknown[]) => unknown).bind(modelRuntime);
     define(name, (model: unknown, handle: unknown, options: unknown) => {
@@ -463,9 +511,20 @@ export function installProvenanceGuard(
       return Promise.reject(new PrivateModelUnavailableError(refusal));
     });
   }
-  // The delegating verbs are pinned in place as well, so a later replacement
-  // cannot route around the wrapped verbs they call.
-  for (const name of Object.keys(MODEL_RUNTIME_VERBS.delegating)) {
+  // A refused verb throws before it reaches a router, a provider or a
+  // credential, whatever the tag says.
+  for (const name of MODEL_RUNTIME_VERBS.refused) {
+    define(name, () => {
+      throw new Error(`bob: ${name} is refused on a provenance-guarded model runtime`);
+    });
+  }
+  // The delegating verbs and the pinned notTransport verbs are pinned in place
+  // as well, so a later replacement cannot route around the wrapped verbs or
+  // change a request's provider, model or credential.
+  for (const name of [
+    ...Object.keys(MODEL_RUNTIME_VERBS.delegating),
+    ...MODEL_RUNTIME_VERBS.pinned,
+  ]) {
     const fn = runtime[name];
     if (typeof fn !== "function") continue;
     Object.defineProperty(modelRuntime, name, {

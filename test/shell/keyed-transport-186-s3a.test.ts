@@ -13,7 +13,7 @@ import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { InMemoryCredentialStore, InMemoryModelsStore } from "@earendil-works/pi-ai";
-import { getBuiltinProviders } from "@earendil-works/pi-ai/providers/all";
+import { builtinProviders } from "@earendil-works/pi-ai/providers/all";
 import {
   createAgentSessionRuntime,
   ModelRuntime,
@@ -773,6 +773,38 @@ describe("K6 — replacement sessions reuse custody without re-reading the envir
 });
 
 describe("K9 — deferred requests are refused before auth resolution", () => {
+  it("streamDeferred for the fixture refuses before any credential or provider call", async () => {
+    const registry = fixtureRegistry();
+    process.env[VARIABLE] = SENTINEL;
+    const stub = stubFetch();
+    const { result } = await buildFixtureSession("fxk9s", registry);
+    try {
+      const rt = result.services.modelRuntime as unknown as ModelRuntime;
+      const model = rt.getModel(RUNTIME, MODEL);
+      if (model === undefined) throw new Error("no fixture model");
+      // pi's credential entry points, counted from here on.
+      let credentialCalls = 0;
+      const counted = rt as unknown as Record<string, (...a: unknown[]) => unknown>;
+      for (const name of ["prepareRequest", "getAuth"]) {
+        const verb = counted[name];
+        if (verb === undefined) throw new Error(`${name} is missing`);
+        const original = verb.bind(rt);
+        counted[name] = (...args: unknown[]) => {
+          credentialCalls += 1;
+          return original(...args);
+        };
+      }
+      const message = await rt.streamDeferred(model, {} as never, {}).result();
+      expect(message.stopReason).toBe("error");
+      expect(message.errorMessage).toMatch(/does not support deferred requests/);
+      expect(credentialCalls).toBe(0);
+      expect(stub.seen).toEqual([]);
+    } finally {
+      (result.session as unknown as { dispose(): void }).dispose();
+      stub.restore();
+    }
+  });
+
   it("fetchDeferred/cancelDeferred for the fixture refuse", async () => {
     const registry = fixtureRegistry();
     process.env[VARIABLE] = SENTINEL;
@@ -1128,16 +1160,14 @@ describe("K10 — missing and consumed key refusals name the selected row and it
 // ── K11: drift tests ─────────────────────────────────────────────────────────
 
 describe("K11 — code-owned tables stay aligned", () => {
-  it("every pi catalog provider is classified in bob's credential table", () => {
-    const catalog = getBuiltinProviders();
-    expect(catalog.length).toBeGreaterThan(0);
-    const classified = new Set(PI_CREDENTIAL_TABLE.map((entry) => entry.provider));
-    for (const provider of catalog) {
-      expect(classified.has(provider)).toBe(true);
-    }
-    // bob's table also carries names this catalog build omits (meta, radius).
-    expect(classified.has("meta")).toBe(true);
-    expect(classified.has("radius")).toBe(true);
+  it("bob's credential table classifies exactly the providers of pi's runtime catalog", () => {
+    // The runtime loads builtinProviders(), which includes providers such as
+    // azure and typesafe.
+    const catalog = builtinProviders().map((provider) => provider.id);
+    expect(catalog).toContain("azure");
+    expect(catalog).toContain("typesafe");
+    const classified = PI_CREDENTIAL_TABLE.map((entry) => entry.provider);
+    expect([...classified].sort()).toEqual([...catalog].sort());
   });
 
   it("credential variable names match pi's independent env discovery", async () => {
@@ -1148,10 +1178,17 @@ describe("K11 — code-owned tables stay aligned", () => {
     const pi = (await import(piPath.href)) as {
       findEnvKeys(provider: string, env: NodeJS.ProcessEnv): string[] | undefined;
     };
-    for (const entry of PI_CREDENTIAL_TABLE) {
-      expect({ provider: entry.provider, variables: entry.variables }).toEqual({
-        provider: entry.provider,
-        variables: pi.findEnvKeys(entry.provider, env) ?? [],
+    // Every provider of pi's runtime catalog AND of bob's table, so a provider
+    // missing from the table fails here too: its variables are [] on bob's side.
+    const providers = new Set([
+      ...builtinProviders().map((provider) => provider.id),
+      ...PI_CREDENTIAL_TABLE.map((entry) => entry.provider),
+    ]);
+    for (const provider of providers) {
+      const entry = PI_CREDENTIAL_TABLE.find((candidate) => candidate.provider === provider);
+      expect({ provider, variables: entry?.variables ?? [] }).toEqual({
+        provider,
+        variables: pi.findEnvKeys(provider, env) ?? [],
       });
     }
   });

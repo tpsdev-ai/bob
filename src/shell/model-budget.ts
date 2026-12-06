@@ -21,13 +21,11 @@
 //     from models.json or its catalog; bob wraps the model runtime's `getModel`
 //     so the configured pair always resolves with the configured numbers
 //     (`applyModelLimits`), including after pi refreshes the session's model;
-//   * a compaction check BETWEEN MODEL CALLS. pi checks only when an agent run
-//     ends (or before the next prompt), so a long single-prompt run grows to the
-//     server's limit before it compacts. pi-agent-core's documented
-//     `shouldStopAfterTurn` hook ("request a graceful stop after the current turn,
-//     e.g. before context gets too full") ends the low-level loop at a turn
-//     boundary; pi's own post-run handler then runs its threshold compaction, and
-//     the steer bob queued before stopping makes pi continue the run
+//   * a CHECKPOINT for a compaction between model calls. pi compacts before the
+//     next assistant response when its projected context is over the threshold
+//     (the session's `prepareNextTurnWithContext`); bob wraps that hook and,
+//     on the same projected estimate and threshold, queues a steer that tells
+//     the model the context was compacted and the task continues
 //     (`installMidRunCompaction`);
 //   * a BACKSTOP for a provider that ignores the output cap. bob wraps the
 //     agent's stream function and ends a stream after more streamed pieces than
@@ -44,7 +42,7 @@ import {
 } from "@earendil-works/pi-ai";
 import { clampMaxTokensToContext } from "@earendil-works/pi-ai/api/simple-options";
 import type { AgentSession } from "@earendil-works/pi-coding-agent";
-import { calculateContextTokens, shouldCompact } from "@earendil-works/pi-coding-agent";
+import { shouldCompact } from "@earendil-works/pi-coding-agent";
 import { boundedOutputCap } from "./provider-turn-budget.js";
 import { ModelBudgetError, type ModelLimits, PI_KEEP_RECENT_TOKENS } from "./session-budget.js";
 
@@ -210,31 +208,25 @@ export function checkpointText(input: {
  *  can drive it without pi). */
 export interface MidRunCompactionSession {
   agent: {
-    shouldStopAfterTurn?: (
-      context: StopAfterTurnContext,
-      signal?: AbortSignal,
-    ) => boolean | Promise<boolean>;
+    prepareNextTurnWithContext?: (turn: NextTurnContext, signal?: AbortSignal) => unknown;
   };
   settingsManager: {
-    getCompactionSettings(): { enabled: boolean; reserveTokens: number; keepRecentTokens: number };
+    getCompactionSettings(model?: { provider: string; id: string }): {
+      enabled: boolean;
+      reserveTokens: number;
+      keepRecentTokens: number;
+    };
   };
-  readonly model: { contextWindow?: number } | undefined;
+  readonly model: { contextWindow?: number; provider: string; id: string } | undefined;
+  /** pi's projected context size: the last valid usage plus estimated trailing messages. */
+  getContextUsage(): { tokens: number | null } | undefined;
   steer(text: string): Promise<void>;
   subscribe(listener: (event: never) => void): () => void;
 }
 
-/** The fields of pi-agent-core's ShouldStopAfterTurnContext this reads. */
-export interface StopAfterTurnContext {
-  message: {
-    stopReason?: string;
-    usage?: {
-      input: number;
-      output: number;
-      cacheRead: number;
-      cacheWrite: number;
-      totalTokens: number;
-    };
-  };
+/** The fields of pi-agent-core's PrepareNextTurnContext this reads. */
+export interface NextTurnContext {
+  message: { stopReason?: string };
   toolResults: ReadonlyArray<unknown>;
 }
 
@@ -250,56 +242,40 @@ function validTokenCount(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : undefined;
 }
 
-/** A turn's context size from its usage (pi's `calculateContextTokens`), when
- *  that usage is valid under `validTokenCount`; undefined otherwise. */
-function validUsageTokens(usage: StopAfterTurnContext["message"]["usage"]): number | undefined {
-  if (usage === undefined || usage === null) return undefined;
-  return validTokenCount(calculateContextTokens(usage as never));
-}
-
 /**
- * Check the compaction threshold BETWEEN model calls. After every turn that
- * ended in tool calls (the loop would otherwise make another model call), the
- * last response's context size — pi's own `calculateContextTokens` on its
- * usage, when that is valid (`validTokenCount`) — is compared with pi's own
- * `shouldCompact` under the session's live compaction settings. Over the
- * threshold, bob queues a steer (the checkpoint) and ends the low-level loop;
- * pi's post-run handler then runs its threshold compaction on that same
- * message and, because a message is queued, continues the run with it.
+ * Checkpoint a compaction BETWEEN model calls. bob wraps the session's
+ * `prepareNextTurnWithContext`, the hook in which pi compacts before the next
+ * assistant response. Before pi's hook runs, after every turn that ended in
+ * tool calls, pi's projected context size (`getContextUsage`, when valid under
+ * `validTokenCount`) is compared with pi's own `shouldCompact` under the
+ * session's compaction settings for its model. Over the threshold, bob queues a
+ * steer (the checkpoint); pi's hook then compacts, and the steer reaches the
+ * next model request.
  *
  * Fails SAFE, i.e. toward pi's unchanged behaviour: if the steer cannot be
- * queued, or the hook itself throws, the loop is NOT stopped. If pi did not
+ * queued, or the check itself throws, pi's hook still runs. If pi did not
  * compact after a checkpoint (it declined, or the compaction failed), further
- * checkpoints are off until a compaction succeeds, so a failing compaction is
- * not retried on every turn.
+ * checkpoints are off until a compaction succeeds.
  *
  * After a checkpoint, the check does not checkpoint again for the same
  * threshold until it re-arms. A compaction can succeed yet leave the context
- * over the threshold; without this rule, each following tool turn whose usage is
- * still over the threshold would queue another checkpoint, and pi would compact
- * again after each one. Two readings re-arm the check, and each must be valid
- * under `validTokenCount` (a finite number above zero): a tool turn evaluated
- * here whose usage is valid and at or below the threshold, and a successful
- * compaction whose `estimatedTokensAfter` is valid and at or below the current
- * threshold. A tool turn with invalid usage (all-zero, non-finite or negative)
- * neither re-arms the check nor checkpoints. A compaction result with no valid
- * estimate, or an estimate above the threshold, leaves the check suppressed.
- *
- * Limits: pi's estimate counts the session's messages, not the system prompt or
- * the tool definitions, so a compaction estimated at or below the threshold can
- * be followed by a tool turn whose reported usage is over it; that turn
- * checkpoints again. While the check is suppressed, the context can keep growing
- * past the threshold until pi's own compaction check when the run ends (or its
- * overflow recovery).
+ * over the threshold; without this rule, each following tool turn still over it
+ * would queue another checkpoint. Two readings re-arm the check, and each must
+ * be valid under `validTokenCount` (a finite number above zero): a tool turn
+ * evaluated here whose projected size is at or below the threshold, and a
+ * successful compaction whose `estimatedTokensAfter` is at or below the current
+ * threshold. A tool turn with no valid projected size neither re-arms the check
+ * nor checkpoints. A compaction result with no valid estimate, or an estimate
+ * above the threshold, leaves the check suppressed.
  */
 export function installMidRunCompaction(
   session: MidRunCompactionSession,
   deps: { log?: (message: string) => void } = {},
 ): () => void {
   const log = deps.log ?? (() => {});
-  // idle: may checkpoint; stopped: a checkpoint is waiting for pi's compaction;
+  // idle: may checkpoint; waiting: a checkpoint is waiting for pi's compaction;
   // suppressed: pi did not compact after the last checkpoint.
-  let state: "idle" | "stopped" | "suppressed" = "idle";
+  let state: "idle" | "waiting" | "suppressed" = "idle";
   // The threshold the last checkpoint fired for, until the check re-arms (see
   // the note above). While it is set, a tool turn over that same threshold does
   // not checkpoint again.
@@ -321,7 +297,7 @@ export function installMidRunCompaction(
       if (after === undefined) return false;
       const contextWindow = session.model?.contextWindow ?? 0;
       if (contextWindow <= 0) return false;
-      const { reserveTokens } = session.settingsManager.getCompactionSettings();
+      const { reserveTokens } = session.settingsManager.getCompactionSettings(session.model);
       return after <= contextWindow - reserveTokens;
     } catch {
       return false;
@@ -337,7 +313,7 @@ export function installMidRunCompaction(
         checkpointedThreshold = null;
         suppressLogged = false;
       }
-    } else if (state === "stopped") {
+    } else if (state === "waiting") {
       state = "suppressed";
       log(
         "bob: the compaction after a context checkpoint did not complete; mid-run checkpoints are off until a compaction succeeds",
@@ -345,72 +321,66 @@ export function installMidRunCompaction(
     }
   }) as never);
 
-  const previous = session.agent.shouldStopAfterTurn;
-  session.agent.shouldStopAfterTurn = async (context, signal) => {
-    if (previous && (await previous(context, signal))) return true;
+  const checkpoint = async (turn: NextTurnContext): Promise<void> => {
     try {
-      if (context.message.stopReason !== "toolUse" || context.toolResults.length === 0) {
-        return false; // the loop ends here anyway; pi checks at agent end
-      }
-      if (state === "stopped") {
+      if (turn.message.stopReason !== "toolUse" || turn.toolResults.length === 0) return;
+      if (state === "waiting") {
         // No compaction_end since the last checkpoint: pi declined to compact.
         state = "suppressed";
         log(
           "bob: pi did not compact after a context checkpoint; mid-run checkpoints are off until a compaction succeeds",
         );
-        return false;
+        return;
       }
-      if (state === "suppressed") return false;
-      const settings = session.settingsManager.getCompactionSettings();
+      if (state === "suppressed") return;
+      const settings = session.settingsManager.getCompactionSettings(session.model);
       const contextWindow = session.model?.contextWindow ?? 0;
-      const usage = context.message.usage;
-      if (!settings.enabled || contextWindow <= 0 || usage === undefined) return false;
-      const contextTokens = validUsageTokens(usage);
-      // Invalid usage (all-zero, non-finite, negative) is no evidence of the
-      // context's size either way: it neither re-arms nor checkpoints.
-      if (contextTokens === undefined) return false;
+      if (!settings.enabled || contextWindow <= 0) return;
+      // No valid projected size is no evidence of the context's size either
+      // way: it neither re-arms nor checkpoints.
+      const contextTokens = validTokenCount(session.getContextUsage()?.tokens);
+      if (contextTokens === undefined) return;
       const thresholdTokens = contextWindow - settings.reserveTokens;
       if (!shouldCompact(contextTokens, contextWindow, settings)) {
-        // Valid usage at or below the threshold: re-arm, so a later tool turn
-        // over it may checkpoint again.
+        // At or below the threshold: re-arm, so a later tool turn over it may
+        // checkpoint again.
         checkpointedThreshold = null;
         suppressLogged = false;
-        return false;
+        return;
       }
       if (checkpointedThreshold === thresholdTokens) {
-        // A checkpoint already fired for this threshold. Reaching here means a
-        // compaction succeeded since (a failed or declined one returns above),
-        // but neither a valid estimate nor a later tool turn's valid usage has
-        // been at or below the threshold. Do not checkpoint again yet.
+        // A checkpoint already fired for this threshold and no valid reading
+        // has been at or below it since. Do not checkpoint again yet.
         if (!suppressLogged) {
           suppressLogged = true;
           log(
-            `bob: the context is still over the compaction threshold (${thresholdTokens} of ${contextWindow}) after a checkpoint and a compaction; not checkpointing again for this threshold until a tool turn's valid usage or a compaction's valid estimate is at or below it (pi still checks when the run ends)`,
+            `bob: the context is still over the compaction threshold (${thresholdTokens} of ${contextWindow}) after a checkpoint and a compaction; not checkpointing again for this threshold until a tool turn's projected size or a compaction's valid estimate is at or below it`,
           );
         }
-        return false;
+        return;
       }
-      // Queue the continuation FIRST: a stop without a queued message would end
-      // the run after pi's compaction. A steer that cannot be queued means no stop.
       await session.steer(checkpointText({ contextTokens, thresholdTokens, contextWindow }));
       checkpointedThreshold = thresholdTokens;
       // A new checkpoint starts a new cycle: its own later suppression is logged.
       suppressLogged = false;
-      state = "stopped";
+      state = "waiting";
       log(
         `bob: context ${contextTokens} tokens is over the compaction threshold (${thresholdTokens} of ${contextWindow}); compacting between model calls`,
       );
-      return true;
     } catch (err) {
       log(
-        `bob: the mid-run compaction check failed (${err instanceof Error ? err.message : String(err)}); the run continues and pi checks again when it ends`,
+        `bob: the mid-run compaction check failed (${err instanceof Error ? err.message : String(err)}); pi's own compaction check still runs`,
       );
-      return false;
     }
+  };
+  const previous = session.agent.prepareNextTurnWithContext;
+  session.agent.prepareNextTurnWithContext = async (turn, signal) => {
+    await checkpoint(turn);
+    return previous?.(turn, signal);
   };
   return () => {
     unsubscribe();
-    session.agent.shouldStopAfterTurn = previous;
+    session.agent.prepareNextTurnWithContext = previous;
   };
 }
 

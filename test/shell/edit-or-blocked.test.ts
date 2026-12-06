@@ -31,7 +31,7 @@ const PI_EDIT_OK = {
   details: { diff: "-a\n+b", patch: "", firstChangedLine: 1 },
 };
 const PI_WRITE_OK = {
-  content: [{ type: "text", text: "Successfully wrote 12 bytes to f0.ts" }],
+  content: [{ type: "text", text: "Successfully wrote to f0.ts" }],
   details: undefined,
 };
 const REPLACE_LINES_OK = {
@@ -225,7 +225,7 @@ describe("the verified-edit predicate", () => {
     ).toBe(false);
     expect(
       hasEditSuccessEvidence("write", {
-        content: [{ type: "text", text: "Successfully wrote 12 bytes to f0.ts" }],
+        content: [{ type: "text", text: "Successfully wrote to f0.ts" }],
       }),
     ).toBe(true);
     expect(

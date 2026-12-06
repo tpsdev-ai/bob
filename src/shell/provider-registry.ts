@@ -258,6 +258,17 @@ export function piCatalogProviders(): readonly string[] {
 /** Runtime identities pi already owns login/subscription credentials for. */
 export const PI_LOGIN_OWNED = ["openai-codex", "github-copilot", "xai", "kimi-coding"] as const;
 
+/**
+ * pi providers bob does not support yet: azure (deployment and endpoint rules)
+ * and typesafe (classifier models). Selecting one, or an operator row whose id,
+ * alias or runtime names one, refuses.
+ */
+export const PI_UNSUPPORTED_PROVIDERS = ["azure", "typesafe"] as const;
+
+function unsupportedPiProvider(name: string): boolean {
+  return PI_UNSUPPORTED_PROVIDERS.some((identity) => identity === name);
+}
+
 export class ProviderRegistryError extends Error {
   constructor(message: string) {
     super(message);
@@ -656,6 +667,11 @@ export function validateProviderRecords(records: readonly ProviderRecord[]): voi
               `provider registry: row "${record.id}" ${field} collides with pi-owned identity "${name}". Remedy: choose an id, aliases and runtime outside the pi-owned namespace.`,
             );
           }
+          if (unsupportedPiProvider(name)) {
+            throw new ProviderRegistryError(
+              `provider registry: row "${record.id}" ${field} names pi's "${name}" provider, which bob does not support. Remedy: choose an id, aliases and runtime that do not name it.`,
+            );
+          }
         }
       }
     }
@@ -820,12 +836,19 @@ export function providerRecord(
 
 // The runtime identity pi resolves `name` under. An undeclared name (a pi
 // provider, or any string bob.yaml carries) is its own runtime identity — the
-// pass-through the old mappers applied.
+// pass-through the old mappers applied. A name that resolves to a provider in
+// PI_UNSUPPORTED_PROVIDERS refuses.
 export function resolveRuntimeProviderName(
   name: string,
   registry: ProviderRegistry = DEFAULT_PROVIDER_REGISTRY,
 ): string {
-  return registry.find(name)?.runtime ?? name;
+  const runtime = registry.find(name)?.runtime ?? name;
+  if (unsupportedPiProvider(runtime)) {
+    throw new ProviderRegistryError(
+      `provider "${name}" selects pi's "${runtime}" provider, which bob does not support. Remedy: choose another provider.`,
+    );
+  }
+  return runtime;
 }
 
 /**

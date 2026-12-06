@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { providerBaseUrlRefusal } from "../../src/shell/bob-yaml.js";
@@ -13,14 +13,19 @@ import {
   defaultProviderName,
   loadProviderRegistry,
   PI_LOGIN_OWNED,
+  PI_UNSUPPORTED_PROVIDERS,
   PROVIDER_RECORDS,
   ProviderRegistry,
   providerReadsKeyFromEnv,
   reservedProviderNames,
   resolveRuntimeProviderName,
 } from "../../src/shell/provider-registry.js";
-import { mapBobProviderToPi } from "../../src/shell/run.js";
+import { mapBobProviderToPi, resolveRunConfig } from "../../src/shell/run.js";
 import { assertNoReservedProviderEntries } from "../../src/shell/session.js";
+
+// pi providers bob refuses: listed here, not read from the constant, so a
+// provider dropped from the refusal fails its cases instead of removing them.
+const UNSUPPORTED = ["azure", "typesafe"];
 
 let tmpRoot: string;
 let keysRoot: string;
@@ -114,6 +119,75 @@ describe("T1 — the operator loader validates every row before returning", () =
         );
         expect(() => loadProviderRegistry({ path })).toThrow(/Remedy:/);
       }
+    },
+  );
+
+  it("refuses exactly pi's azure and typesafe providers", () => {
+    expect([...PI_UNSUPPORTED_PROVIDERS]).toEqual(UNSUPPORTED);
+  });
+
+  it.each(UNSUPPORTED)(
+    "refuses pi's unsupported provider %s in every operator name field",
+    (identity) => {
+      for (const field of ["id", "aliases", "runtime"]) {
+        const id = field === "id" ? identity : "acme";
+        const aliases = field === "aliases" ? `[${identity}]` : "[]";
+        const runtime = field === "runtime" ? identity : "acme-runtime";
+        const path = writeRegistry(
+          `version: 1\nproviders:\n  - id: ${id}\n    aliases: ${aliases}\n    runtime: ${runtime}\n    auth: bob/none\n`,
+        );
+        expect(() => loadProviderRegistry({ path })).toThrow(
+          `row "${id}" ${field} names pi's "${identity}" provider, which bob does not support`,
+        );
+        expect(() => loadProviderRegistry({ path })).toThrow(/Remedy:/);
+      }
+    },
+  );
+
+  it.each(UNSUPPORTED)(
+    "refuses selecting pi's undeclared %s provider: the pass-through does not reach pi",
+    (identity) => {
+      expect(DEFAULT_PROVIDER_REGISTRY.find(identity)).toBeUndefined();
+      expect(() => resolveRuntimeProviderName(identity)).toThrow(
+        `provider "${identity}" selects pi's "${identity}" provider, which bob does not support`,
+      );
+      expect(() => mapBobProviderToPi(identity)).toThrow(/does not support.*Remedy:/);
+      // Control: another undeclared name still passes through unchanged.
+      expect(resolveRuntimeProviderName("acme-undeclared")).toBe("acme-undeclared");
+    },
+  );
+
+  it.each(UNSUPPORTED)(
+    "init and a session's run config refuse pi's %s provider, init with nothing written",
+    (identity) => {
+      const agentsRoot = join(tmpRoot, "agents");
+      expect(() =>
+        initAgent({
+          name: "agent-z",
+          role: "ea",
+          provider: identity,
+          model: "m",
+          agentsRoot,
+          flairKeysDir: keysRoot,
+          skipFlair: true,
+        }),
+      ).toThrow(/does not support/);
+      expect(existsSync(join(agentsRoot, "agent-z"))).toBe(false);
+      // An agent whose bob.yaml is later edited to select it.
+      initAgent({
+        name: "agent-y",
+        role: "ea",
+        provider: "ollama",
+        model: "m",
+        agentsRoot,
+        flairKeysDir: keysRoot,
+        skipFlair: true,
+      });
+      const yamlPath = join(agentsRoot, "agent-y", "bob.yaml");
+      const yaml = readFileSync(yamlPath, "utf8");
+      expect(yaml).toContain("  name: ollama\n");
+      writeFileSync(yamlPath, yaml.replace("  name: ollama\n", `  name: ${identity}\n`));
+      expect(() => resolveRunConfig({ name: "agent-y", agentsRoot })).toThrow(/does not support/);
     },
   );
 

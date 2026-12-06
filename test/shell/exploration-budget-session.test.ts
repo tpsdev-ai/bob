@@ -5,10 +5,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   type AssistantMessageEventStream,
-  type Context,
   createAssistantMessageEventStream,
+  getCurrentSystemPrompt,
   type Model,
   type SimpleStreamOptions,
+  type TranscriptContext,
 } from "@earendil-works/pi-ai";
 import {
   createAgentSessionRuntime,
@@ -68,7 +69,7 @@ function commandsThenDone(commands: string[]) {
   let calls = 0;
   return (
     model: Model<string>,
-    context: Context,
+    context: TranscriptContext,
     options?: SimpleStreamOptions,
   ): AssistantMessageEventStream => {
     const stream = createAssistantMessageEventStream();
@@ -106,8 +107,8 @@ function commandsThenDone(commands: string[]) {
         await options?.onPayload?.(
           {
             model: model.id,
-            system: [{ type: "text", text: context.systemPrompt ?? "" }],
-            messages: context.messages,
+            system: [{ type: "text", text: getCurrentSystemPrompt(context.messages) }],
+            messages: context.messages.filter((m) => m.role !== "system"),
           },
           model,
         );

@@ -789,7 +789,7 @@ describe("repository evidence in the completion gate and exploration budget", ()
                 toolName: "write",
                 action: () => writeFileSync(join(cwd, "tracked"), `file edit ${gate}\n`),
                 result: {
-                  content: [{ type: "text", text: "Successfully wrote 20 bytes to tracked" }],
+                  content: [{ type: "text", text: "Successfully wrote to tracked" }],
                 },
               },
               { toolName: "read" },

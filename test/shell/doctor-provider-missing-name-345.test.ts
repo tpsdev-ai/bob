@@ -86,4 +86,18 @@ describe("bob#345 — doctor reports a provider block with no name", () => {
     expect(check?.status).toBe("ok");
     expect(check?.detail).toContain("credential stored for openai-codex");
   });
+
+  it.each(["azure", "typesafe"])(
+    "fails a provider bob does not support (%s) with the remedy, as the session refuses it",
+    (provider) => {
+      writeAgentBobYaml(`provider:\n  name: ${provider}\n  model: m\n`);
+      expect(() => resolveRunConfig({ name: "testbot", agentsRoot: join(home, "agents") })).toThrow(
+        /does not support/,
+      );
+      const check = subscriptionCheck();
+      expect(check?.status).toBe("fail");
+      expect(check?.detail).toContain(`pi's "${provider}" provider, which bob does not support`);
+      expect(check?.fix).toContain("choose another provider.name");
+    },
+  );
 });
