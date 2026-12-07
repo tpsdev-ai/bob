@@ -835,6 +835,12 @@ function installProviderGuard(
       }
     }
     Object.freeze(guarded);
+    const copyProblems = providerOperationProblems(guarded);
+    if (copyProblems.length > 0) {
+      throw new Error(
+        `bob: refusing a provider outside the pi 1.7.0 provider-operation inventory (${copyProblems.join("; ")}); its operations would not follow the session's model policy`,
+      );
+    }
     guardedProviders.add(guarded);
     return guarded;
   };
@@ -882,12 +888,23 @@ function installProviderGuard(
           ),
         );
       } else if (typeof value === "function") {
-        guarded[name] = forward(source, name);
+        // Called with its own call-time `this`, as pi calls it: a method of the
+        // stored config, including one merged from a re-registration.
+        const method = value as Operation;
+        guarded[name] = function (this: unknown, ...args: unknown[]) {
+          return Reflect.apply(method, this, args);
+        };
       } else {
         guarded[name] = value;
       }
     }
     Object.freeze(guarded);
+    const copyProblems = providerConfigProblems(guarded);
+    if (copyProblems.length > 0) {
+      throw new Error(
+        `bob: refusing a provider config for "${String(providerId)}" outside the pi 1.7.0 provider-operation inventory (${copyProblems.join("; ")}); its operations would not follow the session's model policy`,
+      );
+    }
     guardedConfigs.add(guarded);
     return guarded;
   };
@@ -949,6 +966,26 @@ function installProviderGuard(
   for (const name of MODEL_RUNTIME_VERBS.composing) {
     const original = (runtime[name] as Operation).bind(modelRuntime);
     pin(modelRuntime, name, (...args: unknown[]) => guardProvider(original(...args)));
+  }
+  // The registration verbs delete the other kind's previous registration
+  // before the store write. Each verb checks the incoming provider or config
+  // first and passes pi the checked copy, so a registration the inventory
+  // check refuses changes no store.
+  {
+    const original = (runtime.registerNativeProvider as Operation).bind(modelRuntime);
+    pin(modelRuntime, "registerNativeProvider", (...args: unknown[]) => {
+      const [provider, ...rest] = args;
+      const guarded = guardProvider(provider === undefined ? null : provider);
+      return original(guarded, ...rest);
+    });
+  }
+  {
+    const original = (runtime.registerProvider as Operation).bind(modelRuntime);
+    pin(modelRuntime, "registerProvider", (...args: unknown[]) => {
+      const [providerId, config, ...rest] = args;
+      const guarded = guardConfig(providerId, config);
+      return original(providerId, guarded, ...rest);
+    });
   }
 }
 
