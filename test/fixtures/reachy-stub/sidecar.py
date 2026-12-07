@@ -44,8 +44,9 @@ def main() -> int:
     server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     # Bind under a temporary name in the same directory, then rename it after
     # listen, so `sock_path` appears only once the stub accepts connections
-    # (the rename is atomic within one filesystem). The temporary name is as
-    # long as the requested one, so it fits wherever the requested path fits.
+    # (the rename is atomic within one filesystem). The temporary basename is
+    # the requested one with its first character replaced, so the temporary
+    # path is never longer than the requested one and fits wherever it fits.
     base = os.path.basename(sock_path)
     tmp_base = ("_" if base.startswith(".") else ".") + base[1:]
     tmp_path = os.path.join(os.path.dirname(sock_path), tmp_base)
