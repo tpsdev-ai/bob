@@ -4,8 +4,8 @@
 // it was made private for, from a closed union (never read by the resolution below). The
 // tag is held by the trusted code that creates the session; it can be promoted
 // to private and cannot be cleared, and no declassifier exists. A private
-// session's every request through the four ModelRuntime request verbs
-// (`streamSimple`, `stream`, `fetchDeferred`, `cancelDeferred`) resolves its
+// session's every request through the five ModelRuntime request verbs
+// (`streamSimple`, `stream`, `streamDeferred`, `fetchDeferred`, `cancelDeferred`) resolves its
 // provider row by id, takes auth and endpoint from the row and the endpoint bob
 // bound it to (never from the per-call model object, whose `baseUrl` a
 // capability can change), and is sent only when the

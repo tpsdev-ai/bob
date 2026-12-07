@@ -344,6 +344,12 @@ describe("bob#306 — a keyless row's budget bounds the configured model's maxTo
       const summary =
         result.summaryEntry?.type === "branch_summary" ? result.summaryEntry.summary : "";
       expect(summary).toContain(pieces(100));
+      // The session stored it.
+      const stored = session.sessionManager
+        .getEntries()
+        .filter((entry) => entry.type === "branch_summary");
+      expect(stored.map((entry) => entry.id)).toEqual([result.summaryEntry?.id]);
+      expect(stored[0]?.type === "branch_summary" ? stored[0].summary : "").toContain(pieces(100));
     } finally {
       session.dispose();
     }

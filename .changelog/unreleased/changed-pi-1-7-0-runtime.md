@@ -15,6 +15,6 @@
     last reported usage plus the tool results after it), so a long run can
     compact one model call earlier than before. bob's checkpoint note still
     reaches the request after the compaction.
-  - A branch summary that hits the output cap now fails, and the session
+  - A branch summary truncated by the output cap now fails, and the session
     stays where it was, instead of storing a truncated summary.
   - An edit to a file with CR-only line endings keeps them.
