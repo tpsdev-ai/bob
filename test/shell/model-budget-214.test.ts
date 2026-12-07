@@ -94,7 +94,7 @@ interface StubRequest {
 
 /** A stub provider that answers each AGENT request from `script` (by agent
  *  call number) and pi's own summarization request with a fixed summary. */
-function stubProvider(script: Scripted[]) {
+function stubProvider(script: Scripted[], stubOptions: { failSummarization?: boolean } = {}) {
   const requests: StubRequest[] = [];
   let agentCalls = 0;
   const streamSimple = (
@@ -118,6 +118,22 @@ function stubProvider(script: Scripted[]) {
       ? { text: "Summary of the earlier work.", inputTokens: 1_000 }
       : (script[call - 1] ?? { text: "out of script", inputTokens: 100 });
     queueMicrotask(() => {
+      if (summarization && stubOptions.failSummarization) {
+        const failed: AssistantMessage = {
+          role: "assistant",
+          content: [],
+          api: model.api,
+          provider: model.provider,
+          model: model.id,
+          usage: usage(0, 0),
+          stopReason: "error",
+          errorMessage: "400 invalid request: summarization refused",
+          timestamp: Date.now(),
+        };
+        stream.push({ type: "error", reason: "error", error: failed as never });
+        stream.end(failed);
+        return;
+      }
       const content: AssistantMessage["content"] = [];
       if (step.text !== undefined) content.push({ type: "text", text: step.text });
       if (step.toolRead !== undefined) {
@@ -216,16 +232,22 @@ async function liveSession(input: {
 describe("bob#214 — compaction triggers at the configured threshold MID-RUN", () => {
   // window 100000, threshold 0.5 → pi compacts when the context is OVER 50000.
   const WINDOW = 100_000;
-  const runWith = async (thirdCallTokens: number) => {
+  const runWith = async (
+    thirdCallTokens: number,
+    stubOptions: { failSummarization?: boolean } = {},
+  ) => {
     for (const n of [1, 2, 3]) {
       writeFileSync(join(cwd, `big${n}.txt`), `BIG${n}-MARKER ${"x".repeat(40_000)}`);
     }
-    const stub = stubProvider([
-      { toolRead: "big1.txt", inputTokens: 10_000 },
-      { toolRead: "big2.txt", inputTokens: 20_000 },
-      { toolRead: "big3.txt", inputTokens: thirdCallTokens },
-      { text: "all done", inputTokens: 1_000 },
-    ]);
+    const stub = stubProvider(
+      [
+        { toolRead: "big1.txt", inputTokens: 10_000 },
+        { toolRead: "big2.txt", inputTokens: 20_000 },
+        { toolRead: "big3.txt", inputTokens: thirdCallTokens },
+        { text: "all done", inputTokens: 1_000 },
+      ],
+      stubOptions,
+    );
     const runtime = await stubRuntime(stub.streamSimple, {
       contextWindow: WINDOW,
       maxTokens: 4_096,
@@ -319,6 +341,25 @@ describe("bob#214 — compaction triggers at the configured threshold MID-RUN", 
     ]);
     expect(stub.requests.some((r) => r.summarization)).toBe(false);
     expect(stub.requests.at(-1)?.messagesJson).not.toContain("[BOB CONTEXT CHECKPOINT");
+  });
+
+  it("a completed compaction delivers the checkpoint note on the next agent request and drops the earliest tool output", async () => {
+    const { stub, events } = await runWith(50_001);
+    expect(events).toContain("compaction_end:ok");
+    const agentRequests = stub.requests.filter((r) => !r.summarization);
+    const fourth = agentRequests[3]?.messagesJson ?? "";
+    expect(fourth).toContain("[BOB CONTEXT CHECKPOINT");
+    expect(fourth).not.toContain("BIG1-MARKER");
+  });
+
+  it("a failed summarization leaves the context uncompacted and drops the checkpoint note", async () => {
+    const { stub, events } = await runWith(50_001, { failSummarization: true });
+    expect(events).toContain("compaction_end:none");
+    expect(events).not.toContain("compaction_end:ok");
+    const agentRequests = stub.requests.filter((r) => !r.summarization);
+    const next = agentRequests.at(-1)?.messagesJson ?? "";
+    expect(next).toContain("BIG1-MARKER");
+    expect(next).not.toContain("[BOB CONTEXT CHECKPOINT");
   });
 
   it("the checkpoint text names the numbers it acted on", () => {
