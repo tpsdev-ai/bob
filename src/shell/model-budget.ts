@@ -23,11 +23,11 @@
 //     (`applyModelLimits`), including after pi refreshes the session's model;
 //   * a CHECKPOINT for a compaction between model calls. pi compacts before the
 //     next assistant response when its projected context is over the threshold
-//     (the session's `prepareNextTurnWithContext`); bob wraps that hook and,
-//     on the same projected estimate and threshold, queues a steer saying the
-//     context was compacted and the task continues (`installMidRunCompaction`).
-//     If no other steer is pending and pi compacts successfully, the
-//     checkpoint reaches the next model request;
+//     (the session's `prepareNextTurnWithContext`); bob wraps that hook and, on
+//     the same projected estimate and threshold, builds a checkpoint note
+//     saying the context was compacted and the task continues, then runs pi's
+//     hook. When that hook completes a compaction, bob's compaction_end
+//     listener calls steer with the note (`installMidRunCompaction`);
 //   * a BACKSTOP for a provider that ignores the output cap. bob wraps the
 //     agent's stream function and ends a stream after more streamed pieces than
 //     the token cap pi sent (`capOutputStream`). It counts pieces, not tokens:
