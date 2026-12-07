@@ -1439,9 +1439,23 @@ describe("the provider-operation inventory", () => {
 
   it("places every member of each provider-operation group in exactly one category", () => {
     for (const [groupName, group] of Object.entries(PROVIDER_OPERATIONS)) {
-      const names = Object.values(group).flatMap((category) =>
-        Array.isArray(category) ? category : Object.keys(category),
-      );
+      const categories = Object.entries(group);
+      expect(categories.length, `${groupName} has no categories`).toBeGreaterThan(0);
+      const names = categories.flatMap(([categoryName, category]) => {
+        const members = Array.isArray(category)
+          ? category
+          : category !== null &&
+              typeof category === "object" &&
+              Object.getPrototypeOf(category) === Object.prototype
+            ? Object.keys(category)
+            : undefined;
+        expect(
+          members,
+          `${groupName}.${categoryName} is not an array or plain object`,
+        ).toBeDefined();
+        expect(members?.length, `${groupName}.${categoryName} has no members`).toBeGreaterThan(0);
+        return members ?? [];
+      });
       const duplicates = names.filter((name, index) => names.indexOf(name) !== index);
       expect(names.length, `duplicate ${groupName} categories: ${duplicates.join(", ")}`).toBe(
         new Set(names).size,
