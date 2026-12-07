@@ -502,11 +502,10 @@ export const PROVIDER_OPERATIONS = Object.freeze({
     delegating: Object.freeze({ complete: "stream", completeSimple: "streamSimple" } as const),
     refused: Object.freeze(["generateImages", "classify"] as const),
     storage: Object.freeze(["setProvider"] as const),
+    lookup: Object.freeze(["getProvider", "getProviders"] as const),
     other: Object.freeze([
       "deleteProvider",
       "clearProviders",
-      "getProviders",
-      "getProvider",
       "getModels",
       "getAllModels",
       "getModelsOfType",
@@ -647,6 +646,7 @@ export function providerStoreProblems(runtime: object): string[] {
     ...Object.keys(inventory.delegating),
     ...inventory.refused,
     ...inventory.storage,
+    ...inventory.lookup,
     ...inventory.other,
   ]);
   const problems: string[] = [];
@@ -663,7 +663,7 @@ export function providerStoreProblems(runtime: object): string[] {
   for (const name of [...inventory.request, ...inventory.refused, ...inventory.storage]) {
     if (typeof collection[name] !== "function") problems.push(`models.${name} is not a function`);
   }
-  for (const name of ["getProvider", "getProviders"] as const) {
+  for (const name of inventory.lookup) {
     if (typeof collection[name] !== "function") problems.push(`models.${name} is not a function`);
   }
   for (const [name, target] of Object.entries(inventory.delegating)) {
@@ -927,7 +927,7 @@ function installProviderGuard(
     });
   };
   const collection = PROVIDER_OPERATIONS.models;
-  for (const name of ["getProvider", "getProviders"] as const) pin(models, name, models[name]);
+  for (const name of collection.lookup) pin(models, name, models[name]);
   {
     const original = (models.setProvider as Operation).bind(models);
     pin(models, "setProvider", (provider: unknown) => original(guardProvider(provider)));
