@@ -1552,6 +1552,57 @@ describe("the provider-operation inventory", () => {
     expect(isProvenanceGuardVerb(state.runtime.streamSimple)).toBe(true);
   });
 
+  for (const key of [Symbol("sendAccessor"), "sendGetter"]) {
+    it(`an accessor under the unknown ${typeof key} key ${String(key)} on the models collection refuses the install`, async () => {
+      const { runtime } = await providerRuntime({ install: false });
+      Object.defineProperty(runtime.models, key, {
+        get: () => () => undefined,
+        configurable: true,
+      });
+      expect(() =>
+        installProvenanceGuard(runtime, {
+          tag: new ProvenanceTag(),
+          binding: { rows: [], ratified: [] },
+        }),
+      ).toThrow(`models.${String(key)} is not in the provider-operation inventory`);
+      expect(isProvenanceGuardVerb(runtime.streamSimple)).toBe(false);
+    });
+  }
+
+  /** The value with `streamSimple` replaced by an accessor. */
+  const withAccessor = <T extends object>(value: T): T =>
+    Object.defineProperty(value, "streamSimple", {
+      get: () => (model: unknown) => answered(model),
+      enumerable: true,
+      configurable: true,
+    });
+
+  it("a provider object with an accessor under a known operation name is refused as an accessor", async () => {
+    const { runtime } = await providerRuntime();
+    const raw = runtime as unknown as Raw;
+    const provider = withAccessor({ ...nativeStub("odd-g", HOSTED) });
+    expect(providerOperationProblems(provider)).toContain("streamSimple is an accessor");
+    expect(() => runtime.registerNativeProvider(provider as never)).toThrow(
+      /streamSimple is an accessor/,
+    );
+    expect(raw.nativeExtensionProviders.has("odd-g")).toBe(false);
+    expect(stubCounts.provider).toBe(0);
+  });
+
+  it("a provider config with an accessor under a known operation name is refused as an accessor", async () => {
+    const { runtime } = await providerRuntime();
+    const raw = runtime as unknown as Raw;
+    // pi's registerProvider copies values into the config it stores, so the
+    // accessor is written to the config store directly.
+    const config = withAccessor({ ...configStub(HOSTED) });
+    expect(providerConfigProblems(config)).toContain("streamSimple is an accessor");
+    expect(() => raw.extensionProviders.set("odd-x", config as never)).toThrow(
+      /streamSimple is an accessor/,
+    );
+    expect(raw.extensionProviders.has("odd-x")).toBe(false);
+    expect(stubCounts.provider).toBe(0);
+  });
+
   it("a provider written again is checked and copied afresh; a copy the guard made keeps its identity", async () => {
     const { runtime } = await providerRuntime();
     const raw = runtime as unknown as Raw;
