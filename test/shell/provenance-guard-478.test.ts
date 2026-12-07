@@ -1588,15 +1588,17 @@ describe("the provider-operation inventory", () => {
         return answered(model);
       } as never,
     });
+    const send = () =>
+      (runtime.getProvider("local-t") as unknown as Provider).streamSimple(
+        modelOf("local-t"),
+        CONTEXT,
+      );
+    const sent = { result: "sent", provider: 1, getAuth: 0 };
+    expect(await outcomeOf(send)).toEqual(sent);
     runtime.registerProvider("local-t", { name: "New" });
     await runtime.refresh({ allowNetwork: false });
-    const provider = runtime.getProvider("local-t") as unknown as Provider;
-    expect(await outcomeOf(() => provider.streamSimple(modelOf("local-t"), CONTEXT))).toEqual({
-      result: "sent",
-      provider: 1,
-      getAuth: 0,
-    });
-    expect(names).toEqual(["New"]);
+    expect(await outcomeOf(send)).toEqual(sent);
+    expect(names).toEqual(["Old", "New"]);
   });
 
   it("after install, builtins and defaultBuiltins store a provider set in them guarded and refuse one with an unknown callable", async () => {
