@@ -190,8 +190,8 @@ export function applyModelLimits(
 
 // ─── Compaction between model calls ─────────────────────────────────────────
 
-/** The note bob queues during next-turn preparation after pi has compacted.
- *  It states plainly that the task is not over. */
+/** The note bob passes to steer when pi reports a completed compaction during
+ *  next-turn preparation. It states plainly that the task is not over. */
 export function checkpointText(input: {
   contextTokens: number;
   thresholdTokens: number;
@@ -250,8 +250,7 @@ function validTokenCount(value: unknown): number | undefined {
  * compared with pi's own `shouldCompact` under the session's compaction settings
  * for its model. Over the threshold, bob builds a checkpoint note and runs pi's
  * hook; when that hook completes a compaction, bob's compaction_end listener
- * queues the note, which reaches the next model request if no other steer is
- * pending.
+ * calls steer with the note.
  *
  * Fails SAFE, i.e. toward pi's unchanged behaviour: if the steer cannot be
  * queued, or the check itself throws, pi's hook still runs. If pi did not
