@@ -73,6 +73,7 @@ for (const name of [
   ...PROVIDER_OPERATIONS.models.request,
   ...PROVIDER_OPERATIONS.models.refused,
   ...PROVIDER_OPERATIONS.models.storage,
+  ...PROVIDER_OPERATIONS.models.lookup,
   ...PROVIDER_OPERATIONS.models.other,
 ]) {
   if (name === "stream" || name === "streamSimple") continue;
@@ -1793,6 +1794,7 @@ describe("the provider-operation inventory", () => {
       ...PROVIDER_OPERATIONS.models.request,
       ...PROVIDER_OPERATIONS.models.refused,
       ...PROVIDER_OPERATIONS.models.storage,
+      ...PROVIDER_OPERATIONS.models.lookup,
       ...Object.keys(PROVIDER_OPERATIONS.models.delegating),
     ]) {
       expect(() => {
@@ -1849,9 +1851,21 @@ describe("the provider-operation inventory", () => {
     }
   });
 
-  it("the install refuses a models collection with no getProvider or getProviders", () => {
+  it("the install refuses a models collection with no getProvider or getProviders", async () => {
     for (const name of ["getProvider", "getProviders"] as const) {
-      const runtime = new FakeRuntime();
+      const { runtime } = await providerRuntime({ install: false });
+      const raw = runtime as unknown as Raw;
+      const models = runtime.models as unknown as { providers: Map<string, Provider> };
+      const stores = {
+        defaultBuiltins: raw.defaultBuiltins,
+        builtins: raw.builtins,
+        nativeExtensionProviders: raw.nativeExtensionProviders,
+        extensionProviders: raw.extensionProviders,
+        "models.providers": models.providers,
+      } as Record<string, Map<string, unknown>>;
+      const before = Object.fromEntries(
+        Object.entries(stores).map(([storeName, store]) => [storeName, [...store]] as const),
+      );
       (runtime.models as unknown as Record<string, unknown>)[name] = undefined;
       expect(
         () =>
@@ -1861,7 +1875,14 @@ describe("the provider-operation inventory", () => {
           }),
         name,
       ).toThrow(new RegExp(`models\\.${name} is not a function`));
-      // The request verbs and models.setProvider are left in place.
+      // Refused before anything was replaced.
+      for (const [storeName, store] of Object.entries(stores)) {
+        expect(store.size, storeName).toBe(before[storeName].length);
+        for (const [key, value] of before[storeName]) {
+          expect(store.get(key) === value, `${storeName} ${key}`).toBe(true);
+        }
+        expect(Object.hasOwn(store, "set"), storeName).toBe(false);
+      }
       expect(isProvenanceGuardVerb(runtime.streamSimple), name).toBe(false);
       expect(Object.hasOwn(runtime.models, "setProvider"), name).toBe(false);
     }
