@@ -1806,4 +1806,95 @@ describe("the provider-operation inventory", () => {
     runtime.refresh = refresh;
     expect(runtime.refresh).toBe(refresh);
   });
+
+  it("the composing verbs forward every caller argument to the original", () => {
+    const runtime = new FakeRuntime();
+    const calls: Array<{ verb: string; args: unknown[] }> = [];
+    for (const name of MODEL_RUNTIME_VERBS.composing) {
+      (runtime as unknown as Record<string, unknown>)[name] = (...args: unknown[]) => {
+        calls.push({ verb: name, args });
+        return undefined;
+      };
+    }
+    installProvenanceGuard(runtime as never, {
+      tag: new ProvenanceTag(),
+      binding: { rows: [], ratified: [] },
+    });
+    const r = runtime as unknown as Record<string, (...a: unknown[]) => unknown>;
+    r.composeProvider("hosted-a", "extraA", "extraB");
+    r.recomposeProvider("hosted-b", "extraC", "extraD");
+    expect(calls).toEqual([
+      { verb: "composeProvider", args: ["hosted-a", "extraA", "extraB"] },
+      { verb: "recomposeProvider", args: ["hosted-b", "extraC", "extraD"] },
+    ]);
+  });
+
+  it("after install, models.getProvider and models.getProviders are pinned", async () => {
+    const { runtime } = await providerRuntime();
+    const models = runtime.models as unknown as Record<string, unknown>;
+    for (const name of ["getProvider", "getProviders"]) {
+      const descriptor = Object.getOwnPropertyDescriptor(models, name);
+      expect(descriptor?.writable, name).toBe(false);
+      expect(descriptor?.configurable, name).toBe(false);
+      const current = models[name];
+      expect(typeof current, name).toBe("function");
+      expect(() => {
+        models[name] = () => undefined;
+      }, name).toThrow(TypeError);
+      expect(models[name], name).toBe(current);
+      expect(() => Object.defineProperty(models, name, { value: () => undefined }), name).toThrow(
+        TypeError,
+      );
+      expect(models[name], name).toBe(current);
+    }
+  });
+
+  it("the install refuses a models collection with no getProvider or getProviders", () => {
+    for (const name of ["getProvider", "getProviders"] as const) {
+      const runtime = new FakeRuntime();
+      (runtime.models as unknown as Record<string, unknown>)[name] = undefined;
+      expect(
+        () =>
+          installProvenanceGuard(runtime as never, {
+            tag: new ProvenanceTag(),
+            binding: { rows: [], ratified: [] },
+          }),
+        name,
+      ).toThrow(new RegExp(`models\\.${name} is not a function`));
+      // The request verbs and models.setProvider are left in place.
+      expect(isProvenanceGuardVerb(runtime.streamSimple), name).toBe(false);
+      expect(Object.hasOwn(runtime.models, "setProvider"), name).toBe(false);
+    }
+  });
+
+  it("after install, removing a runtime credential replaces the stored provider with a guarded one", async () => {
+    const { runtime, tag, modelOf } = await providerRuntime();
+    await runtime.setRuntimeApiKey("hosted-a", "fixture-key-2");
+    const before = runtime.getProvider("hosted-a") as unknown as Provider;
+    const authBefore = runtime.getProviderAuthStatus("hosted-a");
+    await runtime.removeRuntimeApiKey("hosted-a");
+    const stored = runtime.getProvider("hosted-a") as unknown as Provider;
+    expect(runtime.getProviderAuthStatus("hosted-a")).not.toEqual(authBefore);
+    expect(stored).not.toBe(before);
+    let checked = 0;
+    for (const name of [
+      ...PROVIDER_OPERATIONS.provider.request,
+      ...PROVIDER_OPERATIONS.provider.refused,
+    ]) {
+      const operation = stored[name];
+      // fetchDeferred and cancelDeferred are present where the base provider
+      // supplies them; a composed models.json provider carries stream and
+      // streamSimple.
+      if (operation === undefined) continue;
+      checked += 1;
+      expect(isProviderOperationGuard(operation), name).toBe(true);
+    }
+    expect(checked).toBeGreaterThanOrEqual(2);
+    tag.write("private", "google-read");
+    expect(await outcomeOf(() => stored.streamSimple(modelOf("hosted-a"), CONTEXT))).toEqual({
+      result: "refused",
+      provider: 0,
+      getAuth: 0,
+    });
+  });
 });
