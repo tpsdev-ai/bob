@@ -24,9 +24,10 @@
 //   * a CHECKPOINT for a compaction between model calls. pi compacts before the
 //     next assistant response when its projected context is over the threshold
 //     (the session's `prepareNextTurnWithContext`); bob wraps that hook and,
-//     on the same projected estimate and threshold, queues a steer that tells
-//     the model the context was compacted and the task continues
-//     (`installMidRunCompaction`);
+//     on the same projected estimate and threshold, queues a steer saying the
+//     context was compacted and the task continues (`installMidRunCompaction`).
+//     If no other steer is pending and pi compacts successfully, the
+//     checkpoint reaches the next model request;
 //   * a BACKSTOP for a provider that ignores the output cap. bob wraps the
 //     agent's stream function and ends a stream after more streamed pieces than
 //     the token cap pi sent (`capOutputStream`). It counts pieces, not tokens:
@@ -249,8 +250,9 @@ function validTokenCount(value: unknown): number | undefined {
  * tool calls, pi's projected context size (`getContextUsage`, when valid under
  * `validTokenCount`) is compared with pi's own `shouldCompact` under the
  * session's compaction settings for its model. Over the threshold, bob queues a
- * steer (the checkpoint); pi's hook then compacts, and the steer reaches the
- * next model request.
+ * steer (the checkpoint) and pi's hook then compacts. If no other steer is
+ * pending and pi compacts successfully, the checkpoint reaches the next model
+ * request.
  *
  * Fails SAFE, i.e. toward pi's unchanged behaviour: if the steer cannot be
  * queued, or the check itself throws, pi's hook still runs. If pi did not

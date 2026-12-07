@@ -1178,8 +1178,8 @@ describe("K11 — code-owned tables stay aligned", () => {
     const pi = (await import(piPath.href)) as {
       findEnvKeys(provider: string, env: NodeJS.ProcessEnv): string[] | undefined;
     };
-    // Every provider of pi's runtime catalog AND of bob's table, so a provider
-    // missing from the table fails here too: its variables are [] on bob's side.
+    // Every provider of pi's runtime catalog AND of bob's table. The preceding
+    // test checks catalog membership; this one checks credential variable names.
     const providers = new Set([
       ...builtinProviders().map((provider) => provider.id),
       ...PI_CREDENTIAL_TABLE.map((entry) => entry.provider),
