@@ -888,7 +888,12 @@ function installProviderGuard(
           ),
         );
       } else if (typeof value === "function") {
-        guarded[name] = forward(source, name);
+        // Called with its own call-time `this`, as pi calls it: a method of the
+        // stored config, including one merged from a re-registration.
+        const method = value as Operation;
+        guarded[name] = function (this: unknown, ...args: unknown[]) {
+          return Reflect.apply(method, this, args);
+        };
       } else {
         guarded[name] = value;
       }

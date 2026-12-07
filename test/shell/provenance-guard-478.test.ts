@@ -1930,6 +1930,23 @@ describe("the provider-operation inventory", () => {
     expect(names).toEqual(["Old", "New"]);
   });
 
+  it("a re-registration's catalog callback runs with the stored config as `this`: it reads the earlier registration's baseUrl", async () => {
+    const { runtime } = await providerRuntime();
+    const read: unknown[] = [];
+    runtime.registerProvider("local-c", configStub(LOOPBACK));
+    runtime.registerProvider("local-c", {
+      refreshModels: function (this: { baseUrl?: unknown } | undefined) {
+        read.push(this?.baseUrl);
+      },
+    } as never);
+    // pi's refresh calls the stored config's refreshModels (pi-ai 1.7.0
+    // dist/models.js:170, through the composed provider's wrapper at
+    // dist/core/provider-composer.js:409) with the stored config as its `this`.
+    await runtime.refresh({ allowNetwork: false });
+    expect(read.length).toBeGreaterThan(0);
+    expect(read.every((baseUrl) => baseUrl === LOOPBACK)).toBe(true);
+  });
+
   it("after install, builtins and defaultBuiltins store a provider set in them guarded and refuse one with an unknown callable", async () => {
     const { runtime } = await providerRuntime();
     const raw = runtime as unknown as Raw;
