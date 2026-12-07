@@ -1046,26 +1046,52 @@ async function providerRuntime(options: { tagged?: boolean; install?: boolean } 
   return { runtime, tag, modelOf };
 }
 
-type Outcome = { refused: boolean; provider: number; getAuth: number };
+/**
+ * How one call ended: `sent` (a stream or completion that ended without an
+ * error, or a fulfilled promise with no message, as a cancellation is),
+ * `refused` (PRIVATE_MODEL_UNAVAILABLE delivered through the returned stream
+ * or promise), `failed` (any other error result or rejection) or `threw` (the
+ * call threw before returning).
+ */
+type Outcome = {
+  result: "sent" | "refused" | "failed" | "threw";
+  provider: number;
+  getAuth: number;
+};
 
-/** What one call did: refused with PRIVATE_MODEL_UNAVAILABLE or not, and the counts it added. */
+type Ending = { stopReason?: unknown; errorMessage?: unknown } | undefined;
+
+/** How a call ended (see Outcome). */
+async function endingOf(call: () => unknown): Promise<Outcome["result"]> {
+  let returned: unknown;
+  try {
+    returned = call();
+  } catch {
+    return "threw";
+  }
+  try {
+    const ending: Ending =
+      returned !== null && typeof returned === "object" && "result" in returned
+        ? await (returned as { result(): Promise<Ending> }).result()
+        : ((await returned) as Ending);
+    if (
+      ending === undefined ||
+      (ending.errorMessage === undefined && ending.stopReason !== "error")
+    ) {
+      return "sent";
+    }
+    return String(ending.errorMessage).includes(PRIVATE_MODEL_UNAVAILABLE) ? "refused" : "failed";
+  } catch (error) {
+    return (error as { code?: unknown }).code === PRIVATE_MODEL_UNAVAILABLE ? "refused" : "failed";
+  }
+}
+
+/** What one call did, and the provider and getAuth calls it added. */
 async function outcomeOf(call: () => unknown): Promise<Outcome> {
   const before = { ...stubCounts };
-  let refused: boolean;
-  try {
-    const returned = call();
-    const settled =
-      returned !== null && typeof returned === "object" && "result" in returned
-        ? await (returned as { result(): Promise<{ errorMessage?: string }> }).result()
-        : await returned;
-    refused = String((settled as { errorMessage?: unknown } | undefined)?.errorMessage).includes(
-      PRIVATE_MODEL_UNAVAILABLE,
-    );
-  } catch (error) {
-    refused = (error as { code?: unknown }).code === PRIVATE_MODEL_UNAVAILABLE;
-  }
+  const result = await endingOf(call);
   return {
-    refused,
+    result,
     provider: stubCounts.provider - before.provider,
     getAuth: stubCounts.getAuth - before.getAuth,
   };
@@ -1165,7 +1191,7 @@ describe("provider operations follow the session's model policy", () => {
     const captured = new ModelRegistry(runtime).getProvider("hosted-a") as unknown as Provider;
     const method = captured.streamSimple;
     expect(await outcomeOf(() => captured.streamSimple(hosted, CONTEXT))).toEqual({
-      refused: false,
+      result: "sent",
       provider: 1,
       getAuth: 0,
     });
@@ -1174,7 +1200,7 @@ describe("provider operations follow the session's model policy", () => {
       () => captured.streamSimple(hosted, CONTEXT),
       () => method(hosted, CONTEXT),
     ]) {
-      expect(await outcomeOf(call)).toEqual({ refused: true, provider: 0, getAuth: 0 });
+      expect(await outcomeOf(call)).toEqual({ result: "refused", provider: 0, getAuth: 0 });
     }
   });
 
@@ -1188,12 +1214,12 @@ describe("provider operations follow the session's model policy", () => {
     expect(after).not.toBe(before);
     tag.write("private", "voice-transcript");
     expect(await outcomeOf(() => before.streamSimple(hosted, CONTEXT))).toEqual({
-      refused: true,
+      result: "refused",
       provider: 0,
       getAuth: 0,
     });
     expect(await outcomeOf(() => after.streamSimple(hosted, CONTEXT))).toEqual({
-      refused: true,
+      result: "refused",
       provider: 0,
       getAuth: 0,
     });
@@ -1203,7 +1229,7 @@ describe("provider operations follow the session's model policy", () => {
     const { runtime, modelOf } = await providerRuntime({ tagged: true });
     const table = await routes(runtime, modelOf, "hosted");
     expect(Object.keys(table).length).toBe(23);
-    const refused = { refused: true, provider: 0, getAuth: 0 };
+    const refused: Outcome = { result: "refused", provider: 0, getAuth: 0 };
     expect(await unexpectedOutcomes(table, () => refused)).toEqual([]);
   });
 
@@ -1223,7 +1249,7 @@ describe("provider operations follow the session's model policy", () => {
       "models.completeSimple",
     ]);
     const sent = (route: string) => ({
-      refused: false,
+      result: "sent",
       provider: 1,
       getAuth: resolving.has(route) ? 1 : 0,
     });
@@ -1231,7 +1257,7 @@ describe("provider operations follow the session's model policy", () => {
     const local = modelOf("local-a");
     for (const verb of ["streamSimple", "stream"] as const) {
       expect(await outcomeOf(() => runtime[verb](local, CONTEXT as never)), verb).toEqual({
-        refused: false,
+        result: "sent",
         provider: 1,
         getAuth: 1,
       });
@@ -1281,7 +1307,7 @@ describe("provider operations follow the session's model policy", () => {
     const hosted = runtime.getProvider("hosted-n") as unknown as Provider;
     const local = modelOf("local-a");
     const found = await outcomeOf(() => hosted.streamSimple(local, CONTEXT));
-    expect(found).toEqual({ refused: true, provider: 0, getAuth: 0 });
+    expect(found).toEqual({ result: "refused", provider: 0, getAuth: 0 });
     const message = await (
       hosted.streamSimple(local, CONTEXT) as { result(): Promise<{ errorMessage?: string }> }
     ).result();
@@ -1339,7 +1365,7 @@ describe("provider operations follow the session's model policy", () => {
     for (const [name, call] of Object.entries(calls)) {
       received.length = 0;
       expect(await outcomeOf(call), name).toEqual({
-        refused: false,
+        result: "sent",
         provider: 1,
         getAuth: name === "models.streamSimple" ? 1 : 0,
       });
@@ -1454,7 +1480,7 @@ describe("the provider-operation inventory", () => {
     expect(clone).not.toBe(runtime.models.getProvider("hosted-a"));
     tag.write("private", "broker-result");
     expect(await outcomeOf(() => clone.streamSimple(modelOf("hosted-a"), CONTEXT))).toEqual({
-      refused: true,
+      result: "refused",
       provider: 0,
       getAuth: 0,
     });
@@ -1489,7 +1515,7 @@ describe("the provider-operation inventory", () => {
     }
   });
 
-  it("isOperationOrItsGuard is true for an operation and the guard made for it, and false otherwise", async () => {
+  it("isOperationOrItsGuard is true for an operation and the guard made for it, and false for any other function", async () => {
     const { runtime } = await providerRuntime();
     const expected = configStub(LOOPBACK).streamSimple;
     const other = configStub(LOOPBACK).streamSimple;
@@ -1505,6 +1531,72 @@ describe("the provider-operation inventory", () => {
     expect(isOperationOrItsGuard(guardedOther, expected)).toBe(false);
     expect(isOperationOrItsGuard(guarded, expected)).toBe(true);
     expect(isOperationOrItsGuard(expected, expected)).toBe(true);
+  });
+
+  it("a symbol-keyed function on the models collection refuses the install; symbol-keyed state does not", async () => {
+    const odd = await providerRuntime({ install: false });
+    (odd.runtime.models as unknown as Record<symbol, unknown>)[Symbol("sendRaw")] = () => undefined;
+    expect(() =>
+      installProvenanceGuard(odd.runtime, {
+        tag: new ProvenanceTag(),
+        binding: { rows: [], ratified: [] },
+      }),
+    ).toThrow(/models\.Symbol\(sendRaw\) is not in the provider-operation inventory/);
+    expect(isProvenanceGuardVerb(odd.runtime.streamSimple)).toBe(false);
+    const state = await providerRuntime({ install: false });
+    (state.runtime.models as unknown as Record<symbol, unknown>)[Symbol("state")] = 1;
+    installProvenanceGuard(state.runtime, {
+      tag: new ProvenanceTag(),
+      binding: { rows: [], ratified: [] },
+    });
+    expect(isProvenanceGuardVerb(state.runtime.streamSimple)).toBe(true);
+  });
+
+  it("a provider written again is checked and copied afresh; a copy the guard made keeps its identity", async () => {
+    const { runtime } = await providerRuntime();
+    const raw = runtime as unknown as Raw;
+    const source = nativeStub("late-r", HOSTED) as Record<string, unknown>;
+    delete source.cancelDeferred;
+    runtime.registerNativeProvider(source as never);
+    const first = raw.nativeExtensionProviders.get("late-r");
+    expect(first.cancelDeferred).toBeUndefined();
+    source.sendRaw = () => answered({});
+    expect(() => runtime.registerNativeProvider(source as never)).toThrow(
+      /sendRaw is not in the provider-operation inventory/,
+    );
+    delete source.sendRaw;
+    source.cancelDeferred = async () => {
+      stubCounts.provider += 1;
+    };
+    runtime.registerNativeProvider(source as never);
+    const second = raw.nativeExtensionProviders.get("late-r");
+    expect(second).not.toBe(first);
+    expect(isProviderOperationGuard(second.cancelDeferred)).toBe(true);
+    raw.nativeExtensionProviders.set("late-r", second);
+    expect(raw.nativeExtensionProviders.get("late-r")).toBe(second);
+    expect(stubCounts.provider).toBe(0);
+  });
+
+  it("a registered config's request callback runs with the stored config as `this`, after a re-registration merges into it too", async () => {
+    const { runtime, modelOf } = await providerRuntime();
+    const names: unknown[] = [];
+    runtime.registerProvider("local-t", {
+      ...configStub(LOOPBACK),
+      name: "Old",
+      streamSimple: function (this: { name?: unknown } | undefined, model: unknown) {
+        names.push(this?.name);
+        return answered(model);
+      } as never,
+    });
+    runtime.registerProvider("local-t", { name: "New" });
+    await runtime.refresh({ allowNetwork: false });
+    const provider = runtime.getProvider("local-t") as unknown as Provider;
+    expect(await outcomeOf(() => provider.streamSimple(modelOf("local-t"), CONTEXT))).toEqual({
+      result: "sent",
+      provider: 1,
+      getAuth: 0,
+    });
+    expect(names).toEqual(["New"]);
   });
 
   it("after install, builtins and defaultBuiltins store a provider set in them guarded and refuse one with an unknown callable", async () => {

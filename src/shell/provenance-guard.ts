@@ -635,7 +635,8 @@ export function providerConfigProblems(config: unknown): string[] {
 }
 
 /** Every inventory problem of a runtime's provider stores: its `models`
- *  collection's function-valued members, and the maps the stores name. */
+ *  collection's function-valued and accessor members (symbol keys included),
+ *  and the maps the stores name. */
 export function providerStoreProblems(runtime: object): string[] {
   const record = runtime as Record<string, unknown>;
   const models = record.models;
@@ -649,9 +650,14 @@ export function providerStoreProblems(runtime: object): string[] {
     ...inventory.other,
   ]);
   const problems: string[] = [];
-  for (const name of functionPropertyNames(models)) {
-    if (!known.has(name))
-      problems.push(`models.${name} is not in the provider-operation inventory`);
+  for (const [key, descriptor] of membersOf(models)) {
+    const callable =
+      descriptor.get !== undefined ||
+      descriptor.set !== undefined ||
+      typeof descriptor.value === "function";
+    if (callable && !(typeof key === "string" && known.has(key))) {
+      problems.push(`models.${String(key)} is not in the provider-operation inventory`);
+    }
   }
   const collection = models as Record<string, unknown>;
   for (const name of [...inventory.request, ...inventory.refused, ...inventory.storage]) {
@@ -761,12 +767,14 @@ function installProviderGuard(
   const requestOperation = (
     providerId: string | undefined,
     shape: "stream" | "promise",
-    send: (checked: unknown, rest: unknown[]) => unknown,
+    send: (checked: unknown, rest: unknown[], thisArg: unknown) => unknown,
   ): Operation => {
-    const operation = (model: unknown, ...rest: unknown[]): unknown => {
+    const operation = function (this: unknown, model: unknown, ...rest: unknown[]): unknown {
       const checked = frozenCopy(model);
       const reason = refusalFor(providerId, checked);
-      return reason === undefined ? send(checked, rest) : refusedRequest(shape, checked, reason);
+      return reason === undefined
+        ? send(checked, rest, this)
+        : refusedRequest(shape, checked, reason);
     };
     operationGuards.add(operation);
     ownGuards.add(operation);
@@ -787,15 +795,12 @@ function installProviderGuard(
 
   const inventory = PROVIDER_OPERATIONS.provider;
   const guardedProviders = new WeakSet<object>();
-  const guardedFor = new WeakMap<object, object>();
-  // The one provider guard. Idempotent: a provider it guarded, or one it has
-  // a guarded copy of, maps to that copy.
+  // The one provider guard. A copy it made is returned as it is; any other
+  // provider is checked against the inventory and copied afresh.
   const guardProvider = (provider: unknown): unknown => {
     if (provider === undefined) return provider;
-    if (provider !== null && typeof provider === "object") {
-      if (guardedProviders.has(provider)) return provider;
-      const existing = guardedFor.get(provider);
-      if (existing !== undefined) return existing;
+    if (provider !== null && typeof provider === "object" && guardedProviders.has(provider)) {
+      return provider;
     }
     const problems = providerOperationProblems(provider);
     if (problems.length > 0) {
@@ -824,7 +829,6 @@ function installProviderGuard(
     }
     Object.freeze(guarded);
     guardedProviders.add(guarded);
-    guardedFor.set(source, guarded);
     return guarded;
   };
 
@@ -849,8 +853,13 @@ function installProviderGuard(
         if (ownGuards.has(value)) {
           guarded[name] = value;
         } else {
-          const operation = requestOperation(String(providerId), "stream", (checked, rest) =>
-            Reflect.apply(value as Operation, source, [checked, ...rest]),
+          // Called with its own call-time `this`, as pi calls it: a method of
+          // the stored config, including one merged from a re-registration.
+          const operation = requestOperation(
+            String(providerId),
+            "stream",
+            (checked, rest, thisArg) =>
+              Reflect.apply(value as Operation, thisArg, [checked, ...rest]),
           );
           guardedOperations.set(operation, value);
           guarded[name] = operation;
