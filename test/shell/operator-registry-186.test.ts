@@ -182,7 +182,7 @@ describe("T1 — the operator loader validates every row before returning", () =
       }) as never;
       expect(() =>
         createBobRuntimeFactory({
-          config: { ...config, provider: identity },
+          config: { ...config, provider: identity, providerRecord: undefined },
           policy,
           buildSession,
         }),
