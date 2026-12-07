@@ -732,7 +732,8 @@ export function isOperationOrItsGuard(candidate: unknown, operation: unknown): b
  * Apply the session's model policy to the runtime's provider operations: one
  * provider guard (`guardProvider`) is applied to the providers stored when it
  * installs, to what composeProvider and recomposeProvider return, to what
- * models.setProvider stores and to what is set in the runtime's provider maps;
+ * models.setProvider stores and to what is set in models.providers and the
+ * runtime's provider maps;
  * registered configs get the same decision through `guardConfig`. A guarded
  * provider is a frozen copy whose request operations decide each call on a
  * frozen copy of its model, read the tag when called, and pass that copy on;
@@ -911,10 +912,8 @@ function installProviderGuard(
     guardStore(runtime[field] as Map<unknown, unknown>, guardConfig);
   }
   const models = runtime.models as Record<string, unknown>;
-  const stored = models.providers as Map<unknown, unknown>;
-  const storedEntries = [...stored].map(([key, value]) => [key, guardProvider(value)] as const);
+  guardStore(models.providers as Map<unknown, unknown>, (_key, value) => guardProvider(value));
   for (const step of steps) step();
-  for (const [key, value] of storedEntries) setEntry.call(stored, key, value);
 
   const pin = (target: object, name: string, value: unknown): void => {
     Object.defineProperty(target, name, {
