@@ -950,6 +950,34 @@ function installProviderGuard(
     const original = (runtime[name] as Operation).bind(modelRuntime);
     pin(modelRuntime, name, (...args: unknown[]) => guardProvider(original(...args)));
   }
+  // The registration verbs delete the other kind's previous registration
+  // before the store write the guard checks. Check the complete replacement
+  // first, so a refused registration changes no store.
+  {
+    const original = (runtime.registerNativeProvider as Operation).bind(modelRuntime);
+    pin(modelRuntime, "registerNativeProvider", (...args: unknown[]) => {
+      guardProvider(args[0]);
+      return original(...args);
+    });
+  }
+  {
+    const original = (runtime.registerProvider as Operation).bind(modelRuntime);
+    pin(modelRuntime, "registerProvider", (...args: unknown[]) => {
+      const [providerId, config] = args;
+      // A re-registration merges defined values over the previous config.
+      const previous = (runtime.extensionProviders as Map<unknown, unknown>).get(providerId);
+      const effective: Record<string, unknown> = {
+        ...(previous as Record<string, unknown> | undefined),
+      };
+      if (config !== null && typeof config === "object") {
+        for (const [key, value] of Object.entries(config)) {
+          if (value !== undefined) effective[key] = value;
+        }
+      }
+      guardConfig(providerId, effective);
+      return original(...args);
+    });
+  }
 }
 
 /**

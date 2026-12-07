@@ -1,0 +1,1 @@
+- **A refused provider registration leaves the previous registration of the other kind in place.**
