@@ -460,6 +460,9 @@ export function modelRuntimeVerbProblems(runtime: object): string[] {
  * session's model policy; `refused` members refuse on a guarded runtime;
  * `catalog` members read or refresh model lists; `data` members are values
  * (`auth` and `oauth` hold credential operations, which are outside this guard).
+ * On `models`, `delegating` members call the named `request` member, `storage`
+ * members store a provider, `lookup` members return stored providers, and
+ * `other` members are its remaining functions.
  * A member in none of them refuses the guard. `stores` names the runtime fields
  * that hold provider objects and registered configs.
  */
