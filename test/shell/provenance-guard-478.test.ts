@@ -1437,6 +1437,21 @@ describe("the provider-operation inventory", () => {
     }
   });
 
+  it("places every models function in exactly one category", () => {
+    const names = [
+      ...PROVIDER_OPERATIONS.models.request,
+      ...Object.keys(PROVIDER_OPERATIONS.models.delegating),
+      ...PROVIDER_OPERATIONS.models.refused,
+      ...PROVIDER_OPERATIONS.models.storage,
+      ...PROVIDER_OPERATIONS.models.lookup,
+      ...PROVIDER_OPERATIONS.models.other,
+    ];
+    const duplicates = names.filter((name, index) => names.indexOf(name) !== index);
+    expect(names.length, `duplicate models categories: ${duplicates.join(", ")}`).toBe(
+      new Set(names).size,
+    );
+  });
+
   it("an unknown callable refuses: on a stored provider the install, on a later native registration, setProvider or config the write", async () => {
     const extra = { sendRaw: () => answered({}) };
     const stored = await providerRuntime({ install: false });
@@ -1781,7 +1796,7 @@ describe("the provider-operation inventory", () => {
     expect(Object.hasOwn(runtime.models, "setProvider")).toBe(false);
   });
 
-  it("pins the provider-returning verbs and the models collection's storage and request verbs; refresh stays writable", async () => {
+  it("pins the provider-returning verbs and the models collection's request, delegating, refused, storage and lookup verbs; refresh stays writable", async () => {
     const { runtime } = await providerRuntime();
     const target = runtime as unknown as Record<string, unknown>;
     for (const name of MODEL_RUNTIME_VERBS.pinned) {
