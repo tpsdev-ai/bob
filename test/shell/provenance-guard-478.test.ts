@@ -10,7 +10,12 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createAssistantMessageEventStream, fauxAssistantMessage } from "@earendil-works/pi-ai";
+import {
+  createAssistantMessageEventStream,
+  fauxAssistantMessage,
+  InMemoryCredentialStore,
+  InMemoryModelsStore,
+} from "@earendil-works/pi-ai";
 import { registerApiProvider, unregisterApiProviders } from "@earendil-works/pi-ai/compat";
 import {
   createAgentSessionFromServices,
@@ -864,7 +869,8 @@ describe("bob#478 provenance — install predicate and creation refusal", () => 
     try {
       const { config } = resolveRunConfig({ name: AGENT, agentsRoot });
       const runtime = await ModelRuntime.create({
-        authPath: join(config.piAgentDir, "auth.json"),
+        credentials: new InMemoryCredentialStore(),
+        modelsStore: new InMemoryModelsStore(),
         modelsPath: join(config.piAgentDir, "models.json"),
       });
       const { guardVerbs } = await build({
@@ -904,10 +910,13 @@ const STUB_MODEL = {
 /** Calls that reached a provider's own code, and calls of `models.getAuth`. */
 type StubCounts = { provider: number; getAuth: number };
 let stubCounts: StubCounts = { provider: 0, getAuth: 0 };
+/** The model each provider call received. */
+const received: unknown[] = [];
 
 /** A completed response, counted as one provider call. */
 function answered(model: unknown) {
   stubCounts.provider += 1;
+  received.push(model);
   const named = (model ?? {}) as { provider?: unknown; id?: unknown };
   const stream = createAssistantMessageEventStream();
   stream.end({
@@ -997,8 +1006,10 @@ async function providerRuntime(options: { tagged?: boolean; install?: boolean } 
     join(dir, "models.json"),
     JSON.stringify({ providers: { "local-a": row(LOOPBACK), "hosted-a": row(HOSTED) } }),
   );
+  // In-memory credential and catalog stores: no auth or catalog file is written.
   const runtime = await ModelRuntime.create({
-    authPath: join(dir, "auth.json"),
+    credentials: new InMemoryCredentialStore(),
+    modelsStore: new InMemoryModelsStore(),
     modelsPath: join(dir, "models.json"),
   });
   runtime.registerNativeProvider(nativeStub("local-n", LOOPBACK) as never);
@@ -1108,6 +1119,11 @@ async function routes(runtime: ModelRuntime, modelOf: (p: string) => unknown, ki
     "models.cancelDeferred": () => models.cancelDeferred(native, HANDLE),
     "runtime fetchDeferred": () => runtime.fetchDeferred(native as never, HANDLE as never),
     "runtime cancelDeferred": () => runtime.cancelDeferred(native as never, HANDLE as never),
+    "provider stream": () => provider(runtime.getProvider(`${kind}-a`)).stream(composed, CONTEXT),
+    "models.stream": () => models.stream(composed, CONTEXT),
+    "models.streamDeferred": () => models.streamDeferred(native, HANDLE),
+    "models.complete": () => models.complete(composed, CONTEXT),
+    "models.completeSimple": () => models.completeSimple(composed, CONTEXT),
   } as Record<string, () => unknown>;
 }
 
@@ -1185,7 +1201,7 @@ describe("provider operations follow the session's model policy", () => {
   it("the acquisition routes refuse a hosted request once the tag is promoted, with no provider or getAuth call", async () => {
     const { runtime, modelOf } = await providerRuntime({ tagged: true });
     const table = await routes(runtime, modelOf, "hosted");
-    expect(Object.keys(table).length).toBe(18);
+    expect(Object.keys(table).length).toBe(23);
     const refused = { refused: true, provider: 0, getAuth: 0 };
     expect(await unexpectedOutcomes(table, () => refused)).toEqual([]);
   });
@@ -1200,6 +1216,10 @@ describe("provider operations follow the session's model policy", () => {
       "models.cancelDeferred",
       "runtime fetchDeferred",
       "runtime cancelDeferred",
+      "models.stream",
+      "models.streamDeferred",
+      "models.complete",
+      "models.completeSimple",
     ]);
     const sent = (route: string) => ({
       refused: false,
@@ -1267,6 +1287,67 @@ describe("provider operations follow the session's model policy", () => {
     expect(message.errorMessage).toContain(
       `the request's provider id is not the provider "hosted-n" it was sent through`,
     );
+  });
+
+  it("a guarded provider and a guarded config are frozen", async () => {
+    const { runtime } = await providerRuntime();
+    const config = runtime.getRegisteredProviderConfig("local-x") as unknown as {
+      images: Record<string, object>;
+    };
+    const targets: Record<string, unknown> = {
+      provider: runtime.getProvider("local-n"),
+      config,
+      "config.images": config.images,
+      "config.images entry": config.images["bob-stub-images"],
+    };
+    for (const [name, target] of Object.entries(targets)) {
+      expect(Object.isFrozen(target), name).toBe(true);
+      expect(() => {
+        (target as Record<string, unknown>).streamSimple = () => undefined;
+      }, name).toThrow();
+    }
+  });
+
+  it("a request is sent on one frozen copy of its model: a baseUrl that changes after its first read reaches the provider as the first value", async () => {
+    const { runtime, modelOf } = await providerRuntime({ tagged: true });
+    // LOOPBACK on the first read, HOSTED on every later one.
+    const shifting = (provider: string) => {
+      const model: Record<string, unknown> = { ...(modelOf(provider) as object) };
+      let reads = 0;
+      Object.defineProperty(model, "baseUrl", {
+        enumerable: true,
+        configurable: true,
+        get: () => (reads++ === 0 ? LOOPBACK : HOSTED),
+      });
+      return model;
+    };
+    const models = runtime.models as unknown as Provider;
+    const calls: Record<string, () => unknown> = {
+      "provider streamSimple": () =>
+        (runtime.getProvider("local-n") as unknown as Provider).streamSimple(
+          shifting("local-n"),
+          CONTEXT,
+        ),
+      "config streamSimple": () =>
+        (runtime.getRegisteredProviderConfig("local-x") as unknown as Provider).streamSimple(
+          shifting("local-x"),
+          CONTEXT,
+        ),
+      "models.streamSimple": () => models.streamSimple(shifting("local-n"), CONTEXT),
+    };
+    for (const [name, call] of Object.entries(calls)) {
+      received.length = 0;
+      expect(await outcomeOf(call), name).toEqual({
+        refused: false,
+        provider: 1,
+        getAuth: name === "models.streamSimple" ? 1 : 0,
+      });
+      expect(received.length, name).toBe(1);
+      const seen = received[0] as { baseUrl?: unknown; headers?: unknown };
+      expect(Object.isFrozen(seen), name).toBe(true);
+      if (seen.headers !== undefined) expect(Object.isFrozen(seen.headers), name).toBe(true);
+      expect(seen.baseUrl, name).toBe(LOOPBACK);
+    }
   });
 
   it("a virtual model's registration is refused on a guarded runtime", async () => {
@@ -1407,6 +1488,30 @@ describe("the provider-operation inventory", () => {
     }
   });
 
+  it("after install, builtins and defaultBuiltins store a provider set in them guarded and refuse one with an unknown callable", async () => {
+    const { runtime } = await providerRuntime();
+    const raw = runtime as unknown as Raw;
+    for (const field of ["builtins", "defaultBuiltins"] as const) {
+      const store = raw[field];
+      const odd = { ...nativeStub(`odd-${field}`, HOSTED), sendRaw: () => answered({}) };
+      expect(() => store.set(`odd-${field}`, odd as never), field).toThrow(
+        /sendRaw is not in the provider-operation inventory/,
+      );
+      expect(store.has(`odd-${field}`), field).toBe(false);
+      const valid = nativeStub(`late-${field}`, HOSTED);
+      store.set(`late-${field}`, valid as never);
+      const stored = store.get(`late-${field}`);
+      expect(stored, field).not.toBe(valid as never);
+      for (const name of [
+        ...PROVIDER_OPERATIONS.provider.request,
+        ...PROVIDER_OPERATIONS.provider.refused,
+      ]) {
+        expect(isProviderOperationGuard(stored[name]), `${field}.${name}`).toBe(true);
+      }
+    }
+    expect(stubCounts.provider).toBe(0);
+  });
+
   it("pins the provider-returning verbs and the models collection's storage and request verbs; refresh stays writable", async () => {
     const { runtime } = await providerRuntime();
     const target = runtime as unknown as Record<string, unknown>;
@@ -1427,7 +1532,9 @@ describe("the provider-operation inventory", () => {
       }, `models.${name}`).toThrow();
     }
     const refresh = runtime.refresh;
-    runtime.refresh = async () => ({ aborted: false, errors: new Map() });
+    const replacement = async () => ({ aborted: false, errors: new Map() });
+    runtime.refresh = replacement;
+    expect(runtime.refresh).toBe(replacement);
     runtime.refresh = refresh;
     expect(runtime.refresh).toBe(refresh);
   });
