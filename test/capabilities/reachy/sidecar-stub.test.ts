@@ -99,12 +99,23 @@ afterAll(() => {
  *  MARKER (not a count from the fixture), with every handler promise awaited. */
 async function startReplay(
   eventsPath: string,
-  opts: { profile?: "voice" | "reachy"; sidecarVersion?: string } = {},
+  opts: {
+    profile?: "voice" | "reachy";
+    sidecarVersion?: string;
+    bindListenDelayMs?: number;
+  } = {},
 ) {
   const dir = mkdtempSync(join(tmpdir(), "reachy-sock-"));
   scratch.push(dir);
   const socketPath = join(dir, "reachy.sock");
-  const proc = spawn("python3", [STUB, socketPath, eventsPath, STUB_VERSION], { stdio: "ignore" });
+  const env = { ...process.env };
+  if (opts.bindListenDelayMs !== undefined) {
+    env.REACHY_STUB_BIND_LISTEN_DELAY_MS = String(opts.bindListenDelayMs);
+  }
+  const proc = spawn("python3", [STUB, socketPath, eventsPath, STUB_VERSION], {
+    stdio: "ignore",
+    env,
+  });
   stubs.push(proc);
   const deadline = Date.now() + 8000;
   while (!existsSync(socketPath)) {
@@ -212,6 +223,17 @@ describe("reachy S3 — the real stub sidecar over a UNIX socket", () => {
       );
       expect(bodyRefusals.length).toBe(VOICE_EXPECTED_BODY_REFUSALS);
       expect(h.memory.writes.length).toBe(VOICE_EXPECTED_MEMORY_WRITES);
+    } finally {
+      h.stop();
+    }
+  }, 30_000);
+
+  it("the socket file appears only once the stub listens: a connect as soon as it exists succeeds", async () => {
+    const h = await startReplay(EVENTS, { bindListenDelayMs: 400 });
+    try {
+      await h.waitFullReplay();
+      expect(h.wired.link().phase).toBe("ready");
+      expect(h.received()).toBe(HANDSHAKE_REPLIES + EVENTS_EXPECTED);
     } finally {
       h.stop();
     }

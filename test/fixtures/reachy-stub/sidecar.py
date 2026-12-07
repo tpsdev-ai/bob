@@ -42,8 +42,25 @@ def main() -> int:
     if os.path.exists(sock_path):
         os.unlink(sock_path)
     server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    server.bind(sock_path)
-    server.listen(1)
+    # Bind under a temporary name in the same directory, then rename it after
+    # listen, so `sock_path` appears only once the stub accepts connections
+    # (the rename is atomic within one filesystem).
+    tmp_path = f"{sock_path}.tmp-{os.getpid()}"
+    if os.path.exists(tmp_path):
+        os.unlink(tmp_path)
+    try:
+        server.bind(tmp_path)
+        delay_ms = int(os.environ.get("REACHY_STUB_BIND_LISTEN_DELAY_MS", "0") or "0")
+        if delay_ms > 0:
+            time.sleep(delay_ms / 1000.0)
+        server.listen(1)
+    except OSError:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+        raise
+    os.rename(tmp_path, sock_path)
     conn, _ = server.accept()
 
     current = {}
