@@ -183,8 +183,8 @@ describe("T1 — the operator loader validates every row before returning", () =
       }) as never;
       const expected = `provider "${identity}" selects pi's "${identity}" provider, which bob does not support. Remedy: choose another provider.`;
       // A direct caller with no selected row, and one whose config still carries
-      // the ollama row: the second refuses only if the check runs before row
-      // selection (which would otherwise report a row mismatch).
+      // the ollama row: the second throws this error only if the check runs
+      // before the row-mismatch check, which would otherwise throw first.
       for (const input of [
         { ...config, provider: identity, providerRecord: undefined },
         { ...config, provider: identity },

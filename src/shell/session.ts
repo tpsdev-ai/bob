@@ -1510,7 +1510,7 @@ export function createBobRuntimeFactory(input: BobFactoryInput): CreateAgentSess
   const deps = input.deps;
   const registry = input.registry ?? DEFAULT_PROVIDER_REGISTRY;
   // config.provider is already a runtime identity, so the same refusal as
-  // resolveRuntimeProviderName applies to it directly, before any row is chosen.
+  // resolveRuntimeProviderName applies to it directly, before the row checks.
   if (unsupportedPiProvider(config.provider)) {
     throw new ProviderRegistryError(
       `provider "${config.provider}" selects pi's "${config.provider}" provider, which bob does not support. Remedy: choose another provider.`,
