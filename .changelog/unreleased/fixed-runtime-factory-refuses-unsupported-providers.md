@@ -1,1 +1,1 @@
-- **The session runtime factory refuses the `azure` and `typesafe` providers, as every other entry point already did (#508).** It raises the same "does not support" error with its remedy before it builds anything. (`test/shell/operator-registry-186.test.ts`)
+- **The session runtime factory refuses the `azure` and `typesafe` providers (#508).** It raises the same `ProviderRegistryError` and remedy as `resolveRuntimeProviderName`, before it selects a row or builds anything. (`test/shell/operator-registry-186.test.ts`)

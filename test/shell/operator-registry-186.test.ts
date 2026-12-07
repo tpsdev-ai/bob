@@ -16,6 +16,7 @@ import {
   PI_UNSUPPORTED_PROVIDERS,
   PROVIDER_RECORDS,
   ProviderRegistry,
+  ProviderRegistryError,
   providerReadsKeyFromEnv,
   reservedProviderNames,
   resolveRuntimeProviderName,
@@ -180,15 +181,23 @@ describe("T1 — the operator loader validates every row before returning", () =
         built += 1;
         throw new Error("must not build");
       }) as never;
-      expect(() =>
-        createBobRuntimeFactory({
-          config: { ...config, provider: identity, providerRecord: undefined },
-          policy,
-          buildSession,
-        }),
-      ).toThrow(
-        `provider "${identity}" selects pi's "${identity}" provider, which bob does not support. Remedy: choose another provider.`,
-      );
+      const expected = `provider "${identity}" selects pi's "${identity}" provider, which bob does not support. Remedy: choose another provider.`;
+      // A direct caller with no selected row, and one whose config still carries
+      // the ollama row: the second refuses only if the check runs before row
+      // selection (which would otherwise report a row mismatch).
+      for (const input of [
+        { ...config, provider: identity, providerRecord: undefined },
+        { ...config, provider: identity },
+      ]) {
+        let thrown: unknown;
+        try {
+          createBobRuntimeFactory({ config: input, policy, buildSession });
+        } catch (err) {
+          thrown = err;
+        }
+        expect(thrown).toBeInstanceOf(ProviderRegistryError);
+        expect((thrown as Error).message).toBe(expected);
+      }
       expect(built).toBe(0);
       // Control: a supported provider still constructs the factory.
       expect(typeof createBobRuntimeFactory({ config, policy, buildSession })).toBe("function");
