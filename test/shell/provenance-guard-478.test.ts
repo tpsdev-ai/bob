@@ -1151,6 +1151,12 @@ async function routes(runtime: ModelRuntime, modelOf: (p: string) => unknown, ki
     "models.streamDeferred": () => models.streamDeferred(native, HANDLE),
     "models.complete": () => models.complete(composed, CONTEXT),
     "models.completeSimple": () => models.completeSimple(composed, CONTEXT),
+    // Last: it replaces the stored provider for `${kind}-a`.
+    "models.providers write": () => {
+      const baseUrl = kind === "local" ? LOOPBACK : HOSTED;
+      models.providers.set(`${kind}-a`, nativeStub(`${kind}-a`, baseUrl) as never);
+      return models.providers.get(`${kind}-a`)?.streamSimple(composed, CONTEXT);
+    },
   } as Record<string, () => unknown>;
 }
 
@@ -1228,7 +1234,7 @@ describe("provider operations follow the session's model policy", () => {
   it("the acquisition routes refuse a hosted request once the tag is promoted, with no provider or getAuth call", async () => {
     const { runtime, modelOf } = await providerRuntime({ tagged: true });
     const table = await routes(runtime, modelOf, "hosted");
-    expect(Object.keys(table).length).toBe(23);
+    expect(Object.keys(table).length).toBe(24);
     const refused: Outcome = { result: "refused", provider: 0, getAuth: 0 };
     expect(await unexpectedOutcomes(table, () => refused)).toEqual([]);
   });
@@ -1673,6 +1679,49 @@ describe("the provider-operation inventory", () => {
         expect(isProviderOperationGuard(stored[name]), `${field}.${name}`).toBe(true);
       }
     }
+    expect(stubCounts.provider).toBe(0);
+  });
+
+  it("after install, a provider set in models.providers is stored with guarded operations and refuses a hosted request once the tag is promoted", async () => {
+    const { runtime, modelOf } = await providerRuntime({ tagged: true });
+    const models = runtime.models as unknown as { providers: Map<string, Provider> };
+    const hosted = modelOf("hosted-a");
+    models.providers.set("hosted-a", nativeStub("hosted-a", HOSTED) as never);
+    const stored = runtime.getProvider("hosted-a") as unknown as Provider;
+    for (const name of [
+      ...PROVIDER_OPERATIONS.provider.request,
+      ...PROVIDER_OPERATIONS.provider.refused,
+    ]) {
+      expect(isProviderOperationGuard(stored[name]), name).toBe(true);
+    }
+    const returned = stored.streamSimple(hosted, CONTEXT) as { result(): Promise<Ending> };
+    expect(String((await returned.result())?.errorMessage)).toContain(PRIVATE_MODEL_UNAVAILABLE);
+    expect(stubCounts).toEqual({ provider: 0, getAuth: 0 });
+  });
+
+  it("on an untagged session, a bound local provider set in models.providers sends exactly once", async () => {
+    const { runtime, modelOf } = await providerRuntime();
+    const models = runtime.models as unknown as { providers: Map<string, Provider> };
+    const local = modelOf("local-a");
+    models.providers.set("local-a", nativeStub("local-a", LOOPBACK) as never);
+    const stored = runtime.getProvider("local-a") as unknown as Provider;
+    expect(isProviderOperationGuard(stored.streamSimple)).toBe(true);
+    expect(await outcomeOf(() => stored.streamSimple(local, CONTEXT))).toEqual({
+      result: "sent",
+      provider: 1,
+      getAuth: 0,
+    });
+  });
+
+  it("after install, models.providers refuses a provider with an unknown callable and stores nothing", async () => {
+    const { runtime } = await providerRuntime();
+    const models = runtime.models as unknown as { providers: Map<string, Provider> };
+    const odd = { ...nativeStub("odd-p", HOSTED), sendRaw: () => answered({}) };
+    expect(() => models.providers.set("odd-p", odd as never)).toThrow(
+      /sendRaw is not in the provider-operation inventory/,
+    );
+    expect(models.providers.has("odd-p")).toBe(false);
+    expect(runtime.getProvider("odd-p")).toBeUndefined();
     expect(stubCounts.provider).toBe(0);
   });
 
