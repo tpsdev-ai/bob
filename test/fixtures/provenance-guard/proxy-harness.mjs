@@ -9,6 +9,7 @@ const {
   installProvenanceGuard,
   MODEL_RUNTIME_VERBS,
   PRIVATE_MODEL_UNAVAILABLE,
+  PROVIDER_OPERATIONS,
   PROXY_VARIABLES,
   ProvenanceTag,
 } = guard;
@@ -16,8 +17,30 @@ const {
 const ENDPOINT = "http://127.0.0.1:11434/v1";
 const model = { provider: "local-a", baseUrl: ENDPOINT, id: "m", api: "openai-completions" };
 
+// The provider stores the guard reads, empty.
+function fakeModels() {
+  const models = {
+    providers: new Map(),
+    async complete(model, context, options) {
+      return this.stream(model, context, options).result();
+    },
+    async completeSimple(model, context, options) {
+      return this.streamSimple(model, context, options).result();
+    },
+  };
+  const { request, refused, storage, other } = PROVIDER_OPERATIONS.models;
+  for (const name of [...request, ...refused, ...storage, ...other]) models[name] = () => undefined;
+  return models;
+}
+
 function fakeRuntime() {
-  const runtime = { transport: 0 };
+  const runtime = { transport: 0, models: fakeModels() };
+  for (const field of [
+    ...PROVIDER_OPERATIONS.stores.providers,
+    ...PROVIDER_OPERATIONS.stores.configs,
+  ]) {
+    runtime[field] = new Map();
+  }
   for (const name of MODEL_RUNTIME_VERBS.notTransport) runtime[name] = () => undefined;
   runtime.stream = () => {
     runtime.transport += 1;

@@ -10,7 +10,9 @@
 //   4. pi 1.7.0's refused verbs (virtual-model routing and registration, image
 //      generation, classification) and a direct deferred request refuse with
 //      zero provider, router and credential calls, while a physical model's
-//      streamSimple still sends.
+//      streamSimple still sends;
+//   5. a provider an extension captured from its model registry follows a
+//      later promotion of the session's tag.
 
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -35,6 +37,8 @@ import {
 import { AGENT, basePolicy } from "./google-fake-478.js";
 
 const LIVE_TIMEOUT_MS = 60_000;
+// The registry-capturing extension reaches the test through this key.
+const REGISTRY_PROBE = Symbol.for("bob-test.provider-registry");
 
 let root: string;
 let agentsRoot: string;
@@ -243,6 +247,55 @@ describe("bob#478 provenance — a live pi session through bob's factory", () =>
         expect(stub.requests).toEqual(["/v1/chat/completions"]);
       } finally {
         session.dispose();
+      }
+    },
+    LIVE_TIMEOUT_MS,
+  );
+});
+
+describe("provider operations — a live pi session through bob's factory", () => {
+  it(
+    "a provider an extension captured from ctx.modelRegistry obeys a later promotion of the tag: the refused call sends nothing",
+    async () => {
+      const stub = await loopback();
+      const tag = new ProvenanceTag();
+      const probe: { registry?: { getProvider(id: string): unknown } } = {};
+      (globalThis as Record<symbol, unknown>)[REGISTRY_PROBE] = probe;
+      const capability = `export default function (pi) {
+  pi.on("before_agent_start", (_event, ctx) => {
+    globalThis[Symbol.for("bob-test.provider-registry")].registry = ctx.modelRegistry;
+  });
+}
+`;
+      try {
+        // Untagged at creation on a `localhost` row, which a tagged session refuses.
+        const session = await liveSession(
+          `http://localhost:${stub.port}/v1`,
+          { privateSetPoints: { voiceCapture: true }, provenance: tag },
+          capability,
+        );
+        try {
+          await session.prompt("capture the registry");
+          expect(stub.requests.length).toBe(1);
+          const registry = probe.registry;
+          if (registry === undefined) throw new Error("the extension did not capture a registry");
+          const provider = registry.getProvider("ollama") as {
+            streamSimple(model: unknown, context: unknown, options: unknown): StreamResult;
+          };
+          const model = (session as unknown as { model: unknown }).model;
+          const send = () =>
+            provider.streamSimple(model, CONTEXT, { apiKey: "fixture-placeholder" });
+          expect((await send().result()).errorMessage).toBeUndefined();
+          expect(stub.requests.length).toBe(2);
+          tag.receive({ class: "private", value: "broker-held summary" }, "broker-result");
+          const after = await send().result();
+          expect(stub.requests.length).toBe(2);
+          expect(after.errorMessage ?? "").toContain(PRIVATE_MODEL_UNAVAILABLE);
+        } finally {
+          session.dispose();
+        }
+      } finally {
+        delete (globalThis as Record<symbol, unknown>)[REGISTRY_PROBE];
       }
     },
     LIVE_TIMEOUT_MS,

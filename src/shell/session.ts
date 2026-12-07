@@ -92,6 +92,7 @@ import {
 import {
   assertPrivateModel,
   installProvenanceGuard,
+  isOperationOrItsGuard,
   type PrivateReason,
   type ProvenanceBinding,
   ProvenanceTag,
@@ -619,7 +620,7 @@ export async function assertKeyedRuntimeUnchanged(
     if (reg.baseUrl !== input.expected.baseUrl) {
       problems.push("the registered baseUrl does not match");
     }
-    if (reg.streamSimple !== input.expected.streamSimple) {
+    if (!isOperationOrItsGuard(reg.streamSimple, input.expected.streamSimple)) {
       problems.push("the registered streamSimple does not match");
     }
     if (reg.api !== input.expected.api) {
@@ -1836,8 +1837,10 @@ export function createBobRuntimeFactory(input: BobFactoryInput): CreateAgentSess
         return refreshed;
       };
     }
-    // bob#478: the provenance guard, over the request verbs (and pi's refused ones), after bob's
-    // own transport wrappers above and before any extension loads below. The
+    // bob#478: the provenance guard, over the request verbs (and pi's refused ones)
+    // and the runtime's provider operations, after bob's own transport wrappers
+    // above and before any extension loads below. The provider guard re-applies
+    // itself when the services refresh below recomposes the providers. The
     // session's set point tags it private here, and a private session whose
     // configured model does not resolve local is refused now, before any
     // provider request.
