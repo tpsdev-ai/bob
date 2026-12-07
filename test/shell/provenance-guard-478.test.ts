@@ -1806,4 +1806,73 @@ describe("the provider-operation inventory", () => {
     runtime.refresh = refresh;
     expect(runtime.refresh).toBe(refresh);
   });
+
+  it("the composing verbs forward every caller argument to the original", () => {
+    const runtime = new FakeRuntime();
+    const calls: Array<{ verb: string; args: unknown[] }> = [];
+    for (const name of MODEL_RUNTIME_VERBS.composing) {
+      (runtime as unknown as Record<string, unknown>)[name] = (...args: unknown[]) => {
+        calls.push({ verb: name, args });
+        return undefined;
+      };
+    }
+    installProvenanceGuard(runtime as never, {
+      tag: new ProvenanceTag(),
+      binding: { rows: [], ratified: [] },
+    });
+    const r = runtime as unknown as Record<string, (...a: unknown[]) => unknown>;
+    r.composeProvider("hosted-a", "extraA", "extraB");
+    r.recomposeProvider("hosted-b", "extraC", "extraD");
+    expect(calls).toEqual([
+      { verb: "composeProvider", args: ["hosted-a", "extraA", "extraB"] },
+      { verb: "recomposeProvider", args: ["hosted-b", "extraC", "extraD"] },
+    ]);
+  });
+
+  it("after install, models.getProvider and models.getProviders are pinned", async () => {
+    const { runtime } = await providerRuntime();
+    const models = runtime.models as unknown as Record<string, unknown>;
+    for (const name of ["getProvider", "getProviders"]) {
+      const descriptor = Object.getOwnPropertyDescriptor(models, name);
+      expect(descriptor?.writable, name).toBe(false);
+      expect(descriptor?.configurable, name).toBe(false);
+      const current = models[name];
+      expect(typeof current, name).toBe("function");
+      expect(() => {
+        models[name] = () => undefined;
+      }, name).toThrow(TypeError);
+      expect(models[name], name).toBe(current);
+      expect(() => Object.defineProperty(models, name, { value: () => undefined }), name).toThrow(
+        TypeError,
+      );
+      expect(models[name], name).toBe(current);
+    }
+  });
+
+  it("the install refuses a models collection with no getProvider", () => {
+    const runtime = new FakeRuntime();
+    (runtime.models as unknown as Record<string, unknown>).getProvider = undefined;
+    expect(() =>
+      installProvenanceGuard(runtime as never, {
+        tag: new ProvenanceTag(),
+        binding: { rows: [], ratified: [] },
+      }),
+    ).toThrow(/models\.getProvider is not a function/);
+  });
+
+  it("after install, removing a runtime credential recomposes through the guarded verbs and stores a guarded provider", async () => {
+    const { runtime } = await providerRuntime();
+    await runtime.removeRuntimeApiKey("hosted-a");
+    const stored = runtime.getProvider("hosted-a") as unknown as Provider;
+    expect(stored).toBeDefined();
+    for (const name of [
+      ...PROVIDER_OPERATIONS.provider.request,
+      ...PROVIDER_OPERATIONS.provider.refused,
+    ]) {
+      if (stored[name] === undefined) continue;
+      expect(isProviderOperationGuard(stored[name]), name).toBe(true);
+    }
+    const recomposed = runtime.recomposeProvider("hosted-a") as unknown as Provider;
+    expect(isProviderOperationGuard(recomposed.streamSimple)).toBe(true);
+  });
 });

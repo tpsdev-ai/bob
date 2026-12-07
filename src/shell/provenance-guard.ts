@@ -663,6 +663,9 @@ export function providerStoreProblems(runtime: object): string[] {
   for (const name of [...inventory.request, ...inventory.refused, ...inventory.storage]) {
     if (typeof collection[name] !== "function") problems.push(`models.${name} is not a function`);
   }
+  for (const name of ["getProvider", "getProviders"] as const) {
+    if (typeof collection[name] !== "function") problems.push(`models.${name} is not a function`);
+  }
   for (const [name, target] of Object.entries(inventory.delegating)) {
     if (!delegatesTo(collection[name], name, target)) {
       problems.push(`models.${name} does not delegate to ${target}`);
@@ -924,6 +927,7 @@ function installProviderGuard(
     });
   };
   const collection = PROVIDER_OPERATIONS.models;
+  for (const name of ["getProvider", "getProviders"] as const) pin(models, name, models[name]);
   {
     const original = (models.setProvider as Operation).bind(models);
     pin(models, "setProvider", (provider: unknown) => original(guardProvider(provider)));
@@ -941,7 +945,7 @@ function installProviderGuard(
   for (const name of Object.keys(collection.delegating)) pin(models, name, models[name]);
   for (const name of MODEL_RUNTIME_VERBS.composing) {
     const original = (runtime[name] as Operation).bind(modelRuntime);
-    pin(modelRuntime, name, (providerId: unknown) => guardProvider(original(providerId)));
+    pin(modelRuntime, name, (...args: unknown[]) => guardProvider(original(...args)));
   }
 }
 
