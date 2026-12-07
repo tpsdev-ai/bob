@@ -910,7 +910,7 @@ const STUB_MODEL = {
 /** Calls that reached a provider's own code, and calls of `models.getAuth`. */
 type StubCounts = { provider: number; getAuth: number };
 let stubCounts: StubCounts = { provider: 0, getAuth: 0 };
-/** The model each provider call received. */
+/** The models `answered` was called with. */
 const received: unknown[] = [];
 
 /** A completed response, counted as one provider call. */
