@@ -65,8 +65,27 @@ function harness() {
   const listeners = new Set<(event: never) => void>();
   // The projected context size pi reports for the next turn.
   let projected: number | null = null;
+  // Whether pi's hook completes a compaction for a checkpoint decision.
+  let compacts = true;
+  // Whether pi's hook throws after a checkpoint decision, before any compaction.
+  let throws = false;
+  let decisionsSeen = 0;
+  // pi's hook, run after the check: a checkpoint decision on this turn stands
+  // for a compaction that succeeds here.
+  const previous = () => {
+    const decided = logs.filter((m) => m.endsWith("compacting between model calls")).length;
+    if (decided > decisionsSeen) {
+      decisionsSeen = decided;
+      if (throws) throw new Error("pi's hook failed");
+      if (compacts) {
+        for (const l of listeners)
+          (l as (e: unknown) => void)({ type: "compaction_end", result: {} });
+      }
+    }
+    return { prepared: true };
+  };
   const session = {
-    agent: {} as MidRunCompactionSession["agent"],
+    agent: { prepareNextTurnWithContext: previous } as MidRunCompactionSession["agent"],
     settingsManager: {
       getCompactionSettings: () => ({
         enabled: true,
@@ -106,6 +125,14 @@ function harness() {
     turn,
     setReserve: (tokens: number) => {
       reserveTokens = tokens;
+    },
+    // Whether pi's hook compacts after a checkpoint decision.
+    setCompacts: (value: boolean) => {
+      compacts = value;
+    },
+    // Whether pi's hook throws after a checkpoint decision.
+    setThrows: (value: boolean) => {
+      throws = value;
     },
     // A SYNTHETIC compaction_end: success (true) or failure (false). pi's own
     // success path always supplies `estimatedTokensAfter`; a success built here
@@ -165,22 +192,25 @@ describe("bob#225 item 2 — repeated checkpoints after a successful compaction 
   });
 
   it("a compaction that does NOT complete keeps checkpoints off (unchanged); a success ends that failed-compaction state while the latch may still suppress checkpoints", async () => {
-    const { steers, stop, compactionEnd } = harness();
-    expect(await stop(60_000)).toBe(true);
-    expect(steers.length).toBe(1);
+    const { steers, stop, compactionEnd, setCompacts } = harness();
+    // pi declines the compaction: the checkpoint note is dropped.
+    setCompacts(false);
+    expect(await stop(60_000)).toBe(false);
+    expect(steers.length).toBe(0);
     // The next turn arrives with no compaction_end: pi declined.
     expect(await stop(61_000)).toBe(false);
     // Even after the context drops and crosses again, a declined compaction stays off.
     expect(await stop(40_000)).toBe(false);
     expect(await stop(60_000)).toBe(false);
-    expect(steers.length).toBe(1);
+    expect(steers.length).toBe(0);
     // A synthetic successful compaction (no estimate) ends the suppressed
     // state; the checkpoint already fired for this threshold still holds.
     compactionEnd(true);
+    setCompacts(true);
     expect(await stop(60_000)).toBe(false); // already checkpointed for this threshold; no estimate
     expect(await stop(40_000)).toBe(false); // a tool turn at or below → re-arm
     expect(await stop(60_000)).toBe(true);
-    expect(steers.length).toBe(2);
+    expect(steers.length).toBe(1);
   });
 
   it("a successful compaction estimated at or below the threshold re-arms the check: the next over-threshold tool turn checkpoints", async () => {
@@ -280,18 +310,62 @@ describe("bob#225 item 2 — repeated checkpoints after a successful compaction 
   }
 });
 
+// A checkpoint note is queued by its own hook's compaction_end, and never
+// outlives that hook (bob#505).
+describe("bob#505 — a checkpoint note belongs to the hook that decided it", () => {
+  it("a later over-threshold turn whose hook does not compact drops its note, and no stale note is steered later", async () => {
+    const { steers, stop, compactionEnd, setCompacts } = harness();
+    expect(await stop(60_000)).toBe(true);
+    expect(steers.length).toBe(1);
+
+    // A successful compaction estimated at or below the threshold re-arms the
+    // check, so the next over-threshold turn decides a checkpoint of its own.
+    compactionEnd(true, 40_000);
+    setCompacts(false);
+    expect(await stop(60_000)).toBe(false);
+    expect(steers.length).toBe(1);
+
+    // A later successful compaction, outside any hook, does not steer the
+    // dropped note.
+    compactionEnd(true, 40_000);
+    expect(steers.length).toBe(1);
+  });
+
+  it("an over-threshold turn whose hook throws drops its note, and a later compaction_end steers nothing", async () => {
+    const { steers, stop, compactionEnd, setThrows } = harness();
+    setThrows(true);
+    await expect(stop(60_000)).rejects.toThrow("pi's hook failed");
+    expect(steers.length).toBe(0);
+
+    // A successful compaction, outside any hook, does not steer the note the
+    // throwing hook decided.
+    compactionEnd(true, 40_000);
+    expect(steers.length).toBe(0);
+  });
+
+  it("a compaction_end with a result outside any hook while no note is pending steers nothing", () => {
+    const { steers, compactionEnd } = harness();
+    compactionEnd(true, 40_000);
+    expect(steers.length).toBe(0);
+  });
+});
+
 // installMidRunCompaction's fail-safe: when the check throws, or the
 // checkpoint steer cannot be queued, pi's previous hook still runs.
 describe("bob#505 — a failed checkpoint check still runs pi's previous hook", () => {
   function failing(failure: "usage" | "steer") {
     const calls: string[] = [];
     const received: unknown[][] = [];
+    const listeners = new Set<(event: never) => void>();
     const result = { prepared: "previous-result" };
     const session = {
       agent: {
         prepareNextTurnWithContext: (...args: unknown[]) => {
           calls.push("previous");
           received.push(args);
+          // pi's hook completes the compaction a checkpoint decision asked for.
+          for (const l of listeners)
+            (l as (e: unknown) => void)({ type: "compaction_end", result: {} });
           return result;
         },
       } as MidRunCompactionSession["agent"],
@@ -313,7 +387,12 @@ describe("bob#505 — a failed checkpoint check still runs pi's previous hook", 
         calls.push("steer");
         throw new Error("steer rejected");
       },
-      subscribe: () => () => {},
+      subscribe: (listener: (event: never) => void) => {
+        listeners.add(listener);
+        return () => {
+          listeners.delete(listener);
+        };
+      },
     } satisfies MidRunCompactionSession;
     installMidRunCompaction(session, { log: () => {} });
     return { session, calls, received, result };
@@ -321,7 +400,7 @@ describe("bob#505 — a failed checkpoint check still runs pi's previous hook", 
 
   it.each([
     ["getContextUsage() throws", "usage", ["getContextUsage", "previous"]],
-    ["steer() rejects over the threshold", "steer", ["getContextUsage", "steer", "previous"]],
+    ["steer() rejects over the threshold", "steer", ["getContextUsage", "previous", "steer"]],
   ] as const)(
     "%s: the previous hook runs once with the original turn and signal, and its result is returned",
     async (_label, failure, order) => {

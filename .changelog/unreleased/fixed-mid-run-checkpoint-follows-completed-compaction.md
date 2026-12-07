@@ -1,0 +1,1 @@
+- **bob's mid-run checkpoint note is queued only after pi completes a compaction.**
