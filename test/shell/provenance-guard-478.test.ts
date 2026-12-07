@@ -1437,19 +1437,16 @@ describe("the provider-operation inventory", () => {
     }
   });
 
-  it("places every models function in exactly one category", () => {
-    const names = [
-      ...PROVIDER_OPERATIONS.models.request,
-      ...Object.keys(PROVIDER_OPERATIONS.models.delegating),
-      ...PROVIDER_OPERATIONS.models.refused,
-      ...PROVIDER_OPERATIONS.models.storage,
-      ...PROVIDER_OPERATIONS.models.lookup,
-      ...PROVIDER_OPERATIONS.models.other,
-    ];
-    const duplicates = names.filter((name, index) => names.indexOf(name) !== index);
-    expect(names.length, `duplicate models categories: ${duplicates.join(", ")}`).toBe(
-      new Set(names).size,
-    );
+  it("places every member of each provider-operation group in exactly one category", () => {
+    for (const [groupName, group] of Object.entries(PROVIDER_OPERATIONS)) {
+      const names = Object.values(group).flatMap((category) =>
+        Array.isArray(category) ? category : Object.keys(category),
+      );
+      const duplicates = names.filter((name, index) => names.indexOf(name) !== index);
+      expect(names.length, `duplicate ${groupName} categories: ${duplicates.join(", ")}`).toBe(
+        new Set(names).size,
+      );
+    }
   });
 
   it("an unknown callable refuses: on a stored provider the install, on a later native registration, setProvider or config the write", async () => {
