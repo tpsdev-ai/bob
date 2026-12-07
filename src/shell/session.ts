@@ -103,6 +103,7 @@ import {
   type ProviderRegistry,
   ProviderRegistryError,
   reservedProviderNames,
+  unsupportedPiProvider,
 } from "./provider-registry.js";
 import type { RunSession, RunSessionConfig } from "./run.js";
 import {
@@ -1508,6 +1509,13 @@ export function createBobRuntimeFactory(input: BobFactoryInput): CreateAgentSess
   const { config } = input;
   const deps = input.deps;
   const registry = input.registry ?? DEFAULT_PROVIDER_REGISTRY;
+  // config.provider is already a runtime identity, so the same refusal as
+  // resolveRuntimeProviderName applies to it directly, before any row is chosen.
+  if (unsupportedPiProvider(config.provider)) {
+    throw new ProviderRegistryError(
+      `provider "${config.provider}" selects pi's "${config.provider}" provider, which bob does not support. Remedy: choose another provider.`,
+    );
+  }
   const runtimeRows = registry
     .records()
     .filter((candidate) => candidate.runtime === config.provider);

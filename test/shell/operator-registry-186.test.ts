@@ -21,7 +21,10 @@ import {
   resolveRuntimeProviderName,
 } from "../../src/shell/provider-registry.js";
 import { mapBobProviderToPi, resolveRunConfig } from "../../src/shell/run.js";
-import { assertNoReservedProviderEntries } from "../../src/shell/session.js";
+import {
+  assertNoReservedProviderEntries,
+  createBobRuntimeFactory,
+} from "../../src/shell/session.js";
 
 // pi providers bob refuses: listed here, not read from the constant, so a
 // provider dropped from the refusal fails its cases instead of removing them.
@@ -154,6 +157,41 @@ describe("T1 — the operator loader validates every row before returning", () =
       expect(() => mapBobProviderToPi(identity)).toThrow(/does not support.*Remedy:/);
       // Control: another undeclared name still passes through unchanged.
       expect(resolveRuntimeProviderName("acme-undeclared")).toBe("acme-undeclared");
+    },
+  );
+
+  it.each(UNSUPPORTED)(
+    "the runtime factory refuses pi's %s provider before building anything",
+    (identity) => {
+      const agentsRoot = join(tmpRoot, "agents");
+      initAgent({
+        name: "agent-f",
+        role: "ea",
+        provider: "ollama",
+        model: "m",
+        agentsRoot,
+        flairKeysDir: keysRoot,
+        skipFlair: true,
+      });
+      const { config } = resolveRunConfig({ name: "agent-f", agentsRoot });
+      const policy = { tools: [], excludeTools: [], resident: false, allowResidentShell: false };
+      let built = 0;
+      const buildSession = (async () => {
+        built += 1;
+        throw new Error("must not build");
+      }) as never;
+      expect(() =>
+        createBobRuntimeFactory({
+          config: { ...config, provider: identity },
+          policy,
+          buildSession,
+        }),
+      ).toThrow(
+        `provider "${identity}" selects pi's "${identity}" provider, which bob does not support. Remedy: choose another provider.`,
+      );
+      expect(built).toBe(0);
+      // Control: a supported provider still constructs the factory.
+      expect(typeof createBobRuntimeFactory({ config, policy, buildSession })).toBe("function");
     },
   );
 

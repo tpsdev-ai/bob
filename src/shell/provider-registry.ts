@@ -265,7 +265,7 @@ export const PI_LOGIN_OWNED = ["openai-codex", "github-copilot", "xai", "kimi-co
  */
 export const PI_UNSUPPORTED_PROVIDERS = ["azure", "typesafe"] as const;
 
-function unsupportedPiProvider(name: string): boolean {
+export function unsupportedPiProvider(name: string): boolean {
   return PI_UNSUPPORTED_PROVIDERS.some((identity) => identity === name);
 }
 
