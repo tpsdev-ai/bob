@@ -29,6 +29,7 @@ import { initAgent } from "../../src/shell/init.js";
 import {
   functionPropertyNames,
   installProvenanceGuard,
+  isOperationOrItsGuard,
   isProvenanceGuardVerb,
   isProviderOperationGuard,
   MODEL_RUNTIME_VERBS,
@@ -1486,6 +1487,24 @@ describe("the provider-operation inventory", () => {
     for (const [id, config] of raw.extensionProviders) {
       expect(isProviderOperationGuard(config.streamSimple), id).toBe(true);
     }
+  });
+
+  it("isOperationOrItsGuard is true for an operation and the guard made for it, and false otherwise", async () => {
+    const { runtime } = await providerRuntime();
+    const expected = configStub(LOOPBACK).streamSimple;
+    const other = configStub(LOOPBACK).streamSimple;
+    runtime.registerProvider("local-e", { ...configStub(LOOPBACK), streamSimple: expected });
+    runtime.registerProvider("local-o", { ...configStub(LOOPBACK), streamSimple: other });
+    const guarded = runtime.getRegisteredProviderConfig("local-e")?.streamSimple;
+    const guardedOther = runtime.getRegisteredProviderConfig("local-o")?.streamSimple;
+    expect(guarded).not.toBe(expected);
+    expect(isProviderOperationGuard(guarded)).toBe(true);
+    expect(isProviderOperationGuard(guardedOther)).toBe(true);
+    expect(isOperationOrItsGuard(() => undefined, undefined)).toBe(false);
+    expect(isOperationOrItsGuard(() => undefined, expected)).toBe(false);
+    expect(isOperationOrItsGuard(guardedOther, expected)).toBe(false);
+    expect(isOperationOrItsGuard(guarded, expected)).toBe(true);
+    expect(isOperationOrItsGuard(expected, expected)).toBe(true);
   });
 
   it("after install, builtins and defaultBuiltins store a provider set in them guarded and refuse one with an unknown callable", async () => {

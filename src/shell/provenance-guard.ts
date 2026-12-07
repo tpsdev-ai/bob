@@ -542,8 +542,9 @@ export const PROVIDER_OPERATIONS = Object.freeze({
 
 type Operation = (...args: unknown[]) => unknown;
 
-/** Every property of an object, own and inherited, with its descriptor
- *  (Object.prototype and a prototype's `constructor` excluded). */
+/** Each effective own or inherited property name of an object, with its
+ *  nearest descriptor (Object.prototype and a prototype's `constructor`
+ *  excluded). */
 function membersOf(value: object): Map<string | symbol, PropertyDescriptor> {
   const found = new Map<string | symbol, PropertyDescriptor>();
   for (
@@ -561,7 +562,8 @@ function membersOf(value: object): Map<string | symbol, PropertyDescriptor> {
 }
 
 /** The inventory problems of one object's members: an unknown member, an
- *  accessor, an operation that is not a function, a value that is one. */
+ *  accessor, a defined operation with a nonfunction value, a data member
+ *  that is a function. */
 function memberProblems(
   value: object,
   operations: readonly string[],
@@ -714,7 +716,9 @@ export function isProviderOperationGuard(fn: unknown): boolean {
 export function isOperationOrItsGuard(candidate: unknown, operation: unknown): boolean {
   return (
     candidate === operation ||
-    (typeof candidate === "function" && guardedOperations.get(candidate) === operation)
+    (typeof candidate === "function" &&
+      guardedOperations.has(candidate) &&
+      guardedOperations.get(candidate) === operation)
   );
 }
 
