@@ -1861,7 +1861,7 @@ describe("the provider-operation inventory", () => {
           }),
         name,
       ).toThrow(new RegExp(`models\\.${name} is not a function`));
-      // Refused before anything was replaced.
+      // The request verbs and models.setProvider are left in place.
       expect(isProvenanceGuardVerb(runtime.streamSimple), name).toBe(false);
       expect(Object.hasOwn(runtime.models, "setProvider"), name).toBe(false);
     }
