@@ -1725,6 +1725,61 @@ describe("the provider-operation inventory", () => {
     expect(stubCounts.provider).toBe(0);
   });
 
+  it("after install, the models.providers set is non-writable and non-configurable, and replacing it throws and leaves it in place", async () => {
+    const { runtime } = await providerRuntime();
+    const providers = (runtime.models as unknown as { providers: Map<string, Provider> }).providers;
+    const descriptor = Object.getOwnPropertyDescriptor(providers, "set");
+    expect(descriptor?.writable).toBe(false);
+    expect(descriptor?.configurable).toBe(false);
+    const guard = providers.set;
+    expect(guard).not.toBe(Map.prototype.set);
+    expect(() => {
+      providers.set = Map.prototype.set;
+    }).toThrow(TypeError);
+    expect(() => Object.defineProperty(providers, "set", { value: Map.prototype.set })).toThrow(
+      TypeError,
+    );
+    expect(providers.set).toBe(guard);
+    const odd = { ...nativeStub("odd-p", HOSTED), sendRaw: () => answered({}) };
+    expect(() => providers.set("odd-p", odd as never)).toThrow(
+      /sendRaw is not in the provider-operation inventory/,
+    );
+    expect(providers.has("odd-p")).toBe(false);
+  });
+
+  it("a provider with an unknown callable only in models.providers refuses the install, and every store keeps its entries", async () => {
+    const { runtime } = await providerRuntime({ install: false });
+    const raw = runtime as unknown as Raw;
+    const models = runtime.models as unknown as { providers: Map<string, Provider> };
+    const odd = { ...nativeStub("odd-p", HOSTED), sendRaw: () => answered({}) };
+    models.providers.set("odd-p", odd as never);
+    const stores = {
+      defaultBuiltins: raw.defaultBuiltins,
+      builtins: raw.builtins,
+      nativeExtensionProviders: raw.nativeExtensionProviders,
+      extensionProviders: raw.extensionProviders,
+      "models.providers": models.providers,
+    } as Record<string, Map<string, unknown>>;
+    const before = Object.fromEntries(
+      Object.entries(stores).map(([name, store]) => [name, [...store]] as const),
+    );
+    expect(() =>
+      installProvenanceGuard(runtime, {
+        tag: new ProvenanceTag(),
+        binding: { rows: [], ratified: [] },
+      }),
+    ).toThrow(/sendRaw is not in the provider-operation inventory/);
+    for (const [name, store] of Object.entries(stores)) {
+      expect(store.size, name).toBe(before[name].length);
+      for (const [key, value] of before[name]) {
+        expect(store.get(key) === value, `${name} ${key}`).toBe(true);
+      }
+      expect(Object.hasOwn(store, "set"), name).toBe(false);
+    }
+    expect(isProvenanceGuardVerb(runtime.streamSimple)).toBe(false);
+    expect(Object.hasOwn(runtime.models, "setProvider")).toBe(false);
+  });
+
   it("pins the provider-returning verbs and the models collection's storage and request verbs; refresh stays writable", async () => {
     const { runtime } = await providerRuntime();
     const target = runtime as unknown as Record<string, unknown>;
