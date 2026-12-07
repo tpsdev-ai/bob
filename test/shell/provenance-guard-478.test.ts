@@ -1676,8 +1676,10 @@ describe("the provider-operation inventory", () => {
         Object.defineProperty(config, "streamSimple", {
           enumerable: true,
           configurable: true,
-          get: () =>
-            (reads += 1) === 1 ? (model: unknown) => answered(model) : "not a function",
+          get: () => {
+            reads += 1;
+            return reads === 1 ? (model: unknown) => answered(model) : "not a function";
+          },
         });
         return config;
       },
@@ -1686,10 +1688,7 @@ describe("the provider-operation inventory", () => {
       "a symbol-keyed unknown member",
       () => ({ ...configStub(HOSTED), [Symbol("sendRaw")]: () => answered({}) }),
     ],
-    [
-      "an undefined unknown member",
-      () => ({ ...configStub(HOSTED), sendRaw: undefined }),
-    ],
+    ["an undefined unknown member", () => ({ ...configStub(HOSTED), sendRaw: undefined })],
   ] as const) {
     it(`a refused config registration over a native registration: ${label} leaves the native provider in place and routing`, async () => {
       const { runtime, modelOf } = await providerRuntime();
