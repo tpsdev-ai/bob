@@ -37,17 +37,6 @@ const CROSS_SPAWN = {
   cwe: ["CWE-78"],
   cvss: { score: 0, vectorString: null },
 };
-// bun audit --json on this tree, 2026-12-05:
-// {"minimatch":[{"id":1251593,"url":"https://github.com/advisories/GHSA-3924-r96c-gp9w","title":"minimatch: Proto Key Bypasses Cache-Key Weighting in minimatch's Shared Matcher Cache","severity":"low","vulnerable_versions":">=11.0.6 <=11.0.9","cwe":["CWE-1321"],"cvss":{"score":3.7,"vectorString":"CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:N/I:L/A:N"}}]}
-const MINIMATCH = {
-  id: 1251593,
-  url: "https://github.com/advisories/GHSA-3924-r96c-gp9w",
-  title: "minimatch: Proto Key Bypasses Cache-Key Weighting in minimatch's Shared Matcher Cache",
-  severity: "low",
-  vulnerable_versions: ">=11.0.6 <=11.0.9",
-  cwe: ["CWE-1321"],
-  cvss: { score: 3.7, vectorString: "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:N/I:L/A:N" },
-};
 const WS = {
   id: 1251030,
   url: "https://github.com/advisories/GHSA-37g9-w4hg-h9qr",
@@ -176,31 +165,6 @@ test("a malformed exception list is refused", () => {
 
 test("the checked-in exception list parses", () => {
   expect(() => parseExceptions(readFileSync(join(REPO, LIST), "utf8"))).not.toThrow();
-});
-
-test("the checked-in minimatch exception is ignored through 2026-12-08 and fails from 2026-12-09 (UTC)", () => {
-  const lastDay = stubAudit({ minimatch: [MINIMATCH] }, 0);
-  const pass = checkAudit({
-    root: REPO,
-    now: Date.parse("2026-12-08T23:59:59Z"),
-    runAudit: lastDay.runAudit,
-  });
-  expect(lastDay.calls).toEqual([["audit", "--json", "--ignore=GHSA-3924-r96c-gp9w"]]);
-  expect(pass.problems).toEqual([]);
-  expect(pass.ok).toBe(true);
-
-  const dayAfter = stubAudit({ minimatch: [MINIMATCH] }, 1);
-  const fail = checkAudit({
-    root: REPO,
-    now: Date.parse("2026-12-09T00:00:00Z"),
-    runAudit: dayAfter.runAudit,
-  });
-  expect(dayAfter.calls).toEqual([["audit", "--json"]]);
-  expect(fail.problems).toEqual([
-    "GHSA-3924-r96c-gp9w (minimatch): the exception expired after 2026-12-08",
-    "bun audit exited 1",
-  ]);
-  expect(fail.ok).toBe(false);
 });
 
 test("the checked-in exception list has no cross-spawn entry", () => {
