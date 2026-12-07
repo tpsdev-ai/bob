@@ -279,3 +279,66 @@ describe("bob#225 item 2 — repeated checkpoints after a successful compaction 
     });
   }
 });
+
+// installMidRunCompaction's fail-safe: when the check throws, or the
+// checkpoint steer cannot be queued, pi's previous hook still runs.
+describe("bob#505 — a failed checkpoint check still runs pi's previous hook", () => {
+  function failing(failure: "usage" | "steer") {
+    const calls: string[] = [];
+    const received: unknown[][] = [];
+    const result = { prepared: "previous-result" };
+    const session = {
+      agent: {
+        prepareNextTurnWithContext: (...args: unknown[]) => {
+          calls.push("previous");
+          received.push(args);
+          return result;
+        },
+      } as MidRunCompactionSession["agent"],
+      settingsManager: {
+        getCompactionSettings: () => ({
+          enabled: true,
+          reserveTokens: RESERVE,
+          keepRecentTokens: 20_000,
+        }),
+      },
+      model: { contextWindow: WINDOW, provider: "provider-a", id: "model-a" },
+      getContextUsage: () => {
+        calls.push("getContextUsage");
+        if (failure === "usage") throw new Error("usage unavailable");
+        // Over the threshold, so the checkpoint is attempted.
+        return { tokens: THRESHOLD + 10_000 };
+      },
+      steer: async (_text: string) => {
+        calls.push("steer");
+        throw new Error("steer rejected");
+      },
+      subscribe: () => () => {},
+    } satisfies MidRunCompactionSession;
+    installMidRunCompaction(session, { log: () => {} });
+    return { session, calls, received, result };
+  }
+
+  it.each([
+    ["getContextUsage() throws", "usage", ["getContextUsage", "previous"]],
+    ["steer() rejects over the threshold", "steer", ["getContextUsage", "steer", "previous"]],
+  ] as const)(
+    "%s: the previous hook runs once with the original turn and signal, and its result is returned",
+    async (_label, failure, order) => {
+      const { session, calls, received, result } = failing(failure);
+      const hook = session.agent.prepareNextTurnWithContext;
+      if (hook === undefined) throw new Error("installMidRunCompaction installed no hook");
+      const turn: NextTurnContext = { message: { stopReason: "toolUse" }, toolResults: [{}] };
+      const signal = new AbortController().signal;
+
+      const returned = await hook(turn, signal);
+
+      expect(calls).toEqual([...order]);
+      expect(received.length).toBe(1);
+      expect(received[0]?.length).toBe(2);
+      expect(received[0]?.[0]).toBe(turn);
+      expect(received[0]?.[1]).toBe(signal);
+      expect(returned).toBe(result);
+    },
+  );
+});
