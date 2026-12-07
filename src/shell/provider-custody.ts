@@ -5,7 +5,7 @@
 //   * the operator variable namespace (`BOB_PROVIDER_<ID>_KEY`), DERIVED from a
 //     row id — an operator keyed row never declares its own variable;
 //   * pi's credential env table, classified for EVERY provider in pi's catalog.
-//     pi 0.84.3 does not export its credential-name list, so bob carries it and
+//     pi 1.7.0 does not export its credential-name list, so bob carries it and
 //     K11 checks catalog coverage and credential names against pi. Its one
 //     remaining role is the session factory's defensive removal of those names
 //     from the agent environment;
@@ -61,7 +61,7 @@ export const PI_CREDENTIAL_TABLE: readonly PiCredentialClass[] = [
     provider: "anthropic",
     variables: ["ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_OAUTH_TOKEN", "ANTHROPIC_API_KEY"],
   },
-  { provider: "azure-openai-responses", variables: ["AZURE_OPENAI_API_KEY"] },
+  { provider: "azure", variables: ["AZURE_OPENAI_API_KEY"] },
   { provider: "baseten", variables: ["BASETEN_API_KEY"] },
   { provider: "cerebras", variables: ["CEREBRAS_API_KEY"] },
   { provider: "cloudflare-ai-gateway", variables: ["CLOUDFLARE_API_KEY"] },
@@ -74,7 +74,7 @@ export const PI_CREDENTIAL_TABLE: readonly PiCredentialClass[] = [
   { provider: "groq", variables: ["GROQ_API_KEY"] },
   { provider: "huggingface", variables: ["HF_TOKEN"] },
   { provider: "kimi-coding", variables: ["KIMI_API_KEY"] },
-  { provider: "meta", variables: [] },
+  { provider: "meta", variables: ["META_API_KEY"] },
   { provider: "minimax", variables: ["MINIMAX_API_KEY"] },
   { provider: "minimax-cn", variables: ["MINIMAX_CN_API_KEY"] },
   { provider: "mistral", variables: ["MISTRAL_API_KEY"] },
@@ -86,11 +86,25 @@ export const PI_CREDENTIAL_TABLE: readonly PiCredentialClass[] = [
   { provider: "opencode", variables: ["OPENCODE_API_KEY"] },
   { provider: "opencode-go", variables: ["OPENCODE_API_KEY"] },
   { provider: "openrouter", variables: ["OPENROUTER_API_KEY"] },
-  { provider: "qwen-token-plan", variables: ["QWEN_TOKEN_PLAN_API_KEY"] },
-  { provider: "qwen-token-plan-cn", variables: ["QWEN_TOKEN_PLAN_CN_API_KEY"] },
-  { provider: "qwen-token-plan-individual", variables: ["QWEN_TOKEN_PLAN_API_KEY"] },
+  {
+    provider: "qwen-token-plan",
+    variables: ["QWEN_TOKEN_PLAN_TEAM_API_KEY", "QWEN_TOKEN_PLAN_API_KEY"],
+  },
+  {
+    provider: "qwen-token-plan-cn",
+    variables: ["QWEN_TOKEN_PLAN_TEAM_CN_API_KEY", "QWEN_TOKEN_PLAN_CN_API_KEY"],
+  },
+  {
+    provider: "qwen-token-plan-individual",
+    variables: ["QWEN_TOKEN_PLAN_INDIVIDUAL_API_KEY", "QWEN_TOKEN_PLAN_API_KEY"],
+  },
+  {
+    provider: "qwen-token-plan-individual-cn",
+    variables: ["QWEN_TOKEN_PLAN_INDIVIDUAL_CN_API_KEY", "QWEN_TOKEN_PLAN_CN_API_KEY"],
+  },
   { provider: "radius", variables: ["RADIUS_API_KEY"] },
   { provider: "together", variables: ["TOGETHER_API_KEY"] },
+  { provider: "typesafe", variables: ["TYPESAFE_API_KEY"] },
   { provider: "vercel-ai-gateway", variables: ["AI_GATEWAY_API_KEY"] },
   { provider: "xai", variables: ["XAI_API_KEY"] },
   { provider: "xiaomi", variables: ["XIAOMI_API_KEY"] },

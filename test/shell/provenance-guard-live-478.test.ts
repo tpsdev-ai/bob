@@ -6,7 +6,11 @@
 //      not reach before_provider_request) is refused once the session is
 //      private, and the stub never sees it;
 //   2. an envelope makes an untagged session private before its next request;
-//   3. a mid-turn setModel to a hosted URL refuses with zero transport calls.
+//   3. a mid-turn setModel to a hosted URL refuses with zero transport calls;
+//   4. pi 1.7.0's refused verbs (virtual-model routing and registration, image
+//      generation, classification) and a direct deferred request refuse with
+//      zero provider, router and credential calls, while a physical model's
+//      streamSimple still sends.
 
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -14,10 +18,14 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { SessionManager } from "@earendil-works/pi-coding-agent";
+import { ModelRuntime, SessionManager } from "@earendil-works/pi-coding-agent";
 import { writeGooglePolicy } from "../../src/shell/google-broker/policy.js";
 import { initAgent } from "../../src/shell/init.js";
-import { PRIVATE_MODEL_UNAVAILABLE, ProvenanceTag } from "../../src/shell/provenance-guard.js";
+import {
+  MODEL_RUNTIME_VERBS,
+  PRIVATE_MODEL_UNAVAILABLE,
+  ProvenanceTag,
+} from "../../src/shell/provenance-guard.js";
 import { resolveRunConfig } from "../../src/shell/run.js";
 import {
   type BobFactoryInput,
@@ -261,6 +269,312 @@ describe("bob#478 composition — a live Google-granted session through bob's fa
       try {
         expect(session.getActiveToolNames()).toContain("write_soul");
         await session.bindExtensions({});
+        expect(stub.requests).toEqual([]);
+      } finally {
+        session.dispose();
+      }
+    },
+    LIVE_TIMEOUT_MS,
+  );
+});
+
+// ── pi 1.7.0's refused verbs on a live runtime ──────────────────────────────
+
+type Counts = { credential: number; provider: number; router: number };
+type Verbs = Record<string, (...args: unknown[]) => unknown>;
+type StreamResult = { result(): Promise<{ stopReason?: string; errorMessage?: string }> };
+
+/** Call `name` on `target` as a method; a missing verb fails the test. */
+function call(target: Verbs, name: string, ...args: unknown[]): unknown {
+  const fn = target[name];
+  if (typeof fn !== "function") throw new Error(`${name} is missing`);
+  return fn.apply(target, args);
+}
+
+const STUB_MODEL = {
+  id: "m-a",
+  name: "Stub",
+  api: "bob-stub-api",
+  reasoning: false,
+  input: ["text"],
+  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+  contextWindow: 262_144,
+  maxTokens: 4096,
+};
+const CONTEXT = { messages: [{ role: "user", content: "hi", timestamp: 1 }] };
+// The extension below reaches the test through this key.
+const EXTENSION_PROBE = Symbol.for("bob-test.refused-verbs-extension");
+
+/**
+ * The agent's real ModelRuntime, built as bob's factory builds it, with counters
+ * installed BEFORE the factory wraps or pins anything: pi's credential entry
+ * points (prepareRequest, getAuth), a second provider whose transport counts,
+ * and a virtual model whose router counts.
+ */
+async function countedRuntime(piAgentDir: string) {
+  const runtime = await ModelRuntime.create({
+    authPath: join(piAgentDir, "auth.json"),
+    modelsPath: join(piAgentDir, "models.json"),
+  });
+  const counts: Counts = { credential: 0, provider: 0, router: 0 };
+  const verbs = runtime as unknown as Verbs;
+  for (const name of ["prepareRequest", "getAuth"]) {
+    const original = (verbs[name] as (...a: unknown[]) => unknown).bind(runtime);
+    verbs[name] = (...args: unknown[]) => {
+      counts.credential += 1;
+      return original(...args);
+    };
+  }
+  runtime.registerProvider("stub-a", {
+    name: "Stub",
+    apiKey: "fixture-placeholder",
+    api: "bob-stub-api",
+    baseUrl: "https://hosted.example/v1",
+    streamSimple: (() => {
+      counts.provider += 1;
+      throw new Error("stub transport");
+    }) as never,
+    models: [STUB_MODEL],
+  });
+  runtime.registerVirtualModel({
+    provider: "virtual-a",
+    id: "v",
+    name: "Virtual",
+    route: async () => {
+      counts.router += 1;
+      return { model: { provider: "stub-a", id: "m-a" }, thinkingLevel: "off" };
+    },
+  } as never);
+  return { runtime, counts };
+}
+
+async function liveRuntime(baseUrl: string, extra: Partial<BobFactoryInput>, capability?: string) {
+  initAgent({
+    name: AGENT,
+    role: "ea",
+    provider: "ollama",
+    model: "m",
+    contextWindow: 262_144,
+    baseUrl,
+    agentsRoot,
+    flairKeysDir: join(root, ".flair", "keys"),
+    skipFlair: true,
+  });
+  const { config } = resolveRunConfig({ name: AGENT, agentsRoot });
+  const { runtime, counts } = await countedRuntime(config.piAgentDir);
+  const extensionSources: string[] = [];
+  if (capability !== undefined) {
+    const path = join(root, "cap-virtual-model.js");
+    writeFileSync(path, capability);
+    extensionSources.push(path);
+  }
+  const factory = createBobRuntimeFactory({
+    config: { ...config, extensionSources, capabilityBySource: {} },
+    policy: { tools: [], excludeTools: [], resident: false, allowResidentShell: false },
+    deps: { log: () => {}, exit: () => {} },
+    modelRuntime: runtime,
+    ...extra,
+  });
+  const cwd = join(agentsRoot, AGENT, "work");
+  const result = await factory({
+    cwd,
+    agentDir: config.piAgentDir,
+    sessionManager: SessionManager.inMemory(cwd) as never,
+  });
+  const session = result.session as unknown as Live;
+  const keyless = runtime.getModel("ollama", "m");
+  if (keyless === undefined) throw new Error("no keyless model");
+  return { runtime, verbs: runtime as unknown as Verbs, counts, session, keyless };
+}
+
+describe("bob#505 — pi 1.7.0's refused verbs on a live guarded runtime", () => {
+  it(
+    "resolveModel, generateImages, classify and the virtual-model verbs refuse with zero provider, router and credential calls; a physical model's streamSimple still sends",
+    async () => {
+      const stub = await loopback();
+      const { runtime, verbs, counts, session, keyless } = await liveRuntime(
+        `http://127.0.0.1:${stub.port}/v1`,
+        // A guarded, untagged session: the refusals do not depend on the tag.
+        { privateSetPoints: { voiceCapture: true } },
+      );
+      try {
+        const virtual = runtime.getModel("virtual-a", "v");
+        if (virtual === undefined) throw new Error("the virtual model was not registered");
+        const stubModel = runtime.getModel("stub-a", "m-a");
+        if (stubModel === undefined) throw new Error("no stub model");
+        const baseline = { ...counts };
+
+        // Routing: no router callback, directly or through a virtual model's stream.
+        await expect(
+          (async () =>
+            call(verbs, "resolveModel", virtual, CONTEXT.messages, {
+              reason: "direct",
+              thinkingLevel: "off",
+            }))(),
+        ).rejects.toThrow(/resolveModel is refused/);
+        const routed = await (
+          call(verbs, "streamSimple", virtual, CONTEXT, {}) as StreamResult
+        ).result();
+        expect(routed.stopReason).toBe("error");
+        expect(routed.errorMessage).toMatch(/resolveModel is refused/);
+        // Image generation and classification, on models pi would accept.
+        expect(() =>
+          call(verbs, "generateImages", { ...stubModel, type: "image" }, { prompt: "a cat" }, {}),
+        ).toThrow(/generateImages is refused/);
+        expect(() =>
+          call(verbs, "classify", { ...stubModel, type: "classifier" }, { input: "text" }, {}),
+        ).toThrow(/classify is refused/);
+        // A direct deferred request on the keyless row.
+        const deferred = await (
+          call(verbs, "streamDeferred", keyless, "handle", {}) as StreamResult
+        ).result();
+        expect(deferred.errorMessage).toMatch(/does not support deferred requests/);
+        // Registration throws from the pinned runtime method.
+        expect(() =>
+          call(verbs, "registerVirtualModel", {
+            provider: "virtual-b",
+            id: "w",
+            name: "W",
+            route: async () => {
+              counts.router += 1;
+              return { model: { provider: "stub-a", id: "m-a" }, thinkingLevel: "off" };
+            },
+          }),
+        ).toThrow(/registerVirtualModel is refused/);
+        expect(() => call(verbs, "unregisterVirtualModel", "virtual-a", "v")).toThrow(
+          /unregisterVirtualModel is refused/,
+        );
+        expect(runtime.getModel("virtual-b", "w")).toBeUndefined();
+        expect(runtime.getModel("virtual-a", "v")).toBeDefined();
+
+        expect(counts).toEqual(baseline);
+        expect(counts.router).toBe(0);
+        expect(counts.provider).toBe(0);
+        expect(stub.requests).toEqual([]);
+
+        // Positive controls: a physical model's streamSimple reaches pi's
+        // credential entry points and its provider (so the counters can fire),
+        // and the keyless row's streamSimple is answered.
+        const physical = await (
+          call(verbs, "streamSimple", stubModel, CONTEXT, {}) as StreamResult
+        ).result();
+        expect(physical.errorMessage).toContain("stub transport");
+        expect(counts.provider).toBe(1);
+        expect(counts.credential).toBeGreaterThan(baseline.credential);
+        const answered = await (
+          call(verbs, "streamSimple", keyless, CONTEXT, {}) as StreamResult
+        ).result();
+        expect(answered.errorMessage).toBeUndefined();
+        expect(stub.requests).toEqual(["/v1/chat/completions"]);
+      } finally {
+        session.dispose();
+      }
+    },
+    LIVE_TIMEOUT_MS,
+  );
+
+  it(
+    "the refused, wrapped, delegating and pinned verbs of the live runtime are non-writable and non-configurable",
+    async () => {
+      const stub = await loopback();
+      const { runtime, session } = await liveRuntime(`http://127.0.0.1:${stub.port}/v1`, {
+        privateSetPoints: { voiceCapture: true },
+      });
+      try {
+        for (const name of [
+          ...MODEL_RUNTIME_VERBS.wrapped,
+          ...Object.keys(MODEL_RUNTIME_VERBS.delegating),
+          ...MODEL_RUNTIME_VERBS.refused,
+          ...MODEL_RUNTIME_VERBS.pinned,
+        ]) {
+          const descriptor = Object.getOwnPropertyDescriptor(runtime, name);
+          expect([descriptor?.writable, descriptor?.configurable], name).toEqual([false, false]);
+        }
+      } finally {
+        session.dispose();
+      }
+    },
+    LIVE_TIMEOUT_MS,
+  );
+
+  it(
+    "an extension's virtual model is not registered, at load or later: pi's extension-facing functions only reach the refused runtime method",
+    async () => {
+      const stub = await loopback();
+      const probe: { pi?: Verbs; router: number } = { router: 0 };
+      (globalThis as Record<symbol, unknown>)[EXTENSION_PROBE] = probe;
+      const capability = `export default function (pi) {
+  const probe = globalThis[Symbol.for("bob-test.refused-verbs-extension")];
+  probe.pi = pi;
+  pi.registerVirtualModel({
+    provider: "virtual-b",
+    id: "w",
+    name: "W",
+    async route() {
+      probe.router += 1;
+      return { model: { provider: "stub-a", id: "m-a" }, thinkingLevel: "off" };
+    },
+  });
+}
+`;
+      try {
+        const { runtime, counts, session } = await liveRuntime(
+          `http://127.0.0.1:${stub.port}/v1`,
+          { privateSetPoints: { voiceCapture: true } },
+          capability,
+        );
+        try {
+          // The registration queued at load reached the refused method when the
+          // runner bound, and nothing was registered.
+          expect(runtime.getModel("virtual-b", "w")).toBeUndefined();
+          const pi = probe.pi;
+          if (pi === undefined) throw new Error("the extension did not load");
+          expect(() =>
+            call(pi, "registerVirtualModel", {
+              provider: "virtual-c",
+              id: "x",
+              name: "X",
+              route: async () => {
+                probe.router += 1;
+                return { model: { provider: "stub-a", id: "m-a" }, thinkingLevel: "off" };
+              },
+            }),
+          ).toThrow(/registerVirtualModel is refused/);
+          expect(() => call(pi, "unregisterVirtualModel", "virtual-a", "v")).toThrow(
+            /unregisterVirtualModel is refused/,
+          );
+          expect(runtime.getModel("virtual-c", "x")).toBeUndefined();
+          expect(runtime.getModel("virtual-a", "v")).toBeDefined();
+          expect(probe.router + counts.router).toBe(0);
+          expect(stub.requests).toEqual([]);
+        } finally {
+          session.dispose();
+        }
+      } finally {
+        delete (globalThis as Record<symbol, unknown>)[EXTENSION_PROBE];
+      }
+    },
+    LIVE_TIMEOUT_MS,
+  );
+
+  it(
+    "an unguarded session's keyless row refuses a direct deferred request before any credential or provider call",
+    async () => {
+      const stub = await loopback();
+      const { verbs, counts, session, keyless } = await liveRuntime(
+        `http://127.0.0.1:${stub.port}/v1`,
+        {},
+      );
+      try {
+        const baseline = { ...counts };
+        const deferred = await (
+          call(verbs, "streamDeferred", keyless, "handle", {}) as StreamResult
+        ).result();
+        expect(deferred.stopReason).toBe("error");
+        expect(deferred.errorMessage).toMatch(
+          /provider\.base_url does not support deferred requests/,
+        );
+        expect(counts).toEqual(baseline);
         expect(stub.requests).toEqual([]);
       } finally {
         session.dispose();

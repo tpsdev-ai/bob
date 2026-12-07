@@ -60,13 +60,16 @@ test(
       cases: Record<string, { outcomes: string[]; transport: number }>;
     };
     expect(report.runtime).toMatch(/^node v/);
-    expect(report.control).toEqual({ outcomes: ["sent", "sent", "sent", "sent"], transport: 4 });
+    expect(report.control).toEqual({
+      outcomes: ["sent", "sent", "sent", "sent", "sent"],
+      transport: 5,
+    });
     expect(Object.keys(report.cases).sort()).toEqual(
       ["ALL_PROXY", "HTTPS_PROXY", "HTTP_PROXY", "all_proxy", "http_proxy", "https_proxy"].sort(),
     );
     for (const [name, result] of Object.entries(report.cases)) {
       expect(result, name).toEqual({
-        outcomes: ["refused", "refused", "refused", "refused"],
+        outcomes: ["refused", "refused", "refused", "refused", "refused"],
         transport: 0,
       });
     }

@@ -1,8 +1,8 @@
 // bob#225 (item 2) — repeated checkpoints after a compaction.
 //
-// The mid-run compaction check (installMidRunCompaction, bob#214) ends the
-// low-level loop and queues a checkpoint when a turn that ended in tool calls
-// reports usage over pi's compaction threshold. If a compaction SUCCEEDS but
+// The mid-run compaction check (installMidRunCompaction, bob#214) queues a
+// checkpoint when, after a turn that ended in tool calls, pi's projected context
+// size is over pi's compaction threshold. If a compaction SUCCEEDS but
 // the context is still over the threshold, the next such tool turn is over it
 // again; without a bound, each of those turns would queue another checkpoint
 // (and pi would compact again after each one).
@@ -10,33 +10,39 @@
 // The rule tested here: after a checkpoint, the check does not checkpoint again
 // for the same threshold until it re-arms, and only a VALID reading (a finite
 // token count above zero) at or below the threshold re-arms it: a tool turn's
-// usage, or a successful compaction's `estimatedTokensAfter`. A tool turn with
-// invalid usage (all-zero, non-finite, negative) neither re-arms nor
-// checkpoints. A successful compaction with no valid estimate, or an estimate
-// above the threshold, keeps the check suppressed. These tests drive the hook
-// directly with a fake session and SYNTHETIC compaction_end events; they do not
-// run pi's compaction.
+// projected size, or a successful compaction's `estimatedTokensAfter`. A tool
+// turn whose projected size is invalid (here pi's `calculateContextTokens` of an
+// all-zero, non-finite or negative usage) neither re-arms nor checkpoints. A
+// successful compaction with no valid estimate, or an estimate above the
+// threshold, keeps the check suppressed. These tests drive the hook directly
+// with a fake session and SYNTHETIC compaction_end events; they do not run pi's
+// compaction.
 
 import { describe, expect, it } from "bun:test";
+import { calculateContextTokens } from "@earendil-works/pi-coding-agent";
 import {
   installMidRunCompaction,
   type MidRunCompactionSession,
-  type StopAfterTurnContext,
+  type NextTurnContext,
 } from "../../src/shell/model-budget.js";
 
 const WINDOW = 100_000;
 const RESERVE = 50_000; // threshold = window - reserve = 50_000
 const THRESHOLD = WINDOW - RESERVE;
 
-function usage(tokens: number): NonNullable<StopAfterTurnContext["message"]["usage"]> {
+type Usage = {
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheWrite: number;
+  totalTokens: number;
+};
+
+function usage(tokens: number): Usage {
   return { input: tokens, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: tokens };
 }
 
-type Usage = NonNullable<StopAfterTurnContext["message"]["usage"]>;
-
-function toolTurn(u: Usage): StopAfterTurnContext {
-  return { message: { stopReason: "toolUse", usage: u }, toolResults: [{}] };
-}
+const TOOL_TURN: NextTurnContext = { message: { stopReason: "toolUse" }, toolResults: [{}] };
 
 // Usage pi's compaction code treats as carrying no valid data (all-zero), and
 // usage whose context size is not a finite count above zero.
@@ -57,6 +63,8 @@ function harness() {
   let reserveTokens = RESERVE;
   const logs: string[] = [];
   const listeners = new Set<(event: never) => void>();
+  // The projected context size pi reports for the next turn.
+  let projected: number | null = null;
   const session = {
     agent: {} as MidRunCompactionSession["agent"],
     settingsManager: {
@@ -66,7 +74,8 @@ function harness() {
         keepRecentTokens: 20_000,
       }),
     },
-    model: { contextWindow: WINDOW },
+    model: { contextWindow: WINDOW, provider: "provider-a", id: "model-a" },
+    getContextUsage: () => ({ tokens: projected }),
     steer: async (text: string) => {
       steers.push(text);
     },
@@ -79,17 +88,21 @@ function harness() {
   } satisfies MidRunCompactionSession;
   installMidRunCompaction(session, { log: (m) => logs.push(m) });
   const turn = async (u: Usage) => {
-    const hook = session.agent.shouldStopAfterTurn;
+    const hook = session.agent.prepareNextTurnWithContext;
     if (hook === undefined) throw new Error("installMidRunCompaction installed no hook");
-    return await hook(toolTurn(u), undefined);
+    projected = calculateContextTokens(u);
+    const before = steers.length;
+    await hook(TOOL_TURN, undefined);
+    // true: the hook queued a checkpoint.
+    return steers.length > before;
   };
   return {
     session,
     steers,
     logs,
-    // A turn that ended in tool calls, whose last response carried `tokens`.
+    // A turn that ended in tool calls, with a projected size of `tokens`.
     stop: async (tokens: number) => await turn(usage(tokens)),
-    // A turn that ended in tool calls, whose last response carried usage `u`.
+    // A turn that ended in tool calls, with the projected size of usage `u`.
     turn,
     setReserve: (tokens: number) => {
       reserveTokens = tokens;
@@ -265,4 +278,67 @@ describe("bob#225 item 2 — repeated checkpoints after a successful compaction 
       expect(steers.length).toBe(1);
     });
   }
+});
+
+// installMidRunCompaction's fail-safe: when the check throws, or the
+// checkpoint steer cannot be queued, pi's previous hook still runs.
+describe("bob#505 — a failed checkpoint check still runs pi's previous hook", () => {
+  function failing(failure: "usage" | "steer") {
+    const calls: string[] = [];
+    const received: unknown[][] = [];
+    const result = { prepared: "previous-result" };
+    const session = {
+      agent: {
+        prepareNextTurnWithContext: (...args: unknown[]) => {
+          calls.push("previous");
+          received.push(args);
+          return result;
+        },
+      } as MidRunCompactionSession["agent"],
+      settingsManager: {
+        getCompactionSettings: () => ({
+          enabled: true,
+          reserveTokens: RESERVE,
+          keepRecentTokens: 20_000,
+        }),
+      },
+      model: { contextWindow: WINDOW, provider: "provider-a", id: "model-a" },
+      getContextUsage: () => {
+        calls.push("getContextUsage");
+        if (failure === "usage") throw new Error("usage unavailable");
+        // Over the threshold, so the checkpoint is attempted.
+        return { tokens: THRESHOLD + 10_000 };
+      },
+      steer: async (_text: string) => {
+        calls.push("steer");
+        throw new Error("steer rejected");
+      },
+      subscribe: () => () => {},
+    } satisfies MidRunCompactionSession;
+    installMidRunCompaction(session, { log: () => {} });
+    return { session, calls, received, result };
+  }
+
+  it.each([
+    ["getContextUsage() throws", "usage", ["getContextUsage", "previous"]],
+    ["steer() rejects over the threshold", "steer", ["getContextUsage", "steer", "previous"]],
+  ] as const)(
+    "%s: the previous hook runs once with the original turn and signal, and its result is returned",
+    async (_label, failure, order) => {
+      const { session, calls, received, result } = failing(failure);
+      const hook = session.agent.prepareNextTurnWithContext;
+      if (hook === undefined) throw new Error("installMidRunCompaction installed no hook");
+      const turn: NextTurnContext = { message: { stopReason: "toolUse" }, toolResults: [{}] };
+      const signal = new AbortController().signal;
+
+      const returned = await hook(turn, signal);
+
+      expect(calls).toEqual([...order]);
+      expect(received.length).toBe(1);
+      expect(received[0]?.length).toBe(2);
+      expect(received[0]?.[0]).toBe(turn);
+      expect(received[0]?.[1]).toBe(signal);
+      expect(returned).toBe(result);
+    },
+  );
 });

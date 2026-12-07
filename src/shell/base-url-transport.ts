@@ -2,6 +2,7 @@ import {
   type AssistantMessage,
   createAssistantMessageEventStream,
   lazyStream,
+  normalizeContext,
 } from "@earendil-works/pi-ai";
 import {
   stream as openaiStream,
@@ -78,6 +79,9 @@ export function installBaseUrlTransport(
     if (model.baseUrl !== baseUrl || model.api !== "openai-completions") {
       throw new Error("bob: run bob models <agent> to apply provider.base_url");
     }
+    // pi's API implementations take a TranscriptContext; pi's own runtime
+    // verbs build it from the caller's Context with normalizeContext.
+    const transcript = normalizeContext(context);
     const controller = new AbortController();
     const supplied = (options ?? {}) as Record<string, unknown>;
     const callerSignal = supplied.signal as AbortSignal | undefined;
@@ -148,7 +152,7 @@ export function installBaseUrlTransport(
         ? undefined
         : clampMaxTokensToContext(
             model,
-            context,
+            transcript,
             boundedOutputCap(budget.maxOutputTokens, model.maxTokens, supplied.maxTokens),
           );
     const callerPayload = supplied.onPayload as PayloadHook | undefined;
@@ -166,7 +170,7 @@ export function installBaseUrlTransport(
               maxTokensField: "max_tokens",
             },
           };
-    const source = delegate(delegateModel as never, context, {
+    const source = delegate(delegateModel as never, transcript, {
       ...supplied,
       ...(request !== undefined
         ? { timeoutMs: 2_147_483_647, maxRetries: request.maxRetries, signal: controller.signal }
@@ -216,6 +220,13 @@ export function installBaseUrlTransport(
           send(openaiStream as typeof openaiStreamSimple, model, context, options),
         )
       : originalStream(model, context, options);
+  const originalStreamDeferred = runtime.streamDeferred.bind(runtime);
+  runtime.streamDeferred = (model, handle, options) =>
+    model.provider === provider || model.baseUrl === baseUrl
+      ? lazyStream(model, async () => {
+          throw new Error("bob: provider.base_url does not support deferred requests");
+        })
+      : originalStreamDeferred(model, handle, options);
   const originalFetchDeferred = runtime.fetchDeferred.bind(runtime);
   runtime.fetchDeferred = async (model, handle, options) => {
     if (model.provider === provider || model.baseUrl === baseUrl) {

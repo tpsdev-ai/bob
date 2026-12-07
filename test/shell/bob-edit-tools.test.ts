@@ -168,8 +168,8 @@ describe("createTolerantEditToolDefinition", () => {
       path: "f.ts",
       edits: [{ oldText: "x y \r", newText: "X Y\n" }],
     });
-    // Pi reads CR as LF and writes the edited CR-only file with LF endings.
-    expect(readFileSync(file, "utf8")).toBe("first\nX Y\nlast\n");
+    // pi 1.7.0 keeps a CR-only file's line endings when it writes the edit.
+    expect(readFileSync(file, "utf8")).toBe("first\rX Y\rlast\r");
     expect(resultText(result)).toContain("Matched 1 edit(s) after normalising");
   });
 

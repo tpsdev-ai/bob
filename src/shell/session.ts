@@ -896,11 +896,23 @@ export function installKeyedComposedApiGuard(modelRuntime: ModelRuntime, row: Ke
 
 export function installKeyedDeferredRefusal(modelRuntime: ModelRuntime, row: KeyedRow): void {
   const runtime = modelRuntime as unknown as {
+    streamDeferred?: (...args: unknown[]) => unknown;
     fetchDeferred?: (...args: unknown[]) => Promise<unknown>;
     cancelDeferred?: (...args: unknown[]) => Promise<unknown>;
   };
   const owns = (model: unknown): boolean =>
     (model as { provider?: string } | undefined)?.provider === row.runtime;
+  if (typeof runtime.streamDeferred === "function") {
+    const original = runtime.streamDeferred.bind(modelRuntime);
+    runtime.streamDeferred = (model: unknown, handle?: unknown, options?: unknown) => {
+      if (owns(model)) {
+        return lazyStream(model as never, async () => {
+          throw new Error(`bob: ${row.id} does not support deferred requests`);
+        });
+      }
+      return original(model, handle, options);
+    };
+  }
   if (typeof runtime.fetchDeferred === "function") {
     const original = runtime.fetchDeferred.bind(modelRuntime);
     runtime.fetchDeferred = (model: unknown, handle?: unknown, options?: unknown) => {
@@ -1816,7 +1828,7 @@ export function createBobRuntimeFactory(input: BobFactoryInput): CreateAgentSess
         return refreshed;
       };
     }
-    // bob#478: the provenance guard, over the four request verbs, after bob's
+    // bob#478: the provenance guard, over the request verbs (and pi's refused ones), after bob's
     // own transport wrappers above and before any extension loads below. The
     // session's set point tags it private here, and a private session whose
     // configured model does not resolve local is refused now, before any

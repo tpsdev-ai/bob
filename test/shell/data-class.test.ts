@@ -563,13 +563,11 @@ describe("the system prompt a web session sends", () => {
     ]);
   });
 
-  it("is bob's reviewed prompt, the appended entries and pi's working-directory line naming /", () => {
+  it("is bob's reviewed prompt, the appended entries and pi's working-directory section naming /", () => {
     expect(WEB_SESSION_CWD).toBe("/");
-    expect(webSessionSystemPrompt()).toBe(
-      `${WEB_SESSION_SYSTEM_PROMPT}\nCurrent working directory: /\n`,
-    );
+    expect(webSessionSystemPrompt()).toBe(`${WEB_SESSION_SYSTEM_PROMPT}\n\n<cwd>\n/\n</cwd>`);
     expect(webSessionSystemPrompt(["TASK: a", "B"])).toBe(
-      `${WEB_SESSION_SYSTEM_PROMPT}\n\nTASK: a\n\nB\nCurrent working directory: /\n`,
+      `${WEB_SESSION_SYSTEM_PROMPT}\n\n<addendum>\nTASK: a\n\nB\n</addendum>\n\n<cwd>\n/\n</cwd>`,
     );
   });
 
@@ -589,8 +587,9 @@ describe("the system prompt a web session sends", () => {
   });
 
   it("refuses an assembled prompt that is not the reviewed one, naming where, without quoting it", () => {
-    const leaked = `${WEB_SESSION_SYSTEM_PROMPT}\nCurrent working directory: /home/someone/agents/x/work\n`;
-    // The reviewed prompt's lines, then pi's working-directory line (the one that differs).
+    const leaked = `${WEB_SESSION_SYSTEM_PROMPT}\n\n<cwd>\n/home/someone/agents/x/work\n</cwd>`;
+    // The reviewed prompt's lines, a blank line, `<cwd>`, then the directory
+    // (the line that differs) and `</cwd>`.
     const promptLines = WEB_SESSION_SYSTEM_PROMPT.split("\n").length;
     const v = sessionCompositionView({
       ...web,
@@ -599,7 +598,7 @@ describe("the system prompt a web session sends", () => {
     });
     const problems = webCompositionProblems(v);
     expect(problems).toEqual([
-      `unclassified startup context: the system prompt pi assembled is not the reviewed web prompt (it differs at line ${promptLines + 1} of ${promptLines + 2})`,
+      `unclassified startup context: the system prompt pi assembled is not the reviewed web prompt (it differs at line ${promptLines + 3} of ${promptLines + 4})`,
     ]);
     expect(problems.join("\n")).not.toContain("/home/someone");
   });

@@ -212,6 +212,9 @@ export function initAgent(opts: InitOptions): InitResult {
   // proven free of one, refuses with nothing written.
   const registry = opts.registry ?? DEFAULT_PROVIDER_REGISTRY;
   assertNoReservedProviderEntries(join(agentDir, ".pi-agent"), reservedProviderNames(registry));
+  // A provider bob does not support (pi's azure or typesafe) refuses here too,
+  // with nothing written.
+  resolveRuntimeProviderName(opts.provider, registry);
 
   const written: string[] = [];
 

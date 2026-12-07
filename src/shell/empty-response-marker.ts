@@ -10,9 +10,12 @@
 
 /** The phrase an exhausted request's error carries. It is DISPLAY text only:
  *  classification reads the typed provenance below, never this text, because a
- *  provider can put any phrase in an error message of its own. */
+ *  provider can put any phrase in an error message of its own. pi reads error
+ *  text, though: since pi 1.6.1 it retries an error containing "returned an
+ *  empty response" as a transient provider failure, which would re-run this
+ *  whole bound, so the phrase avoids those words. */
 export const EMPTY_RESPONSE_MARK =
-  "returned an empty response (no content blocks, zero output tokens)";
+  "returned only empty responses (no content blocks, zero output tokens)";
 
 /** Provenance the wrapper sets on the error message of a request whose own empty
  *  responses outlasted its bound. */

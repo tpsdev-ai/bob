@@ -14,10 +14,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   type AssistantMessageEventStream,
-  type Context,
   createAssistantMessageEventStream,
+  getCurrentSystemPrompt,
   type Model,
   type SimpleStreamOptions,
+  type TranscriptContext,
 } from "@earendil-works/pi-ai";
 import {
   createAgentSessionRuntime,
@@ -67,7 +68,7 @@ function scriptedProvider(reply: (call: number) => string, seen: SeenRequest[]) 
   let calls = 0;
   return (
     model: Model<string>,
-    context: Context,
+    context: TranscriptContext,
     options?: SimpleStreamOptions,
   ): AssistantMessageEventStream => {
     const stream = createAssistantMessageEventStream();
@@ -76,7 +77,7 @@ function scriptedProvider(reply: (call: number) => string, seen: SeenRequest[]) 
       const users = context.messages.filter((m) => (m as { role?: string }).role === "user");
       seen.push({
         lastUserText: userText(users[users.length - 1]),
-        hadSystemPrompt: (context.systemPrompt ?? "").length > 0,
+        hadSystemPrompt: getCurrentSystemPrompt(context.messages).length > 0,
       });
       const text = call > MAX_PROVIDER_CALLS ? "" : reply(call);
       const message = {
@@ -101,8 +102,8 @@ function scriptedProvider(reply: (call: number) => string, seen: SeenRequest[]) 
         await options?.onPayload?.(
           {
             model: model.id,
-            system: [{ type: "text", text: context.systemPrompt ?? "" }],
-            messages: context.messages,
+            system: [{ type: "text", text: getCurrentSystemPrompt(context.messages) }],
+            messages: context.messages.filter((m) => m.role !== "system"),
           },
           model,
         );

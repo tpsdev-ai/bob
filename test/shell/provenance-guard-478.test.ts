@@ -36,7 +36,7 @@ import { type BobFactoryInput, createBobRuntimeFactory } from "../../src/shell/s
 import { RESIDENT_EXCLUDED_TOOLS } from "../../src/shell/tool-allowlist.js";
 import { AGENT, basePolicy } from "./google-fake-478.js";
 
-// ── a fake ModelRuntime with exactly the pi 0.84.3 inventory ─────────────────
+// ── a fake ModelRuntime with exactly the pi 1.7.0 inventory ──────────────────
 
 class FakeRuntime {
   transport = 0;
@@ -51,6 +51,12 @@ class FakeRuntime {
     return { result: async () => ({ stopReason: "stop" }) };
   }
   streamSimple(model: unknown, _context: unknown, _options: unknown) {
+    this.transport += 1;
+    this.received.push(model);
+    this.sentTo.push((model as { baseUrl?: unknown } | undefined)?.baseUrl);
+    return { result: async () => ({ stopReason: "stop" }) };
+  }
+  streamDeferred(model: unknown, _handle: unknown, _options: unknown) {
     this.transport += 1;
     this.received.push(model);
     this.sentTo.push((model as { baseUrl?: unknown } | undefined)?.baseUrl);
@@ -78,6 +84,13 @@ class FakeRuntime {
 for (const name of MODEL_RUNTIME_VERBS.notTransport) {
   (FakeRuntime.prototype as unknown as Record<string, unknown>)[name] = () => undefined;
 }
+// The refused verbs' own bodies: each records that a call reached it.
+const reachedRefused: string[] = [];
+for (const name of MODEL_RUNTIME_VERBS.refused) {
+  (FakeRuntime.prototype as unknown as Record<string, unknown>)[name] = () => {
+    reachedRefused.push(name);
+  };
+}
 
 const LOOPBACK = "http://127.0.0.1:11434/v1";
 const PIN = "192.168.1.20";
@@ -102,6 +115,9 @@ const model = (r: ProvenanceRow, baseUrl = r.endpoint) => ({
   api: "openai-completions",
 });
 
+/** The request verbs verbsOn calls: one transport call each when sent. */
+const VERB_COUNT = 5;
+
 /** Every verb's outcome on a private session: each refuses with zero transport calls, or each sends. */
 async function verbsOn(b: ProvenanceBinding, m: unknown, opts: { private?: boolean } = {}) {
   const runtime = new FakeRuntime();
@@ -115,7 +131,7 @@ async function verbsOn(b: ProvenanceBinding, m: unknown, opts: { private?: boole
     return fn(...args);
   };
   const outcomes: string[] = [];
-  for (const verb of ["streamSimple", "stream"]) {
+  for (const verb of ["streamSimple", "stream", "streamDeferred"]) {
     const stream = call(verb, m, {}, {}) as { result(): Promise<{ errorMessage?: string }> };
     const message = (await stream.result()) ?? {};
     outcomes.push(message.errorMessage?.includes(PRIVATE_MODEL_UNAVAILABLE) ? "refused" : "sent");
@@ -142,7 +158,10 @@ describe("bob#478 provenance — the strict auth×location matrix", () => {
     });
     for (const endpoint of [LOOPBACK, "http://[::1]:11434/v1"]) {
       const r = row({ kind: "none" }, endpoint);
-      expect(await verbsOn(binding(r), model(r))).toEqual({ outcome: "sent", transport: 4 });
+      expect(await verbsOn(binding(r), model(r))).toEqual({
+        outcome: "sent",
+        transport: VERB_COUNT,
+      });
     }
   });
 
@@ -162,7 +181,7 @@ describe("bob#478 provenance — the strict auth×location matrix", () => {
     const canonical = row({ kind: "none" }, LOOPBACK);
     expect(await verbsOn(binding(canonical), model(canonical))).toEqual({
       outcome: "sent",
-      transport: 4,
+      transport: VERB_COUNT,
     });
   });
 
@@ -183,7 +202,7 @@ describe("bob#478 provenance — the strict auth×location matrix", () => {
     const canonical = row({ kind: "none" }, LOOPBACK);
     expect(await verbsOn(binding(canonical), model(canonical))).toEqual({
       outcome: "sent",
-      transport: 4,
+      transport: VERB_COUNT,
     });
   });
 
@@ -209,7 +228,7 @@ describe("bob#478 provenance — the strict auth×location matrix", () => {
     const pinned = row({ kind: "none" }, `http://${PIN}:8000/v1`);
     expect(await verbsOn(binding(pinned), model(pinned))).toEqual({
       outcome: "sent",
-      transport: 4,
+      transport: VERB_COUNT,
     });
   });
 
@@ -303,7 +322,7 @@ describe("bob#478 provenance — the strict auth×location matrix", () => {
     const hosted = row({ kind: "login" }, "https://hosted.example/v1");
     expect(await verbsOn(binding(hosted), model(hosted), { private: false })).toEqual({
       outcome: "sent",
-      transport: 4,
+      transport: VERB_COUNT,
     });
   });
 
@@ -321,10 +340,22 @@ describe("bob#478 provenance — the verb inventory", () => {
     const classified = new Set<string>([
       ...MODEL_RUNTIME_VERBS.wrapped,
       ...Object.keys(MODEL_RUNTIME_VERBS.delegating),
+      ...MODEL_RUNTIME_VERBS.refused,
       ...MODEL_RUNTIME_VERBS.notTransport,
     ]);
     expect(new Set(functionPropertyNames(runtime))).toEqual(classified);
     expect(modelRuntimeVerbProblems(runtime)).toEqual([]);
+    // Each verb is in exactly one state, and every pinned verb is a notTransport one.
+    const states = [
+      ...MODEL_RUNTIME_VERBS.wrapped,
+      ...Object.keys(MODEL_RUNTIME_VERBS.delegating),
+      ...MODEL_RUNTIME_VERBS.refused,
+      ...MODEL_RUNTIME_VERBS.notTransport,
+    ];
+    expect(states.length).toBe(classified.size);
+    for (const name of MODEL_RUNTIME_VERBS.pinned) {
+      expect(MODEL_RUNTIME_VERBS.notTransport as readonly string[], name).toContain(name);
+    }
   });
 
   it("fails on any other property, and on a missing wrapped verb", () => {
@@ -359,7 +390,7 @@ describe("bob#478 provenance — the verb inventory", () => {
       binding: { rows: [], ratified: [] },
     });
     const after = runtime as unknown as Record<string, unknown>;
-    for (const name of MODEL_RUNTIME_VERBS.wrapped) {
+    for (const name of [...MODEL_RUNTIME_VERBS.wrapped, ...MODEL_RUNTIME_VERBS.refused]) {
       expect(after[name], name).not.toBe(before[name]);
       expect(isProvenanceGuardVerb(after[name]), name).toBe(true);
     }
@@ -386,6 +417,52 @@ describe("bob#478 provenance — the verb inventory", () => {
         binding: { rows: [], ratified: [] },
       }),
     ).toThrow(/already carries a provenance guard/);
+  });
+
+  it("wrapped, delegating, refused and pinned verbs are non-writable and non-configurable; the other notTransport verbs are left as they were", () => {
+    const runtime = new FakeRuntime();
+    installProvenanceGuard(runtime as never, {
+      tag: new ProvenanceTag(),
+      binding: { rows: [], ratified: [] },
+    });
+    const pinned = [
+      ...MODEL_RUNTIME_VERBS.wrapped,
+      ...Object.keys(MODEL_RUNTIME_VERBS.delegating),
+      ...MODEL_RUNTIME_VERBS.refused,
+      ...MODEL_RUNTIME_VERBS.pinned,
+    ];
+    for (const name of pinned) {
+      const descriptor = Object.getOwnPropertyDescriptor(runtime, name);
+      expect([descriptor?.writable, descriptor?.configurable], name).toEqual([false, false]);
+      expect(() => {
+        (runtime as unknown as Record<string, unknown>)[name] = () => "replaced";
+      }, name).toThrow();
+    }
+    const unpinned = MODEL_RUNTIME_VERBS.notTransport.filter(
+      (name) => !(MODEL_RUNTIME_VERBS.pinned as readonly string[]).includes(name),
+    );
+    expect(unpinned.length).toBeGreaterThan(0);
+    for (const name of unpinned) {
+      expect(Object.getOwnPropertyDescriptor(runtime, name), name).toBeUndefined();
+    }
+  });
+
+  it("each refused verb throws before its own body runs, whatever the tag says", () => {
+    for (const isPrivate of [false, true]) {
+      reachedRefused.length = 0;
+      const runtime = new FakeRuntime();
+      const tag = new ProvenanceTag();
+      if (isPrivate) tag.write("private", "google-read");
+      installProvenanceGuard(runtime as never, { tag, binding: { rows: [], ratified: [] } });
+      const r = runtime as unknown as Record<string, (...a: unknown[]) => unknown>;
+      for (const name of MODEL_RUNTIME_VERBS.refused) {
+        expect(() => r[name]?.({ provider: "p", id: "m" }, [], {}), name).toThrow(
+          new RegExp(`${name} is refused`),
+        );
+      }
+      expect(reachedRefused).toEqual([]);
+      expect(runtime.transport).toBe(0);
+    }
   });
 
   it("a complete calling stream passes (and is refused through it); an independent one fails", async () => {
@@ -437,7 +514,13 @@ describe("bob#478 provenance — the verb inventory", () => {
     tag.write("private", "google-read");
     installProvenanceGuard(runtime as never, { tag, binding: binding(local) });
     const r = runtime as unknown as Record<string, (...a: unknown[]) => unknown>;
-    for (const verb of ["streamSimple", "stream", "fetchDeferred", "cancelDeferred"]) {
+    for (const verb of [
+      "streamSimple",
+      "stream",
+      "streamDeferred",
+      "fetchDeferred",
+      "cancelDeferred",
+    ]) {
       let reads = 0;
       const shifting = {
         provider: "local-a",
@@ -452,8 +535,8 @@ describe("bob#478 provenance — the verb inventory", () => {
       const sent = (r[verb] as (...a: unknown[]) => unknown)(shifting, {}, {});
       if (sent instanceof Promise) await sent;
     }
-    expect(runtime.sentTo).toEqual([LOOPBACK, LOOPBACK, LOOPBACK, LOOPBACK]);
-    expect(runtime.received.length).toBe(4);
+    expect(runtime.sentTo).toEqual([LOOPBACK, LOOPBACK, LOOPBACK, LOOPBACK, LOOPBACK]);
+    expect(runtime.received.length).toBe(5);
     for (const received of runtime.received as Array<{ baseUrl?: unknown; headers?: unknown }>) {
       expect(Object.isFrozen(received)).toBe(true);
       expect(Object.isFrozen(received.headers)).toBe(true);
@@ -590,6 +673,9 @@ async function build(extra: Partial<BobFactoryInput> = {}) {
   return { guardVerbs, built, policy };
 }
 
+/** The verbs the guard puts in place: the wrapped and the refused ones. */
+const GUARD_VERB_COUNT = MODEL_RUNTIME_VERBS.wrapped.length + MODEL_RUNTIME_VERBS.refused.length;
+
 /** A stub runtime serving `provider` with a counting transport. */
 async function stubRuntime(provider: string, modelId: string) {
   const runtime = await ModelRuntime.create({ modelsPath: null });
@@ -651,12 +737,12 @@ describe("bob#478 provenance — install predicate and creation refusal", () => 
   it("a capture-enabled, Google-less agent gets the guard on an untagged session; a Google policy brings it too", async () => {
     agent("ollama", "http://127.0.0.1:11434/v1");
     expect((await build({ privateSetPoints: { voiceCapture: true } })).guardVerbs.sort()).toEqual(
-      [...MODEL_RUNTIME_VERBS.wrapped].sort(),
+      [...MODEL_RUNTIME_VERBS.wrapped, ...MODEL_RUNTIME_VERBS.refused].sort(),
     );
     writeGooglePolicy(hostRoot, basePolicy());
     expect(
       (await build({ privateSetPoints: { google: { hostRoot, agent: AGENT } } })).guardVerbs.sort(),
-    ).toEqual([...MODEL_RUNTIME_VERBS.wrapped].sort());
+    ).toEqual([...MODEL_RUNTIME_VERBS.wrapped, ...MODEL_RUNTIME_VERBS.refused].sort());
   });
 
   it("a revoking or revoked agent keeps its guard: a non-active policy still counts as granted on the session path", async () => {
@@ -668,7 +754,7 @@ describe("bob#478 provenance — install predicate and creation refusal", () => 
           await build({ privateSetPoints: { google: { hostRoot, agent: AGENT } } })
         ).guardVerbs.sort(),
         status,
-      ).toEqual([...MODEL_RUNTIME_VERBS.wrapped].sort());
+      ).toEqual([...MODEL_RUNTIME_VERBS.wrapped, ...MODEL_RUNTIME_VERBS.refused].sort());
     }
   });
 
@@ -707,7 +793,9 @@ describe("bob#478 provenance — install predicate and creation refusal", () => 
     );
     rmSync(join(agentsRoot, AGENT), { recursive: true, force: true });
     agent("ollama", "http://127.0.0.1:11434/v1");
-    expect((await build({ privateSession: "voice-transcript" })).guardVerbs.length).toBe(4);
+    expect((await build({ privateSession: "voice-transcript" })).guardVerbs.length).toBe(
+      GUARD_VERB_COUNT,
+    );
   });
 
   it("a Google policy's LAN-model pin is the ratified set: a keyless row at the pin is created private", async () => {
@@ -720,6 +808,6 @@ describe("bob#478 provenance — install predicate and creation refusal", () => 
       privateSession: "google-read",
       privateSetPoints: { google: { hostRoot, agent: AGENT } },
     });
-    expect(ok.guardVerbs.length).toBe(4);
+    expect(ok.guardVerbs.length).toBe(GUARD_VERB_COUNT);
   });
 });

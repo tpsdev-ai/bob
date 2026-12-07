@@ -42,10 +42,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   type AssistantMessageEventStream,
-  type Context,
   createAssistantMessageEventStream,
+  getCurrentSystemPrompt,
   type Model,
   type SimpleStreamOptions,
+  type TranscriptContext,
 } from "@earendil-works/pi-ai";
 import {
   createAgentSessionRuntime,
@@ -114,18 +115,18 @@ function stubProvider(scripted: (call: number, systemPrompt: string) => string) 
   const state = { callCount: 0 };
   const streamSimple = (
     model: Model<string>,
-    context: Context,
+    context: TranscriptContext,
     options?: SimpleStreamOptions,
   ): AssistantMessageEventStream => {
     const stream = createAssistantMessageEventStream();
     const call = state.callCount + 1;
     state.callCount = call;
     queueMicrotask(async () => {
-      const contextSystemPrompt = context.systemPrompt ?? "";
+      const contextSystemPrompt = getCurrentSystemPrompt(context.messages);
       let payload: Record<string, unknown> = {
         model: model.id,
         system: [{ type: "text", text: contextSystemPrompt }],
-        messages: context.messages,
+        messages: context.messages.filter((m) => m.role !== "system"),
       };
       try {
         // Every real provider API calls this hook (pi-ai 0.84.3: anthropic,
@@ -369,6 +370,13 @@ const runThreeTurns = async (session: { prompt(text: string): Promise<void> }) =
   await session.prompt(laterTask(3));
 };
 
+/** The session's message history as JSON, without pi 1.x's leading system
+ *  message (the system prompt itself, which a transcript now carries). */
+function historyJson(session: unknown): string {
+  const messages = (session as { messages?: ReadonlyArray<{ role?: string }> }).messages ?? [];
+  return JSON.stringify(messages.filter((message) => message.role !== "system"));
+}
+
 describe("#145 — the contract survives a real pi compaction (stub model)", () => {
   it("carries the TASK in the system prompt of an agent request after a real compaction (pi's own threshold path, MID-TURN)", async () => {
     // A context window whose threshold (window − reserveTokens 16384) is crossed
@@ -398,8 +406,7 @@ describe("#145 — the contract survives a real pi compaction (stub model)", () 
       // And the proof it is the SYSTEM PROMPT carrying it: compaction removed
       // the head of the task from the message history, and the (post-compaction)
       // requests still carry it.
-      const messages = (live.session as unknown as { messages?: ReadonlyArray<unknown> }).messages;
-      expect(JSON.stringify(messages ?? [])).not.toContain(HEAD_MARKER);
+      expect(historyJson(live.session)).not.toContain(HEAD_MARKER);
       expect(
         (live.session as unknown as { messages?: ReadonlyArray<unknown> }).messages?.length,
       ).toBeGreaterThan(0);
@@ -467,9 +474,7 @@ describe("#145 — the contract survives a real pi compaction (stub model)", () 
       const after = requests.slice(beforeManual).filter((r) => !r.summarization);
       expect(after.length, "the post-compaction turn made a request").toBeGreaterThanOrEqual(1);
       for (const request of after) expect(request.payloadSystemPrompt).toContain("TASK");
-      expect(
-        JSON.stringify((live.session as unknown as { messages?: unknown }).messages ?? {}),
-      ).not.toContain(HEAD_MARKER);
+      expect(historyJson(live.session)).not.toContain(HEAD_MARKER);
     } finally {
       live.session.dispose();
     }
@@ -790,8 +795,7 @@ describe("#145 — the contract survives the paths a resident agent takes", () =
       }
       // It is the SYSTEM PROMPT carrying it, not the history: the standing
       // contract never appears in the message list at all.
-      const messages = (handle.session as unknown as { messages?: unknown }).messages;
-      expect(JSON.stringify(messages ?? {})).not.toContain("STANDING CONTRACT");
+      expect(historyJson(handle.session)).not.toContain("STANDING CONTRACT");
       expect(exits, "no guard failure on pi's summarization request").toEqual([]);
     } finally {
       await handle.shutdown();

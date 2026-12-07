@@ -20,10 +20,11 @@ import { join } from "node:path";
 import {
   type AssistantMessage,
   type AssistantMessageEventStream,
-  type Context,
   createAssistantMessageEventStream,
+  getCurrentSystemPrompt,
   type Model,
   type SimpleStreamOptions,
+  type TranscriptContext,
 } from "@earendil-works/pi-ai";
 import { streamSimple as openaiCompletionsStreamSimple } from "@earendil-works/pi-ai/api/openai-completions";
 import { ModelRuntime, SessionManager } from "@earendil-works/pi-coding-agent";
@@ -98,11 +99,13 @@ function stubProvider(script: Scripted[]) {
   let agentCalls = 0;
   const streamSimple = (
     model: Model<string>,
-    context: Context,
+    context: TranscriptContext,
     options?: SimpleStreamOptions,
   ): AssistantMessageEventStream => {
     const stream = createAssistantMessageEventStream();
-    const summarization = (context.systemPrompt ?? "").includes("context summarization assistant");
+    const summarization = getCurrentSystemPrompt(context.messages).includes(
+      "context summarization assistant",
+    );
     const call = summarization ? 0 : ++agentCalls;
     requests.push({
       call,
@@ -286,8 +289,27 @@ describe("bob#214 — compaction triggers at the configured threshold MID-RUN", 
     expect(agentRequests[2]?.messagesJson).toContain("BIG1-MARKER");
   });
 
-  it("does NOT compact at exactly the threshold (pi's own strict comparison)", async () => {
+  // The decision reads pi's PROJECTED context: the last usage plus the tool
+  // results after it. Usage of exactly the threshold plus the third file's
+  // ~10K-token read is over it.
+  it("usage AT the threshold plus the trailing tool result is over the projected threshold: compacts and checkpoints", async () => {
     const { stub, events } = await runWith(50_000);
+    expect(events).toEqual([
+      "assistant:tool",
+      "assistant:tool",
+      "assistant:tool",
+      "compaction_start:threshold",
+      "compaction_end:ok",
+      "assistant:all done",
+      "settled",
+    ]);
+    const agentRequests = stub.requests.filter((r) => !r.summarization);
+    expect(agentRequests.map((r) => r.call)).toEqual([1, 2, 3, 4]);
+    expect(agentRequests[3]?.messagesJson).toContain("[BOB CONTEXT CHECKPOINT");
+  });
+
+  it("below the projected threshold: neither compacts nor checkpoints", async () => {
+    const { stub, events } = await runWith(30_000);
     expect(events).toEqual([
       "assistant:tool",
       "assistant:tool",
@@ -877,7 +899,10 @@ describe("bob#214 — a cut message holds only the pieces bob accepted, never pi
    *  request (after pi fails the truncated tool call) gets a one-piece answer. */
   function bufferedProvider() {
     const requests: string[] = [];
-    const streamSimple = (model: Model<string>, context: Context): AssistantMessageEventStream => {
+    const streamSimple = (
+      model: Model<string>,
+      context: TranscriptContext,
+    ): AssistantMessageEventStream => {
       requests.push(JSON.stringify(context.messages));
       const stream = createAssistantMessageEventStream();
       const partial: AssistantMessage = {

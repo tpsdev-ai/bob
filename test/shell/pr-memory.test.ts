@@ -244,7 +244,7 @@ describe("edit receipts — candidate files only from successful edits", () => {
       editToolFilePath(
         "write",
         false,
-        { content: [{ type: "text", text: "Successfully wrote 1 bytes to src/b.ts" }] },
+        { content: [{ type: "text", text: "Successfully wrote to src/b.ts" }] },
         { file_path: "src/b.ts" },
       ),
     ).toBe("src/b.ts");

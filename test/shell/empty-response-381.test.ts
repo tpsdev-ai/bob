@@ -35,8 +35,10 @@ import {
   type AssistantMessageEventStream,
   type Context,
   createAssistantMessageEventStream,
+  getCurrentSystemPrompt,
   type Model,
   type SimpleStreamOptions,
+  type TranscriptContext,
 } from "@earendil-works/pi-ai";
 import {
   type AgentSession,
@@ -135,11 +137,13 @@ function scriptedProvider(
   let agentCalls = 0;
   return (
     model: Model<string>,
-    context: Context,
+    context: TranscriptContext,
     options?: SimpleStreamOptions,
   ): AssistantMessageEventStream => {
     const stream = createAssistantMessageEventStream();
-    const summarization = (context.systemPrompt ?? "").includes("context summarization assistant");
+    const summarization = getCurrentSystemPrompt(context.messages).includes(
+      "context summarization assistant",
+    );
     const agentCall = summarization ? 0 : ++agentCalls;
     const request: SeenRequest = {
       agentCall,
@@ -216,8 +220,8 @@ function scriptedProvider(
         await options?.onPayload?.(
           {
             model: model.id,
-            system: [{ type: "text", text: context.systemPrompt ?? "" }],
-            messages: context.messages,
+            system: [{ type: "text", text: getCurrentSystemPrompt(context.messages) }],
+            messages: context.messages.filter((m) => m.role !== "system"),
           },
           model,
         );

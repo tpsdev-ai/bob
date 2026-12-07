@@ -299,7 +299,7 @@ describe("bob#306 — a keyless row's budget bounds the configured model's maxTo
     20_000,
   );
 
-  it("a branch summary's explicit cap is bounded by the budget, and the backstop stops at it", async () => {
+  it("a branch summary over the budget's cap fails explicitly, leaves the leaf unchanged and stores no summary", async () => {
     const server = await serve("ignore", 1_000);
     const { session } = await sessionFor(server.url, budget);
     try {
@@ -309,14 +309,47 @@ describe("bob#306 — a keyless row's budget bounds the configured model's maxTo
         .getBranch()
         .find((entry) => entry.type === "message" && entry.message.role === "assistant");
       if (firstReply === undefined) throw new Error("no assistant entry");
-      // pi's branch summarizer asks for 2048 output tokens.
+      const leafBefore = session.sessionManager.getLeafId();
+      const entriesBefore = session.sessionManager.getEntries().length;
+      // The backstop ends the summary stream at the budget's cap (stopReason
+      // "length"), and pi refuses a truncated summary.
+      await expect(session.navigateTree(firstReply.id, { summarize: true })).rejects.toThrow(
+        /token cap/,
+      );
+      expect(server.bodies.length).toBe(3);
+      expect(server.bodies.at(-1)?.max_tokens).toBe(256);
+      expect(session.sessionManager.getLeafId()).toBe(leafBefore);
+      expect(session.sessionManager.getEntries().length).toBe(entriesBefore);
+      expect(
+        session.sessionManager.getEntries().some((entry) => entry.type === "branch_summary"),
+      ).toBe(false);
+    } finally {
+      session.dispose();
+    }
+  }, 30_000);
+
+  it("a branch summary within the budget's cap is stored", async () => {
+    const server = await serve("ignore", 100);
+    const { session } = await sessionFor(server.url, budget);
+    try {
+      await session.prompt("first");
+      await session.prompt("second");
+      const firstReply = session.sessionManager
+        .getBranch()
+        .find((entry) => entry.type === "message" && entry.message.role === "assistant");
+      if (firstReply === undefined) throw new Error("no assistant entry");
       const result = await session.navigateTree(firstReply.id, { summarize: true });
       expect(server.bodies.length).toBe(3);
       expect(server.bodies.at(-1)?.max_tokens).toBe(256);
       const summary =
         result.summaryEntry?.type === "branch_summary" ? result.summaryEntry.summary : "";
-      expect(summary).toContain(pieces(256));
-      expect(summary).not.toContain(piece(256));
+      expect(summary).toContain(pieces(100));
+      // The session stored it.
+      const stored = session.sessionManager
+        .getEntries()
+        .filter((entry) => entry.type === "branch_summary");
+      expect(stored.map((entry) => entry.id)).toEqual([result.summaryEntry?.id]);
+      expect(stored[0]?.type === "branch_summary" ? stored[0].summary : "").toContain(pieces(100));
     } finally {
       session.dispose();
     }

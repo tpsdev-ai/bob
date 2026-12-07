@@ -82,7 +82,7 @@ export function hasEditSuccessEvidence(toolName: string, result: unknown): boole
     case "replace_lines": {
       const success =
         toolName === "write"
-          ? /^Successfully wrote \d+ bytes to [\s\S]+$/
+          ? /^Successfully wrote to [\s\S]+$/
           : /^Replaced lines [1-9]\d*-[1-9]\d* in [\s\S]+\.$/;
       return output.content.some((block) => success.test(block.text));
     }
