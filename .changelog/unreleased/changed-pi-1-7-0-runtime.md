@@ -13,8 +13,8 @@
     included, so their variables are scrubbed like the others.
   - The compaction between model calls follows pi's projected context (the
     last reported usage plus the tool results after it), so a long run can
-    compact one model call earlier than before. bob's checkpoint note still
-    reaches the request after the compaction.
+    compact one model call earlier than before. With no other steer pending,
+    bob's checkpoint note reaches the request after the compaction.
   - A branch summary truncated by the output cap now fails, and the session
     stays where it was, instead of storing a truncated summary.
   - An edit to a file with CR-only line endings keeps them.
