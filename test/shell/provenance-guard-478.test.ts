@@ -1852,17 +1852,17 @@ describe("the provider-operation inventory", () => {
   });
 
   it("the install refuses a models collection with no getProvider or getProviders", async () => {
-    const { runtime } = await providerRuntime({ install: false });
-    const raw = runtime as unknown as Raw;
-    const models = runtime.models as unknown as { providers: Map<string, Provider> };
-    const stores = {
-      defaultBuiltins: raw.defaultBuiltins,
-      builtins: raw.builtins,
-      nativeExtensionProviders: raw.nativeExtensionProviders,
-      extensionProviders: raw.extensionProviders,
-      "models.providers": models.providers,
-    } as Record<string, Map<string, unknown>>;
     for (const name of ["getProvider", "getProviders"] as const) {
+      const { runtime } = await providerRuntime({ install: false });
+      const raw = runtime as unknown as Raw;
+      const models = runtime.models as unknown as { providers: Map<string, Provider> };
+      const stores = {
+        defaultBuiltins: raw.defaultBuiltins,
+        builtins: raw.builtins,
+        nativeExtensionProviders: raw.nativeExtensionProviders,
+        extensionProviders: raw.extensionProviders,
+        "models.providers": models.providers,
+      } as Record<string, Map<string, unknown>>;
       const before = Object.fromEntries(
         Object.entries(stores).map(([storeName, store]) => [storeName, [...store]] as const),
       );

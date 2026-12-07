@@ -28,8 +28,9 @@ function fakeModels() {
       return this.streamSimple(model, context, options).result();
     },
   };
-  const { request, refused, storage, other } = PROVIDER_OPERATIONS.models;
-  for (const name of [...request, ...refused, ...storage, ...other]) models[name] = () => undefined;
+  const { request, refused, storage, lookup, other } = PROVIDER_OPERATIONS.models;
+  for (const name of [...request, ...refused, ...storage, ...lookup, ...other])
+    models[name] = () => undefined;
   return models;
 }
 
