@@ -1849,30 +1849,52 @@ describe("the provider-operation inventory", () => {
     }
   });
 
-  it("the install refuses a models collection with no getProvider", () => {
-    const runtime = new FakeRuntime();
-    (runtime.models as unknown as Record<string, unknown>).getProvider = undefined;
-    expect(() =>
-      installProvenanceGuard(runtime as never, {
-        tag: new ProvenanceTag(),
-        binding: { rows: [], ratified: [] },
-      }),
-    ).toThrow(/models\.getProvider is not a function/);
+  it("the install refuses a models collection with no getProvider or getProviders", () => {
+    for (const name of ["getProvider", "getProviders"] as const) {
+      const runtime = new FakeRuntime();
+      (runtime.models as unknown as Record<string, unknown>)[name] = undefined;
+      expect(
+        () =>
+          installProvenanceGuard(runtime as never, {
+            tag: new ProvenanceTag(),
+            binding: { rows: [], ratified: [] },
+          }),
+        name,
+      ).toThrow(new RegExp(`models\\.${name} is not a function`));
+      // Refused before anything was replaced.
+      expect(isProvenanceGuardVerb(runtime.streamSimple), name).toBe(false);
+      expect(Object.hasOwn(runtime.models, "setProvider"), name).toBe(false);
+    }
   });
 
-  it("after install, removing a runtime credential recomposes through the guarded verbs and stores a guarded provider", async () => {
-    const { runtime } = await providerRuntime();
+  it("after install, removing a runtime credential replaces the stored provider with a guarded one", async () => {
+    const { runtime, tag, modelOf } = await providerRuntime();
+    await runtime.setRuntimeApiKey("hosted-a", "fixture-key-2");
+    const before = runtime.getProvider("hosted-a") as unknown as Provider;
+    const authBefore = runtime.getProviderAuthStatus("hosted-a");
     await runtime.removeRuntimeApiKey("hosted-a");
     const stored = runtime.getProvider("hosted-a") as unknown as Provider;
-    expect(stored).toBeDefined();
+    expect(runtime.getProviderAuthStatus("hosted-a")).not.toEqual(authBefore);
+    expect(stored).not.toBe(before);
+    let checked = 0;
     for (const name of [
       ...PROVIDER_OPERATIONS.provider.request,
       ...PROVIDER_OPERATIONS.provider.refused,
     ]) {
-      if (stored[name] === undefined) continue;
-      expect(isProviderOperationGuard(stored[name]), name).toBe(true);
+      const operation = stored[name];
+      // fetchDeferred and cancelDeferred are present where the base provider
+      // supplies them; a composed models.json provider carries stream and
+      // streamSimple.
+      if (operation === undefined) continue;
+      checked += 1;
+      expect(isProviderOperationGuard(operation), name).toBe(true);
     }
-    const recomposed = runtime.recomposeProvider("hosted-a") as unknown as Provider;
-    expect(isProviderOperationGuard(recomposed.streamSimple)).toBe(true);
+    expect(checked).toBeGreaterThanOrEqual(2);
+    tag.write("private", "google-read");
+    expect(await outcomeOf(() => stored.streamSimple(modelOf("hosted-a"), CONTEXT))).toEqual({
+      result: "refused",
+      provider: 0,
+      getAuth: 0,
+    });
   });
 });
