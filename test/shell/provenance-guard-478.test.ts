@@ -1615,6 +1615,102 @@ describe("the provider-operation inventory", () => {
     expect(await send("swap-nx")).toEqual({ result: "sent", provider: 1, getAuth: 0 });
   });
 
+  it("a native registration whose provider changes on a later read leaves the registered config in place and routing", async () => {
+    const { runtime, modelOf } = await providerRuntime();
+    runtime.registerProvider("changing-a", configStub(LOOPBACK));
+    const target = nativeStub("changing-a", HOSTED) as Record<string, unknown>;
+    let enumerations = 0;
+    const changing = new Proxy(target, {
+      ownKeys: (value) => {
+        enumerations += 1;
+        const keys = Reflect.ownKeys(value);
+        return enumerations >= 2 ? [...keys, "sendRaw"] : keys;
+      },
+      getOwnPropertyDescriptor: (value, key) =>
+        key === "sendRaw"
+          ? { value: () => answered({}), enumerable: true, configurable: true }
+          : Reflect.getOwnPropertyDescriptor(value, key),
+    });
+    expect(() => runtime.registerNativeProvider(changing as never)).toThrow(
+      /sendRaw is not in the provider-operation inventory/,
+    );
+    const raw = runtime as unknown as Raw;
+    expect(raw.nativeExtensionProviders.has("changing-a")).toBe(false);
+    expect(runtime.getRegisteredProviderConfig("changing-a")).toBeDefined();
+    const send = () =>
+      (runtime.getProvider("changing-a") as unknown as Provider).streamSimple(
+        modelOf("changing-a"),
+        CONTEXT,
+      );
+    expect(await outcomeOf(send)).toEqual({ result: "sent", provider: 1, getAuth: 0 });
+    await runtime.refresh({ allowNetwork: false });
+    expect(await outcomeOf(send)).toEqual({ result: "sent", provider: 1, getAuth: 0 });
+  });
+
+  it("registerNativeProvider of undefined refuses with the inventory error and leaves the registered config in place", async () => {
+    const { runtime, modelOf } = await providerRuntime();
+    runtime.registerProvider("absent-a", configStub(LOOPBACK));
+    expect(() => runtime.registerNativeProvider(undefined as never)).toThrow(
+      /provider-operation inventory/,
+    );
+    const raw = runtime as unknown as Raw;
+    expect(raw.nativeExtensionProviders.has("absent-a")).toBe(false);
+    expect(runtime.getRegisteredProviderConfig("absent-a")).toBeDefined();
+    const send = () =>
+      (runtime.getProvider("absent-a") as unknown as Provider).streamSimple(
+        modelOf("absent-a"),
+        CONTEXT,
+      );
+    expect(await outcomeOf(send)).toEqual({ result: "sent", provider: 1, getAuth: 0 });
+    await runtime.refresh({ allowNetwork: false });
+    expect(await outcomeOf(send)).toEqual({ result: "sent", provider: 1, getAuth: 0 });
+  });
+
+  for (const [label, refused] of [
+    ["null", () => null],
+    [
+      "a streamSimple accessor that changes on its second read",
+      () => {
+        const config = { ...configStub(HOSTED) } as Record<string, unknown>;
+        let reads = 0;
+        Object.defineProperty(config, "streamSimple", {
+          enumerable: true,
+          configurable: true,
+          get: () =>
+            (reads += 1) === 1 ? (model: unknown) => answered(model) : "not a function",
+        });
+        return config;
+      },
+    ],
+    [
+      "a symbol-keyed unknown member",
+      () => ({ ...configStub(HOSTED), [Symbol("sendRaw")]: () => answered({}) }),
+    ],
+    [
+      "an undefined unknown member",
+      () => ({ ...configStub(HOSTED), sendRaw: undefined }),
+    ],
+  ] as const) {
+    it(`a refused config registration over a native registration: ${label} leaves the native provider in place and routing`, async () => {
+      const { runtime, modelOf } = await providerRuntime();
+      runtime.registerNativeProvider(nativeStub("guarded-n", HOSTED) as never);
+      expect(() => runtime.registerProvider("guarded-n", refused() as never)).toThrow(
+        /provider-operation inventory|the config is not an object|is an accessor/,
+      );
+      const raw = runtime as unknown as Raw;
+      expect(raw.extensionProviders.has("guarded-n")).toBe(false);
+      expect(runtime.getRegisteredNativeProvider("guarded-n")).toBeDefined();
+      const send = () =>
+        (runtime.getProvider("guarded-n") as unknown as Provider).streamSimple(
+          modelOf("guarded-n"),
+          CONTEXT,
+        );
+      expect(await outcomeOf(send)).toEqual({ result: "sent", provider: 1, getAuth: 0 });
+      await runtime.refresh({ allowNetwork: false });
+      expect(await outcomeOf(send)).toEqual({ result: "sent", provider: 1, getAuth: 0 });
+    });
+  }
+
   it("isOperationOrItsGuard is true for an operation and the guard made for it, and false for any other function", async () => {
     const { runtime } = await providerRuntime();
     const expected = configStub(LOOPBACK).streamSimple;
@@ -1799,6 +1895,11 @@ describe("the provider-operation inventory", () => {
     const hosted = modelOf("hosted-a");
     models.providers.set("hosted-a", nativeStub("hosted-a", HOSTED) as never);
     const stored = runtime.getProvider("hosted-a") as unknown as Provider;
+    expect(await outcomeOf(() => stored.streamSimple(hosted, CONTEXT))).toEqual({
+      result: "sent",
+      provider: 1,
+      getAuth: 0,
+    });
     tag.write("private", "google-read");
     expect(await outcomeOf(() => stored.streamSimple(hosted, CONTEXT))).toEqual({
       result: "refused",

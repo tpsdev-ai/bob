@@ -835,6 +835,12 @@ function installProviderGuard(
       }
     }
     Object.freeze(guarded);
+    const copyProblems = providerOperationProblems(guarded);
+    if (copyProblems.length > 0) {
+      throw new Error(
+        `bob: refusing a provider outside the pi 1.7.0 provider-operation inventory (${copyProblems.join("; ")}); its operations would not follow the session's model policy`,
+      );
+    }
     guardedProviders.add(guarded);
     return guarded;
   };
@@ -888,6 +894,12 @@ function installProviderGuard(
       }
     }
     Object.freeze(guarded);
+    const copyProblems = providerConfigProblems(guarded);
+    if (copyProblems.length > 0) {
+      throw new Error(
+        `bob: refusing a provider config for "${String(providerId)}" outside the pi 1.7.0 provider-operation inventory (${copyProblems.join("; ")}); its operations would not follow the session's model policy`,
+      );
+    }
     guardedConfigs.add(guarded);
     return guarded;
   };
@@ -951,31 +963,23 @@ function installProviderGuard(
     pin(modelRuntime, name, (...args: unknown[]) => guardProvider(original(...args)));
   }
   // The registration verbs delete the other kind's previous registration
-  // before the store write the guard checks. Check the complete replacement
-  // first, so a registration the inventory check refuses changes no store.
+  // before the store write. Each verb checks the incoming provider or config
+  // first and passes pi the checked copy, so a registration the inventory
+  // check refuses changes no store.
   {
     const original = (runtime.registerNativeProvider as Operation).bind(modelRuntime);
     pin(modelRuntime, "registerNativeProvider", (...args: unknown[]) => {
-      guardProvider(args[0]);
-      return original(...args);
+      const [provider, ...rest] = args;
+      const guarded = guardProvider(provider === undefined ? null : provider);
+      return original(guarded, ...rest);
     });
   }
   {
     const original = (runtime.registerProvider as Operation).bind(modelRuntime);
     pin(modelRuntime, "registerProvider", (...args: unknown[]) => {
-      const [providerId, config] = args;
-      // A re-registration merges defined values over the previous config.
-      const previous = (runtime.extensionProviders as Map<unknown, unknown>).get(providerId);
-      const effective: Record<string, unknown> = {
-        ...(previous as Record<string, unknown> | undefined),
-      };
-      if (config !== null && typeof config === "object") {
-        for (const [key, value] of Object.entries(config)) {
-          if (value !== undefined) effective[key] = value;
-        }
-      }
-      guardConfig(providerId, effective);
-      return original(...args);
+      const [providerId, config, ...rest] = args;
+      const guarded = guardConfig(providerId, config);
+      return original(providerId, guarded, ...rest);
     });
   }
 }
