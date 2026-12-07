@@ -249,8 +249,9 @@ function validTokenCount(value: unknown): number | undefined {
  * context size (`getContextUsage`, when valid under `validTokenCount`) is
  * compared with pi's own `shouldCompact` under the session's compaction settings
  * for its model. Over the threshold, bob builds a checkpoint note and runs pi's
- * hook; when that hook completes a compaction, bob queues the note, which
- * reaches the next model request.
+ * hook; when that hook completes a compaction, bob's compaction_end listener
+ * queues the note, which reaches the next model request if no other steer is
+ * pending.
  *
  * Fails SAFE, i.e. toward pi's unchanged behaviour: if the steer cannot be
  * queued, or the check itself throws, pi's hook still runs. If pi did not
@@ -281,9 +282,8 @@ export function installMidRunCompaction(
   // not checkpoint again.
   let checkpointedThreshold: number | null = null;
   let suppressLogged = false;
-  // Set when a compaction_end carries a result; read after pi's hook runs, so
-  // the note is queued only after a completed compaction.
-  let compactedInHook = false;
+  // This hook's checkpoint note, until the hook completes.
+  let pendingNote: string | undefined;
   // Whether a successful compaction's result puts the context at or below the
   // CURRENT threshold, by pi's own post-compaction estimate
   // (`estimatedTokensAfter`). An estimate above the threshold, one that is not
@@ -309,7 +309,22 @@ export function installMidRunCompaction(
   const unsubscribe = session.subscribe(((event: { type?: string; result?: unknown }) => {
     if (event?.type !== "compaction_end") return;
     if (event.result !== undefined) {
-      compactedInHook = true;
+      // Queue the hook's pending note as its compaction completes.
+      if (pendingNote !== undefined) {
+        const note = pendingNote;
+        pendingNote = undefined;
+        try {
+          void Promise.resolve(session.steer(note)).catch((err) => {
+            log(
+              `bob: the context checkpoint could not be queued (${err instanceof Error ? err.message : String(err)})`,
+            );
+          });
+        } catch (err) {
+          log(
+            `bob: the context checkpoint could not be queued (${err instanceof Error ? err.message : String(err)})`,
+          );
+        }
+      }
       state = "idle";
       if (compactedAtOrBelowThreshold(event.result)) {
         // pi's estimate of the compacted context is valid and at or below the
@@ -380,21 +395,13 @@ export function installMidRunCompaction(
   };
   const previous = session.agent.prepareNextTurnWithContext;
   session.agent.prepareNextTurnWithContext = async (turn, signal) => {
-    const note = await checkpoint(turn);
-    compactedInHook = false;
-    const prepared = await previous?.(turn, signal);
-    // pi's loop picks up a steer queued while preparation ran, so the note
-    // still reaches the next request.
-    if (note !== undefined && compactedInHook) {
-      try {
-        await session.steer(note);
-      } catch (err) {
-        log(
-          `bob: the context checkpoint could not be queued (${err instanceof Error ? err.message : String(err)})`,
-        );
-      }
+    pendingNote = await checkpoint(turn);
+    try {
+      return await previous?.(turn, signal);
+    } finally {
+      // A note never outlives its hook.
+      pendingNote = undefined;
     }
-    return prepared;
   };
   return () => {
     unsubscribe();

@@ -303,6 +303,34 @@ describe("bob#225 item 2 — repeated checkpoints after a successful compaction 
   }
 });
 
+// A checkpoint note is queued by its own hook's compaction_end, and never
+// outlives that hook (bob#505).
+describe("bob#505 — a checkpoint note belongs to the hook that decided it", () => {
+  it("a later over-threshold turn whose hook does not compact drops its note, and no stale note is steered later", async () => {
+    const { steers, stop, compactionEnd, setCompacts } = harness();
+    expect(await stop(60_000)).toBe(true);
+    expect(steers.length).toBe(1);
+
+    // A successful compaction estimated at or below the threshold re-arms the
+    // check, so the next over-threshold turn decides a checkpoint of its own.
+    compactionEnd(true, 40_000);
+    setCompacts(false);
+    expect(await stop(60_000)).toBe(false);
+    expect(steers.length).toBe(1);
+
+    // A later successful compaction, outside any hook, does not steer the
+    // dropped note.
+    compactionEnd(true, 40_000);
+    expect(steers.length).toBe(1);
+  });
+
+  it("a compaction_end with a result outside any hook while no note is pending steers nothing", () => {
+    const { steers, compactionEnd } = harness();
+    compactionEnd(true, 40_000);
+    expect(steers.length).toBe(0);
+  });
+});
+
 // installMidRunCompaction's fail-safe: when the check throws, or the
 // checkpoint steer cannot be queued, pi's previous hook still runs.
 describe("bob#505 — a failed checkpoint check still runs pi's previous hook", () => {
