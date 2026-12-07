@@ -1,1 +1,1 @@
-- **A refused provider registration leaves the previous registration of the other kind in place.**
+- **A provider registration that the provider-operation inventory check refuses leaves the previous registration of the other kind in place.**

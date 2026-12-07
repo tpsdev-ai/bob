@@ -952,7 +952,7 @@ function installProviderGuard(
   }
   // The registration verbs delete the other kind's previous registration
   // before the store write the guard checks. Check the complete replacement
-  // first, so a refused registration changes no store.
+  // first, so a registration the inventory check refuses changes no store.
   {
     const original = (runtime.registerNativeProvider as Operation).bind(modelRuntime);
     pin(modelRuntime, "registerNativeProvider", (...args: unknown[]) => {
