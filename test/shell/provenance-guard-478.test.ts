@@ -1437,19 +1437,30 @@ describe("the provider-operation inventory", () => {
     }
   });
 
-  it("places every models function in exactly one category", () => {
-    const names = [
-      ...PROVIDER_OPERATIONS.models.request,
-      ...Object.keys(PROVIDER_OPERATIONS.models.delegating),
-      ...PROVIDER_OPERATIONS.models.refused,
-      ...PROVIDER_OPERATIONS.models.storage,
-      ...PROVIDER_OPERATIONS.models.lookup,
-      ...PROVIDER_OPERATIONS.models.other,
-    ];
-    const duplicates = names.filter((name, index) => names.indexOf(name) !== index);
-    expect(names.length, `duplicate models categories: ${duplicates.join(", ")}`).toBe(
-      new Set(names).size,
-    );
+  it("places every member of each provider-operation group in exactly one category", () => {
+    for (const [groupName, group] of Object.entries(PROVIDER_OPERATIONS)) {
+      const categories = Object.entries(group);
+      expect(categories.length, `${groupName} has no categories`).toBeGreaterThan(0);
+      const names = categories.flatMap(([categoryName, category]) => {
+        const members = Array.isArray(category)
+          ? category
+          : category !== null &&
+              typeof category === "object" &&
+              Object.getPrototypeOf(category) === Object.prototype
+            ? Object.keys(category)
+            : undefined;
+        expect(
+          members,
+          `${groupName}.${categoryName} is not an array or plain object`,
+        ).toBeDefined();
+        expect(members?.length, `${groupName}.${categoryName} has no members`).toBeGreaterThan(0);
+        return members ?? [];
+      });
+      const duplicates = names.filter((name, index) => names.indexOf(name) !== index);
+      expect(names.length, `duplicate ${groupName} categories: ${duplicates.join(", ")}`).toBe(
+        new Set(names).size,
+      );
+    }
   });
 
   it("an unknown callable refuses: on a stored provider the install, on a later native registration, setProvider or config the write", async () => {
