@@ -67,6 +67,8 @@ function harness() {
   let projected: number | null = null;
   // Whether pi's hook completes a compaction for a checkpoint decision.
   let compacts = true;
+  // Whether pi's hook throws after a checkpoint decision, before any compaction.
+  let throws = false;
   let decisionsSeen = 0;
   // pi's hook, run after the check: a checkpoint decision on this turn stands
   // for a compaction that succeeds here.
@@ -74,6 +76,7 @@ function harness() {
     const decided = logs.filter((m) => m.endsWith("compacting between model calls")).length;
     if (decided > decisionsSeen) {
       decisionsSeen = decided;
+      if (throws) throw new Error("pi's hook failed");
       if (compacts) {
         for (const l of listeners)
           (l as (e: unknown) => void)({ type: "compaction_end", result: {} });
@@ -126,6 +129,10 @@ function harness() {
     // Whether pi's hook compacts after a checkpoint decision.
     setCompacts: (value: boolean) => {
       compacts = value;
+    },
+    // Whether pi's hook throws after a checkpoint decision.
+    setThrows: (value: boolean) => {
+      throws = value;
     },
     // A SYNTHETIC compaction_end: success (true) or failure (false). pi's own
     // success path always supplies `estimatedTokensAfter`; a success built here
@@ -322,6 +329,18 @@ describe("bob#505 — a checkpoint note belongs to the hook that decided it", ()
     // dropped note.
     compactionEnd(true, 40_000);
     expect(steers.length).toBe(1);
+  });
+
+  it("an over-threshold turn whose hook throws drops its note, and a later compaction_end steers nothing", async () => {
+    const { steers, stop, compactionEnd, setThrows } = harness();
+    setThrows(true);
+    await expect(stop(60_000)).rejects.toThrow("pi's hook failed");
+    expect(steers.length).toBe(0);
+
+    // A successful compaction, outside any hook, does not steer the note the
+    // throwing hook decided.
+    compactionEnd(true, 40_000);
+    expect(steers.length).toBe(0);
   });
 
   it("a compaction_end with a result outside any hook while no note is pending steers nothing", () => {
