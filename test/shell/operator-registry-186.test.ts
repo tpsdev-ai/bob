@@ -16,12 +16,16 @@ import {
   PI_UNSUPPORTED_PROVIDERS,
   PROVIDER_RECORDS,
   ProviderRegistry,
+  ProviderRegistryError,
   providerReadsKeyFromEnv,
   reservedProviderNames,
   resolveRuntimeProviderName,
 } from "../../src/shell/provider-registry.js";
 import { mapBobProviderToPi, resolveRunConfig } from "../../src/shell/run.js";
-import { assertNoReservedProviderEntries } from "../../src/shell/session.js";
+import {
+  assertNoReservedProviderEntries,
+  createBobRuntimeFactory,
+} from "../../src/shell/session.js";
 
 // pi providers bob refuses: listed here, not read from the constant, so a
 // provider dropped from the refusal fails its cases instead of removing them.
@@ -154,6 +158,49 @@ describe("T1 — the operator loader validates every row before returning", () =
       expect(() => mapBobProviderToPi(identity)).toThrow(/does not support.*Remedy:/);
       // Control: another undeclared name still passes through unchanged.
       expect(resolveRuntimeProviderName("acme-undeclared")).toBe("acme-undeclared");
+    },
+  );
+
+  it.each(UNSUPPORTED)(
+    "the runtime factory refuses pi's %s provider before building anything",
+    (identity) => {
+      const agentsRoot = join(tmpRoot, "agents");
+      initAgent({
+        name: "agent-f",
+        role: "ea",
+        provider: "ollama",
+        model: "m",
+        agentsRoot,
+        flairKeysDir: keysRoot,
+        skipFlair: true,
+      });
+      const { config } = resolveRunConfig({ name: "agent-f", agentsRoot });
+      const policy = { tools: [], excludeTools: [], resident: false, allowResidentShell: false };
+      let built = 0;
+      const buildSession = (async () => {
+        built += 1;
+        throw new Error("must not build");
+      }) as never;
+      const expected = `provider "${identity}" selects pi's "${identity}" provider, which bob does not support. Remedy: choose another provider.`;
+      // A direct caller with no selected row, and one whose config still carries
+      // the ollama row: the second throws this error only if the check runs
+      // before the row-mismatch check, which would otherwise throw first.
+      for (const input of [
+        { ...config, provider: identity, providerRecord: undefined },
+        { ...config, provider: identity },
+      ]) {
+        let thrown: unknown;
+        try {
+          createBobRuntimeFactory({ config: input, policy, buildSession });
+        } catch (err) {
+          thrown = err;
+        }
+        expect(thrown).toBeInstanceOf(ProviderRegistryError);
+        expect((thrown as Error).message).toBe(expected);
+      }
+      expect(built).toBe(0);
+      // Control: a supported provider still constructs the factory.
+      expect(typeof createBobRuntimeFactory({ config, policy, buildSession })).toBe("function");
     },
   );
 

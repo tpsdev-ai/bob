@@ -1,0 +1,1 @@
+- **The session runtime factory refuses the `azure` and `typesafe` providers (#508).** It raises the same `ProviderRegistryError` and remedy as `resolveRuntimeProviderName`, before its row checks and before it builds anything. (`test/shell/operator-registry-186.test.ts`)
