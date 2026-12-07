@@ -190,9 +190,8 @@ export function applyModelLimits(
 
 // ─── Compaction between model calls ─────────────────────────────────────────
 
-/** The steer bob queues when it ends the low-level loop for a compaction. It is
- *  what makes pi CONTINUE the run after its post-run compaction (pi continues
- *  when a message is queued), so it states plainly that the task is not over. */
+/** The note bob queues during next-turn preparation after pi has compacted.
+ *  It states plainly that the task is not over. */
 export function checkpointText(input: {
   contextTokens: number;
   thresholdTokens: number;
@@ -246,13 +245,12 @@ function validTokenCount(value: unknown): number | undefined {
 /**
  * Checkpoint a compaction BETWEEN model calls. bob wraps the session's
  * `prepareNextTurnWithContext`, the hook in which pi compacts before the next
- * assistant response. Before pi's hook runs, after every turn that ended in
- * tool calls, pi's projected context size (`getContextUsage`, when valid under
- * `validTokenCount`) is compared with pi's own `shouldCompact` under the
- * session's compaction settings for its model. Over the threshold, bob queues a
- * steer (the checkpoint) and pi's hook then compacts. If no other steer is
- * pending and pi compacts successfully, the checkpoint reaches the next model
- * request.
+ * assistant response. After every turn that ended in tool calls, pi's projected
+ * context size (`getContextUsage`, when valid under `validTokenCount`) is
+ * compared with pi's own `shouldCompact` under the session's compaction settings
+ * for its model. Over the threshold, bob builds a checkpoint note and runs pi's
+ * hook; when that hook completes a compaction, bob queues the note, which
+ * reaches the next model request.
  *
  * Fails SAFE, i.e. toward pi's unchanged behaviour: if the steer cannot be
  * queued, or the check itself throws, pi's hook still runs. If pi did not
@@ -283,6 +281,9 @@ export function installMidRunCompaction(
   // not checkpoint again.
   let checkpointedThreshold: number | null = null;
   let suppressLogged = false;
+  // Set when a compaction_end carries a result; read after pi's hook runs, so
+  // the note is queued only after a completed compaction.
+  let compactedInHook = false;
   // Whether a successful compaction's result puts the context at or below the
   // CURRENT threshold, by pi's own post-compaction estimate
   // (`estimatedTokensAfter`). An estimate above the threshold, one that is not
@@ -308,6 +309,7 @@ export function installMidRunCompaction(
   const unsubscribe = session.subscribe(((event: { type?: string; result?: unknown }) => {
     if (event?.type !== "compaction_end") return;
     if (event.result !== undefined) {
+      compactedInHook = true;
       state = "idle";
       if (compactedAtOrBelowThreshold(event.result)) {
         // pi's estimate of the compacted context is valid and at or below the
@@ -323,7 +325,7 @@ export function installMidRunCompaction(
     }
   }) as never);
 
-  const checkpoint = async (turn: NextTurnContext): Promise<void> => {
+  const checkpoint = async (turn: NextTurnContext): Promise<string | undefined> => {
     try {
       if (turn.message.stopReason !== "toolUse" || turn.toolResults.length === 0) return;
       if (state === "waiting") {
@@ -361,7 +363,7 @@ export function installMidRunCompaction(
         }
         return;
       }
-      await session.steer(checkpointText({ contextTokens, thresholdTokens, contextWindow }));
+      const note = checkpointText({ contextTokens, thresholdTokens, contextWindow });
       checkpointedThreshold = thresholdTokens;
       // A new checkpoint starts a new cycle: its own later suppression is logged.
       suppressLogged = false;
@@ -369,6 +371,7 @@ export function installMidRunCompaction(
       log(
         `bob: context ${contextTokens} tokens is over the compaction threshold (${thresholdTokens} of ${contextWindow}); compacting between model calls`,
       );
+      return note;
     } catch (err) {
       log(
         `bob: the mid-run compaction check failed (${err instanceof Error ? err.message : String(err)}); pi's own compaction check still runs`,
@@ -377,8 +380,21 @@ export function installMidRunCompaction(
   };
   const previous = session.agent.prepareNextTurnWithContext;
   session.agent.prepareNextTurnWithContext = async (turn, signal) => {
-    await checkpoint(turn);
-    return previous?.(turn, signal);
+    const note = await checkpoint(turn);
+    compactedInHook = false;
+    const prepared = await previous?.(turn, signal);
+    // pi's loop picks up a steer queued while preparation ran, so the note
+    // still reaches the next request.
+    if (note !== undefined && compactedInHook) {
+      try {
+        await session.steer(note);
+      } catch (err) {
+        log(
+          `bob: the context checkpoint could not be queued (${err instanceof Error ? err.message : String(err)})`,
+        );
+      }
+    }
+    return prepared;
   };
   return () => {
     unsubscribe();
