@@ -15,11 +15,30 @@
 // branch summaries call these verbs too, which is why the guard sits here and
 // not on `before_provider_request` (summaries bypass that hook).
 //
+// Provider operations. The same decision is made on the provider objects the
+// runtime owns. One provider guard is applied where the runtime composes,
+// stores and registers them (composeProvider, recomposeProvider,
+// models.setProvider, its provider maps and registered configs), so a
+// recompose or refresh stores guarded objects; what is already stored when it
+// installs is guarded then. A guarded object's request operations read the tag
+// when they are called; once it is promoted, a request is refused unless its
+// model names the provider it was called on and passes the decision above. The
+// `models` collection's request verbs decide before they resolve a credential.
+// Image generation and classification are refused through a provider object as
+// well.
+//
+// Scope. Runtime-owned provider operations follow the session's model policy
+// across lookup, composition and refresh. This is not containment of code
+// running in bob's process, and credential material is outside it:
+// runtime.config provider entries (apiKey, headers, baseUrl),
+// runtime.credentials, getAuth and login, and registered config data.
+//
 // Trust statement. The boundary shares a process and an OS user with hosted
-// sessions, so it is only as strong as that process. It is deterministic code at
-// the last verb before model bytes leave; it governs model transport only and
-// sees the endpoint, not a local process's downstream, so an operator must not
-// make a granted agent's local provider row a relay to a hosted endpoint.
+// sessions, so it is only as strong as that process. It is deterministic code on
+// the runtime's request verbs and provider operations; it governs model
+// transport only and sees the endpoint, not a local process's downstream, so an
+// operator must not make a granted agent's local provider row a relay to a
+// hosted endpoint.
 
 import { lazyStream } from "@earendil-works/pi-ai";
 import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
@@ -291,7 +310,9 @@ export function assertPrivateModel(binding: ProvenanceBinding, model: unknown): 
  * classification); `notTransport` send no model request. A property in none of
  * them refuses the install, as bob refuses other pi contract drift.
  * `pinned` names the notTransport verbs that decide a request's provider, model
- * or credential: the guard pins them in place as it installs.
+ * or credential, or return provider objects: the guard pins them in place as it
+ * installs. `composing` names the notTransport verbs the guard replaces with
+ * versions that apply the provider guard to the provider they return.
  */
 export const MODEL_RUNTIME_VERBS = Object.freeze({
   wrapped: Object.freeze([
@@ -317,7 +338,12 @@ export const MODEL_RUNTIME_VERBS = Object.freeze({
     "composeProvider",
     "recomposeProvider",
     "rebuildProviders",
+    "getProvider",
+    "getProviders",
+    "getRegisteredProviderConfig",
+    "getRegisteredNativeProvider",
   ] as const),
+  composing: Object.freeze(["composeProvider", "recomposeProvider"] as const),
   notTransport: Object.freeze([
     "configureRadiusProviders",
     "providerIds",
@@ -392,7 +418,7 @@ function delegatesTo(fn: unknown, name: string, target: string): boolean {
   if (typeof fn !== "function") return false;
   const source = Function.prototype.toString.call(fn).replace(/\s+/g, " ").trim();
   const pattern = new RegExp(
-    `^${name} ?\\( ?(\\w+), ?(\\w+), ?(\\w+) ?\\) ?\\{ ?return this\\.${target}\\( ?\\1, ?\\2, ?\\3 ?\\)\\.result\\(\\);? ?\\}$`,
+    `^(?:async )?${name} ?\\( ?(\\w+), ?(\\w+), ?(\\w+) ?\\) ?\\{ ?return this\\.${target}\\( ?\\1, ?\\2, ?\\3 ?\\)\\.result\\(\\);? ?\\}$`,
   );
   return pattern.test(source);
 }
@@ -424,12 +450,487 @@ export function modelRuntimeVerbProblems(runtime: object): string[] {
   return problems;
 }
 
+// ── the provider-operation inventory ─────────────────────────────────────────
+
+/**
+ * Every member of a provider object (pi-ai 1.7.0 `Provider`) and of a provider
+ * config an extension registers (pi 1.7.0 `ProviderConfigInput`), and every
+ * function-valued member of the runtime's `models` collection (pi-ai 1.7.0
+ * `Models`), classified. `request` members send a model request and follow the
+ * session's model policy; `refused` members refuse on a guarded runtime;
+ * `catalog` members read or refresh model lists; `data` members are values
+ * (`auth` and `oauth` hold credential operations, which are outside this guard).
+ * A member in none of them refuses the guard. `stores` names the runtime fields
+ * that hold provider objects and registered configs.
+ */
+export const PROVIDER_OPERATIONS = Object.freeze({
+  provider: Object.freeze({
+    request: Object.freeze(["stream", "streamSimple", "fetchDeferred", "cancelDeferred"] as const),
+    refused: Object.freeze(["generateImages", "classify"] as const),
+    catalog: Object.freeze([
+      "getModels",
+      "getAllModels",
+      "refreshModels",
+      "filterModels",
+      "filterAllModels",
+    ] as const),
+    data: Object.freeze(["id", "name", "baseUrl", "headers", "auth", "refreshModelsAuth"] as const),
+  }),
+  config: Object.freeze({
+    request: Object.freeze(["streamSimple"] as const),
+    refused: Object.freeze({ images: "generateImages", classifiers: "classify" } as const),
+    catalog: Object.freeze(["refreshModels"] as const),
+    data: Object.freeze([
+      "name",
+      "baseUrl",
+      "apiKey",
+      "api",
+      "headers",
+      "authHeader",
+      "oauth",
+      "models",
+    ] as const),
+  }),
+  models: Object.freeze({
+    request: Object.freeze([
+      "streamSimple",
+      "stream",
+      "streamDeferred",
+      "fetchDeferred",
+      "cancelDeferred",
+    ] as const),
+    delegating: Object.freeze({ complete: "stream", completeSimple: "streamSimple" } as const),
+    refused: Object.freeze(["generateImages", "classify"] as const),
+    storage: Object.freeze(["setProvider"] as const),
+    other: Object.freeze([
+      "deleteProvider",
+      "clearProviders",
+      "getProviders",
+      "getProvider",
+      "getModels",
+      "getAllModels",
+      "getModelsOfType",
+      "getModel",
+      "getModelOfType",
+      "supersedeProviderRefresh",
+      "beginProviderRefresh",
+      "publishProviderModels",
+      "runProviderRefreshPhase",
+      "refresh",
+      "resolveNetworkRefresh",
+      "resolveRefreshCredential",
+      "readCredential",
+      "checkProviderAuth",
+      "checkAuth",
+      "getAuthenticatedProviders",
+      "getAvailable",
+      "getAvailableOfType",
+      "getAllAvailable",
+      "getAuth",
+      "login",
+      "logout",
+      "requireProvider",
+      "requireChatProvider",
+      "applyAuth",
+    ] as const),
+  }),
+  stores: Object.freeze({
+    providers: Object.freeze(["defaultBuiltins", "builtins", "nativeExtensionProviders"] as const),
+    configs: Object.freeze(["extensionProviders"] as const),
+  }),
+});
+
+type Operation = (...args: unknown[]) => unknown;
+
+/** Every property of an object, own and inherited, with its descriptor
+ *  (Object.prototype and a prototype's `constructor` excluded). */
+function membersOf(value: object): Map<string | symbol, PropertyDescriptor> {
+  const found = new Map<string | symbol, PropertyDescriptor>();
+  for (
+    let level: object | null = value;
+    level !== null && level !== Object.prototype;
+    level = Object.getPrototypeOf(level)
+  ) {
+    for (const key of Reflect.ownKeys(level)) {
+      if ((key === "constructor" && level !== value) || found.has(key)) continue;
+      const descriptor = Object.getOwnPropertyDescriptor(level, key);
+      if (descriptor !== undefined) found.set(key, descriptor);
+    }
+  }
+  return found;
+}
+
+/** The inventory problems of one object's members: an unknown member, an
+ *  accessor, an operation that is not a function, a value that is one. */
+function memberProblems(
+  value: object,
+  operations: readonly string[],
+  data: readonly string[],
+): string[] {
+  const problems: string[] = [];
+  for (const [key, descriptor] of membersOf(value)) {
+    const name = String(key);
+    const operation = typeof key === "string" && operations.includes(key);
+    if (!operation && !(typeof key === "string" && data.includes(key))) {
+      problems.push(`${name} is not in the provider-operation inventory`);
+    } else if (descriptor.get !== undefined || descriptor.set !== undefined) {
+      problems.push(`${name} is an accessor`);
+    } else if (
+      operation &&
+      typeof descriptor.value !== "function" &&
+      descriptor.value !== undefined
+    ) {
+      problems.push(`${name} is not a function`);
+    } else if (!operation && typeof descriptor.value === "function") {
+      problems.push(`${name} is a function`);
+    }
+  }
+  return problems;
+}
+
+/** Every inventory problem of a provider object. Empty when it holds. */
+export function providerOperationProblems(provider: unknown): string[] {
+  if (provider === null || typeof provider !== "object") return ["the provider is not an object"];
+  const inventory = PROVIDER_OPERATIONS.provider;
+  const problems = memberProblems(
+    provider,
+    [...inventory.request, ...inventory.refused, ...inventory.catalog],
+    inventory.data,
+  );
+  const id = (provider as { id?: unknown }).id;
+  if (typeof id !== "string" || id === "") problems.push("the provider has no string id");
+  return problems;
+}
+
+/** Every inventory problem of a registered provider config. Empty when it holds. */
+export function providerConfigProblems(config: unknown): string[] {
+  if (config === null || typeof config !== "object") return ["the config is not an object"];
+  const inventory = PROVIDER_OPERATIONS.config;
+  const problems = memberProblems(
+    config,
+    [...inventory.request, ...inventory.catalog],
+    [...inventory.data, ...Object.keys(inventory.refused)],
+  );
+  for (const [field, operation] of Object.entries(inventory.refused)) {
+    const table = (config as Record<string, unknown>)[field];
+    if (table === undefined) continue;
+    if (table === null || typeof table !== "object") {
+      problems.push(`${field} is not an object`);
+      continue;
+    }
+    for (const [api, descriptor] of membersOf(table)) {
+      const implementation = descriptor.value;
+      if (implementation === null || typeof implementation !== "object") {
+        problems.push(`${field}.${String(api)} is not an object`);
+        continue;
+      }
+      for (const problem of memberProblems(implementation, [operation], [])) {
+        problems.push(`${field}.${String(api)}.${problem}`);
+      }
+    }
+  }
+  return problems;
+}
+
+/** Every inventory problem of a runtime's provider stores: its `models`
+ *  collection's function-valued members, and the maps the stores name. */
+export function providerStoreProblems(runtime: object): string[] {
+  const record = runtime as Record<string, unknown>;
+  const models = record.models;
+  if (models === null || typeof models !== "object") return ["models is not an object"];
+  const inventory = PROVIDER_OPERATIONS.models;
+  const known = new Set<string>([
+    ...inventory.request,
+    ...Object.keys(inventory.delegating),
+    ...inventory.refused,
+    ...inventory.storage,
+    ...inventory.other,
+  ]);
+  const problems: string[] = [];
+  for (const name of functionPropertyNames(models)) {
+    if (!known.has(name))
+      problems.push(`models.${name} is not in the provider-operation inventory`);
+  }
+  const collection = models as Record<string, unknown>;
+  for (const name of [...inventory.request, ...inventory.refused, ...inventory.storage]) {
+    if (typeof collection[name] !== "function") problems.push(`models.${name} is not a function`);
+  }
+  for (const [name, target] of Object.entries(inventory.delegating)) {
+    if (!delegatesTo(collection[name], name, target)) {
+      problems.push(`models.${name} does not delegate to ${target}`);
+    }
+  }
+  if (!(collection.providers instanceof Map)) problems.push("models.providers is not a Map");
+  for (const field of [
+    ...PROVIDER_OPERATIONS.stores.providers,
+    ...PROVIDER_OPERATIONS.stores.configs,
+  ]) {
+    if (!(record[field] instanceof Map)) problems.push(`${field} is not a Map`);
+  }
+  return problems;
+}
+
+/** A frozen deep copy of a model: what a request is decided on and sent with. */
+function frozenCopy(model: unknown): unknown {
+  const copy = structuredClone(model);
+  const freeze = (value: unknown): void => {
+    if (value === null || typeof value !== "object" || Object.isFrozen(value)) return;
+    Object.freeze(value);
+    for (const child of Object.values(value)) freeze(child);
+  };
+  freeze(copy);
+  return copy;
+}
+
+/** A refused request in the shape its operation returns: a stream that ends
+ *  in the error, or a rejected promise. */
+function refusedRequest(shape: "stream" | "promise", checked: unknown, reason: string): unknown {
+  if (shape === "promise") return Promise.reject(new PrivateModelUnavailableError(reason));
+  // pi builds the error message from the model object, so a malformed one is
+  // replaced by an empty object rather than failing the refusal.
+  const shown = checked !== null && typeof checked === "object" ? checked : {};
+  return lazyStream(shown as never, async () => {
+    throw new PrivateModelUnavailableError(reason);
+  });
+}
+
 const guardVerbs = new WeakSet<object>();
 const guardedRuntimes = new WeakSet<object>();
+const operationGuards = new WeakSet<object>();
+const guardedOperations = new WeakMap<object, unknown>();
 
 /** True for a verb installProvenanceGuard put in place. */
 export function isProvenanceGuardVerb(fn: unknown): boolean {
   return typeof fn === "function" && guardVerbs.has(fn);
+}
+
+/** True for a request or refused operation installProvenanceGuard put in place. */
+export function isProviderOperationGuard(fn: unknown): boolean {
+  return typeof fn === "function" && operationGuards.has(fn);
+}
+
+/** True when `candidate` is `operation`, or the guard put in its place in a
+ *  registered config. */
+export function isOperationOrItsGuard(candidate: unknown, operation: unknown): boolean {
+  return (
+    candidate === operation ||
+    (typeof candidate === "function" && guardedOperations.get(candidate) === operation)
+  );
+}
+
+/**
+ * Apply the session's model policy to the runtime's provider operations: one
+ * provider guard (`guardProvider`) is applied to the providers stored when it
+ * installs, to what composeProvider and recomposeProvider return, to what
+ * models.setProvider stores and to what is set in the runtime's provider maps;
+ * registered configs get the same decision through `guardConfig`. A guarded
+ * provider is a frozen copy whose request operations decide each call on a
+ * frozen copy of its model, read the tag when called, and pass that copy on;
+ * its refused operations throw. The `models` collection's request verbs are
+ * decided the same way before they resolve a credential. Every provider,
+ * config and store is checked against the inventory before anything changes.
+ */
+function installProviderGuard(
+  modelRuntime: ModelRuntime,
+  input: { tag: ProvenanceTag; binding: ProvenanceBinding },
+): void {
+  const runtime = modelRuntime as unknown as Record<string, unknown>;
+  const storeProblems = providerStoreProblems(modelRuntime);
+  if (storeProblems.length > 0) {
+    throw new Error(
+      `bob: refusing to guard a model runtime outside the pi 1.7.0 provider-operation inventory (${storeProblems.join("; ")}); a provider operation would not follow the session's model policy`,
+    );
+  }
+  const { tag, binding } = input;
+  // Decided when an operation is called: the live tag, the provider the
+  // operation belongs to (undefined for the `models` collection, which
+  // dispatches by the model's provider id) and the bound rows.
+  const refusalFor = (providerId: string | undefined, checked: unknown): string | undefined => {
+    if (!tag.isPrivate) return undefined;
+    const named = (checked ?? {}) as { provider?: unknown };
+    if (providerId !== undefined && named.provider !== providerId) {
+      return `the request's provider id is not the provider "${providerId}" it was sent through`;
+    }
+    return privateModelRefusal(binding, checked);
+  };
+  const ownGuards = new WeakSet<object>();
+  const requestOperation = (
+    providerId: string | undefined,
+    shape: "stream" | "promise",
+    send: (checked: unknown, rest: unknown[]) => unknown,
+  ): Operation => {
+    const operation = (model: unknown, ...rest: unknown[]): unknown => {
+      const checked = frozenCopy(model);
+      const reason = refusalFor(providerId, checked);
+      return reason === undefined ? send(checked, rest) : refusedRequest(shape, checked, reason);
+    };
+    operationGuards.add(operation);
+    ownGuards.add(operation);
+    return operation;
+  };
+  const refusedOperation = (name: string): Operation => {
+    const operation = (): never => {
+      throw new Error(`bob: ${name} is refused on a provenance-guarded model runtime`);
+    };
+    operationGuards.add(operation);
+    ownGuards.add(operation);
+    return operation;
+  };
+  const forward =
+    (source: object, name: string): Operation =>
+    (...args: unknown[]) =>
+      Reflect.apply(Reflect.get(source, name) as Operation, source, args);
+
+  const inventory = PROVIDER_OPERATIONS.provider;
+  const guardedProviders = new WeakSet<object>();
+  const guardedFor = new WeakMap<object, object>();
+  // The one provider guard. Idempotent: a provider it guarded, or one it has
+  // a guarded copy of, maps to that copy.
+  const guardProvider = (provider: unknown): unknown => {
+    if (provider === undefined) return provider;
+    if (provider !== null && typeof provider === "object") {
+      if (guardedProviders.has(provider)) return provider;
+      const existing = guardedFor.get(provider);
+      if (existing !== undefined) return existing;
+    }
+    const problems = providerOperationProblems(provider);
+    if (problems.length > 0) {
+      throw new Error(
+        `bob: refusing a provider outside the pi 1.7.0 provider-operation inventory (${problems.join("; ")}); its operations would not follow the session's model policy`,
+      );
+    }
+    const source = provider as { id: string };
+    const guarded: Record<string, unknown> = {};
+    for (const [key, descriptor] of membersOf(source)) {
+      const name = key as string;
+      const value: unknown = descriptor.value;
+      if (typeof value !== "function") {
+        guarded[name] = value;
+      } else if ((inventory.request as readonly string[]).includes(name)) {
+        guarded[name] = requestOperation(
+          source.id,
+          name === "cancelDeferred" ? "promise" : "stream",
+          (checked, rest) => forward(source, name)(checked, ...rest),
+        );
+      } else if ((inventory.refused as readonly string[]).includes(name)) {
+        guarded[name] = refusedOperation(name);
+      } else {
+        guarded[name] = forward(source, name);
+      }
+    }
+    Object.freeze(guarded);
+    guardedProviders.add(guarded);
+    guardedFor.set(source, guarded);
+    return guarded;
+  };
+
+  const guardedConfigs = new WeakSet<object>();
+  // A registered config: its streamSimple decided like a provider's, its
+  // image and classifier implementations refused.
+  const guardConfig = (providerId: unknown, config: unknown): unknown => {
+    if (config !== null && typeof config === "object" && guardedConfigs.has(config)) return config;
+    const problems = providerConfigProblems(config);
+    if (problems.length > 0) {
+      throw new Error(
+        `bob: refusing a provider config for "${String(providerId)}" outside the pi 1.7.0 provider-operation inventory (${problems.join("; ")}); its operations would not follow the session's model policy`,
+      );
+    }
+    const source = config as Record<string, unknown>;
+    const refused = PROVIDER_OPERATIONS.config.refused as Readonly<Record<string, string>>;
+    const guarded: Record<string, unknown> = {};
+    for (const [key, descriptor] of membersOf(source)) {
+      const name = key as string;
+      const value: unknown = descriptor.value;
+      if (name === "streamSimple" && typeof value === "function") {
+        if (ownGuards.has(value)) {
+          guarded[name] = value;
+        } else {
+          const operation = requestOperation(String(providerId), "stream", (checked, rest) =>
+            Reflect.apply(value as Operation, source, [checked, ...rest]),
+          );
+          guardedOperations.set(operation, value);
+          guarded[name] = operation;
+        }
+      } else if (refused[name] !== undefined && value !== undefined) {
+        const operation = refused[name];
+        guarded[name] = Object.freeze(
+          Object.fromEntries(
+            [...membersOf(value as object).keys()].map((api) => [
+              api,
+              Object.freeze({ [operation]: refusedOperation(operation) }),
+            ]),
+          ),
+        );
+      } else if (typeof value === "function") {
+        guarded[name] = forward(source, name);
+      } else {
+        guarded[name] = value;
+      }
+    }
+    Object.freeze(guarded);
+    guardedConfigs.add(guarded);
+    return guarded;
+  };
+
+  // Plan every store's guarded entries first: a provider or config outside the
+  // inventory refuses the install before anything is replaced.
+  const setEntry = Map.prototype.set;
+  const steps: Array<() => void> = [];
+  const guardStore = (
+    map: Map<unknown, unknown>,
+    guard: (key: unknown, value: unknown) => unknown,
+  ): void => {
+    const entries = [...map].map(([key, value]) => [key, guard(key, value)] as const);
+    steps.push(() => {
+      for (const [key, value] of entries) setEntry.call(map, key, value);
+      Object.defineProperty(map, "set", {
+        value: (key: unknown, value: unknown) => setEntry.call(map, key, guard(key, value)),
+        writable: false,
+        configurable: false,
+        enumerable: false,
+      });
+    });
+  };
+  for (const field of PROVIDER_OPERATIONS.stores.providers) {
+    guardStore(runtime[field] as Map<unknown, unknown>, (_key, value) => guardProvider(value));
+  }
+  for (const field of PROVIDER_OPERATIONS.stores.configs) {
+    guardStore(runtime[field] as Map<unknown, unknown>, guardConfig);
+  }
+  const models = runtime.models as Record<string, unknown>;
+  const stored = models.providers as Map<unknown, unknown>;
+  const storedEntries = [...stored].map(([key, value]) => [key, guardProvider(value)] as const);
+  for (const step of steps) step();
+  for (const [key, value] of storedEntries) setEntry.call(stored, key, value);
+
+  const pin = (target: object, name: string, value: unknown): void => {
+    Object.defineProperty(target, name, {
+      value,
+      writable: false,
+      configurable: false,
+      enumerable: true,
+    });
+  };
+  const collection = PROVIDER_OPERATIONS.models;
+  {
+    const original = (models.setProvider as Operation).bind(models);
+    pin(models, "setProvider", (provider: unknown) => original(guardProvider(provider)));
+  }
+  for (const name of collection.request) {
+    const original = (models[name] as Operation).bind(models);
+    const shape = name === "fetchDeferred" || name === "cancelDeferred" ? "promise" : "stream";
+    pin(
+      models,
+      name,
+      requestOperation(undefined, shape, (checked, rest) => original(checked, ...rest)),
+    );
+  }
+  for (const name of collection.refused) pin(models, name, refusedOperation(name));
+  for (const name of Object.keys(collection.delegating)) pin(models, name, models[name]);
+  for (const name of MODEL_RUNTIME_VERBS.composing) {
+    const original = (runtime[name] as Operation).bind(modelRuntime);
+    pin(modelRuntime, name, (providerId: unknown) => guardProvider(original(providerId)));
+  }
 }
 
 /**
@@ -439,6 +940,9 @@ export function isProvenanceGuardVerb(fn: unknown): boolean {
  * nothing loaded later replaces them.
  * Each request is decided on a frozen plain copy of its model, and that copy is
  * what the wrapped verb receives (installKeyedComposedApiGuard's pattern).
+ * The provider guard is installed first (installProviderGuard); a provider,
+ * config or store outside the provider-operation inventory refuses the install
+ * before anything is replaced.
  */
 export function installProvenanceGuard(
   modelRuntime: ModelRuntime,
@@ -454,6 +958,7 @@ export function installProvenanceGuard(
       `bob: refusing to guard a model runtime outside the pi 1.7.0 verb inventory (${problems.join("; ")}); a private session would have an unguarded request path`,
     );
   }
+  installProviderGuard(modelRuntime, input);
   const { tag, binding } = input;
   const refusalFor = (model: unknown): string | undefined =>
     tag.isPrivate ? privateModelRefusal(binding, model) : undefined;

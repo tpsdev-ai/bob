@@ -1,16 +1,20 @@
 // bob#478 stage 1: the provenance guard (#289's rule) — the auth×location
 // matrix and URL rules (the round-3 precision note 1), the verb inventory (precision
 // 2), the tag, and the guard's install predicate and creation refusal through
-// bob's ONE factory. The proxy cases under node are in
+// bob's ONE factory; then the provider operations on pi's real runtime and
+// their inventory. The proxy cases under node are in
 // provenance-guard-node-478.test.ts; a live pi session is in
 // provenance-guard-live-478.test.ts.
 
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createAssistantMessageEventStream, fauxAssistantMessage } from "@earendil-works/pi-ai";
+import { registerApiProvider, unregisterApiProviders } from "@earendil-works/pi-ai/compat";
 import {
   createAgentSessionFromServices,
+  ModelRegistry,
   ModelRuntime,
   SessionManager,
 } from "@earendil-works/pi-coding-agent";
@@ -21,15 +25,20 @@ import {
   functionPropertyNames,
   installProvenanceGuard,
   isProvenanceGuardVerb,
+  isProviderOperationGuard,
   MODEL_RUNTIME_VERBS,
   modelRuntimeVerbProblems,
   PRIVATE_MODEL_UNAVAILABLE,
+  PROVIDER_OPERATIONS,
   PROXY_VARIABLES,
   type PrivateReason,
   type ProvenanceBinding,
   type ProvenanceRow,
   ProvenanceTag,
   privateModelRefusal,
+  providerConfigProblems,
+  providerOperationProblems,
+  providerStoreProblems,
 } from "../../src/shell/provenance-guard.js";
 import { resolveRunConfig } from "../../src/shell/run.js";
 import { type BobFactoryInput, createBobRuntimeFactory } from "../../src/shell/session.js";
@@ -38,8 +47,40 @@ import { AGENT, basePolicy } from "./google-fake-478.js";
 
 // ── a fake ModelRuntime with exactly the pi 1.7.0 inventory ──────────────────
 
+/** A provider collection with the pi-ai 1.7.0 `Models` inventory, holding none. */
+class FakeModels {
+  providers = new Map<string, unknown>();
+  async complete(model, context, options) {
+    return this.stream(model, context, options).result();
+  }
+  async completeSimple(model, context, options) {
+    return this.streamSimple(model, context, options).result();
+  }
+  stream(_model: unknown, _context: unknown, _options: unknown) {
+    return { result: async () => ({ stopReason: "stop" }) };
+  }
+  streamSimple(_model: unknown, _context: unknown, _options: unknown) {
+    return { result: async () => ({ stopReason: "stop" }) };
+  }
+}
+for (const name of [
+  ...PROVIDER_OPERATIONS.models.request,
+  ...PROVIDER_OPERATIONS.models.refused,
+  ...PROVIDER_OPERATIONS.models.storage,
+  ...PROVIDER_OPERATIONS.models.other,
+]) {
+  if (name === "stream" || name === "streamSimple") continue;
+  (FakeModels.prototype as unknown as Record<string, unknown>)[name] = () => undefined;
+}
+
 class FakeRuntime {
   transport = 0;
+  // The provider stores the guard reads, empty.
+  models = new FakeModels();
+  defaultBuiltins = new Map<string, unknown>();
+  builtins = new Map<string, unknown>();
+  nativeExtensionProviders = new Map<string, unknown>();
+  extensionProviders = new Map<string, unknown>();
   // The baseUrl each transport call read from the model it was handed.
   sentTo: unknown[] = [];
   // Every model object a transport verb received.
@@ -394,9 +435,14 @@ describe("bob#478 provenance — the verb inventory", () => {
       expect(after[name], name).not.toBe(before[name]);
       expect(isProvenanceGuardVerb(after[name]), name).toBe(true);
     }
+    const composing: readonly string[] = MODEL_RUNTIME_VERBS.composing;
+    for (const name of composing) {
+      expect(after[name], name).not.toBe(before[name]);
+      expect(isProvenanceGuardVerb(after[name]), name).toBe(false);
+    }
     for (const name of [
       ...Object.keys(MODEL_RUNTIME_VERBS.delegating),
-      ...MODEL_RUNTIME_VERBS.notTransport,
+      ...MODEL_RUNTIME_VERBS.notTransport.filter((n) => !composing.includes(n)),
     ]) {
       expect(after[name], name).toBe(before[name]);
     }
@@ -809,5 +855,580 @@ describe("bob#478 provenance — install predicate and creation refusal", () => 
       privateSetPoints: { google: { hostRoot, agent: AGENT } },
     });
     expect(ok.guardVerbs.length).toBe(GUARD_VERB_COUNT);
+  });
+
+  it("a keyed row's session is created with a caller-held tag, and its registered config and provider are guarded", async () => {
+    agent("openrouter");
+    const saved = process.env.OPENROUTER_API_KEY;
+    process.env.OPENROUTER_API_KEY = "fixture-not-a-key";
+    try {
+      const { config } = resolveRunConfig({ name: AGENT, agentsRoot });
+      const runtime = await ModelRuntime.create({
+        authPath: join(config.piAgentDir, "auth.json"),
+        modelsPath: join(config.piAgentDir, "models.json"),
+      });
+      const { guardVerbs } = await build({
+        provenance: new ProvenanceTag(),
+        modelRuntime: runtime,
+      });
+      expect(guardVerbs.length).toBe(GUARD_VERB_COUNT);
+      const registered = runtime.getRegisteredProviderConfig("openrouter");
+      expect(isProviderOperationGuard(registered?.streamSimple)).toBe(true);
+      expect(isProviderOperationGuard(runtime.getProvider("openrouter")?.streamSimple)).toBe(true);
+    } finally {
+      if (saved === undefined) delete process.env.OPENROUTER_API_KEY;
+      else process.env.OPENROUTER_API_KEY = saved;
+    }
+  });
+});
+
+// ── provider operations on pi's real runtime ─────────────────────────────────
+
+const STUB_API = "bob-provider-stub-api";
+const STUB_SOURCE = "bob-provider-operations-test";
+const HOSTED = "https://hosted.example/v1";
+const CONTEXT = { messages: [{ role: "user", content: "hi", timestamp: 1 }] };
+const HANDLE = { id: "handle-a" };
+const STUB_COST = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+const STUB_MODEL = {
+  id: "m",
+  name: "M",
+  api: STUB_API,
+  reasoning: false,
+  input: ["text"],
+  cost: STUB_COST,
+  contextWindow: 262_144,
+  maxTokens: 4096,
+};
+
+/** Calls that reached a provider's own code, and calls of `models.getAuth`. */
+type StubCounts = { provider: number; getAuth: number };
+let stubCounts: StubCounts = { provider: 0, getAuth: 0 };
+
+/** A completed response, counted as one provider call. */
+function answered(model: unknown) {
+  stubCounts.provider += 1;
+  const named = (model ?? {}) as { provider?: unknown; id?: unknown };
+  const stream = createAssistantMessageEventStream();
+  stream.end({
+    ...fauxAssistantMessage("ok"),
+    provider: String(named.provider),
+    model: String(named.id),
+  });
+  return stream;
+}
+
+/** A native provider whose request, image and classifier operations count as provider calls. */
+function nativeStub(id: string, baseUrl: string) {
+  return {
+    id,
+    name: id,
+    baseUrl,
+    auth: {
+      apiKey: {
+        name: "stub",
+        check: async () => ({ source: "stub", type: "api_key" as const }),
+        resolve: async () => ({ auth: { apiKey: "fixture-key" }, source: "stub" }),
+      },
+    },
+    getModels: () => [{ ...STUB_MODEL, provider: id, baseUrl }],
+    stream: (model: unknown) => answered(model),
+    streamSimple: (model: unknown) => answered(model),
+    fetchDeferred: (model: unknown) => answered(model),
+    cancelDeferred: async () => {
+      stubCounts.provider += 1;
+    },
+    generateImages: async () => {
+      stubCounts.provider += 1;
+      return {};
+    },
+    classify: async () => {
+      stubCounts.provider += 1;
+      return {};
+    },
+  };
+}
+
+/** A registered provider config whose streamSimple, image and classifier implementations count. */
+function configStub(baseUrl: string) {
+  return {
+    name: "Stub config",
+    apiKey: "fixture-key",
+    api: STUB_API,
+    baseUrl,
+    streamSimple: ((model: unknown) => answered(model)) as never,
+    images: {
+      "bob-stub-images": {
+        generateImages: async () => {
+          stubCounts.provider += 1;
+          return {};
+        },
+      },
+    } as never,
+    classifiers: {
+      "bob-stub-classifier": {
+        classify: async () => {
+          stubCounts.provider += 1;
+          return {};
+        },
+      },
+    } as never,
+    models: [STUB_MODEL] as never,
+  };
+}
+
+const LOCAL_ROWS = ["local-a", "local-n", "local-x"] as const;
+
+/**
+ * pi's real runtime with three kinds of provider for each location: `-a` from
+ * models.json (composed, served by the stub API), `-n` a native registration,
+ * `-x` a registered config. `models.getAuth` counts its calls. Guarded with a
+ * keyless loopback row for each `local-` provider; untagged unless `tagged`.
+ */
+async function providerRuntime(options: { tagged?: boolean; install?: boolean } = {}) {
+  const dir = mkdtempSync(join(root, "provider-ops-"));
+  const row = (baseUrl: string) => ({
+    baseUrl,
+    api: STUB_API,
+    apiKey: "fixture-key",
+    models: [STUB_MODEL],
+  });
+  writeFileSync(
+    join(dir, "models.json"),
+    JSON.stringify({ providers: { "local-a": row(LOOPBACK), "hosted-a": row(HOSTED) } }),
+  );
+  const runtime = await ModelRuntime.create({
+    authPath: join(dir, "auth.json"),
+    modelsPath: join(dir, "models.json"),
+  });
+  runtime.registerNativeProvider(nativeStub("local-n", LOOPBACK) as never);
+  runtime.registerNativeProvider(nativeStub("hosted-n", HOSTED) as never);
+  runtime.registerProvider("local-x", configStub(LOOPBACK));
+  runtime.registerProvider("hosted-x", configStub(HOSTED));
+  await runtime.refresh({ allowNetwork: false });
+  const models = runtime.models as unknown as Record<string, (...a: unknown[]) => unknown>;
+  const getAuth = models.getAuth.bind(models);
+  models.getAuth = (...args: unknown[]) => {
+    stubCounts.getAuth += 1;
+    return getAuth(...args);
+  };
+  const tag = new ProvenanceTag();
+  if (options.tagged === true) tag.write("private", "google-read");
+  if (options.install !== false) {
+    installProvenanceGuard(runtime, {
+      tag,
+      binding: {
+        rows: LOCAL_ROWS.map((id) => ({ runtime: id, auth: { kind: "none" }, endpoint: LOOPBACK })),
+        ratified: [],
+        env: () => ({}),
+      },
+    });
+    // As in a session: the services refresh after the guard installs.
+    await runtime.refresh({ allowNetwork: false });
+  }
+  const modelOf = (provider: string) => {
+    const found = runtime.getModel(provider, "m");
+    if (found === undefined) throw new Error(`no model ${provider}/m`);
+    return found;
+  };
+  return { runtime, tag, modelOf };
+}
+
+type Outcome = { refused: boolean; provider: number; getAuth: number };
+
+/** What one call did: refused with PRIVATE_MODEL_UNAVAILABLE or not, and the counts it added. */
+async function outcomeOf(call: () => unknown): Promise<Outcome> {
+  const before = { ...stubCounts };
+  let refused: boolean;
+  try {
+    const returned = call();
+    const settled =
+      returned !== null && typeof returned === "object" && "result" in returned
+        ? await (returned as { result(): Promise<{ errorMessage?: string }> }).result()
+        : await returned;
+    refused = String((settled as { errorMessage?: unknown } | undefined)?.errorMessage).includes(
+      PRIVATE_MODEL_UNAVAILABLE,
+    );
+  } catch (error) {
+    refused = (error as { code?: unknown }).code === PRIVATE_MODEL_UNAVAILABLE;
+  }
+  return {
+    refused,
+    provider: stubCounts.provider - before.provider,
+    getAuth: stubCounts.getAuth - before.getAuth,
+  };
+}
+
+type Provider = Record<string, (...a: unknown[]) => unknown>;
+type Raw = Record<string, Map<string, Provider> & { get(id: string): Provider }>;
+
+/** Each acquisition route, as a call of `kind`'s provider for `model`'s provider id. */
+async function routes(runtime: ModelRuntime, modelOf: (p: string) => unknown, kind: string) {
+  const composed = modelOf(`${kind}-a`);
+  const native = modelOf(`${kind}-n`);
+  const config = modelOf(`${kind}-x`);
+  const registry = new ModelRegistry(runtime);
+  const raw = runtime as unknown as Raw;
+  const models = runtime.models as unknown as Record<string, (...a: unknown[]) => unknown> & {
+    providers: Map<string, Provider>;
+  };
+  const provider = (value: unknown) => value as Provider;
+  // prepareRequest resolves the credential when called (credential material is
+  // outside the policy); the counts below are taken after it returns.
+  const prepared = await runtime.prepareRequest(composed as never);
+  return {
+    composeProvider: () =>
+      provider(runtime.composeProvider(`${kind}-a`)).streamSimple(composed, CONTEXT),
+    recomposeProvider: () =>
+      provider(runtime.recomposeProvider(`${kind}-a`)).streamSimple(composed, CONTEXT),
+    getProvider: () => provider(runtime.getProvider(`${kind}-a`)).streamSimple(composed, CONTEXT),
+    getProviders: () =>
+      provider(runtime.getProviders().find((p) => p.id === `${kind}-a`)).streamSimple(
+        composed,
+        CONTEXT,
+      ),
+    "ctx.modelRegistry.getProvider": () =>
+      provider(registry.getProvider(`${kind}-a`)).streamSimple(composed, CONTEXT),
+    "prepareRequest's provider": () =>
+      provider(prepared.provider).streamSimple(prepared.model, CONTEXT, prepared.options),
+    getRegisteredNativeProvider: () =>
+      provider(runtime.getRegisteredNativeProvider(`${kind}-n`)).streamSimple(native, CONTEXT),
+    "getRegisteredProviderConfig callback": () =>
+      provider(runtime.getRegisteredProviderConfig(`${kind}-x`)).streamSimple(config, CONTEXT),
+    "models.streamSimple": () => models.streamSimple(composed, CONTEXT),
+    "models.providers": () => models.providers.get(`${kind}-a`)?.streamSimple(composed, CONTEXT),
+    nativeExtensionProviders: () =>
+      raw.nativeExtensionProviders.get(`${kind}-n`).streamSimple(native, CONTEXT),
+    extensionProviders: () => raw.extensionProviders.get(`${kind}-x`).streamSimple(config, CONTEXT),
+    "provider fetchDeferred": () =>
+      provider(runtime.getProvider(`${kind}-n`)).fetchDeferred(native, HANDLE),
+    "provider cancelDeferred": () =>
+      provider(runtime.getProvider(`${kind}-n`)).cancelDeferred(native, HANDLE),
+    "models.fetchDeferred": () => models.fetchDeferred(native, HANDLE),
+    "models.cancelDeferred": () => models.cancelDeferred(native, HANDLE),
+    "runtime fetchDeferred": () => runtime.fetchDeferred(native as never, HANDLE as never),
+    "runtime cancelDeferred": () => runtime.cancelDeferred(native as never, HANDLE as never),
+  } as Record<string, () => unknown>;
+}
+
+/** Each route whose outcome differs from `expected(route)`, named with what it did. */
+async function unexpectedOutcomes(
+  table: Record<string, () => unknown>,
+  expected: (route: string) => Outcome,
+): Promise<string[]> {
+  const unexpected: string[] = [];
+  for (const [route, call] of Object.entries(table)) {
+    const found = await outcomeOf(call);
+    if (JSON.stringify(found) !== JSON.stringify(expected(route))) {
+      unexpected.push(`${route}: ${JSON.stringify(found)}`);
+    }
+  }
+  return unexpected;
+}
+
+describe("provider operations follow the session's model policy", () => {
+  beforeEach(() => {
+    stubCounts = { provider: 0, getAuth: 0 };
+    registerApiProvider(
+      {
+        api: STUB_API,
+        stream: ((model: unknown) => answered(model)) as never,
+        streamSimple: ((model: unknown) => answered(model)) as never,
+      },
+      STUB_SOURCE,
+    );
+  });
+  afterEach(() => {
+    unregisterApiProviders(STUB_SOURCE);
+  });
+
+  it("a provider captured through the extension registry obeys later provenance promotion", async () => {
+    const { runtime, tag, modelOf } = await providerRuntime();
+    const hosted = modelOf("hosted-a");
+    const captured = new ModelRegistry(runtime).getProvider("hosted-a") as unknown as Provider;
+    const method = captured.streamSimple;
+    expect(await outcomeOf(() => captured.streamSimple(hosted, CONTEXT))).toEqual({
+      refused: false,
+      provider: 1,
+      getAuth: 0,
+    });
+    tag.write("private", "google-read");
+    for (const call of [
+      () => captured.streamSimple(hosted, CONTEXT),
+      () => method(hosted, CONTEXT),
+    ]) {
+      expect(await outcomeOf(call)).toEqual({ refused: true, provider: 0, getAuth: 0 });
+    }
+  });
+
+  it("a provider captured before rebuildProviders still refuses after the stored object was replaced, and so does the new one", async () => {
+    const { runtime, tag, modelOf } = await providerRuntime();
+    const hosted = modelOf("hosted-a");
+    const before = runtime.getProvider("hosted-a") as unknown as Provider;
+    expect((await outcomeOf(() => before.streamSimple(hosted, CONTEXT))).provider).toBe(1);
+    runtime.rebuildProviders();
+    const after = runtime.getProvider("hosted-a") as unknown as Provider;
+    expect(after).not.toBe(before);
+    tag.write("private", "voice-transcript");
+    expect(await outcomeOf(() => before.streamSimple(hosted, CONTEXT))).toEqual({
+      refused: true,
+      provider: 0,
+      getAuth: 0,
+    });
+    expect(await outcomeOf(() => after.streamSimple(hosted, CONTEXT))).toEqual({
+      refused: true,
+      provider: 0,
+      getAuth: 0,
+    });
+  });
+
+  it("the acquisition routes refuse a hosted request once the tag is promoted, with no provider or getAuth call", async () => {
+    const { runtime, modelOf } = await providerRuntime({ tagged: true });
+    const table = await routes(runtime, modelOf, "hosted");
+    expect(Object.keys(table).length).toBe(18);
+    const refused = { refused: true, provider: 0, getAuth: 0 };
+    expect(await unexpectedOutcomes(table, () => refused)).toEqual([]);
+  });
+
+  it("the same routes send an allowed local request once each; runtime.streamSimple and stream reach the provider once, with one credential resolution", async () => {
+    const { runtime, modelOf } = await providerRuntime({ tagged: true });
+    const table = await routes(runtime, modelOf, "local");
+    // models.* and the runtime's verbs resolve the credential themselves.
+    const resolving = new Set([
+      "models.streamSimple",
+      "models.fetchDeferred",
+      "models.cancelDeferred",
+      "runtime fetchDeferred",
+      "runtime cancelDeferred",
+    ]);
+    const sent = (route: string) => ({
+      refused: false,
+      provider: 1,
+      getAuth: resolving.has(route) ? 1 : 0,
+    });
+    expect(await unexpectedOutcomes(table, sent)).toEqual([]);
+    const local = modelOf("local-a");
+    for (const verb of ["streamSimple", "stream"] as const) {
+      expect(await outcomeOf(() => runtime[verb](local, CONTEXT as never)), verb).toEqual({
+        refused: false,
+        provider: 1,
+        getAuth: 1,
+      });
+    }
+  });
+
+  it("generateImages and classify through a provider object, a registered config or the models collection refuse on a guarded runtime, whatever the tag", async () => {
+    for (const tagged of [false, true]) {
+      const { runtime } = await providerRuntime({ tagged });
+      const models = runtime.models as unknown as Provider;
+      const native = runtime.getProvider("local-n") as unknown as Provider;
+      const composed = runtime.composeProvider("hosted-x") as unknown as Provider;
+      const config = runtime.getRegisteredProviderConfig("hosted-x") as unknown as {
+        images: Record<string, Provider>;
+        classifiers: Record<string, Provider>;
+      };
+      const image = { ...STUB_MODEL, type: "image", api: "bob-stub-images", provider: "hosted-x" };
+      const classifier = {
+        ...STUB_MODEL,
+        type: "classifier",
+        api: "bob-stub-classifier",
+        provider: "hosted-x",
+      };
+      const calls: Array<[RegExp, () => unknown]> = [
+        [/generateImages is refused/, () => native.generateImages(image, { prompt: "a" })],
+        [/classify is refused/, () => native.classify(classifier, { input: "a" })],
+        [/generateImages is refused/, () => composed.generateImages(image, { prompt: "a" })],
+        [/classify is refused/, () => composed.classify(classifier, { input: "a" })],
+        [
+          /generateImages is refused/,
+          () => config.images["bob-stub-images"].generateImages(image, { prompt: "a" }),
+        ],
+        [
+          /classify is refused/,
+          () => config.classifiers["bob-stub-classifier"].classify(classifier, { input: "a" }),
+        ],
+        [/generateImages is refused/, () => models.generateImages(image, { prompt: "a" })],
+        [/classify is refused/, () => models.classify(classifier, { input: "a" })],
+      ];
+      for (const [refusal, call] of calls) expect(call, `tagged ${tagged}`).toThrow(refusal);
+      expect(stubCounts).toEqual({ provider: 0, getAuth: 0 });
+    }
+  });
+
+  it("once the tag is promoted, a provider object refuses a model that names another provider, even a bound local one", async () => {
+    const { runtime, modelOf } = await providerRuntime({ tagged: true });
+    const hosted = runtime.getProvider("hosted-n") as unknown as Provider;
+    const local = modelOf("local-a");
+    const found = await outcomeOf(() => hosted.streamSimple(local, CONTEXT));
+    expect(found).toEqual({ refused: true, provider: 0, getAuth: 0 });
+    const message = await (
+      hosted.streamSimple(local, CONTEXT) as { result(): Promise<{ errorMessage?: string }> }
+    ).result();
+    expect(message.errorMessage).toContain(
+      `the request's provider id is not the provider "hosted-n" it was sent through`,
+    );
+  });
+
+  it("a virtual model's registration is refused on a guarded runtime", async () => {
+    const { runtime } = await providerRuntime();
+    const definition = {
+      provider: "virtual-z",
+      id: "v",
+      name: "V",
+      route: async () => ({ model: { provider: "hosted-a", id: "m" }, thinkingLevel: "off" }),
+    } as never;
+    expect(() => runtime.registerVirtualModel(definition)).toThrow(
+      /registerVirtualModel is refused/,
+    );
+    expect(() => new ModelRegistry(runtime).registerVirtualModel(definition)).toThrow(
+      /registerVirtualModel is refused/,
+    );
+    expect(runtime.getProvider("virtual-z")).toBeUndefined();
+  });
+});
+
+describe("the provider-operation inventory", () => {
+  beforeEach(() => {
+    stubCounts = { provider: 0, getAuth: 0 };
+    registerApiProvider(
+      {
+        api: STUB_API,
+        stream: ((model: unknown) => answered(model)) as never,
+        streamSimple: ((model: unknown) => answered(model)) as never,
+      },
+      STUB_SOURCE,
+    );
+  });
+  afterEach(() => {
+    unregisterApiProviders(STUB_SOURCE);
+  });
+
+  it("classifies every member of pi's real providers and configs and every function of its models collection", async () => {
+    const { runtime } = await providerRuntime({ install: false });
+    const raw = runtime as unknown as Raw;
+    expect(providerStoreProblems(runtime)).toEqual([]);
+    const providers = [
+      ...runtime.models.getProviders(),
+      ...raw.builtins.values(),
+      ...raw.defaultBuiltins.values(),
+      ...raw.nativeExtensionProviders.values(),
+    ];
+    expect(providers.length).toBeGreaterThan(40);
+    for (const provider of providers) {
+      expect(providerOperationProblems(provider), (provider as { id: string }).id).toEqual([]);
+    }
+    for (const config of raw.extensionProviders.values()) {
+      expect(providerConfigProblems(config)).toEqual([]);
+    }
+  });
+
+  it("an unknown callable refuses: on a stored provider the install, on a later native registration, setProvider or config the write", async () => {
+    const extra = { sendRaw: () => answered({}) };
+    const stored = await providerRuntime({ install: false });
+    stored.runtime.registerNativeProvider({ ...nativeStub("odd-n", HOSTED), ...extra } as never);
+    expect(() =>
+      installProvenanceGuard(stored.runtime, {
+        tag: new ProvenanceTag(),
+        binding: { rows: [], ratified: [] },
+      }),
+    ).toThrow(/sendRaw is not in the provider-operation inventory/);
+    // Refused before anything was replaced.
+    expect(isProvenanceGuardVerb(stored.runtime.streamSimple)).toBe(false);
+    expect(Object.hasOwn(stored.runtime.models, "setProvider")).toBe(false);
+
+    const collection = await providerRuntime({ install: false });
+    (collection.runtime.models as unknown as Record<string, unknown>).sendRaw = () => undefined;
+    expect(() =>
+      installProvenanceGuard(collection.runtime, {
+        tag: new ProvenanceTag(),
+        binding: { rows: [], ratified: [] },
+      }),
+    ).toThrow(/models\.sendRaw is not in the provider-operation inventory/);
+
+    const { runtime } = await providerRuntime();
+    expect(() =>
+      runtime.registerNativeProvider({ ...nativeStub("odd-n", HOSTED), ...extra } as never),
+    ).toThrow(/sendRaw is not in the provider-operation inventory/);
+    expect(() =>
+      runtime.models.setProvider({ ...nativeStub("odd-s", HOSTED), ...extra } as never),
+    ).toThrow(/sendRaw is not in the provider-operation inventory/);
+    expect(() =>
+      runtime.registerProvider("odd-x", { ...configStub(HOSTED), ...extra } as never),
+    ).toThrow(/sendRaw is not in the provider-operation inventory/);
+    expect(runtime.models.getProvider("odd-s")).toBeUndefined();
+    expect(stubCounts.provider).toBe(0);
+  });
+
+  it("a getProvider that returns a clone still returns guarded operations", async () => {
+    const { runtime, tag, modelOf } = await providerRuntime({ install: false });
+    const original = ModelRuntime.prototype.getProvider;
+    (runtime as unknown as Record<string, unknown>).getProvider = (id: string) => {
+      const found = original.call(runtime, id);
+      return found === undefined ? undefined : { ...found };
+    };
+    installProvenanceGuard(runtime, { tag, binding: { rows: [], ratified: [] } });
+    runtime.rebuildProviders();
+    const clone = runtime.getProvider("hosted-a") as unknown as Provider;
+    expect(clone).not.toBe(runtime.models.getProvider("hosted-a"));
+    tag.write("private", "broker-result");
+    expect(await outcomeOf(() => clone.streamSimple(modelOf("hosted-a"), CONTEXT))).toEqual({
+      refused: true,
+      provider: 0,
+      getAuth: 0,
+    });
+  });
+
+  it("pi's own writers store guarded providers: refresh, registration and a credential write", async () => {
+    const { runtime } = await providerRuntime();
+    await runtime.refresh({ allowNetwork: false });
+    runtime.registerNativeProvider(nativeStub("late-n", HOSTED) as never);
+    runtime.registerProvider("late-x", configStub(HOSTED));
+    await runtime.setRuntimeApiKey("hosted-a", "fixture-key-2");
+    const raw = runtime as unknown as Raw;
+    const providers = [
+      ...runtime.models.getProviders(),
+      ...raw.builtins.values(),
+      ...raw.defaultBuiltins.values(),
+      ...raw.nativeExtensionProviders.values(),
+    ] as unknown as Provider[];
+    expect(providers.map((p) => p.id)).toContain("late-n");
+    const operations = [
+      ...PROVIDER_OPERATIONS.provider.request,
+      ...PROVIDER_OPERATIONS.provider.refused,
+    ];
+    for (const provider of providers) {
+      for (const name of operations) {
+        if (provider[name] === undefined) continue;
+        expect(isProviderOperationGuard(provider[name]), `${provider.id}.${name}`).toBe(true);
+      }
+    }
+    for (const [id, config] of raw.extensionProviders) {
+      expect(isProviderOperationGuard(config.streamSimple), id).toBe(true);
+    }
+  });
+
+  it("pins the provider-returning verbs and the models collection's storage and request verbs; refresh stays writable", async () => {
+    const { runtime } = await providerRuntime();
+    const target = runtime as unknown as Record<string, unknown>;
+    for (const name of MODEL_RUNTIME_VERBS.pinned) {
+      expect(() => {
+        target[name] = () => undefined;
+      }, name).toThrow();
+    }
+    const models = runtime.models as unknown as Record<string, unknown>;
+    for (const name of [
+      ...PROVIDER_OPERATIONS.models.request,
+      ...PROVIDER_OPERATIONS.models.refused,
+      ...PROVIDER_OPERATIONS.models.storage,
+      ...Object.keys(PROVIDER_OPERATIONS.models.delegating),
+    ]) {
+      expect(() => {
+        models[name] = () => undefined;
+      }, `models.${name}`).toThrow();
+    }
+    const refresh = runtime.refresh;
+    runtime.refresh = async () => ({ aborted: false, errors: new Map() });
+    runtime.refresh = refresh;
+    expect(runtime.refresh).toBe(refresh);
   });
 });
