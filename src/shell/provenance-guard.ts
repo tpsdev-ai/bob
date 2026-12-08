@@ -427,9 +427,10 @@ function delegatesTo(fn: unknown, name: string, target: string): boolean {
   return pattern.test(source);
 }
 
-/** Every inventory problem of a runtime: unclassified properties, a missing
- *  wrapped verb, and delegating verbs whose body is not a call to their wrapped
- *  verb. Empty when it holds. */
+/** Every inventory problem of a runtime: unclassified properties, a wrapped,
+ *  pinned or registration verb that is missing or not a function, and
+ *  delegating verbs whose body is not a call to their wrapped verb. Empty when
+ *  it holds. */
 export function modelRuntimeVerbProblems(runtime: object): string[] {
   const known = new Set<string>([
     ...MODEL_RUNTIME_VERBS.wrapped,
