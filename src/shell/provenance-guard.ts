@@ -314,8 +314,8 @@ export function assertPrivateModel(binding: ProvenanceBinding, model: unknown): 
  * installs. `composing` names the notTransport verbs the guard replaces with
  * versions that apply the provider guard to the provider they return.
  * `registration` names the notTransport verbs that store a registration: the
- * install check requires them, so it refuses before any store changes when one
- * is missing, and the guard wraps and pins both.
+ * install check requires them, so it refuses before any verb is wrapped or
+ * pinned when one is missing, and the guard wraps and pins both.
  */
 export const MODEL_RUNTIME_VERBS = Object.freeze({
   wrapped: Object.freeze([

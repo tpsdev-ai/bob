@@ -439,10 +439,12 @@ describe("bob#478 provenance — the verb inventory", () => {
         ];
         const before = new Map<string, unknown>(verbs.map((verb) => [verb, runtime[verb]]));
         // Own members of the runtime, its models collection and each provider
-        // store: install adds its wrappers and pins as own members.
+        // store, and each store's size: install adds its wrappers and pins as
+        // own members.
         const holders = (): Record<string, object> => ({
           runtime,
           models: runtime.models as object,
+          "models.providers": (runtime.models as { providers: object }).providers,
           defaultBuiltins: runtime.defaultBuiltins as object,
           builtins: runtime.builtins as object,
           nativeExtensionProviders: runtime.nativeExtensionProviders as object,
@@ -452,7 +454,10 @@ describe("bob#478 provenance — the verb inventory", () => {
           Object.fromEntries(
             Object.entries(holders()).map(([key, holder]) => [
               key,
-              Object.getOwnPropertyNames(holder).sort(),
+              {
+                names: Object.getOwnPropertyNames(holder).sort(),
+                size: holder instanceof Map ? holder.size : null,
+              },
             ]),
           );
         const ownBefore = ownNames();
