@@ -1033,8 +1033,9 @@ function installProviderGuard(
   // The registration verbs delete the other kind's previous registration
   // before the store write. Each verb checks the incoming provider or config
   // first and passes pi the checked copy; registerNativeProvider also refuses a
-  // provider whose `auth` is not a non-null object. The guard's provider copy
-  // already holds a frozen null-prototype `auth` with the data members
+  // provider whose `auth` is not a non-null object. When a provider's `auth`
+  // is an object, the guard's provider copy already holds a frozen
+  // null-prototype `auth` with the data members
   // `membersOf` returns (the nearest descriptor on `auth` or a prototype below
   // Object.prototype, an inherited `constructor` skipped); an accessor or
   // symbol-keyed member among them is refused naming the provider id and

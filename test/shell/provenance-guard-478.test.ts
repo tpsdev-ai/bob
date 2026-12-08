@@ -2810,7 +2810,7 @@ describe("bob#478 round 4 — the guard's copies own every member", () => {
     }
   });
 
-  it("stores a config's plain apiKey as an own member without running a prototype setter", async () => {
+  it("re-registering over a config that owns apiKey stores the new apiKey as an own member without running a prototype setter", async () => {
     const { runtime } = await providerRuntime();
     runtime.registerProvider("own-config-c", configStub(LOOPBACK));
     const setterCalls: unknown[] = [];
