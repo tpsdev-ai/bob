@@ -1034,8 +1034,8 @@ function installProviderGuard(
       }
       // pi deletes the same-id config, stores this copy and later reads
       // `provider.auth.oauth` and `.apiKey`. The copy is the guard's own
-      // object, so a later store write returns it as it is and pi's later
-      // reads cannot run a getter.
+      // object, so a later store write returns it as it is, and pi's later
+      // reads of those two members cannot run a getter.
       return original(guarded, ...rest);
     });
   }
