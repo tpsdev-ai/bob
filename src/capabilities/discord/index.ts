@@ -45,6 +45,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
     config,
     admitTurn: admission?.admitTurn,
     readOrigin: admission?.readOrigin,
+    activeAdmission: admission?.activeAdmission,
   });
 
   // Open the gateway (inbound listener) ONLY in the persistent runtime. A

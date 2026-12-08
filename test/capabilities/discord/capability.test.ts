@@ -414,6 +414,7 @@ function setupRealAdmission(
     },
     admitTurn: admission.admitTurn,
     readOrigin: admission.readOrigin,
+    activeAdmission: admission.activeAdmission,
     log: (m) => logs.push(m),
   });
   return {
@@ -546,11 +547,12 @@ describe("wireDiscordCapability — a real queued turn keeps its own origin (iss
     // Release B: it finishes. Each reply is a regression pin — routing to each
     // message's own channel/message was ALREADY correct on main (each message's
     // callback captures its own destination); this PR does not change routing.
+    // A posted through discord_reply to its own channel, so its final text is
+    // not posted again; B did not use the tool, so B's final text is posted.
     h.release("B?");
     await h.flush();
     expect(h.client.replies).toEqual([
       { channelId: "111", text: "ok on A", replyTo: undefined },
-      { channelId: "111", text: "A?::answer", replyTo: "mA" },
       { channelId: "222", text: "B?::answer", replyTo: "mB" },
     ]);
   });
@@ -1131,5 +1133,190 @@ describe("wireDiscordCapability — a failed admitted turn", () => {
       logs.some((l) => l.includes("inbound turn/reply failed") && l.includes("reasoning only")),
     ).toBe(true);
     expect(client.replies).toHaveLength(0);
+  }, 10_000);
+});
+
+describe("wireDiscordCapability — a turn that already posted with discord_reply (bob#527)", () => {
+  it("a mention turn that calls discord_reply once makes one channel post", async () => {
+    const h = setupRealAdmission();
+    h.setOnTurn(async (text) => {
+      if (text !== "hi") return;
+      await h.pi.call("discord_reply", { channelId: "111", text: "tool reply" });
+    });
+    h.client.fire({ id: "m1", channelId: "111", content: "<@1> hi", mentionsBot: true });
+    await h.flush();
+    expect(h.client.replies).toEqual([
+      { channelId: "111", text: "tool reply", replyTo: undefined },
+    ]);
+    h.release("hi");
+    await h.flush();
+    await h.flush();
+    // The final text is not posted a second time.
+    expect(h.client.replies).toEqual([
+      { channelId: "111", text: "tool reply", replyTo: undefined },
+    ]);
+    expect(
+      h.logs.some(
+        (l) =>
+          l.includes("channel 111") && l.includes("already posted") && l.includes("(length 10)"),
+      ),
+    ).toBe(true);
+  }, 10_000);
+
+  it("a mention turn that returns final text without the tool posts it once", async () => {
+    const h = setupRealAdmission();
+    h.client.fire({ id: "m1", channelId: "111", content: "<@1> hi", mentionsBot: true });
+    await h.flush();
+    h.release("hi");
+    await h.flush();
+    expect(h.client.replies).toEqual([{ channelId: "111", text: "hi::answer", replyTo: "m1" }]);
+  }, 10_000);
+
+  it("a discord_reply to the turn's channel with a different replyTo counts as the turn's post", async () => {
+    const h = setupRealAdmission();
+    // Seed a prior message in channel 111 so the quote target resolves there.
+    h.client.fire({
+      id: "1000000000000000001",
+      channelId: "111",
+      content: "earlier",
+      mentionsBot: false,
+    });
+    h.setOnTurn(async (text) => {
+      if (text !== "hi") return;
+      await h.pi.call("discord_reply", {
+        channelId: "111",
+        text: "quoted",
+        replyTo: "1000000000000000001",
+      });
+    });
+    h.client.fire({ id: "m1", channelId: "111", content: "<@1> hi", mentionsBot: true });
+    await h.flush();
+    h.release("hi");
+    await h.flush();
+    await h.flush();
+    expect(h.client.replies).toEqual([
+      { channelId: "111", text: "quoted", replyTo: "1000000000000000001" },
+    ]);
+  }, 10_000);
+
+  it("a second queued turn on the same channel that does not call the tool posts its final text", async () => {
+    const h = setupRealAdmission();
+    h.setOnTurn(async (text) => {
+      if (text === "A") await h.pi.call("discord_reply", { channelId: "111", text: "tool A" });
+    });
+    h.client.fire({ id: "mA", channelId: "111", content: "<@1> A", mentionsBot: true });
+    await h.flush();
+    expect(h.started).toEqual(["A"]);
+    h.client.fire({ id: "mB", channelId: "111", content: "<@1> B", mentionsBot: true });
+    await h.flush();
+    // B is queued behind A.
+    expect(h.started).toEqual(["A"]);
+    h.release("A");
+    await h.flush();
+    expect(h.started).toEqual(["A", "B"]);
+    h.release("B");
+    await h.flush();
+    await h.flush();
+    // A posted through the tool (its final text is skipped); B's final text posts.
+    expect(h.client.replies).toEqual([
+      { channelId: "111", text: "tool A", replyTo: undefined },
+      { channelId: "111", text: "B::answer", replyTo: "mB" },
+    ]);
+  }, 10_000);
+
+  it("a loop-broken turn's delayed discord_reply does not mark a later turn on the same channel", async () => {
+    const h = setupRealAdmission({ toolLoopLimit: 2, loopAbortGraceMs: 200, abort: "rejects" });
+    const bStarted = deferred();
+    const lateReply = deferred<string>();
+    h.setOnTurn(async (text) => {
+      if (text === "B") {
+        bStarted.resolve();
+        return;
+      }
+      if (text !== "A") return;
+      h.emitToolStart("edit", { path: "f.ts" });
+      h.emitToolStart("edit", { path: "f.ts" });
+      // The abort rejected, so A's prompt keeps running after its admission
+      // gives up and the queued turn B starts on the same channel.
+      await bStarted.promise;
+      lateReply.resolve(await attempt(h.pi, "discord_reply", { channelId: "111", text: "late A" }));
+    });
+    h.client.fire({ id: "mA", channelId: "111", content: "<@1> A", mentionsBot: true });
+    h.client.fire({ id: "mB", channelId: "111", content: "<@1> B", mentionsBot: true });
+    await h.flush();
+    expect(await lateReply.promise).toBe("ok");
+    expect(h.started).toEqual(["A", "B"]);
+    h.release("A");
+    await h.flush();
+    h.release("B");
+    await h.flush();
+    await h.flush();
+    // B never called the tool, so its final text posts.
+    expect(h.client.replies).toEqual([
+      { channelId: "111", text: "late A", replyTo: undefined },
+      { channelId: "111", text: "B::answer", replyTo: "mB" },
+    ]);
+  }, 15_000);
+
+  it("a discord_reply whose post fails does not count as the turn's post", async () => {
+    const h = setupRealAdmission();
+    h.setOnTurn(async (text) => {
+      if (text !== "hi") return;
+      h.client.replyThrows = true;
+      const outcome = await attempt(h.pi, "discord_reply", { channelId: "111", text: "lost" });
+      h.client.replyThrows = false;
+      expect(outcome).toMatch(/simulated discord REST failure/);
+    });
+    h.client.fire({ id: "m1", channelId: "111", content: "<@1> hi", mentionsBot: true });
+    await h.flush();
+    h.release("hi");
+    await h.flush();
+    await h.flush();
+    expect(h.client.replies).toEqual([{ channelId: "111", text: "hi::answer", replyTo: "m1" }]);
+  }, 10_000);
+
+  it("a discord_reply from a run-origin context does not count for a discord turn", async () => {
+    const h = setupRealAdmission();
+    h.client.fire({ id: "mA", channelId: "111", content: "<@1> A", mentionsBot: true });
+    await h.flush();
+    expect(h.started).toEqual(["A"]);
+    // Called outside the admitted prompt: the origin reads run, so this post
+    // does not count as the discord turn having replied.
+    expect(await attempt(h.pi, "discord_reply", { channelId: "111", text: "run post" })).toBe("ok");
+    h.release("A");
+    await h.flush();
+    await h.flush();
+    expect(h.client.replies).toEqual([
+      { channelId: "111", text: "run post", replyTo: undefined },
+      { channelId: "111", text: "A::answer", replyTo: "mA" },
+    ]);
+  }, 10_000);
+
+  it("bob's admission copies the origin, so readOrigin() during a turn is not the passed object", async () => {
+    const admission = createTurnAdmission({ log: () => {} });
+    const passed: TurnOrigin = { kind: "discord", channelId: "111" };
+    let listener: ((event: { type: string; messages?: unknown[] }) => void) | undefined;
+    let readInside: TurnOrigin | undefined;
+    const session = {
+      subscribe(l: (event: { type: string; messages?: unknown[] }) => void) {
+        listener = l;
+        return () => {};
+      },
+      async waitForIdle(): Promise<void> {},
+      async prompt(): Promise<void> {
+        readInside = admission.readOrigin();
+        listener?.({
+          type: "agent_end",
+          messages: [{ role: "assistant", content: [{ type: "text", text: "done" }] }],
+        });
+      },
+      dispose(): void {},
+    };
+    admission.bind(session as unknown as Parameters<typeof admission.bind>[0]);
+    await admission.admitTurn(passed, "hi");
+    // Same approved fields, a different object: admission copies the origin,
+    // so the per-turn record uses its own token rather than this identity.
+    expect(readInside).toEqual({ kind: "discord", channelId: "111" });
+    expect(readInside).not.toBe(passed);
   }, 10_000);
 });

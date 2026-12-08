@@ -28,11 +28,12 @@ export interface TurnAdmission {
   // Resolves with this admission's messages, for the inbound source's reply.
   // `preflight.beforeStart` is checked for voice and non-voice turns, after the
   // operation leaves the queue and immediately before its prompt starts; a
-  // non-null string refuses it, and nothing is prompted.
+  // non-null string refuses it, and nothing is prompted. It receives the
+  // operation's admission token, the one `activeAdmission()` returns.
   admitTurn(
     origin: TurnOrigin,
     text: string,
-    preflight?: { beforeStart?: () => string | null },
+    preflight?: { beforeStart?: (token: AdmissionToken) => string | null },
   ): Promise<unknown[]>;
   // The origin of the admitted turn whose prompt the caller runs inside, from
   // admission until that prompt settles — never cleared mid-prompt by an
@@ -187,7 +188,7 @@ export function createTurnAdmission(
     admitTurn(
       origin: TurnOrigin,
       text: string,
-      preflight?: { beforeStart?: () => string | null },
+      preflight?: { beforeStart?: (token: AdmissionToken) => string | null },
     ): Promise<unknown[]> {
       // Copy before queuing: neither extra fields nor later caller mutations
       // may alter metadata. Closing is synchronous, including during preflight.
@@ -269,7 +270,8 @@ export function createTurnAdmission(
           discardVoice();
           throw new Error("bob: turn admission is closed");
         }
-        const refusal = beforePrompt(() => preflight?.beforeStart?.() ?? null);
+        const token: AdmissionToken = {};
+        const refusal = beforePrompt(() => preflight?.beforeStart?.(token) ?? null);
         if (refusal !== null) {
           discardVoice();
           throw new Error(`bob: ${isVoice ? "voice turn" : "turn"} not admitted: ${refusal}`);
@@ -283,7 +285,7 @@ export function createTurnAdmission(
           origin: approved,
           messages: [],
           detector: new ToolLoopDetector(limit),
-          token: {},
+          token,
           live: true,
           target,
           endings: createAssistantEndingTracker(),
