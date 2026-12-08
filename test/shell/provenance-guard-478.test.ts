@@ -425,6 +425,31 @@ describe("bob#478 provenance — the verb inventory", () => {
     expect(modelRuntimeVerbProblems(missing)).toEqual(["fetchDeferred is not a function"]);
   });
 
+  it("requires both registration verbs: install refuses before anything is wrapped or pinned", () => {
+    for (const name of MODEL_RUNTIME_VERBS.registration) {
+      for (const value of [undefined, 42]) {
+        const runtime = new FakeRuntime() as unknown as Record<string, unknown>;
+        Object.defineProperty(runtime, name, { value, writable: true, configurable: true });
+        const before = new Map<string, unknown>(
+          [...MODEL_RUNTIME_VERBS.wrapped, ...MODEL_RUNTIME_VERBS.pinned].map((verb) => [
+            verb,
+            runtime[verb],
+          ]),
+        );
+        expect(() =>
+          installProvenanceGuard(runtime as never, {
+            tag: new ProvenanceTag(),
+            binding: { rows: [], ratified: [] },
+          }),
+        ).toThrow(new RegExp(`${name} is not a function`));
+        for (const verb of [...MODEL_RUNTIME_VERBS.wrapped, ...MODEL_RUNTIME_VERBS.pinned]) {
+          expect(runtime[verb], verb).toBe(before.get(verb));
+          expect(Object.getOwnPropertyDescriptor(runtime, verb), verb).toBeUndefined();
+        }
+      }
+    }
+  });
+
   it("replaces each wrapped verb on a fresh fake, leaves the rest alone, and keeps the replacement in place", () => {
     const runtime = new FakeRuntime();
     const before = Object.fromEntries(
@@ -1571,6 +1596,51 @@ describe("the provider-operation inventory", () => {
       );
     expect(await outcomeOf(send)).toEqual({ result: "sent", provider: 1, getAuth: 0 });
     await runtime.refresh({ allowNetwork: false });
+    expect(await outcomeOf(send)).toEqual({ result: "sent", provider: 1, getAuth: 0 });
+  });
+
+  it("a native registration without auth refuses and leaves the same-id registered config in place and routing", async () => {
+    for (const [label, auth] of [
+      ["no auth", undefined],
+      ["auth null", null],
+    ] as const) {
+      const { runtime, modelOf } = await providerRuntime();
+      runtime.registerProvider("auth-a", configStub(LOOPBACK));
+      const send = () =>
+        (runtime.getProvider("auth-a") as unknown as Provider).streamSimple(
+          modelOf("auth-a"),
+          CONTEXT,
+        );
+      expect(await outcomeOf(send), label).toEqual({ result: "sent", provider: 1, getAuth: 0 });
+      const refused = nativeStub("auth-a", LOOPBACK) as Record<string, unknown>;
+      if (auth === null) refused.auth = null;
+      else delete refused.auth;
+      expect(() => runtime.registerNativeProvider(refused as never), label).toThrow(
+        /refusing native provider "auth-a" without auth/,
+      );
+      const raw = runtime as unknown as Raw;
+      expect(raw.nativeExtensionProviders.has("auth-a"), label).toBe(false);
+      expect(runtime.getRegisteredNativeProvider("auth-a"), label).toBeUndefined();
+      expect(runtime.getRegisteredProviderConfig("auth-a"), label).toBeDefined();
+      expect(await outcomeOf(send), label).toEqual({ result: "sent", provider: 1, getAuth: 0 });
+      await runtime.refresh({ allowNetwork: false });
+      expect(await outcomeOf(send), label).toEqual({ result: "sent", provider: 1, getAuth: 0 });
+    }
+  });
+
+  it("a same-id native provider with auth still registers over a registered config and routes", async () => {
+    const { runtime, modelOf } = await providerRuntime();
+    runtime.registerProvider("auth-ok", configStub(LOOPBACK));
+    runtime.registerNativeProvider(nativeStub("auth-ok", LOOPBACK) as never);
+    const raw = runtime as unknown as Raw;
+    expect(raw.extensionProviders.has("auth-ok")).toBe(false);
+    expect(raw.nativeExtensionProviders.has("auth-ok")).toBe(true);
+    expect(runtime.getRegisteredNativeProvider("auth-ok")).toBeDefined();
+    const send = () =>
+      (runtime.getProvider("auth-ok") as unknown as Provider).streamSimple(
+        modelOf("auth-ok"),
+        CONTEXT,
+      );
     expect(await outcomeOf(send)).toEqual({ result: "sent", provider: 1, getAuth: 0 });
   });
 
