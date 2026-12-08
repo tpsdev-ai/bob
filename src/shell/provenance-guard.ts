@@ -980,7 +980,7 @@ function installProviderGuard(
   // before the store write. Each verb checks the incoming provider or config
   // first and passes pi the checked copy; registerNativeProvider also refuses a
   // provider whose `auth` is not a non-null object. Both checks run before pi
-  // changes a store, so a refused registration changes none.
+  // changes a store, so a registration they refuse changes none.
   {
     const original = (runtime.registerNativeProvider as Operation).bind(modelRuntime);
     pin(modelRuntime, "registerNativeProvider", (...args: unknown[]) => {
