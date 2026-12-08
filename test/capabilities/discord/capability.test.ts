@@ -414,6 +414,7 @@ function setupRealAdmission(
     },
     admitTurn: admission.admitTurn,
     readOrigin: admission.readOrigin,
+    activeAdmission: admission.activeAdmission,
     log: (m) => logs.push(m),
   });
   return {
@@ -1207,6 +1208,57 @@ describe("wireDiscordCapability — a turn that already posted with discord_repl
       { channelId: "111", text: "tool A", replyTo: undefined },
       { channelId: "111", text: "B::answer", replyTo: "mB" },
     ]);
+  }, 10_000);
+
+  it("a loop-broken turn's delayed discord_reply does not mark a later turn on the same channel", async () => {
+    const h = setupRealAdmission({ toolLoopLimit: 2, loopAbortGraceMs: 200, abort: "rejects" });
+    const bStarted = deferred();
+    const lateReply = deferred<string>();
+    h.setOnTurn(async (text) => {
+      if (text === "B") {
+        bStarted.resolve();
+        return;
+      }
+      if (text !== "A") return;
+      h.emitToolStart("edit", { path: "f.ts" });
+      h.emitToolStart("edit", { path: "f.ts" });
+      // The abort rejected, so A's prompt keeps running after its admission
+      // gives up and the queued turn B starts on the same channel.
+      await bStarted.promise;
+      lateReply.resolve(await attempt(h.pi, "discord_reply", { channelId: "111", text: "late A" }));
+    });
+    h.client.fire({ id: "mA", channelId: "111", content: "<@1> A", mentionsBot: true });
+    h.client.fire({ id: "mB", channelId: "111", content: "<@1> B", mentionsBot: true });
+    await h.flush();
+    expect(await lateReply.promise).toBe("ok");
+    expect(h.started).toEqual(["A", "B"]);
+    h.release("A");
+    await h.flush();
+    h.release("B");
+    await h.flush();
+    await h.flush();
+    // B never called the tool, so its final text posts.
+    expect(h.client.replies).toEqual([
+      { channelId: "111", text: "late A", replyTo: undefined },
+      { channelId: "111", text: "B::answer", replyTo: "mB" },
+    ]);
+  }, 15_000);
+
+  it("a discord_reply whose post fails does not count as the turn's post", async () => {
+    const h = setupRealAdmission();
+    h.setOnTurn(async (text) => {
+      if (text !== "hi") return;
+      h.client.replyThrows = true;
+      const outcome = await attempt(h.pi, "discord_reply", { channelId: "111", text: "lost" });
+      h.client.replyThrows = false;
+      expect(outcome).toMatch(/simulated discord REST failure/);
+    });
+    h.client.fire({ id: "m1", channelId: "111", content: "<@1> hi", mentionsBot: true });
+    await h.flush();
+    h.release("hi");
+    await h.flush();
+    await h.flush();
+    expect(h.client.replies).toEqual([{ channelId: "111", text: "hi::answer", replyTo: "m1" }]);
   }, 10_000);
 
   it("a discord_reply from a run-origin context does not count for a discord turn", async () => {

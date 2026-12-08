@@ -32,7 +32,7 @@
 
 import { type TSchema, Type } from "typebox";
 import type { DiscordClient, DiscordMessage } from "../../shell/discord-types.js";
-import type { TurnAdmission } from "../../shell/turn-admission.js";
+import type { AdmissionToken, TurnAdmission } from "../../shell/turn-admission.js";
 import { cleanContent } from "./clean.js";
 import type { DiscordCapabilityConfig } from "./config.js";
 import { createTypingHeartbeat } from "./typing.js";
@@ -149,6 +149,8 @@ export interface WireOptions {
   // bind to the turn's channel. Absent in a one-shot `bob run`, where the
   // channel allow-list is the only boundary.
   readOrigin?: TurnAdmission["readOrigin"];
+  // The caller's own admission token (see TurnAdmission.activeAdmission).
+  activeAdmission?: TurnAdmission["activeAdmission"];
   pi: PiLike;
   client: DiscordClient;
   config: DiscordCapabilityConfig;
@@ -205,12 +207,12 @@ export function wireDiscordCapability(opts: WireOptions): WiredCapability {
   const log = opts.log ?? ((m: string) => console.error(m));
   const allowed = new Set(config.channelIds);
 
-  // bob#527: whether the running turn posted to its own channel through
-  // discord_reply. A mention turn that did so does not also post its final
-  // text. The record is minted per inbound turn and named here by that turn's
-  // beforeStart, so a queued turn reads its own record, not another turn's.
-  type TurnReplyRecord = { channelId: string; repliedToOwnChannel: boolean };
-  let runningTurn: TurnReplyRecord | undefined;
+  // bob#527: the admission tokens of the turns that posted to their own
+  // channel through discord_reply. A mention turn in this set does not also
+  // post its final text. discord_reply names its turn through the caller's own
+  // activeAdmission(), so a late call from a loop-broken prompt marks that
+  // prompt's turn.
+  const repliedTurns = new WeakSet<AdmissionToken>();
 
   const requireAllowed = (channelId: string): void => {
     if (!allowed.has(channelId)) {
@@ -299,12 +301,9 @@ export function wireDiscordCapability(opts: WireOptions): WiredCapability {
           : `${text.slice(0, DISCORD_MAX_REPLY_CHARS)}…`;
       await client.reply(channelId, trimmed, replyTo ? { replyTo } : undefined);
       const origin = opts.readOrigin?.();
-      if (
-        origin?.kind === "discord" &&
-        origin.channelId === channelId &&
-        runningTurn?.channelId === channelId
-      ) {
-        runningTurn.repliedToOwnChannel = true;
+      const token = opts.activeAdmission?.();
+      if (origin?.kind === "discord" && origin.channelId === channelId && token !== undefined) {
+        repliedTurns.add(token);
       }
       return ok(`posted to ${channelId}`);
     },
@@ -398,24 +397,21 @@ export function wireDiscordCapability(opts: WireOptions): WiredCapability {
     void (async () => {
       try {
         if (!opts.admitTurn) throw new Error("bob turn admission is unavailable");
-        // bob#527: the record belongs to THIS turn. Admission copies the
-        // origin (approvedOrigin) and readOrigin() copies it again, so it is a
-        // token minted here and published as the running turn's record when
-        // this turn leaves the queue (beforeStart), not an origin object.
-        const record: TurnReplyRecord = { channelId: turn.channelId, repliedToOwnChannel: false };
+        // bob#527: the turn's own admission token, handed to beforeStart.
+        let turnToken: AdmissionToken | undefined;
         const messages = await opts.admitTurn(
           { kind: "discord", channelId: turn.channelId },
           cleaned,
           {
-            beforeStart: () => {
-              runningTurn = record;
+            beforeStart: (token) => {
+              turnToken = token;
               return null;
             },
           },
         );
         const text = finalAssistantText(messages as AssistantMessageLike[]);
         if (text.length === 0) return;
-        if (record.repliedToOwnChannel) {
+        if (turnToken !== undefined && repliedTurns.has(turnToken)) {
           log(
             `discord: turn on channel ${turn.channelId} already posted through discord_reply; not posting its final text`,
           );
