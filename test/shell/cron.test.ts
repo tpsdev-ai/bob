@@ -29,8 +29,9 @@ function fakeTimers() {
 
 // Fake timers driven by a simulated clock: each pending timer records the clock
 // instant it is due, and runUntil fires them in due order, moving the clock.
-// An oversized delay is clamped to 1 ms, as Node's setTimeout does.
-function clockTimers(start: number) {
+// An oversized delay is clamped to 1 ms, as Node's setTimeout does. A ceiling
+// timer (exactly MAX_TIMER_MS) can be delivered late by `lateCeilingMs`.
+function clockTimers(start: number, opts: { lateCeilingMs?: number } = {}) {
   const clock = { t: start };
   const scheduled: Array<{ id: number; cb: () => void; ms: number; at: number }> = [];
   let nextId = 0;
@@ -38,7 +39,8 @@ function clockTimers(start: number) {
   const setTimer = (cb: () => void, ms: number): TimerHandle => {
     const id = ++nextId;
     maxMs = Math.max(maxMs, ms);
-    const effective = ms > MAX_TIMER_MS ? 1 : ms;
+    const effective =
+      ms > MAX_TIMER_MS ? 1 : ms === MAX_TIMER_MS ? ms + (opts.lateCeilingMs ?? 0) : ms;
     scheduled.push({ id, cb, ms, at: clock.t + effective });
     return id as unknown as TimerHandle;
   };
@@ -149,7 +151,9 @@ describe("startCronScheduler", () => {
   });
 
   it("a dated entry fires once and not again across a simulated 11 months", async () => {
-    const start = Date.parse("2026-12-08T00:00:00Z");
+    // Local-time start, so the entry is in the future under every TZ the file
+    // runs with (the schedule itself is interpreted in local time).
+    const start = new Date(2026, 11, 1, 0, 0, 0).getTime(); // Dec 1 2026, local
     const t = clockTimers(start);
     const fired: string[] = [];
     const h = startCronScheduler({
@@ -166,6 +170,46 @@ describe("startCronScheduler", () => {
     await t.runUntil(start + 334 * 24 * 60 * 60 * 1000); // 11 months
     expect(fired).toEqual(["dated"]);
     h.stop();
+  });
+
+  it("fires a dated entry exactly once when a ceiling wake lands past its target", async () => {
+    const target = new Date(2027, 5, 1, 9, 0, 0).getTime(); // "0 9 1 6 *", local time
+    const start = target - MAX_TIMER_MS - 1; // the first delay is MAX_TIMER_MS + 1 ms
+    const t = clockTimers(start, { lateCeilingMs: 2 });
+    const firedAt: number[] = [];
+    const h = startCronScheduler({
+      entries: [{ name: "dated", schedule: "0 9 1 6 *", prompt: "p" }],
+      fire: async () => {
+        firedAt.push(t.clock.t);
+      },
+      now: () => t.clock.t,
+      setTimer: t.setTimer,
+      clearTimer: t.clearTimer,
+      log: () => {},
+    });
+
+    await t.runUntil(target + 5_000);
+    // The wake lands 1 ms past the target; the clamped fire runs 1000 ms later.
+    expect(firedAt).toEqual([target + 1 + 1_000]);
+    h.stop();
+  });
+
+  it("does not fire early when the next occurrence is beyond MAX_TIMER_MS (real timers)", async () => {
+    const fired: string[] = [];
+    const h = startCronScheduler({
+      entries: [{ name: "dated", schedule: "0 9 1 6 *", prompt: "p" }],
+      fire: async (e) => {
+        fired.push(e.name);
+      },
+      now: () => Date.parse("2026-01-01T00:00:00Z"),
+      log: () => {},
+    });
+    try {
+      await new Promise((r) => setTimeout(r, 50));
+      expect(fired).toEqual([]);
+    } finally {
+      h.stop();
+    }
   });
 
   it("prepends the clock instant and job name to the prompt, then the prompt unchanged", async () => {
@@ -186,12 +230,10 @@ describe("startCronScheduler", () => {
     });
 
     await t.runUntil(start + 2 * 24 * 60 * 60 * 1000);
-    const [firstLine] = prompt.split("\n");
-    expect(
-      firstLine?.startsWith(`Scheduled job brief, fired ${new Date(firedAt).toISOString()} (`),
-    ).toBe(true);
-    expect(firstLine).toMatch(/^.*\(.+, .+\)\.$/);
-    expect(prompt).toBe(`${firstLine}\n\ncompose the brief`);
+    const firedDate = new Date(firedAt);
+    const expected = `Scheduled job brief, fired ${firedDate.toISOString()} (${firedDate.toLocaleString(undefined, { timeZoneName: "short" })}, ${Intl.DateTimeFormat().resolvedOptions().timeZone}).`;
+    expect(prompt.split("\n")[0]).toBe(expected);
+    expect(prompt).toBe(`${expected}\n\ncompose the brief`);
     h.stop();
   });
 
