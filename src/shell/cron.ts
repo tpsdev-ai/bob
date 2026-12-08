@@ -18,6 +18,7 @@
 
 import { Cron } from "croner";
 import type { CronEntry } from "./index.js";
+import { MAX_TIMER_MS } from "./run-bounds.js";
 
 export type TimerHandle = ReturnType<typeof setTimeout>;
 
@@ -63,6 +64,41 @@ export function startCronScheduler(deps: CronSchedulerDeps): CronSchedulerHandle
   // tick) never run concurrently.
   let chain: Promise<void> = Promise.resolve();
 
+  // Arm one timer for `target` (ms since epoch). A timer longer than
+  // MAX_TIMER_MS would overflow and fire at once, so wait the ceiling out and
+  // re-arm for the SAME target — never recompute from croner here, or a wake
+  // that lands after `target` would skip the occurrence. A late wake arms the
+  // fire timer with Math.max(MIN_DELAY_MS, remaining), which fires that
+  // occurrence once; the .finally below then reschedules from croner.
+  const armFor = (entry: CronEntry, cron: Cron, target: number): void => {
+    if (stopped) return;
+    const remaining = target - now();
+    if (remaining > MAX_TIMER_MS) {
+      const handle = setTimer(() => {
+        timers.delete(handle);
+        armFor(entry, cron, target);
+      }, MAX_TIMER_MS);
+      timers.add(handle);
+      return;
+    }
+    const handle = setTimer(
+      () => {
+        timers.delete(handle);
+        if (stopped) return;
+        // Enqueue the fire on the serial chain, then reschedule the NEXT run.
+        chain = chain
+          .then(() => (stopped ? undefined : fireOne(entry)))
+          .catch((err) => {
+            const reason = err instanceof Error ? err.message : "cron fire failed";
+            log(`cron: ${entry.name} fire error: ${reason}`);
+          })
+          .finally(() => scheduleNext(entry, cron));
+      },
+      Math.max(MIN_DELAY_MS, remaining),
+    );
+    timers.add(handle);
+  };
+
   const scheduleNext = (entry: CronEntry, cron: Cron): void => {
     if (stopped) return;
     const next = cron.nextRun(new Date(now()));
@@ -70,25 +106,16 @@ export function startCronScheduler(deps: CronSchedulerDeps): CronSchedulerHandle
       log(`cron: ${entry.name} has no future run — not rescheduling`);
       return;
     }
-    const delay = Math.max(MIN_DELAY_MS, next.getTime() - now());
-    const handle = setTimer(() => {
-      timers.delete(handle);
-      if (stopped) return;
-      // Enqueue the fire on the serial chain, then reschedule the NEXT run.
-      chain = chain
-        .then(() => (stopped ? undefined : fireOne(entry)))
-        .catch((err) => {
-          const reason = err instanceof Error ? err.message : "cron fire failed";
-          log(`cron: ${entry.name} fire error: ${reason}`);
-        })
-        .finally(() => scheduleNext(entry, cron));
-    }, delay);
-    timers.add(handle);
+    armFor(entry, cron, next.getTime());
   };
 
   const fireOne = async (entry: CronEntry): Promise<void> => {
     log(`cron: firing ${entry.name}`);
-    await deps.fire(entry);
+    const firedAt = new Date(now());
+    const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    const local = firedAt.toLocaleString(undefined, { timeZoneName: "short" });
+    const firedLine = `Scheduled job ${entry.name}, fired ${firedAt.toISOString()} (${local}, ${zone}).`;
+    await deps.fire({ ...entry, prompt: `${firedLine}\n\n${entry.prompt}` });
   };
 
   for (const entry of deps.entries) {
