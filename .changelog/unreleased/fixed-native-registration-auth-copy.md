@@ -1,0 +1,1 @@
+- **A native provider registration copies its `auth` data members.** pi receives a new plain `auth` object, so a getter on `oauth` or `apiKey` is refused before pi's stores change; accessor and symbol-keyed members are refused by name. (`test/shell/provenance-guard-478.test.ts`)

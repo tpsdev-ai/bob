@@ -980,8 +980,10 @@ function installProviderGuard(
   // The registration verbs delete the other kind's previous registration
   // before the store write. Each verb checks the incoming provider or config
   // first and passes pi the checked copy; registerNativeProvider also refuses a
-  // provider whose `auth` is not a non-null object. Both checks run before pi
-  // changes a store, so a registration they refuse changes none.
+  // provider whose `auth` is not a non-null object, and gives pi a new plain
+  // `auth` holding a copy of the caller's own data members (accessors and
+  // symbol keys are refused). All of these checks run before pi changes a
+  // store, so a registration they refuse changes none.
   {
     const original = (runtime.registerNativeProvider as Operation).bind(modelRuntime);
     pin(modelRuntime, "registerNativeProvider", (...args: unknown[]) => {
@@ -995,7 +997,32 @@ function installProviderGuard(
           `bob: refusing native provider "${guarded.id}": its auth is not an object; pi reads provider.auth.oauth after it replaces the stored registration`,
         );
       }
-      return original(guarded, ...rest);
+      // pi stores the provider and deletes the same-id config, then reads
+      // `provider.auth.oauth` and `.apiKey`. The plain `auth` below is built
+      // from the caller's own descriptors, so each member is read once here and
+      // pi's later reads cannot run a getter.
+      const auth: Record<string, unknown> = {};
+      for (const key of Reflect.ownKeys(guarded.auth)) {
+        if (typeof key === "symbol") {
+          throw new Error(
+            `bob: refusing native provider "${guarded.id}": its auth has a symbol-keyed member (${key.toString()}); pi reads provider.auth.oauth after it replaces the stored registration`,
+          );
+        }
+        const descriptor = Object.getOwnPropertyDescriptor(guarded.auth, key);
+        if (descriptor === undefined) continue;
+        if (descriptor.get !== undefined || descriptor.set !== undefined) {
+          throw new Error(
+            `bob: refusing native provider "${guarded.id}": its auth member "${key}" is an accessor; pi reads provider.auth.oauth after it replaces the stored registration`,
+          );
+        }
+        Object.defineProperty(auth, key, {
+          value: descriptor.value,
+          writable: true,
+          enumerable: true,
+          configurable: true,
+        });
+      }
+      return original({ ...guarded, auth }, ...rest);
     });
   }
   {

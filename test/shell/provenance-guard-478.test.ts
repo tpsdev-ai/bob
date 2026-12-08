@@ -438,6 +438,37 @@ describe("bob#478 provenance — the verb inventory", () => {
           ...MODEL_RUNTIME_VERBS.registration.filter((verb) => verb !== name),
         ];
         const before = new Map<string, unknown>(verbs.map((verb) => [verb, runtime[verb]]));
+        // Each store holds one entry before install. An entry overwritten
+        // under its own key keeps the store's names and size, so compare each
+        // store's keys and each value's identity as well as the own members
+        // and sizes below.
+        const stores = (): Record<string, Map<unknown, unknown>> => ({
+          defaultBuiltins: runtime.defaultBuiltins as Map<unknown, unknown>,
+          builtins: runtime.builtins as Map<unknown, unknown>,
+          nativeExtensionProviders: runtime.nativeExtensionProviders as Map<unknown, unknown>,
+          extensionProviders: runtime.extensionProviders as Map<unknown, unknown>,
+          "models.providers": (runtime.models as { providers: Map<unknown, unknown> }).providers,
+        });
+        const seeded = new Map(
+          Object.entries(stores()).map(([key]) => [key, { seed: key }] as const),
+        );
+        for (const [key, store] of Object.entries(stores())) {
+          store.set(`seed-${key}`, seeded.get(key));
+        }
+        const entriesBefore = Object.fromEntries(
+          Object.entries(stores()).map(([key, store]) => [key, [...store.entries()]]),
+        );
+        const expectStoresUnchanged = (label: string): void => {
+          for (const [key, store] of Object.entries(stores())) {
+            const entries = entriesBefore[key];
+            expect([...store.keys()], `${label} ${key} keys`).toEqual(
+              entries.map(([entryKey]) => entryKey),
+            );
+            for (const [entryKey, entryValue] of entries) {
+              expect(store.get(entryKey), `${label} ${key} ${String(entryKey)}`).toBe(entryValue);
+            }
+          }
+        };
         // Own members of the runtime, its models collection and each provider
         // store, and each store's size: install adds its wrappers and pins as
         // own members.
@@ -472,6 +503,7 @@ describe("bob#478 provenance — the verb inventory", () => {
           expect(Object.getOwnPropertyDescriptor(runtime, verb), verb).toBeUndefined();
         }
         expect(ownNames(), `${name} ${String(value)}`).toEqual(ownBefore);
+        expectStoresUnchanged(`${name} ${String(value)}`);
       }
     }
   });
@@ -1668,6 +1700,88 @@ describe("the provider-operation inventory", () => {
     const send = () =>
       (runtime.getProvider("auth-ok") as unknown as Provider).streamSimple(
         modelOf("auth-ok"),
+        CONTEXT,
+      );
+    expect(await outcomeOf(send)).toEqual({ result: "sent", provider: 1, getAuth: 0 });
+  });
+
+  it("refuses a native registration whose auth holds an accessor, leaving the same-id config routing", async () => {
+    const cases = [
+      {
+        label: "oauth getter throws",
+        member: "oauth",
+        auth: Object.defineProperty({}, "oauth", {
+          get() {
+            throw new Error("fixture auth getter");
+          },
+          enumerable: true,
+          configurable: true,
+        }),
+      },
+      {
+        label: "apiKey getter returns a string",
+        member: "apiKey",
+        auth: Object.defineProperty({}, "apiKey", {
+          get() {
+            return "fixture-key";
+          },
+          enumerable: true,
+          configurable: true,
+        }),
+      },
+    ];
+    for (const { label, member, auth } of cases) {
+      const { runtime, modelOf } = await providerRuntime();
+      runtime.registerProvider("auth-copy-a", configStub(LOOPBACK));
+      const send = () =>
+        (runtime.getProvider("auth-copy-a") as unknown as Provider).streamSimple(
+          modelOf("auth-copy-a"),
+          CONTEXT,
+        );
+      expect(await outcomeOf(send), label).toEqual({ result: "sent", provider: 1, getAuth: 0 });
+      const refused = { ...nativeStub("auth-copy-a", LOOPBACK), auth } as Record<string, unknown>;
+      expect(() => runtime.registerNativeProvider(refused as never), label).toThrow(
+        new RegExp(
+          `refusing native provider "auth-copy-a": its auth member "${member}" is an accessor`,
+        ),
+      );
+      const raw = runtime as unknown as Raw;
+      expect(raw.nativeExtensionProviders.has("auth-copy-a"), label).toBe(false);
+      expect(runtime.getRegisteredNativeProvider("auth-copy-a"), label).toBeUndefined();
+      expect(runtime.getRegisteredProviderConfig("auth-copy-a"), label).toBeDefined();
+      expect(await outcomeOf(send), label).toEqual({ result: "sent", provider: 1, getAuth: 0 });
+      await runtime.refresh({ allowNetwork: false });
+      expect(await outcomeOf(send), label).toEqual({ result: "sent", provider: 1, getAuth: 0 });
+    }
+  });
+
+  it("a native registration's plain auth data members register and route, in a new object", async () => {
+    const { runtime, modelOf } = await providerRuntime();
+    const auth = {
+      oauth: {
+        name: "stub-oauth",
+        check: async () => ({ source: "stub", type: "oauth" as const }),
+        resolve: async () => ({ auth: { apiKey: "fixture-key" }, source: "stub" }),
+      },
+      apiKey: {
+        name: "stub",
+        check: async () => ({ source: "stub", type: "api_key" as const }),
+        resolve: async () => ({ auth: { apiKey: "fixture-key" }, source: "stub" }),
+      },
+    };
+    runtime.registerNativeProvider({ ...nativeStub("auth-plain", LOOPBACK), auth } as never);
+    const raw = runtime as unknown as Raw;
+    expect(raw.nativeExtensionProviders.has("auth-plain")).toBe(true);
+    const stored = runtime.getRegisteredNativeProvider("auth-plain") as unknown as {
+      auth: Record<string, unknown>;
+    };
+    expect(stored.auth).not.toBe(auth);
+    expect(Object.keys(stored.auth).sort()).toEqual(["apiKey", "oauth"]);
+    expect(stored.auth.oauth).toBe(auth.oauth);
+    expect(stored.auth.apiKey).toBe(auth.apiKey);
+    const send = () =>
+      (runtime.getProvider("auth-plain") as unknown as Provider).streamSimple(
+        modelOf("auth-plain"),
         CONTEXT,
       );
     expect(await outcomeOf(send)).toEqual({ result: "sent", provider: 1, getAuth: 0 });
