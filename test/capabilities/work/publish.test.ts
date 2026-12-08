@@ -972,7 +972,10 @@ describe("publish — the remote decides", () => {
       });
       expect(out.status).toBe("published");
       expect(out.detail?.checkout_left).toBe(join(stuck, ".."));
-      expect(out.detail?.checkout_remove_error).toBe("EACCES");
+      // darwin reports ENOTEMPTY for the unremovable directory; Linux reports EACCES.
+      expect(out.detail?.checkout_remove_error).toBe(
+        process.platform === "darwin" ? "ENOTEMPTY" : "EACCES",
+      );
     } finally {
       if (stuck !== "") chmodSync(stuck, 0o700);
     }
