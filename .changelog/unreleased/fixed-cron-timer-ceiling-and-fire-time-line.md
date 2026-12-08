@@ -1,0 +1,1 @@
+- **A cron fire beyond Node's timer ceiling waits in ceiling-sized steps, and every fired prompt opens with its fire time.** A schedule more than ~24.8 days out no longer refires in a loop, and a scheduled turn is told the job name and the UTC, local and zone instant it ran.

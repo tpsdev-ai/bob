@@ -18,6 +18,7 @@
 
 import { Cron } from "croner";
 import type { CronEntry } from "./index.js";
+import { MAX_TIMER_MS } from "./run-bounds.js";
 
 export type TimerHandle = ReturnType<typeof setTimeout>;
 
@@ -71,6 +72,17 @@ export function startCronScheduler(deps: CronSchedulerDeps): CronSchedulerHandle
       return;
     }
     const delay = Math.max(MIN_DELAY_MS, next.getTime() - now());
+    if (delay > MAX_TIMER_MS) {
+      // A timer longer than MAX_TIMER_MS would overflow and fire at once. Wait
+      // the ceiling out and recompute; the run fires when its delay fits.
+      const handle = setTimer(() => {
+        timers.delete(handle);
+        if (stopped) return;
+        scheduleNext(entry, cron);
+      }, MAX_TIMER_MS);
+      timers.add(handle);
+      return;
+    }
     const handle = setTimer(() => {
       timers.delete(handle);
       if (stopped) return;
@@ -88,7 +100,11 @@ export function startCronScheduler(deps: CronSchedulerDeps): CronSchedulerHandle
 
   const fireOne = async (entry: CronEntry): Promise<void> => {
     log(`cron: firing ${entry.name}`);
-    await deps.fire(entry);
+    const firedAt = new Date(now());
+    const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    const local = firedAt.toLocaleString(undefined, { timeZoneName: "short" });
+    const firedLine = `Scheduled job ${entry.name}, fired ${firedAt.toISOString()} (${local}, ${zone}).`;
+    await deps.fire({ ...entry, prompt: `${firedLine}\n\n${entry.prompt}` });
   };
 
   for (const entry of deps.entries) {
