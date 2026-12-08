@@ -1158,7 +1158,7 @@ describe("wireDiscordCapability — a turn that already posted with discord_repl
     expect(
       h.logs.some(
         (l) =>
-          l.includes("channel 111") && l.includes("already posted") && l.includes("(10 chars)"),
+          l.includes("channel 111") && l.includes("already posted") && l.includes("(length 10)"),
       ),
     ).toBe(true);
   }, 10_000);
