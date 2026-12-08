@@ -313,6 +313,9 @@ export function assertPrivateModel(binding: ProvenanceBinding, model: unknown): 
  * or credential, or return provider objects: the guard pins them in place as it
  * installs. `composing` names the notTransport verbs the guard replaces with
  * versions that apply the provider guard to the provider they return.
+ * `registration` names the notTransport verbs that store a registration: the
+ * install check requires them, so it refuses before any verb is wrapped or
+ * pinned when one is missing, and the guard wraps and pins both.
  */
 export const MODEL_RUNTIME_VERBS = Object.freeze({
   wrapped: Object.freeze([
@@ -344,6 +347,7 @@ export const MODEL_RUNTIME_VERBS = Object.freeze({
     "getRegisteredNativeProvider",
   ] as const),
   composing: Object.freeze(["composeProvider", "recomposeProvider"] as const),
+  registration: Object.freeze(["registerNativeProvider", "registerProvider"] as const),
   notTransport: Object.freeze([
     "configureRadiusProviders",
     "providerIds",
@@ -423,22 +427,28 @@ function delegatesTo(fn: unknown, name: string, target: string): boolean {
   return pattern.test(source);
 }
 
-/** Every inventory problem of a runtime: unclassified properties, a missing
- *  wrapped verb, and delegating verbs whose body is not a call to their wrapped
- *  verb. Empty when it holds. */
+/** Every inventory problem of a runtime: unclassified properties, a wrapped,
+ *  pinned or registration verb that is missing or not a function, and
+ *  delegating verbs whose body is not a call to their wrapped verb. Empty when
+ *  it holds. */
 export function modelRuntimeVerbProblems(runtime: object): string[] {
   const known = new Set<string>([
     ...MODEL_RUNTIME_VERBS.wrapped,
     ...Object.keys(MODEL_RUNTIME_VERBS.delegating),
     ...MODEL_RUNTIME_VERBS.refused,
     ...MODEL_RUNTIME_VERBS.notTransport,
+    ...MODEL_RUNTIME_VERBS.registration,
   ]);
   const problems: string[] = [];
   for (const name of functionPropertyNames(runtime)) {
     if (!known.has(name)) problems.push(`${name} is not in the verb inventory`);
   }
   const record = runtime as Record<string, unknown>;
-  for (const name of [...MODEL_RUNTIME_VERBS.wrapped, ...MODEL_RUNTIME_VERBS.pinned]) {
+  for (const name of [
+    ...MODEL_RUNTIME_VERBS.wrapped,
+    ...MODEL_RUNTIME_VERBS.pinned,
+    ...MODEL_RUNTIME_VERBS.registration,
+  ]) {
     if (typeof record[name] !== "function") problems.push(`${name} is not a function`);
   }
   for (const [name, target] of Object.entries(MODEL_RUNTIME_VERBS.delegating)) {
@@ -969,13 +979,22 @@ function installProviderGuard(
   }
   // The registration verbs delete the other kind's previous registration
   // before the store write. Each verb checks the incoming provider or config
-  // first and passes pi the checked copy, so a registration the inventory
-  // check refuses changes no store.
+  // first and passes pi the checked copy; registerNativeProvider also refuses a
+  // provider whose `auth` is not a non-null object. Both checks run before pi
+  // changes a store, so a registration they refuse changes none.
   {
     const original = (runtime.registerNativeProvider as Operation).bind(modelRuntime);
     pin(modelRuntime, "registerNativeProvider", (...args: unknown[]) => {
       const [provider, ...rest] = args;
-      const guarded = guardProvider(provider === undefined ? null : provider);
+      const guarded = guardProvider(provider === undefined ? null : provider) as {
+        id: string;
+        auth?: unknown;
+      };
+      if (guarded.auth === null || typeof guarded.auth !== "object") {
+        throw new Error(
+          `bob: refusing native provider "${guarded.id}": its auth is not an object; pi reads provider.auth.oauth after it replaces the stored registration`,
+        );
+      }
       return original(guarded, ...rest);
     });
   }
