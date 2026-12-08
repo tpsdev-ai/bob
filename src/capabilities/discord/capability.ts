@@ -205,6 +205,13 @@ export function wireDiscordCapability(opts: WireOptions): WiredCapability {
   const log = opts.log ?? ((m: string) => console.error(m));
   const allowed = new Set(config.channelIds);
 
+  // bob#527: whether the running turn posted to its own channel through
+  // discord_reply. A mention turn that did so does not also post its final
+  // text. The record is minted per inbound turn and named here by that turn's
+  // beforeStart, so a queued turn reads its own record, not another turn's.
+  type TurnReplyRecord = { channelId: string; repliedToOwnChannel: boolean };
+  let runningTurn: TurnReplyRecord | undefined;
+
   const requireAllowed = (channelId: string): void => {
     if (!allowed.has(channelId)) {
       // Channel allow-list is the trust boundary. Refuse out-of-list channels
@@ -291,6 +298,14 @@ export function wireDiscordCapability(opts: WireOptions): WiredCapability {
           ? text
           : `${text.slice(0, DISCORD_MAX_REPLY_CHARS)}…`;
       await client.reply(channelId, trimmed, replyTo ? { replyTo } : undefined);
+      const origin = opts.readOrigin?.();
+      if (
+        origin?.kind === "discord" &&
+        origin.channelId === channelId &&
+        runningTurn?.channelId === channelId
+      ) {
+        runningTurn.repliedToOwnChannel = true;
+      }
       return ok(`posted to ${channelId}`);
     },
   });
@@ -383,12 +398,29 @@ export function wireDiscordCapability(opts: WireOptions): WiredCapability {
     void (async () => {
       try {
         if (!opts.admitTurn) throw new Error("bob turn admission is unavailable");
+        // bob#527: the record belongs to THIS turn. Admission copies the
+        // origin (approvedOrigin) and readOrigin() copies it again, so it is a
+        // token minted here and published as the running turn's record when
+        // this turn leaves the queue (beforeStart), not an origin object.
+        const record: TurnReplyRecord = { channelId: turn.channelId, repliedToOwnChannel: false };
         const messages = await opts.admitTurn(
           { kind: "discord", channelId: turn.channelId },
           cleaned,
+          {
+            beforeStart: () => {
+              runningTurn = record;
+              return null;
+            },
+          },
         );
         const text = finalAssistantText(messages as AssistantMessageLike[]);
         if (text.length === 0) return;
+        if (record.repliedToOwnChannel) {
+          log(
+            `discord: turn on channel ${turn.channelId} already posted through discord_reply; not posting its final text`,
+          );
+          return;
+        }
         const trimmed =
           text.length <= DISCORD_MAX_REPLY_CHARS
             ? text
