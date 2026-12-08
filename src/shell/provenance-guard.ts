@@ -1041,8 +1041,8 @@ function installProviderGuard(
       }
       // pi deletes the same-id config, stores this copy and later reads
       // `provider.auth.oauth` and `.apiKey`. The copy is the guard's own frozen
-      // null-prototype object, so pi's later reads read the copy's own data
-      // members or find nothing, and cannot run a getter.
+      // null-prototype object, so pi's later reads of those two members read
+      // the copy's own data members or find nothing, and cannot run a getter.
       return original(guarded, ...rest);
     });
   }
