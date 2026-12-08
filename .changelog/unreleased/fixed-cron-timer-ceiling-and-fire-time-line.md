@@ -1,0 +1,1 @@
+- **The cron scheduler arms no timer longer than MAX_TIMER_MS and opens every fired prompt with its fire time.** A run more than ~24.8 days out waits in ceiling-sized steps and fires once, and a scheduled turn is told the job name and the UTC, local and zone instant the scheduler fired it.

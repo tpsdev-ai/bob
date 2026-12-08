@@ -1,6 +1,7 @@
 // Maximum characters in each runtime-authored non-run origin field. Shared by
 // the admission validator and the source that supplies each field. There is no
-// prompt tag or nonce: origin metadata never enters the prompt.
+// prompt tag or nonce: origin metadata does not enter the prompt, except the
+// cron fire-time line (cron.ts), which names the job.
 export const ORIGIN_FIELD_LIMITS = {
   mailFrom: 64,
   cronJob: 64,
