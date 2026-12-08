@@ -413,7 +413,7 @@ export function wireDiscordCapability(opts: WireOptions): WiredCapability {
         if (text.length === 0) return;
         if (turnToken !== undefined && repliedTurns.has(turnToken)) {
           log(
-            `discord: turn on channel ${turn.channelId} already posted through discord_reply; not posting its final text`,
+            `discord: turn on channel ${turn.channelId} already posted through discord_reply; not posting its final text (${text.length} chars)`,
           );
           return;
         }

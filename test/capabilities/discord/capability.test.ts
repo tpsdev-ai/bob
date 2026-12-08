@@ -1155,9 +1155,12 @@ describe("wireDiscordCapability — a turn that already posted with discord_repl
     expect(h.client.replies).toEqual([
       { channelId: "111", text: "tool reply", replyTo: undefined },
     ]);
-    expect(h.logs.some((l) => l.includes("channel 111") && l.includes("already posted"))).toBe(
-      true,
-    );
+    expect(
+      h.logs.some(
+        (l) =>
+          l.includes("channel 111") && l.includes("already posted") && l.includes("(10 chars)"),
+      ),
+    ).toBe(true);
   }, 10_000);
 
   it("a mention turn that returns final text without the tool posts it once", async () => {
@@ -1172,17 +1175,28 @@ describe("wireDiscordCapability — a turn that already posted with discord_repl
   it("a discord_reply to the turn's channel with a different replyTo counts as the turn's post", async () => {
     const h = setupRealAdmission();
     // Seed a prior message in channel 111 so the quote target resolves there.
-    h.client.fire({ id: "mPrior", channelId: "111", content: "earlier", mentionsBot: false });
+    h.client.fire({
+      id: "1000000000000000001",
+      channelId: "111",
+      content: "earlier",
+      mentionsBot: false,
+    });
     h.setOnTurn(async (text) => {
       if (text !== "hi") return;
-      await h.pi.call("discord_reply", { channelId: "111", text: "quoted", replyTo: "mPrior" });
+      await h.pi.call("discord_reply", {
+        channelId: "111",
+        text: "quoted",
+        replyTo: "1000000000000000001",
+      });
     });
     h.client.fire({ id: "m1", channelId: "111", content: "<@1> hi", mentionsBot: true });
     await h.flush();
     h.release("hi");
     await h.flush();
     await h.flush();
-    expect(h.client.replies).toEqual([{ channelId: "111", text: "quoted", replyTo: "mPrior" }]);
+    expect(h.client.replies).toEqual([
+      { channelId: "111", text: "quoted", replyTo: "1000000000000000001" },
+    ]);
   }, 10_000);
 
   it("a second queued turn on the same channel that does not call the tool posts its final text", async () => {
