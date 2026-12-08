@@ -867,21 +867,28 @@ function installProviderGuard(
     for (const [key, descriptor] of membersOf(source)) {
       const name = key as string;
       const value: unknown = descriptor.value;
+      let member: unknown;
       if (name === "auth" && value !== null && typeof value === "object") {
-        guarded[name] = copyProviderAuth(source.id, value);
+        member = copyProviderAuth(source.id, value);
       } else if (typeof value !== "function") {
-        guarded[name] = value;
+        member = value;
       } else if ((inventory.request as readonly string[]).includes(name)) {
-        guarded[name] = requestOperation(
+        member = requestOperation(
           source.id,
           name === "cancelDeferred" ? "promise" : "stream",
           (checked, rest) => forward(source, name)(checked, ...rest),
         );
       } else if ((inventory.refused as readonly string[]).includes(name)) {
-        guarded[name] = refusedOperation(name);
+        member = refusedOperation(name);
       } else {
-        guarded[name] = forward(source, name);
+        member = forward(source, name);
       }
+      Object.defineProperty(guarded, name, {
+        value: member,
+        writable: true,
+        enumerable: true,
+        configurable: true,
+      });
     }
     Object.freeze(guarded);
     const copyProblems = providerOperationProblems(guarded);
@@ -911,9 +918,10 @@ function installProviderGuard(
     for (const [key, descriptor] of membersOf(source)) {
       const name = key as string;
       const value: unknown = descriptor.value;
+      let member: unknown;
       if (name === "streamSimple" && typeof value === "function") {
         if (ownGuards.has(value)) {
-          guarded[name] = value;
+          member = value;
         } else {
           // Called with its own call-time `this`, as pi calls it: a method of
           // the stored config, including one merged from a re-registration.
@@ -924,11 +932,11 @@ function installProviderGuard(
               Reflect.apply(value as Operation, thisArg, [checked, ...rest]),
           );
           guardedOperations.set(operation, value);
-          guarded[name] = operation;
+          member = operation;
         }
       } else if (refused[name] !== undefined && value !== undefined) {
         const operation = refused[name];
-        guarded[name] = Object.freeze(
+        member = Object.freeze(
           Object.fromEntries(
             [...membersOf(value as object).keys()].map((api) => [
               api,
@@ -940,12 +948,18 @@ function installProviderGuard(
         // Called with its own call-time `this`, as pi calls it: a method of the
         // stored config, including one merged from a re-registration.
         const method = value as Operation;
-        guarded[name] = function (this: unknown, ...args: unknown[]) {
+        member = function (this: unknown, ...args: unknown[]) {
           return Reflect.apply(method, this, args);
         };
       } else {
-        guarded[name] = value;
+        member = value;
       }
+      Object.defineProperty(guarded, name, {
+        value: member,
+        writable: true,
+        enumerable: true,
+        configurable: true,
+      });
     }
     Object.freeze(guarded);
     const copyProblems = providerConfigProblems(guarded);
@@ -1034,6 +1048,9 @@ function installProviderGuard(
         id: string;
         auth?: unknown;
       };
+      if (!Object.hasOwn(guarded, "auth")) {
+        throw new Error(`bob: refusing native provider "${guarded.id}": has no own auth`);
+      }
       if (guarded.auth === null || typeof guarded.auth !== "object") {
         throw new Error(
           `bob: refusing native provider "${guarded.id}": its auth is not an object; pi reads provider.auth.oauth after it replaces the stored registration`,

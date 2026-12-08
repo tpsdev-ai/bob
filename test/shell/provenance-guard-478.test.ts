@@ -1679,7 +1679,9 @@ describe("the provider-operation inventory", () => {
       if (label === "no auth") delete refused.auth;
       else refused.auth = auth;
       expect(() => runtime.registerNativeProvider(refused as never), label).toThrow(
-        /refusing native provider "auth-a": its auth is not an object/,
+        label === "no auth"
+          ? /refusing native provider "auth-a": has no own auth/
+          : /refusing native provider "auth-a": its auth is not an object/,
       );
       const raw = runtime as unknown as Raw;
       expect(raw.nativeExtensionProviders.has("auth-a"), label).toBe(false);
@@ -2732,5 +2734,108 @@ describe("bob#478 round 2 — the guard's provider copy holds a frozen auth", ()
         ),
       ),
     ).toEqual({ result: "sent", provider: 1, getAuth: 0 });
+  });
+});
+
+describe("bob#478 round 4 — the guard's copies own every member", () => {
+  it("refuses a native registration with no own auth even when Object.prototype carries auth, leaving the same-id config routing", async () => {
+    const { runtime, modelOf } = await providerRuntime();
+    runtime.registerProvider("no-own-a", configStub(LOOPBACK));
+    const setterCalls: unknown[] = [];
+    Object.defineProperty(Object.prototype, "auth", {
+      get() {
+        return { apiKey: "proto" };
+      },
+      set(value) {
+        setterCalls.push(value);
+      },
+      enumerable: false,
+      configurable: true,
+    });
+    try {
+      const refused = nativeStub("no-own-a", LOOPBACK) as Record<string, unknown>;
+      delete refused.auth;
+      expect(() => runtime.registerNativeProvider(refused as never)).toThrow(
+        /refusing native provider "no-own-a": has no own auth/,
+      );
+      const raw = runtime as unknown as Raw;
+      expect(raw.nativeExtensionProviders.has("no-own-a")).toBe(false);
+      expect(runtime.getRegisteredNativeProvider("no-own-a")).toBeUndefined();
+      expect(runtime.getRegisteredProviderConfig("no-own-a")).toBeDefined();
+      const send = () =>
+        (runtime.getProvider("no-own-a") as unknown as Provider).streamSimple(
+          modelOf("no-own-a"),
+          CONTEXT,
+        );
+      expect(await outcomeOf(send)).toEqual({ result: "sent", provider: 1, getAuth: 0 });
+      expect(setterCalls).toHaveLength(0);
+    } finally {
+      delete (Object.prototype as Record<string, unknown>).auth;
+      expect(Object.hasOwn(Object.prototype, "auth")).toBe(false);
+    }
+  });
+
+  it("stores a plain auth as the guard's own frozen null-prototype copy without running a prototype setter", async () => {
+    const { runtime, modelOf } = await providerRuntime();
+    const setterCalls: unknown[] = [];
+    Object.defineProperty(Object.prototype, "auth", {
+      get() {
+        return { apiKey: "proto" };
+      },
+      set(value) {
+        setterCalls.push(value);
+      },
+      enumerable: false,
+      configurable: true,
+    });
+    try {
+      runtime.registerNativeProvider(nativeStub("own-auth-b", LOOPBACK) as never);
+      const stored = runtime.getRegisteredNativeProvider("own-auth-b") as unknown as {
+        auth: Record<string, unknown>;
+      };
+      expect(Object.hasOwn(stored, "auth")).toBe(true);
+      expect(Object.hasOwn(stored.auth, "apiKey")).toBe(true);
+      expect(Object.getPrototypeOf(stored.auth)).toBeNull();
+      expect(Object.isFrozen(stored.auth)).toBe(true);
+      expect(setterCalls).toHaveLength(0);
+      const send = () =>
+        (runtime.getProvider("own-auth-b") as unknown as Provider).streamSimple(
+          modelOf("own-auth-b"),
+          CONTEXT,
+        );
+      expect(await outcomeOf(send)).toEqual({ result: "sent", provider: 1, getAuth: 0 });
+    } finally {
+      delete (Object.prototype as Record<string, unknown>).auth;
+      expect(Object.hasOwn(Object.prototype, "auth")).toBe(false);
+    }
+  });
+
+  it("stores a config's plain apiKey as an own member without running a prototype setter", async () => {
+    const { runtime } = await providerRuntime();
+    runtime.registerProvider("own-config-c", configStub(LOOPBACK));
+    const setterCalls: unknown[] = [];
+    Object.defineProperty(Object.prototype, "apiKey", {
+      get() {
+        return undefined;
+      },
+      set(value) {
+        setterCalls.push(value);
+      },
+      enumerable: false,
+      configurable: true,
+    });
+    try {
+      runtime.registerProvider("own-config-c", { apiKey: "fixture-key" } as never);
+      const stored = runtime.getRegisteredProviderConfig("own-config-c") as unknown as Record<
+        string,
+        unknown
+      >;
+      expect(Object.hasOwn(stored, "apiKey")).toBe(true);
+      expect(stored.apiKey).toBe("fixture-key");
+      expect(setterCalls).toHaveLength(0);
+    } finally {
+      delete (Object.prototype as Record<string, unknown>).apiKey;
+      expect(Object.hasOwn(Object.prototype, "apiKey")).toBe(false);
+    }
   });
 });
