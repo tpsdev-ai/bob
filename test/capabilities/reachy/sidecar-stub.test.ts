@@ -11,7 +11,7 @@
 // isolation.test.ts with the rest of the isolation proofs.
 import { afterAll, describe, expect, it } from "bun:test";
 import { spawn } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -99,12 +99,29 @@ afterAll(() => {
  *  MARKER (not a count from the fixture), with every handler promise awaited. */
 async function startReplay(
   eventsPath: string,
-  opts: { profile?: "voice" | "reachy"; sidecarVersion?: string } = {},
+  opts: {
+    profile?: "voice" | "reachy";
+    sidecarVersion?: string;
+    bindListenDelayMs?: number;
+    socketPath?: string;
+  } = {},
 ) {
-  const dir = mkdtempSync(join(tmpdir(), "reachy-sock-"));
-  scratch.push(dir);
-  const socketPath = join(dir, "reachy.sock");
-  const proc = spawn("python3", [STUB, socketPath, eventsPath, STUB_VERSION], { stdio: "ignore" });
+  let socketPath: string;
+  if (opts.socketPath) {
+    socketPath = opts.socketPath;
+  } else {
+    const dir = mkdtempSync(join(tmpdir(), "reachy-sock-"));
+    scratch.push(dir);
+    socketPath = join(dir, "reachy.sock");
+  }
+  const env = { ...process.env };
+  if (opts.bindListenDelayMs !== undefined) {
+    env.REACHY_STUB_BIND_LISTEN_DELAY_MS = String(opts.bindListenDelayMs);
+  }
+  const proc = spawn("python3", [STUB, socketPath, eventsPath, STUB_VERSION], {
+    stdio: "ignore",
+    env,
+  });
   stubs.push(proc);
   const deadline = Date.now() + 8000;
   while (!existsSync(socketPath)) {
@@ -212,6 +229,44 @@ describe("reachy S3 — the real stub sidecar over a UNIX socket", () => {
       );
       expect(bodyRefusals.length).toBe(VOICE_EXPECTED_BODY_REFUSALS);
       expect(h.memory.writes.length).toBe(VOICE_EXPECTED_MEMORY_WRITES);
+    } finally {
+      h.stop();
+    }
+  }, 30_000);
+
+  it("the socket file appears only once the stub listens: a connect as soon as it exists succeeds", async () => {
+    const h = await startReplay(EVENTS, { bindListenDelayMs: 400 });
+    try {
+      await h.waitFullReplay();
+      expect(h.wired.link().phase).toBe("ready");
+      expect(h.received()).toBe(HANDSHAKE_REPLIES + EVENTS_EXPECTED);
+    } finally {
+      h.stop();
+    }
+  }, 30_000);
+
+  it("the stub serves a socket path of the longest length the platform accepts (103 on macOS, 107 on Linux)", async () => {
+    // sun_path holds 104 bytes on macOS and 108 on Linux, including the
+    // terminating NUL.
+    const maxPath = (process.platform === "darwin" ? 104 : 108) - 1;
+    const root = mkdtempSync(join(tmpdir(), "reachy-max-"));
+    scratch.push(root);
+    const name = "s.sock";
+    const padLen = maxPath - `${root}/`.length - 1 - name.length;
+    if (padLen < 1) {
+      throw new Error(
+        `cannot build a ${maxPath}-character socket path under this tmpdir: root is ${root.length} characters`,
+      );
+    }
+    const dir = join(root, "d".repeat(padLen));
+    mkdirSync(dir);
+    const socketPath = join(dir, name);
+    expect(socketPath.length).toBe(maxPath);
+    const h = await startReplay(EVENTS, { socketPath });
+    try {
+      await h.waitFullReplay();
+      expect(h.wired.link().phase).toBe("ready");
+      expect(h.received()).toBe(HANDSHAKE_REPLIES + EVENTS_EXPECTED);
     } finally {
       h.stop();
     }
