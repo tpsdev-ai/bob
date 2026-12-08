@@ -991,7 +991,7 @@ function installProviderGuard(
       };
       if (guarded.auth === null || typeof guarded.auth !== "object") {
         throw new Error(
-          `bob: refusing native provider "${guarded.id}" without auth; pi reads provider.auth.oauth after it replaces the stored registration`,
+          `bob: refusing native provider "${guarded.id}": its auth is not an object; pi reads provider.auth.oauth after it replaces the stored registration`,
         );
       }
       return original(guarded, ...rest);
