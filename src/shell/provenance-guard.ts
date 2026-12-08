@@ -754,9 +754,11 @@ export function isOperationOrItsGuard(candidate: unknown, operation: unknown): b
  * provider is a frozen copy whose request operations decide each call on a
  * frozen copy of its model, read the tag when called, and pass that copy on;
  * its refused operations throw. When its `auth` is an object, the copy holds a
- * new frozen plain `auth` with the data members of `auth` and its prototypes
- * below Object.prototype; an accessor or symbol-keyed member there is refused
- * by provider id and member. The `models` collection's request verbs are
+ * new frozen null-prototype `auth` whose own data members are the data members
+ * `membersOf` returns (for each name, the nearest descriptor on `auth` or a
+ * prototype below Object.prototype; an inherited `constructor` is skipped); an
+ * accessor or symbol-keyed member among them is refused naming the provider id
+ * and member. The `models` collection's request verbs are
  * decided the same way before they resolve a credential. Every provider,
  * config and store is checked against the inventory before anything changes.
  */
@@ -815,12 +817,13 @@ function installProviderGuard(
 
   const inventory = PROVIDER_OPERATIONS.provider;
   const guardedProviders = new WeakSet<object>();
-  // The guard's `auth` copy: a plain frozen object holding every data member
-  // membersOf finds, own or inherited below Object.prototype, each read once
-  // from its descriptor. An accessor or symbol-keyed member is refused by
-  // provider id and member.
+  // The guard's `auth` copy: a frozen null-prototype record holding the data
+  // members `membersOf` returns (for each name, the nearest descriptor on
+  // `auth` or a prototype below Object.prototype; an inherited `constructor`
+  // is skipped). An accessor or symbol-keyed member among them is refused
+  // naming the provider id and member.
   const copyProviderAuth = (providerId: string, auth: object): Record<string, unknown> => {
-    const copy: Record<string, unknown> = {};
+    const copy = Object.create(null) as Record<string, unknown>;
     for (const [key, descriptor] of membersOf(auth)) {
       if (typeof key === "symbol") {
         throw new Error(
@@ -843,9 +846,11 @@ function installProviderGuard(
   };
   // The one provider guard. A copy it made is returned as it is; any other
   // provider is checked against the inventory and copied afresh, with a new
-  // frozen plain `auth` when its `auth` is an object, holding the data members
-  // of `auth` and its prototypes below Object.prototype (an accessor or
-  // symbol-keyed member there is refused by provider id and member).
+  // frozen null-prototype `auth` when its `auth` is an object, holding the data
+  // members `membersOf` returns (the nearest descriptor on `auth` or a
+  // prototype below Object.prototype, an inherited `constructor` skipped); an
+  // accessor or symbol-keyed member among them is refused naming the provider
+  // id and member.
   const guardProvider = (provider: unknown): unknown => {
     if (provider === undefined) return provider;
     if (provider !== null && typeof provider === "object" && guardedProviders.has(provider)) {
@@ -1015,10 +1020,12 @@ function installProviderGuard(
   // before the store write. Each verb checks the incoming provider or config
   // first and passes pi the checked copy; registerNativeProvider also refuses a
   // provider whose `auth` is not a non-null object. The guard's provider copy
-  // already holds a frozen plain `auth` with the data members of `auth` and its
-  // prototypes below Object.prototype (an accessor or symbol-keyed member there
-  // is refused by id and member). All of these checks run before pi changes a
-  // store, so a registration they refuse changes none.
+  // already holds a frozen null-prototype `auth` with the data members
+  // `membersOf` returns (the nearest descriptor on `auth` or a prototype below
+  // Object.prototype, an inherited `constructor` skipped); an accessor or
+  // symbol-keyed member among them is refused naming the provider id and
+  // member. All of these checks run before pi changes a store, so a
+  // registration they refuse changes none.
   {
     const original = (runtime.registerNativeProvider as Operation).bind(modelRuntime);
     pin(modelRuntime, "registerNativeProvider", (...args: unknown[]) => {
@@ -1033,9 +1040,9 @@ function installProviderGuard(
         );
       }
       // pi deletes the same-id config, stores this copy and later reads
-      // `provider.auth.oauth` and `.apiKey`. The copy is the guard's own
-      // object, so a later store write returns it as it is, and pi's later
-      // reads of those two members cannot run a getter.
+      // `provider.auth.oauth` and `.apiKey`. The copy is the guard's own frozen
+      // null-prototype object, so pi's later reads read the copy's own data
+      // members or find nothing, and cannot run a getter.
       return original(guarded, ...rest);
     });
   }

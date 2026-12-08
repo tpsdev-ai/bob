@@ -1787,6 +1787,53 @@ describe("the provider-operation inventory", () => {
     expect(await outcomeOf(send)).toEqual({ result: "sent", provider: 1, getAuth: 0 });
   });
 
+  it("a stored auth copy is a null-prototype record, so a getter on Object.prototype is not reached", async () => {
+    const dir = mkdtempSync(join(root, "provider-proto-"));
+    writeFileSync(join(dir, "models.json"), JSON.stringify({ providers: {} }));
+    const runtime = await ModelRuntime.create({
+      credentials: new InMemoryCredentialStore(),
+      modelsStore: new InMemoryModelsStore(),
+      modelsPath: join(dir, "models.json"),
+    });
+    installProvenanceGuard(runtime, {
+      tag: new ProvenanceTag(),
+      binding: {
+        rows: [{ runtime: "auth-proto", auth: { kind: "none" }, endpoint: LOOPBACK }],
+        ratified: [],
+        env: () => ({}),
+      },
+    });
+    let getterRuns = 0;
+    Object.defineProperty(Object.prototype, "oauth", {
+      get() {
+        getterRuns += 1;
+        return undefined;
+      },
+      configurable: true,
+    });
+    try {
+      runtime.registerNativeProvider(nativeStub("auth-proto", LOOPBACK) as never);
+      const stored = runtime.getRegisteredNativeProvider("auth-proto") as unknown as {
+        auth: Record<string, unknown>;
+      };
+      expect(Object.getPrototypeOf(stored.auth)).toBeNull();
+      expect(Object.keys(stored.auth)).toEqual(["apiKey"]);
+      expect(stored.auth.oauth).toBeUndefined();
+      expect(runtime.isUsingSubscription("auth-proto")).toBe(false);
+      const model = runtime.getModel("auth-proto", "m");
+      if (model === undefined) throw new Error("no model auth-proto/m");
+      expect(
+        await outcomeOf(() =>
+          (runtime.getProvider("auth-proto") as unknown as Provider).streamSimple(model, CONTEXT),
+        ),
+      ).toEqual({ result: "sent", provider: 1, getAuth: 0 });
+      expect(getterRuns).toBe(0);
+    } finally {
+      delete (Object.prototype as { oauth?: unknown }).oauth;
+    }
+    expect(Object.getOwnPropertyDescriptor(Object.prototype, "oauth")).toBeUndefined();
+  });
+
   it("a refused config registration over a native registration leaves the native provider in place and routing", async () => {
     const { runtime, modelOf } = await providerRuntime();
     runtime.registerNativeProvider(nativeStub("switch-n", HOSTED) as never);
