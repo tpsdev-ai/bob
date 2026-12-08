@@ -753,7 +753,10 @@ export function isOperationOrItsGuard(candidate: unknown, operation: unknown): b
  * registered configs get the same decision through `guardConfig`. A guarded
  * provider is a frozen copy whose request operations decide each call on a
  * frozen copy of its model, read the tag when called, and pass that copy on;
- * its refused operations throw. The `models` collection's request verbs are
+ * its refused operations throw. When its `auth` is an object, the copy holds a
+ * new frozen plain `auth` with the data members of `auth` and its prototypes
+ * below Object.prototype; an accessor or symbol-keyed member there is refused
+ * by provider id and member. The `models` collection's request verbs are
  * decided the same way before they resolve a credential. Every provider,
  * config and store is checked against the inventory before anything changes.
  */
@@ -812,8 +815,37 @@ function installProviderGuard(
 
   const inventory = PROVIDER_OPERATIONS.provider;
   const guardedProviders = new WeakSet<object>();
+  // The guard's `auth` copy: a plain frozen object holding every data member
+  // membersOf finds, own or inherited below Object.prototype, each read once
+  // from its descriptor. An accessor or symbol-keyed member is refused by
+  // provider id and member.
+  const copyProviderAuth = (providerId: string, auth: object): Record<string, unknown> => {
+    const copy: Record<string, unknown> = {};
+    for (const [key, descriptor] of membersOf(auth)) {
+      if (typeof key === "symbol") {
+        throw new Error(
+          `bob: refusing provider "${providerId}": its auth has a symbol-keyed member (${key.toString()}); pi reads provider.auth.oauth after the provider is stored`,
+        );
+      }
+      if (descriptor.get !== undefined || descriptor.set !== undefined) {
+        throw new Error(
+          `bob: refusing provider "${providerId}": its auth member "${key}" is an accessor; pi reads provider.auth.oauth after the provider is stored`,
+        );
+      }
+      Object.defineProperty(copy, key, {
+        value: descriptor.value,
+        writable: true,
+        enumerable: true,
+        configurable: true,
+      });
+    }
+    return Object.freeze(copy);
+  };
   // The one provider guard. A copy it made is returned as it is; any other
-  // provider is checked against the inventory and copied afresh.
+  // provider is checked against the inventory and copied afresh, with a new
+  // frozen plain `auth` when its `auth` is an object, holding the data members
+  // of `auth` and its prototypes below Object.prototype (an accessor or
+  // symbol-keyed member there is refused by provider id and member).
   const guardProvider = (provider: unknown): unknown => {
     if (provider === undefined) return provider;
     if (provider !== null && typeof provider === "object" && guardedProviders.has(provider)) {
@@ -830,7 +862,9 @@ function installProviderGuard(
     for (const [key, descriptor] of membersOf(source)) {
       const name = key as string;
       const value: unknown = descriptor.value;
-      if (typeof value !== "function") {
+      if (name === "auth" && value !== null && typeof value === "object") {
+        guarded[name] = copyProviderAuth(source.id, value);
+      } else if (typeof value !== "function") {
         guarded[name] = value;
       } else if ((inventory.request as readonly string[]).includes(name)) {
         guarded[name] = requestOperation(
@@ -980,9 +1014,10 @@ function installProviderGuard(
   // The registration verbs delete the other kind's previous registration
   // before the store write. Each verb checks the incoming provider or config
   // first and passes pi the checked copy; registerNativeProvider also refuses a
-  // provider whose `auth` is not a non-null object, and gives pi a new plain
-  // `auth` holding a copy of the caller's own data members (accessors and
-  // symbol keys are refused). All of these checks run before pi changes a
+  // provider whose `auth` is not a non-null object. The guard's provider copy
+  // already holds a frozen plain `auth` with the data members of `auth` and its
+  // prototypes below Object.prototype (an accessor or symbol-keyed member there
+  // is refused by id and member). All of these checks run before pi changes a
   // store, so a registration they refuse changes none.
   {
     const original = (runtime.registerNativeProvider as Operation).bind(modelRuntime);
@@ -997,32 +1032,11 @@ function installProviderGuard(
           `bob: refusing native provider "${guarded.id}": its auth is not an object; pi reads provider.auth.oauth after it replaces the stored registration`,
         );
       }
-      // pi stores the provider and deletes the same-id config, then reads
-      // `provider.auth.oauth` and `.apiKey`. The plain `auth` below is built
-      // from the caller's own descriptors, so each member is read once here and
-      // pi's later reads cannot run a getter.
-      const auth: Record<string, unknown> = {};
-      for (const key of Reflect.ownKeys(guarded.auth)) {
-        if (typeof key === "symbol") {
-          throw new Error(
-            `bob: refusing native provider "${guarded.id}": its auth has a symbol-keyed member (${key.toString()}); pi reads provider.auth.oauth after it replaces the stored registration`,
-          );
-        }
-        const descriptor = Object.getOwnPropertyDescriptor(guarded.auth, key);
-        if (descriptor === undefined) continue;
-        if (descriptor.get !== undefined || descriptor.set !== undefined) {
-          throw new Error(
-            `bob: refusing native provider "${guarded.id}": its auth member "${key}" is an accessor; pi reads provider.auth.oauth after it replaces the stored registration`,
-          );
-        }
-        Object.defineProperty(auth, key, {
-          value: descriptor.value,
-          writable: true,
-          enumerable: true,
-          configurable: true,
-        });
-      }
-      return original({ ...guarded, auth }, ...rest);
+      // pi deletes the same-id config, stores this copy and later reads
+      // `provider.auth.oauth` and `.apiKey`. The copy is the guard's own
+      // object, so a later store write returns it as it is and pi's later
+      // reads cannot run a getter.
+      return original(guarded, ...rest);
     });
   }
   {
