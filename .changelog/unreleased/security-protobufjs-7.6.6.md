@@ -1,0 +1,1 @@
+- **protobufjs resolves to 7.6.6 or later, which fixes GHSA-vr58-973w-rrxh and GHSA-85hq-9rm8-3w8q.**
