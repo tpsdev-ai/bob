@@ -1,0 +1,1 @@
+- **bob's lockfile resolves protobufjs 7.6.6, which fixes GHSA-vr58-973w-rrxh and GHSA-85hq-9rm8-3w8q, and its override requires at least that version.**
