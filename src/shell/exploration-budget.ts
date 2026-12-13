@@ -58,8 +58,9 @@ export class ExplorationBudgetDetector {
     isError: unknown,
     result: unknown,
     repository?: RepositoryEditEvidence,
+    workRootEditVerified = false,
   ): ExplorationObservation {
-    if (isVerifiedEdit(toolName, isError, result, repository)) {
+    if (workRootEditVerified || isVerifiedEdit(toolName, isError, result, repository)) {
       this.count = 0;
     } else if (isFileEditTool(toolName)) {
       return this.countNonProgress();
