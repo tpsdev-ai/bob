@@ -9,6 +9,7 @@ import { loadRole } from "../../src/shell/role-loader.js";
 import {
   auditToolNames,
   knownToolNames,
+  MAIL_TURN_ALLOWED_TOOLS,
   PI_BUILTIN_TOOLS,
   RESIDENT_EXCLUDED_TOOLS,
   type RoleToolCeiling,
@@ -490,6 +491,11 @@ describe("the reviewed tool classification (TOOL_EFFECTS)", () => {
     expect(kept).toContain("discord_reply");
     expect(kept).toContain("run_cancel");
     expect(kept).not.toContain("write_file");
+  });
+
+  it("classifies flair_list read-only and keeps it out of the mail allowlist", () => {
+    expect(TOOL_EFFECTS.flair_list).toBe("read-only");
+    expect(MAIL_TURN_ALLOWED_TOOLS).not.toContain("flair_list");
   });
 
   it("fails closed: a provided name with no row is dropped, not kept", () => {

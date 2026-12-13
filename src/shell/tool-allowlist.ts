@@ -119,6 +119,7 @@ export const TOOL_EFFECTS: Readonly<Record<string, ToolEffect>> = Object.freeze(
   read_lines: "read-only", // anchored-edit
   run_status: "read-only", // work
   flair_search: "read-only", // flair
+  flair_list: "read-only", // flair
   flair_get: "read-only", // flair
   discord_fetch: "read-only", // discord
   reachy_state: "read-only", // reachy (placeholder)
@@ -190,7 +191,7 @@ export const RESIDENT_EXCLUDED_TOOLS: readonly string[] = Object.freeze(resident
 // or capability added later (builder-local's read_lines/edit_lines/
 // insert_after/write_file): an allowlist cannot fall behind.
 //
-// The three Flair memory tools, because memory with receipts is the point.
+// These three Flair memory tools, because memory with receipts is the point.
 // `flair_write` stays deliberately (spec §4): allow-listing a sender therefore
 // also permits MAIL-INFLUENCED MEMORY WRITES, and the operator docs say so.
 // Adding a tool here is a security review, not a convenience. No egress tool is

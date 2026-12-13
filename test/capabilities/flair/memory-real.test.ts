@@ -248,3 +248,65 @@ it.skipIf(!configured)(
   },
   60_000,
 );
+
+// bob#534 — seeds one row before the since cutoff, one exactly at it, one
+// after it, and one written by another agent that this agent can read, then
+// lists: only this agent's rows at or after the cutoff, in descending stored
+// createdAt string order.
+it.skipIf(!configured)(
+  "lists only this agent's rows at or after since, descending stored createdAt strings (bob#534)",
+  async () => {
+    if (!url || !ownerId || !ownerKey || !readerId || !readerKey)
+      throw new Error("missing Flair test configuration");
+    const base = Date.now();
+    // Put the cutoff after the earlier writes in this file.
+    const cutoff = base + 24 * 60 * 60 * 1000;
+    const bounds = { timeoutMs: 2_000, maxResponseBytes: 64 * 1024 };
+    const ids = {
+      before: `${readerId}-list-${randomUUID()}`,
+      at: `${readerId}-list-${randomUUID()}`,
+      after: `${readerId}-list-${randomUUID()}`,
+      foreign: `${readerId}-list-${randomUUID()}`,
+    };
+    const writer = (agentId: string, keyFile: string, at: number) =>
+      new FlairHttpClient({ url, agentId, keyFile, now: () => at }, { signedAt: Date.now });
+    await writer(readerId, readerKey, cutoff - 1).write("before row", {
+      id: ids.before,
+      durability: "ephemeral",
+      ...bounds,
+    });
+    await writer(readerId, readerKey, cutoff).write("at row", {
+      id: ids.at,
+      durability: "ephemeral",
+      ...bounds,
+    });
+    await writer(readerId, readerKey, cutoff + 1).write("after row", {
+      id: ids.after,
+      durability: "ephemeral",
+      ...bounds,
+    });
+    await writer(ownerId, ownerKey, cutoff + 2).write("foreign row", {
+      id: ids.foreign,
+      durability: "standard",
+      visibility: "shared",
+      ...bounds,
+    });
+
+    const reader = writer(readerId, readerKey, base);
+    try {
+      await expect(reader.get(ids.foreign, bounds)).resolves.toMatchObject({
+        content: "foreign row",
+      });
+      const rows = await reader.listOwn({
+        since: new Date(cutoff).toISOString(),
+        limit: 50,
+        ...bounds,
+      });
+      expect(rows.map((row) => row.id)).toEqual([ids.after, ids.at]);
+    } finally {
+      const owner = new FlairHttpClient({ url, agentId: ownerId, keyFile: ownerKey });
+      await expect(owner.deleteMemory(ids.foreign, bounds)).resolves.toBe(true);
+    }
+  },
+  30_000,
+);
