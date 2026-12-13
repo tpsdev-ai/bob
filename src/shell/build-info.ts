@@ -1,7 +1,7 @@
 // The build stamp: dist/build-info.json, written by scripts/write-build-info.mjs
 // after tsc. The reader resolves it beside the installed package, the same way
 // doctor.ts resolves package.json, and falls back to the package version and an
-// unknown commit when the file is missing or malformed.
+// unknown commit when the file is missing.
 
 import { readFileSync } from "node:fs";
 import { buildInfoPath } from "./build-info-path.js";

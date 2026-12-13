@@ -96,23 +96,30 @@ describe("scripts/write-build-info.mjs", () => {
     expect(stamp(dir)).toEqual({ version: "1.2.3", commit: sha, dirty: true });
   });
 
+  it("stamps the package root despite inherited Git repository settings", () => {
+    const dir = gitRepo();
+    const other = gitRepo();
+    writeFileSync(join(other, "tracked.txt"), "other repository\n");
+    run("git", ["add", "."], other);
+    run("git", ["commit", "-q", "-m", "other"], other);
+    const sha = run("git", ["rev-parse", "HEAD"], dir);
+    expect(run("git", ["rev-parse", "HEAD"], other)).not.toBe(sha);
+    writeFileSync(join(other, "tracked.txt"), "dirty override\n");
+    const result = spawnSync(process.execPath, [join(dir, "scripts", "write-build-info.mjs")], {
+      cwd: other,
+      env: { ...process.env, GIT_DIR: join(other, ".git"), GIT_WORK_TREE: other },
+    });
+    expect(result.status, result.stderr?.toString()).toBe(0);
+    expect(stamp(dir)).toEqual({ version: "1.2.3", commit: sha, dirty: false });
+  });
+
   it("stamps an unknown commit when status fails after HEAD resolves", () => {
-    const dir = scratch();
-    writeFileSync(join(dir, "package.json"), '{"version":"1.2.3","type":"module"}');
-    writeScript(dir);
-    const index = join(dir, "invalid-index");
-    writeFileSync(index, "");
-    const env = {
-      ...process.env,
-      GIT_DIR: run("git", ["rev-parse", "--absolute-git-dir"], ROOT),
-      GIT_WORK_TREE: dir,
-      GIT_INDEX_FILE: index,
-    };
-    expect(spawnSync("git", ["rev-parse", "HEAD"], { cwd: dir, env }).status).toBe(0);
-    expect(spawnSync("git", ["status", "--porcelain"], { cwd: dir, env }).status).not.toBe(0);
+    const dir = gitRepo();
+    writeFileSync(join(dir, ".git", "index"), "corrupt index");
+    expect(spawnSync("git", ["rev-parse", "HEAD"], { cwd: dir }).status).toBe(0);
+    expect(spawnSync("git", ["status", "--porcelain"], { cwd: dir }).status).not.toBe(0);
     const result = spawnSync(process.execPath, [join(dir, "scripts", "write-build-info.mjs")], {
       cwd: dir,
-      env,
     });
     expect(result.status).toBe(0);
     expect(stamp(dir)).toEqual({ version: "1.2.3", commit: "unknown" });
@@ -229,6 +236,33 @@ for (const [info, line] of [
   });
 }
 
+it("the copied CLI reads its package from an unrelated working directory", () => {
+  const dir = scratch();
+  const unrelated = scratch();
+  cpSync(join(ROOT, "dist"), join(dir, "dist"), { recursive: true });
+  mkdirSync(join(dir, "bin"));
+  copyFileSync(BIN, join(dir, "bin", "bob"));
+  symlinkSync(join(ROOT, "node_modules"), join(dir, "node_modules"), "dir");
+  writeFileSync(join(dir, "package.json"), '{"type":"module","version":"1.2.3"}');
+  writeFileSync(
+    join(dir, "dist", "build-info.json"),
+    JSON.stringify({ version: "2.3.4", commit: COMMIT }),
+  );
+  mkdirSync(join(unrelated, "dist"));
+  writeFileSync(join(unrelated, "package.json"), '{"version":"8.8.8"}');
+  writeFileSync(
+    join(unrelated, "dist", "build-info.json"),
+    JSON.stringify({ version: "9.9.9", commit: "b".repeat(40) }),
+  );
+  expect(versionOutput(join(dir, "bin", "bob"), unrelated)).toBe(
+    "Running bob 2.3.4, commit abcdef123456\n",
+  );
+  rmSync(join(dir, "dist", "build-info.json"));
+  expect(versionOutput(join(dir, "bin", "bob"), unrelated)).toBe(
+    "Running bob 1.2.3, commit unknown\n",
+  );
+});
+
 it("separates the identity from a soul without a trailing newline", () => {
   expect(appendBuildIdentity("You are Testbot.", { version: "1.2.3", commit: COMMIT })).toBe(
     "You are Testbot.\nRunning bob 1.2.3, commit abcdef123456",
@@ -243,10 +277,10 @@ it("preserves a soul's trailing newline before the identity", () => {
 
 it("the package build script runs the writer after tsc", () => {
   const manifest = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8"));
-  expect(manifest.scripts.build).toContain("&& node scripts/write-build-info.mjs");
+  expect(manifest.scripts.build).toBe("tsc -p . && node scripts/write-build-info.mjs");
 });
 
-it("the checkout build and CLI print the Git identity at build time", () => {
+it("the checkout build stamps Git identity and --version prints it", () => {
   const manifest = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8"));
   const commit = run("git", ["rev-parse", "HEAD"], ROOT);
   const dirty = run("git", ["status", "--porcelain"], ROOT) !== "";

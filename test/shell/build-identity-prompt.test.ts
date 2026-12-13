@@ -84,7 +84,7 @@ async function stubRuntime(): Promise<ModelRuntime> {
 }
 
 describe("the appended system prompt", () => {
-  it("carries the build-identity line once alongside a contract", async () => {
+  it("Bob adds one build-identity line after any soul text in non-web runtime configurations.", async () => {
     const append = buildAppendSystemPrompt(agentDir, INFO);
     expect(append).toBe(`${SOUL_SENTINEL}\n${LINE}`);
 

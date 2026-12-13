@@ -28,6 +28,7 @@ import {
   runLaunch,
   runMailTurnLaunch,
 } from "../../src/shell/run.js";
+import { registerVoiceSpeech } from "../../src/shell/turn-admission.js";
 
 const SKILLS_CONTEXT = "## Identity\nrole: reviewer\n\n## Active Skills\n- skill-x (source: org)";
 
@@ -387,6 +388,9 @@ describe("entry paths carry the Flair bootstrap", () => {
       },
       write: async () => {},
     });
+    expect(
+      (config?.appendSystemPrompt ?? "").split(buildIdentityLine(readBuildInfo())),
+    ).toHaveLength(2);
     expect(config?.flairBootstrap).toContain("## Active Skills");
   });
 
@@ -403,6 +407,9 @@ describe("entry paths carry the Flair bootstrap", () => {
         return 0;
       },
     });
+    expect(
+      (config?.appendSystemPrompt ?? "").split(buildIdentityLine(readBuildInfo())),
+    ).toHaveLength(2);
     expect(config?.flairBootstrap).toContain("## Active Skills");
   });
 
@@ -421,8 +428,83 @@ describe("entry paths carry the Flair bootstrap", () => {
         return scriptedSession();
       },
     });
+    expect(
+      (config?.appendSystemPrompt ?? "").split(buildIdentityLine(readBuildInfo())),
+    ).toHaveLength(2);
     expect(config?.flairBootstrap).toContain("## Active Skills");
     await handle.shutdown();
+  });
+
+  for (const path of ["mail", "interactive", "persistent"] as const) {
+    it(`the ${path} configuration includes build identity`, async () => {
+      scaffold(root, "testbot", { url: "http://127.0.0.1:1", keyFile });
+      let config: RunSessionConfig | undefined;
+      const sessionFactory = async (c: RunSessionConfig) => {
+        config = c;
+        return scriptedSession();
+      };
+      if (path === "mail") {
+        await runMailTurnLaunch({
+          name: "testbot",
+          agentsRoot: root,
+          input: serializeMailTurnInput({ sender: "flint", messageId: "m-1", body: "hi" }),
+          sessionFactory,
+          write: async () => {},
+        });
+      } else if (path === "interactive") {
+        await runLaunch({
+          name: "testbot",
+          agentsRoot: root,
+          interactive: async ({ config: c }) => {
+            config = c;
+            return 0;
+          },
+        });
+      } else {
+        const handle = await startPersistent({
+          name: "testbot",
+          agentsRoot: root,
+          installSignalHandlers: false,
+          log: () => {},
+          sessionFactory,
+        });
+        await handle.shutdown();
+      }
+      expect(
+        (config?.appendSystemPrompt ?? "").split(buildIdentityLine(readBuildInfo())),
+      ).toHaveLength(2);
+    });
+  }
+
+  it("the fresh voice configuration carries the identity once", async () => {
+    scaffold(root, "testbot", { url: "http://127.0.0.1:1", keyFile });
+    const configs: RunSessionConfig[] = [];
+    const handle = await startPersistent({
+      name: "testbot",
+      agentsRoot: root,
+      log: () => {},
+      installSignalHandlers: false,
+      sessionFactory: async (config) => {
+        configs.push(config);
+        if (config.persistent && config.turnAdmission) {
+          config.tools = [...config.tools, "reachy_say"];
+          registerVoiceSpeech(config.turnAdmission, async () => ({}));
+        }
+        return scriptedSession();
+      },
+    });
+    try {
+      await handle.admitTurn(
+        { kind: "voice", speakerVerified: false, utteranceId: "utt_x", correlationId: "corr_x" },
+        "hello",
+      );
+      expect(configs).toHaveLength(2);
+      expect(
+        (configs[1]?.appendSystemPrompt ?? "").split(buildIdentityLine(readBuildInfo())),
+      ).toHaveLength(2);
+    } finally {
+      await handle.shutdown();
+    }
   });
 
   it("passes bob.yaml's flair.bootstrap_tokens as maxTokens", async () => {

@@ -3115,7 +3115,7 @@ export function mapBobProviderToPi(bobProvider: string, registry?: ProviderRegis
   return resolveRuntimeProviderName(bobProvider, registry);
 }
 
-// The non-web runtime append carries soul.md and one build-identity line.
+// Bob adds one build-identity line after any soul text in non-web runtime configurations.
 // Exported so the real-session prompt test exercises this same assembly.
 export function buildAppendSystemPrompt(
   agentDir: string,
