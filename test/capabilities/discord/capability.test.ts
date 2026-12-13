@@ -86,6 +86,8 @@ class FakeDiscordClient implements DiscordClient {
   connectCalled = false;
   disconnectCalled = false;
   replyThrows = false;
+  // The id the fake reports for a post; unset means the client returned none.
+  replyMessageId: string | undefined = "msg-1";
   connectHangs = false;
   typingThrows = false;
 
@@ -99,9 +101,14 @@ class FakeDiscordClient implements DiscordClient {
   async disconnect(): Promise<void> {
     this.disconnectCalled = true;
   }
-  async reply(channelId: string, text: string, opts?: { replyTo?: string }): Promise<void> {
+  async reply(
+    channelId: string,
+    text: string,
+    opts?: { replyTo?: string },
+  ): Promise<{ messageId?: string }> {
     if (this.replyThrows) throw new Error("simulated discord REST failure");
     this.replies.push({ channelId, text, replyTo: opts?.replyTo });
+    return this.replyMessageId === undefined ? {} : { messageId: this.replyMessageId };
   }
   async react(channelId: string, messageId: string, emoji: string): Promise<void> {
     this.reactions.push({ channelId, messageId, emoji });
@@ -189,6 +196,36 @@ describe("wireDiscordCapability — tools", () => {
     const { pi, client } = setup();
     await pi.call("discord_reply", { channelId: "channel-A", text: "hi", replyTo: "m9" });
     expect(client.replies).toEqual([{ channelId: "channel-A", text: "hi", replyTo: "m9" }]);
+  });
+
+  it("discord_reply reports the channel and message ids of the post", async () => {
+    const { pi, client } = setup();
+    client.replyMessageId = "987654321";
+    const result = await pi.call("discord_reply", { channelId: "channel-A", text: "hi" });
+    expect(result.content[0]?.text).toBe("posted to channel-A as message 987654321");
+    expect(result.details).toEqual({ channelId: "channel-A", messageId: "987654321" });
+  });
+
+  it("discord_reply reports both ids when it quote-replies", async () => {
+    const { pi, client } = setup();
+    client.replyMessageId = "1122334455";
+    const result = await pi.call("discord_reply", {
+      channelId: "channel-A",
+      text: "hi",
+      replyTo: "m9",
+    });
+    expect(client.replies[0]?.replyTo).toBe("m9");
+    expect(result.content[0]?.text).toBe("posted to channel-A as message 1122334455");
+    expect(result.details).toEqual({ channelId: "channel-A", messageId: "1122334455" });
+  });
+
+  it("discord_reply reports the post when the client returns no id", async () => {
+    const { pi, client } = setup();
+    client.replyMessageId = undefined;
+    const result = await pi.call("discord_reply", { channelId: "channel-A", text: "hi" });
+    expect(client.replies).toHaveLength(1);
+    expect(result.content[0]?.text).toBe("posted to channel-A; message id unavailable");
+    expect(result.details).toEqual({ channelId: "channel-A" });
   });
 
   it("discord_reply REFUSES a channel outside the allow-list", async () => {

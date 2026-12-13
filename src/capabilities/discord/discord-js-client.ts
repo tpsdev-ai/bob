@@ -283,8 +283,12 @@ export class DiscordJsClient implements DiscordClient {
 
   // --- OUTBOUND (REST, no gateway needed) -------------------------------
 
-  async reply(channelId: string, text: string, opts?: { replyTo?: string }): Promise<void> {
-    await this.client.rest.post(Routes.channelMessages(channelId), {
+  async reply(
+    channelId: string,
+    text: string,
+    opts?: { replyTo?: string },
+  ): Promise<{ messageId?: string }> {
+    const sent = (await this.client.rest.post(Routes.channelMessages(channelId), {
       body: {
         content: text,
         // Raw API reply shape. fail_if_not_exists:false → if the referenced
@@ -293,7 +297,8 @@ export class DiscordJsClient implements DiscordClient {
           ? { message_id: opts.replyTo, fail_if_not_exists: false }
           : undefined,
       },
-    });
+    })) as { id?: unknown } | undefined;
+    return { messageId: typeof sent?.id === "string" && sent.id.length > 0 ? sent.id : undefined };
   }
 
   async react(channelId: string, messageId: string, emoji: string): Promise<void> {
