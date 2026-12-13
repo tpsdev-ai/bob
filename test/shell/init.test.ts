@@ -44,6 +44,7 @@ const REAL_TOOL_NAMES = new Set([
   "discord_react",
   "discord_reply",
   "flair_get",
+  "flair_list",
   "flair_search",
   "flair_write",
   "observatory_report",
@@ -186,10 +187,18 @@ describe("initAgent", () => {
     // flair capability is stamped by bob init. work is NOT stamped, so those
     // tools cannot exist. bash is a pi built-in but also NOT in the builder-local
     // role's ceiling. A stamped builder-local agent carries only the read-only
-    // built-ins (grep, find, ls) and the flair trio.
+    // built-ins (grep, find, ls) and the four flair tools.
     const res = initAgent({ ...baseOpts(), name: "bot-bl-check", role: "builder-local" });
     const names = toolsAllowFromYaml(readFileSync(join(res.agentDir, "bob.yaml"), "utf8"));
-    expect(names).toEqual(["grep", "find", "ls", "flair_search", "flair_write", "flair_get"]);
+    expect(names).toEqual([
+      "grep",
+      "find",
+      "ls",
+      "flair_search",
+      "flair_list",
+      "flair_write",
+      "flair_get",
+    ]);
     // With work among the capabilities, the run tools are stamped; bash never is.
     const withWork = stampedToolAllowlist(loadRole("builder-local").tools.allow, ["flair", "work"]);
     for (const tool of ["run", "run_status", "run_cancel"]) expect(withWork).toContain(tool);
