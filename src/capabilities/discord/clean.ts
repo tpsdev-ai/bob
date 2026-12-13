@@ -40,7 +40,7 @@ function renderMentions(text: string, mentions: DiscordMentions): string {
 function codeRanges(content: string): Array<[number, number]> {
   const starts: number[] = [];
   const lengths: number[] = [];
-  const escaped: boolean[] = [];
+  const escapedFirst: boolean[] = [];
   let backslashes = 0;
   for (let i = 0; i < content.length; ) {
     if (content[i] === "`") {
@@ -48,7 +48,7 @@ function codeRanges(content: string): Array<[number, number]> {
       while (i < content.length && content[i] === "`") i++;
       starts.push(start);
       lengths.push(i - start);
-      escaped.push(backslashes % 2 === 1);
+      escapedFirst.push(backslashes % 2 === 1);
       backslashes = 0;
       continue;
     }
@@ -56,36 +56,41 @@ function codeRanges(content: string): Array<[number, number]> {
     i++;
   }
   const inlineClose: number[] = new Array(starts.length).fill(-1);
+  const inlineCloseAfterFirst: number[] = new Array(starts.length).fill(-1);
   const fenceClose: number[] = new Array(starts.length).fill(-1);
   const lastByLength = new Map<number, number>();
   let nextFence = -1;
   for (let i = starts.length - 1; i >= 0; i--) {
     inlineClose[i] = lastByLength.get(lengths[i]) ?? -1;
+    inlineCloseAfterFirst[i] = lastByLength.get(lengths[i] - 1) ?? -1;
     fenceClose[i] = nextFence;
     lastByLength.set(lengths[i], i);
     if (lengths[i] >= 3) nextFence = i;
   }
   const ranges: Array<[number, number]> = [];
   for (let i = 0; i < starts.length; ) {
-    if (escaped[i]) {
+    const escaped = escapedFirst[i];
+    const start = escaped ? starts[i] + 1 : starts[i];
+    const length = escaped ? lengths[i] - 1 : lengths[i];
+    if (length === 0) {
       i++;
       continue;
     }
-    if (lengths[i] >= 3) {
+    if (length >= 3) {
       const close = fenceClose[i];
       if (close === -1) {
         i++;
         continue;
       }
-      ranges.push([starts[i], starts[close] + 3]);
+      ranges.push([start, starts[close] + 3]);
       i = close + 1;
     } else {
-      const close = inlineClose[i];
+      const close = escaped ? inlineCloseAfterFirst[i] : inlineClose[i];
       if (close === -1) {
         i++;
         continue;
       }
-      ranges.push([starts[i], starts[close] + lengths[close]]);
+      ranges.push([start, starts[close] + lengths[close]]);
       i = close + 1;
     }
   }
