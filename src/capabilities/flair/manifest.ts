@@ -18,7 +18,7 @@ export const flairManifest: BobCapabilityManifest = {
   piPackage: "@tpsdev-ai/bob/capabilities/flair",
   configSchema: CONFIG_SCHEMA,
   provides: {
-    tools: ["flair_search", "flair_write", "flair_get"],
+    tools: ["flair_search", "flair_write", "flair_get", "flair_list"],
     serves: false,
     // Private: recalled memory can carry operator-personal content.
     dataClass: "private",

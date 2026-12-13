@@ -54,7 +54,12 @@ describe("blessed catalog", () => {
     expect(entry).toBeDefined();
     expect(entry?.notYetImplemented).toBeFalsy();
     expect(entry?.manifest.name).toBe("flair");
-    expect(entry?.manifest.provides?.tools).toEqual(["flair_search", "flair_write", "flair_get"]);
+    expect(entry?.manifest.provides?.tools).toEqual([
+      "flair_search",
+      "flair_write",
+      "flair_get",
+      "flair_list",
+    ]);
     expect(entry?.manifest.provides?.serves).toBe(false);
     expect(entry?.manifest.piPackage).toBe("@tpsdev-ai/bob/capabilities/flair");
   });
@@ -234,6 +239,7 @@ describe("capability mechanism — a real capability, end to end", () => {
         expect(toolNames).toContain("flair_search");
         expect(toolNames).toContain("flair_write");
         expect(toolNames).toContain("flair_get");
+        expect(toolNames).toContain("flair_list");
       } finally {
         session.dispose();
       }
