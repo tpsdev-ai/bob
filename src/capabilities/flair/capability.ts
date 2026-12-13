@@ -150,8 +150,9 @@ function cutMarker(shown: number, total: number, id: string): string {
 // In a result that renders hits, every hit keeps its full header. A hit stays
 // whole when it fits its share; each hit's share is computed after reserving
 // room for its cut marker, so some of the budget can go unused. A cut hit
-// carries the marker. When the headers, newlines and reserved markers alone do
-// not fit, the result is a fixed error asking for fewer hits.
+// carries the marker. When the full rendering exceeds the budget and the
+// headers, newlines and reserved markers alone do not fit, the result is a fixed
+// error asking for fewer hits.
 function renderSearchResult(hits: FlairSearchHit[]): string {
   const headers = hits.map(searchHitHeader);
   const contents = hits.map((h) => Array.from(h.content));
@@ -197,7 +198,7 @@ export function wireFlairCapability(opts: WireOptions): void {
     name: "flair_search",
     label: "Flair Memory Search",
     description:
-      "Semantic search over your own long-term memory. Use it to recall facts, decisions, and context from past sessions before answering. A hit stays whole when it fits its share; each hit's share is computed after reserving room for its cut marker, so some of the 6000-code-point result budget can go unused. A cut hit names flair_get <id> for the whole record; when the headers, newlines and markers alone do not fit, the tool returns an error asking for a smaller limit.",
+      "Semantic search over your own long-term memory. Use it to recall facts, decisions, and context from past sessions before answering. A hit stays whole when it fits its share; each hit's share is computed after reserving room for its cut marker, so some of the 6000-code-point result budget can go unused. A cut hit names flair_get <id> for the whole record; when the full rendering exceeds the budget and the headers, newlines and markers alone do not fit, the tool returns an error asking for a smaller limit.",
     parameters: Type.Object({
       query: Type.String({ minLength: 1, description: "What you want to recall." }),
       limit: Type.Optional(

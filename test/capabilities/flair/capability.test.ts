@@ -236,7 +236,7 @@ describe("wireFlairCapability", () => {
     }
   });
 
-  it("flair_search returns the fixed error when headers, newlines and markers alone exceed the budget", async () => {
+  it("flair_search returns the fixed error when the full rendering exceeds the budget and headers, newlines and markers alone do not fit", async () => {
     const { pi, client } = wired();
     client.hits = Array.from({ length: 25 }, (_, i) =>
       hit(String(i).padStart(100, "i"), "c".repeat(1000)),
@@ -246,6 +246,14 @@ describe("wireFlairCapability", () => {
       "flair_search: 25 results do not fit in the 6000-character result; ask for fewer (limit).",
     );
     expect(Array.from(out).length).toBeLessThanOrEqual(6000);
+  });
+
+  it("flair_search returns a fitting rendering unchanged even when reserved markers would not fit", async () => {
+    const { pi, client } = wired();
+    client.hits = Array.from({ length: 25 }, (_, i) => hit(String(i).padStart(100, "i"), "c"));
+    const out = await pi.call("flair_search", { query: "many short" });
+    expect(out).toBe(client.hits.map((h) => `[0.900] 2026-12-01 ${h.id}: c`).join("\n"));
+    expect(out).not.toContain("[cut:");
   });
 
   it("flair_search returns fitting hits exactly as rendered, with no marker", async () => {
@@ -261,7 +269,10 @@ describe("wireFlairCapability", () => {
     const shorts = [0, 1, 2, 3].map((i) => ("short" + i).padEnd(100, "s"));
     client.hits = [hit("long", "L".repeat(9000)), ...shorts.map((c, i) => hit(`short-${i}`, c))];
     const out = await pi.call("flair_search", { query: "mixed" });
-    for (const c of shorts) expect(out).toContain(c);
+    const lines = out.split("\n");
+    for (const [i, c] of shorts.entries()) {
+      expect(lines[i + 1]).toBe(`[0.900] 2026-12-01 short-${i}: ${c}`);
+    }
     expect(out).toContain("of 9000 characters");
     expect(out).toContain("long: ");
     expect(Array.from(out).length).toBeLessThanOrEqual(6000);
@@ -277,6 +288,12 @@ describe("wireFlairCapability", () => {
       /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/,
     );
     expect(Array.from(out).filter((ch) => ch === "\u{1F600}").length).toBeGreaterThan(0);
+    const contentStart = out.indexOf("emoji-1: ") + "emoji-1: ".length;
+    const markerStart = out.indexOf("… [cut: ");
+    const shownContent = out.slice(contentStart, markerStart);
+    expect(out.slice(markerStart)).toBe(
+      `… [cut: showing ${Array.from(shownContent).length} of 7001 characters; flair_get emoji-1 reads the whole record]`,
+    );
   });
 
   it("flair_write forwards content + durability + supersedes and returns the id", async () => {
