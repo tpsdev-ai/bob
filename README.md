@@ -386,7 +386,7 @@ change one, the named test is what tells you.
   the repository identity and ancestry checks pass and the resulting full tree is
   absent from the window. If work-root launch-history enumeration times out or fails,
   the child is recorded as unknown.
-  A completed run records the skipped check in its final record if logging succeeds;
+  A completed run records the skipped cwd history check in its final record when bob captured the cwd repository's state, if logging succeeds;
   doctor shows it when that record is the latest readable run. Unreachable trees are not checked;
   adversarial containment requires [bob#189](https://github.com/tpsdev-ai/bob/issues/189).
   An initially untracked file that is present in the ending index and on disk can count
