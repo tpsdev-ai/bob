@@ -266,6 +266,44 @@ describe("MessageCreate → mentions mapping (real discord.js Message)", () => {
     });
   });
 
+  it("(a) authorName uses the member display name, else global_name, else username", () => {
+    const client = new DiscordJsClient({ token: "fake", botUserId: "999" });
+    const received: DiscordMessage[] = [];
+    client.on("message", (msg) => received.push(msg));
+    seedGuild(client);
+
+    const base = { channel_id: CHANNEL, guild_id: GUILD, content: "hi", mentions: [] };
+    dispatch(client, {
+      ...base,
+      id: "100000000000000060",
+      author: { id: NICKED, username: "bob", global_name: "Bob Global" },
+      member: {
+        nick: "Bobby",
+        roles: [],
+        joined_at: "2024-01-01T00:00:00.000Z",
+        deaf: false,
+        mute: false,
+        flags: 0,
+      },
+    });
+    dispatch(client, {
+      ...base,
+      id: "100000000000000061",
+      author: { id: GLOBAL, username: "dave", global_name: "Dave Global" },
+    });
+    dispatch(client, {
+      ...base,
+      id: "100000000000000062",
+      author: { id: PLAIN, username: "carol", global_name: null },
+    });
+
+    expect(received.map((m) => [m.authorId, m.authorName])).toEqual([
+      [NICKED, "Bobby"],
+      [GLOBAL, "Dave Global"],
+      [PLAIN, "carol"],
+    ]);
+  });
+
   it("(5) maps a crossposted announcement channel mention to its name", () => {
     const client = new DiscordJsClient({ token: "fake", botUserId: "999" });
     const received: DiscordMessage[] = [];

@@ -1,0 +1,1 @@
+- **Discord messages and fetched history name an author the same way their mentions are named.** A message's author is shown as the member nickname, else global_name, else username on the gateway path and as global_name, else username on the REST path; fetched history fills channel names from the REST payload's mention_channels.
