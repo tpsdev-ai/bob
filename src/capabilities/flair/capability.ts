@@ -228,7 +228,7 @@ export function wireFlairCapability(opts: WireOptions): void {
     name: "flair_list",
     label: "Flair Memory List",
     description:
-      "Request your own memories with descending createdAt and id sort clauses. Use flair_search for topic recall.",
+      "List your own memories, sorted by stored createdAt and then id, both descending; one line per memory, then `more`. Use flair_search for topic recall.",
     parameters: Type.Object({
       since: Type.Optional(
         Type.String({
