@@ -218,13 +218,17 @@ export interface FlairOwnListOptions extends FlairReadOptions {
   limit: number;
 }
 
-// Rows a source listing kept for one page, how many returned rows on that page
-// it dropped because they were private or whose agentId is not `source`, and
-// whether the server returned a row past the page.
-export interface FlairSourceList {
+// Rows one page of a listing carries, and whether the server returned a row
+// past it.
+export interface FlairListPage {
   rows: FlairMemory[];
-  dropped: number;
   more: boolean;
+}
+
+// A source listing's page may also count the rows it left out: private rows,
+// or rows whose agentId is not `source`.
+export interface FlairSourceList extends FlairListPage {
+  dropped?: number;
 }
 
 export interface FlairClient {
@@ -232,6 +236,7 @@ export interface FlairClient {
   write(content: string, opts?: FlairWriteOptions): Promise<{ id: string }>;
   get(id: string, opts?: FlairReadOptions): Promise<FlairMemory | null>;
   listOwn(opts: FlairOwnListOptions): Promise<FlairMemory[]>;
+  listOwnPage(opts: FlairOwnListOptions): Promise<FlairListPage>;
   listBySource(source: string, opts: FlairOwnListOptions): Promise<FlairSourceList>;
   bootstrap(opts?: FlairBootstrapOptions): Promise<FlairBootstrap>;
 }
@@ -429,9 +434,9 @@ export class FlairHttpClient implements FlairClient {
         : await res.text();
     if (!res.ok) {
       if (nullOnStatus?.includes(res.status)) return null;
-      // Never include request body or auth header — only status + a short,
-      // server-provided reason (which names no secret).
-      throw new Error(`flair ${method} ${path} -> ${res.status}: ${text.slice(0, 200)}`);
+      // The error names the method, path and status only; the response body is
+      // not copied into it.
+      throw new Error(`flair ${method} ${path} -> ${res.status}`);
     }
     if (text.trim() === "") {
       if (strictBody) throw new Error("flair read returned an empty body");
@@ -591,19 +596,45 @@ export class FlairHttpClient implements FlairClient {
   // bob#534 — request this agent's Memory rows with sort(-createdAt,-id).
   // `opts.since` sets a string lower bound on stored `createdAt`.
   async listOwn(opts: FlairOwnListOptions): Promise<FlairMemory[]> {
-    return this.listMatching(this.agentId, opts);
+    return (await this.listOwnPage(opts)).rows;
   }
 
-  // bob#534 — request the Memory rows of `source` with the same lower bound,
-  // sort and offset as listOwn, with one additional row requested.
-  // Paging counts server rows: the client asks for one
-  // row past the page, keeps only rows on the page whose agentId is `source` and
-  // that are not private, and reports the page's drop count and whether the
-  // server returned a row past the page. `source` equal to this client's agent
-  // id lists the caller's own rows, private ones included.
+  // One page of this agent's own rows plus its continuation signal. The server
+  // answers the caller-scoped query, so every served row must be the caller's
+  // own; a row with a missing or nonmatching agentId means the server answered
+  // wrongly, and the page is refused.
+  async listOwnPage(opts: FlairOwnListOptions): Promise<FlairListPage> {
+    const limit = opts.limit;
+    if (!Number.isSafeInteger(limit) || limit < 1)
+      throw new Error("flair list limit must be a positive integer");
+    const offset = opts.offset === undefined ? 0 : opts.offset;
+    if (!Number.isSafeInteger(offset) || offset < 0)
+      throw new Error("flair list offset must be a non-negative integer");
+    const fetched = await this.listMatching(this.agentId, {
+      since: opts.since,
+      offset,
+      timeoutMs: opts.timeoutMs,
+      maxResponseBytes: opts.maxResponseBytes,
+      limit: limit + 1,
+    });
+    const foreign = fetched.filter((row) => row.agentId !== this.agentId).length;
+    if (foreign > 0)
+      throw new Error(
+        `flair returned ${foreign} row(s) with a missing or nonmatching agentId for an own listing`,
+      );
+    return { rows: fetched.slice(0, limit), more: fetched.length > limit };
+  }
+
+  // bob#534 — request the Memory rows of `source` with the same lower bound and
+  // sort as listOwn. The caller's own id uses the own page above; another
+  // agent's id counts server rows: the client asks for one row past the page,
+  // keeps only rows on the page whose agentId is `source`, and reports the
+  // page's drop count and whether the server returned a row past the page.
+  // Private rows are dropped for another id.
   async listBySource(source: string, opts: FlairOwnListOptions): Promise<FlairSourceList> {
     if (typeof source !== "string" || !AGENT_ID.test(source))
       throw new Error(`flair_list: source is not a valid agent id (must match ${AGENT_ID})`);
+    if (source === this.agentId) return this.listOwnPage(opts);
     const limit = opts.limit;
     if (!Number.isSafeInteger(limit) || limit < 1)
       throw new Error("flair list limit must be a positive integer");
@@ -615,7 +646,6 @@ export class FlairHttpClient implements FlairClient {
       limit: limit + 1,
     });
     const page = fetched.slice(0, limit);
-    if (source === this.agentId) return { rows: page, dropped: 0, more: fetched.length > limit };
     const rows = page.filter((row) => row.agentId === source && row.visibility !== "private");
     return { rows, dropped: page.length - rows.length, more: fetched.length > limit };
   }
@@ -695,9 +725,8 @@ export class FlairHttpClient implements FlairClient {
       r = await Promise.race([pending, timedOut]);
     } catch (err) {
       if (err instanceof FlairBootstrapError) throw err; // timeout
-      // signedFetch's message names the status and a slice of the server body;
-      // that body can carry a reflected credential, so the status is parsed out
-      // and the message is dropped, never re-thrown.
+      // For an HTTP status error, signedFetch's message carries the status; the
+      // status is parsed out and the message is not re-thrown.
       const message = err instanceof Error ? err.message : "";
       if (message.startsWith(RESPONSE_TOO_LARGE_MARKER)) {
         throw new FlairBootstrapError("too_large");

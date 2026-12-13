@@ -48,6 +48,41 @@ for (const method of ["GET", "PUT"] as const) {
   }
 }
 
+it("a 503 response raises an error naming the method, path and status but not the response body", async () => {
+  const marker = "distinctive-response-body";
+  const server = createServer((_req, res) => {
+    res.writeHead(503, { "content-type": "text/plain" });
+    res.end(`upstream unavailable ${marker}`);
+  });
+  try {
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(0, "127.0.0.1", resolve);
+    });
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("missing server port");
+    const client = new FlairHttpClient({
+      url: `http://127.0.0.1:${address.port}`,
+      agentId: "agent-a",
+      keyFile: "/unused",
+      readFile: () => Buffer.alloc(32, 7),
+    });
+    let caught: unknown;
+    try {
+      await client.get("row");
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(Error);
+    const message = (caught as Error).message;
+    expect(message).toBe("flair GET /Memory/row -> 503");
+    expect(message).not.toContain(marker);
+  } finally {
+    server.closeAllConnections();
+    if (server.listening) await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
 async function withListServer(
   body: () => string,
   run: (
@@ -94,11 +129,11 @@ it("listOwn sends GET with the encoded since, descending createdAt string sort a
       ).toEqual([
         {
           method: "GET",
-          url: `${base}/Memory/?agentId=agent-a&createdAt=ge=2026-12-10T00%3A00%3A00.000Z&sort(-createdAt,-id)&limit(2,5)`,
+          url: `${base}/Memory/?agentId=agent-a&createdAt=ge=2026-12-10T00%3A00%3A00.000Z&sort(-createdAt,-id)&limit(2,6)`,
         },
         {
           method: "GET",
-          url: `${base}/Memory/?agentId=agent-a&sort(-createdAt,-id)&limit(3)`,
+          url: `${base}/Memory/?agentId=agent-a&sort(-createdAt,-id)&limit(4)`,
         },
       ]);
     },
@@ -112,7 +147,7 @@ it("listOwn sends the same since bound for the supplied timestamp forms", async 
       await client.listOwn({ since: "2026-12-10T00:00:00Z", limit: 1 });
       await client.listOwn({ since: "2026-12-10T00:00:00.000Z", limit: 1 });
       await client.listOwn({ since: "2026-12-09T16:00:00-08:00", limit: 1 });
-      const encoded = `${base}/Memory/?agentId=agent-a&createdAt=ge=2026-12-10T00%3A00%3A00.000Z&sort(-createdAt,-id)&limit(1)`;
+      const encoded = `${base}/Memory/?agentId=agent-a&createdAt=ge=2026-12-10T00%3A00%3A00.000Z&sort(-createdAt,-id)&limit(2)`;
       expect(requests.map((request) => `${base}${request.url}`)).toEqual([
         encoded,
         encoded,
@@ -133,6 +168,86 @@ it("listOwn rejects an empty or unparseable since without a request", async () =
         "since is not a valid ISO-8601 time",
       );
       expect(requests).toEqual([]);
+    },
+  );
+});
+
+it("listOwn refuses a page carrying rows with a missing or nonmatching agentId, naming the count", async () => {
+  const rows = [
+    {
+      id: "foreign-1",
+      agentId: "agent-b",
+      content: "theirs",
+      createdAt: "2026-12-03T00:00:00.000Z",
+    },
+    {
+      id: "own-private",
+      agentId: "agent-a",
+      visibility: "private",
+      content: "mine",
+      createdAt: "2026-12-02T00:00:00.000Z",
+    },
+    {
+      id: "ownerless-1",
+      content: "no owner",
+      createdAt: "2026-12-01T00:00:00.000Z",
+    },
+  ];
+  await withListServer(
+    () => JSON.stringify(rows),
+    async (client) => {
+      await expect(client.listOwn({ limit: 5 })).rejects.toThrow(
+        "flair returned 2 row(s) with a missing or nonmatching agentId for an own listing",
+      );
+    },
+  );
+});
+
+for (const [label, rows] of [
+  [
+    "an ownerless row alone",
+    [{ id: "ownerless-1", content: "no owner", createdAt: "2026-12-01T00:00:00.000Z" }],
+  ],
+  [
+    "an own row and an ownerless lookahead row",
+    [
+      { id: "own-1", agentId: "agent-a", content: "mine", createdAt: "2026-12-02T00:00:00.000Z" },
+      { id: "ownerless-1", content: "no owner", createdAt: "2026-12-01T00:00:00.000Z" },
+    ],
+  ],
+] as const) {
+  it(`listOwn refuses a one-row page with ${label}`, async () => {
+    await withListServer(
+      () => JSON.stringify(rows),
+      async (client) => {
+        await expect(client.listOwn({ limit: 1 })).rejects.toThrow(
+          new Error(
+            "flair returned 1 row(s) with a missing or nonmatching agentId for an own listing",
+          ),
+        );
+      },
+    );
+  });
+}
+
+it("listOwn refuses a one-row page whose lookahead row has a nonmatching agentId", async () => {
+  const rows = [
+    { id: "own-1", agentId: "agent-a", content: "mine", createdAt: "2026-12-02T00:00:00.000Z" },
+    {
+      id: "foreign-1",
+      agentId: "agent-b",
+      content: "theirs",
+      createdAt: "2026-12-01T00:00:00.000Z",
+    },
+  ];
+  await withListServer(
+    () => JSON.stringify(rows),
+    async (client) => {
+      await expect(client.listOwn({ limit: 1 })).rejects.toThrow(
+        new Error(
+          "flair returned 1 row(s) with a missing or nonmatching agentId for an own listing",
+        ),
+      );
     },
   );
 });
@@ -337,7 +452,7 @@ for (const [name, list] of listings) {
   });
 
   it(`${name} refuses an array longer than requested or a non-row element`, async () => {
-    for (const rows of [[{}, {}, {}], [null], [1], [[]]]) {
+    for (const rows of [[{}, {}, {}, {}], [null], [1], [[]]]) {
       await withListServer(
         () => JSON.stringify(rows),
         async (client) => {

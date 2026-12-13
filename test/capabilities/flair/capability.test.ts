@@ -91,6 +91,14 @@ class FakeClient implements FlairClient {
     const start = opts.offset ?? 0;
     return this.listRows.slice(start, start + opts.limit);
   }
+  async listOwnPage(opts: { since?: string; limit: number; offset?: number }) {
+    this.listCalls.push(opts);
+    const start = opts.offset ?? 0;
+    return {
+      rows: this.listRows.slice(start, start + opts.limit),
+      more: this.listRows.length > start + opts.limit,
+    };
+  }
   async listBySource(source: string, opts: { since?: string; limit: number; offset?: number }) {
     this.sourceCalls.push({ source, ...opts });
     const start = opts.offset ?? 0;
@@ -600,17 +608,17 @@ describe("wireFlairCapability", () => {
     expect(ids).toEqual(["pulse-5a", "pulse-4z", "pulse-3", "more:"]);
   });
 
-  it("flair_list uses the defaults and asks for one row past the page", async () => {
+  it("flair_list uses the defaults and forwards the page window", async () => {
     const { pi, client } = wired();
     await pi.call("flair_list", {});
     await pi.call("flair_list", { limit: 1 });
     await pi.call("flair_list", { limit: 50 });
     await pi.call("flair_list", { limit: 3, offset: 7 });
     expect(client.listCalls).toEqual([
-      { limit: 21, offset: 0 },
-      { limit: 2, offset: 0 },
-      { limit: 51, offset: 0 },
-      { limit: 4, offset: 7 },
+      { limit: 20, offset: 0 },
+      { limit: 1, offset: 0 },
+      { limit: 50, offset: 0 },
+      { limit: 3, offset: 7 },
     ]);
   });
 
@@ -679,6 +687,59 @@ describe("wireFlairCapability", () => {
     expect(requests.map((request) => request.url)).toEqual([
       "http://flair.test/Memory/?agentId=agent-a&sort(-createdAt,-id)&limit(2)",
       "http://flair.test/Memory/?agentId=agent-a&sort(-createdAt,-id)&limit(1,3)",
+    ]);
+  });
+
+  // bob#564 — an own listing is the server's caller-scoped query: any served row
+  // with a missing or nonmatching agentId refuses the page, without
+  // and with the caller's own id as source.
+  it("flair_list refuses an own-listing page carrying another agent's row", async () => {
+    const rows = [
+      sourceRow("own-1", "agent-a", "private", "2026-12-02T00:00:00.000Z", "mine"),
+      sourceRow("other-1", "agent-b", "shared", "2026-12-03T00:00:00.000Z", "not mine"),
+      {
+        id: "ownerless-1",
+        visibility: "shared",
+        createdAt: "2026-12-01T00:00:00.000Z",
+        durability: "standard",
+        content: "no owner",
+      },
+    ];
+    const { pi } = wiredSourceServer(rows);
+    for (const args of [{ limit: 5 }, { source: "agent-a", limit: 5 }]) {
+      const outcome = await callThroughPi(pi, "flair_list", args);
+      expect(outcome.isError).toBe(true);
+      const text = toolText(outcome);
+      expect(text).toContain(
+        "flair returned 2 row(s) with a missing or nonmatching agentId for an own listing",
+      );
+      expect(text).not.toContain("own-1 ");
+      expect(text).not.toContain("not mine");
+      expect(text).not.toContain("no owner");
+    }
+  });
+
+  // bob#564 — an all-own page of limit + 1 rows reports `more`, and the next page
+  // starts at the server's offset + limit.
+  it("flair_list own listings page limit + 1 rows and continue at the next offset", async () => {
+    const { pi, requests } = wiredSourceServer([
+      sourceRow("own-3", "agent-a", "shared", "2026-12-03T00:00:00.000Z", "three"),
+      sourceRow("own-2", "agent-a", "shared", "2026-12-02T00:00:00.000Z", "two"),
+      sourceRow("own-1", "agent-a", "shared", "2026-12-01T00:00:00.000Z", "one"),
+    ]);
+    expect(await pi.call("flair_list", { limit: 2 })).toBe(
+      [
+        "own-3 2026-12-03T00:00:00.000Z standard three",
+        "own-2 2026-12-02T00:00:00.000Z standard two",
+        "more: true",
+      ].join("\n"),
+    );
+    expect(await pi.call("flair_list", { limit: 2, offset: 2 })).toBe(
+      "own-1 2026-12-01T00:00:00.000Z standard one\nmore: false",
+    );
+    expect(requests.map((request) => request.url)).toEqual([
+      "http://flair.test/Memory/?agentId=agent-a&sort(-createdAt,-id)&limit(3)",
+      "http://flair.test/Memory/?agentId=agent-a&sort(-createdAt,-id)&limit(2,5)",
     ]);
   });
 
@@ -936,21 +997,6 @@ describe("wireFlairCapability", () => {
     );
   });
 
-  it("flair_list leaves out a row with no owner", async () => {
-    const { pi } = wiredWithServer([
-      listRow("pulse-8", "2026-12-04T00:00:00.000Z", "owned"),
-      {
-        id: "nobody-1",
-        createdAt: "2026-12-05T00:00:00.000Z",
-        content: "unowned",
-        durability: "standard",
-      },
-    ]);
-    expect(await pi.call("flair_list", { limit: 3 })).toBe(
-      "pulse-8 2026-12-04T00:00:00.000Z standard owned\nmore: false",
-    );
-  });
-
   // bob#534 — `more` comes from the limit+1 probe, so it is false at exactly
   // `limit` rows and true only when the server returned one row past the page.
   it("flair_list reports more: false for zero rows", async () => {
@@ -972,7 +1018,7 @@ describe("wireFlairCapability", () => {
     );
   });
 
-  it("flair_list reports more: true for limit + 1 rows and drops the extra", async () => {
+  it("flair_list reports more: true for limit + 1 rows and renders the first limit", async () => {
     const { pi } = wiredWithServer([
       listRow("pulse-3", "2026-12-03T00:00:00.000Z", "three"),
       listRow("pulse-2", "2026-12-02T00:00:00.000Z", "two"),
@@ -983,21 +1029,6 @@ describe("wireFlairCapability", () => {
         "pulse-3 2026-12-03T00:00:00.000Z standard three",
         "pulse-2 2026-12-02T00:00:00.000Z standard two",
         "more: true",
-      ].join("\n"),
-    );
-  });
-
-  it("flair_list reports more: false with a foreign row in the fixture", async () => {
-    const { pi } = wiredWithServer([
-      listRow("pulse-2", "2026-12-02T00:00:00.000Z", "two"),
-      listRow("pulse-1", "2026-12-01T00:00:00.000Z", "one"),
-      { ...listRow("other-1", "2026-12-03T00:00:00.000Z", "not mine"), agentId: "agent-b" },
-    ]);
-    expect(await pi.call("flair_list", { limit: 2 })).toBe(
-      [
-        "pulse-2 2026-12-02T00:00:00.000Z standard two",
-        "pulse-1 2026-12-01T00:00:00.000Z standard one",
-        "more: false",
       ].join("\n"),
     );
   });
@@ -1126,12 +1157,12 @@ describe("wireFlairCapability", () => {
     );
   });
 
-  // bob#534 — with limit 1, the last accepted offset leaves the limit+1 probe
-  // inside the safe-integer range; one more is refused.
+  // bob#534 — with limit 1, the last accepted offset leaves the page plus one
+  // row inside the safe-integer range; one more is refused.
   it("flair_list accepts the last safe offset and refuses the next", async () => {
     const { pi, client } = wired();
     await pi.call("flair_list", { limit: 1, offset: Number.MAX_SAFE_INTEGER - 2 });
-    expect(client.listCalls).toEqual([{ limit: 2, offset: Number.MAX_SAFE_INTEGER - 2 }]);
+    expect(client.listCalls).toEqual([{ limit: 1, offset: Number.MAX_SAFE_INTEGER - 2 }]);
     await expect(
       pi.call("flair_list", { limit: 1, offset: Number.MAX_SAFE_INTEGER - 1 }),
     ).rejects.toThrow("offset plus limit is too large");
