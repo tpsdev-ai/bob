@@ -7,6 +7,7 @@
       "edit",
       "replace_lines",
       "flair_search",
+      "flair_list",
       "flair_write",
       "flair_get"
     ]

@@ -1360,6 +1360,7 @@ describe("positions (bob#195) — an un-adopted `bob init` agent boots unchanged
       "edit",
       "replace_lines",
       "flair_search",
+      "flair_list",
       "flair_write",
       "flair_get",
     ]);
