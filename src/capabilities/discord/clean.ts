@@ -3,11 +3,14 @@
 // ID) and turn every other user, role and channel mention into readable text.
 //
 // Discord shows mention-shaped text inside code literally, so mentions are
-// rendered only outside code. A code span is a run of N backticks up to the
-// next run of exactly N backticks (this covers `inline`, ``double`` and
-// ```fenced``` forms); an unmatched backtick run is ordinary text. The runs are
-// found in one left-to-right pass and each run's closing run is resolved in a
-// single backward pass, so splitting the content is linear.
+// rendered only outside code. A fenced block opens with a run of three or more
+// backticks and closes at the next run of three or more (a longer closing run
+// closes at its first three). An inline span opens with a run of one or two
+// backticks and closes at the next run of the same length; an unmatched run is
+// ordinary text. Outside code an odd number of backslashes before a backtick
+// makes it literal and opens nothing; inside code backslashes have no effect.
+// The runs are found in one left-to-right pass and each run's closing run is
+// resolved in a single backward pass, so splitting the content is linear.
 //
 // ReDoS note (CodeQL js/polynomial-redos): the mention regex is LINEAR. Each
 // branch is anchored by literal `<@`/`<#` and a closing `>`, the optional sigil
@@ -37,31 +40,54 @@ function renderMentions(text: string, mentions: DiscordMentions): string {
 function codeRanges(content: string): Array<[number, number]> {
   const starts: number[] = [];
   const lengths: number[] = [];
+  const escaped: boolean[] = [];
+  let backslashes = 0;
   for (let i = 0; i < content.length; ) {
-    if (content[i] !== "`") {
-      i++;
+    if (content[i] === "`") {
+      const start = i;
+      while (i < content.length && content[i] === "`") i++;
+      starts.push(start);
+      lengths.push(i - start);
+      escaped.push(backslashes % 2 === 1);
+      backslashes = 0;
       continue;
     }
-    const start = i;
-    while (i < content.length && content[i] === "`") i++;
-    starts.push(start);
-    lengths.push(i - start);
+    backslashes = content[i] === "\\" ? backslashes + 1 : 0;
+    i++;
   }
-  const next: number[] = new Array(starts.length).fill(-1);
+  const inlineClose: number[] = new Array(starts.length).fill(-1);
+  const fenceClose: number[] = new Array(starts.length).fill(-1);
   const lastByLength = new Map<number, number>();
+  let nextFence = -1;
   for (let i = starts.length - 1; i >= 0; i--) {
-    next[i] = lastByLength.get(lengths[i]) ?? -1;
+    inlineClose[i] = lastByLength.get(lengths[i]) ?? -1;
+    fenceClose[i] = nextFence;
     lastByLength.set(lengths[i], i);
+    if (lengths[i] >= 3) nextFence = i;
   }
   const ranges: Array<[number, number]> = [];
   for (let i = 0; i < starts.length; ) {
-    const close = next[i];
-    if (close === -1) {
+    if (escaped[i]) {
       i++;
       continue;
     }
-    ranges.push([starts[i], starts[close] + lengths[close]]);
-    i = close + 1;
+    if (lengths[i] >= 3) {
+      const close = fenceClose[i];
+      if (close === -1) {
+        i++;
+        continue;
+      }
+      ranges.push([starts[i], starts[close] + 3]);
+      i = close + 1;
+    } else {
+      const close = inlineClose[i];
+      if (close === -1) {
+        i++;
+        continue;
+      }
+      ranges.push([starts[i], starts[close] + lengths[close]]);
+      i = close + 1;
+    }
   }
   return ranges;
 }

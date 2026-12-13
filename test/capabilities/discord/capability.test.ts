@@ -413,6 +413,17 @@ describe("wireDiscordCapability — mention rendering at admission", () => {
     expect(pi.userMessages).toEqual(["`<@111>`"]);
   });
 
+  it("removes a bot mention between escaped backticks (not code)", () => {
+    const { pi, client } = setup();
+    client.fire({
+      channelId: "channel-A",
+      content: "\\`<@111>\\`",
+      mentionsBot: true,
+      mentions,
+    });
+    expect(pi.userMessages).toEqual(["\\`\\`"]);
+  });
+
   it("still trims an admitted message", () => {
     const { pi, client } = setup();
     client.fire({

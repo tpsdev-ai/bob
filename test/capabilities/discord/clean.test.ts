@@ -64,6 +64,39 @@ describe("cleanContent", () => {
     expect(cleanContent("``double `<@1>` span``", m)).toBe("``double `<@1>` span``");
   });
 
+  it("keeps mentions literal in a three-backtick fence closed by four backticks", () => {
+    const m: DiscordMentions = { ...noMentions, botUserId: "9", users: { "222": "Other" } };
+    const content = "``` <@9> <@222> ````";
+    expect(cleanContent(content, m)).toBe(content);
+  });
+
+  it("keeps mentions literal in a four-backtick fence closed by three backticks", () => {
+    const m: DiscordMentions = { ...noMentions, botUserId: "9", users: { "222": "Other" } };
+    const content = "```` <@9> <@222> ```";
+    expect(cleanContent(content, m)).toBe(content);
+  });
+
+  it("renders a mention between escaped backticks", () => {
+    const m: DiscordMentions = { ...noMentions, users: { "222": "Other" } };
+    expect(cleanContent("\\`<@222>\\`", m)).toBe("\\`@Other\\`");
+  });
+
+  it("opens a span after an even number of backslashes", () => {
+    const m: DiscordMentions = { ...noMentions, users: { "222": "Other" } };
+    const content = "\\\\`<@222>`";
+    expect(cleanContent(content, m)).toBe(content);
+  });
+
+  it("closes a span whose content ends with a backslash", () => {
+    const m: DiscordMentions = { ...noMentions, users: { "222": "Other" } };
+    expect(cleanContent("`x\\`<@222>`", m)).toBe("`x\\`@Other`");
+  });
+
+  it("pairs equal runs leftmost across an odd chain", () => {
+    const m: DiscordMentions = { ...noMentions, users: { "222": "Other" } };
+    expect(cleanContent("`a` <@222> `b", m)).toBe("`a` @Other `b");
+  });
+
   it("renders a mention after an unmatched backtick", () => {
     const m: DiscordMentions = { ...noMentions, users: { "1": "Alice" } };
     expect(cleanContent("a ` b <@1>", m)).toBe("a ` b @Alice");
