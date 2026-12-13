@@ -172,7 +172,7 @@ it("listBySource sends GET for the source with the page plus one window and repo
       authorization: req.headers.authorization ?? "",
     });
     const parsed = new URL(req.url ?? "", "http://127.0.0.1");
-    const window = /limit\(([^)]*)\)/.exec(parsed.search)?.[1] ?? "";
+    const window = /limit\((\d+(?:,\d+)?)\)/.exec(parsed.search)?.[1] ?? "";
     const [first, second] = window.split(",");
     const start = second === undefined ? 0 : Number(first);
     const end = second === undefined ? Number(first) : Number(second);

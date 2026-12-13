@@ -424,7 +424,7 @@ describe("wireFlairCapability", () => {
                   : 0;
           return -tie;
         });
-        const window = /limit\(([^)]*)\)/.exec(raw)?.[1] ?? "";
+        const window = /limit\((\d+(?:,\d+)?)\)/.exec(raw)?.[1] ?? "";
         const [first, second] = window.split(",");
         const start = second === undefined ? 0 : Number(first);
         const end = second === undefined ? Number(first) : Number(second);
@@ -735,7 +735,7 @@ describe("wireFlairCapability", () => {
       fetchImpl: async (url, init) => {
         requests.push({ method: init.method, url, headers: init.headers });
         const parsed = new URL(url);
-        const window = /limit\(([^)]*)\)/.exec(parsed.search)?.[1] ?? "";
+        const window = /limit\((\d+(?:,\d+)?)\)/.exec(parsed.search)?.[1] ?? "";
         const [first, second] = window.split(",");
         const start = second === undefined ? 0 : Number(first);
         const end = second === undefined ? Number(first) : Number(second);
@@ -766,7 +766,7 @@ describe("wireFlairCapability", () => {
         headers: req.headers as Record<string, string>,
       });
       const parsed = new URL(req.url ?? "", "http://127.0.0.1");
-      const window = /limit\(([^)]*)\)/.exec(parsed.search)?.[1] ?? "";
+      const window = /limit\((\d+(?:,\d+)?)\)/.exec(parsed.search)?.[1] ?? "";
       const [first, second] = window.split(",");
       const start = second === undefined ? 0 : Number(first);
       const end = second === undefined ? Number(first) : Number(second);
