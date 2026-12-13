@@ -119,6 +119,7 @@ class FakeDiscordClient implements DiscordClient {
       authorName: "user",
       content: "",
       mentionsBot: false,
+      mentions: { botUserId: null, users: {}, roles: {}, channels: {} },
     };
   }
   async sendTyping(channelId: string): Promise<void> {
@@ -135,6 +136,12 @@ class FakeDiscordClient implements DiscordClient {
       authorName: msg.authorName ?? "user",
       content: msg.content,
       mentionsBot: msg.mentionsBot ?? false,
+      mentions: msg.mentions ?? {
+        botUserId: /<@!?(\d+)>/.exec(msg.content)?.[1] ?? null,
+        users: {},
+        roles: {},
+        channels: {},
+      },
     });
   }
 }
@@ -211,6 +218,7 @@ describe("wireDiscordCapability — tools", () => {
         authorName: "alice",
         content: "yo",
         mentionsBot: false,
+        mentions: { botUserId: null, users: {}, roles: {}, channels: {} },
       },
     ];
     const res = await pi.call("discord_fetch", { channelId: "channel-A", limit: 5 });
@@ -815,6 +823,7 @@ describe("wireDiscordCapability — a turn's tools are bound to its channel (iss
         authorName: "bob",
         content: "secret of B",
         mentionsBot: false,
+        mentions: { botUserId: null, users: {}, roles: {}, channels: {} },
       },
     ];
     await expect(pi.call("discord_fetch", { channelId: "channel-B" })).rejects.toThrow(
@@ -834,6 +843,7 @@ describe("wireDiscordCapability — a turn's tools are bound to its channel (iss
         authorName: "alice",
         content: "hi from A",
         mentionsBot: false,
+        mentions: { botUserId: null, users: {}, roles: {}, channels: {} },
       },
     ];
     const res = await pi.call("discord_fetch", { channelId: "channel-A", limit: 5 });
@@ -910,6 +920,7 @@ describe("wireDiscordCapability — the turn identity's DM projection (issue #22
       authorName: "n",
       content: "x",
       mentionsBot: false,
+      mentions: { botUserId: null, users: {}, roles: {}, channels: {} },
     };
     expect(createDiscordTurn(base).isDM).toBe(true);
     expect(createDiscordTurn({ ...base, guildId: "9" }).isDM).toBe(false);

@@ -36,6 +36,7 @@ const EXPECTED_MESSAGES = [
     authorName: "alice",
     content: "hi",
     mentionsBot: true,
+    mentions: { botUserId: "999", users: { "999": "thebot" }, roles: {}, channels: {} },
   },
   {
     id: "m2",
@@ -44,6 +45,7 @@ const EXPECTED_MESSAGES = [
     authorName: "bobby",
     content: "yo",
     mentionsBot: false,
+    mentions: { botUserId: "999", users: {}, roles: {}, channels: {} },
   },
 ];
 

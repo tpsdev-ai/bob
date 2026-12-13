@@ -93,7 +93,7 @@ function rawMessage(channelId: string) {
     guild_id: "444444444444444444",
     author: { id: "555", username: "alice" },
     content: "hello",
-    mentions: [{ id: "999" }],
+    mentions: [{ id: "999", username: "thebot" }],
   };
 }
 
@@ -127,6 +127,12 @@ describe("DiscordJsClient.fetchMessage — through the real REST manager", () =>
           authorName: "alice",
           content: "hello",
           mentionsBot: true,
+          mentions: {
+            botUserId: "999",
+            users: { "999": "thebot" },
+            roles: {},
+            channels: {},
+          },
           guildId: "444444444444444444",
         });
       },

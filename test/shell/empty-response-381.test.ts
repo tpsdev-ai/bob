@@ -1135,6 +1135,7 @@ describe("classified length stops and turn settlement (#395)", () => {
           authorName: "user",
           content: "hi",
           mentionsBot: true,
+          mentions: { botUserId: null, users: {}, roles: {}, channels: {} },
         });
         expect(admissionResult).toBeDefined();
         await expect(admissionResult).rejects.toMatchObject({

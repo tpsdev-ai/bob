@@ -11,12 +11,24 @@
 // the shell stays importable without discord.js for agents that don't need it —
 // discord.js is only ever pulled in when the discord capability is loaded.
 
+// The resolved mentions carried by a message, keyed by id to the text that
+// should replace that mention. `botUserId` is the bot's own id (null until it
+// resolves), so the cleaner can tell its own mention from everyone else's.
+export interface DiscordMentions {
+  botUserId: string | null;
+  users: Record<string, string>;
+  roles: Record<string, string>;
+  channels: Record<string, string>;
+}
+
 export interface DiscordMessage {
   id: string;
   channelId: string;
   authorId: string;
   authorName: string;
   content: string;
+  // Resolved mention display text for this message.
+  mentions: DiscordMentions;
   // True if this message mentioned the agent (bot). The capability filters
   // these vs. ambient channel chatter unless dispatchAll is set.
   mentionsBot: boolean;

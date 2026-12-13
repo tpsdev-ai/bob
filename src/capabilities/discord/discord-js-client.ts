@@ -27,7 +27,7 @@ import {
   type RESTOptions,
   Routes,
 } from "discord.js";
-import type { DiscordClient, DiscordMessage } from "../../shell/discord-types.js";
+import type { DiscordClient, DiscordMentions, DiscordMessage } from "../../shell/discord-types.js";
 
 // The REST request function this binding hands to discord.js, replacing
 // @discordjs/rest's own strategy.
@@ -161,8 +161,32 @@ interface RawApiMessage {
   channel_id: string;
   author: { id: string; username: string };
   content: string;
-  mentions?: Array<{ id: string }>;
+  mentions?: Array<{ id: string; username: string; global_name?: string | null }>;
   guild_id?: string;
+}
+
+// Map a discord.js Message's resolved mentions to the shell's id -> text shape.
+function messageMentions(m: Message, botUserId: string | undefined): DiscordMentions {
+  const users: Record<string, string> = {};
+  for (const [id, user] of m.mentions.users) {
+    users[id] = m.mentions.members?.get(id)?.displayName ?? user.globalName ?? user.username;
+  }
+  const roles: Record<string, string> = {};
+  for (const [id, role] of m.mentions.roles) roles[id] = role.name;
+  const channels: Record<string, string> = {};
+  for (const [id, channel] of m.mentions.channels) {
+    const name = (channel as { name?: unknown }).name;
+    if (typeof name === "string") channels[id] = name;
+  }
+  return { botUserId: botUserId ?? null, users, roles, channels };
+}
+
+// The REST payload resolves mentioned users to an id plus a username/global
+// name; roles and channels are not resolved on this path.
+function restMentions(m: RawApiMessage, botUserId: string | undefined): DiscordMentions {
+  const users: Record<string, string> = {};
+  for (const u of m.mentions ?? []) users[u.id] = u.global_name ?? u.username;
+  return { botUserId: botUserId ?? null, users, roles: {}, channels: {} };
 }
 
 export class DiscordJsClient implements DiscordClient {
@@ -211,6 +235,7 @@ export class DiscordJsClient implements DiscordClient {
         authorName: m.author.username,
         content: m.content,
         mentionsBot,
+        mentions: messageMentions(m, this.resolvedBotUserId),
         ...(m.guildId !== null ? { guildId: m.guildId } : {}),
       });
     });
@@ -274,6 +299,7 @@ export class DiscordJsClient implements DiscordClient {
       mentionsBot: this.resolvedBotUserId
         ? (m.mentions ?? []).some((u) => u.id === this.resolvedBotUserId)
         : false,
+      mentions: restMentions(m, this.resolvedBotUserId),
       ...(m.guild_id !== undefined ? { guildId: m.guild_id } : {}),
     }));
   }
@@ -292,6 +318,7 @@ export class DiscordJsClient implements DiscordClient {
         mentionsBot: this.resolvedBotUserId
           ? (m.mentions ?? []).some((u) => u.id === this.resolvedBotUserId)
           : false,
+        mentions: restMentions(m, this.resolvedBotUserId),
         ...(m.guild_id !== undefined ? { guildId: m.guild_id } : {}),
       };
     } catch (err) {

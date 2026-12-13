@@ -34,7 +34,7 @@ const MESSAGES = [
     channel_id: "123456",
     author: { id: "111", username: "alice" },
     content: "hi",
-    mentions: [{ id: "999" }],
+    mentions: [{ id: "999", username: "thebot" }],
   },
   {
     id: "m2",
