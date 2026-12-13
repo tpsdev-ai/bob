@@ -4,7 +4,7 @@
 // The stamp is the package's own version, the commit HEAD of the package root,
 // and whether that root had uncommitted changes when the build ran. Outside a
 // git work tree, or when git fails, the commit is "unknown" and the dirty flag
-// is omitted. At most two Git calls.
+// is omitted.
 
 import { spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
