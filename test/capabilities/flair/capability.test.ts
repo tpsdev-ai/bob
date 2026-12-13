@@ -223,7 +223,7 @@ describe("wireFlairCapability", () => {
         const sinceValue = parsed.searchParams.get("createdAt");
         const since = sinceValue?.startsWith("ge=") ? sinceValue.slice(3) : undefined;
         const filtered = rows.filter((row) => {
-          if (row.agentId !== undefined && row.agentId !== ownerId) return false;
+          if (row.agentId !== ownerId) return false;
           return since === undefined || String(row.createdAt ?? "") >= since;
         });
         const sorted = [...filtered].sort((a, b) => {
@@ -449,6 +449,25 @@ describe("wireFlairCapability", () => {
     return { id, createdAt, content, durability: "standard", agentId: "pulse" };
   }
 
+  it("flair_list leaves out an empty subject", async () => {
+    const { pi } = wiredWithServer([
+      { ...listRow("pulse-9", "2026-12-04T00:00:00.000Z", "plain"), subject: "" },
+    ]);
+    expect(await pi.call("flair_list", { limit: 3 })).toBe(
+      "pulse-9 2026-12-04T00:00:00.000Z standard plain\nmore: false",
+    );
+  });
+
+  it("flair_list leaves out a row with no owner", async () => {
+    const { pi } = wiredWithServer([
+      listRow("pulse-8", "2026-12-04T00:00:00.000Z", "owned"),
+      { id: "nobody-1", createdAt: "2026-12-05T00:00:00.000Z", content: "unowned", durability: "standard" },
+    ]);
+    expect(await pi.call("flair_list", { limit: 3 })).toBe(
+      "pulse-8 2026-12-04T00:00:00.000Z standard owned\nmore: false",
+    );
+  });
+
   // bob#534 — `more` comes from the limit+1 probe, so it is false at exactly
   // `limit` rows and true only when the server returned one row past the page.
   it("flair_list reports more: false for zero rows", async () => {
@@ -525,6 +544,7 @@ describe("wireFlairCapability", () => {
     "pulse-1 2026-12-01T00:00:00.000Z standard first",
   ];
   for (const [label, args, query, lines] of [
+    ["no arguments", {}, "limit(21)", [...allLines, "more: false"]],
     ["defaults", { agentId: "agent-b" }, "limit(21)", [...allLines, "more: false"]],
     ["limit 1", { agentId: "agent-b", limit: 1 }, "limit(2)", [allLines[0], "more: true"]],
     ["limit 50", { agentId: "agent-b", limit: 50 }, "limit(51)", [...allLines, "more: false"]],
@@ -539,6 +559,12 @@ describe("wireFlairCapability", () => {
       { agentId: "agent-b", since: "2026-12-02T00:00:00Z", limit: 2 },
       "createdAt=ge=2026-12-02T00%3A00%3A00.000Z&sort(-createdAt,-id)&limit(3)",
       [allLines[0], allLines[1], "more: false"],
+    ],
+    [
+      "a since with milliseconds and a zone offset",
+      { since: "2026-12-01T16:00:00.123-08:00", limit: 2 },
+      "createdAt=ge=2026-12-02T00%3A00%3A00.123Z&sort(-createdAt,-id)&limit(3)",
+      [allLines[0], "more: false"],
     ],
     [
       "an attempted agentId",

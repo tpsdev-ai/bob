@@ -22,8 +22,8 @@ export interface PiLike {
     label: string;
     description: string;
     parameters: TSchema;
-    // pi runs this before schema validation, so fractional paging is refused
-    // before it is coerced.
+    // pi runs this on the raw arguments, before schema validation and before
+    // pi coerces integers.
     prepareArguments?: (args: unknown) => Record<string, unknown>;
     execute: (
       toolCallId: string,
@@ -99,7 +99,8 @@ interface ListArguments {
   offset: number;
 }
 
-// Validate paging before pi can coerce it; execute also validates direct calls.
+// Checks since, limit and offset. prepareArguments runs it on the raw arguments;
+// execute runs it again for direct calls.
 function assertListArguments(args: {
   since?: unknown;
   limit?: unknown;
