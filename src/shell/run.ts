@@ -95,8 +95,9 @@ import {
   isCommandRunnerTool,
   isVerifiedEdit,
   type RepositoryState,
+  repositoryWithinWorkRoot,
+  resolveWorkRoot,
   type WorkRootLaunchSnapshot,
-  workRootCoversRepository,
 } from "./edit-evidence.js";
 import { DEFAULT_MAX_EMPTY_RESPONSE_RETRIES } from "./empty-response.js";
 import {
@@ -1037,6 +1038,12 @@ async function runBoundedSession(
     requireEditOrBlocked || explorationLimit !== undefined
       ? captureRepositoryState(config.cwd)
       : { kind: "unavailable" };
+  const workRootCanonical =
+    resolved.workRoot === undefined ? undefined : resolveWorkRoot(resolved.workRoot);
+  const launchRepositoryInWorkRoot = repositoryWithinWorkRoot(
+    workRootCanonical,
+    repositoryAtLaunch,
+  );
   const workRootAtLaunch: WorkRootLaunchSnapshot | undefined =
     requireEditOrBlocked && resolved.workRoot !== undefined
       ? captureWorkRootSnapshot(resolved.workRoot)
@@ -1474,10 +1481,7 @@ async function runBoundedSession(
               toolName,
               call.isError,
               call.result,
-              start?.workRootBefore !== undefined &&
-                workRootCoversRepository(start.workRootBefore, start.before)
-                ? undefined
-                : repository,
+              start !== undefined && launchRepositoryInWorkRoot !== false ? undefined : repository,
               workRootEvidence?.verified === true,
             );
       if (budget.inject) {
@@ -1817,8 +1821,7 @@ async function runBoundedSession(
       exitCode === 0 &&
       requireEditOrBlocked &&
       verifiedEdits === 0 &&
-      ((workRootAtLaunch !== undefined &&
-        workRootCoversRepository(workRootAtLaunch, repositoryAtLaunch)) ||
+      (launchRepositoryInWorkRoot !== false ||
         !isVerifiedEdit("", undefined, undefined, {
           cwd: config.cwd,
           before: repositoryAtLaunch,

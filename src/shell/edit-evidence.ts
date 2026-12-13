@@ -14,7 +14,7 @@ import {
   realpathSync,
   type Stats,
 } from "node:fs";
-import { join } from "node:path";
+import { isAbsolute, join, relative, sep } from "node:path";
 import { gitEnvironment } from "./git-environment.js";
 import { TOOL_EFFECTS } from "./tool-allowlist.js";
 import { WRITE_SOUL_TOOL } from "./write-soul.js";
@@ -715,15 +715,32 @@ function childDirectoryId(path: string): string | undefined {
 
 const workTreeStates = new WeakMap<WorkTreeLaunchState, RepositoryState>();
 
-export function workRootCoversRepository(
-  snapshot: WorkRootLaunchSnapshot,
+export function resolveWorkRoot(root: string): string | undefined {
+  try {
+    return realpathSync.native(root);
+  } catch {
+    return undefined;
+  }
+}
+
+/** Canonicalize a repository's top level. Exported so tests can replace it. */
+export function canonicalizeRepositoryWorkTree(path: string): string {
+  return realpathSync.native(path);
+}
+
+export function repositoryWithinWorkRoot(
+  canonicalRoot: string | undefined,
   repository: RepositoryState,
-): boolean {
-  if (repository.kind !== "git") return false;
-  return [...snapshot.trees.values()].some((launch) => {
-    const state = workTreeStates.get(launch);
-    return state?.kind === "git" && sameRepository(state, repository);
-  });
+): boolean | undefined {
+  if (canonicalRoot === undefined || repository.kind !== "git") return false;
+  let workTree: string;
+  try {
+    workTree = canonicalizeRepositoryWorkTree(repository.workTree);
+  } catch {
+    return undefined;
+  }
+  const path = relative(canonicalRoot, workTree);
+  return path === "" || (path !== ".." && !path.startsWith(`..${sep}`) && !isAbsolute(path));
 }
 
 function contentIdentity(

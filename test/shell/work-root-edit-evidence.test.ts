@@ -4,6 +4,7 @@ import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import {
   chmodSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -11,6 +12,7 @@ import {
   realpathSync,
   renameSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -18,11 +20,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { readWorkRoot } from "../../src/shell/bob-yaml.js";
 import { runDoctor } from "../../src/shell/doctor.js";
+import * as editEvidence from "../../src/shell/edit-evidence.js";
 import {
+  captureRepositoryState,
   captureWorkRootSnapshot,
   checkWorkRootEditEvidence,
   isWorkRootEditVerified,
   replacedCommitFromReflog,
+  repositoryWithinWorkRoot,
+  resolveWorkRoot,
   WORK_ROOT_MAX_CHILD_DIRECTORIES,
   type WorkRootCaptureOptions,
   type WorkRootLaunchSnapshot,
@@ -131,6 +137,19 @@ function snapshotRoot(root: string, options?: WorkRootCaptureOptions): WorkRootL
   if (!snapshot) throw new Error("fixture root could not be captured");
   return snapshot;
 }
+
+// A case-only alias names the same directory on a case-insensitive volume.
+function volumeIsCaseInsensitive(): boolean {
+  const base = mkdtempSync(join(tmpdir(), "bob-case-probe-"));
+  try {
+    mkdirSync(join(base, "CaseProbe"));
+    return existsSync(join(base, "caseprobe"));
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+}
+
+const caseInsensitiveVolume = volumeIsCaseInsensitive();
 
 type Call = {
   toolName: string;
@@ -1962,6 +1981,38 @@ describe("work-root tracked content identities", () => {
   });
 });
 
+describe("work root containment", () => {
+  it("treats a repository anywhere as a member when work_root is /", () => {
+    const base = mkdtempSync(join(tmpdir(), "bob-root-anywhere-"));
+    try {
+      const repo = join(base, "repo");
+      init(repo);
+      const state = captureRepositoryState(repo);
+      expect(repositoryWithinWorkRoot(resolveWorkRoot("/"), state)).toBe(true);
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  it.skipIf(!caseInsensitiveVolume)(
+    "treats a case alias of the root spelling as a member (skipped on a case-sensitive test volume)",
+    () => {
+      const base = mkdtempSync(join(tmpdir(), "bob-root-alias-"));
+      try {
+        const actual = join(base, "WorkRoot");
+        mkdirSync(actual);
+        init(join(actual, "repo"));
+        const alias = join(base, "workroot");
+        expect(realpathSync.native(alias)).toBe(realpathSync.native(actual));
+        const state = captureRepositoryState(join(actual, "repo"));
+        expect(repositoryWithinWorkRoot(resolveWorkRoot(alias), state)).toBe(true);
+      } finally {
+        rmSync(base, { recursive: true, force: true });
+      }
+    },
+  );
+});
+
 describe("work_root config validation", () => {
   it("expands a leading ~/ and returns the absolute directory", () => {
     const home = mkdtempSync(join(tmpdir(), "bob-work-root-home-"));
@@ -1992,4 +2043,305 @@ describe("work_root config validation", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+});
+
+describe("work-root edit credit without a usable content snapshot", () => {
+  let agentsRoot: string;
+  let cwd: string;
+
+  const writeConfig = (workRoot: string) => {
+    writeFileSync(
+      join(agentsRoot, "builder", "bob.yaml"),
+      [
+        "agent:",
+        "  id: builder",
+        "  name: builder",
+        "  role: builder-local",
+        "provider:",
+        "  name: anthropic",
+        "  model: claude-sonnet-4-6",
+        `work_root: ${workRoot}`,
+        "tools:",
+        "  allow:",
+        "    - run",
+        "",
+      ].join("\n"),
+    );
+  };
+
+  beforeEach(() => {
+    agentsRoot = mkdtempSync(join(tmpdir(), "bob-work-root-"));
+    cwd = join(agentsRoot, "builder", "work");
+    mkdirSync(cwd, { recursive: true });
+    mkdirSync(join(agentsRoot, "builder", ".pi-agent"));
+    writeFileSync(join(agentsRoot, "builder", "soul.md"), "Build the task.");
+  });
+
+  afterEach(() => rmSync(agentsRoot, { recursive: true, force: true }));
+
+  const run = (
+    calls: Call[],
+    options: { explorationBudget?: number; requireEditOrBlocked?: boolean } = {},
+  ) =>
+    runAgent({
+      name: "builder",
+      agentsRoot,
+      prompt: "Edit the task repository.",
+      explorationBudget: options.explorationBudget ?? 20,
+      ...(options.requireEditOrBlocked === undefined
+        ? {}
+        : { requireEditOrBlocked: options.requireEditOrBlocked }),
+      sessionFactory: async () => session(calls),
+    });
+
+  const modeOnly: Call = {
+    toolName: "run",
+    action: () => chmodSync(join(cwd, "tracked"), 0o755),
+  };
+  const nonProgress: Call = { toolName: "run", action: () => {} };
+
+  const expectCompletionDenied = async (calls: Call[] = [modeOnly]) => {
+    chmodSync(join(cwd, "tracked"), 0o644);
+    const result = await run(calls, { requireEditOrBlocked: true });
+    expect(result.exitCode).toBe(1);
+    expect(result.noEditNoBlocked).toBe(true);
+  };
+
+  const expectBudgetExhausted = async (calls: Call[] = [modeOnly, nonProgress]) => {
+    chmodSync(join(cwd, "tracked"), 0o644);
+    const result = await run(calls, { explorationBudget: 1 });
+    expect(result.explorationBudgetExhausted).toEqual({ limit: 1, nonProgressCalls: 2 });
+  };
+
+  const coveredRepository = () => {
+    init(cwd);
+    writeConfig(join(agentsRoot, "builder"));
+  };
+
+  it("denies credit when the repository is past the child cap", async () => {
+    init(cwd);
+    for (let index = 0; index < WORK_ROOT_MAX_CHILD_DIRECTORIES - 1; index++)
+      mkdirSync(join(agentsRoot, "builder", `aaa${String(index).padStart(3, "0")}`));
+    writeConfig(join(agentsRoot, "builder"));
+    await expectCompletionDenied();
+    await expectBudgetExhausted();
+  }, 60_000);
+
+  it("denies credit when the repository has no commit at launch", async () => {
+    mkdirSync(cwd, { recursive: true });
+    git(cwd, "init", "--quiet");
+    writeFileSync(join(cwd, "tracked"), "original\n");
+    git(cwd, "add", "tracked");
+    writeConfig(join(agentsRoot, "builder"));
+    await expectCompletionDenied();
+    await expectBudgetExhausted();
+  }, 30_000);
+
+  it("denies credit when the repository is nested below a direct child", async () => {
+    init(cwd);
+    writeConfig(agentsRoot);
+    await expectCompletionDenied();
+    await expectBudgetExhausted();
+  }, 30_000);
+
+  it("denies credit when the work-root HEAD probe fails during the call", async () => {
+    coveredRepository();
+    const spawn = childProcess.spawnSync;
+    let duringCall = false;
+    let workRootHeadProbes = 0;
+    const probe = spyOn(childProcess, "spawnSync").mockImplementation((...args) => {
+      if (
+        duringCall &&
+        args[0] === "git" &&
+        Array.isArray(args[1]) &&
+        args[1].includes("HEAD^{commit}") &&
+        args[1].some((arg) => typeof arg === "string" && arg.startsWith("--work-tree="))
+      ) {
+        workRootHeadProbes += 1;
+        throw new Error("work-root HEAD probe unavailable");
+      }
+      return spawn(...args);
+    });
+    try {
+      await expectCompletionDenied([
+        {
+          toolName: "run",
+          action: () => {
+            duringCall = true;
+            chmodSync(join(cwd, "tracked"), 0o755);
+          },
+        },
+      ]);
+      expect(workRootHeadProbes).toBeGreaterThan(0);
+      duringCall = false;
+      workRootHeadProbes = 0;
+      await expectBudgetExhausted([
+        {
+          toolName: "run",
+          action: () => {
+            duringCall = true;
+            chmodSync(join(cwd, "tracked"), 0o755);
+          },
+        },
+        nonProgress,
+      ]);
+      expect(workRootHeadProbes).toBeGreaterThan(0);
+    } finally {
+      probe.mockRestore();
+    }
+  }, 30_000);
+
+  it("denies credit when the work-root snapshot is undefined while cwd evidence is intact", async () => {
+    coveredRepository();
+    const captureSpy = spyOn(editEvidence, "captureWorkRootSnapshot").mockReturnValue(undefined);
+    try {
+      await expectCompletionDenied();
+      expect(statSync(join(cwd, "tracked")).mode & 0o111).toBe(0o111);
+      chmodSync(join(cwd, "tracked"), 0o644);
+      await expectBudgetExhausted();
+      expect(statSync(join(cwd, "tracked")).mode & 0o111).toBe(0o111);
+      expect(captureSpy).toHaveBeenCalled();
+    } finally {
+      captureSpy.mockRestore();
+    }
+  }, 30_000);
+
+  it("denies credit when the repository canonicalization fails and the work-root snapshot is unavailable", async () => {
+    coveredRepository();
+    let canonicalizationFaults = 0;
+    const captureSpy = spyOn(editEvidence, "captureWorkRootSnapshot").mockReturnValue(undefined);
+    const canonicalizeSpy = spyOn(
+      editEvidence,
+      "canonicalizeRepositoryWorkTree",
+    ).mockImplementation(() => {
+      canonicalizationFaults += 1;
+      throw new Error("repository canonicalization unavailable");
+    });
+    try {
+      await expectCompletionDenied();
+      expect(canonicalizationFaults).toBeGreaterThan(0);
+      expect(statSync(join(cwd, "tracked")).mode & 0o111).toBe(0o111);
+      chmodSync(join(cwd, "tracked"), 0o644);
+      await expectBudgetExhausted();
+      expect(statSync(join(cwd, "tracked")).mode & 0o111).toBe(0o111);
+      expect(captureSpy).toHaveBeenCalled();
+    } finally {
+      canonicalizeSpy.mockRestore();
+      captureSpy.mockRestore();
+    }
+  }, 30_000);
+
+  it("computes launch membership before the work-root snapshot is captured", async () => {
+    init(cwd);
+    const link = join(agentsRoot, "work-root-link");
+    const target = join(agentsRoot, "builder");
+    const attach = () => {
+      rmSync(link, { force: true });
+      symlinkSync(target, link, "dir");
+    };
+    const detachDuringCapture = () =>
+      spyOn(editEvidence, "captureWorkRootSnapshot").mockImplementation(() => {
+        rmSync(link, { force: true });
+        return undefined;
+      });
+
+    const membershipSpy = spyOn(editEvidence, "repositoryWithinWorkRoot");
+    const membershipPrecedesCapture = (captureSpy: ReturnType<typeof detachDuringCapture>) => {
+      expect(membershipSpy).toHaveBeenCalledTimes(1);
+      expect(captureSpy).toHaveBeenCalled();
+      expect(membershipSpy.mock.invocationCallOrder[0]).toBeLessThan(
+        captureSpy.mock.invocationCallOrder[0] ?? 0,
+      );
+    };
+
+    try {
+      attach();
+      writeConfig(link);
+      let captureSpy = detachDuringCapture();
+      try {
+        await expectCompletionDenied();
+        membershipPrecedesCapture(captureSpy);
+      } finally {
+        captureSpy.mockRestore();
+      }
+
+      attach();
+      membershipSpy.mockClear();
+      captureSpy = detachDuringCapture();
+      try {
+        await expectBudgetExhausted();
+        membershipPrecedesCapture(captureSpy);
+      } finally {
+        captureSpy.mockRestore();
+      }
+    } finally {
+      membershipSpy.mockRestore();
+    }
+  }, 30_000);
+
+  it.each(["removed", "retargeted"])(
+    "denies credit when the declared root symlink is %s after launch",
+    async (change) => {
+      init(cwd);
+      const link = join(agentsRoot, "work-root-link");
+      const target = join(agentsRoot, "builder");
+      symlinkSync(target, link, "dir");
+      writeConfig(link);
+      const otherRoot = join(agentsRoot, "other-root");
+      mkdirSync(otherRoot);
+      const detach = (): Call => ({
+        toolName: "run",
+        action: () => {
+          rmSync(link, { force: true });
+          if (change === "retargeted") symlinkSync(otherRoot, link, "dir");
+          chmodSync(join(cwd, "tracked"), 0o755);
+        },
+      });
+      await expectCompletionDenied([detach()]);
+      rmSync(link, { force: true });
+      symlinkSync(target, link, "dir");
+      await expectBudgetExhausted([detach(), nonProgress]);
+    },
+    30_000,
+  );
+
+  it("denies credit for a mode-only change when work_root is the repository top level", async () => {
+    init(cwd);
+    writeConfig(cwd);
+    await expectCompletionDenied();
+    await expectBudgetExhausted();
+  }, 30_000);
+
+  it("credits a mode-only change when cwd is inside the declared root but the repository top level is above it", async () => {
+    writeFileSync(join(cwd, "tracked"), "original\n");
+    init(agentsRoot);
+    writeConfig(join(agentsRoot, "builder"));
+    chmodSync(join(cwd, "tracked"), 0o644);
+    const completion = await run([modeOnly], { requireEditOrBlocked: true });
+    expect(completion.exitCode).toBe(0);
+    expect(completion.noEditNoBlocked).toBeUndefined();
+    expect(statSync(join(cwd, "tracked")).mode & 0o111).toBe(0o111);
+    chmodSync(join(cwd, "tracked"), 0o644);
+    const budget = await run([modeOnly, nonProgress], { explorationBudget: 1 });
+    expect(budget.explorationBudgetExhausted).toBeUndefined();
+    expect(budget.exitCode).toBe(0);
+  }, 30_000);
+
+  it("credits a content change in a covered repository", async () => {
+    coveredRepository();
+    const result = await run(
+      [
+        {
+          toolName: "run",
+          action: () => {
+            writeFileSync(join(cwd, "tracked"), "edited\n");
+            seedSuccessor(cwd);
+          },
+        },
+      ],
+      { requireEditOrBlocked: true },
+    );
+    expect(result.exitCode).toBe(0);
+    expect(result.noEditNoBlocked).toBeUndefined();
+  }, 30_000);
 });
