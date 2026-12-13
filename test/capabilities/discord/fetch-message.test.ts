@@ -18,6 +18,7 @@ import {
   type PiLike,
   wireDiscordCapability,
 } from "../../../src/capabilities/discord/capability.js";
+import { cleanContent } from "../../../src/capabilities/discord/clean.js";
 import { DiscordJsClient } from "../../../src/capabilities/discord/discord-js-client.js";
 
 const API = "http://discord.invalid/api";
@@ -34,6 +35,11 @@ interface RestInternals {
       options: {
         api: string;
         rejectOnRateLimit: ((data: unknown) => boolean) | null;
+      };
+    };
+    channels: {
+      cache: {
+        set: (id: string, channel: { name?: unknown }) => unknown;
       };
     };
   };
@@ -458,6 +464,154 @@ describe("the turn binding refuses a looked-up message from another channel (rea
           call("discord_reply", { channelId: BOUND_CHANNEL, text: "x", replyTo: MESSAGE_ID }),
         ).rejects.toThrow(/Missing Access/);
         expect(requests.map((r) => r.method)).toEqual(["GET"]);
+      },
+    );
+  });
+});
+
+describe("fetched channel mentions resolve through cache and REST (real REST manager)", () => {
+  const LOOKED_UP_CHANNEL = "100000000000000080";
+  const CACHED_CHANNEL_ID = "100000000000000081";
+  const DENIED_CHANNEL = "100000000000000082";
+  const MISSING_CHANNEL = "100000000000000083";
+  const SHARED_CHANNEL = "100000000000000084";
+
+  // The bare channel route `GET /channels/:id`; message routes carry more
+  // segments and so do not match.
+  function channelLookupId(path: string): string | undefined {
+    const match = path.match(/^\/api\/v10\/channels\/(\d+)$/);
+    return match?.[1];
+  }
+
+  it("(a) names an ordinary fetched <#id> channel from a REST lookup", async () => {
+    const raw = {
+      ...rawMessage(BOUND_CHANNEL),
+      content: `<#${LOOKED_UP_CHANNEL}>`,
+      mentions: [],
+    };
+    await withStubbedFetch(
+      (_n, url) => {
+        if (channelLookupId(url.pathname) === LOOKED_UP_CHANNEL) {
+          return json({ id: LOOKED_UP_CHANNEL, name: "looked-up" }, 200);
+        }
+        return url.pathname.endsWith(`/messages/${MESSAGE_ID}`) ? json(raw, 200) : json([raw], 200);
+      },
+      async () => {
+        const client = realClient();
+        const one = await client.fetchMessage(BOUND_CHANNEL, MESSAGE_ID);
+        if (!one) throw new Error("fetchMessage returned null");
+        expect(one.mentions.channels).toEqual({ [LOOKED_UP_CHANNEL]: "looked-up" });
+        expect(cleanContent(one.content, one.mentions)).toContain("#looked-up");
+
+        const recent = await client.fetchRecent(BOUND_CHANNEL, 5);
+        expect(recent[0]?.mentions.channels).toEqual({ [LOOKED_UP_CHANNEL]: "looked-up" });
+      },
+    );
+  });
+
+  it("(b) names a cached channel without a REST channel request", async () => {
+    const raw = {
+      ...rawMessage(BOUND_CHANNEL),
+      content: `<#${CACHED_CHANNEL_ID}>`,
+      mentions: [],
+    };
+    await withStubbedFetch(
+      (_n, url) =>
+        url.pathname.endsWith(`/messages/${MESSAGE_ID}`) ? json(raw, 200) : json([], 200),
+      async (requests) => {
+        const client = realClient();
+        (client as unknown as RestInternals).client.channels.cache.set(CACHED_CHANNEL_ID, {
+          name: "cached-name",
+        });
+        const one = await client.fetchMessage(BOUND_CHANNEL, MESSAGE_ID);
+        expect(one?.mentions.channels).toEqual({ [CACHED_CHANNEL_ID]: "cached-name" });
+        expect(requests.map((r) => r.path)).toEqual([
+          `/api/v10/channels/${BOUND_CHANNEL}/messages/${MESSAGE_ID}`,
+        ]);
+      },
+    );
+  });
+
+  it("(c) a 403 and a 404 lookup leave the placeholder and the fetch returns every message", async () => {
+    const denied = {
+      ...rawMessage(BOUND_CHANNEL),
+      id: "444444444444444401",
+      content: `<#${DENIED_CHANNEL}>`,
+      mentions: [],
+    };
+    const missing = {
+      ...rawMessage(BOUND_CHANNEL),
+      id: "444444444444444402",
+      content: `<#${MISSING_CHANNEL}>`,
+      mentions: [],
+    };
+    await withStubbedFetch(
+      (_n, url) => {
+        const id = channelLookupId(url.pathname);
+        if (id === DENIED_CHANNEL) return json({ message: "Missing Access", code: 50001 }, 403);
+        if (id === MISSING_CHANNEL) return json({ message: "Unknown Channel", code: 10003 }, 404);
+        return json([denied, missing], 200);
+      },
+      async () => {
+        const recent = await realClient().fetchRecent(BOUND_CHANNEL, 5);
+        const first = recent[0];
+        const second = recent[1];
+        if (!first || !second) throw new Error("fetchRecent returned fewer messages");
+        expect(recent.map((m) => m.id)).toEqual([denied.id, missing.id]);
+        expect(first.mentions.channels).toEqual({});
+        expect(second.mentions.channels).toEqual({});
+        expect(cleanContent(denied.content, first.mentions)).toContain("#unknown-channel");
+        expect(cleanContent(missing.content, second.mentions)).toContain("#unknown-channel");
+      },
+    );
+  });
+
+  it("(d) two messages mentioning the same channel cause one lookup", async () => {
+    const first = {
+      ...rawMessage(BOUND_CHANNEL),
+      id: "444444444444444403",
+      content: `<#${SHARED_CHANNEL}>`,
+      mentions: [],
+    };
+    const second = {
+      ...rawMessage(BOUND_CHANNEL),
+      id: "444444444444444404",
+      content: `<#${SHARED_CHANNEL}>`,
+      mentions: [],
+    };
+    await withStubbedFetch(
+      (_n, url) =>
+        channelLookupId(url.pathname) === SHARED_CHANNEL
+          ? json({ id: SHARED_CHANNEL, name: "shared" }, 200)
+          : json([first, second], 200),
+      async (requests) => {
+        const recent = await realClient().fetchRecent(BOUND_CHANNEL, 5);
+        expect(requests.filter((r) => channelLookupId(r.path) === SHARED_CHANNEL)).toHaveLength(1);
+        expect(recent.map((m) => m.mentions.channels)).toEqual([
+          { [SHARED_CHANNEL]: "shared" },
+          { [SHARED_CHANNEL]: "shared" },
+        ]);
+      },
+    );
+  });
+
+  it("(e) 11 distinct unnamed channels cause exactly 10 lookups", async () => {
+    const ids = Array.from({ length: 11 }, (_unused, i) => `1000000000000030${i}`);
+    const raw = {
+      ...rawMessage(BOUND_CHANNEL),
+      content: ids.map((id) => `<#${id}>`).join(" "),
+      mentions: [],
+    };
+    await withStubbedFetch(
+      (_n, url) => {
+        const id = channelLookupId(url.pathname);
+        return id === undefined ? json(raw, 200) : json({ id, name: `name-${id}` }, 200);
+      },
+      async (requests) => {
+        const one = await realClient().fetchMessage(BOUND_CHANNEL, MESSAGE_ID);
+        expect(requests.filter((r) => channelLookupId(r.path) !== undefined)).toHaveLength(10);
+        expect(Object.keys(one?.mentions.channels ?? {})).toHaveLength(10);
+        expect(one?.mentions.channels[ids[10] as string]).toBeUndefined();
       },
     );
   });

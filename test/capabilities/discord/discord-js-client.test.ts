@@ -332,6 +332,32 @@ describe("MessageCreate → mentions mapping (real discord.js Message)", () => {
     });
   });
 
+  it("(f) skips a crossposted channel entry whose name is not a string", () => {
+    const client = new DiscordJsClient({ token: "fake", botUserId: "999" });
+    const received: DiscordMessage[] = [];
+    client.on("message", (msg) => received.push(msg));
+    seedGuild(client);
+
+    dispatch(client, {
+      id: "100000000000000045",
+      channel_id: CHANNEL,
+      guild_id: GUILD,
+      author: { id: AUTHOR, username: "alice" },
+      content: `<#${CROSSPOST_CHANNEL}>`,
+      mentions: [],
+      mention_channels: [
+        {
+          id: CROSSPOST_CHANNEL,
+          guild_id: GUILD,
+          type: ChannelType.GuildAnnouncement,
+          name: null,
+        },
+      ],
+    });
+
+    expect(received[0]?.mentions.channels).toEqual({});
+  });
+
   it("(6) keeps the cached channel's name when a channel is in both mention sources", () => {
     const client = new DiscordJsClient({ token: "fake", botUserId: "999" });
     const received: DiscordMessage[] = [];
