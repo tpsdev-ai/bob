@@ -193,10 +193,18 @@ it("listBySource sends GET for the source with the page plus one window and repo
       keyFile: "/unused",
       readFile: () => Buffer.alloc(32, 7),
     });
-    const listing = await client.listBySource("agent-b", {
+    let reads = 0;
+    let current = 2;
+    const pending = client.listBySource("agent-b", {
       since: "2026-11-30T16:00:00-08:00",
-      limit: 2,
+      get limit() {
+        reads++;
+        return current;
+      },
     });
+    current = 3;
+    const listing = await pending;
+    expect(reads).toBe(1);
     expect(captured).toHaveLength(1);
     expect(captured[0]?.method).toBe("GET");
     expect(captured[0]?.url).toBe(

@@ -607,7 +607,13 @@ export class FlairHttpClient implements FlairClient {
     const limit = opts.limit;
     if (!Number.isSafeInteger(limit) || limit < 1)
       throw new Error("flair list limit must be a positive integer");
-    const fetched = await this.listMatching(source, { ...opts, limit: limit + 1 });
+    const fetched = await this.listMatching(source, {
+      since: opts.since,
+      offset: opts.offset,
+      timeoutMs: opts.timeoutMs,
+      maxResponseBytes: opts.maxResponseBytes,
+      limit: limit + 1,
+    });
     const page = fetched.slice(0, limit);
     if (source === this.agentId) return { rows: page, dropped: 0, more: fetched.length > limit };
     const rows = page.filter((row) => row.agentId === source && row.visibility !== "private");
