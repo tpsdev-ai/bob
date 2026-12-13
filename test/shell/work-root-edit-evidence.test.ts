@@ -2314,7 +2314,10 @@ describe("work-root edit credit without a usable content snapshot", () => {
           symlinkSync(second, link, "dir");
         },
       },
-      nonProgress,
+      {
+        toolName: "run",
+        action: () => writeFileSync(join(second, "z-new", "tracked"), "edited again\n"),
+      },
     ]);
   }, 30_000);
 
