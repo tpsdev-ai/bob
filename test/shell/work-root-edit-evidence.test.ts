@@ -156,7 +156,11 @@ type Call = {
   action?: () => void;
 };
 
-function session(calls: Call[]): RunSession {
+type SessionHooks = {
+  onToolEnd?: (phase: "before" | "after") => void;
+};
+
+function session(calls: Call[], hooks: SessionHooks = {}): RunSession {
   const listeners = new Set<(event: never) => void>();
   const emit = (event: unknown) => {
     for (const listener of listeners) listener(event as never);
@@ -176,6 +180,7 @@ function session(calls: Call[]): RunSession {
           args: { i },
         });
         call.action?.();
+        hooks.onToolEnd?.("before");
         emit({
           type: "tool_execution_end",
           toolName: call.toolName,
@@ -183,6 +188,7 @@ function session(calls: Call[]): RunSession {
           isError: false,
           result: { content: [{ type: "text", text: "DONE: finished." }] },
         });
+        hooks.onToolEnd?.("after");
       }
       emit({
         type: "message_end",
@@ -2081,7 +2087,11 @@ describe("work-root edit credit without a usable content snapshot", () => {
 
   const run = (
     calls: Call[],
-    options: { explorationBudget?: number; requireEditOrBlocked?: boolean } = {},
+    options: {
+      explorationBudget?: number;
+      requireEditOrBlocked?: boolean;
+      hooks?: SessionHooks;
+    } = {},
   ) =>
     runAgent({
       name: "builder",
@@ -2091,7 +2101,7 @@ describe("work-root edit credit without a usable content snapshot", () => {
       ...(options.requireEditOrBlocked === undefined
         ? {}
         : { requireEditOrBlocked: options.requireEditOrBlocked }),
-      sessionFactory: async () => session(calls),
+      sessionFactory: async () => session(calls, options.hooks),
     });
 
   const modeOnly: Call = {
@@ -2142,6 +2152,196 @@ describe("work-root edit credit without a usable content snapshot", () => {
     writeConfig(agentsRoot);
     await expectCompletionDenied();
     await expectBudgetExhausted();
+  }, 30_000);
+
+  it("denies repository-evidence credit when the declared root does not resolve at launch", async () => {
+    init(cwd);
+    const target = join(agentsRoot, "work-root-target");
+    mkdirSync(target);
+    const link = join(agentsRoot, "work-root-link");
+    symlinkSync(target, link, "dir");
+    writeConfig(link);
+    const realCapture = editEvidence.captureRepositoryState;
+    let removed = false;
+    const captureSpy = spyOn(editEvidence, "captureRepositoryState").mockImplementation(
+      (...args) => {
+        if (!removed) {
+          removed = true;
+          rmSync(link, { force: true });
+        }
+        return realCapture(...args);
+      },
+    );
+    const contentEdit: Call = {
+      toolName: "run",
+      action: () => writeFileSync(join(cwd, "tracked"), "changed\n"),
+    };
+    try {
+      await expectCompletionDenied([contentEdit]);
+      expect(removed).toBe(true);
+
+      writeFileSync(join(cwd, "tracked"), "original\n");
+      rmSync(link, { force: true });
+      symlinkSync(target, link, "dir");
+      removed = false;
+      await expectBudgetExhausted([contentEdit, nonProgress]);
+      expect(removed).toBe(true);
+    } finally {
+      captureSpy.mockRestore();
+    }
+  }, 30_000);
+
+  it("denies repository-evidence completion credit when the launch root does not resolve although it appears before the command", async () => {
+    writeFileSync(join(cwd, "tracked"), "original\n");
+    const target = join(agentsRoot, "work-root-target");
+    mkdirSync(target);
+    const repo = join(target, "alpha");
+    init(repo);
+    const link = join(agentsRoot, "work-root-link");
+    symlinkSync(target, link, "dir");
+    writeConfig(link);
+    const realResolve = editEvidence.resolveWorkRoot;
+    const resolveSpy = spyOn(editEvidence, "resolveWorkRoot").mockImplementation((root) => {
+      rmSync(link, { force: true });
+      const resolved = realResolve(root);
+      symlinkSync(target, link, "dir");
+      return resolved;
+    });
+    const snapshotSpy = spyOn(editEvidence, "captureWorkRootSnapshot");
+    try {
+      await expectCompletionDenied([
+        {
+          toolName: "run",
+          action: () => {
+            writeFileSync(join(repo, "tracked"), "edited\n");
+            seedSuccessor(repo);
+          },
+        },
+      ]);
+      expect(snapshotSpy).not.toHaveBeenCalled();
+    } finally {
+      snapshotSpy.mockRestore();
+      resolveSpy.mockRestore();
+    }
+  }, 30_000);
+
+  it("does not reset the budget on repository evidence for an edit in a root that appears after launch", async () => {
+    writeFileSync(join(cwd, "tracked"), "original\n");
+    const target = join(agentsRoot, "work-root-target");
+    mkdirSync(target);
+    const repo = join(target, "alpha");
+    init(repo);
+    const link = join(agentsRoot, "work-root-link");
+    symlinkSync(target, link, "dir");
+    writeConfig(link);
+    const realCapture = editEvidence.captureRepositoryState;
+    let removed = false;
+    const captureSpy = spyOn(editEvidence, "captureRepositoryState").mockImplementation(
+      (...args) => {
+        if (!removed) {
+          removed = true;
+          rmSync(link, { force: true });
+        }
+        return realCapture(...args);
+      },
+    );
+    const snapshotSpy = spyOn(editEvidence, "captureWorkRootSnapshot");
+    try {
+      await expectBudgetExhausted([
+        { toolName: "run", action: () => symlinkSync(target, link, "dir") },
+        {
+          toolName: "run",
+          action: () => {
+            writeFileSync(join(repo, "tracked"), "edited\n");
+            seedSuccessor(repo);
+          },
+        },
+      ]);
+      expect(removed).toBe(true);
+      expect(snapshotSpy).not.toHaveBeenCalled();
+    } finally {
+      snapshotSpy.mockRestore();
+      captureSpy.mockRestore();
+    }
+  }, 30_000);
+
+  it("denies completion credit for an edit under a new target of the configured work_root symlink after launch", async () => {
+    writeFileSync(join(cwd, "tracked"), "original\n");
+    const first = join(agentsRoot, "work-root-first");
+    const second = join(agentsRoot, "work-root-second");
+    mkdirSync(first);
+    init(join(first, "alpha"));
+    const link = join(agentsRoot, "work-root-link");
+    symlinkSync(first, link, "dir");
+    writeConfig(link);
+    await expectCompletionDenied([
+      {
+        toolName: "run",
+        action: () => {
+          rmSync(link, { force: true });
+          mkdirSync(second);
+          const repo = join(second, "z-new");
+          mkdirSync(repo);
+          git(repo, "init", "--quiet");
+          writeFileSync(join(repo, "tracked"), "edited\n");
+          commit(repo);
+          symlinkSync(second, link, "dir");
+        },
+      },
+    ]);
+  }, 30_000);
+
+  it("does not reset the budget for an edit under a new target of the configured work_root symlink after launch", async () => {
+    writeFileSync(join(cwd, "tracked"), "original\n");
+    const first = join(agentsRoot, "work-root-first");
+    const second = join(agentsRoot, "work-root-second");
+    mkdirSync(first);
+    init(join(first, "alpha"));
+    const link = join(agentsRoot, "work-root-link");
+    symlinkSync(first, link, "dir");
+    writeConfig(link);
+    await expectBudgetExhausted([
+      {
+        toolName: "run",
+        action: () => {
+          rmSync(link, { force: true });
+          mkdirSync(second);
+          const repo = join(second, "z-new");
+          mkdirSync(repo);
+          git(repo, "init", "--quiet");
+          writeFileSync(join(repo, "tracked"), "edited\n");
+          commit(repo);
+          symlinkSync(second, link, "dir");
+        },
+      },
+      {
+        toolName: "run",
+        action: () => writeFileSync(join(second, "z-new", "tracked"), "edited again\n"),
+      },
+    ]);
+  }, 30_000);
+
+  it("skips the separate cwd repository capture at tool end when work_root covers the repository", async () => {
+    coveredRepository();
+    let inToolEnd = false;
+    let endCaptures = 0;
+    const realCapture = editEvidence.captureRepositoryState;
+    const captureSpy = spyOn(editEvidence, "captureRepositoryState").mockImplementation(
+      (...args) => {
+        if (inToolEnd) endCaptures += 1;
+        return realCapture(...args);
+      },
+    );
+    try {
+      const result = await run([nonProgress], {
+        requireEditOrBlocked: false,
+        hooks: { onToolEnd: (phase) => (inToolEnd = phase === "before") },
+      });
+      expect(result.exitCode).toBe(0);
+      expect(endCaptures).toBe(0);
+    } finally {
+      captureSpy.mockRestore();
+    }
   }, 30_000);
 
   it("denies credit when the work-root HEAD probe fails during the call", async () => {
