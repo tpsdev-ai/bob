@@ -10,6 +10,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { buildIdentityLine, readBuildInfo } from "../../src/shell/build-info.js";
 import type { RunSession, RunSessionConfig, RunSessionFactory } from "../../src/shell/run.js";
 import { assertCapabilitiesLoaded, resolveRunConfig, runAgent } from "../../src/shell/run.js";
 
@@ -199,8 +200,10 @@ describe("runAgent", () => {
     expect(res.model).toBe("claude-sonnet-4-6");
     expect(lastConfig()?.provider).toBe("anthropic");
     expect(lastConfig()?.model).toBe("claude-sonnet-4-6");
-    // soul.md is passed through as the appended system prompt.
-    expect(lastConfig()?.appendSystemPrompt).toBe("You are Testbot.");
+    // soul.md is passed through as the appended system prompt, then the build line.
+    const appended = lastConfig()?.appendSystemPrompt ?? "";
+    expect(appended.startsWith("You are Testbot.")).toBe(true);
+    expect(appended.endsWith(buildIdentityLine(readBuildInfo()))).toBe(true);
   });
 
   it("maps the exe-dev-gateway provider to anthropic (mirrors init.ts)", async () => {

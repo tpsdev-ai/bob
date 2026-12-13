@@ -65,6 +65,7 @@ import {
   readTools,
   readWorkRoot,
 } from "./bob-yaml.js";
+import { appendBuildIdentity, type BuildInfo, readBuildInfo } from "./build-info.js";
 import {
   assertConditionalTools,
   capabilityConfigEnv,
@@ -2733,7 +2734,7 @@ export function resolveRunConfig(opts: ResolveRunConfigOptions): ResolvedRunConf
     yamlModel,
     model,
   );
-  const appendSystemPrompt = readSoul(agentDir);
+  const appendSystemPrompt = buildAppendSystemPrompt(agentDir);
 
   // The ONE effective-config resolver. For an ADOPTED agent (a host grant
   // exists) it applies the grant/position/override/secret layers through every
@@ -3112,6 +3113,15 @@ function readProviderField(yamlText: string, key: string): string | undefined {
 // provider override through the same table.
 export function mapBobProviderToPi(bobProvider: string, registry?: ProviderRegistry): string {
   return resolveRuntimeProviderName(bobProvider, registry);
+}
+
+// The appended system prompt: soul.md unchanged, then one build-identity line.
+// Exported so the real-session prompt test exercises this same assembly.
+export function buildAppendSystemPrompt(
+  agentDir: string,
+  info: BuildInfo = readBuildInfo(),
+): string {
+  return appendBuildIdentity(readSoul(agentDir), info);
 }
 
 // Read soul.md (the appended persona). Returns "" when absent so the session

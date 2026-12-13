@@ -12,6 +12,7 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { serializeMailTurnInput } from "../../src/capabilities/tps-mail/prompt.js";
+import { buildIdentityLine, readBuildInfo } from "../../src/shell/build-info.js";
 import type { ConfigViewInput } from "../../src/shell/data-class.js";
 import {
   DEFAULT_FLAIR_BOOTSTRAP_TOKENS,
@@ -357,7 +358,10 @@ describe("entry paths carry the Flair bootstrap", () => {
         return scriptedSession();
       },
     });
-    expect(config?.appendSystemPrompt).toBe("You are Testbot.");
+    // The soul text is unchanged; the build-identity line follows it.
+    const appended = config?.appendSystemPrompt ?? "";
+    expect(appended.startsWith("You are Testbot.")).toBe(true);
+    expect(appended.endsWith(buildIdentityLine(readBuildInfo()))).toBe(true);
     expect(config?.flairBootstrap).toContain(FLAIR_BOOTSTRAP_HEADING);
     expect(config?.flairBootstrap).toContain("## Active Skills");
     expect(config?.flairBootstrap).toContain("skill-x");

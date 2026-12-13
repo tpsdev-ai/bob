@@ -15,6 +15,7 @@ import {
   adoptAgent,
   type BobRole,
   boolFlag,
+  buildIdentityLine,
   DEFAULT_FLAIR_URL,
   describeProvisioning,
   down,
@@ -34,6 +35,7 @@ import {
   positionDiff,
   provisionFlairIdentity,
   readBlock,
+  readBuildInfo,
   readMailTurnInput,
   restart,
   runAgent,
@@ -888,6 +890,9 @@ async function main(): Promise<number> {
       case "--help":
       case "-h":
         help();
+        return 0;
+      case "--version":
+        console.log(buildIdentityLine(readBuildInfo()));
         return 0;
       default:
         console.error(`bob: unknown command '${args.command}'. Run 'bob help'.`);
