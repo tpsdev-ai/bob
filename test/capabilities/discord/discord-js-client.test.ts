@@ -1,15 +1,15 @@
 import { describe, expect, it } from "bun:test";
-import { Events } from "discord.js";
+import { ChannelType } from "discord.js";
 import {
   DiscordJsClient,
   shouldProcessMessage,
 } from "../../../src/capabilities/discord/discord-js-client.js";
 import type { DiscordMessage } from "../../../src/shell/discord-types.js";
 
-// PR-6 keeps tests light — discord.js requires a real WS connection
-// to exercise the message-create path, so we limit unit coverage to
-// construction + interface conformance. End-to-end validation lives in
-// the Pulse-EA bring-up integration test (PR-8).
+// Covers construction/interface, the REST-path mapping (the client's `rest`
+// manager stubbed at the call boundary), and the gateway MessageCreate mapping
+// driven by real discord.js Message objects built from raw payloads with
+// seeded guild/role/channel caches — no WebSocket and no network.
 
 describe("DiscordJsClient", () => {
   it("can be constructed with a token", () => {
@@ -42,14 +42,16 @@ describe("outbound via REST (no gateway / login)", () => {
   }
   // Stub the underlying discord.js client's REST manager (the only thing
   // outbound touches now — no channels.fetch, no login). GET returns raw API
-  // messages (snake_case + a mentions ARRAY, as the real REST endpoint does).
-  function stubRest(client: DiscordJsClient): RestCall[] {
+  // messages (snake_case + a mentions ARRAY, as the real REST endpoint does),
+  // or `single` when the caller asked for one message.
+  function stubRest(client: DiscordJsClient, single?: unknown): RestCall[] {
     const calls: RestCall[] = [];
     const rec =
       (method: string) =>
       async (route: string, options?: RestCall["options"]): Promise<unknown> => {
         calls.push({ method, route, options });
         if (method !== "get") return undefined;
+        if (single !== undefined) return single;
         return [
           {
             id: "m1",
@@ -132,45 +134,184 @@ describe("outbound via REST (no gateway / login)", () => {
     });
     expect(out[1]?.mentionsBot).toBe(false); // 999 not in m2's mentions
   });
+
+  it("(4) with no resolved bot id, fetchRecent and fetchMessage carry mentions.botUserId null", async () => {
+    const raw = {
+      id: "m3",
+      channel_id: "chan-1",
+      author: { id: "111", username: "alice" },
+      content: "hi",
+      mentions: [{ id: "222", username: "bob", global_name: "Bob Global" }],
+    };
+    const client = new DiscordJsClient({ token: "fake" });
+    stubRest(client, raw);
+    const one = await client.fetchMessage("chan-1", "m3");
+    expect(one?.mentions.botUserId).toBeNull();
+    expect(one?.mentionsBot).toBe(false);
+
+    stubRest(client);
+    const recent = await client.fetchRecent("chan-1", 10);
+    expect(recent[0]?.mentions.botUserId).toBeNull();
+  });
 });
 
-describe("MessageCreate → mentions mapping", () => {
-  it("maps users (member displayName > globalName > username), roles and named channels", () => {
+// Real discord.js objects inside the DiscordJsClient's own Client: seed a
+// guild, its roles and channels into the caches, then dispatch a raw
+// MESSAGE_CREATE payload through the MessageCreate action (the same entry the
+// gateway uses). This builds a real Message/MessageMentions, with no socket.
+const GUILD = "100000000000000001";
+const CHANNEL = "100000000000000010";
+const NAMED_CHANNEL = "100000000000000011";
+const ROLE = "100000000000000020";
+const DM_CHANNEL = "100000000000000030";
+const AUTHOR = "100000000000000050";
+const NICKED = "100000000000000051";
+const GLOBAL = "100000000000000052";
+const PLAIN = "100000000000000053";
+
+interface ClientInternals {
+  guilds: { _add: (data: unknown) => unknown };
+  channels: { _add: (data: unknown, guild?: unknown) => unknown };
+  actions: { MessageCreate: { handle: (data: unknown) => unknown } };
+}
+
+function internals(client: DiscordJsClient): ClientInternals {
+  return (client as unknown as { client: ClientInternals }).client;
+}
+
+function seedGuild(client: DiscordJsClient): void {
+  const inner = internals(client);
+  inner.guilds._add({
+    id: GUILD,
+    name: "Guild One",
+    channels: [
+      { id: CHANNEL, name: "general", type: ChannelType.GuildText, guild_id: GUILD, position: 0 },
+      {
+        id: NAMED_CHANNEL,
+        name: "announcements",
+        type: ChannelType.GuildText,
+        guild_id: GUILD,
+        position: 1,
+      },
+    ],
+    roles: [
+      {
+        id: ROLE,
+        name: "Mods",
+        color: 0,
+        position: 1,
+        permissions: "0",
+        managed: false,
+        mentionable: true,
+        hoist: false,
+      },
+    ],
+  });
+  inner.channels._add({ id: DM_CHANNEL, type: ChannelType.DM });
+}
+
+function dispatch(client: DiscordJsClient, payload: Record<string, unknown>): void {
+  internals(client).actions.MessageCreate.handle(payload);
+}
+
+describe("MessageCreate → mentions mapping (real discord.js Message)", () => {
+  it("(1) maps a guild message: nickname > global_name > username, plus role and channel names", () => {
     const client = new DiscordJsClient({ token: "fake", botUserId: "999" });
     const received: DiscordMessage[] = [];
     client.on("message", (msg) => received.push(msg));
+    seedGuild(client);
 
-    const handler = (
-      client as unknown as { client: { listeners: (e: string) => Array<(m: unknown) => void> } }
-    ).client.listeners(Events.MessageCreate)[0];
-    handler({
-      id: "m1",
-      channelId: "chan-1",
-      guildId: "guild-1",
-      content: "hi",
-      author: { id: "111", username: "alice" },
-      mentions: {
-        users: new Map([
-          ["1", { globalName: "Global One", username: "user_one" }],
-          ["2", { globalName: "Global Two", username: "user_two" }],
-          ["3", { globalName: null, username: "user_three" }],
-        ]),
-        members: new Map([["1", { displayName: "Member One" }]]),
-        roles: new Map([["r1", { name: "Mods" }]]),
-        channels: new Map([
-          ["c1", { name: "general" }],
-          ["c2", {}],
-        ]),
-      },
+    dispatch(client, {
+      id: "100000000000000040",
+      channel_id: CHANNEL,
+      guild_id: GUILD,
+      author: { id: AUTHOR, username: "alice" },
+      content: `<@999> <@${AUTHOR}> hi <@${NICKED}> <@${GLOBAL}> <@${PLAIN}> <#${NAMED_CHANNEL}> <@&${ROLE}>`,
+      mentions: [
+        { id: "999", username: "thebot" },
+        { id: AUTHOR, username: "alice", global_name: "Alice Global" },
+        {
+          id: NICKED,
+          username: "bob",
+          global_name: "Bob Global",
+          member: {
+            nick: "Bobby",
+            roles: [],
+            joined_at: "2024-01-01T00:00:00.000Z",
+            deaf: false,
+            mute: false,
+            flags: 0,
+          },
+        },
+        { id: GLOBAL, username: "dave", global_name: "Dave Global" },
+        { id: PLAIN, username: "carol", global_name: null },
+      ],
+      mention_roles: [ROLE],
     });
 
     expect(received).toHaveLength(1);
+    expect(received[0]?.mentionsBot).toBe(true);
     expect(received[0]?.mentions).toEqual({
       botUserId: "999",
-      users: { "1": "Member One", "2": "Global Two", "3": "user_three" },
-      roles: { r1: "Mods" },
-      channels: { c1: "general" },
+      users: {
+        "999": "thebot",
+        [AUTHOR]: "Alice Global",
+        [NICKED]: "Bobby",
+        [GLOBAL]: "Dave Global",
+        [PLAIN]: "carol",
+      },
+      roles: { [ROLE]: "Mods" },
+      channels: { [NAMED_CHANNEL]: "announcements" },
     });
+  });
+
+  it("(2) maps a DM message (real members is null): global_name, else username", () => {
+    const client = new DiscordJsClient({ token: "fake", botUserId: "999" });
+    const received: DiscordMessage[] = [];
+    client.on("message", (msg) => received.push(msg));
+    seedGuild(client);
+
+    expect(() =>
+      dispatch(client, {
+        id: "100000000000000041",
+        channel_id: DM_CHANNEL,
+        author: { id: AUTHOR, username: "alice" },
+        content: `<@${GLOBAL}> <@${PLAIN}>`,
+        mentions: [
+          { id: GLOBAL, username: "dave", global_name: "Dave Global" },
+          { id: PLAIN, username: "carol", global_name: null },
+        ],
+      }),
+    ).not.toThrow();
+
+    expect(received).toHaveLength(1);
+    expect(received[0]?.guildId).toBeUndefined();
+    expect(received[0]?.mentionsBot).toBe(false);
+    expect(received[0]?.mentions).toEqual({
+      botUserId: "999",
+      users: { [GLOBAL]: "Dave Global", [PLAIN]: "carol" },
+      roles: {},
+      channels: {},
+    });
+  });
+
+  it("(4) with no resolved bot id, the gateway message carries mentions.botUserId null", () => {
+    const client = new DiscordJsClient({ token: "fake" });
+    const received: DiscordMessage[] = [];
+    client.on("message", (msg) => received.push(msg));
+    seedGuild(client);
+
+    dispatch(client, {
+      id: "100000000000000042",
+      channel_id: CHANNEL,
+      guild_id: GUILD,
+      author: { id: AUTHOR, username: "alice" },
+      content: `<@${GLOBAL}> hello`,
+      mentions: [{ id: GLOBAL, username: "dave", global_name: "Dave Global" }],
+    });
+
+    expect(received[0]?.mentions.botUserId).toBeNull();
+    expect(received[0]?.mentionsBot).toBe(false);
   });
 });
 

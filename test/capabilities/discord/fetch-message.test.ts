@@ -250,6 +250,38 @@ describe("DiscordJsClient.fetchMessage — through the real REST manager", () =>
   });
 });
 
+describe("mention display names from the REST payload (real REST manager)", () => {
+  const mentions = [
+    { id: "777777777777777777", username: "other_user", global_name: "Other Display" },
+    { id: "888888888888888888", username: "plain_user", global_name: null },
+  ];
+  const raw = (id: string) => ({ ...rawMessage(BOUND_CHANNEL), id, mentions });
+
+  it("(3) maps a mentioned user's global_name, else username, for fetchMessage and fetchRecent", async () => {
+    await withStubbedFetch(
+      (_n, url, method) => {
+        expect(method).toBe("GET");
+        return url.pathname.endsWith(`/messages/${MESSAGE_ID}`)
+          ? json(raw(MESSAGE_ID), 200)
+          : json([raw("444444444444444445")], 200);
+      },
+      async () => {
+        const client = realClient();
+        const one = await client.fetchMessage(BOUND_CHANNEL, MESSAGE_ID);
+        expect(one?.mentions.users).toEqual({
+          "777777777777777777": "Other Display",
+          "888888888888888888": "plain_user",
+        });
+        const recent = await client.fetchRecent(BOUND_CHANNEL, 5);
+        expect(recent[0]?.mentions.users).toEqual({
+          "777777777777777777": "Other Display",
+          "888888888888888888": "plain_user",
+        });
+      },
+    );
+  });
+});
+
 // (e) The capability, wired to the REAL client, during a discord turn bound to
 // BOUND_CHANNEL. The lookup answers 200 with a message whose channel_id names
 // another channel: the capability must refuse it and send nothing.

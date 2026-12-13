@@ -30,9 +30,13 @@ describe("cleanContent", () => {
     );
   });
 
-  it("(d) inserts a display name containing a mention literally, without re-scanning it", () => {
-    const m: DiscordMentions = { ...noMentions, botUserId: "99", users: { "2": "<@99>" } };
-    expect(cleanContent("<@99> hi <@2>", m)).toBe("hi @<@99>");
+  it("(d) inserts a display name containing a mention or replacement patterns literally", () => {
+    const m: DiscordMentions = {
+      ...noMentions,
+      botUserId: "99",
+      users: { "2": "<@99>", "3": "$& $1 $$" },
+    };
+    expect(cleanContent("<@99> hi <@2> and <@3>", m)).toBe("hi @<@99> and @$& $1 $$");
   });
 
   it("(e) with no bot id, renders every mention and removes none", () => {

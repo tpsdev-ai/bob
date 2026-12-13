@@ -271,6 +271,48 @@ describe("wireDiscordCapability — inbound listener", () => {
   });
 });
 
+describe("wireDiscordCapability — mention rendering at admission", () => {
+  const mentions = {
+    botUserId: "111",
+    users: { "222": "Other" },
+    roles: { "444": "Mods" },
+    channels: { "333": "general" },
+  };
+
+  it("(a) the agent receives other users, channels and roles by name with the bot's own mention gone", () => {
+    const { pi, client } = setup();
+    client.fire({
+      channelId: "channel-A",
+      content: "<@111> can you see <@222> 's message in <#333> for <@&444>?",
+      mentionsBot: true,
+      mentions,
+    });
+    expect(pi.userMessages).toEqual(["can you see @Other 's message in #general for @Mods?"]);
+  });
+
+  it("(b) a message whose only text is the bot plus another user is dispatched as that user's name", () => {
+    const { pi, client } = setup();
+    client.fire({
+      channelId: "channel-A",
+      content: "<@111> <@222>",
+      mentionsBot: true,
+      mentions,
+    });
+    expect(pi.userMessages).toEqual(["@Other"]);
+  });
+
+  it("(4) with dispatchAll and botUserId null, a mention is rendered as its name and removed from nothing", () => {
+    const { pi, client } = setup({ dispatchAll: true });
+    client.fire({
+      channelId: "channel-A",
+      content: "<@111> hello",
+      mentionsBot: false,
+      mentions: { botUserId: null, users: { "111": "Alice" }, roles: {}, channels: {} },
+    });
+    expect(pi.userMessages).toEqual(["@Alice hello"]);
+  });
+});
+
 describe("wireDiscordCapability — reply routing (inbound → originating channel)", () => {
   it("posts the agent's reply back to the ORIGINATING channel on agent_end", async () => {
     const { pi, client } = setup();
