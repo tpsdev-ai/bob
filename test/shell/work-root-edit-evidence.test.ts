@@ -2191,14 +2191,22 @@ describe("work-root edit credit without a usable content snapshot", () => {
     }
   }, 30_000);
 
-  it("denies completion credit when the launch root does not resolve although it is readable", async () => {
+  it("denies completion credit when the launch root does not resolve although it appears before the command", async () => {
     writeFileSync(join(cwd, "tracked"), "original\n");
     const target = join(agentsRoot, "work-root-target");
     mkdirSync(target);
     const repo = join(target, "alpha");
     init(repo);
-    writeConfig(target);
-    const resolveSpy = spyOn(editEvidence, "resolveWorkRoot").mockReturnValue(undefined);
+    const link = join(agentsRoot, "work-root-link");
+    symlinkSync(target, link, "dir");
+    writeConfig(link);
+    const realResolve = editEvidence.resolveWorkRoot;
+    const resolveSpy = spyOn(editEvidence, "resolveWorkRoot").mockImplementation((root) => {
+      rmSync(link, { force: true });
+      const resolved = realResolve(root);
+      symlinkSync(target, link, "dir");
+      return resolved;
+    });
     try {
       await expectCompletionDenied([
         {
