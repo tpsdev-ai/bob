@@ -220,6 +220,25 @@ it("listBySource sends GET for the source with the page plus one window and repo
   }
 });
 
+for (const bound of ["deadline", "bytes"] as const) {
+  it(`listBySource enforces the ${bound} bound`, async () => {
+    const client = new FlairHttpClient({
+      url: "http://flair.test",
+      agentId: "agent-a",
+      keyFile: "/unused",
+      readFile: () => Buffer.alloc(32, 7),
+      fetchImpl: async () => {
+        if (bound === "deadline") await new Promise((resolve) => setTimeout(resolve, 80));
+        return new Response("[]");
+      },
+    });
+    const opts = bound === "deadline" ? { timeoutMs: 20 } : { maxResponseBytes: 1 };
+    await expect(client.listBySource("agent-b", { limit: 1, ...opts })).rejects.toThrow(
+      bound === "deadline" ? "flair request timed out" : "flair response exceeded the size bound",
+    );
+  });
+}
+
 it("listBySource rejects an invalid source without a request", async () => {
   await withListServer(
     () => "[]",
