@@ -66,10 +66,13 @@ class FakeClient implements FlairClient {
   writeCalls: Array<{ content: string; opts?: unknown }> = [];
   getCalls: string[] = [];
   listCalls: Array<{ since?: string; limit: number; offset?: number }> = [];
+  sourceCalls: Array<{ source: string; since?: string; limit: number; offset?: number }> = [];
   hits: FlairSearchHit[] = [];
   // Returns the rows it is given in that order; it does not model Flair's
   // ordering.
   listRows: FlairMemory[] = [];
+  sourceRows: FlairMemory[] = [];
+  sourceDropped = 0;
   async search(query: string, limit?: number) {
     this.searchCalls.push({ query, limit });
     return this.hits;
@@ -86,6 +89,11 @@ class FakeClient implements FlairClient {
     this.listCalls.push(opts);
     const start = opts.offset ?? 0;
     return this.listRows.slice(start, start + opts.limit);
+  }
+  async listBySource(source: string, opts: { since?: string; limit: number; offset?: number }) {
+    this.sourceCalls.push({ source, ...opts });
+    const start = opts.offset ?? 0;
+    return { rows: this.sourceRows.slice(start, start + opts.limit), dropped: this.sourceDropped };
   }
   async bootstrap() {
     return { context: "fake context" };
@@ -598,6 +606,98 @@ describe("wireFlairCapability", () => {
       { limit: 51, offset: 0 },
       { limit: 4, offset: 7 },
     ]);
+  });
+
+  // bob#534 — a source listing is the real client over a stub server: a
+  // private row and a row of another agent are dropped, and the count is shown.
+  it("flair_list with source drops a private row and another agent's row and shows the count", async () => {
+    const pi = new FakePi();
+    const { privateKey } = generateKeyPairSync("ed25519");
+    const keyPem = privateKey.export({ format: "pem", type: "pkcs8" }).toString();
+    const requests: string[] = [];
+    const rows: FlairMemory[] = [
+      {
+        id: "agent-b-2",
+        agentId: "agent-b",
+        visibility: "shared",
+        createdAt: "2026-12-02T00:00:00.000Z",
+        durability: "standard",
+        content: "shared two",
+      },
+      {
+        id: "agent-b-private",
+        agentId: "agent-b",
+        visibility: "private",
+        createdAt: "2026-12-01T00:00:00.000Z",
+        durability: "standard",
+        content: "private",
+      },
+      {
+        id: "agent-c-1",
+        agentId: "agent-c",
+        visibility: "shared",
+        createdAt: "2026-12-01T00:00:00.000Z",
+        durability: "standard",
+        content: "another agent",
+      },
+    ];
+    const client = new FlairHttpClient({
+      url: "http://flair.test",
+      agentId: "agent-a",
+      keyFile: "/unused",
+      readFile: () => Buffer.from(keyPem),
+      fetchImpl: async (url) => {
+        requests.push(url);
+        return { ok: true, status: 200, text: async () => JSON.stringify(rows) };
+      },
+    });
+    wireFlairCapability({ pi, client, log: () => {} });
+    const out = await pi.call("flair_list", { source: "agent-b", limit: 5 });
+    expect(requests[0]).toContain("agentId=agent-b");
+    expect(out).toBe(
+      "agent-b-2 2026-12-02T00:00:00.000Z standard shared two\nmore: false\ndropped: 2",
+    );
+  });
+
+  it("flair_list with source equal to the configured agent id lists own rows unchanged", async () => {
+    const pi = new FakePi();
+    const { privateKey } = generateKeyPairSync("ed25519");
+    const keyPem = privateKey.export({ format: "pem", type: "pkcs8" }).toString();
+    const requests: string[] = [];
+    const rows: FlairMemory[] = [
+      {
+        id: "agent-a-1",
+        agentId: "agent-a",
+        visibility: "private",
+        createdAt: "2026-12-01T00:00:00.000Z",
+        durability: "standard",
+        content: "own private",
+      },
+    ];
+    const client = new FlairHttpClient({
+      url: "http://flair.test",
+      agentId: "agent-a",
+      keyFile: "/unused",
+      readFile: () => Buffer.from(keyPem),
+      fetchImpl: async (url) => {
+        requests.push(url);
+        return { ok: true, status: 200, text: async () => JSON.stringify(rows) };
+      },
+    });
+    wireFlairCapability({ pi, client, log: () => {} });
+    const out = await pi.call("flair_list", { source: "agent-a", limit: 5 });
+    expect(requests[0]).toContain("agentId=agent-a");
+    expect(out).toBe("agent-a-1 2026-12-01T00:00:00.000Z standard own private\nmore: false");
+  });
+
+  it("flair_list refuses an invalid source and names the rule", async () => {
+    const { pi } = wired();
+    await expect(pi.call("flair_list", { source: "Agent B" })).rejects.toThrow(
+      "flair_list: source is not a valid agent id",
+    );
+    expect(() => pi.tools.get("flair_list")?.prepareArguments?.({ source: "Agent B" })).toThrow(
+      "flair_list: source is not a valid agent id",
+    );
   });
 
   function listRow(id: string, createdAt: string, content: string): FlairMemory {

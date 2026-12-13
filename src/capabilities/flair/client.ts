@@ -218,11 +218,19 @@ export interface FlairOwnListOptions extends FlairReadOptions {
   limit: number;
 }
 
+// Rows a source listing kept, plus how many returned rows it dropped because
+// they were private or written by a different agent.
+export interface FlairSourceList {
+  rows: FlairMemory[];
+  dropped: number;
+}
+
 export interface FlairClient {
   search(query: string, limit?: number): Promise<FlairSearchHit[]>;
   write(content: string, opts?: FlairWriteOptions): Promise<{ id: string }>;
   get(id: string, opts?: FlairReadOptions): Promise<FlairMemory | null>;
   listOwn(opts: FlairOwnListOptions): Promise<FlairMemory[]>;
+  listBySource(source: string, opts: FlairOwnListOptions): Promise<FlairSourceList>;
   bootstrap(opts?: FlairBootstrapOptions): Promise<FlairBootstrap>;
 }
 
@@ -578,6 +586,22 @@ export class FlairHttpClient implements FlairClient {
   // bob#534 — request this agent's Memory rows with sort(-createdAt,-id).
   // `opts.since` sets a string lower bound on stored `createdAt`.
   async listOwn(opts: FlairOwnListOptions): Promise<FlairMemory[]> {
+    return this.listMatching(this.agentId, opts);
+  }
+
+  // bob#534 — request the Memory rows of `source` with the same since, sort and
+  // page window as listOwn. Flair applies the caller's read scope; the client
+  // keeps only rows owned by `source` that are not private, and reports how
+  // many returned rows it dropped. `source` equal to this client's agent id is
+  // listOwn.
+  async listBySource(source: string, opts: FlairOwnListOptions): Promise<FlairSourceList> {
+    if (source === this.agentId) return { rows: await this.listOwn(opts), dropped: 0 };
+    const fetched = await this.listMatching(source, opts);
+    const rows = fetched.filter((row) => row.agentId === source && row.visibility !== "private");
+    return { rows, dropped: fetched.length - rows.length };
+  }
+
+  private async listMatching(agentId: string, opts: FlairOwnListOptions): Promise<FlairMemory[]> {
     const offset = opts.offset === undefined ? 0 : opts.offset;
     if (!Number.isSafeInteger(opts.limit) || opts.limit < 1)
       throw new Error("flair list limit must be a positive integer");
@@ -595,7 +619,7 @@ export class FlairHttpClient implements FlairClient {
     const page = pageWindow(offset, opts.limit);
     const sinceParam = since !== undefined ? `&createdAt=ge=${encodeURIComponent(since)}` : "";
     const path =
-      `/Memory/?agentId=${encodeURIComponent(this.agentId)}` +
+      `/Memory/?agentId=${encodeURIComponent(agentId)}` +
       `${sinceParam}&sort(-createdAt,-id)&${page}`;
     const r = await this.signedFetchWithBounds("GET", path, undefined, opts, undefined, true);
     return listRows(r, opts.limit);

@@ -51,6 +51,10 @@ const LIST_CONTENT_CHARS = 200;
 
 const DURABILITY_VALUES: Durability[] = ["ephemeral", "standard", "persistent", "permanent"];
 
+// The same agent-id rule bob uses for agent names: lowercase letters, digits
+// and hyphens.
+const AGENT_ID = /^[a-z0-9-]+$/;
+
 function ok(text: string): { content: Array<{ type: "text"; text: string }>; details: unknown } {
   return { content: [{ type: "text", text }], details: {} };
 }
@@ -97,14 +101,16 @@ interface ListArguments {
   since?: string;
   limit: number;
   offset: number;
+  source?: string;
 }
 
-// Checks since, limit and offset. Both prepareArguments (on the raw arguments)
-// and execute call it.
+// Checks since, limit, offset and source. Both prepareArguments (on the raw
+// arguments) and execute call it.
 function assertListArguments(args: {
   since?: unknown;
   limit?: unknown;
   offset?: unknown;
+  source?: unknown;
 }): ListArguments {
   let since: string | undefined;
   if (args.since !== undefined) {
@@ -134,7 +140,18 @@ function assertListArguments(args: {
   }
   if (offset + limit + 1 > Number.MAX_SAFE_INTEGER)
     throw new Error("flair_list: offset plus limit is too large");
-  return { ...(since !== undefined ? { since } : {}), limit, offset };
+  let source: string | undefined;
+  if (args.source !== undefined) {
+    if (typeof args.source !== "string" || !AGENT_ID.test(args.source))
+      throw new Error(`flair_list: source is not a valid agent id (must match ${AGENT_ID})`);
+    source = args.source;
+  }
+  return {
+    ...(since !== undefined ? { since } : {}),
+    limit,
+    offset,
+    ...(source !== undefined ? { source } : {}),
+  };
 }
 
 function searchHitHeader(hit: FlairSearchHit): string {
@@ -272,7 +289,7 @@ export function wireFlairCapability(opts: WireOptions): void {
     name: "flair_list",
     label: "Flair Memory List",
     description:
-      "List your own memories, sorted by stored createdAt and then id, both descending; one line per memory, then `more`. Use flair_search for topic recall.",
+      "List your own memories, sorted by stored createdAt and then id, both descending; one line per memory, then `more`. Use flair_search for topic recall. With source, lists that agent's shared memories (Flair returns only rows the caller may read).",
     parameters: Type.Object({
       since: Type.Optional(
         Type.String({
@@ -293,31 +310,50 @@ export function wireFlairCapability(opts: WireOptions): void {
       agentId: Type.Optional(
         Type.String({ description: "Ignored: the configured agent's own memories are listed." }),
       ),
+      source: Type.Optional(
+        Type.String({ description: "List this agent's shared memories instead of your own." }),
+      ),
     }),
     prepareArguments(args) {
       if (typeof args !== "object" || args === null || Array.isArray(args))
         throw new Error("flair_list: arguments must be an object");
       const raw = args as Record<string, unknown>;
-      assertListArguments({ since: raw.since, limit: raw.limit, offset: raw.offset });
+      assertListArguments({
+        since: raw.since,
+        limit: raw.limit,
+        offset: raw.offset,
+        source: raw.source,
+      });
       return raw;
     },
     async execute(_id, params) {
-      const { since, limit, offset } = assertListArguments({
+      const { since, limit, offset, source } = assertListArguments({
         since: params.since,
         limit: params.limit,
         offset: params.offset,
+        source: params.source,
       });
-      const rows = await client.listOwn({
+      const pageOptions = {
         ...(since !== undefined ? { since } : {}),
         limit: limit + 1,
         offset,
-      });
+      };
+      let rows: FlairMemory[];
+      let dropped = 0;
+      if (source === undefined) {
+        rows = await client.listOwn(pageOptions);
+      } else {
+        const listing = await client.listBySource(source, pageOptions);
+        rows = listing.rows;
+        dropped = listing.dropped;
+      }
       // `more: true` means this response returned an extra row past the page.
       // Rows the server leaves out can make a page shorter than `limit`.
       const more = rows.length > limit;
       const page = more ? rows.slice(0, limit) : rows;
       const lines = page.map(renderListRow);
       lines.push(`more: ${more}`);
+      if (dropped > 0) lines.push(`dropped: ${dropped}`);
       return ok(lines.join("\n"));
     },
   });

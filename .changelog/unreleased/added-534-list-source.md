@@ -1,0 +1,1 @@
+- **`flair_list` lists a named agent's shared memories.** With `source`, it returns that agent's shared rows newest first, dropping private rows and rows written by another agent.

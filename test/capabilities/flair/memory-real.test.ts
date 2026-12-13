@@ -6,6 +6,7 @@ import {
   loadFlairPrivateKey,
   tpsEd25519AuthHeader,
 } from "../../../src/capabilities/flair/client.js";
+import { type PiLike, wireFlairCapability } from "../../../src/capabilities/flair/index.js";
 import {
   PR_MEMORY_PRUNE_PROTECTION_MS,
   prMemoryKey,
@@ -306,6 +307,108 @@ it.skipIf(!configured)(
     } finally {
       const owner = new FlairHttpClient({ url, agentId: ownerId, keyFile: ownerKey });
       await expect(owner.deleteMemory(ids.foreign, bounds)).resolves.toBe(true);
+    }
+  },
+  30_000,
+);
+
+// bob#534 — a reader lists the shared rows of another agent, newest first, and
+// pages through them; the writer's private row stays out.
+it.skipIf(!configured)(
+  "lists another agent's shared rows with source, newest first, across two pages (bob#534)",
+  async () => {
+    if (!url || !ownerId || !ownerKey || !readerId || !readerKey)
+      throw new Error("missing Flair test configuration");
+    const base = Date.now();
+    const bounds = { timeoutMs: 2_000, maxResponseBytes: 64 * 1024 };
+    const ids = {
+      shared1: `${ownerId}-source-${randomUUID()}`,
+      shared2: `${ownerId}-source-${randomUUID()}`,
+      shared3: `${ownerId}-source-${randomUUID()}`,
+      private1: `${ownerId}-source-${randomUUID()}`,
+    };
+    const writer = (at: number) =>
+      new FlairHttpClient(
+        {
+          url: url as string,
+          agentId: ownerId as string,
+          keyFile: ownerKey as string,
+          now: () => at,
+        },
+        { signedAt: Date.now },
+      );
+    await writer(base).write("shared one", {
+      id: ids.shared1,
+      visibility: "shared",
+      durability: "ephemeral",
+      ...bounds,
+    });
+    await writer(base + 1).write("private one", {
+      id: ids.private1,
+      visibility: "private",
+      durability: "ephemeral",
+      ...bounds,
+    });
+    await writer(base + 2).write("shared two", {
+      id: ids.shared2,
+      visibility: "shared",
+      durability: "ephemeral",
+      ...bounds,
+    });
+    await writer(base + 3).write("shared three", {
+      id: ids.shared3,
+      visibility: "shared",
+      durability: "ephemeral",
+      ...bounds,
+    });
+    const reader = new FlairHttpClient({ url, agentId: readerId, keyFile: readerKey });
+    const tools = new Map<
+      string,
+      {
+        execute: (
+          id: string,
+          params: Record<string, unknown>,
+        ) => Promise<{ content: Array<{ type: "text"; text: string }> }>;
+      }
+    >();
+    wireFlairCapability({
+      pi: {
+        registerTool: (tool) => {
+          tools.set(tool.name, tool);
+        },
+      } as unknown as PiLike,
+      client: reader,
+      log: () => {},
+    });
+    const pageIds = (text: string) =>
+      text
+        .split("\n")
+        .slice(0, -1)
+        .map((line) => line.split(" ")[0]);
+    try {
+      const page1 = await tools.get("flair_list")!.execute("tc-1", {
+        source: ownerId,
+        since: new Date(base - 1).toISOString(),
+        limit: 2,
+      });
+      const page2 = await tools.get("flair_list")!.execute("tc-2", {
+        source: ownerId,
+        since: new Date(base - 1).toISOString(),
+        limit: 2,
+        offset: 2,
+      });
+      const text1 = page1.content.map((c) => c.text).join("");
+      const text2 = page2.content.map((c) => c.text).join("");
+      expect(pageIds(text1)).toEqual([ids.shared3, ids.shared2]);
+      expect(text1.endsWith("more: true")).toBe(true);
+      expect(pageIds(text2)).toEqual([ids.shared1]);
+      expect(text2.endsWith("more: false")).toBe(true);
+      expect(text1).not.toContain(ids.private1);
+      expect(text2).not.toContain(ids.private1);
+    } finally {
+      const owner = new FlairHttpClient({ url, agentId: ownerId, keyFile: ownerKey });
+      for (const id of Object.values(ids))
+        await expect(owner.deleteMemory(id, bounds)).resolves.toBe(true);
     }
   },
   30_000,
