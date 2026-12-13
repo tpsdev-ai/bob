@@ -604,14 +604,14 @@ export class FlairHttpClient implements FlairClient {
   async listBySource(source: string, opts: FlairOwnListOptions): Promise<FlairSourceList> {
     if (typeof source !== "string" || !AGENT_ID.test(source))
       throw new Error(`flair_list: source is not a valid agent id (must match ${AGENT_ID})`);
-    if (!Number.isSafeInteger(opts.limit) || opts.limit < 1)
+    const limit = opts.limit;
+    if (!Number.isSafeInteger(limit) || limit < 1)
       throw new Error("flair list limit must be a positive integer");
-    const fetched = await this.listMatching(source, { ...opts, limit: opts.limit + 1 });
-    const page = fetched.slice(0, opts.limit);
-    if (source === this.agentId)
-      return { rows: page, dropped: 0, more: fetched.length > opts.limit };
+    const fetched = await this.listMatching(source, { ...opts, limit: limit + 1 });
+    const page = fetched.slice(0, limit);
+    if (source === this.agentId) return { rows: page, dropped: 0, more: fetched.length > limit };
     const rows = page.filter((row) => row.agentId === source && row.visibility !== "private");
-    return { rows, dropped: page.length - rows.length, more: fetched.length > opts.limit };
+    return { rows, dropped: page.length - rows.length, more: fetched.length > limit };
   }
 
   private async listMatching(agentId: string, opts: FlairOwnListOptions): Promise<FlairMemory[]> {

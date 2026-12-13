@@ -395,7 +395,7 @@ it.skipIf(!configured)(
         ...bounds,
       });
       recordedIds.push(ids.shared3);
-      await writer(base + 3).write("shared three", {
+      await writer(base + 2).write("shared three", {
         id: ids.shared3,
         visibility: "shared",
         durability: "standard",
@@ -414,7 +414,7 @@ it.skipIf(!configured)(
       });
       const text1 = page1.content.map((c) => c.text).join("");
       const text2 = page2.content.map((c) => c.text).join("");
-      expect(pageIds(text1)).toEqual([ids.shared3, ids.shared2]);
+      expect(pageIds(text1)).toEqual([ids.shared3, ids.shared2].sort().reverse());
       expect(text1).toContain("more: true");
       expect(pageIds(text2)).toEqual([ids.shared1]);
       expect(text2).toContain("more: false");

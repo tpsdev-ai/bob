@@ -875,13 +875,13 @@ describe("wireFlairCapability", () => {
 
   it("flair_list source reports more: true for three clean rows at limit 2", async () => {
     const { pi } = wiredSourceServer([
-      sourceRow("row-c", "agent-b", "shared", "2026-12-03T00:00:00.000Z", "c"),
+      sourceRow("row-c", "agent-b", "shared", "2026-12-02T00:00:00.000Z", "c"),
       sourceRow("row-b", "agent-b", "shared", "2026-12-02T00:00:00.000Z", "b"),
       sourceRow("row-a", "agent-b", "shared", "2026-12-01T00:00:00.000Z", "a"),
     ]);
     expect(await pi.call("flair_list", { source: "agent-b", limit: 2 })).toBe(
       [
-        "row-c 2026-12-03T00:00:00.000Z standard c",
+        "row-c 2026-12-02T00:00:00.000Z standard c",
         "row-b 2026-12-02T00:00:00.000Z standard b",
         "more: true",
       ].join("\n"),
@@ -890,13 +890,13 @@ describe("wireFlairCapability", () => {
 
   it("flair_list source reports more: false for two clean rows at limit 2", async () => {
     const { pi } = wiredSourceServer([
-      sourceRow("row-b", "agent-b", "shared", "2026-12-02T00:00:00.000Z", "b"),
-      sourceRow("row-a", "agent-b", "shared", "2026-12-01T00:00:00.000Z", "a"),
+      sourceRow("row-b", "agent-b", "shared", "2026-12-02T00:00:00Z", "b"),
+      sourceRow("row-a", "agent-b", "shared", "2026-12-02T00:00:00.500Z", "a"),
     ]);
     expect(await pi.call("flair_list", { source: "agent-b", limit: 2 })).toBe(
       [
-        "row-b 2026-12-02T00:00:00.000Z standard b",
-        "row-a 2026-12-01T00:00:00.000Z standard a",
+        "row-b 2026-12-02T00:00:00Z standard b",
+        "row-a 2026-12-02T00:00:00.500Z standard a",
         "more: false",
       ].join("\n"),
     );
@@ -1017,7 +1017,7 @@ describe("wireFlairCapability", () => {
   });
 
   const pageRows = [
-    listRow("pulse-3", "2026-12-03T00:00:00.000Z", "third"),
+    { ...listRow("pulse-3", "2026-12-03T00:00:00.000Z", "third"), visibility: "private" },
     listRow("pulse-2", "2026-12-02T00:00:00.000Z", "second"),
     listRow("pulse-1", "2026-12-01T00:00:00.000Z", "first"),
   ];

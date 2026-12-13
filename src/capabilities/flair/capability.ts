@@ -7,7 +7,7 @@
 //   flair_search  — semantic recall over the agent's long-term memory
 //   flair_write   — store a durable memory (with a durability tier)
 //   flair_get     — fetch a specific memory by id
-//   flair_list    — request this agent's memories with paging
+//   flair_list    — request this agent's memories, or another agent's shared ones, with paging
 // There is NO inbound listener (unlike cap-discord): memory is pull/push only,
 // driven by the agent, so the capability does not "serve" a gateway.
 
@@ -307,9 +307,7 @@ export function wireFlairCapability(opts: WireOptions): void {
       offset: Type.Optional(
         Type.Integer({ minimum: 0, description: "Memories to skip (default 0)." }),
       ),
-      agentId: Type.Optional(
-        Type.String({ description: "Ignored: the configured agent's own memories are listed." }),
-      ),
+      agentId: Type.Optional(Type.String({ description: "Ignored." })),
       source: Type.Optional(
         Type.String({
           description:
