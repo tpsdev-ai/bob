@@ -1,0 +1,1 @@
+- **`flair_list` lists a named agent's shared memories.** Without `source`, or with your own id, it lists your own memories, private ones included; with another agent's id it lists that agent's shared rows in descending stored `createdAt` string order, then descending `id`, dropping private rows and rows whose agentId is not `source`.
