@@ -286,6 +286,7 @@ function trackedContent(
   cache: ContentCache = new Map(),
   timeoutMs?: number,
   snapshotPathsOnly = false,
+  observations?: Map<string, TrackedEntry>,
 ): Map<string, TrackedEntry> {
   const captureStartNs = BigInt(Date.now()) * 1_000_000n;
   const { workTree } = repository;
@@ -298,6 +299,11 @@ function trackedContent(
   const observedParents = new Map<string, { path: Buffer; stat: Stats | undefined }>();
   const paths = [...new Set([...(launch?.keys() ?? []), ...index.keys()])].sort();
   for (const path of paths) {
+    const observed = observations?.get(path);
+    if (observed) {
+      content.set(path, observed);
+      continue;
+    }
     const name = Buffer.from(path, "latin1");
     const absolute = Buffer.concat([Buffer.from(`${workTree}/`), name]);
     const baseline = launch?.get(path);
@@ -327,6 +333,7 @@ function trackedContent(
           sameStat(stat, cached.stat)
         ) {
           content.set(path, cached.entry);
+          observations?.set(path, cached.entry);
           continue;
         }
       }
@@ -366,6 +373,7 @@ function trackedContent(
     }
     const entry = { mode, object };
     content.set(path, entry);
+    observations?.set(path, entry);
     if (
       (stat?.isFile() || stat?.isSymbolicLink()) &&
       stat.mtimeNs < captureStartNs &&
@@ -541,6 +549,7 @@ function captureRepository(
   launch: RepositoryState | undefined,
   options: RepositoryCaptureOptions,
   workRootEndState = false,
+  observations?: Map<string, TrackedEntry>,
 ): RepositoryState {
   if (
     options.launchCommitLimit !== undefined &&
@@ -581,6 +590,8 @@ function captureRepository(
       launch?.kind === "git" && !workRootEndState ? launch.tracked : undefined,
       cache,
       options.gitTimeoutMs,
+      false,
+      observations,
     );
     const tree = contentTree(tracked, objectFormat);
     if (!sameRepository(repository, resolveRepository(cwd, options.gitTimeoutMs)))
@@ -671,6 +682,17 @@ function childDirectoryId(path: string): string | undefined {
 
 const workTreeStates = new WeakMap<WorkTreeLaunchState, RepositoryState>();
 
+export function workRootCoversRepository(
+  snapshot: WorkRootLaunchSnapshot,
+  repository: RepositoryState,
+): boolean {
+  if (repository.kind !== "git") return false;
+  return [...snapshot.trees.values()].some((launch) => {
+    const state = workTreeStates.get(launch);
+    return state?.kind === "git" && sameRepository(state, repository);
+  });
+}
+
 function contentIdentity(
   content: Map<string, TrackedEntry>,
   objectFormat: "sha1" | "sha256",
@@ -694,11 +716,13 @@ function captureWorkTree(
   try {
     const before = launch && workTreeStates.get(launch);
     if (launch?.kind === "known" && !before) return { kind: "unknown" };
+    const observations = new Map<string, TrackedEntry>();
     const state = captureRepository(
       path,
       before,
       { gitTimeoutMs: timeoutMs },
       before !== undefined,
+      observations,
     );
     if (state.kind === "not a git work tree")
       return { kind: "not a repo", emptyAtLaunch: readdirSync(path).length === 0 };
@@ -714,6 +738,7 @@ function captureWorkTree(
             contentCaches.get(state),
             timeoutMs,
             true,
+            observations,
           )
         : state.tracked;
     const stat = lstatSync(state.gitDir, { bigint: true });
@@ -908,11 +933,13 @@ export function captureWorkRootSnapshot(
  * Existing trees need changed content at snapshot paths, excluding file modes,
  * a full tree absent from launch history, the same repository and a launch HEAD
  * ancestor. New or initially empty non-repository children need a reflog commit
- * entry at or after the launch second with changed commit content (a heuristic).
+ * entry at or after the launch second with a changed commit tree or a nonempty
+ * root tree (a heuristic).
  * A child that existed at launch, under any later name, retains its launch state.
- * Unborn, non-empty non-repository and unknown states never count. New and launch children are checked in name order within
- * their own class, new children first. New children get a share of
- * maxChildDirectories (half, rounded up) and launch children get the other half;
+ * Unborn, non-empty non-repository and unknown states never count. New and launch
+ * children are checked in name order within their own class, new children first.
+ * New children get half of maxChildDirectories, rounded up; launch children get
+ * the other half;
  * slots a class does not need are passed to the other class. Qualifying trees may
  * be unrelated to the task. Reflog labels and local times can be forged.
  * Failed edit gates report cap exclusions in a best-effort outcome record when

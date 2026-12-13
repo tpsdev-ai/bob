@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -270,6 +270,36 @@ async function runBudgetSession(
 }
 
 describe("exploration budget through the session factory and command tool", () => {
+  it("keeps counting a mode-only change when work_root covers cwd", async () => {
+    const trace: SessionTrace = { starts: [], ends: [], steers: [], abortedAt: undefined };
+    const result = await runBudgetSession(["chmod +x tracked", "printf 'read-only\\n'"], 1, {
+      workRoot: join(root, "builder"),
+      trace,
+    });
+    expect(trace.ends[0]).toMatchObject({
+      isError: false,
+      details: { outcome: "exited", exit_code: 0 },
+    });
+    expect(statSync(join(cwd, "tracked")).mode & 0o111).toBe(0o111);
+    expect(readFileSync(join(cwd, "tracked"), "utf8")).toBe("original\n");
+    expect(result.explorationBudgetExhausted).toEqual({ limit: 1, nonProgressCalls: 2 });
+    expect(result.exitCode).toBe(1);
+  }, 20_000);
+
+  it("credits a cwd edit when work_root covers a distinct repository", async () => {
+    const workRoot = join(root, "work-root");
+    mkdirSync(workRoot);
+    cloneRepo(join(workRoot, "alpha"));
+    const result = await runBudgetSession(
+      ["printf 'edited\\n' > tracked", "printf 'read-only\\n'"],
+      1,
+      { workRoot, requireEditOrBlocked: false },
+    );
+    expect(readFileSync(join(cwd, "tracked"), "utf8")).toBe("edited\n");
+    expect(result.explorationBudgetExhausted).toBeUndefined();
+    expect(result.exitCode).toBe(0);
+  }, 20_000);
+
   it.each(["edit", "pending"])(
     "handles a limiting %s command",
     async (kind) => {
@@ -459,7 +489,7 @@ describe("exploration budget through the session factory and command tool", () =
     20_000,
   );
 
-  it("keeps counting for work-root content restored to launch history with unchanged modes", async () => {
+  it("keeps counting for restored work-root content when the full tree matches launch history", async () => {
     writeFileSync(join(cwd, "tracked"), "launch content\n");
     git("add", "tracked");
     git(

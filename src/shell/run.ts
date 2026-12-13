@@ -95,6 +95,7 @@ import {
   isVerifiedEdit,
   type RepositoryState,
   type WorkRootLaunchSnapshot,
+  workRootCoversRepository,
 } from "./edit-evidence.js";
 import { DEFAULT_MAX_EMPTY_RESPONSE_RETRIES } from "./empty-response.js";
 import {
@@ -1471,7 +1472,10 @@ async function runBoundedSession(
               toolName,
               call.isError,
               call.result,
-              repository,
+              start?.workRootBefore !== undefined &&
+                workRootCoversRepository(start.workRootBefore, start.before)
+                ? undefined
+                : repository,
               workRootEvidence?.verified === true,
             );
       if (budget.inject) {

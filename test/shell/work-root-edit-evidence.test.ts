@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import * as childProcess from "node:child_process";
 import { execFileSync } from "node:child_process";
+import * as fs from "node:fs";
 import {
   chmodSync,
   mkdirSync,
@@ -768,8 +769,11 @@ describe("completion gate under a declared work root", () => {
     git(agentsRoot, "clone", "--quiet", repo, replacement);
     writeFileSync(join(replacement, "tracked"), "descendant\n");
     seedSuccessor(replacement);
-    renameSync(repo, join(agentsRoot, "original"));
-    renameSync(replacement, repo);
+    const directoryId = fs.statSync(repo).ino;
+    renameSync(join(repo, ".git"), join(agentsRoot, "original-git"));
+    renameSync(join(replacement, ".git"), join(repo, ".git"));
+    writeFileSync(join(repo, "tracked"), "descendant\n");
+    expect(fs.statSync(repo).ino).toBe(directoryId);
     expect(isWorkRootEditVerified(snapshot)).toBe(false);
   });
 
@@ -1483,6 +1487,68 @@ describe("work-root tracked content identities", () => {
   });
   afterEach(() => rmSync(root, { recursive: true, force: true }));
 
+  it("stores the normalized content identity at capture time", () => {
+    writeFileSync(join(repo, "executable"), "#!/bin/sh\n");
+    chmodSync(join(repo, "executable"), 0o755);
+    seedSuccessor(repo);
+    const blob = git(repo, "rev-parse", "HEAD:executable");
+    const tracked = git(repo, "rev-parse", "HEAD:tracked");
+    const expected = execFileSync("git", ["mktree"], {
+      cwd: repo,
+      env: gitEnv,
+      input: `100644 blob ${blob}\texecutable\n100644 blob ${tracked}\ttracked\n`,
+      encoding: "utf8",
+    }).trim();
+    const snapshot = snapshotRoot(root);
+    const known = snapshot.trees.get("alpha");
+    expect(known?.kind).toBe("known");
+    if (known?.kind !== "known") throw new Error("snapshot is unavailable");
+    expect(known.contentIdentity).toBe(expected);
+    chmodSync(join(repo, "executable"), 0o644);
+    expect(snapshotRoot(root).trees.get("alpha")).toMatchObject({ contentIdentity: expected });
+    expect(known.contentIdentity).toBe(expected);
+    expect(checkWorkRootEditEvidence(snapshot).verified).toBe(false);
+  });
+
+  it("uses one observation for shared comparison paths", () => {
+    writeFileSync(join(repo, "tracked"), "modified\n");
+    const snapshot = snapshotRoot(root);
+    writeFileSync(join(repo, "tracked"), "modified\n");
+    const read = fs.readFileSync;
+    const stat = fs.fstatSync;
+    const fresh = BigInt(Date.now() + 60_000) * 1_000_000n;
+    const statProbe = spyOn(fs, "fstatSync").mockImplementation((...args) =>
+      Object.assign(stat(...args), { mtimeNs: fresh, ctimeNs: fresh }),
+    );
+    let reads = 0;
+    const probe = spyOn(fs, "readFileSync").mockImplementation((...args) => {
+      if (typeof args[0] === "number") {
+        reads++;
+        return Buffer.from(reads === 1 ? "modified\n" : "original\n");
+      }
+      return read(...args);
+    });
+    try {
+      expect(checkWorkRootEditEvidence(snapshot).verified).toBe(false);
+      expect(reads).toBe(1);
+    } finally {
+      probe.mockRestore();
+      statProbe.mockRestore();
+    }
+  });
+
+  it("keeps restored content unverified when a changed executable bit recreates a historical full tree", () => {
+    chmodSync(join(repo, "tracked"), 0o755);
+    seedSuccessor(repo);
+    writeFileSync(join(repo, "tracked"), "launch content\n");
+    chmodSync(join(repo, "tracked"), 0o644);
+    seedSuccessor(repo);
+    const snapshot = snapshotRoot(root);
+    writeFileSync(join(repo, "tracked"), "original\n");
+    chmodSync(join(repo, "tracked"), 0o755);
+    expect(checkWorkRootEditEvidence(snapshot)).toEqual({ verified: false, notExamined: 0 });
+  });
+
   it.each(["working mode", "index removal", "index mode"])(
     "keeps %s changes unverified",
     (change) => {
@@ -1502,7 +1568,7 @@ describe("work-root tracked content identities", () => {
     expect(checkWorkRootEditEvidence(snapshot)).toEqual({ verified: true, notExamined: 0 });
   });
 
-  it("keeps content restored to launch history unverified with unchanged modes", () => {
+  it("keeps restored content unverified when the full tree matches launch history", () => {
     writeFileSync(join(repo, "tracked"), "launch content\n");
     seedSuccessor(repo);
     const snapshot = snapshotRoot(root);
@@ -1510,7 +1576,7 @@ describe("work-root tracked content identities", () => {
     expect(checkWorkRootEditEvidence(snapshot)).toEqual({ verified: false, notExamined: 0 });
   });
 
-  it("verifies launch-history content restored together with a mode change", () => {
+  it("verifies restored content with a changed executable bit when the full tree is absent from launch history", () => {
     writeFileSync(join(repo, "tracked"), "launch content\n");
     seedSuccessor(repo);
     const snapshot = snapshotRoot(root);
@@ -1519,7 +1585,7 @@ describe("work-root tracked content identities", () => {
     expect(checkWorkRootEditEvidence(snapshot)).toEqual({ verified: true, notExamined: 0 });
   });
 
-  it("verifies restored launch-history content with a staged addition in the full tree", () => {
+  it("verifies restored content with a staged addition when the full tree is absent from launch history", () => {
     writeFileSync(join(repo, "tracked"), "launch content\n");
     seedSuccessor(repo);
     const snapshot = snapshotRoot(root);
