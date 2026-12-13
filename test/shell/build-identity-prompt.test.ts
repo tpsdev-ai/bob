@@ -1,4 +1,5 @@
-// bob#534: a non-web runtime session carries the identity line and a contract.
+// bob#534: Non-web runtime identity, with and without a contract, and its omission
+// from web sessions.
 
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";

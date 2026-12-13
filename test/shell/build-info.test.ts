@@ -1,5 +1,5 @@
-// bob#534: fixture cases use throwaway repositories; the integration case builds
-// the checkout. The reader is exercised against real files.
+// bob#534: The fixtures use temporary directories, some initialized as Git
+// repositories. The integration case builds the checkout.
 
 import { afterEach, describe, expect, it } from "bun:test";
 import { spawnSync } from "node:child_process";
@@ -89,7 +89,7 @@ describe("scripts/write-build-info.mjs", () => {
     expect(stamp(dir)).toEqual({ version: "1.2.3", commit: sha, dirty: false });
   });
 
-  it("stamps dirty true when the tree has uncommitted changes", () => {
+  it("stamps dirty true after modifying a tracked file", () => {
     const dir = gitRepo();
     const sha = run("git", ["rev-parse", "HEAD"], dir);
     writeFileSync(join(dir, "tracked.txt"), "changed\n");
@@ -128,6 +128,24 @@ describe("scripts/write-build-info.mjs", () => {
     expect(
       spawnSync("git", ["status", "--porcelain"], { cwd: dir, env: gitEnvironment() }).status,
     ).not.toBe(0);
+    run(process.execPath, [join(dir, "scripts", "write-build-info.mjs")], dir);
+    expect(stamp(dir)).toEqual({ version: "1.2.3", commit: "unknown" });
+  });
+
+  it("stamps an unknown commit when HEAD does not resolve before the first commit", () => {
+    const dir = scratch();
+    writeFileSync(join(dir, "package.json"), JSON.stringify({ version: "1.2.3", type: "module" }));
+    writeFileSync(join(dir, ".gitignore"), "dist/\n");
+    writeScript(dir);
+    run("git", ["init", "-q"], dir);
+    const head = spawnSync("git", ["rev-parse", "HEAD"], {
+      cwd: dir,
+      env: gitEnvironment(),
+      encoding: "utf8",
+    });
+    expect(head.status).not.toBe(0);
+    expect(head.stdout.trim()).not.toBe("");
+    run("git", ["status", "--porcelain"], dir);
     run(process.execPath, [join(dir, "scripts", "write-build-info.mjs")], dir);
     expect(stamp(dir)).toEqual({ version: "1.2.3", commit: "unknown" });
   });
