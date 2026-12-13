@@ -665,35 +665,21 @@ describe("wireFlairCapability", () => {
     );
   });
 
-  it("flair_list with source equal to the configured agent id lists own rows unchanged", async () => {
-    const pi = new FakePi();
-    const { privateKey } = generateKeyPairSync("ed25519");
-    const keyPem = privateKey.export({ format: "pem", type: "pkcs8" }).toString();
-    const requests: string[] = [];
-    const rows: FlairMemory[] = [
-      {
-        id: "agent-a-1",
-        agentId: "agent-a",
-        visibility: "private",
-        createdAt: "2026-12-01T00:00:00.000Z",
-        durability: "standard",
-        content: "own private",
-      },
-    ];
-    const client = new FlairHttpClient({
-      url: "http://flair.test",
-      agentId: "agent-a",
-      keyFile: "/unused",
-      readFile: () => Buffer.from(keyPem),
-      fetchImpl: async (url) => {
-        requests.push(url);
-        return { ok: true, status: 200, text: async () => JSON.stringify(rows) };
-      },
-    });
-    wireFlairCapability({ pi, client, log: () => {} });
-    const out = await pi.call("flair_list", { source: "agent-a", limit: 5 });
-    expect(requests[0]).toContain("agentId=agent-a");
-    expect(out).toBe("agent-a-1 2026-12-01T00:00:00.000Z standard own private\nmore: false");
+  it("flair_list with source equal to the configured agent id pages own private rows", async () => {
+    const { pi, requests } = wiredSourceServer([
+      sourceRow("own-two", "agent-a", "private", "2026-12-02T00:00:00.000Z", "two"),
+      sourceRow("own-one", "agent-a", "private", "2026-12-01T00:00:00.000Z", "one"),
+    ]);
+    expect(await pi.call("flair_list", { source: "agent-a", limit: 1 })).toBe(
+      "own-two 2026-12-02T00:00:00.000Z standard two\nmore: true",
+    );
+    expect(await pi.call("flair_list", { source: "agent-a", limit: 1, offset: 1 })).toBe(
+      "own-one 2026-12-01T00:00:00.000Z standard one\nmore: false",
+    );
+    expect(requests.map((request) => request.url)).toEqual([
+      "http://flair.test/Memory/?agentId=agent-a&sort(-createdAt,-id)&limit(2)",
+      "http://flair.test/Memory/?agentId=agent-a&sort(-createdAt,-id)&limit(1,3)",
+    ]);
   });
 
   it("flair_list refuses an invalid source and names the rule", async () => {
@@ -863,6 +849,29 @@ describe("wireFlairCapability", () => {
       "kept-b 2026-12-01T00:00:00.000Z standard B\nmore: false",
     );
   });
+
+  for (const [label, agentId, visibility] of [
+    ["private", "agent-b", "private"],
+    ["foreign", "agent-c", "shared"],
+  ]) {
+    it(`flair_list source keeps a ${label} extra row out of this page's drop count`, async () => {
+      const { pi } = wiredSourceServer([
+        sourceRow("kept-a", "agent-b", "shared", "2026-12-03T00:00:00.000Z", "A"),
+        sourceRow("kept-b", "agent-b", "shared", "2026-12-02T00:00:00.000Z", "B"),
+        sourceRow("extra", agentId, visibility, "2026-12-01T00:00:00.000Z", "C"),
+      ]);
+      expect(await pi.call("flair_list", { source: "agent-b", limit: 2 })).toBe(
+        [
+          "kept-a 2026-12-03T00:00:00.000Z standard A",
+          "kept-b 2026-12-02T00:00:00.000Z standard B",
+          "more: true",
+        ].join("\n"),
+      );
+      expect(await pi.call("flair_list", { source: "agent-b", limit: 2, offset: 2 })).toBe(
+        "more: false\ndropped: 1",
+      );
+    });
+  }
 
   it("flair_list source reports more: true for three clean rows at limit 2", async () => {
     const { pi } = wiredSourceServer([

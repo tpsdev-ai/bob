@@ -138,6 +138,7 @@ it("listOwn rejects an empty or unparseable since without a request", async () =
 });
 
 it("listBySource sends GET for the source with the page plus one window and reports page, drop and more", async () => {
+  // The private row is deliberate overdelivery to exercise the client filter.
   const rows = [
     {
       id: "kept-a",
@@ -193,13 +194,13 @@ it("listBySource sends GET for the source with the page plus one window and repo
       readFile: () => Buffer.alloc(32, 7),
     });
     const listing = await client.listBySource("agent-b", {
-      since: "2026-12-09T16:00:00-08:00",
+      since: "2026-11-30T16:00:00-08:00",
       limit: 2,
     });
     expect(captured).toHaveLength(1);
     expect(captured[0]?.method).toBe("GET");
     expect(captured[0]?.url).toBe(
-      "/Memory/?agentId=agent-b&createdAt=ge=2026-12-10T00%3A00%3A00.000Z&sort(-createdAt,-id)&limit(3)",
+      "/Memory/?agentId=agent-b&createdAt=ge=2026-12-01T00%3A00%3A00.000Z&sort(-createdAt,-id)&limit(3)",
     );
     expect(captured[0]?.authorization.startsWith("TPS-Ed25519 agent-a:")).toBe(true);
     expect(listing.rows.map((row) => row.id)).toEqual(["kept-a"]);
@@ -228,6 +229,32 @@ it("listBySource rejects an invalid source without a request", async () => {
       expect(requests).toEqual([]);
     },
   );
+});
+
+it("listBySource rejects invalid paging without a request", async () => {
+  const requests: string[] = [];
+  const client = new FlairHttpClient({
+    url: "http://flair.test",
+    agentId: "agent-a",
+    keyFile: "/unused",
+    readFile: () => Buffer.alloc(32, 7),
+    fetchImpl: async (url) => {
+      requests.push(url);
+      return { ok: true, status: 200, text: async () => "[]" };
+    },
+  });
+  for (const limit of [0, -1, 1.5, null, false, "1", NaN, Infinity, Number.MAX_SAFE_INTEGER + 1]) {
+    await expect(client.listBySource("agent-b", { limit: limit as number })).rejects.toThrow(
+      "limit must be a positive integer",
+    );
+  }
+  await expect(client.listBySource("agent-b", { limit: 1, offset: -1 })).rejects.toThrow(
+    "offset must be a non-negative integer",
+  );
+  await expect(
+    client.listBySource("agent-b", { limit: 1, offset: Number.MAX_SAFE_INTEGER }),
+  ).rejects.toThrow("page window exceeds the integer range");
+  expect(requests).toEqual([]);
 });
 
 type ListCall = (

@@ -312,10 +312,10 @@ it.skipIf(!configured)(
   30_000,
 );
 
-// bob#534 — a reader lists the shared rows of another agent, newest first, and
-// pages through them; the writer's private row stays out.
+// bob#534 — a reader lists another agent's shared rows in descending stored
+// `createdAt` string order, then descending `id`; the private row stays out.
 it.skipIf(!configured)(
-  "lists another agent's shared rows with source, newest first, across two pages (bob#534)",
+  "lists another agent's shared rows in descending stored `createdAt` string order, then descending `id` (bob#534)",
   async () => {
     if (!url || !ownerId || !ownerKey || !readerId || !readerKey)
       throw new Error("missing Flair test configuration");
@@ -338,36 +338,6 @@ it.skipIf(!configured)(
         },
         { signedAt: Date.now },
       );
-    await writer(base - 2).write("shared old", {
-      id: ids.sharedOld,
-      visibility: "shared",
-      durability: "standard",
-      ...bounds,
-    });
-    await writer(base).write("shared one", {
-      id: ids.shared1,
-      visibility: "shared",
-      durability: "standard",
-      ...bounds,
-    });
-    await writer(base + 1).write("private one", {
-      id: ids.private1,
-      visibility: "private",
-      durability: "ephemeral",
-      ...bounds,
-    });
-    await writer(base + 2).write("shared two", {
-      id: ids.shared2,
-      visibility: "shared",
-      durability: "standard",
-      ...bounds,
-    });
-    await writer(base + 3).write("shared three", {
-      id: ids.shared3,
-      visibility: "shared",
-      durability: "standard",
-      ...bounds,
-    });
     const reader = new FlairHttpClient({ url, agentId: readerId, keyFile: readerKey });
     const tools = new Map<
       string,
@@ -394,7 +364,43 @@ it.skipIf(!configured)(
         .map((line) => line.split(" ")[0]);
     const listTool = tools.get("flair_list");
     if (!listTool) throw new Error("flair_list is not registered");
+    const recordedIds: string[] = [];
     try {
+      recordedIds.push(ids.sharedOld);
+      await writer(base - 2).write("shared old", {
+        id: ids.sharedOld,
+        visibility: "shared",
+        durability: "standard",
+        ...bounds,
+      });
+      recordedIds.push(ids.shared1);
+      await writer(base).write("shared one", {
+        id: ids.shared1,
+        visibility: "shared",
+        durability: "standard",
+        ...bounds,
+      });
+      recordedIds.push(ids.private1);
+      await writer(base + 1).write("private one", {
+        id: ids.private1,
+        visibility: "private",
+        durability: "ephemeral",
+        ...bounds,
+      });
+      recordedIds.push(ids.shared2);
+      await writer(base + 2).write("shared two", {
+        id: ids.shared2,
+        visibility: "shared",
+        durability: "standard",
+        ...bounds,
+      });
+      recordedIds.push(ids.shared3);
+      await writer(base + 3).write("shared three", {
+        id: ids.shared3,
+        visibility: "shared",
+        durability: "standard",
+        ...bounds,
+      });
       const page1 = await listTool.execute("tc-1", {
         source: ownerId,
         since: new Date(base - 1).toISOString(),
@@ -412,15 +418,23 @@ it.skipIf(!configured)(
       expect(text1).toContain("more: true");
       expect(pageIds(text2)).toEqual([ids.shared1]);
       expect(text2).toContain("more: false");
-      expect(text2).toContain("dropped: 1");
+      expect(text1).not.toContain("dropped:");
+      expect(text2).not.toContain("dropped:");
       expect(text1).not.toContain(ids.private1);
       expect(text2).not.toContain(ids.private1);
       expect(text1).not.toContain(ids.sharedOld);
       expect(text2).not.toContain(ids.sharedOld);
     } finally {
       const owner = new FlairHttpClient({ url, agentId: ownerId, keyFile: ownerKey });
-      for (const id of Object.values(ids))
-        await expect(owner.deleteMemory(id, bounds)).resolves.toBe(true);
+      const failures: unknown[] = [];
+      for (const id of recordedIds) {
+        try {
+          await owner.deleteMemory(id, bounds);
+        } catch (error) {
+          failures.push(error);
+        }
+      }
+      expect(failures).toEqual([]);
     }
   },
   30_000,

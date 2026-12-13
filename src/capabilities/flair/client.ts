@@ -594,8 +594,9 @@ export class FlairHttpClient implements FlairClient {
     return this.listMatching(this.agentId, opts);
   }
 
-  // bob#534 — request the Memory rows of `source` with the same since, sort and
-  // page window as listOwn. Paging counts server rows: the client asks for one
+  // bob#534 — request the Memory rows of `source` with the same lower bound,
+  // sort and offset as listOwn, with one additional row requested.
+  // Paging counts server rows: the client asks for one
   // row past the page, keeps only rows on the page whose agentId is `source` and
   // that are not private, and reports the page's drop count and whether the
   // server returned a row past the page. `source` equal to this client's agent
@@ -603,6 +604,8 @@ export class FlairHttpClient implements FlairClient {
   async listBySource(source: string, opts: FlairOwnListOptions): Promise<FlairSourceList> {
     if (typeof source !== "string" || !AGENT_ID.test(source))
       throw new Error(`flair_list: source is not a valid agent id (must match ${AGENT_ID})`);
+    if (!Number.isSafeInteger(opts.limit) || opts.limit < 1)
+      throw new Error("flair list limit must be a positive integer");
     const fetched = await this.listMatching(source, { ...opts, limit: opts.limit + 1 });
     const page = fetched.slice(0, opts.limit);
     if (source === this.agentId)
