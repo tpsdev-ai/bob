@@ -415,11 +415,13 @@ describe("exploration budget through the session factory and command tool", () =
     expect(readFileSync(join(cwd, "tracked"), "utf8")).toBe("original\n");
   }, 20_000);
 
-  it("resets the count for a new staged file in a work-root clone", async () => {
+  it("resets the count for an edit to a file staged at the call snapshot", async () => {
     const workRoot = join(root, "work-root");
     mkdirSync(workRoot);
     const clone = join(workRoot, "alpha");
     cloneRepo(clone);
+    writeFileSync(join(clone, "added.txt"), "staged\n");
+    execFileSync("git", ["-C", clone, "add", "added.txt"], { stdio: "pipe" });
     const result = await runBudgetSession(
       [
         `cd "${clone}" && printf 'new\\n' > added.txt && git add added.txt`,
@@ -431,6 +433,55 @@ describe("exploration budget through the session factory and command tool", () =
     expect(result.explorationBudgetExhausted).toBeUndefined();
     expect(result.exitCode).toBe(0);
     expect(readFileSync(join(clone, "added.txt"), "utf8")).toBe("new\n");
+  }, 20_000);
+
+  it.each([
+    ["working mode", "chmod +x tracked"],
+    ["index removal", "git rm --cached tracked"],
+    ["index mode", "git update-index --chmod=+x tracked"],
+    ["staged addition", "printf 'added\\n' > added.txt && git add added.txt"],
+  ])(
+    "keeps counting after a work-root %s change",
+    async (_name, command) => {
+      const workRoot = join(root, "work-root");
+      mkdirSync(workRoot);
+      const clone = join(workRoot, "alpha");
+      cloneRepo(clone);
+      const result = await runBudgetSession(
+        [`cd "${clone}" && ${command}`, "printf 'read-only\\n'"],
+        1,
+        { workRoot },
+      );
+      expect(result.explorationBudgetExhausted).toEqual({ limit: 1, nonProgressCalls: 2 });
+      expect(result.exitCode).toBe(1);
+      expect(readFileSync(join(clone, "tracked"), "utf8")).toBe("original\n");
+    },
+    20_000,
+  );
+
+  it("keeps counting for work-root content restored to launch history with unchanged modes", async () => {
+    writeFileSync(join(cwd, "tracked"), "launch content\n");
+    git("add", "tracked");
+    git(
+      "-c",
+      "user.name=Test",
+      "-c",
+      "user.email=test@example.invalid",
+      "commit",
+      "-qm",
+      "fixture",
+    );
+    const workRoot = join(root, "work-root");
+    mkdirSync(workRoot);
+    const clone = join(workRoot, "alpha");
+    cloneRepo(clone);
+    const result = await runBudgetSession(
+      [`cd "${clone}" && printf 'original\\n' > tracked`, "printf 'read-only\\n'"],
+      1,
+      { workRoot },
+    );
+    expect(result.explorationBudgetExhausted).toEqual({ limit: 1, nonProgressCalls: 2 });
+    expect(result.exitCode).toBe(1);
   }, 20_000);
 
   it("resets the count to zero after a qualifying edit at limit one", async () => {
