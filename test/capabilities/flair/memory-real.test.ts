@@ -429,7 +429,7 @@ it.skipIf(!configured)(
       const failures: unknown[] = [];
       for (const id of recordedIds) {
         try {
-          await owner.deleteMemory(id, bounds);
+          if (!(await owner.deleteMemory(id, bounds))) failures.push(`${id}: not deleted`);
         } catch (error) {
           failures.push(error);
         }
