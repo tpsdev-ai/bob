@@ -162,6 +162,7 @@ describe("outbound via REST (no gateway / login)", () => {
 const GUILD = "100000000000000001";
 const CHANNEL = "100000000000000010";
 const NAMED_CHANNEL = "100000000000000011";
+const CROSSPOST_CHANNEL = "100000000000000012";
 const ROLE = "100000000000000020";
 const DM_CHANNEL = "100000000000000030";
 const AUTHOR = "100000000000000050";
@@ -262,6 +263,62 @@ describe("MessageCreate → mentions mapping (real discord.js Message)", () => {
       },
       roles: { [ROLE]: "Mods" },
       channels: { [NAMED_CHANNEL]: "announcements" },
+    });
+  });
+
+  it("(5) maps a crossposted announcement channel mention to its name", () => {
+    const client = new DiscordJsClient({ token: "fake", botUserId: "999" });
+    const received: DiscordMessage[] = [];
+    client.on("message", (msg) => received.push(msg));
+    seedGuild(client);
+
+    dispatch(client, {
+      id: "100000000000000043",
+      channel_id: CHANNEL,
+      guild_id: GUILD,
+      author: { id: AUTHOR, username: "alice" },
+      content: `<#${CROSSPOST_CHANNEL}>`,
+      mentions: [],
+      mention_channels: [
+        {
+          id: CROSSPOST_CHANNEL,
+          guild_id: GUILD,
+          type: ChannelType.GuildAnnouncement,
+          name: "announcements-crosspost",
+        },
+      ],
+    });
+
+    expect(received[0]?.mentions.channels).toEqual({
+      [CROSSPOST_CHANNEL]: "announcements-crosspost",
+    });
+  });
+
+  it("(6) keeps the cached channel's name when a channel is in both mention sources", () => {
+    const client = new DiscordJsClient({ token: "fake", botUserId: "999" });
+    const received: DiscordMessage[] = [];
+    client.on("message", (msg) => received.push(msg));
+    seedGuild(client);
+
+    dispatch(client, {
+      id: "100000000000000044",
+      channel_id: CHANNEL,
+      guild_id: GUILD,
+      author: { id: AUTHOR, username: "alice" },
+      content: `<#${NAMED_CHANNEL}>`,
+      mentions: [],
+      mention_channels: [
+        {
+          id: NAMED_CHANNEL,
+          guild_id: GUILD,
+          type: ChannelType.GuildAnnouncement,
+          name: "crosspost-name",
+        },
+      ],
+    });
+
+    expect(received[0]?.mentions.channels).toEqual({
+      [NAMED_CHANNEL]: "announcements",
     });
   });
 

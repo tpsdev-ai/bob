@@ -1,0 +1,1 @@
+- **Discord gateway messages render crossposted announcement channel mentions by name (#539).** A channel named only in `mentions.crosspostedChannels` joins the `channels` map; a channel already named from `mentions.channels` keeps that name.
