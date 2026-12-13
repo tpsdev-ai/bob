@@ -93,7 +93,7 @@ function rawMessage(channelId: string) {
     guild_id: "444444444444444444",
     author: { id: "555", username: "alice" },
     content: "hello",
-    mentions: [{ id: "999" }],
+    mentions: [{ id: "999", username: "thebot" }],
   };
 }
 
@@ -127,6 +127,12 @@ describe("DiscordJsClient.fetchMessage — through the real REST manager", () =>
           authorName: "alice",
           content: "hello",
           mentionsBot: true,
+          mentions: {
+            botUserId: "999",
+            users: { "999": "thebot" },
+            roles: {},
+            channels: {},
+          },
           guildId: "444444444444444444",
         });
       },
@@ -239,6 +245,133 @@ describe("DiscordJsClient.fetchMessage — through the real REST manager", () =>
         expect(value).toBeUndefined();
         expect((error as { code?: string }).code).toBe("ECONNRESET");
         expect(requests.length).toBeGreaterThan(1);
+      },
+    );
+  });
+});
+
+describe("mention display names from the REST payload (real REST manager)", () => {
+  const mentions = [
+    { id: "777777777777777777", username: "other_user", global_name: "Other Display" },
+    { id: "888888888888888888", username: "plain_user", global_name: null },
+  ];
+  const raw = (id: string) => ({ ...rawMessage(BOUND_CHANNEL), id, mentions });
+
+  it("(3) maps a mentioned user's global_name, else username, for fetchMessage and fetchRecent", async () => {
+    await withStubbedFetch(
+      (_n, url, method) => {
+        expect(method).toBe("GET");
+        return url.pathname.endsWith(`/messages/${MESSAGE_ID}`)
+          ? json(raw(MESSAGE_ID), 200)
+          : json([raw("444444444444444445")], 200);
+      },
+      async () => {
+        const client = realClient();
+        const one = await client.fetchMessage(BOUND_CHANNEL, MESSAGE_ID);
+        expect(one?.mentions.users).toEqual({
+          "777777777777777777": "Other Display",
+          "888888888888888888": "plain_user",
+        });
+        const recent = await client.fetchRecent(BOUND_CHANNEL, 5);
+        expect(recent[0]?.mentions.users).toEqual({
+          "777777777777777777": "Other Display",
+          "888888888888888888": "plain_user",
+        });
+      },
+    );
+  });
+
+  it("(b) maps the author's global_name, else username, for fetchMessage and fetchRecent", async () => {
+    const withGlobal = {
+      ...rawMessage(BOUND_CHANNEL),
+      id: MESSAGE_ID,
+      author: { id: "555", username: "alice", global_name: "Alice Global" },
+      mentions: [],
+    };
+    const withoutGlobal = {
+      ...rawMessage(BOUND_CHANNEL),
+      id: "444444444444444445",
+      author: { id: "556", username: "carol", global_name: null },
+      mentions: [],
+    };
+    await withStubbedFetch(
+      (_n, url) =>
+        url.pathname.endsWith(`/messages/${MESSAGE_ID}`)
+          ? json(withGlobal, 200)
+          : json([withGlobal, withoutGlobal], 200),
+      async () => {
+        const client = realClient();
+        const one = await client.fetchMessage(BOUND_CHANNEL, MESSAGE_ID);
+        expect(one?.authorId).toBe("555");
+        expect(one?.authorName).toBe("Alice Global");
+
+        const recent = await client.fetchRecent(BOUND_CHANNEL, 5);
+        expect(recent.map((m) => [m.authorId, m.authorName])).toEqual([
+          ["555", "Alice Global"],
+          ["556", "carol"],
+        ]);
+      },
+    );
+  });
+
+  it("(c) fills channels from mention_channels and skips an entry without a name", async () => {
+    const raw = {
+      ...rawMessage(BOUND_CHANNEL),
+      content: "<#100000000000000071> <#100000000000000072>",
+      mentions: [],
+      mention_channels: [
+        { id: "100000000000000071", name: "general" },
+        { id: "100000000000000072", name: null },
+      ],
+    };
+    await withStubbedFetch(
+      (_n, url) =>
+        url.pathname.endsWith(`/messages/${MESSAGE_ID}`) ? json(raw, 200) : json([raw], 200),
+      async () => {
+        const client = realClient();
+        const one = await client.fetchMessage(BOUND_CHANNEL, MESSAGE_ID);
+        expect(one?.mentions.channels).toEqual({ "100000000000000071": "general" });
+
+        const recent = await client.fetchRecent(BOUND_CHANNEL, 5);
+        expect(recent[0]?.mentions.channels).toEqual({ "100000000000000071": "general" });
+      },
+    );
+  });
+});
+
+describe("discord_fetch names the author and that author's mention the same (real client)", () => {
+  type ToolDef = Parameters<PiLike["registerTool"]>[0];
+
+  it("(d) renders one display name in the fetched line", async () => {
+    const raw = {
+      ...rawMessage(BOUND_CHANNEL),
+      author: { id: "555", username: "alice", global_name: "Alice Global" },
+      content: "hi <@555>",
+      mentions: [{ id: "555", username: "alice", global_name: "Alice Global" }],
+    };
+    await withStubbedFetch(
+      (_n, _url, method) => (method === "GET" ? json([raw], 200) : json({}, 200)),
+      async () => {
+        const tools = new Map<string, ToolDef>();
+        const pi: PiLike = {
+          registerTool: (tool) => tools.set(tool.name, tool),
+          on: () => {},
+        };
+        wireDiscordCapability({
+          pi,
+          client: realClient(),
+          config: {
+            tokenFile: "/secrets/bot.token",
+            channelIds: [BOUND_CHANNEL],
+            dispatchAll: false,
+          },
+          readOrigin: () => ({ kind: "discord", channelId: BOUND_CHANNEL }),
+          log: () => {},
+        });
+        const tool = tools.get("discord_fetch");
+        if (!tool) throw new Error("tool discord_fetch not registered");
+        const res = await tool.execute("call-fetch", { channelId: BOUND_CHANNEL, limit: 5 });
+        expect(res.content[0].text).toContain(`[${MESSAGE_ID}] Alice Global: hi @Alice Global`);
       },
     );
   });

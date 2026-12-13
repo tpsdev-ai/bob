@@ -358,7 +358,12 @@ export function wireDiscordCapability(opts: WireOptions): WiredCapability {
       requireAllowed(channelId);
       requireTurnChannel(channelId);
       const messages = await client.fetchRecent(channelId, limit);
-      const rendered = messages.map((m) => `[${m.id}] ${m.authorName}: ${m.content}`).join("\n");
+      const rendered = messages
+        .map(
+          (m) =>
+            `[${m.id}] ${m.authorName}: ${cleanContent(m.content, { ...m.mentions, botUserId: null })}`,
+        )
+        .join("\n");
       return ok(rendered.length > 0 ? rendered : "(no messages)");
     },
   });
@@ -380,7 +385,7 @@ export function wireDiscordCapability(opts: WireOptions): WiredCapability {
   client.on("message", (msg: DiscordMessage) => {
     if (!allowed.has(msg.channelId)) return;
     if (!config.dispatchAll && !msg.mentionsBot) return;
-    const cleaned = cleanContent(msg.content);
+    const cleaned = cleanContent(msg.content, msg.mentions);
     if (cleaned.length === 0) return;
     // The destination is captured HERE, at dispatch. The reply below is
     // addressed to THIS turn's channel/message, so a later inbound message on

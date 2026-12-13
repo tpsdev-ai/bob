@@ -27,7 +27,7 @@ import {
   type RESTOptions,
   Routes,
 } from "discord.js";
-import type { DiscordClient, DiscordMessage } from "../../shell/discord-types.js";
+import type { DiscordClient, DiscordMentions, DiscordMessage } from "../../shell/discord-types.js";
 
 // The REST request function this binding hands to discord.js, replacing
 // @discordjs/rest's own strategy.
@@ -159,10 +159,43 @@ export function shouldProcessMessage(authorId: string, ownBotId: string | undefi
 interface RawApiMessage {
   id: string;
   channel_id: string;
-  author: { id: string; username: string };
+  author: { id: string; username: string; global_name?: string | null };
   content: string;
-  mentions?: Array<{ id: string }>;
+  mentions?: Array<{ id: string; username: string; global_name?: string | null }>;
+  mention_channels?: Array<{ id: string; name?: string | null }>;
   guild_id?: string;
+}
+
+// Map a discord.js Message's resolved mentions to the shell's id -> text shape.
+function messageMentions(m: Message, botUserId: string | undefined): DiscordMentions {
+  const users: Record<string, string> = {};
+  for (const [id, user] of m.mentions.users) {
+    users[id] = m.mentions.members?.get(id)?.displayName ?? user.globalName ?? user.username;
+  }
+  const roles: Record<string, string> = {};
+  for (const [id, role] of m.mentions.roles) roles[id] = role.name;
+  const channels: Record<string, string> = {};
+  for (const [id, channel] of m.mentions.channels) {
+    const name = (channel as { name?: unknown }).name;
+    if (typeof name === "string") channels[id] = name;
+  }
+  for (const [id, channel] of m.mentions.crosspostedChannels) {
+    if (!(id in channels)) channels[id] = channel.name;
+  }
+  return { botUserId: botUserId ?? null, users, roles, channels };
+}
+
+// The REST payload resolves mentioned users to an id plus a username/global
+// name, and mentioned channels through `mention_channels`. Roles are not
+// resolved on this path.
+function restMentions(m: RawApiMessage, botUserId: string | undefined): DiscordMentions {
+  const users: Record<string, string> = {};
+  for (const u of m.mentions ?? []) users[u.id] = u.global_name ?? u.username;
+  const channels: Record<string, string> = {};
+  for (const channel of m.mention_channels ?? []) {
+    if (typeof channel.name === "string") channels[channel.id] = channel.name;
+  }
+  return { botUserId: botUserId ?? null, users, roles: {}, channels };
 }
 
 export class DiscordJsClient implements DiscordClient {
@@ -208,9 +241,10 @@ export class DiscordJsClient implements DiscordClient {
         id: m.id,
         channelId: m.channelId,
         authorId: m.author.id,
-        authorName: m.author.username,
+        authorName: m.member?.displayName ?? m.author.globalName ?? m.author.username,
         content: m.content,
         mentionsBot,
+        mentions: messageMentions(m, this.resolvedBotUserId),
         ...(m.guildId !== null ? { guildId: m.guildId } : {}),
       });
     });
@@ -269,11 +303,12 @@ export class DiscordJsClient implements DiscordClient {
       id: m.id,
       channelId: m.channel_id,
       authorId: m.author.id,
-      authorName: m.author.username,
+      authorName: m.author.global_name ?? m.author.username,
       content: m.content,
       mentionsBot: this.resolvedBotUserId
         ? (m.mentions ?? []).some((u) => u.id === this.resolvedBotUserId)
         : false,
+      mentions: restMentions(m, this.resolvedBotUserId),
       ...(m.guild_id !== undefined ? { guildId: m.guild_id } : {}),
     }));
   }
@@ -287,11 +322,12 @@ export class DiscordJsClient implements DiscordClient {
         id: m.id,
         channelId: m.channel_id,
         authorId: m.author.id,
-        authorName: m.author.username,
+        authorName: m.author.global_name ?? m.author.username,
         content: m.content,
         mentionsBot: this.resolvedBotUserId
           ? (m.mentions ?? []).some((u) => u.id === this.resolvedBotUserId)
           : false,
+        mentions: restMentions(m, this.resolvedBotUserId),
         ...(m.guild_id !== undefined ? { guildId: m.guild_id } : {}),
       };
     } catch (err) {
