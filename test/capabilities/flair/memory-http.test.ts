@@ -203,6 +203,33 @@ it("listOwn refuses a page carrying rows with a missing or nonmatching agentId, 
   );
 });
 
+for (const [label, rows] of [
+  [
+    "an ownerless row alone",
+    [{ id: "ownerless-1", content: "no owner", createdAt: "2026-12-01T00:00:00.000Z" }],
+  ],
+  [
+    "an own row and an ownerless lookahead row",
+    [
+      { id: "own-1", agentId: "agent-a", content: "mine", createdAt: "2026-12-02T00:00:00.000Z" },
+      { id: "ownerless-1", content: "no owner", createdAt: "2026-12-01T00:00:00.000Z" },
+    ],
+  ],
+] as const) {
+  it(`listOwn refuses a one-row page with ${label}`, async () => {
+    await withListServer(
+      () => JSON.stringify(rows),
+      async (client) => {
+        await expect(client.listOwn({ limit: 1 })).rejects.toThrow(
+          new Error(
+            "flair returned 1 row(s) with a missing or nonmatching agentId for an own listing",
+          ),
+        );
+      },
+    );
+  });
+}
+
 it("listOwn refuses a one-row page whose lookahead row has a nonmatching agentId", async () => {
   const rows = [
     { id: "own-1", agentId: "agent-a", content: "mine", createdAt: "2026-12-02T00:00:00.000Z" },
