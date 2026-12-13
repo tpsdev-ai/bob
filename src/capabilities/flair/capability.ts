@@ -7,7 +7,7 @@
 //   flair_search  — semantic recall over the agent's long-term memory
 //   flair_write   — store a durable memory (with a durability tier)
 //   flair_get     — fetch a specific memory by id
-//   flair_list    — this agent's memories in descending stored createdAt order
+//   flair_list    — request this agent's memories with paging
 // There is NO inbound listener (unlike cap-discord): memory is pull/push only,
 // driven by the agent, so the capability does not "serve" a gateway.
 
@@ -22,8 +22,8 @@ export interface PiLike {
     label: string;
     description: string;
     parameters: TSchema;
-    // pi runs this on the raw call arguments before schema validation, so a
-    // fractional or overflowing limit/offset is refused before it is coerced.
+    // pi runs this before schema validation, so fractional paging is refused
+    // before it is coerced.
     prepareArguments?: (args: unknown) => Record<string, unknown>;
     execute: (
       toolCallId: string,
@@ -78,7 +78,7 @@ function truncateContent(content: string): string {
   return `${points.slice(0, LIST_CONTENT_CHARS).join("")}…`;
 }
 
-// One memory on one line: id, createdAt, durability, subject when present, then
+// One memory on one line: id, createdAt, durability, nonempty subject, then
 // the content shortened as above.
 function renderListRow(m: FlairMemory): string {
   const text = truncateContent(oneLine(m.content ?? ""));
@@ -99,9 +99,7 @@ interface ListArguments {
   offset: number;
 }
 
-// One validator for prepareArguments and execute. The default applies only
-// when a value is absent: null, a numeric string and a fractional number are
-// all refused. `since` comes back canonicalized to a UTC millisecond string.
+// Validate paging before pi can coerce it; execute also validates direct calls.
 function assertListArguments(args: {
   since?: unknown;
   limit?: unknown;
@@ -230,12 +228,12 @@ export function wireFlairCapability(opts: WireOptions): void {
     name: "flair_list",
     label: "Flair Memory List",
     description:
-      "List your own memories in descending stored createdAt string order, then descending id; optionally only those whose stored createdAt string is at or after a canonicalized ISO-8601 bound. Chronological order and an inclusive instant hold only for consistently formatted UTC millisecond timestamps. Use flair_search for topic recall.",
+      "Request your own memories with descending createdAt and id sort clauses. Use flair_search for topic recall.",
     parameters: Type.Object({
       since: Type.Optional(
         Type.String({
           description:
-            "Only memories whose stored createdAt string is at or after this canonicalized ISO-8601 bound (e.g. 2026-12-01T00:00:00Z). An inclusive instant holds only for consistently formatted UTC millisecond timestamps.",
+            "Lower bound on stored createdAt strings, converted to ISO-8601 (e.g. 2026-12-01T00:00:00Z).",
         }),
       ),
       limit: Type.Optional(

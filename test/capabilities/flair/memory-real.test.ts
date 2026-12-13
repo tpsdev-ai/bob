@@ -259,7 +259,7 @@ it.skipIf(!configured)(
     if (!url || !ownerId || !ownerKey || !readerId || !readerKey)
       throw new Error("missing Flair test configuration");
     const base = Date.now();
-    // Well clear of rows written earlier in this file and of earlier runs.
+    // Put the cutoff after the earlier writes in this file.
     const cutoff = base + 24 * 60 * 60 * 1000;
     const bounds = { timeoutMs: 2_000, maxResponseBytes: 64 * 1024 };
     const ids = {

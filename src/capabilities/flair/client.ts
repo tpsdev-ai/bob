@@ -557,10 +557,8 @@ export class FlairHttpClient implements FlairClient {
     return r;
   }
 
-  // bob#318 — this agent's own Memory rows whose `subject` equals `subject`,
-  // in descending client-supplied `createdAt` string order, then descending id;
-  // ties need not follow write order. Skips `opts.offset` rows and returns at
-  // most `opts.limit`. Harper REST query:
+  // bob#318 — request this agent's Memory rows matching `subject`, with
+  // sort(-createdAt,-id) and the requested page window. Harper REST query:
   // `attr=value` is a strict-equality condition; `limit(start,end)` returns
   // rows [start, end). The signature covers the path and the query string.
   async listOwnBySubject(subject: string, opts: FlairListOptions): Promise<FlairMemory[]> {
@@ -577,12 +575,8 @@ export class FlairHttpClient implements FlairClient {
     return listRows(r, opts.limit);
   }
 
-  // bob#534 — this agent's own Memory rows in descending stored `createdAt`
-  // string order, then descending id; `opts.since` is a canonicalized string
-  // lower bound on stored `createdAt`. Chronological order and an inclusive
-  // instant hold only when every stored `createdAt` has the same UTC millisecond
-  // form. Same page window and validation as listOwnBySubject, with no subject
-  // condition.
+  // bob#534 — request this agent's Memory rows with sort(-createdAt,-id).
+  // `opts.since` sets a string lower bound on stored `createdAt`.
   async listOwn(opts: FlairOwnListOptions): Promise<FlairMemory[]> {
     const offset = opts.offset === undefined ? 0 : opts.offset;
     if (!Number.isSafeInteger(opts.limit) || opts.limit < 1)

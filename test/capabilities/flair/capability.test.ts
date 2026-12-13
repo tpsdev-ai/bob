@@ -201,9 +201,6 @@ describe("wireFlairCapability", () => {
     expect(await pi.call("flair_get", { id: "missing" })).toBe("(not found)");
   });
 
-  // bob#534 — a fake Flair server that filters by owner and `since`, applies
-  // the requested descending sort clause, supports tied createdAt values, and
-  // serves the page window the client asks for.
   function wiredWithServer(rows: FlairMemory[]) {
     const pi = new FakePi();
     const requests: Array<{ method: string; url: string }> = [];
@@ -308,7 +305,7 @@ describe("wireFlairCapability", () => {
     expect(all).not.toContain("other-1");
   });
 
-  it("flair_list keeps control characters out of every displayed field", async () => {
+  it("flair_list renders control characters and content boundaries", async () => {
     const rows: FlairMemory[] = [
       {
         id: "id-1",
@@ -368,8 +365,6 @@ describe("wireFlairCapability", () => {
     ]);
   });
 
-  // bob#534 — exact output for each non-printing character class the renderer
-  // replaces; the Unicode separators appear in every fixture.
   for (const [label, row, line] of [
     [
       "a line break in createdAt",
@@ -408,7 +403,7 @@ describe("wireFlairCapability", () => {
     });
   }
 
-  it("flair_list orders tied createdAt values by id, descending", async () => {
+  it("flair_list renders the tied createdAt fixture", async () => {
     const rows: FlairMemory[] = [
       {
         id: "pulse-4z",
@@ -490,7 +485,7 @@ describe("wireFlairCapability", () => {
     );
   });
 
-  it("flair_list reports more: false for a short page the server returns", async () => {
+  it("flair_list reports more: false with a foreign row in the fixture", async () => {
     const { pi } = wiredWithServer([
       listRow("pulse-2", "2026-12-02T00:00:00.000Z", "two"),
       listRow("pulse-1", "2026-12-01T00:00:00.000Z", "one"),
@@ -505,9 +500,7 @@ describe("wireFlairCapability", () => {
     );
   });
 
-  // bob#534 — ordering is over stored createdAt strings: two equal instants in
-  // different representations order as their strings do.
-  it("flair_list orders mixed createdAt representations as strings", async () => {
+  it("flair_list renders the mixed createdAt fixture", async () => {
     const { pi } = wiredWithServer([
       listRow("m-z", "2026-12-01T00:00:00Z", "late"),
       listRow("m-ms", "2026-12-01T00:00:00.000Z", "millis"),
@@ -521,8 +514,6 @@ describe("wireFlairCapability", () => {
     );
   });
 
-  // bob#534 — the same calls through pi's real wrapper: prepareArguments, schema
-  // validation, execute, then the exact request and rendered text.
   const pageRows = [
     listRow("pulse-3", "2026-12-03T00:00:00.000Z", "third"),
     listRow("pulse-2", "2026-12-02T00:00:00.000Z", "second"),
@@ -533,8 +524,6 @@ describe("wireFlairCapability", () => {
     "pulse-2 2026-12-02T00:00:00.000Z standard second",
     "pulse-1 2026-12-01T00:00:00.000Z standard first",
   ];
-  // bob#534 — every call also attempts an agentId; the configured owner stays
-  // in the request.
   for (const [label, args, query, lines] of [
     ["defaults", { agentId: "agent-b" }, "limit(21)", [...allLines, "more: false"]],
     ["limit 1", { agentId: "agent-b", limit: 1 }, "limit(2)", [allLines[0], "more: true"]],
@@ -629,7 +618,6 @@ describe("wireFlairCapability", () => {
     expect(client.listCalls).toHaveLength(1);
   });
 
-  // bob#534 — bad arguments are refused before any request.
   it("flair_list rejects an unparseable since and out-of-range paging", async () => {
     const { pi, client } = wired();
     await expect(pi.call("flair_list", { since: "not-a-date" })).rejects.toThrow(

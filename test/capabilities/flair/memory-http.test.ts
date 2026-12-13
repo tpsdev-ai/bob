@@ -48,8 +48,6 @@ for (const method of ["GET", "PUT"] as const) {
   }
 }
 
-// bob#534 — run one listOwn test against a local HTTP server, recording each
-// request's method and URL and answering with the given body.
 async function withListServer(
   body: () => string,
   run: (
@@ -85,9 +83,6 @@ async function withListServer(
   }
 }
 
-// bob#534 — listOwn GETs this agent's rows in descending stored createdAt
-// string order, then descending id, with the page window and a since
-// canonicalized to Flair's UTC millisecond form.
 it("listOwn sends GET with the encoded since, descending createdAt string sort and page window", async () => {
   await withListServer(
     () => "[]",
@@ -110,7 +105,7 @@ it("listOwn sends GET with the encoded since, descending createdAt string sort a
   );
 });
 
-it("listOwn canonicalizes since to one UTC millisecond instant", async () => {
+it("listOwn sends the same since bound for the supplied timestamp forms", async () => {
   await withListServer(
     () => "[]",
     async (client, requests, base) => {
