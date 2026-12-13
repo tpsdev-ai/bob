@@ -426,6 +426,15 @@ function unbornHead(repository: RepositoryIdentity, timeoutMs?: number): boolean
   return !result.error && result.status === 2;
 }
 
+/**
+ * The launch-history window is the distinct tree IDs from the first 10,000 commits
+ * `git rev-list --all` returns, in Git's traversal order. A commit list longer
+ * than the limit is returned as historyBounded; a timeout or failure is returned
+ * as historyCheckSkipped.
+ * Work-root captures retain the bounded window and record a child whose enumeration
+ * failed as unknown; the repository-evidence (cwd) path treats an over-limit history
+ * as skipped.
+ */
 function launchTrees(
   repository: RepositoryIdentity,
   options: RepositoryCaptureOptions,
@@ -978,12 +987,15 @@ export function captureWorkRootSnapshot(
  * slots a class does not need are passed to the other class. Qualifying trees may
  * be unrelated to the task. Reflog labels and local times can be forged.
  * The launch-history window holds the distinct tree IDs from the first 10,000
- * commits returned by `git rev-list --all`. Eligible work-root repositories retain
- * a bounded launch-history window. A tracked-content change can verify when the
- * repository identity and ancestry checks pass and the resulting full tree is
- * absent from that window. This can include recreating a tree found only beyond
- * the window. Failed edit gates report cap exclusions in a best-effort outcome
- * record when the run log is available.
+ * commits returned by `git rev-list --all`. Work-root repositories retain that
+ * bounded window; a child whose launch-history enumeration times out or fails is
+ * recorded as unknown, and the repository-evidence (cwd) path treats an over-limit
+ * history as skipped. A tracked-content change can verify when the repository
+ * identity and ancestry checks pass and the resulting full tree is absent from
+ * that window. This can include recreating a tree found only beyond the window.
+ * A file that is untracked when the snapshot is taken and staged afterwards counts
+ * as a content change. Failed edit gates report cap exclusions in a best-effort
+ * outcome record when the run log is available.
  */
 export function isWorkRootEditVerified(
   snapshot: WorkRootLaunchSnapshot,

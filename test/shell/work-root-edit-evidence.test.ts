@@ -1944,6 +1944,13 @@ describe("work-root tracked content identities", () => {
     }
   }, 60_000);
 
+  it("verifies a file untracked at capture and staged afterwards", () => {
+    writeFileSync(join(repo, "late"), "late\n");
+    const snapshot = snapshotRoot(root);
+    git(repo, "add", "late");
+    expect(checkWorkRootEditEvidence(snapshot)).toEqual({ verified: true, notExamined: 0 });
+  });
+
   it("verifies a staged addition on disk", () => {
     const snapshot = snapshotRoot(root);
     writeFileSync(join(repo, "added"), "added\n");
