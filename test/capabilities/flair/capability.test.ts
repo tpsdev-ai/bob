@@ -461,7 +461,12 @@ describe("wireFlairCapability", () => {
   it("flair_list leaves out a row with no owner", async () => {
     const { pi } = wiredWithServer([
       listRow("pulse-8", "2026-12-04T00:00:00.000Z", "owned"),
-      { id: "nobody-1", createdAt: "2026-12-05T00:00:00.000Z", content: "unowned", durability: "standard" },
+      {
+        id: "nobody-1",
+        createdAt: "2026-12-05T00:00:00.000Z",
+        content: "unowned",
+        durability: "standard",
+      },
     ]);
     expect(await pi.call("flair_list", { limit: 3 })).toBe(
       "pulse-8 2026-12-04T00:00:00.000Z standard owned\nmore: false",
