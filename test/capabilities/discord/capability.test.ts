@@ -315,6 +315,28 @@ describe("wireDiscordCapability — tools", () => {
     expect(res.content[0].text).toBe("[1] alice: see `<@222>` and @Other");
   });
 
+  it("discord_fetch keeps a mention literal in a span opened at a longer closing run's remainder", async () => {
+    const { pi, client } = setup();
+    client.fetchReturns = [
+      {
+        id: "1",
+        channelId: "channel-A",
+        authorId: "a",
+        authorName: "alice",
+        content: "```x````<@222>` <@333> `b",
+        mentionsBot: false,
+        mentions: {
+          botUserId: null,
+          users: { "222": "Other", "333": "Third" },
+          roles: {},
+          channels: {},
+        },
+      },
+    ];
+    const res = await pi.call("discord_fetch", { channelId: "channel-A", limit: 5 });
+    expect(res.content[0].text).toBe("[1] alice: ```x````<@222>` @Third `b");
+  });
+
   it("discord_fetch refuses an un-allowed channel", async () => {
     const { pi } = setup();
     await expect(pi.call("discord_fetch", { channelId: "nope" })).rejects.toThrow(/allow-list/);
@@ -411,6 +433,17 @@ describe("wireDiscordCapability — mention rendering at admission", () => {
       mentions,
     });
     expect(pi.userMessages).toEqual(["`<@111>`"]);
+  });
+
+  it("keeps a bot mention literal in a span opened at a longer closing run's remainder", () => {
+    const { pi, client } = setup();
+    client.fire({
+      channelId: "channel-A",
+      content: "```x````<@111>` <@111> `b",
+      mentionsBot: true,
+      mentions,
+    });
+    expect(pi.userMessages).toEqual(["```x````<@111>` `b"]);
   });
 
   it("removes a bot mention between escaped backticks (not code)", () => {

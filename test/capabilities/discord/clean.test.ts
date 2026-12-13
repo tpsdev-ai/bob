@@ -76,6 +76,11 @@ describe("cleanContent", () => {
     expect(cleanContent(content, m)).toBe(content);
   });
 
+  it("opens an inline span at the remainder of a longer closing run", () => {
+    const m: DiscordMentions = { ...noMentions, users: { "222": "Other", "333": "Third" } };
+    expect(cleanContent("```x````<@222>` <@333> `b", m)).toBe("```x````<@222>` @Third `b");
+  });
+
   it("renders a mention between escaped backticks", () => {
     const m: DiscordMentions = { ...noMentions, users: { "222": "Other" } };
     expect(cleanContent("\\`<@222>\\`", m)).toBe("\\`@Other\\`");

@@ -58,41 +58,51 @@ function codeRanges(content: string): Array<[number, number]> {
   const inlineClose: number[] = new Array(starts.length).fill(-1);
   const inlineCloseAfterFirst: number[] = new Array(starts.length).fill(-1);
   const fenceClose: number[] = new Array(starts.length).fill(-1);
+  const remainderClose: number[] = new Array(starts.length).fill(-1);
   const lastByLength = new Map<number, number>();
   let nextFence = -1;
   for (let i = starts.length - 1; i >= 0; i--) {
     inlineClose[i] = lastByLength.get(lengths[i]) ?? -1;
     inlineCloseAfterFirst[i] = lastByLength.get(lengths[i] - 1) ?? -1;
+    remainderClose[i] = lastByLength.get(lengths[i] - 3) ?? -1;
     fenceClose[i] = nextFence;
     lastByLength.set(lengths[i], i);
     if (lengths[i] >= 3) nextFence = i;
   }
   const ranges: Array<[number, number]> = [];
-  for (let i = 0; i < starts.length; ) {
-    const escaped = escapedFirst[i];
-    const start = escaped ? starts[i] + 1 : starts[i];
-    const length = escaped ? lengths[i] - 1 : lengths[i];
-    if (length === 0) {
+  let i = 0;
+  let consumed = 0;
+  while (i < starts.length) {
+    const escaped = consumed === 0 && escapedFirst[i];
+    const start = starts[i] + consumed + (escaped ? 1 : 0);
+    const length = lengths[i] - consumed - (escaped ? 1 : 0);
+    if (length <= 0) {
       i++;
+      consumed = 0;
       continue;
     }
     if (length >= 3) {
       const close = fenceClose[i];
       if (close === -1) {
         i++;
+        consumed = 0;
         continue;
       }
       ranges.push([start, starts[close] + 3]);
-      i = close + 1;
-    } else {
-      const close = escaped ? inlineCloseAfterFirst[i] : inlineClose[i];
-      if (close === -1) {
-        i++;
-        continue;
-      }
-      ranges.push([start, starts[close] + lengths[close]]);
-      i = close + 1;
+      i = close;
+      consumed = 3;
+      continue;
     }
+    const close =
+      consumed > 0 ? remainderClose[i] : escaped ? inlineCloseAfterFirst[i] : inlineClose[i];
+    if (close === -1) {
+      i++;
+      consumed = 0;
+      continue;
+    }
+    ranges.push([start, starts[close] + lengths[close]]);
+    i = close + 1;
+    consumed = 0;
   }
   return ranges;
 }
