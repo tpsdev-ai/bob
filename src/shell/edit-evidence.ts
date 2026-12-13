@@ -104,6 +104,7 @@ export type RepositoryState =
       launchTrees: Set<string>;
       objectFormat: "sha1" | "sha256";
       historyCheckSkipped?: "limit" | "timeout" | "unavailable";
+      historyBounded?: true;
     } & RepositoryIdentity)
   | { kind: "not a git work tree" | "unavailable" };
 
@@ -425,12 +426,20 @@ function unbornHead(repository: RepositoryIdentity, timeoutMs?: number): boolean
   return !result.error && result.status === 2;
 }
 
+/**
+ * A commit list longer than the limit is returned as historyBounded; a timeout or
+ * failure is returned as historyCheckSkipped. Known work-root repositories retain the
+ * distinct tree IDs from the first 10,000 commits `git rev-list --all` returns (the
+ * default limit). An over-limit cwd history disables cwd repository evidence.
+ * A work-root child whose enumeration failed is recorded as unknown.
+ */
 function launchTrees(
   repository: RepositoryIdentity,
   options: RepositoryCaptureOptions,
 ): {
   trees: Set<string>;
   historyCheckSkipped?: "limit" | "timeout" | "unavailable";
+  historyBounded?: true;
 } {
   const limit = options.launchCommitLimit ?? LAUNCH_COMMIT_LIMIT;
   const timeoutMs = options.historyTimeoutMs ?? options.gitTimeoutMs;
@@ -488,9 +497,9 @@ function launchTrees(
     return { trees: new Set() };
   }
   const trees = output.endsWith("\n") ? output.slice(0, -1).split("\n") : [];
-  if (trees.length > limit) return { trees: new Set(), historyCheckSkipped: "limit" };
   if (!output.endsWith("\n") || trees.some((tree) => !/^([0-9a-f]{40}|[0-9a-f]{64})$/.test(tree)))
     return { trees: new Set(), historyCheckSkipped: "unavailable" };
+  if (trees.length > limit) return { trees: new Set(trees.slice(0, limit)), historyBounded: true };
   return { trees: new Set(trees) };
 }
 
@@ -593,8 +602,17 @@ function captureRepository(
       throw new Error("unsupported object format");
     const history =
       launch?.kind === "git"
-        ? { trees: launch.launchTrees, historyCheckSkipped: launch.historyCheckSkipped }
+        ? {
+            trees: launch.launchTrees,
+            historyCheckSkipped: launch.historyCheckSkipped,
+            historyBounded: launch.historyBounded,
+          }
         : launchTrees(repository, options);
+    // The repository-evidence path keeps treating an over-limit history as skipped.
+    const historyBounded = workRoot && history.historyBounded === true;
+    const historyTrees = workRoot || !history.historyBounded ? history.trees : new Set<string>();
+    const historyCheckSkipped =
+      !workRoot && history.historyBounded ? "limit" : history.historyCheckSkipped;
     const cache = (launch && contentCaches.get(launch)) ?? new Map();
     const tracked = trackedContent(
       repository,
@@ -613,9 +631,10 @@ function captureRepository(
       ...repository,
       tracked,
       tree,
-      launchTrees: history.trees,
+      launchTrees: historyTrees,
       objectFormat,
-      ...(history.historyCheckSkipped ? { historyCheckSkipped: history.historyCheckSkipped } : {}),
+      ...(historyBounded ? { historyBounded: true } : {}),
+      ...(historyCheckSkipped ? { historyCheckSkipped } : {}),
     };
     contentCaches.set(state, cache);
     return state;
@@ -659,6 +678,7 @@ export type WorkTreeLaunchState =
       launchTrees: Set<string>;
       gitDir: string;
       gitDirId: string;
+      historyBounded?: true;
     }
   | { kind: "not a repo"; emptyAtLaunch: boolean }
   | { kind: "unborn" }
@@ -674,6 +694,7 @@ export interface WorkRootLaunchSnapshot {
 export interface WorkRootCaptureOptions {
   gitTimeoutMs?: number;
   maxChildDirectories?: number;
+  launchCommitLimit?: number;
 }
 
 export function workTreeCandidates(root: string): string[] {
@@ -727,12 +748,22 @@ function captureWorkTree(
   path: string,
   timeoutMs: number,
   launch?: WorkTreeLaunchState,
+  launchCommitLimit?: number,
 ): WorkTreeLaunchState {
   try {
     const before = launch && workTreeStates.get(launch);
     if (launch?.kind === "known" && !before) return { kind: "unknown" };
     const observations: WorkTreeObservation = { entries: new Map() };
-    const state = captureRepository(path, before, { gitTimeoutMs: timeoutMs }, true, observations);
+    const state = captureRepository(
+      path,
+      before,
+      {
+        gitTimeoutMs: timeoutMs,
+        ...(launchCommitLimit === undefined ? {} : { launchCommitLimit }),
+      },
+      true,
+      observations,
+    );
     if (state.kind === "not a git work tree")
       return { kind: "not a repo", emptyAtLaunch: readdirSync(path).length === 0 };
     if (state.kind !== "git" || state.historyCheckSkipped || state.workTree !== realpathSync(path))
@@ -759,6 +790,7 @@ function captureWorkTree(
       tree: state.tree,
       contentIdentity: contentIdentity(snapshotContent, state.objectFormat),
       launchTrees: state.launchTrees,
+      ...(state.historyBounded ? { historyBounded: true } : {}),
     };
     workTreeStates.set(captured, state);
     return captured;
@@ -932,7 +964,7 @@ export function captureWorkRootSnapshot(
       name,
       index >= maxChildren
         ? { kind: "unknown", excludedByCap: true }
-        : captureWorkTree(join(root, name), timeoutMs),
+        : captureWorkTree(join(root, name), timeoutMs, undefined, options.launchCommitLimit),
     );
   }
   return { root, launchedAtSeconds, trees, directoryNames };
@@ -941,10 +973,10 @@ export function captureWorkRootSnapshot(
 /**
  * Existing trees need changed working content across snapshot and current index
  * paths, using gitlink IDs for submodules and excluding file modes,
- * a full tree absent from launch history, the same repository and a launch HEAD
- * ancestor. New or initially empty non-repository children need a reflog commit
- * entry at or after the launch second with a changed commit tree or a nonempty
- * root tree (a heuristic).
+ * a full tree absent from the retained launch-history window, the same repository
+ * and a launch HEAD ancestor. New or initially empty non-repository children need
+ * a reflog commit entry at or after the launch second with a changed commit tree
+ * or a nonempty root tree (a heuristic).
  * A child that existed at launch, under any later name, retains its launch state.
  * Unborn, non-empty non-repository and unknown states never count. New and launch
  * children are checked in name order within their own class, new children first.
@@ -952,8 +984,16 @@ export function captureWorkRootSnapshot(
  * the other half;
  * slots a class does not need are passed to the other class. Qualifying trees may
  * be unrelated to the task. Reflog labels and local times can be forged.
- * Failed edit gates report cap exclusions in a best-effort outcome record when
- * the run log is available.
+ * Known work-root repositories retain the distinct tree IDs from the first 10,000
+ * commits `git rev-list --all` returns (the default limit). An over-limit cwd
+ * history disables cwd repository evidence.
+ * A child whose launch-history enumeration times out or fails is recorded as unknown.
+ * A tracked-content change can verify when the repository identity and ancestry checks
+ * pass and the resulting full tree is absent from that window. This
+ * can include recreating a tree found only beyond the window. An initially untracked
+ * file that is present in the ending index and on disk can count as changed even when
+ * its bytes have not changed. Failed edit gates report cap exclusions in a best-effort
+ * outcome record when the run log is available.
  */
 export function isWorkRootEditVerified(
   snapshot: WorkRootLaunchSnapshot,
@@ -1016,7 +1056,12 @@ export function checkWorkRootEditEvidence(
   for (const { name, launch } of candidates) {
     if (launch?.kind === "unknown" || launch?.kind === "unborn") continue;
     const path = join(snapshot.root, name);
-    const end = captureWorkTree(path, timeoutMs, launch?.kind === "known" ? launch : undefined);
+    const end = captureWorkTree(
+      path,
+      timeoutMs,
+      launch?.kind === "known" ? launch : undefined,
+      options.launchCommitLimit,
+    );
     if (end.kind !== "known") continue;
     if (launch?.kind === "known") {
       if (end.gitDirId !== launch.gitDirId) continue;

@@ -40,7 +40,13 @@ export interface DiscordMessage {
 
 export interface DiscordClient {
   on(event: "message", handler: (msg: DiscordMessage) => void): void;
-  reply(channelId: string, text: string, opts?: { replyTo?: string }): Promise<void>;
+  // Posts a message and resolves with the id Discord assigned it. `messageId`
+  // is undefined when the transport returned no id; the post still happened.
+  reply(
+    channelId: string,
+    text: string,
+    opts?: { replyTo?: string },
+  ): Promise<{ messageId?: string }>;
   // Add an emoji reaction to a message. `emoji` is a unicode emoji
   // (e.g. "✅") or a custom-emoji identifier ("name:id"). Used by the
   // discord capability's `discord_react` tool.

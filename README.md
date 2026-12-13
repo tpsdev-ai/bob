@@ -380,11 +380,17 @@ change one, the named test is what tells you.
 - **builder-local checks edit evidence or a BLOCKED report.** `bob run` and prompted
   `bob launch` apply the edit-or-BLOCKED gate after the completion judge accepts.
   The exploration budget uses the same edit predicate. Files above 1 MiB are streamed.
-  The history-equal check excludes trees reachable from refs at launch. If enumeration
-  exceeds 10,000 commits, times out or fails, only file-edit tools can give edit credit.
+  Known work-root repositories retain the distinct tree IDs from the first 10,000 commits
+  `git rev-list --all` returns (the default limit). An over-limit cwd history disables
+  cwd repository evidence. Under that window, a tracked-content change verifies when
+  the repository identity and ancestry checks pass and the resulting full tree is
+  absent from the window. If work-root launch-history enumeration times out or fails,
+  the child is recorded as unknown.
   A completed run records the skipped check in its final record if logging succeeds;
   doctor shows it when that record is the latest readable run. Unreachable trees are not checked;
   adversarial containment requires [bob#189](https://github.com/tpsdev-ai/bob/issues/189).
+  An initially untracked file that is present in the ending index and on disk can count
+  as changed even when its bytes have not changed.
   *(`test/shell/edit-or-blocked.test.ts`, `repository-edit-evidence.test.ts`)*
 
 ### Stated exceptions
