@@ -17,7 +17,10 @@ import {
   SessionManager,
 } from "@earendil-works/pi-coding-agent";
 import * as editEvidence from "../../src/shell/edit-evidence.js";
-import { EXPLORATION_INSTRUCTION } from "../../src/shell/exploration-budget.js";
+import {
+  EXPLORATION_INSTRUCTION,
+  ExplorationBudgetDetector,
+} from "../../src/shell/exploration-budget.js";
 import { type RunSession, runAgent } from "../../src/shell/run.js";
 import { createBobRuntimeFactory } from "../../src/shell/session.js";
 
@@ -578,6 +581,7 @@ describe("exploration budget through the session factory and command tool", () =
       },
     };
     const checkSpy = spyOn(editEvidence, "checkWorkRootEditEvidence");
+    const detectorSpy = spyOn(ExplorationBudgetDetector.prototype, "observeEnd");
     const result = await runAgent({
       name: "builder",
       agentsRoot: root,
@@ -593,7 +597,80 @@ describe("exploration budget through the session factory and command tool", () =
     expect(
       checkSpy.mock.results.map((entry) => (entry.value as { verified: boolean }).verified),
     ).toEqual([true, false, false, false]);
+    expect(detectorSpy.mock.calls.map((call) => call[4])).toEqual([true, false, false, false]);
     expect(result.explorationBudgetExhausted).toEqual({ limit: 1, nonProgressCalls: 2 });
+    expect(result.exitCode).toBe(1);
+  }, 20_000);
+
+  it("credits the snapshot of the call that started before the edit, not the call that ends first", async () => {
+    const workRoot = join(root, "work-root");
+    mkdirSync(workRoot);
+    const clone = join(workRoot, "alpha");
+    cloneRepo(clone);
+    declareWorkRoot(workRoot);
+    type TestEvent = Record<string, unknown> & { type: string };
+    const listeners: Array<(event: unknown) => void> = [];
+    const starts: string[] = [];
+    const ends: string[] = [];
+    const emit = (event: TestEvent): void => {
+      const id = typeof event.toolCallId === "string" ? event.toolCallId : undefined;
+      if (event.type === "tool_execution_start" && id !== undefined) starts.push(id);
+      if (event.type === "tool_execution_end" && id !== undefined) ends.push(id);
+      for (const listener of listeners) listener(event);
+    };
+    const runCall = (id: string, phase: "start" | "end"): TestEvent => ({
+      type: `tool_execution_${phase}`,
+      toolCallId: id,
+      toolName: "run",
+      args: { command: `true ${id}` },
+      ...(phase === "end"
+        ? { result: { content: [], details: { outcome: "exited", exit_code: 0 } }, isError: false }
+        : {}),
+    });
+    const session: RunSession = {
+      subscribe(listener) {
+        listeners.push(listener);
+        return () => {
+          const i = listeners.indexOf(listener);
+          if (i >= 0) listeners.splice(i, 1);
+        };
+      },
+      async prompt() {
+        emit(runCall("call-a", "start"));
+        writeFileSync(join(clone, "tracked"), "edited\n");
+        emit(runCall("call-b", "start"));
+        emit(runCall("call-b", "end"));
+        emit(runCall("call-a", "end"));
+        for (const id of ["call-c", "call-d", "call-e", "call-f"]) {
+          emit(runCall(id, "start"));
+          emit(runCall(id, "end"));
+        }
+      },
+      async steer() {
+        // The instruction is delivered; this fake needs no queue.
+      },
+      async abort() {
+        // The script is synchronous, so there is no in-flight turn to stop.
+      },
+      dispose() {
+        // no-op
+      },
+    };
+    const detectorSpy = spyOn(ExplorationBudgetDetector.prototype, "observeEnd");
+    const result = await runAgent({
+      name: "builder",
+      agentsRoot: root,
+      prompt: "Edit tracked.",
+      explorationBudget: 2,
+      wallClockMs: 30_000,
+      noProgressMs: 30_000,
+      turnTimeoutMs: 10_000,
+      sessionFactory: async () => session,
+    });
+    expect(starts).toEqual(["call-a", "call-b", "call-c", "call-d", "call-e", "call-f"]);
+    expect(ends).toEqual(["call-b", "call-a", "call-c", "call-d", "call-e", "call-f"]);
+    expect(detectorSpy.mock.calls.slice(0, 2).map((call) => call[4])).toEqual([false, true]);
+    expect(result.explorationBudgetExhausted).toEqual({ limit: 2, nonProgressCalls: 4 });
     expect(result.exitCode).toBe(1);
   }, 20_000);
 
