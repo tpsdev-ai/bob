@@ -187,7 +187,7 @@ describe("wireFlairCapability", () => {
     expect(out).toBe("(no memories found)");
   });
 
-  it("flair_search keeps every hit and its header when ten large hits exceed the result budget", async () => {
+  it("flair_search renders the reported cut hit with its full header, shown content and marker", async () => {
     const { pi, client } = wired();
     client.hits = [
       ...Array.from({ length: 9 }, (_, i) => hit(`hit-${i + 1}`, "a".repeat(1600))),
@@ -196,7 +196,56 @@ describe("wireFlairCapability", () => {
     const out = await pi.call("flair_search", { query: "big", limit: 10 });
     for (let i = 1; i <= 10; i++) expect(out).toContain(`hit-${i}:`);
     expect(Array.from(out).length).toBeLessThanOrEqual(6000);
-    expect(out).toContain("of 11425 characters");
+
+    const line = out.split("\n").find((l) => l.includes("hit-10: ")) as string;
+    const prefix = "[0.900] 2026-12-01 hit-10: ";
+    const markerStart = line.lastIndexOf("… [cut: showing ");
+    expect(line.startsWith(prefix)).toBe(true);
+    expect(markerStart).toBeGreaterThan(prefix.length);
+    const shownContent = line.slice(prefix.length, markerStart);
+    const marker = line.slice(markerStart);
+    const shown = Number(marker.slice("… [cut: showing ".length).split(" ")[0]);
+    expect(shownContent).toBe("b".repeat(shownContent.length));
+    expect(shownContent.length).toBe(shown);
+    expect(shown).toBeGreaterThan(0);
+    expect(shown).toBeLessThan(11425);
+    expect(marker).toBe(
+      `… [cut: showing ${shown} of 11425 characters; flair_get hit-10 reads the whole record]`,
+    );
+  });
+
+  it("flair_search names each cut hit's own id and shown count in its marker", async () => {
+    const { pi, client } = wired();
+    client.hits = [hit("hit-a", "A".repeat(5000)), hit("hit-b", "B".repeat(5000))];
+    const out = await pi.call("flair_search", { query: "two" });
+    for (const [id, letter] of [
+      ["hit-a", "A"],
+      ["hit-b", "B"],
+    ] as const) {
+      const line = out.split("\n").find((l) => l.includes(`${id}: `)) as string;
+      const prefix = `[0.900] 2026-12-01 ${id}: `;
+      const markerStart = line.lastIndexOf("… [cut: showing ");
+      expect(line.startsWith(prefix)).toBe(true);
+      const shownContent = line.slice(prefix.length, markerStart);
+      const marker = line.slice(markerStart);
+      const shown = Number(marker.slice("… [cut: showing ".length).split(" ")[0]);
+      expect(shownContent).toBe(letter.repeat(shownContent.length));
+      expect(shownContent.length).toBe(shown);
+      expect(marker).toContain(`of 5000 characters; flair_get ${id} reads the whole record]`);
+      expect(shown).toBeGreaterThan(0);
+    }
+  });
+
+  it("flair_search returns the fixed error when headers, newlines and markers alone exceed the budget", async () => {
+    const { pi, client } = wired();
+    client.hits = Array.from({ length: 25 }, (_, i) =>
+      hit(String(i).padStart(100, "i"), "c".repeat(1000)),
+    );
+    const out = await pi.call("flair_search", { query: "many" });
+    expect(out).toBe(
+      "flair_search: 25 results do not fit in the 6000-character result; ask for fewer (limit).",
+    );
+    expect(Array.from(out).length).toBeLessThanOrEqual(6000);
   });
 
   it("flair_search returns fitting hits exactly as rendered, with no marker", async () => {
@@ -207,7 +256,7 @@ describe("wireFlairCapability", () => {
     expect(out).not.toContain("[cut:");
   });
 
-  it("flair_search keeps short hits whole and cuts only the long one", async () => {
+  it("flair_search keeps a hit whole when it fits its share and cuts the long one", async () => {
     const { pi, client } = wired();
     const shorts = [0, 1, 2, 3].map((i) => ("short" + i).padEnd(100, "s"));
     client.hits = [hit("long", "L".repeat(9000)), ...shorts.map((c, i) => hit(`short-${i}`, c))];
@@ -248,6 +297,36 @@ describe("wireFlairCapability", () => {
     expect(await pi.call("flair_get", { id: "missing" })).toBe("(not found)");
   });
 
+  it("flair_search's cut marker leads flair_get to the complete record through the pi call loop", async () => {
+    const long = "L".repeat(9000);
+    const rows: FlairMemory[] = [
+      {
+        id: "feed-1",
+        content: long,
+        createdAt: "2026-12-01T00:00:00.000Z",
+        durability: "standard",
+        agentId: "pulse",
+      },
+      ...Array.from({ length: 4 }, (_, i) => ({
+        id: `short-${i}`,
+        content: `short${i}`.padEnd(100, "s"),
+        createdAt: "2026-12-01T00:00:00.000Z",
+        durability: "standard",
+        agentId: "pulse",
+      })),
+    ];
+    const { pi } = wiredWithServer(rows);
+    const searchText = toolText(
+      await callThroughPi(pi, "flair_search", { query: "feed", limit: 5 }),
+    );
+    const line = searchText.split("\n").find((l) => l.includes("feed-1: ")) as string;
+    const marker = line.slice(line.lastIndexOf("… [cut: showing "));
+    const id = marker.split("flair_get ")[1]!.split(" ")[0]!;
+    expect(id).toBe("feed-1");
+    const getText = toolText(await callThroughPi(pi, "flair_get", { id }));
+    expect((JSON.parse(getText) as FlairMemory).content).toBe(long);
+  });
+
   function wiredWithServer(rows: FlairMemory[]) {
     const pi = new FakePi();
     const requests: Array<{ method: string; url: string }> = [];
@@ -262,6 +341,33 @@ describe("wireFlairCapability", () => {
       fetchImpl: async (url, init) => {
         requests.push({ method: init.method, url });
         const parsed = new URL(url);
+        if (init.method === "POST" && parsed.pathname === "/SemanticSearch") {
+          const body = JSON.parse(String(init.body)) as { limit?: number };
+          const limit = typeof body.limit === "number" ? body.limit : rows.length;
+          return {
+            ok: true,
+            status: 200,
+            text: async () =>
+              JSON.stringify({
+                results: rows.slice(0, limit).map((row) => ({
+                  id: row.id,
+                  content: row.content,
+                  createdAt: row.createdAt,
+                  _score: 0.9,
+                })),
+              }),
+          };
+        }
+        if (
+          init.method === "GET" &&
+          parsed.pathname.startsWith("/Memory/") &&
+          parsed.pathname.length > "/Memory/".length
+        ) {
+          const id = decodeURIComponent(parsed.pathname.slice("/Memory/".length));
+          const row = rows.find((r) => String(r.id) === id);
+          if (!row) return { ok: false, status: 404, text: async () => "not found" };
+          return { ok: true, status: 200, text: async () => JSON.stringify(row) };
+        }
         const raw = parsed.search;
         if (!raw.includes("&sort(-createdAt,-id)&"))
           throw new Error(`unrecognised sort clause in ${raw}`);
