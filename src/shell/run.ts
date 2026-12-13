@@ -1040,10 +1040,13 @@ async function runBoundedSession(
       : { kind: "unavailable" };
   const workRootCanonical =
     resolved.workRoot === undefined ? undefined : resolveWorkRoot(resolved.workRoot);
-  const launchRepositoryInWorkRoot = repositoryWithinWorkRoot(
-    workRootCanonical,
-    repositoryAtLaunch,
-  );
+  // A declared root that did not resolve at launch has no member repository.
+  // Only a resolved root can put the cwd repository outside it, which is where
+  // cwd repository evidence is used.
+  const cwdRepositoryEvidence =
+    resolved.workRoot === undefined ||
+    (workRootCanonical !== undefined &&
+      repositoryWithinWorkRoot(workRootCanonical, repositoryAtLaunch) === false);
   const workRootAtLaunch: WorkRootLaunchSnapshot | undefined =
     requireEditOrBlocked && resolved.workRoot !== undefined
       ? captureWorkRootSnapshot(resolved.workRoot)
@@ -1463,7 +1466,10 @@ async function runBoundedSession(
           : undefined;
       if (event.type === "tool_execution_end" && callId !== undefined) commandStarts.delete(callId);
       const repository =
-        start !== undefined && start.toolName === toolName && start.before.kind === "git"
+        cwdRepositoryEvidence &&
+        start !== undefined &&
+        start.toolName === toolName &&
+        start.before.kind === "git"
           ? {
               cwd: config.cwd,
               before: start.before,
@@ -1481,7 +1487,7 @@ async function runBoundedSession(
               toolName,
               call.isError,
               call.result,
-              start !== undefined && launchRepositoryInWorkRoot !== false ? undefined : repository,
+              start !== undefined && cwdRepositoryEvidence ? repository : undefined,
               workRootEvidence?.verified === true,
             );
       if (budget.inject) {
@@ -1821,7 +1827,7 @@ async function runBoundedSession(
       exitCode === 0 &&
       requireEditOrBlocked &&
       verifiedEdits === 0 &&
-      (launchRepositoryInWorkRoot !== false ||
+      (!cwdRepositoryEvidence ||
         !isVerifiedEdit("", undefined, undefined, {
           cwd: config.cwd,
           before: repositoryAtLaunch,

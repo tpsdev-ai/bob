@@ -783,7 +783,11 @@ function captureWorkTree(
     );
     if (state.kind === "not a git work tree")
       return { kind: "not a repo", emptyAtLaunch: readdirSync(path).length === 0 };
-    if (state.kind !== "git" || state.historyCheckSkipped || state.workTree !== realpathSync(path))
+    if (
+      state.kind !== "git" ||
+      state.historyCheckSkipped ||
+      state.workTree !== realpathSync.native(path)
+    )
       return { kind: "unknown" };
     if (unbornHead(state, timeoutMs)) return { kind: "unborn" };
     const snapshotContent =

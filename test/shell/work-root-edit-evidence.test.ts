@@ -18,6 +18,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { readWorkRoot } from "../../src/shell/bob-yaml.js";
 import { runDoctor } from "../../src/shell/doctor.js";
 import * as editEvidence from "../../src/shell/edit-evidence.js";
@@ -156,7 +157,11 @@ type Call = {
   action?: () => void;
 };
 
-function session(calls: Call[]): RunSession {
+type SessionHooks = {
+  onToolEnd?: (phase: "before" | "after") => void;
+};
+
+function session(calls: Call[], hooks: SessionHooks = {}): RunSession {
   const listeners = new Set<(event: never) => void>();
   const emit = (event: unknown) => {
     for (const listener of listeners) listener(event as never);
@@ -176,6 +181,7 @@ function session(calls: Call[]): RunSession {
           args: { i },
         });
         call.action?.();
+        hooks.onToolEnd?.("before");
         emit({
           type: "tool_execution_end",
           toolName: call.toolName,
@@ -183,6 +189,7 @@ function session(calls: Call[]): RunSession {
           isError: false,
           result: { content: [{ type: "text", text: "DONE: finished." }] },
         });
+        hooks.onToolEnd?.("after");
       }
       emit({
         type: "message_end",
@@ -2013,6 +2020,80 @@ describe("work root containment", () => {
   );
 });
 
+describe("work root case alias under node", () => {
+  const script = String.raw`
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+const { captureWorkRootSnapshot, checkWorkRootEditEvidence } = await import(
+  process.env.BOB_EDIT_EVIDENCE_URL
+);
+const gitEnv = {
+  ...process.env,
+  GIT_AUTHOR_NAME: "Test",
+  GIT_AUTHOR_EMAIL: "test@example.invalid",
+  GIT_COMMITTER_NAME: "Test",
+  GIT_COMMITTER_EMAIL: "test@example.invalid",
+  GIT_CONFIG_GLOBAL: "/dev/null",
+  GIT_CONFIG_NOSYSTEM: "1",
+};
+const git = (cwd, ...args) =>
+  execFileSync("git", args, {
+    cwd,
+    env: gitEnv,
+    encoding: "utf8",
+    stdio: "pipe",
+    timeout: 5_000,
+  }).trim();
+
+const base = mkdtempSync(join(tmpdir(), "bob-node-case-alias-"));
+try {
+  const actual = join(base, "WorkRoot");
+  mkdirSync(actual);
+  const repo = join(actual, "repo");
+  mkdirSync(repo);
+  git(repo, "init", "--quiet");
+  writeFileSync(join(repo, "tracked"), "original\n");
+  git(repo, "add", ".");
+  const tree = git(repo, "write-tree");
+  const head = git(repo, "commit-tree", tree, "-m", "seed");
+  git(repo, "reset", "--hard", head);
+  const alias = join(base, "workroot");
+  assert.ok(existsSync(alias), "case alias did not resolve on this volume");
+  const snapshot = captureWorkRootSnapshot(alias);
+  assert.ok(snapshot, "work-root snapshot was not captured through the case alias");
+  assert.equal(snapshot.trees.get("repo")?.kind, "known");
+  writeFileSync(join(alias, "repo", "tracked"), "edited\n");
+  const evidence = checkWorkRootEditEvidence(snapshot);
+  assert.deepEqual(evidence, { verified: true, notExamined: 0 });
+  console.log(JSON.stringify({ verified: evidence.verified }));
+} finally {
+  rmSync(base, { recursive: true, force: true });
+}
+`;
+
+  it.skipIf(!caseInsensitiveVolume)(
+    "credits an edit through a case alias under node (skipped on a case-sensitive test volume)",
+    () => {
+      const distUrl = pathToFileURL(
+        join(import.meta.dir, "..", "..", "dist", "shell", "edit-evidence.js"),
+      ).href;
+      const child = childProcess.spawnSync("node", ["--input-type=module", "-e", script], {
+        env: { ...process.env, BOB_EDIT_EVIDENCE_URL: distUrl },
+        encoding: "utf8",
+        stdio: "pipe",
+        timeout: 20_000,
+      });
+      expect(child.status, child.stderr).toBe(0);
+      expect(child.stdout).toContain('"verified":true');
+    },
+    30_000,
+  );
+});
+
 describe("work_root config validation", () => {
   it("expands a leading ~/ and returns the absolute directory", () => {
     const home = mkdtempSync(join(tmpdir(), "bob-work-root-home-"));
@@ -2081,7 +2162,11 @@ describe("work-root edit credit without a usable content snapshot", () => {
 
   const run = (
     calls: Call[],
-    options: { explorationBudget?: number; requireEditOrBlocked?: boolean } = {},
+    options: {
+      explorationBudget?: number;
+      requireEditOrBlocked?: boolean;
+      hooks?: SessionHooks;
+    } = {},
   ) =>
     runAgent({
       name: "builder",
@@ -2091,7 +2176,7 @@ describe("work-root edit credit without a usable content snapshot", () => {
       ...(options.requireEditOrBlocked === undefined
         ? {}
         : { requireEditOrBlocked: options.requireEditOrBlocked }),
-      sessionFactory: async () => session(calls),
+      sessionFactory: async () => session(calls, options.hooks),
     });
 
   const modeOnly: Call = {
@@ -2142,6 +2227,66 @@ describe("work-root edit credit without a usable content snapshot", () => {
     writeConfig(agentsRoot);
     await expectCompletionDenied();
     await expectBudgetExhausted();
+  }, 30_000);
+
+  it("denies credit when the declared root does not resolve at launch", async () => {
+    init(cwd);
+    const target = join(agentsRoot, "work-root-target");
+    mkdirSync(target);
+    const link = join(agentsRoot, "work-root-link");
+    symlinkSync(target, link, "dir");
+    writeConfig(link);
+    const realCapture = editEvidence.captureRepositoryState;
+    let removed = false;
+    const captureSpy = spyOn(editEvidence, "captureRepositoryState").mockImplementation(
+      (...args) => {
+        if (!removed) {
+          removed = true;
+          rmSync(link, { force: true });
+        }
+        return realCapture(...args);
+      },
+    );
+    const contentEdit: Call = {
+      toolName: "run",
+      action: () => writeFileSync(join(cwd, "tracked"), "changed\n"),
+    };
+    try {
+      await expectCompletionDenied([contentEdit]);
+      expect(removed).toBe(true);
+
+      writeFileSync(join(cwd, "tracked"), "original\n");
+      rmSync(link, { force: true });
+      symlinkSync(target, link, "dir");
+      removed = false;
+      await expectBudgetExhausted([contentEdit, nonProgress]);
+      expect(removed).toBe(true);
+    } finally {
+      captureSpy.mockRestore();
+    }
+  }, 30_000);
+
+  it("captures no cwd repository state at tool end when work_root covers the repository", async () => {
+    coveredRepository();
+    let inToolEnd = false;
+    let endCaptures = 0;
+    const realCapture = editEvidence.captureRepositoryState;
+    const captureSpy = spyOn(editEvidence, "captureRepositoryState").mockImplementation(
+      (...args) => {
+        if (inToolEnd) endCaptures += 1;
+        return realCapture(...args);
+      },
+    );
+    try {
+      const result = await run([nonProgress], {
+        requireEditOrBlocked: false,
+        hooks: { onToolEnd: (phase) => (inToolEnd = phase === "before") },
+      });
+      expect(result.exitCode).toBe(0);
+      expect(endCaptures).toBe(0);
+    } finally {
+      captureSpy.mockRestore();
+    }
   }, 30_000);
 
   it("denies credit when the work-root HEAD probe fails during the call", async () => {
