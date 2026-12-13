@@ -37,16 +37,25 @@ import { cleanContent } from "./clean.js";
 import type { DiscordCapabilityConfig } from "./config.js";
 import { createTypingHeartbeat } from "./typing.js";
 
-// A fetched line is one line per message, so a display name's control
-// characters (line breaks, tabs and the rest) render as a space; a name with
-// nothing left renders as the unresolved-user placeholder.
+// Display-name controls and line separators render as spaces to keep fetched
+// messages on one line.
 function renderAuthorName(name: string): string {
   let out = "";
   for (const ch of name) {
     const code = ch.codePointAt(0) ?? 0;
-    out += code < 0x20 || (code >= 0x7f && code <= 0x9f) ? " " : ch;
+    out +=
+      code < 0x20 || (code >= 0x7f && code <= 0x9f) || code === 0x2028 || code === 0x2029
+        ? " "
+        : ch;
   }
   return out.trim() || "unknown-user";
+}
+
+function encodeJsonLineString(text: string): string {
+  return JSON.stringify(text)
+    .replace(/\u0085/g, "\\u0085")
+    .replace(/\u2028/g, "\\u2028")
+    .replace(/\u2029/g, "\\u2029");
 }
 
 // A pi assistant message, narrowed to what reply-routing reads. The real
@@ -351,7 +360,7 @@ export function wireDiscordCapability(opts: WireOptions): WiredCapability {
     name: "discord_fetch",
     label: "Discord Fetch",
     description:
-      "Fetch the most recent messages from an allow-listed channel (newest first). Each message is one line, `[id] author: <content as a JSON string>`.",
+      'Fetch the most recent messages from an allow-listed channel (newest first). Each message is one line, `[id] "<name>": "<content>"`, with the normalized display name and cleaned content encoded as JSON strings.',
     parameters: Type.Object({
       channelId: Type.String({ pattern: "^[0-9]+$", description: "Channel to read." }),
       limit: Type.Optional(
@@ -374,7 +383,7 @@ export function wireDiscordCapability(opts: WireOptions): WiredCapability {
       const rendered = messages
         .map(
           (m) =>
-            `[${m.id}] ${renderAuthorName(m.authorName)}: ${JSON.stringify(cleanContent(m.content, { ...m.mentions, botUserId: null }, { trim: false }))}`,
+            `[${m.id}] ${encodeJsonLineString(renderAuthorName(m.authorName))}: ${encodeJsonLineString(cleanContent(m.content, { ...m.mentions, botUserId: null }, { trim: false }))}`,
         )
         .join("\n");
       return ok(rendered.length > 0 ? rendered : "(no messages)");

@@ -222,7 +222,7 @@ describe("wireDiscordCapability — tools", () => {
       },
     ];
     const res = await pi.call("discord_fetch", { channelId: "channel-A", limit: 5 });
-    expect(res.content[0].text).toContain('[1] alice: "yo"');
+    expect(res.content[0].text).toContain('[1] "alice": "yo"');
   });
 
   it("discord_fetch renders fetched mentions by name and keeps the bot's own mention", async () => {
@@ -244,7 +244,9 @@ describe("wireDiscordCapability — tools", () => {
       },
     ];
     const res = await pi.call("discord_fetch", { channelId: "channel-A", limit: 5 });
-    expect(res.content[0].text).toContain('[1] alice: "@thebot ask @Other about #unknown-channel"');
+    expect(res.content[0].text).toContain(
+      '[1] "alice": "@thebot ask @Other about #unknown-channel"',
+    );
   });
 
   it("discord_fetch renders an unresolved user id as the unknown-user placeholder", async () => {
@@ -261,7 +263,7 @@ describe("wireDiscordCapability — tools", () => {
       },
     ];
     const res = await pi.call("discord_fetch", { channelId: "channel-A", limit: 5 });
-    expect(res.content[0].text).toContain('[1] alice: "ask @unknown-user"');
+    expect(res.content[0].text).toContain('[1] "alice": "ask @unknown-user"');
   });
 
   it("discord_fetch keeps a message's leading indentation", async () => {
@@ -278,7 +280,7 @@ describe("wireDiscordCapability — tools", () => {
       },
     ];
     const res = await pi.call("discord_fetch", { channelId: "channel-A", limit: 5 });
-    expect(res.content[0].text).toContain('[1] alice: " return @Other"');
+    expect(res.content[0].text).toContain('[1] "alice": " return @Other"');
   });
 
   it("discord_fetch preserves leading indentation and trailing spaces, tab and newline", async () => {
@@ -295,7 +297,7 @@ describe("wireDiscordCapability — tools", () => {
       },
     ];
     const res = await pi.call("discord_fetch", { channelId: "channel-A", limit: 5 });
-    expect(res.content[0].text).toBe('[1] alice: "  return @Other  \\t\\n"');
+    expect(res.content[0].text).toBe('[1] "alice": "  return @Other  \\t\\n"');
   });
 
   it("discord_fetch keeps mention text inside a code span literal and renders the one outside", async () => {
@@ -312,7 +314,7 @@ describe("wireDiscordCapability — tools", () => {
       },
     ];
     const res = await pi.call("discord_fetch", { channelId: "channel-A", limit: 5 });
-    expect(res.content[0].text).toBe('[1] alice: "see `<@222>` and @Other"');
+    expect(res.content[0].text).toBe('[1] "alice": "see `<@222>` and @Other"');
   });
 
   it("discord_fetch keeps a mention literal in a span opened at a longer closing run's remainder", async () => {
@@ -334,7 +336,7 @@ describe("wireDiscordCapability — tools", () => {
       },
     ];
     const res = await pi.call("discord_fetch", { channelId: "channel-A", limit: 5 });
-    expect(res.content[0].text).toBe('[1] alice: "```x````<@222>` @Third `b"');
+    expect(res.content[0].text).toBe('[1] "alice": "```x````<@222>` @Third `b"');
   });
 
   it("discord_fetch renders content with line breaks and tabs as one JSON string", async () => {
@@ -353,9 +355,9 @@ describe("wireDiscordCapability — tools", () => {
     ];
     const text = (await pi.call("discord_fetch", { channelId: "channel-A", limit: 5 })).content[0]
       .text as string;
-    const lines = text.split("\n");
+    const lines = text.split(/\r\n|[\n\r\u0085\u2028\u2029]/);
     expect(lines).toHaveLength(1);
-    expect(JSON.parse(lines[0].slice("[1] alice: ".length))).toBe(content);
+    expect(JSON.parse(lines[0].slice('[1] "alice": '.length))).toBe(content);
   });
 
   it("discord_fetch keeps a rendered-line-shaped line inside its own message line", async () => {
@@ -383,12 +385,12 @@ describe("wireDiscordCapability — tools", () => {
     ];
     const text = (await pi.call("discord_fetch", { channelId: "channel-A", limit: 5 })).content[0]
       .text as string;
-    const lines = text.split("\n");
+    const lines = text.split(/\r\n|[\n\r\u0085\u2028\u2029]/);
     expect(lines).toHaveLength(2);
-    expect(JSON.parse(lines[0].slice("[1] alice: ".length))).toBe(first);
+    expect(JSON.parse(lines[0].slice('[1] "alice": '.length))).toBe(first);
   });
 
-  it("discord_fetch renders line breaks and tabs in a display name as spaces", async () => {
+  it("discord_fetch renders LF and TAB in a display name as spaces", async () => {
     const { pi, client } = setup();
     client.fetchReturns = [
       {
@@ -412,9 +414,9 @@ describe("wireDiscordCapability — tools", () => {
     ];
     const text = (await pi.call("discord_fetch", { channelId: "channel-A", limit: 5 })).content[0]
       .text as string;
-    const lines = text.split("\n");
+    const lines = text.split(/\r\n|[\n\r\u0085\u2028\u2029]/);
     expect(lines).toHaveLength(2);
-    expect(lines[0]).toBe('[1] bad name here: "one"');
+    expect(lines[0]).toBe('[1] "bad name here": "one"');
   });
 
   it("discord_fetch renders a display name of only control characters as unknown-user", async () => {
@@ -432,7 +434,109 @@ describe("wireDiscordCapability — tools", () => {
     ];
     const text = (await pi.call("discord_fetch", { channelId: "channel-A", limit: 5 })).content[0]
       .text as string;
-    expect(text).toBe('[1] unknown-user: "hi"');
+    expect(text).toBe('[1] "unknown-user": "hi"');
+  });
+
+  it.each([
+    ["U+0085", "\u0085"],
+    ["U+2028", "\u2028"],
+    ["U+2029", "\u2029"],
+  ])(
+    "discord_fetch quotes %s in content, mentions and display names",
+    async (_label, separator) => {
+      const { pi, client } = setup();
+      const name = `left${separator}right`;
+      client.fetchReturns = [
+        { authorName: "alice", content: name },
+        { authorName: "bob", content: "ask <@222>" },
+        { authorName: ` ${name} `, content: "third" },
+        { authorName: separator, content: "fourth" },
+      ].map((fields, index) => ({
+        ...fields,
+        id: String(index + 1),
+        channelId: "channel-A",
+        authorId: "a",
+        mentionsBot: false,
+        mentions: { botUserId: null, users: { "222": name }, roles: {}, channels: {} },
+      }));
+      const text = (await pi.call("discord_fetch", { channelId: "channel-A" })).content[0]
+        .text as string;
+      const lines = text.split(/\r\n|[\n\r\u0085\u2028\u2029]/);
+      expect(lines).toHaveLength(4);
+      const expected = [
+        ["alice", name],
+        ["bob", `ask @${name}`],
+        ["left right", "third"],
+        ["unknown-user", "fourth"],
+      ];
+      for (const [index, line] of lines.entries()) {
+        const fields = /^\[(\d+)\] ("(?:[^"\\]|\\.)*"): ("(?:[^"\\]|\\.)*")$/.exec(line);
+        expect(fields).not.toBeNull();
+        if (!fields) throw new Error("missing fetched fields");
+        expect(fields[1]).toBe(String(index + 1));
+        expect(JSON.parse(fields[2])).toBe(expected[index][0]);
+        expect(JSON.parse(fields[3])).toBe(expected[index][1]);
+      }
+    },
+  );
+
+  it.each([
+    ["NUL", "\x00"],
+    ["ESC", "\x1b"],
+    ["DEL", "\x7f"],
+    ["NEL", "\u0085"],
+    ["CSI", "\u009b"],
+  ])("discord_fetch normalizes interior and whole-name %s", async (_label, control) => {
+    const { pi, client } = setup();
+    client.fetchReturns = [`left${control}right`, control].map((authorName, index) => ({
+      id: String(index + 1),
+      channelId: "channel-A",
+      authorId: "a",
+      authorName,
+      content: "hi",
+      mentionsBot: false,
+      mentions: { botUserId: null, users: {}, roles: {}, channels: {} },
+    }));
+    const text = (await pi.call("discord_fetch", { channelId: "channel-A" })).content[0]
+      .text as string;
+    const lines = text.split(/\r\n|[\n\r\u0085\u2028\u2029]/);
+    expect(lines).toHaveLength(2);
+    expect(lines[0]).toBe('[1] "left right": "hi"');
+    expect(lines[1]).toBe('[2] "unknown-user": "hi"');
+  });
+
+  it("discord_fetch quotes a display name containing a colon and quotes", async () => {
+    const { pi, client } = setup();
+    const authorName = 'alice: "fake"';
+    const content = 'real: "content"\nnext';
+    client.fetchReturns = [
+      {
+        id: "1",
+        channelId: "channel-A",
+        authorId: "a",
+        authorName,
+        content,
+        mentionsBot: false,
+        mentions: { botUserId: null, users: {}, roles: {}, channels: {} },
+      },
+    ];
+    const text = (await pi.call("discord_fetch", { channelId: "channel-A" })).content[0]
+      .text as string;
+    expect(text.split(/\r\n|[\n\r\u0085\u2028\u2029]/)).toHaveLength(1);
+    const fields = /^\[1\] ("(?:[^"\\]|\\.)*"): ("(?:[^"\\]|\\.)*")$/.exec(text);
+    expect(fields).not.toBeNull();
+    if (!fields) throw new Error("missing fetched fields");
+    expect(JSON.parse(fields[1])).toBe(authorName);
+    expect(JSON.parse(fields[2])).toBe(content);
+  });
+
+  it("discord_fetch description states the quoted field format", () => {
+    const { pi } = setup();
+    const description = pi.tools.get("discord_fetch")?.description;
+    expect(description).toContain('Each message is one line, `[id] "<name>": "<content>"`');
+    expect(description).toContain(
+      "normalized display name and cleaned content encoded as JSON strings",
+    );
   });
 
   it("discord_fetch refuses an un-allowed channel", async () => {
@@ -1143,7 +1247,7 @@ describe("wireDiscordCapability — a turn's tools are bound to its channel (iss
       },
     ];
     const res = await pi.call("discord_fetch", { channelId: "channel-A", limit: 5 });
-    expect(res.content[0].text).toContain('[a1] alice: "hi from A"');
+    expect(res.content[0].text).toContain('[a1] "alice": "hi from A"');
   });
 
   it("outside a turn, any allow-listed channel is still allowed (today's behaviour)", async () => {

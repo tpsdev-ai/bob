@@ -1,4 +1,3 @@
-- **discord_fetch renders one line per message.** A fetched line shows the
-  message content as a JSON string and renders control characters in a display
-  name as spaces, so a line break in either stays inside its own message's line
+- **discord_fetch renders `[id] "<name>": "<content>"` on one line per message.**
+  The normalized display name and cleaned content are encoded as JSON strings
   (#539).
