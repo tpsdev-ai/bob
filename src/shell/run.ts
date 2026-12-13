@@ -95,6 +95,7 @@ import {
   isVerifiedEdit,
   type RepositoryState,
   type WorkRootLaunchSnapshot,
+  workRootCoversRepository,
 } from "./edit-evidence.js";
 import { DEFAULT_MAX_EMPTY_RESPONSE_RETRIES } from "./empty-response.js";
 import {
@@ -1471,7 +1472,10 @@ async function runBoundedSession(
               toolName,
               call.isError,
               call.result,
-              repository,
+              start?.workRootBefore !== undefined &&
+                workRootCoversRepository(start.workRootBefore, start.before)
+                ? undefined
+                : repository,
               workRootEvidence?.verified === true,
             );
       if (budget.inject) {
@@ -1811,11 +1815,13 @@ async function runBoundedSession(
       exitCode === 0 &&
       requireEditOrBlocked &&
       verifiedEdits === 0 &&
-      !isVerifiedEdit("", undefined, undefined, {
-        cwd: config.cwd,
-        before: repositoryAtLaunch,
-        after: captureRepositoryState(config.cwd, repositoryAtLaunch),
-      })
+      ((workRootAtLaunch !== undefined &&
+        workRootCoversRepository(workRootAtLaunch, repositoryAtLaunch)) ||
+        !isVerifiedEdit("", undefined, undefined, {
+          cwd: config.cwd,
+          before: repositoryAtLaunch,
+          after: captureRepositoryState(config.cwd, repositoryAtLaunch),
+        }))
     ) {
       const workRootEvidence =
         workRootAtLaunch === undefined ? undefined : checkWorkRootEditEvidence(workRootAtLaunch);

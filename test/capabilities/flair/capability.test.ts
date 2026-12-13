@@ -1,9 +1,12 @@
 import { describe, expect, it } from "bun:test";
 import { generateKeyPairSync, webcrypto } from "node:crypto";
+import { runToolCall } from "@earendil-works/pi-agent-core";
+import { wrapRegisteredTool } from "@earendil-works/pi-coding-agent";
 import {
   CONFIG_ENV_VAR,
   type FlairClient,
   FlairHttpClient,
+  type FlairMemory,
   type FlairSearchHit,
   loadConfigFromEnv,
   type PiLike,
@@ -13,24 +16,11 @@ import {
 const { subtle } = webcrypto;
 
 // --- a tiny fake pi that records registered tools + lets a test invoke them --
+type RegisteredToolLike = Parameters<PiLike["registerTool"]>[0];
+
 class FakePi implements PiLike {
-  readonly tools = new Map<
-    string,
-    {
-      name: string;
-      execute: (
-        id: string,
-        p: Record<string, unknown>,
-      ) => Promise<{ content: Array<{ type: "text"; text: string }>; details: unknown }>;
-    }
-  >();
-  registerTool(tool: {
-    name: string;
-    execute: (
-      id: string,
-      p: Record<string, unknown>,
-    ) => Promise<{ content: Array<{ type: "text"; text: string }>; details: unknown }>;
-  }): void {
+  readonly tools = new Map<string, RegisteredToolLike>();
+  registerTool(tool: RegisteredToolLike): void {
     this.tools.set(tool.name, tool);
   }
   async call(name: string, params: Record<string, unknown>): Promise<string> {
@@ -41,12 +31,45 @@ class FakePi implements PiLike {
   }
 }
 
+// Run one call through pi's real wrapper and call loop: prepareArguments, then
+// schema validation, then execute — the same path a model-issued call takes.
+async function callThroughPi(pi: FakePi, name: string, args: Record<string, unknown>) {
+  const def = pi.tools.get(name);
+  if (!def) throw new Error(`no tool ${name}`);
+  const tool = wrapRegisteredTool(
+    {
+      definition: {
+        name: def.name,
+        label: def.label,
+        description: def.description,
+        parameters: def.parameters,
+        prepareArguments: def.prepareArguments,
+        execute: async (id, params) => def.execute(id, params as Record<string, unknown>),
+      },
+      sourceInfo: { path: "<test>", source: "test", scope: "temporary", origin: "top-level" },
+    },
+    { createToolContext: () => ({}) as never },
+  );
+  return runToolCall(
+    { type: "toolCall", id: "tc-1", name, arguments: args },
+    { tools: [tool], assistantMessage: {} as never, context: {} as never },
+  );
+}
+
+function toolText(outcome: { result: { content: Array<{ type: "text"; text: string }> } }): string {
+  return outcome.result.content.map((c) => c.text).join("");
+}
+
 // --- a fake FlairClient that records calls + returns canned data -------------
 class FakeClient implements FlairClient {
   searchCalls: Array<{ query: string; limit?: number }> = [];
   writeCalls: Array<{ content: string; opts?: unknown }> = [];
   getCalls: string[] = [];
+  listCalls: Array<{ since?: string; limit: number; offset?: number }> = [];
   hits: FlairSearchHit[] = [];
+  // Returns the rows it is given in that order; it does not model Flair's
+  // ordering.
+  listRows: FlairMemory[] = [];
   async search(query: string, limit?: number) {
     this.searchCalls.push({ query, limit });
     return this.hits;
@@ -58,6 +81,11 @@ class FakeClient implements FlairClient {
   async get(id: string) {
     this.getCalls.push(id);
     return id === "pulse-123" ? { id, content: "hello" } : null;
+  }
+  async listOwn(opts: { since?: string; limit: number; offset?: number }) {
+    this.listCalls.push(opts);
+    const start = opts.offset ?? 0;
+    return this.listRows.slice(start, start + opts.limit);
   }
   async bootstrap() {
     return { context: "fake context" };
@@ -115,9 +143,18 @@ describe("wireFlairCapability", () => {
     return { pi, client };
   }
 
-  it("registers exactly the three memory tools", () => {
+  function hit(id: string, content: string, score = 0.9): FlairSearchHit {
+    return { id, content, score, createdAt: "2026-12-01T00:00:00Z" };
+  }
+
+  it("registers exactly the four memory tools", () => {
     const { pi } = wired();
-    expect([...pi.tools.keys()].sort()).toEqual(["flair_get", "flair_search", "flair_write"]);
+    expect([...pi.tools.keys()].sort()).toEqual([
+      "flair_get",
+      "flair_list",
+      "flair_search",
+      "flair_write",
+    ]);
   });
 
   it("flair_search passes query+limit and renders hits", async () => {
@@ -150,6 +187,115 @@ describe("wireFlairCapability", () => {
     expect(out).toBe("(no memories found)");
   });
 
+  it("flair_search renders the reported cut hit with its full header, shown content and marker", async () => {
+    const { pi, client } = wired();
+    client.hits = [
+      ...Array.from({ length: 9 }, (_, i) => hit(`hit-${i + 1}`, "a".repeat(1600))),
+      hit("hit-10", "b".repeat(11425)),
+    ];
+    const out = await pi.call("flair_search", { query: "big", limit: 10 });
+    for (let i = 1; i <= 10; i++) expect(out).toContain(`hit-${i}:`);
+    expect(Array.from(out).length).toBeLessThanOrEqual(6000);
+
+    const line = out.split("\n").find((l) => l.includes("hit-10: ")) as string;
+    const prefix = "[0.900] 2026-12-01 hit-10: ";
+    const markerStart = line.lastIndexOf("… [cut: showing ");
+    expect(line.startsWith(prefix)).toBe(true);
+    expect(markerStart).toBeGreaterThan(prefix.length);
+    const shownContent = line.slice(prefix.length, markerStart);
+    const marker = line.slice(markerStart);
+    const shown = Number(marker.slice("… [cut: showing ".length).split(" ")[0]);
+    expect(shownContent).toBe("b".repeat(shownContent.length));
+    expect(shownContent.length).toBe(shown);
+    expect(shown).toBeGreaterThan(0);
+    expect(shown).toBeLessThan(11425);
+    expect(marker).toBe(
+      `… [cut: showing ${shown} of 11425 characters; flair_get hit-10 reads the whole record]`,
+    );
+  });
+
+  it("flair_search names each cut hit's own id and shown count in its marker", async () => {
+    const { pi, client } = wired();
+    client.hits = [hit("hit-a", "A".repeat(5000)), hit("hit-b", "B".repeat(5000))];
+    const out = await pi.call("flair_search", { query: "two" });
+    for (const [id, letter] of [
+      ["hit-a", "A"],
+      ["hit-b", "B"],
+    ] as const) {
+      const line = out.split("\n").find((l) => l.includes(`${id}: `)) as string;
+      const prefix = `[0.900] 2026-12-01 ${id}: `;
+      const markerStart = line.lastIndexOf("… [cut: showing ");
+      expect(line.startsWith(prefix)).toBe(true);
+      const shownContent = line.slice(prefix.length, markerStart);
+      const marker = line.slice(markerStart);
+      const shown = Number(marker.slice("… [cut: showing ".length).split(" ")[0]);
+      expect(shownContent).toBe(letter.repeat(shownContent.length));
+      expect(shownContent.length).toBe(shown);
+      expect(marker).toContain(`of 5000 characters; flair_get ${id} reads the whole record]`);
+      expect(shown).toBeGreaterThan(0);
+    }
+  });
+
+  it("flair_search returns the fixed error when the full rendering exceeds the budget and headers, newlines and markers alone do not fit", async () => {
+    const { pi, client } = wired();
+    client.hits = Array.from({ length: 25 }, (_, i) =>
+      hit(String(i).padStart(100, "i"), "c".repeat(1000)),
+    );
+    const out = await pi.call("flair_search", { query: "many" });
+    expect(out).toBe(
+      "flair_search: 25 results do not fit in the 6000-character result; ask for fewer (limit).",
+    );
+    expect(Array.from(out).length).toBeLessThanOrEqual(6000);
+  });
+
+  it("flair_search returns a fitting rendering unchanged even when reserved markers would not fit", async () => {
+    const { pi, client } = wired();
+    client.hits = Array.from({ length: 25 }, (_, i) => hit(String(i).padStart(100, "i"), "c"));
+    const out = await pi.call("flair_search", { query: "many short" });
+    expect(out).toBe(client.hits.map((h) => `[0.900] 2026-12-01 ${h.id}: c`).join("\n"));
+    expect(out).not.toContain("[cut:");
+  });
+
+  it("flair_search returns fitting hits exactly as rendered, with no marker", async () => {
+    const { pi, client } = wired();
+    client.hits = [hit("hit-a", "alpha", 0.5), hit("hit-b", "beta", 0.75)];
+    const out = await pi.call("flair_search", { query: "small" });
+    expect(out).toBe("[0.500] 2026-12-01 hit-a: alpha\n[0.750] 2026-12-01 hit-b: beta");
+    expect(out).not.toContain("[cut:");
+  });
+
+  it("flair_search keeps a hit whole when it fits its share and cuts the long one", async () => {
+    const { pi, client } = wired();
+    const shorts = [0, 1, 2, 3].map((i) => ("short" + i).padEnd(100, "s"));
+    client.hits = [hit("long", "L".repeat(9000)), ...shorts.map((c, i) => hit(`short-${i}`, c))];
+    const out = await pi.call("flair_search", { query: "mixed" });
+    const lines = out.split("\n");
+    for (const [i, c] of shorts.entries()) {
+      expect(lines[i + 1]).toBe(`[0.900] 2026-12-01 short-${i}: ${c}`);
+    }
+    expect(out).toContain("of 9000 characters");
+    expect(out).toContain("long: ");
+    expect(Array.from(out).length).toBeLessThanOrEqual(6000);
+    expect(Array.from(out).length).toBeGreaterThan(5500);
+  });
+
+  it("flair_search cuts by code points and never splits a surrogate pair", async () => {
+    const { pi, client } = wired();
+    client.hits = [hit("emoji-1", "a" + "\u{1F600}".repeat(7000))];
+    const out = await pi.call("flair_search", { query: "emoji" });
+    expect(out).toContain("[cut:");
+    expect(out).not.toMatch(
+      /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/,
+    );
+    expect(Array.from(out).filter((ch) => ch === "\u{1F600}").length).toBeGreaterThan(0);
+    const contentStart = out.indexOf("emoji-1: ") + "emoji-1: ".length;
+    const markerStart = out.indexOf("… [cut: ");
+    const shownContent = out.slice(contentStart, markerStart);
+    expect(out.slice(markerStart)).toBe(
+      `… [cut: showing ${Array.from(shownContent).length} of 7001 characters; flair_get emoji-1 reads the whole record]`,
+    );
+  });
+
   it("flair_write forwards content + durability + supersedes and returns the id", async () => {
     const { pi, client } = wired();
     const out = await pi.call("flair_write", {
@@ -166,6 +312,524 @@ describe("wireFlairCapability", () => {
     const { pi } = wired();
     expect(await pi.call("flair_get", { id: "pulse-123" })).toContain("hello");
     expect(await pi.call("flair_get", { id: "missing" })).toBe("(not found)");
+  });
+
+  it("flair_search's cut marker leads flair_get to the complete record through the pi call loop", async () => {
+    const long = "L".repeat(9000);
+    const rows: FlairMemory[] = [
+      {
+        id: "feed-1",
+        content: long,
+        createdAt: "2026-12-01T00:00:00.000Z",
+        durability: "standard",
+        agentId: "pulse",
+      },
+      ...Array.from({ length: 4 }, (_, i) => ({
+        id: `short-${i}`,
+        content: `short${i}`.padEnd(100, "s"),
+        createdAt: "2026-12-01T00:00:00.000Z",
+        durability: "standard",
+        agentId: "pulse",
+      })),
+    ];
+    const { pi } = wiredWithServer(rows);
+    const searchText = toolText(
+      await callThroughPi(pi, "flair_search", { query: "feed", limit: 5 }),
+    );
+    const line = searchText.split("\n").find((l) => l.includes("feed-1: ")) as string;
+    const marker = line.slice(line.lastIndexOf("… [cut: showing "));
+    const id = marker.split("flair_get ")[1]!.split(" ")[0]!;
+    expect(id).toBe("feed-1");
+    const getText = toolText(await callThroughPi(pi, "flair_get", { id }));
+    expect((JSON.parse(getText) as FlairMemory).content).toBe(long);
+  });
+
+  function wiredWithServer(rows: FlairMemory[]) {
+    const pi = new FakePi();
+    const requests: Array<{ method: string; url: string }> = [];
+    const ownerId = "pulse";
+    const { privateKey } = generateKeyPairSync("ed25519");
+    const keyPem = privateKey.export({ format: "pem", type: "pkcs8" }).toString();
+    const client = new FlairHttpClient({
+      url: "http://flair.test",
+      agentId: ownerId,
+      keyFile: "/unused",
+      readFile: () => Buffer.from(keyPem),
+      fetchImpl: async (url, init) => {
+        requests.push({ method: init.method, url });
+        const parsed = new URL(url);
+        if (init.method === "POST" && parsed.pathname === "/SemanticSearch") {
+          const body = JSON.parse(String(init.body)) as { limit?: number };
+          const limit = typeof body.limit === "number" ? body.limit : rows.length;
+          return {
+            ok: true,
+            status: 200,
+            text: async () =>
+              JSON.stringify({
+                results: rows.slice(0, limit).map((row) => ({
+                  id: row.id,
+                  content: row.content,
+                  createdAt: row.createdAt,
+                  _score: 0.9,
+                })),
+              }),
+          };
+        }
+        if (
+          init.method === "GET" &&
+          parsed.pathname.startsWith("/Memory/") &&
+          parsed.pathname.length > "/Memory/".length
+        ) {
+          const id = decodeURIComponent(parsed.pathname.slice("/Memory/".length));
+          const row = rows.find((r) => String(r.id) === id);
+          if (!row) return { ok: false, status: 404, text: async () => "not found" };
+          return { ok: true, status: 200, text: async () => JSON.stringify(row) };
+        }
+        const raw = parsed.search;
+        if (!raw.includes("&sort(-createdAt,-id)&"))
+          throw new Error(`unrecognised sort clause in ${raw}`);
+        if (parsed.searchParams.get("agentId") !== ownerId)
+          throw new Error(`unexpected owner in ${raw}`);
+        const sinceValue = parsed.searchParams.get("createdAt");
+        const since = sinceValue?.startsWith("ge=") ? sinceValue.slice(3) : undefined;
+        const filtered = rows.filter((row) => {
+          if (row.agentId !== ownerId) return false;
+          return since === undefined || String(row.createdAt ?? "") >= since;
+        });
+        const sorted = [...filtered].sort((a, b) => {
+          const ac = String(a.createdAt ?? "");
+          const bc = String(b.createdAt ?? "");
+          const cmp = ac < bc ? -1 : ac > bc ? 1 : 0;
+          const tie =
+            cmp !== 0
+              ? cmp
+              : String(a.id) < String(b.id)
+                ? -1
+                : String(a.id) > String(b.id)
+                  ? 1
+                  : 0;
+          return -tie;
+        });
+        const window = /limit\(([^)]*)\)/.exec(raw)?.[1] ?? "";
+        const [first, second] = window.split(",");
+        const start = second === undefined ? 0 : Number(first);
+        const end = second === undefined ? Number(first) : Number(second);
+        return {
+          ok: true,
+          status: 200,
+          text: async () => JSON.stringify(sorted.slice(start, end)),
+        };
+      },
+    });
+    wireFlairCapability({ pi, client, log: () => {} });
+    return { pi, requests };
+  }
+
+  // bob#534 — every displayed field keeps to one line, content is capped at 200
+  // code points plus an ellipsis, and `more` comes from the limit+1 probe.
+  it("flair_list renders exact lines and reports more", async () => {
+    const rows: FlairMemory[] = [
+      {
+        id: "pulse-3",
+        content: "third",
+        createdAt: "2026-12-03T00:00:00.000Z",
+        durability: "standard",
+        agentId: "pulse",
+      },
+      {
+        id: "pulse-2",
+        content: "second",
+        createdAt: "2026-12-02T00:00:00.000Z",
+        durability: "persistent",
+        subject: "topic-a",
+        agentId: "pulse",
+      },
+      {
+        id: "pulse-1",
+        content: "first",
+        createdAt: "2026-12-01T00:00:00.000Z",
+        durability: "ephemeral",
+        agentId: "pulse",
+      },
+      {
+        id: "other-1",
+        content: "not mine",
+        createdAt: "2026-12-04T00:00:00.000Z",
+        durability: "standard",
+        agentId: "agent-b",
+      },
+    ];
+    const { pi, requests } = wiredWithServer(rows);
+    const out = await pi.call("flair_list", { since: "2026-12-01T00:00:00Z", limit: 2 });
+    expect(requests[0]?.method).toBe("GET");
+    expect(requests[0]?.url).toContain("createdAt=ge=2026-12-01T00%3A00%3A00.000Z");
+    expect(out.split("\n")).toEqual([
+      "pulse-3 2026-12-03T00:00:00.000Z standard third",
+      "pulse-2 2026-12-02T00:00:00.000Z persistent subject=topic-a second",
+      "more: true",
+    ]);
+
+    const all = await pi.call("flair_list", { limit: 5 });
+    expect(all.split("\n")).toHaveLength(4);
+    expect(all.split("\n")[3]).toBe("more: false");
+    expect(all).not.toContain("other-1");
+  });
+
+  it("flair_list renders control characters and content boundaries", async () => {
+    const rows: FlairMemory[] = [
+      {
+        id: "id-1",
+        createdAt: "2026-12-01T00:00:01.000Z",
+        durability: "standard",
+        content: "a".repeat(199),
+        agentId: "pulse",
+      },
+      {
+        id: "id-2",
+        createdAt: "2026-12-01T00:00:02.000Z",
+        durability: "standard",
+        content: "b".repeat(200),
+        agentId: "pulse",
+      },
+      {
+        id: "id-3",
+        createdAt: "2026-12-01T00:00:03.000Z",
+        durability: "standard",
+        content: "c".repeat(201),
+        agentId: "pulse",
+      },
+      {
+        id: "id-4",
+        createdAt: "2026-12-01T00:00:04.000Z",
+        durability: "standard",
+        content: `${"a".repeat(199)}😀b`,
+        agentId: "pulse",
+      },
+      {
+        id: "id-5",
+        createdAt: "2026-12-01T00:00:05.000Z",
+        durability: "standard",
+        content: "one\ntwo",
+        subject: "line one\nline two",
+        agentId: "pulse",
+      },
+      {
+        id: "id\t6",
+        createdAt: "2026-12-01T00:00:06.000Z",
+        durability: "stand\nard",
+        content: "x",
+        subject: "s",
+        agentId: "pulse",
+      },
+    ];
+    const { pi } = wiredWithServer(rows);
+    const lines = (await pi.call("flair_list", { limit: 20 })).split("\n");
+    expect(lines).toEqual([
+      "id 6 2026-12-01T00:00:06.000Z stand ard subject=s x",
+      "id-5 2026-12-01T00:00:05.000Z standard subject=line one line two one two",
+      `id-4 2026-12-01T00:00:04.000Z standard ${"a".repeat(199)}😀…`,
+      `id-3 2026-12-01T00:00:03.000Z standard ${"c".repeat(200)}…`,
+      `id-2 2026-12-01T00:00:02.000Z standard ${"b".repeat(200)}`,
+      `id-1 2026-12-01T00:00:01.000Z standard ${"a".repeat(199)}`,
+      "more: false",
+    ]);
+  });
+
+  for (const [label, row, line] of [
+    [
+      "a line break in createdAt",
+      { id: "br-1", createdAt: "2026-12-01T00:00:07.000Z\nnext", content: "a\u2028b" },
+      "br-1 2026-12-01T00:00:07.000Z next standard a b",
+    ],
+    [
+      "DEL",
+      { id: "del-1", createdAt: "2026-12-01T00:00:08.000Z", content: "x\u007fy\u2028z" },
+      "del-1 2026-12-01T00:00:08.000Z standard x y z",
+    ],
+    [
+      "a C1 character",
+      {
+        id: "c1-1",
+        createdAt: "2026-12-01T00:00:09.000Z",
+        content: "p\u0085q",
+        subject: "s\u0085t\u2028u",
+      },
+      "c1-1 2026-12-01T00:00:09.000Z standard subject=s t u p q",
+    ],
+    [
+      "U+2028",
+      { id: "sep-1", createdAt: "2026-12-01T00:00:10.000Z", content: "a\u2028b\u2029c" },
+      "sep-1 2026-12-01T00:00:10.000Z standard a b c",
+    ],
+    [
+      "U+2029",
+      { id: "sep-2", createdAt: "2026-12-01T00:00:11.000Z", content: "d\u2029e\u2028f" },
+      "sep-2 2026-12-01T00:00:11.000Z standard d e f",
+    ],
+  ] as Array<[string, FlairMemory, string]>) {
+    it(`flair_list renders ${label} on one line`, async () => {
+      const { pi } = wiredWithServer([{ ...row, durability: "standard", agentId: "pulse" }]);
+      expect(await pi.call("flair_list", { limit: 5 })).toBe(`${line}\nmore: false`);
+    });
+  }
+
+  it("flair_list renders the tied createdAt fixture", async () => {
+    const rows: FlairMemory[] = [
+      listRow("pulse-4z", "2026-12-05T00:00:00.000Z", "tied first"),
+      listRow("pulse-5a", "2026-12-05T00:00:00.000Z", "tied second"),
+      listRow("pulse-3", "2026-12-04T00:00:00.000Z", "earlier"),
+    ];
+    const { pi } = wiredWithServer(rows);
+    const ids = (await pi.call("flair_list", { limit: 10 }))
+      .split("\n")
+      .map((line) => line.split(" ")[0]);
+    expect(ids).toEqual(["pulse-5a", "pulse-4z", "pulse-3", "more:"]);
+  });
+
+  it("flair_list uses the defaults and asks for one row past the page", async () => {
+    const { pi, client } = wired();
+    await pi.call("flair_list", {});
+    await pi.call("flair_list", { limit: 1 });
+    await pi.call("flair_list", { limit: 50 });
+    await pi.call("flair_list", { limit: 3, offset: 7 });
+    expect(client.listCalls).toEqual([
+      { limit: 21, offset: 0 },
+      { limit: 2, offset: 0 },
+      { limit: 51, offset: 0 },
+      { limit: 4, offset: 7 },
+    ]);
+  });
+
+  function listRow(id: string, createdAt: string, content: string): FlairMemory {
+    return { id, createdAt, content, durability: "standard", agentId: "pulse" };
+  }
+
+  it("flair_list leaves out an empty subject", async () => {
+    const { pi } = wiredWithServer([
+      { ...listRow("pulse-9", "2026-12-04T00:00:00.000Z", "plain"), subject: "" },
+    ]);
+    expect(await pi.call("flair_list", { limit: 3 })).toBe(
+      "pulse-9 2026-12-04T00:00:00.000Z standard plain\nmore: false",
+    );
+  });
+
+  it("flair_list leaves out a row with no owner", async () => {
+    const { pi } = wiredWithServer([
+      listRow("pulse-8", "2026-12-04T00:00:00.000Z", "owned"),
+      {
+        id: "nobody-1",
+        createdAt: "2026-12-05T00:00:00.000Z",
+        content: "unowned",
+        durability: "standard",
+      },
+    ]);
+    expect(await pi.call("flair_list", { limit: 3 })).toBe(
+      "pulse-8 2026-12-04T00:00:00.000Z standard owned\nmore: false",
+    );
+  });
+
+  // bob#534 — `more` comes from the limit+1 probe, so it is false at exactly
+  // `limit` rows and true only when the server returned one row past the page.
+  it("flair_list reports more: false for zero rows", async () => {
+    const { pi } = wiredWithServer([]);
+    expect(await pi.call("flair_list", { limit: 3 })).toBe("more: false");
+  });
+
+  it("flair_list reports more: false for exactly limit rows", async () => {
+    const { pi } = wiredWithServer([
+      listRow("pulse-2", "2026-12-02T00:00:00.000Z", "two"),
+      listRow("pulse-1", "2026-12-01T00:00:00.000Z", "one"),
+    ]);
+    expect(await pi.call("flair_list", { limit: 2 })).toBe(
+      [
+        "pulse-2 2026-12-02T00:00:00.000Z standard two",
+        "pulse-1 2026-12-01T00:00:00.000Z standard one",
+        "more: false",
+      ].join("\n"),
+    );
+  });
+
+  it("flair_list reports more: true for limit + 1 rows and drops the extra", async () => {
+    const { pi } = wiredWithServer([
+      listRow("pulse-3", "2026-12-03T00:00:00.000Z", "three"),
+      listRow("pulse-2", "2026-12-02T00:00:00.000Z", "two"),
+      listRow("pulse-1", "2026-12-01T00:00:00.000Z", "one"),
+    ]);
+    expect(await pi.call("flair_list", { limit: 2 })).toBe(
+      [
+        "pulse-3 2026-12-03T00:00:00.000Z standard three",
+        "pulse-2 2026-12-02T00:00:00.000Z standard two",
+        "more: true",
+      ].join("\n"),
+    );
+  });
+
+  it("flair_list reports more: false with a foreign row in the fixture", async () => {
+    const { pi } = wiredWithServer([
+      listRow("pulse-2", "2026-12-02T00:00:00.000Z", "two"),
+      listRow("pulse-1", "2026-12-01T00:00:00.000Z", "one"),
+      { ...listRow("other-1", "2026-12-03T00:00:00.000Z", "not mine"), agentId: "agent-b" },
+    ]);
+    expect(await pi.call("flair_list", { limit: 2 })).toBe(
+      [
+        "pulse-2 2026-12-02T00:00:00.000Z standard two",
+        "pulse-1 2026-12-01T00:00:00.000Z standard one",
+        "more: false",
+      ].join("\n"),
+    );
+  });
+
+  it("flair_list renders the mixed createdAt fixture", async () => {
+    const { pi } = wiredWithServer([
+      listRow("m-z", "2026-12-01T00:00:00Z", "late"),
+      listRow("m-ms", "2026-12-01T00:00:00.000Z", "millis"),
+    ]);
+    expect(await pi.call("flair_list", { limit: 5 })).toBe(
+      [
+        "m-z 2026-12-01T00:00:00Z standard late",
+        "m-ms 2026-12-01T00:00:00.000Z standard millis",
+        "more: false",
+      ].join("\n"),
+    );
+  });
+
+  const pageRows = [
+    listRow("pulse-3", "2026-12-03T00:00:00.000Z", "third"),
+    listRow("pulse-2", "2026-12-02T00:00:00.000Z", "second"),
+    listRow("pulse-1", "2026-12-01T00:00:00.000Z", "first"),
+  ];
+  const allLines = [
+    "pulse-3 2026-12-03T00:00:00.000Z standard third",
+    "pulse-2 2026-12-02T00:00:00.000Z standard second",
+    "pulse-1 2026-12-01T00:00:00.000Z standard first",
+  ];
+  for (const [label, args, query, lines] of [
+    ["no arguments", {}, "limit(21)", [...allLines, "more: false"]],
+    ["defaults", { agentId: "agent-b" }, "limit(21)", [...allLines, "more: false"]],
+    ["limit 1", { agentId: "agent-b", limit: 1 }, "limit(2)", [allLines[0], "more: true"]],
+    ["limit 50", { agentId: "agent-b", limit: 50 }, "limit(51)", [...allLines, "more: false"]],
+    [
+      "an offset",
+      { agentId: "agent-b", limit: 2, offset: 1 },
+      "limit(1,4)",
+      [allLines[1], allLines[2], "more: false"],
+    ],
+    [
+      "a since",
+      { agentId: "agent-b", since: "2026-12-02T00:00:00Z", limit: 2 },
+      "createdAt=ge=2026-12-02T00%3A00%3A00.000Z&sort(-createdAt,-id)&limit(3)",
+      [allLines[0], allLines[1], "more: false"],
+    ],
+    [
+      "a since with milliseconds and a zone offset",
+      { since: "2026-12-01T16:00:00.123-08:00", limit: 2 },
+      "createdAt=ge=2026-12-02T00%3A00%3A00.123Z&sort(-createdAt,-id)&limit(3)",
+      [allLines[0], "more: false"],
+    ],
+    [
+      "an attempted agentId",
+      { agentId: "agent-b", limit: 5 },
+      "limit(6)",
+      [...allLines, "more: false"],
+    ],
+  ] as Array<[string, Record<string, unknown>, string, string[]]>) {
+    it(`flair_list accepts ${label} through the real pi path`, async () => {
+      const { pi, requests } = wiredWithServer(pageRows);
+      const outcome = await callThroughPi(pi, "flair_list", args);
+      expect(outcome.isError).toBe(false);
+      expect(requests.map((request) => request.url)).toEqual([
+        `http://flair.test/Memory/?agentId=pulse&${
+          query.startsWith("createdAt") ? query : `sort(-createdAt,-id)&${query}`
+        }`,
+      ]);
+      expect(toolText(outcome)).toBe(lines.join("\n"));
+    });
+  }
+
+  // bob#534 — pi coerces a fractional integer before execute runs, so the raw
+  // values are checked in prepareArguments, ahead of schema validation.
+  for (const [label, args, message] of [
+    ["a fractional limit", { limit: 50.9 }, "limit must be an integer between 1 and 50"],
+    ["a fractional offset", { offset: 0.5 }, "offset must be a non-negative integer"],
+    ["a null limit", { limit: null }, "limit must be an integer between 1 and 50"],
+    ["a null offset", { offset: null }, "offset must be a non-negative integer"],
+    ["a numeric-string limit", { limit: "5" }, "limit must be an integer between 1 and 50"],
+    ["a numeric-string offset", { offset: "5" }, "offset must be a non-negative integer"],
+    ["a limit out of range", { limit: 51 }, "limit must be an integer between 1 and 50"],
+    ["a negative offset", { offset: -1 }, "offset must be a non-negative integer"],
+    ["an empty since", { since: "" }, "since must be a non-empty ISO-8601 time"],
+    ["a null since", { since: null }, "since must be a non-empty ISO-8601 time"],
+    ["a numeric since", { since: 2026 }, "since must be a non-empty ISO-8601 time"],
+    [
+      "an overflowing page",
+      { limit: 50, offset: Number.MAX_SAFE_INTEGER - 20 },
+      "offset plus limit is too large",
+    ],
+  ] as Array<[string, Record<string, unknown>, string]>) {
+    it(`flair_list refuses ${label} through the real pi path`, async () => {
+      const { pi, client } = wired();
+      const outcome = await callThroughPi(pi, "flair_list", args);
+      expect(outcome.isError).toBe(true);
+      expect(JSON.stringify(outcome.result.content)).toContain(message);
+      expect(client.listCalls).toEqual([]);
+    });
+  }
+
+  // bob#534 — execute refuses the same values when it is reached without
+  // prepareArguments (a fractional number, null, a numeric string).
+  it("flair_list refuses null, numeric-string and fractional paging at execution", async () => {
+    const { pi, client } = wired();
+    for (const args of [
+      { limit: null },
+      { offset: null },
+      { limit: "5" },
+      { offset: "5" },
+      { limit: 2.5 },
+      { offset: 1.5 },
+    ]) {
+      await expect(pi.call("flair_list", args as Record<string, unknown>)).rejects.toThrow(
+        "flair_list",
+      );
+    }
+    expect(client.listCalls).toEqual([]);
+  });
+
+  it("flair_list refuses an overflowing page in prepareArguments", () => {
+    const { pi } = wired();
+    const prepare = pi.tools.get("flair_list")?.prepareArguments;
+    if (!prepare) throw new Error("flair_list has no prepareArguments");
+    expect(() => prepare({ limit: 50, offset: Number.MAX_SAFE_INTEGER - 20 })).toThrow(
+      "offset plus limit is too large",
+    );
+  });
+
+  // bob#534 — with limit 1, the last accepted offset leaves the limit+1 probe
+  // inside the safe-integer range; one more is refused.
+  it("flair_list accepts the last safe offset and refuses the next", async () => {
+    const { pi, client } = wired();
+    await pi.call("flair_list", { limit: 1, offset: Number.MAX_SAFE_INTEGER - 2 });
+    expect(client.listCalls).toEqual([{ limit: 2, offset: Number.MAX_SAFE_INTEGER - 2 }]);
+    await expect(
+      pi.call("flair_list", { limit: 1, offset: Number.MAX_SAFE_INTEGER - 1 }),
+    ).rejects.toThrow("offset plus limit is too large");
+    expect(client.listCalls).toHaveLength(1);
+  });
+
+  it("flair_list rejects an unparseable since and out-of-range paging", async () => {
+    const { pi, client } = wired();
+    await expect(pi.call("flair_list", { since: "not-a-date" })).rejects.toThrow(
+      "since is not a valid ISO-8601 time",
+    );
+    await expect(pi.call("flair_list", { limit: 0 })).rejects.toThrow(
+      "limit must be an integer between 1 and 50",
+    );
+    await expect(pi.call("flair_list", { limit: 51 })).rejects.toThrow(
+      "limit must be an integer between 1 and 50",
+    );
+    await expect(pi.call("flair_list", { offset: -1 })).rejects.toThrow(
+      "offset must be a non-negative integer",
+    );
+    expect(client.listCalls).toEqual([]);
   });
 });
 

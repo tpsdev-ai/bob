@@ -209,10 +209,20 @@ export interface FlairListOptions extends FlairReadOptions {
   limit: number;
 }
 
+export interface FlairOwnListOptions extends FlairReadOptions {
+  // Only rows whose stored `createdAt` string is at or after this canonicalized
+  // ISO-8601 bound; omitted means no lower bound.
+  since?: string;
+  // Rows to skip (default 0), then the most rows one listing returns.
+  offset?: number;
+  limit: number;
+}
+
 export interface FlairClient {
   search(query: string, limit?: number): Promise<FlairSearchHit[]>;
   write(content: string, opts?: FlairWriteOptions): Promise<{ id: string }>;
   get(id: string, opts?: FlairReadOptions): Promise<FlairMemory | null>;
+  listOwn(opts: FlairOwnListOptions): Promise<FlairMemory[]>;
   bootstrap(opts?: FlairBootstrapOptions): Promise<FlairBootstrap>;
 }
 
@@ -304,6 +314,25 @@ export function tpsEd25519AuthHeader(args: {
   // signEd25519 returns a Buffer (the 64-byte raw signature).
   const sig = signEd25519(null, Buffer.from(payload, "utf8"), args.key);
   return `TPS-Ed25519 ${args.agentId}:${ts}:${args.nonce}:${Buffer.from(sig).toString("base64")}`;
+}
+
+// Harper's `limit(start,end)` window; the end index must stay an integer the
+// server can represent.
+function pageWindow(offset: number, limit: number): string {
+  if (!Number.isSafeInteger(offset + limit))
+    throw new Error("flair list page window exceeds the integer range");
+  return offset === 0 ? `limit(${limit})` : `limit(${offset},${offset + limit})`;
+}
+
+// Both listings accept only an array of row objects, no longer than requested.
+function listRows(r: unknown, limit: number): FlairMemory[] {
+  if (
+    !Array.isArray(r) ||
+    r.length > limit ||
+    r.some((row) => typeof row !== "object" || row === null || Array.isArray(row))
+  )
+    throw new Error("flair list returned an invalid body");
+  return r as FlairMemory[];
 }
 
 export class FlairHttpClient implements FlairClient {
@@ -528,30 +557,48 @@ export class FlairHttpClient implements FlairClient {
     return r;
   }
 
-  // bob#318 — this agent's own Memory rows whose `subject` equals `subject`,
-  // ordered by client-supplied `createdAt`, then id, descending; ties need not
-  // follow write order. Skips `opts.offset` rows and returns at most
-  // `opts.limit`. Harper REST query:
+  // bob#318 — request this agent's Memory rows matching `subject`, with
+  // sort(-createdAt,-id) and the requested page window. Harper REST query:
   // `attr=value` is a strict-equality condition; `limit(start,end)` returns
   // rows [start, end). The signature covers the path and the query string.
   async listOwnBySubject(subject: string, opts: FlairListOptions): Promise<FlairMemory[]> {
-    const offset = opts.offset ?? 0;
+    const offset = opts.offset === undefined ? 0 : opts.offset;
     if (!Number.isSafeInteger(opts.limit) || opts.limit < 1)
       throw new Error("flair list limit must be a positive integer");
     if (!Number.isSafeInteger(offset) || offset < 0)
       throw new Error("flair list offset must be a non-negative integer");
-    const page = offset === 0 ? `limit(${opts.limit})` : `limit(${offset},${offset + opts.limit})`;
+    const page = pageWindow(offset, opts.limit);
     const path =
       `/Memory/?agentId=${encodeURIComponent(this.agentId)}` +
       `&subject=${encodeURIComponent(subject)}&sort(-createdAt,-id)&${page}`;
     const r = await this.signedFetchWithBounds("GET", path, undefined, opts, undefined, true);
-    if (
-      !Array.isArray(r) ||
-      r.length > opts.limit ||
-      r.some((row) => typeof row !== "object" || row === null || Array.isArray(row))
-    )
-      throw new Error("flair list returned an invalid body");
-    return r as FlairMemory[];
+    return listRows(r, opts.limit);
+  }
+
+  // bob#534 — request this agent's Memory rows with sort(-createdAt,-id).
+  // `opts.since` sets a string lower bound on stored `createdAt`.
+  async listOwn(opts: FlairOwnListOptions): Promise<FlairMemory[]> {
+    const offset = opts.offset === undefined ? 0 : opts.offset;
+    if (!Number.isSafeInteger(opts.limit) || opts.limit < 1)
+      throw new Error("flair list limit must be a positive integer");
+    if (!Number.isSafeInteger(offset) || offset < 0)
+      throw new Error("flair list offset must be a non-negative integer");
+    let since: string | undefined;
+    if (opts.since !== undefined) {
+      if (typeof opts.since !== "string" || opts.since.length === 0)
+        throw new Error("flair list since must be a non-empty ISO-8601 time");
+      const parsed = new Date(opts.since);
+      if (Number.isNaN(parsed.getTime()))
+        throw new Error("flair list since is not a valid ISO-8601 time");
+      since = parsed.toISOString();
+    }
+    const page = pageWindow(offset, opts.limit);
+    const sinceParam = since !== undefined ? `&createdAt=ge=${encodeURIComponent(since)}` : "";
+    const path =
+      `/Memory/?agentId=${encodeURIComponent(this.agentId)}` +
+      `${sinceParam}&sort(-createdAt,-id)&${page}`;
+    const r = await this.signedFetchWithBounds("GET", path, undefined, opts, undefined, true);
+    return listRows(r, opts.limit);
   }
 
   // bob#318 — delete one Memory row. Flair answers `true` when it deleted the
