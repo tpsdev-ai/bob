@@ -206,13 +206,20 @@ it("listOwn refuses a page carrying rows with a missing or nonmatching agentId, 
 it("listOwn refuses a one-row page whose lookahead row has a nonmatching agentId", async () => {
   const rows = [
     { id: "own-1", agentId: "agent-a", content: "mine", createdAt: "2026-12-02T00:00:00.000Z" },
-    { id: "foreign-1", agentId: "agent-b", content: "theirs", createdAt: "2026-12-01T00:00:00.000Z" },
+    {
+      id: "foreign-1",
+      agentId: "agent-b",
+      content: "theirs",
+      createdAt: "2026-12-01T00:00:00.000Z",
+    },
   ];
   await withListServer(
     () => JSON.stringify(rows),
     async (client) => {
       await expect(client.listOwn({ limit: 1 })).rejects.toThrow(
-        new Error("flair returned 1 row(s) with a missing or nonmatching agentId for an own listing"),
+        new Error(
+          "flair returned 1 row(s) with a missing or nonmatching agentId for an own listing",
+        ),
       );
     },
   );

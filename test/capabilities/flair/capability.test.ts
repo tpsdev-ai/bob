@@ -710,7 +710,9 @@ describe("wireFlairCapability", () => {
       const outcome = await callThroughPi(pi, "flair_list", args);
       expect(outcome.isError).toBe(true);
       const text = toolText(outcome);
-      expect(text).toContain("flair returned 2 row(s) with a missing or nonmatching agentId for an own listing");
+      expect(text).toContain(
+        "flair returned 2 row(s) with a missing or nonmatching agentId for an own listing",
+      );
       expect(text).not.toContain("own-1 ");
       expect(text).not.toContain("not mine");
       expect(text).not.toContain("no owner");

@@ -619,7 +619,9 @@ export class FlairHttpClient implements FlairClient {
     });
     const foreign = fetched.filter((row) => row.agentId !== this.agentId).length;
     if (foreign > 0)
-      throw new Error(`flair returned ${foreign} row(s) with a missing or nonmatching agentId for an own listing`);
+      throw new Error(
+        `flair returned ${foreign} row(s) with a missing or nonmatching agentId for an own listing`,
+      );
     return { rows: fetched.slice(0, limit), more: fetched.length > limit };
   }
 
