@@ -426,6 +426,13 @@ function unbornHead(repository: RepositoryIdentity, timeoutMs?: number): boolean
   return !result.error && result.status === 2;
 }
 
+/**
+ * A commit list longer than the limit is returned as historyBounded; a timeout or
+ * failure is returned as historyCheckSkipped. Known work-root repositories retain the
+ * distinct tree IDs from the first 10,000 commits `git rev-list --all` returns (the
+ * default limit). An over-limit cwd history disables cwd repository evidence.
+ * A work-root child whose enumeration failed is recorded as unknown.
+ */
 function launchTrees(
   repository: RepositoryIdentity,
   options: RepositoryCaptureOptions,
@@ -966,10 +973,10 @@ export function captureWorkRootSnapshot(
 /**
  * Existing trees need changed working content across snapshot and current index
  * paths, using gitlink IDs for submodules and excluding file modes,
- * a full tree absent from launch history, the same repository and a launch HEAD
- * ancestor. New or initially empty non-repository children need a reflog commit
- * entry at or after the launch second with a changed commit tree or a nonempty
- * root tree (a heuristic).
+ * a full tree absent from the retained launch-history window, the same repository
+ * and a launch HEAD ancestor. New or initially empty non-repository children need
+ * a reflog commit entry at or after the launch second with a changed commit tree
+ * or a nonempty root tree (a heuristic).
  * A child that existed at launch, under any later name, retains its launch state.
  * Unborn, non-empty non-repository and unknown states never count. New and launch
  * children are checked in name order within their own class, new children first.
@@ -977,13 +984,16 @@ export function captureWorkRootSnapshot(
  * the other half;
  * slots a class does not need are passed to the other class. Qualifying trees may
  * be unrelated to the task. Reflog labels and local times can be forged.
- * The launch-history window holds the distinct tree IDs from the first 10,000
- * commits returned by `git rev-list --all`. Eligible work-root repositories retain
- * a bounded launch-history window. A tracked-content change can verify when the
- * repository identity and ancestry checks pass and the resulting full tree is
- * absent from that window. This can include recreating a tree found only beyond
- * the window. Failed edit gates report cap exclusions in a best-effort outcome
- * record when the run log is available.
+ * Known work-root repositories retain the distinct tree IDs from the first 10,000
+ * commits `git rev-list --all` returns (the default limit). An over-limit cwd
+ * history disables cwd repository evidence.
+ * A child whose launch-history enumeration times out or fails is recorded as unknown.
+ * A tracked-content change can verify when the repository identity and ancestry checks
+ * pass and the resulting full tree is absent from that window. This
+ * can include recreating a tree found only beyond the window. An initially untracked
+ * file that is present in the ending index and on disk can count as changed even when
+ * its bytes have not changed. Failed edit gates report cap exclusions in a best-effort
+ * outcome record when the run log is available.
  */
 export function isWorkRootEditVerified(
   snapshot: WorkRootLaunchSnapshot,

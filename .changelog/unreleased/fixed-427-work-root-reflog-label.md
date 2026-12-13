@@ -1,1 +1,1 @@
-- **Work-root edit evidence excludes amend reflog labels.** Regression tests cover an amended fresh clone and a child symlink to an external repository.
+- **Work-root edit evidence does not credit an amend reflog label on its own.** An amend entry counts only when the amended commit's tree differs from the tree of the commit it replaced. An amend entry is ignored unless its selected reflog contains exactly one matching raw record. Regression tests cover an amended fresh clone, a detached linked worktree and a child symlink to an external repository.
