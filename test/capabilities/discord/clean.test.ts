@@ -43,4 +43,35 @@ describe("cleanContent", () => {
     const m: DiscordMentions = { ...noMentions, users: { "1": "Alice" } };
     expect(cleanContent("<@1> hi <@!1>", m)).toBe("@Alice hi @Alice");
   });
+
+  it("leaves a mention inside inline code literal and renders the one outside", () => {
+    const m: DiscordMentions = { ...noMentions, users: { "222": "Other" } };
+    expect(cleanContent("see `<@222>` and <@222>", m)).toBe("see `<@222>` and @Other");
+  });
+
+  it("leaves mentions inside a fenced block literal and renders the same mentions outside", () => {
+    const m: DiscordMentions = {
+      ...noMentions,
+      roles: { "444": "Mods" },
+      channels: { "333": "general" },
+    };
+    const content = "```\n<#333> <@&444>\n```\n<#333> <@&444>";
+    expect(cleanContent(content, m)).toBe("```\n<#333> <@&444>\n```\n#general @Mods");
+  });
+
+  it("leaves a mention inside a double-backtick span literal", () => {
+    const m: DiscordMentions = { ...noMentions, users: { "1": "Alice" } };
+    expect(cleanContent("``double `<@1>` span``", m)).toBe("``double `<@1>` span``");
+  });
+
+  it("renders a mention after an unmatched backtick", () => {
+    const m: DiscordMentions = { ...noMentions, users: { "1": "Alice" } };
+    expect(cleanContent("a ` b <@1>", m)).toBe("a ` b @Alice");
+  });
+
+  it("completes a 200k-character alternating input", () => {
+    const m: DiscordMentions = { ...noMentions, users: { "1": "Alice" } };
+    const content = "`x<@1>".repeat(40_000);
+    expect(cleanContent(content, m).length).toBeGreaterThan(0);
+  });
 });
