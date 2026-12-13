@@ -1,4 +1,6 @@
-- **Edit-evidence documentation matches the current predicates.** The README and the
-  edit-evidence docstrings describe the bounded work-root launch-history window and the
-  repository-evidence path that treats an over-limit history as skipped, and name a file
-  that is untracked when a call starts and staged during it as a content change.
+- **Edit-evidence docs for work-root and cwd evidence.** The README and edit-evidence
+  docstrings state that known work-root repositories retain the distinct tree IDs from
+  the first 10,000 commits `git rev-list --all` returns, and that an over-limit cwd
+  history disables cwd repository evidence. An initially untracked file that is present
+  in the ending index and on disk can count as changed even when its bytes have not
+  changed.

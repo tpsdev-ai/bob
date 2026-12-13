@@ -9,7 +9,7 @@
   a reflog commit entry at or after the launch second with a changed commit tree or
   a nonempty root tree (a heuristic). A child that existed at launch, under any later name, retains its
   launch state: unborn repositories, non-empty non-repository children and unknown
-  captures never count. New children are checked first; each class gets half of the
-  200-child bound, and slots one class does not need pass to the other. Qualifying
-  trees may be unrelated to the task. Reflog labels and local times can be forged.
+  captures never count. The number of child repositories each capture visits is bounded.
+  Qualifying trees may be unrelated to the task. Reflog labels and local times can be
+  forged.
   `bob doctor` shows the configured work root.

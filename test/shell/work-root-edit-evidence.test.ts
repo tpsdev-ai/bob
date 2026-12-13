@@ -949,6 +949,9 @@ describe("completion gate under a declared work root", () => {
       `@{${snapshot.launchedAtSeconds} +0000}`,
     );
     expect(isWorkRootEditVerified(snapshot)).toBe(true);
+    expect(
+      isWorkRootEditVerified({ ...snapshot, launchedAtSeconds: snapshot.launchedAtSeconds + 1 }),
+    ).toBe(false);
   });
 
   it("does not credit an empty root commit in a new repository", () => {
