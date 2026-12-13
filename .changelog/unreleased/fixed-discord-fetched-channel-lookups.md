@@ -1,3 +1,3 @@
-- **Fetched Discord messages name ordinary channel mentions.** A `<#id>` in a
-  fetched message resolves from the channel cache or a REST channel lookup, so
-  history shows the channel's name instead of `#unknown-channel` (#539).
+- **Fetched Discord messages can name ordinary channel mentions.** Names come
+  from the channel cache or REST, with at most 10 REST lookups per fetch call.
+  Unresolved mentions retain `#unknown-channel` (#539).

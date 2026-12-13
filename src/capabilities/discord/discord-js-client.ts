@@ -192,7 +192,7 @@ function messageMentions(m: Message, botUserId: string | undefined): DiscordMent
 // every message of one fetch call.
 const MAX_CHANNEL_LOOKUPS = 10;
 
-// The distinct channel ids in a message's `<#id>` tokens, in first-seen order.
+// The channel ids in a message's `<#id>` tokens, in occurrence order.
 function mentionedChannelIds(content: string): string[] {
   const ids: string[] = [];
   for (const match of content.matchAll(/<#(\d+)>/g)) {

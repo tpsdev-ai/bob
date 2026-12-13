@@ -13,7 +13,7 @@
 // And at the capability level, a message the lookup returns from ANOTHER
 // channel is refused, exactly like a message that is not found.
 import { describe, expect, it } from "bun:test";
-import { DiscordAPIError, HTTPError, RateLimitError } from "discord.js";
+import { ChannelType, DiscordAPIError, HTTPError, RateLimitError } from "discord.js";
 import {
   type PiLike,
   wireDiscordCapability,
@@ -29,6 +29,13 @@ const MESSAGE_ID = "333333333333333333";
 // The inner discord.js client (and its REST manager) is private. The tests
 // reach it to point the client at a non-routable base, as rest-request.test.ts
 // and the capability's fixture harness do.
+interface ChannelManagers {
+  _add: (data: Record<string, unknown>, guild?: unknown) => unknown;
+  cache: {
+    set: (id: string, channel: { name?: unknown }) => unknown;
+  };
+}
+
 interface RestInternals {
   client: {
     rest: {
@@ -37,10 +44,9 @@ interface RestInternals {
         rejectOnRateLimit: ((data: unknown) => boolean) | null;
       };
     };
-    channels: {
-      cache: {
-        set: (id: string, channel: { name?: unknown }) => unknown;
-      };
+    channels: ChannelManagers;
+    guilds: {
+      _add: (data: Record<string, unknown>) => { id: string; channels: ChannelManagers };
     };
   };
 }
@@ -475,6 +481,8 @@ describe("fetched channel mentions resolve through cache and REST (real REST man
   const DENIED_CHANNEL = "100000000000000082";
   const MISSING_CHANNEL = "100000000000000083";
   const SHARED_CHANNEL = "100000000000000084";
+  const PARTIAL_CHANNEL = "100000000000000085";
+  const PAYLOAD_CHANNEL = "100000000000000086";
 
   // The bare channel route `GET /channels/:id`; message routes carry more
   // segments and so do not match.
@@ -520,9 +528,19 @@ describe("fetched channel mentions resolve through cache and REST (real REST man
         url.pathname.endsWith(`/messages/${MESSAGE_ID}`) ? json(raw, 200) : json([], 200),
       async (requests) => {
         const client = realClient();
-        (client as unknown as RestInternals).client.channels.cache.set(CACHED_CHANNEL_ID, {
-          name: "cached-name",
-        });
+        const internals = (client as unknown as RestInternals).client;
+        // A real discord.js guild text channel, seeded through the channel and
+        // guild managers' own _add path.
+        const guild = internals.guilds._add({ id: "444444444444444410", name: "test-guild" });
+        internals.channels._add(
+          {
+            id: CACHED_CHANNEL_ID,
+            type: ChannelType.GuildText,
+            name: "cached-name",
+            guild_id: guild.id,
+          },
+          guild,
+        );
         const one = await client.fetchMessage(BOUND_CHANNEL, MESSAGE_ID);
         expect(one?.mentions.channels).toEqual({ [CACHED_CHANNEL_ID]: "cached-name" });
         expect(requests.map((r) => r.path)).toEqual([
@@ -612,6 +630,82 @@ describe("fetched channel mentions resolve through cache and REST (real REST man
         expect(requests.filter((r) => channelLookupId(r.path) !== undefined)).toHaveLength(10);
         expect(Object.keys(one?.mentions.channels ?? {})).toHaveLength(10);
         expect(one?.mentions.channels[ids[10] as string]).toBeUndefined();
+      },
+    );
+  });
+
+  it("(f) a cached channel without a string name still gets the REST lookup's name", async () => {
+    const raw = {
+      ...rawMessage(BOUND_CHANNEL),
+      content: `<#${PARTIAL_CHANNEL}>`,
+      mentions: [],
+    };
+    await withStubbedFetch(
+      (_n, url) =>
+        channelLookupId(url.pathname) === PARTIAL_CHANNEL
+          ? json({ id: PARTIAL_CHANNEL, name: "rest-name" }, 200)
+          : json([raw], 200),
+      async (requests) => {
+        const client = realClient();
+        // A real PartialGroupDMChannel carries no name; it must not satisfy the
+        // cache check, so the lookup runs and supplies one.
+        (client as unknown as RestInternals).client.channels._add({
+          id: PARTIAL_CHANNEL,
+          type: ChannelType.GroupDM,
+          name: null,
+        });
+        const recent = await client.fetchRecent(BOUND_CHANNEL, 5);
+        expect(recent[0]?.mentions.channels).toEqual({ [PARTIAL_CHANNEL]: "rest-name" });
+        expect(requests.map((r) => r.path)).toContain(`/api/v10/channels/${PARTIAL_CHANNEL}`);
+      },
+    );
+  });
+
+  it("(g) a payload-named channel keeps its name while another message's lookup fills the same id", async () => {
+    const first = {
+      ...rawMessage(BOUND_CHANNEL),
+      id: "444444444444444405",
+      content: `<#${PAYLOAD_CHANNEL}>`,
+      mentions: [],
+      mention_channels: [{ id: PAYLOAD_CHANNEL, name: "payload-name" }],
+    };
+    const second = {
+      ...rawMessage(BOUND_CHANNEL),
+      id: "444444444444444406",
+      content: `<#${PAYLOAD_CHANNEL}>`,
+      mentions: [],
+    };
+    await withStubbedFetch(
+      (_n, url) =>
+        channelLookupId(url.pathname) === PAYLOAD_CHANNEL
+          ? json({ id: PAYLOAD_CHANNEL, name: "lookup-name" }, 200)
+          : json([first, second], 200),
+      async () => {
+        const recent = await realClient().fetchRecent(BOUND_CHANNEL, 5);
+        expect(recent.map((m) => m.mentions.channels)).toEqual([
+          { [PAYLOAD_CHANNEL]: "payload-name" },
+          { [PAYLOAD_CHANNEL]: "lookup-name" },
+        ]);
+      },
+    );
+  });
+
+  it("(h) a channel named by its own mention_channels sends no channel request", async () => {
+    const raw = {
+      ...rawMessage(BOUND_CHANNEL),
+      content: `<#${PAYLOAD_CHANNEL}>`,
+      mentions: [],
+      mention_channels: [{ id: PAYLOAD_CHANNEL, name: "payload-name" }],
+    };
+    await withStubbedFetch(
+      (_n, url) =>
+        channelLookupId(url.pathname) === PAYLOAD_CHANNEL
+          ? json({ id: PAYLOAD_CHANNEL, name: "should-not-be-fetched" }, 200)
+          : json([raw], 200),
+      async (requests) => {
+        const recent = await realClient().fetchRecent(BOUND_CHANNEL, 5);
+        expect(recent[0]?.mentions.channels).toEqual({ [PAYLOAD_CHANNEL]: "payload-name" });
+        expect(requests.filter((r) => channelLookupId(r.path) !== undefined)).toHaveLength(0);
       },
     );
   });
