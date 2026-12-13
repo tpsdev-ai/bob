@@ -1,5 +1,6 @@
 import { describe, expect, it } from "bun:test";
-import { generateKeyPairSync, webcrypto } from "node:crypto";
+import { generateKeyPairSync, verify as verifyEd25519, webcrypto } from "node:crypto";
+import { createServer } from "node:http";
 import { runToolCall } from "@earendil-works/pi-agent-core";
 import { wrapRegisteredTool } from "@earendil-works/pi-coding-agent";
 import {
@@ -66,10 +67,13 @@ class FakeClient implements FlairClient {
   writeCalls: Array<{ content: string; opts?: unknown }> = [];
   getCalls: string[] = [];
   listCalls: Array<{ since?: string; limit: number; offset?: number }> = [];
+  sourceCalls: Array<{ source: string; since?: string; limit: number; offset?: number }> = [];
   hits: FlairSearchHit[] = [];
   // Returns the rows it is given in that order; it does not model Flair's
   // ordering.
   listRows: FlairMemory[] = [];
+  sourceRows: FlairMemory[] = [];
+  sourceDropped = 0;
   async search(query: string, limit?: number) {
     this.searchCalls.push({ query, limit });
     return this.hits;
@@ -86,6 +90,16 @@ class FakeClient implements FlairClient {
     this.listCalls.push(opts);
     const start = opts.offset ?? 0;
     return this.listRows.slice(start, start + opts.limit);
+  }
+  async listBySource(source: string, opts: { since?: string; limit: number; offset?: number }) {
+    this.sourceCalls.push({ source, ...opts });
+    const start = opts.offset ?? 0;
+    const fetched = this.sourceRows.slice(start, start + opts.limit + 1);
+    return {
+      rows: fetched.slice(0, opts.limit),
+      dropped: this.sourceDropped,
+      more: fetched.length > opts.limit,
+    };
   }
   async bootstrap() {
     return { context: "fake context" };
@@ -410,7 +424,7 @@ describe("wireFlairCapability", () => {
                   : 0;
           return -tie;
         });
-        const window = /limit\(([^)]*)\)/.exec(raw)?.[1] ?? "";
+        const window = /limit\((\d+(?:,\d+)?)\)/.exec(raw)?.[1] ?? "";
         const [first, second] = window.split(",");
         const start = second === undefined ? 0 : Number(first);
         const end = second === undefined ? Number(first) : Number(second);
@@ -600,9 +614,318 @@ describe("wireFlairCapability", () => {
     ]);
   });
 
+  // bob#534 — a source listing is the real client over a stub server: a
+  // private row and a row of another agent are dropped, and the count is shown.
+  it("flair_list with source drops a private row and another agent's row and shows the count", async () => {
+    const pi = new FakePi();
+    const { privateKey } = generateKeyPairSync("ed25519");
+    const keyPem = privateKey.export({ format: "pem", type: "pkcs8" }).toString();
+    const requests: string[] = [];
+    const rows: FlairMemory[] = [
+      {
+        id: "agent-b-2",
+        agentId: "agent-b",
+        visibility: "shared",
+        createdAt: "2026-12-02T00:00:00.000Z",
+        durability: "standard",
+        content: "shared two",
+      },
+      {
+        id: "agent-b-private",
+        agentId: "agent-b",
+        visibility: "private",
+        createdAt: "2026-12-01T00:00:00.000Z",
+        durability: "standard",
+        content: "private",
+      },
+      {
+        id: "agent-c-1",
+        agentId: "agent-c",
+        visibility: "shared",
+        createdAt: "2026-12-01T00:00:00.000Z",
+        durability: "standard",
+        content: "another agent",
+      },
+    ];
+    const client = new FlairHttpClient({
+      url: "http://flair.test",
+      agentId: "agent-a",
+      keyFile: "/unused",
+      readFile: () => Buffer.from(keyPem),
+      fetchImpl: async (url) => {
+        requests.push(url);
+        return { ok: true, status: 200, text: async () => JSON.stringify(rows) };
+      },
+    });
+    wireFlairCapability({ pi, client, log: () => {} });
+    const out = await pi.call("flair_list", { source: "agent-b", limit: 5 });
+    expect(requests[0]).toContain("agentId=agent-b");
+    expect(out).toBe(
+      "agent-b-2 2026-12-02T00:00:00.000Z standard shared two\nmore: false\ndropped: 2",
+    );
+  });
+
+  it("flair_list with source equal to the configured agent id pages own private rows", async () => {
+    const { pi, requests } = wiredSourceServer([
+      sourceRow("own-two", "agent-a", "private", "2026-12-02T00:00:00.000Z", "two"),
+      sourceRow("own-one", "agent-a", "private", "2026-12-01T00:00:00.000Z", "one"),
+    ]);
+    expect(await pi.call("flair_list", { source: "agent-a", limit: 1 })).toBe(
+      "own-two 2026-12-02T00:00:00.000Z standard two\nmore: true",
+    );
+    expect(await pi.call("flair_list", { source: "agent-a", limit: 1, offset: 1 })).toBe(
+      "own-one 2026-12-01T00:00:00.000Z standard one\nmore: false",
+    );
+    expect(requests.map((request) => request.url)).toEqual([
+      "http://flair.test/Memory/?agentId=agent-a&sort(-createdAt,-id)&limit(2)",
+      "http://flair.test/Memory/?agentId=agent-a&sort(-createdAt,-id)&limit(1,3)",
+    ]);
+  });
+
+  it("flair_list refuses an invalid source and names the rule", async () => {
+    const { pi } = wired();
+    await expect(pi.call("flair_list", { source: "Agent B" })).rejects.toThrow(
+      "flair_list: source is not a valid agent id",
+    );
+    expect(() => pi.tools.get("flair_list")?.prepareArguments?.({ source: "Agent B" })).toThrow(
+      "flair_list: source is not a valid agent id",
+    );
+  });
+
   function listRow(id: string, createdAt: string, content: string): FlairMemory {
     return { id, createdAt, content, durability: "standard", agentId: "pulse" };
   }
+
+  function sourceRow(
+    id: string,
+    agentId: string,
+    visibility: string,
+    createdAt: string,
+    content: string,
+  ): FlairMemory {
+    return { id, agentId, visibility, createdAt, durability: "standard", content };
+  }
+
+  // A stub Flair server that honors the `limit(start,end)` window over the rows
+  // it is given, so a caller can page through them.
+  function wiredSourceServer(rows: FlairMemory[]) {
+    const pi = new FakePi();
+    const requests: Array<{ method: string; url: string; headers: Record<string, string> }> = [];
+    const { privateKey } = generateKeyPairSync("ed25519");
+    const keyPem = privateKey.export({ format: "pem", type: "pkcs8" }).toString();
+    const client = new FlairHttpClient({
+      url: "http://flair.test",
+      agentId: "agent-a",
+      keyFile: "/unused",
+      readFile: () => Buffer.from(keyPem),
+      fetchImpl: async (url, init) => {
+        requests.push({ method: init.method, url, headers: init.headers });
+        const parsed = new URL(url);
+        const window = /limit\((\d+(?:,\d+)?)\)/.exec(parsed.search)?.[1] ?? "";
+        const [first, second] = window.split(",");
+        const start = second === undefined ? 0 : Number(first);
+        const end = second === undefined ? Number(first) : Number(second);
+        return { ok: true, status: 200, text: async () => JSON.stringify(rows.slice(start, end)) };
+      },
+    });
+    wireFlairCapability({ pi, client, log: () => {} });
+    return { pi, requests };
+  }
+
+  // bob#534 — the source listing runs through pi's real wrapper, the real client
+  // and a local HTTP server: the query names the source, the request is signed as
+  // the caller, and the rendered page carries `more`.
+  it("flair_list lists source through pi against a local HTTP server, signed as the caller", async () => {
+    const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+    const keyPem = privateKey.export({ format: "pem", type: "pkcs8" }).toString();
+    const captured: Array<{ method: string; url: string; headers: Record<string, string> }> = [];
+    const rows = [
+      sourceRow("agent-b-4", "agent-b", "shared", "2026-12-11T00:00:00.000Z", "fourth"),
+      sourceRow("agent-b-3", "agent-b", "shared", "2026-12-10T12:00:00.000Z", "third"),
+      sourceRow("agent-b-2", "agent-b", "shared", "2026-12-10T06:00:00.000Z", "second"),
+      sourceRow("agent-b-1", "agent-b", "shared", "2026-12-10T01:00:00.000Z", "first"),
+    ];
+    const server = createServer((req, res) => {
+      captured.push({
+        method: req.method ?? "",
+        url: req.url ?? "",
+        headers: req.headers as Record<string, string>,
+      });
+      const parsed = new URL(req.url ?? "", "http://127.0.0.1");
+      const window = /limit\((\d+(?:,\d+)?)\)/.exec(parsed.search)?.[1] ?? "";
+      const [first, second] = window.split(",");
+      const start = second === undefined ? 0 : Number(first);
+      const end = second === undefined ? Number(first) : Number(second);
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify(rows.slice(start, end)));
+    });
+    try {
+      await new Promise<void>((resolve, reject) => {
+        server.once("error", reject);
+        server.listen(0, "127.0.0.1", resolve);
+      });
+      const address = server.address();
+      if (!address || typeof address === "string") throw new Error("missing server port");
+      const pi = new FakePi();
+      const client = new FlairHttpClient({
+        url: `http://127.0.0.1:${address.port}`,
+        agentId: "agent-a",
+        keyFile: "/unused",
+        readFile: () => Buffer.from(keyPem),
+        now: () => 1_700_000_000_000,
+        uuid: () => "nonce-r2",
+      });
+      wireFlairCapability({ pi, client, log: () => {} });
+      const schema = pi.tools.get("flair_list")?.parameters as
+        | { properties?: Record<string, { type?: string }> }
+        | undefined;
+      expect(schema?.properties?.source?.type).toBe("string");
+      const outcome = await callThroughPi(pi, "flair_list", {
+        source: "agent-b",
+        agentId: "agent-c",
+        since: "2026-12-10T08:00:00+08:00",
+        limit: 2,
+        offset: 1,
+      });
+      expect(outcome.isError).toBe(false);
+      const path =
+        "/Memory/?agentId=agent-b&createdAt=ge=2026-12-10T00%3A00%3A00.000Z&sort(-createdAt,-id)&limit(1,4)";
+      expect(captured[0]?.method).toBe("GET");
+      expect(captured[0]?.url).toBe(path);
+      const auth = captured[0]?.headers.authorization ?? "";
+      expect(auth.startsWith("TPS-Ed25519 agent-a:")).toBe(true);
+      const [signedAgent, ts, nonce, sigB64] = auth.slice("TPS-Ed25519 ".length).split(":");
+      expect(signedAgent).toBe("agent-a");
+      expect(ts).toBe("1700000000000");
+      expect(nonce).toBe("nonce-r2");
+      const payload = `agent-a:1700000000000:nonce-r2:GET:${path}`;
+      expect(
+        verifyEd25519(null, Buffer.from(payload), publicKey, Buffer.from(sigB64 ?? "", "base64")),
+      ).toBe(true);
+      expect(toolText(outcome)).toBe(
+        [
+          "agent-b-3 2026-12-10T12:00:00.000Z standard third",
+          "agent-b-2 2026-12-10T06:00:00.000Z standard second",
+          "more: true",
+        ].join("\n"),
+      );
+    } finally {
+      server.closeAllConnections();
+      if (server.listening) await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  // bob#534 — both the pi wrapper and a direct execute refuse the same invalid
+  // source values with the complete rule text, before any listing call.
+  for (const [label, value] of [
+    ["an empty string", ""],
+    ["an uppercase id", "Agent-B"],
+    ["a number", 5],
+    ["a parent path", "../x"],
+    ["an encoded slash", "a%2Fb"],
+  ] as Array<[string, unknown]>) {
+    it(`flair_list refuses ${label} as source through pi and direct execute`, async () => {
+      const { pi, client } = wired();
+      const message = "flair_list: source is not a valid agent id (must match /^[a-z0-9-]+$/)";
+      const outcome = await callThroughPi(pi, "flair_list", { source: value });
+      expect(outcome.isError).toBe(true);
+      expect(toolText(outcome)).toContain(message);
+      await expect(pi.call("flair_list", { source: value })).rejects.toThrow(message);
+      expect(client.listCalls).toEqual([]);
+      expect(client.sourceCalls).toEqual([]);
+    });
+  }
+
+  it("flair_list source pages by server rows and reports a page drop", async () => {
+    const { pi } = wiredSourceServer([
+      sourceRow("kept-a", "agent-b", "shared", "2026-12-03T00:00:00.000Z", "A"),
+      sourceRow("private-foreign", "agent-b", "private", "2026-12-02T00:00:00.000Z", "P"),
+      sourceRow("kept-b", "agent-b", "shared", "2026-12-01T00:00:00.000Z", "B"),
+    ]);
+    expect(await pi.call("flair_list", { source: "agent-b", limit: 2 })).toBe(
+      ["kept-a 2026-12-03T00:00:00.000Z standard A", "more: true", "dropped: 1"].join("\n"),
+    );
+    expect(await pi.call("flair_list", { source: "agent-b", limit: 2, offset: 2 })).toBe(
+      "kept-b 2026-12-01T00:00:00.000Z standard B\nmore: false",
+    );
+  });
+
+  for (const [label, agentId, visibility] of [
+    ["private", "agent-b", "private"],
+    ["foreign", "agent-c", "shared"],
+  ]) {
+    it(`flair_list source keeps a ${label} extra row out of this page's drop count`, async () => {
+      const { pi } = wiredSourceServer([
+        sourceRow("kept-a", "agent-b", "shared", "2026-12-03T00:00:00.000Z", "A"),
+        sourceRow("kept-b", "agent-b", "shared", "2026-12-02T00:00:00.000Z", "B"),
+        sourceRow("extra", agentId, visibility, "2026-12-01T00:00:00.000Z", "C"),
+      ]);
+      expect(await pi.call("flair_list", { source: "agent-b", limit: 2 })).toBe(
+        [
+          "kept-a 2026-12-03T00:00:00.000Z standard A",
+          "kept-b 2026-12-02T00:00:00.000Z standard B",
+          "more: true",
+        ].join("\n"),
+      );
+      expect(await pi.call("flair_list", { source: "agent-b", limit: 2, offset: 2 })).toBe(
+        "more: false\ndropped: 1",
+      );
+    });
+  }
+
+  it("flair_list source reports more: true for three clean rows at limit 2", async () => {
+    const { pi } = wiredSourceServer([
+      sourceRow("row-c", "agent-b", "shared", "2026-12-02T00:00:00.000Z", "c"),
+      sourceRow("row-b", "agent-b", "shared", "2026-12-02T00:00:00.000Z", "b"),
+      sourceRow("row-a", "agent-b", "shared", "2026-12-01T00:00:00.000Z", "a"),
+    ]);
+    expect(await pi.call("flair_list", { source: "agent-b", limit: 2 })).toBe(
+      [
+        "row-c 2026-12-02T00:00:00.000Z standard c",
+        "row-b 2026-12-02T00:00:00.000Z standard b",
+        "more: true",
+      ].join("\n"),
+    );
+  });
+
+  it("flair_list source reports more: false for two clean rows at limit 2", async () => {
+    const { pi } = wiredSourceServer([
+      sourceRow("row-b", "agent-b", "shared", "2026-12-02T00:00:00Z", "b"),
+      sourceRow("row-a", "agent-b", "shared", "2026-12-02T00:00:00.500Z", "a"),
+    ]);
+    expect(await pi.call("flair_list", { source: "agent-b", limit: 2 })).toBe(
+      [
+        "row-b 2026-12-02T00:00:00Z standard b",
+        "row-a 2026-12-02T00:00:00.500Z standard a",
+        "more: false",
+      ].join("\n"),
+    );
+  });
+
+  it("flair_list source keeps a row with no visibility field", async () => {
+    const { pi } = wiredSourceServer([
+      {
+        id: "no-vis",
+        agentId: "agent-b",
+        createdAt: "2026-12-01T00:00:00.000Z",
+        durability: "standard",
+        content: "shared by default",
+      },
+    ]);
+    expect(await pi.call("flair_list", { source: "agent-b", limit: 2 })).toBe(
+      "no-vis 2026-12-01T00:00:00.000Z standard shared by default\nmore: false",
+    );
+  });
+
+  it("flair_list source counts a private foreign row once", async () => {
+    const { pi } = wiredSourceServer([
+      sourceRow("private-foreign", "agent-c", "private", "2026-12-02T00:00:00.000Z", "P"),
+      sourceRow("kept", "agent-b", "shared", "2026-12-01T00:00:00.000Z", "K"),
+    ]);
+    expect(await pi.call("flair_list", { source: "agent-b", limit: 2 })).toBe(
+      "kept 2026-12-01T00:00:00.000Z standard K\nmore: false\ndropped: 1",
+    );
+  });
 
   it("flair_list leaves out an empty subject", async () => {
     const { pi } = wiredWithServer([
@@ -694,7 +1017,7 @@ describe("wireFlairCapability", () => {
   });
 
   const pageRows = [
-    listRow("pulse-3", "2026-12-03T00:00:00.000Z", "third"),
+    { ...listRow("pulse-3", "2026-12-03T00:00:00.000Z", "third"), visibility: "private" },
     listRow("pulse-2", "2026-12-02T00:00:00.000Z", "second"),
     listRow("pulse-1", "2026-12-01T00:00:00.000Z", "first"),
   ];
