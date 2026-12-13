@@ -2245,21 +2245,34 @@ describe("work-root edit credit without a usable content snapshot", () => {
         return undefined;
       });
 
+    const membershipSpy = spyOn(editEvidence, "repositoryWithinWorkRoot");
+    const membershipPrecedesCapture = (captureSpy: ReturnType<typeof detachDuringCapture>) => {
+      expect(membershipSpy).toHaveBeenCalledTimes(1);
+      expect(captureSpy).toHaveBeenCalled();
+      expect(membershipSpy.mock.invocationCallOrder[0]).toBeLessThan(
+        captureSpy.mock.invocationCallOrder[0] ?? 0,
+      );
+    };
+
     attach();
     writeConfig(link);
     let captureSpy = detachDuringCapture();
     try {
       await expectCompletionDenied();
+      membershipPrecedesCapture(captureSpy);
     } finally {
       captureSpy.mockRestore();
     }
 
     attach();
+    membershipSpy.mockClear();
     captureSpy = detachDuringCapture();
     try {
       await expectBudgetExhausted();
+      membershipPrecedesCapture(captureSpy);
     } finally {
       captureSpy.mockRestore();
+      membershipSpy.mockRestore();
     }
   }, 30_000);
 
