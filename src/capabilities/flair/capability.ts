@@ -147,11 +147,11 @@ function cutMarker(shown: number, total: number, id: string): string {
   return `… [cut: showing ${shown} of ${total} characters; flair_get ${id} reads the whole record]`;
 }
 
-// Every hit keeps its full header. A hit stays whole when it fits its share;
-// each hit's share is computed after reserving room for its cut marker, so some
-// of the budget can go unused. A cut hit carries the marker. When the headers,
-// newlines and reserved markers alone do not fit, the result is a fixed error
-// asking for fewer hits.
+// In a result that renders hits, every hit keeps its full header. A hit stays
+// whole when it fits its share; each hit's share is computed after reserving
+// room for its cut marker, so some of the budget can go unused. A cut hit
+// carries the marker. When the headers, newlines and reserved markers alone do
+// not fit, the result is a fixed error asking for fewer hits.
 function renderSearchResult(hits: FlairSearchHit[]): string {
   const headers = hits.map(searchHitHeader);
   const contents = hits.map((h) => Array.from(h.content));
