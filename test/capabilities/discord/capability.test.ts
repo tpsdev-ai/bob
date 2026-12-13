@@ -225,6 +225,45 @@ describe("wireDiscordCapability — tools", () => {
     expect(res.content[0].text).toContain("alice: yo");
   });
 
+  it("discord_fetch renders fetched mentions by name and keeps the bot's own mention", async () => {
+    const { pi, client } = setup();
+    client.fetchReturns = [
+      {
+        id: "1",
+        channelId: "channel-A",
+        authorId: "a",
+        authorName: "alice",
+        content: "<@111> ask <@222> about <#333>",
+        mentionsBot: true,
+        mentions: {
+          botUserId: "111",
+          users: { "111": "thebot", "222": "Other" },
+          roles: {},
+          channels: {},
+        },
+      },
+    ];
+    const res = await pi.call("discord_fetch", { channelId: "channel-A", limit: 5 });
+    expect(res.content[0].text).toContain("[1] alice: @thebot ask @Other about #unknown-channel");
+  });
+
+  it("discord_fetch renders an unresolved user id as the unknown-user placeholder", async () => {
+    const { pi, client } = setup();
+    client.fetchReturns = [
+      {
+        id: "1",
+        channelId: "channel-A",
+        authorId: "a",
+        authorName: "alice",
+        content: "ask <@999>",
+        mentionsBot: false,
+        mentions: { botUserId: null, users: {}, roles: {}, channels: {} },
+      },
+    ];
+    const res = await pi.call("discord_fetch", { channelId: "channel-A", limit: 5 });
+    expect(res.content[0].text).toContain("[1] alice: ask @unknown-user");
+  });
+
   it("discord_fetch refuses an un-allowed channel", async () => {
     const { pi } = setup();
     await expect(pi.call("discord_fetch", { channelId: "nope" })).rejects.toThrow(/allow-list/);
