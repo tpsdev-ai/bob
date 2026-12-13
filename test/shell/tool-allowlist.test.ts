@@ -3,8 +3,11 @@
 // run-tool-allowlist.test.ts, init.test.ts and doctor.test.ts; this file pins
 // the pieces those reach only indirectly.
 import { describe, expect, it } from "bun:test";
+import { readdirSync } from "node:fs";
+import { join } from "node:path";
 import { BobYamlError, readResident, readTools } from "../../src/shell/bob-yaml.js";
 import { BLESSED_CATALOG } from "../../src/shell/capability-catalog.js";
+import type { BobRole } from "../../src/shell/index.js";
 import { loadRole } from "../../src/shell/role-loader.js";
 import {
   auditToolNames,
@@ -361,6 +364,38 @@ describe("shipped roles", () => {
       const resolved = resolveToolNames(template.tools.allow, "");
       expect({ role, resolved }).toEqual({ role, resolved: template.tools.allow });
     }
+  });
+
+  // bob#563: flair_list is read-only like flair_search, so every role that
+  // grants flair_search also grants flair_list.
+  it("every shipped role that allows flair_search allows flair_list", () => {
+    const roles = readdirSync(join(import.meta.dirname, "..", "..", "roles"));
+    expect(roles).toContain("jarvis");
+    for (const role of roles) {
+      const { allow } = loadRole(role as BobRole).tools;
+      if (allow.includes("flair_search"))
+        expect({ role, flairList: allow.includes("flair_list") }).toEqual({
+          role,
+          flairList: true,
+        });
+    }
+  });
+
+  it("a bob.yaml on the jarvis role may list flair_list", () => {
+    const yaml = "tools:\n  allow:\n    - flair_search\n    - flair_list\n";
+    const role = loadRole("jarvis").tools;
+    const policy = resolveToolPolicy({
+      yamlText: yaml,
+      tools: readTools(yaml),
+      resident: true,
+      role: {
+        name: "jarvis",
+        allow: role.allow,
+        allowResidentShell: role.allowResidentShell,
+        allowResidentWeb: role.allowResidentWeb,
+      },
+    });
+    expect(policy.tools).toContain("flair_list");
   });
 
   it("the coder (builder) role holds the shell + file-writing tools", () => {

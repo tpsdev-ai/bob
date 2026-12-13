@@ -2,6 +2,7 @@
   "tools": {
     "allow": [
       "flair_search",
+      "flair_list",
       "flair_write",
       "flair_get",
       "discord_reply",

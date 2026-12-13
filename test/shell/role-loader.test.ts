@@ -66,6 +66,7 @@ describe("role-loader", () => {
     // session that also holds flair or discord.
     expect(t.tools.allow).toEqual([
       "flair_search",
+      "flair_list",
       "flair_write",
       "flair_get",
       "discord_reply",

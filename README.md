@@ -24,8 +24,8 @@ The `jarvis` role is the office's resident agent: memory with receipts, awarenes
 from available presence and event information, small help routed to the right
 owner, and Discord conversation. Hire one with
 `bob onboard <name> --role jarvis --provider <provider> --model <model> --context-window <tokens>`; the
-interview gives the class seed an individual persona. The role's six
-implemented tools are `flair_search`, `flair_write`, `flair_get`,
+interview gives the class seed an individual persona. The role's seven
+implemented tools are `flair_search`, `flair_list`, `flair_write`, `flair_get`,
 `discord_reply`, `discord_fetch` and `discord_react`, with
 `allowResidentShell: false`; it does not allow `read`
 (bob#230). It also lists `web_fetch` and `web_search` with `allowResidentWeb: true`,
@@ -589,7 +589,7 @@ src/
                         init, run, onboard/align, doctor, capability catalog
   capabilities/         the blessed capabilities, each a pi extension
     discord/            outbound tools + inbound gateway listener
-    flair/              memory search/write/get over the agent's Flair store
+    flair/              memory search/list/write/get over the agent's Flair store
     observatory/        team-view producer
     work/               managed commands, patch candidates and publication (see work/README.md)
     fixture/            a no-op capability that proves the loader end to end
