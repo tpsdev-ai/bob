@@ -1,5 +1,5 @@
-// bob#534: the build stamp and its reader. The stamp script runs in throwaway
-// git repositories; the reader is exercised against real files.
+// bob#534: fixture cases use throwaway repositories; the integration case builds
+// the checkout. The reader is exercised against real files.
 
 import { afterEach, describe, expect, it } from "bun:test";
 import { spawnSync } from "node:child_process";

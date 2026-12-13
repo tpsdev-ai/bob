@@ -359,10 +359,10 @@ describe("entry paths carry the Flair bootstrap", () => {
         return scriptedSession();
       },
     });
-    // The soul text is unchanged; the build-identity line follows it.
+    // The appended source is the soul text.
     const appended = config?.appendSystemPrompt ?? "";
-    expect(appended.startsWith("You are Testbot.")).toBe(true);
-    expect(appended.split(buildIdentityLine(readBuildInfo()))).toHaveLength(2);
+    expect(appended).toBe("You are Testbot.");
+    expect((config?.buildIdentity ?? "").split(buildIdentityLine(readBuildInfo()))).toHaveLength(2);
     expect(config?.flairBootstrap).toContain(FLAIR_BOOTSTRAP_HEADING);
     expect(config?.flairBootstrap).toContain("## Active Skills");
     expect(config?.flairBootstrap).toContain("skill-x");
@@ -388,9 +388,7 @@ describe("entry paths carry the Flair bootstrap", () => {
       },
       write: async () => {},
     });
-    expect(
-      (config?.appendSystemPrompt ?? "").split(buildIdentityLine(readBuildInfo())),
-    ).toHaveLength(2);
+    expect((config?.buildIdentity ?? "").split(buildIdentityLine(readBuildInfo()))).toHaveLength(2);
     expect(config?.flairBootstrap).toContain("## Active Skills");
   });
 
@@ -407,9 +405,7 @@ describe("entry paths carry the Flair bootstrap", () => {
         return 0;
       },
     });
-    expect(
-      (config?.appendSystemPrompt ?? "").split(buildIdentityLine(readBuildInfo())),
-    ).toHaveLength(2);
+    expect((config?.buildIdentity ?? "").split(buildIdentityLine(readBuildInfo()))).toHaveLength(2);
     expect(config?.flairBootstrap).toContain("## Active Skills");
   });
 
@@ -428,9 +424,7 @@ describe("entry paths carry the Flair bootstrap", () => {
         return scriptedSession();
       },
     });
-    expect(
-      (config?.appendSystemPrompt ?? "").split(buildIdentityLine(readBuildInfo())),
-    ).toHaveLength(2);
+    expect((config?.buildIdentity ?? "").split(buildIdentityLine(readBuildInfo()))).toHaveLength(2);
     expect(config?.flairBootstrap).toContain("## Active Skills");
     await handle.shutdown();
   });
@@ -470,9 +464,9 @@ describe("entry paths carry the Flair bootstrap", () => {
         });
         await handle.shutdown();
       }
-      expect(
-        (config?.appendSystemPrompt ?? "").split(buildIdentityLine(readBuildInfo())),
-      ).toHaveLength(2);
+      expect((config?.buildIdentity ?? "").split(buildIdentityLine(readBuildInfo()))).toHaveLength(
+        2,
+      );
     });
   }
 
@@ -500,7 +494,7 @@ describe("entry paths carry the Flair bootstrap", () => {
       );
       expect(configs).toHaveLength(2);
       expect(
-        (configs[1]?.appendSystemPrompt ?? "").split(buildIdentityLine(readBuildInfo())),
+        (configs[1]?.buildIdentity ?? "").split(buildIdentityLine(readBuildInfo())),
       ).toHaveLength(2);
     } finally {
       await handle.shutdown();

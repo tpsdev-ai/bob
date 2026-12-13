@@ -65,7 +65,7 @@ import {
   readTools,
   readWorkRoot,
 } from "./bob-yaml.js";
-import { appendBuildIdentity, type BuildInfo, readBuildInfo } from "./build-info.js";
+import { buildIdentityLine, readBuildInfo } from "./build-info.js";
 import {
   assertConditionalTools,
   capabilityConfigEnv,
@@ -587,6 +587,7 @@ export interface RunSessionConfig {
   model: string;
   // Appended system prompt (soul.md contents). Empty string when no soul.
   appendSystemPrompt: string;
+  buildIdentity?: string;
   // bob#254 — the Flair bootstrap block, when the agent's resolved capabilities
   // include the flair capability. Appended to the system prompt AFTER soul.md,
   // as its own entry (session.ts isolatedLoaderOptions). Holds EITHER the
@@ -2875,7 +2876,10 @@ export function resolveRunConfig(opts: ResolveRunConfigOptions): ResolvedRunConf
       : {}),
     ...(budget.thinking !== undefined ? { thinking: budget.thinking } : {}),
   };
-  if (!configHoldsWeb(config)) config.appendSystemPrompt = buildAppendSystemPrompt(agentDir);
+  if (!configHoldsWeb(config)) {
+    config.appendSystemPrompt = readSoul(agentDir);
+    config.buildIdentity = buildIdentityLine(readBuildInfo());
+  }
   return {
     agentDir,
     provider,
@@ -3113,15 +3117,6 @@ function readProviderField(yamlText: string, key: string): string | undefined {
 // provider override through the same table.
 export function mapBobProviderToPi(bobProvider: string, registry?: ProviderRegistry): string {
   return resolveRuntimeProviderName(bobProvider, registry);
-}
-
-// Bob adds one build-identity line after any soul text in non-web runtime configurations.
-// Exported so the real-session prompt test exercises this same assembly.
-export function buildAppendSystemPrompt(
-  agentDir: string,
-  info: BuildInfo = readBuildInfo(),
-): string {
-  return appendBuildIdentity(readSoul(agentDir), info);
 }
 
 // Read soul.md (the appended persona). Returns "" when absent so the session

@@ -200,10 +200,12 @@ describe("runAgent", () => {
     expect(res.model).toBe("claude-sonnet-4-6");
     expect(lastConfig()?.provider).toBe("anthropic");
     expect(lastConfig()?.model).toBe("claude-sonnet-4-6");
-    // soul.md is passed through as the appended system prompt, then the build line.
+    // soul.md is passed through as the appended system prompt.
     const appended = lastConfig()?.appendSystemPrompt ?? "";
-    expect(appended.startsWith("You are Testbot.")).toBe(true);
-    expect(appended.split(buildIdentityLine(readBuildInfo()))).toHaveLength(2);
+    expect(appended).toBe("You are Testbot.");
+    expect(
+      (lastConfig()?.buildIdentity ?? "").split(buildIdentityLine(readBuildInfo())),
+    ).toHaveLength(2);
   });
 
   it("maps the exe-dev-gateway provider to anthropic (mirrors init.ts)", async () => {

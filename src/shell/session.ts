@@ -1034,12 +1034,9 @@ export function installSessionBudget(
 // contract block appended as LITERAL TEXT and bob's guard loaded as an INLINE
 // extension.
 //
-// The contract is appended through `appendSystemPromptOverride`, never as an
-// `appendSystemPrompt` source: pi resolves a source string that happens to name
-// an existing file as that FILE's contents (core/resource-loader.js
-// `resolvePromptInput`), which would silently turn a task into whatever is on
-// disk at that path. `appendContractOverride` is called after pi has
-// turned its sources into text, so what it returns is used as text, full stop.
+// The identity and contract use `appendSystemPromptOverride`: pi reads a source
+// string naming an existing file as that file's contents (`resolvePromptInput`).
+// The override runs after source resolution, keeping identity and contract literal.
 //
 // `extensionFactories` is where the guard goes: pi appends inline extensions
 // AFTER every path-loaded one (core/resource-loader.js `loadExtensionFactories`
@@ -1049,7 +1046,12 @@ export function installSessionBudget(
 export function isolatedLoaderOptions(
   config: Pick<
     RunSessionConfig,
-    "appendSystemPrompt" | "flairBootstrap" | "prMemory" | "extensionSources" | "piAgentDir"
+    | "appendSystemPrompt"
+    | "buildIdentity"
+    | "flairBootstrap"
+    | "prMemory"
+    | "extensionSources"
+    | "piAgentDir"
   > & {
     contractBlock?: string;
     turnAdmission?: RunSessionConfig["turnAdmission"];
@@ -1104,8 +1106,18 @@ export function isolatedLoaderOptions(
       ...((config.flairBootstrap ?? "").length > 0 ? [config.flairBootstrap as string] : []),
       ...((config.prMemory ?? "").length > 0 ? [config.prMemory as string] : []),
     ],
-    ...(contractBlock !== undefined
-      ? { appendSystemPromptOverride: appendContractOverride(contractBlock) }
+    ...(config.buildIdentity !== undefined || contractBlock !== undefined
+      ? {
+          appendSystemPromptOverride: (base: string[]) => {
+            const withIdentity =
+              config.buildIdentity !== undefined
+                ? appendContractOverride(config.buildIdentity)(base)
+                : base;
+            return contractBlock !== undefined
+              ? appendContractOverride(contractBlock)(withIdentity)
+              : withIdentity;
+          },
+        }
       : {}),
     ...(inlineFactories.length > 0 ? { extensionFactories: inlineFactories } : {}),
   };

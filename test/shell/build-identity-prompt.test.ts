@@ -7,22 +7,17 @@ import { join } from "node:path";
 import { ModelRuntime, SessionManager } from "@earendil-works/pi-coding-agent";
 import { buildIdentityLine, readBuildInfo } from "../../src/shell/build-info.js";
 import { initAgent } from "../../src/shell/init.js";
-import {
-  buildAppendSystemPrompt,
-  type RunSessionConfig,
-  resolveRunConfig,
-} from "../../src/shell/run.js";
+import { type RunSessionConfig, resolveRunConfig } from "../../src/shell/run.js";
 import {
   auditWebSession,
   contractBlockFor,
   createBobRuntimeFactory,
+  isolatedLoaderOptions,
 } from "../../src/shell/session.js";
 
 const STUB_PROVIDER = "bob-stub";
 const STUB_MODEL = "stub-1";
 const SOUL_SENTINEL = "SOUL-SENTINEL-534";
-const INFO = { version: "1.2.3", commit: "abcdef1234567890abcdef1234567890abcdef12", dirty: true };
-const LINE = "Running bob 1.2.3, commit abcdef123456, with uncommitted changes";
 
 let root: string;
 let agentsRoot: string;
@@ -89,14 +84,16 @@ describe("the appended system prompt", () => {
       if (soul === "absent") rmSync(join(agentDir, "soul.md"));
       else writeFileSync(join(agentDir, "soul.md"), "");
       const resolved = resolveRunConfig({ name: "testbot", agentsRoot });
-      expect(resolved.config.appendSystemPrompt).toBe(buildIdentityLine(readBuildInfo()));
+      const line = buildIdentityLine(readBuildInfo());
+      expect(resolved.config.appendSystemPrompt).toBe("");
+      expect(resolved.config.buildIdentity).toBe(line);
+      const options = isolatedLoaderOptions(resolved.config);
+      expect(options.appendSystemPrompt).toEqual([]);
+      expect(options.appendSystemPromptOverride?.([])).toEqual([line]);
     });
   }
 
   it("Bob adds one build-identity line after any soul text in non-web runtime configurations.", async () => {
-    const append = buildAppendSystemPrompt(agentDir, INFO);
-    expect(append).toBe(`${SOUL_SENTINEL}\n${LINE}`);
-
     const runtime = await stubRuntime();
     const resolved = resolveRunConfig({ name: "testbot", agentsRoot });
     const config: RunSessionConfig = {
@@ -105,6 +102,8 @@ describe("the appended system prompt", () => {
       providerRecord: undefined,
       model: STUB_MODEL,
       modelLimits: { provider: STUB_PROVIDER, model: STUB_MODEL, contextWindow: 200_000 },
+      flairBootstrap: "FLAIR-SENTINEL-534",
+      prMemory: "PR-MEMORY-SENTINEL-534",
       taskContract: "report the fixture result",
     };
     const factory = createBobRuntimeFactory({
@@ -125,9 +124,56 @@ describe("the appended system prompt", () => {
       expect(prompt.split(line)).toHaveLength(2);
       expect(prompt.match(/^Running bob /gm)).toHaveLength(1);
       expect(prompt).toContain(contractBlockFor(config) as string);
-      expect(prompt.indexOf(line)).toBeGreaterThan(prompt.indexOf(SOUL_SENTINEL));
+      expect(config.appendSystemPrompt).toBe(`${SOUL_SENTINEL}\n`);
+      expect(config.buildIdentity).toBe(line);
+      expect(prompt.indexOf("FLAIR-SENTINEL-534")).toBeGreaterThan(prompt.indexOf(SOUL_SENTINEL));
+      expect(prompt.indexOf("PR-MEMORY-SENTINEL-534")).toBeGreaterThan(
+        prompt.indexOf("FLAIR-SENTINEL-534"),
+      );
+      expect(prompt.indexOf(line)).toBeGreaterThan(prompt.indexOf("PR-MEMORY-SENTINEL-534"));
+      expect(prompt.indexOf(contractBlockFor(config) as string)).toBeGreaterThan(
+        prompt.indexOf(line),
+      );
     } finally {
       result.session.dispose();
+    }
+  });
+
+  it("appends the identity as literal text when cwd contains a file with that name", async () => {
+    rmSync(join(agentDir, "soul.md"));
+    const resolved = resolveRunConfig({ name: "testbot", agentsRoot });
+    const line = buildIdentityLine(readBuildInfo());
+    const contents = "IDENTITY-FILENAME-CONTENTS-534";
+    writeFileSync(join(cwd, line), contents);
+    const factory = createBobRuntimeFactory({
+      config: {
+        ...resolved.config,
+        provider: STUB_PROVIDER,
+        providerRecord: undefined,
+        model: STUB_MODEL,
+        modelLimits: { provider: STUB_PROVIDER, model: STUB_MODEL, contextWindow: 200_000 },
+      },
+      policy: resolved.policy,
+      modelRuntime: await stubRuntime(),
+    });
+    const previousCwd = process.cwd();
+    try {
+      process.chdir(cwd);
+      const result = await factory({
+        cwd,
+        agentDir: piAgentDir,
+        sessionManager: SessionManager.inMemory(cwd) as never,
+      });
+      const session = result.session as unknown as { systemPrompt: string; dispose(): void };
+      try {
+        expect(session.systemPrompt).toContain(line);
+        expect(session.systemPrompt.split(line)).toHaveLength(2);
+        expect(session.systemPrompt).not.toContain(contents);
+      } finally {
+        session.dispose();
+      }
+    } finally {
+      process.chdir(previousCwd);
     }
   });
 });
@@ -153,6 +199,7 @@ for (const withSoul of [false, true]) {
     config.modelLimits = { provider: STUB_PROVIDER, model: STUB_MODEL, contextWindow: 200_000 };
     config.taskContract = "fetch the page named by the operator";
     expect(config.appendSystemPrompt).toBe("");
+    expect(config.buildIdentity).toBeUndefined();
     const factory = createBobRuntimeFactory({ config, policy, modelRuntime: await stubRuntime() });
     const result = await factory({
       cwd: config.cwd,

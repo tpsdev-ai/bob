@@ -271,6 +271,25 @@ describe("the loader options the factory builds", () => {
     expect(options.appendSystemPrompt).toEqual(["soul text"]);
   });
 
+  it("appends identity after resolved sources and before the contract", () => {
+    const options = isolatedLoaderOptions({
+      appendSystemPrompt: "soul text",
+      buildIdentity: "identity text",
+      flairBootstrap: "Flair text",
+      prMemory: "PR memory text",
+      extensionSources: [],
+      piAgentDir: "/unused",
+      contractBlock: "contract text",
+    });
+    const sources = ["soul text", "Flair text", "PR memory text"];
+    expect(options.appendSystemPrompt).toEqual(sources);
+    expect(options.appendSystemPromptOverride?.(sources)).toEqual([
+      ...sources,
+      "identity text",
+      "contract text",
+    ]);
+  });
+
   it("leaves the loader options untouched when there is no contract", () => {
     const options = isolatedLoaderOptions({
       appendSystemPrompt: "soul text",

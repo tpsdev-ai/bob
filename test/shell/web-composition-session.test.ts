@@ -111,6 +111,7 @@ function compose(
     },
     capabilityEnv: capabilityConfigEnv(resolution),
   };
+  if (opts.capabilities.includes("web")) delete config.buildIdentity;
   delete config.taskContract;
   delete config.standingContract;
   if (opts.taskContract !== undefined) config.taskContract = opts.taskContract;
