@@ -365,6 +365,7 @@ it.skipIf(!configured)(
     const listTool = tools.get("flair_list");
     if (!listTool) throw new Error("flair_list is not registered");
     const recordedIds: string[] = [];
+    let setupError: unknown;
     try {
       recordedIds.push(ids.sharedOld);
       await writer(base - 2).write("shared old", {
@@ -424,18 +425,25 @@ it.skipIf(!configured)(
       expect(text2).not.toContain(ids.private1);
       expect(text1).not.toContain(ids.sharedOld);
       expect(text2).not.toContain(ids.sharedOld);
-    } finally {
-      const owner = new FlairHttpClient({ url, agentId: ownerId, keyFile: ownerKey });
-      const failures: unknown[] = [];
-      for (const id of recordedIds) {
-        try {
-          if (!(await owner.deleteMemory(id, bounds))) failures.push(`${id}: not deleted`);
-        } catch (error) {
-          failures.push(error);
-        }
-      }
-      expect(failures).toEqual([]);
+    } catch (error) {
+      setupError = error;
     }
+    const owner = new FlairHttpClient({ url, agentId: ownerId, keyFile: ownerKey });
+    const failures: unknown[] = [];
+    for (const id of recordedIds) {
+      try {
+        if (!(await owner.deleteMemory(id, bounds))) failures.push(`${id}: not deleted`);
+      } catch (error) {
+        failures.push(error);
+      }
+    }
+    if (failures.length > 0) {
+      const cleanupError = new AggregateError(failures, "row cleanup failed");
+      if (setupError !== undefined)
+        throw new AggregateError([setupError, cleanupError], "setup and cleanup both failed");
+      throw cleanupError;
+    }
+    if (setupError !== undefined) throw setupError;
   },
   30_000,
 );

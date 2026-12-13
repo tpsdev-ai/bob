@@ -429,9 +429,9 @@ export class FlairHttpClient implements FlairClient {
         : await res.text();
     if (!res.ok) {
       if (nullOnStatus?.includes(res.status)) return null;
-      // Never include request body or auth header — only status + a short,
-      // server-provided reason (which names no secret).
-      throw new Error(`flair ${method} ${path} -> ${res.status}: ${text.slice(0, 200)}`);
+      // The error names the method, path and status only; the response body is
+      // not copied into it.
+      throw new Error(`flair ${method} ${path} -> ${res.status}`);
     }
     if (text.trim() === "") {
       if (strictBody) throw new Error("flair read returned an empty body");
@@ -589,18 +589,20 @@ export class FlairHttpClient implements FlairClient {
   }
 
   // bob#534 — request this agent's Memory rows with sort(-createdAt,-id).
-  // `opts.since` sets a string lower bound on stored `createdAt`.
+  // `opts.since` sets a string lower bound on stored `createdAt`. Keeps only
+  // rows whose `agentId` is this client's agent id; private rows stay.
   async listOwn(opts: FlairOwnListOptions): Promise<FlairMemory[]> {
-    return this.listMatching(this.agentId, opts);
+    const rows = await this.listMatching(this.agentId, opts);
+    return rows.filter((row) => row.agentId === this.agentId);
   }
 
   // bob#534 — request the Memory rows of `source` with the same lower bound,
   // sort and offset as listOwn, with one additional row requested.
-  // Paging counts server rows: the client asks for one
-  // row past the page, keeps only rows on the page whose agentId is `source` and
-  // that are not private, and reports the page's drop count and whether the
-  // server returned a row past the page. `source` equal to this client's agent
-  // id lists the caller's own rows, private ones included.
+  // Paging counts server rows: the client asks for one row past the page and
+  // keeps only rows on the page whose agentId is `source`, and reports the
+  // page's drop count and whether the server returned a row past the page. A
+  // source other than this client's agent id drops private rows; the caller's
+  // own id keeps them.
   async listBySource(source: string, opts: FlairOwnListOptions): Promise<FlairSourceList> {
     if (typeof source !== "string" || !AGENT_ID.test(source))
       throw new Error(`flair_list: source is not a valid agent id (must match ${AGENT_ID})`);
@@ -615,7 +617,10 @@ export class FlairHttpClient implements FlairClient {
       limit: limit + 1,
     });
     const page = fetched.slice(0, limit);
-    if (source === this.agentId) return { rows: page, dropped: 0, more: fetched.length > limit };
+    if (source === this.agentId) {
+      const rows = page.filter((row) => row.agentId === source);
+      return { rows, dropped: page.length - rows.length, more: fetched.length > limit };
+    }
     const rows = page.filter((row) => row.agentId === source && row.visibility !== "private");
     return { rows, dropped: page.length - rows.length, more: fetched.length > limit };
   }
@@ -695,9 +700,8 @@ export class FlairHttpClient implements FlairClient {
       r = await Promise.race([pending, timedOut]);
     } catch (err) {
       if (err instanceof FlairBootstrapError) throw err; // timeout
-      // signedFetch's message names the status and a slice of the server body;
-      // that body can carry a reflected credential, so the status is parsed out
-      // and the message is dropped, never re-thrown.
+      // signedFetch's message names the status; the status is parsed out and
+      // the message is not re-thrown.
       const message = err instanceof Error ? err.message : "";
       if (message.startsWith(RESPONSE_TOO_LARGE_MARKER)) {
         throw new FlairBootstrapError("too_large");

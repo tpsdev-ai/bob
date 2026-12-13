@@ -682,6 +682,22 @@ describe("wireFlairCapability", () => {
     ]);
   });
 
+  // bob#564 — an own listing keeps only the caller's rows: a served page holds
+  // one row for agent-a and one for agent-b, and only the agent-a row is
+  // rendered, without and with the caller's own id as source.
+  it("flair_list without source and with the caller's own id render only the caller's row", async () => {
+    const { pi } = wiredSourceServer([
+      sourceRow("own-1", "agent-a", "shared", "2026-12-02T00:00:00.000Z", "mine"),
+      sourceRow("other-1", "agent-b", "shared", "2026-12-03T00:00:00.000Z", "not mine"),
+    ]);
+    expect(await pi.call("flair_list", { limit: 5 })).toBe(
+      "own-1 2026-12-02T00:00:00.000Z standard mine\nmore: false",
+    );
+    expect(await pi.call("flair_list", { source: "agent-a", limit: 5 })).toBe(
+      "own-1 2026-12-02T00:00:00.000Z standard mine\nmore: false\ndropped: 1",
+    );
+  });
+
   it("flair_list refuses an invalid source and names the rule", async () => {
     const { pi } = wired();
     await expect(pi.call("flair_list", { source: "Agent B" })).rejects.toThrow(

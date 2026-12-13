@@ -48,6 +48,41 @@ for (const method of ["GET", "PUT"] as const) {
   }
 }
 
+it("a failed request names the method, path and status but not the response body", async () => {
+  const marker = "distinctive-response-body";
+  const server = createServer((_req, res) => {
+    res.writeHead(503, { "content-type": "text/plain" });
+    res.end(`upstream unavailable ${marker}`);
+  });
+  try {
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(0, "127.0.0.1", resolve);
+    });
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("missing server port");
+    const client = new FlairHttpClient({
+      url: `http://127.0.0.1:${address.port}`,
+      agentId: "agent-a",
+      keyFile: "/unused",
+      readFile: () => Buffer.alloc(32, 7),
+    });
+    let caught: unknown;
+    try {
+      await client.get("row");
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(Error);
+    const message = (caught as Error).message;
+    expect(message).toContain("flair GET /Memory/row -> 503");
+    expect(message).not.toContain(marker);
+  } finally {
+    server.closeAllConnections();
+    if (server.listening) await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
 async function withListServer(
   body: () => string,
   run: (
