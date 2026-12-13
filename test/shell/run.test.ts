@@ -203,7 +203,7 @@ describe("runAgent", () => {
     // soul.md is passed through as the appended system prompt, then the build line.
     const appended = lastConfig()?.appendSystemPrompt ?? "";
     expect(appended.startsWith("You are Testbot.")).toBe(true);
-    expect(appended.endsWith(buildIdentityLine(readBuildInfo()))).toBe(true);
+    expect(appended.split(buildIdentityLine(readBuildInfo()))).toHaveLength(2);
   });
 
   it("maps the exe-dev-gateway provider to anthropic (mirrors init.ts)", async () => {

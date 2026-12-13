@@ -1,4 +1,4 @@
-- **Builds stamp version, commit and dirty state into `dist/build-info.json`, shown by `bob --version` and each session.**
-  `bun run build` writes the stamp after `tsc`; the runtime reads it beside the
-  installed package, and every session's appended prompt ends with the same
-  build-identity line.
+- **Builds stamp version, commit and dirty state into `dist/build-info.json`.**
+  `bob --version` prints the build-identity line. The appended prompt for
+  `bob run` and runtime sessions carries the line once; web sessions omit it.
+  Setup sessions (`onboard`, `align`) use their own meta-prompts without the line.

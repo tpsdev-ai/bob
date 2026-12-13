@@ -2734,7 +2734,6 @@ export function resolveRunConfig(opts: ResolveRunConfigOptions): ResolvedRunConf
     yamlModel,
     model,
   );
-  const appendSystemPrompt = buildAppendSystemPrompt(agentDir);
 
   // The ONE effective-config resolver. For an ADOPTED agent (a host grant
   // exists) it applies the grant/position/override/secret layers through every
@@ -2852,7 +2851,7 @@ export function resolveRunConfig(opts: ResolveRunConfigOptions): ResolvedRunConf
     provider,
     providerRecord: selectedRow,
     model,
-    appendSystemPrompt,
+    appendSystemPrompt: "",
     cwd: join(agentDir, "work"),
     piAgentDir: join(agentDir, ".pi-agent"),
     extensionSources,
@@ -2876,6 +2875,7 @@ export function resolveRunConfig(opts: ResolveRunConfigOptions): ResolvedRunConf
       : {}),
     ...(budget.thinking !== undefined ? { thinking: budget.thinking } : {}),
   };
+  if (!configHoldsWeb(config)) config.appendSystemPrompt = buildAppendSystemPrompt(agentDir);
   return {
     agentDir,
     provider,
@@ -3115,7 +3115,7 @@ export function mapBobProviderToPi(bobProvider: string, registry?: ProviderRegis
   return resolveRuntimeProviderName(bobProvider, registry);
 }
 
-// The appended system prompt: soul.md unchanged, then one build-identity line.
+// The non-web runtime append carries soul.md and one build-identity line.
 // Exported so the real-session prompt test exercises this same assembly.
 export function buildAppendSystemPrompt(
   agentDir: string,

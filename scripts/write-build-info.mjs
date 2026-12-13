@@ -4,12 +4,13 @@
 // The stamp is the package's own version, the commit HEAD of the package root,
 // and whether that root had uncommitted changes when the build ran. Outside a
 // git work tree, or when git fails, the commit is "unknown" and the dirty flag
-// is omitted. Two git calls, no network.
+// is omitted. At most two Git calls.
 
 import { spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { buildInfoPath } from "../dist/shell/build-info-path.js";
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const version = JSON.parse(readFileSync(join(root, "package.json"), "utf8")).version;
@@ -20,8 +21,10 @@ const info = { version, commit: commit === "" ? "unknown" : commit };
 
 if (commit !== "") {
   const status = spawnSync("git", ["status", "--porcelain"], { cwd: root, encoding: "utf8" });
-  info.dirty = status.status === 0 && status.stdout.trim() !== "";
+  if (status.status === 0) info.dirty = status.stdout.trim() !== "";
+  else info.commit = "unknown";
 }
 
-mkdirSync(join(root, "dist"), { recursive: true });
-writeFileSync(join(root, "dist", "build-info.json"), `${JSON.stringify(info)}\n`);
+const stampPath = buildInfoPath(new URL("../", import.meta.url));
+mkdirSync(dirname(fileURLToPath(stampPath)), { recursive: true });
+writeFileSync(stampPath, `${JSON.stringify(info)}\n`);

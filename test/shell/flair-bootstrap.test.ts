@@ -361,7 +361,7 @@ describe("entry paths carry the Flair bootstrap", () => {
     // The soul text is unchanged; the build-identity line follows it.
     const appended = config?.appendSystemPrompt ?? "";
     expect(appended.startsWith("You are Testbot.")).toBe(true);
-    expect(appended.endsWith(buildIdentityLine(readBuildInfo()))).toBe(true);
+    expect(appended.split(buildIdentityLine(readBuildInfo()))).toHaveLength(2);
     expect(config?.flairBootstrap).toContain(FLAIR_BOOTSTRAP_HEADING);
     expect(config?.flairBootstrap).toContain("## Active Skills");
     expect(config?.flairBootstrap).toContain("skill-x");

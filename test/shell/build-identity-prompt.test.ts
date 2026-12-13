@@ -1,23 +1,27 @@
-// bob#534: the appended system prompt ends with the build-identity line, and
-// a real pi session carries that append after the soul text.
+// bob#534: a non-web runtime session carries the identity line and a contract.
 
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ModelRuntime, SessionManager } from "@earendil-works/pi-coding-agent";
+import { buildIdentityLine, readBuildInfo } from "../../src/shell/build-info.js";
 import { initAgent } from "../../src/shell/init.js";
 import {
   buildAppendSystemPrompt,
   type RunSessionConfig,
   resolveRunConfig,
 } from "../../src/shell/run.js";
-import { createBobRuntimeFactory } from "../../src/shell/session.js";
+import {
+  auditWebSession,
+  contractBlockFor,
+  createBobRuntimeFactory,
+} from "../../src/shell/session.js";
 
 const STUB_PROVIDER = "bob-stub";
 const STUB_MODEL = "stub-1";
 const SOUL_SENTINEL = "SOUL-SENTINEL-534";
-const INFO = { version: "1.2.3", commit: "abcdef1234567890", dirty: true };
+const INFO = { version: "1.2.3", commit: "abcdef1234567890abcdef1234567890abcdef12", dirty: true };
 const LINE = "Running bob 1.2.3, commit abcdef123456, with uncommitted changes";
 
 let root: string;
@@ -25,8 +29,10 @@ let agentsRoot: string;
 let agentDir: string;
 let cwd: string;
 let piAgentDir: string;
+let savedWeb: string | undefined;
 
 beforeEach(() => {
+  savedWeb = process.env.BOB_CAP_WEB;
   root = mkdtempSync(join(tmpdir(), "bob-build-identity-"));
   agentsRoot = join(root, "agents");
   const res = initAgent({
@@ -46,6 +52,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  if (savedWeb === undefined) delete process.env.BOB_CAP_WEB;
+  else process.env.BOB_CAP_WEB = savedWeb;
   rmSync(root, { recursive: true, force: true });
 });
 
@@ -76,24 +84,23 @@ async function stubRuntime(): Promise<ModelRuntime> {
 }
 
 describe("the appended system prompt", () => {
-  it("ends with the build-identity line, after the soul text", async () => {
+  it("carries the build-identity line once alongside a contract", async () => {
     const append = buildAppendSystemPrompt(agentDir, INFO);
-    expect(append.endsWith(LINE)).toBe(true);
+    expect(append).toBe(`${SOUL_SENTINEL}\n${LINE}`);
 
     const runtime = await stubRuntime();
+    const resolved = resolveRunConfig({ name: "testbot", agentsRoot });
     const config: RunSessionConfig = {
-      ...resolveRunConfig({ name: "testbot", agentsRoot }).config,
+      ...resolved.config,
       provider: STUB_PROVIDER,
       providerRecord: undefined,
       model: STUB_MODEL,
       modelLimits: { provider: STUB_PROVIDER, model: STUB_MODEL, contextWindow: 200_000 },
-      extensionSources: [],
-      tools: ["read"],
-      appendSystemPrompt: append,
+      taskContract: "report the fixture result",
     };
     const factory = createBobRuntimeFactory({
       config,
-      policy: { tools: config.tools, excludeTools: [], resident: false, allowResidentShell: false },
+      policy: resolved.policy,
       modelRuntime: runtime,
     });
     const result = (await factory({
@@ -101,11 +108,67 @@ describe("the appended system prompt", () => {
       agentDir: piAgentDir,
       sessionManager: SessionManager.inMemory(cwd) as never,
     })) as unknown as { session: { systemPrompt?: string; dispose(): void } };
-    const prompt = result.session.systemPrompt ?? "";
-    result.session.dispose();
-
-    expect(prompt).toContain(SOUL_SENTINEL);
-    expect(prompt).toContain(append);
-    expect(prompt.indexOf(LINE)).toBeGreaterThan(prompt.indexOf(SOUL_SENTINEL));
+    try {
+      const prompt = result.session.systemPrompt ?? "";
+      const line = buildIdentityLine(readBuildInfo());
+      expect(prompt).toContain(SOUL_SENTINEL);
+      expect(prompt).toContain(line);
+      expect(prompt.split(line)).toHaveLength(2);
+      expect(prompt.match(/^Running bob /gm)).toHaveLength(1);
+      expect(prompt).toContain(contractBlockFor(config) as string);
+      expect(prompt.indexOf(line)).toBeGreaterThan(prompt.indexOf(SOUL_SENTINEL));
+    } finally {
+      result.session.dispose();
+    }
   });
 });
+
+for (const withSoul of [false, true]) {
+  it(`starts a resolved web session without an identity line, soul present: ${withSoul}`, async () => {
+    const web = initAgent({
+      name: "webbot",
+      role: "ea",
+      provider: "anthropic",
+      model: "claude-sonnet-4-6",
+      contextWindow: 200_000,
+      agentsRoot,
+      skipFlair: true,
+      capabilities: ["web"],
+      toolAllow: ["web_fetch"],
+    });
+    if (!withSoul) rmSync(join(web.agentDir, "soul.md"));
+    const { config, policy } = resolveRunConfig({ name: "webbot", agentsRoot });
+    config.provider = STUB_PROVIDER;
+    config.providerRecord = undefined;
+    config.model = STUB_MODEL;
+    config.modelLimits = { provider: STUB_PROVIDER, model: STUB_MODEL, contextWindow: 200_000 };
+    config.taskContract = "fetch the page named by the operator";
+    expect(config.appendSystemPrompt).toBe("");
+    const factory = createBobRuntimeFactory({ config, policy, modelRuntime: await stubRuntime() });
+    const result = await factory({
+      cwd: config.cwd,
+      agentDir: config.piAgentDir,
+      sessionManager: SessionManager.inMemory(config.cwd) as never,
+    });
+    const session = result.session as unknown as {
+      readonly systemPrompt: string;
+      readonly sessionManager: unknown;
+      getActiveToolNames(): string[];
+      dispose(): void;
+    };
+    try {
+      expect(session.systemPrompt).not.toContain("Running bob ");
+      expect(() =>
+        auditWebSession({
+          session,
+          loader: result.services.resourceLoader,
+          config,
+          contractBlock: contractBlockFor(config) as string,
+          checkedSessionManager: session.sessionManager,
+        }),
+      ).not.toThrow();
+    } finally {
+      session.dispose();
+    }
+  });
+}
