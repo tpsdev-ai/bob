@@ -361,7 +361,7 @@ export function wireDiscordCapability(opts: WireOptions): WiredCapability {
       const rendered = messages
         .map(
           (m) =>
-            `[${m.id}] ${m.authorName}: ${cleanContent(m.content, { ...m.mentions, botUserId: null })}`,
+            `[${m.id}] ${m.authorName}: ${cleanContent(m.content, { ...m.mentions, botUserId: null }, { trim: false })}`,
         )
         .join("\n");
       return ok(rendered.length > 0 ? rendered : "(no messages)");
