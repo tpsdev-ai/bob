@@ -949,6 +949,9 @@ describe("completion gate under a declared work root", () => {
       `@{${snapshot.launchedAtSeconds} +0000}`,
     );
     expect(isWorkRootEditVerified(snapshot)).toBe(true);
+    expect(
+      isWorkRootEditVerified({ ...snapshot, launchedAtSeconds: snapshot.launchedAtSeconds + 1 }),
+    ).toBe(false);
   });
 
   it("does not credit an empty root commit in a new repository", () => {
@@ -1943,6 +1946,13 @@ describe("work-root tracked content identities", () => {
       probe.mockRestore();
     }
   }, 60_000);
+
+  it("verifies a file untracked at capture and staged afterwards", () => {
+    writeFileSync(join(repo, "late"), "late\n");
+    const snapshot = snapshotRoot(root);
+    git(repo, "add", "late");
+    expect(checkWorkRootEditEvidence(snapshot)).toEqual({ verified: true, notExamined: 0 });
+  });
 
   it("verifies a staged addition on disk", () => {
     const snapshot = snapshotRoot(root);
