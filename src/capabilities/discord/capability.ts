@@ -380,7 +380,7 @@ export function wireDiscordCapability(opts: WireOptions): WiredCapability {
   client.on("message", (msg: DiscordMessage) => {
     if (!allowed.has(msg.channelId)) return;
     if (!config.dispatchAll && !msg.mentionsBot) return;
-    const cleaned = cleanContent(msg.content);
+    const cleaned = cleanContent(msg.content, msg.mentions);
     if (cleaned.length === 0) return;
     // The destination is captured HERE, at dispatch. The reply below is
     // addressed to THIS turn's channel/message, so a later inbound message on

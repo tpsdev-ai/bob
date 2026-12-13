@@ -119,6 +119,7 @@ class FakeDiscordClient implements DiscordClient {
       authorName: "user",
       content: "",
       mentionsBot: false,
+      mentions: { botUserId: null, users: {}, roles: {}, channels: {} },
     };
   }
   async sendTyping(channelId: string): Promise<void> {
@@ -135,6 +136,12 @@ class FakeDiscordClient implements DiscordClient {
       authorName: msg.authorName ?? "user",
       content: msg.content,
       mentionsBot: msg.mentionsBot ?? false,
+      mentions: msg.mentions ?? {
+        botUserId: /<@!?(\d+)>/.exec(msg.content)?.[1] ?? null,
+        users: {},
+        roles: {},
+        channels: {},
+      },
     });
   }
 }
@@ -211,6 +218,7 @@ describe("wireDiscordCapability — tools", () => {
         authorName: "alice",
         content: "yo",
         mentionsBot: false,
+        mentions: { botUserId: null, users: {}, roles: {}, channels: {} },
       },
     ];
     const res = await pi.call("discord_fetch", { channelId: "channel-A", limit: 5 });
@@ -260,6 +268,48 @@ describe("wireDiscordCapability — inbound listener", () => {
     const { pi, client } = setup();
     client.fire({ channelId: "channel-A", content: "<@123>", mentionsBot: true });
     expect(pi.userMessages).toHaveLength(0);
+  });
+});
+
+describe("wireDiscordCapability — mention rendering at admission", () => {
+  const mentions = {
+    botUserId: "111",
+    users: { "222": "Other" },
+    roles: { "444": "Mods" },
+    channels: { "333": "general" },
+  };
+
+  it("(a) the agent receives other users, channels and roles by name with the bot's own mention gone", () => {
+    const { pi, client } = setup();
+    client.fire({
+      channelId: "channel-A",
+      content: "<@111> can you see <@222> 's message in <#333> for <@&444>?",
+      mentionsBot: true,
+      mentions,
+    });
+    expect(pi.userMessages).toEqual(["can you see @Other 's message in #general for @Mods?"]);
+  });
+
+  it("(b) a message whose only text is the bot plus another user is dispatched as that user's name", () => {
+    const { pi, client } = setup();
+    client.fire({
+      channelId: "channel-A",
+      content: "<@111> <@222>",
+      mentionsBot: true,
+      mentions,
+    });
+    expect(pi.userMessages).toEqual(["@Other"]);
+  });
+
+  it("(4) with dispatchAll and botUserId null, a mention is rendered as its name and removed from nothing", () => {
+    const { pi, client } = setup({ dispatchAll: true });
+    client.fire({
+      channelId: "channel-A",
+      content: "<@111> hello",
+      mentionsBot: false,
+      mentions: { botUserId: null, users: { "111": "Alice" }, roles: {}, channels: {} },
+    });
+    expect(pi.userMessages).toEqual(["@Alice hello"]);
   });
 });
 
@@ -815,6 +865,7 @@ describe("wireDiscordCapability — a turn's tools are bound to its channel (iss
         authorName: "bob",
         content: "secret of B",
         mentionsBot: false,
+        mentions: { botUserId: null, users: {}, roles: {}, channels: {} },
       },
     ];
     await expect(pi.call("discord_fetch", { channelId: "channel-B" })).rejects.toThrow(
@@ -834,6 +885,7 @@ describe("wireDiscordCapability — a turn's tools are bound to its channel (iss
         authorName: "alice",
         content: "hi from A",
         mentionsBot: false,
+        mentions: { botUserId: null, users: {}, roles: {}, channels: {} },
       },
     ];
     const res = await pi.call("discord_fetch", { channelId: "channel-A", limit: 5 });
@@ -910,6 +962,7 @@ describe("wireDiscordCapability — the turn identity's DM projection (issue #22
       authorName: "n",
       content: "x",
       mentionsBot: false,
+      mentions: { botUserId: null, users: {}, roles: {}, channels: {} },
     };
     expect(createDiscordTurn(base).isDM).toBe(true);
     expect(createDiscordTurn({ ...base, guildId: "9" }).isDM).toBe(false);

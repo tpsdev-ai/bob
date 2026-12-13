@@ -245,6 +245,7 @@ async function harness() {
         authorId: "user",
         authorName: "user",
         mentionsBot: true,
+        mentions: { botUserId: null, users: {}, roles: {}, channels: {} },
       }),
   };
 }

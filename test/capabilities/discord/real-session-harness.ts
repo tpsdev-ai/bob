@@ -215,6 +215,7 @@ export async function realSession(steps: Step[], mode: "direct" | "production" =
         authorName: "user",
         content,
         mentionsBot: true,
+        mentions: { botUserId: "1", users: {}, roles: {}, channels: {} },
       });
     },
     async settle(): Promise<void> {
