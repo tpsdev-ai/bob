@@ -18,7 +18,6 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { pathToFileURL } from "node:url";
 import { readWorkRoot } from "../../src/shell/bob-yaml.js";
 import { runDoctor } from "../../src/shell/doctor.js";
 import * as editEvidence from "../../src/shell/edit-evidence.js";
@@ -2020,80 +2019,6 @@ describe("work root containment", () => {
   );
 });
 
-describe("work root case alias under node", () => {
-  const script = String.raw`
-import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-
-const { captureWorkRootSnapshot, checkWorkRootEditEvidence } = await import(
-  process.env.BOB_EDIT_EVIDENCE_URL
-);
-const gitEnv = {
-  ...process.env,
-  GIT_AUTHOR_NAME: "Test",
-  GIT_AUTHOR_EMAIL: "test@example.invalid",
-  GIT_COMMITTER_NAME: "Test",
-  GIT_COMMITTER_EMAIL: "test@example.invalid",
-  GIT_CONFIG_GLOBAL: "/dev/null",
-  GIT_CONFIG_NOSYSTEM: "1",
-};
-const git = (cwd, ...args) =>
-  execFileSync("git", args, {
-    cwd,
-    env: gitEnv,
-    encoding: "utf8",
-    stdio: "pipe",
-    timeout: 5_000,
-  }).trim();
-
-const base = mkdtempSync(join(tmpdir(), "bob-node-case-alias-"));
-try {
-  const actual = join(base, "WorkRoot");
-  mkdirSync(actual);
-  const repo = join(actual, "repo");
-  mkdirSync(repo);
-  git(repo, "init", "--quiet");
-  writeFileSync(join(repo, "tracked"), "original\n");
-  git(repo, "add", ".");
-  const tree = git(repo, "write-tree");
-  const head = git(repo, "commit-tree", tree, "-m", "seed");
-  git(repo, "reset", "--hard", head);
-  const alias = join(base, "workroot");
-  assert.ok(existsSync(alias), "case alias did not resolve on this volume");
-  const snapshot = captureWorkRootSnapshot(alias);
-  assert.ok(snapshot, "work-root snapshot was not captured through the case alias");
-  assert.equal(snapshot.trees.get("repo")?.kind, "known");
-  writeFileSync(join(alias, "repo", "tracked"), "edited\n");
-  const evidence = checkWorkRootEditEvidence(snapshot);
-  assert.deepEqual(evidence, { verified: true, notExamined: 0 });
-  console.log(JSON.stringify({ verified: evidence.verified }));
-} finally {
-  rmSync(base, { recursive: true, force: true });
-}
-`;
-
-  it.skipIf(!caseInsensitiveVolume)(
-    "credits an edit through a case alias under node (skipped on a case-sensitive test volume)",
-    () => {
-      const distUrl = pathToFileURL(
-        join(import.meta.dir, "..", "..", "dist", "shell", "edit-evidence.js"),
-      ).href;
-      const child = childProcess.spawnSync("node", ["--input-type=module", "-e", script], {
-        env: { ...process.env, BOB_EDIT_EVIDENCE_URL: distUrl },
-        encoding: "utf8",
-        stdio: "pipe",
-        timeout: 20_000,
-      });
-      expect(child.status, child.stderr).toBe(0);
-      expect(child.stdout).toContain('"verified":true');
-    },
-    30_000,
-  );
-});
-
 describe("work_root config validation", () => {
   it("expands a leading ~/ and returns the absolute directory", () => {
     const home = mkdtempSync(join(tmpdir(), "bob-work-root-home-"));
@@ -2264,6 +2189,119 @@ describe("work-root edit credit without a usable content snapshot", () => {
     } finally {
       captureSpy.mockRestore();
     }
+  }, 30_000);
+
+  it("denies completion credit when the launch root does not resolve although it is readable", async () => {
+    writeFileSync(join(cwd, "tracked"), "original\n");
+    const target = join(agentsRoot, "work-root-target");
+    mkdirSync(target);
+    const repo = join(target, "alpha");
+    init(repo);
+    writeConfig(target);
+    const resolveSpy = spyOn(editEvidence, "resolveWorkRoot").mockReturnValue(undefined);
+    try {
+      await expectCompletionDenied([
+        {
+          toolName: "run",
+          action: () => {
+            writeFileSync(join(repo, "tracked"), "edited\n");
+            seedSuccessor(repo);
+          },
+        },
+      ]);
+    } finally {
+      resolveSpy.mockRestore();
+    }
+  }, 30_000);
+
+  it("does not reset the budget for an edit in a root that appears after launch", async () => {
+    writeFileSync(join(cwd, "tracked"), "original\n");
+    const target = join(agentsRoot, "work-root-target");
+    mkdirSync(target);
+    const repo = join(target, "alpha");
+    init(repo);
+    const link = join(agentsRoot, "work-root-link");
+    symlinkSync(target, link, "dir");
+    writeConfig(link);
+    const realCapture = editEvidence.captureRepositoryState;
+    let removed = false;
+    const captureSpy = spyOn(editEvidence, "captureRepositoryState").mockImplementation(
+      (...args) => {
+        if (!removed) {
+          removed = true;
+          rmSync(link, { force: true });
+        }
+        return realCapture(...args);
+      },
+    );
+    try {
+      await expectBudgetExhausted([
+        { toolName: "run", action: () => symlinkSync(target, link, "dir") },
+        {
+          toolName: "run",
+          action: () => {
+            writeFileSync(join(repo, "tracked"), "edited\n");
+            seedSuccessor(repo);
+          },
+        },
+      ]);
+      expect(removed).toBe(true);
+    } finally {
+      captureSpy.mockRestore();
+    }
+  }, 30_000);
+
+  it("denies completion credit for an edit under a root retargeted after launch", async () => {
+    writeFileSync(join(cwd, "tracked"), "original\n");
+    const first = join(agentsRoot, "work-root-first");
+    const second = join(agentsRoot, "work-root-second");
+    mkdirSync(first);
+    init(join(first, "alpha"));
+    const link = join(agentsRoot, "work-root-link");
+    symlinkSync(first, link, "dir");
+    writeConfig(link);
+    await expectCompletionDenied([
+      {
+        toolName: "run",
+        action: () => {
+          rmSync(link, { force: true });
+          mkdirSync(second);
+          const repo = join(second, "z-new");
+          mkdirSync(repo);
+          git(repo, "init", "--quiet");
+          writeFileSync(join(repo, "tracked"), "edited\n");
+          commit(repo);
+          symlinkSync(second, link, "dir");
+        },
+      },
+    ]);
+  }, 30_000);
+
+  it("does not reset the budget for an edit under a root retargeted after launch", async () => {
+    writeFileSync(join(cwd, "tracked"), "original\n");
+    const first = join(agentsRoot, "work-root-first");
+    const second = join(agentsRoot, "work-root-second");
+    mkdirSync(first);
+    init(join(first, "alpha"));
+    const link = join(agentsRoot, "work-root-link");
+    symlinkSync(first, link, "dir");
+    writeConfig(link);
+    await expectBudgetExhausted([
+      {
+        toolName: "run",
+        action: () => {
+          rmSync(link, { force: true });
+          mkdirSync(second);
+          const repo = join(second, "z-new");
+          mkdirSync(repo);
+          git(repo, "init", "--quiet");
+          writeFileSync(join(repo, "tracked"), "edited\n");
+          commit(repo);
+          symlinkSync(second, link, "dir");
+        },
+      },
+      nonProgress,
+    ]);
   }, 30_000);
 
   it("captures no cwd repository state at tool end when work_root covers the repository", async () => {

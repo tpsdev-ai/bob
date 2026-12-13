@@ -1048,8 +1048,8 @@ async function runBoundedSession(
     (workRootCanonical !== undefined &&
       repositoryWithinWorkRoot(workRootCanonical, repositoryAtLaunch) === false);
   const workRootAtLaunch: WorkRootLaunchSnapshot | undefined =
-    requireEditOrBlocked && resolved.workRoot !== undefined
-      ? captureWorkRootSnapshot(resolved.workRoot)
+    requireEditOrBlocked && workRootCanonical !== undefined
+      ? captureWorkRootSnapshot(workRootCanonical)
       : undefined;
   const commandStarts = new Map<
     string,
@@ -1453,8 +1453,8 @@ async function runBoundedSession(
           commandStarts.set(callId, {
             toolName,
             before: seen ? { kind: "unavailable" } : before,
-            ...(!seen && resolved.workRoot !== undefined
-              ? { workRootBefore: captureWorkRootSnapshot(resolved.workRoot) }
+            ...(!seen && workRootCanonical !== undefined
+              ? { workRootBefore: captureWorkRootSnapshot(workRootCanonical) }
               : {}),
           });
           seenCommandIds.add(callId);
