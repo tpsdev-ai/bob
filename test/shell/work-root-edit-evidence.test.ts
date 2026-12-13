@@ -2154,7 +2154,7 @@ describe("work-root edit credit without a usable content snapshot", () => {
     await expectBudgetExhausted();
   }, 30_000);
 
-  it("denies credit when the declared root does not resolve at launch", async () => {
+  it("denies repository-evidence credit when the declared root does not resolve at launch", async () => {
     init(cwd);
     const target = join(agentsRoot, "work-root-target");
     mkdirSync(target);
@@ -2191,7 +2191,7 @@ describe("work-root edit credit without a usable content snapshot", () => {
     }
   }, 30_000);
 
-  it("denies completion credit when the launch root does not resolve although it appears before the command", async () => {
+  it("denies repository-evidence completion credit when the launch root does not resolve although it appears before the command", async () => {
     writeFileSync(join(cwd, "tracked"), "original\n");
     const target = join(agentsRoot, "work-root-target");
     mkdirSync(target);
@@ -2207,6 +2207,7 @@ describe("work-root edit credit without a usable content snapshot", () => {
       symlinkSync(target, link, "dir");
       return resolved;
     });
+    const snapshotSpy = spyOn(editEvidence, "captureWorkRootSnapshot");
     try {
       await expectCompletionDenied([
         {
@@ -2217,12 +2218,14 @@ describe("work-root edit credit without a usable content snapshot", () => {
           },
         },
       ]);
+      expect(snapshotSpy).not.toHaveBeenCalled();
     } finally {
+      snapshotSpy.mockRestore();
       resolveSpy.mockRestore();
     }
   }, 30_000);
 
-  it("does not reset the budget for an edit in a root that appears after launch", async () => {
+  it("does not reset the budget on repository evidence for an edit in a root that appears after launch", async () => {
     writeFileSync(join(cwd, "tracked"), "original\n");
     const target = join(agentsRoot, "work-root-target");
     mkdirSync(target);
@@ -2242,6 +2245,7 @@ describe("work-root edit credit without a usable content snapshot", () => {
         return realCapture(...args);
       },
     );
+    const snapshotSpy = spyOn(editEvidence, "captureWorkRootSnapshot");
     try {
       await expectBudgetExhausted([
         { toolName: "run", action: () => symlinkSync(target, link, "dir") },
@@ -2254,12 +2258,14 @@ describe("work-root edit credit without a usable content snapshot", () => {
         },
       ]);
       expect(removed).toBe(true);
+      expect(snapshotSpy).not.toHaveBeenCalled();
     } finally {
+      snapshotSpy.mockRestore();
       captureSpy.mockRestore();
     }
   }, 30_000);
 
-  it("denies completion credit for an edit under a root retargeted after launch", async () => {
+  it("denies completion credit for an edit under a new target of the configured work_root symlink after launch", async () => {
     writeFileSync(join(cwd, "tracked"), "original\n");
     const first = join(agentsRoot, "work-root-first");
     const second = join(agentsRoot, "work-root-second");
@@ -2285,7 +2291,7 @@ describe("work-root edit credit without a usable content snapshot", () => {
     ]);
   }, 30_000);
 
-  it("does not reset the budget for an edit under a root retargeted after launch", async () => {
+  it("does not reset the budget for an edit under a new target of the configured work_root symlink after launch", async () => {
     writeFileSync(join(cwd, "tracked"), "original\n");
     const first = join(agentsRoot, "work-root-first");
     const second = join(agentsRoot, "work-root-second");
@@ -2312,7 +2318,7 @@ describe("work-root edit credit without a usable content snapshot", () => {
     ]);
   }, 30_000);
 
-  it("captures no cwd repository state at tool end when work_root covers the repository", async () => {
+  it("skips the separate cwd repository capture at tool end when work_root covers the repository", async () => {
     coveredRepository();
     let inToolEnd = false;
     let endCaptures = 0;
