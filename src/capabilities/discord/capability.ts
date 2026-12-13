@@ -358,7 +358,12 @@ export function wireDiscordCapability(opts: WireOptions): WiredCapability {
       requireAllowed(channelId);
       requireTurnChannel(channelId);
       const messages = await client.fetchRecent(channelId, limit);
-      const rendered = messages.map((m) => `[${m.id}] ${m.authorName}: ${m.content}`).join("\n");
+      const rendered = messages
+        .map(
+          (m) =>
+            `[${m.id}] ${m.authorName}: ${cleanContent(m.content, { ...m.mentions, botUserId: null })}`,
+        )
+        .join("\n");
       return ok(rendered.length > 0 ? rendered : "(no messages)");
     },
   });
