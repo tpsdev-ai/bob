@@ -264,6 +264,79 @@ describe("wireDiscordCapability — tools", () => {
     expect(res.content[0].text).toContain("[1] alice: ask @unknown-user");
   });
 
+  it("discord_fetch keeps a message's leading indentation", async () => {
+    const { pi, client } = setup();
+    client.fetchReturns = [
+      {
+        id: "1",
+        channelId: "channel-A",
+        authorId: "a",
+        authorName: "alice",
+        content: " return <@222>",
+        mentionsBot: false,
+        mentions: { botUserId: null, users: { "222": "Other" }, roles: {}, channels: {} },
+      },
+    ];
+    const res = await pi.call("discord_fetch", { channelId: "channel-A", limit: 5 });
+    expect(res.content[0].text).toContain("[1] alice:  return @Other");
+  });
+
+  it("discord_fetch preserves leading indentation and trailing spaces, tab and newline", async () => {
+    const { pi, client } = setup();
+    client.fetchReturns = [
+      {
+        id: "1",
+        channelId: "channel-A",
+        authorId: "a",
+        authorName: "alice",
+        content: "  return <@222>  \t\n",
+        mentionsBot: false,
+        mentions: { botUserId: null, users: { "222": "Other" }, roles: {}, channels: {} },
+      },
+    ];
+    const res = await pi.call("discord_fetch", { channelId: "channel-A", limit: 5 });
+    expect(res.content[0].text).toBe("[1] alice:   return @Other  \t\n");
+  });
+
+  it("discord_fetch keeps mention text inside a code span literal and renders the one outside", async () => {
+    const { pi, client } = setup();
+    client.fetchReturns = [
+      {
+        id: "1",
+        channelId: "channel-A",
+        authorId: "a",
+        authorName: "alice",
+        content: "see `<@222>` and <@222>",
+        mentionsBot: false,
+        mentions: { botUserId: null, users: { "222": "Other" }, roles: {}, channels: {} },
+      },
+    ];
+    const res = await pi.call("discord_fetch", { channelId: "channel-A", limit: 5 });
+    expect(res.content[0].text).toBe("[1] alice: see `<@222>` and @Other");
+  });
+
+  it("discord_fetch keeps a mention literal in a span opened at a longer closing run's remainder", async () => {
+    const { pi, client } = setup();
+    client.fetchReturns = [
+      {
+        id: "1",
+        channelId: "channel-A",
+        authorId: "a",
+        authorName: "alice",
+        content: "```x````<@222>` <@333> `b",
+        mentionsBot: false,
+        mentions: {
+          botUserId: null,
+          users: { "222": "Other", "333": "Third" },
+          roles: {},
+          channels: {},
+        },
+      },
+    ];
+    const res = await pi.call("discord_fetch", { channelId: "channel-A", limit: 5 });
+    expect(res.content[0].text).toBe("[1] alice: ```x````<@222>` @Third `b");
+  });
+
   it("discord_fetch refuses an un-allowed channel", async () => {
     const { pi } = setup();
     await expect(pi.call("discord_fetch", { channelId: "nope" })).rejects.toThrow(/allow-list/);
@@ -349,6 +422,50 @@ describe("wireDiscordCapability — mention rendering at admission", () => {
       mentions: { botUserId: null, users: { "111": "Alice" }, roles: {}, channels: {} },
     });
     expect(pi.userMessages).toEqual(["@Alice hello"]);
+  });
+
+  it("keeps a bot mention inside code literal while removing the one outside", () => {
+    const { pi, client } = setup();
+    client.fire({
+      channelId: "channel-A",
+      content: "<@111> `<@111>`",
+      mentionsBot: true,
+      mentions,
+    });
+    expect(pi.userMessages).toEqual(["`<@111>`"]);
+  });
+
+  it("keeps a bot mention literal in a span opened at a longer closing run's remainder", () => {
+    const { pi, client } = setup();
+    client.fire({
+      channelId: "channel-A",
+      content: "```x````<@111>` <@111> `b",
+      mentionsBot: true,
+      mentions,
+    });
+    expect(pi.userMessages).toEqual(["```x````<@111>` `b"]);
+  });
+
+  it("removes a bot mention between escaped backticks (not code)", () => {
+    const { pi, client } = setup();
+    client.fire({
+      channelId: "channel-A",
+      content: "\\`<@111>\\`",
+      mentionsBot: true,
+      mentions,
+    });
+    expect(pi.userMessages).toEqual(["\\`\\`"]);
+  });
+
+  it("still trims an admitted message", () => {
+    const { pi, client } = setup();
+    client.fire({
+      channelId: "channel-A",
+      content: "  <@111> hi  ",
+      mentionsBot: true,
+      mentions,
+    });
+    expect(pi.userMessages).toEqual(["hi"]);
   });
 });
 
