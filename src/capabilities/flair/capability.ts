@@ -99,8 +99,8 @@ interface ListArguments {
   offset: number;
 }
 
-// Checks since, limit and offset. prepareArguments runs it on the raw arguments;
-// execute runs it again for direct calls.
+// Checks since, limit and offset. Both prepareArguments (on the raw arguments)
+// and execute call it.
 function assertListArguments(args: {
   since?: unknown;
   limit?: unknown;

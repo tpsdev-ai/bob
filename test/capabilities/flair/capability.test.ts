@@ -405,24 +405,9 @@ describe("wireFlairCapability", () => {
 
   it("flair_list renders the tied createdAt fixture", async () => {
     const rows: FlairMemory[] = [
-      {
-        id: "pulse-4z",
-        createdAt: "2026-12-05T00:00:00.000Z",
-        durability: "standard",
-        agentId: "pulse",
-      },
-      {
-        id: "pulse-5a",
-        createdAt: "2026-12-05T00:00:00.000Z",
-        durability: "standard",
-        agentId: "pulse",
-      },
-      {
-        id: "pulse-3",
-        createdAt: "2026-12-04T00:00:00.000Z",
-        durability: "standard",
-        agentId: "pulse",
-      },
+      listRow("pulse-4z", "2026-12-05T00:00:00.000Z", "tied first"),
+      listRow("pulse-5a", "2026-12-05T00:00:00.000Z", "tied second"),
+      listRow("pulse-3", "2026-12-04T00:00:00.000Z", "earlier"),
     ];
     const { pi } = wiredWithServer(rows);
     const ids = (await pi.call("flair_list", { limit: 10 }))
@@ -603,6 +588,8 @@ describe("wireFlairCapability", () => {
     ["a limit out of range", { limit: 51 }, "limit must be an integer between 1 and 50"],
     ["a negative offset", { offset: -1 }, "offset must be a non-negative integer"],
     ["an empty since", { since: "" }, "since must be a non-empty ISO-8601 time"],
+    ["a null since", { since: null }, "since must be a non-empty ISO-8601 time"],
+    ["a numeric since", { since: 2026 }, "since must be a non-empty ISO-8601 time"],
     [
       "an overflowing page",
       { limit: 50, offset: Number.MAX_SAFE_INTEGER - 20 },
@@ -635,6 +622,15 @@ describe("wireFlairCapability", () => {
       );
     }
     expect(client.listCalls).toEqual([]);
+  });
+
+  it("flair_list refuses an overflowing page in prepareArguments", () => {
+    const { pi } = wired();
+    const prepare = pi.tools.get("flair_list")?.prepareArguments;
+    if (!prepare) throw new Error("flair_list has no prepareArguments");
+    expect(() => prepare({ limit: 50, offset: Number.MAX_SAFE_INTEGER - 20 })).toThrow(
+      "offset plus limit is too large",
+    );
   });
 
   // bob#534 — with limit 1, the last accepted offset leaves the limit+1 probe
