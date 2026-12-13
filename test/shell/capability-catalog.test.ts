@@ -239,6 +239,7 @@ describe("capability mechanism — a real capability, end to end", () => {
         expect(toolNames).toContain("flair_search");
         expect(toolNames).toContain("flair_write");
         expect(toolNames).toContain("flair_get");
+        expect(toolNames).toContain("flair_list");
       } finally {
         session.dispose();
       }

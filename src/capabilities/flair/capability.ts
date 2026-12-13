@@ -7,7 +7,7 @@
 //   flair_search  — semantic recall over the agent's long-term memory
 //   flair_write   — store a durable memory (with a durability tier)
 //   flair_get     — fetch a specific memory by id
-//   flair_list    — exhaustive, newest-first listing of this agent's memories
+//   flair_list    — newest-first listing of this agent's memories
 // There is NO inbound listener (unlike cap-discord): memory is pull/push only,
 // driven by the agent, so the capability does not "serve" a gateway.
 
@@ -22,6 +22,9 @@ export interface PiLike {
     label: string;
     description: string;
     parameters: TSchema;
+    // pi runs this on the raw call arguments before schema validation, so a
+    // fractional or overflowing limit/offset is refused before it is coerced.
+    prepareArguments?: (args: unknown) => Record<string, unknown>;
     execute: (
       toolCallId: string,
       params: Record<string, unknown>,
@@ -52,16 +55,52 @@ function ok(text: string): { content: Array<{ type: "text"; text: string }>; det
   return { content: [{ type: "text", text }], details: {} };
 }
 
+// Every displayed field keeps to one line: each control character becomes a
+// space.
+function oneLine(value: string): string {
+  let out = "";
+  for (const ch of value) {
+    const code = ch.codePointAt(0) ?? 0;
+    out += code < 0x20 || (code >= 0x7f && code <= 0x9f) ? " " : ch;
+  }
+  return out;
+}
+
+// At most LIST_CONTENT_CHARS Unicode code points (a surrogate pair is never
+// split). When the content is longer, a trailing ellipsis is added and does not
+// count toward those LIST_CONTENT_CHARS code points.
+function truncateContent(content: string): string {
+  const points = Array.from(content);
+  if (points.length <= LIST_CONTENT_CHARS) return content;
+  return `${points.slice(0, LIST_CONTENT_CHARS).join("")}…`;
+}
+
 // One memory on one line: id, createdAt, durability, subject when present, then
-// the content shortened to LIST_CONTENT_CHARS characters.
+// the content shortened as above.
 function renderListRow(m: FlairMemory): string {
-  const content = (m.content ?? "").replace(/\s+/g, " ");
-  const text =
-    content.length > LIST_CONTENT_CHARS ? `${content.slice(0, LIST_CONTENT_CHARS)}…` : content;
-  const parts = [m.id, m.createdAt ?? "?", m.durability ?? "?"];
-  if (typeof m.subject === "string" && m.subject.length > 0) parts.push(`subject=${m.subject}`);
+  const text = truncateContent(oneLine(m.content ?? ""));
+  const parts = [oneLine(String(m.id)), m.createdAt ?? "?", oneLine(String(m.durability ?? "?"))];
+  if (typeof m.subject === "string" && m.subject.length > 0)
+    parts.push(`subject=${oneLine(m.subject)}`);
   parts.push(text);
   return parts.join(" ");
+}
+
+function assertListArguments(args: { since?: unknown; limit?: unknown; offset?: unknown }): void {
+  if (args.since !== undefined) {
+    if (typeof args.since !== "string" || args.since.length === 0)
+      throw new Error("flair_list: since must be a non-empty ISO-8601 time");
+    if (Number.isNaN(new Date(args.since).getTime()))
+      throw new Error(`flair_list: since is not a valid ISO-8601 time: ${args.since}`);
+  }
+  const limit = args.limit ?? DEFAULT_LIST_LIMIT;
+  if (typeof limit !== "number" || !Number.isInteger(limit) || limit < 1 || limit > MAX_LIST_LIMIT)
+    throw new Error(`flair_list: limit must be an integer between 1 and ${MAX_LIST_LIMIT}`);
+  const offset = args.offset ?? 0;
+  if (typeof offset !== "number" || !Number.isInteger(offset) || offset < 0)
+    throw new Error("flair_list: offset must be a non-negative integer");
+  if (offset + limit + 1 > Number.MAX_SAFE_INTEGER)
+    throw new Error("flair_list: offset plus limit is too large");
 }
 
 export function wireFlairCapability(opts: WireOptions): void {
@@ -156,7 +195,7 @@ export function wireFlairCapability(opts: WireOptions): void {
     name: "flair_list",
     label: "Flair Memory List",
     description:
-      "Exhaustive, newest-first list of your own memories, optionally only those created since an ISO-8601 time. Use flair_search for topic recall.",
+      "List your own memories, newest first by stored createdAt (Flair's UTC millisecond form), then id, both descending; optionally only those created since an ISO-8601 time. Use flair_search for topic recall.",
     parameters: Type.Object({
       since: Type.Optional(
         Type.String({
@@ -175,6 +214,13 @@ export function wireFlairCapability(opts: WireOptions): void {
         Type.Integer({ minimum: 0, description: "Memories to skip (default 0)." }),
       ),
     }),
+    prepareArguments(args) {
+      if (typeof args !== "object" || args === null || Array.isArray(args))
+        throw new Error("flair_list: arguments must be an object");
+      const raw = args as Record<string, unknown>;
+      assertListArguments({ since: raw.since, limit: raw.limit, offset: raw.offset });
+      return raw;
+    },
     async execute(_id, params) {
       const sinceRaw = params.since as string | undefined;
       let since: string | undefined;
@@ -190,11 +236,15 @@ export function wireFlairCapability(opts: WireOptions): void {
       const offset = (params.offset as number | undefined) ?? 0;
       if (!Number.isInteger(offset) || offset < 0)
         throw new Error("flair_list: offset must be a non-negative integer");
+      if (offset + limit + 1 > Number.MAX_SAFE_INTEGER)
+        throw new Error("flair_list: offset plus limit is too large");
       const rows = await client.listOwn({
         ...(since !== undefined ? { since } : {}),
         limit: limit + 1,
         offset,
       });
+      // `more: true` means this response returned an extra row past the page.
+      // Rows the server leaves out can make a page shorter than `limit`.
       const more = rows.length > limit;
       const page = more ? rows.slice(0, limit) : rows;
       const lines = page.map(renderListRow);

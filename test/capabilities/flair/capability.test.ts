@@ -1,5 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import { generateKeyPairSync, webcrypto } from "node:crypto";
+import { runToolCall } from "@earendil-works/pi-agent-core";
+import { wrapRegisteredTool } from "@earendil-works/pi-coding-agent";
 import {
   CONFIG_ENV_VAR,
   type FlairClient,
@@ -14,24 +16,11 @@ import {
 const { subtle } = webcrypto;
 
 // --- a tiny fake pi that records registered tools + lets a test invoke them --
+type RegisteredToolLike = Parameters<PiLike["registerTool"]>[0];
+
 class FakePi implements PiLike {
-  readonly tools = new Map<
-    string,
-    {
-      name: string;
-      execute: (
-        id: string,
-        p: Record<string, unknown>,
-      ) => Promise<{ content: Array<{ type: "text"; text: string }>; details: unknown }>;
-    }
-  >();
-  registerTool(tool: {
-    name: string;
-    execute: (
-      id: string,
-      p: Record<string, unknown>,
-    ) => Promise<{ content: Array<{ type: "text"; text: string }>; details: unknown }>;
-  }): void {
+  readonly tools = new Map<string, RegisteredToolLike>();
+  registerTool(tool: RegisteredToolLike): void {
     this.tools.set(tool.name, tool);
   }
   async call(name: string, params: Record<string, unknown>): Promise<string> {
@@ -40,6 +29,31 @@ class FakePi implements PiLike {
     const r = await t.execute("tc-1", params);
     return r.content.map((c) => c.text).join("");
   }
+}
+
+// Run one call through pi's real wrapper and call loop: prepareArguments, then
+// schema validation, then execute — the same path a model-issued call takes.
+async function callThroughPi(pi: FakePi, name: string, args: Record<string, unknown>) {
+  const def = pi.tools.get(name);
+  if (!def) throw new Error(`no tool ${name}`);
+  const tool = wrapRegisteredTool(
+    {
+      definition: {
+        name: def.name,
+        label: def.label,
+        description: def.description,
+        parameters: def.parameters,
+        prepareArguments: def.prepareArguments,
+        execute: async (id, params) => def.execute(id, params as Record<string, unknown>),
+      },
+      sourceInfo: { path: "<test>", source: "test", scope: "temporary", origin: "top-level" },
+    },
+    { createToolContext: () => ({}) as never },
+  );
+  return runToolCall(
+    { type: "toolCall", id: "tc-1", name, arguments: args },
+    { tools: [tool], assistantMessage: {} as never, context: {} as never },
+  );
 }
 
 // --- a fake FlairClient that records calls + returns canned data -------------
@@ -181,27 +195,40 @@ describe("wireFlairCapability", () => {
     expect(await pi.call("flair_get", { id: "missing" })).toBe("(not found)");
   });
 
-  // bob#534 — a fake Flair server that honors the client's sort direction and
-  // page window, so the tool test observes the ordering the query asks for.
+  // bob#534 — a fake Flair server that filters by owner and `since`, applies
+  // the requested descending sort clause, supports tied createdAt values, and
+  // serves the page window the client asks for.
   function wiredWithServer(rows: FlairMemory[]) {
     const pi = new FakePi();
-    const requests: string[] = [];
+    const requests: Array<{ method: string; url: string }> = [];
+    const ownerId = "pulse";
     const { privateKey } = generateKeyPairSync("ed25519");
     const keyPem = privateKey.export({ format: "pem", type: "pkcs8" }).toString();
     const client = new FlairHttpClient({
       url: "http://flair.test",
-      agentId: "pulse",
+      agentId: ownerId,
       keyFile: "/unused",
       readFile: () => Buffer.from(keyPem),
-      fetchImpl: async (url) => {
-        requests.push(url);
-        const ascending = url.includes("sort(createdAt,id)");
-        const sorted = [...rows].sort((a, b) => {
+      fetchImpl: async (url, init) => {
+        requests.push({ method: init.method, url });
+        const parsed = new URL(url);
+        const raw = parsed.search;
+        if (!raw.includes("&sort(-createdAt,-id)&"))
+          throw new Error(`unrecognised sort clause in ${raw}`);
+        if (parsed.searchParams.get("agentId") !== ownerId)
+          throw new Error(`unexpected owner in ${raw}`);
+        const sinceValue = parsed.searchParams.get("createdAt");
+        const since = sinceValue?.startsWith("ge=") ? sinceValue.slice(3) : undefined;
+        const filtered = rows.filter((row) => {
+          if (row.agentId !== undefined && row.agentId !== ownerId) return false;
+          return since === undefined || String(row.createdAt ?? "") >= since;
+        });
+        const sorted = [...filtered].sort((a, b) => {
           const cmp = String(a.createdAt ?? "").localeCompare(String(b.createdAt ?? ""));
           const tie = cmp !== 0 ? cmp : String(a.id).localeCompare(String(b.id));
-          return ascending ? tie : -tie;
+          return -tie;
         });
-        const window = /limit\(([^)]*)\)/.exec(url)?.[1] ?? "";
+        const window = /limit\(([^)]*)\)/.exec(raw)?.[1] ?? "";
         const [first, second] = window.split(",");
         const start = second === undefined ? 0 : Number(first);
         const end = second === undefined ? Number(first) : Number(second);
@@ -216,11 +243,17 @@ describe("wireFlairCapability", () => {
     return { pi, requests };
   }
 
-  // bob#534 — the tool asks for one row past the page, so `more` is known, and
-  // renders newest first with the content shortened to 200 characters.
-  it("flair_list renders newest first, truncates content and reports more", async () => {
-    const long = "x".repeat(250);
+  // bob#534 — every displayed field keeps to one line, content is capped at 200
+  // code points plus an ellipsis, and `more` comes from the limit+1 probe.
+  it("flair_list renders exact lines and reports more", async () => {
     const rows: FlairMemory[] = [
+      {
+        id: "pulse-3",
+        content: "third",
+        createdAt: "2026-12-03T00:00:00.000Z",
+        durability: "standard",
+        agentId: "pulse",
+      },
       {
         id: "pulse-2",
         content: "second",
@@ -230,33 +263,137 @@ describe("wireFlairCapability", () => {
       },
       {
         id: "pulse-1",
-        content: long,
+        content: "first",
         createdAt: "2026-12-01T00:00:00.000Z",
         durability: "ephemeral",
       },
       {
-        id: "pulse-3",
-        content: "third",
-        createdAt: "2026-12-03T00:00:00.000Z",
+        id: "other-1",
+        content: "not mine",
+        createdAt: "2026-12-04T00:00:00.000Z",
         durability: "standard",
+        agentId: "agent-b",
       },
     ];
     const { pi, requests } = wiredWithServer(rows);
     const out = await pi.call("flair_list", { since: "2026-12-01T00:00:00Z", limit: 2 });
-    expect(requests[0]).toContain("createdAt=ge=2026-12-01T00%3A00%3A00.000Z");
-    const lines = out.split("\n");
-    expect(lines[0]).toContain("pulse-3");
-    expect(lines[1]).toContain("pulse-2");
-    expect(lines[1]).toContain("subject=topic-a");
-    expect(out).not.toContain("pulse-1");
-    expect(lines[2]).toBe("more: true");
+    expect(requests[0]?.method).toBe("GET");
+    expect(requests[0]?.url).toContain("createdAt=ge=2026-12-01T00%3A00%3A00.000Z");
+    expect(out.split("\n")).toEqual([
+      "pulse-3 2026-12-03T00:00:00.000Z standard third",
+      "pulse-2 2026-12-02T00:00:00.000Z persistent subject=topic-a second",
+      "more: true",
+    ]);
 
-    const exact = await pi.call("flair_list", { limit: 2, offset: 1 });
-    expect(exact.split("\n")).toHaveLength(3);
-    expect(exact).not.toContain(long);
-    expect(exact).toContain("x".repeat(200));
-    expect(exact.split("\n")[2]).toBe("more: false");
+    const all = await pi.call("flair_list", { limit: 5 });
+    expect(all.split("\n")).toHaveLength(4);
+    expect(all.split("\n")[3]).toBe("more: false");
+    expect(all).not.toContain("other-1");
   });
+
+  it("flair_list keeps control characters out of every displayed field", async () => {
+    const rows: FlairMemory[] = [
+      {
+        id: "id-1",
+        createdAt: "2026-12-01T00:00:01.000Z",
+        durability: "standard",
+        content: "a".repeat(199),
+      },
+      {
+        id: "id-2",
+        createdAt: "2026-12-01T00:00:02.000Z",
+        durability: "standard",
+        content: "b".repeat(200),
+      },
+      {
+        id: "id-3",
+        createdAt: "2026-12-01T00:00:03.000Z",
+        durability: "standard",
+        content: "c".repeat(201),
+      },
+      {
+        id: "id-4",
+        createdAt: "2026-12-01T00:00:04.000Z",
+        durability: "standard",
+        content: `${"a".repeat(199)}😀b`,
+      },
+      {
+        id: "id-5",
+        createdAt: "2026-12-01T00:00:05.000Z",
+        durability: "standard",
+        content: "one\ntwo",
+        subject: "line one\nline two",
+      },
+      {
+        id: "id\t6",
+        createdAt: "2026-12-01T00:00:06.000Z",
+        durability: "stand\nard",
+        content: "x",
+        subject: "s",
+      },
+    ];
+    const { pi } = wiredWithServer(rows);
+    const lines = (await pi.call("flair_list", { limit: 10 })).split("\n");
+    expect(lines).toEqual([
+      "id 6 2026-12-01T00:00:06.000Z stand ard subject=s x",
+      "id-5 2026-12-01T00:00:05.000Z standard subject=line one line two one two",
+      `id-4 2026-12-01T00:00:04.000Z standard ${"a".repeat(199)}😀…`,
+      `id-3 2026-12-01T00:00:03.000Z standard ${"c".repeat(200)}…`,
+      `id-2 2026-12-01T00:00:02.000Z standard ${"b".repeat(200)}`,
+      `id-1 2026-12-01T00:00:01.000Z standard ${"a".repeat(199)}`,
+      "more: false",
+    ]);
+  });
+
+  it("flair_list orders tied createdAt values by id, descending", async () => {
+    const rows: FlairMemory[] = [
+      { id: "pulse-4z", createdAt: "2026-12-05T00:00:00.000Z", durability: "standard" },
+      { id: "pulse-5a", createdAt: "2026-12-05T00:00:00.000Z", durability: "standard" },
+      { id: "pulse-3", createdAt: "2026-12-04T00:00:00.000Z", durability: "standard" },
+    ];
+    const { pi } = wiredWithServer(rows);
+    const ids = (await pi.call("flair_list", { limit: 10 }))
+      .split("\n")
+      .map((line) => line.split(" ")[0]);
+    expect(ids).toEqual(["pulse-5a", "pulse-4z", "pulse-3", "more:"]);
+  });
+
+  it("flair_list uses the defaults and asks for one row past the page", async () => {
+    const { pi, client } = wired();
+    await pi.call("flair_list", {});
+    await pi.call("flair_list", { limit: 1 });
+    await pi.call("flair_list", { limit: 50 });
+    await pi.call("flair_list", { limit: 3, offset: 7 });
+    expect(client.listCalls).toEqual([
+      { limit: 21, offset: 0 },
+      { limit: 2, offset: 0 },
+      { limit: 51, offset: 0 },
+      { limit: 4, offset: 7 },
+    ]);
+  });
+
+  // bob#534 — pi coerces a fractional integer before execute runs, so the raw
+  // values are checked in prepareArguments, ahead of schema validation.
+  for (const [label, args, message] of [
+    ["a fractional limit", { limit: 50.9 }, "limit must be an integer between 1 and 50"],
+    ["a fractional offset", { offset: 0.5 }, "offset must be a non-negative integer"],
+    ["a limit out of range", { limit: 51 }, "limit must be an integer between 1 and 50"],
+    ["a negative offset", { offset: -1 }, "offset must be a non-negative integer"],
+    ["an empty since", { since: "" }, "since must be a non-empty ISO-8601 time"],
+    [
+      "an overflowing page",
+      { limit: 50, offset: Number.MAX_SAFE_INTEGER - 20 },
+      "offset plus limit is too large",
+    ],
+  ] as Array<[string, Record<string, unknown>, string]>) {
+    it(`flair_list refuses ${label} through the real pi path`, async () => {
+      const { pi, client } = wired();
+      const outcome = await callThroughPi(pi, "flair_list", args);
+      expect(outcome.isError).toBe(true);
+      expect(JSON.stringify(outcome.result.content)).toContain(message);
+      expect(client.listCalls).toEqual([]);
+    });
+  }
 
   // bob#534 — bad arguments are refused before any request.
   it("flair_list rejects an unparseable since and out-of-range paging", async () => {

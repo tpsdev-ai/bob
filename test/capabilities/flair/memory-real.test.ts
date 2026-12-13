@@ -249,33 +249,57 @@ it.skipIf(!configured)(
   60_000,
 );
 
-// bob#534 — writes two rows at known instants and lists them newest first,
-// bounded by `since`.
+// bob#534 — seeds one row before the since cutoff, one exactly at it, one
+// after it, and one written by another agent that this agent can read, then
+// lists: only this agent's rows at or after the cutoff, newest first.
 it.skipIf(!configured)(
-  "lists two own memories newest first with since (bob#534)",
+  "lists only this agent's rows at or after since, newest first (bob#534)",
   async () => {
-    if (!url || !readerId || !readerKey) throw new Error("missing Flair test configuration");
-    let at = Date.parse("2026-11-01T00:00:00.000Z");
-    const client = new FlairHttpClient({
-      url,
-      agentId: readerId,
-      keyFile: readerKey,
-      now: () => at,
-    });
+    if (!url || !ownerId || !ownerKey || !readerId || !readerKey)
+      throw new Error("missing Flair test configuration");
+    const base = Date.now();
+    // Well clear of rows written earlier in this file and of earlier runs.
+    const cutoff = base + 24 * 60 * 60 * 1000;
     const bounds = { timeoutMs: 2_000, maxResponseBytes: 64 * 1024 };
-    const older = `${readerId}-list-${randomUUID()}`;
-    const newer = `${readerId}-list-${randomUUID()}`;
-    await client.write("older row", { id: older, durability: "ephemeral", ...bounds });
-    at += 60_000;
-    await client.write("newer row", { id: newer, durability: "ephemeral", ...bounds });
-    const rows = await client.listOwn({
-      since: "2026-10-31T00:00:00.000Z",
+    const ids = {
+      before: `${readerId}-list-${randomUUID()}`,
+      at: `${readerId}-list-${randomUUID()}`,
+      after: `${readerId}-list-${randomUUID()}`,
+      foreign: `${readerId}-list-${randomUUID()}`,
+    };
+    const writer = (agentId: string, keyFile: string, at: number) =>
+      new FlairHttpClient({ url, agentId, keyFile, now: () => at }, { signedAt: Date.now });
+    await writer(readerId, readerKey, cutoff - 1).write("before row", {
+      id: ids.before,
+      durability: "ephemeral",
+      ...bounds,
+    });
+    await writer(readerId, readerKey, cutoff).write("at row", {
+      id: ids.at,
+      durability: "ephemeral",
+      ...bounds,
+    });
+    await writer(readerId, readerKey, cutoff + 1).write("after row", {
+      id: ids.after,
+      durability: "ephemeral",
+      ...bounds,
+    });
+    await writer(ownerId, ownerKey, cutoff + 2).write("foreign row", {
+      id: ids.foreign,
+      durability: "ephemeral",
+      ...bounds,
+    });
+
+    const reader = writer(readerId, readerKey, base);
+    await expect(reader.get(ids.foreign, bounds)).resolves.toMatchObject({
+      content: "foreign row",
+    });
+    const rows = await reader.listOwn({
+      since: new Date(cutoff).toISOString(),
       limit: 50,
       ...bounds,
     });
-    const ids = rows.map((row) => row.id);
-    expect(ids.indexOf(newer)).toBeGreaterThanOrEqual(0);
-    expect(ids.indexOf(older)).toBeGreaterThan(ids.indexOf(newer));
+    expect(rows.map((row) => row.id)).toEqual([ids.after, ids.at]);
   },
   30_000,
 );
