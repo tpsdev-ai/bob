@@ -14,7 +14,7 @@ import {
   realpathSync,
   type Stats,
 } from "node:fs";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 import { gitEnvironment } from "./git-environment.js";
 import { TOOL_EFFECTS } from "./tool-allowlist.js";
 import { WRITE_SOUL_TOOL } from "./write-soul.js";
@@ -715,15 +715,22 @@ function childDirectoryId(path: string): string | undefined {
 
 const workTreeStates = new WeakMap<WorkTreeLaunchState, RepositoryState>();
 
+export function repositoryWithinWorkRoot(root: string, repository: RepositoryState): boolean {
+  if (repository.kind !== "git") return false;
+  let realRoot: string;
+  try {
+    realRoot = realpathSync(root);
+  } catch {
+    return false;
+  }
+  return repository.workTree === realRoot || repository.workTree.startsWith(`${realRoot}${sep}`);
+}
+
 export function workRootCoversRepository(
   snapshot: WorkRootLaunchSnapshot,
   repository: RepositoryState,
 ): boolean {
-  if (repository.kind !== "git") return false;
-  return [...snapshot.trees.values()].some((launch) => {
-    const state = workTreeStates.get(launch);
-    return state?.kind === "git" && sameRepository(state, repository);
-  });
+  return repositoryWithinWorkRoot(snapshot.root, repository);
 }
 
 function contentIdentity(

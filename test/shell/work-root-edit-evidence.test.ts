@@ -1993,3 +1993,156 @@ describe("work_root config validation", () => {
     }
   });
 });
+
+describe("work-root edit credit without a usable content snapshot", () => {
+  let agentsRoot: string;
+  let cwd: string;
+
+  const writeConfig = (workRoot: string) => {
+    writeFileSync(
+      join(agentsRoot, "builder", "bob.yaml"),
+      [
+        "agent:",
+        "  id: builder",
+        "  name: builder",
+        "  role: builder-local",
+        "provider:",
+        "  name: anthropic",
+        "  model: claude-sonnet-4-6",
+        `work_root: ${workRoot}`,
+        "tools:",
+        "  allow:",
+        "    - run",
+        "",
+      ].join("\n"),
+    );
+  };
+
+  beforeEach(() => {
+    agentsRoot = mkdtempSync(join(tmpdir(), "bob-work-root-"));
+    cwd = join(agentsRoot, "builder", "work");
+    mkdirSync(cwd, { recursive: true });
+    mkdirSync(join(agentsRoot, "builder", ".pi-agent"));
+    writeFileSync(join(agentsRoot, "builder", "soul.md"), "Build the task.");
+  });
+
+  afterEach(() => rmSync(agentsRoot, { recursive: true, force: true }));
+
+  const run = (
+    calls: Call[],
+    options: { explorationBudget?: number; requireEditOrBlocked?: boolean } = {},
+  ) =>
+    runAgent({
+      name: "builder",
+      agentsRoot,
+      prompt: "Edit the task repository.",
+      explorationBudget: options.explorationBudget ?? 20,
+      ...(options.requireEditOrBlocked === undefined
+        ? {}
+        : { requireEditOrBlocked: options.requireEditOrBlocked }),
+      sessionFactory: async () => session(calls),
+    });
+
+  const modeOnly: Call = {
+    toolName: "run",
+    action: () => chmodSync(join(cwd, "tracked"), 0o755),
+  };
+  const nonProgress: Call = { toolName: "run", action: () => {} };
+
+  const expectCompletionDenied = async (calls: Call[] = [modeOnly]) => {
+    chmodSync(join(cwd, "tracked"), 0o644);
+    const result = await run(calls, { requireEditOrBlocked: true });
+    expect(result.exitCode).toBe(1);
+    expect(result.noEditNoBlocked).toBe(true);
+  };
+
+  const expectBudgetExhausted = async (calls: Call[] = [modeOnly, nonProgress]) => {
+    chmodSync(join(cwd, "tracked"), 0o644);
+    const result = await run(calls, { explorationBudget: 1 });
+    expect(result.explorationBudgetExhausted).toEqual({ limit: 1, nonProgressCalls: 2 });
+  };
+
+  const coveredRepository = () => {
+    init(cwd);
+    writeConfig(join(agentsRoot, "builder"));
+  };
+
+  it("denies credit when the repository is past the child cap", async () => {
+    init(cwd);
+    for (let index = 0; index < WORK_ROOT_MAX_CHILD_DIRECTORIES - 1; index++)
+      mkdirSync(join(agentsRoot, "builder", `aaa${String(index).padStart(3, "0")}`));
+    writeConfig(join(agentsRoot, "builder"));
+    await expectCompletionDenied();
+    await expectBudgetExhausted();
+  }, 60_000);
+
+  it("denies credit when the repository has no commit at launch", async () => {
+    mkdirSync(cwd, { recursive: true });
+    git(cwd, "init", "--quiet");
+    writeFileSync(join(cwd, "tracked"), "original\n");
+    git(cwd, "add", "tracked");
+    writeConfig(join(agentsRoot, "builder"));
+    await expectCompletionDenied();
+    await expectBudgetExhausted();
+  }, 30_000);
+
+  it("denies credit when the repository is nested below a direct child", async () => {
+    init(cwd);
+    writeConfig(agentsRoot);
+    await expectCompletionDenied();
+    await expectBudgetExhausted();
+  }, 30_000);
+
+  it("denies credit when the repository snapshot fails during the call", async () => {
+    coveredRepository();
+    const spawn = childProcess.spawnSync;
+    let duringCall = false;
+    const probe = spyOn(childProcess, "spawnSync").mockImplementation((...args) => {
+      if (duringCall && args[0] === "git" && Array.isArray(args[1]) && args[1].includes("ls-files"))
+        throw new Error("snapshot unavailable");
+      return spawn(...args);
+    });
+    try {
+      await expectCompletionDenied([
+        {
+          toolName: "run",
+          action: () => {
+            duringCall = true;
+            chmodSync(join(cwd, "tracked"), 0o755);
+          },
+        },
+      ]);
+      duringCall = false;
+      await expectBudgetExhausted([
+        {
+          toolName: "run",
+          action: () => {
+            duringCall = true;
+            chmodSync(join(cwd, "tracked"), 0o755);
+          },
+        },
+        nonProgress,
+      ]);
+    } finally {
+      probe.mockRestore();
+    }
+  }, 30_000);
+
+  it("credits a content change in a covered repository", async () => {
+    coveredRepository();
+    const result = await run(
+      [
+        {
+          toolName: "run",
+          action: () => {
+            writeFileSync(join(cwd, "tracked"), "edited\n");
+            seedSuccessor(cwd);
+          },
+        },
+      ],
+      { requireEditOrBlocked: true },
+    );
+    expect(result.exitCode).toBe(0);
+    expect(result.noEditNoBlocked).toBeUndefined();
+  }, 30_000);
+});
