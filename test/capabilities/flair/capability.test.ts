@@ -4,6 +4,7 @@ import {
   CONFIG_ENV_VAR,
   type FlairClient,
   FlairHttpClient,
+  type FlairMemory,
   type FlairSearchHit,
   loadConfigFromEnv,
   type PiLike,
@@ -46,7 +47,9 @@ class FakeClient implements FlairClient {
   searchCalls: Array<{ query: string; limit?: number }> = [];
   writeCalls: Array<{ content: string; opts?: unknown }> = [];
   getCalls: string[] = [];
+  listCalls: Array<{ since?: string; limit: number; offset?: number }> = [];
   hits: FlairSearchHit[] = [];
+  listRows: FlairMemory[] = [];
   async search(query: string, limit?: number) {
     this.searchCalls.push({ query, limit });
     return this.hits;
@@ -58,6 +61,11 @@ class FakeClient implements FlairClient {
   async get(id: string) {
     this.getCalls.push(id);
     return id === "pulse-123" ? { id, content: "hello" } : null;
+  }
+  async listOwn(opts: { since?: string; limit: number; offset?: number }) {
+    this.listCalls.push(opts);
+    const start = opts.offset ?? 0;
+    return this.listRows.slice(start, start + opts.limit);
   }
   async bootstrap() {
     return { context: "fake context" };
@@ -115,9 +123,14 @@ describe("wireFlairCapability", () => {
     return { pi, client };
   }
 
-  it("registers exactly the three memory tools", () => {
+  it("registers exactly the four memory tools", () => {
     const { pi } = wired();
-    expect([...pi.tools.keys()].sort()).toEqual(["flair_get", "flair_search", "flair_write"]);
+    expect([...pi.tools.keys()].sort()).toEqual([
+      "flair_get",
+      "flair_list",
+      "flair_search",
+      "flair_write",
+    ]);
   });
 
   it("flair_search passes query+limit and renders hits", async () => {
@@ -166,6 +179,101 @@ describe("wireFlairCapability", () => {
     const { pi } = wired();
     expect(await pi.call("flair_get", { id: "pulse-123" })).toContain("hello");
     expect(await pi.call("flair_get", { id: "missing" })).toBe("(not found)");
+  });
+
+  // bob#534 — a fake Flair server that honors the client's sort direction and
+  // page window, so the tool test observes the ordering the query asks for.
+  function wiredWithServer(rows: FlairMemory[]) {
+    const pi = new FakePi();
+    const requests: string[] = [];
+    const { privateKey } = generateKeyPairSync("ed25519");
+    const keyPem = privateKey.export({ format: "pem", type: "pkcs8" }).toString();
+    const client = new FlairHttpClient({
+      url: "http://flair.test",
+      agentId: "pulse",
+      keyFile: "/unused",
+      readFile: () => Buffer.from(keyPem),
+      fetchImpl: async (url) => {
+        requests.push(url);
+        const ascending = url.includes("sort(createdAt,id)");
+        const sorted = [...rows].sort((a, b) => {
+          const cmp = String(a.createdAt ?? "").localeCompare(String(b.createdAt ?? ""));
+          const tie = cmp !== 0 ? cmp : String(a.id).localeCompare(String(b.id));
+          return ascending ? tie : -tie;
+        });
+        const window = /limit\(([^)]*)\)/.exec(url)?.[1] ?? "";
+        const [first, second] = window.split(",");
+        const start = second === undefined ? 0 : Number(first);
+        const end = second === undefined ? Number(first) : Number(second);
+        return {
+          ok: true,
+          status: 200,
+          text: async () => JSON.stringify(sorted.slice(start, end)),
+        };
+      },
+    });
+    wireFlairCapability({ pi, client, log: () => {} });
+    return { pi, requests };
+  }
+
+  // bob#534 — the tool asks for one row past the page, so `more` is known, and
+  // renders newest first with the content shortened to 200 characters.
+  it("flair_list renders newest first, truncates content and reports more", async () => {
+    const long = "x".repeat(250);
+    const rows: FlairMemory[] = [
+      {
+        id: "pulse-2",
+        content: "second",
+        createdAt: "2026-12-02T00:00:00.000Z",
+        durability: "persistent",
+        subject: "topic-a",
+      },
+      {
+        id: "pulse-1",
+        content: long,
+        createdAt: "2026-12-01T00:00:00.000Z",
+        durability: "ephemeral",
+      },
+      {
+        id: "pulse-3",
+        content: "third",
+        createdAt: "2026-12-03T00:00:00.000Z",
+        durability: "standard",
+      },
+    ];
+    const { pi, requests } = wiredWithServer(rows);
+    const out = await pi.call("flair_list", { since: "2026-12-01T00:00:00Z", limit: 2 });
+    expect(requests[0]).toContain("createdAt=ge=2026-12-01T00%3A00%3A00.000Z");
+    const lines = out.split("\n");
+    expect(lines[0]).toContain("pulse-3");
+    expect(lines[1]).toContain("pulse-2");
+    expect(lines[1]).toContain("subject=topic-a");
+    expect(out).not.toContain("pulse-1");
+    expect(lines[2]).toBe("more: true");
+
+    const exact = await pi.call("flair_list", { limit: 2, offset: 1 });
+    expect(exact.split("\n")).toHaveLength(3);
+    expect(exact).not.toContain(long);
+    expect(exact).toContain("x".repeat(200));
+    expect(exact.split("\n")[2]).toBe("more: false");
+  });
+
+  // bob#534 — bad arguments are refused before any request.
+  it("flair_list rejects an unparseable since and out-of-range paging", async () => {
+    const { pi, client } = wired();
+    await expect(pi.call("flair_list", { since: "not-a-date" })).rejects.toThrow(
+      "since is not a valid ISO-8601 time",
+    );
+    await expect(pi.call("flair_list", { limit: 0 })).rejects.toThrow(
+      "limit must be an integer between 1 and 50",
+    );
+    await expect(pi.call("flair_list", { limit: 51 })).rejects.toThrow(
+      "limit must be an integer between 1 and 50",
+    );
+    await expect(pi.call("flair_list", { offset: -1 })).rejects.toThrow(
+      "offset must be a non-negative integer",
+    );
+    expect(client.listCalls).toEqual([]);
   });
 });
 

@@ -3,15 +3,16 @@
 // no network). `index.ts` is the thin factory that builds the real
 // FlairHttpClient and calls this.
 //
-// What this wires — three OUTBOUND tools via pi.registerTool:
+// What this wires — four OUTBOUND tools via pi.registerTool:
 //   flair_search  — semantic recall over the agent's long-term memory
 //   flair_write   — store a durable memory (with a durability tier)
 //   flair_get     — fetch a specific memory by id
+//   flair_list    — exhaustive, newest-first listing of this agent's memories
 // There is NO inbound listener (unlike cap-discord): memory is pull/push only,
 // driven by the agent, so the capability does not "serve" a gateway.
 
 import { type TSchema, Type } from "typebox";
-import type { Durability, FlairClient } from "./client.js";
+import type { Durability, FlairClient, FlairMemory } from "./client.js";
 
 // The minimal slice of pi's ExtensionAPI this core needs — declared structurally
 // so a tiny test fake and the real ExtensionAPI both satisfy it.
@@ -41,11 +42,26 @@ export interface WireOptions {
 const MAX_RESULT_CHARS = 6000;
 const DEFAULT_SEARCH_LIMIT = 5;
 const MAX_SEARCH_LIMIT = 25;
+const DEFAULT_LIST_LIMIT = 20;
+const MAX_LIST_LIMIT = 50;
+const LIST_CONTENT_CHARS = 200;
 
 const DURABILITY_VALUES: Durability[] = ["ephemeral", "standard", "persistent", "permanent"];
 
 function ok(text: string): { content: Array<{ type: "text"; text: string }>; details: unknown } {
   return { content: [{ type: "text", text }], details: {} };
+}
+
+// One memory on one line: id, createdAt, durability, subject when present, then
+// the content shortened to LIST_CONTENT_CHARS characters.
+function renderListRow(m: FlairMemory): string {
+  const content = (m.content ?? "").replace(/\s+/g, " ");
+  const text =
+    content.length > LIST_CONTENT_CHARS ? `${content.slice(0, LIST_CONTENT_CHARS)}…` : content;
+  const parts = [m.id, m.createdAt ?? "?", m.durability ?? "?"];
+  if (typeof m.subject === "string" && m.subject.length > 0) parts.push(`subject=${m.subject}`);
+  parts.push(text);
+  return parts.join(" ");
 }
 
 export function wireFlairCapability(opts: WireOptions): void {
@@ -135,5 +151,57 @@ export function wireFlairCapability(opts: WireOptions): void {
     },
   });
 
-  log("flair capability: registered flair_search / flair_write / flair_get");
+  // --- flair_list --------------------------------------------------------
+  pi.registerTool({
+    name: "flair_list",
+    label: "Flair Memory List",
+    description:
+      "Exhaustive, newest-first list of your own memories, optionally only those created since an ISO-8601 time. Use flair_search for topic recall.",
+    parameters: Type.Object({
+      since: Type.Optional(
+        Type.String({
+          description:
+            "Only memories created at or after this ISO-8601 time (e.g. 2026-12-01T00:00:00Z).",
+        }),
+      ),
+      limit: Type.Optional(
+        Type.Integer({
+          minimum: 1,
+          maximum: MAX_LIST_LIMIT,
+          description: `How many memories to return (1-${MAX_LIST_LIMIT}, default ${DEFAULT_LIST_LIMIT}).`,
+        }),
+      ),
+      offset: Type.Optional(
+        Type.Integer({ minimum: 0, description: "Memories to skip (default 0)." }),
+      ),
+    }),
+    async execute(_id, params) {
+      const sinceRaw = params.since as string | undefined;
+      let since: string | undefined;
+      if (sinceRaw !== undefined) {
+        const parsed = new Date(sinceRaw);
+        if (Number.isNaN(parsed.getTime()))
+          throw new Error(`flair_list: since is not a valid ISO-8601 time: ${sinceRaw}`);
+        since = parsed.toISOString();
+      }
+      const limit = (params.limit as number | undefined) ?? DEFAULT_LIST_LIMIT;
+      if (!Number.isInteger(limit) || limit < 1 || limit > MAX_LIST_LIMIT)
+        throw new Error(`flair_list: limit must be an integer between 1 and ${MAX_LIST_LIMIT}`);
+      const offset = (params.offset as number | undefined) ?? 0;
+      if (!Number.isInteger(offset) || offset < 0)
+        throw new Error("flair_list: offset must be a non-negative integer");
+      const rows = await client.listOwn({
+        ...(since !== undefined ? { since } : {}),
+        limit: limit + 1,
+        offset,
+      });
+      const more = rows.length > limit;
+      const page = more ? rows.slice(0, limit) : rows;
+      const lines = page.map(renderListRow);
+      lines.push(`more: ${more}`);
+      return ok(lines.join("\n"));
+    },
+  });
+
+  log("flair capability: registered flair_search / flair_write / flair_get / flair_list");
 }

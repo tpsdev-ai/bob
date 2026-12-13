@@ -209,10 +209,19 @@ export interface FlairListOptions extends FlairReadOptions {
   limit: number;
 }
 
+export interface FlairOwnListOptions extends FlairReadOptions {
+  // Only rows at or after this ISO-8601 instant; omitted means no lower bound.
+  since?: string;
+  // Rows to skip (default 0), then the most rows one listing returns.
+  offset?: number;
+  limit: number;
+}
+
 export interface FlairClient {
   search(query: string, limit?: number): Promise<FlairSearchHit[]>;
   write(content: string, opts?: FlairWriteOptions): Promise<{ id: string }>;
   get(id: string, opts?: FlairReadOptions): Promise<FlairMemory | null>;
+  listOwn(opts: FlairOwnListOptions): Promise<FlairMemory[]>;
   bootstrap(opts?: FlairBootstrapOptions): Promise<FlairBootstrap>;
 }
 
@@ -544,6 +553,31 @@ export class FlairHttpClient implements FlairClient {
     const path =
       `/Memory/?agentId=${encodeURIComponent(this.agentId)}` +
       `&subject=${encodeURIComponent(subject)}&sort(-createdAt,-id)&${page}`;
+    const r = await this.signedFetchWithBounds("GET", path, undefined, opts, undefined, true);
+    if (
+      !Array.isArray(r) ||
+      r.length > opts.limit ||
+      r.some((row) => typeof row !== "object" || row === null || Array.isArray(row))
+    )
+      throw new Error("flair list returned an invalid body");
+    return r as FlairMemory[];
+  }
+
+  // bob#534 — this agent's own Memory rows, newest first, optionally only those
+  // created at or after `opts.since` (an ISO-8601 instant). Same page window and
+  // validation as listOwnBySubject, with no subject condition. `createdAt` is an
+  // indexed ISO string, so the lower bound is a string comparison.
+  async listOwn(opts: FlairOwnListOptions): Promise<FlairMemory[]> {
+    const offset = opts.offset ?? 0;
+    if (!Number.isSafeInteger(opts.limit) || opts.limit < 1)
+      throw new Error("flair list limit must be a positive integer");
+    if (!Number.isSafeInteger(offset) || offset < 0)
+      throw new Error("flair list offset must be a non-negative integer");
+    const page = offset === 0 ? `limit(${opts.limit})` : `limit(${offset},${offset + opts.limit})`;
+    const since = opts.since ? `&createdAt=ge=${encodeURIComponent(opts.since)}` : "";
+    const path =
+      `/Memory/?agentId=${encodeURIComponent(this.agentId)}` +
+      `${since}&sort(-createdAt,-id)&${page}`;
     const r = await this.signedFetchWithBounds("GET", path, undefined, opts, undefined, true);
     if (
       !Array.isArray(r) ||

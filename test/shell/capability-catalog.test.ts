@@ -54,7 +54,12 @@ describe("blessed catalog", () => {
     expect(entry).toBeDefined();
     expect(entry?.notYetImplemented).toBeFalsy();
     expect(entry?.manifest.name).toBe("flair");
-    expect(entry?.manifest.provides?.tools).toEqual(["flair_search", "flair_write", "flair_get"]);
+    expect(entry?.manifest.provides?.tools).toEqual([
+      "flair_search",
+      "flair_write",
+      "flair_get",
+      "flair_list",
+    ]);
     expect(entry?.manifest.provides?.serves).toBe(false);
     expect(entry?.manifest.piPackage).toBe("@tpsdev-ai/bob/capabilities/flair");
   });

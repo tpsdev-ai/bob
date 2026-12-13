@@ -248,3 +248,34 @@ it.skipIf(!configured)(
   },
   60_000,
 );
+
+// bob#534 — writes two rows at known instants and lists them newest first,
+// bounded by `since`.
+it.skipIf(!configured)(
+  "lists two own memories newest first with since (bob#534)",
+  async () => {
+    if (!url || !readerId || !readerKey) throw new Error("missing Flair test configuration");
+    let at = Date.parse("2026-11-01T00:00:00.000Z");
+    const client = new FlairHttpClient({
+      url,
+      agentId: readerId,
+      keyFile: readerKey,
+      now: () => at,
+    });
+    const bounds = { timeoutMs: 2_000, maxResponseBytes: 64 * 1024 };
+    const older = `${readerId}-list-${randomUUID()}`;
+    const newer = `${readerId}-list-${randomUUID()}`;
+    await client.write("older row", { id: older, durability: "ephemeral", ...bounds });
+    at += 60_000;
+    await client.write("newer row", { id: newer, durability: "ephemeral", ...bounds });
+    const rows = await client.listOwn({
+      since: "2026-10-31T00:00:00.000Z",
+      limit: 50,
+      ...bounds,
+    });
+    const ids = rows.map((row) => row.id);
+    expect(ids.indexOf(newer)).toBeGreaterThanOrEqual(0);
+    expect(ids.indexOf(older)).toBeGreaterThan(ids.indexOf(newer));
+  },
+  30_000,
+);

@@ -47,3 +47,67 @@ for (const method of ["GET", "PUT"] as const) {
     });
   }
 }
+
+// bob#534 — listOwn asks for this agent's rows newest first, with the same page
+// window as listOwnBySubject and an encoded createdAt lower bound when given.
+it("listOwn requests this agent's rows newest first with the page window and since", async () => {
+  const requests: string[] = [];
+  const server = createServer((req, res) => {
+    requests.push(req.url ?? "");
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end("[]");
+  });
+  try {
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(0, "127.0.0.1", resolve);
+    });
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("missing server port");
+    const client = new FlairHttpClient({
+      url: `http://127.0.0.1:${address.port}`,
+      agentId: "agent-a",
+      keyFile: "/unused",
+      readFile: () => Buffer.alloc(32, 7),
+    });
+    await client.listOwn({ since: "2026-12-10T00:00:00Z", limit: 3, offset: 2 });
+    expect(requests[0]).toContain("agentId=agent-a");
+    expect(requests[0]).toContain("sort(-createdAt,-id)");
+    expect(requests[0]).toContain("limit(2,5)");
+    expect(requests[0]).toContain("createdAt=ge=2026-12-10T00%3A00%3A00Z");
+
+    await client.listOwn({ limit: 3 });
+    expect(requests[1]).not.toContain("createdAt=");
+    expect(requests[1]).toContain("limit(3)");
+  } finally {
+    server.closeAllConnections();
+    if (server.listening) await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+it("listOwn refuses a response body that is not an array of rows", async () => {
+  const server = createServer((_req, res) => {
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end('{"rows":[]}');
+  });
+  try {
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(0, "127.0.0.1", resolve);
+    });
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("missing server port");
+    const client = new FlairHttpClient({
+      url: `http://127.0.0.1:${address.port}`,
+      agentId: "agent-a",
+      keyFile: "/unused",
+      readFile: () => Buffer.alloc(32, 7),
+    });
+    await expect(client.listOwn({ limit: 3 })).rejects.toThrow(
+      "flair list returned an invalid body",
+    );
+  } finally {
+    server.closeAllConnections();
+    if (server.listening) await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});

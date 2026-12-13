@@ -1,0 +1,1 @@
+- **`flair_list` lists the agent's own Flair memories newest first (#534).** It takes an optional `since` (ISO-8601), `limit` (1-50, default 20) and `offset`, and renders each row's id, createdAt, durability, subject (when present) and content shortened to 200 characters, then `more: true|false`. (`test/capabilities/flair/`)
