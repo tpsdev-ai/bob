@@ -65,6 +65,8 @@ describe("leak check (#221)", () => {
           stdio: ["ignore", "pipe", "pipe"],
           env: { ...process.env, TMPDIR: tmpRoot, BOB_LEAK_CHECK_CHILD: "1" },
           timeout: 600_000,
+          // The check reads Bun's run summary from the child's stderr; an output buffer overflow fails the check.
+          maxBuffer: 256 * 1024 * 1024,
         });
         const stderr = String(res.stderr ?? "");
         expect(res.error, `child failed to run: ${String(res.error)}`).toBeUndefined();
