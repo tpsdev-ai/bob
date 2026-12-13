@@ -2003,7 +2003,7 @@ describe("work root containment", () => {
         mkdirSync(actual);
         init(join(actual, "repo"));
         const alias = join(base, "workroot");
-        expect(realpathSync.native(alias)).toBe(actual);
+        expect(realpathSync.native(alias)).toBe(realpathSync.native(actual));
         const state = captureRepositoryState(join(actual, "repo"));
         expect(repositoryWithinWorkRoot(resolveWorkRoot(alias), state)).toBe(true);
       } finally {
