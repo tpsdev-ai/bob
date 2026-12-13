@@ -21,6 +21,7 @@ import {
   buildIdentityLine,
   readBuildInfo,
 } from "../../src/shell/build-info.js";
+import { gitEnvironment } from "../../src/shell/git-environment.js";
 
 const SCRIPT = fileURLToPath(new URL("../../scripts/write-build-info.mjs", import.meta.url));
 const BIN = fileURLToPath(new URL("../../bin/bob", import.meta.url));
@@ -38,28 +39,9 @@ function scratch(): string {
   return dir;
 }
 
-// Git runs in these fixtures with no inherited repository selection, so each command acts on its own
-// scratch repository even when the suite itself runs with GIT_DIR or GIT_WORK_TREE set.
-const GIT_SELECTION = [
-  "GIT_DIR",
-  "GIT_WORK_TREE",
-  "GIT_INDEX_FILE",
-  "GIT_COMMON_DIR",
-  "GIT_OBJECT_DIRECTORY",
-  "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-  "GIT_CEILING_DIRECTORIES",
-  "GIT_DISCOVERY_ACROSS_FILESYSTEM",
-  "GIT_NAMESPACE",
-];
-
-function gitEnv(): NodeJS.ProcessEnv {
-  const env = { ...process.env };
-  for (const key of GIT_SELECTION) delete env[key];
-  return env;
-}
-
+// Git in these fixtures runs with the package's own allowlisted Git environment.
 function run(command: string, args: string[], cwd: string): string {
-  const result = spawnSync(command, args, { cwd, env: gitEnv(), encoding: "utf8" });
+  const result = spawnSync(command, args, { cwd, env: gitEnvironment(), encoding: "utf8" });
   if (result.status !== 0) {
     throw new Error(`${command} ${args.join(" ")} exited ${result.status}: ${result.stderr}`);
   }
@@ -128,7 +110,7 @@ describe("scripts/write-build-info.mjs", () => {
     const result = spawnSync(process.execPath, [join(dir, "scripts", "write-build-info.mjs")], {
       cwd: other,
       env: {
-        ...gitEnv(),
+        ...gitEnvironment(),
         GIT_DIR: join(other, ".git"),
         GIT_WORK_TREE: other,
         GIT_INDEX_FILE: join(other, ".git", "index"),
@@ -141,9 +123,11 @@ describe("scripts/write-build-info.mjs", () => {
   it("stamps an unknown commit when status fails after HEAD resolves", () => {
     const dir = gitRepo();
     writeFileSync(join(dir, ".git", "index"), "corrupt index");
-    expect(spawnSync("git", ["rev-parse", "HEAD"], { cwd: dir, env: gitEnv() }).status).toBe(0);
     expect(
-      spawnSync("git", ["status", "--porcelain"], { cwd: dir, env: gitEnv() }).status,
+      spawnSync("git", ["rev-parse", "HEAD"], { cwd: dir, env: gitEnvironment() }).status,
+    ).toBe(0);
+    expect(
+      spawnSync("git", ["status", "--porcelain"], { cwd: dir, env: gitEnvironment() }).status,
     ).not.toBe(0);
     const result = spawnSync(process.execPath, [join(dir, "scripts", "write-build-info.mjs")], {
       cwd: dir,

@@ -84,6 +84,15 @@ async function stubRuntime(): Promise<ModelRuntime> {
 }
 
 describe("the appended system prompt", () => {
+  for (const soul of ["absent", "empty"] as const) {
+    it(`a non-web runtime configuration with the soul ${soul} carries only the identity line`, () => {
+      if (soul === "absent") rmSync(join(agentDir, "soul.md"));
+      else writeFileSync(join(agentDir, "soul.md"), "");
+      const resolved = resolveRunConfig({ name: "testbot", agentsRoot });
+      expect(resolved.config.appendSystemPrompt).toBe(buildIdentityLine(readBuildInfo()));
+    });
+  }
+
   it("Bob adds one build-identity line after any soul text in non-web runtime configurations.", async () => {
     const append = buildAppendSystemPrompt(agentDir, INFO);
     expect(append).toBe(`${SOUL_SENTINEL}\n${LINE}`);
