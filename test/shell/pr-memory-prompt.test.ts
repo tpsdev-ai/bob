@@ -84,6 +84,7 @@ async function assembledSystemPrompt(prMemory?: string, web = false): Promise<st
     ...(prMemory !== undefined ? { prMemory } : {}),
   };
   if (web) {
+    delete config.buildIdentity;
     const source = fileURLToPath(new URL("../../src/capabilities/web/index.ts", import.meta.url));
     config.extensionSources = [source];
     config.capabilityBySource = { [source]: "web" };
