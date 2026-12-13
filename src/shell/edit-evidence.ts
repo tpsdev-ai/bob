@@ -977,9 +977,12 @@ export function captureWorkRootSnapshot(
  * the other half;
  * slots a class does not need are passed to the other class. Qualifying trees may
  * be unrelated to the task. Reflog labels and local times can be forged.
- * A history past the capture window keeps its newest launch trees; a work tree
- * restored to a tree that appears only in commits beyond that window counts as a
- * content change. Failed edit gates report cap exclusions in a best-effort outcome
+ * The launch-history window holds the distinct tree IDs from the first 10,000
+ * commits returned by `git rev-list --all`. Eligible work-root repositories retain
+ * a bounded launch-history window. A tracked-content change can verify when the
+ * repository identity and ancestry checks pass and the resulting full tree is
+ * absent from that window. This can include recreating a tree found only beyond
+ * the window. Failed edit gates report cap exclusions in a best-effort outcome
  * record when the run log is available.
  */
 export function isWorkRootEditVerified(

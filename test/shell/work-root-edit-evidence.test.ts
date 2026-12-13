@@ -1779,13 +1779,14 @@ describe("work-root tracked content identities", () => {
   };
 
   it("credits a content edit in a clone past the launch commit limit", () => {
-    seedClonedEightCommits();
+    const trees = seedClonedEightCommits();
     const snapshot = captureWorkRootSnapshot(root, { launchCommitLimit: 5 });
     if (!snapshot) throw new Error("fixture root could not be captured");
     const launch = snapshot.trees.get("alpha");
     expect(launch?.kind).toBe("known");
     if (launch?.kind !== "known") throw new Error("bounded snapshot is unavailable");
     expect(launch.historyBounded).toBe(true);
+    expect(launch.launchTrees).toEqual(new Set(trees.slice(-5)));
     expect(launch.launchTrees.size).toBe(5);
     writeFileSync(join(repo, "tracked"), "edited\n");
     expect(checkWorkRootEditEvidence(snapshot)).toEqual({ verified: true, notExamined: 0 });
@@ -1800,28 +1801,74 @@ describe("work-root tracked content identities", () => {
     expect(checkWorkRootEditEvidence(snapshot)).toEqual({ verified: false, notExamined: 0 });
   });
 
-  it("refuses restoring a tree inside the bounded launch window", () => {
+  it("refuses restoring the last retained tree in the bounded launch window", () => {
     const trees = seedClonedEightCommits();
     const snapshot = captureWorkRootSnapshot(root, { launchCommitLimit: 5 });
     if (!snapshot) throw new Error("fixture root could not be captured");
     const launch = snapshot.trees.get("alpha");
     if (launch?.kind !== "known") throw new Error("bounded snapshot is unavailable");
-    expect(launch.launchTrees.has(trees[5] ?? "")).toBe(true);
-    writeFileSync(join(repo, "tracked"), "history 5\n");
+    expect(launch.launchTrees.has(trees[3] ?? "")).toBe(true);
+    writeFileSync(join(repo, "tracked"), "history 3\n");
     commit(repo);
     expect(checkWorkRootEditEvidence(snapshot)).toEqual({ verified: false, notExamined: 0 });
   });
 
-  it("credits restoring a tree that appears only beyond the bounded launch window", () => {
+  it("credits restoring the first excluded tree beyond the bounded launch window", () => {
     const trees = seedClonedEightCommits();
     const snapshot = captureWorkRootSnapshot(root, { launchCommitLimit: 5 });
     if (!snapshot) throw new Error("fixture root could not be captured");
     const launch = snapshot.trees.get("alpha");
     if (launch?.kind !== "known") throw new Error("bounded snapshot is unavailable");
-    expect(launch.launchTrees.has(trees[1] ?? "")).toBe(false);
-    writeFileSync(join(repo, "tracked"), "history 1\n");
+    expect(launch.launchTrees.has(trees[2] ?? "")).toBe(false);
+    writeFileSync(join(repo, "tracked"), "history 2\n");
     commit(repo);
     expect(checkWorkRootEditEvidence(snapshot)).toEqual({ verified: true, notExamined: 0 });
+  });
+
+  it("refuses unchanged content whose captured tree is absent from the bounded window", () => {
+    seedClonedEightCommits();
+    writeFileSync(join(repo, "tracked"), "dirty\n");
+    const snapshot = captureWorkRootSnapshot(root, { launchCommitLimit: 5 });
+    if (!snapshot) throw new Error("fixture root could not be captured");
+    const launch = snapshot.trees.get("alpha");
+    expect(launch?.kind).toBe("known");
+    if (launch?.kind !== "known") throw new Error("bounded snapshot is unavailable");
+    expect(launch.historyBounded).toBe(true);
+    expect(launch.launchTrees.has(launch.tree)).toBe(false);
+    expect(checkWorkRootEditEvidence(snapshot)).toEqual({ verified: false, notExamined: 0 });
+  });
+
+  it("records an unknown clone when rev-list times out and refuses a following edit", () => {
+    seedClonedEightCommits();
+    const spawn = childProcess.spawnSync;
+    let injected = 0;
+    const probe = spyOn(childProcess, "spawnSync").mockImplementation((...args) => {
+      const [file, argv] = args;
+      if (file === "git" && Array.isArray(argv) && argv.includes("rev-list")) {
+        injected++;
+        return {
+          error: Object.assign(new Error("git ETIMEDOUT"), { code: "ETIMEDOUT" }),
+          status: null,
+          signal: null,
+          stdout: Buffer.alloc(0),
+          stderr: Buffer.alloc(0),
+          output: [],
+          pid: 0,
+        };
+      }
+      return spawn(...args);
+    });
+    try {
+      const snapshot = captureWorkRootSnapshot(root, { launchCommitLimit: 5 });
+      if (!snapshot) throw new Error("fixture root could not be captured");
+      const launch = snapshot.trees.get("alpha");
+      expect(injected).toBeGreaterThan(0);
+      expect(launch?.kind).toBe("unknown");
+      writeFileSync(join(repo, "tracked"), "edited\n");
+      expect(checkWorkRootEditEvidence(snapshot)).toEqual({ verified: false, notExamined: 0 });
+    } finally {
+      probe.mockRestore();
+    }
   });
 
   it("verifies a content edit in a 10,001-commit clone within the bounded capture budget", () => {
