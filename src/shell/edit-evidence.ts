@@ -279,22 +279,43 @@ function recheckParents(parents: ReturnType<typeof trackedParents>["parents"]): 
   }
 }
 
+type WorkTreeObservation = {
+  index?: Map<string, TrackedEntry>;
+  entries: Map<string, TrackedEntry>;
+};
+
 function trackedContent(
   repository: RepositoryIdentity,
   objectFormat: "sha1" | "sha256",
   launch?: Map<string, TrackedEntry>,
   cache: ContentCache = new Map(),
   timeoutMs?: number,
+  gitlinksFromIndex = false,
+  observations?: WorkTreeObservation,
 ): Map<string, TrackedEntry> {
   const captureStartNs = BigInt(Date.now()) * 1_000_000n;
   const { workTree } = repository;
-  const index = trackedEntries(
-    readGit(workTree, ["ls-files", "--stage", "-z", "--full-name"], repository, timeoutMs),
-  );
+  const index =
+    observations?.index ??
+    trackedEntries(
+      readGit(workTree, ["ls-files", "--stage", "-z", "--full-name"], repository, timeoutMs),
+    );
+  if (observations) observations.index = index;
   const content = new Map<string, TrackedEntry>();
   const observedParents = new Map<string, { path: Buffer; stat: Stats | undefined }>();
   const paths = [...new Set([...(launch?.keys() ?? []), ...index.keys()])].sort();
   for (const path of paths) {
+    const observed = observations?.entries.get(path);
+    if (observed) {
+      content.set(path, observed);
+      continue;
+    }
+    const gitlink = index.get(path) ?? launch?.get(path);
+    if (gitlinksFromIndex && gitlink?.mode === "160000") {
+      content.set(path, gitlink);
+      observations?.entries.set(path, gitlink);
+      continue;
+    }
     const name = Buffer.from(path, "latin1");
     const absolute = Buffer.concat([Buffer.from(`${workTree}/`), name]);
     const baseline = launch?.get(path);
@@ -324,6 +345,7 @@ function trackedContent(
           sameStat(stat, cached.stat)
         ) {
           content.set(path, cached.entry);
+          observations?.entries.set(path, cached.entry);
           continue;
         }
       }
@@ -363,6 +385,7 @@ function trackedContent(
     }
     const entry = { mode, object };
     content.set(path, entry);
+    observations?.entries.set(path, entry);
     if (
       (stat?.isFile() || stat?.isSymbolicLink()) &&
       stat.mtimeNs < captureStartNs &&
@@ -530,6 +553,16 @@ export function captureRepositoryState(
   launch?: RepositoryState,
   options: RepositoryCaptureOptions = {},
 ): RepositoryState {
+  return captureRepository(cwd, launch, options);
+}
+
+function captureRepository(
+  cwd: string,
+  launch: RepositoryState | undefined,
+  options: RepositoryCaptureOptions,
+  workRoot = false,
+  observations?: WorkTreeObservation,
+): RepositoryState {
   if (
     options.launchCommitLimit !== undefined &&
     (!Number.isSafeInteger(options.launchCommitLimit) || options.launchCommitLimit <= 0)
@@ -550,7 +583,7 @@ export function captureRepositoryState(
       return { kind: "unavailable" };
     }
     const repository = resolveRepository(cwd, options.gitTimeoutMs);
-    if (launch?.kind === "git" && !sameRepository(launch, repository))
+    if (launch?.kind === "git" && !workRoot && !sameRepository(launch, repository))
       return { kind: "unavailable" };
     const objectFormat =
       launch?.kind === "git"
@@ -566,9 +599,11 @@ export function captureRepositoryState(
     const tracked = trackedContent(
       repository,
       objectFormat,
-      launch?.kind === "git" ? launch.tracked : undefined,
+      launch?.kind === "git" && !workRoot ? launch.tracked : undefined,
       cache,
       options.gitTimeoutMs,
+      workRoot,
+      observations,
     );
     const tree = contentTree(tracked, objectFormat);
     if (!sameRepository(repository, resolveRepository(cwd, options.gitTimeoutMs)))
@@ -620,6 +655,7 @@ export type WorkTreeLaunchState =
       kind: "known";
       head: string;
       tree: string;
+      contentIdentity: string;
       launchTrees: Set<string>;
       gitDir: string;
       gitDirId: string;
@@ -656,23 +692,76 @@ function childDirectoryId(path: string): string | undefined {
   }
 }
 
-function captureWorkTree(path: string, timeoutMs: number): WorkTreeLaunchState {
+const workTreeStates = new WeakMap<WorkTreeLaunchState, RepositoryState>();
+
+export function workRootCoversRepository(
+  snapshot: WorkRootLaunchSnapshot,
+  repository: RepositoryState,
+): boolean {
+  if (repository.kind !== "git") return false;
+  return [...snapshot.trees.values()].some((launch) => {
+    const state = workTreeStates.get(launch);
+    return state?.kind === "git" && sameRepository(state, repository);
+  });
+}
+
+function contentIdentity(
+  content: Map<string, TrackedEntry>,
+  objectFormat: "sha1" | "sha256",
+): string {
+  return contentTree(
+    new Map(
+      [...content].map(([path, entry]) => [
+        path,
+        {
+          ...entry,
+          mode: entry.mode === "deleted" ? "deleted" : "100644",
+        },
+      ]),
+    ),
+    objectFormat,
+  );
+}
+
+function captureWorkTree(
+  path: string,
+  timeoutMs: number,
+  launch?: WorkTreeLaunchState,
+): WorkTreeLaunchState {
   try {
-    const state = captureRepositoryState(path, undefined, { gitTimeoutMs: timeoutMs });
+    const before = launch && workTreeStates.get(launch);
+    if (launch?.kind === "known" && !before) return { kind: "unknown" };
+    const observations: WorkTreeObservation = { entries: new Map() };
+    const state = captureRepository(path, before, { gitTimeoutMs: timeoutMs }, true, observations);
     if (state.kind === "not a git work tree")
       return { kind: "not a repo", emptyAtLaunch: readdirSync(path).length === 0 };
     if (state.kind !== "git" || state.historyCheckSkipped || state.workTree !== realpathSync(path))
       return { kind: "unknown" };
     if (unbornHead(state, timeoutMs)) return { kind: "unborn" };
+    const snapshotContent =
+      before?.kind === "git"
+        ? trackedContent(
+            state,
+            state.objectFormat,
+            before.tracked,
+            contentCaches.get(state),
+            timeoutMs,
+            true,
+            observations,
+          )
+        : state.tracked;
     const stat = lstatSync(state.gitDir, { bigint: true });
-    return {
+    const captured: WorkTreeLaunchState = {
       kind: "known",
       gitDir: state.gitDir,
       gitDirId: `${stat.dev}:${stat.ino}`,
       head: gitLine(path, ["rev-parse", "--verify", "HEAD^{commit}"], state, timeoutMs),
       tree: state.tree,
+      contentIdentity: contentIdentity(snapshotContent, state.objectFormat),
       launchTrees: state.launchTrees,
     };
+    workTreeStates.set(captured, state);
+    return captured;
   } catch {
     return { kind: "unknown" };
   }
@@ -850,14 +939,17 @@ export function captureWorkRootSnapshot(
 }
 
 /**
- * Existing trees need changed tracked content absent from launch history, the same
- * repository and a launch HEAD ancestor. New or initially empty non-repository
- * children need a reflog commit entry at or after the launch second with changed
- * commit content (a heuristic). A child that existed at launch, under any later
- * name, retains its launch state. Unborn, non-empty non-repository and unknown
- * states never count. New and launch children are checked in name order within
- * their own class, new children first. New children get a share of
- * maxChildDirectories (half, rounded up) and launch children get the other half;
+ * Existing trees need changed working content across snapshot and current index
+ * paths, using gitlink IDs for submodules and excluding file modes,
+ * a full tree absent from launch history, the same repository and a launch HEAD
+ * ancestor. New or initially empty non-repository children need a reflog commit
+ * entry at or after the launch second with a changed commit tree or a nonempty
+ * root tree (a heuristic).
+ * A child that existed at launch, under any later name, retains its launch state.
+ * Unborn, non-empty non-repository and unknown states never count. New and launch
+ * children are checked in name order within their own class, new children first.
+ * New children get half of maxChildDirectories, rounded up; launch children get
+ * the other half;
  * slots a class does not need are passed to the other class. Qualifying trees may
  * be unrelated to the task. Reflog labels and local times can be forged.
  * Failed edit gates report cap exclusions in a best-effort outcome record when
@@ -924,7 +1016,7 @@ export function checkWorkRootEditEvidence(
   for (const { name, launch } of candidates) {
     if (launch?.kind === "unknown" || launch?.kind === "unborn") continue;
     const path = join(snapshot.root, name);
-    const end = captureWorkTree(path, timeoutMs);
+    const end = captureWorkTree(path, timeoutMs, launch?.kind === "known" ? launch : undefined);
     if (end.kind !== "known") continue;
     if (launch?.kind === "known") {
       if (end.gitDirId !== launch.gitDirId) continue;
@@ -935,7 +1027,7 @@ export function checkWorkRootEditEvidence(
         timeoutMs,
       );
       if (ancestor.error || ancestor.status !== 0) continue;
-      if (end.tree !== launch.tree && !launch.launchTrees.has(end.tree))
+      if (end.contentIdentity !== launch.contentIdentity && !launch.launchTrees.has(end.tree))
         return { ...result, verified: true };
       continue;
     }

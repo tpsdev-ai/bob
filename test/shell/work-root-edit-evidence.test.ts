@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import * as childProcess from "node:child_process";
 import { execFileSync } from "node:child_process";
+import * as fs from "node:fs";
 import {
+  chmodSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -226,6 +228,34 @@ describe("completion gate under a declared work root", () => {
       explorationBudget: 20,
       sessionFactory: async () => session(calls),
     });
+
+  it("refuses completion when tracked is staged after the verification index listing", async () => {
+    const repo = join(workRoot, "alpha");
+    init(repo);
+    git(repo, "rm", "--cached", "tracked");
+    const bytes = readFileSync(join(repo, "tracked"));
+    const spawn = childProcess.spawnSync;
+    let listings = 0;
+    const probe = spyOn(childProcess, "spawnSync").mockImplementation((...args) => {
+      const result = spawn(...args);
+      if (args[0] === "git" && (args[1] as string[]).includes("ls-files")) {
+        listings++;
+        expect(result.status).toBe(0);
+        if (listings === 2) git(repo, "add", "tracked");
+      }
+      return result;
+    });
+    try {
+      const result = await run([]);
+      expect(result.exitCode).toBe(1);
+      expect(result.noEditNoBlocked).toBe(true);
+      expect(listings).toBe(2);
+      expect(readFileSync(join(repo, "tracked"))).toEqual(bytes);
+      expect(git(repo, "ls-files", "--", "tracked")).toBe("tracked");
+    } finally {
+      probe.mockRestore();
+    }
+  });
 
   it("credits new tracked content committed in an existing work tree", async () => {
     const repo = join(workRoot, "alpha");
@@ -767,8 +797,11 @@ describe("completion gate under a declared work root", () => {
     git(agentsRoot, "clone", "--quiet", repo, replacement);
     writeFileSync(join(replacement, "tracked"), "descendant\n");
     seedSuccessor(replacement);
-    renameSync(repo, join(agentsRoot, "original"));
-    renameSync(replacement, repo);
+    const directoryId = fs.statSync(repo).ino;
+    renameSync(join(repo, ".git"), join(agentsRoot, "original-git"));
+    renameSync(join(replacement, ".git"), join(repo, ".git"));
+    writeFileSync(join(repo, "tracked"), "descendant\n");
+    expect(fs.statSync(repo).ino).toBe(directoryId);
     expect(isWorkRootEditVerified(snapshot)).toBe(false);
   });
 
@@ -1469,6 +1502,269 @@ describe("reflog scan timestamp validation", () => {
       if (root !== undefined) rmSync(root, { recursive: true, force: true });
     }
   }, 5_000);
+});
+
+describe("work-root tracked content identities", () => {
+  let root: string;
+  let repo: string;
+
+  beforeEach(() => {
+    root = mkdtempSync(join(tmpdir(), "bob-work-root-content-"));
+    repo = join(root, "alpha");
+    init(repo);
+  });
+  afterEach(() => rmSync(root, { recursive: true, force: true }));
+
+  it.each([
+    ["A", "A"],
+    ["B", "B"],
+    ["A", "B"],
+    ["B", "A"],
+  ] as const)("refuses unchanged content with index listings %s,%s", (first, second) => {
+    const listingB = execFileSync("git", ["ls-files", "--stage", "-z", "--full-name"], {
+      cwd: repo,
+      env: gitEnv,
+    });
+    git(repo, "rm", "--cached", "tracked");
+    const listingA = execFileSync("git", ["ls-files", "--stage", "-z", "--full-name"], {
+      cwd: repo,
+      env: gitEnv,
+    });
+    const snapshot = snapshotRoot(root);
+    expect(snapshot.trees.get("alpha")?.kind).toBe("known");
+    const spawn = childProcess.spawnSync;
+    const listings = { A: listingA, B: listingB };
+    let calls = 0;
+    const probe = spyOn(childProcess, "spawnSync").mockImplementation((...args) => {
+      const result = spawn(...args);
+      if (args[0] === "git" && (args[1] as string[]).includes("ls-files")) {
+        expect(result.status).toBe(0);
+        const stdout = listings[calls++ === 0 ? first : second];
+        return { ...result, stdout, output: [null, stdout, result.stderr] };
+      }
+      return result;
+    });
+    try {
+      expect(checkWorkRootEditEvidence(snapshot)).toEqual({ verified: false, notExamined: 0 });
+      expect(calls).toBe(1);
+    } finally {
+      probe.mockRestore();
+    }
+  });
+
+  it.each(["uninitialized gitlink", "initialized gitlink", "checkout", "deinit", "init"])(
+    "compares submodule gitlink IDs for %s",
+    (change) => {
+      const source = join(repo, ".git", "child-source");
+      const first = init(source);
+      writeFileSync(join(source, "tracked"), "child edit\n");
+      const second = seedSuccessor(source);
+      git(repo, "-c", "protocol.file.allow=always", "submodule", "add", "--quiet", source, "child");
+      const child = join(repo, "child");
+      git(child, "checkout", "--quiet", first);
+      seedSuccessor(repo);
+      if (change === "uninitialized gitlink" || change === "init") {
+        git(repo, "submodule", "deinit", "--force", "child");
+        expect(readdirSync(child)).toEqual([]);
+      }
+      const snapshot = snapshotRoot(root);
+      const launch = snapshot.trees.get("alpha");
+      expect(launch?.kind).toBe("known");
+      if (launch?.kind !== "known") throw new Error("submodule snapshot is unavailable");
+      const changesGitlink = change.endsWith("gitlink");
+      if (changesGitlink) {
+        git(repo, "update-index", "--cacheinfo", `160000,${second},child`);
+        expect(git(repo, "ls-files", "--stage", "child")).toContain(second);
+      } else if (change === "checkout") {
+        git(child, "checkout", "--quiet", second);
+        expect(git(child, "rev-parse", "HEAD")).toBe(second);
+      } else if (change === "deinit") {
+        git(repo, "submodule", "deinit", "--force", "child");
+        expect(readdirSync(child)).toEqual([]);
+      } else {
+        git(repo, "-c", "protocol.file.allow=always", "submodule", "update", "--init", "child");
+        expect(git(child, "rev-parse", "HEAD")).toBe(first);
+      }
+      const current = snapshotRoot(root).trees.get("alpha");
+      expect(current?.kind).toBe("known");
+      if (current?.kind !== "known") throw new Error("submodule observation is unavailable");
+      expect(current.contentIdentity === launch.contentIdentity).toBe(!changesGitlink);
+      expect(current.tree === launch.tree).toBe(!changesGitlink);
+      expect(checkWorkRootEditEvidence(snapshot)).toEqual({
+        verified: changesGitlink,
+        notExamined: 0,
+      });
+    },
+  );
+
+  it("stores the normalized content identity at capture time", () => {
+    writeFileSync(join(repo, "executable"), "#!/bin/sh\n");
+    chmodSync(join(repo, "executable"), 0o755);
+    seedSuccessor(repo);
+    const blob = git(repo, "rev-parse", "HEAD:executable");
+    const tracked = git(repo, "rev-parse", "HEAD:tracked");
+    const expected = execFileSync("git", ["mktree"], {
+      cwd: repo,
+      env: gitEnv,
+      input: `100644 blob ${blob}\texecutable\n100644 blob ${tracked}\ttracked\n`,
+      encoding: "utf8",
+    }).trim();
+    const snapshot = snapshotRoot(root);
+    const known = snapshot.trees.get("alpha");
+    expect(known?.kind).toBe("known");
+    if (known?.kind !== "known") throw new Error("snapshot is unavailable");
+    expect(known.contentIdentity).toBe(expected);
+    chmodSync(join(repo, "executable"), 0o644);
+    expect(snapshotRoot(root).trees.get("alpha")).toMatchObject({ contentIdentity: expected });
+    expect(known.contentIdentity).toBe(expected);
+    expect(checkWorkRootEditEvidence(snapshot).verified).toBe(false);
+  });
+
+  it("uses one observation for shared comparison paths", () => {
+    writeFileSync(join(repo, "tracked"), "modified\n");
+    const snapshot = snapshotRoot(root);
+    writeFileSync(join(repo, "tracked"), "modified\n");
+    const read = fs.readFileSync;
+    const stat = fs.fstatSync;
+    const fresh = BigInt(Date.now() + 60_000) * 1_000_000n;
+    const statProbe = spyOn(fs, "fstatSync").mockImplementation((...args) =>
+      Object.assign(stat(...args), { mtimeNs: fresh, ctimeNs: fresh }),
+    );
+    let reads = 0;
+    const probe = spyOn(fs, "readFileSync").mockImplementation((...args) => {
+      if (typeof args[0] === "number") {
+        reads++;
+        return Buffer.from(reads === 1 ? "modified\n" : "original\n");
+      }
+      return read(...args);
+    });
+    try {
+      expect(checkWorkRootEditEvidence(snapshot).verified).toBe(false);
+      expect(reads).toBe(1);
+    } finally {
+      probe.mockRestore();
+      statProbe.mockRestore();
+    }
+  });
+
+  it("keeps restored content unverified when a changed executable bit recreates a historical full tree", () => {
+    chmodSync(join(repo, "tracked"), 0o755);
+    seedSuccessor(repo);
+    writeFileSync(join(repo, "tracked"), "launch content\n");
+    chmodSync(join(repo, "tracked"), 0o644);
+    seedSuccessor(repo);
+    const snapshot = snapshotRoot(root);
+    writeFileSync(join(repo, "tracked"), "original\n");
+    chmodSync(join(repo, "tracked"), 0o755);
+    expect(checkWorkRootEditEvidence(snapshot)).toEqual({ verified: false, notExamined: 0 });
+  });
+
+  it.each(["working mode", "index removal", "index mode"])(
+    "keeps %s changes unverified",
+    (change) => {
+      const snapshot = snapshotRoot(root);
+      if (change === "working mode") chmodSync(join(repo, "tracked"), 0o755);
+      if (change === "index removal") git(repo, "rm", "--cached", "tracked");
+      if (change === "index mode") git(repo, "update-index", "--chmod=+x", "tracked");
+      expect(readFileSync(join(repo, "tracked"), "utf8")).toBe("original\n");
+      expect(checkWorkRootEditEvidence(snapshot)).toEqual({ verified: false, notExamined: 0 });
+    },
+  );
+
+  it("verifies working content at a snapshot path removed from the index", () => {
+    const snapshot = snapshotRoot(root);
+    git(repo, "rm", "--cached", "tracked");
+    writeFileSync(join(repo, "tracked"), "edited\n");
+    expect(checkWorkRootEditEvidence(snapshot)).toEqual({ verified: true, notExamined: 0 });
+  });
+
+  it("keeps restored content unverified when the full tree matches launch history", () => {
+    writeFileSync(join(repo, "tracked"), "launch content\n");
+    seedSuccessor(repo);
+    const snapshot = snapshotRoot(root);
+    writeFileSync(join(repo, "tracked"), "original\n");
+    expect(checkWorkRootEditEvidence(snapshot)).toEqual({ verified: false, notExamined: 0 });
+  });
+
+  it("verifies restored content with a changed executable bit when the full tree is absent from launch history and ancestry checks pass", () => {
+    writeFileSync(join(repo, "tracked"), "launch content\n");
+    seedSuccessor(repo);
+    const snapshot = snapshotRoot(root);
+    writeFileSync(join(repo, "tracked"), "original\n");
+    chmodSync(join(repo, "tracked"), 0o755);
+    expect(checkWorkRootEditEvidence(snapshot)).toEqual({ verified: true, notExamined: 0 });
+  });
+
+  it("verifies restored content with a staged addition when the full tree is absent from launch history and ancestry checks pass", () => {
+    writeFileSync(join(repo, "tracked"), "launch content\n");
+    seedSuccessor(repo);
+    const snapshot = snapshotRoot(root);
+    writeFileSync(join(repo, "tracked"), "original\n");
+    writeFileSync(join(repo, "added"), "added\n");
+    git(repo, "add", "added");
+    expect(checkWorkRootEditEvidence(snapshot)).toEqual({ verified: true, notExamined: 0 });
+  });
+
+  it("verifies a working content edit without staging it", () => {
+    const snapshot = snapshotRoot(root);
+    writeFileSync(join(repo, "tracked"), "edited\n");
+    expect(checkWorkRootEditEvidence(snapshot)).toEqual({ verified: true, notExamined: 0 });
+  });
+
+  it("verifies working content in a renamed snapshot directory", () => {
+    const snapshot = snapshotRoot(root);
+    const renamed = join(root, "renamed");
+    renameSync(repo, renamed);
+    writeFileSync(join(renamed, "tracked"), "edited\n");
+    expect(checkWorkRootEditEvidence(snapshot)).toEqual({ verified: true, notExamined: 0 });
+  });
+
+  it("verifies a content edit in a 3,001-commit clone within 2 seconds without ls-tree", () => {
+    const commits = Array.from({ length: 3_001 }, (_, index) => {
+      const content = `history ${index}\n`;
+      return `blob\nmark :${index + 1}\ndata ${Buffer.byteLength(content)}\n${content}commit refs/heads/history\ncommitter Test <test@example.invalid> 1700000000 +0000\ndata 7\nfixture\nM 100644 :${index + 1} tracked\n\n`;
+    });
+    execFileSync("git", ["fast-import", "--quiet"], {
+      cwd: repo,
+      env: gitEnv,
+      input: commits.join(""),
+      stdio: ["pipe", "pipe", "pipe"],
+      timeout: 10_000,
+    });
+    git(repo, "reset", "--hard", "history");
+    const clone = join(root, "cloned");
+    git(root, "clone", "--quiet", "--no-local", repo, clone);
+    rmSync(repo, { recursive: true, force: true });
+    renameSync(clone, repo);
+    expect(git(repo, "rev-list", "--count", "HEAD")).toBe("3001");
+    const snapshot = snapshotRoot(root);
+    const launch = snapshot.trees.get("alpha");
+    expect(launch?.kind).toBe("known");
+    if (launch?.kind !== "known") throw new Error("clone snapshot is unavailable");
+    expect(launch.launchTrees.size).toBe(3_001);
+    writeFileSync(join(repo, "tracked"), "edited\n");
+    const spawn = childProcess.spawnSync;
+    const probe = spyOn(childProcess, "spawnSync").mockImplementation((...args) => spawn(...args));
+    try {
+      const start = performance.now();
+      const evidence = checkWorkRootEditEvidence(snapshot);
+      const elapsed = performance.now() - start;
+      const gitCalls = probe.mock.calls.filter(([file]) => file === "git");
+      expect(evidence).toEqual({ verified: true, notExamined: 0 });
+      expect(gitCalls.length).toBeGreaterThan(0);
+      expect(gitCalls.filter(([, args]) => (args as string[]).includes("ls-tree"))).toHaveLength(0);
+      expect(elapsed).toBeLessThan(2_000);
+    } finally {
+      probe.mockRestore();
+    }
+  }, 20_000);
+
+  it("verifies a staged addition on disk", () => {
+    const snapshot = snapshotRoot(root);
+    writeFileSync(join(repo, "added"), "added\n");
+    git(repo, "add", "added");
+    expect(checkWorkRootEditEvidence(snapshot)).toEqual({ verified: true, notExamined: 0 });
+  });
 });
 
 describe("work_root config validation", () => {
