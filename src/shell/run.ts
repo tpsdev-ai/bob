@@ -65,6 +65,7 @@ import {
   readTools,
   readWorkRoot,
 } from "./bob-yaml.js";
+import { buildIdentityLine, readBuildInfo } from "./build-info.js";
 import {
   assertConditionalTools,
   capabilityConfigEnv,
@@ -586,6 +587,7 @@ export interface RunSessionConfig {
   model: string;
   // Appended system prompt (soul.md contents). Empty string when no soul.
   appendSystemPrompt: string;
+  buildIdentity?: string;
   // bob#254 — the Flair bootstrap block, when the agent's resolved capabilities
   // include the flair capability. Appended to the system prompt AFTER soul.md,
   // as its own entry (session.ts isolatedLoaderOptions). Holds EITHER the
@@ -2733,7 +2735,6 @@ export function resolveRunConfig(opts: ResolveRunConfigOptions): ResolvedRunConf
     yamlModel,
     model,
   );
-  const appendSystemPrompt = readSoul(agentDir);
 
   // The ONE effective-config resolver. For an ADOPTED agent (a host grant
   // exists) it applies the grant/position/override/secret layers through every
@@ -2851,7 +2852,7 @@ export function resolveRunConfig(opts: ResolveRunConfigOptions): ResolvedRunConf
     provider,
     providerRecord: selectedRow,
     model,
-    appendSystemPrompt,
+    appendSystemPrompt: "",
     cwd: join(agentDir, "work"),
     piAgentDir: join(agentDir, ".pi-agent"),
     extensionSources,
@@ -2875,6 +2876,10 @@ export function resolveRunConfig(opts: ResolveRunConfigOptions): ResolvedRunConf
       : {}),
     ...(budget.thinking !== undefined ? { thinking: budget.thinking } : {}),
   };
+  if (!configHoldsWeb(config)) {
+    config.appendSystemPrompt = readSoul(agentDir);
+    config.buildIdentity = buildIdentityLine(readBuildInfo());
+  }
   return {
     agentDir,
     provider,

@@ -184,6 +184,7 @@ try {
     const required = [
       "package/bin/bob",
       "package/dist/cli.js",
+      "package/dist/build-info.json",
       "package/roles/ea/soul.md",
       ...Object.keys(CAPABILITY_TOOLS).map((c) => `package/dist/capabilities/${c}/index.js`),
     ];
@@ -232,6 +233,24 @@ try {
       throw new Error("help banner missing");
     }
     return "exit 0";
+  });
+
+  check("bob --version prints the identity in the packed stamp", () => {
+    const packedStamp = run("tar", ["-xzOf", tarball, "package/dist/build-info.json"]);
+    if (packedStamp.status !== 0) throw new Error(`no stamp in tarball\n${packedStamp.stderr}`);
+    const stamp = JSON.parse(packedStamp.stdout);
+    const expected =
+      stamp.commit === "unknown"
+        ? `Running bob ${stamp.version}, commit unknown`
+        : `Running bob ${stamp.version}, commit ${stamp.commit.slice(0, 12)}${
+            stamp.dirty ? ", with uncommitted changes" : ""
+          }`;
+    const r = cli("--version");
+    if (r.status !== 0) throw new Error(`exit ${r.status}\n${r.stderr}`);
+    if (r.stdout.trim() !== expected) {
+      throw new Error(`expected "${expected}", got "${r.stdout.trim()}"`);
+    }
+    return expected;
   });
 
   check("bob onboard --dry-run (reads the shipped role templates)", () => {
