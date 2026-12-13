@@ -218,11 +218,13 @@ export interface FlairOwnListOptions extends FlairReadOptions {
   limit: number;
 }
 
-// Rows a source listing kept, plus how many returned rows it dropped because
-// they were private or written by a different agent.
+// Rows a source listing kept for one page, how many returned rows on that page
+// it dropped because they were private or whose agentId is not `source`, and
+// whether the server returned a row past the page.
 export interface FlairSourceList {
   rows: FlairMemory[];
   dropped: number;
+  more: boolean;
 }
 
 export interface FlairClient {
@@ -323,6 +325,9 @@ export function tpsEd25519AuthHeader(args: {
   const sig = signEd25519(null, Buffer.from(payload, "utf8"), args.key);
   return `TPS-Ed25519 ${args.agentId}:${ts}:${args.nonce}:${Buffer.from(sig).toString("base64")}`;
 }
+
+// The same agent-id rule the flair_list tool uses for `source`.
+const AGENT_ID = /^[a-z0-9-]+$/;
 
 // Harper's `limit(start,end)` window; the end index must stay an integer the
 // server can represent.
@@ -590,15 +595,20 @@ export class FlairHttpClient implements FlairClient {
   }
 
   // bob#534 — request the Memory rows of `source` with the same since, sort and
-  // page window as listOwn. Flair applies the caller's read scope; the client
-  // keeps only rows owned by `source` that are not private, and reports how
-  // many returned rows it dropped. `source` equal to this client's agent id is
-  // listOwn.
+  // page window as listOwn. Paging counts server rows: the client asks for one
+  // row past the page, keeps only rows on the page whose agentId is `source` and
+  // that are not private, and reports the page's drop count and whether the
+  // server returned a row past the page. `source` equal to this client's agent
+  // id lists the caller's own rows, private ones included.
   async listBySource(source: string, opts: FlairOwnListOptions): Promise<FlairSourceList> {
-    if (source === this.agentId) return { rows: await this.listOwn(opts), dropped: 0 };
-    const fetched = await this.listMatching(source, opts);
-    const rows = fetched.filter((row) => row.agentId === source && row.visibility !== "private");
-    return { rows, dropped: fetched.length - rows.length };
+    if (typeof source !== "string" || !AGENT_ID.test(source))
+      throw new Error(`flair_list: source is not a valid agent id (must match ${AGENT_ID})`);
+    const fetched = await this.listMatching(source, { ...opts, limit: opts.limit + 1 });
+    const page = fetched.slice(0, opts.limit);
+    if (source === this.agentId)
+      return { rows: page, dropped: 0, more: fetched.length > opts.limit };
+    const rows = page.filter((row) => row.agentId === source && row.visibility !== "private");
+    return { rows, dropped: page.length - rows.length, more: fetched.length > opts.limit };
   }
 
   private async listMatching(agentId: string, opts: FlairOwnListOptions): Promise<FlairMemory[]> {

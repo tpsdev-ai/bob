@@ -325,6 +325,7 @@ it.skipIf(!configured)(
       shared1: `${ownerId}-source-${randomUUID()}`,
       shared2: `${ownerId}-source-${randomUUID()}`,
       shared3: `${ownerId}-source-${randomUUID()}`,
+      sharedOld: `${ownerId}-source-${randomUUID()}`,
       private1: `${ownerId}-source-${randomUUID()}`,
     };
     const writer = (at: number) =>
@@ -337,10 +338,16 @@ it.skipIf(!configured)(
         },
         { signedAt: Date.now },
       );
+    await writer(base - 2).write("shared old", {
+      id: ids.sharedOld,
+      visibility: "shared",
+      durability: "standard",
+      ...bounds,
+    });
     await writer(base).write("shared one", {
       id: ids.shared1,
       visibility: "shared",
-      durability: "ephemeral",
+      durability: "standard",
       ...bounds,
     });
     await writer(base + 1).write("private one", {
@@ -352,13 +359,13 @@ it.skipIf(!configured)(
     await writer(base + 2).write("shared two", {
       id: ids.shared2,
       visibility: "shared",
-      durability: "ephemeral",
+      durability: "standard",
       ...bounds,
     });
     await writer(base + 3).write("shared three", {
       id: ids.shared3,
       visibility: "shared",
-      durability: "ephemeral",
+      durability: "standard",
       ...bounds,
     });
     const reader = new FlairHttpClient({ url, agentId: readerId, keyFile: readerKey });
@@ -383,15 +390,17 @@ it.skipIf(!configured)(
     const pageIds = (text: string) =>
       text
         .split("\n")
-        .slice(0, -1)
+        .filter((line) => !line.startsWith("more: ") && !line.startsWith("dropped: "))
         .map((line) => line.split(" ")[0]);
+    const listTool = tools.get("flair_list");
+    if (!listTool) throw new Error("flair_list is not registered");
     try {
-      const page1 = await tools.get("flair_list")!.execute("tc-1", {
+      const page1 = await listTool.execute("tc-1", {
         source: ownerId,
         since: new Date(base - 1).toISOString(),
         limit: 2,
       });
-      const page2 = await tools.get("flair_list")!.execute("tc-2", {
+      const page2 = await listTool.execute("tc-2", {
         source: ownerId,
         since: new Date(base - 1).toISOString(),
         limit: 2,
@@ -400,11 +409,14 @@ it.skipIf(!configured)(
       const text1 = page1.content.map((c) => c.text).join("");
       const text2 = page2.content.map((c) => c.text).join("");
       expect(pageIds(text1)).toEqual([ids.shared3, ids.shared2]);
-      expect(text1.endsWith("more: true")).toBe(true);
+      expect(text1).toContain("more: true");
       expect(pageIds(text2)).toEqual([ids.shared1]);
-      expect(text2.endsWith("more: false")).toBe(true);
+      expect(text2).toContain("more: false");
+      expect(text2).toContain("dropped: 1");
       expect(text1).not.toContain(ids.private1);
       expect(text2).not.toContain(ids.private1);
+      expect(text1).not.toContain(ids.sharedOld);
+      expect(text2).not.toContain(ids.sharedOld);
     } finally {
       const owner = new FlairHttpClient({ url, agentId: ownerId, keyFile: ownerKey });
       for (const id of Object.values(ids))

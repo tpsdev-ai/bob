@@ -289,7 +289,7 @@ export function wireFlairCapability(opts: WireOptions): void {
     name: "flair_list",
     label: "Flair Memory List",
     description:
-      "List your own memories, sorted by stored createdAt and then id, both descending; one line per memory, then `more`. Use flair_search for topic recall. With source, lists that agent's shared memories (Flair returns only rows the caller may read).",
+      "List memories, sorted by stored createdAt and then id, both descending; one line per memory, then `more`. Without `source`, or with your own id, flair_list lists your own memories, private ones included; with another agent's id it lists that agent's shared memories. Use flair_search for topic recall.",
     parameters: Type.Object({
       since: Type.Optional(
         Type.String({
@@ -311,7 +311,10 @@ export function wireFlairCapability(opts: WireOptions): void {
         Type.String({ description: "Ignored: the configured agent's own memories are listed." }),
       ),
       source: Type.Optional(
-        Type.String({ description: "List this agent's shared memories instead of your own." }),
+        Type.String({
+          description:
+            "List this agent's shared memories. With your own id, lists your own memories, private ones included.",
+        }),
       ),
     }),
     prepareArguments(args) {
@@ -335,25 +338,23 @@ export function wireFlairCapability(opts: WireOptions): void {
       });
       const pageOptions = {
         ...(since !== undefined ? { since } : {}),
-        limit: limit + 1,
+        limit,
         offset,
       };
-      let rows: FlairMemory[];
-      let dropped = 0;
-      if (source === undefined) {
-        rows = await client.listOwn(pageOptions);
-      } else {
+      if (source !== undefined) {
         const listing = await client.listBySource(source, pageOptions);
-        rows = listing.rows;
-        dropped = listing.dropped;
+        const lines = listing.rows.map(renderListRow);
+        lines.push(`more: ${listing.more}`);
+        if (listing.dropped > 0) lines.push(`dropped: ${listing.dropped}`);
+        return ok(lines.join("\n"));
       }
       // `more: true` means this response returned an extra row past the page.
       // Rows the server leaves out can make a page shorter than `limit`.
+      const rows = await client.listOwn({ ...pageOptions, limit: limit + 1 });
       const more = rows.length > limit;
       const page = more ? rows.slice(0, limit) : rows;
       const lines = page.map(renderListRow);
       lines.push(`more: ${more}`);
-      if (dropped > 0) lines.push(`dropped: ${dropped}`);
       return ok(lines.join("\n"));
     },
   });

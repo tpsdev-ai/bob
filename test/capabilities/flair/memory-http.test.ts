@@ -137,6 +137,99 @@ it("listOwn rejects an empty or unparseable since without a request", async () =
   );
 });
 
+it("listBySource sends GET for the source with the page plus one window and reports page, drop and more", async () => {
+  const rows = [
+    {
+      id: "kept-a",
+      agentId: "agent-b",
+      visibility: "shared",
+      createdAt: "2026-12-03T00:00:00.000Z",
+      durability: "standard",
+      content: "A",
+    },
+    {
+      id: "private-b",
+      agentId: "agent-b",
+      visibility: "private",
+      createdAt: "2026-12-02T00:00:00.000Z",
+      durability: "standard",
+      content: "P",
+    },
+    {
+      id: "kept-c",
+      agentId: "agent-b",
+      visibility: "shared",
+      createdAt: "2026-12-01T00:00:00.000Z",
+      durability: "standard",
+      content: "C",
+    },
+  ];
+  const captured: Array<{ method: string; url: string; authorization: string }> = [];
+  const server = createServer((req, res) => {
+    captured.push({
+      method: req.method ?? "",
+      url: req.url ?? "",
+      authorization: req.headers.authorization ?? "",
+    });
+    const parsed = new URL(req.url ?? "", "http://127.0.0.1");
+    const window = /limit\(([^)]*)\)/.exec(parsed.search)?.[1] ?? "";
+    const [first, second] = window.split(",");
+    const start = second === undefined ? 0 : Number(first);
+    const end = second === undefined ? Number(first) : Number(second);
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify(rows.slice(start, end)));
+  });
+  try {
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(0, "127.0.0.1", resolve);
+    });
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("missing server port");
+    const client = new FlairHttpClient({
+      url: `http://127.0.0.1:${address.port}`,
+      agentId: "agent-a",
+      keyFile: "/unused",
+      readFile: () => Buffer.alloc(32, 7),
+    });
+    const listing = await client.listBySource("agent-b", {
+      since: "2026-12-09T16:00:00-08:00",
+      limit: 2,
+    });
+    expect(captured).toHaveLength(1);
+    expect(captured[0]?.method).toBe("GET");
+    expect(captured[0]?.url).toBe(
+      "/Memory/?agentId=agent-b&createdAt=ge=2026-12-10T00%3A00%3A00.000Z&sort(-createdAt,-id)&limit(3)",
+    );
+    expect(captured[0]?.authorization.startsWith("TPS-Ed25519 agent-a:")).toBe(true);
+    expect(listing.rows.map((row) => row.id)).toEqual(["kept-a"]);
+    expect(listing.dropped).toBe(1);
+    expect(listing.more).toBe(true);
+  } finally {
+    server.closeAllConnections();
+    if (server.listening) await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+it("listBySource rejects an invalid source without a request", async () => {
+  await withListServer(
+    () => "[]",
+    async (client, requests) => {
+      const message = "flair_list: source is not a valid agent id (must match /^[a-z0-9-]+$/)";
+      for (const bad of ["", "Agent-B", 5, "../x", "a%2Fb"]) {
+        let caught: unknown;
+        try {
+          await client.listBySource(bad as string, { limit: 1 });
+        } catch (err) {
+          caught = err;
+        }
+        expect((caught as Error).message).toBe(message);
+      }
+      expect(requests).toEqual([]);
+    },
+  );
+});
+
 type ListCall = (
   client: FlairHttpClient,
   opts: { limit: number; offset?: number },
