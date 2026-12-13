@@ -43,16 +43,7 @@ beforeEach(() => {
   writeFileSync(join(cwd, "tracked"), "original\n");
   git("init", "--quiet");
   git("add", "tracked");
-  git(
-    "-c",
-    "user.name=Test",
-    "-c",
-    "user.email=test@example.invalid",
-    "commit",
-    "--quiet",
-    "-m",
-    "fixture",
-  );
+  seedCommit();
 });
 afterEach(() => {
   mock.restore();
@@ -69,6 +60,20 @@ function git(...args: string[]): string {
     stdio: "pipe",
     timeout: 5_000,
   }).trim();
+}
+
+function seedCommit(): void {
+  const head = git(
+    "-c",
+    "user.name=Test",
+    "-c",
+    "user.email=test@example.invalid",
+    "commit-tree",
+    git("write-tree"),
+    "-m",
+    "fixture",
+  );
+  git("reset", "--hard", head);
 }
 
 function commandsThenDone(commands: string[]) {
@@ -270,9 +275,110 @@ async function runBudgetSession(
 }
 
 describe("exploration budget and completion evidence", () => {
+  describe.each(["exploration", "completion"])("%s for working-tree paths", (gate) => {
+    it.each([
+      "staged addition",
+      "committed addition",
+      "index removal",
+      "no work root",
+      "index-only addition",
+      "untracked addition",
+    ])(
+      "checks a %s through the session",
+      async (change) => {
+        const trace: SessionTrace = { starts: [], ends: [], steers: [], abortedAt: undefined };
+        const object = git("rev-parse", "HEAD:tracked");
+        const commands = {
+          "staged addition": "printf new > added.txt && git add added.txt",
+          "committed addition":
+            "printf new > added.txt && git add added.txt && git -c user.name=Test -c user.email=test@example.invalid commit --quiet -m addition",
+          "index removal": "git rm --cached tracked",
+          "no work root": "printf new > added.txt && git add added.txt",
+          "index-only addition": `git update-index --add --cacheinfo 100644,${object},added.txt`,
+          "untracked addition": "printf new > added.txt",
+        };
+        const credits = ["staged addition", "committed addition", "no work root"].includes(change);
+        const command = commands[change as keyof typeof commands];
+        const result = await runBudgetSession(
+          gate === "completion" ? [command] : [command, "printf read"],
+          gate === "completion" ? 10 : 1,
+          {
+            workRoot: change === "no work root" ? undefined : join(root, "builder"),
+            requireEditOrBlocked: gate === "completion",
+            trace,
+          },
+        );
+        expect(trace.ends[0]).toMatchObject({
+          isError: false,
+          details: { outcome: "exited", exit_code: 0 },
+        });
+        expect(readFileSync(join(cwd, "tracked"), "utf8")).toBe("original\n");
+        if (change === "index-only addition") {
+          expect(() => statSync(join(cwd, "added.txt"))).toThrow("ENOENT");
+          expect(git("ls-files", "--stage", "added.txt")).toContain(object);
+        } else if (change === "index removal") {
+          expect(git("ls-files", "tracked")).toBe("");
+        } else {
+          expect(readFileSync(join(cwd, "added.txt"), "utf8")).toBe("new");
+          if (change === "untracked addition") expect(git("ls-files", "added.txt")).toBe("");
+          else expect(git("ls-files", "added.txt")).toBe("added.txt");
+          if (change === "committed addition") expect(git("show", "HEAD:added.txt")).toBe("new");
+        }
+        expect(result.exitCode).toBe(credits ? 0 : 1);
+        if (gate === "completion") {
+          expect(result.explorationBudgetExhausted).toBeUndefined();
+          expect(result.noEditNoBlocked).toBe(credits ? undefined : true);
+        } else if (credits) {
+          expect(result.explorationBudgetExhausted).toBeUndefined();
+        } else {
+          expect(result.explorationBudgetExhausted).toEqual({ limit: 1, nonProgressCalls: 2 });
+        }
+      },
+      20_000,
+    );
+
+    it.each(["deinit", "init"])(
+      "leaves submodule %s unverified through the session",
+      async (change) => {
+        const source = join(cwd, ".git", "child-source");
+        cloneRepo(source);
+        git("-c", "protocol.file.allow=always", "submodule", "add", "--quiet", source, "child");
+        seedCommit();
+        if (change === "init") git("submodule", "deinit", "--force", "child");
+        const index = git("ls-files", "--stage");
+        const trace: SessionTrace = { starts: [], ends: [], steers: [], abortedAt: undefined };
+        const command =
+          change === "deinit"
+            ? "git submodule deinit --force child"
+            : "git -c protocol.file.allow=always submodule update --init child";
+        const result = await runBudgetSession(
+          gate === "completion" ? [command] : [command, "printf read"],
+          gate === "completion" ? 10 : 1,
+          { workRoot: join(root, "builder"), requireEditOrBlocked: gate === "completion", trace },
+        );
+        expect(trace.ends[0]).toMatchObject({
+          isError: false,
+          details: { outcome: "exited", exit_code: 0 },
+        });
+        expect(git("ls-files", "--stage")).toBe(index);
+        if (change === "deinit")
+          expect(() => statSync(join(cwd, "child", "tracked"))).toThrow("ENOENT");
+        else expect(readFileSync(join(cwd, "child", "tracked"), "utf8")).toBe("original\n");
+        expect(result.exitCode).toBe(1);
+        if (gate === "completion") {
+          expect(result.explorationBudgetExhausted).toBeUndefined();
+          expect(result.noEditNoBlocked).toBe(true);
+        } else {
+          expect(result.explorationBudgetExhausted).toEqual({ limit: 1, nonProgressCalls: 2 });
+        }
+      },
+      20_000,
+    );
+  });
+
   it("refuses completion for a mode-only change when work_root covers cwd", async () => {
     const trace: SessionTrace = { starts: [], ends: [], steers: [], abortedAt: undefined };
-    const result = await runBudgetSession(["chmod +x tracked"], 10, {
+    const result = await runBudgetSession(["chmod 0755 tracked"], 10, {
       workRoot: join(root, "builder"),
       requireEditOrBlocked: true,
       trace,
@@ -312,7 +418,7 @@ describe("exploration budget and completion evidence", () => {
 
   it("keeps counting a mode-only change when work_root covers cwd", async () => {
     const trace: SessionTrace = { starts: [], ends: [], steers: [], abortedAt: undefined };
-    const result = await runBudgetSession(["chmod +x tracked", "printf 'read-only\\n'"], 1, {
+    const result = await runBudgetSession(["chmod 0755 tracked", "printf 'read-only\\n'"], 1, {
       workRoot: join(root, "builder"),
       trace,
     });
@@ -506,10 +612,9 @@ describe("exploration budget and completion evidence", () => {
   }, 20_000);
 
   it.each([
-    ["working mode", "chmod +x tracked"],
+    ["working mode", "chmod 0755 tracked"],
     ["index removal", "git rm --cached tracked"],
     ["index mode", "git update-index --chmod=+x tracked"],
-    ["staged addition", "printf 'added\\n' > added.txt && git add added.txt"],
   ])(
     "keeps counting after a work-root %s change",
     async (_name, command) => {

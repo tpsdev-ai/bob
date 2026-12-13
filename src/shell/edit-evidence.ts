@@ -179,7 +179,7 @@ function sameRepository(left: RepositoryIdentity, right: RepositoryIdentity): bo
   return left.workTree === right.workTree && left.gitDir === right.gitDir;
 }
 
-type TrackedEntry = { mode: string; object: string; uninitializedSubmodule?: boolean };
+type TrackedEntry = { mode: string; object: string };
 
 export const WHOLE_FILE_HASH_CAP_BYTES = 1024 * 1024;
 const HASH_CHUNK_BYTES = 64 * 1024;
@@ -285,16 +285,14 @@ function trackedContent(
   launch?: Map<string, TrackedEntry>,
   cache: ContentCache = new Map(),
   timeoutMs?: number,
-  snapshotPathsOnly = false,
+  gitlinksFromIndex = false,
   observations?: Map<string, TrackedEntry>,
 ): Map<string, TrackedEntry> {
   const captureStartNs = BigInt(Date.now()) * 1_000_000n;
   const { workTree } = repository;
-  const index = snapshotPathsOnly
-    ? (launch ?? new Map<string, TrackedEntry>())
-    : trackedEntries(
-        readGit(workTree, ["ls-files", "--stage", "-z", "--full-name"], repository, timeoutMs),
-      );
+  const index = trackedEntries(
+    readGit(workTree, ["ls-files", "--stage", "-z", "--full-name"], repository, timeoutMs),
+  );
   const content = new Map<string, TrackedEntry>();
   const observedParents = new Map<string, { path: Buffer; stat: Stats | undefined }>();
   const paths = [...new Set([...(launch?.keys() ?? []), ...index.keys()])].sort();
@@ -304,13 +302,18 @@ function trackedContent(
       content.set(path, observed);
       continue;
     }
+    const gitlink = index.get(path) ?? launch?.get(path);
+    if (gitlinksFromIndex && gitlink?.mode === "160000") {
+      content.set(path, gitlink);
+      observations?.set(path, gitlink);
+      continue;
+    }
     const name = Buffer.from(path, "latin1");
     const absolute = Buffer.concat([Buffer.from(`${workTree}/`), name]);
     const baseline = launch?.get(path);
     let mode = "deleted";
     let bytes = Buffer.alloc(0);
     let object = "";
-    let uninitializedSubmodule = false;
     let stat: BigIntStats | undefined;
     let fd: number | undefined;
     let { parents, available } = trackedParents(absolute, observedParents);
@@ -354,10 +357,10 @@ function trackedContent(
         const childPath = absolute.toString();
         if (!Buffer.from(childPath).equals(absolute)) throw new Error("unsupported submodule path");
         const child = resolveRepository(childPath, timeoutMs);
-        uninitializedSubmodule = child.workTree !== realpathSync(childPath);
-        object = !uninitializedSubmodule
-          ? gitLine(childPath, ["rev-parse", "--verify", "HEAD^{commit}"], child, timeoutMs)
-          : ((index.get(path) ?? baseline)?.object ?? "");
+        object =
+          child.workTree === realpathSync(childPath)
+            ? gitLine(childPath, ["rev-parse", "--verify", "HEAD^{commit}"], child, timeoutMs)
+            : ((index.get(path) ?? baseline)?.object ?? "");
         bytes = Buffer.from(object);
       } else if (stat) {
         throw new Error("unsupported tracked file type");
@@ -372,7 +375,7 @@ function trackedContent(
         .update(bytes)
         .digest("hex");
     }
-    const entry = { mode, object, ...(uninitializedSubmodule ? { uninitializedSubmodule } : {}) };
+    const entry = { mode, object };
     content.set(path, entry);
     observations?.set(path, entry);
     if (
@@ -549,7 +552,7 @@ function captureRepository(
   cwd: string,
   launch: RepositoryState | undefined,
   options: RepositoryCaptureOptions,
-  workRootEndState = false,
+  workRoot = false,
   observations?: Map<string, TrackedEntry>,
 ): RepositoryState {
   if (
@@ -572,7 +575,7 @@ function captureRepository(
       return { kind: "unavailable" };
     }
     const repository = resolveRepository(cwd, options.gitTimeoutMs);
-    if (launch?.kind === "git" && !workRootEndState && !sameRepository(launch, repository))
+    if (launch?.kind === "git" && !workRoot && !sameRepository(launch, repository))
       return { kind: "unavailable" };
     const objectFormat =
       launch?.kind === "git"
@@ -588,10 +591,10 @@ function captureRepository(
     const tracked = trackedContent(
       repository,
       objectFormat,
-      launch?.kind === "git" && !workRootEndState ? launch.tracked : undefined,
+      launch?.kind === "git" && !workRoot ? launch.tracked : undefined,
       cache,
       options.gitTimeoutMs,
-      false,
+      workRoot,
       observations,
     );
     const tree = contentTree(tracked, objectFormat);
@@ -704,7 +707,7 @@ function contentIdentity(
         path,
         {
           ...entry,
-          mode: entry.mode === "deleted" || entry.uninitializedSubmodule ? "deleted" : "100644",
+          mode: entry.mode === "deleted" ? "deleted" : "100644",
         },
       ]),
     ),
@@ -721,13 +724,7 @@ function captureWorkTree(
     const before = launch && workTreeStates.get(launch);
     if (launch?.kind === "known" && !before) return { kind: "unknown" };
     const observations = new Map<string, TrackedEntry>();
-    const state = captureRepository(
-      path,
-      before,
-      { gitTimeoutMs: timeoutMs },
-      before !== undefined,
-      observations,
-    );
+    const state = captureRepository(path, before, { gitTimeoutMs: timeoutMs }, true, observations);
     if (state.kind === "not a git work tree")
       return { kind: "not a repo", emptyAtLaunch: readdirSync(path).length === 0 };
     if (state.kind !== "git" || state.historyCheckSkipped || state.workTree !== realpathSync(path))
@@ -934,7 +931,8 @@ export function captureWorkRootSnapshot(
 }
 
 /**
- * Existing trees need changed content at snapshot paths, excluding file modes,
+ * Existing trees need changed working content across snapshot and current index
+ * paths, using gitlink IDs for submodules and excluding file modes,
  * a full tree absent from launch history, the same repository and a launch HEAD
  * ancestor. New or initially empty non-repository children need a reflog commit
  * entry at or after the launch second with a changed commit tree or a nonempty

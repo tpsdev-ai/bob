@@ -1487,42 +1487,50 @@ describe("work-root tracked content identities", () => {
   });
   afterEach(() => rmSync(root, { recursive: true, force: true }));
 
-  it.each(["uninitialized", "checked out"])("observes a %s submodule", (checkout) => {
-    const source = join(repo, ".git", "child-source");
-    const first = init(source);
-    writeFileSync(join(source, "tracked"), "child edit\n");
-    const second = seedSuccessor(source);
-    git(repo, "-c", "protocol.file.allow=always", "submodule", "add", "--quiet", source, "child");
-    const child = join(repo, "child");
-    git(child, "checkout", "--quiet", first);
-    seedSuccessor(repo);
-    if (checkout === "uninitialized") {
-      git(repo, "submodule", "deinit", "--force", "child");
-      expect(readdirSync(child)).toEqual([]);
-    }
-    const snapshot = snapshotRoot(root);
-    const launch = snapshot.trees.get("alpha");
-    expect(launch?.kind).toBe("known");
-    if (launch?.kind !== "known") throw new Error("submodule snapshot is unavailable");
-    if (checkout === "uninitialized") {
-      git(repo, "update-index", "--cacheinfo", `160000,${second},child`);
-      expect(git(repo, "ls-files", "--stage", "child")).toContain(second);
-      expect(readdirSync(child)).toEqual([]);
-    } else {
-      git(child, "checkout", "--quiet", second);
-      expect(git(child, "rev-parse", "HEAD")).toBe(second);
-    }
-    const current = snapshotRoot(root).trees.get("alpha");
-    expect(current?.kind).toBe("known");
-    if (current?.kind !== "known") throw new Error("submodule observation is unavailable");
-    expect(current.tree).not.toBe(launch.tree);
-    if (checkout === "uninitialized") expect(current.contentIdentity).toBe(launch.contentIdentity);
-    else expect(current.contentIdentity).not.toBe(launch.contentIdentity);
-    expect(checkWorkRootEditEvidence(snapshot)).toEqual({
-      verified: checkout === "checked out",
-      notExamined: 0,
-    });
-  });
+  it.each(["uninitialized gitlink", "initialized gitlink", "checkout", "deinit", "init"])(
+    "compares submodule gitlink IDs for %s",
+    (change) => {
+      const source = join(repo, ".git", "child-source");
+      const first = init(source);
+      writeFileSync(join(source, "tracked"), "child edit\n");
+      const second = seedSuccessor(source);
+      git(repo, "-c", "protocol.file.allow=always", "submodule", "add", "--quiet", source, "child");
+      const child = join(repo, "child");
+      git(child, "checkout", "--quiet", first);
+      seedSuccessor(repo);
+      if (change === "uninitialized gitlink" || change === "init") {
+        git(repo, "submodule", "deinit", "--force", "child");
+        expect(readdirSync(child)).toEqual([]);
+      }
+      const snapshot = snapshotRoot(root);
+      const launch = snapshot.trees.get("alpha");
+      expect(launch?.kind).toBe("known");
+      if (launch?.kind !== "known") throw new Error("submodule snapshot is unavailable");
+      const changesGitlink = change.endsWith("gitlink");
+      if (changesGitlink) {
+        git(repo, "update-index", "--cacheinfo", `160000,${second},child`);
+        expect(git(repo, "ls-files", "--stage", "child")).toContain(second);
+      } else if (change === "checkout") {
+        git(child, "checkout", "--quiet", second);
+        expect(git(child, "rev-parse", "HEAD")).toBe(second);
+      } else if (change === "deinit") {
+        git(repo, "submodule", "deinit", "--force", "child");
+        expect(readdirSync(child)).toEqual([]);
+      } else {
+        git(repo, "-c", "protocol.file.allow=always", "submodule", "update", "--init", "child");
+        expect(git(child, "rev-parse", "HEAD")).toBe(first);
+      }
+      const current = snapshotRoot(root).trees.get("alpha");
+      expect(current?.kind).toBe("known");
+      if (current?.kind !== "known") throw new Error("submodule observation is unavailable");
+      expect(current.contentIdentity === launch.contentIdentity).toBe(!changesGitlink);
+      expect(current.tree === launch.tree).toBe(!changesGitlink);
+      expect(checkWorkRootEditEvidence(snapshot)).toEqual({
+        verified: changesGitlink,
+        notExamined: 0,
+      });
+    },
+  );
 
   it("stores the normalized content identity at capture time", () => {
     writeFileSync(join(repo, "executable"), "#!/bin/sh\n");
@@ -1686,11 +1694,11 @@ describe("work-root tracked content identities", () => {
     }
   }, 20_000);
 
-  it("keeps a staged addition outside the snapshot paths unverified", () => {
+  it("verifies a staged addition on disk", () => {
     const snapshot = snapshotRoot(root);
     writeFileSync(join(repo, "added"), "added\n");
     git(repo, "add", "added");
-    expect(checkWorkRootEditEvidence(snapshot)).toEqual({ verified: false, notExamined: 0 });
+    expect(checkWorkRootEditEvidence(snapshot)).toEqual({ verified: true, notExamined: 0 });
   });
 });
 

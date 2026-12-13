@@ -1,1 +1,1 @@
-- **Work-root content evidence** — For known work trees, Bob compares working content at snapshot-tracked paths, excluding file modes and index changes, and checks the full tree against launch history (#545).
+- **Work-root content evidence** — For known work trees, Bob compares working content across snapshot and current index paths, uses gitlink IDs for submodules, excludes file modes, and checks the full tree against launch history (#545).
