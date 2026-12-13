@@ -343,7 +343,8 @@ export function wireFlairCapability(opts: WireOptions): void {
         const listing = await client.listBySource(source, pageOptions);
         const lines = listing.rows.map(renderListRow);
         lines.push(`more: ${listing.more}`);
-        if (listing.dropped > 0) lines.push(`dropped: ${listing.dropped}`);
+        if (listing.dropped !== undefined && listing.dropped > 0)
+          lines.push(`dropped: ${listing.dropped}`);
         return ok(lines.join("\n"));
       }
       // `more` is the fetched server page's continuation signal.

@@ -75,7 +75,10 @@ it("reports setup and cleanup failures together, including a cleanup aggregate",
     (error: unknown) => error,
   );
   expect(nestedBoth).toBeInstanceOf(AggregateError);
-  expect((nestedBoth as AggregateError).errors).toEqual([setupFailure, nested]);
+  const nestedAggregate = (nestedBoth as AggregateError).errors[1];
+  expect(nestedAggregate).toBe(nested);
+  expect((nestedAggregate as AggregateError).errors).toHaveLength(1);
+  expect((nestedAggregate as AggregateError).errors[0]).toBe(cleanupFailure);
 });
 
 it.skipIf(!configured)(

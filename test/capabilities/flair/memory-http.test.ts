@@ -129,7 +129,7 @@ it("listOwn sends GET with the encoded since, descending createdAt string sort a
       ).toEqual([
         {
           method: "GET",
-          url: `${base}/Memory/?agentId=agent-a&createdAt=ge=2026-12-10T00%3A00%3A00.000Z&sort(-createdAt,-id)&limit(6)`,
+          url: `${base}/Memory/?agentId=agent-a&createdAt=ge=2026-12-10T00%3A00%3A00.000Z&sort(-createdAt,-id)&limit(2,6)`,
         },
         {
           method: "GET",
@@ -168,6 +168,37 @@ it("listOwn rejects an empty or unparseable since without a request", async () =
         "since is not a valid ISO-8601 time",
       );
       expect(requests).toEqual([]);
+    },
+  );
+});
+
+it("listOwn refuses a page carrying another agent's row, naming the count", async () => {
+  const rows = [
+    {
+      id: "foreign-1",
+      agentId: "agent-b",
+      content: "theirs",
+      createdAt: "2026-12-03T00:00:00.000Z",
+    },
+    {
+      id: "own-private",
+      agentId: "agent-a",
+      visibility: "private",
+      content: "mine",
+      createdAt: "2026-12-02T00:00:00.000Z",
+    },
+    {
+      id: "ownerless-1",
+      content: "no owner",
+      createdAt: "2026-12-01T00:00:00.000Z",
+    },
+  ];
+  await withListServer(
+    () => JSON.stringify(rows),
+    async (client) => {
+      await expect(client.listOwn({ limit: 5 })).rejects.toThrow(
+        "flair returned 2 row(s) owned by another agent for an own listing",
+      );
     },
   );
 });
