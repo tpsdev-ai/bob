@@ -1,2 +1,2 @@
-- **The suite temp-dir leak check gives its child a buffer that holds the whole-suite output.**
-  The run-summary check parses that output from the child's stderr, so the buffer is 256 MiB.
+- **The suite temp-dir leak check sets its child's `maxBuffer` to 256 MiB.**
+  A buffer overflow in the child process fails the check.
