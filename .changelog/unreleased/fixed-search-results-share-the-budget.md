@@ -1,0 +1,1 @@
+- **`flair_search` shares its result budget across hits.** Every hit keeps its header and short memories stay whole; a long memory is cut with a marker that names `flair_get <id>` for the full record. Refs #534.

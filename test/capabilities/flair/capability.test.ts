@@ -143,6 +143,10 @@ describe("wireFlairCapability", () => {
     return { pi, client };
   }
 
+  function hit(id: string, content: string, score = 0.9): FlairSearchHit {
+    return { id, content, score, createdAt: "2026-12-01T00:00:00Z" };
+  }
+
   it("registers exactly the four memory tools", () => {
     const { pi } = wired();
     expect([...pi.tools.keys()].sort()).toEqual([
@@ -181,6 +185,49 @@ describe("wireFlairCapability", () => {
     const { pi } = wired();
     const out = await pi.call("flair_search", { query: "nothing" });
     expect(out).toBe("(no memories found)");
+  });
+
+  it("flair_search keeps every hit and its header when ten large hits exceed the result budget", async () => {
+    const { pi, client } = wired();
+    client.hits = [
+      ...Array.from({ length: 9 }, (_, i) => hit(`hit-${i + 1}`, "a".repeat(1600))),
+      hit("hit-10", "b".repeat(11425)),
+    ];
+    const out = await pi.call("flair_search", { query: "big", limit: 10 });
+    for (let i = 1; i <= 10; i++) expect(out).toContain(`hit-${i}:`);
+    expect(Array.from(out).length).toBeLessThanOrEqual(6000);
+    expect(out).toContain("of 11425 characters");
+  });
+
+  it("flair_search returns fitting hits exactly as rendered, with no marker", async () => {
+    const { pi, client } = wired();
+    client.hits = [hit("hit-a", "alpha", 0.5), hit("hit-b", "beta", 0.75)];
+    const out = await pi.call("flair_search", { query: "small" });
+    expect(out).toBe("[0.500] 2026-12-01 hit-a: alpha\n[0.750] 2026-12-01 hit-b: beta");
+    expect(out).not.toContain("[cut:");
+  });
+
+  it("flair_search keeps short hits whole and cuts only the long one", async () => {
+    const { pi, client } = wired();
+    const shorts = [0, 1, 2, 3].map((i) => ("short" + i).padEnd(100, "s"));
+    client.hits = [hit("long", "L".repeat(9000)), ...shorts.map((c, i) => hit(`short-${i}`, c))];
+    const out = await pi.call("flair_search", { query: "mixed" });
+    for (const c of shorts) expect(out).toContain(c);
+    expect(out).toContain("of 9000 characters");
+    expect(out).toContain("long: ");
+    expect(Array.from(out).length).toBeLessThanOrEqual(6000);
+    expect(Array.from(out).length).toBeGreaterThan(5500);
+  });
+
+  it("flair_search cuts by code points and never splits a surrogate pair", async () => {
+    const { pi, client } = wired();
+    client.hits = [hit("emoji-1", "a" + "\u{1F600}".repeat(7000))];
+    const out = await pi.call("flair_search", { query: "emoji" });
+    expect(out).toContain("[cut:");
+    expect(out).not.toMatch(
+      /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/,
+    );
+    expect(Array.from(out).filter((ch) => ch === "\u{1F600}").length).toBeGreaterThan(0);
   });
 
   it("flair_write forwards content + durability + supersedes and returns the id", async () => {
