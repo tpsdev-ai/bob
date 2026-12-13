@@ -1,6 +1,6 @@
 // Render a message's mentions before handing the content to the agent: strip
 // the bot's own @-mention (the agent doesn't need to see its own ID) and turn
-// every other user, role and channel mention into readable text.
+// every other user, role and channel mention outside code into readable text.
 //
 // Discord shows mention-shaped text inside code literally, so mentions are
 // rendered only outside code. A code span is a run of N backticks up to the

@@ -69,7 +69,13 @@ describe("cleanContent", () => {
     expect(cleanContent("a ` b <@1>", m)).toBe("a ` b @Alice");
   });
 
-  it("completes a 200k-character alternating input", () => {
+  it("preserves leading and trailing whitespace when trim is false", () => {
+    const m: DiscordMentions = { ...noMentions, users: { "222": "Other" } };
+    expect(cleanContent(" <@222> ", m, { trim: false })).toBe(" @Other ");
+    expect(cleanContent(" <@222> ", m)).toBe("@Other");
+  });
+
+  it("completes a 240,000-character alternating input", () => {
     const m: DiscordMentions = { ...noMentions, users: { "1": "Alice" } };
     const content = "`x<@1>".repeat(40_000);
     expect(cleanContent(content, m).length).toBeGreaterThan(0);
