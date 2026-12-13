@@ -195,6 +195,7 @@ async function harness() {
           async disconnect() {},
           async reply(channel, text, options) {
             replies.push({ channel, text, replyTo: options?.replyTo });
+            return { messageId: "msg-1" };
           },
           async react() {},
           async fetchRecent() {

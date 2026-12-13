@@ -190,8 +190,11 @@ export interface WireOptions {
   typingMaxMs?: number;
 }
 
-function ok(text: string): { content: Array<{ type: "text"; text: string }>; details: unknown } {
-  return { content: [{ type: "text", text }], details: {} };
+function ok(
+  text: string,
+  details: unknown = {},
+): { content: Array<{ type: "text"; text: string }>; details: unknown } {
+  return { content: [{ type: "text", text }], details };
 }
 
 // Extract the final assistant text from the messages a prompt produced. We take
@@ -301,7 +304,7 @@ export function wireDiscordCapability(opts: WireOptions): WiredCapability {
     name: "discord_reply",
     label: "Discord Reply",
     description:
-      "Post a message to an allow-listed Discord channel. Optionally reply to a specific message by id.",
+      "Post a message to an allow-listed Discord channel. Reports the channel and message ids of the posted message. Optionally reply to a specific message by id.",
     parameters: Type.Object({
       channelId: Type.String({ pattern: "^[0-9]+$", description: "Target channel id." }),
       text: Type.String({ minLength: 1, description: "Message text." }),
@@ -320,13 +323,16 @@ export function wireDiscordCapability(opts: WireOptions): WiredCapability {
         text.length <= DISCORD_MAX_REPLY_CHARS
           ? text
           : `${text.slice(0, DISCORD_MAX_REPLY_CHARS)}…`;
-      await client.reply(channelId, trimmed, replyTo ? { replyTo } : undefined);
+      const sent = await client.reply(channelId, trimmed, replyTo ? { replyTo } : undefined);
       const origin = opts.readOrigin?.();
       const token = opts.activeAdmission?.();
       if (origin?.kind === "discord" && origin.channelId === channelId && token !== undefined) {
         repliedTurns.add(token);
       }
-      return ok(`posted to ${channelId}`);
+      const messageId = sent?.messageId;
+      return messageId === undefined
+        ? ok(`posted to ${channelId}; message id unavailable`, { channelId })
+        : ok(`posted to ${channelId} as message ${messageId}`, { channelId, messageId });
     },
   });
 

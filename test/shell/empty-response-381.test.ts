@@ -1116,6 +1116,7 @@ describe("classified length stops and turn settlement (#395)", () => {
           },
           reply: async (_channel, text) => {
             replies.push(text);
+            return { messageId: "msg-1" };
           },
           react: async () => {},
           fetchRecent: async () => [],

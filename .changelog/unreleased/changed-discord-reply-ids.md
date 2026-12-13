@@ -1,0 +1,1 @@
+- **`discord_reply` returns the posted message's id.** The tool text reads `posted to <channelId> as message <messageId>` and the details carry `channelId` and `messageId`; when the client returns no id the text reads `posted to <channelId>; message id unavailable` and the details carry `channelId`.

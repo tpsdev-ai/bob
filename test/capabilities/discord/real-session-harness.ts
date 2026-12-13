@@ -48,8 +48,13 @@ export class RecordingClient implements DiscordClient {
   on(_e: "message", handler: (msg: DiscordMessage) => void): void {
     this.handler = handler;
   }
-  async reply(channelId: string, text: string, opts?: { replyTo?: string }): Promise<void> {
+  async reply(
+    channelId: string,
+    text: string,
+    opts?: { replyTo?: string },
+  ): Promise<{ messageId?: string }> {
     this.replies.push({ channelId, text, replyTo: opts?.replyTo });
+    return { messageId: "msg-1" };
   }
   async react(): Promise<void> {}
   async fetchRecent(): Promise<DiscordMessage[]> {

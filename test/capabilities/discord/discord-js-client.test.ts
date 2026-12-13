@@ -44,13 +44,13 @@ describe("outbound via REST (no gateway / login)", () => {
   // outbound touches now — no channels.fetch, no login). GET returns raw API
   // messages (snake_case + a mentions ARRAY, as the real REST endpoint does),
   // or `single` when the caller asked for one message.
-  function stubRest(client: DiscordJsClient, single?: unknown): RestCall[] {
+  function stubRest(client: DiscordJsClient, single?: unknown, postResult?: unknown): RestCall[] {
     const calls: RestCall[] = [];
     const rec =
       (method: string) =>
       async (route: string, options?: RestCall["options"]): Promise<unknown> => {
         calls.push({ method, route, options });
-        if (method !== "get") return undefined;
+        if (method !== "get") return method === "post" ? postResult : undefined;
         if (single !== undefined) return single;
         return [
           {
@@ -92,6 +92,13 @@ describe("outbound via REST (no gateway / login)", () => {
     const calls = stubRest(client);
     await client.reply("chan-1", "plain");
     expect(calls[0]?.options?.body?.message_reference).toBeUndefined();
+  });
+
+  it("reply resolves with the id of the message it posted", async () => {
+    const client = new DiscordJsClient({ token: "fake", botUserId: "999" });
+    stubRest(client, undefined, { id: "sent-77" });
+    const sent = await client.reply("chan-1", "hello");
+    expect(sent).toEqual({ messageId: "sent-77" });
   });
 
   it("react PUTs the own-reaction route with the URL-encoded emoji", async () => {
