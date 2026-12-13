@@ -159,9 +159,10 @@ export function shouldProcessMessage(authorId: string, ownBotId: string | undefi
 interface RawApiMessage {
   id: string;
   channel_id: string;
-  author: { id: string; username: string };
+  author: { id: string; username: string; global_name?: string | null };
   content: string;
   mentions?: Array<{ id: string; username: string; global_name?: string | null }>;
+  mention_channels?: Array<{ id: string; name?: string | null }>;
   guild_id?: string;
 }
 
@@ -185,11 +186,16 @@ function messageMentions(m: Message, botUserId: string | undefined): DiscordMent
 }
 
 // The REST payload resolves mentioned users to an id plus a username/global
-// name; roles and channels are not resolved on this path.
+// name, and mentioned channels through `mention_channels`. Roles are not
+// resolved on this path.
 function restMentions(m: RawApiMessage, botUserId: string | undefined): DiscordMentions {
   const users: Record<string, string> = {};
   for (const u of m.mentions ?? []) users[u.id] = u.global_name ?? u.username;
-  return { botUserId: botUserId ?? null, users, roles: {}, channels: {} };
+  const channels: Record<string, string> = {};
+  for (const channel of m.mention_channels ?? []) {
+    if (typeof channel.name === "string") channels[channel.id] = channel.name;
+  }
+  return { botUserId: botUserId ?? null, users, roles: {}, channels };
 }
 
 export class DiscordJsClient implements DiscordClient {
@@ -235,7 +241,7 @@ export class DiscordJsClient implements DiscordClient {
         id: m.id,
         channelId: m.channelId,
         authorId: m.author.id,
-        authorName: m.author.username,
+        authorName: m.member?.displayName ?? m.author.globalName ?? m.author.username,
         content: m.content,
         mentionsBot,
         mentions: messageMentions(m, this.resolvedBotUserId),
@@ -297,7 +303,7 @@ export class DiscordJsClient implements DiscordClient {
       id: m.id,
       channelId: m.channel_id,
       authorId: m.author.id,
-      authorName: m.author.username,
+      authorName: m.author.global_name ?? m.author.username,
       content: m.content,
       mentionsBot: this.resolvedBotUserId
         ? (m.mentions ?? []).some((u) => u.id === this.resolvedBotUserId)
@@ -316,7 +322,7 @@ export class DiscordJsClient implements DiscordClient {
         id: m.id,
         channelId: m.channel_id,
         authorId: m.author.id,
-        authorName: m.author.username,
+        authorName: m.author.global_name ?? m.author.username,
         content: m.content,
         mentionsBot: this.resolvedBotUserId
           ? (m.mentions ?? []).some((u) => u.id === this.resolvedBotUserId)
