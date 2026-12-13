@@ -1,0 +1,1 @@
+- **Verified work-root changes can reset the exploration count.** With an active exploration budget and a declared `work_root`, Bob attempts to capture a work-root snapshot when a command-runner call with a fresh, nonempty call ID starts. On a matching end, the count resets if the work-root evidence check verifies a change against that call's snapshot.
