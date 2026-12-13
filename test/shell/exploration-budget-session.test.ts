@@ -130,6 +130,98 @@ function commandsThenDone(commands: string[]) {
   };
 }
 
+function cloneRepo(target: string): void {
+  execFileSync("git", ["clone", "--quiet", "--no-hardlinks", cwd, target], {
+    env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" },
+    stdio: "pipe",
+    timeout: 5_000,
+  });
+}
+
+async function runBudgetSession(
+  commands: string[],
+  budget: number,
+  options: { workRoot?: string } = {},
+) {
+  if (options.workRoot !== undefined) {
+    const yamlPath = join(root, "builder", "bob.yaml");
+    writeFileSync(yamlPath, `${readFileSync(yamlPath, "utf8")}work_root: ${options.workRoot}\n`);
+  }
+  const modelRuntime = await ModelRuntime.create({
+    authPath: join(root, "builder", ".pi-agent", "auth.json"),
+    modelsPath: null,
+  });
+  modelRuntime.registerProvider("bob-budget-stub", {
+    name: "Stub",
+    apiKey: "stub-key",
+    api: "bob-budget-stub-api",
+    baseUrl: "http://localhost:0",
+    streamSimple: commandsThenDone(commands),
+    models: [
+      {
+        id: "claude-sonnet-4-6",
+        name: "Stub",
+        api: "bob-budget-stub-api",
+        reasoning: false,
+        input: ["text"],
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+        contextWindow: 200_000,
+        maxTokens: 4096,
+      },
+    ],
+  });
+  let runtime: Awaited<ReturnType<typeof createAgentSessionRuntime>> | undefined;
+  try {
+    return await runAgent({
+      name: "builder",
+      agentsRoot: root,
+      prompt: "Edit tracked.",
+      explorationBudget: budget,
+      wallClockMs: 30_000,
+      noProgressMs: 30_000,
+      turnTimeoutMs: 10_000,
+      sessionFactory: async (config) => {
+        const factory = createBobRuntimeFactory({
+          config: {
+            ...config,
+            provider: "bob-budget-stub",
+            providerRecord: undefined,
+            modelLimits: {
+              provider: "bob-budget-stub",
+              model: config.model,
+              contextWindow: 200_000,
+            },
+          },
+          policy: {
+            tools: config.tools,
+            excludeTools: config.excludeTools,
+            resident: false,
+            allowResidentShell: false,
+          },
+          deps: {
+            log: (message) => {
+              throw new Error(message);
+            },
+            exit: (code) => {
+              throw new Error(`Unexpected exit ${code}`);
+            },
+          },
+          modelRuntime,
+        });
+        runtime = await createAgentSessionRuntime(factory, {
+          cwd,
+          agentDir: config.piAgentDir,
+          sessionManager: SessionManager.inMemory(cwd),
+        });
+        expect(runtime.session.getActiveToolNames()).toEqual(["run"]);
+        return runtime.session as unknown as RunSession;
+      },
+    });
+  } finally {
+    await runtime?.dispose();
+  }
+}
+
 describe("exploration budget through the session factory and command tool", () => {
   it.each(["edit", "pending"])(
     "handles a limiting %s command",
@@ -259,4 +351,84 @@ describe("exploration budget through the session factory and command tool", () =
     },
     15_000,
   );
+
+  it("resets the count for a tracked-file edit in a work-root clone", async () => {
+    const workRoot = join(root, "work-root");
+    mkdirSync(workRoot);
+    const clone = join(workRoot, "alpha");
+    cloneRepo(clone);
+    const result = await runBudgetSession(
+      [`cd "${clone}" && printf 'edited\\n' > tracked`, "printf 'read-only\\n'"],
+      1,
+      { workRoot },
+    );
+    expect(result.explorationBudgetExhausted).toBeUndefined();
+    expect(result.exitCode).toBe(0);
+    expect(readFileSync(join(clone, "tracked"), "utf8")).toBe("edited\n");
+    expect(readFileSync(join(cwd, "tracked"), "utf8")).toBe("original\n");
+  }, 20_000);
+
+  it("resets the count for a new staged file in a work-root clone", async () => {
+    const workRoot = join(root, "work-root");
+    mkdirSync(workRoot);
+    const clone = join(workRoot, "alpha");
+    cloneRepo(clone);
+    const result = await runBudgetSession(
+      [
+        `cd "${clone}" && printf 'new\\n' > added.txt && git add added.txt`,
+        "printf 'read-only\\n'",
+      ],
+      1,
+      { workRoot },
+    );
+    expect(result.explorationBudgetExhausted).toBeUndefined();
+    expect(result.exitCode).toBe(0);
+    expect(readFileSync(join(clone, "added.txt"), "utf8")).toBe("new\n");
+  }, 20_000);
+
+  it("keeps counting after one work-root edit and exhausts at twice the limit", async () => {
+    const workRoot = join(root, "work-root");
+    mkdirSync(workRoot);
+    const clone = join(workRoot, "alpha");
+    cloneRepo(clone);
+    const result = await runBudgetSession(
+      [
+        `cd "${clone}" && printf 'edited\\n' > tracked`,
+        "printf 'read-only-1\\n'",
+        "printf 'read-only-2\\n'",
+        "printf 'read-only-3\\n'",
+        "printf 'read-only-4\\n'",
+      ],
+      2,
+      { workRoot },
+    );
+    expect(result.explorationBudgetExhausted).toEqual({ limit: 2, nonProgressCalls: 4 });
+    expect(result.exitCode).toBe(1);
+  }, 30_000);
+
+  it("does not reset for an edit outside a work root when none is declared", async () => {
+    const sibling = join(root, "builder", "sibling");
+    cloneRepo(sibling);
+    const result = await runBudgetSession(
+      [`cd "${sibling}" && printf 'edited\\n' > tracked`, "printf 'read-only\\n'"],
+      1,
+    );
+    expect(result.explorationBudgetExhausted).toEqual({ limit: 1, nonProgressCalls: 2 });
+    expect(result.exitCode).toBe(1);
+  }, 20_000);
+
+  it("does not credit a work-root change made before the call started", async () => {
+    const workRoot = join(root, "work-root");
+    mkdirSync(workRoot);
+    const clone = join(workRoot, "alpha");
+    cloneRepo(clone);
+    writeFileSync(join(clone, "tracked"), "edited before the call\n");
+    const result = await runBudgetSession(
+      ["printf 'read-only-1\\n'", "printf 'read-only-2\\n'"],
+      1,
+      { workRoot },
+    );
+    expect(result.explorationBudgetExhausted).toEqual({ limit: 1, nonProgressCalls: 2 });
+    expect(result.exitCode).toBe(1);
+  }, 20_000);
 });

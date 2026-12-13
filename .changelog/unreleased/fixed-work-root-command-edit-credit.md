@@ -1,0 +1,1 @@
+- **A command-runner edit in a work-root clone resets the exploration count.** With `work_root` declared, a `run`, `bash` or `powershell` call that changes tracked content or stages a new file in a work-root clone counts as a progress edit, using a snapshot taken at that call's start.

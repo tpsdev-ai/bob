@@ -1038,7 +1038,10 @@ async function runBoundedSession(
     requireEditOrBlocked && resolved.workRoot !== undefined
       ? captureWorkRootSnapshot(resolved.workRoot)
       : undefined;
-  const commandStarts = new Map<string, { toolName: string; before: RepositoryState }>();
+  const commandStarts = new Map<
+    string,
+    { toolName: string; before: RepositoryState; workRootBefore?: WorkRootLaunchSnapshot }
+  >();
   const seenCommandIds = new Set<string>();
   const finalizeAbort = async (reason: TerminationReason): Promise<RunResult> => {
     await finalizePrMemory(
@@ -1433,9 +1436,13 @@ async function runBoundedSession(
       if (event.type === "tool_execution_start" && isCommandRunnerTool(toolName)) {
         const before = captureRepositoryState(config.cwd, repositoryAtLaunch);
         if (callId !== undefined) {
+          const seen = seenCommandIds.has(callId);
           commandStarts.set(callId, {
             toolName,
-            before: seenCommandIds.has(callId) ? { kind: "unavailable" } : before,
+            before: seen ? { kind: "unavailable" } : before,
+            ...(!seen && resolved.workRoot !== undefined
+              ? { workRootBefore: captureWorkRootSnapshot(resolved.workRoot) }
+              : {}),
           });
           seenCommandIds.add(callId);
         }
@@ -1453,10 +1460,20 @@ async function runBoundedSession(
               after: captureRepositoryState(config.cwd, start.before),
             }
           : undefined;
+      const workRootEvidence =
+        start !== undefined && start.toolName === toolName && start.workRootBefore !== undefined
+          ? checkWorkRootEditEvidence(start.workRootBefore)
+          : undefined;
       const budget =
         event.type === "tool_execution_start"
           ? explorationDetector.observeStart(toolName)
-          : explorationDetector.observeEnd(toolName, call.isError, call.result, repository);
+          : explorationDetector.observeEnd(
+              toolName,
+              call.isError,
+              call.result,
+              repository,
+              workRootEvidence?.verified === true,
+            );
       if (budget.inject) {
         writeRunLog(
           {
