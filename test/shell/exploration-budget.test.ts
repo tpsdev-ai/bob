@@ -265,6 +265,20 @@ describe("ExplorationBudgetDetector", () => {
     });
   });
 
+  it("checks exhaustion at the first result after three parallel command starts", () => {
+    const d = new ExplorationBudgetDetector(1);
+    expect(d.observeStart("run")).toEqual({ nonProgressCalls: 1, inject: true, exhaust: false });
+    expect(d.observeStart("run")).toEqual({ nonProgressCalls: 2, inject: false, exhaust: false });
+    expect(d.observeStart("run")).toEqual({ nonProgressCalls: 3, inject: false, exhaust: false });
+    for (let result = 0; result < 3; result += 1) {
+      expect(d.observeEnd("run", false, { content: [] })).toEqual({
+        nonProgressCalls: 3,
+        inject: false,
+        exhaust: true,
+      });
+    }
+  });
+
   for (const tool of [
     "write",
     "edit",
