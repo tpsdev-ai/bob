@@ -12,7 +12,7 @@
 // driven by the agent, so the capability does not "serve" a gateway.
 
 import { type TSchema, Type } from "typebox";
-import type { Durability, FlairClient, FlairMemory } from "./client.js";
+import type { Durability, FlairClient, FlairMemory, FlairSearchHit } from "./client.js";
 
 // The minimal slice of pi's ExtensionAPI this core needs — declared structurally
 // so a tiny test fake and the real ExtensionAPI both satisfy it.
@@ -137,6 +137,58 @@ function assertListArguments(args: {
   return { ...(since !== undefined ? { since } : {}), limit, offset };
 }
 
+function searchHitHeader(hit: FlairSearchHit): string {
+  const score = typeof hit.score === "number" ? hit.score.toFixed(3) : "?";
+  const date = hit.createdAt?.slice(0, 10) ?? "?";
+  return `[${score}] ${date} ${hit.id}: `;
+}
+
+function cutMarker(shown: number, total: number, id: string): string {
+  return `… [cut: showing ${shown} of ${total} characters; flair_get ${id} reads the whole record]`;
+}
+
+// In a result that renders hits, every hit keeps its full header. A hit stays
+// whole when it fits its share; each hit's share is computed after reserving
+// room for its cut marker, so some of the budget can go unused. A cut hit
+// carries the marker. When the full rendering exceeds the budget and the
+// headers, newlines and reserved markers alone do not fit, the result is a fixed
+// error asking for fewer hits.
+function renderSearchResult(hits: FlairSearchHit[]): string {
+  const headers = hits.map(searchHitHeader);
+  const contents = hits.map((h) => Array.from(h.content));
+  const full = hits.map((h, i) => headers[i] + h.content).join("\n");
+  if (Array.from(full).length <= MAX_RESULT_CHARS) return full;
+
+  const headerChars = headers.reduce((n, h) => n + Array.from(h).length, 0);
+  // Reserve the widest marker each hit can need (shown = total).
+  const markerChars = contents.reduce(
+    (n, c, i) => n + Array.from(cutMarker(c.length, c.length, hits[i].id)).length,
+    0,
+  );
+  const overhead = headerChars + (hits.length - 1) + markerChars;
+  if (overhead > MAX_RESULT_CHARS)
+    return `flair_search: ${hits.length} results do not fit in the ${MAX_RESULT_CHARS}-character result; ask for fewer (limit).`;
+  let remaining = MAX_RESULT_CHARS - overhead;
+  const shown = new Array<number>(hits.length).fill(0);
+  const order = hits.map((_, i) => i).sort((a, b) => contents[a].length - contents[b].length);
+  let left = hits.length;
+  for (const i of order) {
+    const take = Math.min(contents[i].length, Math.max(0, Math.floor(remaining / left)));
+    shown[i] = take;
+    remaining -= take;
+    left -= 1;
+  }
+  return hits
+    .map((h, i) => {
+      const points = contents[i];
+      if (shown[i] >= points.length) return headers[i] + h.content;
+      return (
+        headers[i] + points.slice(0, shown[i]).join("") + cutMarker(shown[i], points.length, h.id)
+      );
+    })
+    .join("\n");
+}
+
 export function wireFlairCapability(opts: WireOptions): void {
   const { pi, client } = opts;
   const log = opts.log ?? ((m: string) => console.error(m));
@@ -146,7 +198,7 @@ export function wireFlairCapability(opts: WireOptions): void {
     name: "flair_search",
     label: "Flair Memory Search",
     description:
-      "Semantic search over your own long-term memory. Use it to recall facts, decisions, and context from past sessions before answering.",
+      "Semantic search over your own long-term memory. Use it to recall facts, decisions, and context from past sessions before answering. A hit stays whole when it fits its share; each hit's share is computed after reserving room for its cut marker, so some of the 6000-code-point result budget can go unused. A cut hit names flair_get <id> for the whole record; when the full rendering exceeds the budget and the headers, newlines and markers alone do not fit, the tool returns an error asking for a smaller limit.",
     parameters: Type.Object({
       query: Type.String({ minLength: 1, description: "What you want to recall." }),
       limit: Type.Optional(
@@ -165,16 +217,7 @@ export function wireFlairCapability(opts: WireOptions): void {
       );
       const hits = await client.search(query, limit);
       if (hits.length === 0) return ok("(no memories found)");
-      const rendered = hits
-        .map((h) => {
-          const score = typeof h.score === "number" ? h.score.toFixed(3) : "?";
-          const date = h.createdAt?.slice(0, 10) ?? "?";
-          return `[${score}] ${date} ${h.id}: ${h.content}`;
-        })
-        .join("\n");
-      const trimmed =
-        rendered.length <= MAX_RESULT_CHARS ? rendered : `${rendered.slice(0, MAX_RESULT_CHARS)}…`;
-      return ok(trimmed);
+      return ok(renderSearchResult(hits));
     },
   });
 
