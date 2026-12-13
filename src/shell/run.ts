@@ -1815,11 +1815,13 @@ async function runBoundedSession(
       exitCode === 0 &&
       requireEditOrBlocked &&
       verifiedEdits === 0 &&
-      !isVerifiedEdit("", undefined, undefined, {
-        cwd: config.cwd,
-        before: repositoryAtLaunch,
-        after: captureRepositoryState(config.cwd, repositoryAtLaunch),
-      })
+      ((workRootAtLaunch !== undefined &&
+        workRootCoversRepository(workRootAtLaunch, repositoryAtLaunch)) ||
+        !isVerifiedEdit("", undefined, undefined, {
+          cwd: config.cwd,
+          before: repositoryAtLaunch,
+          after: captureRepositoryState(config.cwd, repositoryAtLaunch),
+        }))
     ) {
       const workRootEvidence =
         workRootAtLaunch === undefined ? undefined : checkWorkRootEditEvidence(workRootAtLaunch);

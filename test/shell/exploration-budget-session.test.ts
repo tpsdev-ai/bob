@@ -269,7 +269,47 @@ async function runBudgetSession(
   }
 }
 
-describe("exploration budget through the session factory and command tool", () => {
+describe("exploration budget and completion evidence", () => {
+  it("refuses completion for a mode-only change when work_root covers cwd", async () => {
+    const trace: SessionTrace = { starts: [], ends: [], steers: [], abortedAt: undefined };
+    const result = await runBudgetSession(["chmod +x tracked"], 10, {
+      workRoot: join(root, "builder"),
+      requireEditOrBlocked: true,
+      trace,
+    });
+    expect(trace.ends).toHaveLength(1);
+    expect(trace.ends[0]).toMatchObject({
+      isError: false,
+      details: { outcome: "exited", exit_code: 0 },
+    });
+    expect(statSync(join(cwd, "tracked")).mode & 0o111).toBe(0o111);
+    expect(readFileSync(join(cwd, "tracked"), "utf8")).toBe("original\n");
+    expect(result.explorationBudgetExhausted).toBeUndefined();
+    expect(result.exitCode).toBe(1);
+    expect(result.noEditNoBlocked).toBe(true);
+  }, 20_000);
+
+  it("accepts completion for a cwd edit when work_root covers a distinct repository", async () => {
+    const workRoot = join(root, "work-root");
+    mkdirSync(workRoot);
+    cloneRepo(join(workRoot, "alpha"));
+    const trace: SessionTrace = { starts: [], ends: [], steers: [], abortedAt: undefined };
+    const result = await runBudgetSession(["printf 'edited\\n' > tracked"], 10, {
+      workRoot,
+      requireEditOrBlocked: true,
+      trace,
+    });
+    expect(trace.ends).toHaveLength(1);
+    expect(trace.ends[0]).toMatchObject({
+      isError: false,
+      details: { outcome: "exited", exit_code: 0 },
+    });
+    expect(readFileSync(join(cwd, "tracked"), "utf8")).toBe("edited\n");
+    expect(result.explorationBudgetExhausted).toBeUndefined();
+    expect(result.exitCode).toBe(0);
+    expect(result.noEditNoBlocked).toBeUndefined();
+  }, 20_000);
+
   it("keeps counting a mode-only change when work_root covers cwd", async () => {
     const trace: SessionTrace = { starts: [], ends: [], steers: [], abortedAt: undefined };
     const result = await runBudgetSession(["chmod +x tracked", "printf 'read-only\\n'"], 1, {

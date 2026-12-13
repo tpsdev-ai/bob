@@ -179,7 +179,7 @@ function sameRepository(left: RepositoryIdentity, right: RepositoryIdentity): bo
   return left.workTree === right.workTree && left.gitDir === right.gitDir;
 }
 
-type TrackedEntry = { mode: string; object: string };
+type TrackedEntry = { mode: string; object: string; uninitializedSubmodule?: boolean };
 
 export const WHOLE_FILE_HASH_CAP_BYTES = 1024 * 1024;
 const HASH_CHUNK_BYTES = 64 * 1024;
@@ -310,6 +310,7 @@ function trackedContent(
     let mode = "deleted";
     let bytes = Buffer.alloc(0);
     let object = "";
+    let uninitializedSubmodule = false;
     let stat: BigIntStats | undefined;
     let fd: number | undefined;
     let { parents, available } = trackedParents(absolute, observedParents);
@@ -353,10 +354,10 @@ function trackedContent(
         const childPath = absolute.toString();
         if (!Buffer.from(childPath).equals(absolute)) throw new Error("unsupported submodule path");
         const child = resolveRepository(childPath, timeoutMs);
-        object =
-          child.workTree === realpathSync(childPath)
-            ? gitLine(childPath, ["rev-parse", "--verify", "HEAD^{commit}"], child, timeoutMs)
-            : ((index.get(path) ?? baseline)?.object ?? "");
+        uninitializedSubmodule = child.workTree !== realpathSync(childPath);
+        object = !uninitializedSubmodule
+          ? gitLine(childPath, ["rev-parse", "--verify", "HEAD^{commit}"], child, timeoutMs)
+          : ((index.get(path) ?? baseline)?.object ?? "");
         bytes = Buffer.from(object);
       } else if (stat) {
         throw new Error("unsupported tracked file type");
@@ -371,7 +372,7 @@ function trackedContent(
         .update(bytes)
         .digest("hex");
     }
-    const entry = { mode, object };
+    const entry = { mode, object, ...(uninitializedSubmodule ? { uninitializedSubmodule } : {}) };
     content.set(path, entry);
     observations?.set(path, entry);
     if (
@@ -701,7 +702,10 @@ function contentIdentity(
     new Map(
       [...content].map(([path, entry]) => [
         path,
-        { ...entry, mode: entry.mode === "deleted" ? "deleted" : "100644" },
+        {
+          ...entry,
+          mode: entry.mode === "deleted" || entry.uninitializedSubmodule ? "deleted" : "100644",
+        },
       ]),
     ),
     objectFormat,

@@ -1487,6 +1487,43 @@ describe("work-root tracked content identities", () => {
   });
   afterEach(() => rmSync(root, { recursive: true, force: true }));
 
+  it.each(["uninitialized", "checked out"])("observes a %s submodule", (checkout) => {
+    const source = join(repo, ".git", "child-source");
+    const first = init(source);
+    writeFileSync(join(source, "tracked"), "child edit\n");
+    const second = seedSuccessor(source);
+    git(repo, "-c", "protocol.file.allow=always", "submodule", "add", "--quiet", source, "child");
+    const child = join(repo, "child");
+    git(child, "checkout", "--quiet", first);
+    seedSuccessor(repo);
+    if (checkout === "uninitialized") {
+      git(repo, "submodule", "deinit", "--force", "child");
+      expect(readdirSync(child)).toEqual([]);
+    }
+    const snapshot = snapshotRoot(root);
+    const launch = snapshot.trees.get("alpha");
+    expect(launch?.kind).toBe("known");
+    if (launch?.kind !== "known") throw new Error("submodule snapshot is unavailable");
+    if (checkout === "uninitialized") {
+      git(repo, "update-index", "--cacheinfo", `160000,${second},child`);
+      expect(git(repo, "ls-files", "--stage", "child")).toContain(second);
+      expect(readdirSync(child)).toEqual([]);
+    } else {
+      git(child, "checkout", "--quiet", second);
+      expect(git(child, "rev-parse", "HEAD")).toBe(second);
+    }
+    const current = snapshotRoot(root).trees.get("alpha");
+    expect(current?.kind).toBe("known");
+    if (current?.kind !== "known") throw new Error("submodule observation is unavailable");
+    expect(current.tree).not.toBe(launch.tree);
+    if (checkout === "uninitialized") expect(current.contentIdentity).toBe(launch.contentIdentity);
+    else expect(current.contentIdentity).not.toBe(launch.contentIdentity);
+    expect(checkWorkRootEditEvidence(snapshot)).toEqual({
+      verified: checkout === "checked out",
+      notExamined: 0,
+    });
+  });
+
   it("stores the normalized content identity at capture time", () => {
     writeFileSync(join(repo, "executable"), "#!/bin/sh\n");
     chmodSync(join(repo, "executable"), 0o755);
@@ -1576,7 +1613,7 @@ describe("work-root tracked content identities", () => {
     expect(checkWorkRootEditEvidence(snapshot)).toEqual({ verified: false, notExamined: 0 });
   });
 
-  it("verifies restored content with a changed executable bit when the full tree is absent from launch history", () => {
+  it("verifies restored content with a changed executable bit when the full tree is absent from launch history and ancestry checks pass", () => {
     writeFileSync(join(repo, "tracked"), "launch content\n");
     seedSuccessor(repo);
     const snapshot = snapshotRoot(root);
@@ -1585,7 +1622,7 @@ describe("work-root tracked content identities", () => {
     expect(checkWorkRootEditEvidence(snapshot)).toEqual({ verified: true, notExamined: 0 });
   });
 
-  it("verifies restored content with a staged addition when the full tree is absent from launch history", () => {
+  it("verifies restored content with a staged addition when the full tree is absent from launch history and ancestry checks pass", () => {
     writeFileSync(join(repo, "tracked"), "launch content\n");
     seedSuccessor(repo);
     const snapshot = snapshotRoot(root);
