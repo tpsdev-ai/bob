@@ -85,9 +85,10 @@ async function withListServer(
   }
 }
 
-// bob#534 — listOwn GETs this agent's rows newest first, with the page window
-// and a since canonicalized to Flair's UTC millisecond form.
-it("listOwn sends GET with the encoded since, newest-first sort and page window", async () => {
+// bob#534 — listOwn GETs this agent's rows in descending stored createdAt
+// string order, then descending id, with the page window and a since
+// canonicalized to Flair's UTC millisecond form.
+it("listOwn sends GET with the encoded since, descending createdAt string sort and page window", async () => {
   await withListServer(
     () => "[]",
     async (client, requests, base) => {
@@ -141,50 +142,79 @@ it("listOwn rejects an empty or unparseable since without a request", async () =
   );
 });
 
-it("listOwn rejects invalid paging without a request", async () => {
-  await withListServer(
-    () => "[]",
-    async (client, requests) => {
-      await expect(client.listOwn({ limit: 0 })).rejects.toThrow(
-        "limit must be a positive integer",
-      );
-      await expect(client.listOwn({ limit: 1.5 })).rejects.toThrow(
-        "limit must be a positive integer",
-      );
-      await expect(client.listOwn({ offset: -1, limit: 1 })).rejects.toThrow(
-        "offset must be a non-negative integer",
-      );
-      await expect(client.listOwn({ offset: 0.5, limit: 1 })).rejects.toThrow(
-        "offset must be a non-negative integer",
-      );
-      await expect(client.listOwn({ offset: Number.MAX_SAFE_INTEGER, limit: 1 })).rejects.toThrow(
-        "page window exceeds the integer range",
-      );
-      expect(requests).toEqual([]);
-    },
-  );
-});
+type ListCall = (
+  client: FlairHttpClient,
+  opts: { limit: number; offset?: number },
+) => Promise<unknown>;
 
-it("listOwn refuses an array longer than requested or a non-row element", async () => {
-  for (const rows of [[{}, {}, {}], [null], [1], [[]]]) {
+const listings: Array<[string, ListCall]> = [
+  ["listOwn", (client, opts) => client.listOwn(opts)],
+  ["listOwnBySubject", (client, opts) => client.listOwnBySubject("topic-a", opts)],
+];
+
+for (const [name, list] of listings) {
+  it(`${name} rejects invalid paging without a request`, async () => {
     await withListServer(
-      () => JSON.stringify(rows),
+      () => "[]",
+      async (client, requests) => {
+        await expect(list(client, { limit: 0 })).rejects.toThrow(
+          "limit must be a positive integer",
+        );
+        await expect(list(client, { limit: 1.5 })).rejects.toThrow(
+          "limit must be a positive integer",
+        );
+        await expect(list(client, { offset: -1, limit: 1 })).rejects.toThrow(
+          "offset must be a non-negative integer",
+        );
+        await expect(list(client, { offset: 0.5, limit: 1 })).rejects.toThrow(
+          "offset must be a non-negative integer",
+        );
+        await expect(list(client, { offset: Number.MAX_SAFE_INTEGER, limit: 1 })).rejects.toThrow(
+          "page window exceeds the integer range",
+        );
+        expect(requests).toEqual([]);
+      },
+    );
+  });
+
+  // bob#534 — an offset is defaulted only when absent; null and a numeric
+  // string are refused before any request.
+  it(`${name} rejects a null or numeric-string offset without a request`, async () => {
+    await withListServer(
+      () => "[]",
+      async (client, requests) => {
+        await expect(list(client, { offset: null as unknown as number, limit: 1 })).rejects.toThrow(
+          "offset must be a non-negative integer",
+        );
+        await expect(list(client, { offset: "5" as unknown as number, limit: 1 })).rejects.toThrow(
+          "offset must be a non-negative integer",
+        );
+        expect(requests).toEqual([]);
+      },
+    );
+  });
+
+  it(`${name} refuses an array longer than requested or a non-row element`, async () => {
+    for (const rows of [[{}, {}, {}], [null], [1], [[]]]) {
+      await withListServer(
+        () => JSON.stringify(rows),
+        async (client) => {
+          await expect(list(client, { limit: 2 })).rejects.toThrow(
+            "flair list returned an invalid body",
+          );
+        },
+      );
+    }
+  });
+
+  it(`${name} refuses a response body that is not an array of rows`, async () => {
+    await withListServer(
+      () => '{"rows":[]}',
       async (client) => {
-        await expect(client.listOwn({ limit: 2 })).rejects.toThrow(
+        await expect(list(client, { limit: 3 })).rejects.toThrow(
           "flair list returned an invalid body",
         );
       },
     );
-  }
-});
-
-it("listOwn refuses a response body that is not an array of rows", async () => {
-  await withListServer(
-    () => '{"rows":[]}',
-    async (client) => {
-      await expect(client.listOwn({ limit: 3 })).rejects.toThrow(
-        "flair list returned an invalid body",
-      );
-    },
-  );
-});
+  });
+}

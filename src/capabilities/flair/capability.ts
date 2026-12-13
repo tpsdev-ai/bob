@@ -7,7 +7,7 @@
 //   flair_search  — semantic recall over the agent's long-term memory
 //   flair_write   — store a durable memory (with a durability tier)
 //   flair_get     — fetch a specific memory by id
-//   flair_list    — newest-first listing of this agent's memories
+//   flair_list    — this agent's memories in descending stored createdAt order
 // There is NO inbound listener (unlike cap-discord): memory is pull/push only,
 // driven by the agent, so the capability does not "serve" a gateway.
 
@@ -55,13 +55,16 @@ function ok(text: string): { content: Array<{ type: "text"; text: string }>; det
   return { content: [{ type: "text", text }], details: {} };
 }
 
-// Every displayed field keeps to one line: each control character becomes a
-// space.
+// Every displayed field keeps to one line: each control character, DEL, a C1
+// character and the two Unicode line/paragraph separators becomes a space.
 function oneLine(value: string): string {
   let out = "";
   for (const ch of value) {
     const code = ch.codePointAt(0) ?? 0;
-    out += code < 0x20 || (code >= 0x7f && code <= 0x9f) ? " " : ch;
+    out +=
+      code < 0x20 || (code >= 0x7f && code <= 0x9f) || code === 0x2028 || code === 0x2029
+        ? " "
+        : ch;
   }
   return out;
 }
@@ -90,21 +93,49 @@ function renderListRow(m: FlairMemory): string {
   return parts.join(" ");
 }
 
-function assertListArguments(args: { since?: unknown; limit?: unknown; offset?: unknown }): void {
+interface ListArguments {
+  since?: string;
+  limit: number;
+  offset: number;
+}
+
+// One validator for prepareArguments and execute. The default applies only
+// when a value is absent: null, a numeric string and a fractional number are
+// all refused. `since` comes back canonicalized to a UTC millisecond string.
+function assertListArguments(args: {
+  since?: unknown;
+  limit?: unknown;
+  offset?: unknown;
+}): ListArguments {
+  let since: string | undefined;
   if (args.since !== undefined) {
     if (typeof args.since !== "string" || args.since.length === 0)
       throw new Error("flair_list: since must be a non-empty ISO-8601 time");
-    if (Number.isNaN(new Date(args.since).getTime()))
+    const parsed = new Date(args.since);
+    if (Number.isNaN(parsed.getTime()))
       throw new Error(`flair_list: since is not a valid ISO-8601 time: ${args.since}`);
+    since = parsed.toISOString();
   }
-  const limit = args.limit ?? DEFAULT_LIST_LIMIT;
-  if (typeof limit !== "number" || !Number.isInteger(limit) || limit < 1 || limit > MAX_LIST_LIMIT)
-    throw new Error(`flair_list: limit must be an integer between 1 and ${MAX_LIST_LIMIT}`);
-  const offset = args.offset ?? 0;
-  if (typeof offset !== "number" || !Number.isInteger(offset) || offset < 0)
-    throw new Error("flair_list: offset must be a non-negative integer");
+  let limit = DEFAULT_LIST_LIMIT;
+  if (args.limit !== undefined) {
+    if (
+      typeof args.limit !== "number" ||
+      !Number.isInteger(args.limit) ||
+      args.limit < 1 ||
+      args.limit > MAX_LIST_LIMIT
+    )
+      throw new Error(`flair_list: limit must be an integer between 1 and ${MAX_LIST_LIMIT}`);
+    limit = args.limit;
+  }
+  let offset = 0;
+  if (args.offset !== undefined) {
+    if (typeof args.offset !== "number" || !Number.isInteger(args.offset) || args.offset < 0)
+      throw new Error("flair_list: offset must be a non-negative integer");
+    offset = args.offset;
+  }
   if (offset + limit + 1 > Number.MAX_SAFE_INTEGER)
     throw new Error("flair_list: offset plus limit is too large");
+  return { ...(since !== undefined ? { since } : {}), limit, offset };
 }
 
 export function wireFlairCapability(opts: WireOptions): void {
@@ -199,12 +230,12 @@ export function wireFlairCapability(opts: WireOptions): void {
     name: "flair_list",
     label: "Flair Memory List",
     description:
-      "List your own memories, newest first by stored createdAt (Flair's UTC millisecond form), then id, both descending; optionally only those created since an ISO-8601 time. Use flair_search for topic recall.",
+      "List your own memories in descending stored createdAt string order, then descending id; optionally only those whose stored createdAt string is at or after a canonicalized ISO-8601 bound. Chronological order and an inclusive instant hold only for consistently formatted UTC millisecond timestamps. Use flair_search for topic recall.",
     parameters: Type.Object({
       since: Type.Optional(
         Type.String({
           description:
-            "Only memories created at or after this ISO-8601 time (e.g. 2026-12-01T00:00:00Z).",
+            "Only memories whose stored createdAt string is at or after this canonicalized ISO-8601 bound (e.g. 2026-12-01T00:00:00Z). An inclusive instant holds only for consistently formatted UTC millisecond timestamps.",
         }),
       ),
       limit: Type.Optional(
@@ -226,22 +257,11 @@ export function wireFlairCapability(opts: WireOptions): void {
       return raw;
     },
     async execute(_id, params) {
-      const sinceRaw = params.since as string | undefined;
-      let since: string | undefined;
-      if (sinceRaw !== undefined) {
-        const parsed = new Date(sinceRaw);
-        if (Number.isNaN(parsed.getTime()))
-          throw new Error(`flair_list: since is not a valid ISO-8601 time: ${sinceRaw}`);
-        since = parsed.toISOString();
-      }
-      const limit = (params.limit as number | undefined) ?? DEFAULT_LIST_LIMIT;
-      if (!Number.isInteger(limit) || limit < 1 || limit > MAX_LIST_LIMIT)
-        throw new Error(`flair_list: limit must be an integer between 1 and ${MAX_LIST_LIMIT}`);
-      const offset = (params.offset as number | undefined) ?? 0;
-      if (!Number.isInteger(offset) || offset < 0)
-        throw new Error("flair_list: offset must be a non-negative integer");
-      if (offset + limit + 1 > Number.MAX_SAFE_INTEGER)
-        throw new Error("flair_list: offset plus limit is too large");
+      const { since, limit, offset } = assertListArguments({
+        since: params.since,
+        limit: params.limit,
+        offset: params.offset,
+      });
       const rows = await client.listOwn({
         ...(since !== undefined ? { since } : {}),
         limit: limit + 1,

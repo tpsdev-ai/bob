@@ -56,6 +56,10 @@ async function callThroughPi(pi: FakePi, name: string, args: Record<string, unkn
   );
 }
 
+function toolText(outcome: { result: { content: Array<{ type: "text"; text: string }> } }): string {
+  return outcome.result.content.map((c) => c.text).join("");
+}
+
 // --- a fake FlairClient that records calls + returns canned data -------------
 class FakeClient implements FlairClient {
   searchCalls: Array<{ query: string; limit?: number }> = [];
@@ -63,6 +67,8 @@ class FakeClient implements FlairClient {
   getCalls: string[] = [];
   listCalls: Array<{ since?: string; limit: number; offset?: number }> = [];
   hits: FlairSearchHit[] = [];
+  // Returns the rows it is given in that order; it does not model Flair's
+  // ordering.
   listRows: FlairMemory[] = [];
   async search(query: string, limit?: number) {
     this.searchCalls.push({ query, limit });
@@ -224,8 +230,17 @@ describe("wireFlairCapability", () => {
           return since === undefined || String(row.createdAt ?? "") >= since;
         });
         const sorted = [...filtered].sort((a, b) => {
-          const cmp = String(a.createdAt ?? "").localeCompare(String(b.createdAt ?? ""));
-          const tie = cmp !== 0 ? cmp : String(a.id).localeCompare(String(b.id));
+          const ac = String(a.createdAt ?? "");
+          const bc = String(b.createdAt ?? "");
+          const cmp = ac < bc ? -1 : ac > bc ? 1 : 0;
+          const tie =
+            cmp !== 0
+              ? cmp
+              : String(a.id) < String(b.id)
+                ? -1
+                : String(a.id) > String(b.id)
+                  ? 1
+                  : 0;
           return -tie;
         });
         const window = /limit\(([^)]*)\)/.exec(raw)?.[1] ?? "";
@@ -260,12 +275,14 @@ describe("wireFlairCapability", () => {
         createdAt: "2026-12-02T00:00:00.000Z",
         durability: "persistent",
         subject: "topic-a",
+        agentId: "pulse",
       },
       {
         id: "pulse-1",
         content: "first",
         createdAt: "2026-12-01T00:00:00.000Z",
         durability: "ephemeral",
+        agentId: "pulse",
       },
       {
         id: "other-1",
@@ -298,24 +315,28 @@ describe("wireFlairCapability", () => {
         createdAt: "2026-12-01T00:00:01.000Z",
         durability: "standard",
         content: "a".repeat(199),
+        agentId: "pulse",
       },
       {
         id: "id-2",
         createdAt: "2026-12-01T00:00:02.000Z",
         durability: "standard",
         content: "b".repeat(200),
+        agentId: "pulse",
       },
       {
         id: "id-3",
         createdAt: "2026-12-01T00:00:03.000Z",
         durability: "standard",
         content: "c".repeat(201),
+        agentId: "pulse",
       },
       {
         id: "id-4",
         createdAt: "2026-12-01T00:00:04.000Z",
         durability: "standard",
         content: `${"a".repeat(199)}😀b`,
+        agentId: "pulse",
       },
       {
         id: "id-5",
@@ -323,6 +344,7 @@ describe("wireFlairCapability", () => {
         durability: "standard",
         content: "one\ntwo",
         subject: "line one\nline two",
+        agentId: "pulse",
       },
       {
         id: "id\t6",
@@ -330,11 +352,45 @@ describe("wireFlairCapability", () => {
         durability: "stand\nard",
         content: "x",
         subject: "s",
+        agentId: "pulse",
+      },
+      {
+        id: "id-7",
+        createdAt: "2026-12-01T00:00:10.000Z",
+        durability: "standard",
+        content: "a\u2028b\u2029c",
+        agentId: "pulse",
+      },
+      {
+        id: "id-8",
+        createdAt: "2026-12-01T00:00:09.000Z",
+        durability: "standard",
+        content: "x\u007fy",
+        agentId: "pulse",
+      },
+      {
+        id: "id-9",
+        createdAt: "2026-12-01T00:00:08.000Z",
+        durability: "standard",
+        content: "p\u0085q",
+        subject: "s\u0085t",
+        agentId: "pulse",
+      },
+      {
+        id: "id-10",
+        createdAt: "2026-12-01T00:00:07.000Z\nnext",
+        durability: "standard",
+        content: "z",
+        agentId: "pulse",
       },
     ];
     const { pi } = wiredWithServer(rows);
-    const lines = (await pi.call("flair_list", { limit: 10 })).split("\n");
+    const lines = (await pi.call("flair_list", { limit: 20 })).split("\n");
     expect(lines).toEqual([
+      "id-7 2026-12-01T00:00:10.000Z standard a b c",
+      "id-8 2026-12-01T00:00:09.000Z standard x y",
+      "id-9 2026-12-01T00:00:08.000Z standard subject=s t p q",
+      "id-10 2026-12-01T00:00:07.000Z next standard z",
       "id 6 2026-12-01T00:00:06.000Z stand ard subject=s x",
       "id-5 2026-12-01T00:00:05.000Z standard subject=line one line two one two",
       `id-4 2026-12-01T00:00:04.000Z standard ${"a".repeat(199)}😀…`,
@@ -347,9 +403,24 @@ describe("wireFlairCapability", () => {
 
   it("flair_list orders tied createdAt values by id, descending", async () => {
     const rows: FlairMemory[] = [
-      { id: "pulse-4z", createdAt: "2026-12-05T00:00:00.000Z", durability: "standard" },
-      { id: "pulse-5a", createdAt: "2026-12-05T00:00:00.000Z", durability: "standard" },
-      { id: "pulse-3", createdAt: "2026-12-04T00:00:00.000Z", durability: "standard" },
+      {
+        id: "pulse-4z",
+        createdAt: "2026-12-05T00:00:00.000Z",
+        durability: "standard",
+        agentId: "pulse",
+      },
+      {
+        id: "pulse-5a",
+        createdAt: "2026-12-05T00:00:00.000Z",
+        durability: "standard",
+        agentId: "pulse",
+      },
+      {
+        id: "pulse-3",
+        createdAt: "2026-12-04T00:00:00.000Z",
+        durability: "standard",
+        agentId: "pulse",
+      },
     ];
     const { pi } = wiredWithServer(rows);
     const ids = (await pi.call("flair_list", { limit: 10 }))
@@ -372,11 +443,129 @@ describe("wireFlairCapability", () => {
     ]);
   });
 
+  function listRow(id: string, createdAt: string, content: string): FlairMemory {
+    return { id, createdAt, content, durability: "standard", agentId: "pulse" };
+  }
+
+  // bob#534 — `more` comes from the limit+1 probe, so it is false at exactly
+  // `limit` rows and true only when the server returned one row past the page.
+  it("flair_list reports more: false for zero rows", async () => {
+    const { pi } = wiredWithServer([]);
+    expect(await pi.call("flair_list", { limit: 3 })).toBe("more: false");
+  });
+
+  it("flair_list reports more: false for exactly limit rows", async () => {
+    const { pi } = wiredWithServer([
+      listRow("pulse-2", "2026-12-02T00:00:00.000Z", "two"),
+      listRow("pulse-1", "2026-12-01T00:00:00.000Z", "one"),
+    ]);
+    expect(await pi.call("flair_list", { limit: 2 })).toBe(
+      [
+        "pulse-2 2026-12-02T00:00:00.000Z standard two",
+        "pulse-1 2026-12-01T00:00:00.000Z standard one",
+        "more: false",
+      ].join("\n"),
+    );
+  });
+
+  it("flair_list reports more: true for limit + 1 rows and drops the extra", async () => {
+    const { pi } = wiredWithServer([
+      listRow("pulse-3", "2026-12-03T00:00:00.000Z", "three"),
+      listRow("pulse-2", "2026-12-02T00:00:00.000Z", "two"),
+      listRow("pulse-1", "2026-12-01T00:00:00.000Z", "one"),
+    ]);
+    expect(await pi.call("flair_list", { limit: 2 })).toBe(
+      [
+        "pulse-3 2026-12-03T00:00:00.000Z standard three",
+        "pulse-2 2026-12-02T00:00:00.000Z standard two",
+        "more: true",
+      ].join("\n"),
+    );
+  });
+
+  it("flair_list reports more: false for a short page the server returns", async () => {
+    const { pi } = wiredWithServer([
+      listRow("pulse-2", "2026-12-02T00:00:00.000Z", "two"),
+      listRow("pulse-1", "2026-12-01T00:00:00.000Z", "one"),
+      { ...listRow("other-1", "2026-12-03T00:00:00.000Z", "not mine"), agentId: "agent-b" },
+    ]);
+    expect(await pi.call("flair_list", { limit: 2 })).toBe(
+      [
+        "pulse-2 2026-12-02T00:00:00.000Z standard two",
+        "pulse-1 2026-12-01T00:00:00.000Z standard one",
+        "more: false",
+      ].join("\n"),
+    );
+  });
+
+  // bob#534 — ordering is over stored createdAt strings: two equal instants in
+  // different representations order as their strings do.
+  it("flair_list orders mixed createdAt representations as strings", async () => {
+    const { pi } = wiredWithServer([
+      listRow("m-z", "2026-12-01T00:00:00Z", "late"),
+      listRow("m-ms", "2026-12-01T00:00:00.000Z", "millis"),
+    ]);
+    expect(await pi.call("flair_list", { limit: 5 })).toBe(
+      [
+        "m-z 2026-12-01T00:00:00Z standard late",
+        "m-ms 2026-12-01T00:00:00.000Z standard millis",
+        "more: false",
+      ].join("\n"),
+    );
+  });
+
+  // bob#534 — the same calls through pi's real wrapper: prepareArguments, schema
+  // validation, execute, then the exact request and rendered text.
+  const pageRows = [
+    listRow("pulse-3", "2026-12-03T00:00:00.000Z", "third"),
+    listRow("pulse-2", "2026-12-02T00:00:00.000Z", "second"),
+    listRow("pulse-1", "2026-12-01T00:00:00.000Z", "first"),
+  ];
+  const allLines = [
+    "pulse-3 2026-12-03T00:00:00.000Z standard third",
+    "pulse-2 2026-12-02T00:00:00.000Z standard second",
+    "pulse-1 2026-12-01T00:00:00.000Z standard first",
+  ];
+  for (const [label, args, query, lines] of [
+    ["defaults", {}, "limit(21)", [...allLines, "more: false"]],
+    ["limit 1", { limit: 1 }, "limit(2)", [allLines[0], "more: true"]],
+    ["limit 50", { limit: 50 }, "limit(51)", [...allLines, "more: false"]],
+    ["an offset", { limit: 2, offset: 1 }, "limit(1,4)", [allLines[1], allLines[2], "more: false"]],
+    [
+      "a since",
+      { since: "2026-12-02T00:00:00Z", limit: 2 },
+      "createdAt=ge=2026-12-02T00%3A00%3A00.000Z&sort(-createdAt,-id)&limit(3)",
+      [allLines[0], allLines[1], "more: false"],
+    ],
+    [
+      "an attempted agentId",
+      { agentId: "agent-b", limit: 3 },
+      "limit(4)",
+      [...allLines, "more: false"],
+    ],
+  ] as Array<[string, Record<string, unknown>, string, string[]]>) {
+    it(`flair_list accepts ${label} through the real pi path`, async () => {
+      const { pi, requests } = wiredWithServer(pageRows);
+      const outcome = await callThroughPi(pi, "flair_list", args);
+      expect(outcome.isError).toBe(false);
+      expect(requests.map((request) => request.url)).toEqual([
+        `http://flair.test/Memory/?agentId=pulse&${
+          query.startsWith("createdAt") ? query : `sort(-createdAt,-id)&${query}`
+        }`,
+      ]);
+      expect(toolText(outcome)).toBe(lines.join("\n"));
+    });
+  }
+
   // bob#534 — pi coerces a fractional integer before execute runs, so the raw
   // values are checked in prepareArguments, ahead of schema validation.
   for (const [label, args, message] of [
     ["a fractional limit", { limit: 50.9 }, "limit must be an integer between 1 and 50"],
     ["a fractional offset", { offset: 0.5 }, "offset must be a non-negative integer"],
+    ["a null limit", { limit: null }, "limit must be an integer between 1 and 50"],
+    ["a null offset", { offset: null }, "offset must be a non-negative integer"],
+    ["a numeric-string limit", { limit: "5" }, "limit must be an integer between 1 and 50"],
+    ["a numeric-string offset", { offset: "5" }, "offset must be a non-negative integer"],
     ["a limit out of range", { limit: 51 }, "limit must be an integer between 1 and 50"],
     ["a negative offset", { offset: -1 }, "offset must be a non-negative integer"],
     ["an empty since", { since: "" }, "since must be a non-empty ISO-8601 time"],
@@ -394,6 +583,37 @@ describe("wireFlairCapability", () => {
       expect(client.listCalls).toEqual([]);
     });
   }
+
+  // bob#534 — execute refuses the same values when it is reached without
+  // prepareArguments (a fractional number, null, a numeric string).
+  it("flair_list refuses null, numeric-string and fractional paging at execution", async () => {
+    const { pi, client } = wired();
+    for (const args of [
+      { limit: null },
+      { offset: null },
+      { limit: "5" },
+      { offset: "5" },
+      { limit: 2.5 },
+      { offset: 1.5 },
+    ]) {
+      await expect(pi.call("flair_list", args as Record<string, unknown>)).rejects.toThrow(
+        "flair_list",
+      );
+    }
+    expect(client.listCalls).toEqual([]);
+  });
+
+  // bob#534 — with limit 1, the last accepted offset leaves the limit+1 probe
+  // inside the safe-integer range; one more is refused.
+  it("flair_list accepts the last safe offset and refuses the next", async () => {
+    const { pi, client } = wired();
+    await pi.call("flair_list", { limit: 1, offset: Number.MAX_SAFE_INTEGER - 2 });
+    expect(client.listCalls).toEqual([{ limit: 2, offset: Number.MAX_SAFE_INTEGER - 2 }]);
+    await expect(
+      pi.call("flair_list", { limit: 1, offset: Number.MAX_SAFE_INTEGER - 1 }),
+    ).rejects.toThrow("offset plus limit is too large");
+    expect(client.listCalls).toHaveLength(1);
+  });
 
   // bob#534 — bad arguments are refused before any request.
   it("flair_list rejects an unparseable since and out-of-range paging", async () => {

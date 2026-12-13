@@ -210,7 +210,8 @@ export interface FlairListOptions extends FlairReadOptions {
 }
 
 export interface FlairOwnListOptions extends FlairReadOptions {
-  // Only rows at or after this ISO-8601 instant; omitted means no lower bound.
+  // Only rows whose stored `createdAt` string is at or after this canonicalized
+  // ISO-8601 bound; omitted means no lower bound.
   since?: string;
   // Rows to skip (default 0), then the most rows one listing returns.
   offset?: number;
@@ -557,13 +558,13 @@ export class FlairHttpClient implements FlairClient {
   }
 
   // bob#318 — this agent's own Memory rows whose `subject` equals `subject`,
-  // newest first by client-supplied `createdAt`, then id, both descending; ties
-  // need not follow write order. Skips `opts.offset` rows and returns at most
-  // `opts.limit`. Harper REST query:
+  // in descending client-supplied `createdAt` string order, then descending id;
+  // ties need not follow write order. Skips `opts.offset` rows and returns at
+  // most `opts.limit`. Harper REST query:
   // `attr=value` is a strict-equality condition; `limit(start,end)` returns
   // rows [start, end). The signature covers the path and the query string.
   async listOwnBySubject(subject: string, opts: FlairListOptions): Promise<FlairMemory[]> {
-    const offset = opts.offset ?? 0;
+    const offset = opts.offset === undefined ? 0 : opts.offset;
     if (!Number.isSafeInteger(opts.limit) || opts.limit < 1)
       throw new Error("flair list limit must be a positive integer");
     if (!Number.isSafeInteger(offset) || offset < 0)
@@ -576,13 +577,14 @@ export class FlairHttpClient implements FlairClient {
     return listRows(r, opts.limit);
   }
 
-  // bob#534 — this agent's own Memory rows, newest first by stored `createdAt`
-  // (Flair's UTC millisecond form), then id, both descending; optionally only
-  // those created at or after `opts.since`. A supplied `since` is canonicalized
-  // to `toISOString()` because Flair compares `createdAt` as a string. Same page
-  // window and validation as listOwnBySubject, with no subject condition.
+  // bob#534 — this agent's own Memory rows in descending stored `createdAt`
+  // string order, then descending id; `opts.since` is a canonicalized string
+  // lower bound on stored `createdAt`. Chronological order and an inclusive
+  // instant hold only when every stored `createdAt` has the same UTC millisecond
+  // form. Same page window and validation as listOwnBySubject, with no subject
+  // condition.
   async listOwn(opts: FlairOwnListOptions): Promise<FlairMemory[]> {
-    const offset = opts.offset ?? 0;
+    const offset = opts.offset === undefined ? 0 : opts.offset;
     if (!Number.isSafeInteger(opts.limit) || opts.limit < 1)
       throw new Error("flair list limit must be a positive integer");
     if (!Number.isSafeInteger(offset) || offset < 0)
