@@ -1038,18 +1038,16 @@ async function runBoundedSession(
     requireEditOrBlocked || explorationLimit !== undefined
       ? captureRepositoryState(config.cwd)
       : { kind: "unavailable" };
-  const workRootAtLaunch: WorkRootLaunchSnapshot | undefined =
-    requireEditOrBlocked && resolved.workRoot !== undefined
-      ? captureWorkRootSnapshot(resolved.workRoot)
-      : undefined;
-  // The declared root and the launch repository's membership are resolved once;
-  // both gates decide from this launch-time result.
   const workRootCanonical =
     resolved.workRoot === undefined ? undefined : resolveWorkRoot(resolved.workRoot);
   const launchRepositoryInWorkRoot = repositoryWithinWorkRoot(
     workRootCanonical,
     repositoryAtLaunch,
   );
+  const workRootAtLaunch: WorkRootLaunchSnapshot | undefined =
+    requireEditOrBlocked && resolved.workRoot !== undefined
+      ? captureWorkRootSnapshot(resolved.workRoot)
+      : undefined;
   const commandStarts = new Map<
     string,
     { toolName: string; before: RepositoryState; workRootBefore?: WorkRootLaunchSnapshot }
@@ -1483,7 +1481,7 @@ async function runBoundedSession(
               toolName,
               call.isError,
               call.result,
-              start !== undefined && launchRepositoryInWorkRoot ? undefined : repository,
+              start !== undefined && launchRepositoryInWorkRoot !== false ? undefined : repository,
               workRootEvidence?.verified === true,
             );
       if (budget.inject) {
@@ -1823,7 +1821,7 @@ async function runBoundedSession(
       exitCode === 0 &&
       requireEditOrBlocked &&
       verifiedEdits === 0 &&
-      (launchRepositoryInWorkRoot ||
+      (launchRepositoryInWorkRoot !== false ||
         !isVerifiedEdit("", undefined, undefined, {
           cwd: config.cwd,
           before: repositoryAtLaunch,

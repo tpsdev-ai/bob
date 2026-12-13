@@ -2206,6 +2206,63 @@ describe("work-root edit credit without a usable content snapshot", () => {
     }
   }, 30_000);
 
+  it("denies credit when the repository canonicalization fails and the work-root snapshot is unavailable", async () => {
+    coveredRepository();
+    let canonicalizationFaults = 0;
+    const captureSpy = spyOn(editEvidence, "captureWorkRootSnapshot").mockReturnValue(undefined);
+    const canonicalizeSpy = spyOn(
+      editEvidence,
+      "canonicalizeRepositoryWorkTree",
+    ).mockImplementation(() => {
+      canonicalizationFaults += 1;
+      throw new Error("repository canonicalization unavailable");
+    });
+    try {
+      await expectCompletionDenied();
+      expect(canonicalizationFaults).toBeGreaterThan(0);
+      expect(statSync(join(cwd, "tracked")).mode & 0o111).toBe(0o111);
+      chmodSync(join(cwd, "tracked"), 0o644);
+      await expectBudgetExhausted();
+      expect(statSync(join(cwd, "tracked")).mode & 0o111).toBe(0o111);
+      expect(captureSpy).toHaveBeenCalled();
+    } finally {
+      canonicalizeSpy.mockRestore();
+      captureSpy.mockRestore();
+    }
+  }, 30_000);
+
+  it("computes launch membership before the work-root snapshot is captured", async () => {
+    init(cwd);
+    const link = join(agentsRoot, "work-root-link");
+    const target = join(agentsRoot, "builder");
+    const attach = () => {
+      rmSync(link, { force: true });
+      symlinkSync(target, link, "dir");
+    };
+    const detachDuringCapture = () =>
+      spyOn(editEvidence, "captureWorkRootSnapshot").mockImplementation(() => {
+        rmSync(link, { force: true });
+        return undefined;
+      });
+
+    attach();
+    writeConfig(link);
+    let captureSpy = detachDuringCapture();
+    try {
+      await expectCompletionDenied();
+    } finally {
+      captureSpy.mockRestore();
+    }
+
+    attach();
+    captureSpy = detachDuringCapture();
+    try {
+      await expectBudgetExhausted();
+    } finally {
+      captureSpy.mockRestore();
+    }
+  }, 30_000);
+
   it.each(["removed", "retargeted"])(
     "denies credit when the declared root symlink is %s after launch",
     async (change) => {

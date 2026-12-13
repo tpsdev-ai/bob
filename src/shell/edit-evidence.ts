@@ -723,16 +723,21 @@ export function resolveWorkRoot(root: string): string | undefined {
   }
 }
 
+/** Canonicalize a repository's top level. Exported so tests can replace it. */
+export function canonicalizeRepositoryWorkTree(path: string): string {
+  return realpathSync.native(path);
+}
+
 export function repositoryWithinWorkRoot(
   canonicalRoot: string | undefined,
   repository: RepositoryState,
-): boolean {
+): boolean | undefined {
   if (canonicalRoot === undefined || repository.kind !== "git") return false;
   let workTree: string;
   try {
-    workTree = realpathSync.native(repository.workTree);
+    workTree = canonicalizeRepositoryWorkTree(repository.workTree);
   } catch {
-    return false;
+    return undefined;
   }
   const path = relative(canonicalRoot, workTree);
   return path === "" || (path !== ".." && !path.startsWith(`..${sep}`) && !isAbsolute(path));
