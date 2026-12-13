@@ -96,6 +96,7 @@ import {
   isVerifiedEdit,
   type RepositoryState,
   repositoryWithinWorkRoot,
+  resolveWorkRoot,
   type WorkRootLaunchSnapshot,
 } from "./edit-evidence.js";
 import { DEFAULT_MAX_EMPTY_RESPONSE_RETRIES } from "./empty-response.js";
@@ -1041,6 +1042,14 @@ async function runBoundedSession(
     requireEditOrBlocked && resolved.workRoot !== undefined
       ? captureWorkRootSnapshot(resolved.workRoot)
       : undefined;
+  // The declared root and the launch repository's membership are resolved once;
+  // both gates decide from this launch-time result.
+  const workRootCanonical =
+    resolved.workRoot === undefined ? undefined : resolveWorkRoot(resolved.workRoot);
+  const launchRepositoryInWorkRoot = repositoryWithinWorkRoot(
+    workRootCanonical,
+    repositoryAtLaunch,
+  );
   const commandStarts = new Map<
     string,
     { toolName: string; before: RepositoryState; workRootBefore?: WorkRootLaunchSnapshot }
@@ -1474,11 +1483,7 @@ async function runBoundedSession(
               toolName,
               call.isError,
               call.result,
-              start !== undefined &&
-                resolved.workRoot !== undefined &&
-                repositoryWithinWorkRoot(resolved.workRoot, start.before)
-                ? undefined
-                : repository,
+              start !== undefined && launchRepositoryInWorkRoot ? undefined : repository,
               workRootEvidence?.verified === true,
             );
       if (budget.inject) {
@@ -1818,8 +1823,7 @@ async function runBoundedSession(
       exitCode === 0 &&
       requireEditOrBlocked &&
       verifiedEdits === 0 &&
-      ((resolved.workRoot !== undefined &&
-        repositoryWithinWorkRoot(resolved.workRoot, repositoryAtLaunch)) ||
+      (launchRepositoryInWorkRoot ||
         !isVerifiedEdit("", undefined, undefined, {
           cwd: config.cwd,
           before: repositoryAtLaunch,

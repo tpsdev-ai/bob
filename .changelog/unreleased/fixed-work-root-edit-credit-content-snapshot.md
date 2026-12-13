@@ -1,4 +1,1 @@
-- **Work-root edit credit requires the repository's content snapshot.** A
-  repository under a declared work root gets edit credit only when its own
-  content snapshot verifies a change; the mode-sensitive working-directory check
-  is used only outside every declared work root.
+- **Work-root edit credit excludes mode-sensitive cwd evidence without a snapshot** For an existing repository whose top level is at or below `work_root`, the completion gate and exploration budget exclude mode-sensitive cwd evidence even when its work-root snapshot is unavailable. File-edit-tool evidence and the reflog rules for new or initially empty children remain separate.

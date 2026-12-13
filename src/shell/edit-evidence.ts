@@ -14,7 +14,7 @@ import {
   realpathSync,
   type Stats,
 } from "node:fs";
-import { join, sep } from "node:path";
+import { isAbsolute, join, relative, sep } from "node:path";
 import { gitEnvironment } from "./git-environment.js";
 import { TOOL_EFFECTS } from "./tool-allowlist.js";
 import { WRITE_SOUL_TOOL } from "./write-soul.js";
@@ -715,22 +715,27 @@ function childDirectoryId(path: string): string | undefined {
 
 const workTreeStates = new WeakMap<WorkTreeLaunchState, RepositoryState>();
 
-export function repositoryWithinWorkRoot(root: string, repository: RepositoryState): boolean {
-  if (repository.kind !== "git") return false;
-  let realRoot: string;
+export function resolveWorkRoot(root: string): string | undefined {
   try {
-    realRoot = realpathSync(root);
+    return realpathSync.native(root);
+  } catch {
+    return undefined;
+  }
+}
+
+export function repositoryWithinWorkRoot(
+  canonicalRoot: string | undefined,
+  repository: RepositoryState,
+): boolean {
+  if (canonicalRoot === undefined || repository.kind !== "git") return false;
+  let workTree: string;
+  try {
+    workTree = realpathSync.native(repository.workTree);
   } catch {
     return false;
   }
-  return repository.workTree === realRoot || repository.workTree.startsWith(`${realRoot}${sep}`);
-}
-
-export function workRootCoversRepository(
-  snapshot: WorkRootLaunchSnapshot,
-  repository: RepositoryState,
-): boolean {
-  return repositoryWithinWorkRoot(snapshot.root, repository);
+  const path = relative(canonicalRoot, workTree);
+  return path === "" || (path !== ".." && !path.startsWith(`..${sep}`) && !isAbsolute(path));
 }
 
 function contentIdentity(
