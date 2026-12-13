@@ -211,6 +211,9 @@ export async function realSession(steps: Step[], mode: "direct" | "production" =
     get client() {
       return client;
     },
+    get messages() {
+      return runtime.session.messages;
+    },
     logs,
     fire(id: string, content: string) {
       client.handler?.({

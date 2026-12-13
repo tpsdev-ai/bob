@@ -298,7 +298,7 @@ export class DiscordJsClient implements DiscordClient {
           : undefined,
       },
     })) as { id?: unknown } | undefined;
-    return { messageId: typeof sent?.id === "string" ? sent.id : undefined };
+    return { messageId: typeof sent?.id === "string" && sent.id.length > 0 ? sent.id : undefined };
   }
 
   async react(channelId: string, messageId: string, emoji: string): Promise<void> {

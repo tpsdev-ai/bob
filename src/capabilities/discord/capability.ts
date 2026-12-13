@@ -304,7 +304,7 @@ export function wireDiscordCapability(opts: WireOptions): WiredCapability {
     name: "discord_reply",
     label: "Discord Reply",
     description:
-      "Post a message to an allow-listed Discord channel. Reports the channel and message ids of the posted message. Optionally reply to a specific message by id.",
+      "Post a message to an allow-listed Discord channel. Reports the channel ID and, when available, the posted message ID; otherwise reports that the message ID is unavailable. Optionally reply to a specific message by id.",
     parameters: Type.Object({
       channelId: Type.String({ pattern: "^[0-9]+$", description: "Target channel id." }),
       text: Type.String({ minLength: 1, description: "Message text." }),
@@ -330,7 +330,7 @@ export function wireDiscordCapability(opts: WireOptions): WiredCapability {
         repliedTurns.add(token);
       }
       const messageId = sent?.messageId;
-      return messageId === undefined
+      return !messageId
         ? ok(`posted to ${channelId}; message id unavailable`, { channelId })
         : ok(`posted to ${channelId} as message ${messageId}`, { channelId, messageId });
     },

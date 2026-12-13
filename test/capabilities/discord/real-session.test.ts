@@ -26,6 +26,10 @@ describe("discord capability — a real pi session with a scripted model (bob#52
     expect(live.client.replies).toEqual([
       { channelId: "111", text: "tool post", replyTo: undefined },
     ]);
+    const result = live.messages.find((message) => message.role === "toolResult");
+    expect(result?.toolName).toBe("discord_reply");
+    expect(result?.content).toEqual([{ type: "text", text: "posted to 111 as message msg-1" }]);
+    expect(result?.details).toEqual({ channelId: "111", messageId: "msg-1" });
     live.fire("1002", "<@1> second");
     await live.settle();
     expect(live.client.replies).toEqual([
