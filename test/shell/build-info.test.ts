@@ -39,7 +39,6 @@ function scratch(): string {
   return dir;
 }
 
-// Git in these fixtures runs with the package's own allowlisted Git environment.
 function run(command: string, args: string[], cwd: string): string {
   const result = spawnSync(command, args, { cwd, env: gitEnvironment(), encoding: "utf8" });
   if (result.status !== 0) {
@@ -129,10 +128,7 @@ describe("scripts/write-build-info.mjs", () => {
     expect(
       spawnSync("git", ["status", "--porcelain"], { cwd: dir, env: gitEnvironment() }).status,
     ).not.toBe(0);
-    const result = spawnSync(process.execPath, [join(dir, "scripts", "write-build-info.mjs")], {
-      cwd: dir,
-    });
-    expect(result.status).toBe(0);
+    run(process.execPath, [join(dir, "scripts", "write-build-info.mjs")], dir);
     expect(stamp(dir)).toEqual({ version: "1.2.3", commit: "unknown" });
   });
 
