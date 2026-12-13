@@ -354,43 +354,10 @@ describe("wireFlairCapability", () => {
         subject: "s",
         agentId: "pulse",
       },
-      {
-        id: "id-7",
-        createdAt: "2026-12-01T00:00:10.000Z",
-        durability: "standard",
-        content: "a\u2028b\u2029c",
-        agentId: "pulse",
-      },
-      {
-        id: "id-8",
-        createdAt: "2026-12-01T00:00:09.000Z",
-        durability: "standard",
-        content: "x\u007fy",
-        agentId: "pulse",
-      },
-      {
-        id: "id-9",
-        createdAt: "2026-12-01T00:00:08.000Z",
-        durability: "standard",
-        content: "p\u0085q",
-        subject: "s\u0085t",
-        agentId: "pulse",
-      },
-      {
-        id: "id-10",
-        createdAt: "2026-12-01T00:00:07.000Z\nnext",
-        durability: "standard",
-        content: "z",
-        agentId: "pulse",
-      },
     ];
     const { pi } = wiredWithServer(rows);
     const lines = (await pi.call("flair_list", { limit: 20 })).split("\n");
     expect(lines).toEqual([
-      "id-7 2026-12-01T00:00:10.000Z standard a b c",
-      "id-8 2026-12-01T00:00:09.000Z standard x y",
-      "id-9 2026-12-01T00:00:08.000Z standard subject=s t p q",
-      "id-10 2026-12-01T00:00:07.000Z next standard z",
       "id 6 2026-12-01T00:00:06.000Z stand ard subject=s x",
       "id-5 2026-12-01T00:00:05.000Z standard subject=line one line two one two",
       `id-4 2026-12-01T00:00:04.000Z standard ${"a".repeat(199)}😀…`,
@@ -400,6 +367,46 @@ describe("wireFlairCapability", () => {
       "more: false",
     ]);
   });
+
+  // bob#534 — exact output for each non-printing character class the renderer
+  // replaces; the Unicode separators appear in every fixture.
+  for (const [label, row, line] of [
+    [
+      "a line break in createdAt",
+      { id: "br-1", createdAt: "2026-12-01T00:00:07.000Z\nnext", content: "a\u2028b" },
+      "br-1 2026-12-01T00:00:07.000Z next standard a b",
+    ],
+    [
+      "DEL",
+      { id: "del-1", createdAt: "2026-12-01T00:00:08.000Z", content: "x\u007fy\u2028z" },
+      "del-1 2026-12-01T00:00:08.000Z standard x y z",
+    ],
+    [
+      "a C1 character",
+      {
+        id: "c1-1",
+        createdAt: "2026-12-01T00:00:09.000Z",
+        content: "p\u0085q",
+        subject: "s\u0085t\u2028u",
+      },
+      "c1-1 2026-12-01T00:00:09.000Z standard subject=s t u p q",
+    ],
+    [
+      "U+2028",
+      { id: "sep-1", createdAt: "2026-12-01T00:00:10.000Z", content: "a\u2028b\u2029c" },
+      "sep-1 2026-12-01T00:00:10.000Z standard a b c",
+    ],
+    [
+      "U+2029",
+      { id: "sep-2", createdAt: "2026-12-01T00:00:11.000Z", content: "d\u2029e\u2028f" },
+      "sep-2 2026-12-01T00:00:11.000Z standard d e f",
+    ],
+  ] as Array<[string, FlairMemory, string]>) {
+    it(`flair_list renders ${label} on one line`, async () => {
+      const { pi } = wiredWithServer([{ ...row, durability: "standard", agentId: "pulse" }]);
+      expect(await pi.call("flair_list", { limit: 5 })).toBe(`${line}\nmore: false`);
+    });
+  }
 
   it("flair_list orders tied createdAt values by id, descending", async () => {
     const rows: FlairMemory[] = [
@@ -526,21 +533,28 @@ describe("wireFlairCapability", () => {
     "pulse-2 2026-12-02T00:00:00.000Z standard second",
     "pulse-1 2026-12-01T00:00:00.000Z standard first",
   ];
+  // bob#534 — every call also attempts an agentId; the configured owner stays
+  // in the request.
   for (const [label, args, query, lines] of [
-    ["defaults", {}, "limit(21)", [...allLines, "more: false"]],
-    ["limit 1", { limit: 1 }, "limit(2)", [allLines[0], "more: true"]],
-    ["limit 50", { limit: 50 }, "limit(51)", [...allLines, "more: false"]],
-    ["an offset", { limit: 2, offset: 1 }, "limit(1,4)", [allLines[1], allLines[2], "more: false"]],
+    ["defaults", { agentId: "agent-b" }, "limit(21)", [...allLines, "more: false"]],
+    ["limit 1", { agentId: "agent-b", limit: 1 }, "limit(2)", [allLines[0], "more: true"]],
+    ["limit 50", { agentId: "agent-b", limit: 50 }, "limit(51)", [...allLines, "more: false"]],
+    [
+      "an offset",
+      { agentId: "agent-b", limit: 2, offset: 1 },
+      "limit(1,4)",
+      [allLines[1], allLines[2], "more: false"],
+    ],
     [
       "a since",
-      { since: "2026-12-02T00:00:00Z", limit: 2 },
+      { agentId: "agent-b", since: "2026-12-02T00:00:00Z", limit: 2 },
       "createdAt=ge=2026-12-02T00%3A00%3A00.000Z&sort(-createdAt,-id)&limit(3)",
       [allLines[0], allLines[1], "more: false"],
     ],
     [
       "an attempted agentId",
-      { agentId: "agent-b", limit: 3 },
-      "limit(4)",
+      { agentId: "agent-b", limit: 5 },
+      "limit(6)",
       [...allLines, "more: false"],
     ],
   ] as Array<[string, Record<string, unknown>, string, string[]]>) {

@@ -248,6 +248,9 @@ export function wireFlairCapability(opts: WireOptions): void {
       offset: Type.Optional(
         Type.Integer({ minimum: 0, description: "Memories to skip (default 0)." }),
       ),
+      agentId: Type.Optional(
+        Type.String({ description: "Ignored: the configured agent's own memories are listed." }),
+      ),
     }),
     prepareArguments(args) {
       if (typeof args !== "object" || args === null || Array.isArray(args))
