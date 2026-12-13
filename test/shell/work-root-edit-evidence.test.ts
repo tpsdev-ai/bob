@@ -2254,24 +2254,27 @@ describe("work-root edit credit without a usable content snapshot", () => {
       );
     };
 
-    attach();
-    writeConfig(link);
-    let captureSpy = detachDuringCapture();
     try {
-      await expectCompletionDenied();
-      membershipPrecedesCapture(captureSpy);
-    } finally {
-      captureSpy.mockRestore();
-    }
+      attach();
+      writeConfig(link);
+      let captureSpy = detachDuringCapture();
+      try {
+        await expectCompletionDenied();
+        membershipPrecedesCapture(captureSpy);
+      } finally {
+        captureSpy.mockRestore();
+      }
 
-    attach();
-    membershipSpy.mockClear();
-    captureSpy = detachDuringCapture();
-    try {
-      await expectBudgetExhausted();
-      membershipPrecedesCapture(captureSpy);
+      attach();
+      membershipSpy.mockClear();
+      captureSpy = detachDuringCapture();
+      try {
+        await expectBudgetExhausted();
+        membershipPrecedesCapture(captureSpy);
+      } finally {
+        captureSpy.mockRestore();
+      }
     } finally {
-      captureSpy.mockRestore();
       membershipSpy.mockRestore();
     }
   }, 30_000);
