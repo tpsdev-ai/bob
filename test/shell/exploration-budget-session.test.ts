@@ -670,6 +670,11 @@ describe("exploration budget through the session factory and command tool", () =
     expect(starts).toEqual(["call-a", "call-b", "call-c", "call-d", "call-e", "call-f"]);
     expect(ends).toEqual(["call-b", "call-a", "call-c", "call-d", "call-e", "call-f"]);
     expect(detectorSpy.mock.calls.slice(0, 2).map((call) => call[4])).toEqual([false, true]);
+    expect(
+      detectorSpy.mock.results.map(
+        ({ value }) => (value as { nonProgressCalls: number }).nonProgressCalls,
+      ),
+    ).toEqual([2, 0, 1, 2, 3, 4]);
     expect(result.explorationBudgetExhausted).toEqual({ limit: 2, nonProgressCalls: 4 });
     expect(result.exitCode).toBe(1);
   }, 20_000);
