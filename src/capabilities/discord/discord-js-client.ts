@@ -178,6 +178,9 @@ function messageMentions(m: Message, botUserId: string | undefined): DiscordMent
     const name = (channel as { name?: unknown }).name;
     if (typeof name === "string") channels[id] = name;
   }
+  for (const [id, channel] of m.mentions.crosspostedChannels) {
+    if (!(id in channels)) channels[id] = channel.name;
+  }
   return { botUserId: botUserId ?? null, users, roles, channels };
 }
 
