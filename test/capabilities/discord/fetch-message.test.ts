@@ -383,7 +383,7 @@ describe("discord_fetch names the author and that author's mention the same (rea
         const tool = tools.get("discord_fetch");
         if (!tool) throw new Error("tool discord_fetch not registered");
         const res = await tool.execute("call-fetch", { channelId: BOUND_CHANNEL, limit: 5 });
-        expect(res.content[0].text).toContain(`[${MESSAGE_ID}] Alice Global: hi @Alice Global`);
+        expect(res.content[0].text).toContain(`[${MESSAGE_ID}] Alice Global: "hi @Alice Global"`);
       },
     );
   });
