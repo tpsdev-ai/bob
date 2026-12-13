@@ -279,6 +279,11 @@ function recheckParents(parents: ReturnType<typeof trackedParents>["parents"]): 
   }
 }
 
+type WorkTreeObservation = {
+  index?: Map<string, TrackedEntry>;
+  entries: Map<string, TrackedEntry>;
+};
+
 function trackedContent(
   repository: RepositoryIdentity,
   objectFormat: "sha1" | "sha256",
@@ -286,18 +291,21 @@ function trackedContent(
   cache: ContentCache = new Map(),
   timeoutMs?: number,
   gitlinksFromIndex = false,
-  observations?: Map<string, TrackedEntry>,
+  observations?: WorkTreeObservation,
 ): Map<string, TrackedEntry> {
   const captureStartNs = BigInt(Date.now()) * 1_000_000n;
   const { workTree } = repository;
-  const index = trackedEntries(
-    readGit(workTree, ["ls-files", "--stage", "-z", "--full-name"], repository, timeoutMs),
-  );
+  const index =
+    observations?.index ??
+    trackedEntries(
+      readGit(workTree, ["ls-files", "--stage", "-z", "--full-name"], repository, timeoutMs),
+    );
+  if (observations) observations.index = index;
   const content = new Map<string, TrackedEntry>();
   const observedParents = new Map<string, { path: Buffer; stat: Stats | undefined }>();
   const paths = [...new Set([...(launch?.keys() ?? []), ...index.keys()])].sort();
   for (const path of paths) {
-    const observed = observations?.get(path);
+    const observed = observations?.entries.get(path);
     if (observed) {
       content.set(path, observed);
       continue;
@@ -305,7 +313,7 @@ function trackedContent(
     const gitlink = index.get(path) ?? launch?.get(path);
     if (gitlinksFromIndex && gitlink?.mode === "160000") {
       content.set(path, gitlink);
-      observations?.set(path, gitlink);
+      observations?.entries.set(path, gitlink);
       continue;
     }
     const name = Buffer.from(path, "latin1");
@@ -337,7 +345,7 @@ function trackedContent(
           sameStat(stat, cached.stat)
         ) {
           content.set(path, cached.entry);
-          observations?.set(path, cached.entry);
+          observations?.entries.set(path, cached.entry);
           continue;
         }
       }
@@ -377,7 +385,7 @@ function trackedContent(
     }
     const entry = { mode, object };
     content.set(path, entry);
-    observations?.set(path, entry);
+    observations?.entries.set(path, entry);
     if (
       (stat?.isFile() || stat?.isSymbolicLink()) &&
       stat.mtimeNs < captureStartNs &&
@@ -553,7 +561,7 @@ function captureRepository(
   launch: RepositoryState | undefined,
   options: RepositoryCaptureOptions,
   workRoot = false,
-  observations?: Map<string, TrackedEntry>,
+  observations?: WorkTreeObservation,
 ): RepositoryState {
   if (
     options.launchCommitLimit !== undefined &&
@@ -723,7 +731,7 @@ function captureWorkTree(
   try {
     const before = launch && workTreeStates.get(launch);
     if (launch?.kind === "known" && !before) return { kind: "unknown" };
-    const observations = new Map<string, TrackedEntry>();
+    const observations: WorkTreeObservation = { entries: new Map() };
     const state = captureRepository(path, before, { gitTimeoutMs: timeoutMs }, true, observations);
     if (state.kind === "not a git work tree")
       return { kind: "not a repo", emptyAtLaunch: readdirSync(path).length === 0 };

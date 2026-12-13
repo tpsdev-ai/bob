@@ -229,6 +229,34 @@ describe("completion gate under a declared work root", () => {
       sessionFactory: async () => session(calls),
     });
 
+  it("refuses completion when tracked is staged after the verification index listing", async () => {
+    const repo = join(workRoot, "alpha");
+    init(repo);
+    git(repo, "rm", "--cached", "tracked");
+    const bytes = readFileSync(join(repo, "tracked"));
+    const spawn = childProcess.spawnSync;
+    let listings = 0;
+    const probe = spyOn(childProcess, "spawnSync").mockImplementation((...args) => {
+      const result = spawn(...args);
+      if (args[0] === "git" && (args[1] as string[]).includes("ls-files")) {
+        listings++;
+        expect(result.status).toBe(0);
+        if (listings === 2) git(repo, "add", "tracked");
+      }
+      return result;
+    });
+    try {
+      const result = await run([]);
+      expect(result.exitCode).toBe(1);
+      expect(result.noEditNoBlocked).toBe(true);
+      expect(listings).toBe(2);
+      expect(readFileSync(join(repo, "tracked"))).toEqual(bytes);
+      expect(git(repo, "ls-files", "--", "tracked")).toBe("tracked");
+    } finally {
+      probe.mockRestore();
+    }
+  });
+
   it("credits new tracked content committed in an existing work tree", async () => {
     const repo = join(workRoot, "alpha");
     init(repo);
@@ -1486,6 +1514,43 @@ describe("work-root tracked content identities", () => {
     init(repo);
   });
   afterEach(() => rmSync(root, { recursive: true, force: true }));
+
+  it.each([
+    ["A", "A"],
+    ["B", "B"],
+    ["A", "B"],
+    ["B", "A"],
+  ] as const)("refuses unchanged content with index listings %s,%s", (first, second) => {
+    const listingB = execFileSync("git", ["ls-files", "--stage", "-z", "--full-name"], {
+      cwd: repo,
+      env: gitEnv,
+    });
+    git(repo, "rm", "--cached", "tracked");
+    const listingA = execFileSync("git", ["ls-files", "--stage", "-z", "--full-name"], {
+      cwd: repo,
+      env: gitEnv,
+    });
+    const snapshot = snapshotRoot(root);
+    expect(snapshot.trees.get("alpha")?.kind).toBe("known");
+    const spawn = childProcess.spawnSync;
+    const listings = { A: listingA, B: listingB };
+    let calls = 0;
+    const probe = spyOn(childProcess, "spawnSync").mockImplementation((...args) => {
+      const result = spawn(...args);
+      if (args[0] === "git" && (args[1] as string[]).includes("ls-files")) {
+        expect(result.status).toBe(0);
+        const stdout = listings[calls++ === 0 ? first : second];
+        return { ...result, stdout, output: [null, stdout, result.stderr] };
+      }
+      return result;
+    });
+    try {
+      expect(checkWorkRootEditEvidence(snapshot)).toEqual({ verified: false, notExamined: 0 });
+      expect(calls).toBe(1);
+    } finally {
+      probe.mockRestore();
+    }
+  });
 
   it.each(["uninitialized gitlink", "initialized gitlink", "checkout", "deinit", "init"])(
     "compares submodule gitlink IDs for %s",
