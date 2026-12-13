@@ -79,7 +79,11 @@ function truncateContent(content: string): string {
 // the content shortened as above.
 function renderListRow(m: FlairMemory): string {
   const text = truncateContent(oneLine(m.content ?? ""));
-  const parts = [oneLine(String(m.id)), m.createdAt ?? "?", oneLine(String(m.durability ?? "?"))];
+  const parts = [
+    oneLine(String(m.id)),
+    oneLine(String(m.createdAt ?? "?")),
+    oneLine(String(m.durability ?? "?")),
+  ];
   if (typeof m.subject === "string" && m.subject.length > 0)
     parts.push(`subject=${oneLine(m.subject)}`);
   parts.push(text);
