@@ -1,1 +1,1 @@
-- **Every shipped role that allows `flair_search` allows `flair_list`.** An agent on a shipped role can list its memories, and its `bob.yaml` can name `flair_list` without exceeding the role.
+- **Every shipped role that allows `flair_search` allows `flair_list`.** Each of these roles permits `flair_list` in `bob.yaml`'s `tools.allow`. Listing memories requires the Flair capability and `flair_list` in the session's effective tool list.

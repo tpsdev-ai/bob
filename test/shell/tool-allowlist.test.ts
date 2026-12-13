@@ -367,7 +367,7 @@ describe("shipped roles", () => {
   });
 
   // bob#563: flair_list is read-only like flair_search, so every role that
-  // grants one grants the other.
+  // grants flair_search also grants flair_list.
   it("every shipped role that allows flair_search allows flair_list", () => {
     const roles = readdirSync(join(import.meta.dirname, "..", "..", "roles"));
     expect(roles).toContain("jarvis");
