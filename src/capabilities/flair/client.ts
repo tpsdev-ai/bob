@@ -232,6 +232,7 @@ export interface FlairClient {
   write(content: string, opts?: FlairWriteOptions): Promise<{ id: string }>;
   get(id: string, opts?: FlairReadOptions): Promise<FlairMemory | null>;
   listOwn(opts: FlairOwnListOptions): Promise<FlairMemory[]>;
+  listOwnPage(opts: FlairOwnListOptions): Promise<FlairSourceList>;
   listBySource(source: string, opts: FlairOwnListOptions): Promise<FlairSourceList>;
   bootstrap(opts?: FlairBootstrapOptions): Promise<FlairBootstrap>;
 }
@@ -592,20 +593,57 @@ export class FlairHttpClient implements FlairClient {
   // `opts.since` sets a string lower bound on stored `createdAt`. Keeps only
   // rows whose `agentId` is this client's agent id; private rows stay.
   async listOwn(opts: FlairOwnListOptions): Promise<FlairMemory[]> {
-    const rows = await this.listMatching(this.agentId, opts);
-    return rows.filter((row) => row.agentId === this.agentId);
+    return (await this.listOwnPage(opts)).rows;
   }
 
-  // bob#534 — request the Memory rows of `source` with the same lower bound,
-  // sort and offset as listOwn, with one additional row requested.
-  // Paging counts server rows: the client asks for one row past the page and
+  // One page of this agent's own rows plus its continuation signal. The caller's
+  // offset counts this agent's own rows, so the request starts at the first
+  // server row and spans the page plus one row: a row owned by another agent
+  // cannot shift the page. `more` comes from the fetched server rows before any
+  // row is dropped; `dropped` counts other agents' rows inside the page's
+  // own-row span.
+  async listOwnPage(opts: FlairOwnListOptions): Promise<FlairSourceList> {
+    const limit = opts.limit;
+    if (!Number.isSafeInteger(limit) || limit < 1)
+      throw new Error("flair list limit must be a positive integer");
+    const offset = opts.offset === undefined ? 0 : opts.offset;
+    if (!Number.isSafeInteger(offset) || offset < 0)
+      throw new Error("flair list offset must be a non-negative integer");
+    const window = offset + limit + 1;
+    if (!Number.isSafeInteger(window))
+      throw new Error("flair list page window exceeds the integer range");
+    const fetched = await this.listMatching(this.agentId, {
+      since: opts.since,
+      offset: 0,
+      timeoutMs: opts.timeoutMs,
+      maxResponseBytes: opts.maxResponseBytes,
+      limit: window,
+    });
+    const more = fetched.length > offset + limit;
+    const rows: FlairMemory[] = [];
+    let ownedSeen = 0;
+    let dropped = 0;
+    for (const row of fetched) {
+      if (row.agentId !== this.agentId) {
+        if (ownedSeen >= offset && ownedSeen < offset + limit) dropped++;
+        continue;
+      }
+      if (ownedSeen >= offset && ownedSeen < offset + limit) rows.push(row);
+      ownedSeen++;
+    }
+    return { rows, dropped, more };
+  }
+
+  // bob#534 — request the Memory rows of `source` with the same lower bound and
+  // sort as listOwn. The caller's own id uses the own-row page above; another
+  // agent's id counts server rows: the client asks for one row past the page,
   // keeps only rows on the page whose agentId is `source`, and reports the
-  // page's drop count and whether the server returned a row past the page. A
-  // source other than this client's agent id drops private rows; the caller's
-  // own id keeps them.
+  // page's drop count and whether the server returned a row past the page.
+  // Private rows stay for the caller's own id and are dropped for another id.
   async listBySource(source: string, opts: FlairOwnListOptions): Promise<FlairSourceList> {
     if (typeof source !== "string" || !AGENT_ID.test(source))
       throw new Error(`flair_list: source is not a valid agent id (must match ${AGENT_ID})`);
+    if (source === this.agentId) return this.listOwnPage(opts);
     const limit = opts.limit;
     if (!Number.isSafeInteger(limit) || limit < 1)
       throw new Error("flair list limit must be a positive integer");
@@ -617,10 +655,6 @@ export class FlairHttpClient implements FlairClient {
       limit: limit + 1,
     });
     const page = fetched.slice(0, limit);
-    if (source === this.agentId) {
-      const rows = page.filter((row) => row.agentId === source);
-      return { rows, dropped: page.length - rows.length, more: fetched.length > limit };
-    }
     const rows = page.filter((row) => row.agentId === source && row.visibility !== "private");
     return { rows, dropped: page.length - rows.length, more: fetched.length > limit };
   }
@@ -700,8 +734,8 @@ export class FlairHttpClient implements FlairClient {
       r = await Promise.race([pending, timedOut]);
     } catch (err) {
       if (err instanceof FlairBootstrapError) throw err; // timeout
-      // signedFetch's message names the status; the status is parsed out and
-      // the message is not re-thrown.
+      // For an HTTP status error, signedFetch's message carries the status; the
+      // status is parsed out and the message is not re-thrown.
       const message = err instanceof Error ? err.message : "";
       if (message.startsWith(RESPONSE_TOO_LARGE_MARKER)) {
         throw new FlairBootstrapError("too_large");

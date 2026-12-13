@@ -21,6 +21,63 @@ const readerId = process.env.BOB_TEST_FLAIR_READER_ID;
 const readerKey = process.env.BOB_TEST_FLAIR_READER_KEY;
 const configured = !!(url && ownerId && ownerKey && readerId && readerKey);
 
+// Runs the live fixture's setup and cleanup, reporting both failures even when
+// cleanup fails after setup did.
+async function runLiveFixture(
+  setup: () => Promise<void>,
+  cleanup: () => Promise<void>,
+): Promise<void> {
+  let setupError: unknown;
+  try {
+    await setup();
+  } catch (error) {
+    setupError = error;
+  }
+  let cleanupError: unknown;
+  try {
+    await cleanup();
+  } catch (error) {
+    cleanupError = error;
+  }
+  if (setupError !== undefined && cleanupError !== undefined)
+    throw new AggregateError([setupError, cleanupError], "setup and cleanup both failed");
+  if (cleanupError !== undefined) throw cleanupError;
+  if (setupError !== undefined) throw setupError;
+}
+
+it("reports setup and cleanup failures together, including a cleanup aggregate", async () => {
+  const setupFailure = new Error("setup failed");
+  const cleanupFailure = new Error("cleanup failed");
+  const both = await runLiveFixture(
+    async () => {
+      throw setupFailure;
+    },
+    async () => {
+      throw cleanupFailure;
+    },
+  ).then(
+    () => null,
+    (error: unknown) => error,
+  );
+  expect(both).toBeInstanceOf(AggregateError);
+  expect((both as AggregateError).errors).toEqual([setupFailure, cleanupFailure]);
+
+  const nested = new AggregateError([cleanupFailure], "row cleanup failed");
+  const nestedBoth = await runLiveFixture(
+    async () => {
+      throw setupFailure;
+    },
+    async () => {
+      throw nested;
+    },
+  ).then(
+    () => null,
+    (error: unknown) => error,
+  );
+  expect(nestedBoth).toBeInstanceOf(AggregateError);
+  expect((nestedBoth as AggregateError).errors).toEqual([setupFailure, nested]);
+});
+
 it.skipIf(!configured)(
   "propagates real Flair's cross-owner PUT and private by-id refusals",
   async () => {
@@ -365,85 +422,80 @@ it.skipIf(!configured)(
     const listTool = tools.get("flair_list");
     if (!listTool) throw new Error("flair_list is not registered");
     const recordedIds: string[] = [];
-    let setupError: unknown;
-    try {
-      recordedIds.push(ids.sharedOld);
-      await writer(base - 2).write("shared old", {
-        id: ids.sharedOld,
-        visibility: "shared",
-        durability: "standard",
-        ...bounds,
-      });
-      recordedIds.push(ids.shared1);
-      await writer(base).write("shared one", {
-        id: ids.shared1,
-        visibility: "shared",
-        durability: "standard",
-        ...bounds,
-      });
-      recordedIds.push(ids.private1);
-      await writer(base + 1).write("private one", {
-        id: ids.private1,
-        visibility: "private",
-        durability: "ephemeral",
-        ...bounds,
-      });
-      recordedIds.push(ids.shared2);
-      await writer(base + 2).write("shared two", {
-        id: ids.shared2,
-        visibility: "shared",
-        durability: "standard",
-        ...bounds,
-      });
-      recordedIds.push(ids.shared3);
-      await writer(base + 2).write("shared three", {
-        id: ids.shared3,
-        visibility: "shared",
-        durability: "standard",
-        ...bounds,
-      });
-      const page1 = await listTool.execute("tc-1", {
-        source: ownerId,
-        since: new Date(base - 1).toISOString(),
-        limit: 2,
-      });
-      const page2 = await listTool.execute("tc-2", {
-        source: ownerId,
-        since: new Date(base - 1).toISOString(),
-        limit: 2,
-        offset: 2,
-      });
-      const text1 = page1.content.map((c) => c.text).join("");
-      const text2 = page2.content.map((c) => c.text).join("");
-      expect(pageIds(text1)).toEqual([ids.shared3, ids.shared2].sort().reverse());
-      expect(text1).toContain("more: true");
-      expect(pageIds(text2)).toEqual([ids.shared1]);
-      expect(text2).toContain("more: false");
-      expect(text1).not.toContain("dropped:");
-      expect(text2).not.toContain("dropped:");
-      expect(text1).not.toContain(ids.private1);
-      expect(text2).not.toContain(ids.private1);
-      expect(text1).not.toContain(ids.sharedOld);
-      expect(text2).not.toContain(ids.sharedOld);
-    } catch (error) {
-      setupError = error;
-    }
-    const owner = new FlairHttpClient({ url, agentId: ownerId, keyFile: ownerKey });
-    const failures: unknown[] = [];
-    for (const id of recordedIds) {
-      try {
-        if (!(await owner.deleteMemory(id, bounds))) failures.push(`${id}: not deleted`);
-      } catch (error) {
-        failures.push(error);
-      }
-    }
-    if (failures.length > 0) {
-      const cleanupError = new AggregateError(failures, "row cleanup failed");
-      if (setupError !== undefined)
-        throw new AggregateError([setupError, cleanupError], "setup and cleanup both failed");
-      throw cleanupError;
-    }
-    if (setupError !== undefined) throw setupError;
+    await runLiveFixture(
+      async () => {
+        recordedIds.push(ids.sharedOld);
+        await writer(base - 2).write("shared old", {
+          id: ids.sharedOld,
+          visibility: "shared",
+          durability: "standard",
+          ...bounds,
+        });
+        recordedIds.push(ids.shared1);
+        await writer(base).write("shared one", {
+          id: ids.shared1,
+          visibility: "shared",
+          durability: "standard",
+          ...bounds,
+        });
+        recordedIds.push(ids.private1);
+        await writer(base + 1).write("private one", {
+          id: ids.private1,
+          visibility: "private",
+          durability: "ephemeral",
+          ...bounds,
+        });
+        recordedIds.push(ids.shared2);
+        await writer(base + 2).write("shared two", {
+          id: ids.shared2,
+          visibility: "shared",
+          durability: "standard",
+          ...bounds,
+        });
+        recordedIds.push(ids.shared3);
+        await writer(base + 2).write("shared three", {
+          id: ids.shared3,
+          visibility: "shared",
+          durability: "standard",
+          ...bounds,
+        });
+        const page1 = await listTool.execute("tc-1", {
+          source: ownerId,
+          since: new Date(base - 1).toISOString(),
+          limit: 2,
+        });
+        const page2 = await listTool.execute("tc-2", {
+          source: ownerId,
+          since: new Date(base - 1).toISOString(),
+          limit: 2,
+          offset: 2,
+        });
+        const text1 = page1.content.map((c) => c.text).join("");
+        const text2 = page2.content.map((c) => c.text).join("");
+        expect(pageIds(text1)).toEqual([ids.shared3, ids.shared2].sort().reverse());
+        expect(text1).toContain("more: true");
+        expect(pageIds(text2)).toEqual([ids.shared1]);
+        expect(text2).toContain("more: false");
+        expect(text1).not.toContain("dropped:");
+        expect(text2).not.toContain("dropped:");
+        expect(text1).not.toContain(ids.private1);
+        expect(text2).not.toContain(ids.private1);
+        expect(text1).not.toContain(ids.sharedOld);
+        expect(text2).not.toContain(ids.sharedOld);
+      },
+      async () => {
+        const owner = new FlairHttpClient({ url, agentId: ownerId, keyFile: ownerKey });
+        const failures: unknown[] = [];
+        for (const id of recordedIds) {
+          try {
+            if (!(await owner.deleteMemory(id, bounds))) failures.push(`${id}: not deleted`);
+          } catch (error) {
+            failures.push(error);
+          }
+        }
+        if (failures.length > 0) throw new AggregateError(failures, "row cleanup failed");
+      },
+    );
   },
   30_000,
 );

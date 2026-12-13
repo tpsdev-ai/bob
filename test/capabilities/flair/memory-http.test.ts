@@ -48,7 +48,7 @@ for (const method of ["GET", "PUT"] as const) {
   }
 }
 
-it("a failed request names the method, path and status but not the response body", async () => {
+it("a 503 response raises an error naming the method, path and status but not the response body", async () => {
   const marker = "distinctive-response-body";
   const server = createServer((_req, res) => {
     res.writeHead(503, { "content-type": "text/plain" });
@@ -75,7 +75,7 @@ it("a failed request names the method, path and status but not the response body
     }
     expect(caught).toBeInstanceOf(Error);
     const message = (caught as Error).message;
-    expect(message).toContain("flair GET /Memory/row -> 503");
+    expect(message).toBe("flair GET /Memory/row -> 503");
     expect(message).not.toContain(marker);
   } finally {
     server.closeAllConnections();
@@ -129,11 +129,11 @@ it("listOwn sends GET with the encoded since, descending createdAt string sort a
       ).toEqual([
         {
           method: "GET",
-          url: `${base}/Memory/?agentId=agent-a&createdAt=ge=2026-12-10T00%3A00%3A00.000Z&sort(-createdAt,-id)&limit(2,5)`,
+          url: `${base}/Memory/?agentId=agent-a&createdAt=ge=2026-12-10T00%3A00%3A00.000Z&sort(-createdAt,-id)&limit(6)`,
         },
         {
           method: "GET",
-          url: `${base}/Memory/?agentId=agent-a&sort(-createdAt,-id)&limit(3)`,
+          url: `${base}/Memory/?agentId=agent-a&sort(-createdAt,-id)&limit(4)`,
         },
       ]);
     },
@@ -147,7 +147,7 @@ it("listOwn sends the same since bound for the supplied timestamp forms", async 
       await client.listOwn({ since: "2026-12-10T00:00:00Z", limit: 1 });
       await client.listOwn({ since: "2026-12-10T00:00:00.000Z", limit: 1 });
       await client.listOwn({ since: "2026-12-09T16:00:00-08:00", limit: 1 });
-      const encoded = `${base}/Memory/?agentId=agent-a&createdAt=ge=2026-12-10T00%3A00%3A00.000Z&sort(-createdAt,-id)&limit(1)`;
+      const encoded = `${base}/Memory/?agentId=agent-a&createdAt=ge=2026-12-10T00%3A00%3A00.000Z&sort(-createdAt,-id)&limit(2)`;
       expect(requests.map((request) => `${base}${request.url}`)).toEqual([
         encoded,
         encoded,
@@ -372,7 +372,7 @@ for (const [name, list] of listings) {
   });
 
   it(`${name} refuses an array longer than requested or a non-row element`, async () => {
-    for (const rows of [[{}, {}, {}], [null], [1], [[]]]) {
+    for (const rows of [[{}, {}, {}, {}], [null], [1], [[]]]) {
       await withListServer(
         () => JSON.stringify(rows),
         async (client) => {

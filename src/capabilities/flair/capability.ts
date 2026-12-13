@@ -346,13 +346,10 @@ export function wireFlairCapability(opts: WireOptions): void {
         if (listing.dropped > 0) lines.push(`dropped: ${listing.dropped}`);
         return ok(lines.join("\n"));
       }
-      // `more: true` means this response returned an extra row past the page.
-      // Rows the server leaves out can make a page shorter than `limit`.
-      const rows = await client.listOwn({ ...pageOptions, limit: limit + 1 });
-      const more = rows.length > limit;
-      const page = more ? rows.slice(0, limit) : rows;
-      const lines = page.map(renderListRow);
-      lines.push(`more: ${more}`);
+      // `more` is the fetched server page's continuation signal.
+      const listing = await client.listOwnPage(pageOptions);
+      const lines = listing.rows.map(renderListRow);
+      lines.push(`more: ${listing.more}`);
       return ok(lines.join("\n"));
     },
   });

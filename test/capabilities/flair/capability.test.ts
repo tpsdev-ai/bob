@@ -91,6 +91,15 @@ class FakeClient implements FlairClient {
     const start = opts.offset ?? 0;
     return this.listRows.slice(start, start + opts.limit);
   }
+  async listOwnPage(opts: { since?: string; limit: number; offset?: number }) {
+    this.listCalls.push(opts);
+    const start = opts.offset ?? 0;
+    return {
+      rows: this.listRows.slice(start, start + opts.limit),
+      dropped: 0,
+      more: this.listRows.length > start + opts.limit,
+    };
+  }
   async listBySource(source: string, opts: { since?: string; limit: number; offset?: number }) {
     this.sourceCalls.push({ source, ...opts });
     const start = opts.offset ?? 0;
@@ -600,17 +609,17 @@ describe("wireFlairCapability", () => {
     expect(ids).toEqual(["pulse-5a", "pulse-4z", "pulse-3", "more:"]);
   });
 
-  it("flair_list uses the defaults and asks for one row past the page", async () => {
+  it("flair_list uses the defaults and forwards the page window", async () => {
     const { pi, client } = wired();
     await pi.call("flair_list", {});
     await pi.call("flair_list", { limit: 1 });
     await pi.call("flair_list", { limit: 50 });
     await pi.call("flair_list", { limit: 3, offset: 7 });
     expect(client.listCalls).toEqual([
-      { limit: 21, offset: 0 },
-      { limit: 2, offset: 0 },
-      { limit: 51, offset: 0 },
-      { limit: 4, offset: 7 },
+      { limit: 20, offset: 0 },
+      { limit: 1, offset: 0 },
+      { limit: 50, offset: 0 },
+      { limit: 3, offset: 7 },
     ]);
   });
 
@@ -678,7 +687,7 @@ describe("wireFlairCapability", () => {
     );
     expect(requests.map((request) => request.url)).toEqual([
       "http://flair.test/Memory/?agentId=agent-a&sort(-createdAt,-id)&limit(2)",
-      "http://flair.test/Memory/?agentId=agent-a&sort(-createdAt,-id)&limit(1,3)",
+      "http://flair.test/Memory/?agentId=agent-a&sort(-createdAt,-id)&limit(3)",
     ]);
   });
 
@@ -696,6 +705,34 @@ describe("wireFlairCapability", () => {
     expect(await pi.call("flair_list", { source: "agent-a", limit: 5 })).toBe(
       "own-1 2026-12-02T00:00:00.000Z standard mine\nmore: false\ndropped: 1",
     );
+  });
+
+  // bob#564 — own listing pagination counts the raw server page before dropping
+  // another agent's row: page 1 returns own-1 with more, and the next page does
+  // not return own-1 again, without and with the caller's own id as source.
+  it("flair_list own listings keep the server-page boundary around a foreign row", async () => {
+    const { pi } = wiredSourceServer([
+      sourceRow("foreign", "agent-b", "shared", "2026-12-03T00:00:00.000Z", "not mine"),
+      sourceRow("own-1", "agent-a", "shared", "2026-12-02T00:00:00.000Z", "mine"),
+      sourceRow("own-2", "agent-a", "shared", "2026-12-01T00:00:00.000Z", "mine too"),
+    ]);
+    expect(await pi.call("flair_list", { limit: 1 })).toBe(
+      "own-1 2026-12-02T00:00:00.000Z standard mine\nmore: true",
+    );
+    const second = await pi.call("flair_list", { limit: 1, offset: 1 });
+    expect(second.split("\n")[0]).toBe("own-2 2026-12-01T00:00:00.000Z standard mine too");
+    expect(second).not.toContain("own-1 ");
+
+    expect(await pi.call("flair_list", { source: "agent-a", limit: 1 })).toBe(
+      "own-1 2026-12-02T00:00:00.000Z standard mine\nmore: true\ndropped: 1",
+    );
+    const sourceSecond = await pi.call("flair_list", {
+      source: "agent-a",
+      limit: 1,
+      offset: 1,
+    });
+    expect(sourceSecond.split("\n")[0]).toBe("own-2 2026-12-01T00:00:00.000Z standard mine too");
+    expect(sourceSecond).not.toContain("own-1 ");
   });
 
   it("flair_list refuses an invalid source and names the rule", async () => {
@@ -1050,7 +1087,7 @@ describe("wireFlairCapability", () => {
     [
       "an offset",
       { agentId: "agent-b", limit: 2, offset: 1 },
-      "limit(1,4)",
+      "limit(4)",
       [allLines[1], allLines[2], "more: false"],
     ],
     [
@@ -1142,12 +1179,12 @@ describe("wireFlairCapability", () => {
     );
   });
 
-  // bob#534 — with limit 1, the last accepted offset leaves the limit+1 probe
-  // inside the safe-integer range; one more is refused.
+  // bob#534 — with limit 1, the last accepted offset leaves the page plus one
+  // row inside the safe-integer range; one more is refused.
   it("flair_list accepts the last safe offset and refuses the next", async () => {
     const { pi, client } = wired();
     await pi.call("flair_list", { limit: 1, offset: Number.MAX_SAFE_INTEGER - 2 });
-    expect(client.listCalls).toEqual([{ limit: 2, offset: Number.MAX_SAFE_INTEGER - 2 }]);
+    expect(client.listCalls).toEqual([{ limit: 1, offset: Number.MAX_SAFE_INTEGER - 2 }]);
     await expect(
       pi.call("flair_list", { limit: 1, offset: Number.MAX_SAFE_INTEGER - 1 }),
     ).rejects.toThrow("offset plus limit is too large");
