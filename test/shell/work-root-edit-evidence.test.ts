@@ -1770,6 +1770,8 @@ describe("work-root tracked content identities", () => {
         git(source, "commit", "--quiet", "-m", `fixture ${index}`);
         trees.push(git(source, "rev-parse", "HEAD^{tree}"));
       }
+      writeFileSync(join(source, "tracked"), "history 4\n");
+      commit(source);
       rmSync(repo, { recursive: true, force: true });
       git(root, "clone", "--quiet", "--no-local", source, repo);
       return trees;
@@ -1786,9 +1788,35 @@ describe("work-root tracked content identities", () => {
     expect(launch?.kind).toBe("known");
     if (launch?.kind !== "known") throw new Error("bounded snapshot is unavailable");
     expect(launch.historyBounded).toBe(true);
-    expect(launch.launchTrees).toEqual(new Set(trees.slice(-5)));
-    expect(launch.launchTrees.size).toBe(5);
+    expect(launch.launchTrees).toEqual(new Set(trees.slice(-4)));
+    expect(launch.launchTrees.size).toBe(4);
     writeFileSync(join(repo, "tracked"), "edited\n");
+    expect(checkWorkRootEditEvidence(snapshot)).toEqual({ verified: true, notExamined: 0 });
+  });
+
+  it("refuses restoring a retained tree after a repeated tree at the commit cutoff", () => {
+    const trees = seedClonedEightCommits();
+    const snapshot = captureWorkRootSnapshot(root, { launchCommitLimit: 4 });
+    if (!snapshot) throw new Error("fixture root could not be captured");
+    const launch = snapshot.trees.get("alpha");
+    expect(launch?.kind).toBe("known");
+    if (launch?.kind !== "known") throw new Error("bounded snapshot is unavailable");
+    expect(launch.historyBounded).toBe(true);
+    expect(launch.launchTrees).toEqual(new Set(trees.slice(-4)));
+    writeFileSync(join(repo, "tracked"), "history 5\n");
+    expect(checkWorkRootEditEvidence(snapshot)).toEqual({ verified: false, notExamined: 0 });
+  });
+
+  it("credits restoring an excluded tree after a repeated tree at the commit cutoff", () => {
+    const trees = seedClonedEightCommits();
+    const snapshot = captureWorkRootSnapshot(root, { launchCommitLimit: 5 });
+    if (!snapshot) throw new Error("fixture root could not be captured");
+    const launch = snapshot.trees.get("alpha");
+    expect(launch?.kind).toBe("known");
+    if (launch?.kind !== "known") throw new Error("bounded snapshot is unavailable");
+    expect(launch.historyBounded).toBe(true);
+    expect(launch.launchTrees).toEqual(new Set(trees.slice(-4)));
+    writeFileSync(join(repo, "tracked"), "history 3\n");
     expect(checkWorkRootEditEvidence(snapshot)).toEqual({ verified: true, notExamined: 0 });
   });
 
@@ -1803,7 +1831,7 @@ describe("work-root tracked content identities", () => {
 
   it("refuses restoring the last retained tree in the bounded launch window", () => {
     const trees = seedClonedEightCommits();
-    const snapshot = captureWorkRootSnapshot(root, { launchCommitLimit: 5 });
+    const snapshot = captureWorkRootSnapshot(root, { launchCommitLimit: 6 });
     if (!snapshot) throw new Error("fixture root could not be captured");
     const launch = snapshot.trees.get("alpha");
     if (launch?.kind !== "known") throw new Error("bounded snapshot is unavailable");
@@ -1815,7 +1843,7 @@ describe("work-root tracked content identities", () => {
 
   it("credits restoring the first excluded tree beyond the bounded launch window", () => {
     const trees = seedClonedEightCommits();
-    const snapshot = captureWorkRootSnapshot(root, { launchCommitLimit: 5 });
+    const snapshot = captureWorkRootSnapshot(root, { launchCommitLimit: 6 });
     if (!snapshot) throw new Error("fixture root could not be captured");
     const launch = snapshot.trees.get("alpha");
     if (launch?.kind !== "known") throw new Error("bounded snapshot is unavailable");
