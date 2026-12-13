@@ -180,9 +180,26 @@ function messageMentions(m: Message, botUserId: string | undefined): DiscordMent
     if (typeof name === "string") channels[id] = name;
   }
   for (const [id, channel] of m.mentions.crosspostedChannels) {
-    if (!(id in channels)) channels[id] = channel.name;
+    if (id in channels) continue;
+    const name = (channel as { name?: unknown }).name;
+    if (typeof name === "string") channels[id] = name;
   }
   return { botUserId: botUserId ?? null, users, roles, channels };
+}
+
+// A fetch names at most this many uncached channels through the REST manager;
+// the remaining `<#id>` tokens keep the placeholder. Results are shared by
+// every message of one fetch call.
+const MAX_CHANNEL_LOOKUPS = 10;
+
+// The channel ids in a message's `<#id>` tokens, in occurrence order.
+function mentionedChannelIds(content: string): string[] {
+  const ids: string[] = [];
+  for (const match of content.matchAll(/<#(\d+)>/g)) {
+    const id = match[1];
+    if (id !== undefined) ids.push(id);
+  }
+  return ids;
 }
 
 // The REST payload resolves mentioned users to an id plus a username/global
@@ -295,11 +312,59 @@ export class DiscordJsClient implements DiscordClient {
     await this.client.rest.post(Routes.channelTyping(channelId));
   }
 
+  // Name the `<#id>` channels a fetched message mentions but its payload does
+  // not: first from the gateway channel cache, then through the REST manager,
+  // sharing each lookup across the messages of this call. A lookup that fails
+  // leaves its id unnamed (the placeholder renders) and never fails the fetch.
+  private async nameMentionedChannels(
+    raw: RawApiMessage[],
+    mentions: DiscordMentions[],
+  ): Promise<void> {
+    const tokens = raw.map((m) => mentionedChannelIds(m.content));
+    const unnamed = new Set<string>();
+    for (let i = 0; i < tokens.length; i++) {
+      for (const id of tokens[i] ?? []) {
+        if (!(id in (mentions[i]?.channels ?? {}))) unnamed.add(id);
+      }
+    }
+    if (unnamed.size === 0) return;
+
+    const resolved: Record<string, string> = {};
+    const lookups: string[] = [];
+    for (const id of unnamed) {
+      const cached = (this.client.channels?.cache?.get(id) as { name?: unknown } | undefined)?.name;
+      if (typeof cached === "string") resolved[id] = cached;
+      else if (lookups.length < MAX_CHANNEL_LOOKUPS) lookups.push(id);
+    }
+
+    for (const id of lookups) {
+      try {
+        const channel = (await this.client.rest.get(Routes.channel(id))) as {
+          name?: unknown;
+        };
+        if (typeof channel.name === "string") resolved[id] = channel.name;
+      } catch {
+        // A failed lookup leaves the id unnamed; the fetch still returns.
+      }
+    }
+
+    for (let i = 0; i < tokens.length; i++) {
+      const channels = mentions[i]?.channels;
+      if (channels === undefined) continue;
+      for (const id of tokens[i] ?? []) {
+        const name = resolved[id];
+        if (name !== undefined && !(id in channels)) channels[id] = name;
+      }
+    }
+  }
+
   async fetchRecent(channelId: string, limit: number): Promise<DiscordMessage[]> {
     const raw = (await this.client.rest.get(Routes.channelMessages(channelId), {
       query: new URLSearchParams({ limit: String(limit) }),
     })) as RawApiMessage[];
-    return raw.map((m) => ({
+    const mentions = raw.map((m) => restMentions(m, this.resolvedBotUserId));
+    await this.nameMentionedChannels(raw, mentions);
+    return raw.map((m, i) => ({
       id: m.id,
       channelId: m.channel_id,
       authorId: m.author.id,
@@ -308,7 +373,7 @@ export class DiscordJsClient implements DiscordClient {
       mentionsBot: this.resolvedBotUserId
         ? (m.mentions ?? []).some((u) => u.id === this.resolvedBotUserId)
         : false,
-      mentions: restMentions(m, this.resolvedBotUserId),
+      mentions: mentions[i] as DiscordMentions,
       ...(m.guild_id !== undefined ? { guildId: m.guild_id } : {}),
     }));
   }
@@ -318,6 +383,8 @@ export class DiscordJsClient implements DiscordClient {
       const m = (await this.client.rest.get(
         Routes.channelMessage(channelId, messageId),
       )) as RawApiMessage;
+      const mentions = restMentions(m, this.resolvedBotUserId);
+      await this.nameMentionedChannels([m], [mentions]);
       return {
         id: m.id,
         channelId: m.channel_id,
@@ -327,7 +394,7 @@ export class DiscordJsClient implements DiscordClient {
         mentionsBot: this.resolvedBotUserId
           ? (m.mentions ?? []).some((u) => u.id === this.resolvedBotUserId)
           : false,
-        mentions: restMentions(m, this.resolvedBotUserId),
+        mentions,
         ...(m.guild_id !== undefined ? { guildId: m.guild_id } : {}),
       };
     } catch (err) {
