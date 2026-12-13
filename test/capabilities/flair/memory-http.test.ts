@@ -172,7 +172,7 @@ it("listOwn rejects an empty or unparseable since without a request", async () =
   );
 });
 
-it("listOwn refuses a page carrying another agent's row, naming the count", async () => {
+it("listOwn refuses a page carrying rows with a missing or nonmatching agentId, naming the count", async () => {
   const rows = [
     {
       id: "foreign-1",
@@ -197,7 +197,22 @@ it("listOwn refuses a page carrying another agent's row, naming the count", asyn
     () => JSON.stringify(rows),
     async (client) => {
       await expect(client.listOwn({ limit: 5 })).rejects.toThrow(
-        "flair returned 2 row(s) owned by another agent for an own listing",
+        "flair returned 2 row(s) with a missing or nonmatching agentId for an own listing",
+      );
+    },
+  );
+});
+
+it("listOwn refuses a one-row page whose lookahead row has a nonmatching agentId", async () => {
+  const rows = [
+    { id: "own-1", agentId: "agent-a", content: "mine", createdAt: "2026-12-02T00:00:00.000Z" },
+    { id: "foreign-1", agentId: "agent-b", content: "theirs", createdAt: "2026-12-01T00:00:00.000Z" },
+  ];
+  await withListServer(
+    () => JSON.stringify(rows),
+    async (client) => {
+      await expect(client.listOwn({ limit: 1 })).rejects.toThrow(
+        new Error("flair returned 1 row(s) with a missing or nonmatching agentId for an own listing"),
       );
     },
   );

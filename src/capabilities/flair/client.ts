@@ -226,7 +226,7 @@ export interface FlairListPage {
 }
 
 // A source listing's page may also count the rows it left out: private rows,
-// or rows whose agentId is not `source`. An own listing has no such count.
+// or rows whose agentId is not `source`.
 export interface FlairSourceList extends FlairListPage {
   dropped?: number;
 }
@@ -601,8 +601,8 @@ export class FlairHttpClient implements FlairClient {
 
   // One page of this agent's own rows plus its continuation signal. The server
   // answers the caller-scoped query, so every served row must be the caller's
-  // own; a row owned by another agent (a missing agentId included) means the
-  // server answered wrongly, and the page is refused.
+  // own; a row with a missing or nonmatching agentId means the server answered
+  // wrongly, and the page is refused.
   async listOwnPage(opts: FlairOwnListOptions): Promise<FlairListPage> {
     const limit = opts.limit;
     if (!Number.isSafeInteger(limit) || limit < 1)
@@ -619,7 +619,7 @@ export class FlairHttpClient implements FlairClient {
     });
     const foreign = fetched.filter((row) => row.agentId !== this.agentId).length;
     if (foreign > 0)
-      throw new Error(`flair returned ${foreign} row(s) owned by another agent for an own listing`);
+      throw new Error(`flair returned ${foreign} row(s) with a missing or nonmatching agentId for an own listing`);
     return { rows: fetched.slice(0, limit), more: fetched.length > limit };
   }
 

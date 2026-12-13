@@ -691,7 +691,7 @@ describe("wireFlairCapability", () => {
   });
 
   // bob#564 — an own listing is the server's caller-scoped query: any served row
-  // owned by another agent (a missing agentId included) refuses the page, without
+  // with a missing or nonmatching agentId refuses the page, without
   // and with the caller's own id as source.
   it("flair_list refuses an own-listing page carrying another agent's row", async () => {
     const rows = [
@@ -710,7 +710,7 @@ describe("wireFlairCapability", () => {
       const outcome = await callThroughPi(pi, "flair_list", args);
       expect(outcome.isError).toBe(true);
       const text = toolText(outcome);
-      expect(text).toContain("flair returned 2 row(s) owned by another agent for an own listing");
+      expect(text).toContain("flair returned 2 row(s) with a missing or nonmatching agentId for an own listing");
       expect(text).not.toContain("own-1 ");
       expect(text).not.toContain("not mine");
       expect(text).not.toContain("no owner");
