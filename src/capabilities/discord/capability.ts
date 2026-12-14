@@ -10,9 +10,9 @@
 //      retry-after).
 //   2. An after_provider_response hook that surfaces 429s (per spec §3/§7).
 //   3. An inbound gateway listener: on a message that passes the channel
-//      allow-list + (optionally) mention filter, strip the bot @-mention, mint
-//      an IMMUTABLE turn identity for that message and call bob's
-//      admitTurn(origin, cleaned). Route its returned final text back to THAT
+//      allow-list + (optionally) mention filter, render mentions as clean.ts
+//      describes, mint an IMMUTABLE turn identity for that message and call
+//      bob's admitTurn(origin, cleaned). Route its returned final text back to THAT
 //      turn's own channel and message. A message that arrives while a turn is
 //      running is queued as its own turn (bob's FIFO admission), never merged
 //      into the running turn's destination.

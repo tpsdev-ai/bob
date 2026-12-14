@@ -1,6 +1,8 @@
 // Render a message's mentions outside code before handing the content to the
-// agent: strip the bot's own @-mention (the agent doesn't need to see its own
-// ID) and turn every other user, role and channel mention into readable text.
+// agent: the bot's own @-mention renders with its resolved name only when its
+// name is resolved and an out-of-code segment also names another user or role,
+// and is removed otherwise; every other user, role and channel mention becomes
+// readable text.
 //
 // Discord shows mention-shaped text inside code literally, so mentions are
 // rendered only outside code. A fenced block opens with a run of three or more
@@ -20,17 +22,30 @@
 import type { DiscordMentions } from "../../shell/discord-types.js";
 
 const MENTION = /(<@([!&]?)(\d+)>|<#(\d+)>)(\s*)/g;
+// Mention tokens without the trailing whitespace, for the own-mention gate.
+const MENTION_TOKEN = /<@([!&]?)(\d+)>|<#(\d+)>/g;
 
-function renderMentions(text: string, mentions: DiscordMentions): string {
+// Whether an out-of-code segment names a user or role other than the bot.
+function hasOtherMention(text: string, botUserId: string | null): boolean {
+  for (const match of text.matchAll(MENTION_TOKEN)) {
+    const sigil = match[1];
+    const id = match[2];
+    if (id === undefined) continue; // a channel mention is neither user nor role
+    if (sigil === "&" || id !== botUserId) return true;
+  }
+  return false;
+}
+
+function renderMentions(text: string, mentions: DiscordMentions, renderOwn: boolean): string {
   return text.replace(MENTION, (_whole, _mention, sigil, id, channelId, trailing) => {
     if (channelId !== undefined) {
       return `#${mentions.channels[channelId] ?? "unknown-channel"}${trailing}`;
     }
     const isRole = sigil === "&";
-    if (!isRole && mentions.botUserId !== null && id === mentions.botUserId) {
-      return "";
-    }
     const name = isRole ? mentions.roles[id] : mentions.users[id];
+    if (!isRole && id === mentions.botUserId) {
+      return renderOwn && name !== undefined ? `@${name}${trailing}` : "";
+    }
     return `@${name ?? (isRole ? "unknown-role" : "unknown-user")}${trailing}`;
   });
 }
@@ -113,13 +128,20 @@ export function cleanContent(
   options: { trim?: boolean } = {},
 ): string {
   const ranges = codeRanges(content);
-  let out = "";
+  const segments: Array<{ text: string; code: boolean }> = [];
   let at = 0;
   for (const [start, end] of ranges) {
-    out += renderMentions(content.slice(at, start), mentions);
-    out += content.slice(start, end);
+    segments.push({ text: content.slice(at, start), code: false });
+    segments.push({ text: content.slice(start, end), code: true });
     at = end;
   }
-  out += renderMentions(content.slice(at), mentions);
+  segments.push({ text: content.slice(at), code: false });
+  const renderOwn = segments.some(
+    (segment) => !segment.code && hasOtherMention(segment.text, mentions.botUserId),
+  );
+  let out = "";
+  for (const segment of segments) {
+    out += segment.code ? segment.text : renderMentions(segment.text, mentions, renderOwn);
+  }
   return (options.trim ?? true) ? out.trim() : out;
 }

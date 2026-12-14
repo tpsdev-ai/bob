@@ -1,6 +1,10 @@
 import { describe, expect, it } from "bun:test";
 import { ChannelType } from "discord.js";
 import {
+  type PiLike,
+  wireDiscordCapability,
+} from "../../../src/capabilities/discord/capability.js";
+import {
   DiscordJsClient,
   shouldProcessMessage,
 } from "../../../src/capabilities/discord/discord-js-client.js";
@@ -181,6 +185,7 @@ interface ClientInternals {
   guilds: { _add: (data: unknown) => unknown };
   channels: { _add: (data: unknown, guild?: unknown) => unknown };
   actions: { MessageCreate: { handle: (data: unknown) => unknown } };
+  rest: { post: (route: string, options?: unknown) => Promise<unknown> };
 }
 
 function internals(client: DiscordJsClient): ClientInternals {
@@ -460,5 +465,73 @@ describe("shouldProcessMessage", () => {
 
   it("processes everything until our own id resolves (post-READY in practice)", () => {
     expect(shouldProcessMessage(own, undefined)).toBe(true);
+  });
+});
+
+// The real client and the real capability wiring at the seam that matters:
+// Discord's MessageCreate payload builds mentions, wireDiscordCapability
+// renders them, and the admitted text is what the agent receives.
+describe("real DiscordJsClient → wireDiscordCapability admission", () => {
+  const BOT = "999";
+
+  function wireRealClient(): { client: DiscordJsClient; admitted: string[] } {
+    const client = new DiscordJsClient({ token: "fake", botUserId: BOT });
+    // No gateway login and no REST: outbound calls resolve locally.
+    internals(client).rest.post = async () => undefined;
+    const admitted: string[] = [];
+    const pi: PiLike = { registerTool: () => {}, on: () => {} };
+    wireDiscordCapability({
+      pi,
+      client,
+      config: { tokenFile: "/secrets/bot.token", channelIds: [CHANNEL] },
+      admitTurn: (_origin, content) => {
+        admitted.push(content);
+        return Promise.resolve([]);
+      },
+      log: () => {},
+    });
+    seedGuild(client);
+    return { client, admitted };
+  }
+
+  function message(id: string, content: string, mentions: Array<{ id: string; username: string }>) {
+    return {
+      id,
+      channel_id: CHANNEL,
+      guild_id: GUILD,
+      author: { id: AUTHOR, username: "alice" },
+      content,
+      mentions,
+    };
+  }
+
+  it("(i) renders the bot's own mention with its name beside another user", async () => {
+    const { client, admitted } = wireRealClient();
+    dispatch(
+      client,
+      message("100000000000000070", "<@111> <@999> what's the plan", [
+        { id: "111", username: "AgentA" },
+        { id: BOT, username: "Rocky" },
+      ]),
+    );
+    await Promise.resolve();
+    expect(admitted).toEqual(["@AgentA @Rocky what's the plan"]);
+  });
+
+  it("(ii) removes the bot's own mention when it is the only one", async () => {
+    const { client, admitted } = wireRealClient();
+    dispatch(
+      client,
+      message("100000000000000071", "<@999> what's the brief?", [{ id: BOT, username: "Rocky" }]),
+    );
+    await Promise.resolve();
+    expect(admitted).toEqual(["what's the brief?"]);
+  });
+
+  it("(iii) makes no admission for a message that is only the bot's mention", async () => {
+    const { client, admitted } = wireRealClient();
+    dispatch(client, message("100000000000000072", "<@999>", [{ id: BOT, username: "Rocky" }]));
+    await Promise.resolve();
+    expect(admitted).toEqual([]);
   });
 });
