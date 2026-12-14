@@ -1,0 +1,1 @@
+- **An agent mentioned alongside others now sees its own name in the message.**

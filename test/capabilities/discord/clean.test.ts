@@ -119,3 +119,24 @@ describe("cleanContent", () => {
     expect(cleanContent(content, m).length).toBeGreaterThan(0);
   });
 });
+
+describe("cleanContent renders the bot's own mention", () => {
+  it("renders the bot's own mention alongside another user with its name", () => {
+    const m: DiscordMentions = {
+      ...noMentions,
+      botUserId: "99",
+      users: { "1": "AgentA", "99": "Rocky" },
+    };
+    expect(cleanContent("<@1> <@99> what's the plan", m)).toBe("@AgentA @Rocky what's the plan");
+  });
+
+  it("renders the bot's own mention alone at the start with its name", () => {
+    const m: DiscordMentions = { ...noMentions, botUserId: "99", users: { "99": "Rocky" } };
+    expect(cleanContent("<@99> hello", m)).toBe("@Rocky hello");
+  });
+
+  it("removes the bot's own mention when users has no entry for it", () => {
+    const m: DiscordMentions = { ...noMentions, botUserId: "99" };
+    expect(cleanContent("<@99> hello", m)).toBe("hello");
+  });
+});

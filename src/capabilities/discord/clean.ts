@@ -1,6 +1,7 @@
 // Render a message's mentions outside code before handing the content to the
-// agent: strip the bot's own @-mention (the agent doesn't need to see its own
-// ID) and turn every other user, role and channel mention into readable text.
+// agent: the bot's own @-mention renders like any other user mention (removed
+// only when no name is resolved), and every user, role and channel mention
+// becomes readable text.
 //
 // Discord shows mention-shaped text inside code literally, so mentions are
 // rendered only outside code. A fenced block opens with a run of three or more
@@ -27,10 +28,10 @@ function renderMentions(text: string, mentions: DiscordMentions): string {
       return `#${mentions.channels[channelId] ?? "unknown-channel"}${trailing}`;
     }
     const isRole = sigil === "&";
-    if (!isRole && mentions.botUserId !== null && id === mentions.botUserId) {
+    const name = isRole ? mentions.roles[id] : mentions.users[id];
+    if (!isRole && id === mentions.botUserId && name === undefined) {
       return "";
     }
-    const name = isRole ? mentions.roles[id] : mentions.users[id];
     return `@${name ?? (isRole ? "unknown-role" : "unknown-user")}${trailing}`;
   });
 }
