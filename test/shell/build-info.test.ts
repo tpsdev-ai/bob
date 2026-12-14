@@ -57,10 +57,8 @@ function writeScript(dir: string): void {
   mkdirSync(join(dir, "scripts"), { recursive: true });
   copyFileSync(SCRIPT, join(dir, "scripts", "write-build-info.mjs"));
   mkdirSync(join(dir, "dist", "shell"), { recursive: true });
-  copyFileSync(
-    join(ROOT, "dist", "shell", "build-info-path.js"),
-    join(dir, "dist", "shell", "build-info-path.js"),
-  );
+  for (const f of ["build-info-path.js", "git-environment.js"])
+    copyFileSync(join(ROOT, "dist", "shell", f), join(dir, "dist", "shell", f));
 }
 
 function gitRepo(): string {

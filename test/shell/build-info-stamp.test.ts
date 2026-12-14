@@ -1,6 +1,5 @@
-// The build stamp (scripts/write-build-info.mjs) names only the package's own
-// commit, and the builder's own git configuration cannot hide an untracked
-// file from its dirty flag (#561).
+// The build stamp (scripts/write-build-info.mjs): which commit it names, and
+// which untracked files its dirty flag sees (#561).
 import { afterEach, describe, expect, it } from "bun:test";
 import { spawnSync } from "node:child_process";
 import {
@@ -38,7 +37,7 @@ function run(
   if (r.status !== 0) throw new Error(`${cmd} ${args.join(" ")} exited ${r.status}: ${r.stderr}`);
   return r.stdout.trim();
 }
-// A package root: package.json + the writer + the compiled path helper it imports.
+// A package root: package.json + the writer + the compiled helpers it imports.
 function packageAt(dir: string) {
   mkdirSync(join(dir, "scripts"), { recursive: true });
   mkdirSync(join(dir, "dist", "shell"), { recursive: true });
@@ -46,10 +45,8 @@ function packageAt(dir: string) {
   writeFileSync(join(dir, "package.json"), JSON.stringify({ version: "1.2.3", type: "module" }));
   writeFileSync(join(dir, "src", "index.ts"), "export const x = 1;\n");
   copyFileSync(SCRIPT, join(dir, "scripts", "write-build-info.mjs"));
-  copyFileSync(
-    join(ROOT, "dist", "shell", "build-info-path.js"),
-    join(dir, "dist", "shell", "build-info-path.js"),
-  );
+  for (const f of ["build-info-path.js", "git-environment.js"])
+    copyFileSync(join(ROOT, "dist", "shell", f), join(dir, "dist", "shell", f));
 }
 function commitAll(dir: string) {
   run("git", ["add", "."], dir);
@@ -92,6 +89,20 @@ describe("the stamp names the package's own repository", () => {
       dirty: false,
     });
   });
+
+  it("an inherited GIT_DIR naming another repository does not change the stamped commit", () => {
+    const other = scratch();
+    writeFileSync(join(other, "other.txt"), "another repository\n");
+    run("git", ["init", "-q"], other);
+    commitAll(other);
+    const dir = scratch();
+    packageAt(dir);
+    writeFileSync(join(dir, ".gitignore"), "dist/\n");
+    run("git", ["init", "-q"], dir);
+    commitAll(dir);
+    writeStamp(dir, { ...gitEnvironment(), GIT_DIR: join(other, ".git") });
+    expect(stamp(dir).commit).toBe(run("git", ["rev-parse", "HEAD"], dir));
+  });
 });
 
 describe("the dirty flag sees untracked files", () => {
@@ -132,7 +143,7 @@ describe("the dirty flag sees untracked files", () => {
   });
 });
 
-describe("the dirty flag ignores an inherited excludes file", () => {
+describe("the dirty flag ignores user-level excludes files", () => {
   it("inherited core.excludesFile does not hide the untracked source file", () => {
     const dir = scratch();
     packageAt(dir);
@@ -149,5 +160,19 @@ describe("the dirty flag ignores an inherited excludes file", () => {
     writeStamp(dir, { ...gitEnvironment(), GIT_CONFIG_GLOBAL: join(cfgDir, "gitconfig") });
     const s = stamp(dir);
     expect(s.dirty).toBe(true);
+  });
+
+  it("the default user ignore file under HOME does not hide the untracked source file", () => {
+    const dir = scratch();
+    packageAt(dir);
+    writeFileSync(join(dir, ".gitignore"), "dist/\n");
+    run("git", ["init", "-q"], dir);
+    commitAll(dir);
+    writeFileSync(join(dir, "src", "uncommitted.ts"), "export const injected = true;\n");
+    const home = scratch();
+    mkdirSync(join(home, ".config", "git"), { recursive: true });
+    writeFileSync(join(home, ".config", "git", "ignore"), "src/uncommitted.ts\n");
+    writeStamp(dir, { ...gitEnvironment(), HOME: home });
+    expect(stamp(dir).dirty).toBe(true);
   });
 });
