@@ -154,4 +154,14 @@ describe("cleanContent renders the bot's own mention", () => {
     const m: DiscordMentions = { ...noMentions, botUserId: "99", users: { "99": "Rocky" } };
     expect(cleanContent("<@99> `<@1>` hi", m)).toBe("`<@1>` hi");
   });
+
+  it("does not count a channel mention as another user or role", () => {
+    const m: DiscordMentions = {
+      ...noMentions,
+      botUserId: "99",
+      users: { "99": "Rocky" },
+      channels: { "100": "general" },
+    };
+    expect(cleanContent("<@99> check <#100>", m)).toBe("check #general");
+  });
 });

@@ -1,7 +1,8 @@
 // Render a message's mentions outside code before handing the content to the
-// agent: the bot's own @-mention renders with its name only when an out-of-code
-// segment also names another user or role, and is removed otherwise; every
-// other user, role and channel mention becomes readable text.
+// agent: the bot's own @-mention renders with its resolved name only when its
+// name is resolved and an out-of-code segment also names another user or role,
+// and is removed otherwise; every other user, role and channel mention becomes
+// readable text.
 //
 // Discord shows mention-shaped text inside code literally, so mentions are
 // rendered only outside code. A fenced block opens with a run of three or more
