@@ -6,7 +6,11 @@ import {
   wireDiscordCapability,
 } from "../../../src/capabilities/discord/capability.js";
 import type { DiscordCapabilityConfig } from "../../../src/capabilities/discord/config.js";
-import type { DiscordClient, DiscordMessage } from "../../../src/shell/discord-types.js";
+import type {
+  DiscordClient,
+  DiscordMentions,
+  DiscordMessage,
+} from "../../../src/shell/discord-types.js";
 import { ReasoningOnlyExhaustedError } from "../../../src/shell/reasoning-retry.js";
 import { createTurnAdmission } from "../../../src/shell/turn-admission.js";
 import type { TurnOrigin } from "../../../src/shell/turn-origin.js";
@@ -90,6 +94,10 @@ class FakeDiscordClient implements DiscordClient {
   replyMessageId: string | undefined = "msg-1";
   connectHangs = false;
   typingThrows = false;
+  // The bot identity the fake reports when a message mentions it. The real
+  // client's messageMentions includes the bot in `users` because Discord puts
+  // the bot there when it is mentioned; unset means the fake adds nothing.
+  botUser: { id: string; name: string } | undefined;
 
   on(_e: "message", handler: (msg: DiscordMessage) => void): void {
     this.handler = handler;
@@ -136,6 +144,18 @@ class FakeDiscordClient implements DiscordClient {
   fire(msg: Partial<DiscordMessage> & Pick<DiscordMessage, "channelId" | "content">): void {
     const id = msg.id ?? "m1";
     this.messageChannels.set(id, msg.channelId);
+    let mentions: DiscordMentions = msg.mentions ?? {
+      botUserId: /<@!?(\d+)>/.exec(msg.content)?.[1] ?? null,
+      users: {},
+      roles: {},
+      channels: {},
+    };
+    if (msg.mentionsBot === true && this.botUser !== undefined) {
+      mentions = {
+        ...mentions,
+        users: { ...mentions.users, [this.botUser.id]: this.botUser.name },
+      };
+    }
     this.handler?.({
       id,
       channelId: msg.channelId,
@@ -143,12 +163,7 @@ class FakeDiscordClient implements DiscordClient {
       authorName: msg.authorName ?? "user",
       content: msg.content,
       mentionsBot: msg.mentionsBot ?? false,
-      mentions: msg.mentions ?? {
-        botUserId: /<@!?(\d+)>/.exec(msg.content)?.[1] ?? null,
-        users: {},
-        roles: {},
-        channels: {},
-      },
+      mentions,
     });
   }
 }

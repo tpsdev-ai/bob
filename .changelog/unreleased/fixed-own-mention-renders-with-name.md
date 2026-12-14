@@ -1,1 +1,1 @@
-- **An agent mentioned alongside others now sees its own name in the message.**
+- **An agent's own mention renders with its name when the message also mentions another user or role; otherwise it is removed.**
