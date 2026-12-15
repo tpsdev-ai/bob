@@ -38,6 +38,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { stampVersionProblem } from "./pack-stamp.mjs";
 import { isResolutionFailure, releaseAgeCutoff, releaseAgeInstallEnv } from "./release-age-env.mjs";
 import { installVerifiedTarball } from "./verify-pack-install.mjs";
 
@@ -192,6 +193,28 @@ try {
     if (missing.length) throw new Error(`missing from tarball:\n${missing.join("\n")}`);
     return `${listing.filter(Boolean).length} entries`;
   });
+
+  const failuresBeforeStamp = failures;
+  check("the packed stamp's version matches the packed package.json", () => {
+    function readMember(member) {
+      try {
+        return execFileSync("tar", ["-xzOf", tarball, member], { encoding: "utf8", stdio: "pipe" });
+      } catch (err) {
+        throw new Error(
+          `could not read ${member} from tarball\n${err.stderr?.trim() || err.message}`,
+          {
+            cause: err,
+          },
+        );
+      }
+    }
+    const stamp = JSON.parse(readMember("package/dist/build-info.json"));
+    const manifest = JSON.parse(readMember("package/package.json"));
+    const problem = stampVersionProblem(stamp, manifest);
+    if (problem) throw new Error(problem);
+    return manifest.version;
+  });
+  if (failures > failuresBeforeStamp) throw REFUSAL;
 
   // ------------------------------------------------------------- install ---
   console.log("\ninstall (clean dir, isolated HOME + npm cache)");
@@ -492,4 +515,6 @@ console.log("__PROBE__" + JSON.stringify(out));
   else rmSync(scratch, { recursive: true, force: true });
 }
 
+await new Promise((resolve) => process.stdout.write("", resolve));
+await new Promise((resolve) => process.stderr.write("", resolve));
 process.exit(failures === 0 ? 0 : 1);

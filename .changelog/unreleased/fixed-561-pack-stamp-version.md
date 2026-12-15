@@ -1,0 +1,1 @@
+- **The pack check fails when the packed build stamp names a different version than the packed package.json.**
