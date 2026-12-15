@@ -21,7 +21,7 @@ import {
 } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import {
   inheritedNpmSettings,
   isResolutionFailure,
@@ -379,9 +379,43 @@ test.each(["install", "home"] as const)(
   120_000,
 );
 
-test("an install refusal removes scratch without --keep", () => {
+const checkoutVersion = JSON.parse(
+  readFileSync(join(import.meta.dir, "..", "package.json"), "utf8"),
+).version;
+const packedVersion = checkoutVersion === "9.8.7" ? "9.8.6" : "9.8.7";
+const stampCheck = "the packed stamp's version matches the packed package.json";
+
+function verifyPack(stampVersion: string, oversized?: "stamp" | "manifest") {
   const root = mkdtempSync(join(tmpdir(), "bob-pack-refusal-"));
   try {
+    const fixture = join(root, "fixture");
+    const padding = oversized ? "x".repeat(2 * 1024 * 1024) : undefined;
+    for (const file of [
+      "bin/bob",
+      "dist/cli.js",
+      "roles/ea/soul.md",
+      ...["fixture", "discord", "flair", "observatory"].map(
+        (c) => `dist/capabilities/${c}/index.js`,
+      ),
+    ]) {
+      mkdirSync(dirname(join(fixture, file)), { recursive: true });
+      writeFileSync(join(fixture, file), "");
+    }
+    writeFileSync(
+      join(fixture, "package.json"),
+      JSON.stringify({
+        name: "pack-fixture",
+        version: packedVersion,
+        padding: oversized === "manifest" ? padding : undefined,
+      }),
+    );
+    writeFileSync(
+      join(fixture, "dist/build-info.json"),
+      JSON.stringify({
+        version: stampVersion,
+        padding: oversized === "stamp" ? padding : undefined,
+      }),
+    );
     const bin = join(root, "bin");
     mkdirSync(bin);
     const realNpm = spawnSync("which", ["npm"], { encoding: "utf8" }).stdout.trim();
@@ -391,6 +425,7 @@ test("an install refusal removes scratch without --keep", () => {
       [
         "#!/bin/sh",
         'if [ "$1" = "pack" ]; then',
+        '  cd "$BOB_PACK_FIXTURE" || exit 1',
         `  exec ${JSON.stringify(realNpm)} "$@"`,
         "fi",
         'echo "npm error code ETARGET" >&2',
@@ -401,6 +436,7 @@ test("an install refusal removes scratch without --keep", () => {
       { mode: 0o755 },
     );
     const env = baseEnv(root);
+    env.BOB_PACK_FIXTURE = fixture;
     env.TMPDIR = root;
     env.PATH = `${bin}:${process.env.PATH ?? ""}`;
     const result = spawnSync("node", [VERIFY_PACK], {
@@ -409,12 +445,49 @@ test("an install refusal removes scratch without --keep", () => {
       encoding: "utf8",
       timeout: 120_000,
     });
-    expect(result.status).toBe(1);
-    expect(result.stdout + result.stderr).toContain(
-      "npm dependency resolution failed under the release-age cutoff",
-    );
     expect(readdirSync(root).filter((name) => name.startsWith("bob-verify-pack-"))).toEqual([]);
+    return result;
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+}
+
+test("an install refusal removes scratch without --keep", () => {
+  const result = verifyPack(packedVersion);
+  expect(result.status).toBe(1);
+  expect(result.stderr).toContain("npm dependency resolution failed under the release-age cutoff");
 }, 180_000);
+
+test("matching packed versions pass the stamp check despite a different checkout version", () => {
+  const result = verifyPack(packedVersion);
+  expect(result.stdout.split("\n")).toContain(`  ok    ${stampCheck} — ${packedVersion}`);
+  expect(result.stdout).toContain("install (clean dir");
+}, 180_000);
+
+test("a packed stamp matching the checkout but differing from the packed manifest fails before install", () => {
+  const result = verifyPack(checkoutVersion);
+  expect(result.status).toBe(1);
+  expect(result.stderr.split("\n")).toEqual([
+    `  FAIL  ${stampCheck}`,
+    `        the packed build stamp says ${checkoutVersion}, but the packed package.json says ${packedVersion}; rebuild (\`bun run build\`) before packing`,
+    "",
+  ]);
+  expect(result.stdout).not.toContain("install (clean dir");
+}, 180_000);
+
+test.each([
+  ["stamp", "package/dist/build-info.json"],
+  ["manifest", "package/package.json"],
+] as const)(
+  "an oversized %s reports the tar read error before install",
+  (oversized, member) => {
+    const result = verifyPack(packedVersion, oversized);
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain(
+      `  FAIL  ${stampCheck}\n        could not read ${member} from tarball\n`,
+    );
+    expect(result.stderr).toContain("ENOBUFS");
+    expect(result.stdout).not.toContain("install (clean dir");
+  },
+  180_000,
+);

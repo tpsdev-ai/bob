@@ -194,6 +194,28 @@ try {
     return `${listing.filter(Boolean).length} entries`;
   });
 
+  const failuresBeforeStamp = failures;
+  check("the packed stamp's version matches the packed package.json", () => {
+    function readMember(member) {
+      try {
+        return execFileSync("tar", ["-xzOf", tarball, member], { encoding: "utf8", stdio: "pipe" });
+      } catch (err) {
+        throw new Error(
+          `could not read ${member} from tarball\n${err.stderr?.trim() || err.message}`,
+          {
+            cause: err,
+          },
+        );
+      }
+    }
+    const stamp = JSON.parse(readMember("package/dist/build-info.json"));
+    const manifest = JSON.parse(readMember("package/package.json"));
+    const problem = stampVersionProblem(stamp, manifest);
+    if (problem) throw new Error(problem);
+    return manifest.version;
+  });
+  if (failures > failuresBeforeStamp) throw REFUSAL;
+
   // ------------------------------------------------------------- install ---
   console.log("\ninstall (clean dir, isolated HOME + npm cache)");
   writeFileSync(
@@ -252,21 +274,6 @@ try {
       throw new Error(`expected "${expected}", got "${r.stdout.trim()}"`);
     }
     return expected;
-  });
-
-  check("the packed stamp's version matches the packed package.json", () => {
-    const packedStamp = run("tar", ["-xzOf", tarball, "package/dist/build-info.json"]);
-    if (packedStamp.status !== 0) throw new Error(`no stamp in tarball\n${packedStamp.stderr}`);
-    const packedManifest = run("tar", ["-xzOf", tarball, "package/package.json"]);
-    if (packedManifest.status !== 0) {
-      throw new Error(`no package.json in tarball\n${packedManifest.stderr}`);
-    }
-    const problem = stampVersionProblem(
-      JSON.parse(packedStamp.stdout),
-      JSON.parse(packedManifest.stdout),
-    );
-    if (problem) throw new Error(problem);
-    return JSON.parse(packedManifest.stdout).version;
   });
 
   check("bob onboard --dry-run (reads the shipped role templates)", () => {
