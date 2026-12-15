@@ -386,10 +386,15 @@ const packedVersion = checkoutVersion === "9.8.7" ? "9.8.6" : "9.8.7";
 const stampCheck = "the packed stamp's version matches the packed package.json";
 
 async function verifyPack(
-  stampVersion: string | undefined,
-  options: { oversized?: "stamp" | "manifest"; stderrDelayMs?: number } = {},
+  stampVersion: string | string[] | undefined,
+  options: {
+    manifestVersion?: string | string[];
+    oversized?: "stamp" | "manifest";
+    stdoutDelayMs?: number;
+    stderrDelayMs?: number;
+  } = {},
 ) {
-  const { oversized, stderrDelayMs } = options;
+  const { manifestVersion = packedVersion, oversized, stdoutDelayMs, stderrDelayMs } = options;
   const root = mkdtempSync(join(tmpdir(), "bob-pack-refusal-"));
   try {
     const fixture = join(root, "fixture");
@@ -409,7 +414,7 @@ async function verifyPack(
       join(fixture, "package.json"),
       JSON.stringify({
         name: "pack-fixture",
-        version: packedVersion,
+        version: manifestVersion,
         padding: oversized === "manifest" ? padding : undefined,
       }),
     );
@@ -443,7 +448,10 @@ async function verifyPack(
     env.BOB_PACK_FIXTURE = fixture;
     env.TMPDIR = root;
     env.PATH = `${bin}:${process.env.PATH ?? ""}`;
-    const child = Bun.spawn(["node", VERIFY_PACK], {
+    const preload = stdoutDelayMs
+      ? ["--import", 'data:text/javascript,process.stdout.write("o".repeat(900 * 1024))']
+      : [];
+    const child = Bun.spawn(["node", ...preload, VERIFY_PACK], {
       cwd: join(import.meta.dir, ".."),
       env,
       stdout: "pipe",
@@ -451,12 +459,14 @@ async function verifyPack(
       lazy: true,
       timeout: 120_000,
     });
-    const output = new Response(child.stdout).text();
-    if (stderrDelayMs) await Bun.sleep(stderrDelayMs);
+    async function read(stream: "stdout" | "stderr", delayMs?: number) {
+      if (delayMs) await Bun.sleep(delayMs);
+      return new Response(child[stream]).text();
+    }
     const [status, stdout, stderr] = await Promise.all([
       child.exited,
-      output,
-      new Response(child.stderr).text(),
+      read("stdout", stdoutDelayMs),
+      read("stderr", stderrDelayMs),
     ]);
     expect(readdirSync(root).filter((name) => name.startsWith("bob-verify-pack-"))).toEqual([]);
     return { status, stdout, stderr };
@@ -475,6 +485,14 @@ test("matching packed versions pass the stamp check despite a different checkout
   const result = await verifyPack(packedVersion);
   expect(result.stdout.split("\n")).toContain(`  ok    ${stampCheck} — ${packedVersion}`);
   expect(result.stdout).toContain("install (clean dir");
+}, 180_000);
+
+test("a delayed stdout reader receives the stamp success and final install heading", async () => {
+  const result = await verifyPack(packedVersion, { stdoutDelayMs: 1_000 });
+  expect(result.status).toBe(1);
+  expect(result.stderr).toContain("npm error code ETARGET");
+  expect(result.stdout.includes(`\n  ok    ${stampCheck} — ${packedVersion}\n`)).toBe(true);
+  expect(result.stdout.endsWith("\ninstall (clean dir, isolated HOME + npm cache)\n")).toBe(true);
 }, 180_000);
 
 test("a packed stamp matching the checkout but differing from the packed manifest fails before install", async () => {
@@ -513,6 +531,28 @@ test.each([
   },
   180_000,
 );
+
+test("an array-valued manifest version fails before install with the type and remedy", async () => {
+  const result = await verifyPack("9.8.7", { manifestVersion: ["9.8.7"] });
+  expect(result.status).toBe(1);
+  expect(result.stderr.split("\n")).toEqual([
+    `  FAIL  ${stampCheck}`,
+    "        the packed package.json has a non-string version (array); rebuild (`bun run build`) before packing",
+    "",
+  ]);
+  expect(result.stdout).not.toContain("install (clean dir");
+}, 180_000);
+
+test("an array-valued stamp version fails before install with the manifest version and remedy", async () => {
+  const result = await verifyPack(["9.8.7"], { manifestVersion: "9.8.7" });
+  expect(result.status).toBe(1);
+  expect(result.stderr.split("\n")).toEqual([
+    `  FAIL  ${stampCheck}`,
+    '        the packed build stamp has a missing or invalid version; the packed package.json says "9.8.7"; rebuild (`bun run build`) before packing',
+    "",
+  ]);
+  expect(result.stdout).not.toContain("install (clean dir");
+}, 180_000);
 
 test.each([
   ["stamp", "package/dist/build-info.json"],
