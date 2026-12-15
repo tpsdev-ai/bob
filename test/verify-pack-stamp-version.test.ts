@@ -13,6 +13,12 @@ test("a mismatch names each packed version and the remedy", () => {
   );
 });
 
+test("an array containing the stamp version fails with the manifest type and remedy", () => {
+  expect(stampVersionProblem({ version: "9.8.7" }, { version: ["9.8.7"] })).toBe(
+    "the packed package.json has a non-string version (array); rebuild (`bun run build`) before packing",
+  );
+});
+
 test.each([
   ["missing", {}, "0.2.1"],
   ["empty", { version: "" }, "0.2.1"],

@@ -385,7 +385,11 @@ const checkoutVersion = JSON.parse(
 const packedVersion = checkoutVersion === "9.8.7" ? "9.8.6" : "9.8.7";
 const stampCheck = "the packed stamp's version matches the packed package.json";
 
-function verifyPack(stampVersion: string, oversized?: "stamp" | "manifest") {
+async function verifyPack(
+  stampVersion: string | undefined,
+  options: { oversized?: "stamp" | "manifest"; stderrDelayMs?: number } = {},
+) {
+  const { oversized, stderrDelayMs } = options;
   const root = mkdtempSync(join(tmpdir(), "bob-pack-refusal-"));
   try {
     const fixture = join(root, "fixture");
@@ -439,33 +443,42 @@ function verifyPack(stampVersion: string, oversized?: "stamp" | "manifest") {
     env.BOB_PACK_FIXTURE = fixture;
     env.TMPDIR = root;
     env.PATH = `${bin}:${process.env.PATH ?? ""}`;
-    const result = spawnSync("node", [VERIFY_PACK], {
+    const child = Bun.spawn(["node", VERIFY_PACK], {
       cwd: join(import.meta.dir, ".."),
       env,
-      encoding: "utf8",
+      stdout: "pipe",
+      stderr: "pipe",
+      lazy: true,
       timeout: 120_000,
     });
+    const output = new Response(child.stdout).text();
+    if (stderrDelayMs) await Bun.sleep(stderrDelayMs);
+    const [status, stdout, stderr] = await Promise.all([
+      child.exited,
+      output,
+      new Response(child.stderr).text(),
+    ]);
     expect(readdirSync(root).filter((name) => name.startsWith("bob-verify-pack-"))).toEqual([]);
-    return result;
+    return { status, stdout, stderr };
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
 }
 
-test("an install refusal removes scratch without --keep", () => {
-  const result = verifyPack(packedVersion);
+test("an install refusal removes scratch without --keep", async () => {
+  const result = await verifyPack(packedVersion);
   expect(result.status).toBe(1);
   expect(result.stderr).toContain("npm dependency resolution failed under the release-age cutoff");
 }, 180_000);
 
-test("matching packed versions pass the stamp check despite a different checkout version", () => {
-  const result = verifyPack(packedVersion);
+test("matching packed versions pass the stamp check despite a different checkout version", async () => {
+  const result = await verifyPack(packedVersion);
   expect(result.stdout.split("\n")).toContain(`  ok    ${stampCheck} — ${packedVersion}`);
   expect(result.stdout).toContain("install (clean dir");
 }, 180_000);
 
-test("a packed stamp matching the checkout but differing from the packed manifest fails before install", () => {
-  const result = verifyPack(checkoutVersion);
+test("a packed stamp matching the checkout but differing from the packed manifest fails before install", async () => {
+  const result = await verifyPack(checkoutVersion);
   expect(result.status).toBe(1);
   expect(result.stderr.split("\n")).toEqual([
     `  FAIL  ${stampCheck}`,
@@ -475,13 +488,39 @@ test("a packed stamp matching the checkout but differing from the packed manifes
   expect(result.stdout).not.toContain("install (clean dir");
 }, 180_000);
 
+test("a large stamp mismatch delivers the complete remedy to a delayed stderr reader", async () => {
+  const stampVersion = "x".repeat(900 * 1024);
+  const result = await verifyPack(stampVersion, { stderrDelayMs: 1_000 });
+  expect(result.status).toBe(1);
+  const line = `        the packed build stamp says ${stampVersion}, but the packed package.json says ${packedVersion}; rebuild (\`bun run build\`) before packing\n`;
+  expect(result.stderr.endsWith(line)).toBe(true);
+}, 180_000);
+
+test.each([
+  ["omitted", undefined],
+  ["empty", ""],
+] as const)(
+  "an %s stamp version fails before install with the manifest version and remedy",
+  async (_, stampVersion) => {
+    const result = await verifyPack(stampVersion);
+    expect(result.status).toBe(1);
+    expect(result.stderr.split("\n")).toEqual([
+      `  FAIL  ${stampCheck}`,
+      `        the packed build stamp has a missing or invalid version; the packed package.json says "${packedVersion}"; rebuild (\`bun run build\`) before packing`,
+      "",
+    ]);
+    expect(result.stdout).not.toContain("install (clean dir");
+  },
+  180_000,
+);
+
 test.each([
   ["stamp", "package/dist/build-info.json"],
   ["manifest", "package/package.json"],
 ] as const)(
   "an oversized %s reports the tar read error before install",
-  (oversized, member) => {
-    const result = verifyPack(packedVersion, oversized);
+  async (oversized, member) => {
+    const result = await verifyPack(packedVersion, { oversized });
     expect(result.status).toBe(1);
     expect(result.stderr).toContain(
       `  FAIL  ${stampCheck}\n        could not read ${member} from tarball\n`,

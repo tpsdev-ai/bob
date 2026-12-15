@@ -515,4 +515,6 @@ console.log("__PROBE__" + JSON.stringify(out));
   else rmSync(scratch, { recursive: true, force: true });
 }
 
+await new Promise((resolve) => process.stdout.write("", resolve));
+await new Promise((resolve) => process.stderr.write("", resolve));
 process.exit(failures === 0 ? 0 : 1);
