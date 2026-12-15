@@ -38,6 +38,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { stampVersionProblem } from "./pack-stamp.mjs";
 import { isResolutionFailure, releaseAgeCutoff, releaseAgeInstallEnv } from "./release-age-env.mjs";
 import { installVerifiedTarball } from "./verify-pack-install.mjs";
 
@@ -251,6 +252,21 @@ try {
       throw new Error(`expected "${expected}", got "${r.stdout.trim()}"`);
     }
     return expected;
+  });
+
+  check("the packed stamp's version matches the packed package.json", () => {
+    const packedStamp = run("tar", ["-xzOf", tarball, "package/dist/build-info.json"]);
+    if (packedStamp.status !== 0) throw new Error(`no stamp in tarball\n${packedStamp.stderr}`);
+    const packedManifest = run("tar", ["-xzOf", tarball, "package/package.json"]);
+    if (packedManifest.status !== 0) {
+      throw new Error(`no package.json in tarball\n${packedManifest.stderr}`);
+    }
+    const problem = stampVersionProblem(
+      JSON.parse(packedStamp.stdout),
+      JSON.parse(packedManifest.stdout),
+    );
+    if (problem) throw new Error(problem);
+    return JSON.parse(packedManifest.stdout).version;
   });
 
   check("bob onboard --dry-run (reads the shipped role templates)", () => {
