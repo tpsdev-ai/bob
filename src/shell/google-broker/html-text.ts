@@ -1,10 +1,10 @@
 // bob#478: HTML mail to text, with htmlparser2's streaming parser (exactly
 // pinned in package.json).
 //
-// Text inside DROPPED elements and elements hidden by an attribute or an inline
-// style is left out. Links keep their visible text; addresses are not shown.
-// This reduces HTML, it does not sanitise it: the text can still hold what a
-// mail client hides, such as text hidden by a stylesheet.
+// Text inside a DROPPED element, or one hidden by `hidden`, `aria-hidden`,
+// `display:none` or `visibility:hidden`, is left out. A link gives its visible
+// text only. This reduces HTML, it does not sanitise it: the text can still hold
+// what a mail client hides, such as text hidden by a stylesheet.
 
 import { Parser } from "htmlparser2";
 
@@ -61,7 +61,7 @@ export function htmlToText(html: string, maxBytes: number): { text: string; cut:
       pending = "";
     }
   };
-  // A second break makes one blank line; list items and table rows get none.
+  // A second break makes one blank line, except at a list item or a table row.
   const breakLine = (tag: string): void => {
     pending = pending.includes("\n") && tag !== "li" && tag !== "tr" ? "\n\n" : "\n";
   };
