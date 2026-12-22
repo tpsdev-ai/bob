@@ -481,9 +481,18 @@ describe("bob#478 stage 3a — mail and calendar reads on one grant and token", 
       ],
     },
     {
-      name: "a calendar item over the size limit is refused",
-      task: { itemBytes: 6 },
+      name: "a calendar item over the size limit is refused and not counted",
+      task: { itemBytes: 6, calendarItems: 1 },
+      reads: [
+        ["events.list", "DECODE_REFUSED"],
+        ["events.list", "DECODE_REFUSED"],
+      ],
+    },
+    {
+      name: "the size limit narrowed during a result receipt",
+      task: {},
       reads: [["events.list", "DECODE_REFUSED"]],
+      narrowed: { itemBytes: 6 },
     },
     {
       name: "calendar items narrowed during a result receipt",
