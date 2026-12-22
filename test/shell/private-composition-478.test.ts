@@ -19,6 +19,7 @@ import { join } from "node:path";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { googlePolicyPath, writeGooglePolicy } from "../../src/shell/google-broker/policy.js";
 import { initAgent } from "../../src/shell/init.js";
+import { runOnboard } from "../../src/shell/onboard.js";
 import {
   dropUnclassifiedTools,
   grantedCompositionProblems,
@@ -486,6 +487,47 @@ describe("bob#478 — production sessions of an agent with a Google policy", () 
     );
   });
 
+  it("policy-timing: a policy installed after the config was resolved applies, for a 64-character name", async () => {
+    const name = "a".repeat(64);
+    scaffold(name);
+    const resolved = jarvis("office", { name, channelIds: [GUILD, DM] });
+    for (const [builder, start] of Object.entries(BUILDERS)) {
+      writeGooglePolicy(hostRoot, { ...basePolicy(), agent: name });
+      await expect(start(resolved), builder).rejects.toThrow("discord: protected DM cannot appear");
+      rmSync(googlePolicyPath(hostRoot, name));
+      expect(await start(resolved), builder).toContain("discord_reply");
+    }
+  });
+
+  it("setup-session: onboarding a granted agent starts with the inherited web flag, and still refuses a listed DM", async () => {
+    const onboard = async () => {
+      let active: string[] = [];
+      await runOnboard({
+        name: AGENT,
+        role: "jarvis",
+        agentDir: join(agentsRoot, AGENT),
+        provider: "ollama",
+        model: "m",
+        hostRoot,
+        sessionRunner: (input) =>
+          runInteractiveSession({
+            ...input,
+            modeFactory: (runtime) => ({
+              run: async () => {
+                active = (runtime.session as unknown as Built).getActiveToolNames().sort();
+                await runtime.dispose();
+              },
+            }),
+          }),
+      });
+      return active;
+    };
+    residentAs("jarvis", ["tools:", "  allow: []", "capabilities: []"]);
+    expect(await onboard()).toEqual(["read", "write_soul"]);
+    jarvis("office", { channelIds: [GUILD, DM] });
+    await expect(onboard()).rejects.toThrow("discord: protected DM cannot appear in channelIds");
+  });
+
   it("overlap: a Discord capability whose channelIds lists the DM stops startup, with no tool on the allow-list", async () => {
     const start = (channelIds: string[]) =>
       BUILDERS.createPiRunSession(jarvis("office", { tools: [], channelIds }));
@@ -493,10 +535,19 @@ describe("bob#478 — production sessions of an agent with a Google policy", () 
       "discord: protected DM cannot appear in channelIds; remove it from the discord block's channelIds.",
     );
     expect(await start([GUILD])).toEqual([]);
+    // Without the capability, a block that lists the DM does not stop startup.
+    jarvis("office", { tools: [], channelIds: [GUILD, DM] });
+    const path = join(agentsRoot, AGENT, "bob.yaml");
+    const undeclared = readFileSync(path, "utf8").replace("[flair, discord, presence]", "[flair]");
+    expect(undeclared).toContain(`    - "${DM}"`);
+    writeFileSync(path, undeclared);
+    const resolved = resolveRunConfig({ name: AGENT, agentsRoot, hostRoot });
+    expect(await BUILDERS.createPiRunSession(resolved)).toEqual([]);
   });
 
   it("dm-stays-private: an active, revoking, revoked or expired policy in the default host root protects its DM; the guild channel works", async () => {
-    // Nothing names a host root here, and bob.yaml names another agent than its directory.
+    // The sessions below use a fresh resolution without an explicit host root, and
+    // bob.yaml names another agent than its directory.
     const homedir = spyOn(os, "homedir").mockReturnValue(root);
     const realFetch = globalThis.fetch;
     const requests: string[] = [];

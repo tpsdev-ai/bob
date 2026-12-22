@@ -12,7 +12,7 @@
 //     THROWN, never turned into null.
 // And at the capability level, a message the lookup returns from ANOTHER
 // channel is refused, exactly like a message that is not found.
-import { describe, expect, it } from "bun:test";
+import { describe, expect, it, spyOn } from "bun:test";
 import { ChannelType, DiscordAPIError, HTTPError, RateLimitError } from "discord.js";
 import {
   type PiLike,
@@ -468,7 +468,9 @@ describe("the turn binding refuses a looked-up message from another channel (rea
       content: `<#${protectedId}> <#0${protectedId}> <#${OTHER_CHANNEL}>`,
     };
     await withStubbedFetch(
-      (_n, url) => {
+      (_n, url, method) => {
+        if (method === "PUT") return new Response(null, { status: 204 });
+        if (method === "POST") return json(raw, 200);
         if (url.pathname.endsWith("/messages")) return json([raw], 200);
         return json(url.pathname === LOOKUP ? raw : { name: "looked-up" }, 200);
       },
@@ -476,19 +478,26 @@ describe("the turn binding refuses a looked-up message from another channel (rea
         const client = realClient(new Set([protectedId]));
         const { cache } = (client as unknown as RestInternals).client.channels;
         cache.set(protectedId, { name: "cached-name" });
+        const cacheGet = spyOn(cache, "get");
         const call = wire(client);
-        const lookups = () =>
-          requests.splice(0).filter((r) => r.method === "GET" && !r.path.includes("/messages"));
-        const other = { path: `/api/v10/channels/${OTHER_CHANNEL}` };
+        // The channels asked for since the last call: REST paths, then cache keys.
+        const lookups = () => [
+          ...requests
+            .splice(0)
+            .filter((r) => r.method === "GET" && !r.path.includes("/messages"))
+            .map((r) => r.path),
+          ...cacheGet.mock.calls.splice(0).flat(),
+        ];
+        const other = [`/api/v10/channels/${OTHER_CHANNEL}`, OTHER_CHANNEL];
         const bound = { channelId: BOUND_CHANNEL };
 
         const fetched = await call("discord_fetch", bound);
         expect(fetched.content[0].text).toContain("#unknown-channel #unknown-channel #looked-up");
-        expect(lookups()).toMatchObject([other]);
+        expect(lookups()).toEqual(other);
         await call("discord_reply", { ...bound, text: "x", replyTo: MESSAGE_ID });
-        expect(lookups()).toMatchObject([other]);
+        expect(lookups()).toEqual(other);
         await call("discord_react", { ...bound, messageId: MESSAGE_ID, emoji: "✅" });
-        expect(lookups()).toMatchObject([other]);
+        expect(lookups()).toEqual(other);
       },
     );
   });
