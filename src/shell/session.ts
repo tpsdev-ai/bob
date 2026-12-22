@@ -1058,7 +1058,13 @@ export function isolatedLoaderOptions(
     sessionOrigin?: RunSessionConfig["sessionOrigin"];
     voiceSpeech?: RunSessionConfig["voiceSpeech"];
   },
-  extra?: { guard?: InlineExtension; toolExtensions?: InlineExtension[]; webSession?: boolean },
+  extra?: {
+    guard?: InlineExtension;
+    toolExtensions?: InlineExtension[];
+    webSession?: boolean;
+    // bob#478: the Discord channels the agent's Google policy reserves.
+    protectedChannels?: readonly string[];
+  },
 ): LoaderOptions {
   const contractBlock = config.contractBlock;
   // The appended system prompt: soul.md first, then the Flair bootstrap
@@ -1076,13 +1082,18 @@ export function isolatedLoaderOptions(
     // nothing else.
     additionalExtensionPaths: [...config.extensionSources],
     // bob#356: the runtime services a capability may read at load — the turn
-    // admission (persistent) and the declared session origin (one-shot run).
-    ...(config.turnAdmission || config.sessionOrigin || config.voiceSpeech
+    // admission (persistent) and the declared session origin (one-shot run) —
+    // and the protected channels (bob#478).
+    ...(config.turnAdmission ||
+    config.sessionOrigin ||
+    config.voiceSpeech ||
+    extra?.protectedChannels
       ? {
           eventBus: runtimeEventBus({
             ...(config.turnAdmission ? { admission: config.turnAdmission } : {}),
             ...(config.sessionOrigin ? { sessionOrigin: config.sessionOrigin } : {}),
             ...(config.voiceSpeech ? { voiceSpeech: config.voiceSpeech } : {}),
+            ...(extra?.protectedChannels ? { protectedChannels: extra.protectedChannels } : {}),
           }),
         }
       : {}),
@@ -1895,6 +1906,8 @@ export function createBobRuntimeFactory(input: BobFactoryInput): CreateAgentSess
                 }
               : {}),
             ...(webSession ? { webSession: true } : {}),
+            // bob#478: the policy's DM is reserved whatever the grant's status or expiry.
+            ...(granted !== undefined ? { protectedChannels: [granted.dmChannelId] } : {}),
           },
         ),
       });
@@ -2235,6 +2248,9 @@ export async function runInteractiveSession(input: InteractiveRunInput): Promise
       policy,
       deps,
       ...(input.registry !== undefined ? { registry: input.registry } : {}),
+      ...(config.googleSetPoint !== undefined
+        ? { privateSetPoints: { google: config.googleSetPoint } }
+        : {}),
     }),
     {
       cwd: config.cwd,
