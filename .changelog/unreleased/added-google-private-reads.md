@@ -1,0 +1,1 @@
+- **Grant-scoped, read-only Gmail and Calendar tools for private sessions.** No session uses them yet.

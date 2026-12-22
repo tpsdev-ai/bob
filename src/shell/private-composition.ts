@@ -65,8 +65,13 @@ export function assertGrantedComposition(stage: CompositionStage, problems: stri
 /** Each private set point's explicit tool allow-list. */
 export const PRIVATE_SESSION_TOOLS: Readonly<Record<PrivateReason, readonly string[]>> =
   Object.freeze({
-    "google-read": Object.freeze([]),
-    "broker-result": Object.freeze([]),
+    "google-read": Object.freeze(["mail_search", "mail_read", "calendar_events", "calendar_event"]),
+    "broker-result": Object.freeze([
+      "mail_search",
+      "mail_read",
+      "calendar_events",
+      "calendar_event",
+    ]),
     "interpreter-input": Object.freeze([]),
     "voice-transcript": Object.freeze(["reachy_say"]),
   });

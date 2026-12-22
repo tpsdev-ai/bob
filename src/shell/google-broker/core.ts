@@ -149,6 +149,8 @@ interface HandleRecord {
   readonly token: AdmissionToken;
   readonly revision: number;
   readonly account: string;
+  /** A message read's thread id, for a thread handle minted from that message. */
+  readonly threadId?: string;
 }
 
 interface CursorRecord {
@@ -304,6 +306,56 @@ function settle(state: GrantState): void {
   } catch {
     // the lock stays held until a later closeGoogleGrant releases it
   }
+}
+
+/**
+ * The content the broker published for a handle: present only for this turn's
+ * handle and only while the latest observation of it is the one that published
+ * it. Never a provider id.
+ */
+export function heldContent(
+  grant: GoogleGrant,
+  handle: string,
+  token: AdmissionToken,
+): HeldContent | undefined {
+  const state = grants.get(grant);
+  if (state === undefined || state.closed) return undefined;
+  const record = state.handles.get(handle);
+  if (record === undefined || record.token !== token) return undefined;
+  if (state.observed.get(handle) !== state.heldAt.get(handle)) return undefined;
+  return state.held.get(handle);
+}
+
+/**
+ * A thread handle for a message handle this grant has read, or undefined. It is
+ * this turn's handle, like a list's: opaque, random and bound to the token.
+ */
+export function threadHandleFor(
+  grant: GoogleGrant,
+  handle: string,
+  token: AdmissionToken,
+): string | undefined {
+  const state = grants.get(grant);
+  if (state === undefined || state.closed) return undefined;
+  const record = state.handles.get(handle);
+  if (
+    record === undefined ||
+    record.kind !== "message" ||
+    record.threadId === undefined ||
+    record.token !== token ||
+    record.revision !== state.revision ||
+    record.account !== state.account
+  )
+    return undefined;
+  const minted = newId("h");
+  state.handles.set(minted, {
+    kind: "thread",
+    providerId: record.threadId,
+    token,
+    revision: state.revision,
+    account: state.account,
+  });
+  return minted;
 }
 
 /**
@@ -681,9 +733,14 @@ function processResult(
           remainingBytes,
         );
         const handleRecord = state.handles.get(op.handle) as HandleRecord;
+        const threadId = (record as { threadId?: unknown }).threadId;
+        const read =
+          typeof threadId === "string" && PROVIDER_ID.test(threadId)
+            ? { ...handleRecord, threadId }
+            : handleRecord;
         return {
           ok: true,
-          minted: kept === undefined ? [] : [[op.handle, handleRecord, kept]],
+          minted: kept === undefined ? [] : [[op.handle, read, kept]],
           items: 1,
           filtered: kept === undefined ? 1 : 0,
           decodedBytes: bytes,
