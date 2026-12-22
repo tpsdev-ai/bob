@@ -404,10 +404,11 @@ describe("round 5 interleavings", () => {
         await phases.get(name)?.finish.promise;
       };
       const settled = deferred();
+      const link = { send: async () => run("send"), typing: async () => run("typing") };
       let after: Promise<unknown[]> | undefined;
       const admission = createTurnAdmission({
         log: () => {},
-        privateDm: async (turn, text) => {
+        privateDm: async (turn, text, reply) => {
           const read = () => [turn.readAdmittedOrigin(), turn.activeAdmission()];
           const [origin, token] = read();
           await run(text);
@@ -415,7 +416,10 @@ describe("round 5 interleavings", () => {
           expect(token).toBeDefined();
           expect(read()[0]).toEqual(dmOrigin());
           expect(read()[1]).toBe(token);
-          after = settled.promise.then(read);
+          after = settled.promise.then(async () => {
+            const kept = [reply.send("late", "1"), reply.typing()];
+            return [...read(), ...(await Promise.allSettled(kept)).map(({ status }) => status)];
+          });
           if (rejects) throw new Error("synthetic");
         },
       });
@@ -432,7 +436,7 @@ describe("round 5 interleavings", () => {
       const dm = { kind: "run", channelId: DM, principalId: HUMAN, isCurrent: () => true };
       const results = [
         admission.admitTurn({ kind: "cron", job: "one" }, "one"),
-        admission.admitPrivateDm(dm, "private"),
+        admission.admitPrivateDm(dm, "private", link),
         admission.admitTurn({ kind: "cron", job: "two" }, "two"),
       ].map((turn) => turn.then(() => "ok").catch((err: Error) => err.message));
       for (const [n, name] of names.entries()) {
@@ -443,7 +447,8 @@ describe("round 5 interleavings", () => {
       }
       expect(await Promise.all(results)).toEqual(["ok", rejects ? "synthetic" : "ok", "ok"]);
       settled.resolve();
-      expect(await after).toEqual([undefined, undefined]);
+      expect(await after).toEqual([undefined, undefined, "rejected", "rejected"]);
+      expect(steps).toEqual(names);
       admission.close();
       await expect(admission.admitPrivateDm(dm, "late")).rejects.toThrow("not admitted: closing");
       await expect(createTurnAdmission().admitPrivateDm(dm, "x")).rejects.toThrow(

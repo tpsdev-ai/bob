@@ -41,6 +41,7 @@ import {
   type MailConsumer,
   type MailConsumerOptions,
 } from "./mail-consumer.js";
+import { createPrivateAnswers, type PrivateAnswersOptions } from "./private-answers.js";
 import type { ProviderRegistry } from "./provider-registry.js";
 import {
   attachFlairBootstrap,
@@ -88,6 +89,9 @@ export interface RunPersistentOptions {
   // sender). Production passes neither.
   mailHome?: string;
   mailConsumer?: Partial<MailConsumerOptions>;
+  // bob#478 test seams: the Google policy's root, and what a private turn uses.
+  hostRoot?: string;
+  privateAnswers?: Partial<PrivateAnswersOptions>;
 }
 
 // A handle the caller (or a test) can use to drive a clean shutdown without a
@@ -142,9 +146,11 @@ export async function startPersistent(opts: RunPersistentOptions): Promise<Persi
     capabilities,
     agentDir,
     flairBootstrapTarget,
+    privateAnswers,
     toolLoopLimit,
   } = resolveRunConfig({
     name: opts.name,
+    ...(opts.hostRoot !== undefined ? { hostRoot: opts.hostRoot } : {}),
     agentsRoot: root,
     model: opts.model,
     ...(opts.registry !== undefined ? { registry: opts.registry } : {}),
@@ -153,6 +159,16 @@ export async function startPersistent(opts: RunPersistentOptions): Promise<Persi
     // what the resident tool policy keys off (tool-allowlist.ts). A bob.yaml
     // `resident: true` says the same thing for the one-shot path.
     persistent: true,
+  });
+
+  // bob#478: a private_answers setting that does not fit the policy stops the start.
+  const privateDm = createPrivateAnswers({
+    log,
+    google: config.googleSetPoint,
+    settings: privateAnswers,
+    flair: flairBootstrapTarget,
+    registry: opts.registry,
+    ...opts.privateAnswers,
   });
 
   // Mark this as the persistent runtime so "serving" capabilities (discord's
@@ -264,8 +280,8 @@ export async function startPersistent(opts: RunPersistentOptions): Promise<Persi
     name: opts.name,
     onTurnStart: () => observer?.beginOperation(),
     voiceSession,
-    // bob#478: nothing answers a private DM yet; its admitted turn ends here.
-    privateDm: async () => {},
+    // bob#478: without it, an admitted private DM's turn ends here, unanswered.
+    privateDm: privateDm ?? (async () => {}),
   });
   config.turnAdmission = admission;
   let session: RunSession;

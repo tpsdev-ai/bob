@@ -669,7 +669,10 @@ describe("bob#478 — production sessions of an agent with a Google policy", () 
       write();
       const granted = Object.defineProperty(basePolicy(), "agent", {
         enumerable: true,
-        get: () => expire() ?? AGENT,
+        get: () => {
+          expire();
+          return AGENT;
+        },
       });
       expect(pinnedDm(hostRoot, granted).isCurrent()).toBe(false);
     } finally {
