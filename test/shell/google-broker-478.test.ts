@@ -1629,7 +1629,7 @@ describe("bob#478 broker — review round 6", () => {
     expect(t.held.size).toBe(0);
   });
 
-  it("a read whose task or daily limits, item size, query length or event window narrow while its result receipt is written publishes nothing", async () => {
+  it("a read whose task or daily limits, query length or event window narrow while its result receipt is written publishes nothing", async () => {
     const DAILY = { requests: 1000, items: 10_000, decodedBytes: 64 * 1024 * 1024 };
     const cases: Array<{
       task?: Record<string, number>;
@@ -1641,7 +1641,6 @@ describe("bob#478 broker — review round 6", () => {
       { task: { requests: 1 }, read: "get", code: "BUDGET_EXHAUSTED" },
       { task: { decodedBytes: 1 }, read: "get", code: "BUDGET_EXHAUSTED" },
       { task: { pages: 1 }, read: "page", code: "BUDGET_EXHAUSTED" },
-      { task: { itemBytes: 1 }, read: "get", code: "DECODE_REFUSED" },
       { daily: { items: 1 }, read: "get", code: "DAILY_LIMIT" },
       { daily: { requests: 1 }, read: "get", code: "DAILY_LIMIT" },
       { daily: { decodedBytes: 1 }, read: "get", code: "DAILY_LIMIT" },

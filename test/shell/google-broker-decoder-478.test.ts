@@ -51,7 +51,7 @@ describe("bob#478 decoder fixtures", () => {
       BUDGET,
       HEADERS,
     );
-    expect(decoded.text).toBe("hello world");
+    expect(decoded.text).toBe("hello\n\n world");
     expect(decoded.parts).toEqual([
       { filename: "a.pdf", mimeType: "application/pdf", size: 9000 },
       { filename: "", mimeType: "text/plain", size: 9 },
@@ -178,18 +178,19 @@ describe("bob#478 decoder fixtures", () => {
       parts: Array.from({ length: parts - 1 }, () => text("x")),
     });
     expect(decodeMessagePayload(tree(MAX_MIME_PARTS), BUDGET, HEADERS).text).toBe(
-      "x".repeat(MAX_MIME_PARTS - 1),
+      Array.from({ length: MAX_MIME_PARTS - 1 }, () => "x").join("\n\n"),
     );
     expect(refusal(() => decodeMessagePayload(tree(MAX_MIME_PARTS + 1), BUDGET, HEADERS))).toBe(
       "MIME_TOO_MANY_PARTS",
     );
   });
 
-  it("oversize input fails closed: past the per-item bound, and past the task's remaining bytes", () => {
+  it("text past the per-item bound is cut there; a turn under 4 KiB left refuses", () => {
     const big = "x".repeat(TASK_MAXIMA.itemBytes + 1);
-    expect(refusal(() => decodeMessagePayload(text(big), BUDGET, HEADERS))).toBe(
-      "DECODED_TOO_LARGE",
-    );
+    const cut = decodeMessagePayload(text(big), BUDGET, HEADERS);
+    expect(cut.text.length).toBe(TASK_MAXIMA.itemBytes);
+    expect(cut.cut).toBe(true);
+    expect(cut.decodedBytes).toBe(TASK_MAXIMA.itemBytes);
     expect(
       refusal(() =>
         decodeMessagePayload(
@@ -198,10 +199,10 @@ describe("bob#478 decoder fixtures", () => {
           HEADERS,
         ),
       ),
-    ).toBe("DECODED_TOO_LARGE");
-    expect(
-      decodeMessagePayload(text("x".repeat(TASK_MAXIMA.itemBytes)), BUDGET, HEADERS).text.length,
-    ).toBe(TASK_MAXIMA.itemBytes);
+    ).toBe("BUDGET_EXHAUSTED");
+    const exact = decodeMessagePayload(text("x".repeat(TASK_MAXIMA.itemBytes)), BUDGET, HEADERS);
+    expect(exact.text.length).toBe(TASK_MAXIMA.itemBytes);
+    expect(exact.cut).toBeUndefined();
   });
 
   it("a base64url body with an incomplete final group refuses; padded and unpadded whole groups decode", () => {
@@ -224,10 +225,13 @@ describe("bob#478 decoder fixtures", () => {
   it("the byte budget counts the text kept: invalid UTF-8 widens into replacement characters", () => {
     const invalid = { mimeType: "text/plain", body: { data: b64url(Buffer.from([0xff])) } };
     expect(
-      refusal(() => decodeMessagePayload(invalid, { itemBytes: 1000, remainingBytes: 2 }, HEADERS)),
-    ).toBe("DECODED_TOO_LARGE");
+      decodeMessagePayload(invalid, { itemBytes: 3, remainingBytes: 4096 }, HEADERS),
+    ).toMatchObject({ text: "\ufffd", decodedBytes: 3 });
     expect(
-      decodeMessagePayload(text("a"), { itemBytes: 1000, remainingBytes: 1 }, HEADERS).text,
+      decodeMessagePayload(invalid, { itemBytes: 2, remainingBytes: 4096 }, HEADERS),
+    ).toMatchObject({ text: "", decodedBytes: 0, cut: true });
+    expect(
+      decodeMessagePayload(text("a"), { itemBytes: 1000, remainingBytes: 4096 }, HEADERS).text,
     ).toBe("a");
   });
 
@@ -242,7 +246,7 @@ describe("bob#478 decoder fixtures", () => {
       headers: { From: "sender-a@example.net" },
       text: "",
       parts: [],
-      decodedBytes: 20,
+      decodedBytes: 0,
     });
   });
 });
