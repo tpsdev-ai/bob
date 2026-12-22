@@ -1,6 +1,5 @@
-// bob#478 stage 3a: the calendar read tools of one admitted private session, on
-// a FAKE Google transport. Each case names the tool or tools it drives through
-// the merged broker and asserts the exact requests, the rows and the refusals.
+// bob#478 stage 3a: the calendar read tools of a private session, their
+// validators and the broker behind them, with scripted Google replies.
 
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -9,6 +8,7 @@ import { join } from "node:path";
 import {
   admittedDispatch,
   closeGoogleGrant,
+  type HeldContent,
   heldContent,
   openGoogleGrant,
 } from "../../src/shell/google-broker/core.js";
@@ -48,21 +48,38 @@ afterEach(() => {
 });
 
 // A fixed clock: no case compares the fixture's expiry with the real one.
-const now = () => new Date("2026-11-01T12:00:00Z");
+const NOON = new Date("2026-11-01T12:00:00Z");
+const now = () => NOON;
 
 const WEEK = { start: "2026-11-01T00:00:00Z", end: "2026-11-08T00:00:00Z" };
 
+/** An event with provider metadata and a place the base grant does not hold. */
 const event = (id: string, summary: string) => ({
   id,
+  etag: `etag-${id}`,
+  iCalUID: `uid-${id}`,
+  htmlLink: `https://calendar.example.com/${id}`,
+  source: { title: `source-${id}` },
   summary,
   start: { dateTime: "2026-11-02T09:00:00Z" },
   end: { dateTime: "2026-11-02T10:00:00Z" },
   location: "Room 1",
 });
 
+/** That event's row under the base grant. */
+const published = (handle: string | undefined, calendar: string, summary: string) => ({
+  handle: handle as string,
+  calendar,
+  fields: {
+    summary,
+    start: '{"dateTime":"2026-11-02T09:00:00Z"}',
+    end: '{"dateTime":"2026-11-02T10:00:00Z"}',
+  },
+});
+
 const path = (req: SeenRequest) => decodeURIComponent(req.url.pathname);
 
-/** The one scripted Google for these cases; a path it does not expect fails the case. */
+/** The default replies. Any other path throws inside the transport. */
 function route(req: SeenRequest): FakeReply {
   const p = path(req);
   if (p.endsWith("/events")) {
@@ -83,6 +100,7 @@ interface OpenOptions {
   /** A caller-made root, already holding the policy; the default writes one. */
   root?: string;
   write?: boolean;
+  held?: Map<string, HeldContent>;
 }
 
 async function open(opts: OpenOptions = {}) {
@@ -91,7 +109,8 @@ async function open(opts: OpenOptions = {}) {
   const google = fakeGoogle(opts.reply ?? ((req) => route(req)));
   const receipts = opts.receipts ?? memoryReceipts();
   const double = opts.double ?? admissionDouble(dmOrigin());
-  const reads = await openPrivateReads({
+  const clock = { at: NOON };
+  const options = {
     hostRoot: root,
     agent: AGENT,
     admission: double.admission,
@@ -99,53 +118,81 @@ async function open(opts: OpenOptions = {}) {
     services: google.services,
     receipts: receipts.store,
     calendarNames: opts.names ?? { team: SHARED_CALENDAR },
-    now,
-  });
+    now: () => clock.at,
+    ...(opts.held !== undefined ? { held: opts.held } : {}),
+  };
+  const reads = await openPrivateReads(options);
   sessions.push(reads);
-  return { reads, google, receipts, double, root };
+  return { reads, google, receipts, double, root, clock, options };
 }
 
 const paths = (google: ReturnType<typeof fakeGoogle>) => google.seen.map((r) => path(r));
+
+/** The requests sent, in order, as method and path. */
+const gets = (google: ReturnType<typeof fakeGoogle>) =>
+  google.seen.map((r) => `${r.method} ${path(r)}`);
+const OWN_LIST = `GET /calendar/v3/calendars/${OWN_CALENDAR}/events`;
+const SHARED_LIST = `GET /calendar/v3/calendars/${SHARED_CALENDAR}/events`;
+
+const UNAVAILABLE = { status: "refused", code: "PRIVATE_READ_UNAVAILABLE" } as const;
+const INVALID = { status: "refused", code: "INVALID_ARGUMENT" } as const;
+const LIMIT = { status: "refused", code: "LIMIT_REACHED" } as const;
 
 /** The refusal code of an outcome, or a marker saying it was not one. */
 const codeOf = (outcome: { status: string; code?: string }) =>
   outcome.status === "refused" ? outcome.code : "ok";
 
 describe("bob#478 stage 3a — the calendar read tools", () => {
-  it("calendar-reads: both tools issue the granted GETs and return no provider id", async () => {
+  it("calendar-reads: each tool's complete request and complete result", async () => {
     const { reads, google } = await open();
     expect(reads.tools.map((t) => t.name)).toEqual(["calendar_events", "calendar_event"]);
 
     const week = await reads.execute("calendar_events", WEEK);
     if (week.status !== "ok") throw new Error(`calendar_events refused ${week.code}`);
-    expect(paths(google)).toEqual([
-      "/calendar/v3/calendars/agent-a@example.com/events",
-      "/calendar/v3/calendars/team-share@group.calendar.google.com/events",
-    ]);
-    expect(google.seen[0]?.url.searchParams.get("timeMin")).toBe(WEEK.start);
-    expect(google.seen[0]?.url.searchParams.get("timeMax")).toBe(WEEK.end);
-    expect(google.seen[0]?.url.searchParams.get("singleEvents")).toBe("true");
-    expect(google.seen[0]?.url.searchParams.get("orderBy")).toBe("startTime");
-    expect(google.seen[0]?.url.searchParams.get("maxResults")).toBe("100");
-    expect(week.items.map((i) => i.calendar)).toEqual(["assistant", "team"]);
-    expect(week.items[0]?.fields.summary).toBe("dentist");
-    expect(week.items[1]?.fields.summary).toBe("team sync");
-    expect(week.more).toBe(true);
-    const text = JSON.stringify(week);
-    expect(text).not.toContain('"e1"');
-    expect(text).not.toContain('"e2"');
-    expect(text).not.toContain('"calendar1"');
-    expect(text).not.toContain('"page-2"');
-
-    const one = await reads.execute("calendar_event", {
-      handle: week.items[0]?.handle as string,
+    const [own, shared] = week.items.map((i) => i.handle);
+    for (const handle of [own, shared]) expect(handle).toMatch(/^h[A-Za-z0-9_-]{22}$/);
+    expect(week).toEqual({
+      status: "ok",
+      items: [published(own, "assistant", "dentist"), published(shared, "team", "team sync")],
+      more: true,
     });
-    if (one.status !== "ok") throw new Error(`calendar_event refused ${one.code}`);
-    expect(paths(google).at(-1)).toBe("/calendar/v3/calendars/agent-a@example.com/events/e1");
-    expect(one.items[0]?.calendar).toBe("assistant");
-    expect(one.items[0]?.fields.summary).toBe("dentist");
-    expect(one.items[0]?.fields.start).toBe('{"dateTime":"2026-11-02T09:00:00Z"}');
-    expect(JSON.stringify(one)).not.toContain('"e1"');
+    const one = await reads.execute("calendar_event", { handle: own });
+    expect(one).toEqual({ status: "ok", items: [published(own, "assistant", "dentist")] });
+
+    const window = [
+      ["timeMin", WEEK.start],
+      ["timeMax", WEEK.end],
+      ["singleEvents", "true"],
+      ["orderBy", "startTime"],
+    ];
+    const origin = "https://www.googleapis.com";
+    expect(
+      google.seen.map((r) => ({
+        method: r.method,
+        url: `${r.url.origin}${path(r)}`,
+        query: [...r.url.searchParams],
+        redirect: r.redirect,
+      })),
+    ).toEqual([
+      {
+        method: "GET",
+        url: `${origin}/calendar/v3/calendars/${OWN_CALENDAR}/events`,
+        query: [...window, ["maxResults", "100"]],
+        redirect: "error",
+      },
+      {
+        method: "GET",
+        url: `${origin}/calendar/v3/calendars/${SHARED_CALENDAR}/events`,
+        query: [...window, ["maxResults", "199"]],
+        redirect: "error",
+      },
+      {
+        method: "GET",
+        url: `${origin}/calendar/v3/calendars/${OWN_CALENDAR}/events/e1`,
+        query: [],
+        redirect: "error",
+      },
+    ]);
 
     // A grant without events.get offers only calendar_events; the other name is
     // an argument refusal, not a lost turn.
@@ -157,8 +204,7 @@ describe("bob#478 stage 3a — the calendar read tools", () => {
     );
     expect(narrow.google.seen.length).toBe(before);
 
-    // A start that is not an instant, and an argument the tool does not take,
-    // are refused before any request.
+    // A start too short to be an instant is refused before any request.
     const sent = google.seen.length;
     expect(
       codeOf(await reads.execute("calendar_events", { start: "2026-11-01", end: WEEK.end })),
@@ -199,7 +245,7 @@ describe("bob#478 stage 3a — the calendar read tools", () => {
     );
   });
 
-  it("partial-calendar: a calendar that cannot be read is named, and the rest of the answer stands", async () => {
+  it("partial-calendar: a calendar that answers 500 is named, and the other calendar's row stays", async () => {
     const { reads, google } = await open({
       reply: (req) => (path(req).includes("team-share") ? { status: 500 } : route(req)),
     });
@@ -208,6 +254,35 @@ describe("bob#478 stage 3a — the calendar read tools", () => {
     expect(week.missing).toEqual(["team"]);
     expect(week.items.map((i) => i.calendar)).toEqual(["assistant"]);
     expect(google.seen).toHaveLength(3);
+  });
+
+  it("partial-event: a calendar with events that have no content is named once, and the other rows stay", async () => {
+    // A content store that keeps nothing for two of the own calendar's three events.
+    class Withholding extends Map<string, HeldContent> {
+      override set(handle: string, content: HeldContent): this {
+        const withheld = content.kind === "event" && content.fields.summary === "withheld";
+        return withheld ? this : super.set(handle, content);
+      }
+    }
+    const { reads } = await open({
+      held: new Withholding(),
+      reply: (req) =>
+        path(req).includes("agent-a")
+          ? {
+              json: {
+                items: [event("w1", "withheld"), event("e1", "dentist"), event("w2", "withheld")],
+              },
+            }
+          : route(req),
+    });
+    const week = await reads.execute("calendar_events", WEEK);
+    if (week.status !== "ok") throw new Error(`calendar_events refused ${week.code}`);
+    const [own, shared] = week.items.map((i) => i.handle);
+    expect(week).toEqual({
+      status: "ok",
+      items: [published(own, "assistant", "dentist"), published(shared, "team", "team sync")],
+      missing: ["assistant"],
+    });
   });
 });
 
@@ -781,14 +856,15 @@ describe("bob#478 stage 3a — the requested window", () => {
 });
 
 describe("bob#478 stage 3a — requests the tools may send", () => {
-  it("arguments: a stray property, a list-only grant and an unoffered tool send nothing", async () => {
+  it("arguments: a stray property and an unoffered detail read send nothing", async () => {
     const { reads, google } = await open();
+    const listed = await reads.execute("calendar_events", WEEK);
+    if (listed.status !== "ok") throw new Error(`calendar_events refused ${listed.code}`);
+    const known = listed.items[0]?.handle as string;
     const before = google.seen.length;
-    expect(codeOf(await reads.execute("calendar_events", { ...WEEK, colour: "red" }))).toBe(
-      "INVALID_ARGUMENT",
-    );
-    expect(codeOf(await reads.execute("calendar_event", { handle: "h1", format: "full" }))).toBe(
-      "INVALID_ARGUMENT",
+    expect(await reads.execute("calendar_events", { ...WEEK, colour: "red" })).toEqual(INVALID);
+    expect(await reads.execute("calendar_event", { handle: known, format: "full" })).toEqual(
+      INVALID,
     );
     expect(google.seen.length).toBe(before);
 
@@ -818,7 +894,11 @@ describe("bob#478 stage 3a — requests the tools may send", () => {
     expect(google.seen.map((r) => `${r.method} ${path(r)}`)).toEqual([
       `GET /calendar/v3/calendars/${SHARED_CALENDAR}/events`,
     ]);
-    expect(list.items.map((i) => i.fields.summary)).toEqual(["team sync"]);
+    // The share's page has no cursor, so the answer has no `more`.
+    expect(list).toEqual({
+      status: "ok",
+      items: [published(list.items[0]?.handle, "team", "team sync")],
+    });
     const one = await reads.execute("calendar_event", { handle: list.items[0]?.handle as string });
     if (one.status !== "ok") throw new Error(`calendar_event refused ${one.code}`);
     expect(google.seen.map((r) => `${r.method} ${path(r)}`)).toEqual([
@@ -839,6 +919,7 @@ describe("bob#478 stage 3a — an event's published fields", () => {
       description: "doors open",
       start: {
         dateTime: "2026-11-02T09:00:00Z",
+        timeZone: 7,
         id: "e3",
         calendarId: "calendar-x@example.com",
         nextPageToken: "page-9",
