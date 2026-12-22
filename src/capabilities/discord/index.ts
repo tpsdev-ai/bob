@@ -17,13 +17,21 @@
 // tool result, or placed in the session transcript.
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { getTurnAdmission } from "../../shell/turn-admission.js";
-import { wireDiscordCapability } from "./capability.js";
+import { getProtectedChannels, getTurnAdmission } from "../../shell/turn-admission.js";
+import { isProtectedChannel, wireDiscordCapability } from "./capability.js";
 import { loadConfigFromEnv, readToken } from "./config.js";
 import { DiscordJsClient } from "./discord-js-client.js";
 
 export default async function (pi: ExtensionAPI): Promise<void> {
   const config = loadConfigFromEnv();
+  // bob#478: the runtime supplies the protected channels; the config must not
+  // also list one as an ordinary channel. Refused before a client exists.
+  const protectedChannels = getProtectedChannels(pi);
+  if (config.channelIds.some((id) => isProtectedChannel(protectedChannels, id))) {
+    throw new Error(
+      "discord: protected DM cannot appear in channelIds; remove it from the discord block's channelIds.",
+    );
+  }
   const token = readToken(config.tokenFile);
 
   const client = new DiscordJsClient({ token, botUserId: config.botUserId });
@@ -46,6 +54,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
     admitTurn: admission?.admitTurn,
     readOrigin: admission?.readOrigin,
     activeAdmission: admission?.activeAdmission,
+    protectedChannels,
   });
 
   // Open the gateway (inbound listener) ONLY in the persistent runtime. A

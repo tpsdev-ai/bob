@@ -13,11 +13,11 @@
 // factory's inline write_soul extension.
 
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
-import { writeGooglePolicy } from "../../src/shell/google-broker/policy.js";
+import { googlePolicyPath, writeGooglePolicy } from "../../src/shell/google-broker/policy.js";
 import { initAgent } from "../../src/shell/init.js";
 import {
   dropUnclassifiedTools,
@@ -26,10 +26,15 @@ import {
   privateSessionToolProblems,
 } from "../../src/shell/private-composition.js";
 import type { PrivateReason } from "../../src/shell/provenance-guard.js";
-import { resolveRunConfig } from "../../src/shell/run.js";
-import { createBobRuntimeFactory, SETUP_TOOL_POLICY } from "../../src/shell/session.js";
+import { loadRole } from "../../src/shell/role-loader.js";
+import { createPiRunSession, resolveRunConfig } from "../../src/shell/run.js";
+import {
+  createBobRuntimeFactory,
+  runInteractiveSession,
+  SETUP_TOOL_POLICY,
+} from "../../src/shell/session.js";
 import { MAIL_TURN_ALLOWED_TOOLS, type ToolPolicy } from "../../src/shell/tool-allowlist.js";
-import { AGENT, basePolicy } from "./google-fake-478.js";
+import { AGENT, basePolicy, DM } from "./google-fake-478.js";
 
 let root: string;
 let agentsRoot: string;
@@ -345,6 +350,147 @@ describe("bob#478 — the private-session tool-set rule", () => {
       expect(privateSessionToolProblems("voice-transcript", [name])).toEqual([
         `${name} writes to a store an untagged session can read`,
       ]);
+    }
+  });
+});
+
+// Both production session builders on a REAL resolved jarvis: bob.yaml and the
+// policy file on disk, resolveRunConfig, pi's session and the built capability
+// extensions. No prompt is sent.
+describe("bob#478 — production sessions of an agent with a Google policy", () => {
+  const GUILD = "333333333333333333";
+  const JARVIS_TOOLS = loadRole("jarvis").tools.allow;
+
+  type Built = {
+    getActiveToolNames(): string[];
+    _toolRegistry: Map<string, { execute(...a: unknown[]): Promise<unknown> }>;
+    dispose(): void;
+  };
+
+  /** Rewrite the agent as a resident jarvis: a web agent, or an office one with explicit web false. */
+  function jarvis(kind: "web" | "office") {
+    const path = join(agentsRoot, AGENT, "bob.yaml");
+    const tokenFile = join(root, "bot.token");
+    writeFileSync(tokenFile, "not-a-real-token\n");
+    const flair = [
+      "  url: http://127.0.0.1:19926",
+      `  agentId: ${AGENT}`,
+      `  keyFile: ${join(root, "a.key")}`,
+    ];
+    const [head] = readFileSync(path, "utf8")
+      .replace("role: ea", "role: jarvis")
+      .split(/^(?:resident|tools):/m);
+    const body =
+      kind === "web"
+        ? ["tools:", "  allow: [web_fetch]", "capabilities: [web]"]
+        : [
+            "tools:",
+            `  allow: [${JARVIS_TOOLS.join(", ")}]`,
+            "  allowResidentWeb: false",
+            "capabilities: [flair, discord, presence]",
+            "flair:",
+            ...flair,
+            "presence:",
+            ...flair,
+            "discord:",
+            `  tokenFile: ${tokenFile}`,
+            "  channelIds:",
+            `    - "${GUILD}"`,
+          ];
+    writeFileSync(path, [head, "resident: true", ...body, ""].join("\n"));
+    return resolveRunConfig({ name: AGENT, agentsRoot, hostRoot });
+  }
+
+  /** Each builder, run to a live session's active tools. */
+  const BUILDERS = {
+    createPiRunSession: async (resolved: ReturnType<typeof jarvis>) => {
+      const session = (await createPiRunSession(resolved.config)) as unknown as Built;
+      const active = session.getActiveToolNames().sort();
+      session.dispose();
+      return active;
+    },
+    runInteractiveSession: async (resolved: ReturnType<typeof jarvis>) => {
+      let active: string[] = [];
+      await runInteractiveSession({
+        config: resolved.config,
+        policy: resolved.policy,
+        modeFactory: (runtime) => ({
+          run: async () => {
+            active = (runtime.session as unknown as Built).getActiveToolNames().sort();
+            await runtime.dispose();
+          },
+        }),
+      });
+      return active;
+    },
+  };
+
+  for (const [builder, start] of Object.entries(BUILDERS)) {
+    it(`production-policy (${builder}): inherited web refuses naming the setting; explicit false starts; without a policy it starts`, async () => {
+      const refusal = await start(jarvis("web")).then(
+        (active) => `started with ${active.join(", ")}`,
+        (err: Error) => err.message,
+      );
+      expect(refusal).toContain("refusing a Google-granted agent's session at configuration");
+      expect(refusal).toContain("allowResidentWeb is true (set tools.allowResidentWeb: false");
+      expect(refusal).toContain("the session holds web");
+
+      expect(await start(jarvis("office"))).toEqual(
+        JARVIS_TOOLS.filter((name) => !name.startsWith("web_")).sort(),
+      );
+
+      rmSync(join(hostRoot, "google"), { recursive: true, force: true });
+      expect(await start(jarvis("web"))).toEqual(["web_fetch"]);
+    });
+  }
+
+  it("policy-source: a malformed installed policy refuses before the session composes; an absent one starts", async () => {
+    delete process.env.BOB_CAP_DISCORD;
+    writeFileSync(googlePolicyPath(hostRoot, AGENT), "{}\n");
+    await expect(BUILDERS.createPiRunSession(jarvis("office"))).rejects.toThrow(
+      /is malformed .*refusing/,
+    );
+    // The factory sets the capability environment only after the policy read.
+    expect(process.env.BOB_CAP_DISCORD).toBeUndefined();
+    rmSync(googlePolicyPath(hostRoot, AGENT));
+    expect(await BUILDERS.createPiRunSession(jarvis("office"))).toContain("discord_reply");
+  });
+
+  it("closed-stays-private: a revoking, revoked or expired policy still protects its DM; the guild channel works", async () => {
+    const realFetch = globalThis.fetch;
+    const posts: string[] = [];
+    globalThis.fetch = (async (url: unknown) => {
+      posts.push(new URL(String(url)).pathname);
+      return Response.json({ id: "9" });
+    }) as unknown as typeof fetch;
+    try {
+      for (const over of [
+        { status: "revoking" },
+        { status: "revoked" },
+        { expiresAt: "2001-01-01T00:00:00Z" },
+      ]) {
+        writeGooglePolicy(hostRoot, basePolicy(over));
+        const session = (await createPiRunSession(jarvis("office").config)) as unknown as Built;
+        const call = (name: string, params: Record<string, unknown>) =>
+          session._toolRegistry.get(name)?.execute("call", params, undefined, undefined);
+        const label = JSON.stringify(over);
+        posts.length = 0;
+        for (const [name, args] of [
+          ["discord_reply", { text: "x" }],
+          ["discord_react", { messageId: "1", emoji: "ok" }],
+          ["discord_fetch", {}],
+        ] as const) {
+          await expect(call(name, { channelId: DM, ...args }), `${name} ${label}`).rejects.toThrow(
+            "discord: protected DM unavailable",
+          );
+        }
+        expect(posts, label).toEqual([]);
+        await call("discord_reply", { channelId: GUILD, text: "x" });
+        expect(posts, label).toEqual([`/api/v10/channels/${GUILD}/messages`]);
+        session.dispose();
+      }
+    } finally {
+      globalThis.fetch = realFetch;
     }
   });
 });

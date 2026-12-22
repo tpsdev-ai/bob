@@ -22,7 +22,8 @@
 //      chat surface (run, cron/heartbeat) are exempt; any other origin kind
 //      (mail, or an unknown one) is refused. Outside an admitted turn (a
 //      one-shot `bob run`, no admission) the channel allow-list is the only
-//      boundary. This binds the outbound tools to the turn's channel; the
+//      boundary, after the protected channels (bob#478), which each tool refuses
+//      first. This binds the outbound tools to the turn's channel; the
 //      CONVERSATION CONTEXT is still shared across channels and DMs, so channel
 //      isolation is not provided until per-channel history lands (tracked in
 //      #234).
@@ -160,7 +161,20 @@ export function createDiscordTurn(msg: DiscordMessage): DiscordTurn {
   };
 }
 
+// bob#478: whether `channelId` is one of the protected channels. Leading zeros
+// do not make an id another channel.
+export function isProtectedChannel(
+  protectedChannels: ReadonlySet<string>,
+  channelId: string,
+): boolean {
+  const canonical = (id: string): string => id.replace(/^0+/, "");
+  return [...protectedChannels].some((id) => canonical(id) === canonical(channelId));
+}
+
 export interface WireOptions {
+  // bob#478: the channels the runtime protects (getProtectedChannels). No turn
+  // or tool here serves one, even when `config.channelIds` lists it.
+  protectedChannels?: ReadonlySet<string>;
   // Required for inbound service; a one-shot run only registers outbound tools.
   admitTurn?: TurnAdmission["admitTurn"];
   // The runtime's current-turn origin reader (bob's turn admission). While a
@@ -237,6 +251,14 @@ export function wireDiscordCapability(opts: WireOptions): WiredCapability {
   // activeAdmission(), so a late call from a loop-broken prompt marks that
   // prompt's turn.
   const repliedTurns = new WeakSet<AdmissionToken>();
+
+  const isProtected = (channelId: string): boolean =>
+    isProtectedChannel(opts.protectedChannels ?? new Set(), channelId);
+  // bob#478: each tool checks this first, whatever the turn's origin.
+  const requireUnprotected = (channelId: string): void => {
+    if (isProtected(channelId))
+      throw new Error("discord: protected DM unavailable; use an allow-listed channel.");
+  };
 
   const requireAllowed = (channelId: string): void => {
     if (!allowed.has(channelId)) {
@@ -316,6 +338,7 @@ export function wireDiscordCapability(opts: WireOptions): WiredCapability {
       const channelId = params.channelId as string;
       const text = params.text as string;
       const replyTo = params.replyTo as string | undefined;
+      requireUnprotected(channelId);
       requireAllowed(channelId);
       requireTurnChannel(channelId);
       if (replyTo !== undefined) await requireTurnMessage(replyTo);
@@ -353,6 +376,7 @@ export function wireDiscordCapability(opts: WireOptions): WiredCapability {
       const channelId = params.channelId as string;
       const messageId = params.messageId as string;
       const emoji = params.emoji as string;
+      requireUnprotected(channelId);
       requireAllowed(channelId);
       requireTurnChannel(channelId);
       await requireTurnMessage(messageId);
@@ -383,6 +407,7 @@ export function wireDiscordCapability(opts: WireOptions): WiredCapability {
         (params.limit as number | undefined) ?? FETCH_DEFAULT_LIMIT,
         FETCH_MAX_LIMIT,
       );
+      requireUnprotected(channelId);
       requireAllowed(channelId);
       requireTurnChannel(channelId);
       const messages = await client.fetchRecent(channelId, limit);
@@ -411,6 +436,8 @@ export function wireDiscordCapability(opts: WireOptions): WiredCapability {
   // admission settles. No latest-sender slot can route a cron reply to Discord.
   const typings = new Set<ReturnType<typeof createTypingHeartbeat>>();
   client.on("message", (msg: DiscordMessage) => {
+    // bob#478: a protected DM never becomes an ordinary turn.
+    if (isProtected(msg.channelId)) return;
     if (!allowed.has(msg.channelId)) return;
     if (!config.dispatchAll && !msg.mentionsBot) return;
     const cleaned = cleanContent(msg.content, msg.mentions);
