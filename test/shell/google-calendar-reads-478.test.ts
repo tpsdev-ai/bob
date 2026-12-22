@@ -1,6 +1,6 @@
 // bob#478 stage 3a: the calendar read tools of one admitted private session, on
-// a FAKE Google transport. Each named case drives the two tools through the
-// merged broker and asserts the exact requests, the rows and the refusals.
+// a FAKE Google transport. Each case names the tool or tools it drives through
+// the merged broker and asserts the exact requests, the rows and the refusals.
 
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -53,7 +53,7 @@ const event = (id: string, summary: string) => ({
 
 const path = (req: SeenRequest) => decodeURIComponent(req.url.pathname);
 
-/** The one scripted Google for these cases; a path it does not know is a 404. */
+/** The one scripted Google for these cases; a path it does not expect fails the case. */
 function route(req: SeenRequest): FakeReply {
   const p = path(req);
   if (p.endsWith("/events")) {
@@ -62,7 +62,7 @@ function route(req: SeenRequest): FakeReply {
       : { json: { items: [event("e1", "dentist")], nextPageToken: "page-2" } };
   }
   if (p.endsWith("/events/e1")) return { json: event("e1", "dentist") };
-  return { status: 404 };
+  throw new Error(`bob test: the fake Google has no reply for ${p}`);
 }
 
 interface OpenOptions {
@@ -138,7 +138,8 @@ describe("bob#478 stage 3a — the calendar read tools", () => {
     expect(one.items[0]?.fields.start).toBe('{"dateTime":"2026-11-02T09:00:00Z"}');
     expect(JSON.stringify(one)).not.toContain('"e1"');
 
-    // A grant without events.get offers only calendar_events.
+    // A grant without events.get offers only calendar_events; the other name is
+    // an argument refusal, not a lost turn.
     const narrow = await open({ policy: { operations: ["events.list"] } });
     expect(narrow.reads.tools.map((t) => t.name)).toEqual(["calendar_events"]);
     const before = narrow.google.seen.length;
@@ -147,7 +148,8 @@ describe("bob#478 stage 3a — the calendar read tools", () => {
     );
     expect(narrow.google.seen.length).toBe(before);
 
-    // An argument the tool does not have is refused before any request.
+    // A start that is not an instant, and an argument the tool does not take,
+    // are refused before any request.
     const sent = google.seen.length;
     expect(
       codeOf(await reads.execute("calendar_events", { start: "2026-11-01", end: WEEK.end })),
@@ -172,7 +174,7 @@ describe("bob#478 stage 3a — the calendar read tools", () => {
       "is not one this grant holds",
     );
     expect(() => calendarTable(basePolicy(reordered), { Personal: SHARED_CALENDAR })).toThrow(
-      "is not a calendar name",
+      "starts with a lowercase letter",
     );
 
     const { reads, google } = await open({

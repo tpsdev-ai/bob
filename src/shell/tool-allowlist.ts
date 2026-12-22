@@ -124,8 +124,8 @@ export const TOOL_EFFECTS: Readonly<Record<string, ToolEffect>> = Object.freeze(
   discord_fetch: "read-only", // discord
   reachy_state: "read-only", // reachy (placeholder)
   bob_fixture_noop: "read-only", // fixture: echoes its argument
-  // bob#478 stage 3a: bob's own calendar tools for a private (google-read)
-  // session. No capability provides them: bob registers them on that session only.
+  // bob#478 stage 3a: bob-owned calendar tools for a private (google-read)
+  // session. No capability provides them.
   calendar_events: "read-only", // private reads: lists events
   calendar_event: "read-only", // private reads: reads one event
 });

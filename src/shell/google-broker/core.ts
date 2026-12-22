@@ -30,6 +30,7 @@ import {
   classifyOperation,
   METADATA_HEADERS,
   type OperationDenial,
+  parseInstant,
 } from "./operations.js";
 import {
   calendarEntryProblem,
@@ -309,7 +310,8 @@ function settle(state: GrantState): void {
 /**
  * The content the broker published for a handle: present only for this turn's
  * handle and only while the latest observation of it is the one that published
- * it. Never a provider id.
+ * it. Provider metadata is not part of a result; text a person wrote into an
+ * event is returned as it is.
  */
 export function heldContent(
   grant: GoogleGrant,
@@ -560,10 +562,9 @@ function resolve(
           calendarId: entry.id,
         };
       }
-      if (
-        Date.parse(op.params.timeMax) - Date.parse(op.params.timeMin) >
-        limits.windowDays * 86_400_000
-      )
+      const window =
+        (parseInstant(op.params.timeMax) ?? 0) - (parseInstant(op.params.timeMin) ?? 0);
+      if (!(window > 0) || window > limits.windowDays * 86_400_000)
         return { ok: false, code: "INVALID_PARAMETER" };
       const max = Math.min(op.params.maxResults ?? limits.items, remaining);
       const query: [string, string][] = [
@@ -605,6 +606,25 @@ const HEADER_FIELD: Readonly<Record<string, string>> = {
   Date: "date",
 };
 const EVENT_FIELDS = ["summary", "start", "end", "location", "description"] as const;
+const EVENT_TEXT_FIELDS = ["summary", "location", "description"] as const;
+const EVENT_TIME_PARTS = ["date", "dateTime", "timeZone"] as const;
+
+/**
+ * An event field's published text: a text field only when it is a string, a
+ * time only its string `date`, `dateTime` and `timeZone` parts.
+ */
+function projectEventField(field: string, raw: unknown): string | undefined {
+  if ((EVENT_TEXT_FIELDS as readonly string[]).includes(field)) {
+    return typeof raw === "string" ? raw : undefined;
+  }
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const kept: Record<string, string> = {};
+  for (const part of EVENT_TIME_PARTS) {
+    const value = (raw as Record<string, unknown>)[part];
+    if (typeof value === "string") kept[part] = value;
+  }
+  return JSON.stringify(kept);
+}
 
 interface Processed {
   ok: true;
@@ -790,9 +810,7 @@ function processResult(
           let itemBytes = 0;
           for (const field of EVENT_FIELDS) {
             if (!policy.fields.includes(field)) continue;
-            const raw = (item as Record<string, unknown>)[field];
-            const value =
-              typeof raw === "string" ? raw : raw !== undefined ? JSON.stringify(raw) : undefined;
+            const value = projectEventField(field, (item as Record<string, unknown>)[field]);
             if (value === undefined) continue;
             itemBytes += Buffer.byteLength(value, "utf8");
             fields[field] = value;
@@ -1135,7 +1153,7 @@ async function dispatchAdmitted(
     return denied("QUERY_REFUSED");
   if (
     op.name === "events.list" &&
-    Date.parse(op.params.timeMax) - Date.parse(op.params.timeMin) >
+    (parseInstant(op.params.timeMax) ?? 0) - (parseInstant(op.params.timeMin) ?? 0) >
       finalLimits.windowDays * 86_400_000
   )
     return denied("INVALID_PARAMETER");
