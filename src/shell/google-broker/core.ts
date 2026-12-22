@@ -307,6 +307,24 @@ function settle(state: GrantState): void {
 }
 
 /**
+ * The content the broker published for a handle: present only for this turn's
+ * handle and only while the latest observation of it is the one that published
+ * it. Never a provider id.
+ */
+export function heldContent(
+  grant: GoogleGrant,
+  handle: string,
+  token: AdmissionToken,
+): HeldContent | undefined {
+  const state = grants.get(grant);
+  if (state === undefined || state.closed) return undefined;
+  const record = state.handles.get(handle);
+  if (record === undefined || record.token !== token) return undefined;
+  if (state.observed.get(handle) !== state.heldAt.get(handle)) return undefined;
+  return state.held.get(handle);
+}
+
+/**
  * Bump the grant epoch (revocation's mechanism): every request decided under
  * the old epoch is refused when it rechecks, including after a pending
  * transport call returns. It also clears this process's cached access tokens

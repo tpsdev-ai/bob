@@ -1,0 +1,1 @@
+- **Grant-scoped, read-only Calendar tools for private sessions.** No session uses them yet.

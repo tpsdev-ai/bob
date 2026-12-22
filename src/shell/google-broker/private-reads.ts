@@ -1,0 +1,357 @@
+// bob#478 stage 3a: the calendar read tools of one admitted private session.
+//
+// Two tools, each a composition of granted broker operations: `calendar_events`
+// over the grant's calendars and `calendar_event` for one event. A tool is
+// offered only when the grant allows every operation it needs. Every read goes
+// through the broker's admittedDispatch, so the origin, the live token, the
+// grant's rechecks, filtering, receipts and budgets are the broker's; this
+// module maps arguments, keeps the broker's opaque handles and returns what the
+// broker published for this turn.
+//
+// A handle is this turn's only, so a handle from an earlier turn is refused
+// like an unknown one. No provider id, internal alias or page token reaches a
+// result, and nothing here writes a tool argument or a provider error into a
+// log, an error or a receipt.
+
+import { type TSchema, Type } from "typebox";
+import { Value } from "typebox/value";
+import type { AdmissionToken, TurnAdmission } from "../turn-admission.js";
+import {
+  admittedDispatch,
+  type BrokerDenial,
+  type BrokerReceiptStore,
+  type BrokerResult,
+  closeGoogleGrant,
+  type GoogleGrant,
+  type HeldContent,
+  heldContent,
+  openGoogleGrant,
+  reconcileReceipts,
+} from "./core.js";
+import type { BrokerServices } from "./dispatch.js";
+import type { BrokerOperation, QueryValue } from "./operations.js";
+import {
+  effectiveTaskLimits,
+  type GooglePolicy,
+  type ReadOperationName,
+  readGooglePolicy,
+  type TaskLimits,
+} from "./policy.js";
+
+export const PRIVATE_READ_TOOL_NAMES = Object.freeze([
+  "calendar_events",
+  "calendar_event",
+] as const);
+export type PrivateReadToolName = (typeof PRIVATE_READ_TOOL_NAMES)[number];
+
+const CALENDAR_NAME = /^[a-z][a-z0-9-]{0,31}$/;
+const RFC3339 =
+  /^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$/;
+
+const PARAMETERS: Readonly<Record<PrivateReadToolName, TSchema>> = {
+  calendar_events: Type.Object(
+    {
+      start: Type.String({ minLength: 20, maxLength: 40 }),
+      end: Type.String({ minLength: 20, maxLength: 40 }),
+      calendar: Type.Optional(Type.String({ minLength: 1, maxLength: 32 })),
+    },
+    { additionalProperties: false },
+  ),
+  calendar_event: Type.Object(
+    { handle: Type.String({ minLength: 1, maxLength: 64 }) },
+    { additionalProperties: false },
+  ),
+};
+
+const NEEDS: Readonly<Record<PrivateReadToolName, readonly ReadOperationName[]>> = {
+  calendar_events: ["events.list"],
+  calendar_event: ["events.get"],
+};
+
+export interface PrivateReadTool {
+  readonly name: PrivateReadToolName;
+  readonly description: string;
+  readonly parameters: TSchema;
+}
+
+/** One row of a result. */
+export interface ReadItem {
+  readonly handle?: string;
+  readonly calendar?: string;
+  readonly fields: Readonly<Record<string, string>>;
+}
+
+export type PrivateReadOutcome =
+  | {
+      readonly status: "ok";
+      readonly items: readonly ReadItem[];
+      /** The list was cut: more matched than were returned. */
+      readonly more?: true;
+      /** Calendars that could not be read, by name. */
+      readonly missing?: readonly string[];
+    }
+  | {
+      readonly status: "refused";
+      readonly code:
+        | "INVALID_ARGUMENT"
+        | "LOOKUP_FAILED"
+        | "LIMIT_REACHED"
+        | "PRIVATE_READ_UNAVAILABLE";
+    };
+
+export interface PrivateReads {
+  readonly tools: readonly PrivateReadTool[];
+  execute(name: PrivateReadToolName, input: unknown): Promise<PrivateReadOutcome>;
+  close(): void;
+  /** True once the turn's authority is gone; a recoverable refusal leaves it false. */
+  failed(): boolean;
+}
+
+export interface PrivateReadsOptions {
+  readonly hostRoot: string;
+  readonly agent: string;
+  readonly admission: Pick<TurnAdmission, "readAdmittedOrigin" | "activeAdmission">;
+  /** The admission token this turn was opened under. */
+  readonly token: AdmissionToken;
+  readonly services: BrokerServices;
+  readonly receipts: BrokerReceiptStore;
+  /** Runtime calendar names: each name to the granted calendar it names. */
+  readonly calendarNames?: Readonly<Record<string, string>>;
+  readonly now?: () => Date;
+  readonly held?: Map<string, HeldContent>;
+}
+
+interface CalendarTable {
+  /** Runtime name to the grant's `calendarN` alias. */
+  readonly byName: ReadonlyMap<string, string>;
+  /** The grant's aliases to their runtime names, in grant order. */
+  readonly byAlias: ReadonlyMap<string, string>;
+}
+
+/**
+ * The runtime names of the grant's calendars, checked against the policy: each
+ * name short and unique, every shared calendar named, and the agent's own
+ * calendar `assistant` unless it is named.
+ */
+export function calendarTable(
+  policy: GooglePolicy,
+  names: Readonly<Record<string, string>> = {},
+): CalendarTable {
+  const named = new Map<string, string>();
+  for (const [name, id] of Object.entries(names)) {
+    if (!CALENDAR_NAME.test(name)) {
+      throw new Error(
+        `bob: "${name}" is not a calendar name (lowercase letters, digits and dashes, at most 32 characters)`,
+      );
+    }
+    if (!policy.calendars.some((entry) => entry.id === id)) {
+      throw new Error(`bob: the calendar named "${name}" is not one this grant holds`);
+    }
+    if (named.has(id)) throw new Error("bob: two calendar names name one calendar");
+    named.set(id, name);
+  }
+  const byName = new Map<string, string>();
+  const byAlias = new Map<string, string>();
+  for (const [index, entry] of policy.calendars.entries()) {
+    const alias = `calendar${index + 1}`;
+    const name = named.get(entry.id) ?? (entry.role === "own" ? "assistant" : undefined);
+    if (name === undefined) {
+      throw new Error("bob: every shared calendar needs a name before a private session reads it");
+    }
+    byName.set(name, alias);
+    byAlias.set(alias, name);
+  }
+  return { byName, byAlias };
+}
+
+/** The broker denials that mean the turn's authority is gone, not a refusal to recover from. */
+const AUTHORITY_GONE: ReadonlySet<BrokerDenial> = new Set<BrokerDenial>([
+  "NO_GRANT",
+  "ORIGIN_NOT_ADMITTED",
+  "NO_LIVE_ADMISSION",
+  "WRONG_PRINCIPAL",
+  "WRONG_CHANNEL",
+  "GRANT_STALE",
+  "GRANT_REVOKED",
+  "GRANT_EXPIRED",
+  "POLICY_INVALID",
+  "RECEIPT_UNAVAILABLE",
+]);
+
+type OwnDenial = "UNKNOWN_CALENDAR_ALIAS" | "NO_TOOL";
+type RefusalCode = Extract<PrivateReadOutcome, { status: "refused" }>["code"];
+
+function refusalCode(code: BrokerDenial | OwnDenial): RefusalCode {
+  if (AUTHORITY_GONE.has(code as BrokerDenial)) return "PRIVATE_READ_UNAVAILABLE";
+  switch (code) {
+    case "INVALID_PARAMETER":
+    case "INVALID_REQUEST":
+    case "QUERY_REFUSED":
+    case "UNKNOWN_OPERATION":
+    case "WRITE_ENDPOINT":
+    case "RESERVED_LABEL":
+    case "INBOX_REQUIRED":
+    case "UNKNOWN_HANDLE":
+    case "UNKNOWN_CALENDAR":
+    case "UNKNOWN_CALENDAR_ALIAS":
+    case "NO_TOOL":
+      return "INVALID_ARGUMENT";
+    case "BUDGET_EXHAUSTED":
+    case "DAILY_LIMIT":
+      return "LIMIT_REACHED";
+    default:
+      return "LOOKUP_FAILED";
+  }
+}
+
+function descriptionFor(name: PrivateReadToolName, limits: TaskLimits): string {
+  switch (name) {
+    case "calendar_events":
+      return `List events between two RFC3339 instants, with an explicit offset, on the named calendar or on every calendar when no name is given. The window's maximum is ${limits.windowDays} days. Returns title, times and place with a handle for each event, and names a calendar that could not be read.`;
+    case "calendar_event":
+      return "Read one calendar event in full.";
+  }
+}
+
+const get = (path: string, query: Record<string, QueryValue>): BrokerOperation => ({
+  method: "GET",
+  path,
+  query,
+});
+
+/**
+ * Open one admitted turn's calendar read tools. The grant is opened here,
+ * pending receipts are reconciled before the first read, and `close` ends it.
+ */
+export async function openPrivateReads(options: PrivateReadsOptions): Promise<PrivateReads> {
+  const policy = readGooglePolicy(options.hostRoot, options.agent);
+  if (policy === undefined) throw new Error(`bob: agent "${options.agent}" has no Google policy`);
+  const calendars = calendarTable(policy, options.calendarNames);
+  const limits: TaskLimits = effectiveTaskLimits(policy);
+  const grant: GoogleGrant = openGoogleGrant({
+    hostRoot: options.hostRoot,
+    agent: options.agent,
+    services: options.services,
+    receipts: options.receipts,
+    ...(options.now !== undefined ? { now: options.now } : {}),
+    ...(options.held !== undefined ? { held: options.held } : {}),
+  });
+  try {
+    await reconcileReceipts(grant);
+  } catch (err) {
+    closeGoogleGrant(grant);
+    throw err;
+  }
+  const offered = PRIVATE_READ_TOOL_NAMES.filter((name) =>
+    NEEDS[name].every((op) => policy.operations.includes(op)),
+  );
+  const events = new Map<string, { alias: string; name: string }>();
+  let closed = false;
+  let lapsed = false;
+
+  const call = (operation: BrokerOperation): Promise<BrokerResult> =>
+    admittedDispatch(options.admission, grant, operation);
+
+  const refuse = (code: BrokerDenial | OwnDenial): PrivateReadOutcome => {
+    const refused = refusalCode(code);
+    if (refused === "PRIVATE_READ_UNAVAILABLE") lapsed = true;
+    return { status: "refused", code: refused };
+  };
+
+  async function calendarEvents(input: {
+    start: string;
+    end: string;
+    calendar?: string;
+  }): Promise<PrivateReadOutcome> {
+    const from = Date.parse(input.start);
+    const to = Date.parse(input.end);
+    if (
+      !RFC3339.test(input.start) ||
+      !RFC3339.test(input.end) ||
+      !Number.isFinite(from) ||
+      !Number.isFinite(to) ||
+      !(to > from)
+    ) {
+      return refuse("INVALID_PARAMETER");
+    }
+    if (to - from > limits.windowDays * 86_400_000) return refuse("INVALID_PARAMETER");
+    const names = input.calendar !== undefined ? [input.calendar] : [...calendars.byAlias.values()];
+    for (const name of names) {
+      if (!calendars.byName.has(name)) return refuse("UNKNOWN_CALENDAR_ALIAS");
+    }
+    const items: ReadItem[] = [];
+    const missing: string[] = [];
+    let more = false;
+    for (const name of names) {
+      const alias = calendars.byName.get(name) as string;
+      const list = await call(
+        get(`/calendar/v3/calendars/${alias}/events`, {
+          timeMin: input.start,
+          timeMax: input.end,
+        }),
+      );
+      if (list.status !== "ok") {
+        if (refusalCode(list.code) === "PRIVATE_READ_UNAVAILABLE") return refuse(list.code);
+        missing.push(name);
+        continue;
+      }
+      if (list.cursor !== undefined) more = true;
+      for (const handle of list.handles) {
+        const held = heldContent(grant, handle, options.token);
+        if (held === undefined || held.kind !== "event") continue;
+        events.set(handle, { alias, name });
+        items.push({ handle, calendar: name, fields: held.fields });
+      }
+    }
+    return {
+      status: "ok",
+      items,
+      ...(more ? { more: true as const } : {}),
+      ...(missing.length > 0 ? { missing } : {}),
+    };
+  }
+
+  async function calendarEvent(input: { handle: string }): Promise<PrivateReadOutcome> {
+    const known = events.get(input.handle);
+    if (known === undefined) return refuse("UNKNOWN_HANDLE");
+    const read = await call(
+      get(`/calendar/v3/calendars/${known.alias}/events/${input.handle}`, {}),
+    );
+    if (read.status !== "ok") return refuse(read.code);
+    const held = heldContent(grant, input.handle, options.token);
+    if (held === undefined || held.kind !== "event") return refuse("UNKNOWN_HANDLE");
+    return {
+      status: "ok",
+      items: [{ handle: input.handle, calendar: known.name, fields: held.fields }],
+    };
+  }
+
+  const tools: PrivateReadTool[] = offered.map((name) => ({
+    name,
+    description: descriptionFor(name, limits),
+    parameters: PARAMETERS[name],
+  }));
+
+  return {
+    tools,
+    async execute(name, input) {
+      if (closed) return refuse("NO_GRANT");
+      if (!offered.includes(name)) return refuse("NO_TOOL");
+      if (!Value.Check(PARAMETERS[name], input)) return refuse("INVALID_PARAMETER");
+      switch (name) {
+        case "calendar_events":
+          return calendarEvents(input as { start: string; end: string; calendar?: string });
+        case "calendar_event":
+          return calendarEvent(input as { handle: string });
+      }
+    },
+    close() {
+      if (closed) return;
+      closed = true;
+      closeGoogleGrant(grant);
+    },
+    failed() {
+      return lapsed || closed;
+    },
+  };
+}
