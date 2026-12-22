@@ -2,6 +2,8 @@ import { describe, expect, it, spyOn } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { REST } from "discord.js";
+import { Value } from "typebox/value";
 import {
   type AssistantMessageLike,
   createDiscordTurn,
@@ -1800,12 +1802,14 @@ describe("wireDiscordCapability — protected channels (bob#478)", () => {
   const config = { channelIds: [DM, GUILD], dispatchAll: true };
   const protectedChannels = new Set([DM]);
 
-  it("pinned-overlap: a config that lists the protected channel refuses before connecting; a guild channel starts", async () => {
+  it("pinned-overlap: a config that lists the protected channel refuses before a client exists; a guild channel starts", async () => {
     const dir = mkdtempSync(join(tmpdir(), "bob-discord-overlap-"));
     const tokenFile = join(dir, "bot.token");
     writeFileSync(tokenFile, "not-a-real-token\n");
     const saved = { config: process.env[CONFIG_ENV_VAR], persistent: process.env.BOB_PERSISTENT };
     const connect = spyOn(DiscordJsClient.prototype, "connect").mockResolvedValue(undefined);
+    // The client's constructor sets the REST token.
+    const setToken = spyOn(REST.prototype, "setToken");
     const load = (channelIds: string[]) => {
       process.env[CONFIG_ENV_VAR] = JSON.stringify({ tokenFile, channelIds });
       process.env.BOB_PERSISTENT = "1";
@@ -1819,10 +1823,13 @@ describe("wireDiscordCapability — protected channels (bob#478)", () => {
           /^discord: protected DM cannot appear in channelIds; remove it from the discord block's channelIds\.$/,
         );
       }
+      expect(setToken).toHaveBeenCalledTimes(0);
       expect(connect).toHaveBeenCalledTimes(0);
       await load([GUILD]);
+      expect(setToken).toHaveBeenCalledTimes(1);
       expect(connect).toHaveBeenCalledTimes(1);
     } finally {
+      setToken.mockRestore();
       connect.mockRestore();
       if (saved.config === undefined) delete process.env[CONFIG_ENV_VAR];
       else process.env[CONFIG_ENV_VAR] = saved.config;
@@ -1849,19 +1856,37 @@ describe("wireDiscordCapability — protected channels (bob#478)", () => {
     await wired.stop();
   });
 
-  const origins: Array<[string, (() => TurnOrigin) | undefined]> = [
-    ["run", () => ({ kind: "run" })],
-    ["cron", () => ({ kind: "cron", job: "morning" })],
+  const MESSAGE = "444444444444444444";
+  const origins: Array<[string, TurnOrigin | undefined]> = [
+    ["run", { kind: "run" }],
+    ["cron", { kind: "cron", job: "morning" }],
+    ["a guild turn", { kind: "discord", channelId: GUILD }],
     ["absent admission", undefined],
   ];
   for (const [name, args] of [
-    ["discord_reply", { text: "x" }],
-    ["discord_react", { messageId: "m1", emoji: "ok" }],
+    ["discord_reply", { text: "x", replyTo: MESSAGE }],
+    ["discord_react", { messageId: MESSAGE, emoji: "✅" }],
     ["discord_fetch", {}],
   ] as const) {
-    for (const [origin, readOrigin] of origins) {
-      it(`pinned-tools: ${name} refuses the protected channel (${origin}) and serves an allowed one`, async () => {
-        const { pi, client } = setup(config, { protectedChannels, readOrigin });
+    for (const [label, origin] of origins) {
+      it(`pinned-tools: ${name} refuses the protected channel (${label}) before any lookup and serves an allowed one`, async () => {
+        const seen: string[] = [];
+        const readOrigin = (): TurnOrigin => {
+          seen.push("origin");
+          return origin as TurnOrigin;
+        };
+        const { pi, client } = setup(config, {
+          protectedChannels,
+          ...(origin === undefined
+            ? { admitTurn: undefined, readOrigin: undefined }
+            : { readOrigin }),
+        });
+        client.messageChannels.set(MESSAGE, GUILD);
+        const fetchMessage = client.fetchMessage.bind(client);
+        client.fetchMessage = (channelId, id) => {
+          seen.push("message");
+          return fetchMessage(channelId, id);
+        };
         const fetched: string[] = [];
         client.fetchRecent = async (channelId) => {
           fetched.push(channelId);
@@ -1872,12 +1897,22 @@ describe("wireDiscordCapability — protected channels (bob#478)", () => {
           ...client.reactions.map((r) => r.channelId),
           ...fetched,
         ];
-        await expect(pi.call(name, { channelId: DM, ...args })).rejects.toThrow(
+        const call = async (channelId: string) => {
+          const params = { channelId, ...args };
+          expect(Value.Check(pi.tools.get(name)?.parameters ?? {}, params)).toBe(true);
+          return pi.call(name, params);
+        };
+        await expect(call(DM)).rejects.toThrow(
           /^discord: protected DM unavailable; use an allow-listed channel\.$/,
         );
+        expect(seen).toEqual([]);
         expect(served()).toEqual([]);
-        await pi.call(name, { channelId: GUILD, ...args });
+        await call(GUILD);
         expect(served()).toEqual([GUILD]);
+        expect(seen.includes("origin")).toBe(origin !== undefined);
+        expect(seen.includes("message")).toBe(
+          origin?.kind === "discord" && name !== "discord_fetch",
+        );
       });
     }
   }

@@ -34,7 +34,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
   }
   const token = readToken(config.tokenFile);
 
-  const client = new DiscordJsClient({ token, botUserId: config.botUserId });
+  const client = new DiscordJsClient({ token, botUserId: config.botUserId, protectedChannels });
 
   // The runtime-owned turn admission (one per persistent runtime), read from
   // pi's per-loader event bus. Its `admitTurn` drives an inbound turn and its

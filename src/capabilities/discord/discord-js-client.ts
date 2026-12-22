@@ -28,6 +28,7 @@ import {
   Routes,
 } from "discord.js";
 import type { DiscordClient, DiscordMentions, DiscordMessage } from "../../shell/discord-types.js";
+import { isProtectedChannel } from "./capability.js";
 
 // The REST request function this binding hands to discord.js, replacing
 // @discordjs/rest's own strategy.
@@ -139,6 +140,9 @@ export interface DiscordJsClientOptions {
   // @-mentioned us. If unset, we accept anything that contains the
   // configured bot's user ID once the gateway READY event arrives.
   botUserId?: string;
+  // bob#478: the channels the runtime protects. A fetched message's `<#id>`
+  // mention of one is not looked up, in the cache or over REST.
+  protectedChannels?: ReadonlySet<string>;
 }
 
 // Whether the gateway listener should process an inbound message. We skip ONLY
@@ -218,11 +222,13 @@ function restMentions(m: RawApiMessage, botUserId: string | undefined): DiscordM
 export class DiscordJsClient implements DiscordClient {
   private readonly client: Client;
   private readonly token: string;
+  private readonly protectedChannels: ReadonlySet<string>;
   private resolvedBotUserId?: string;
   private messageHandler?: (msg: DiscordMessage) => void;
 
   constructor(opts: DiscordJsClientOptions) {
     this.token = opts.token;
+    this.protectedChannels = opts.protectedChannels ?? new Set();
     this.resolvedBotUserId = opts.botUserId;
     this.client = new Client({
       intents: [
@@ -329,6 +335,7 @@ export class DiscordJsClient implements DiscordClient {
     const unnamed = new Set<string>();
     for (let i = 0; i < tokens.length; i++) {
       for (const id of tokens[i] ?? []) {
+        if (isProtectedChannel(this.protectedChannels, id)) continue;
         if (!(id in (mentions[i]?.channels ?? {}))) unnamed.add(id);
       }
     }

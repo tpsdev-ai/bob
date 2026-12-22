@@ -667,8 +667,9 @@ export interface RunSessionConfig {
   allowResidentShell?: boolean;
   allowResidentWeb?: boolean;
   // bob#478 — where this agent's Google policy would be: the host root and the
-  // agent's directory name, set by resolveRunConfig. The session factory reads
-  // the policy there; without one the session is unchanged.
+  // agent's directory name. resolveRunConfig sets it for a name a policy can
+  // hold (canHoldGooglePolicy). The session factory reads the policy there; with
+  // no policy file the session is unchanged.
   googleSetPoint?: PrivateSetPoints["google"];
   // bob#230 — the agent's credential files, from bob's own PARSED config
   // (collectCredentialPaths: identity.key_file, the flair block's keyFile, each

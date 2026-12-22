@@ -84,8 +84,8 @@ async function withStubbedFetch<T>(
   }
 }
 
-function realClient(): DiscordJsClient {
-  const client = new DiscordJsClient({ token: "tok", botUserId: "999" });
+function realClient(protectedChannels = new Set<string>()): DiscordJsClient {
+  const client = new DiscordJsClient({ token: "tok", botUserId: "999", protectedChannels });
   (client as unknown as RestInternals).client.rest.options.api = API;
   return client;
 }
@@ -459,6 +459,38 @@ describe("the turn binding refuses a looked-up message from another channel (rea
         `POST /api/v10/channels/${BOUND_CHANNEL}/messages`,
       ]);
     });
+  });
+
+  it("pinned-mention (bob#478): fetch and the bound reply and reaction checks do not look up a protected channel", async () => {
+    const protectedId = "666666666666666666";
+    const raw = {
+      ...rawMessage(BOUND_CHANNEL),
+      content: `<#${protectedId}> <#0${protectedId}> <#${OTHER_CHANNEL}>`,
+    };
+    await withStubbedFetch(
+      (_n, url) => {
+        if (url.pathname.endsWith("/messages")) return json([raw], 200);
+        return json(url.pathname === LOOKUP ? raw : { name: "looked-up" }, 200);
+      },
+      async (requests) => {
+        const client = realClient(new Set([protectedId]));
+        const { cache } = (client as unknown as RestInternals).client.channels;
+        cache.set(protectedId, { name: "cached-name" });
+        const call = wire(client);
+        const lookups = () =>
+          requests.splice(0).filter((r) => r.method === "GET" && !r.path.includes("/messages"));
+        const other = { path: `/api/v10/channels/${OTHER_CHANNEL}` };
+        const bound = { channelId: BOUND_CHANNEL };
+
+        const fetched = await call("discord_fetch", bound);
+        expect(fetched.content[0].text).toContain("#unknown-channel #unknown-channel #looked-up");
+        expect(lookups()).toMatchObject([other]);
+        await call("discord_reply", { ...bound, text: "x", replyTo: MESSAGE_ID });
+        expect(lookups()).toMatchObject([other]);
+        await call("discord_react", { ...bound, messageId: MESSAGE_ID, emoji: "✅" });
+        expect(lookups()).toMatchObject([other]);
+      },
+    );
   });
 
   it("a lookup that fails (403) refuses with the real error and posts nothing", async () => {
