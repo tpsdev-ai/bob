@@ -18,7 +18,7 @@ import { htmlToText } from "./html-text.js";
 
 export const MAX_MIME_DEPTH = 8;
 export const MAX_MIME_PARTS = 64;
-/** Most encoded text bytes decoded for one message. */
+/** Most encoded text bytes decoded for one message; past it, RAW_TOO_LARGE (the broker answers DECODE_REFUSED). */
 export const MAX_RAW_BYTES = 1024 * 1024;
 /** A full decode refuses, before reading any part, with fewer task bytes left. */
 export const MIN_TURN_BYTES = 4 * 1024;

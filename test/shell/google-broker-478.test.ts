@@ -23,6 +23,7 @@ import {
   reconcileReceipts,
 } from "../../src/shell/google-broker/core.js";
 import { authorizeAndDispatch } from "../../src/shell/google-broker/dispatch.js";
+import { GrantJournal } from "../../src/shell/google-broker/journal.js";
 import type { BrokerOperation } from "../../src/shell/google-broker/operations.js";
 import {
   type GooglePolicy,
@@ -1629,7 +1630,7 @@ describe("bob#478 broker — review round 6", () => {
     expect(t.held.size).toBe(0);
   });
 
-  it("a read whose task or daily limits, query length or event window narrow while its result receipt is written publishes nothing", async () => {
+  it("a read whose task or daily limits, item size, query length or event window narrow while its result receipt is written publishes nothing", async () => {
     const DAILY = { requests: 1000, items: 10_000, decodedBytes: 64 * 1024 * 1024 };
     const cases: Array<{
       task?: Record<string, number>;
@@ -1641,6 +1642,7 @@ describe("bob#478 broker — review round 6", () => {
       { task: { requests: 1 }, read: "get", code: "BUDGET_EXHAUSTED" },
       { task: { decodedBytes: 1 }, read: "get", code: "BUDGET_EXHAUSTED" },
       { task: { pages: 1 }, read: "page", code: "BUDGET_EXHAUSTED" },
+      { task: { itemBytes: 1 }, read: "get", code: "DECODE_REFUSED" },
       { daily: { items: 1 }, read: "get", code: "DAILY_LIMIT" },
       { daily: { requests: 1 }, read: "get", code: "DAILY_LIMIT" },
       { daily: { decodedBytes: 1 }, read: "get", code: "DAILY_LIMIT" },
@@ -2129,4 +2131,101 @@ describe("bob#478 broker — receipts", () => {
     expect(t.receipts.written[1]?.handles).toEqual(listed.handles);
     expect(HUMAN.length).toBeGreaterThan(0);
   });
+});
+
+describe("bob#478 broker — mail text against the byte budgets", () => {
+  const daily = { requests: 1000, items: 10_000, decodedBytes: 64 * 1024 * 1024 };
+  const image = {
+    mimeType: "image/png",
+    filename: "a.png",
+    body: { size: 9, attachmentId: "providerAttachment0001" },
+  };
+
+  for (const which of ["messages", "threads"] as const) {
+    /** Lists one message, or one thread holding `members`, and reads it by handle. */
+    async function listed(
+      policy: Parameters<typeof basePolicy>[0],
+      members: () => ReturnType<typeof gmailMessage>[],
+    ) {
+      const t = setup({
+        policy,
+        reply: (req) => {
+          if (req.url.pathname.endsWith(`/${which}`)) return { json: { [which]: [{ id: "m1" }] } };
+          return { json: which === "messages" ? members()[0] : { id: "m1", messages: members() } };
+        },
+      });
+      const list = await admittedDispatch(
+        t.admission,
+        t.grant,
+        listOp({ labelIds: ["INBOX"] }, which),
+      );
+      if (list.status !== "ok") throw new Error("list failed");
+      const handle = list.handles[0] as string;
+      return {
+        read: (query: Record<string, unknown> = { format: "full" }) =>
+          admittedDispatch(t.admission, t.grant, getOp(handle, query, which)),
+        held: () => {
+          const content = t.held.get(handle);
+          return content?.kind === "thread" ? content.members : [content];
+        },
+        /** Closes the grant and reads the day's decoded bytes from its journal. */
+        charged: () => {
+          closeGoogleGrant(t.grant);
+          const journal = GrantJournal.open(join(hostRoot, "google", AGENT, "journal"));
+          const spent = journal.daily("2026-11-01")?.decodedBytes;
+          journal.close();
+          return spent;
+        },
+      };
+    }
+
+    it(`${which}.get: text past the item size is held cut with its marker, and the kept bytes are charged`, async () => {
+      const t = await listed({ limits: { task: { itemBytes: 6 }, daily } }, () => [
+        gmailMessage("m1", ["INBOX"], { body: "h\u00e9llo world" }),
+        gmailMessage("m2", ["INBOX"], { body: "short" }),
+      ]);
+      expect((await t.read()).status).toBe("ok");
+      const first = { text: "h\u00e9llo", cut: true };
+      const second = { text: "short" };
+      const kept = which === "messages" ? [first] : [first, second];
+      expect(
+        t.held().map((m) => (m?.kind === "message" ? { text: m.text, cut: m.cut } : m)),
+      ).toEqual(kept);
+      expect(t.charged()).toBe(which === "messages" ? 6 : 11);
+    });
+
+    it(`${which}.get: under the floor a full read is refused before decoding, and metadata still reads`, async () => {
+      let message = gmailMessage("m1", ["INBOX"], { body: "x".repeat(1000) });
+      const t = await listed({ limits: { task: { decodedBytes: 5000 }, daily } }, () => [message]);
+      expect((await t.read()).status).toBe("ok");
+      // Not base64url: decoding it would answer DECODE_REFUSED.
+      message = gmailMessage("m1", ["INBOX"], { subject: "still read" });
+      message.payload.body.data = "!";
+      expect(await t.read()).toEqual({ status: "denied", code: "BUDGET_EXHAUSTED" });
+      const metadata = { format: "metadata", metadataHeaders: ["Subject"] };
+      expect((await t.read(metadata)).status).toBe("ok");
+      expect(t.held()).toMatchObject([{ headers: { Subject: "still read" }, text: "" }]);
+      expect(t.charged()).toBe(1000);
+    });
+
+    it(`${which}.get: a subject-only grant charges nothing and reads under a one-byte daily allowance`, async () => {
+      const message = gmailMessage("m1", ["INBOX"], { subject: "s", body: "the-body" });
+      const { headers, ...text } = message.payload;
+      const payload = { mimeType: "multipart/mixed", headers, parts: [text, image] };
+      const t = await listed(
+        { fields: ["subject"], limits: { task: {}, daily: { ...daily, decodedBytes: 1 } } },
+        () => [{ ...message, payload } as never],
+      );
+      expect((await t.read()).status).toBe("ok");
+      expect(t.held()).toEqual([
+        {
+          kind: "message",
+          headers: { Subject: "s" },
+          text: "",
+          parts: [{ filename: "a.png", mimeType: "image/png", size: 9 }],
+        },
+      ]);
+      expect(t.charged()).toBe(0);
+    });
+  }
 });
