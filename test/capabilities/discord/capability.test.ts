@@ -2,7 +2,7 @@ import { describe, expect, it, spyOn } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { REST } from "discord.js";
+import { Partials, REST } from "discord.js";
 import { Value } from "typebox/value";
 import {
   type AssistantMessageLike,
@@ -1814,7 +1814,8 @@ describe("wireDiscordCapability — protected channels (bob#478)", () => {
       process.env[CONFIG_ENV_VAR] = JSON.stringify({ tokenFile, channelIds });
       process.env.BOB_PERSISTENT = "1";
       const admission = createTurnAdmission({ log: () => {} });
-      const events = runtimeEventBus({ admission, protectedChannels: [DM] });
+      const privateDm = { channelId: DM, principalId: GUILD, isCurrent: () => true };
+      const events = runtimeEventBus({ admission, protectedChannels: [DM], privateDm });
       return discordExtension(Object.assign(new FakePi(), { events }) as never);
     };
     try {
@@ -1828,6 +1829,8 @@ describe("wireDiscordCapability — protected channels (bob#478)", () => {
       await load([GUILD]);
       expect(setToken).toHaveBeenCalledTimes(1);
       expect(connect).toHaveBeenCalledTimes(1);
+      const options = { partials: [Partials.Channel] };
+      expect(connect.mock.contexts[0] as object).toMatchObject({ client: { options } });
     } finally {
       setToken.mockRestore();
       connect.mockRestore();

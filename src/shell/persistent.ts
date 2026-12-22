@@ -264,6 +264,8 @@ export async function startPersistent(opts: RunPersistentOptions): Promise<Persi
     name: opts.name,
     onTurnStart: () => observer?.beginOperation(),
     voiceSession,
+    // bob#478: nothing answers a private DM yet; its admitted turn ends here.
+    privateDm: async () => {},
   });
   config.turnAdmission = admission;
   let session: RunSession;

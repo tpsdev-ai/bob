@@ -17,7 +17,11 @@
 // tool result, or placed in the session transcript.
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { getProtectedChannels, getTurnAdmission } from "../../shell/turn-admission.js";
+import {
+  getPrivateDm,
+  getProtectedChannels,
+  getTurnAdmission,
+} from "../../shell/turn-admission.js";
 import { isProtectedChannel, wireDiscordCapability } from "./capability.js";
 import { loadConfigFromEnv, readToken } from "./config.js";
 import { DiscordJsClient } from "./discord-js-client.js";
@@ -34,7 +38,13 @@ export default async function (pi: ExtensionAPI): Promise<void> {
   }
   const token = readToken(config.tokenFile);
 
-  const client = new DiscordJsClient({ token, botUserId: config.botUserId, protectedChannels });
+  const privateDm = getPrivateDm(pi);
+  const client = new DiscordJsClient({
+    token,
+    botUserId: config.botUserId,
+    protectedChannels,
+    privateDm,
+  });
 
   // The runtime-owned turn admission (one per persistent runtime), read from
   // pi's per-loader event bus. Its `admitTurn` drives an inbound turn and its

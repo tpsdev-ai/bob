@@ -14,9 +14,8 @@ export type TurnOrigin =
   // has no producer: admission validates and copies the fields, then refuses
   // the turn (turn-admission.ts). The label never carries the utterance's words.
   | { kind: "voice"; speakerVerified: boolean; utteranceId: string; correlationId: string }
-  // bob#478: a turn from the configured human's one-to-one Discord DM. Stage 1
-  // has no producer: admission validates and copies the fields, then refuses the
-  // turn (turn-admission.ts), as voice V1 did. The label is the kind only.
+  // bob#478: a turn from the configured human's one-to-one Discord DM. Only
+  // admitPrivateDm admits one (turn-admission.ts). The label is the kind only.
   | { kind: "discord-dm"; channelId: string; principalId: string };
 
 const DEFAULT_MAX_LABEL_CHARS = 120;
