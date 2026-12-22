@@ -3,20 +3,29 @@
 // the merged broker and asserts the exact requests, the rows and the refusals.
 
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { writeGooglePolicy } from "../../src/shell/google-broker/policy.js";
+import {
+  admittedDispatch,
+  closeGoogleGrant,
+  heldContent,
+  openGoogleGrant,
+} from "../../src/shell/google-broker/core.js";
+import { googlePolicyPath, writeGooglePolicy } from "../../src/shell/google-broker/policy.js";
 import {
   calendarTable,
   openPrivateReads,
   type PrivateReads,
 } from "../../src/shell/google-broker/private-reads.js";
+import { PRIVATE_SESSION_TOOLS } from "../../src/shell/private-composition.js";
+import { TOOL_EFFECTS } from "../../src/shell/tool-allowlist.js";
 import {
   AGENT,
   admissionDouble,
   basePolicy,
   dmOrigin,
+  eventsListOp,
   type FakeReply,
   fakeGoogle,
   HUMAN,
@@ -319,38 +328,562 @@ describe("bob#478 stage 3a — refusals, recovery and private errors", () => {
     expect(rev.reads.failed()).toBe(true);
   });
 
-  it("private-errors: an event title stays in the result, and provider text in no result or receipt", async () => {
+  it("private-errors: no console line, stderr line, result or receipt carries an argument or provider marker", async () => {
     const title = "TITLE-MARKER-7d1";
-    const receipts = memoryReceipts();
-    const { reads } = await open({
-      receipts,
-      reply: () => ({ json: { items: [event("e9", title)] } }),
-    });
+    const argument = "ARGUMENT-MARKER-2f8";
+    const thrown = "PROVIDER-MARKER-9c3";
+    const captured: string[] = [];
+    const saved = {
+      log: console.log,
+      warn: console.warn,
+      error: console.error,
+      write: process.stderr.write,
+    };
+    const record = (...args: Parameters<typeof console.log>) => {
+      captured.push(args.map(String).join(" "));
+    };
+    console.log = record;
+    console.warn = record;
+    console.error = record;
+    process.stderr.write = ((chunk: string | Uint8Array) => {
+      captured.push(String(chunk));
+      return true;
+    }) as typeof process.stderr.write;
+    try {
+      // The canary first: the capture is live.
+      console.log("CAPTURE-CANARY");
+      expect(captured.join("\n")).toContain("CAPTURE-CANARY");
+
+      const receipts = memoryReceipts();
+      const { reads } = await open({
+        receipts,
+        reply: (req) =>
+          path(req).endsWith("/events/e9")
+            ? { json: event("e9", title) }
+            : { json: { items: [event("e9", title)] } },
+      });
+      const week = await reads.execute("calendar_events", { ...WEEK, calendar: "assistant" });
+      if (week.status !== "ok") throw new Error(`calendar_events refused ${week.code}`);
+      expect(week.items[0]?.fields.summary).toBe(title);
+      const one = await reads.execute("calendar_event", {
+        handle: week.items[0]?.handle as string,
+      });
+      if (one.status !== "ok") throw new Error(`calendar_event refused ${one.code}`);
+      expect(one.items[0]?.fields.summary).toBe(title);
+      expect(JSON.stringify(receipts.written)).not.toContain(title);
+
+      // A marker in either tool's argument is refused, and reaches no output.
+      expect(codeOf(await reads.execute("calendar_event", { handle: argument }))).toBe(
+        "INVALID_ARGUMENT",
+      );
+      expect(codeOf(await reads.execute("calendar_events", { ...WEEK, calendar: argument }))).toBe(
+        "INVALID_ARGUMENT",
+      );
+
+      const failing = memoryReceipts();
+      const broken = await open({
+        receipts: failing,
+        reply: () => {
+          throw new Error(thrown);
+        },
+      });
+      const refused = await broken.reads.execute("calendar_events", {
+        ...WEEK,
+        calendar: "assistant",
+      });
+      if (refused.status !== "ok") throw new Error(`calendar_events refused ${refused.code}`);
+      expect(refused.missing).toEqual(["assistant"]);
+      expect(JSON.stringify(refused)).not.toContain(thrown);
+      expect(JSON.stringify(failing.written)).not.toContain(thrown);
+      expect(
+        failing.written
+          .filter((r) => r.kind === "refusal")
+          .map((r) => `${r.operation} ${r.status ?? ""}`),
+      ).toEqual(["events.list UPSTREAM_FAILED"]);
+
+      for (const marker of [title, argument, thrown]) {
+        expect({ marker, seen: captured.join("\n").includes(marker) }).toEqual({
+          marker,
+          seen: false,
+        });
+      }
+    } finally {
+      console.log = saved.log;
+      console.warn = saved.warn;
+      console.error = saved.error;
+      process.stderr.write = saved.write;
+    }
+  });
+});
+
+describe("bob#478 stage 3a — one authority for the whole turn", () => {
+  it("same-origin-token: a token that is not the one this reader opened under sends nothing", async () => {
+    const double = admissionDouble(dmOrigin());
+    const { reads, google } = await open({ double });
     const week = await reads.execute("calendar_events", WEEK);
     if (week.status !== "ok") throw new Error(`calendar_events refused ${week.code}`);
-    expect(week.items[0]?.fields.summary).toBe(title);
-    expect(JSON.stringify(receipts.written)).not.toContain(title);
+    const handle = week.items[0]?.handle as string;
+    const sent = google.seen.length;
+    double.live.token = {};
+    expect(codeOf(await reads.execute("calendar_events", WEEK))).toBe("PRIVATE_READ_UNAVAILABLE");
+    expect(codeOf(await reads.execute("calendar_event", { handle }))).toBe(
+      "PRIVATE_READ_UNAVAILABLE",
+    );
+    expect(google.seen.length).toBe(sent);
+    expect(reads.failed()).toBe(true);
+  });
 
-    const thrown = "PROVIDER-MARKER-9c3";
-    const failing = memoryReceipts();
-    const broken = await open({
-      receipts: failing,
-      reply: () => {
-        throw new Error(thrown);
+  interface GoneCase {
+    readonly name: string;
+    /** Makes the turn's authority go; returns nothing, arms state on the reader. */
+    readonly arm: (ctx: Awaited<ReturnType<typeof open>>) => void;
+    /** Requests the arm itself allows before the refusal. */
+    readonly requests: number;
+    /** Puts the condition back, when the case names a restorable one. */
+    readonly restore?: (ctx: Awaited<ReturnType<typeof open>>) => void;
+  }
+
+  const GONE: readonly GoneCase[] = [
+    {
+      name: "the policy file is gone",
+      arm: ({ root }) => rmSync(googlePolicyPath(root, AGENT)),
+      requests: 0,
+    },
+    {
+      name: "the admission ended",
+      arm: ({ double }) => {
+        double.live.token = undefined;
       },
+      requests: 0,
+    },
+    {
+      name: "the policy is not JSON",
+      arm: ({ root }) => writeFileSync(googlePolicyPath(root, AGENT), "{not json"),
+      requests: 0,
+    },
+    {
+      name: "another principal",
+      arm: ({ double }) => {
+        double.live.origin = dmOrigin({ principalId: "999" });
+      },
+      requests: 0,
+    },
+    {
+      name: "another channel",
+      arm: ({ double }) => {
+        double.live.origin = dmOrigin({ channelId: "333333333333333333" });
+      },
+      requests: 0,
+    },
+    {
+      name: "an origin that is not a DM",
+      arm: ({ double }) => {
+        double.live.origin = { kind: "voice" } as never;
+      },
+      requests: 0,
+    },
+    {
+      name: "the grant's revision moved",
+      arm: ({ root }) => writeGooglePolicy(root, basePolicy({ revision: 2 })),
+      restore: ({ root }) => writeGooglePolicy(root, basePolicy()),
+      requests: 0,
+    },
+    {
+      name: "the grant was revoked",
+      arm: ({ root }) => writeGooglePolicy(root, basePolicy({ status: "revoked" })),
+      requests: 0,
+    },
+    {
+      name: "the grant expired",
+      arm: ({ root }) => writeGooglePolicy(root, basePolicy({ expiresAt: "2020-01-01T00:00:00Z" })),
+      requests: 0,
+    },
+    {
+      name: "the receipt store is down",
+      arm: ({ receipts }) => {
+        receipts.state.down = true;
+      },
+      requests: 0,
+    },
+    {
+      name: "a result receipt could not be written",
+      arm: ({ receipts }) => {
+        receipts.state.failKinds.add("result");
+      },
+      requests: 1,
+    },
+  ];
+
+  it.each(GONE.map((row) => [row.name, row] as const))(
+    "authority-gone: %s ends the turn",
+    async (_name, row) => {
+      const ctx = await open();
+      row.arm(ctx);
+      expect({
+        code: codeOf(await ctx.reads.execute("calendar_events", WEEK)),
+        failed: ctx.reads.failed(),
+        requests: ctx.google.seen.length,
+      }).toEqual({
+        code: "PRIVATE_READ_UNAVAILABLE",
+        failed: true,
+        requests: row.requests,
+      });
+      const sent = ctx.google.seen.length;
+      row.restore?.(ctx);
+      expect(codeOf(await ctx.reads.execute("calendar_events", WEEK))).toBe(
+        "PRIVATE_READ_UNAVAILABLE",
+      );
+      expect(ctx.google.seen.length).toBe(sent);
+    },
+  );
+});
+
+describe("bob#478 stage 3a — the policy the reader opened with", () => {
+  const reordered = () =>
+    basePolicy({
+      calendars: [
+        { id: SHARED_CALENDAR, role: "share", accessRole: "reader", deleted: false },
+        { id: OWN_CALENDAR, role: "own", accessRole: "owner", deleted: false },
+      ],
     });
-    const refused = await broken.reads.execute("calendar_events", {
-      ...WEEK,
-      calendar: "assistant",
+  const narrowed = () => basePolicy({ fields: ["summary"] });
+
+  it("policy-changed: a policy that moves at the same revision ends the turn before any request", async () => {
+    for (const change of [reordered, narrowed]) {
+      const { reads, google, root } = await open();
+      writeGooglePolicy(root, change());
+      const outcome = await reads.execute("calendar_events", WEEK);
+      expect(codeOf(outcome)).toBe("PRIVATE_READ_UNAVAILABLE");
+      expect(outcome).not.toHaveProperty("items");
+      expect(google.seen).toHaveLength(0);
+      expect(reads.failed()).toBe(true);
+    }
+  });
+
+  it("policy-changed-mid-list: a policy that moves between two calendars returns no row", async () => {
+    for (const change of [reordered, narrowed]) {
+      const root = mkdtempSync(join(hostRoot, "p-"));
+      writeGooglePolicy(root, basePolicy());
+      const { reads, google } = await open({
+        root,
+        write: false,
+        reply: (req) => {
+          writeGooglePolicy(root, change());
+          return route(req);
+        },
+      });
+      const outcome = await reads.execute("calendar_events", WEEK);
+      expect(codeOf(outcome)).toBe("PRIVATE_READ_UNAVAILABLE");
+      expect(outcome).not.toHaveProperty("items");
+      expect(google.seen.map((r) => `${r.method} ${path(r)}`)).toEqual([
+        `GET /calendar/v3/calendars/${OWN_CALENDAR}/events`,
+      ]);
+      expect(reads.failed()).toBe(true);
+    }
+  });
+});
+
+describe("bob#478 stage 3a — calendar names", () => {
+  const messageOf = (fn: () => unknown): string => {
+    try {
+      fn();
+    } catch (err) {
+      return (err as Error).message;
+    }
+    return "";
+  };
+
+  it("calendar-names: a name is checked after the default, and reserved names are refused", () => {
+    const ownFirst = basePolicy();
+    const shareFirst = basePolicy({
+      calendars: [
+        { id: SHARED_CALENDAR, role: "share", accessRole: "reader", deleted: false },
+        { id: OWN_CALENDAR, role: "own", accessRole: "owner", deleted: false },
+      ],
     });
-    if (refused.status !== "ok") throw new Error(`calendar_events refused ${refused.code}`);
-    expect(refused.missing).toEqual(["assistant"]);
-    expect(JSON.stringify(refused)).not.toContain(thrown);
-    expect(JSON.stringify(failing.written)).not.toContain(thrown);
+
+    // The own calendar keeps `assistant` unless it is named, so a share may not take it,
+    // whichever entry the policy lists first.
+    for (const policy of [ownFirst, shareFirst]) {
+      expect(messageOf(() => calendarTable(policy, { assistant: SHARED_CALENDAR }))).toContain(
+        "two calendars would answer to one name",
+      );
+    }
     expect(
-      failing.written
-        .filter((r) => r.kind === "refusal")
-        .map((r) => `${r.operation} ${r.status ?? ""}`),
-    ).toEqual(["events.list UPSTREAM_FAILED"]);
+      messageOf(() => calendarTable(ownFirst, { team: SHARED_CALENDAR, other: SHARED_CALENDAR })),
+    ).toContain("two calendar names name one calendar");
+    expect(messageOf(() => calendarTable(ownFirst, { calendar1: SHARED_CALENDAR }))).toContain(
+      "may not be calendar followed by a number",
+    );
+
+    // The own calendar named explicitly keeps its entry, and so does a named share.
+    const table = calendarTable(ownFirst, { assistant: OWN_CALENDAR, team: SHARED_CALENDAR });
+    expect(table.byName.get("assistant")).toBe("calendar1");
+    expect(table.byName.get("team")).toBe("calendar2");
+
+    // 32 characters fit; 33 do not. The refusal states the rule, not the name.
+    const longest = `a${"b".repeat(31)}`;
+    expect(longest).toHaveLength(32);
+    expect(calendarTable(ownFirst, { [longest]: SHARED_CALENDAR }).byName.get(longest)).toBe(
+      "calendar2",
+    );
+    const tooLong = `${longest}c`;
+    const message = messageOf(() => calendarTable(ownFirst, { [tooLong]: SHARED_CALENDAR }));
+    expect(message).toContain("starts with a lowercase letter");
+    expect(message).not.toContain(tooLong);
+  });
+});
+
+describe("bob#478 stage 3a — the requested window", () => {
+  interface WindowRow {
+    readonly name: string;
+    readonly start: string;
+    readonly end: string;
+    readonly ok: boolean;
+  }
+
+  const ROWS: readonly WindowRow[] = [
+    {
+      name: "an impossible date",
+      start: "2026-02-30T00:00:00Z",
+      end: "2026-03-03T00:00:00Z",
+      ok: false,
+    },
+    {
+      name: "24:00:00",
+      start: "2026-11-01T24:00:00Z",
+      end: "2026-11-08T00:00:00Z",
+      ok: false,
+    },
+    {
+      name: "a time without an offset",
+      start: "2026-11-01T00:00:00",
+      end: "2026-11-08T00:00:00Z",
+      ok: false,
+    },
+    {
+      name: "reversed instants",
+      start: "2026-11-08T00:00:00Z",
+      end: "2026-11-01T00:00:00Z",
+      ok: false,
+    },
+    {
+      name: "equal instants",
+      start: "2026-11-01T00:00:00Z",
+      end: "2026-11-01T00:00:00Z",
+      ok: false,
+    },
+    {
+      name: "four fraction digits",
+      start: "2026-11-01T00:00:00.1234Z",
+      end: "2026-11-08T00:00:00Z",
+      ok: false,
+    },
+    {
+      name: "exactly the maximum window",
+      start: "2026-11-01T00:00:00Z",
+      end: "2026-12-02T00:00:00Z",
+      ok: true,
+    },
+    {
+      name: "one millisecond over the maximum",
+      start: "2026-11-01T00:00:00Z",
+      end: "2026-12-02T00:00:00.001Z",
+      ok: false,
+    },
+    {
+      name: "an offset other than Z",
+      start: "2026-11-01T02:00:00+02:00",
+      end: "2026-11-08T00:00:00Z",
+      ok: true,
+    },
+  ];
+
+  it("window: an instant that does not exist and a window out of bounds are refused before any request", async () => {
+    for (const row of ROWS) {
+      // Each row has its own reader: the task's page budget is three lists, not a row's subject.
+      const { reads, google } = await open();
+      const before = google.seen.length;
+      const outcome = await reads.execute("calendar_events", { start: row.start, end: row.end });
+      const sent = google.seen.slice(before).map((r) => `${r.method} ${path(r)}`);
+      if (row.ok) {
+        expect({ name: row.name, code: codeOf(outcome) }).toEqual({ name: row.name, code: "ok" });
+        expect({ name: row.name, sent }).toEqual({
+          name: row.name,
+          sent: [
+            `GET /calendar/v3/calendars/${OWN_CALENDAR}/events`,
+            `GET /calendar/v3/calendars/${SHARED_CALENDAR}/events`,
+          ],
+        });
+      } else {
+        expect({ name: row.name, code: codeOf(outcome) }).toEqual({
+          name: row.name,
+          code: "INVALID_ARGUMENT",
+        });
+        expect({ name: row.name, sent }).toEqual({ name: row.name, sent: [] });
+      }
+      expect({ name: row.name, failed: reads.failed() }).toEqual({ name: row.name, failed: false });
+    }
+  });
+});
+
+describe("bob#478 stage 3a — requests the tools may send", () => {
+  it("arguments: a stray property, a list-only grant and an unoffered tool send nothing", async () => {
+    const { reads, google } = await open();
+    const before = google.seen.length;
+    expect(codeOf(await reads.execute("calendar_events", { ...WEEK, colour: "red" }))).toBe(
+      "INVALID_ARGUMENT",
+    );
+    expect(codeOf(await reads.execute("calendar_event", { handle: "h1", format: "full" }))).toBe(
+      "INVALID_ARGUMENT",
+    );
+    expect(google.seen.length).toBe(before);
+
+    // A list-only grant offers the list, hands out handles, and refuses a detail read.
+    const listOnly = await open({ policy: { operations: ["events.list"] } });
+    const week = await listOnly.reads.execute("calendar_events", WEEK);
+    if (week.status !== "ok") throw new Error(`calendar_events refused ${week.code}`);
+    const handle = week.items[0]?.handle as string;
+    const sent = listOnly.google.seen.length;
+    expect(codeOf(await listOnly.reads.execute("calendar_event", { handle }))).toBe(
+      "INVALID_ARGUMENT",
+    );
+    expect(listOnly.google.seen.length).toBe(sent);
+
+    // A grant without events.list offers only the detail tool.
+    const getOnly = await open({ policy: { operations: ["events.get"] } });
+    expect(getOnly.reads.tools.map((t) => t.name)).toEqual(["calendar_event"]);
+  });
+
+  it("named-share: the share is read on its own alias, and its detail read returns its own fields", async () => {
+    const { reads, google } = await open({
+      reply: (req) =>
+        path(req).endsWith("/events/e2") ? { json: event("e2", "team sync, detail") } : route(req),
+    });
+    const list = await reads.execute("calendar_events", { ...WEEK, calendar: "team" });
+    if (list.status !== "ok") throw new Error(`calendar_events refused ${list.code}`);
+    expect(google.seen.map((r) => `${r.method} ${path(r)}`)).toEqual([
+      `GET /calendar/v3/calendars/${SHARED_CALENDAR}/events`,
+    ]);
+    expect(list.items.map((i) => i.fields.summary)).toEqual(["team sync"]);
+    const one = await reads.execute("calendar_event", { handle: list.items[0]?.handle as string });
+    if (one.status !== "ok") throw new Error(`calendar_event refused ${one.code}`);
+    expect(google.seen.map((r) => `${r.method} ${path(r)}`)).toEqual([
+      `GET /calendar/v3/calendars/${SHARED_CALENDAR}/events`,
+      `GET /calendar/v3/calendars/${SHARED_CALENDAR}/events/e2`,
+    ]);
+    expect(one.items[0]?.fields.summary).toBe("team sync, detail");
+    expect(one.items[0]?.calendar).toBe("team");
+  });
+});
+
+describe("bob#478 stage 3a — an event's published fields", () => {
+  it("projection: a time keeps its three string parts, and text that is not a string is dropped", async () => {
+    const rich = {
+      id: "e3",
+      summary: 42,
+      location: "Room 2",
+      description: "doors open",
+      start: {
+        dateTime: "2026-11-02T09:00:00Z",
+        id: "e3",
+        calendarId: "calendar-x@example.com",
+        nextPageToken: "page-9",
+      },
+      end: { date: "2026-11-02", timeZone: "UTC" },
+    };
+    const { reads } = await open({
+      policy: { fields: ["summary", "start", "end", "location", "description"] },
+      reply: () => ({ json: { items: [rich] } }),
+    });
+    const list = await reads.execute("calendar_events", { ...WEEK, calendar: "assistant" });
+    if (list.status !== "ok") throw new Error(`calendar_events refused ${list.code}`);
+    const fields = list.items[0]?.fields ?? {};
+    expect(fields.summary).toBeUndefined();
+    expect(fields.location).toBe("Room 2");
+    expect(fields.description).toBe("doors open");
+    expect(fields.start).toBe('{"dateTime":"2026-11-02T09:00:00Z"}');
+    expect(fields.end).toBe('{"date":"2026-11-02","timeZone":"UTC"}');
+    const text = JSON.stringify(list);
+    expect(text).not.toContain("calendarId");
+    expect(text).not.toContain("nextPageToken");
+  });
+});
+
+describe("bob#478 stage 3a — held content", () => {
+  it("held-content: only this turn's token and the latest observation publish a handle", async () => {
+    const root = mkdtempSync(join(hostRoot, "h-"));
+    writeGooglePolicy(root, basePolicy());
+    let malformed = false;
+    const google = fakeGoogle((req) => (malformed ? { json: event("e9", "other") } : route(req)));
+    const receipts = memoryReceipts();
+    const double = admissionDouble(dmOrigin());
+    const grant = openGoogleGrant({
+      hostRoot: root,
+      agent: AGENT,
+      services: google.services,
+      receipts: receipts.store,
+      now,
+    });
+    const list = await admittedDispatch(double.admission, grant, eventsListOp("calendar1"));
+    if (list.status !== "ok") throw new Error(`events.list denied ${list.code}`);
+    const handle = list.handles[0] as string;
+    expect(heldContent(grant, handle, double.live.token)?.kind).toBe("event");
+    expect(heldContent(grant, handle, {})).toBeUndefined();
+
+    // A newer read of the same handle that answers with another id is malformed,
+    // and the handle's content no longer publishes.
+    malformed = true;
+    const read = await admittedDispatch(double.admission, grant, {
+      method: "GET",
+      path: `/calendar/v3/calendars/calendar1/events/${handle}`,
+    });
+    expect(read).toEqual({ status: "denied", code: "MALFORMED_RESPONSE" });
+    expect(heldContent(grant, handle, double.live.token)).toBeUndefined();
+    closeGoogleGrant(grant);
+  });
+});
+
+describe("bob#478 stage 3a — the tools and their effect", () => {
+  it("toolsets: google-read lists the two calendar tools, and both effect rows are read-only", () => {
+    expect(PRIVATE_SESSION_TOOLS["google-read"]).toEqual(["calendar_events", "calendar_event"]);
+    expect(TOOL_EFFECTS.calendar_events).toBe("read-only");
+    expect(TOOL_EFFECTS.calendar_event).toBe("read-only");
+  });
+});
+
+describe("bob#478 stage 3a — receipts that could not be written", () => {
+  it("receipts-pending: an unwritable result ends the turn, and the next open settles it before any read", async () => {
+    const receipts = memoryReceipts();
+    receipts.state.failKinds.add("result");
+    const first = await open({ receipts });
+    const refused = await first.reads.execute("calendar_events", WEEK);
+    expect(codeOf(refused)).toBe("PRIVATE_READ_UNAVAILABLE");
+    expect(first.reads.failed()).toBe(true);
+    expect(first.google.seen.map((r) => `${r.method} ${path(r)}`)).toEqual([
+      `GET /calendar/v3/calendars/${OWN_CALENDAR}/events`,
+    ]);
+    // No read follows a failed result receipt inside the same turn.
+    const sent = first.google.seen.length;
+    expect(codeOf(await first.reads.execute("calendar_events", WEEK))).toBe(
+      "PRIVATE_READ_UNAVAILABLE",
+    );
+    expect(first.google.seen.length).toBe(sent);
+    first.reads.close();
+
+    // Still down at the next open: the open refuses, naming the state and the remedy.
+    await expect(open({ root: first.root, write: false, receipts })).rejects.toThrow(
+      "try again when the memory service answers",
+    );
+
+    // Back up: the open writes the pending receipt before any read.
+    receipts.state.failKinds.clear();
+    const written = receipts.written.length;
+    const settled = await open({ root: first.root, write: false, receipts });
+    expect(receipts.written.slice(written).map((r) => r.kind)).toEqual(["result"]);
+    expect(settled.google.seen).toHaveLength(0);
+    const week = await settled.reads.execute("calendar_events", WEEK);
+    if (week.status !== "ok") throw new Error(`calendar_events refused ${week.code}`);
+    expect(week.items).toHaveLength(2);
   });
 });
