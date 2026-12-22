@@ -2,9 +2,10 @@
 // validators and the broker behind them, with scripted Google replies.
 
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { format } from "node:util";
 import {
   admittedDispatch,
   closeGoogleGrant,
@@ -12,7 +13,11 @@ import {
   heldContent,
   openGoogleGrant,
 } from "../../src/shell/google-broker/core.js";
-import { googlePolicyPath, writeGooglePolicy } from "../../src/shell/google-broker/policy.js";
+import {
+  googlePolicyDir,
+  googlePolicyPath,
+  writeGooglePolicy,
+} from "../../src/shell/google-broker/policy.js";
 import {
   calendarTable,
   openPrivateReads,
@@ -28,7 +33,10 @@ import {
   eventsListOp,
   type FakeReply,
   fakeGoogle,
+  getOp,
+  gmailMessage,
   HUMAN,
+  listOp,
   memoryReceipts,
   OWN_CALENDAR,
   type SeenRequest,
@@ -76,6 +84,9 @@ const published = (handle: string | undefined, calendar: string, summary: string
     end: '{"dateTime":"2026-11-02T10:00:00Z"}',
   },
 });
+
+/** The base policy with its two calendars the other way round, at the same revision. */
+const reordered = () => basePolicy({ calendars: [...basePolicy().calendars].reverse() });
 
 const path = (req: SeenRequest) => decodeURIComponent(req.url.pathname);
 
@@ -305,13 +316,19 @@ describe("bob#478 stage 3a — how much one turn may read", () => {
     expect(reads.failed()).toBe(false);
   });
 
-  it("calendar-narrowed: a grant can narrow a calendar limit; what was read before it stands", async () => {
-    for (const task of [{ calendarPages: 3 }, { calendarItems: 3 }]) {
-      const { reads, google } = await open({ policy: { limits: { task, daily } } });
+  it("calendar-narrowed: a narrowed turn limit or a used-up daily limit leaves out the calendar that reaches it", async () => {
+    for (const limits of [
+      { task: { calendarPages: 3 }, daily },
+      { task: { calendarItems: 3 }, daily },
+      { task: {}, daily: { ...daily, requests: 3 } },
+    ]) {
+      const { reads, google } = await open({ policy: { limits } });
       expect(await list(reads)).toEqual({ rows: 2 });
       expect(await list(reads)).toEqual({ rows: 1, limited: ["team"] });
-      expect(await list(reads)).toEqual({ status: "refused", code: "LIMIT_REACHED" });
+      expect(await list(reads)).toEqual(LIMIT);
+      expect(await reads.execute("calendar_events", { ...WEEK, calendar: "team" })).toEqual(LIMIT);
       expect(google.seen.length).toBe(3);
+      expect(reads.failed()).toBe(false);
     }
   });
 
@@ -330,6 +347,56 @@ describe("bob#478 stage 3a — how much one turn may read", () => {
     // 99 events are left: half for the first calendar, the rest for the second.
     expect(await list(reads)).toEqual({ rows: 50 });
     expect(max()).toEqual(["100", "100", "49", "50"]);
+  });
+
+  it("detail-share: a detail read counts as one event in the next list's shares", async () => {
+    const { reads, google } = await open();
+    const listed = await reads.execute("calendar_events", WEEK);
+    if (listed.status !== "ok") throw new Error(`calendar_events refused ${listed.code}`);
+    await reads.execute("calendar_event", { handle: listed.items[0]?.handle });
+    await reads.execute("calendar_events", WEEK);
+    expect(google.seen.map((req) => req.url.searchParams.get("maxResults"))).toEqual([
+      "100",
+      "199",
+      null,
+      "98",
+      "196",
+    ]);
+  });
+
+  it("decoded-bytes: a calendar that no longer fits is left out by the limit; one with an oversized event is unreadable", async () => {
+    const reply = (req: SeenRequest): FakeReply => {
+      if (path(req).endsWith("/events/e1")) return { json: event("e1", "four") };
+      return {
+        json: {
+          items: [path(req).includes("agent-a") ? event("e1", "four") : event("e2", "seven77")],
+        },
+      };
+    };
+    const fields = ["summary"];
+    // All of the limit spent by the first calendar, then two bytes left.
+    for (const decodedBytes of [4, 6]) {
+      const { reads } = await open({
+        reply,
+        policy: { fields, limits: { task: { decodedBytes }, daily } },
+      });
+      const first = await reads.execute("calendar_events", WEEK);
+      if (first.status !== "ok") throw new Error(`calendar_events refused ${first.code}`);
+      const handle = first.items[0]?.handle as string;
+      expect(first).toEqual({
+        status: "ok",
+        items: [{ handle, calendar: "assistant", fields: { summary: "four" } }],
+        limited: ["team"],
+      });
+      expect(await list(reads)).toEqual(LIMIT);
+      expect(await reads.execute("calendar_event", { handle })).toEqual(LIMIT);
+      expect(reads.failed()).toBe(false);
+    }
+    const { reads } = await open({
+      reply,
+      policy: { fields, limits: { task: { itemBytes: 6 }, daily } },
+    });
+    expect(await list(reads)).toEqual({ rows: 1, missing: ["team"] });
   });
 
   it("long-description: one long text makes no calendar unreadable", async () => {
@@ -545,25 +612,25 @@ describe("bob#478 stage 3a — refusals, recovery and private errors", () => {
 });
 
 describe("bob#478 stage 3a — one authority for the whole turn", () => {
-  it("same-origin-token: a token that is not the one this reader opened under sends nothing", async () => {
-    const double = admissionDouble(dmOrigin());
-    const { reads, google } = await open({ double });
-    const week = await reads.execute("calendar_events", WEEK);
-    if (week.status !== "ok") throw new Error(`calendar_events refused ${week.code}`);
-    const handle = week.items[0]?.handle as string;
-    const sent = google.seen.length;
-    double.live.token = {};
-    expect(codeOf(await reads.execute("calendar_events", WEEK))).toBe("PRIVATE_READ_UNAVAILABLE");
-    expect(codeOf(await reads.execute("calendar_event", { handle }))).toBe(
-      "PRIVATE_READ_UNAVAILABLE",
-    );
-    expect(google.seen.length).toBe(sent);
-    expect(reads.failed()).toBe(true);
+  it("same-origin-token: another live token sends nothing, whether or not the caller's options follow it", async () => {
+    for (const follow of [false, true]) {
+      const { reads, google, double, options } = await open();
+      const week = await reads.execute("calendar_events", WEEK);
+      if (week.status !== "ok") throw new Error(`calendar_events refused ${week.code}`);
+      const handle = week.items[0]?.handle as string;
+      const next = {};
+      double.live.token = next;
+      if (follow) options.token = next;
+      expect(await reads.execute("calendar_events", WEEK)).toEqual(UNAVAILABLE);
+      expect(await reads.execute("calendar_event", { handle })).toEqual(UNAVAILABLE);
+      expect(gets(google)).toEqual([OWN_LIST, SHARED_LIST]);
+      expect(reads.failed()).toBe(true);
+    }
   });
 
   interface GoneCase {
     readonly name: string;
-    /** Makes the turn's authority go; returns nothing, arms state on the reader. */
+    readonly policy?: OpenOptions["policy"];
     readonly arm: (ctx: Awaited<ReturnType<typeof open>>) => void;
     /** Requests the arm itself allows before the refusal. */
     readonly requests: number;
@@ -627,6 +694,22 @@ describe("bob#478 stage 3a — one authority for the whole turn", () => {
       requests: 0,
     },
     {
+      name: "the expiry passed, the policy unchanged",
+      policy: { expiresAt: "2026-11-01T13:00:00Z" },
+      arm: ({ clock }) => {
+        clock.at = new Date("2026-11-01T13:00:00Z");
+      },
+      requests: 0,
+    },
+    {
+      name: "an origin that is not a DM, on a grant without calendars",
+      policy: { calendars: [] },
+      arm: ({ double }) => {
+        double.live.origin = { kind: "voice" } as never;
+      },
+      requests: 0,
+    },
+    {
       name: "the receipt store is down",
       arm: ({ receipts }) => {
         receipts.state.down = true;
@@ -645,7 +728,10 @@ describe("bob#478 stage 3a — one authority for the whole turn", () => {
   it.each(GONE.map((row) => [row.name, row] as const))(
     "authority-gone: %s ends the turn",
     async (_name, row) => {
-      const ctx = await open();
+      const ctx = await open({
+        policy: row.policy,
+        names: row.policy?.calendars === undefined ? undefined : {},
+      });
       row.arm(ctx);
       expect({
         code: codeOf(await ctx.reads.execute("calendar_events", WEEK)),
@@ -667,13 +753,6 @@ describe("bob#478 stage 3a — one authority for the whole turn", () => {
 });
 
 describe("bob#478 stage 3a — the policy the reader opened with", () => {
-  const reordered = () =>
-    basePolicy({
-      calendars: [
-        { id: SHARED_CALENDAR, role: "share", accessRole: "reader", deleted: false },
-        { id: OWN_CALENDAR, role: "own", accessRole: "owner", deleted: false },
-      ],
-    });
   const narrowed = () => basePolicy({ fields: ["summary"] });
 
   it("policy-changed: a policy that moves at the same revision ends the turn before any request", async () => {
@@ -709,6 +788,155 @@ describe("bob#478 stage 3a — the policy the reader opened with", () => {
       expect(reads.failed()).toBe(true);
     }
   });
+});
+
+describe("bob#478 stage 3a — authority that goes while a call runs", () => {
+  type Context = Awaited<ReturnType<typeof open>>;
+  const own = { ...WEEK, calendar: "assistant" };
+
+  it.each(["calendar_events", "calendar_event"] as const)(
+    "expired-in-call: %s returns no content when the grant expires during its last refusal receipt",
+    async (name) => {
+      let ctx: Context | undefined;
+      const receipts = memoryReceipts(undefined, (r) => {
+        if (r.kind === "refusal" && ctx !== undefined)
+          ctx.clock.at = new Date("2026-11-01T13:00:00Z");
+      });
+      ctx = await open({
+        receipts,
+        policy: { expiresAt: "2026-11-01T13:00:00Z" },
+        reply: (req) =>
+          path(req).endsWith(`${OWN_CALENDAR}/events`) ? route(req) : { status: 404 },
+      });
+      const { reads, google } = ctx;
+      let input: object = WEEK;
+      if (name === "calendar_event") {
+        const listed = await reads.execute("calendar_events", own);
+        if (listed.status !== "ok") throw new Error(`calendar_events refused ${listed.code}`);
+        input = { handle: listed.items[0]?.handle };
+      }
+      expect(await reads.execute(name, input)).toEqual(UNAVAILABLE);
+      expect(google.seen).toHaveLength(2);
+      expect(reads.failed()).toBe(true);
+    },
+  );
+
+  const listOnly = () => basePolicy({ operations: ["events.list"] });
+  const CHANGES = [
+    ["reordered during a list's intent receipt", { on: "intent", to: reordered, sent: [] }],
+    ["reordered during a list's first attempt", { on: "attempt", to: reordered, sent: [OWN_LIST] }],
+    [
+      "without events.get during a detail read's intent receipt",
+      { on: "intent", to: listOnly, sent: [OWN_LIST], detail: true },
+    ],
+  ] as const;
+
+  it.each(CHANGES)(
+    "policy-changed-in-call: %s sends nothing more, and restoring the policy does not bring the turn back",
+    async (_name, row) => {
+      let ctx: Context | undefined;
+      let armed = false;
+      const change = (at: "intent" | "attempt"): boolean => {
+        if (!armed || at !== row.on || ctx === undefined) return false;
+        armed = false;
+        writeGooglePolicy(ctx.root, row.to());
+        return true;
+      };
+      const receipts = memoryReceipts(undefined, (r) => {
+        if (r.kind === "intent") change("intent");
+      });
+      ctx = await open({
+        receipts,
+        reply: (req) => (change("attempt") ? { status: 503 } : route(req)),
+      });
+      const { reads, google, root } = ctx;
+      let read = () => reads.execute("calendar_events", own);
+      if ("detail" in row) {
+        const listed = await read();
+        if (listed.status !== "ok") throw new Error(`calendar_events refused ${listed.code}`);
+        const handle = listed.items[0]?.handle;
+        read = () => reads.execute("calendar_event", { handle });
+      }
+      armed = true;
+      expect(await read()).toEqual(UNAVAILABLE);
+      expect(gets(google)).toEqual([...row.sent]);
+      writeGooglePolicy(root, basePolicy());
+      expect(await reads.execute("calendar_events", own)).toEqual(UNAVAILABLE);
+      expect(gets(google)).toEqual([...row.sent]);
+      expect(reads.failed()).toBe(true);
+    },
+  );
+});
+
+describe("bob#478 stage 3a — calls made at the same time", () => {
+  const own = { ...WEEK, calendar: "assistant" };
+  /** Let pending callbacks run until `done`, for at most 200 turns of the event loop. */
+  const turns = async (done: () => boolean) => {
+    for (let i = 0; i < 200 && !done(); i += 1) await new Promise((r) => setImmediate(r));
+  };
+
+  it("one-at-a-time: no request follows a failed intent receipt of another call", async () => {
+    const gate = Promise.withResolvers<void>();
+    const log: string[] = [];
+    let intents = 0;
+    // The first intent receipt waits at the gate; the second fails.
+    const receipts = memoryReceipts(undefined, async (r) => {
+      if (r.kind !== "intent") return;
+      intents += 1;
+      if (intents === 1) return gate.promise;
+      log.push("intent receipt failed");
+      throw new Error("receipt store down");
+    });
+    const { reads } = await open({
+      receipts,
+      reply: (req) => {
+        log.push(`${req.method} ${path(req)}`);
+        return route(req);
+      },
+    });
+    const first = reads.execute("calendar_events", own);
+    const second = reads.execute("calendar_events", own);
+    await turns(() => intents === 2);
+    gate.resolve();
+    expect((await first).status).toBe("ok");
+    expect(await second).toEqual(UNAVAILABLE);
+    expect(log).toEqual([OWN_LIST, "intent receipt failed"]);
+    expect(reads.failed()).toBe(true);
+  }, 10_000);
+
+  it("one-at-a-time: a waiting call returns no content once a result receipt failed", async () => {
+    const gate = Promise.withResolvers<void>();
+    const failed = Promise.withResolvers<void>();
+    const log: string[] = [];
+    // The first result receipt fails, and the refusal receipt after it waits at the gate.
+    const receipts = memoryReceipts(undefined, async (r) => {
+      if (r.kind === "refusal") return gate.promise;
+      if (r.kind !== "result" || log.includes("result receipt failed")) return;
+      log.push("result receipt failed");
+      failed.resolve();
+      throw new Error("receipt store down");
+    });
+    const { reads } = await open({
+      receipts,
+      reply: async (req) => {
+        log.push(`${req.method} ${path(req)}`);
+        // A second request at the same time is answered after that failure.
+        if (log.length > 1) await failed.promise;
+        return route(req);
+      },
+    });
+    let settled = false;
+    const first = reads.execute("calendar_events", own);
+    const second = reads.execute("calendar_events", own).finally(() => {
+      settled = true;
+    });
+    await turns(() => settled);
+    gate.resolve();
+    expect(await first).toEqual(UNAVAILABLE);
+    expect(await second).toEqual(UNAVAILABLE);
+    expect(log).toEqual([OWN_LIST, "result receipt failed"]);
+    expect(reads.failed()).toBe(true);
+  }, 10_000);
 });
 
 describe("bob#478 stage 3a — calendar names", () => {
@@ -1023,5 +1251,30 @@ describe("bob#478 stage 3a — receipts that could not be written", () => {
     const week = await settled.reads.execute("calendar_events", WEEK);
     if (week.status !== "ok") throw new Error(`calendar_events refused ${week.code}`);
     expect(week.items).toHaveLength(2);
+  });
+
+  it("receipts-unrecorded: a result receipt that can be neither written nor queued ends the turn", async () => {
+    let root = "";
+    let results = 0;
+    const receipts = memoryReceipts(undefined, (r) => {
+      if (r.kind !== "result") return;
+      results += 1;
+      if (results === 1) return;
+      // A directory where state.json is: the journal's next write fails at its rename.
+      const state = join(googlePolicyDir(root, AGENT), "journal", "state.json");
+      rmSync(state);
+      mkdirSync(state);
+      throw new Error("receipt store down");
+    });
+    const ctx = await open({ receipts });
+    root = ctx.root;
+    expect(await ctx.reads.execute("calendar_events", WEEK)).toEqual(UNAVAILABLE);
+    expect(gets(ctx.google)).toEqual([OWN_LIST, SHARED_LIST]);
+    expect(receipts.written.filter((r) => r.kind === "refusal").map((r) => r.status)).toEqual([
+      "RECEIPT_UNAVAILABLE",
+    ]);
+    expect(ctx.reads.failed()).toBe(true);
+    expect(await ctx.reads.execute("calendar_events", WEEK)).toEqual(UNAVAILABLE);
+    expect(ctx.google.seen).toHaveLength(2);
   });
 });
