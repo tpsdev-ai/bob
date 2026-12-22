@@ -120,20 +120,47 @@ function isHidden(element: HtmlNode): boolean {
   return style.includes("display:none") || style.includes("visibility:hidden");
 }
 
+// Walk a subtree with an explicit stack of frames instead of recursion: the
+// page decides how deep its tags nest, so a call per level would overflow the
+// call stack. `visit` runs for each visible child in document order; returning
+// true descends into a tag child (text and CDATA are never descended). `exit`
+// runs when a tag's whole subtree is done, after its descendants (never for
+// the root or non-tag nodes).
+function walkSubtree(
+  element: HtmlNode,
+  visit: (child: HtmlNode) => boolean,
+  exit?: (node: HtmlNode) => void,
+): void {
+  const stack: Array<{ node: HtmlNode; index: number }> = [{ node: element, index: 0 }];
+  while (stack.length > 0) {
+    const frame = stack[stack.length - 1];
+    const children = frame.node.children ?? [];
+    if (frame.index >= children.length) {
+      stack.pop();
+      if (exit !== undefined && frame.node.type === ElementType.Tag) exit(frame.node);
+      continue;
+    }
+    const child = children[frame.index++];
+    if (child.type === ElementType.Text || child.type === ElementType.CDATA) {
+      visit(child);
+      continue;
+    }
+    if (child.type !== ElementType.Tag) continue;
+    const tag = child.name.toLowerCase();
+    if (DROPPED_TAGS.has(tag) || isHidden(child)) continue;
+    if (visit(child)) stack.push({ node: child, index: 0 });
+  }
+}
+
 function textOf(element: HtmlNode): string {
   const parts: string[] = [];
-  const walk = (node: HtmlNode): void => {
-    for (const child of node.children ?? []) {
-      if (child.type === ElementType.Text || child.type === ElementType.CDATA) {
-        parts.push(child.data ?? "");
-        continue;
-      }
-      if (child.type !== ElementType.Tag) continue;
-      if (DROPPED_TAGS.has(child.name.toLowerCase()) || isHidden(child)) continue;
-      walk(child);
+  walkSubtree(element, (child) => {
+    if (child.type === ElementType.Text || child.type === ElementType.CDATA) {
+      parts.push(child.data ?? "");
+      return false;
     }
-  };
-  walk(element);
+    return true;
+  });
   return parts.join("");
 }
 
@@ -153,29 +180,29 @@ function htmlToDocument(html: string, baseUrl: string): ExtractedDocument {
   const parts: string[] = [];
   const resolvedLinks: string[] = [];
 
-  const walk = (element: HtmlNode): void => {
-    for (const child of element.children ?? []) {
+  walkSubtree(
+    document,
+    (child) => {
       if (child.type === ElementType.Text || child.type === ElementType.CDATA) {
         parts.push(child.data ?? "");
-        continue;
+        return false;
       }
-      if (child.type !== ElementType.Tag) continue;
       const tag = child.name.toLowerCase();
-      if (DROPPED_TAGS.has(tag) || isHidden(child)) continue;
       if (tag === "a") {
         const text = textOf(child);
         const resolved = resolveLink(child.attribs?.href, baseUrl);
         if (resolved !== undefined) resolvedLinks.push(resolved);
         parts.push(resolved === undefined ? text : `${text} (${resolved})`);
-        continue;
+        return false;
       }
       const block = BLOCK_TAGS.has(tag);
       if (block) parts.push("\n");
-      walk(child);
-      if (block) parts.push("\n");
-    }
-  };
-  walk(document);
+      return true;
+    },
+    (node) => {
+      if (BLOCK_TAGS.has(node.name.toLowerCase())) parts.push("\n");
+    },
+  );
 
   // Join, then trim every line and collapse the blank ones.
   const lines = parts
