@@ -2,15 +2,17 @@
 // cutting and joining, and the bound on the encoded text a message may decode.
 
 import { afterEach, describe, expect, it, mock, spyOn } from "bun:test";
-import {
-  DecodeRefusal,
-  decodeMessagePayload,
-  MAX_RAW_BYTES,
-  MIN_TURN_BYTES,
-} from "../../src/shell/google-broker/decoder.js";
-import { MAX_OPEN_ELEMENTS } from "../../src/shell/google-broker/html-text.js";
+import { Parser } from "htmlparser2";
+import { DecodeRefusal, decodeMessagePayload } from "../../src/shell/google-broker/decoder.js";
+import { htmlToText } from "../../src/shell/google-broker/html-text.js";
 import { TASK_MAXIMA } from "../../src/shell/google-broker/policy.js";
 import { b64url } from "./google-fake-478.js";
+
+// The limits as numbers, not the source's constants.
+const RAW_BOUND = 1_048_576;
+const FLOOR = 4_096;
+const OPEN_ELEMENTS = 256;
+const PARSER_WRITE = 16_384;
 
 const HEADERS = ["Subject"];
 const BUDGET = { itemBytes: TASK_MAXIMA.itemBytes, remainingBytes: TASK_MAXIMA.decodedBytes };
@@ -26,7 +28,8 @@ const leaf = (mimeType: string, body: string) => ({
 });
 const plain = (body: string) => leaf("text/plain", body);
 const html = (body: string) => leaf("text/html", body);
-const image = { mimeType: "image/png", filename: "", body: { size: 4, data: b64url("\x89PNG") } };
+const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47]);
+const image = { mimeType: "image/png", filename: "", body: { size: 4, data: b64url(PNG) } };
 const mixed = (...parts: unknown[]) => ({ mimeType: "multipart/mixed", parts });
 const related = (...parts: unknown[]) => ({ mimeType: "multipart/related", parts });
 const alternative = (...parts: unknown[]) => ({ mimeType: "multipart/alternative", parts });
@@ -60,7 +63,7 @@ describe("bob#478 HTML mail as text", () => {
       "&nosuch; &constructor; \ufffd \ufffd Afoo;",
     ],
     [
-      "links give their visible text",
+      "links give their text, not their address",
       '<a href="https://example.net/x">example</a> <a href="mailto:a@example.net">write</a>',
       "example write",
     ],
@@ -80,12 +83,20 @@ describe("bob#478 HTML mail as text", () => {
         '<head><!-- </head> --><title>t</title></head><template title="</template>">y</template>b',
       "ab",
     ],
-    [
-      "elements hidden by an attribute or an inline style",
-      'a<div hidden>v</div><p style="DISPLAY : none">w<b>x</b></p>' +
-        '<i aria-hidden="true">y</i><b style="visibility:hidden">z</b>b',
-      "ab",
-    ],
+    ["a script element", "a<script>let x = 1;</script>b", "ab"],
+    ["a style element", "a<style>p { color: red; }</style>b", "ab"],
+    ["a noscript element", "a<noscript>x</noscript>b", "ab"],
+    ["a template element", "a<template><p>x</p></template>b", "ab"],
+    ["a head element", "<head>x</head><body>ab</body>", "ab"],
+    ["a title element", "<title>x</title>ab", "ab"],
+    ["an iframe element", 'a<iframe src="x.html">x</iframe>b', "ab"],
+    ["an svg element", "a<svg><text>x</text></svg>b", "ab"],
+    ["a canvas element", "a<canvas>x</canvas>b", "ab"],
+    ["an object element", 'a<object data="x.pdf">x</object>b', "ab"],
+    ["the hidden attribute", "a<span hidden>x<b>y</b>z</span>b", "ab"],
+    ["the aria-hidden attribute", 'a<span aria-hidden="true">x</span>b', "ab"],
+    ["an inline display:none", 'a<span style="color: red; DISPLAY : none">x</span>b', "ab"],
+    ["an inline visibility:hidden", 'a<span style="visibility: hidden">x</span>b', "ab"],
     ["a quoted > and a comment", 'a<img alt="x > y"><!-- <p>c</p> -->b 1 < 2', "ab 1 < 2"],
   ];
   for (const [name, body, text] of rows) {
@@ -95,11 +106,11 @@ describe("bob#478 HTML mail as text", () => {
   }
 });
 
-describe("bob#478 hostile HTML", () => {
+describe("bob#478 long, deep and unfinished HTML", () => {
   const fill = (unit: string) => unit.repeat(Math.floor((700 * 1024) / unit.length));
   const rows: Array<[name: string, body: string, text: string, cut: boolean]> = [
-    ["elements open to the bound", `a${"<b>".repeat(MAX_OPEN_ELEMENTS)}b`, "ab", false],
-    ["one open element more", `a${"<b>".repeat(MAX_OPEN_ELEMENTS + 1)}b`, "a", true],
+    ["elements open to the bound", `a${"<b>".repeat(OPEN_ELEMENTS)}b`, "ab", false],
+    ["one open element more", `a${"<b>".repeat(OPEN_ELEMENTS + 1)}b`, "a", true],
     ["deep nesting", `a${fill("<div>")}b`, "a", true],
     ["wrong closing tags", `a${fill("</x>")}b`, "ab", false],
     [
@@ -119,9 +130,13 @@ describe("bob#478 hostile HTML", () => {
   }
 });
 
-describe("bob#478 multipart/alternative", () => {
+describe("bob#478 multipart/alternative and attachments", () => {
   const rich = html("<p>rich</p>");
   const calendar = leaf("text/calendar", "BEGIN:VCALENDAR");
+  const attached = {
+    ...plain("attached"),
+    headers: [{ name: "Content-Disposition", value: "attachment" }],
+  };
   const rows: Array<
     [name: string, payload: unknown, text: string, listed: string[], decodes: number]
   > = [
@@ -156,6 +171,42 @@ describe("bob#478 multipart/alternative", () => {
     ],
     ["calendar and HTML", alternative(calendar, rich), "rich", ["text/calendar"], 1],
     ["calendar only", alternative(calendar), "BEGIN:VCALENDAR", [], 1],
+    ["two HTML", alternative(rich, html("<p>later</p>")), "rich", ["text/html"], 1],
+    [
+      "two of another text type",
+      alternative(calendar, leaf("text/enriched", "later")),
+      "BEGIN:VCALENDAR",
+      ["text/enriched"],
+      1,
+    ],
+    [
+      "HTML, then plain after a calendar",
+      alternative(rich, mixed(calendar, plain("plain"))),
+      "BEGIN:VCALENDAR\n\nplain",
+      ["text/html"],
+      2,
+    ],
+    [
+      "calendar, then HTML after a calendar",
+      alternative(calendar, mixed(calendar, rich)),
+      "BEGIN:VCALENDAR\n\nrich",
+      ["text/calendar"],
+      2,
+    ],
+    [
+      "plain, then a branch with two text leaves",
+      alternative(plain("plain"), mixed(rich, calendar)),
+      "plain",
+      ["text/html", "text/calendar"],
+      1,
+    ],
+    [
+      "a named and a disposition-only text attachment",
+      mixed(plain("plain"), { ...plain("named"), filename: "notes.txt" }, attached),
+      "plain",
+      ["text/plain", "text/plain"],
+      1,
+    ],
   ];
   for (const [name, payload, text, listed, decodes] of rows) {
     it(name, () => {
@@ -165,7 +216,7 @@ describe("bob#478 multipart/alternative", () => {
     });
   }
 
-  it("without the text, no leaf is decoded or listed; headers and other parts come back", () => {
+  it("without the text, no body is decoded; the headers and the image part come back", () => {
     const payload = {
       ...alternative(plain("plain"), related(rich, image)),
       headers: [{ name: "Subject", value: "kept" }],
@@ -183,8 +234,8 @@ describe("bob#478 multipart/alternative", () => {
 
 describe("bob#478 cutting and joining", () => {
   const wide = "\u{1f600}";
-  // One UTF-16 unit short of a parser write, so an emoji after it crosses the write's end.
-  const chunk = "x".repeat(16 * 1024 - 1);
+  // One UTF-16 code unit short of PARSER_WRITE: an emoji after it has its halves on either side.
+  const chunk = "x".repeat(PARSER_WRITE - 1);
   const rows: Array<
     [name: string, payload: unknown, itemBytes: number, text: string, cut: boolean]
   > = [
@@ -210,6 +261,20 @@ describe("bob#478 cutting and joining", () => {
     ["plain whitespace inside the text", mixed(plain("a\n"), plain(" b\n")), 9, "a\n\n\n b", false],
     ["a whitespace-only last leaf", mixed(plain("abcd"), plain("\n ")), 4, "abcd", false],
     ["whitespace before a leaf left out", mixed(plain("abcd\n"), plain("e")), 4, "abcd", true],
+    [
+      "a whitespace-only leaf between two",
+      mixed(plain("a"), plain("  "), plain("b")),
+      8,
+      "a\n\n  \n\nb",
+      false,
+    ],
+    [
+      "a link ending in whitespace, then text",
+      html('<a href="https://example.net">https://x </a>next'),
+      14,
+      "https://x next",
+      false,
+    ],
   ];
   for (const [name, payload, itemBytes, text, cut] of rows) {
     it(name, () => {
@@ -221,22 +286,68 @@ describe("bob#478 cutting and joining", () => {
     });
   }
 
+  it("a first leaf with no room for its first character ends the text before the next leaf", () => {
+    const payload = mixed(html(wide), plain("ok"));
+    expect(observe(payload, { ...BUDGET, itemBytes: 2 })).toEqual({
+      headers: {},
+      text: "",
+      parts: [],
+      decodedBytes: 0,
+      cut: true,
+      decodes: 1,
+    });
+  });
+
   it("the task's remaining bytes cut too; under the floor nothing is decoded and metadata still reads", () => {
-    const long = plain("y".repeat(MIN_TURN_BYTES + 1));
-    const at = observe(long, { ...BUDGET, remainingBytes: MIN_TURN_BYTES });
-    expect(at).toMatchObject({ decodedBytes: MIN_TURN_BYTES, cut: true });
-    const under = { ...BUDGET, remainingBytes: MIN_TURN_BYTES - 1 };
+    const long = plain("y".repeat(FLOOR + 1));
+    const at = observe(long, { ...BUDGET, remainingBytes: FLOOR });
+    expect(at).toMatchObject({ decodedBytes: FLOOR, cut: true });
+    const under = { ...BUDGET, remainingBytes: FLOOR - 1 };
     expect(observe(long, under)).toEqual({ code: "BUDGET_EXHAUSTED", decodes: 0 });
     expect(decodeMessagePayload(long, under, HEADERS, "metadata").text).toBe("");
   });
 });
 
+describe("bob#478 htmlToText, read directly", () => {
+  const long = "y".repeat(3 * PARSER_WRITE);
+  const rows: Array<
+    [name: string, body: string, maxBytes: number, text: string, cut: boolean, writes: number[]]
+  > = [
+    ["text at its byte bound", "<p>ab</p>", 2, "ab", false, [9]],
+    ["text one byte over", "<p>abc</p>", 2, "ab", true, [10]],
+    ["no write after a byte cut", long, 2, "yy", true, [PARSER_WRITE]],
+    [
+      "no write after a depth cut",
+      `a${"<b>".repeat(OPEN_ELEMENTS + 1)}${long}`,
+      RAW_BOUND,
+      "a",
+      true,
+      [PARSER_WRITE],
+    ],
+    [
+      "one code unit more over a surrogate pair",
+      `${"y".repeat(PARSER_WRITE - 1)}\u{1f600}${"y".repeat(PARSER_WRITE + 1)}`,
+      RAW_BOUND,
+      `${"y".repeat(PARSER_WRITE - 1)}\u{1f600}${"y".repeat(PARSER_WRITE + 1)}`,
+      false,
+      [PARSER_WRITE + 1, PARSER_WRITE, 1],
+    ],
+  ];
+  for (const [name, body, maxBytes, text, cut, writes] of rows) {
+    it(name, () => {
+      const write = spyOn(Parser.prototype, "write");
+      expect(htmlToText(body, maxBytes)).toEqual({ text, cut });
+      expect(write.mock.calls.map(([chunk]) => chunk.length)).toEqual(writes);
+    });
+  }
+});
+
 describe("bob#478 the raw bound", () => {
   // `bytes` of text encode to ceil(bytes * 4 / 3) characters; "x" and " " encode to two.
   const text = (bytes: number) => "x".repeat(bytes);
-  const REST_AT = ((MAX_RAW_BYTES - 4) * 3) / 4 + 1;
-  const HALF = (MAX_RAW_BYTES * 3) / 8;
-  const zip = { ...leaf("application/zip", text(2 * MAX_RAW_BYTES)), filename: "bundle.zip" };
+  const REST_AT = ((RAW_BOUND - 4) * 3) / 4 + 1;
+  const HALF = (RAW_BOUND * 3) / 8;
+  const zip = { ...leaf("application/zip", text(2 * RAW_BOUND)), filename: "bundle.zip" };
   const refused = (decodes: number) => ({ code: "RAW_TOO_LARGE", decodes });
   const rows: Array<[name: string, payload: unknown, seen: Record<string, unknown>]> = [
     ["two leaves at the bound", mixed(plain("x"), plain(text(REST_AT))), { cut: true, decodes: 2 }],
@@ -265,8 +376,8 @@ describe("bob#478 the raw bound", () => {
       refused(1),
     ],
     [
-      "attachments and unchosen leaves do not count",
-      mixed(alternative(plain("hi"), html(text(2 * MAX_RAW_BYTES))), zip),
+      "an attachment and the HTML beside a chosen plain text do not count",
+      mixed(alternative(plain("hi"), html(text(2 * RAW_BOUND))), zip),
       { text: "hi", cut: false, decodes: 1 },
     ],
   ];
@@ -278,6 +389,6 @@ describe("bob#478 the raw bound", () => {
 
   it("the first two rows encode to the bound and to one character more", () => {
     const encoded = (bytes: number) => b64url("x").length + b64url(text(bytes)).length;
-    expect([encoded(REST_AT), encoded(REST_AT + 1)]).toEqual([MAX_RAW_BYTES, MAX_RAW_BYTES + 1]);
+    expect([encoded(REST_AT), encoded(REST_AT + 1)]).toEqual([RAW_BOUND, RAW_BOUND + 1]);
   });
 });

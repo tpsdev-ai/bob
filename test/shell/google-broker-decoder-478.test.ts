@@ -185,7 +185,7 @@ describe("bob#478 decoder fixtures", () => {
     );
   });
 
-  it("text past the per-item bound is cut there; a turn under 4 KiB left refuses", () => {
+  it("text past the per-item bound is cut there; a full decode with under 4 KiB left refuses", () => {
     const big = "x".repeat(TASK_MAXIMA.itemBytes + 1);
     const cut = decodeMessagePayload(text(big), BUDGET, HEADERS);
     expect(cut.text.length).toBe(TASK_MAXIMA.itemBytes);
