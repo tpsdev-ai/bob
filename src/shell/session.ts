@@ -71,7 +71,7 @@ import {
 } from "./data-class.js";
 import { withEmptyResponseRetry } from "./empty-response.js";
 import { ADMIN_PASS_ENV } from "./flair-pair.js";
-import { readGooglePolicy } from "./google-broker/policy.js";
+import { pinnedDm, readGooglePolicy } from "./google-broker/policy.js";
 import {
   applyModelLimits,
   capOutputStream,
@@ -115,7 +115,7 @@ import {
 } from "./system-prompt-contract.js";
 import { createToolAdmissionExtension } from "./tool-admission.js";
 import { PI_BUILTIN_TOOLS, type ToolPolicy } from "./tool-allowlist.js";
-import { runtimeEventBus } from "./turn-admission.js";
+import { type PinnedDm, runtimeEventBus } from "./turn-admission.js";
 import { createWriteSoulExtension } from "./write-soul.js";
 
 // pi does not export DefaultResourceLoaderOptions at the package root, so
@@ -1064,6 +1064,7 @@ export function isolatedLoaderOptions(
     webSession?: boolean;
     // bob#478: the Discord channels the agent's Google policy reserves.
     protectedChannels?: readonly string[];
+    privateDm?: PinnedDm;
   },
 ): LoaderOptions {
   const contractBlock = config.contractBlock;
@@ -1094,6 +1095,7 @@ export function isolatedLoaderOptions(
             ...(config.sessionOrigin ? { sessionOrigin: config.sessionOrigin } : {}),
             ...(config.voiceSpeech ? { voiceSpeech: config.voiceSpeech } : {}),
             ...(extra?.protectedChannels ? { protectedChannels: extra.protectedChannels } : {}),
+            ...(extra?.privateDm ? { privateDm: extra.privateDm } : {}),
           }),
         }
       : {}),
@@ -1908,6 +1910,9 @@ export function createBobRuntimeFactory(input: BobFactoryInput): CreateAgentSess
             ...(webSession ? { webSession: true } : {}),
             // bob#478: the policy's DM is reserved whatever the grant's status or expiry.
             ...(granted !== undefined ? { protectedChannels: [granted.dmChannelId] } : {}),
+            ...(granted && setPoints?.google
+              ? { privateDm: pinnedDm(setPoints.google.hostRoot, granted) }
+              : {}),
           },
         ),
       });

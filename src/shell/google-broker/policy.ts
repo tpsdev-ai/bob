@@ -15,6 +15,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { ensurePrivateDir, entryPresent, GoogleStoreError, writeFileDurable } from "./store.js";
 
 export const GOOGLE_POLICY_VERSION = 2;
@@ -385,6 +386,18 @@ export function readGooglePolicy(hostRoot: string, agent: string): GooglePolicy 
     throw new GooglePolicyError(`bob: the Google policy at ${path} names another agent; refusing.`);
   }
   return deepFreeze(policy);
+}
+
+/** The DM a grant pins. `isCurrent` re-reads the file, then asks: unchanged, active, unexpired? */
+export function pinnedDm(hostRoot: string, granted: GooglePolicy) {
+  return {
+    channelId: granted.dmChannelId,
+    principalId: granted.principalId,
+    isCurrent: () =>
+      isDeepStrictEqual(readGooglePolicy(hostRoot, granted.agent), granted) &&
+      granted.status === "active" &&
+      Date.parse(granted.expiresAt) > Date.now(),
+  };
 }
 
 /** Write a policy through a temp file and rename, into directories ensurePrivateDir accepts. */
