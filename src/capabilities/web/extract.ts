@@ -124,8 +124,8 @@ function isHidden(element: HtmlNode): boolean {
 // page decides how deep its tags nest, so a call per level would overflow the
 // call stack. `visit` runs for each visible child in document order; returning
 // true descends into a tag child (text and CDATA are never descended). `exit`
-// runs when a tag's whole subtree is done, after its descendants (never for
-// the root or non-tag nodes).
+// runs for each tag that was descended into, after its whole subtree; never for
+// the root.
 function walkSubtree(
   element: HtmlNode,
   visit: (child: HtmlNode) => boolean,
@@ -137,7 +137,7 @@ function walkSubtree(
     const children = frame.node.children ?? [];
     if (frame.index >= children.length) {
       stack.pop();
-      if (exit !== undefined && frame.node.type === ElementType.Tag) exit(frame.node);
+      if (stack.length > 0) exit?.(frame.node);
       continue;
     }
     const child = children[frame.index++];
