@@ -5,21 +5,23 @@
 //
 // An attachment, a part carrying an `attachmentId` (never fetched) and every
 // non-text leaf yield `{filename, mimeType, size}` only, their bytes never
-// decoded. In a multipart/alternative the plain part is kept when it holds
-// more than whitespace; the HTML part is then listed, not decoded. Otherwise
-// the HTML part is reduced to text. HTML is reduced, not sanitised; all mail
-// text is untrusted input. A tree past the depth or part-count bound, or
-// chosen text past the raw bound, refuses the message; text past a budget is
-// cut and the message carries `cut: true`.
+// decoded. Of a multipart/alternative one branch's text is kept: the first with
+// plain text beyond whitespace, else the first with HTML, else the first with
+// any text; the other branches' text leaves are listed. All mail text is
+// untrusted input.
+//
+// A full decode refuses a message whose walked parts pass the depth or count
+// bound, or whose text to decode passes the raw bound. Text past a budget is cut
+// and the message carries `cut: true`; a cut can change what a message means.
+
+import { htmlToText } from "./html-text.js";
 
 export const MAX_MIME_DEPTH = 8;
 export const MAX_MIME_PARTS = 64;
-/** Most encoded text bytes one message may decode (sum of the chosen leaves). */
+/** Most encoded text bytes decoded for one message. */
 export const MAX_RAW_BYTES = 1024 * 1024;
-/** Least turn bytes left before any part is decoded. */
+/** A full decode refuses, before reading any part, with fewer task bytes left. */
 export const MIN_TURN_BYTES = 4 * 1024;
-/** An appended link address keeps at most this many characters. */
-const MAX_ADDRESS_CHARS = 300;
 
 export interface PartSummary {
   readonly filename: string;
@@ -74,296 +76,11 @@ function headerValue(part: Record<string, unknown>, name: string): string | unde
   return undefined;
 }
 
-/** UTF-8 length of one code point. */
-function utf8Length(cp: number): number {
-  return cp < 0x80 ? 1 : cp < 0x800 ? 2 : cp < 0x10000 ? 3 : 4;
-}
-
-/** A text buffer that stops at a byte limit on a code-point boundary; an atomic push is all or nothing. */
-class KeptText {
-  private readonly chunks: string[] = [];
-  private trailingNewlines = 0;
-  last = "";
-  bytes = 0;
-  stopped = false;
-  constructor(private readonly limit: number) {}
-
-  private append(chunk: string, width: number): boolean {
-    if (this.bytes + width > this.limit) {
-      this.stopped = true;
-      return false;
-    }
-    this.chunks.push(chunk);
-    this.bytes += width;
-    this.last = chunk.endsWith("\n") ? "\n" : chunk.slice(-1) || this.last;
-    if (chunk.endsWith("\n")) {
-      let run = 0;
-      for (let k = chunk.length - 1; k >= 0 && chunk[k] === "\n"; k -= 1) run += 1;
-      this.trailingNewlines += run;
-    } else {
-      this.trailingNewlines = 0;
-    }
-    return true;
-  }
-
-  push(chunk: string): boolean {
-    for (const ch of chunk) {
-      if (this.stopped) return false;
-      this.append(ch, utf8Length(ch.codePointAt(0) ?? 0));
-    }
-    return !this.stopped;
-  }
-
-  pushAtomic(chunk: string): boolean {
-    if (this.stopped) return false;
-    return this.append(chunk, Buffer.byteLength(chunk, "utf8"));
-  }
-
-  /** A line break; a run of blank lines collapses to one. */
-  lineBreak(): void {
-    if (this.stopped || this.bytes === 0) return;
-    const want = Math.min(this.trailingNewlines + 1, 2);
-    while (this.trailingNewlines < want && !this.stopped) this.append("\n", 1);
-  }
-
-  value(): string {
-    return this.chunks.join("");
-  }
-}
-
-const NAMED_ENTITIES: Readonly<Record<string, string>> = Object.fromEntries(
-  "amp:& lt:< gt:> quot:\u0022 apos:' nbsp:\u00a0 copy:\u00a9 reg:\u00ae trade:\u2122 hellip:\u2026 mdash:\u2014 ndash:\u2013 lsquo:\u2018 rsquo:\u2019 ldquo:\u201c rdquo:\u201d laquo:\u00ab raquo:\u00bb times:\u00d7 divide:\u00f7 deg:\u00b0 middot:\u00b7 bull:\u2022 euro:\u20ac pound:\u00a3 yen:\u00a5 cent:\u00a2 sect:\u00a7 para:\u00b6 plusmn:\u00b1 frac12:\u00bd frac14:\u00bc frac34:\u00be sup2:\u00b2 sup3:\u00b3 micro:\u00b5 larr:\u2190 uarr:\u2191 rarr:\u2192 darr:\u2193 harr:\u2194 spades:\u2660 clubs:\u2663 hearts:\u2665 diams:\u2666 ensp:\u2002 emsp:\u2003 thinsp:\u2009 zwnj:\u200c zwj:\u200d shy:\u00ad iexcl:\u00a1 iquest:\u00bf"
-    .split(" ")
-    .map((entry) => entry.split(":") as [string, string]),
-);
-
-function validCodePoint(cp: number): boolean {
-  return cp > 0 && cp <= 0x10ffff && !(cp >= 0xd800 && cp <= 0xdfff);
-}
-
-/** One entity at `i` (a `&`). Returns the text and the index past it, or null. */
-function decodeEntity(html: string, i: number): { text: string; next: number } | null {
-  const semi = html.indexOf(";", i + 1);
-  if (semi < 0 || semi - i > 12) return null;
-  const body = html.slice(i + 1, semi);
-  if (body.startsWith("#")) {
-    const digits = body.slice(1);
-    const hex = digits.startsWith("x") || digits.startsWith("X");
-    const number = Number.parseInt(hex ? digits.slice(1) : digits, hex ? 16 : 10);
-    if (!Number.isInteger(number) || !validCodePoint(number)) return null;
-    return { text: String.fromCodePoint(number), next: semi + 1 };
-  }
-  const named = NAMED_ENTITIES[body];
-  return named === undefined ? null : { text: named, next: semi + 1 };
-}
-
-const BLOCK_ELEMENTS = new Set(
-  (
-    "address article aside blockquote br dd div dl dt fieldset figcaption figure footer form " +
-    "h1 h2 h3 h4 h5 h6 header hr li main nav ol p pre section table tbody td tfoot th thead tr ul"
-  ).split(" "),
-);
-
-const RAW_TEXT_ELEMENTS = new Set(["script", "style", "head", "title", "template"]);
-
-/**
- * Read a tag at `i` (a `<`). Quoted attribute values may hold `>`; an
- * unterminated tag ends at EOF.
- */
-function readTag(html: string, i: number): { name: string; href: string | null; end: number } {
-  let j = i + 1;
-  while (j < html.length && /[A-Za-z0-9]/.test(html[j] as string)) j += 1;
-  const name = html.slice(i + 1, j).toLowerCase();
-  let href: string | null = null;
-  while (j < html.length) {
-    const ch = html[j] as string;
-    if (ch === ">") return { name, href, end: j + 1 };
-    if (ch === '"' || ch === "'") {
-      const close = html.indexOf(ch, j + 1);
-      j = close < 0 ? html.length : close + 1;
-      continue;
-    }
-    if (/[A-Za-z_:]/.test(ch)) {
-      let k = j;
-      while (k < html.length && !/[\s=>/]/.test(html[k] as string)) k += 1;
-      const attribute = html.slice(j, k).toLowerCase();
-      j = k;
-      while (j < html.length && /\s/.test(html[j] as string)) j += 1;
-      if (html[j] !== "=") continue;
-      j += 1;
-      while (j < html.length && /\s/.test(html[j] as string)) j += 1;
-      let value: string;
-      const quote = html[j];
-      if (quote === '"' || quote === "'") {
-        const close = html.indexOf(quote, j + 1);
-        value = html.slice(j + 1, close < 0 ? html.length : close);
-        j = close < 0 ? html.length : close + 1;
-      } else {
-        const start = j;
-        while (j < html.length && !/[\s>]/.test(html[j] as string)) j += 1;
-        value = html.slice(start, j);
-      }
-      if (attribute === "href") href = value;
-      continue;
-    }
-    j += 1;
-  }
-  return { name, href, end: html.length };
-}
-
-/** Skip a raw-text element's content, up to and including its closing tag. */
-function skipRawText(html: string, from: number, name: string): number {
-  let j = from;
-  while (j < html.length) {
-    const at = html.indexOf("<", j);
-    if (at < 0) return html.length;
-    if (html[at + 1] === "/" && html.slice(at + 2, at + 2 + name.length).toLowerCase() === name) {
-      const end = html.indexOf(">", at);
-      return end < 0 ? html.length : end + 1;
-    }
-    j = at + 1;
-  }
-  return html.length;
-}
-
-function decodeEntities(value: string): string {
-  let out = "";
-  let i = 0;
-  while (i < value.length) {
-    if (value[i] === "&") {
-      const entity = decodeEntity(value, i);
-      if (entity !== null) {
-        out += entity.text;
-        i = entity.next;
-        continue;
-      }
-    }
-    out += value[i];
-    i += 1;
-  }
-  return out;
-}
-
-function closingName(html: string, i: number): { name: string; end: number } {
-  let j = i + 2;
-  const start = j;
-  while (j < html.length && !/[\s>]/.test(html[j] as string)) j += 1;
-  const name = html.slice(start, j).toLowerCase();
-  const end = html.indexOf(">", j);
-  return { name, end: end < 0 ? html.length : end + 1 };
-}
-
-function addressSuffix(visible: string, href: string | null): string {
-  if (href === null) return "";
-  const address = decodeEntities(href).trim();
-  if (address === "" || address === visible) return "";
-  if (!/^(https?|mailto):/.test(address.toLowerCase())) return "";
-  const kept = Array.from(address).slice(0, MAX_ADDRESS_CHARS).join("");
-  return ` (${kept})`;
-}
-
-/** Reduce HTML to text in one pass: text, tag with quoted attributes, comment, raw-text elements. */
-export function htmlToText(html: string, limit: number): { text: string; cut: boolean } {
-  const out = new KeptText(limit);
-  let i = 0;
-  let linkVisible = "";
-  let linkHref: string | null = null;
-  let linkOpen = false;
-  let pendingSpace = false;
-  const emit = (ch: string): void => {
-    if (pendingSpace) {
-      pendingSpace = false;
-      if (out.last !== "" && out.last !== "\n") {
-        if (linkOpen) linkVisible += " ";
-        out.push(" ");
-      }
-    }
-    if (linkOpen) linkVisible += ch;
-    out.push(ch);
-  };
-  const closeLink = (): void => {
-    if (!linkOpen) return;
-    linkOpen = false;
-    pendingSpace = false;
-    out.pushAtomic(addressSuffix(linkVisible.trim(), linkHref));
-    linkVisible = "";
-    linkHref = null;
-  };
-  while (i < html.length && !out.stopped) {
-    const ch = html[i] as string;
-    if (ch === "<") {
-      if (html.startsWith("<!--", i)) {
-        const end = html.indexOf("-->", i + 4);
-        i = end < 0 ? html.length : end + 3;
-        continue;
-      }
-      if (html[i + 1] === "!" || html[i + 1] === "?") {
-        const end = html.indexOf(">", i + 2);
-        i = end < 0 ? html.length : end + 1;
-        continue;
-      }
-      if (html[i + 1] === "/") {
-        const closing = closingName(html, i);
-        if (closing.name === "a") closeLink();
-        else if (BLOCK_ELEMENTS.has(closing.name)) {
-          pendingSpace = false;
-          out.lineBreak();
-        }
-        i = closing.end;
-        continue;
-      }
-      if (html[i + 1] !== undefined && /[A-Za-z]/.test(html[i + 1] as string)) {
-        const tag = readTag(html, i);
-        i = tag.end;
-        if (RAW_TEXT_ELEMENTS.has(tag.name)) {
-          i = skipRawText(html, i, tag.name);
-          continue;
-        }
-        if (BLOCK_ELEMENTS.has(tag.name)) {
-          pendingSpace = false;
-          out.lineBreak();
-        }
-        if (tag.name === "a") {
-          linkOpen = true;
-          linkVisible = "";
-          linkHref = tag.href;
-        }
-        continue;
-      }
-      emit("<");
-      i += 1;
-      continue;
-    }
-    if (ch === "&") {
-      const entity = decodeEntity(html, i);
-      if (entity !== null) {
-        for (const part of entity.text) emit(part);
-        i = entity.next;
-        continue;
-      }
-    }
-    if (ch === " " || ch === "\n" || ch === "\r" || ch === "\t" || ch === "\f") {
-      pendingSpace = true;
-      i += 1;
-      continue;
-    }
-    emit(ch);
-    i += 1;
-  }
-  closeLink();
-  let text = out.value();
-  let end = text.length;
-  while (end > 0 && /\s/.test(text[end - 1] as string)) end -= 1;
-  text = text.slice(0, end);
-  return { text, cut: out.stopped };
-}
-
-interface Candidate {
-  readonly filename: string;
-  readonly mimeType: string;
-  readonly size: number;
+/** A text leaf; `text` is set once it is decoded. */
+interface TextLeaf {
+  readonly summary: PartSummary;
   readonly data: string;
-  readonly html: boolean;
+  text?: string;
 }
 
 function declaredSize(body: Record<string, unknown>, data: string): number {
@@ -372,16 +89,23 @@ function declaredSize(body: Record<string, unknown>, data: string): number {
   return Math.floor((data.replace(/=+$/, "").length * 3) / 4);
 }
 
+/** The longest start of `text` within `limit` UTF-8 bytes, ending on a whole code point. */
+function cutToBytes(text: string, limit: number): string {
+  return text.slice(0, new TextEncoder().encodeInto(text, new Uint8Array(limit)).read);
+}
+
 /**
  * Decode one message payload. `keepHeaders` names the top-level headers kept;
  * nothing else of the header block is retained. A `metadata` payload carries
- * headers only, so only they are read.
+ * headers only, so only they are read. With `readText` false a full payload
+ * gives its headers and `parts`: no text leaf is decoded, kept or listed.
  */
 export function decodeMessagePayload(
   payload: unknown,
   budget: DecodeBudget,
   keepHeaders: readonly string[],
   format: "metadata" | "full" = "full",
+  readText = true,
 ): DecodedMessage {
   if (!isRecord(payload)) throw new DecodeRefusal("MALFORMED_PART");
   const headers: Record<string, string> = {};
@@ -392,13 +116,25 @@ export function decodeMessagePayload(
   if (format !== "full") return { headers, text: "", parts: [], decodedBytes: 0 };
   if (budget.remainingBytes < MIN_TURN_BYTES) throw new DecodeRefusal("BUDGET_EXHAUSTED");
 
-  const limit = Math.min(budget.itemBytes, budget.remainingBytes);
-  const leaves: Candidate[] = [];
   const parts: PartSummary[] = [];
   let count = 0;
+  let raw = 0;
 
-  // Collects leaves to decode; a candidate the caller lists is not decoded.
-  const walk = (part: unknown, depth: number): Candidate | undefined => {
+  // Each leaf is decoded, and counted against the raw bound, at most once.
+  const textOf = (leaf: TextLeaf): string => {
+    if (leaf.text === undefined) {
+      raw += leaf.data.length;
+      if (raw > MAX_RAW_BYTES) throw new DecodeRefusal("RAW_TOO_LARGE");
+      leaf.text = Buffer.from(leaf.data, "base64url").toString("utf8");
+    }
+    return leaf.text;
+  };
+  const isHtml = (leaf: TextLeaf) => leaf.summary.mimeType === "text/html";
+  const isReadablePlain = (leaf: TextLeaf) =>
+    leaf.summary.mimeType === "text/plain" && textOf(leaf).trim() !== "";
+
+  // Returns the text leaves the message keeps from `part`, in order.
+  const walk = (part: unknown, depth: number): TextLeaf[] => {
     if (depth > MAX_MIME_DEPTH) throw new DecodeRefusal("MIME_TOO_DEEP");
     count += 1;
     if (count > MAX_MIME_PARTS) throw new DecodeRefusal("MIME_TOO_MANY_PARTS");
@@ -408,94 +144,46 @@ export function decodeMessagePayload(
     const body = isRecord(part.body) ? part.body : {};
     if (body.attachmentId !== undefined) {
       parts.push({ filename, mimeType, size: declaredSize(body, "") });
-      return undefined;
+      return [];
     }
     const disposition = (headerValue(part, "Content-Disposition") ?? "").trim().toLowerCase();
     const attachment = filename !== "" || disposition.startsWith("attachment");
     if (mimeType.startsWith("multipart/") && !attachment) {
       if (!Array.isArray(part.parts)) throw new DecodeRefusal("MALFORMED_PART");
-      if (mimeType !== "multipart/alternative") {
-        for (const child of part.parts) {
-          const leaf = walk(child, depth + 1);
-          if (leaf !== undefined) leaves.push(leaf);
-        }
-        return undefined;
+      const branches = part.parts.map((child) => walk(child, depth + 1));
+      if (mimeType !== "multipart/alternative" || !readText) return branches.flat();
+      const chosen =
+        branches.find((branch) => branch.some(isReadablePlain)) ??
+        branches.find((branch) => branch.some(isHtml)) ??
+        branches.find((branch) => branch.length > 0);
+      for (const branch of branches) {
+        if (branch !== chosen) parts.push(...branch.map((leaf) => leaf.summary));
       }
-      const candidates: Candidate[] = [];
-      for (const child of part.parts) {
-        const leaf = walk(child, depth + 1);
-        if (leaf !== undefined) candidates.push(leaf);
-      }
-      let chosen: Candidate | undefined;
-      let previewed = 0;
-      for (const candidate of candidates) {
-        if (candidate.mimeType !== "text/plain") continue;
-        previewed += candidate.data.length;
-        if (previewed > MAX_RAW_BYTES) throw new DecodeRefusal("RAW_TOO_LARGE");
-        // More than whitespace: the plain part is kept and the HTML listed.
-        if (Buffer.from(candidate.data, "base64url").toString("utf8").trim() !== "") {
-          chosen = candidate;
-          break;
-        }
-      }
-      if (chosen === undefined) {
-        chosen = candidates.find((candidate) => candidate.mimeType === "text/html");
-      }
-      for (const candidate of candidates) {
-        if (candidate === chosen) continue;
-        parts.push({
-          filename: candidate.filename,
-          mimeType: candidate.mimeType,
-          size: candidate.size,
-        });
-      }
-      return chosen;
+      return chosen ?? [];
     }
     const data = typeof body.data === "string" ? body.data : "";
     if (!BASE64URL.test(data)) throw new DecodeRefusal("MALFORMED_PART");
     // A final group of one symbol encodes no whole byte.
     if (data.replace(/=+$/, "").length % 4 === 1) throw new DecodeRefusal("MALFORMED_PART");
-    if (attachment || !mimeType.startsWith("text/")) {
-      parts.push({ filename, mimeType, size: declaredSize(body, data) });
-      return undefined;
-    }
-    return {
-      filename,
-      mimeType,
-      size: declaredSize(body, data),
-      data,
-      html: mimeType === "text/html",
-    };
+    const summary = { filename, mimeType, size: declaredSize(body, data) };
+    if (!attachment && mimeType.startsWith("text/")) return [{ summary, data }];
+    parts.push(summary);
+    return [];
   };
 
-  const root = walk(payload, 1);
-  if (root !== undefined) leaves.push(root);
-
-  const out = new KeptText(limit);
-  let seen = 0;
-  for (const leaf of leaves) {
-    seen += leaf.data.length;
-    if (seen > MAX_RAW_BYTES) throw new DecodeRefusal("RAW_TOO_LARGE");
-    if (out.bytes > 0 && !out.pushAtomic("\n\n")) break;
-    const decoded = Buffer.from(leaf.data, "base64url").toString("utf8");
-    if (leaf.html) {
-      const reduced = htmlToText(decoded, limit - out.bytes);
-      if (!out.pushAtomic(reduced.text) || reduced.cut) out.stopped = true;
-    } else {
-      out.push(decoded);
-    }
-    if (out.stopped) break;
+  const leaves = walk(payload, 1);
+  const limit = Math.min(budget.itemBytes, budget.remainingBytes);
+  let text = "";
+  let cut = false;
+  for (const leaf of readText ? leaves : []) {
+    const decoded = textOf(leaf);
+    const next = isHtml(leaf) ? htmlToText(decoded, limit) : { text: decoded, cut: false };
+    if (next.text !== "") text += (text === "" ? "" : "\n\n") + next.text;
+    // Trailing whitespace goes at the end, so it does not count as text left out.
+    cut = next.cut || Buffer.byteLength(text.trimEnd(), "utf8") > limit;
+    if (cut) break;
   }
-  let text = out.value();
-  let end = text.length;
-  while (end > 0 && /\s/.test(text[end - 1] as string)) end -= 1;
-  text = text.slice(0, end);
+  text = cutToBytes(text, limit).trimEnd();
   const decodedBytes = Buffer.byteLength(text, "utf8");
-  return {
-    headers,
-    text,
-    parts,
-    decodedBytes,
-    ...(out.stopped ? { cut: true as const } : {}),
-  };
+  return { headers, text, parts, decodedBytes, ...(cut ? { cut } : {}) };
 }

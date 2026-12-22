@@ -620,17 +620,11 @@ function decodeMember(
     { itemBytes: limits.itemBytes, remainingBytes },
     keepHeaders,
     format,
+    policy.fields.includes("body"),
   );
-  const text = format === "full" && policy.fields.includes("body") ? decoded.text : "";
-  const cut = format === "full" && policy.fields.includes("body") && decoded.cut ? true : undefined;
+  const { headers, text, parts, cut } = decoded;
   return {
-    kept: {
-      kind: "message",
-      headers: decoded.headers,
-      text,
-      parts: decoded.parts,
-      ...(cut ? { cut: true as const } : {}),
-    },
+    kept: { kind: "message", headers, text, parts, ...(cut ? { cut } : {}) },
     bytes: decoded.decodedBytes,
   };
 }
