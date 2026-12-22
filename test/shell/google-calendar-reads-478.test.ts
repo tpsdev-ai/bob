@@ -613,8 +613,7 @@ describe("bob#478 stage 3a — refusals, recovery and private errors", () => {
     expect(google.seen.length).toBe(sent);
     expect(reads.failed()).toBe(true);
 
-    // This turn's handle is this turn's only: a new turn refuses it as an
-    // argument, before any request.
+    // A new turn refuses the earlier turn's handle as an argument, before any request.
     const later = await openWith(admissionDouble(dmOrigin()));
     expect(codeOf(await later.execute("calendar_event", { handle }))).toBe("INVALID_ARGUMENT");
     expect(google.seen.length).toBe(sent);
@@ -1343,7 +1342,7 @@ describe("bob#478 stage 3a — requests the tools may send", () => {
 });
 
 describe("bob#478 stage 3a — an event's published fields", () => {
-  it("projection: a time keeps its three string parts, and text that is not a string is dropped", async () => {
+  it("projection: a time keeps its string date, dateTime and timeZone, and a title that is not a string is dropped", async () => {
     const rich = {
       id: "e3",
       summary: 42,
@@ -1381,7 +1380,7 @@ describe("bob#478 stage 3a — an event's published fields", () => {
 });
 
 describe("bob#478 stage 3a — held content", () => {
-  it("held-content: only this turn's token and the latest observation publish a handle", async () => {
+  it("held-content: another token, or a newer malformed read of the handle, gets no content", async () => {
     const root = mkdtempSync(join(hostRoot, "h-"));
     writeGooglePolicy(root, basePolicy());
     let malformed = false;
@@ -1423,7 +1422,7 @@ describe("bob#478 stage 3a — the tools and their effect", () => {
 });
 
 describe("bob#478 stage 3a — receipts that could not be written", () => {
-  it("receipts-pending: a failed result receipt ends the turn, and an open writes it before any read or throws", async () => {
+  it("receipts-pending: a failed result receipt ends the turn, and a later open throws or writes it before any read", async () => {
     const receipts = memoryReceipts();
     receipts.state.failKinds.add("result");
     const first = await open({ receipts });
