@@ -13,6 +13,7 @@ import {
   heldContent,
   openGoogleGrant,
 } from "../../src/shell/google-broker/core.js";
+import { parseInstant } from "../../src/shell/google-broker/operations.js";
 import {
   googlePolicyDir,
   googlePolicyPath,
@@ -137,8 +138,6 @@ async function open(opts: OpenOptions = {}) {
   return { reads, google, receipts, double, root, clock, options };
 }
 
-const paths = (google: ReturnType<typeof fakeGoogle>) => google.seen.map((r) => path(r));
-
 /** The requests sent, in order, as method and path. */
 const gets = (google: ReturnType<typeof fakeGoogle>) =>
   google.seen.map((r) => `${r.method} ${path(r)}`);
@@ -250,7 +249,7 @@ describe("bob#478 stage 3a — the calendar read tools", () => {
     const week = await reads.execute("calendar_events", WEEK);
     if (week.status !== "ok") throw new Error(`calendar_events refused ${week.code}`);
     expect(week.items.map((i) => i.calendar)).toEqual(["personal", "assistant"]);
-    expect(paths(google)[0]).toContain("team-share");
+    expect(gets(google)).toEqual([SHARED_LIST, OWN_LIST]);
     expect(codeOf(await reads.execute("calendar_events", { ...WEEK, calendar: "family" }))).toBe(
       "INVALID_ARGUMENT",
     );
@@ -306,7 +305,7 @@ describe("bob#478 stage 3a — how much one turn may read", () => {
     return { rows: items.length, missing, limited };
   };
 
-  it("calendar-limits: a turn may list calendars twelve times, whatever the grant allows for mail", async () => {
+  it("calendar-limits: with mail limited to three pages and five items, six two-calendar calls send twelve lists", async () => {
     const { reads, google } = await open({
       policy: { limits: { task: { pages: 3, items: 5 }, daily } },
     });
@@ -332,7 +331,7 @@ describe("bob#478 stage 3a — how much one turn may read", () => {
     }
   });
 
-  it("fair-share: a full calendar leaves room for the ones after it", async () => {
+  it("fair-share: each calendar still to read asks for an equal share of the events left", async () => {
     const full = Array.from({ length: 300 }, (_, n) => event(`f${n}`, "meeting"));
     const { reads, google } = await open({
       reply: (req) => {
@@ -399,7 +398,7 @@ describe("bob#478 stage 3a — how much one turn may read", () => {
     expect(await list(reads)).toEqual({ rows: 1, missing: ["team"] });
   });
 
-  it("long-description: one long text makes no calendar unreadable", async () => {
+  it("long-description: a list returns the row of an event with a 40 KiB description", async () => {
     const long = { ...event("e1", "dentist"), description: "x".repeat(40 * 1024) };
     const { reads } = await open({
       policy: { fields: ["summary", "start", "end", "description"] },
@@ -674,7 +673,7 @@ describe("bob#478 stage 3a — refusals, recovery and private errors", () => {
     expect(rev.reads.failed()).toBe(true);
   });
 
-  it("private-errors: no console line, stderr line, result or receipt carries an argument or provider marker", async () => {
+  it("private-errors: captured console and stderr lines, refusals and receipts hold no argument, title or provider error", async () => {
     const title = "TITLE-MARKER-7d1";
     const argument = "ARGUMENT-MARKER-2f8";
     const thrown = "PROVIDER-MARKER-9c3";
@@ -686,19 +685,21 @@ describe("bob#478 stage 3a — refusals, recovery and private errors", () => {
       write: process.stderr.write,
     };
     const record = (...args: Parameters<typeof console.log>) => {
-      captured.push(args.map(String).join(" "));
+      captured.push(format(...args));
     };
     console.log = record;
     console.warn = record;
     console.error = record;
     process.stderr.write = ((chunk: string | Uint8Array) => {
-      captured.push(String(chunk));
+      captured.push(typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8"));
       return true;
     }) as typeof process.stderr.write;
     try {
-      // The canary first: the capture is live.
-      console.log("CAPTURE-CANARY");
-      expect(captured.join("\n")).toContain("CAPTURE-CANARY");
+      // The canaries first: the capture is live, and a logged object shows its text.
+      console.log({ handle: "CAPTURE-CANARY-1" });
+      process.stderr.write(Buffer.from("CAPTURE-CANARY-2"));
+      for (const canary of ["CAPTURE-CANARY-1", "CAPTURE-CANARY-2"])
+        expect(captured.join("\n")).toContain(canary);
 
       const receipts = memoryReceipts();
       const { reads } = await open({
@@ -718,13 +719,11 @@ describe("bob#478 stage 3a — refusals, recovery and private errors", () => {
       expect(one.items[0]?.fields.summary).toBe(title);
       expect(JSON.stringify(receipts.written)).not.toContain(title);
 
-      // A marker in either tool's argument is refused, and reaches no output.
-      expect(codeOf(await reads.execute("calendar_event", { handle: argument }))).toBe(
-        "INVALID_ARGUMENT",
+      expect(await reads.execute("calendar_event", { handle: argument })).toEqual(INVALID);
+      expect(await reads.execute("calendar_events", { ...WEEK, calendar: argument })).toEqual(
+        INVALID,
       );
-      expect(codeOf(await reads.execute("calendar_events", { ...WEEK, calendar: argument }))).toBe(
-        "INVALID_ARGUMENT",
-      );
+      expect(JSON.stringify(receipts.written)).not.toContain(argument);
 
       const failing = memoryReceipts();
       const broken = await open({
@@ -933,9 +932,7 @@ describe("bob#478 stage 3a — the policy the reader opened with", () => {
       const outcome = await reads.execute("calendar_events", WEEK);
       expect(codeOf(outcome)).toBe("PRIVATE_READ_UNAVAILABLE");
       expect(outcome).not.toHaveProperty("items");
-      expect(google.seen.map((r) => `${r.method} ${path(r)}`)).toEqual([
-        `GET /calendar/v3/calendars/${OWN_CALENDAR}/events`,
-      ]);
+      expect(gets(google)).toEqual([OWN_LIST]);
       expect(reads.failed()).toBe(true);
     }
   });
@@ -1123,10 +1120,17 @@ describe("bob#478 stage 3a — calendar names", () => {
       "may not be calendar followed by a number",
     );
 
-    // The own calendar named explicitly keeps its entry, and so does a named share.
-    const table = calendarTable(ownFirst, { assistant: OWN_CALENDAR, team: SHARED_CALENDAR });
-    expect(table.byName.get("assistant")).toBe("calendar1");
-    expect(table.byName.get("team")).toBe("calendar2");
+    // The own calendar answers to its given name instead of the default.
+    const table = calendarTable(ownFirst, { office: OWN_CALENDAR, "team-2b": SHARED_CALENDAR });
+    expect([...table.byName]).toEqual([
+      ["office", "calendar1"],
+      ["team-2b", "calendar2"],
+    ]);
+    for (const name of ["1team", "-team", "team!", "team\n", "teAm"]) {
+      expect(messageOf(() => calendarTable(ownFirst, { [name]: SHARED_CALENDAR }))).toContain(
+        "starts with a lowercase letter",
+      );
+    }
 
     // 32 characters fit; 33 do not. The refusal states the rule, not the name.
     const longest = `a${"b".repeat(31)}`;
@@ -1147,6 +1151,8 @@ describe("bob#478 stage 3a — the requested window", () => {
     readonly start: string;
     readonly end: string;
     readonly ok: boolean;
+    /** A narrowed window limit, in days. */
+    readonly windowDays?: number;
   }
 
   const ROWS: readonly WindowRow[] = [
@@ -1168,6 +1174,19 @@ describe("bob#478 stage 3a — the requested window", () => {
       end: "2026-11-08T00:00:00Z",
       ok: false,
     },
+    ...[
+      ["a full-length time without an offset", "2026-11-01T00:00:00.000"],
+      ["minute 60", "2026-11-01T00:60:00Z"],
+      ["second 60", "2026-11-01T00:00:60Z"],
+      ["day 00", "2026-11-00T00:00:00Z"],
+      ["an offset of 24 hours", "2026-11-02T00:00:00+24:00"],
+      ["an offset of 60 minutes", "2026-11-01T01:00:00+00:60"],
+    ].map(([name, start]) => ({
+      name: name as string,
+      start: start as string,
+      end: "2026-11-08T00:00:00Z",
+      ok: false,
+    })),
     {
       name: "reversed instants",
       start: "2026-11-08T00:00:00Z",
@@ -1199,38 +1218,65 @@ describe("bob#478 stage 3a — the requested window", () => {
       ok: false,
     },
     {
-      name: "an offset other than Z",
+      name: "the maximum from a start two hours east",
       start: "2026-11-01T02:00:00+02:00",
-      end: "2026-11-08T00:00:00Z",
+      end: "2026-12-02T00:00:00Z",
       ok: true,
+    },
+    {
+      name: "one millisecond more from a start two hours east",
+      start: "2026-11-01T02:00:00+02:00",
+      end: "2026-12-02T00:00:00.001Z",
+      ok: false,
+    },
+    {
+      name: "the maximum from a start two hours west",
+      start: "2026-10-31T22:00:00-02:00",
+      end: "2026-12-02T00:00:00Z",
+      ok: true,
+    },
+    {
+      name: "exactly a narrowed maximum",
+      start: "2026-11-01T00:00:00Z",
+      end: "2026-11-03T00:00:00Z",
+      ok: true,
+      windowDays: 2,
+    },
+    {
+      name: "one millisecond over a narrowed maximum",
+      start: "2026-11-01T00:00:00Z",
+      end: "2026-11-03T00:00:00.001Z",
+      ok: false,
+      windowDays: 2,
     },
   ];
 
-  it("window: an instant that does not exist and a window out of bounds are refused before any request", async () => {
-    for (const row of ROWS) {
-      // Each row has its own reader: the task's page budget is three lists, not a row's subject.
-      const { reads, google } = await open();
-      const before = google.seen.length;
-      const outcome = await reads.execute("calendar_events", { start: row.start, end: row.end });
-      const sent = google.seen.slice(before).map((r) => `${r.method} ${path(r)}`);
-      if (row.ok) {
-        expect({ name: row.name, code: codeOf(outcome) }).toEqual({ name: row.name, code: "ok" });
-        expect({ name: row.name, sent }).toEqual({
-          name: row.name,
-          sent: [
-            `GET /calendar/v3/calendars/${OWN_CALENDAR}/events`,
-            `GET /calendar/v3/calendars/${SHARED_CALENDAR}/events`,
-          ],
-        });
-      } else {
-        expect({ name: row.name, code: codeOf(outcome) }).toEqual({
-          name: row.name,
-          code: "INVALID_ARGUMENT",
-        });
-        expect({ name: row.name, sent }).toEqual({ name: row.name, sent: [] });
-      }
-      expect({ name: row.name, failed: reads.failed() }).toEqual({ name: row.name, failed: false });
+  it.each(ROWS.map((row) => [row.name, row] as const))("window: %s", async (_name, row) => {
+    const daily = basePolicy().limits.daily;
+    const task = row.windowDays === undefined ? {} : { windowDays: row.windowDays };
+    const { reads, google } = await open({ policy: { limits: { task, daily } } });
+    expect(reads.tools[0]?.description).toContain(`maximum is ${row.windowDays ?? 31} days`);
+    const outcome = await reads.execute("calendar_events", { start: row.start, end: row.end });
+    if (row.ok) {
+      expect(outcome).toMatchObject({
+        status: "ok",
+        items: [{ calendar: "assistant" }, { calendar: "team" }],
+      });
+    } else {
+      expect(outcome).toEqual(INVALID);
     }
+    expect(gets(google)).toEqual(row.ok ? [OWN_LIST, SHARED_LIST] : []);
+    expect(reads.failed()).toBe(false);
+  });
+
+  it("window: two offsets of one instant are the same milliseconds", () => {
+    const instant = Date.UTC(2026, 10, 1, 12, 30, 15, 250);
+    for (const text of [
+      "2026-11-01T12:30:15.250Z",
+      "2026-11-01T14:30:15.250+02:00",
+      "2026-11-01T07:00:15.25-05:30",
+    ])
+      expect({ text, millis: parseInstant(text) }).toEqual({ text, millis: instant });
   });
 });
 
@@ -1270,9 +1316,7 @@ describe("bob#478 stage 3a — requests the tools may send", () => {
     });
     const list = await reads.execute("calendar_events", { ...WEEK, calendar: "team" });
     if (list.status !== "ok") throw new Error(`calendar_events refused ${list.code}`);
-    expect(google.seen.map((r) => `${r.method} ${path(r)}`)).toEqual([
-      `GET /calendar/v3/calendars/${SHARED_CALENDAR}/events`,
-    ]);
+    expect(gets(google)).toEqual([SHARED_LIST]);
     // The share's page has no cursor, so the answer has no `more`.
     expect(list).toEqual({
       status: "ok",
@@ -1280,7 +1324,7 @@ describe("bob#478 stage 3a — requests the tools may send", () => {
     });
     const one = await reads.execute("calendar_event", { handle: list.items[0]?.handle as string });
     if (one.status !== "ok") throw new Error(`calendar_event refused ${one.code}`);
-    expect(google.seen.map((r) => `${r.method} ${path(r)}`)).toEqual([
+    expect(gets(google)).toEqual([
       `GET /calendar/v3/calendars/${SHARED_CALENDAR}/events`,
       `GET /calendar/v3/calendars/${SHARED_CALENDAR}/events/e2`,
     ]);
@@ -1370,16 +1414,14 @@ describe("bob#478 stage 3a — the tools and their effect", () => {
 });
 
 describe("bob#478 stage 3a — receipts that could not be written", () => {
-  it("receipts-pending: an unwritable result ends the turn, and the next open settles it before any read", async () => {
+  it("receipts-pending: a failed result receipt ends the turn, and an open writes it before any read or throws", async () => {
     const receipts = memoryReceipts();
     receipts.state.failKinds.add("result");
     const first = await open({ receipts });
     const refused = await first.reads.execute("calendar_events", WEEK);
     expect(codeOf(refused)).toBe("PRIVATE_READ_UNAVAILABLE");
     expect(first.reads.failed()).toBe(true);
-    expect(first.google.seen.map((r) => `${r.method} ${path(r)}`)).toEqual([
-      `GET /calendar/v3/calendars/${OWN_CALENDAR}/events`,
-    ]);
+    expect(gets(first.google)).toEqual([OWN_LIST]);
     // No read follows a failed result receipt inside the same turn.
     const sent = first.google.seen.length;
     expect(codeOf(await first.reads.execute("calendar_events", WEEK))).toBe(

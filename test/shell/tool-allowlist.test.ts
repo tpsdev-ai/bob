@@ -484,9 +484,10 @@ describe("the reviewed tool classification (TOOL_EFFECTS)", () => {
 
   it("has no row for a name nothing provides", () => {
     const provided = new Set(providedHere());
-    // bob#478: `write_soul` and the two private calendar read tools (stage 3a)
-    // are bob-owned, which no capability provides, and each has a row.
+    // bob#478: these three are bob's own.
     const bobOwned = new Set(["write_soul", "calendar_events", "calendar_event"]);
+    expect([...bobOwned].filter((name) => provided.has(name))).toEqual([]);
+    expect([...bobOwned].filter((name) => knownToolNames().includes(name))).toEqual([]);
     expect(
       Object.keys(TOOL_EFFECTS).filter((name) => !provided.has(name) && !bobOwned.has(name)),
     ).toEqual([]);
