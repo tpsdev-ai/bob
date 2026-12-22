@@ -42,7 +42,8 @@ private_answers:
    `principalId` and `dmChannelId` name the person and the DM. Its `operations` need `events.list`,
    and `events.get` for the details of one event. Its `fields` are what the model sees of an event.
 5. Run `bob restart agent-a`: the grant is read at start.
-6. Run `bob doctor agent-a`. Its `private answers` line reads local files only.
+6. Run `bob doctor agent-a`. Its `private answers` line reads local files only. The start checks the
+   rest of the configuration, for example that `discord.channelIds` does not list the DM.
 
 ## What the log says
 
@@ -66,13 +67,15 @@ keychain or Flair did not answer.
 ## Limits
 
 - One message: 8 model calls, 12 lookups and 90 seconds. A lookup covers at most 31 days.
-- When the model answers without a lookup, bob reads the next 14 days of each granted calendar and
-  asks it again. So a greeting reads the calendars too, and counts towards the grant's daily limits.
+- When the model answers without a lookup, bob looks up the shorter of 14 days and one day less than
+  the grant's `limits.task.windowDays`, but at least one day. Then it asks again.
+  So a greeting reads the calendars too, and counts towards the grant's daily limits.
 - One UTC day: the `limits.daily` of the grant. Lookups past it are refused until the next day.
 - Each message is answered by itself: the model does not see earlier ones.
 - Text only. A reply, a forward and a message without text get no answer.
 - A long answer is cut after 1,800 characters, and says so.
-- When bob could not get an answer, it sends `I couldn't check that. Please try again.`
+- When bob could not get an answer and the grant is still current, it sends
+  `I couldn't check that. Please try again.`
 
 ## What to know
 

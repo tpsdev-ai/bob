@@ -609,7 +609,13 @@ export function runDoctor(opts: DoctorOptions): DoctorReport {
   checks.push(...webChecks(yamlText));
 
   const hostRoot = opts.hostRoot ?? join(home, ".bob", "host");
-  checks.push(...privateAnswersChecks({ name: opts.name, yamlText, hostRoot, flairKeysDir }));
+  const { positionsRoot } = opts;
+  checks.push(
+    ...privateAnswersChecks({
+      ...{ name: opts.name, agentDir, yamlText, hostRoot, flairKeysDir },
+      ...(positionsRoot !== undefined ? { positionsRoot } : {}),
+    }),
+  );
 
   const mail = tpsMailChecks({
     name: opts.name,
@@ -748,18 +754,21 @@ export function webChecks(yamlText: string | undefined): DoctorCheck[] {
 // `private_answers` block and a Google policy there is no line.
 function privateAnswersChecks(o: {
   name: string;
+  agentDir: string;
   yamlText: string | undefined;
   hostRoot: string;
   flairKeysDir: string;
+  positionsRoot?: string;
 }): DoctorCheck[] {
   const say = (status: CheckStatus, detail: string, fix?: string): DoctorCheck[] => [
     { name: "private answers", status, detail, ...(fix !== undefined ? { fix } : {}) },
   ];
   const setup = `'bob google setup --agent ${o.name} --grant <file> --operator-key <file>'`;
   const revoke = `'bob google revoke --agent ${o.name}'`;
-  if (o.yamlText === undefined) return [];
+  const { yamlText } = o;
+  if (yamlText === undefined) return [];
   try {
-    const settings = readPrivateAnswers(o.yamlText);
+    const settings = readPrivateAnswers(yamlText);
     const policy = canHoldGooglePolicy(o.name) ? readGooglePolicy(o.hostRoot, o.name) : undefined;
     if (policy === undefined) {
       return settings ? say("skip", `off: the agent has no Google policy; ${setup} adds it`) : [];
@@ -779,6 +788,20 @@ function privateAnswersChecks(o: {
         `run ${again}, then restart the agent`,
       );
     }
+    if (!policy.operations.includes("events.list")) {
+      return say(
+        "fail",
+        "the Google grant has no events.list operation, which every answer needs",
+        `run ${revoke}, add events.list to the grant, run ${setup}, then restart the agent`,
+      );
+    }
+    if (!effectiveCapabilities({ ...o, yamlText }).names.includes("discord")) {
+      return say(
+        "fail",
+        "the agent does not have the discord capability, which receives the DM",
+        "give the agent the discord capability, then restart it",
+      );
+    }
     const identity = settings.receiptsIdentity;
     const keyFile = join(o.flairKeysDir, `${identity}.key`);
     if (!existsSync(keyFile)) {
@@ -790,7 +813,7 @@ function privateAnswersChecks(o: {
     }
     return say(
       "ok",
-      "set up; doctor reads local files only: the running agent checks the DM and the model, and its log names a failure",
+      "set up; doctor reads local files only: the start checks the rest of the configuration, the running agent the DM and the model, and the log names a failure",
     );
   } catch (err) {
     return say(
@@ -798,7 +821,7 @@ function privateAnswersChecks(o: {
       err instanceof Error ? err.message : String(err),
       err instanceof GooglePolicyError
         ? `restore the policy file; without a copy, run ${revoke}, move the file aside, then run ${setup}`
-        : "correct the private_answers: block in bob.yaml",
+        : "correct what the message names, then restart the agent",
     );
   }
 }

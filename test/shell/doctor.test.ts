@@ -1325,8 +1325,8 @@ describe("runDoctor — tps-mail", () => {
   });
 });
 
-// bob#478: one row for each state of the answers to the owner's DM. `start` is what the
-// runtime's own start makes of the same files: "on", or its log line or error.
+// bob#478: one row for each state of the answers to the owner's DM. `start` is what
+// `createPrivateAnswers` makes of the same files: "on", or its log line or error.
 describe("private answers check (bob#478)", () => {
   const OWNER = "owner-a@example.com";
   const KEY = "receipts-key-material";
@@ -1341,11 +1341,11 @@ describe("private answers check (bob#478)", () => {
 `;
   const SETUP = "'bob google setup --agent agent-a --grant <file> --operator-key <file>'";
   const REVOKE = "'bob google revoke --agent agent-a'";
-  const YAML_FIX = "correct the private_answers: block in bob.yaml";
+  const YAML_FIX = "correct what the message names, then restart the agent";
   const OFF = "[bob] private answers are off: ";
   const SET_UP =
-    "set up; doctor reads local files only: the running agent checks the DM and the model, and its log names a failure";
-  // The messages of the runtime's own start, which doctor repeats.
+    "set up; doctor reads local files only: the start checks the rest of the configuration, the running agent the DM and the model, and the log names a failure";
+  // The messages of `createPrivateAnswers`, which doctor repeats.
   const FORM =
     'bob.yaml "private_answers:" block, line 18: "time_zone" must be an IANA name (for example America/Chicago).';
   const FIT =
@@ -1357,6 +1357,7 @@ describe("private answers check (bob#478)", () => {
     /** What the policy says instead of the set-up one's values, its raw text, or no policy. */
     policy?: object | string | null;
     key?: false;
+    capabilities?: string;
     line?: { status: string; detail: string; fix?: string };
     start: string;
   }
@@ -1421,6 +1422,24 @@ describe("private answers check (bob#478)", () => {
       },
       start: `${OFF}the Google grant is not active`,
     },
+    "a grant that cannot list events": {
+      policy: { operations: ["messages.get"] },
+      line: {
+        status: "fail",
+        detail: "the Google grant has no events.list operation, which every answer needs",
+        fix: `run ${REVOKE}, add events.list to the grant, run ${SETUP}, then restart the agent`,
+      },
+      start: "on",
+    },
+    "an agent without discord": {
+      capabilities: "[tps-mail]",
+      line: {
+        status: "fail",
+        detail: "the agent does not have the discord capability, which receives the DM",
+        fix: "give the agent the discord capability, then restart it",
+      },
+      start: "on",
+    },
     "a missing receipts key": {
       key: false,
       line: {
@@ -1442,12 +1461,12 @@ describe("private answers check (bob#478)", () => {
     rmSync(home, { recursive: true, force: true });
   });
 
-  /** The report on an agent in this state, and what the runtime's start makes of it. */
-  function look({ block = BLOCK, policy, key }: Row) {
+  /** The report on an agent in this state, and what `createPrivateAnswers` makes of it. */
+  function look({ block = BLOCK, policy, key, capabilities = "[discord, tps-mail]" }: Row) {
     const { agentDir, flairKeysDir } = makeHealthyAgent({ home, name: fake.AGENT });
     const healthy = readFileSync(join(agentDir, "bob.yaml"), "utf8");
     // The tps-mail checks end the report, so the line has to come before them.
-    const yaml = `${healthy}capabilities: [tps-mail]\n${block}`;
+    const yaml = `${healthy}capabilities: ${capabilities}\n${block}`;
     writeFileSync(join(agentDir, "bob.yaml"), yaml);
     if (key !== false) writeFileSync(join(flairKeysDir, "receipts-a.key"), KEY);
     const hostRoot = join(home, ".bob", "host");
