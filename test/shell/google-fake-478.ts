@@ -130,11 +130,11 @@ export const b64url = (text: string | Buffer) =>
 export function gmailMessage(
   id: string,
   labelIds: string[],
-  opts: { subject?: string; body?: string } = {},
+  opts: { subject?: string; body?: string; threadId?: string } = {},
 ) {
   return {
     id,
-    threadId: `t${id}`,
+    threadId: opts.threadId ?? `t${id}`,
     labelIds,
     payload: {
       mimeType: "text/plain",
@@ -144,7 +144,7 @@ export function gmailMessage(
         { name: "Subject", value: opts.subject ?? `subject of ${id}` },
       ],
       body: {
-        size: (opts.body ?? `body of ${id}`).length,
+        size: Buffer.byteLength(opts.body ?? `body of ${id}`, "utf8"),
         data: b64url(opts.body ?? `body of ${id}`),
       },
     },

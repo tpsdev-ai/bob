@@ -2140,18 +2140,31 @@ describe("bob#478 broker — mail text against the byte budgets", () => {
     filename: "a.png",
     body: { size: 9, attachmentId: "providerAttachment0001" },
   };
+  const mail = (id: string, opts: { subject?: string; body?: string } = {}) =>
+    gmailMessage(id, ["INBOX"], { ...opts, threadId: "t1" });
+  /** `message` as Gmail answers `url`: headers only, the ones asked for, under format=metadata. */
+  const answered = (message: ReturnType<typeof mail>, { searchParams }: URL) => {
+    if (searchParams.get("format") !== "metadata") return message;
+    const asked = searchParams.getAll("metadataHeaders");
+    const { mimeType, headers } = message.payload;
+    const payload = { mimeType, headers: headers.filter((h) => asked.includes(h.name)) };
+    return { ...message, payload };
+  };
 
   for (const which of ["messages", "threads"] as const) {
+    const id = which === "messages" ? "m1" : "t1";
     /** Lists one message, or one thread holding `members`, and reads it by handle. */
     async function listed(
       policy: Parameters<typeof basePolicy>[0],
-      members: () => ReturnType<typeof gmailMessage>[],
+      members: () => ReturnType<typeof mail>[],
     ) {
       const t = setup({
         policy,
         reply: (req) => {
-          if (req.url.pathname.endsWith(`/${which}`)) return { json: { [which]: [{ id: "m1" }] } };
-          return { json: which === "messages" ? members()[0] : { id: "m1", messages: members() } };
+          if (req.url.pathname.endsWith(`/${which}`))
+            return { json: { [which]: [which === "messages" ? { id, threadId: "t1" } : { id }] } };
+          const messages = members().map((message) => answered(message, req.url));
+          return { json: which === "messages" ? messages[0] : { id, messages } };
         },
       });
       const list = await admittedDispatch(
@@ -2168,6 +2181,14 @@ describe("bob#478 broker — mail text against the byte budgets", () => {
           const content = t.held.get(handle);
           return content?.kind === "thread" ? content.members : [content];
         },
+        /** The `format` and `metadataHeaders` of each get sent, in order. */
+        asked: () =>
+          t.google.seen
+            .slice(1)
+            .map(({ url }) => [
+              url.searchParams.get("format"),
+              ...url.searchParams.getAll("metadataHeaders"),
+            ]),
         /** Closes the grant and reads the day's decoded bytes from its journal. */
         charged: () => {
           closeGoogleGrant(t.grant);
@@ -2181,8 +2202,8 @@ describe("bob#478 broker — mail text against the byte budgets", () => {
 
     it(`${which}.get: text past the item size is held cut with its marker, and the kept bytes are charged`, async () => {
       const t = await listed({ limits: { task: { itemBytes: 6 }, daily } }, () => [
-        gmailMessage("m1", ["INBOX"], { body: "h\u00e9llo world" }),
-        gmailMessage("m2", ["INBOX"], { body: "short" }),
+        mail("m1", { body: "h\u00e9llo world" }),
+        mail("m2", { body: "short" }),
       ]);
       expect((await t.read()).status).toBe("ok");
       const first = { text: "h\u00e9llo", cut: true };
@@ -2194,22 +2215,27 @@ describe("bob#478 broker — mail text against the byte budgets", () => {
       expect(t.charged()).toBe(which === "messages" ? 6 : 11);
     });
 
-    it(`${which}.get: under the floor a full read is refused before decoding, and metadata still reads`, async () => {
-      let message = gmailMessage("m1", ["INBOX"], { body: "x".repeat(1000) });
+    it(`${which}.get: with under 4,096 bytes left a full read is refused before decoding, and metadata still reads`, async () => {
+      let message = mail("m1", { body: "x".repeat(1000) });
       const t = await listed({ limits: { task: { decodedBytes: 5000 }, daily } }, () => [message]);
       expect((await t.read()).status).toBe("ok");
       // Not base64url: decoding it would answer DECODE_REFUSED.
-      message = gmailMessage("m1", ["INBOX"], { subject: "still read" });
+      message = mail("m1", { subject: "still read" });
       message.payload.body.data = "!";
       expect(await t.read()).toEqual({ status: "denied", code: "BUDGET_EXHAUSTED" });
       const metadata = { format: "metadata", metadataHeaders: ["Subject"] };
       expect((await t.read(metadata)).status).toBe("ok");
       expect(t.held()).toMatchObject([{ headers: { Subject: "still read" }, text: "" }]);
+      expect(t.asked()).toEqual([
+        ["full"],
+        ["full"],
+        ["metadata", "From", "To", "Subject", "Date"],
+      ]);
       expect(t.charged()).toBe(1000);
     });
 
-    it(`${which}.get: a subject-only grant charges nothing and reads under a one-byte daily allowance`, async () => {
-      const message = gmailMessage("m1", ["INBOX"], { subject: "s", body: "the-body" });
+    it(`${which}.get: a subject-only grant charges no decoded bytes and reads under a one-byte daily allowance`, async () => {
+      const message = mail("m1", { subject: "s", body: "the-body" });
       const { headers, ...text } = message.payload;
       const payload = { mimeType: "multipart/mixed", headers, parts: [text, image] };
       const t = await listed(
@@ -2225,6 +2251,56 @@ describe("bob#478 broker — mail text against the byte budgets", () => {
           parts: [{ filename: "a.png", mimeType: "image/png", size: 9 }],
         },
       ]);
+      expect(t.charged()).toBe(0);
+    });
+
+    it(`${which}.get: each read charges its kept bytes to the task once`, async () => {
+      let body = "h\u00e9llo";
+      const t = await listed({ limits: { task: { decodedBytes: 4102 }, daily } }, () => [
+        mail("m1", { body }),
+      ]);
+      expect((await t.read()).status).toBe("ok");
+      body = "x";
+      expect((await t.read()).status).toBe("ok");
+      expect(await t.read()).toEqual({ status: "denied", code: "BUDGET_EXHAUSTED" });
+      expect(t.charged()).toBe(7);
+    });
+
+    for (const [decodedBytes, answer] of [
+      [4095, { status: "denied", code: "BUDGET_EXHAUSTED" }],
+      [4096, { status: "ok" }],
+    ] as const) {
+      it(`${which}.get: a subject-only full read with ${decodedBytes} bytes left is ${answer.status}`, async () => {
+        const limits = { task: { decodedBytes }, daily };
+        const t = await listed({ fields: ["subject"], limits }, () => [mail("m1")]);
+        expect(await t.read()).toMatchObject(answer);
+      });
+    }
+
+    if (which === "messages") continue;
+
+    it("threads.get: a member is cut to the bytes the members before it left", async () => {
+      const t = await listed({ limits: { task: { decodedBytes: 5000 }, daily } }, () => [
+        mail("m1", { body: "a".repeat(904) }),
+        mail("m2", { body: "b".repeat(4200) }),
+      ]);
+      expect((await t.read()).status).toBe("ok");
+      expect(t.held()).toMatchObject([
+        { text: "a".repeat(904) },
+        { text: "b".repeat(4096), cut: true },
+      ]);
+      expect(t.held()[0]).not.toHaveProperty("cut");
+      expect(t.charged()).toBe(5000);
+    });
+
+    it("threads.get: a member with under 4,096 bytes left refuses the thread before decoding it", async () => {
+      const second = mail("m2");
+      second.payload.body.data = "!";
+      const t = await listed({ limits: { task: { decodedBytes: 5000 }, daily } }, () => [
+        mail("m1", { body: "a".repeat(905) }),
+        second,
+      ]);
+      expect(await t.read()).toEqual({ status: "denied", code: "BUDGET_EXHAUSTED" });
       expect(t.charged()).toBe(0);
     });
   }
