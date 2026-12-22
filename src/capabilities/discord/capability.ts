@@ -33,6 +33,7 @@
 
 import { type TSchema, Type } from "typebox";
 import type { DiscordClient, DiscordMessage } from "../../shell/discord-types.js";
+import { ProviderRefusedError, providerRefusalReply } from "../../shell/provider-refusal.js";
 import type { AdmissionToken, TurnAdmission } from "../../shell/turn-admission.js";
 import { cleanContent } from "./clean.js";
 import type { DiscordCapabilityConfig } from "./config.js";
@@ -455,10 +456,11 @@ export function wireDiscordCapability(opts: WireOptions): WiredCapability {
     typings.add(typing);
     typing.start(turn.channelId);
     void (async () => {
+      // bob#527: the turn's own admission token, handed to beforeStart. Declared
+      // outside the try so a refusal's catch can tell whether it already replied.
+      let turnToken: AdmissionToken | undefined;
       try {
         if (!opts.admitTurn) throw new Error("bob turn admission is unavailable");
-        // bob#527: the turn's own admission token, handed to beforeStart.
-        let turnToken: AdmissionToken | undefined;
         const messages = await opts.admitTurn(
           { kind: "discord", channelId: turn.channelId },
           cleaned,
@@ -483,6 +485,24 @@ export function wireDiscordCapability(opts: WireOptions): WiredCapability {
             : `${text.slice(0, DISCORD_MAX_REPLY_CHARS)}…`;
         await client.reply(turn.channelId, trimmed, { replyTo: turn.messageId });
       } catch (err) {
+        // bob#579: a refused turn gets ONE fixed reply in the channel it came
+        // from. A turn that already posted through discord_reply gets none;
+        // a failed reply is logged, never repeated.
+        if (err instanceof ProviderRefusedError) {
+          if (turnToken === undefined || !repliedTurns.has(turnToken)) {
+            try {
+              await client.reply(turn.channelId, providerRefusalReply(err), {
+                replyTo: turn.messageId,
+              });
+            } catch (replyErr) {
+              const replyReason = replyErr instanceof Error ? replyErr.message : "reply failed";
+              log(
+                `discord: could not reply to the refused turn on channel ${turn.channelId}: ${replyReason}`,
+              );
+            }
+          }
+          return;
+        }
         const reason = err instanceof Error ? err.message : "inbound turn failed";
         log(`discord: inbound turn/reply failed for ${turn.channelId}: ${reason}`);
       } finally {

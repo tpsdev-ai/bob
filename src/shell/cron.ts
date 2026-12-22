@@ -18,6 +18,7 @@
 
 import { Cron } from "croner";
 import type { CronEntry } from "./index.js";
+import { ProviderRefusedError } from "./provider-refusal.js";
 import { MAX_TIMER_MS } from "./run-bounds.js";
 
 export type TimerHandle = ReturnType<typeof setTimeout>;
@@ -89,6 +90,8 @@ export function startCronScheduler(deps: CronSchedulerDeps): CronSchedulerHandle
         chain = chain
           .then(() => (stopped ? undefined : fireOne(entry)))
           .catch((err) => {
+            // bob#579: the admission logged the one line for a refused turn.
+            if (err instanceof ProviderRefusedError) return;
             const reason = err instanceof Error ? err.message : "cron fire failed";
             log(`cron: ${entry.name} fire error: ${reason}`);
           })

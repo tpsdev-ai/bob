@@ -2,16 +2,26 @@
 // the bounded error-body read. Pure inputs: no network, no session.
 import { describe, expect, it } from "bun:test";
 import {
+  type AssistantMessage,
+  createAssistantMessageEventStream,
+  type Model,
+} from "@earendil-works/pi-ai";
+import {
+  evidenceFetch,
+  MAX_ERROR_BODY_BYTES,
+  readErrorFields,
+  withProviderRefusalEvidence,
+} from "../../src/shell/provider-evidence.js";
+import {
   classifyProviderRefusal,
   formatResetAt,
   markProviderRefusal,
+  type ProviderRefusalEvidence,
   ProviderRefusedError,
   providerRefusalLogLine,
   providerRefusalOf,
   providerRefusalReply,
-  type ProviderRefusalEvidence,
 } from "../../src/shell/provider-refusal.js";
-import { evidenceFetch, readErrorFields, MAX_ERROR_BODY_BYTES } from "../../src/shell/provider-evidence.js";
 
 const NOW = Date.UTC(2026, 11, 22, 12, 0, 0);
 const IN_10_DAYS = Math.floor((NOW + 10 * 24 * 60 * 60 * 1000) / 1000);
@@ -134,10 +144,53 @@ describe("classifyProviderRefusal (#579)", () => {
     });
     const mark = providerRefusalOf(message);
     expect(mark?.class).toBe("not-included");
-    expect(providerRefusalReply(new ProviderRefusedError(mark!))).toBe(
+    expect(providerRefusalReply(new ProviderRefusedError(mark ?? (() => { throw new Error("missing mark"); })()))).toBe(
       "I can't answer right now: my provider's plan does not include my model.",
     );
     expect(providerRefusalOf({ role: "assistant" })).toBeUndefined();
+  });
+});
+
+describe("the request collector (#579)", () => {
+  it("leaves an idle request's message unmarked", async () => {
+    const model = {
+      id: "model-a",
+      provider: "provider-a",
+      api: "stub",
+      contextWindow: 1000,
+    } as Model<string>;
+    const inner = (async (_m: unknown, _c: unknown, options?: Record<string, unknown>) => {
+      const stream = createAssistantMessageEventStream();
+      const message = {
+        role: "assistant",
+        content: [],
+        api: "stub",
+        provider: "provider-a",
+        model: "model-a",
+        usage: {
+          input: 0,
+          output: 0,
+          cacheRead: 0,
+          cacheWrite: 0,
+          totalTokens: 0,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+        },
+        stopReason: "error",
+        errorMessage: "failed",
+        timestamp: Date.now(),
+      } as AssistantMessage;
+      await (options?.onResponse as (r: unknown, m: unknown) => Promise<void> | undefined)?.(
+        { status: 429, headers: {} },
+        model,
+      );
+      stream.push({ type: "error", reason: "error", error: message as never });
+      stream.end(message);
+      return stream;
+    }) as never;
+    const wrapped = withProviderRefusalEvidence(inner, { isAdmitted: () => false });
+    const source = await wrapped(model, { messages: [] } as never, {} as never);
+    const message = await source.result();
+    expect(providerRefusalOf(message)).toBeUndefined();
   });
 });
 
@@ -163,10 +216,13 @@ describe("the bounded error-body read (#579)", () => {
       headers: { "content-type": "application/json" },
     });
     let asked = "";
-    const fetchImpl = evidenceFetch((async (input: unknown) => {
-      asked = String(input);
-      return response;
-    }) as typeof globalThis.fetch, sink);
+    const fetchImpl = evidenceFetch(
+      (async (input: unknown) => {
+        asked = String(input);
+        return response;
+      }) as typeof globalThis.fetch,
+      sink,
+    );
     const seen = await fetchImpl("https://provider-a.example/v1/chat/completions");
     expect(asked).toBe("https://provider-a.example/v1/chat/completions");
     expect(seen).toBe(response);
@@ -178,9 +234,12 @@ describe("the bounded error-body read (#579)", () => {
 
   it("records a request that got no response at all", async () => {
     const sink: Parameters<typeof readErrorFields>[1] = {};
-    const fetchImpl = evidenceFetch((async () => {
-      throw new Error("connection refused");
-    }) as typeof globalThis.fetch, sink);
+    const fetchImpl = evidenceFetch(
+      (async () => {
+        throw new Error("connection refused");
+      }) as typeof globalThis.fetch,
+      sink,
+    );
     await expect(fetchImpl("https://provider-a.example/v1")).rejects.toThrow("connection refused");
     expect(sink.noResponse).toBe(true);
   });

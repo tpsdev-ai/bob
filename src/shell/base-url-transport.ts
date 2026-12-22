@@ -11,6 +11,11 @@ import {
 import { clampMaxTokensToContext } from "@earendil-works/pi-ai/api/simple-options";
 import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import {
+  evidenceFetch,
+  PROVIDER_EVIDENCE,
+  type ProviderEvidenceSink,
+} from "./provider-evidence.js";
+import {
   type ProviderRequestPolicy,
   ProviderRequestTimeoutError,
   type ProviderStreamIdleTimeoutError,
@@ -84,6 +89,12 @@ export function installBaseUrlTransport(
     const transcript = normalizeContext(context);
     const controller = new AbortController();
     const supplied = (options ?? {}) as Record<string, unknown>;
+    // bob#579: the admission's evidence sink, when this request belongs to an
+    // admitted turn. The read-only base_url transport routes its fetch through it.
+    const sink = (supplied as Record<PropertyKey, unknown>)[PROVIDER_EVIDENCE] as
+      | ProviderEvidenceSink
+      | undefined;
+    const baseGuardedFetch = sink === undefined ? guardedFetch : evidenceFetch(guardedFetch, sink);
     const callerSignal = supplied.signal as AbortSignal | undefined;
     const stream = createAssistantMessageEventStream();
     let finished = false;
@@ -114,6 +125,7 @@ export function installBaseUrlTransport(
     };
     const onTimeout = (error: ProviderStreamIdleTimeoutError | ProviderRequestTimeoutError) => {
       if (finished) return;
+      if (sink !== undefined) sink.bobTimeout = true;
       const message = structuredClone(partial);
       message.stopReason = "error";
       message.errorMessage = `${error.name}: ${error.message}`;
@@ -137,8 +149,8 @@ export function installBaseUrlTransport(
     }
     const requestFetch =
       request === undefined
-        ? guardedFetch
-        : withStreamTimeouts(guardedFetch, request, provider, undefined, onTimeout, deadlineMs);
+        ? baseGuardedFetch
+        : withStreamTimeouts(baseGuardedFetch, request, provider, undefined, onTimeout, deadlineMs);
     // bob#185 item 2: the row's per-turn budget sets the request's thinking
     // level and names `max_tokens` as its output-cap field. The row's keyless
     // model is scaffolded non-reasoning, so a budget marks it reasoning-capable
