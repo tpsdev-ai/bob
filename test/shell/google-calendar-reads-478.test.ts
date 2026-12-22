@@ -409,6 +409,157 @@ describe("bob#478 stage 3a — how much one turn may read", () => {
   });
 });
 
+describe("bob#478 stage 3a — mail and calendar reads on one grant and token", () => {
+  const daily = { requests: 1000, items: 10_000, decodedBytes: 64 * 1024 * 1024 };
+  type Read = "messages.list" | "messages.get" | "events.list" | "events.get";
+  interface SharedRow {
+    readonly name: string;
+    readonly task: Record<string, number>;
+    readonly reads: readonly (readonly [Read, string])[];
+    /** The turn limits written during the last read's result receipt. */
+    readonly narrowed?: Record<string, number>;
+  }
+  const SPENT = "BUDGET_EXHAUSTED";
+  // The message body has 8 bytes and the event's summary 7.
+  const ROWS: readonly SharedRow[] = [
+    {
+      name: "requests are shared, mail first",
+      task: { requests: 2 },
+      reads: [
+        ["messages.list", "ok"],
+        ["events.list", "ok"],
+        ["events.list", SPENT],
+        ["messages.list", SPENT],
+      ],
+    },
+    {
+      name: "requests are shared, calendar first",
+      task: { requests: 2 },
+      reads: [
+        ["events.list", "ok"],
+        ["messages.list", "ok"],
+        ["messages.list", SPENT],
+        ["events.list", SPENT],
+      ],
+    },
+    {
+      name: "decoded bytes are shared, mail first",
+      task: { decodedBytes: 12 },
+      reads: [
+        ["messages.list", "ok"],
+        ["messages.get", "ok"],
+        ["events.list", SPENT],
+      ],
+    },
+    {
+      name: "decoded bytes are shared, calendar first",
+      task: { decodedBytes: 12 },
+      reads: [
+        ["events.list", "ok"],
+        ["messages.list", "ok"],
+        ["messages.get", "DECODE_REFUSED"],
+      ],
+    },
+    {
+      name: "pages and items are not shared",
+      task: { pages: 1, items: 1, calendarPages: 2, calendarItems: 2 },
+      reads: [
+        ["messages.list", "ok"],
+        ["events.list", "ok"],
+        ["events.list", "ok"],
+        ["messages.list", SPENT],
+        ["events.list", SPENT],
+      ],
+    },
+    {
+      name: "a detail read counts as a calendar item",
+      task: { items: 1, calendarItems: 2 },
+      reads: [
+        ["events.list", "ok"],
+        ["events.get", "ok"],
+        ["events.list", SPENT],
+        ["messages.list", "ok"],
+      ],
+    },
+    {
+      name: "a calendar item over the size limit is refused",
+      task: { itemBytes: 6 },
+      reads: [["events.list", "DECODE_REFUSED"]],
+    },
+    {
+      name: "calendar items narrowed during a result receipt",
+      task: {},
+      reads: [
+        ["events.list", "ok"],
+        ["events.list", SPENT],
+      ],
+      narrowed: { calendarItems: 1 },
+    },
+    {
+      name: "calendar pages narrowed during a result receipt",
+      task: {},
+      reads: [
+        ["events.list", "ok"],
+        ["events.list", SPENT],
+      ],
+      narrowed: { calendarPages: 1 },
+    },
+  ];
+
+  it.each(ROWS.map((row) => [row.name, row] as const))("shared-limits: %s", async (_name, row) => {
+    const root = mkdtempSync(join(hostRoot, "m-"));
+    const write = (task: Record<string, number>) =>
+      writeGooglePolicy(root, basePolicy({ fields: ["body", "summary"], limits: { task, daily } }));
+    write(row.task);
+    let last = false;
+    const receipts = memoryReceipts(undefined, (r) => {
+      if (last && r.kind === "result" && row.narrowed !== undefined) write(row.narrowed);
+    });
+    const google = fakeGoogle((req) => {
+      if (path(req).endsWith("/messages")) return { json: { messages: [{ id: "m1" }] } };
+      if (path(req).endsWith("/messages/m1"))
+        return { json: gmailMessage("m1", ["INBOX"], { body: "12345678" }) };
+      return route(req);
+    });
+    const { admission } = admissionDouble(dmOrigin());
+    const grant = openGoogleGrant({
+      hostRoot: root,
+      agent: AGENT,
+      services: google.services,
+      receipts: receipts.store,
+      now,
+    });
+    const handles = new Map<string, string>();
+    const operation = (read: Read) => {
+      switch (read) {
+        case "messages.list":
+          return listOp({ labelIds: ["INBOX"], maxResults: 1 });
+        case "messages.get":
+          return getOp(handles.get("messages.list") as string);
+        case "events.list":
+          return eventsListOp("calendar1");
+        case "events.get":
+          return {
+            method: "GET",
+            path: `/calendar/v3/calendars/calendar1/events/${handles.get("events.list")}`,
+          };
+      }
+    };
+    const seen: [Read, string][] = [];
+    try {
+      for (const [index, [read]] of row.reads.entries()) {
+        last = index === row.reads.length - 1;
+        const result = await admittedDispatch(admission, grant, operation(read));
+        if (result.status === "ok") handles.set(read, result.handles[0] as string);
+        seen.push([read, result.status === "ok" ? "ok" : result.code]);
+      }
+    } finally {
+      closeGoogleGrant(grant);
+    }
+    expect(seen).toEqual(row.reads.map(([read, expected]) => [read, expected]));
+  });
+});
+
 describe("bob#478 stage 3a — refusals, recovery and private errors", () => {
   it("one-admission: a wrong origin, an ended admission or an earlier turn's handle is refused before any request", async () => {
     const google = fakeGoogle((req) => route(req));
