@@ -112,6 +112,8 @@ import {
   loadFlairBootstrapContext,
   flairBootstrapTarget as resolveFlairBootstrapTarget,
 } from "./flair-bootstrap.js";
+import { canHoldGooglePolicy } from "./google-broker/policy.js";
+import { defaultHostRoot } from "./host-grant.js";
 import type { BobRole, CronEntry } from "./index.js";
 import { repromptWhileNarrating } from "./narration-retry.js";
 import { resolveAdoptedConfig } from "./position-runtime.js";
@@ -148,6 +150,7 @@ import {
 } from "./run-bounds.js";
 import {
   createBobRuntimeFactory,
+  type PrivateSetPoints,
   promptSession,
   providerKeyConsumedMessage,
   providerKeyWasConsumed,
@@ -659,6 +662,15 @@ export interface RunSessionConfig {
   // `bob run` of a resident agent is confined exactly like its persistent
   // runtime. Absent: not resident unless `persistent` says so.
   resident?: boolean;
+  // bob#478 — the resolved resident shell and web opt-ins, for the
+  // Google-granted agent's composition audit. Absent: not opted in.
+  allowResidentShell?: boolean;
+  allowResidentWeb?: boolean;
+  // bob#478 — where this agent's Google policy would be: the host root and the
+  // agent's directory name. resolveRunConfig sets it for a name a policy can
+  // hold (canHoldGooglePolicy). The session factory reads the policy there; with
+  // no policy file the session is unchanged.
+  googleSetPoint?: PrivateSetPoints["google"];
   // bob#230 — the agent's credential files, from bob's own PARSED config
   // (collectCredentialPaths: identity.key_file, the flair block's keyFile, each
   // capability's validated tokenFile/keyFile/officeKeyFile), plus pi's provider
@@ -2871,6 +2883,11 @@ export function resolveRunConfig(opts: ResolveRunConfigOptions): ResolvedRunConf
     // bob#230: the residency decision the policy made, and the credential files
     // from the SAME parsed + validated config the capabilities receive.
     resident: toolPolicy.resident,
+    allowResidentShell: toolPolicy.allowResidentShell,
+    allowResidentWeb: toolPolicy.allowResidentWeb === true,
+    ...(canHoldGooglePolicy(opts.name)
+      ? { googleSetPoint: { hostRoot: opts.hostRoot ?? defaultHostRoot(), agent: opts.name } }
+      : {}),
     ...(credentials.ok
       ? { credentialPaths: credentials.paths }
       : { credentialPathsUnavailable: credentials.reason }),
@@ -2950,7 +2967,8 @@ export async function createPiRunSession(
     // the persistent runtime — never `persistent` alone, so a one-shot run of a
     // resident agent gets the confined read too.
     resident: config.resident === true || config.persistent === true,
-    allowResidentShell: false,
+    allowResidentShell: config.allowResidentShell === true,
+    allowResidentWeb: config.allowResidentWeb === true,
   };
   const makeSessionManager =
     sessionManagerFactory ?? ((cwd: string) => SessionManager.inMemory(cwd));
@@ -2959,6 +2977,9 @@ export async function createPiRunSession(
     policy,
     ...(registry !== undefined ? { registry } : {}),
     ...(custodyKeys !== undefined ? { custodyKeys } : {}),
+    ...(config.googleSetPoint !== undefined
+      ? { privateSetPoints: { google: config.googleSetPoint } }
+      : {}),
   });
   const { session } = await factory({
     cwd: config.cwd,

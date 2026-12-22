@@ -42,8 +42,10 @@ export function grantedCompositionProblems(
 ): string[] {
   const effects = opts.effects ?? TOOL_EFFECTS;
   const problems: string[] = [];
-  if (opts.policy?.allowResidentShell === true) problems.push("allowResidentShell is true");
-  if (opts.policy?.allowResidentWeb === true) problems.push("allowResidentWeb is true");
+  if (opts.policy?.allowResidentShell === true)
+    problems.push("allowResidentShell is true (set tools.allowResidentShell: false in bob.yaml)");
+  if (opts.policy?.allowResidentWeb === true)
+    problems.push("allowResidentWeb is true (set tools.allowResidentWeb: false in bob.yaml)");
   for (const { name } of view.tools) {
     if (!Object.hasOwn(effects, name)) {
       problems.push(`${name} is unclassified`);
