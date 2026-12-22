@@ -13,6 +13,7 @@
 
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import type { AdmissionToken, TurnAdmission } from "../turn-admission.js";
 import { clearCachedTokens } from "./credentials.js";
 import { DecodeRefusal, decodeMessagePayload } from "./decoder.js";
@@ -30,6 +31,7 @@ import {
   classifyOperation,
   METADATA_HEADERS,
   type OperationDenial,
+  parseInstant,
 } from "./operations.js";
 import {
   calendarEntryProblem,
@@ -135,9 +137,12 @@ export const MAX_ATTEMPTS = 2;
 
 type Admission = Pick<TurnAdmission, "readAdmittedOrigin" | "activeAdmission">;
 
+/** Calendar reads have their own pages and items; the other counters are shared. */
 interface TaskUsage {
   pages: number;
   items: number;
+  calendarPages: number;
+  calendarItems: number;
   requests: number;
   decodedBytes: number;
 }
@@ -166,6 +171,12 @@ interface CursorRecord {
   consumed: boolean;
 }
 
+/** The policy and admission token one turn opened with. */
+export interface GrantTurn {
+  readonly policy: GooglePolicy;
+  readonly token: AdmissionToken;
+}
+
 interface GrantState {
   readonly hostRoot: string;
   readonly agent: string;
@@ -176,6 +187,7 @@ interface GrantState {
   readonly revision: number;
   readonly account: string;
   readonly epoch: number;
+  readonly turn: GrantTurn | undefined;
   readonly held: Map<string, HeldContent>;
   readonly handles: Map<string, HandleRecord>;
   readonly cursors: Map<string, CursorRecord>;
@@ -223,6 +235,8 @@ export function openGoogleGrant(opts: {
   now?: () => Date;
   /** The broker-held content store (test seam; default a private map). */
   held?: Map<string, HeldContent>;
+  /** Bind the grant to one turn: `recheck` refuses another token and a policy that differs. */
+  turn?: GrantTurn;
 }): GoogleGrant {
   const policy = readGooglePolicy(opts.hostRoot, opts.agent);
   if (policy === undefined) {
@@ -256,6 +270,7 @@ export function openGoogleGrant(opts: {
     revision: policy.revision,
     account: policy.account,
     epoch: journal.epoch,
+    turn: opts.turn === undefined ? undefined : { ...opts.turn },
     held: opts.held ?? new Map(),
     handles: new Map(),
     cursors: new Map(),
@@ -304,6 +319,23 @@ function settle(state: GrantState): void {
   } catch {
     // the lock stays held until a later closeGoogleGrant releases it
   }
+}
+
+/**
+ * The content the broker published for a handle, when the handle was issued
+ * under `token` and its latest observation is the one that published.
+ */
+export function heldContent(
+  grant: GoogleGrant,
+  handle: string,
+  token: AdmissionToken,
+): HeldContent | undefined {
+  const state = grants.get(grant);
+  if (state === undefined || state.closed) return undefined;
+  const record = state.handles.get(handle);
+  if (record === undefined || record.token !== token) return undefined;
+  if (state.observed.get(handle) !== state.heldAt.get(handle)) return undefined;
+  return state.held.get(handle);
 }
 
 /**
@@ -422,7 +454,23 @@ function recheck(state: GrantState, admission: Admission, token: AdmissionToken)
   }
   if (origin.principalId !== policy.principalId) return { ok: false, code: "WRONG_PRINCIPAL" };
   if (origin.channelId !== policy.dmChannelId) return { ok: false, code: "WRONG_CHANNEL" };
+  if (state.turn !== undefined) {
+    if (token !== state.turn.token) return { ok: false, code: "NO_LIVE_ADMISSION" };
+    if (!isDeepStrictEqual(policy, state.turn.policy)) return { ok: false, code: "GRANT_STALE" };
+  }
   return { ok: true, policy };
+}
+
+/** Whether `recheck` passes now for this grant and the live admission. */
+export function grantHolds(admission: Admission, grant: GoogleGrant): boolean {
+  const state = grants.get(grant);
+  if (state === undefined) return false;
+  try {
+    const token = admission.activeAdmission();
+    return token !== undefined && recheck(state, admission, token).ok;
+  } catch {
+    return false;
+  }
 }
 
 const PROVIDER_ID = /^[A-Za-z0-9_-]{1,256}$/;
@@ -446,6 +494,13 @@ type Resolution =
   | { ok: true; request: ProviderRequest; pages: number; calendarId?: string; labelKey?: string }
   | { ok: false; code: BrokerDenial };
 
+/** The counters, and the limits of the same names, that an operation is held to. */
+function countersOf(name: string) {
+  return name.startsWith("events.")
+    ? ({ pages: "calendarPages", items: "calendarItems" } as const)
+    : ({ pages: "pages", items: "items" } as const);
+}
+
 /** A Gmail list's label aliases resolved under `policy`, as one normalized key. */
 function labelKey(policy: GooglePolicy, aliases: readonly string[]): string | undefined {
   const ids: string[] = [];
@@ -467,7 +522,8 @@ function resolve(
   usage: TaskUsage,
   cursor: CursorRecord | undefined,
 ): Resolution {
-  const remaining = limits.items - usage.items;
+  const counter = countersOf(op.name).items;
+  const remaining = limits[counter] - usage[counter];
   switch (op.name) {
     case "messages.list":
     case "threads.list": {
@@ -542,12 +598,11 @@ function resolve(
           calendarId: entry.id,
         };
       }
-      if (
-        Date.parse(op.params.timeMax) - Date.parse(op.params.timeMin) >
-        limits.windowDays * 86_400_000
-      )
+      const window =
+        (parseInstant(op.params.timeMax) ?? 0) - (parseInstant(op.params.timeMin) ?? 0);
+      if (!(window > 0) || window > limits.windowDays * 86_400_000)
         return { ok: false, code: "INVALID_PARAMETER" };
-      const max = Math.min(op.params.maxResults ?? limits.items, remaining);
+      const max = Math.min(op.params.maxResults ?? limits.calendarItems, remaining);
       const query: [string, string][] = [
         ["timeMin", op.params.timeMin],
         ["timeMax", op.params.timeMax],
@@ -587,6 +642,25 @@ const HEADER_FIELD: Readonly<Record<string, string>> = {
   Date: "date",
 };
 const EVENT_FIELDS = ["summary", "start", "end", "location", "description"] as const;
+const EVENT_TEXT_FIELDS = ["summary", "location", "description"] as const;
+const EVENT_TIME_PARTS = ["date", "dateTime", "timeZone"] as const;
+
+/**
+ * An event field's published text: a text field only when it is a string, a
+ * time only its string `date`, `dateTime` and `timeZone` parts.
+ */
+function projectEventField(field: string, raw: unknown): string | undefined {
+  if ((EVENT_TEXT_FIELDS as readonly string[]).includes(field)) {
+    return typeof raw === "string" ? raw : undefined;
+  }
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const kept: Record<string, string> = {};
+  for (const part of EVENT_TIME_PARTS) {
+    const value = (raw as Record<string, unknown>)[part];
+    if (typeof value === "string") kept[part] = value;
+  }
+  return JSON.stringify(kept);
+}
 
 interface Processed {
   ok: true;
@@ -772,16 +846,15 @@ function processResult(
           let itemBytes = 0;
           for (const field of EVENT_FIELDS) {
             if (!policy.fields.includes(field)) continue;
-            const raw = (item as Record<string, unknown>)[field];
-            const value =
-              typeof raw === "string" ? raw : raw !== undefined ? JSON.stringify(raw) : undefined;
+            // A list keeps no description; a detail read keeps a permitted one that fits the limits.
+            if (field === "description" && op.name === "events.list") continue;
+            const value = projectEventField(field, (item as Record<string, unknown>)[field]);
             if (value === undefined) continue;
             itemBytes += Buffer.byteLength(value, "utf8");
             fields[field] = value;
           }
-          if (itemBytes > limits.itemBytes || bytes + itemBytes > remainingBytes) {
-            return { ok: false, code: "DECODE_REFUSED" };
-          }
+          if (itemBytes > limits.itemBytes) return { ok: false, code: "DECODE_REFUSED" };
+          if (bytes + itemBytes > remainingBytes) return { ok: false, code: "BUDGET_EXHAUSTED" };
           bytes += itemBytes;
           largest = Math.max(largest, itemBytes);
           const handle = op.name === "events.get" ? op.handle : newId("h");
@@ -877,10 +950,18 @@ async function dispatchAdmitted(
   if (!classified.ok) return denied(classified.code);
   const op = classified.op;
   if (op.class === "probe") return denied("PROBE_NOT_ADMITTED");
+  const counters = countersOf(op.name);
   if (typeof state.services[serviceFor(op.name)] !== "function") return denied("SERVICE_MISSING");
   let usage = state.usage.get(token);
   if (usage === undefined) {
-    usage = { pages: 0, items: 0, requests: 0, decodedBytes: 0 };
+    usage = {
+      pages: 0,
+      items: 0,
+      calendarPages: 0,
+      calendarItems: 0,
+      requests: 0,
+      decodedBytes: 0,
+    };
     state.usage.set(token, usage);
   }
   // A cursor continues ONE earlier list: same operation and parameters, account,
@@ -941,7 +1022,7 @@ async function dispatchAdmitted(
       (cursor.calendarId !== resolution.calendarId || cursor.labelKey !== resolution.labelKey)
     )
       return { ok: false, code: "HOSTILE_CURSOR" };
-    if (attempt === 1 && usage.pages + resolution.pages > nowLimits.pages)
+    if (attempt === 1 && usage[counters.pages] + resolution.pages > nowLimits[counters.pages])
       return { ok: false, code: "BUDGET_EXHAUSTED" };
     if (usage.requests + 1 > nowLimits.requests) return { ok: false, code: "BUDGET_EXHAUSTED" };
     const today = state.journal.daily(utcDay(state.now()));
@@ -969,7 +1050,7 @@ async function dispatchAdmitted(
     if (!state.journal.reserveRequest(utcDay(state.now()), policy.limits.daily))
       return denied("DAILY_LIMIT");
     usage.requests += 1;
-    if (attempt === 1) usage.pages += resolved.pages;
+    if (attempt === 1) usage[counters.pages] += resolved.pages;
     outcome = await authorizeAndDispatch(state.services, resolved.request);
     // Recheck after the await: a revision or epoch bump while the call was
     // pending discards its result.
@@ -1021,7 +1102,8 @@ async function dispatchAdmitted(
     for (const [held, ids] of state.heldIds)
       if (ids.includes(id)) dropHeldBefore(state, held, observation);
   }
-  if (usage.items + processed.items > limits.items) return denied("BUDGET_EXHAUSTED");
+  if (usage[counters.items] + processed.items > limits[counters.items])
+    return denied("BUDGET_EXHAUSTED");
   if (usage.decodedBytes + processed.decodedBytes > limits.decodedBytes)
     return denied("BUDGET_EXHAUSTED");
   if (
@@ -1034,7 +1116,7 @@ async function dispatchAdmitted(
   ) {
     return denied("DAILY_LIMIT");
   }
-  usage.items += processed.items;
+  usage[counters.items] += processed.items;
   usage.decodedBytes += processed.decodedBytes;
   let nextCursor: string | undefined;
   if (
@@ -1048,7 +1130,7 @@ async function dispatchAdmitted(
     items: processed.items,
     filtered: processed.filtered,
     requests: usage.requests,
-    pages: usage.pages,
+    pages: usage[counters.pages],
   };
   const result: BrokerReceipt = {
     kind: "result",
@@ -1061,7 +1143,11 @@ async function dispatchAdmitted(
   if (!(await writeReceipt(state, result))) {
     // Nothing from this read is used until its result is reconciled; the read
     // is not repeated.
-    state.journal.addPending(result);
+    try {
+      state.journal.addPending(result);
+    } catch {
+      return denied("RECEIPT_UNAVAILABLE");
+    }
     return denied("RECONCILIATION_PENDING");
   }
   const final = recheck(state, admission, token);
@@ -1093,10 +1179,10 @@ async function dispatchAdmitted(
   // item size, query length or event window publishes nothing.
   const finalLimits = effectiveTaskLimits(final.policy);
   if (
-    usage.items > finalLimits.items ||
+    usage[counters.items] > finalLimits[counters.items] ||
     usage.decodedBytes > finalLimits.decodedBytes ||
     usage.requests > finalLimits.requests ||
-    usage.pages > finalLimits.pages
+    usage[counters.pages] > finalLimits[counters.pages]
   )
     return denied("BUDGET_EXHAUSTED");
   if ((processed.largestItem ?? 0) > finalLimits.itemBytes) return denied("DECODE_REFUSED");
@@ -1117,7 +1203,7 @@ async function dispatchAdmitted(
     return denied("QUERY_REFUSED");
   if (
     op.name === "events.list" &&
-    Date.parse(op.params.timeMax) - Date.parse(op.params.timeMin) >
+    (parseInstant(op.params.timeMax) ?? 0) - (parseInstant(op.params.timeMin) ?? 0) >
       finalLimits.windowDays * 86_400_000
   )
     return denied("INVALID_PARAMETER");

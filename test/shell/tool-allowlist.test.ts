@@ -484,11 +484,12 @@ describe("the reviewed tool classification (TOOL_EFFECTS)", () => {
 
   it("has no row for a name nothing provides", () => {
     const provided = new Set(providedHere());
-    // bob#478: `write_soul` is the one exemption, by name. It is bob's setup-only
-    // tool, which no capability provides; its writer row feeds the Google-granted
-    // agent's writer rule.
+    // bob#478: these three are bob's own.
+    const bobOwned = new Set(["write_soul", "calendar_events", "calendar_event"]);
+    expect([...bobOwned].filter((name) => provided.has(name))).toEqual([]);
+    expect([...bobOwned].filter((name) => knownToolNames().includes(name))).toEqual([]);
     expect(
-      Object.keys(TOOL_EFFECTS).filter((name) => !provided.has(name) && name !== "write_soul"),
+      Object.keys(TOOL_EFFECTS).filter((name) => !provided.has(name) && !bobOwned.has(name)),
     ).toEqual([]);
   });
 

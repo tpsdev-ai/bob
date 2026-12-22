@@ -139,7 +139,55 @@ function isPositiveInt(value: unknown, max: number): value is number {
   return typeof value === "number" && Number.isInteger(value) && value > 0 && value <= max;
 }
 
-const RFC3339 = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?(Z|[+-]\d{2}:\d{2})$/;
+const INSTANT = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(\.\d{1,3})?(Z|[+-]\d{2}:\d{2})$/;
+
+const DAYS = (year: number): readonly number[] => [
+  31,
+  (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0 ? 29 : 28,
+  31,
+  30,
+  31,
+  30,
+  31,
+  31,
+  30,
+  31,
+  30,
+  31,
+];
+
+/**
+ * The milliseconds of `YYYY-MM-DDTHH:MM:SS`, with at most three fraction digits
+ * and then `Z` or a numeric offset. Undefined for other text, and for a date,
+ * time or offset out of range.
+ */
+export function parseInstant(value: string): number | undefined {
+  const m = INSTANT.exec(value);
+  if (m === null) return undefined;
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  const day = Number(m[3]);
+  const hour = Number(m[4]);
+  const minute = Number(m[5]);
+  const second = Number(m[6]);
+  if (month < 1 || month > 12) return undefined;
+  if (day < 1 || day > (DAYS(year)[month - 1] as number)) return undefined;
+  if (hour > 23 || minute > 59 || second > 59) return undefined;
+  let offset = 0;
+  const zone = m[8] as string;
+  if (zone !== "Z") {
+    const hours = Number(zone.slice(1, 3));
+    const minutes = Number(zone.slice(4, 6));
+    if (hours > 23 || minutes > 59) return undefined;
+    offset = (zone.startsWith("-") ? -1 : 1) * (hours * 60 + minutes) * 60_000;
+  }
+  const fraction = m[7] ?? "";
+  const millis = fraction === "" ? 0 : Number(`${fraction.slice(1)}00`.slice(0, 3));
+  const date = new Date(0);
+  date.setUTCFullYear(year, month - 1, day);
+  date.setUTCHours(hour, minute, second, millis);
+  return date.getTime() - offset;
+}
 
 function classifyList(
   name: "messages.list" | "threads.list",
@@ -213,14 +261,19 @@ function classifyEventsList(
 ): Classification {
   const { timeMin, timeMax } = query;
   if (typeof timeMin !== "string" || typeof timeMax !== "string") return deny("INVALID_PARAMETER");
-  if (!RFC3339.test(timeMin) || !RFC3339.test(timeMax)) return deny("INVALID_PARAMETER");
-  const span = Date.parse(timeMax) - Date.parse(timeMin);
+  const from = parseInstant(timeMin);
+  const to = parseInstant(timeMax);
+  if (from === undefined || to === undefined) return deny("INVALID_PARAMETER");
+  const span = to - from;
   if (!(span > 0) || span > TASK_MAXIMA.windowDays * 86_400_000) return deny("INVALID_PARAMETER");
   if (query.singleEvents !== undefined && query.singleEvents !== true)
     return deny("INVALID_PARAMETER");
   if (query.orderBy !== undefined && query.orderBy !== "startTime")
     return deny("INVALID_PARAMETER");
-  if (query.maxResults !== undefined && !isPositiveInt(query.maxResults, TASK_MAXIMA.items)) {
+  if (
+    query.maxResults !== undefined &&
+    !isPositiveInt(query.maxResults, TASK_MAXIMA.calendarItems)
+  ) {
     return deny("INVALID_PARAMETER");
   }
   if (
