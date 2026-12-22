@@ -327,6 +327,27 @@ describe("private answers (bob#478)", () => {
     ]);
   });
 
+  it("more-events: a list says so when Google has a further page and when rows are cut for room", async () => {
+    const more = "There are more events than these. Ask for a shorter window.";
+    const many = Array.from({ length: 40 }, (_, i) => event(`e${i}`, "x".repeat(200)));
+    for (const [json, block] of [
+      [{ items: [event("e1", "dentist")], nextPageToken: "p2" }, BLOCK],
+      [{ items: many }, BLOCK.replace("16384", "8192")],
+      [{ items: many.slice(0, 2) }, BLOCK],
+    ] as const) {
+      const h = await harness([{ calls: [LOOKUP] }, { text: "ok" }], {
+        reply: () => ({ json }),
+        block,
+      });
+      expect(await h.ask("tomorrow?")).toBe("ok");
+      const [list] = results(h.requests[1]);
+      const cut = list.events.length < json.items.length;
+      expect(list.events.length).toBeGreaterThan(0);
+      expect(cut).toBe(json.items.length === 40);
+      expect(list.more).toBe(cut || "nextPageToken" in json ? more : undefined);
+    }
+  });
+
   it("bounded: a turn without an answer ends in one fixed line, and the next one works", async () => {
     for (const [each, reason, calls, lookups] of [
       [{ calls: [LOOKUP] }, "model call limit", 8, ", calendar_events 8"],
@@ -397,7 +418,7 @@ describe("private answers (bob#478)", () => {
   it("wire-text: common address forms arrive broken, before the cut; times and prices as written", async () => {
     const z = "\u200B";
     const hostile =
-      "https://site.example/x, www.site.example or site.example\u0007; mail d@site.example <@1> <#2> <t:3:R> <:f:4> @everyone \u202Eok\u2066";
+      "https://site.example/x, www.site.example or site.example\u0007; mail d@site.example <@1> <#2> <t:3:R> <:f:4> @everyone \u202Eo\u009Bk\u2066";
     const benign = "9:30 AM - 10:15 AM\n$12.50, 3.5 h, v1.2.3, 50%";
     const long = `${"x".repeat(1_788)} site.example`;
     const h = await harness([hostile, benign, long].flatMap((text) => [{ text }, { text }]));
