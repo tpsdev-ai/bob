@@ -27,10 +27,15 @@ export const GOOGLE_POLICY_VERSION = 2;
 export const GOOGLE_POLICY_STATUSES = Object.freeze(["active", "revoking", "revoked"] as const);
 export type GooglePolicyStatus = (typeof GOOGLE_POLICY_STATUSES)[number];
 
-/** Round 7's task maxima. A grant may narrow each; none may be raised. */
+/**
+ * One turn's maxima. A grant may narrow each; none may be raised. `pages` and `items`
+ * are for mail; calendar reads have their own two, and share the other limits with mail.
+ */
 export const TASK_MAXIMA = Object.freeze({
   pages: 3,
   items: 50,
+  calendarPages: 12,
+  calendarItems: 200,
   requests: 12,
   decodedBytes: 256 * 1024,
   itemBytes: 32 * 1024,

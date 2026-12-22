@@ -126,7 +126,7 @@ describe("bob#478 stage 3a — the calendar read tools", () => {
     expect(google.seen[0]?.url.searchParams.get("timeMax")).toBe(WEEK.end);
     expect(google.seen[0]?.url.searchParams.get("singleEvents")).toBe("true");
     expect(google.seen[0]?.url.searchParams.get("orderBy")).toBe("startTime");
-    expect(google.seen[0]?.url.searchParams.get("maxResults")).toBe("50");
+    expect(google.seen[0]?.url.searchParams.get("maxResults")).toBe("100");
     expect(week.items.map((i) => i.calendar)).toEqual(["assistant", "team"]);
     expect(week.items[0]?.fields.summary).toBe("dentist");
     expect(week.items[1]?.fields.summary).toBe("team sync");
@@ -208,6 +208,62 @@ describe("bob#478 stage 3a — the calendar read tools", () => {
     expect(week.missing).toEqual(["team"]);
     expect(week.items.map((i) => i.calendar)).toEqual(["assistant"]);
     expect(google.seen).toHaveLength(3);
+  });
+});
+
+describe("bob#478 stage 3a — how much one turn may read", () => {
+  const daily = { requests: 1000, items: 10_000, decodedBytes: 64 * 1024 * 1024 };
+  const list = async (reads: PrivateReads) => {
+    const outcome = await reads.execute("calendar_events", WEEK);
+    if (outcome.status !== "ok") return outcome;
+    const { items, missing, limited } = outcome;
+    return { rows: items.length, missing, limited };
+  };
+
+  it("calendar-limits: a turn may list calendars twelve times, whatever the grant allows for mail", async () => {
+    const { reads, google } = await open({
+      policy: { limits: { task: { pages: 3, items: 5 }, daily } },
+    });
+    for (let n = 0; n < 6; n += 1) expect(await list(reads)).toEqual({ rows: 2 });
+    expect(google.seen.length).toBe(12);
+    expect(await list(reads)).toEqual({ status: "refused", code: "LIMIT_REACHED" });
+    expect(reads.failed()).toBe(false);
+  });
+
+  it("calendar-narrowed: a grant can narrow a calendar limit; what was read before it stands", async () => {
+    for (const task of [{ calendarPages: 3 }, { calendarItems: 3 }]) {
+      const { reads, google } = await open({ policy: { limits: { task, daily } } });
+      expect(await list(reads)).toEqual({ rows: 2 });
+      expect(await list(reads)).toEqual({ rows: 1, limited: ["team"] });
+      expect(await list(reads)).toEqual({ status: "refused", code: "LIMIT_REACHED" });
+      expect(google.seen.length).toBe(3);
+    }
+  });
+
+  it("fair-share: a full calendar leaves room for the ones after it", async () => {
+    const full = Array.from({ length: 300 }, (_, n) => event(`f${n}`, "meeting"));
+    const { reads, google } = await open({
+      reply: (req) => {
+        if (!path(req).includes("agent-a")) return route(req);
+        const max = Number(req.url.searchParams.get("maxResults"));
+        return { json: { items: full.slice(0, max), nextPageToken: "page-2" } };
+      },
+    });
+    const max = () => google.seen.map((req) => req.url.searchParams.get("maxResults"));
+    expect(await list(reads)).toEqual({ rows: 101 });
+    expect(max()).toEqual(["100", "100"]);
+    // 99 events are left: half for the first calendar, the rest for the second.
+    expect(await list(reads)).toEqual({ rows: 50 });
+    expect(max()).toEqual(["100", "100", "49", "50"]);
+  });
+
+  it("long-description: one long text makes no calendar unreadable", async () => {
+    const long = { ...event("e1", "dentist"), description: "x".repeat(40 * 1024) };
+    const { reads } = await open({
+      policy: { fields: ["summary", "start", "end", "description"] },
+      reply: (req) => (path(req).includes("agent-a") ? { json: { items: [long] } } : route(req)),
+    });
+    expect(await list(reads)).toEqual({ rows: 2 });
   });
 });
 
@@ -310,11 +366,8 @@ describe("bob#478 stage 3a — refusals, recovery and private errors", () => {
       ),
     ).toBe("LIMIT_REACHED");
     expect(tight.reads.failed()).toBe(false);
-    // A following calendar_events still answers, naming what it could not read.
-    const after = await tight.reads.execute("calendar_events", WEEK);
-    if (after.status !== "ok") throw new Error(`calendar_events refused ${after.code}`);
-    expect(after.items).toEqual([]);
-    expect(after.missing).toEqual(["assistant", "team"]);
+    // A list that the budget stops before it read anything says so; no calendar is called unreadable.
+    expect(codeOf(await tight.reads.execute("calendar_events", WEEK))).toBe("LIMIT_REACHED");
     expect(tight.reads.failed()).toBe(false);
 
     // A revoked grant ends the turn.
@@ -750,9 +803,9 @@ describe("bob#478 stage 3a — requests the tools may send", () => {
     );
     expect(listOnly.google.seen.length).toBe(sent);
 
-    // A grant without events.list offers only the detail tool.
+    // Only a list hands out the handles calendar_event takes, so a grant without it offers neither.
     const getOnly = await open({ policy: { operations: ["events.get"] } });
-    expect(getOnly.reads.tools.map((t) => t.name)).toEqual(["calendar_event"]);
+    expect(getOnly.reads.tools).toEqual([]);
   });
 
   it("named-share: the share is read on its own alias, and its detail read returns its own fields", async () => {
@@ -794,14 +847,18 @@ describe("bob#478 stage 3a — an event's published fields", () => {
     };
     const { reads } = await open({
       policy: { fields: ["summary", "start", "end", "location", "description"] },
-      reply: () => ({ json: { items: [rich] } }),
+      reply: (req) => ({ json: path(req).endsWith("/events") ? { items: [rich] } : rich }),
     });
     const list = await reads.execute("calendar_events", { ...WEEK, calendar: "assistant" });
     if (list.status !== "ok") throw new Error(`calendar_events refused ${list.code}`);
     const fields = list.items[0]?.fields ?? {};
     expect(fields.summary).toBeUndefined();
     expect(fields.location).toBe("Room 2");
-    expect(fields.description).toBe("doors open");
+    // A list keeps no description; the read of the one event does.
+    expect(fields.description).toBeUndefined();
+    const one = await reads.execute("calendar_event", { handle: list.items[0]?.handle as string });
+    if (one.status !== "ok") throw new Error(`calendar_event refused ${one.code}`);
+    expect(one.items[0]?.fields.description).toBe("doors open");
     expect(fields.start).toBe('{"dateTime":"2026-11-02T09:00:00Z"}');
     expect(fields.end).toBe('{"date":"2026-11-02","timeZone":"UTC"}');
     const text = JSON.stringify(list);

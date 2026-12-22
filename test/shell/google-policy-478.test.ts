@@ -194,6 +194,10 @@ describe("bob#478 policy store", () => {
         limits: { task: { pages: 4 }, daily: basePolicy().limits.daily },
       }),
     ).toMatch(/limits.task.pages/);
+    for (const task of [{ calendarPages: 13 }, { calendarItems: 201 }]) {
+      const limits = { task, daily: basePolicy().limits.daily };
+      expect(refusal({ ...basePolicy(), limits })).toMatch(/limits.task.calendar(Pages|Items)/);
+    }
     expect(refusal({ ...basePolicy(), limits: { task: {} } })).toMatch(/missing "daily"/);
     write({ ...basePolicy(), limits: { task: { items: 5 }, daily: basePolicy().limits.daily } });
     const policy = readGooglePolicy(hostRoot, AGENT);

@@ -269,7 +269,10 @@ function classifyEventsList(
     return deny("INVALID_PARAMETER");
   if (query.orderBy !== undefined && query.orderBy !== "startTime")
     return deny("INVALID_PARAMETER");
-  if (query.maxResults !== undefined && !isPositiveInt(query.maxResults, TASK_MAXIMA.items)) {
+  if (
+    query.maxResults !== undefined &&
+    !isPositiveInt(query.maxResults, TASK_MAXIMA.calendarItems)
+  ) {
     return deny("INVALID_PARAMETER");
   }
   if (

@@ -73,7 +73,8 @@ const PARAMETERS: Readonly<Record<PrivateReadToolName, TSchema>> = {
 
 const NEEDS: Readonly<Record<PrivateReadToolName, readonly ReadOperationName[]>> = {
   calendar_events: ["events.list"],
-  calendar_event: ["events.get"],
+  // A handle comes only from a list.
+  calendar_event: ["events.list", "events.get"],
 };
 
 export interface PrivateReadTool {
@@ -97,6 +98,8 @@ export type PrivateReadOutcome =
       readonly more?: true;
       /** Calendars that could not be read, by name. */
       readonly missing?: readonly string[];
+      /** Calendars this call left out because the turn's limit was reached, by name. */
+      readonly limited?: readonly string[];
     }
   | {
       readonly status: "refused";
@@ -215,7 +218,7 @@ function refusalCode(code: BrokerDenial | OwnDenial): RefusalCode {
 function descriptionFor(name: PrivateReadToolName, limits: TaskLimits): string {
   switch (name) {
     case "calendar_events":
-      return `List events between two RFC3339 instants, with an explicit offset, on the named calendar or on every calendar when no name is given. The window's maximum is ${limits.windowDays} days. Returns the title, times and place the grant permits, with a handle for each event, and names a calendar that could not be read.`;
+      return `List events between two RFC3339 instants, with an explicit offset, on the named calendar or on every calendar when no name is given. The window's maximum is ${limits.windowDays} days. Returns the title, times and place the grant permits, with a handle for each event, and names a calendar that could not be read, and one that this turn's limit left out.`;
     case "calendar_event":
       return "Read one calendar event with the event fields the grant permits.";
   }
@@ -291,6 +294,9 @@ export async function openPrivateReads(options: PrivateReadsOptions): Promise<Pr
     return { status: "refused", code: refused };
   };
 
+  /** The events this turn has read so far, as the broker counts them. */
+  let eventsRead = 0;
+
   async function calendarEvents(input: {
     start: string;
     end: string;
@@ -308,21 +314,32 @@ export async function openPrivateReads(options: PrivateReadsOptions): Promise<Pr
     }
     const items: ReadItem[] = [];
     const missing: string[] = [];
+    const limited: string[] = [];
     let more = false;
-    for (const name of names) {
+    for (const [index, name] of names.entries()) {
       if (!live()) return lapse();
       const alias = calendars.byName.get(name) as string;
+      // Each calendar gets its share of the events left, so a full one leaves room for the next.
+      const share = Math.floor((limits.calendarItems - eventsRead) / (names.length - index));
       const list = await call(
         get(`/calendar/v3/calendars/${alias}/events`, {
           timeMin: input.start,
           timeMax: input.end,
+          maxResults: Math.max(1, share),
         }),
       );
       if (list.status !== "ok") {
-        if (refusalCode(list.code) === "PRIVATE_READ_UNAVAILABLE") return refuse(list.code);
+        const code = refusalCode(list.code);
+        if (code === "PRIVATE_READ_UNAVAILABLE") return refuse(list.code);
+        if (code === "LIMIT_REACHED") {
+          limited.push(name);
+          if (limited.length === names.length) return refuse(list.code);
+          continue;
+        }
         missing.push(name);
         continue;
       }
+      eventsRead += list.handles.length;
       if (list.cursor !== undefined) more = true;
       let unreadable = false;
       for (const handle of list.handles) {
@@ -342,6 +359,7 @@ export async function openPrivateReads(options: PrivateReadsOptions): Promise<Pr
       items,
       ...(more ? { more: true as const } : {}),
       ...(missing.length > 0 ? { missing } : {}),
+      ...(limited.length > 0 ? { limited } : {}),
     };
   }
 
@@ -353,6 +371,7 @@ export async function openPrivateReads(options: PrivateReadsOptions): Promise<Pr
       get(`/calendar/v3/calendars/${known.alias}/events/${input.handle}`, {}),
     );
     if (read.status !== "ok") return refuse(read.code);
+    eventsRead += 1;
     const held = heldContent(grant, input.handle, options.token);
     if (held === undefined || held.kind !== "event") return refuse("UNKNOWN_HANDLE");
     if (!live()) return lapse();

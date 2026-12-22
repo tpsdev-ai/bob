@@ -136,9 +136,12 @@ export const MAX_ATTEMPTS = 2;
 
 type Admission = Pick<TurnAdmission, "readAdmittedOrigin" | "activeAdmission">;
 
+/** Calendar reads have their own pages and items; the other counters are shared. */
 interface TaskUsage {
   pages: number;
   items: number;
+  calendarPages: number;
+  calendarItems: number;
   requests: number;
   decodedBytes: number;
 }
@@ -466,6 +469,13 @@ type Resolution =
   | { ok: true; request: ProviderRequest; pages: number; calendarId?: string; labelKey?: string }
   | { ok: false; code: BrokerDenial };
 
+/** The counters, and the limits of the same names, that an operation is held to. */
+function countersOf(name: string) {
+  return name.startsWith("events.")
+    ? ({ pages: "calendarPages", items: "calendarItems" } as const)
+    : ({ pages: "pages", items: "items" } as const);
+}
+
 /** A Gmail list's label aliases resolved under `policy`, as one normalized key. */
 function labelKey(policy: GooglePolicy, aliases: readonly string[]): string | undefined {
   const ids: string[] = [];
@@ -487,7 +497,8 @@ function resolve(
   usage: TaskUsage,
   cursor: CursorRecord | undefined,
 ): Resolution {
-  const remaining = limits.items - usage.items;
+  const counter = countersOf(op.name).items;
+  const remaining = limits[counter] - usage[counter];
   switch (op.name) {
     case "messages.list":
     case "threads.list": {
@@ -566,7 +577,7 @@ function resolve(
         (parseInstant(op.params.timeMax) ?? 0) - (parseInstant(op.params.timeMin) ?? 0);
       if (!(window > 0) || window > limits.windowDays * 86_400_000)
         return { ok: false, code: "INVALID_PARAMETER" };
-      const max = Math.min(op.params.maxResults ?? limits.items, remaining);
+      const max = Math.min(op.params.maxResults ?? limits.calendarItems, remaining);
       const query: [string, string][] = [
         ["timeMin", op.params.timeMin],
         ["timeMax", op.params.timeMax],
@@ -810,6 +821,9 @@ function processResult(
           let itemBytes = 0;
           for (const field of EVENT_FIELDS) {
             if (!policy.fields.includes(field)) continue;
+            // Only the read of one event keeps its description: in a list, one long text
+            // would use up the bytes of every other event.
+            if (field === "description" && op.name === "events.list") continue;
             const value = projectEventField(field, (item as Record<string, unknown>)[field]);
             if (value === undefined) continue;
             itemBytes += Buffer.byteLength(value, "utf8");
@@ -913,10 +927,18 @@ async function dispatchAdmitted(
   if (!classified.ok) return denied(classified.code);
   const op = classified.op;
   if (op.class === "probe") return denied("PROBE_NOT_ADMITTED");
+  const counters = countersOf(op.name);
   if (typeof state.services[serviceFor(op.name)] !== "function") return denied("SERVICE_MISSING");
   let usage = state.usage.get(token);
   if (usage === undefined) {
-    usage = { pages: 0, items: 0, requests: 0, decodedBytes: 0 };
+    usage = {
+      pages: 0,
+      items: 0,
+      calendarPages: 0,
+      calendarItems: 0,
+      requests: 0,
+      decodedBytes: 0,
+    };
     state.usage.set(token, usage);
   }
   // A cursor continues ONE earlier list: same operation and parameters, account,
@@ -977,7 +999,7 @@ async function dispatchAdmitted(
       (cursor.calendarId !== resolution.calendarId || cursor.labelKey !== resolution.labelKey)
     )
       return { ok: false, code: "HOSTILE_CURSOR" };
-    if (attempt === 1 && usage.pages + resolution.pages > nowLimits.pages)
+    if (attempt === 1 && usage[counters.pages] + resolution.pages > nowLimits[counters.pages])
       return { ok: false, code: "BUDGET_EXHAUSTED" };
     if (usage.requests + 1 > nowLimits.requests) return { ok: false, code: "BUDGET_EXHAUSTED" };
     const today = state.journal.daily(utcDay(state.now()));
@@ -1005,7 +1027,7 @@ async function dispatchAdmitted(
     if (!state.journal.reserveRequest(utcDay(state.now()), policy.limits.daily))
       return denied("DAILY_LIMIT");
     usage.requests += 1;
-    if (attempt === 1) usage.pages += resolved.pages;
+    if (attempt === 1) usage[counters.pages] += resolved.pages;
     outcome = await authorizeAndDispatch(state.services, resolved.request);
     // Recheck after the await: a revision or epoch bump while the call was
     // pending discards its result.
@@ -1057,7 +1079,8 @@ async function dispatchAdmitted(
     for (const [held, ids] of state.heldIds)
       if (ids.includes(id)) dropHeldBefore(state, held, observation);
   }
-  if (usage.items + processed.items > limits.items) return denied("BUDGET_EXHAUSTED");
+  if (usage[counters.items] + processed.items > limits[counters.items])
+    return denied("BUDGET_EXHAUSTED");
   if (usage.decodedBytes + processed.decodedBytes > limits.decodedBytes)
     return denied("BUDGET_EXHAUSTED");
   if (
@@ -1070,7 +1093,7 @@ async function dispatchAdmitted(
   ) {
     return denied("DAILY_LIMIT");
   }
-  usage.items += processed.items;
+  usage[counters.items] += processed.items;
   usage.decodedBytes += processed.decodedBytes;
   let nextCursor: string | undefined;
   if (
@@ -1084,7 +1107,7 @@ async function dispatchAdmitted(
     items: processed.items,
     filtered: processed.filtered,
     requests: usage.requests,
-    pages: usage.pages,
+    pages: usage[counters.pages],
   };
   const result: BrokerReceipt = {
     kind: "result",
@@ -1129,10 +1152,10 @@ async function dispatchAdmitted(
   // item size, query length or event window publishes nothing.
   const finalLimits = effectiveTaskLimits(final.policy);
   if (
-    usage.items > finalLimits.items ||
+    usage[counters.items] > finalLimits[counters.items] ||
     usage.decodedBytes > finalLimits.decodedBytes ||
     usage.requests > finalLimits.requests ||
-    usage.pages > finalLimits.pages
+    usage[counters.pages] > finalLimits[counters.pages]
   )
     return denied("BUDGET_EXHAUSTED");
   if ((processed.largestItem ?? 0) > finalLimits.itemBytes) return denied("DECODE_REFUSED");
