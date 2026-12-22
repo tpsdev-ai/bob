@@ -388,15 +388,15 @@ export function readGooglePolicy(hostRoot: string, agent: string): GooglePolicy 
   return deepFreeze(policy);
 }
 
-/** The DM a grant pins. `isCurrent` re-reads the policy: unchanged, active and unexpired. */
+/** The DM a grant pins. `isCurrent` re-reads the file, then asks: unchanged, active, unexpired? */
 export function pinnedDm(hostRoot: string, granted: GooglePolicy) {
   return {
     channelId: granted.dmChannelId,
     principalId: granted.principalId,
     isCurrent: () =>
+      isDeepStrictEqual(readGooglePolicy(hostRoot, granted.agent), granted) &&
       granted.status === "active" &&
-      Date.parse(granted.expiresAt) > Date.now() &&
-      isDeepStrictEqual(readGooglePolicy(hostRoot, granted.agent), granted),
+      Date.parse(granted.expiresAt) > Date.now(),
   };
 }
 

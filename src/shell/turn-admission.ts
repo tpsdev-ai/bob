@@ -417,7 +417,8 @@ export function createTurnAdmission(
     async admitPrivateDm(dm: PinnedDm, text: string): Promise<void> {
       const serve = opts.privateDm;
       if (serve === undefined) throw new Error(PRIVATE_DM_UNAVAILABLE);
-      const origin = approvedOrigin({ kind: "discord-dm", ...dm });
+      const { channelId, principalId } = dm;
+      const origin = approvedOrigin({ kind: "discord-dm", channelId, principalId });
       const requireCurrent = (): void => {
         if (closed || !dm.isCurrent())
           throw new Error("bob: private DM not admitted: closing, or the policy is not current");

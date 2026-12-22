@@ -153,8 +153,8 @@ export interface DiscordJsClientOptions {
 }
 
 // bob#478: whether `ids` is the human alone, or the human and this bot in either order.
-const isOneToOne = (ids: readonly string[], human: string, bot: string | undefined): boolean =>
-  [human, `${human},${bot}`, `${bot},${human}`].includes(ids.join());
+const isOneToOne = (ids: readonly string[] | undefined, human: string, bot: string): boolean =>
+  ids?.includes(human) === true && (ids.length === 1 || (ids.length === 2 && ids.includes(bot)));
 
 // Whether the gateway listener should process an inbound message. We skip ONLY
 // the agent's OWN messages (self-loop guard), keyed on the resolved bot user id.
@@ -236,8 +236,8 @@ export class DiscordJsClient implements DiscordClient {
   private readonly protectedChannels: ReadonlySet<string>;
   private resolvedBotUserId?: string;
   private messageHandler?: (msg: DiscordMessage) => void;
-  private verifiedDmBot?: string; // bob#478: set while this connection's private DM is verified
-  private dmConnection = 0; // a fetch an older connection started is ignored
+  private verifiedDmBot?: string; // bob#478: this bot's id, once the private DM is verified
+  private dmCheckRunning = false;
   private dmFailureLogged = false;
 
   constructor(opts: DiscordJsClientOptions) {
@@ -256,7 +256,7 @@ export class DiscordJsClient implements DiscordClient {
       // h2-tagged response (see makeDiscordRestRequest). Without this, the
       // capability cannot make ANY REST call under Node.
       rest: { makeRequest: makeDiscordRestRequest as unknown as RESTOptions["makeRequest"] },
-      // bob#478: deliver a DM whose channel is not cached, and cache no DM message.
+      // bob#478: deliver a typed DM whose channel is not cached; cache no one-to-one DM message.
       partials: dm !== undefined ? [Partials.Channel] : [],
       makeCache: Options.cacheWithLimits({
         ...Options.DefaultMakeCacheSettings,
@@ -274,11 +274,9 @@ export class DiscordJsClient implements DiscordClient {
     });
 
     if (dm !== undefined) {
-      // ClientReady fires once per client; ShardReady follows every READY.
+      // bob#478: a check starts here unless one runs or has succeeded.
       this.client.on(Events.ShardReady, () => void this.verifyPrivateDm(dm));
       this.client.on(Events.ShardResume, () => void this.verifyPrivateDm(dm));
-      this.client.on(Events.ShardReconnecting, () => this.clearPrivateDm());
-      this.client.on(Events.ShardDisconnect, () => this.clearPrivateDm());
     }
 
     this.client.on(Events.MessageCreate, (m: Message) => {
@@ -288,8 +286,8 @@ export class DiscordJsClient implements DiscordClient {
           if (this.isPrivateOriginal(m, dm)) dm.admit(m.content).catch(() => {});
           return;
         }
-        // Partials.Channel also delivers another DM and an uncached guild channel,
-        // which the ordinary path never got. A channel built that way has no name.
+        // Partials.Channel also delivers messages of other uncached channels, which
+        // the ordinary path never got. Such a channel has no name; nor has a one-to-one DM.
         if ((m.channel as { name?: unknown }).name === undefined) return;
       }
       if (!this.messageHandler) return;
@@ -312,49 +310,48 @@ export class DiscordJsClient implements DiscordClient {
     });
   }
 
-  private clearPrivateDm(): void {
-    this.dmConnection += 1;
-    this.verifiedDmBot = undefined;
-  }
-
-  // bob#478: one GET of the pinned channel per connection. The raw response is the
-  // evidence: a cached channel can hold a recipient taken from a message's author.
+  // bob#478: verify the pinned channel once per client, through REST. A DM's two users
+  // and this client's bot do not change, so a reconnect needs no new check. The raw
+  // response is the evidence: discord.js adds message authors to a cached DM's recipients.
   private async verifyPrivateDm(dm: PrivateDmIngress): Promise<void> {
-    this.clearPrivateDm();
-    const connection = this.dmConnection;
-    const bot = this.client.user?.id;
+    if (this.verifiedDmBot !== undefined || this.dmCheckRunning) return;
+    this.dmCheckRunning = true;
     try {
-      const raw = (await this.client.rest.get(Routes.channel(dm.channelId))) as APIDMChannel;
-      if (connection !== this.dmConnection) return;
-      const ids = (raw.recipients ?? []).map((r) => r.id);
+      const route = Routes.channel(dm.channelId);
+      const raw = (await this.client.rest.get(route)) as Partial<APIDMChannel>;
+      const ids = raw.recipients?.map((r) => r.id);
+      const bot = this.client.user?.id;
       const pinned = raw.id === dm.channelId && raw.type === ChannelType.DM;
-      if (!pinned || !isOneToOne(ids, dm.principalId, bot)) throw new Error("not the pinned DM");
+      if (!bot || !pinned || !isOneToOne(ids, dm.principalId, bot)) throw new Error("not the DM");
       // A message without a channel type needs a cached channel: hold this one.
-      this.client.channels.cache.delete(raw.id);
+      this.client.channels.cache.delete(dm.channelId);
       (this.client.channels as unknown as { _add(data: unknown): unknown })._add(raw);
       this.verifiedDmBot = bot;
-      this.dmFailureLogged = false;
     } catch {
-      if (connection !== this.dmConnection || this.dmFailureLogged) return;
+      if (!this.dmFailureLogged)
+        console.error("discord: private DM unavailable. Check the configured DM and reconnect.");
       this.dmFailureLogged = true;
-      console.error("discord: private DM unavailable. Check the configured DM and reconnect.");
+    } finally {
+      this.dmCheckRunning = false;
     }
   }
 
-  // bob#478: whether `m` is the human's own text in the verified DM. No evidence is a no.
+  // bob#478: whether `m` is the human's own unedited text in the verified DM. Missing
+  // evidence is a no.
   private isPrivateOriginal(m: Message, dm: PrivateDmIngress): boolean {
     const bot = this.verifiedDmBot;
     return (
       bot !== undefined &&
-      m.channel.type === ChannelType.DM &&
+      m.channel?.type === ChannelType.DM &&
       isOneToOne(m.channel.recipientIds, dm.principalId, bot) &&
       m.guildId === null &&
-      m.author.id === dm.principalId &&
+      m.author?.id === dm.principalId &&
       m.author.bot === false &&
       m.webhookId === null &&
       m.type === MessageType.Default &&
       m.reference === null && // a reply and a forward carry one
-      m.content.trim().length > 0
+      m.editedTimestamp === null &&
+      Boolean(m.content?.trim())
     );
   }
 
@@ -369,7 +366,6 @@ export class DiscordJsClient implements DiscordClient {
   }
 
   async disconnect(): Promise<void> {
-    this.clearPrivateDm();
     await this.client.destroy();
   }
 
