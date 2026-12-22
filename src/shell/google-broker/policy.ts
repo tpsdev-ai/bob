@@ -334,8 +334,13 @@ function deepFreeze<T>(value: T): T {
   return value;
 }
 
+/** Whether a policy can name this agent; bob accepts longer agent names than a policy does. */
+export function canHoldGooglePolicy(agent: string): boolean {
+  return AGENT_NAME.test(agent);
+}
+
 export function googlePolicyDir(hostRoot: string, agent: string): string {
-  if (!AGENT_NAME.test(agent))
+  if (!canHoldGooglePolicy(agent))
     throw new GooglePolicyError("bob: invalid agent name for a Google policy");
   return join(hostRoot, "google", agent);
 }

@@ -475,6 +475,9 @@ const SESSION_ORIGIN_SERVICE = "bob:session-origin";
 // link (the sidecar accepts one connection). The function is a runtime service,
 // not prompt or model text; it decides by the voice turn's bound origin.
 const VOICE_SPEECH_SERVICE = "bob:voice-speech";
+// bob#478: the Discord DMs the agent's Google policy reserves, read by the
+// session factory. The discord capability takes them from here, not from its config.
+const PROTECTED_CHANNELS_SERVICE = "bob:protected-channels";
 
 export type VoiceSpeech = (text: string) => Promise<unknown>;
 
@@ -496,15 +499,16 @@ export function admissionEventBus(admission: TurnAdmission): EventBus {
 }
 
 /** The loader's event bus carrying whichever runtime services this session has:
- *  the turn admission (persistent runtime) and/or the declared session origin
- *  (one-shot run). */
+ *  the turn admission (persistent runtime), the declared session origin
+ *  (one-shot run) and the protected Discord channels (Google-granted agent). */
 export function runtimeEventBus(services: {
   admission?: TurnAdmission;
   sessionOrigin?: TurnOrigin;
   voiceSpeech?: VoiceSpeech;
+  protectedChannels?: readonly string[];
 }): EventBus {
   const bus = createEventBus();
-  const { admission, sessionOrigin, voiceSpeech } = services;
+  const { admission, sessionOrigin, voiceSpeech, protectedChannels } = services;
   if (admission) {
     bus.on(SERVICE, (receive) => {
       (receive as (value: TurnAdmission) => void)(admission);
@@ -519,6 +523,12 @@ export function runtimeEventBus(services: {
   if (voiceSpeech) {
     bus.on(VOICE_SPEECH_SERVICE, (receive) => {
       (receive as (value: VoiceSpeech) => void)(voiceSpeech);
+    });
+  }
+  if (protectedChannels) {
+    const channels = [...protectedChannels];
+    bus.on(PROTECTED_CHANNELS_SERVICE, (receive) => {
+      (receive as (value: ReadonlySet<string>) => void)(new Set(channels));
     });
   }
   return bus;
@@ -542,6 +552,15 @@ export function getVoiceSpeech(pi: { events: Pick<EventBus, "emit"> }): VoiceSpe
     speech = value;
   });
   return speech;
+}
+
+/** The Discord channels the runtime protects in this session; empty when it protects none. */
+export function getProtectedChannels(pi: { events: Pick<EventBus, "emit"> }): ReadonlySet<string> {
+  let channels: ReadonlySet<string> = new Set();
+  pi.events.emit(PROTECTED_CHANNELS_SERVICE, (value: ReadonlySet<string>) => {
+    channels = value;
+  });
+  return channels;
 }
 
 /** The runtime-declared origin of this session, when the runtime declared one. */
