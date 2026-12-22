@@ -385,6 +385,15 @@ describe("round 5 interleavings", () => {
     expect(h.summaries.map((s) => s.origin)).toEqual([{ kind: "cron", job: "started" }]);
   });
 
+  it("private-route (bob#478): the runtime admits a private DM and prompts nothing for it", async () => {
+    const h = await harness();
+    const dm = { channelId: "1", principalId: "2", isCurrent: () => true };
+    await h.admission.admitPrivateDm(dm, "private");
+    expect(h.starts).toEqual([]);
+    await h.handle.shutdown();
+    await expect(h.admission.admitPrivateDm(dm, "late")).rejects.toThrow("not admitted: closing");
+  });
+
   it("a bare prompt outside admission reads run while an admitted preflight is paused", async () => {
     const h = await harness();
     const admitted = h.handle.admitTurn({ kind: "cron", job: "brief" }, "owned");

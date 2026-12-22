@@ -35,8 +35,8 @@ import {
   SETUP_TOOL_POLICY,
 } from "../../src/shell/session.js";
 import { MAIL_TURN_ALLOWED_TOOLS, type ToolPolicy } from "../../src/shell/tool-allowlist.js";
-import { createTurnAdmission } from "../../src/shell/turn-admission.js";
-import { AGENT, basePolicy, DM, HUMAN } from "./google-fake-478.js";
+import { createTurnAdmission, getPrivateDm } from "../../src/shell/turn-admission.js";
+import { AGENT, basePolicy, DM, dmOrigin, HUMAN } from "./google-fake-478.js";
 
 let root: string;
 let agentsRoot: string;
@@ -600,6 +600,47 @@ describe("bob#478 — production sessions of an agent with a Google policy", () 
     } finally {
       globalThis.fetch = realFetch;
       homedir.mockRestore();
+    }
+  });
+
+  it("queued-policy: the session's ingress serves a DM only under the unchanged policy, on entry and off the queue", async () => {
+    const write = (over = {}) => writeGooglePolicy(hostRoot, basePolicy(over));
+    const { config } = jarvis("office");
+    const probe = join(root, "probe.js");
+    writeFileSync(probe, "export default (pi) => { globalThis.bob478(pi); };\n");
+    let dm: ReturnType<typeof getPrivateDm>;
+    Object.assign(globalThis, { bob478: (pi: never) => (dm = getPrivateDm(pi)) });
+    const seen: unknown[] = [];
+    let finish = () => {};
+    const admission = createTurnAdmission({
+      privateDm: async (turn, text) => {
+        seen.push(text, turn.readAdmittedOrigin(), typeof turn.activeAdmission());
+        await new Promise<void>((resolve) => (finish = resolve));
+        setTimeout(() => seen.push(turn.activeAdmission()));
+      },
+    });
+    admission.bind({ subscribe() {} } as never);
+    config.turnAdmission = admission;
+    config.extensionSources.push(probe);
+    config.capabilityBySource = { ...config.capabilityBySource, [probe]: "probe" };
+    const send = async (text: string) => dm?.admit(text).catch((err: Error) => err.message);
+    const refused = "bob: private DM not admitted: closing, or the policy is not current";
+    (await createPiRunSession(config)).dispose();
+    write({ revision: 2 });
+    const early = send("early");
+    write();
+    const first = send("first");
+    const queued = send("queued");
+    await Bun.sleep(5);
+    write({ revision: 2 });
+    finish();
+    expect(await Promise.all([early, first, queued])).toEqual([refused, undefined, refused]);
+    await Bun.sleep(5);
+    expect(seen).toEqual(["first", dmOrigin(), "object", undefined]);
+    for (const over of [{ status: "revoked" }, { expiresAt: "2001-01-01T00:00:00Z" }]) {
+      write(over);
+      (await createPiRunSession(config)).dispose();
+      expect(await send("closed")).toBe(refused);
     }
   });
 });

@@ -1,4 +1,4 @@
-// bob#478 stage 1: the `discord-dm` turn origin, with no producer.
+// bob#478 stage 1: the `discord-dm` turn origin.
 //
 // Five cases carry it: approvedOrigin, originValidationError, originLabel, the
 // discord capability's requireTurnChannel (its own refusing case) and
@@ -115,7 +115,7 @@ describe("bob#478 — the discord-dm origin's five cases", () => {
   });
 });
 
-describe("bob#478 — admitTurn refuses a discord-dm origin (no producer)", () => {
+describe("bob#478 — admitTurn refuses a discord-dm origin", () => {
   it("validates first, then refuses; nothing is prompted", async () => {
     const admission = createTurnAdmission({ log: () => {} });
     let prompts = 0;
@@ -128,7 +128,7 @@ describe("bob#478 — admitTurn refuses a discord-dm origin (no producer)", () =
       waitForIdle: async () => {},
     } as never);
     await expect(admission.admitTurn(dm(), "read my mail")).rejects.toThrow(
-      /a discord-dm turn has no producer in this release/,
+      "bob: private DM admission unavailable. Use the verified Discord connection.",
     );
     await expect(admission.admitTurn(dm({ principalId: "nope" }), "x")).rejects.toThrow(
       /invalid turn origin: discord-dm.principalId contains invalid characters/,

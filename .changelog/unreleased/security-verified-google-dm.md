@@ -1,0 +1,1 @@
+- **The discord capability verifies the configured one-to-one DM before admitting a private turn.** For a Google-granted agent, bob checks the DM its grant names on each connection, admits the granted human's own text there and drops the DM's other messages. No answer is sent yet.

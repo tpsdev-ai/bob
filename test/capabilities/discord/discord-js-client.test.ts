@@ -1,5 +1,5 @@
-import { describe, expect, it } from "bun:test";
-import { ChannelType } from "discord.js";
+import { afterEach, describe, expect, it, mock, spyOn } from "bun:test";
+import { ChannelType, type DMChannel, Events, MessageType } from "discord.js";
 import {
   type PiLike,
   wireDiscordCapability,
@@ -9,6 +9,7 @@ import {
   shouldProcessMessage,
 } from "../../../src/capabilities/discord/discord-js-client.js";
 import type { DiscordMessage } from "../../../src/shell/discord-types.js";
+import { DM, HUMAN } from "../../shell/google-fake-478.js";
 
 // Covers construction/interface, the REST-path mapping (the client's `rest`
 // manager stubbed at the call boundary), and the gateway MessageCreate mapping
@@ -534,4 +535,135 @@ describe("real DiscordJsClient → wireDiscordCapability admission", () => {
     await Promise.resolve();
     expect(admitted).toEqual([]);
   });
+});
+
+describe("the pinned private DM (bob#478)", () => {
+  afterEach(() => mock.restore());
+  const BOT = "999999999999999999";
+  const OTHER = "555555555555555555";
+  const UNAVAILABLE = "discord: private DM unavailable. Check the configured DM and reconnect.";
+  const human = { id: HUMAN, username: "human", bot: false };
+  const typed = { channel_type: ChannelType.DM };
+  const channelOf = (ids: string[], over: object = {}) => {
+    return { id: DM, type: ChannelType.DM, recipients: ids.map((id) => ({ id })), ...over };
+  };
+
+  function open(fetchChannel: () => unknown = () => channelOf([HUMAN])) {
+    const served: string[] = [];
+    const ordinary: string[] = [];
+    const admit = async (text: string) => void served.push(text);
+    const privateDm = { channelId: DM, principalId: HUMAN, admit };
+    const client = new DiscordJsClient({ token: "fake", privateDm });
+    client.on("message", (m) => ordinary.push(m.content));
+    // biome-ignore lint/suspicious/noExplicitAny: the wrapped discord.js client
+    const inner = (client as any).client;
+    inner.user = { id: BOT };
+    inner.rest.get = async () => fetchChannel();
+    const on = async (event: Events, ...args: unknown[]) => {
+      inner.emit(event, ...args);
+      await Bun.sleep(5);
+    };
+    const send = (content: string, over: object = {}) => {
+      const raw = { id: "1", channel_id: DM, type: 0, author: human, content };
+      return inner.actions.MessageCreate.handle({ ...raw, ...over }).message;
+    };
+    return { client, channels: inner.channels, served, ordinary, on, send };
+  }
+
+  it("ready-evidence: refuses until the channel is fetched, then admits without a channel type, or with one after eviction", async () => {
+    const answer = Promise.withResolvers();
+    const t = open(() => answer.promise);
+    await t.on(Events.ShardReady);
+    t.send("early", typed);
+    t.channels.cache.clear();
+    answer.resolve(channelOf([HUMAN]));
+    await t.on(Events.Debug);
+    t.send("typeless");
+    t.send("own reply", { author: { ...human, id: BOT, bot: true } });
+    expect(t.channels.cache.get(DM).messages.cache.size).toBe(0);
+    t.channels.cache.clear();
+    t.send("typed", typed);
+    expect(t.served).toEqual(["typeless", "typed"]);
+  });
+
+  it("fresh-channel: the fetched id, type and recipients decide, whatever recipients were cached", async () => {
+    const log = spyOn(console, "error").mockImplementation(() => {});
+    for (const [raw, cached, admitted] of [
+      [channelOf([HUMAN]), OTHER, true],
+      [channelOf([], { recipients: undefined }), HUMAN, false],
+      [channelOf([OTHER]), HUMAN, false],
+      [channelOf([HUMAN], { id: OTHER }), HUMAN, false],
+      [channelOf([HUMAN], { type: ChannelType.GroupDM }), HUMAN, false],
+    ] as const) {
+      const t = open(() => raw);
+      t.channels._add(channelOf([cached]));
+      for (const _ of ["first READY", "second READY"]) await t.on(Events.ShardReady);
+      t.send("hi");
+      expect(t.served, JSON.stringify(raw)).toEqual(admitted ? ["hi"] : []);
+      expect(log.mock.calls.splice(0)).toEqual(admitted ? [] : [[UNAVAILABLE]]);
+    }
+  });
+
+  it("connection-generation: a late or failed fetch and a shutdown admit nothing; a resume verifies again", async () => {
+    const log = spyOn(console, "error").mockImplementation(() => {});
+    const answers: Array<(raw: unknown) => void> = [];
+    const t = open(() => new Promise((resolve) => answers.push(resolve)));
+    const answer = async (n: number, content: string, raw: unknown = channelOf([HUMAN])) => {
+      answers[n]?.(raw);
+      await t.on(Events.Debug);
+      t.send(content, typed);
+    };
+    await t.on(Events.ShardReady);
+    await t.on(Events.ShardReady);
+    await answer(0, "late");
+    await answer(1, "failed", Promise.reject(new Error("synthetic detail")));
+    await t.on(Events.ShardResume);
+    await answer(2, "resumed");
+    await t.client.disconnect();
+    t.send("shut down", typed);
+    expect(t.served).toEqual(["resumed"]);
+    expect(log.mock.calls).toEqual([[UNAVAILABLE]]);
+  });
+
+  it("private-route: with the DM unverified, a guild message keeps its path; the DM and an uncached guild channel never take it", async () => {
+    spyOn(console, "error").mockImplementation(() => {});
+    const t = open(() => channelOf([OTHER]));
+    seedGuild(t.client);
+    await t.on(Events.ShardReady);
+    t.send("private");
+    t.send("guild", { channel_id: CHANNEL, guild_id: GUILD });
+    t.send("uncached", { channel_id: OTHER, guild_id: GUILD, channel_type: 0 });
+    expect(t.ordinary).toEqual(["guild"]);
+  });
+
+  // One field differs per refused row. An edit follows each message and admits nothing.
+  type Cached = Pick<DMChannel, "type" | "recipientIds" | "client">;
+  const rows: Array<[string, boolean, object, ((cached: Cached) => void)?]> = [
+    ["exact-human: the human and this bot", true, {}, (c) => c.recipientIds.push(BOT)],
+    ["exact-human: another author, the channel's own id", false, { author: { ...human, id: DM } }],
+    ["exact-human: a bot author", false, { author: { ...human, bot: true } }],
+    ["exact-human: a webhook", false, { webhook_id: OTHER }],
+    ["exact-human: a guild", false, { guild_id: GUILD }],
+    ["exact-human: another DM", false, { ...typed, channel_id: OTHER }],
+    ["exact-human: a group", false, {}, (c) => Object.assign(c, { type: 3 })],
+    ["exact-human: a third id", false, {}, (c) => c.recipientIds.push(BOT, OTHER)],
+    ["connection-generation: a close", false, {}, (c) => c.client.emit("shardReconnecting", 0)],
+    ["connection-generation: a drop", false, {}, (c) => c.client.emit("shardDisconnect", {}, 0)],
+    ["original-only: unchanged text", true, { content: `> quoted\n <@${OTHER}> **a**\n` }],
+    ["original-only: a reply", false, { type: MessageType.Reply }],
+    ["original-only: a forward", false, { message_reference: { type: 1, channel_id: OTHER } }],
+    ["original-only: no text", false, { content: " \n", attachments: [{ id: "1" }] }],
+  ];
+  for (const [name, admitted, over, arrange] of rows) {
+    it(`${name} is ${admitted ? "admitted" : "refused"}`, async () => {
+      const t = open();
+      await t.on(Events.ShardReady);
+      arrange?.(t.channels.cache.get(DM));
+      const { content } = { content: "hi", ...over };
+      const message = t.send(content, over);
+      await t.on(Events.MessageUpdate, message, message);
+      expect(t.served).toEqual(admitted ? [content] : []);
+      expect(t.ordinary).toEqual([]);
+    });
+  }
 });
