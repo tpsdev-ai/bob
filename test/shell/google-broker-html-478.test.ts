@@ -78,12 +78,19 @@ describe("bob#478 HTML mail", () => {
     const small = leaf("text/plain", "hi");
     expect(
       refusal(() =>
-        decodeMessagePayload(small, { itemBytes: TASK_MAXIMA.itemBytes, remainingBytes: 4095 }, HEADERS),
+        decodeMessagePayload(
+          small,
+          { itemBytes: TASK_MAXIMA.itemBytes, remainingBytes: 4095 },
+          HEADERS,
+        ),
       ),
     ).toBe("BUDGET_EXHAUSTED");
     expect(
-      decodeMessagePayload(small, { itemBytes: TASK_MAXIMA.itemBytes, remainingBytes: 4096 }, HEADERS)
-        .text,
+      decodeMessagePayload(
+        small,
+        { itemBytes: TASK_MAXIMA.itemBytes, remainingBytes: 4096 },
+        HEADERS,
+      ).text,
     ).toBe("hi");
   });
 

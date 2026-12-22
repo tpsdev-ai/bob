@@ -1,0 +1,1 @@
+- **The Google broker reads HTML mail as text and cuts a long message with a marker.** No agent session reads mail yet.

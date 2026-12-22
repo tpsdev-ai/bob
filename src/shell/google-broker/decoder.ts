@@ -104,7 +104,7 @@ class KeptText {
     }
     this.chunks.push(chunk);
     this.bytes += width;
-    this.last = chunk.endsWith("\n") ? "\n" : (chunk.slice(-1) || this.last);
+    this.last = chunk.endsWith("\n") ? "\n" : chunk.slice(-1) || this.last;
     if (chunk.endsWith("\n")) {
       let run = 0;
       for (let k = chunk.length - 1; k >= 0 && chunk[k] === "\n"; k -= 1) run += 1;
@@ -228,10 +228,43 @@ function decodeEntity(html: string, i: number): { text: string; next: number } |
 }
 
 const BLOCK_ELEMENTS = new Set([
-  "address", "article", "aside", "blockquote", "br", "dd", "div", "dl", "dt",
-  "fieldset", "figcaption", "figure", "footer", "form", "h1", "h2", "h3", "h4",
-  "h5", "h6", "header", "hr", "li", "main", "nav", "ol", "p", "pre", "section",
-  "table", "tbody", "td", "tfoot", "th", "thead", "tr", "ul",
+  "address",
+  "article",
+  "aside",
+  "blockquote",
+  "br",
+  "dd",
+  "div",
+  "dl",
+  "dt",
+  "fieldset",
+  "figcaption",
+  "figure",
+  "footer",
+  "form",
+  "h1",
+  "h2",
+  "h3",
+  "h4",
+  "h5",
+  "h6",
+  "header",
+  "hr",
+  "li",
+  "main",
+  "nav",
+  "ol",
+  "p",
+  "pre",
+  "section",
+  "table",
+  "tbody",
+  "td",
+  "tfoot",
+  "th",
+  "thead",
+  "tr",
+  "ul",
 ]);
 
 const RAW_TEXT_ELEMENTS = new Set(["script", "style", "head", "title", "template"]);
@@ -334,7 +367,11 @@ function addressSuffix(visible: string, href: string | null): string {
   const address = decodeEntities(href).trim();
   if (address === "" || address === visible) return "";
   const lower = address.toLowerCase();
-  if (!lower.startsWith("http://") && !lower.startsWith("https://") && !lower.startsWith("mailto:")) {
+  if (
+    !lower.startsWith("http://") &&
+    !lower.startsWith("https://") &&
+    !lower.startsWith("mailto:")
+  ) {
     return "";
   }
   const kept = Array.from(address).slice(0, MAX_ADDRESS_CHARS).join("");
@@ -542,7 +579,13 @@ export function decodeMessagePayload(
       parts.push({ filename, mimeType, size: declaredSize(body, data) });
       return undefined;
     }
-    return { filename, mimeType, size: declaredSize(body, data), data, html: mimeType === "text/html" };
+    return {
+      filename,
+      mimeType,
+      size: declaredSize(body, data),
+      data,
+      html: mimeType === "text/html",
+    };
   };
 
   const root = walk(payload, 1);

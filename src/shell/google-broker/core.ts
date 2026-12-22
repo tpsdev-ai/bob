@@ -812,7 +812,10 @@ function processResult(
     }
   } catch (err) {
     if (err instanceof DecodeRefusal)
-      return { ok: false, code: err.code === "BUDGET_EXHAUSTED" ? "BUDGET_EXHAUSTED" : "DECODE_REFUSED" };
+      return {
+        ok: false,
+        code: err.code === "BUDGET_EXHAUSTED" ? "BUDGET_EXHAUSTED" : "DECODE_REFUSED",
+      };
     throw err;
   }
 }
