@@ -153,8 +153,11 @@ export interface DiscordJsClientOptions {
 }
 
 // bob#478: whether `ids` is the human alone, or the human and this bot in either order.
+// A grant that names the bot itself as the human matches no DM.
 const isOneToOne = (ids: readonly string[] | undefined, human: string, bot: string): boolean =>
-  ids?.includes(human) === true && (ids.length === 1 || (ids.length === 2 && ids.includes(bot)));
+  human !== bot &&
+  ids?.includes(human) === true &&
+  (ids.length === 1 || (ids.length === 2 && ids.includes(bot)));
 
 // Whether the gateway listener should process an inbound message. We skip ONLY
 // the agent's OWN messages (self-loop guard), keyed on the resolved bot user id.
@@ -237,6 +240,7 @@ export class DiscordJsClient implements DiscordClient {
   private resolvedBotUserId?: string;
   private messageHandler?: (msg: DiscordMessage) => void;
   private verifiedDmBot?: string; // bob#478: this bot's id, once the private DM is verified
+  private verifiedRecipients?: readonly string[];
   private dmCheckRunning = false;
   private dmFailureLogged = false;
 
@@ -256,7 +260,7 @@ export class DiscordJsClient implements DiscordClient {
       // h2-tagged response (see makeDiscordRestRequest). Without this, the
       // capability cannot make ANY REST call under Node.
       rest: { makeRequest: makeDiscordRestRequest as unknown as RESTOptions["makeRequest"] },
-      // bob#478: deliver a typed DM whose channel is not cached; cache no one-to-one DM message.
+      // bob#478: deliver a typed DM whose channel is not cached; set the one-to-one DM message cache's limit to zero.
       partials: dm !== undefined ? [Partials.Channel] : [],
       makeCache: Options.cacheWithLimits({
         ...Options.DefaultMakeCacheSettings,
@@ -284,6 +288,7 @@ export class DiscordJsClient implements DiscordClient {
         // bob#478: the private DM ends here, before anything else reads it.
         if (m.channelId === dm.channelId) {
           if (this.isPrivateOriginal(m, dm)) dm.admit(m.content).catch(() => {});
+          else this.restoreRecipients(m);
           return;
         }
         // Partials.Channel also delivers messages of other uncached channels, which
@@ -327,6 +332,7 @@ export class DiscordJsClient implements DiscordClient {
       this.client.channels.cache.delete(dm.channelId);
       (this.client.channels as unknown as { _add(data: unknown): unknown })._add(raw);
       this.verifiedDmBot = bot;
+      this.verifiedRecipients = ids;
     } catch {
       if (!this.dmFailureLogged)
         console.error("discord: private DM unavailable. Check the configured DM and reconnect.");
@@ -353,6 +359,13 @@ export class DiscordJsClient implements DiscordClient {
       m.editedTimestamp === null &&
       Boolean(m.content?.trim())
     );
+  }
+
+  // bob#478: discord.js adds a message's author to the cached DM's recipients, and the check
+  // above then refuses the human too. After a refused message the verified ones go back.
+  private restoreRecipients(m: Message): void {
+    if (this.verifiedRecipients !== undefined && m.channel?.type === ChannelType.DM)
+      m.channel.recipientIds = [...this.verifiedRecipients] as typeof m.channel.recipientIds;
   }
 
   on(_event: "message", handler: (msg: DiscordMessage) => void): void {

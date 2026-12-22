@@ -643,6 +643,30 @@ describe("the pinned private DM (bob#478)", () => {
     }
   });
 
+  it("own-principal: a grant that names this bot as the human verifies no DM", async () => {
+    const log = spyOn(console, "error").mockImplementation(() => {});
+    const t = open(() => Response.json(channelOf([HUMAN, OTHER])));
+    t.inner.user = { id: HUMAN };
+    await t.on(Events.ShardReady);
+    await t.on(Events.ShardResume);
+    expect(t.requests).toHaveLength(2);
+    expect(log.mock.calls).toEqual([[UNAVAILABLE]]);
+  });
+
+  it("another-author: a refused message does not keep the human's next one out", async () => {
+    const t = open();
+    await t.on(Events.ShardReady);
+    const other = { ...human, id: OTHER };
+    t.send("another author", { ...typed, author: other });
+    expect(t.channels.cache.get(DM).recipientIds).toEqual([HUMAN]);
+    t.send("after it");
+    t.channels.cache.clear();
+    t.send("another author, channel not cached", { ...typed, author: other });
+    t.send("after both");
+    expect(t.served).toEqual(["after it", "after both"]);
+    expect(t.requests).toHaveLength(1);
+  });
+
   it("dm-cache: keeps no message of the one-to-one DM, and a typed message is admitted after eviction", async () => {
     const t = open();
     await t.on(Events.ShardReady);
@@ -702,6 +726,7 @@ describe("the pinned private DM (bob#478)", () => {
     ["exact-human: a bot author", false, { author: { ...human, bot: true } }],
     ["exact-human: a webhook", false, { webhook_id: OTHER }],
     ["exact-human: a guild", false, { guild_id: GUILD }],
+    ["exact-human: another DM", false, { ...typed, channel_id: OTHER }],
     ["original-only: unchanged text", true, { content: `> quoted\n <@${OTHER}> **a**\n` }],
     ["original-only: text with an attachment", true, { attachments }],
     ["original-only: an attachment alone", false, { content: "", attachments }],

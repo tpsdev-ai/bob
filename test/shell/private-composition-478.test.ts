@@ -636,6 +636,7 @@ describe("bob#478 — production sessions of an agent with a Google policy", () 
     const refused = "bob: private DM not admitted: closing, or the policy is not current";
     try {
       (await createPiRunSession(config)).dispose();
+      expect(dm).toMatchObject({ channelId: DM, principalId: HUMAN });
       for (const [name, change] of [
         ["revision", () => write({ revision: 2 })],
         ["channel", () => write({ dmChannelId: GUILD })],
