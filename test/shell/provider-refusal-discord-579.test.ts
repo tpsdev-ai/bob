@@ -13,16 +13,23 @@ import { createTurnAdmission } from "../../src/shell/turn-admission.js";
 
 class FakeClient implements DiscordClient {
   handler?: (m: DiscordMessage) => void;
-  replies: Array<{ channelId: string; text: string }> = [];
+  replies: Array<{ channelId: string; text: string; replyTo?: string }> = [];
+  attempts: Array<{ channelId: string; text: string; replyTo?: string }> = [];
   replyThrows = false;
   on(_e: "message", handler: (m: DiscordMessage) => void): void {
     this.handler = handler;
   }
   async connect(): Promise<void> {}
   async disconnect(): Promise<void> {}
-  async reply(channelId: string, text: string): Promise<{ messageId?: string }> {
+  async reply(
+    channelId: string,
+    text: string,
+    opts?: { replyTo?: string },
+  ): Promise<{ messageId?: string }> {
+    // Count the attempt BEFORE it can fail.
+    this.attempts.push({ channelId, text, ...(opts?.replyTo !== undefined ? { replyTo: opts.replyTo } : {}) });
     if (this.replyThrows) throw new Error("rest failed");
-    this.replies.push({ channelId, text });
+    this.replies.push({ channelId, text, ...(opts?.replyTo !== undefined ? { replyTo: opts.replyTo } : {}) });
     return { messageId: "m9" };
   }
   async react(): Promise<void> {}
@@ -61,7 +68,7 @@ function terminalMessage(cls: ProviderRefusalClass, withReset = false) {
     provider: "provider-a",
     model: "model-a",
     ...(cls === "limit" ? { status: 429 } : {}),
-    ...(withReset ? { resetsAt: Date.UTC(2026, 11, 26, 21, 58) } : {}),
+    ...(withReset ? { resetsAt: Date.now() + 341_361 * 1000 } : {}),
     ...(cls === "other" ? { unlistedCode: true } : {}),
   });
   return message;
@@ -135,6 +142,7 @@ describe("Discord answers a refused turn (#579)", () => {
     await flush();
     expect(h.client.replies).toHaveLength(1);
     const text = h.client.replies[0]?.text ?? "";
+    expect(h.client.replies[0]?.replyTo).toBe("m1");
     expect(text).toContain("I can't answer right now: my model provider's usage limit is reached.");
     expect(text).toContain(" It resets on ");
     expect(text).not.toContain("example-plan");
@@ -175,8 +183,10 @@ describe("Discord answers a refused turn (#579)", () => {
     h.client.replyThrows = true;
     h.client.fire(CHANNEL);
     await flush();
+    expect(h.client.attempts).toHaveLength(1);
     expect(h.client.replies).toHaveLength(0);
-    expect(h.logs.some((m) => m.includes("could not reply to the refused turn"))).toBe(true);
+    const failed = h.logs.filter((m) => m.includes("could not reply to the refused turn"));
+    expect(failed).toHaveLength(1);
     h.admission.close();
   });
 
