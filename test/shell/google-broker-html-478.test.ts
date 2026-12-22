@@ -101,4 +101,74 @@ describe("bob#478 HTML mail", () => {
     expect(decoded.text).not.toContain("ftp://");
     expect(decoded.cut).toBeUndefined();
   });
+  it("cut: text is cut on a code-point boundary and the kept size is charged", () => {
+    const budget = { itemBytes: 4, remainingBytes: 4096 };
+    const multi = decodeMessagePayload(leaf("text/plain", "\u00e9\u00e9\u00e9"), budget, HEADERS);
+    expect(multi.text).toBe("\u00e9\u00e9");
+    expect(multi.decodedBytes).toBe(4);
+    expect(multi.cut).toBe(true);
+
+    const entity = decodeMessagePayload(leaf("text/html", "<p>abc&amp;def</p>"), budget, HEADERS);
+    expect(entity.text).toBe("abc&");
+    expect(entity.cut).toBe(true);
+
+    const link = decodeMessagePayload(
+      leaf("text/html", '<a href="https://example.net/a-long-address">x</a>'),
+      { itemBytes: 6, remainingBytes: 4096 },
+      HEADERS,
+    );
+    expect(link.text).toBe("x");
+    expect(link.cut).toBe(true);
+
+    const turn = decodeMessagePayload(
+      leaf("text/plain", "y".repeat(5000)),
+      { itemBytes: TASK_MAXIMA.itemBytes, remainingBytes: 4096 },
+      HEADERS,
+    );
+    expect(turn.decodedBytes).toBe(4096);
+    expect(turn.cut).toBe(true);
+  });
+
+  it("raw-bound: chosen text past 1 MiB of encoded bytes refuses; attachments do not count", () => {
+    expect(
+      refusal(() =>
+        decodeMessagePayload(leaf("text/plain", "x".repeat(MAX_RAW_BYTES + 1)), BUDGET, HEADERS),
+      ),
+    ).toBe("RAW_TOO_LARGE");
+    const attachment = {
+      mimeType: "application/zip",
+      filename: "bundle.zip",
+      body: { size: 2 * 1024 * 1024, data: b64url("z".repeat(2 * 1024 * 1024)) },
+    };
+    const decoded = decodeMessagePayload(
+      { mimeType: "multipart/mixed", parts: [leaf("text/plain", "hi"), attachment] },
+      BUDGET,
+      HEADERS,
+    );
+    expect(decoded.text).toBe("hi");
+  });
+
+  it("linear: a 1 MiB encoded text part of unclosed constructs finishes within a generous factor of plain text", () => {
+    const chunk = '<div title="a>b"><!-- c --><a href="https://example.net/x">text &amp; more ';
+    const tail = "<script>unclosed";
+    const body = chunk.repeat(Math.floor((768 * 1024 - tail.length) / chunk.length));
+    const html = body + "x".repeat(768 * 1024 - tail.length - body.length) + tail;
+    const plainText = "x".repeat(768 * 1024);
+    expect(b64url(html).length).toBe(MAX_RAW_BYTES);
+    const budget = { itemBytes: 2 * 1024 * 1024, remainingBytes: 2 * 1024 * 1024 };
+
+    decodeMessagePayload(leaf("text/html", html), budget, HEADERS);
+    decodeMessagePayload(leaf("text/plain", plainText), budget, HEADERS);
+    const plainStart = performance.now();
+    decodeMessagePayload(leaf("text/plain", plainText), budget, HEADERS);
+    const plainMs = performance.now() - plainStart;
+    const htmlStart = performance.now();
+    const decoded = decodeMessagePayload(leaf("text/html", html), budget, HEADERS);
+    const htmlMs = performance.now() - htmlStart;
+
+    expect(htmlMs).toBeLessThanOrEqual(plainMs * 20);
+    expect(decoded.text).toContain("text & more");
+    expect(decoded.text).not.toContain("unclosed");
+    expect(decoded.cut).toBeUndefined();
+  });
 });
