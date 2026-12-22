@@ -1,20 +1,17 @@
 // bob#478: HTML mail to text, with htmlparser2's streaming parser (exactly
-// pinned in package.json).
-//
-// Text inside a DROPPED element, or one hidden by `hidden`, `aria-hidden`,
-// `display:none` or `visibility:hidden`, is left out. A link gives its visible
-// text only. This reduces HTML, it does not sanitise it: the text can still hold
-// what a mail client hides, such as text hidden by a stylesheet.
+// pinned in package.json). It makes HTML mail readable; it is not a filter
+// against hostile markup. Text a sender hides can still appear in the result,
+// which is untrusted text like the rest of a mail.
 
 import { Parser } from "htmlparser2";
 
-/** Reading stops past this many open elements. */
+/** Past this many open elements, reading stops at the end of the parser write. */
 export const MAX_OPEN_ELEMENTS = 256;
-/** UTF-16 units per parser write; reading stops at the end of a write. */
+/** UTF-16 code units per parser write; one more when it would split a surrogate pair. */
 const CHUNK = 16 * 1024;
 
 const DROPPED = new Set(
-  "script style noscript template head title iframe svg canvas object embed".split(" "),
+  "script style noscript template head title iframe svg canvas object".split(" "),
 );
 const BLOCK = new Set(
   (
@@ -30,8 +27,8 @@ function isHidden(attribs: Readonly<Record<string, string>>): boolean {
 }
 
 /**
- * The text of `html`, at most `maxBytes` UTF-8 bytes. `cut` says that visible
- * text did not fit, or that reading stopped past MAX_OPEN_ELEMENTS.
+ * The text of `html`, at most `maxBytes` UTF-8 bytes. `cut` says that text did
+ * not fit, or that reading stopped past MAX_OPEN_ELEMENTS.
  */
 export function htmlToText(html: string, maxBytes: number): { text: string; cut: boolean } {
   let open = 0;
@@ -39,7 +36,7 @@ export function htmlToText(html: string, maxBytes: number): { text: string; cut:
   let text = "";
   let bytes = 0;
   let cut = false;
-  // "", " ", "\n" or "\n\n": written only before the next visible character.
+  // "", " ", "\n" or "\n\n": written only before the next non-whitespace character.
   let pending = "";
 
   const add = (data: string): void => {
@@ -83,7 +80,6 @@ export function htmlToText(html: string, maxBytes: number): { text: string; cut:
   });
   for (let at = 0; at < html.length && !cut; ) {
     let end = at + CHUNK;
-    // A chunk never ends between the halves of a surrogate pair.
     if (/[\ud800-\udbff]/.test(html.charAt(end - 1))) end += 1;
     parser.write(html.slice(at, end));
     at = end;

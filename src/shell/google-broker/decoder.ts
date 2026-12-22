@@ -1,24 +1,22 @@
 // bob#478: the broker's MIME decoder, over the Gmail API's message part tree.
-// A test-time scan of src/ (test/shell/google-broker-imports-478.test.ts) flags
-// direct import syntax that reaches this module from outside
-// src/shell/google-broker/; indirect loading is outside the scan.
+// test/shell/google-broker-imports-478.test.ts scans src/ for imports of it.
 //
 // An attachment, a part carrying an `attachmentId` (never fetched) and every
 // non-text leaf yield `{filename, mimeType, size}` only, their bytes never
-// decoded. Of a multipart/alternative one branch's text is kept: the first with
-// plain text beyond whitespace, else the first with HTML, else the first with
-// any text; the other branches' text leaves are listed. All mail text is
-// untrusted input.
+// decoded. When text is read, one branch of a multipart/alternative is kept: the
+// first with plain text beyond whitespace, else the first with HTML, else the
+// first with any text; the other branches' text leaves are listed.
 //
 // A full decode refuses a message whose walked parts pass the depth or count
-// bound, or whose text to decode passes the raw bound. Text past a budget is cut
-// and the message carries `cut: true`; a cut can change what a message means.
+// bound, or whose decoded leaves pass the raw bound. An accepted one cuts its text
+// to the item size and the task's remaining bytes, with `cut: true` when text was
+// left out.
 
 import { htmlToText } from "./html-text.js";
 
 export const MAX_MIME_DEPTH = 8;
 export const MAX_MIME_PARTS = 64;
-/** Most encoded text bytes decoded for one message; past it, RAW_TOO_LARGE (the broker answers DECODE_REFUSED). */
+/** Most base64url characters of text decoded for one message. */
 export const MAX_RAW_BYTES = 1024 * 1024;
 /** A full decode refuses, before walking the parts, with fewer task bytes left. */
 export const MIN_TURN_BYTES = 4 * 1024;
@@ -97,8 +95,7 @@ function cutToBytes(text: string, limit: number): string {
 /**
  * Decode one message payload. `keepHeaders` names the top-level headers kept;
  * nothing else of the header block is retained. A `metadata` payload carries
- * headers only, so only they are read. With `readText` false a full payload
- * gives its headers and `parts`: no text leaf is decoded, kept or listed.
+ * headers only, so only they are read. With `readText` false no body is decoded.
  */
 export function decodeMessagePayload(
   payload: unknown,
