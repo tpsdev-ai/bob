@@ -157,8 +157,9 @@ const DAYS = (year: number): readonly number[] => [
 ];
 
 /**
- * An RFC3339 instant with an explicit offset and at most three fraction
- * digits, as milliseconds, or undefined when its date or time does not exist.
+ * The milliseconds of `YYYY-MM-DDTHH:MM:SS`, with at most three fraction digits
+ * and then `Z` or a numeric offset. Undefined for other text, and for a date,
+ * time or offset out of range.
  */
 export function parseInstant(value: string): number | undefined {
   const m = INSTANT.exec(value);

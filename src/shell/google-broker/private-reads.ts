@@ -1,24 +1,16 @@
 // bob#478 stage 3a: the calendar read tools of one admitted private session.
 //
-// Two tools, each a composition of granted broker operations: `calendar_events`
-// over the grant's calendars and `calendar_event` for one event. A tool is
-// offered only when the grant allows every operation it needs. Every read goes
-// through the broker's admittedDispatch, so the origin, the live token, the
-// grant's rechecks, filtering, receipts and budgets are the broker's; this
-// module maps arguments, keeps the broker's opaque handles and returns what the
-// broker published for this turn.
+// `calendar_events` lists events on the grant's calendars and `calendar_event`
+// reads one. A tool is offered only when the grant allows every operation it
+// needs. Every read goes through the broker's admittedDispatch, on a grant bound
+// to the policy and the token the reader opened with; this module maps
+// arguments, keeps the broker's opaque handles and returns what the broker
+// published. A handle from another reader is refused like an unknown one.
 //
-// A handle is this turn's only, so a handle from an earlier turn is refused
-// like an unknown one. Provider metadata is not part of a result, and text a
-// person wrote into an event is returned as it is; receipts may hold the
-// broker's own handles. Nothing here writes a tool argument or a provider error
-// text into a log, an error or a receipt.
-//
-// Once the turn's authority is lost, no content is returned; a request whose
-// credential was being refreshed at that moment can still go out, and its
-// answer is discarded.
+// A call that finds the turn's authority gone, before or after its reads,
+// returns no content and ends the turn. A request already refreshing its
+// credential can still go out; its answer is discarded.
 
-import { isDeepStrictEqual } from "node:util";
 import { type TSchema, Type } from "typebox";
 import { Value } from "typebox/value";
 import type { AdmissionToken, TurnAdmission } from "../turn-admission.js";
@@ -29,6 +21,7 @@ import {
   type BrokerResult,
   closeGoogleGrant,
   type GoogleGrant,
+  grantHolds,
   type HeldContent,
   heldContent,
   openGoogleGrant,
@@ -94,11 +87,11 @@ export type PrivateReadOutcome =
   | {
       readonly status: "ok";
       readonly items: readonly ReadItem[];
-      /** The list was cut: more matched than were returned. */
+      /** A calendar had a further page. */
       readonly more?: true;
-      /** Calendars that could not be read, by name. */
+      /** Calendars that could not be read, or had an event that could not, by name. */
       readonly missing?: readonly string[];
-      /** Calendars this call left out because the turn's limit was reached, by name. */
+      /** Calendars this call left out because a limit was reached, by name. */
       readonly limited?: readonly string[];
     }
   | {
@@ -114,7 +107,7 @@ export interface PrivateReads {
   readonly tools: readonly PrivateReadTool[];
   execute(name: PrivateReadToolName, input: unknown): Promise<PrivateReadOutcome>;
   close(): void;
-  /** True once the turn's authority is gone; a recoverable refusal leaves it false. */
+  /** True after `close`, or once a call found the turn's authority gone. */
   failed(): boolean;
 }
 
@@ -218,7 +211,7 @@ function refusalCode(code: BrokerDenial | OwnDenial): RefusalCode {
 function descriptionFor(name: PrivateReadToolName, limits: TaskLimits): string {
   switch (name) {
     case "calendar_events":
-      return `List events between two RFC3339 instants, with an explicit offset, on the named calendar or on every calendar when no name is given. The window's maximum is ${limits.windowDays} days. Returns the title, times and place the grant permits, with a handle for each event, and names a calendar that could not be read, and one that this turn's limit left out.`;
+      return `List events between two RFC3339 instants with seconds and an explicit offset, on the named calendar or on every calendar when no name is given. The window's maximum is ${limits.windowDays} days. Returns the title, times and place the grant permits, with a handle for each event, and names a calendar that could not be read, and one that a limit left out.`;
     case "calendar_event":
       return "Read one calendar event with the event fields the grant permits.";
   }
@@ -231,10 +224,11 @@ const get = (path: string, query: Record<string, QueryValue>): BrokerOperation =
 });
 
 /**
- * Open one admitted turn's calendar read tools. The grant is opened here,
- * pending receipts are reconciled before the first read, and `close` ends it.
+ * Open one admitted turn's calendar read tools. Pending result receipts are
+ * written first; the open throws when one cannot be.
  */
 export async function openPrivateReads(options: PrivateReadsOptions): Promise<PrivateReads> {
+  const { admission, token } = options;
   const policy = readGooglePolicy(options.hostRoot, options.agent);
   if (policy === undefined) throw new Error(`bob: agent "${options.agent}" has no Google policy`);
   const calendars = calendarTable(policy, options.calendarNames);
@@ -244,6 +238,7 @@ export async function openPrivateReads(options: PrivateReadsOptions): Promise<Pr
     agent: options.agent,
     services: options.services,
     receipts: options.receipts,
+    turn: { policy, token },
     ...(options.now !== undefined ? { now: options.now } : {}),
     ...(options.held !== undefined ? { held: options.held } : {}),
   });
@@ -268,25 +263,14 @@ export async function openPrivateReads(options: PrivateReadsOptions): Promise<Pr
   let lapsed = false;
 
   const call = (operation: BrokerOperation): Promise<BrokerResult> =>
-    admittedDispatch(options.admission, grant, operation);
+    admittedDispatch(admission, grant, operation);
 
   const lapse = (): PrivateReadOutcome => {
     lapsed = true;
     return { status: "refused", code: "PRIVATE_READ_UNAVAILABLE" };
   };
 
-  // The turn's authority, read now: not ended, the live admission token, and
-  // the policy file exactly as it was when this reader opened.
-  const live = (): boolean => {
-    if (closed || lapsed) return false;
-    try {
-      if (options.admission.activeAdmission() !== options.token) return false;
-      const current = readGooglePolicy(options.hostRoot, options.agent);
-      return current !== undefined && isDeepStrictEqual(current, policy);
-    } catch {
-      return false;
-    }
-  };
+  const live = (): boolean => !closed && !lapsed && grantHolds(admission, grant);
 
   const refuse = (code: BrokerDenial | OwnDenial): PrivateReadOutcome => {
     const refused = refusalCode(code);
@@ -294,7 +278,7 @@ export async function openPrivateReads(options: PrivateReadsOptions): Promise<Pr
     return { status: "refused", code: refused };
   };
 
-  /** The events this turn has read so far, as the broker counts them. */
+  /** The events read so far, as the broker counts them. */
   let eventsRead = 0;
 
   async function calendarEvents(input: {
@@ -317,9 +301,8 @@ export async function openPrivateReads(options: PrivateReadsOptions): Promise<Pr
     const limited: string[] = [];
     let more = false;
     for (const [index, name] of names.entries()) {
-      if (!live()) return lapse();
       const alias = calendars.byName.get(name) as string;
-      // Each calendar gets its share of the events left, so a full one leaves room for the next.
+      // An equal share of the events left for each calendar still to read.
       const share = Math.floor((limits.calendarItems - eventsRead) / (names.length - index));
       const list = await call(
         get(`/calendar/v3/calendars/${alias}/events`, {
@@ -343,7 +326,7 @@ export async function openPrivateReads(options: PrivateReadsOptions): Promise<Pr
       if (list.cursor !== undefined) more = true;
       let unreadable = false;
       for (const handle of list.handles) {
-        const held = heldContent(grant, handle, options.token);
+        const held = heldContent(grant, handle, token);
         if (held === undefined || held.kind !== "event") {
           unreadable = true;
           continue;
@@ -353,7 +336,6 @@ export async function openPrivateReads(options: PrivateReadsOptions): Promise<Pr
       }
       if (unreadable && !missing.includes(name)) missing.push(name);
     }
-    if (!live()) return lapse();
     return {
       status: "ok",
       items,
@@ -366,15 +348,13 @@ export async function openPrivateReads(options: PrivateReadsOptions): Promise<Pr
   async function calendarEvent(input: { handle: string }): Promise<PrivateReadOutcome> {
     const known = events.get(input.handle);
     if (known === undefined) return refuse("UNKNOWN_HANDLE");
-    if (!live()) return lapse();
     const read = await call(
       get(`/calendar/v3/calendars/${known.alias}/events/${input.handle}`, {}),
     );
     if (read.status !== "ok") return refuse(read.code);
     eventsRead += 1;
-    const held = heldContent(grant, input.handle, options.token);
+    const held = heldContent(grant, input.handle, token);
     if (held === undefined || held.kind !== "event") return refuse("UNKNOWN_HANDLE");
-    if (!live()) return lapse();
     return {
       status: "ok",
       items: [{ handle: input.handle, calendar: known.name, fields: held.fields }],
@@ -387,18 +367,30 @@ export async function openPrivateReads(options: PrivateReadsOptions): Promise<Pr
     parameters: PARAMETERS[name],
   }));
 
+  async function run(name: PrivateReadToolName, input: unknown): Promise<PrivateReadOutcome> {
+    if (!offered.includes(name)) return refuse("NO_TOOL");
+    if (!Value.Check(PARAMETERS[name], input)) return refuse("INVALID_PARAMETER");
+    switch (name) {
+      case "calendar_events":
+        return calendarEvents(input as { start: string; end: string; calendar?: string });
+      case "calendar_event":
+        return calendarEvent(input as { handle: string });
+    }
+  }
+
+  // One call at a time: each waits for the one before it, whatever its outcome was.
+  let previous: Promise<unknown> = Promise.resolve();
+
   return {
     tools,
-    async execute(name, input) {
-      if (!live()) return lapse();
-      if (!offered.includes(name)) return refuse("NO_TOOL");
-      if (!Value.Check(PARAMETERS[name], input)) return refuse("INVALID_PARAMETER");
-      switch (name) {
-        case "calendar_events":
-          return calendarEvents(input as { start: string; end: string; calendar?: string });
-        case "calendar_event":
-          return calendarEvent(input as { handle: string });
-      }
+    execute(name, input) {
+      const result = previous.then(async () => {
+        if (!live()) return lapse();
+        const outcome = await run(name, input);
+        return live() ? outcome : lapse();
+      });
+      previous = result.catch(() => undefined);
+      return result;
     },
     close() {
       if (closed) return;

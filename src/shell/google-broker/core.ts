@@ -13,6 +13,7 @@
 
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import type { AdmissionToken, TurnAdmission } from "../turn-admission.js";
 import { clearCachedTokens } from "./credentials.js";
 import { DecodeRefusal, decodeMessagePayload } from "./decoder.js";
@@ -170,6 +171,12 @@ interface CursorRecord {
   consumed: boolean;
 }
 
+/** The policy and admission token one turn opened with. */
+export interface GrantTurn {
+  readonly policy: GooglePolicy;
+  readonly token: AdmissionToken;
+}
+
 interface GrantState {
   readonly hostRoot: string;
   readonly agent: string;
@@ -180,6 +187,7 @@ interface GrantState {
   readonly revision: number;
   readonly account: string;
   readonly epoch: number;
+  readonly turn: GrantTurn | undefined;
   readonly held: Map<string, HeldContent>;
   readonly handles: Map<string, HandleRecord>;
   readonly cursors: Map<string, CursorRecord>;
@@ -227,6 +235,8 @@ export function openGoogleGrant(opts: {
   now?: () => Date;
   /** The broker-held content store (test seam; default a private map). */
   held?: Map<string, HeldContent>;
+  /** Bind the grant to one turn: `recheck` refuses another token and a policy that differs. */
+  turn?: GrantTurn;
 }): GoogleGrant {
   const policy = readGooglePolicy(opts.hostRoot, opts.agent);
   if (policy === undefined) {
@@ -260,6 +270,7 @@ export function openGoogleGrant(opts: {
     revision: policy.revision,
     account: policy.account,
     epoch: journal.epoch,
+    turn: opts.turn === undefined ? undefined : { ...opts.turn },
     held: opts.held ?? new Map(),
     handles: new Map(),
     cursors: new Map(),
@@ -311,10 +322,8 @@ function settle(state: GrantState): void {
 }
 
 /**
- * The content the broker published for a handle: present only for this turn's
- * handle and only while the latest observation of it is the one that published
- * it. Provider metadata is not part of a result; text a person wrote into an
- * event is returned as it is.
+ * The content the broker published for a handle, when the handle was issued
+ * under `token` and its latest observation is the one that published.
  */
 export function heldContent(
   grant: GoogleGrant,
@@ -445,7 +454,23 @@ function recheck(state: GrantState, admission: Admission, token: AdmissionToken)
   }
   if (origin.principalId !== policy.principalId) return { ok: false, code: "WRONG_PRINCIPAL" };
   if (origin.channelId !== policy.dmChannelId) return { ok: false, code: "WRONG_CHANNEL" };
+  if (state.turn !== undefined) {
+    if (token !== state.turn.token) return { ok: false, code: "NO_LIVE_ADMISSION" };
+    if (!isDeepStrictEqual(policy, state.turn.policy)) return { ok: false, code: "GRANT_STALE" };
+  }
   return { ok: true, policy };
+}
+
+/** Whether `recheck` passes now for this grant and the live admission. */
+export function grantHolds(admission: Admission, grant: GoogleGrant): boolean {
+  const state = grants.get(grant);
+  if (state === undefined) return false;
+  try {
+    const token = admission.activeAdmission();
+    return token !== undefined && recheck(state, admission, token).ok;
+  } catch {
+    return false;
+  }
 }
 
 const PROVIDER_ID = /^[A-Za-z0-9_-]{1,256}$/;
@@ -821,17 +846,15 @@ function processResult(
           let itemBytes = 0;
           for (const field of EVENT_FIELDS) {
             if (!policy.fields.includes(field)) continue;
-            // Only the read of one event keeps its description: in a list, one long text
-            // would use up the bytes of every other event.
+            // A list keeps no description; the read of one event does.
             if (field === "description" && op.name === "events.list") continue;
             const value = projectEventField(field, (item as Record<string, unknown>)[field]);
             if (value === undefined) continue;
             itemBytes += Buffer.byteLength(value, "utf8");
             fields[field] = value;
           }
-          if (itemBytes > limits.itemBytes || bytes + itemBytes > remainingBytes) {
-            return { ok: false, code: "DECODE_REFUSED" };
-          }
+          if (itemBytes > limits.itemBytes) return { ok: false, code: "DECODE_REFUSED" };
+          if (bytes + itemBytes > remainingBytes) return { ok: false, code: "BUDGET_EXHAUSTED" };
           bytes += itemBytes;
           largest = Math.max(largest, itemBytes);
           const handle = op.name === "events.get" ? op.handle : newId("h");
@@ -1120,7 +1143,11 @@ async function dispatchAdmitted(
   if (!(await writeReceipt(state, result))) {
     // Nothing from this read is used until its result is reconciled; the read
     // is not repeated.
-    state.journal.addPending(result);
+    try {
+      state.journal.addPending(result);
+    } catch {
+      return denied("RECEIPT_UNAVAILABLE");
+    }
     return denied("RECONCILIATION_PENDING");
   }
   const final = recheck(state, admission, token);

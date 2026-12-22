@@ -29,7 +29,7 @@ export type GooglePolicyStatus = (typeof GOOGLE_POLICY_STATUSES)[number];
 
 /**
  * One turn's maxima. A grant may narrow each; none may be raised. `pages` and `items`
- * are for mail; calendar reads have their own two, and share the other limits with mail.
+ * are for mail; calendar reads have their own two.
  */
 export const TASK_MAXIMA = Object.freeze({
   pages: 3,
