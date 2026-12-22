@@ -3,6 +3,7 @@
 // the reset time; a retried 503 does not; message text never decides.
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -19,8 +20,14 @@ import {
   SessionManager,
 } from "@earendil-works/pi-coding-agent";
 import { startCronScheduler, type TimerHandle } from "../../src/shell/cron.js";
+import { initAgent } from "../../src/shell/init.js";
 import { startPersistent } from "../../src/shell/persistent.js";
-import { ProviderRefusedError } from "../../src/shell/provider-refusal.js";
+import {
+  loadProviderRegistry,
+  PROVIDER_RECORDS,
+  ProviderRegistry,
+} from "../../src/shell/provider-registry.js";
+import { ProviderRefusedError, providerRefusalOf } from "../../src/shell/provider-refusal.js";
 import type { RunSession, RunSessionFactory } from "../../src/shell/run.js";
 import { createBobRuntimeFactory } from "../../src/shell/session.js";
 
@@ -28,7 +35,9 @@ const STUB_PROVIDER = "bob-refusal-stub-579";
 const STUB_API = "bob-refusal-stub-579-api";
 const STUB_MODEL = "model-a";
 const CONTEXT_WINDOW = 100_000;
-const RESET_SECONDS = 1798322300;
+// The clock is measured, not fixed: a fixed date makes these tests fail on a
+// day that is still in the future.
+const RESET_SECONDS = Math.floor(Date.now() / 1000) + 341_361;
 
 // The measured body of a real usage limit (pi 1.7.0).
 const LIMIT_BODY = JSON.stringify({
@@ -41,7 +50,7 @@ const LIMIT_BODY = JSON.stringify({
   },
 });
 
-type Shape = "sseLimit" | "wsLimit" | "retry503" | "textLimit" | "ok";
+type Shape = "sseLimit" | "wsLimit" | "retry503" | "textLimit" | "ok" | "overflow" | "aborted" | "break200";
 
 function errorMessage(model: Model<string>, text: string): AssistantMessage {
   return {
@@ -75,14 +84,30 @@ function provider(shape: Shape) {
     _context: TranscriptContext,
     options?: SimpleStreamOptions,
   ): AssistantMessageEventStream => {
+    if (shape === "break200") {
+      // A 2xx whose stream then breaks: the fetch and onResponse see a 200, and
+      // the source throws outside its own event contract.
+      return {
+        async *[Symbol.asyncIterator]() {
+          const response = await options?.fetch?.("https://provider-a.example/v1/responses", {
+            method: "POST",
+          });
+          await options?.onResponse?.(response, model);
+          throw new Error("socket closed");
+        },
+        result: async () => errorMessage(model, "socket closed"),
+      } as unknown as AssistantMessageEventStream;
+    }
     const stream = createAssistantMessageEventStream();
     void (async () => {
       try {
         if (shape === "sseLimit") {
-          // pi's own HTTP boundary: the status and the body it folds into text.
-          await options?.fetch?.("https://provider-a.example/v1/responses", {
+          // pi's own HTTP boundary: it reads the error body, then reports the
+          // status and folds the body into text.
+          const response = await options?.fetch?.("https://provider-a.example/v1/responses", {
             method: "POST",
           });
+          await response?.text();
           await options?.onResponse?.({ status: 429, headers: {} }, model);
           failure(stream, errorMessage(model, "Codex error: The usage limit has been reached"));
           return;
@@ -115,6 +140,17 @@ function provider(shape: Shape) {
           failure(stream, errorMessage(model, "usage limit reached"));
           return;
         }
+        if (shape === "overflow") {
+          await options?.onResponse?.({ status: 400, headers: {} }, model);
+          failure(stream, errorMessage(model, "prompt is too long: 213462 tokens > 200000 maximum"));
+          return;
+        }
+        if (shape === "aborted") {
+          const aborted = errorMessage(model, "Request was aborted");
+          aborted.stopReason = "aborted";
+          failure(stream, aborted);
+          return;
+        }
         const answer: AssistantMessage = {
           role: "assistant",
           content: [{ type: "text", text: "answer" }],
@@ -143,11 +179,13 @@ function provider(shape: Shape) {
 }
 
 let root: string;
+let keysRoot: string;
 const realFetch = globalThis.fetch;
 const runtimes: Array<{ dispose(): Promise<void> }> = [];
 
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), "bob-refusal-579-"));
+  keysRoot = mkdtempSync(join(tmpdir(), "bob-refusal-579-keys-"));
   const agentDir = join(root, "testbot");
   mkdirSync(join(agentDir, "work"), { recursive: true });
   mkdirSync(join(agentDir, ".pi-agent"));
@@ -168,6 +206,7 @@ afterEach(() => {
   for (const r of runtimes.splice(0)) void r.dispose();
   globalThis.fetch = realFetch;
   rmSync(root, { recursive: true, force: true });
+  rmSync(keysRoot, { recursive: true, force: true });
 });
 
 async function persistent(shape: Shape) {
@@ -236,6 +275,84 @@ async function persistent(shape: Shape) {
   return { handle, logs };
 }
 
+const KEYED_RUNTIME = "keyed-fixture-runtime";
+const KEYED_VARIABLE = "BOB_PROVIDER_KEYED_FIXTURE_KEY";
+const KEYED_ENDPOINT = "https://keyed-fixture.example/v1";
+
+function keyedRegistry(): ProviderRegistry {
+  const path = join(root, "providers.yaml");
+  writeFileSync(
+    path,
+    "version: 1\nproviders:\n  - id: keyed-fixture\n    aliases: [keyed-fixture-alias]\n    runtime: keyed-fixture-runtime\n    auth: bob/env\n    endpoint: https://keyed-fixture.example/v1\n    api: openai-completions\n",
+  );
+  return loadProviderRegistry({ path });
+}
+
+/**
+ * A real persistent agent on a registry-selected row, driven through the real
+ * factory and the real admission.
+ */
+async function startAgent(
+  name: string,
+  registry: ProviderRegistry,
+  provider: string,
+  options: { baseUrl?: string } = {},
+) {
+  const logs: string[] = [];
+  initAgent({
+    name,
+    role: "coder",
+    provider,
+    model: STUB_MODEL,
+    contextWindow: CONTEXT_WINDOW,
+    agentsRoot: root,
+    flairKeysDir: keysRoot,
+    skipFlair: true,
+    registry,
+    ...(options.baseUrl !== undefined ? { baseUrl: options.baseUrl } : {}),
+  });
+  const handle = await startPersistent({
+    name,
+    agentsRoot: root,
+    registry,
+    log: (m) => logs.push(m),
+  });
+  return { handle, logs };
+}
+
+/** A keyless local row, request policy included, for provider.base_url. */
+function localRegistry(endpoint: string): ProviderRegistry {
+  return new ProviderRegistry([
+    ...PROVIDER_RECORDS,
+    {
+      id: "local-fixture",
+      aliases: [],
+      runtime: "local-fixture",
+      auth: { kind: "none" as const },
+      endpoint,
+      api: "openai-completions" as const,
+      override: {},
+      request: { idleTimeoutMs: 1_000, totalTimeoutMs: 0, maxRetries: 0 },
+      budget: { maxOutputTokens: 4_096, reasoning: "off" as const },
+    },
+  ]);
+}
+
+async function withServer(
+  handler: Parameters<typeof createServer>[1],
+  run: (base: string) => Promise<void>,
+): Promise<void> {
+  const server: Server = createServer(handler);
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const port = (server.address() as { port: number }).port;
+  try {
+    await run(`http://127.0.0.1:${port}/v1`);
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+}
+
 describe("a provider refusal fails an admitted turn (#579)", () => {
   it("the SSE shape rejects with class limit and the reset time", async () => {
     const { handle, logs } = await persistent("sseLimit");
@@ -300,15 +417,190 @@ describe("a provider refusal fails an admitted turn (#579)", () => {
       await handle.shutdown();
     }
   }, 20_000);
+
+  it("a recognised context-overflow error keeps today's behaviour", async () => {
+    const { handle, logs } = await persistent("overflow");
+    try {
+      const messages = await handle.admitTurn({ kind: "cron", job: "nightly" }, "go");
+      const last = messages.at(-1) as { stopReason?: string };
+      expect(last.stopReason).toBe("error");
+      expect(logs.some((m) => m.startsWith("[bob] turn failed:"))).toBe(false);
+    } finally {
+      await handle.shutdown();
+    }
+  }, 20_000);
+
+  it("an aborted message keeps today's behaviour", async () => {
+    const { handle, logs } = await persistent("aborted");
+    try {
+      const messages = await handle.admitTurn({ kind: "cron", job: "nightly" }, "go");
+      const last = messages.at(-1) as { stopReason?: string };
+      expect(last.stopReason).toBe("aborted");
+      expect(logs.some((m) => m.startsWith("[bob] turn failed:"))).toBe(false);
+    } finally {
+      await handle.shutdown();
+    }
+  }, 20_000);
+  it("a 200 whose stream then breaks logs no status", async () => {
+    globalThis.fetch = (async () => new Response("{}", { status: 200 })) as typeof globalThis.fetch;
+    const { handle, logs } = await persistent("break200");
+    try {
+      const rejection = await handle
+        .admitTurn({ kind: "cron", job: "nightly" }, "go")
+        .catch((err: unknown) => err);
+      expect(rejection).toBeInstanceOf(ProviderRefusedError);
+      expect((rejection as ProviderRefusedError).class).toBe("other");
+      expect((rejection as ProviderRefusedError).status).toBeUndefined();
+      const failed = logs.filter((m) => m.startsWith("[bob] turn failed:"));
+      expect(failed).toHaveLength(1);
+      expect(failed[0]).not.toMatch(/\(\d+\)/);
+    } finally {
+      await handle.shutdown();
+    }
+  }, 20_000);
+});
+
+describe("a request while no turn is admitted (#579)", () => {
+  it("leaves the message unmarked through the factory's own wiring", async () => {
+    const { handle } = await persistent("sseLimit");
+    try {
+      await handle.session.prompt("idle");
+      const messages = (handle.session as unknown as { messages: Array<Record<string, unknown>> })
+        .messages;
+      const last = messages.at(-1);
+      expect(last?.stopReason).toBe("error");
+      expect(providerRefusalOf(last)).toBeUndefined();
+    } finally {
+      await handle.shutdown();
+    }
+  }, 20_000);
+});
+
+describe("bob's own transports over pi's real adapter (#579)", () => {
+  it("a keyed row's 400 body code rejects the turn as not-included", async () => {
+    const saved = process.env[KEYED_VARIABLE];
+    process.env[KEYED_VARIABLE] = "fixture-sentinel";
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ error: { code: "usage_not_included" } }), {
+        status: 400,
+        headers: { "content-type": "application/json" },
+      })) as typeof globalThis.fetch;
+    let handle: Awaited<ReturnType<typeof startAgent>>["handle"] | undefined;
+    try {
+      ({ handle } = await startAgent("keyedbot", keyedRegistry(), "keyed-fixture"));
+      const rejection = await handle
+        .admitTurn({ kind: "cron", job: "nightly" }, "go")
+        .catch((err: unknown) => err);
+      expect(rejection).toBeInstanceOf(ProviderRefusedError);
+      // Only the body can give this class; the status is a 400.
+      expect((rejection as ProviderRefusedError).class).toBe("not-included");
+    } finally {
+      await handle?.shutdown();
+      if (saved === undefined) delete process.env[KEYED_VARIABLE];
+      else process.env[KEYED_VARIABLE] = saved;
+    }
+  }, 30_000);
+
+  it("provider.base_url: a 400 insufficient_quota gives payment", async () => {
+    await withServer(
+      (_req, res) => {
+        res.writeHead(400, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: { code: "insufficient_quota" } }));
+      },
+      async (endpoint) => {
+        globalThis.fetch = realFetch;
+        const { handle } = await startAgent("localbot", localRegistry(endpoint), "local-fixture", {
+          baseUrl: endpoint,
+        });
+        try {
+          const rejection = await handle
+            .admitTurn({ kind: "cron", job: "nightly" }, "go")
+            .catch((err: unknown) => err);
+          expect(rejection).toBeInstanceOf(ProviderRefusedError);
+          expect((rejection as ProviderRefusedError).class).toBe("payment");
+        } finally {
+          await handle.shutdown();
+        }
+      },
+    );
+  }, 30_000);
+
+  it("provider.base_url: a server that never sends headers gives down", async () => {
+    await withServer(
+      () => {
+        // Accept the request and never answer.
+      },
+      async (endpoint) => {
+        globalThis.fetch = realFetch;
+        const { handle } = await startAgent(
+          "idlebot",
+          localRegistry(endpoint),
+          "local-fixture",
+          { baseUrl: endpoint },
+        );
+        try {
+          const rejection = await handle
+            .admitTurn({ kind: "cron", job: "nightly" }, "go")
+            .catch((err: unknown) => err);
+          expect(rejection).toBeInstanceOf(ProviderRefusedError);
+          expect((rejection as ProviderRefusedError).class).toBe("down");
+          expect((rejection as ProviderRefusedError).status).toBeUndefined();
+        } finally {
+          await handle.shutdown();
+        }
+      },
+    );
+  }, 30_000);
+
+  it("a request the keyed guard refuses before sending gives other", async () => {
+    const saved = process.env[KEYED_VARIABLE];
+    process.env[KEYED_VARIABLE] = "fixture-sentinel";
+    let calls = 0;
+    globalThis.fetch = (async () => {
+      calls += 1;
+      return new Response("{}", { status: 200 });
+    }) as typeof globalThis.fetch;
+    let handle: Awaited<ReturnType<typeof startAgent>>["handle"] | undefined;
+    try {
+      ({ handle } = await startAgent("guardbot", keyedRegistry(), "keyed-fixture"));
+      const agent = handle.session as unknown as {
+        agent: { state: { model: Record<string, unknown> } };
+      };
+      agent.agent.state.model = {
+        ...agent.agent.state.model,
+        baseUrl: "https://other.example/v1",
+      };
+      const rejection = await handle
+        .admitTurn({ kind: "cron", job: "nightly" }, "go")
+        .catch((err: unknown) => err);
+      expect(rejection).toBeInstanceOf(ProviderRefusedError);
+      expect((rejection as ProviderRefusedError).class).toBe("other");
+      expect(calls).toBe(0);
+    } finally {
+      await handle?.shutdown();
+      if (saved === undefined) delete process.env[KEYED_VARIABLE];
+      else process.env[KEYED_VARIABLE] = saved;
+    }
+  }, 30_000);
 });
 
 describe("a refused cron job (#579)", () => {
   it("logs one turn-failed line and does not count the fire as done", async () => {
     const { handle, logs } = await persistent("sseLimit");
     const timers: Array<() => void> = [];
+    let settled: () => void = () => {};
+    const fireSettled = new Promise<void>((resolve) => {
+      settled = resolve;
+    });
     const scheduler = startCronScheduler({
       entries: [{ name: "nightly", schedule: "* * * * *", prompt: "do it" }],
-      fire: (entry) => handle.admitTurn({ kind: "cron", job: entry.name }, entry.prompt ?? ""),
+      fire: async (entry) => {
+        try {
+          return await handle.admitTurn({ kind: "cron", job: entry.name }, entry.prompt ?? "");
+        } finally {
+          settled();
+        }
+      },
       log: (m) => logs.push(m),
       setTimer: (cb: () => void): TimerHandle => {
         timers.push(cb);
@@ -318,7 +610,7 @@ describe("a refused cron job (#579)", () => {
     });
     try {
       for (const cb of timers.splice(0)) cb();
-      await new Promise((resolve) => setTimeout(resolve, 30));
+      await fireSettled;
       expect(logs.filter((m) => m.startsWith("[bob] turn failed:"))).toHaveLength(1);
       expect(logs.some((m) => m.includes("fire error"))).toBe(false);
     } finally {
