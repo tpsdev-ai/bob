@@ -1347,7 +1347,7 @@ describe("private answers check (bob#478)", () => {
     "set up; doctor reads local files only: the running agent checks the DM and the model, and its log names a failure";
   // The messages of the runtime's own start, which doctor repeats.
   const FORM =
-    'bob.yaml "private_answers:" block, line 17: "time_zone" must be an IANA name (for example America/Chicago).';
+    'bob.yaml "private_answers:" block, line 18: "time_zone" must be an IANA name (for example America/Chicago).';
   const FIT =
     'bob.yaml "private_answers:" block: "calendars" must give one name to each calendar the Google grant shares, and to no other.';
   const NOT_JSON =
@@ -1445,7 +1445,9 @@ describe("private answers check (bob#478)", () => {
   /** The report on an agent in this state, and what the runtime's start makes of it. */
   function look({ block = BLOCK, policy, key }: Row) {
     const { agentDir, flairKeysDir } = makeHealthyAgent({ home, name: fake.AGENT });
-    const yaml = `${readFileSync(join(agentDir, "bob.yaml"), "utf8")}${block}`;
+    const healthy = readFileSync(join(agentDir, "bob.yaml"), "utf8");
+    // The tps-mail checks end the report, so the line has to come before them.
+    const yaml = `${healthy}capabilities: [tps-mail]\n${block}`;
     writeFileSync(join(agentDir, "bob.yaml"), yaml);
     if (key !== false) writeFileSync(join(flairKeysDir, "receipts-a.key"), KEY);
     const hostRoot = join(home, ".bob", "host");
@@ -1467,8 +1469,8 @@ describe("private answers check (bob#478)", () => {
     } catch (err) {
       start = (err as Error).message;
     }
-    const agentsRoot = join(home, "agents");
-    const report = runDoctor({ name: fake.AGENT, agentsRoot, flairKeysDir, homeDir: home });
+    const dirs = { agentsRoot: join(home, "agents"), flairKeysDir, homeDir: home, pathEnv: home };
+    const report = runDoctor({ name: fake.AGENT, ...dirs });
     return { report, start: start.replaceAll(home, "~") };
   }
 
