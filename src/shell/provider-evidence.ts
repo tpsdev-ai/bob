@@ -227,14 +227,16 @@ export function withProviderRefusalEvidence(
         for await (const event of source as AsyncIterable<AssistantMessageEvent>) {
           if (event.type === "done") terminal = event.message;
           else if (event.type === "error") terminal = event.error;
+          // Mark BEFORE forwarding the terminal event: the consumer may read the
+          // message as soon as it sees it.
+          if (terminal !== undefined && terminal.stopReason === "error") {
+            const mark = providerRefusalMarkOf(terminal, model, sink, deps.now);
+            if (mark !== undefined) markProviderRefusal(terminal, mark);
+          }
           out.push(event);
         }
         if (terminal === undefined) terminal = await source.result();
       } finally {
-        if (terminal !== undefined && terminal.stopReason === "error") {
-          const mark = providerRefusalMarkOf(terminal, model, sink, deps.now);
-          if (mark !== undefined) markProviderRefusal(terminal, mark);
-        }
         out.end(terminal as AssistantMessage);
       }
     })();
