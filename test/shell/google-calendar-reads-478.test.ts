@@ -8,11 +8,18 @@ import { join } from "node:path";
 import { format } from "node:util";
 import {
   admittedDispatch,
+  type BrokerDenial,
   closeGoogleGrant,
   type HeldContent,
   heldContent,
   openGoogleGrant,
 } from "../../src/shell/google-broker/core.js";
+import {
+  clearCachedTokens,
+  googleBrokerServices,
+} from "../../src/shell/google-broker/credentials.js";
+import type { BrokerServices } from "../../src/shell/google-broker/dispatch.js";
+import { memoryKeychain, Secret } from "../../src/shell/google-broker/keychain.js";
 import { parseInstant } from "../../src/shell/google-broker/operations.js";
 import {
   googlePolicyDir,
@@ -33,6 +40,7 @@ import {
   dmOrigin,
   eventsListOp,
   type FakeReply,
+  fakeEgress,
   fakeGoogle,
   getOp,
   gmailMessage,
@@ -42,6 +50,8 @@ import {
   OWN_CALENDAR,
   type SeenRequest,
   SHARED_CALENDAR,
+  TOKEN_URL,
+  writeOAuthClient,
 } from "./google-fake-478.js";
 
 let hostRoot: string;
@@ -53,6 +63,7 @@ beforeEach(() => {
 
 afterEach(() => {
   for (const reads of sessions.splice(0)) reads.close();
+  clearCachedTokens(AGENT);
   rmSync(hostRoot, { recursive: true, force: true });
 });
 
@@ -113,6 +124,8 @@ interface OpenOptions {
   root?: string;
   write?: boolean;
   held?: Map<string, HeldContent>;
+  /** Services to use instead of the scripted ones. */
+  services?: BrokerServices;
 }
 
 async function open(opts: OpenOptions = {}) {
@@ -127,7 +140,7 @@ async function open(opts: OpenOptions = {}) {
     agent: AGENT,
     admission: double.admission,
     token: double.live.token,
-    services: google.services,
+    services: opts.services ?? google.services,
     receipts: receipts.store,
     calendarNames: opts.names ?? { team: SHARED_CALENDAR },
     now: () => clock.at,
@@ -148,12 +161,18 @@ const UNAVAILABLE = { status: "refused", code: "PRIVATE_READ_UNAVAILABLE" } as c
 const INVALID = { status: "refused", code: "INVALID_ARGUMENT" } as const;
 const LIMIT = { status: "refused", code: "LIMIT_REACHED" } as const;
 
+/** The refusal receipts written, in order, as operation and status. */
+const refusals = (receipts: ReturnType<typeof memoryReceipts>) =>
+  receipts.written
+    .filter((r) => r.kind === "refusal")
+    .map((r) => `${r.operation} ${r.status ?? ""}`);
+
 /** The refusal code of an outcome, or a marker saying it was not one. */
 const codeOf = (outcome: { status: string; code?: string }) =>
   outcome.status === "refused" ? outcome.code : "ok";
 
 describe("bob#478 stage 3a — the calendar read tools", () => {
-  it("calendar-reads: each tool's complete request and complete result", async () => {
+  it("calendar-reads: each tool's method, origin, decoded path, ordered query and redirect, and its complete result", async () => {
     const { reads, google } = await open();
     expect(reads.tools.map((t) => t.name)).toEqual(["calendar_events", "calendar_event"]);
 
@@ -204,8 +223,8 @@ describe("bob#478 stage 3a — the calendar read tools", () => {
       },
     ]);
 
-    // A grant without events.get offers only calendar_events; the other name is
-    // an argument refusal, not a lost turn.
+    // This list-only grant offers `calendar_events`; the other name is an
+    // argument refusal, not a lost turn.
     const narrow = await open({ policy: { operations: ["events.list"] } });
     expect(narrow.reads.tools.map((t) => t.name)).toEqual(["calendar_events"]);
     const before = narrow.google.seen.length;
@@ -315,7 +334,7 @@ describe("bob#478 stage 3a — how much one turn may read", () => {
     expect(reads.failed()).toBe(false);
   });
 
-  it("calendar-narrowed: a narrowed turn limit or a used-up daily limit leaves out the calendar that reaches it", async () => {
+  it("calendar-narrowed: once a narrowed turn limit or the daily request limit is reached, the next calendar is left out", async () => {
     for (const limits of [
       { task: { calendarPages: 3 }, daily },
       { task: { calendarItems: 3 }, daily },
@@ -331,7 +350,7 @@ describe("bob#478 stage 3a — how much one turn may read", () => {
     }
   });
 
-  it("fair-share: each calendar still to read asks for an equal share of the events left", async () => {
+  it("fair-share: each list asks for the events left divided by the calendars still to read, rounded down", async () => {
     const full = Array.from({ length: 300 }, (_, n) => event(`f${n}`, "meeting"));
     const { reads, google } = await open({
       reply: (req) => {
@@ -343,7 +362,7 @@ describe("bob#478 stage 3a — how much one turn may read", () => {
     const max = () => google.seen.map((req) => req.url.searchParams.get("maxResults"));
     expect(await list(reads)).toEqual({ rows: 101 });
     expect(max()).toEqual(["100", "100"]);
-    // 99 events are left: half for the first calendar, the rest for the second.
+    // 99 events are left: the first list asks for 49, and 50 are left for the second.
     expect(await list(reads)).toEqual({ rows: 50 });
     expect(max()).toEqual(["100", "100", "49", "50"]);
   });
@@ -396,6 +415,75 @@ describe("bob#478 stage 3a — how much one turn may read", () => {
       policy: { fields, limits: { task: { itemBytes: 6 }, daily } },
     });
     expect(await list(reads)).toEqual({ rows: 1, missing: ["team"] });
+  });
+
+  it.each([
+    ["item", { items: 1 }],
+    ["byte", { decodedBytes: 7 }],
+  ] as const)(
+    "daily-usage: a daily %s limit the first calendar uses up leaves out the second calendar's event",
+    async (_name, over) => {
+      const held = new Map<string, HeldContent>();
+      const receipts = memoryReceipts();
+      const { reads, google } = await open({
+        held,
+        receipts,
+        // Each summary has seven bytes.
+        policy: { fields: ["summary"], limits: { task: {}, daily: { ...daily, ...over } } },
+        reply: (req) => ({
+          json: {
+            items: [
+              path(req).includes("agent-a") ? event("e1", "dentist") : event("e2", "standup"),
+            ],
+          },
+        }),
+      });
+      const first = await reads.execute("calendar_events", WEEK);
+      if (first.status !== "ok") throw new Error(`calendar_events refused ${first.code}`);
+      const handle = first.items[0]?.handle as string;
+      expect(first).toEqual({
+        status: "ok",
+        items: [{ handle, calendar: "assistant", fields: { summary: "dentist" } }],
+        limited: ["team"],
+      });
+      expect(gets(google)).toEqual([OWN_LIST, SHARED_LIST]);
+      expect(refusals(receipts)).toEqual(["events.list DAILY_LIMIT"]);
+      expect(await list(reads)).toEqual(LIMIT);
+      expect([...held.keys()]).toEqual([handle]);
+      expect(receipts.written.filter((r) => r.kind === "result").map((r) => r.handles)).toEqual([
+        [handle],
+      ]);
+      expect(reads.failed()).toBe(false);
+    },
+  );
+
+  it("field-bytes: the UTF-8 bytes of an event's granted fields add up, and so do those of a list's events", async () => {
+    const own = { ...WEEK, calendar: "assistant" };
+    // Two events of four bytes each: two in the summary and two in the location.
+    const small = (id: string) => ({ ...event(id, "é"), location: "12" });
+    const openWith = async (task: Record<string, number>) => {
+      const { reads } = await open({
+        policy: { fields: ["summary", "location"], limits: { task, daily } },
+        reply: (req) => ({
+          json: path(req).endsWith("/events") ? { items: [small("e1"), small("e2")] } : small("e1"),
+        }),
+      });
+      return { reads, week: await reads.execute("calendar_events", own) };
+    };
+
+    expect((await openWith({ itemBytes: 3 })).week).toEqual({
+      status: "ok",
+      items: [],
+      missing: ["assistant"],
+    });
+
+    const { reads, week } = await openWith({ decodedBytes: 8 });
+    if (week.status !== "ok") throw new Error(`calendar_events refused ${week.code}`);
+    const row = { calendar: "assistant", fields: { summary: "é", location: "12" } };
+    expect(week).toMatchObject({ status: "ok", items: [row, row] });
+    expect(week.items).toHaveLength(2);
+    expect(await reads.execute("calendar_event", { handle: week.items[0]?.handle })).toEqual(LIMIT);
+    expect(reads.failed()).toBe(false);
   });
 
   it("long-description: a list returns the row of an event with a 40 KiB description", async () => {
@@ -681,7 +769,7 @@ describe("bob#478 stage 3a — refusals, recovery and private errors", () => {
     expect(rev.reads.failed()).toBe(true);
   });
 
-  it("private-errors: captured console and stderr lines, refusals and receipts hold no argument, title or provider error", async () => {
+  it("private-errors: captured console and stderr lines, refusals and receipts hold none of the invalid-input, title or provider-error markers", async () => {
     const title = "TITLE-MARKER-7d1";
     const argument = "ARGUMENT-MARKER-2f8";
     const thrown = "PROVIDER-MARKER-9c3";
@@ -925,7 +1013,7 @@ describe("bob#478 stage 3a — the policy the reader opened with", () => {
     }
   });
 
-  it("policy-changed-mid-list: a policy that moves between two calendars returns no row", async () => {
+  it("policy-changed-mid-list: a policy that changes during the first calendar's transport returns no row", async () => {
     for (const change of [reordered, narrowed]) {
       const root = mkdtempSync(join(hostRoot, "p-"));
       writeGooglePolicy(root, basePolicy());
@@ -1022,6 +1110,123 @@ describe("bob#478 stage 3a — authority that goes while a call runs", () => {
       expect(reads.failed()).toBe(true);
     },
   );
+
+  const live = (over: Partial<Context["double"]["live"]>) => (ctx: Context) => {
+    Object.assign(ctx.double.live, over);
+  };
+  /** Each code, and a change the broker refuses with it. */
+  const DENIED: readonly (readonly [BrokerDenial, (ctx: Context) => void])[] = [
+    ["NO_GRANT", ({ root }) => rmSync(googlePolicyPath(root, AGENT))],
+    ["POLICY_INVALID", ({ root }) => writeFileSync(googlePolicyPath(root, AGENT), "{not json")],
+    ["GRANT_REVOKED", ({ root }) => writeGooglePolicy(root, basePolicy({ status: "revoked" }))],
+    ["GRANT_STALE", ({ root }) => writeGooglePolicy(root, reordered())],
+    [
+      "GRANT_EXPIRED",
+      ({ clock }) => {
+        clock.at = new Date(basePolicy().expiresAt);
+      },
+    ],
+    ["NO_LIVE_ADMISSION", live({ token: {} })],
+    ["ORIGIN_NOT_ADMITTED", live({ origin: { kind: "voice" } as never })],
+    ["WRONG_PRINCIPAL", live({ origin: dmOrigin({ principalId: "999" }) })],
+    ["WRONG_CHANNEL", live({ origin: dmOrigin({ channelId: "333333333333333333" }) })],
+  ];
+
+  it.each(DENIED)(
+    "denied-in-call: %s during the second calendar's intent receipt ends the turn, although its cause is undone during the refusal receipt",
+    async (code, change) => {
+      let ctx: Context | undefined;
+      let intents = 0;
+      const double = admissionDouble(dmOrigin());
+      const opened = { ...double.live };
+      const receipts = memoryReceipts(undefined, (r) => {
+        if (ctx === undefined) return;
+        if (r.kind === "intent" && ++intents === 2) change(ctx);
+        if (r.kind !== "refusal") return;
+        Object.assign(double.live, opened);
+        ctx.clock.at = NOON;
+        writeGooglePolicy(ctx.root, basePolicy());
+      });
+      ctx = await open({ receipts, double });
+      const { reads, google } = ctx;
+      expect(await reads.execute("calendar_events", WEEK)).toEqual(UNAVAILABLE);
+      expect(gets(google)).toEqual([OWN_LIST]);
+      expect(refusals(receipts)).toEqual([`events.list ${code}`]);
+      expect(reads.failed()).toBe(true);
+      expect(await reads.execute("calendar_events", WEEK)).toEqual(UNAVAILABLE);
+      expect(gets(google)).toEqual([OWN_LIST]);
+    },
+  );
+
+  it("closed-in-call: a reader closed during its first intent receipt has failed at once and sends nothing", async () => {
+    let reads: PrivateReads | undefined;
+    const failed: (boolean | undefined)[] = [];
+    const receipts = memoryReceipts(undefined, (r) => {
+      if (r.kind !== "intent") return;
+      failed.push(reads?.failed());
+      reads?.close();
+      failed.push(reads?.failed());
+    });
+    const ctx = await open({ receipts });
+    reads = ctx.reads;
+    expect(await reads.execute("calendar_events", WEEK)).toEqual(UNAVAILABLE);
+    expect(failed).toEqual([false, true]);
+    expect(ctx.google.seen).toHaveLength(0);
+    expect(await reads.execute("calendar_events", WEEK)).toEqual(UNAVAILABLE);
+    expect(ctx.google.seen).toHaveLength(0);
+    expect(reads.failed()).toBe(true);
+  });
+
+  it("withdrawn-in-refresh: with the production calendar service, a detail read withdrawn while its credential refreshes returns no content", async () => {
+    const root = mkdtempSync(join(hostRoot, "c-"));
+    writeGooglePolicy(root, basePolicy());
+    writeOAuthClient(root);
+    clearCachedTokens(AGENT);
+    const keychain = memoryKeychain();
+    keychain.entries.set(`bob/${AGENT}/calendar`, new Secret("1//refresh-calendar"));
+    let withdraw = false;
+    const google = fakeEgress((req) => {
+      if (req.url !== TOKEN_URL)
+        return route({ method: req.method, url: new URL(req.url), redirect: req.redirect });
+      if (withdraw) writeGooglePolicy(root, listOnly());
+      return { json: { access_token: "access-calendar", expires_in: 3599, token_type: "Bearer" } };
+    });
+    const receipts = memoryReceipts(undefined, (r) => {
+      if (r.kind === "refusal") writeGooglePolicy(root, basePolicy());
+    });
+    const { reads } = await open({
+      root,
+      write: false,
+      receipts,
+      services: googleBrokerServices({
+        hostRoot: root,
+        agent: AGENT,
+        keychain: keychain.store,
+        egress: google.egress,
+        now,
+      }),
+    });
+    const sent = () =>
+      google.seen.map((r) => `${r.method} ${decodeURIComponent(new URL(r.url).pathname)}`);
+
+    const listed = await reads.execute("calendar_events", own);
+    if (listed.status !== "ok") throw new Error(`calendar_events refused ${listed.code}`);
+    const handle = listed.items[0]?.handle;
+    expect(sent()).toEqual(["POST /token", OWN_LIST]);
+
+    clearCachedTokens(AGENT);
+    withdraw = true;
+    expect(await reads.execute("calendar_event", { handle })).toEqual(UNAVAILABLE);
+    const all = ["POST /token", OWN_LIST, "POST /token", `${OWN_LIST}/e1`];
+    expect(sent()).toEqual(all);
+    expect(refusals(receipts)).toEqual(["events.get GRANT_STALE"]);
+    // The answer is refused before a result receipt is written for it.
+    const detail = receipts.written.filter((r) => r.operation === "events.get");
+    expect(detail.map((r) => r.kind)).toEqual(["intent", "refusal"]);
+    expect(reads.failed()).toBe(true);
+    expect(await reads.execute("calendar_events", own)).toEqual(UNAVAILABLE);
+    expect(sent()).toEqual(all);
+  });
 });
 
 describe("bob#478 stage 3a — calls made at the same time", () => {

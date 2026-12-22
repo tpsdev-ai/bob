@@ -87,7 +87,7 @@ export type PrivateReadOutcome =
   | {
       readonly status: "ok";
       readonly items: readonly ReadItem[];
-      /** A calendar had a further page. */
+      /** At least one list that succeeded had a further page. */
       readonly more?: true;
       /** Calendars that could not be read, or had an event that could not, by name. */
       readonly missing?: readonly string[];
@@ -211,7 +211,7 @@ function refusalCode(code: BrokerDenial | OwnDenial): RefusalCode {
 function descriptionFor(name: PrivateReadToolName, limits: TaskLimits): string {
   switch (name) {
     case "calendar_events":
-      return `List events between two RFC3339 instants with seconds and an explicit offset, on the named calendar or on every calendar when no name is given. The window's maximum is ${limits.windowDays} days. Returns the title, times and place the grant permits, with a handle for each event, and names a calendar that could not be read, and one that a limit left out.`;
+      return `List events between two RFC3339 instants (uppercase T, seconds 00 to 59, at most three fraction digits, then uppercase Z or a numeric offset), on the named calendar or on every calendar when no name is given. The window's maximum is ${limits.windowDays} days. Returns the title, times and place the grant permits, with a handle for each event. A successful answer names a calendar that could not be read, and one that a limit left out.`;
     case "calendar_event":
       return "Read one calendar event with the event fields the grant permits.";
   }
@@ -302,7 +302,7 @@ export async function openPrivateReads(options: PrivateReadsOptions): Promise<Pr
     let more = false;
     for (const [index, name] of names.entries()) {
       const alias = calendars.byName.get(name) as string;
-      // An equal share of the events left for each calendar still to read.
+      // The events left divided by the calendars still to read, rounded down; at least 1 is asked for.
       const share = Math.floor((limits.calendarItems - eventsRead) / (names.length - index));
       const list = await call(
         get(`/calendar/v3/calendars/${alias}/events`, {

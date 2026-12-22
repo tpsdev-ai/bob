@@ -846,7 +846,7 @@ function processResult(
           let itemBytes = 0;
           for (const field of EVENT_FIELDS) {
             if (!policy.fields.includes(field)) continue;
-            // A list keeps no description; the read of one event does.
+            // A list keeps no description; a detail read keeps a permitted one that fits the limits.
             if (field === "description" && op.name === "events.list") continue;
             const value = projectEventField(field, (item as Record<string, unknown>)[field]);
             if (value === undefined) continue;
