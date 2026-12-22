@@ -144,9 +144,16 @@ describe("classifyProviderRefusal (#579)", () => {
     });
     const mark = providerRefusalOf(message);
     expect(mark?.class).toBe("not-included");
-    expect(providerRefusalReply(new ProviderRefusedError(mark ?? (() => { throw new Error("missing mark"); })()))).toBe(
-      "I can't answer right now: my provider's plan does not include my model.",
-    );
+    expect(
+      providerRefusalReply(
+        new ProviderRefusedError(
+          mark ??
+            (() => {
+              throw new Error("missing mark");
+            })(),
+        ),
+      ),
+    ).toBe("I can't answer right now: my provider's plan does not include my model.");
     expect(providerRefusalOf({ role: "assistant" })).toBeUndefined();
   });
 });
