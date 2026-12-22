@@ -66,6 +66,8 @@ keychain or Flair did not answer.
 ## Limits
 
 - One message: 8 model calls, 12 lookups and 90 seconds. A lookup covers at most 31 days.
+- When the model answers without a lookup, bob reads the next 14 days of each granted calendar and
+  asks it again. So a greeting reads the calendars too, and counts towards the grant's daily limits.
 - One UTC day: the `limits.daily` of the grant. Lookups past it are refused until the next day.
 - Each message is answered by itself: the model does not see earlier ones.
 - Text only. A reply, a forward and a message without text get no answer.
