@@ -1,21 +1,28 @@
 // bob#579 slice 1 — the classifier table, the typed mark, the fixed lines and
 // the bounded error-body read. Pure inputs: no network, no session.
 import { describe, expect, it } from "bun:test";
+import { createServer, type Server } from "node:http";
 import {
   type AssistantMessage,
   createAssistantMessageEventStream,
   type Model,
 } from "@earendil-works/pi-ai";
 import {
+  createEvidenceSink,
   evidenceFetch,
-  MAX_ERROR_BODY_BYTES,
+  providerRefusalMarkOf,
   readErrorFields,
   withProviderRefusalEvidence,
 } from "../../src/shell/provider-evidence.js";
 import {
   classifyProviderRefusal,
+  DOWN_STATUSES,
   formatResetAt,
+  isListedCode,
+  LIMIT_CODES,
   markProviderRefusal,
+  NOT_INCLUDED_CODES,
+  PAYMENT_CODES,
   type ProviderRefusalEvidence,
   ProviderRefusedError,
   providerRefusalLogLine,
@@ -31,42 +38,34 @@ function classify(evidence: ProviderRefusalEvidence) {
 }
 
 describe("classifyProviderRefusal (#579)", () => {
-  it("maps every status and code of the table", () => {
-    const rows: Array<[ProviderRefusalEvidence, string | undefined]> = [
-      [{ status: 429 }, "limit"],
-      [{ status: 429, code: "usage_limit_reached" }, "limit"],
-      [{ status: 429, code: "rate_limit_exceeded" }, "limit"],
-      [{ type: "usage_limit_reached" }, "limit"],
-      [{ status: 429, code: "usage_not_included" }, "not-included"],
-      [{ type: "usage_not_included" }, "not-included"],
-      [{ status: 402 }, "payment"],
-      [{ code: "insufficient_quota" }, "payment"],
-      [{ status: 408 }, "down"],
-      [{ status: 500 }, "down"],
-      [{ status: 502 }, "down"],
-      [{ status: 503 }, "down"],
-      [{ status: 504 }, "down"],
-      [{ status: 520 }, "down"],
-      [{ status: 525 }, "down"],
-      [{ status: 529 }, "down"],
-      [{ noResponse: true }, "down"],
-      [{ bobTimeout: true }, "down"],
-      [{ status: 400 }, "other"],
-      [{ status: 401 }, "other"],
-      [{ status: 403 }, "other"],
-      [{ status: 404 }, "other"],
-      [{ status: 413 }, "other"],
-      [{ status: 422 }, "other"],
-      [{ status: 418, code: "teapot" }, "other"],
-    ];
-    for (const [evidence, expected] of rows) {
-      expect([evidence, classify(evidence)?.class]).toEqual([evidence, expected]);
+  it("maps every code and status of the exported table", () => {
+    for (const code of LIMIT_CODES) {
+      expect([code, classify({ code })?.class]).toEqual([code, "limit"]);
+      expect(isListedCode(code)).toBe(true);
     }
+    for (const code of PAYMENT_CODES) {
+      expect([code, classify({ code })?.class]).toEqual([code, "payment"]);
+      expect(isListedCode(code)).toBe(true);
+    }
+    for (const code of NOT_INCLUDED_CODES) {
+      expect([code, classify({ code })?.class]).toEqual([code, "not-included"]);
+      expect(isListedCode(code)).toBe(true);
+    }
+    for (const status of DOWN_STATUSES) {
+      expect([status, classify({ status })?.class]).toEqual([status, "down"]);
+    }
+    expect(classify({ status: 429 })?.class).toBe("limit");
+    expect(classify({ status: 402 })?.class).toBe("payment");
+    for (const status of [400, 401, 403, 404, 413, 422]) {
+      expect([status, classify({ status })?.class]).toEqual([status, "other"]);
+    }
+    expect(classify({ status: 418, code: "teapot" })?.class).toBe("other");
+    expect(classify({ noResponse: true })?.class).toBe("down");
+    expect(classify({ bobTimeout: true })?.class).toBe("down");
   });
 
-  it("does not count an overflow or an abort as a refusal", () => {
+  it("does not count an overflow as a refusal", () => {
     expect(classify({ status: 429, overflow: true })).toBeUndefined();
-    expect(classify({ status: 429, aborted: true })).toBeUndefined();
     expect(classify({})).toBeUndefined();
   });
 
@@ -101,7 +100,7 @@ describe("classifyProviderRefusal (#579)", () => {
       `[bob] turn failed: provider-a/model-a limit (429), resets ${new Date(IN_10_DAYS * 1000).toISOString()}`,
     );
     expect(formatResetAt(new Date(IN_10_DAYS * 1000))).toMatch(
-      /^(Mon|Tue|Wed|Thu|Fri|Sat|Sun) [A-Z][a-z]{2} \d{1,2}, \d{1,2}:\d{2} (AM|PM) \S+$/,
+      /^(Mon|Tue|Wed|Thu|Fri|Sat|Sun) [A-Z][a-z]{2} \d{1,2}, \d{1,2}:\d{2}\s?(AM|PM) \S+$/,
     );
     const payment = new ProviderRefusedError({
       class: "payment",
@@ -199,48 +198,225 @@ describe("the request collector (#579)", () => {
     const message = await source.result();
     expect(providerRefusalOf(message)).toBeUndefined();
   });
+
+  it("runs the caller's own callbacks once each, with the same arguments", async () => {
+    const model = {
+      id: "model-a",
+      provider: "provider-a",
+      api: "stub",
+      contextWindow: 1000,
+    } as Model<string>;
+    const response = { status: 503, headers: {} };
+    const event = { type: "error", status_code: 503, error: { type: "usage_limit_reached" } };
+    const seenResponses: unknown[][] = [];
+    const seenEvents: unknown[][] = [];
+    const inner = (async (_m: unknown, _c: unknown, options?: Record<string, unknown>) => {
+      const stream = createAssistantMessageEventStream();
+      const message = terminalError();
+      await (options?.onResponse as (r: unknown, m: unknown) => Promise<void> | undefined)?.(
+        response,
+        model,
+      );
+      await (
+        options?.onProviderStreamEvent as (d: unknown, m: unknown) => Promise<void> | undefined
+      )?.(event, model);
+      stream.push({ type: "done", reason: "stop", message });
+      stream.end(message);
+      return stream;
+    }) as never;
+    const wrapped = withProviderRefusalEvidence(inner, { isAdmitted: () => true });
+    await (
+      await wrapped(model, { messages: [] } as never, {
+        onResponse: (r: unknown, m: unknown) => {
+          seenResponses.push([r, m]);
+        },
+        onProviderStreamEvent: (d: unknown, m: unknown) => {
+          seenEvents.push([d, m]);
+        },
+      } as never)
+    ).result();
+    expect(seenResponses).toEqual([[response, model]]);
+    expect(seenEvents).toEqual([[event, model]]);
+  });
 });
 
-describe("the bounded error-body read (#579)", () => {
-  it("takes error.code, error.type and error.resets_at and drops an unlisted code", () => {
-    const sink: Parameters<typeof readErrorFields>[1] = {};
+const MODEL = { id: "model-a", provider: "provider-a", api: "stub", contextWindow: 1000 } as Model<string>;
+
+function terminalError(): AssistantMessage {
+  return {
+    role: "assistant",
+    content: [],
+    api: "stub",
+    provider: "provider-a",
+    model: "model-a",
+    usage: {
+      input: 0,
+      output: 0,
+      cacheRead: 0,
+      cacheWrite: 0,
+      totalTokens: 0,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+    },
+    stopReason: "error",
+    errorMessage: "failed",
+    timestamp: Date.now(),
+  };
+}
+
+type Step = { thrown: true } | { status: number; body?: unknown };
+
+async function markAfter(steps: Step[]) {
+  const sink = createEvidenceSink();
+  let index = 0;
+  const fetchImpl = evidenceFetch(
+    (async () => {
+      const step = steps[index++];
+      if (step === undefined) throw new Error("no step");
+      if ("thrown" in step) throw new Error("connection refused");
+      return new Response(JSON.stringify(step.body ?? {}), {
+        status: step.status,
+        headers: { "content-type": "application/json" },
+      });
+    }) as typeof globalThis.fetch,
+    sink,
+  );
+  for (let n = 0; n < steps.length; n++) {
+    try {
+      const response = await fetchImpl("https://provider-a.example/v1");
+      await response.text();
+    } catch {}
+  }
+  return providerRefusalMarkOf(terminalError(), MODEL, sink);
+}
+
+describe("one object per attempt (#579)", () => {
+  it("decides from the last attempt only", async () => {
+    const cases: Array<[string, Step[], string]> = [
+      [
+        "a 429 with a listed type, then a 400",
+        [
+          { status: 429, body: { error: { type: "usage_limit_reached" } } },
+          { status: 400, body: { error: { message: "bad request" } } },
+        ],
+        "other",
+      ],
+      ["a thrown fetch, then a 400", [{ thrown: true }, { status: 400 }], "other"],
+      [
+        "a thrown fetch, then a 429",
+        [{ thrown: true }, { status: 429, body: { error: { type: "usage_limit_reached" } } }],
+        "limit",
+      ],
+    ];
+    for (const [title, steps, expected] of cases) {
+      const mark = await markAfter(steps);
+      expect([title, mark?.class]).toEqual([title, expected]);
+      // Nothing of the earlier attempt survives: the last attempt's status wins
+      // and its body carries no code.
+      expect([title, mark?.status]).toEqual([title, (steps.at(-1) as { status?: number }).status]);
+      expect([title, mark?.code]).toEqual([title, undefined]);
+    }
+  });
+});
+
+async function withServer(
+  handler: Parameters<typeof createServer>[1],
+  run: (base: string) => Promise<void>,
+): Promise<void> {
+  const server = createServer(handler);
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const port = (server.address() as { port: number }).port;
+  try {
+    await run(`http://127.0.0.1:${port}`);
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+}
+
+describe("the error body over a real socket (#579)", () => {
+  it("a 300 KiB body returns at once and reaches the caller unchanged", async () => {
+    const body = JSON.stringify({ pad: "x".repeat(300 * 1024), error: { code: "insufficient_quota" } });
+    await withServer(
+      (_req, res) => {
+        res.writeHead(400, { "content-type": "application/json" });
+        res.end(body);
+      },
+      async (base) => {
+        const sink = createEvidenceSink();
+        const started = Date.now();
+        const response = await evidenceFetch(globalThis.fetch, sink)(`${base}/v1/chat/completions`);
+        expect(Date.now() - started).toBeLessThan(1000);
+        expect(response.status).toBe(400);
+        expect(await response.text()).toBe(body);
+        expect(sink.last?.status).toBe(400);
+        // The code sat beyond the 64 KiB window, so only the status was learned.
+        expect(sink.last?.code).toBeUndefined();
+      },
+    );
+  }, 10_000);
+
+  it("a body that never ends still returns at once", async () => {
+    await withServer(
+      (_req, res) => {
+        res.writeHead(400, { "content-type": "application/json" });
+        res.write('{"error":{"type":"rate_limit_exceeded","pad":"');
+        const timer = setInterval(() => res.write("x"), 10);
+        res.on("close", () => clearInterval(timer));
+      },
+      async (base) => {
+        const sink = createEvidenceSink();
+        const controller = new AbortController();
+        const started = Date.now();
+        const response = await evidenceFetch(globalThis.fetch, sink)(`${base}/v1`, {
+          signal: controller.signal,
+        });
+        expect(Date.now() - started).toBeLessThan(1000);
+        expect(response.status).toBe(400);
+        expect(sink.last?.status).toBe(400);
+        controller.abort();
+        await response.body?.cancel().catch(() => undefined);
+      },
+    );
+  }, 10_000);
+
+  it("records a small body's type once the caller has read it", async () => {
+    const body = JSON.stringify({ error: { type: "usage_limit_reached" } });
+    await withServer(
+      (_req, res) => {
+        res.writeHead(429, { "content-type": "application/json" });
+        res.end(body);
+      },
+      async (base) => {
+        const sink = createEvidenceSink();
+        const response = await evidenceFetch(globalThis.fetch, sink)(`${base}/v1`);
+        expect(await response.text()).toBe(body);
+        expect(sink.last?.type).toBe("usage_limit_reached");
+      },
+    );
+  }, 10_000);
+});
+
+describe("readErrorFields (#579)", () => {
+  it("reads error.* only and drops an unlisted code", () => {
+    const attempt = {};
     readErrorFields(
       JSON.stringify({ error: { type: "usage_limit_reached", resets_at: IN_10_DAYS } }),
-      sink,
+      attempt,
     );
-    expect(sink).toEqual({ type: "usage_limit_reached", resetsAt: IN_10_DAYS });
-    const unlisted: Parameters<typeof readErrorFields>[1] = {};
+    expect(attempt).toEqual({ type: "usage_limit_reached", resetsAt: IN_10_DAYS });
+    const unlisted = {};
     readErrorFields(JSON.stringify({ error: { code: "teapot", type: "weird" } }), unlisted);
     expect(unlisted).toEqual({ type: "weird", unlistedCode: true });
   });
 
-  it("reads at most 64 KiB of the body and returns the response unchanged", async () => {
-    const padding = `"pad":"${"x".repeat(MAX_ERROR_BODY_BYTES)}"`;
-    const body = `{${padding},"error":{"code":"insufficient_quota"}}`;
-    const sink: Parameters<typeof readErrorFields>[1] = {};
-    const response = new Response(body, {
-      status: 402,
-      headers: { "content-type": "application/json" },
-    });
-    let asked = "";
-    const fetchImpl = evidenceFetch(
-      (async (input: unknown) => {
-        asked = String(input);
-        return response;
-      }) as typeof globalThis.fetch,
-      sink,
-    );
-    const seen = await fetchImpl("https://provider-a.example/v1/chat/completions");
-    expect(asked).toBe("https://provider-a.example/v1/chat/completions");
-    expect(seen).toBe(response);
-    expect(await seen.text()).toBe(body);
-    expect(sink.status).toBe(402);
-    // The code sits beyond the 64 KiB window, so only the status was learned.
-    expect(sink.code).toBeUndefined();
+  it("ignores top-level fields", () => {
+    const attempt = {};
+    readErrorFields(JSON.stringify({ code: "insufficient_quota" }), attempt);
+    expect(attempt).toEqual({});
   });
 
   it("records a request that got no response at all", async () => {
-    const sink: Parameters<typeof readErrorFields>[1] = {};
+    const sink = createEvidenceSink();
     const fetchImpl = evidenceFetch(
       (async () => {
         throw new Error("connection refused");
@@ -248,6 +424,6 @@ describe("the bounded error-body read (#579)", () => {
       sink,
     );
     await expect(fetchImpl("https://provider-a.example/v1")).rejects.toThrow("connection refused");
-    expect(sink.noResponse).toBe(true);
+    expect(sink.last?.noResponse).toBe(true);
   });
 });

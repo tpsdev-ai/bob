@@ -57,24 +57,30 @@ export function installBaseUrlTransport(
   runtime.refresh = (options) => originalRefresh({ ...options, allowNetwork: false });
   const baseFetch = globalThis.fetch;
   const endpoint = `${baseUrl.replace(/\/+$/, "")}/chat/completions`;
-  const guardedFetch: typeof globalThis.fetch = async (url, init) => {
-    if ((typeof url !== "string" && !(url instanceof URL)) || String(url) !== endpoint) {
-      throw new Error("bob: refusing a provider.base_url request outside the scaffold endpoint");
-    }
-    const response = await baseFetch(url, {
-      ...init,
-      headers: {
-        "content-type": "application/json",
-        accept: "text/event-stream",
-        authorization: `Bearer ${BASE_URL_PLACEHOLDER}`,
-      },
-      redirect: "error",
-    });
-    if (response.status >= 300 && response.status < 400) {
-      throw new Error("bob: refusing a provider.base_url redirect");
-    }
-    return response;
-  };
+  // The guard wraps whatever fetch it is given; the evidence reader goes
+  // INSIDE it, so a request the guard refuses before sending leaves no
+  // `noResponse` behind.
+  const guardedFetchFor =
+    (fetchImpl: typeof globalThis.fetch): typeof globalThis.fetch =>
+    async (url, init) => {
+      if ((typeof url !== "string" && !(url instanceof URL)) || String(url) !== endpoint) {
+        throw new Error("bob: refusing a provider.base_url request outside the scaffold endpoint");
+      }
+      const response = await fetchImpl(url, {
+        ...init,
+        headers: {
+          "content-type": "application/json",
+          accept: "text/event-stream",
+          authorization: `Bearer ${BASE_URL_PLACEHOLDER}`,
+        },
+        redirect: "error",
+      });
+      if (response.status >= 300 && response.status < 400) {
+        throw new Error("bob: refusing a provider.base_url redirect");
+      }
+      return response;
+    };
+  const guardedFetch = guardedFetchFor(baseFetch);
   const send = (
     delegate: typeof openaiStreamSimple,
     model: Parameters<ModelRuntime["streamSimple"]>[0],
@@ -94,7 +100,8 @@ export function installBaseUrlTransport(
     const sink = (supplied as Record<PropertyKey, unknown>)[PROVIDER_EVIDENCE] as
       | ProviderEvidenceSink
       | undefined;
-    const baseGuardedFetch = sink === undefined ? guardedFetch : evidenceFetch(guardedFetch, sink);
+    const baseGuardedFetch =
+      sink === undefined ? guardedFetch : guardedFetchFor(evidenceFetch(baseFetch, sink));
     const callerSignal = supplied.signal as AbortSignal | undefined;
     const stream = createAssistantMessageEventStream();
     let finished = false;
@@ -125,7 +132,7 @@ export function installBaseUrlTransport(
     };
     const onTimeout = (error: ProviderStreamIdleTimeoutError | ProviderRequestTimeoutError) => {
       if (finished) return;
-      if (sink !== undefined) sink.bobTimeout = true;
+      if (sink !== undefined) (sink.last ?? sink.startAttempt()).bobTimeout = true;
       const message = structuredClone(partial);
       message.stopReason = "error";
       message.errorMessage = `${error.name}: ${error.message}`;

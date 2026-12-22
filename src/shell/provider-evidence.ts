@@ -2,11 +2,12 @@
 //
 // pi hands the status and headers of every attempt to `onResponse`, and each
 // parsed provider stream event to `onProviderStreamEvent`; both are options the
-// caller sets on a request. pi folds a non-2xx body into an error text of its
-// own, so the typed fields are read from a CLONE of that response by a wrapped
-// fetch — the response the SDK consumes is untouched.
+// caller sets on a request. pi reads a non-2xx body itself, so the typed fields
+// are taken by passing the body through unchanged while at most the first
+// 64 KiB is copied.
 //
-// The wrapper installed in installSessionBudget adds these observers to the
+// Each attempt has its own object in the sink; the mark is built from the last
+// one. The wrapper installed in installSessionBudget adds these observers to the
 // options and leaves any callback the caller already set in place. It runs only
 // inside an admitted turn: a request pi sends while idle leaves nothing behind.
 import {
@@ -31,7 +32,8 @@ export const MAX_ERROR_BODY_BYTES = 64 * 1024;
 /** The option key a transport reads to route its own fetch through the reader. */
 export const PROVIDER_EVIDENCE = Symbol.for("bob.providerRefusalEvidence");
 
-export interface ProviderEvidenceSink extends ProviderRefusalEvidence {
+/** The fields one attempt can add. Nothing is shared between attempts. */
+export interface ProviderEvidenceAttempt extends ProviderRefusalEvidence {
   status?: number;
   code?: string;
   type?: string;
@@ -41,8 +43,28 @@ export interface ProviderEvidenceSink extends ProviderRefusalEvidence {
   unlistedCode?: boolean;
 }
 
+/** The per-request holder: `last` is the attempt the mark is built from. */
+export interface ProviderEvidenceSink {
+  last: ProviderEvidenceAttempt | undefined;
+  /** Put a NEW empty object in `last` and return it. */
+  startAttempt(): ProviderEvidenceAttempt;
+}
+
+/** A sink whose attempts are never shared with an earlier one. */
+export function createEvidenceSink(): ProviderEvidenceSink {
+  const sink: ProviderEvidenceSink = {
+    last: undefined,
+    startAttempt() {
+      const attempt: ProviderEvidenceAttempt = {};
+      sink.last = attempt;
+      return attempt;
+    },
+  };
+  return sink;
+}
+
 /** Read `error.code`, `error.type` and `error.resets_at` from an error body. */
-export function readErrorFields(body: string, sink: ProviderEvidenceSink): void {
+export function readErrorFields(body: string, attempt: ProviderEvidenceAttempt): void {
   let parsed: unknown;
   try {
     parsed = JSON.parse(body);
@@ -51,58 +73,58 @@ export function readErrorFields(body: string, sink: ProviderEvidenceSink): void 
   }
   if (typeof parsed !== "object" || parsed === null) return;
   const error = (parsed as Record<string, unknown>).error;
-  const record = (
-    typeof error === "object" && error !== null ? error : (parsed as Record<string, unknown>)
-  ) as Record<string, unknown>;
-  applyFields(record, sink);
+  if (typeof error !== "object" || error === null) return;
+  applyFields(error as Record<string, unknown>, attempt);
 }
 
-function applyFields(record: Record<string, unknown>, sink: ProviderEvidenceSink): void {
+function applyFields(record: Record<string, unknown>, attempt: ProviderEvidenceAttempt): void {
   if (typeof record.code === "string") {
-    if (isListedCode(record.code)) sink.code = record.code;
-    else sink.unlistedCode = true;
+    if (isListedCode(record.code)) attempt.code = record.code;
+    else attempt.unlistedCode = true;
   }
-  if (typeof record.type === "string") sink.type = record.type;
+  if (typeof record.type === "string") attempt.type = record.type;
   if (typeof record.resets_at === "number" || typeof record.resets_at === "string") {
-    sink.resetsAt = record.resets_at;
+    attempt.resetsAt = record.resets_at;
   }
 }
 
-async function readErrorBody(response: Response, sink: ProviderEvidenceSink): Promise<void> {
-  if (response.status >= 200 && response.status < 300) return;
-  const body = response.clone().body;
-  if (body === null) return;
-  // A bounded read: a provider cannot make bob buffer an unbounded body.
-  if (typeof body.getReader !== "function") {
-    const text = await response.clone().text();
-    readErrorFields(text.slice(0, MAX_ERROR_BODY_BYTES), sink);
-    return;
-  }
-  const reader = body.getReader();
+/**
+ * Return a response with the same status, status text and headers whose body
+ * passes every chunk on unchanged while copying at most the first 64 KiB. The
+ * copy is parsed when the body ends, into THIS attempt's object.
+ */
+function withErrorBodyCapture(
+  response: Response,
+  attempt: ProviderEvidenceAttempt,
+): Response {
+  const body = response.body;
+  if (body === null) return response;
   const chunks: Uint8Array[] = [];
   let size = 0;
-  try {
-    while (size < MAX_ERROR_BODY_BYTES) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (value === undefined) continue;
-      chunks.push(value);
-      size += value.byteLength;
-    }
-  } finally {
-    try {
-      await reader.cancel();
-    } catch {}
-  }
-  const joined = new Uint8Array(Math.min(size, MAX_ERROR_BODY_BYTES));
-  let offset = 0;
-  for (const chunk of chunks) {
-    if (offset >= joined.length) break;
-    const take = Math.min(chunk.byteLength, joined.length - offset);
-    joined.set(chunk.subarray(0, take), offset);
-    offset += take;
-  }
-  readErrorFields(new TextDecoder().decode(joined), sink);
+  const capture = new TransformStream<Uint8Array, Uint8Array>({
+    transform(chunk, controller) {
+      if (size < MAX_ERROR_BODY_BYTES) {
+        const take = Math.min(chunk.byteLength, MAX_ERROR_BODY_BYTES - size);
+        chunks.push(chunk.slice(0, take));
+        size += take;
+      }
+      controller.enqueue(chunk);
+    },
+    flush() {
+      const joined = new Uint8Array(size);
+      let offset = 0;
+      for (const chunk of chunks) {
+        joined.set(chunk, offset);
+        offset += chunk.byteLength;
+      }
+      readErrorFields(new TextDecoder().decode(joined), attempt);
+    },
+  });
+  return new Response(body.pipeThrough(capture), {
+    status: response.status,
+    statusText: response.statusText,
+    headers: response.headers,
+  });
 }
 
 /**
@@ -115,17 +137,21 @@ export function evidenceFetch(
   sink: ProviderEvidenceSink,
 ): typeof globalThis.fetch {
   return (async (input: Parameters<typeof globalThis.fetch>[0], init?: RequestInit) => {
+    // A new attempt for every call: an earlier attempt's fields (or its late
+    // body) can never decide this one.
+    const attempt = sink.startAttempt();
     let response: Response;
     try {
       response = await base(input, init);
     } catch (err) {
-      if (!(init?.signal?.aborted === true)) sink.noResponse = true;
+      if (!(init?.signal?.aborted === true)) attempt.noResponse = true;
       throw err;
     }
-    sink.status = response.status;
-    try {
-      await readErrorBody(response, sink);
-    } catch {}
+    // A 2xx is not evidence.
+    if (response.status < 200 || response.status >= 300) {
+      attempt.status = response.status;
+      return withErrorBodyCapture(response, attempt);
+    }
     return response;
   }) as typeof globalThis.fetch;
 }
@@ -135,20 +161,23 @@ export function observeProviderStreamEvent(sink: ProviderEvidenceSink, data: unk
   if (typeof data !== "object" || data === null) return;
   const record = data as Record<string, unknown>;
   if (record.type !== "error") return;
-  if (typeof record.status_code === "number") sink.status = record.status_code;
+  // A new attempt for every raw error event.
+  const attempt = sink.startAttempt();
+  if (typeof record.status_code === "number") attempt.status = record.status_code;
   const error = record.error;
   if (typeof error === "object" && error !== null) {
-    applyFields(error as Record<string, unknown>, sink);
+    applyFields(error as Record<string, unknown>, attempt);
   }
 }
 
-function hasEvidence(sink: ProviderEvidenceSink): boolean {
+function hasEvidence(attempt: ProviderEvidenceAttempt | undefined): boolean {
   return (
-    sink.status !== undefined ||
-    sink.code !== undefined ||
-    sink.type !== undefined ||
-    sink.noResponse === true ||
-    sink.bobTimeout === true
+    attempt !== undefined &&
+    (attempt.status !== undefined ||
+      attempt.code !== undefined ||
+      attempt.type !== undefined ||
+      attempt.noResponse === true ||
+      attempt.bobTimeout === true)
   );
 }
 
@@ -159,8 +188,9 @@ export function providerRefusalMarkOf(
   sink: ProviderEvidenceSink,
   now: () => number = Date.now,
 ): ProviderRefusalMark | undefined {
+  const attempt = sink.last;
   const overflow = isContextOverflow(message, model.contextWindow);
-  const refusal = classifyProviderRefusal({ ...sink, overflow }, now());
+  const refusal = classifyProviderRefusal({ ...attempt, overflow }, now());
   if (overflow) {
     return {
       class: "other",
@@ -169,14 +199,14 @@ export function providerRefusalMarkOf(
       overflow: true,
     };
   }
-  if (refusal === undefined && !hasEvidence(sink)) return undefined;
+  if (refusal === undefined && !hasEvidence(attempt)) return undefined;
   return {
     class: refusal?.class ?? "other",
     provider: model.provider,
     model: model.id,
-    ...(sink.status !== undefined ? { status: sink.status } : {}),
-    ...(sink.code !== undefined ? { code: sink.code } : {}),
-    ...(sink.unlistedCode === true ? { unlistedCode: true } : {}),
+    ...(attempt?.status !== undefined ? { status: attempt.status } : {}),
+    ...(attempt?.code !== undefined ? { code: attempt.code } : {}),
+    ...(attempt?.unlistedCode === true ? { unlistedCode: true } : {}),
     ...(refusal?.resetsAt !== undefined ? { resetsAt: refusal.resetsAt.getTime() } : {}),
   };
 }
@@ -196,7 +226,7 @@ export function withProviderRefusalEvidence(
     options?: Parameters<StreamFunction>[2],
   ): Promise<AssistantMessageEventStream> => {
     if (!deps.isAdmitted()) return inner(model, context, options);
-    const sink: ProviderEvidenceSink = {};
+    const sink = createEvidenceSink();
     const supplied = (options ?? {}) as Record<string, unknown> & {
       onResponse?: (response: unknown, m: unknown) => unknown;
       onProviderStreamEvent?: (data: unknown, m: unknown) => unknown;
@@ -211,7 +241,11 @@ export function withProviderRefusalEvidence(
       fetch: evidenceFetch(callerFetch, sink),
       onResponse: async (response: unknown, m: unknown) => {
         const status = (response as { status?: unknown }).status;
-        if (typeof status === "number") sink.status = status;
+        // A 2xx status is not evidence.
+        if (typeof status === "number" && (status < 200 || status >= 300)) {
+          const attempt = sink.last ?? sink.startAttempt();
+          attempt.status = status;
+        }
         await callerResponse?.(response, m);
       },
       onProviderStreamEvent: async (data: unknown, m: unknown) => {
@@ -236,8 +270,31 @@ export function withProviderRefusalEvidence(
           out.push(event);
         }
         if (terminal === undefined) terminal = await source.result();
-      } finally {
         out.end(terminal as AssistantMessage);
+      } catch (err) {
+        // The source failed outside its own event contract: end with an error
+        // message rather than leaving the caller waiting or an unhandled
+        // rejection behind.
+        const message: AssistantMessage = {
+          role: "assistant",
+          content: [],
+          api: model.api,
+          provider: model.provider,
+          model: model.id,
+          usage: {
+            input: 0,
+            output: 0,
+            cacheRead: 0,
+            cacheWrite: 0,
+            totalTokens: 0,
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+          },
+          stopReason: "error",
+          errorMessage: err instanceof Error ? err.message : String(err),
+          timestamp: Date.now(),
+        };
+        out.push({ type: "error", reason: "error", error: message });
+        out.end(message);
       }
     })();
     return out;

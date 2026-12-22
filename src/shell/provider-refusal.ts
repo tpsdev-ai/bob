@@ -2,12 +2,13 @@
 // evidence only.
 //
 // The evidence is collected at the provider's HTTP boundary (provider-evidence.ts)
-// and lands on the assistant message as a typed mark. Message text never decides:
-// a provider can put any phrase in an error message of its own. The classifier is
-// pure and total; the caller decides what to do with a result.
+// and lands on the assistant message as a typed mark. Message text never decides
+// the class. pi's own context-overflow check reads the text, and an overflow
+// keeps the behaviour it had. The classifier is pure and total; the caller
+// decides what to do with a result.
 //
-// "Overflow" and an abort are not a refusal of the provider: they are checked
-// first and yield no classification, so the turn keeps the behaviour it has today.
+// An overflow is not a refusal of the provider: it is checked first and yields
+// no classification, so the turn keeps the behaviour it has today.
 
 export type ProviderRefusalClass = "limit" | "payment" | "not-included" | "down" | "other";
 
@@ -102,7 +103,7 @@ export function providerRefusalLogLine(refusal: ProviderRefusedError): string {
 
 /** The reset time in the host's time zone with its short zone name. */
 export function formatResetAt(at: Date): string {
-  return new Intl.DateTimeFormat(undefined, {
+  return new Intl.DateTimeFormat("en-US", {
     weekday: "short",
     month: "short",
     day: "numeric",
@@ -148,8 +149,6 @@ export interface ProviderRefusalEvidence {
   readonly bobTimeout?: boolean;
   /** pi classified the terminal message as a context overflow. */
   readonly overflow?: boolean;
-  /** The request was aborted (the caller's signal, or bob's stop). */
-  readonly aborted?: boolean;
 }
 
 export interface ProviderRefusal {
@@ -158,10 +157,10 @@ export interface ProviderRefusal {
   readonly resetsAt?: Date;
 }
 
-const LIMIT_CODES = new Set(["usage_limit_reached", "rate_limit_exceeded"]);
-const PAYMENT_CODES = new Set(["insufficient_quota"]);
-const NOT_INCLUDED_CODES = new Set(["usage_not_included"]);
-const DOWN_STATUSES = new Set([408, 500, 502, 503, 504, 520, 521, 522, 523, 524, 525, 529]);
+export const LIMIT_CODES = new Set(["usage_limit_reached", "rate_limit_exceeded"]);
+export const PAYMENT_CODES = new Set(["insufficient_quota"]);
+export const NOT_INCLUDED_CODES = new Set(["usage_not_included"]);
+export const DOWN_STATUSES = new Set([408, 500, 502, 503, 504, 520, 521, 522, 523, 524, 525, 529]);
 
 /** Anything further ahead than this cannot be a real reset time. */
 export const MAX_RESET_AHEAD_MS = 40 * 24 * 60 * 60 * 1000;
@@ -196,7 +195,7 @@ export function classifyProviderRefusal(
   evidence: ProviderRefusalEvidence,
   nowMs: number = Date.now(),
 ): ProviderRefusal | undefined {
-  if (evidence.overflow === true || evidence.aborted === true) return undefined;
+  if (evidence.overflow === true) return undefined;
   if (
     evidence.status === undefined &&
     evidence.code === undefined &&

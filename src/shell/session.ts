@@ -101,6 +101,7 @@ import { piConfigValueEnvVarNames, piCredentialEnvNames } from "./provider-custo
 import {
   evidenceFetch,
   PROVIDER_EVIDENCE,
+  type ProviderEvidenceSink,
   withProviderRefusalEvidence,
 } from "./provider-evidence.js";
 import {
@@ -325,11 +326,13 @@ export function keyedTransport(input: {
     }
     const opts = (options ?? {}) as { headers?: Record<string, string | null> };
     // bob#579: the admission's evidence sink, when this request belongs to an
-    // admitted turn. The guarded fetch reads a clone of a non-2xx body into it.
+    // admitted turn. The reader sits INSIDE the guard, so a request the guard
+    // refuses before sending leaves no `noResponse` behind.
     const sink = (opts as Record<symbol, unknown>)[PROVIDER_EVIDENCE] as
-      | Parameters<typeof evidenceFetch>[1]
+      | ProviderEvidenceSink
       | undefined;
-    const transportFetch = sink === undefined ? guardedFetch : evidenceFetch(guardedFetch, sink);
+    const transportFetch =
+      sink === undefined ? guardedFetch : guardedKeyedFetch(row, evidenceFetch(baseFetch, sink));
     // The EFFECTIVE headers the delegate will send: the model's own headers AND
     // the caller's options.headers. A credential-bearing name in either refuses.
     const preparedHeaders = prepared.headers ?? {};
