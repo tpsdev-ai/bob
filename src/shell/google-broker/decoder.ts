@@ -1,19 +1,16 @@
 // bob#478: the broker's MIME decoder, over the Gmail API's message part tree.
-// A test-time scan of src/ (test/shell/google-broker-imports-478.test.ts), a
-// review guard and not a runtime boundary, flags direct import syntax that
-// reaches this module from outside src/shell/google-broker/. Indirect loading,
-// such as an aliased `require` or `createRequire`, is outside the scan.
+// A test-time scan of src/ (test/shell/google-broker-imports-478.test.ts) flags
+// direct import syntax that reaches this module from outside
+// src/shell/google-broker/; indirect loading is outside the scan.
 //
-// Text parts are decoded within the per-item and task budgets; an attachment
-// (a filename or `Content-Disposition: attachment`), a part carrying an
-// `attachmentId` (content stored outside the message, never fetched) and every
-// non-text leaf part yield `{filename, mimeType, size}` only, their bytes never
-// decoded. In a multipart/alternative the plain part is kept when it holds more
-// than whitespace; the HTML part is then listed and not decoded. Otherwise the
-// HTML part is reduced to text. HTML is reduced, not sanitised; all mail text is
-// untrusted input. In full-format decoding, a tree past the depth or part-count
-// bound, or a message whose encoded text parts pass the raw bound, refuses the
-// message; text past a budget is cut and the message carries `cut: true`.
+// An attachment, a part carrying an `attachmentId` (never fetched) and every
+// non-text leaf yield `{filename, mimeType, size}` only, their bytes never
+// decoded. In a multipart/alternative the plain part is kept when it holds
+// more than whitespace; the HTML part is then listed, not decoded. Otherwise
+// the HTML part is reduced to text. HTML is reduced, not sanitised; all mail
+// text is untrusted input. A tree past the depth or part-count bound, or
+// chosen text past the raw bound, refuses the message; text past a budget is
+// cut and the message carries `cut: true`.
 
 export const MAX_MIME_DEPTH = 8;
 export const MAX_MIME_PARTS = 64;
@@ -79,16 +76,10 @@ function headerValue(part: Record<string, unknown>, name: string): string | unde
 
 /** UTF-8 length of one code point. */
 function utf8Length(cp: number): number {
-  if (cp < 0x80) return 1;
-  if (cp < 0x800) return 2;
-  if (cp < 0x10000) return 3;
-  return 4;
+  return cp < 0x80 ? 1 : cp < 0x800 ? 2 : cp < 0x10000 ? 3 : 4;
 }
 
-/**
- * A text buffer that stops at a byte limit on a code-point boundary. An
- * atomic push (a whole suffix) is taken in full or not at all.
- */
+/** A text buffer that stops at a byte limit on a code-point boundary; an atomic push is all or nothing. */
 class KeptText {
   private readonly chunks: string[] = [];
   private trailingNewlines = 0;
@@ -140,72 +131,11 @@ class KeptText {
   }
 }
 
-const NAMED_ENTITIES: Readonly<Record<string, string>> = {
-  amp: "&",
-  lt: "<",
-  gt: ">",
-  quot: '"',
-  apos: "'",
-  nbsp: "\u00a0",
-  copy: "\u00a9",
-  reg: "\u00ae",
-  trade: "\u2122",
-  hellip: "\u2026",
-  mdash: "\u2014",
-  ndash: "\u2013",
-  lsquo: "\u2018",
-  rsquo: "\u2019",
-  ldquo: "\u201c",
-  rdquo: "\u201d",
-  laquo: "\u00ab",
-  raquo: "\u00bb",
-  times: "\u00d7",
-  divide: "\u00f7",
-  deg: "\u00b0",
-  middot: "\u00b7",
-  bull: "\u2022",
-  euro: "\u20ac",
-  pound: "\u00a3",
-  yen: "\u00a5",
-  cent: "\u00a2",
-  sect: "\u00a7",
-  para: "\u00b6",
-  plusmn: "\u00b1",
-  frac12: "\u00bd",
-  frac14: "\u00bc",
-  frac34: "\u00be",
-  sup2: "\u00b2",
-  sup3: "\u00b3",
-  micro: "\u00b5",
-  permil: "\u2030",
-  larr: "\u2190",
-  uarr: "\u2191",
-  rarr: "\u2192",
-  darr: "\u2193",
-  harr: "\u2194",
-  spades: "\u2660",
-  clubs: "\u2663",
-  hearts: "\u2665",
-  diams: "\u2666",
-  ensp: "\u2002",
-  emsp: "\u2003",
-  thinsp: "\u2009",
-  zwnj: "\u200c",
-  zwj: "\u200d",
-  shy: "\u00ad",
-  iexcl: "\u00a1",
-  iquest: "\u00bf",
-  szlig: "\u00df",
-  agrave: "\u00e0",
-  aacute: "\u00e1",
-  eacute: "\u00e9",
-  egrave: "\u00e8",
-  uuml: "\u00fc",
-  ouml: "\u00f6",
-  auml: "\u00e4",
-  ccedil: "\u00e7",
-  ntilde: "\u00f1",
-};
+const NAMED_ENTITIES: Readonly<Record<string, string>> = Object.fromEntries(
+  "amp:& lt:< gt:> quot:\u0022 apos:' nbsp:\u00a0 copy:\u00a9 reg:\u00ae trade:\u2122 hellip:\u2026 mdash:\u2014 ndash:\u2013 lsquo:\u2018 rsquo:\u2019 ldquo:\u201c rdquo:\u201d laquo:\u00ab raquo:\u00bb times:\u00d7 divide:\u00f7 deg:\u00b0 middot:\u00b7 bull:\u2022 euro:\u20ac pound:\u00a3 yen:\u00a5 cent:\u00a2 sect:\u00a7 para:\u00b6 plusmn:\u00b1 frac12:\u00bd frac14:\u00bc frac34:\u00be sup2:\u00b2 sup3:\u00b3 micro:\u00b5 larr:\u2190 uarr:\u2191 rarr:\u2192 darr:\u2193 harr:\u2194 spades:\u2660 clubs:\u2663 hearts:\u2665 diams:\u2666 ensp:\u2002 emsp:\u2003 thinsp:\u2009 zwnj:\u200c zwj:\u200d shy:\u00ad iexcl:\u00a1 iquest:\u00bf"
+    .split(" ")
+    .map((entry) => entry.split(":") as [string, string]),
+);
 
 function validCodePoint(cp: number): boolean {
   return cp > 0 && cp <= 0x10ffff && !(cp >= 0xd800 && cp <= 0xdfff);
@@ -227,59 +157,20 @@ function decodeEntity(html: string, i: number): { text: string; next: number } |
   return named === undefined ? null : { text: named, next: semi + 1 };
 }
 
-const BLOCK_ELEMENTS = new Set([
-  "address",
-  "article",
-  "aside",
-  "blockquote",
-  "br",
-  "dd",
-  "div",
-  "dl",
-  "dt",
-  "fieldset",
-  "figcaption",
-  "figure",
-  "footer",
-  "form",
-  "h1",
-  "h2",
-  "h3",
-  "h4",
-  "h5",
-  "h6",
-  "header",
-  "hr",
-  "li",
-  "main",
-  "nav",
-  "ol",
-  "p",
-  "pre",
-  "section",
-  "table",
-  "tbody",
-  "td",
-  "tfoot",
-  "th",
-  "thead",
-  "tr",
-  "ul",
-]);
+const BLOCK_ELEMENTS = new Set(
+  (
+    "address article aside blockquote br dd div dl dt fieldset figcaption figure footer form " +
+    "h1 h2 h3 h4 h5 h6 header hr li main nav ol p pre section table tbody td tfoot th thead tr ul"
+  ).split(" "),
+);
 
 const RAW_TEXT_ELEMENTS = new Set(["script", "style", "head", "title", "template"]);
-
-interface Tag {
-  readonly name: string;
-  readonly href: string | null;
-  readonly end: number;
-}
 
 /**
  * Read a tag at `i` (a `<`). Quoted attribute values may hold `>`; an
  * unterminated tag ends at EOF.
  */
-function readTag(html: string, i: number): Tag {
+function readTag(html: string, i: number): { name: string; href: string | null; end: number } {
   let j = i + 1;
   while (j < html.length && /[A-Za-z0-9]/.test(html[j] as string)) j += 1;
   const name = html.slice(i + 1, j).toLowerCase();
@@ -366,23 +257,12 @@ function addressSuffix(visible: string, href: string | null): string {
   if (href === null) return "";
   const address = decodeEntities(href).trim();
   if (address === "" || address === visible) return "";
-  const lower = address.toLowerCase();
-  if (
-    !lower.startsWith("http://") &&
-    !lower.startsWith("https://") &&
-    !lower.startsWith("mailto:")
-  ) {
-    return "";
-  }
+  if (!/^(https?|mailto):/.test(address.toLowerCase())) return "";
   const kept = Array.from(address).slice(0, MAX_ADDRESS_CHARS).join("");
   return ` (${kept})`;
 }
 
-/**
- * Reduce HTML to text in one pass, with explicit states: text, tag (quoted
- * attributes), comment, and the raw-text elements. Nothing is fetched and
- * hidden text is not detected.
- */
+/** Reduce HTML to text in one pass: text, tag with quoted attributes, comment, raw-text elements. */
 export function htmlToText(html: string, limit: number): { text: string; cut: boolean } {
   const out = new KeptText(limit);
   let i = 0;
