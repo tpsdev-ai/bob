@@ -13,11 +13,7 @@ import {
   ProviderRefusedError,
   providerRefusalReply,
 } from "../../src/shell/provider-refusal.js";
-import {
-  loadProviderRegistry,
-  PROVIDER_RECORDS,
-  type ProviderRegistry,
-} from "../../src/shell/provider-registry.js";
+import { loadProviderRegistry, type ProviderRegistry } from "../../src/shell/provider-registry.js";
 import type { RunSession } from "../../src/shell/run.js";
 import { createTurnAdmission } from "../../src/shell/turn-admission.js";
 
@@ -329,6 +325,25 @@ describe("a refused turn runs on the next listed provider (#579 slice 4)", () =>
     }
   }, 30_000);
 
+  it("a provider whose next try comes during the turn is not asked again in it", async () => {
+    const primary = { current: (): Mode => "down" };
+    const second = {
+      current: (): Mode => {
+        nowMs += 2 * 60_000; // the primary's next try is one minute after its refusal
+        return "down";
+      },
+    };
+    const { handle, primarySeen, secondSeen } = await start(primary, second);
+    try {
+      const turn = handle.admitTurn({ kind: "cron", job: "a" }, "do the thing");
+      await expect(turn).rejects.toBeInstanceOf(ProviderRefusedError);
+      expect(primarySeen).toHaveLength(1);
+      expect(secondSeen).toHaveLength(1);
+    } finally {
+      await handle.shutdown();
+    }
+  }, 30_000);
+
   it("a class other than limit, payment or down does not switch", async () => {
     const primary = { current: (): Mode => "other" };
     const second = { current: (): Mode => "ok" };
@@ -537,7 +552,7 @@ function treeSession(
   };
 }
 
-function fakeProviders(sessions: RunSession[], log: string[]) {
+function fakeProviders(sessions: RunSession[]) {
   let calls = 0;
   return {
     choose: () => {
@@ -567,7 +582,7 @@ describe("the way back's two hard shapes (#579 slice 4)", () => {
     const fallback = treeSession([], false, log);
     const admission = createTurnAdmission({
       log: () => {},
-      providers: fakeProviders([resident, fallback], log),
+      providers: fakeProviders([resident, fallback]),
     });
     admission.bind(resident);
     try {
@@ -600,7 +615,7 @@ describe("the way back's two hard shapes (#579 slice 4)", () => {
     const fallback = treeSession([], false, log);
     const admission = createTurnAdmission({
       log: () => {},
-      providers: fakeProviders([resident, fallback], log),
+      providers: fakeProviders([resident, fallback]),
     });
     admission.bind(resident);
     try {
