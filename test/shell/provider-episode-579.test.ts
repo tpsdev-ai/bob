@@ -370,8 +370,11 @@ describe("createProviderEpisode (#579 slice 4)", () => {
       episode.turnAnswered(1);
       await settle();
       expect(notices).toHaveLength(1);
-      expect(logs.some((m) => m.includes("provider refused: provider-b/model-b"))).toBe(true);
-      expect(logs.some((m) => m.includes("provider answers again: provider-b/model-b"))).toBe(true);
+      // The primary's refusal has the failed turn's own log line.
+      expect(logs).toEqual([
+        `[bob] provider refused: provider-b/model-b, down until ${new Date(NOW.getTime() + MIN).toISOString()}`,
+        `[bob] provider answers again: provider-b/model-b, refused since ${NOW.toISOString()}`,
+      ]);
     });
 
     it("has the file on disk when the sender runs", async () => {
@@ -459,6 +462,22 @@ describe("createProviderEpisode (#579 slice 4)", () => {
       expect(episode.choose()).toEqual({ index: 1, probe: false });
       // The kept record's, not the earlier one of the dropped provider.
       expect(episode.earliestTry()).toEqual(new Date(NOW.getTime() + 24 * 60 * MIN));
+    });
+
+    it("continues the recorded refusals, with their reset times and without a log line", async () => {
+      const rows = PROVIDERS.map(({ provider, model }) =>
+        refusalRow({ provider, model, resetsAt: RESETS.toISOString() }),
+      );
+      writeFileSync(path, JSON.stringify(record(rows)));
+      const episode = make();
+      expect(episode.earliestRefusal()?.resetsAt).toEqual(RESETS);
+      expect(logs).toEqual([]);
+      // The file does not say that the owner knows that none answers.
+      episode.turnRefused(0, refused("down"));
+      await settle();
+      expect(notices).toHaveLength(1);
+      expect(notices[0]).toStartWith("None of my model providers answers now.");
+      expect(stored().everyRefused).toBe(NOW.toISOString());
     });
 
     it("takes no next try from the file that is more than a day ahead", () => {

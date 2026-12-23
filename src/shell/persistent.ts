@@ -273,27 +273,13 @@ export async function startPersistent(opts: RunPersistentOptions): Promise<Persi
     const built = [...fallbackSessions.entries()];
     fallbackSessions.clear();
     for (const [index, pending] of built) {
-      let target: RunSession;
       try {
-        target = await pending;
-      } catch (err) {
-        log(
-          `[bob] could not dispose the session for fallback provider ${providerNames[index] ?? index}: ${err instanceof Error ? err.message : String(err)}`,
-        );
-        continue;
-      }
-      try {
+        const target = await pending;
         admission.releaseSession(target);
-      } catch (err) {
-        log(
-          `[bob] could not stop observing the session for fallback provider ${providerNames[index] ?? index}: ${err instanceof Error ? err.message : String(err)}`,
-        );
-      }
-      try {
         target.dispose();
       } catch (err) {
         log(
-          `[bob] could not dispose the session for fallback provider ${providerNames[index] ?? index}: ${err instanceof Error ? err.message : String(err)}`,
+          `[bob] could not dispose the session for fallback provider ${providerNames[index]}: ${err instanceof Error ? err.message : String(err)}`,
         );
       }
     }

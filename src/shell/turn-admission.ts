@@ -13,7 +13,7 @@ import {
   providerRefusalLogLine,
   providerRefusalOf,
 } from "./provider-refusal.js";
-import { moveBack, nextStep } from "./provider-switch.js";
+import { moveBack } from "./provider-switch.js";
 import { ReasoningOnlyExhaustedError, repromptWhileReasoningOnly } from "./reasoning-retry.js";
 import type { RunSession } from "./run.js";
 import { promptSession } from "./session.js";
@@ -551,11 +551,12 @@ export function createTurnAdmission(
               // bob#579 slice 4: a stop during the build sends no prompt.
               if (closed) throw notSent(index);
             }
-            if (attemptTarget.sessionTree === undefined) {
+            const tree = attemptTarget.sessionTree;
+            if (tree === undefined) {
               log(`[bob] turn not sent: the session for ${nameOf(index)} keeps no session tree`);
               throw notSent(index);
             }
-            const remembered = attemptTarget.sessionTree.leafId();
+            const remembered = tree.leafId();
             let restoreProbe: (() => void) | undefined;
             if (probe) {
               if (attemptTarget.beginProbe === undefined) {
@@ -589,9 +590,9 @@ export function createTurnAdmission(
               throw refusal;
             }
             if (!switchable(refusal.class)) throw refusal;
-            const next = nextStep((asked) => service.choose(asked), tried);
+            const next = service.choose(tried);
             if (next === undefined) throw refusal;
-            const reason = await moveBack(attemptTarget, remembered);
+            const reason = await moveBack(attemptTarget, tree, remembered);
             if (reason !== undefined) {
               log(`[bob] turn not sent: could not move the refused prompt back: ${reason}`);
               throw refusal;

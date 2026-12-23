@@ -628,12 +628,9 @@ function treeSession(
 }
 
 function fakeProviders(sessions: RunSession[]) {
-  let calls = 0;
   return {
-    choose: () => {
-      calls += 1;
-      return calls === 1 ? { index: 0, probe: false } : { index: 1, probe: false };
-    },
+    choose: (tried?: ReadonlySet<number>) =>
+      tried?.has(1) ? undefined : { index: tried === undefined ? 0 : 1, probe: false },
     earliestTry: () => undefined,
     turnRefused: () => {},
     turnAnswered: () => {},
@@ -1021,12 +1018,11 @@ describe("a voice turn (#579 slice 4)", () => {
 
 describe("a stop during the switch (#579 slice 4)", () => {
   function switchService(session: (index: number) => Promise<RunSession>) {
-    let chosen = 0;
     return {
-      choose: () => {
-        chosen += 1;
-        return chosen === 1 ? { index: 0, probe: false } : { index: 1, probe: false };
-      },
+      choose: (tried?: ReadonlySet<number>) => ({
+        index: tried === undefined ? 0 : 1,
+        probe: false,
+      }),
       earliestTry: () => undefined,
       turnRefused: () => {},
       turnAnswered: () => {},
@@ -1179,6 +1175,24 @@ describe("one turn over two sessions (#579 slice 4)", () => {
     expect(logs[0]).toBe(failed);
     expect(logs[1]).toBe("[bob] turn runs on agent-b/model-b (agent-a/model-a refused: limit)");
     expect(logs[2]).toBe(failed);
+  });
+
+  it("moves the refused prompt back when its session is idle", async () => {
+    const log: string[] = [];
+    const kept = treeSession([], true, log);
+    const tree = kept.sessionTree as NonNullable<RunSession["sessionTree"]>;
+    const navigate = tree.navigate.bind(tree);
+    kept.waitForIdle = async () => {
+      log.push("idle");
+    };
+    tree.navigate = (target) => {
+      log.push(`move ${target}`);
+      return navigate(target);
+    };
+    const { turn } = await admit(fakeProviders([kept, treeSession([], false, log)]), kept);
+    expect(await turn()).toHaveLength(1);
+    expect(log).toEqual(["idle", "prompt", "idle", "move u-refused", "prompt"]);
+    expect(tree.leafId()).toBeNull();
   });
 
   it("returns no message of the refused attempt when the second one ends without any", async () => {

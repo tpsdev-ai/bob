@@ -97,6 +97,7 @@ interface Start {
   // A refusal of the primary whose next try has come: the first turn is a probe.
   due?: string;
   factory?: (registry: ProviderRegistry) => RunPersistentOptions["sessionFactory"];
+  logs?: string[];
 }
 
 /** The agent: `list[0]` is its primary, the others are its fallbacks, keyless rows by default. */
@@ -168,7 +169,7 @@ async function start(list: Provider[], opts: Start = {}): Promise<PersistentHand
     name: "agent-a",
     agentsRoot: root,
     registry,
-    log: () => {},
+    log: (line) => opts.logs?.push(line),
     providerNow: () => new Date(nowMs),
     providerProbeMs: 500,
     ...(sessionFactory ? { sessionFactory } : {}),
@@ -227,7 +228,7 @@ describe("a probe (#579 slice 4)", () => {
     }
   }
 
-  it("ends by bob's limit, never by the adapter's own timer, which leaves no evidence", async () => {
+  it("ends by bob's limit, never by the adapter's own timer, which leaves no evidence; any other request keeps it", async () => {
     // Under Node an equal timer of the adapter fires first; Bun hides that.
     let adapterMs = 0;
     const inner = (_model: unknown, _context: unknown, options: { timeoutMs: number }) => {
@@ -235,9 +236,12 @@ describe("a probe (#579 slice 4)", () => {
       throw new Error("seen");
     };
     const wrapped = withProviderRefusalEvidence(inner as never, { isAdmitted: () => true });
-    const options = { timeoutMs: 500, [PROBE_IDLE_TIMEOUT]: 500 };
-    await Promise.resolve(wrapped({} as never, {} as never, options as never)).catch(() => {});
-    expect(adapterMs).toBeGreaterThan(DAY);
+    const sent = async (options: object) => {
+      await Promise.resolve(wrapped({} as never, {} as never, options as never)).catch(() => {});
+      return adapterMs;
+    };
+    expect(await sent({ timeoutMs: 500, [PROBE_IDLE_TIMEOUT]: 500 })).toBeGreaterThan(DAY);
+    expect(await sent({ timeoutMs: 500 })).toBe(500);
   });
 
   it("is one request although the provider's row allows retries", async () => {
@@ -333,7 +337,7 @@ describe("pi's own session tree (#579 slice 4)", () => {
 });
 
 describe("a fallback's session is closed (#579 slice 4)", () => {
-  function watched(disposed: string[], fail: () => boolean = () => false) {
+  function watched(disposed: string[], fail: () => boolean = () => false, stuck?: string) {
     return (registry: ProviderRegistry) => {
       const real = defaultPersistentFactory(registry);
       return async (config: RunSessionConfig) => {
@@ -343,6 +347,7 @@ describe("a fallback's session is closed (#579 slice 4)", () => {
         session.dispose = () => {
           disposed.push(config.provider);
           dispose();
+          if (config.provider === stuck) throw new Error("stuck");
         };
         return session;
       };
@@ -359,14 +364,31 @@ describe("a fallback's session is closed (#579 slice 4)", () => {
     expect(process.env.BOB_PERSISTENT).toBe("1");
     expect(disposed).toEqual([]);
     nowMs += 2 * 60_000;
+    expect(recorded()).toHaveLength(1);
     first.reply = () => "ok";
     await ask(handle);
+    expect(recorded).toThrow("ENOENT"); // no refusal, no file
     expect(disposed).toEqual(["agent-b-runtime"]);
     first.reply = () => ({ status: 503 });
     await ask(handle);
     await handle.shutdown();
     expect(disposed).toEqual(["agent-b-runtime", "agent-b-runtime", "agent-a-runtime"]);
   }, 20_000);
+
+  it("each one is closed at shutdown, also when another cannot be", async () => {
+    const disposed: string[] = [];
+    const logs: string[] = [];
+    const down = () => ({ status: 503 });
+    const list = [await provider(down), await provider(down), await provider(() => "ok")];
+    const factory = watched(disposed, undefined, "agent-b-runtime");
+    const handle = await start(list, { factory, logs });
+    await ask(handle);
+    await handle.shutdown();
+    expect(disposed).toEqual(["agent-b-runtime", "agent-c-runtime", "agent-a-runtime"]);
+    expect(logs).toContain(
+      "[bob] could not dispose the session for fallback provider agent-b-runtime/m: stuck",
+    );
+  }, 10_000);
 
   it("one that cannot be built fails the turn with the primary's refusal; the next turn builds it", async () => {
     let broken = true;
