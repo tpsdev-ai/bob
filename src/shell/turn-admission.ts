@@ -545,7 +545,7 @@ export function createTurnAdmission(
             });
           }
           const tried = new Set<number>();
-          // As many attempts as providers. `choose` names each one once; the count
+          // As many attempts as providers. `choose` names each one at most once; the count
           // ends the loop also when a mistake makes it name one again.
           for (let current = chosen, left = service.names.length; ; left -= 1) {
             const { index, probe } = current;

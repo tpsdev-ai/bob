@@ -1514,9 +1514,14 @@ describe("one turn over two sessions (#579 slice 4)", () => {
 
   it("ends with an outage when the choice names a provider again whose session cannot be built, and none refused before", async () => {
     const logs: string[] = [];
+    let choices = 0;
     const { turn } = await admit(
       {
-        choose: () => ({ index: 1, probe: false }),
+        choose: () => {
+          choices += 1;
+          if (choices > 10) throw new Error("the loop does not end");
+          return { index: 1, probe: false };
+        },
         session: async () => Promise.reject(new Error("no session")),
         names: ["agent-a/model-a", "agent-b/model-b"],
       },
