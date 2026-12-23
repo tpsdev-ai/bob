@@ -43,11 +43,7 @@ import {
 } from "./mail-consumer.js";
 import { createPrivateAnswers, type PrivateAnswersOptions } from "./private-answers.js";
 import { createProviderEpisode } from "./provider-episode.js";
-import {
-  fallbacksLogLine,
-  type PreparedFallbacks,
-  prepareFallbacks,
-} from "./provider-fallbacks.js";
+import { fallbacksLogLine, prepareFallbacks } from "./provider-fallbacks.js";
 import type { ProviderRegistry } from "./provider-registry.js";
 import {
   attachFlairBootstrap,
@@ -185,14 +181,13 @@ export async function startPersistent(opts: RunPersistentOptions): Promise<Persi
   // falsy and stays outbound-only.
   config.persistent = true;
   // bob#579 slice 3: `resolveRunConfig` returns `provider.fallbacks`; take every
-  // listed provider's key into the runtime's ONE custody map BEFORE the first
-  // session is built — that session's cleanup removes pi's own credential
-  // variables (for example OPENROUTER_API_KEY). An entry that fails a check
-  // there refuses the start; bob does not switch to them yet (slice 4).
+  // listed provider's key out of the environment BEFORE the first session is
+  // built — that session's cleanup removes pi's own credential variables (for
+  // example OPENROUTER_API_KEY). An entry that fails a check there refuses the
+  // start; bob does not switch to them yet (slice 4), so nothing uses the keys.
   const fallbackEntries = fallbacks ?? [];
-  let prepared: PreparedFallbacks | undefined;
   if (fallbackEntries.length > 0) {
-    prepared = await prepareFallbacks({
+    await prepareFallbacks({
       agent: opts.name,
       config,
       entries: fallbackEntries,
@@ -249,8 +244,7 @@ export async function startPersistent(opts: RunPersistentOptions): Promise<Persi
     log(`[bob] tps-mail consumer up for ${opts.name}: one fresh-session turn per accepted mail`);
   }
 
-  const factory =
-    opts.sessionFactory ?? defaultPersistentFactory(opts.registry, prepared?.custodyKeys);
+  const factory = opts.sessionFactory ?? defaultPersistentFactory(opts.registry);
   // bob#356 V2a: a voice turn that starts runs in its OWN session, built fresh
   // from the same factory (a turn refused before that does not run). Its config
   // drops the private bootstrap (flairBootstrap) and prior-round (prMemory)
@@ -458,13 +452,8 @@ export async function runPersistent(opts: RunPersistentOptions): Promise<void> {
 // read and deleted once, by the warm session), and the persistent session alone
 // is durable: a non-persistent one (a voice turn) gets an in-memory manager, so
 // nothing it says is written under .pi-agent/sessions.
-export const defaultPersistentFactory = (
-  registry?: ProviderRegistry,
-  sharedCustodyKeys?: Map<string, string>,
-): RunSessionFactory => {
-  // bob#579 slice 3: `prepareFallbacks` may have filled this map before the
-  // first session; the warm session and every later session share it.
-  const custodyKeys = sharedCustodyKeys ?? new Map<string, string>();
+export const defaultPersistentFactory = (registry?: ProviderRegistry): RunSessionFactory => {
+  const custodyKeys = new Map<string, string>();
   return async (config: RunSessionConfig) => {
     const session = await createPiRunSession(
       config,

@@ -1,6 +1,6 @@
 // bob#579 slice 3 — `provider.fallbacks`: the start-time half. It takes every
-// listed provider's key into the runtime's shared custody map BEFORE the first
-// session is built, so that session's environment cleanup cannot lose a key a
+// listed provider's key out of the environment BEFORE the first session is
+// built, so that session's environment cleanup cannot lose a key a
 // fallback session needs, and it refuses a start when an entry fails a check below.
 // bob does not switch to an entry yet (slice 4).
 import { join } from "node:path";
@@ -41,8 +41,8 @@ export interface PrepareFallbacksInput {
   modelRuntime?: unknown;
 }
 
-/** The keys taken into custody, for the runtime's shared map (slice 4 builds
- * the sessions from the finished resident config). */
+/** The keys taken into custody, by variable. Nothing uses them yet: slice 4
+ * hands them to the sessions it builds. */
 export interface PreparedFallbacks {
   custodyKeys: Map<string, string>;
 }

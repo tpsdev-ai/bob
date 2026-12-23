@@ -719,7 +719,6 @@ describe("the real factory builds a session per entry (#579)", () => {
       agentDir: config.piAgentDir,
       registry: reg,
       capabilities: [],
-      custodyKeys: new Map(),
     });
     const stub = stubFetch();
     try {
@@ -813,7 +812,6 @@ describe("the real factory builds a session per entry (#579)", () => {
       agentDir: config.piAgentDir,
       registry: reg,
       capabilities: [],
-      custodyKeys: new Map(),
     });
     const stub = stubFetch();
     try {
@@ -917,7 +915,7 @@ describe("the real factory builds a session per entry (#579)", () => {
     config.persistent = true;
     const sessions = join(config.piAgentDir, "sessions");
     expect(existsSync(sessions)).toBe(false);
-    const factory = defaultPersistentFactory(reg, new Map());
+    const factory = defaultPersistentFactory(reg);
     const entry = { name: "agent-a", model: "agent-a-model", contextWindow: 65536 };
     const own = fallbackSessionConfig(config, entry, reg);
     // `read` stays the confined one: that follows the residency, not `persistent`.
