@@ -457,6 +457,20 @@ describe("private answers (bob#478)", () => {
       expect([first, second].map(({ messages }) => messages[0].note)).toEqual([unread, unread]);
       expect(third.error).toStartWith(before);
     }
+    // The limit leaves out the text of the second message, not the row.
+    const spent = { ...fake.basePolicy().limits, task: { decodedBytes: 8_191 } };
+    const texts = withMail([
+      { id: "m1", text: "y".repeat(4_096) },
+      { id: "m2", text: "z".repeat(4_096) },
+    ]);
+    const short = await harness([search, search, { text: "ok" }], {
+      policy: { ...WITH_MAIL, limits: spent },
+      reply: texts,
+    });
+    expect(await short.ask("any plan?")).toBe("ok");
+    const [rows, repeat] = results(short.requests[2]);
+    expect(rows.messages[1].note).toBe("A limit left out the text of this message.");
+    expect(repeat.error).toStartWith(before);
     const limits = { ...fake.basePolicy().limits, task: { requests: 2 } };
     const setup = { policy: { ...WITH_MAIL, limits }, reply: inbox };
     const h = await harness([search, search, { text: "ok" }], setup);
