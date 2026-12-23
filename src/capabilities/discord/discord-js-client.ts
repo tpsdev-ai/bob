@@ -141,6 +141,9 @@ export async function makeDiscordRestRequest(
   return res;
 }
 
+/** The longest that one request to the private DM takes, its response body included. */
+const PRIVATE_REQUEST_MS = 10_000;
+
 export interface DiscordJsClientOptions {
   // Bot token. Read from a secret file in production; passed inline in
   // tests is OK.
@@ -349,10 +352,11 @@ export class DiscordJsClient implements DiscordClient {
   // bob#478: sends to the pinned DM, and to no other channel, once it is verified and
   // while the gateway is connected. Its REST manager neither repeats a failed request
   // nor waits out a rate limit: the caller repeats, and each repeat is checked again.
+  // Its own `timeout` ends at the response headers, so a signal also bounds the body.
   private privateLink(channelId: string): PrivateDmLink {
     const rest = new REST({
       retries: 0,
-      timeout: 10_000,
+      timeout: PRIVATE_REQUEST_MS,
       rejectOnRateLimit: () => true,
       hashSweepInterval: 0,
       handlerSweepInterval: 0,
@@ -367,6 +371,7 @@ export class DiscordJsClient implements DiscordClient {
       send: async (content, nonce) => {
         requireOpen();
         await rest.post(Routes.channelMessages(channelId), {
+          signal: AbortSignal.timeout(PRIVATE_REQUEST_MS),
           body: {
             content,
             nonce,
@@ -378,7 +383,8 @@ export class DiscordJsClient implements DiscordClient {
       },
       typing: async () => {
         requireOpen();
-        await this.sendTyping(channelId);
+        const signal = AbortSignal.timeout(PRIVATE_REQUEST_MS);
+        await rest.post(Routes.channelTyping(channelId), { signal });
       },
     };
   }

@@ -36,6 +36,8 @@ const BLOCK = `private_answers:
 `;
 const MODEL = "http://127.0.0.1:11434/v1/chat/completions";
 const POST = `https://discord.com/api/v10/channels/${DM}/messages`;
+const TYPING = POST.replace("messages", "typing");
+const JSON_BODY = { headers: { "content-type": "application/json" } };
 const DAY = { start: "2026-12-23T00:00:00-06:00", end: "2026-12-24T00:00:00-06:00" };
 const LOOKUP: [string, unknown] = ["calendar_events", { ...DAY, calendar: "personal" }];
 
@@ -92,11 +94,15 @@ interface Setup extends Partial<PrivateAnswersOptions> {
   policy?: object | null;
   /** The HTTP status Discord gives each send, in order; 200 once they run out. */
   statuses?: Array<number | Promise<number>>;
+  /** The number of sends whose 200 has a body that never ends. */
+  stalls?: number;
+  typingStatus?: number;
   reply?: Parameters<typeof fake.fakeGoogle>[0];
 }
 
 async function harness(steps: Step[], setup: Setup = {}) {
-  const { block = BLOCK, policy, statuses = [], reply = calendars, ...seams } = setup;
+  const { block = BLOCK, policy, statuses = [], reply = calendars, typingStatus, ...rest } = setup;
+  let { stalls = 0, ...seams } = rest;
   const root = mkdtempSync(join(tmpdir(), "bob-478-answers-"));
   cleanups.push(() => rmSync(root, { recursive: true, force: true }));
   const hostRoot = join(root, "host");
@@ -117,6 +123,14 @@ async function harness(steps: Step[], setup: Setup = {}) {
       return streamed(typeof step === "function" ? await step(requests.at(-1) as Body) : step);
     }
     if (url === POST) sent.push(JSON.parse(init.body));
+    if (url === TYPING && typingStatus) {
+      return Response.json({ retry_after: 0 }, { status: typingStatus });
+    }
+    if (url === POST && stalls-- > 0) {
+      const start = (body: ReadableStreamDefaultController) =>
+        init.signal.addEventListener("abort", () => body.error(init.signal.reason));
+      return new Response(new ReadableStream({ start }), JSON_BODY);
+    }
     const channel = { id: DM, type: ChannelType.DM, recipients: [{ id: HUMAN }] };
     return Response.json(channel, { status: (url === POST && (await statuses.shift())) || 200 });
   };
@@ -204,7 +218,7 @@ describe("private answers (bob#478)", () => {
     expect(h.urls.filter((url) => !url.startsWith("https://discord.com/"))).toEqual(
       Array(3).fill(MODEL),
     );
-    expect(h.urls).toContain(POST.replace("messages", "typing"));
+    expect(h.urls).toContain(TYPING);
     expect(h.prompted).toEqual([]);
     expect(h.logs.at(-1)).toMatch(
       /^\[bob\] private turn ended: answered; \d+\.\d s, model calls 3, calendar_events 1, calendar_event 1$/,
@@ -413,6 +427,19 @@ describe("private answers (bob#478)", () => {
     expect(h.sent.map((body) => body.content)).toEqual(["once", "once", "once"]);
     expect(new Set(h.sent.map((body) => body.nonce)).size).toBe(1);
     expect(h.requests).toHaveLength(2);
+  });
+
+  it("send-limit: a send whose response never ends is given up and repeated; typing is not", async () => {
+    const real = AbortSignal.timeout.bind(AbortSignal);
+    const spy = spyOn(AbortSignal, "timeout");
+    spy.mockImplementation((ms) => real(ms === 10_000 ? 20 : ms));
+    cleanups.push(() => spy.mockRestore());
+    const steps = [{ calls: [LOOKUP] }, { text: "once" }];
+    const h = await harness(steps, { stalls: 1, typingStatus: 429 });
+    await h.ask("hi");
+    expect(h.sent.map((body) => body.content)).toEqual(["once", "once"]);
+    expect(h.logs.at(-1)).toContain("private turn ended: answered;");
+    expect(h.urls.filter((url) => url === TYPING)).toHaveLength(1);
   });
 
   it("wire-text: common address forms arrive broken, before the cut; times and prices as written", async () => {

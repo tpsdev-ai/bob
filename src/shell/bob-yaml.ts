@@ -426,7 +426,8 @@ export interface PrivateAnswersBlock {
 function isTimeZone(value: unknown): boolean {
   if (typeof value !== "string" || !/^[A-Za-z]/.test(value)) return false; // an offset is no zone
   try {
-    return new Intl.DateTimeFormat("en-US", { timeZone: value }) !== undefined;
+    Intl.DateTimeFormat("en-US", { timeZone: value }); // throws for an unknown zone
+    return true;
   } catch {
     return false;
   }
