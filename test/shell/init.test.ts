@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
@@ -255,6 +255,17 @@ describe("initAgent", () => {
       }
       expect(res.agentDir.endsWith(`load-${role}`)).toBe(true);
     }
+  });
+
+  it("a model that its provider does not have, set in bob.yaml, is refused with bob's own reason (#579)", async () => {
+    const opts = { name: "gone", provider: "anthropic", model: "claude-sonnet-4-6" };
+    const { agentDir } = initAgent({ ...baseOpts(), ...opts });
+    const file = join(agentDir, "bob.yaml");
+    writeFileSync(file, readFileSync(file, "utf8").replaceAll(opts.model, "claude-gone"));
+    const { config } = resolveRunConfig({ name: "gone", agentsRoot: tmpRoot });
+    await expect(createPiRunSession(config)).rejects.toThrow(
+      `bob: model not found: anthropic/claude-gone (check bob.yaml provider/model and ${join(agentDir, ".pi-agent", "models.json")})`,
+    );
   });
 
   it("scaffolds the flair memory capability + config block", () => {
