@@ -111,6 +111,13 @@ describe("the session's retry setting after a probe (#579 slice 4)", () => {
     const { handle, seen } = await start(mode);
     const attempt = async (): Promise<number> => {
       const before = seen.length;
+      // pi waits 2, 4 and 8 seconds between its own retries; the test only counts
+      // them. A probe rebuilds the settings, so this is set for each attempt.
+      (
+        handle.session as unknown as {
+          settingsManager: { applyOverrides(overrides: object): void };
+        }
+      ).settingsManager.applyOverrides({ retry: { baseDelayMs: 5 } });
       await handle.admitTurn({ kind: "cron", job: "a" }, "go").catch(() => undefined);
       const retry = (
         handle.session as unknown as {
@@ -167,5 +174,5 @@ describe("the session's retry setting after a probe (#579 slice 4)", () => {
     expect(await probe("fail")).toBe(1);
     mode.current = () => "fail";
     expect(await attempt()).toBe(baseline);
-  }, 120_000);
+  });
 });

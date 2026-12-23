@@ -732,7 +732,7 @@ describe("prepareFallbacks at start (#579)", () => {
     expect(lines.join("\n")).not.toContain("provider.fallbacks");
     const handle = await start(65536);
     await handle.shutdown();
-    expect(lines).toContain("[bob] provider.fallbacks: 2 checked; bob does not switch to them yet");
+    expect(lines.join("\n")).toContain("[bob] provider.fallbacks: 2 checked; a refused turn runs");
   });
 
   it("checks an entry against bob's own providers when the start is given no registry", async () => {
