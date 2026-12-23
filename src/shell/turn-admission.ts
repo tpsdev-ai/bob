@@ -329,7 +329,6 @@ export function createTurnAdmission(
           } catch {
             // nothing else holds this session
           }
-          targetSubscriptions.delete(voiceTarget);
         };
         // Until the prompt starts, a failure in startup work discards the fresh
         // voice session before it propagates.

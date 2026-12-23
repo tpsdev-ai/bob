@@ -27,7 +27,12 @@ import type { RunSessionConfig } from "../../src/shell/run.js";
 const DAY = 24 * 60 * 60 * 1000;
 const NAMES = ["agent-a", "agent-b", "agent-c"];
 
-type Reply = "ok" | "late" | "never" | "afterHeaders" | { status: number; resetsInDays?: number };
+type Reply =
+  | "ok"
+  | "never"
+  | "afterHeaders"
+  | { lateMs: number }
+  | { status: number; resetsInDays?: number };
 
 const chunk = (delta: unknown, finish: string | null) =>
   `data: ${JSON.stringify({ id: "c", object: "chat.completion.chunk", created: 0, model: "m", choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`;
@@ -67,9 +72,11 @@ async function provider(reply: () => Reply): Promise<Provider> {
       own.posts += 1;
       const next = own.reply();
       if (next === "never") return;
-      if (next === "late") {
-        setTimeout(() => res.writeHead(200, { "content-type": "text/event-stream" }), 700);
-        setTimeout(() => res.end(ANSWER), 700);
+      if (typeof next === "object" && "lateMs" in next) {
+        setTimeout(() => {
+          res.writeHead(200, { "content-type": "text/event-stream" });
+          res.end(ANSWER);
+        }, next.lateMs);
         return;
       }
       if (typeof next === "object") {
@@ -122,7 +129,7 @@ async function start(list: Provider[], opts: Start = {}): Promise<PersistentHand
     endpoint: ${base}/v1
     api: openai-completions
     override: {}
-${opts.maxRetries === "no policy" ? "" : `    request: { idleTimeoutMs: 1000, totalTimeoutMs: 0, maxRetries: ${opts.maxRetries ?? 0} }\n`}    budget: { maxOutputTokens: 4096, reasoning: off }
+${opts.maxRetries === "no policy" ? "" : `    request: { idleTimeoutMs: ${index === 0 ? 1_000 : 2_000}, totalTimeoutMs: 0, maxRetries: ${opts.maxRetries ?? 0} }\n`}    budget: { maxOutputTokens: 4096, reasoning: off }
 `,
   );
   writeFileSync(join(root, "providers.yaml"), `version: 1\nproviders:\n${rows.join("")}`);
@@ -276,13 +283,14 @@ describe("a probe's limit (#579 slice 4)", () => {
     expect(recorded()).toMatchObject([{ class: "down", tries: 2 }]);
   }, 5_000);
 
-  // The rows allow a second, a provider without such a row half a second.
+  // The primary's row allows one second and the fallback's two; a provider
+  // without such a row has half a second here.
   it("is the row's own, for the primary and for a fallback", async () => {
-    for (const [due, waiting, posts] of [
-      ["agent-a-runtime/m", undefined, [1, 0]],
-      ["agent-b-runtime/m", "agent-a-runtime/m", [0, 1]],
+    for (const [due, waiting, lateMs, posts] of [
+      ["agent-a-runtime/m", undefined, 700, [1, 0]],
+      ["agent-b-runtime/m", "agent-a-runtime/m", 1_300, [0, 1]],
     ] as const) {
-      const list = [await provider(() => "late"), await provider(() => "late")];
+      const list = [await provider(() => ({ lateMs })), await provider(() => ({ lateMs }))];
       const handle = await start(list, { due, ...(waiting ? { waiting } : {}) });
       expect(JSON.stringify((await ask(handle)).at(-1))).toContain("the answer");
       expect(list.map((one) => one.posts)).toEqual([...posts]);
@@ -382,6 +390,15 @@ describe("a fallback's session is closed (#579 slice 4)", () => {
         if (config.provider !== "agent-a-runtime" && fail()) throw new Error("no session");
         const session = await real(config);
         const dispose = session.dispose.bind(session);
+        const subscribe = session.subscribe.bind(session);
+        if (config.persistent !== true)
+          session.subscribe = (listener) => {
+            const stop = subscribe(listener);
+            return () => {
+              disposed.push(`${config.provider} no longer observed`);
+              stop();
+            };
+          };
         session.dispose = () => {
           disposed.push(config.provider);
           dispose();
@@ -406,11 +423,12 @@ describe("a fallback's session is closed (#579 slice 4)", () => {
     first.reply = () => "ok";
     await ask(handle);
     expect(recorded).toThrow("ENOENT"); // no refusal, no file
-    expect(disposed).toEqual(["agent-b-runtime"]);
+    const closed = ["agent-b-runtime no longer observed", "agent-b-runtime"];
+    expect(disposed).toEqual(closed);
     first.reply = () => ({ status: 503 });
     await ask(handle);
     await handle.shutdown();
-    expect(disposed).toEqual(["agent-b-runtime", "agent-b-runtime", "agent-a-runtime"]);
+    expect(disposed).toEqual([...closed, ...closed, "agent-a-runtime"]);
   }, 20_000);
 
   it("each one is closed at shutdown, also when another cannot be", async () => {
@@ -422,7 +440,11 @@ describe("a fallback's session is closed (#579 slice 4)", () => {
     const handle = await start(list, { factory, logs });
     await ask(handle);
     await handle.shutdown();
-    expect(disposed).toEqual(["agent-b-runtime", "agent-c-runtime", "agent-a-runtime"]);
+    expect(disposed.filter((line) => !line.includes(" "))).toEqual([
+      "agent-b-runtime",
+      "agent-c-runtime",
+      "agent-a-runtime",
+    ]);
     expect(logs).toContain(
       "[bob] could not dispose the session for fallback provider agent-b-runtime/m: stuck",
     );

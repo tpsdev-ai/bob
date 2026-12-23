@@ -102,7 +102,7 @@ async function serve(modes: { current: () => Mode }, seen: Seen[]): Promise<stri
       if (mode === "silent") return; // accept and never answer: the idle timeout ends it
       if (mode === "toolThenLimit") {
         if (calls === 1) {
-          // One read call, so a tool starts under this turn before the refusal.
+          // Two read calls, so a tool starts under this turn before the refusal.
           const chunk = (delta: unknown, finish: string | null) =>
             `data: ${JSON.stringify({
               id: "chatcmpl-tool",
@@ -116,14 +116,12 @@ async function serve(modes: { current: () => Mode }, seen: Seen[]): Promise<stri
             `${chunk(
               {
                 role: "assistant",
-                tool_calls: [
-                  {
-                    index: 0,
-                    id: "call_1",
-                    type: "function",
-                    function: { name: "read", arguments: JSON.stringify({ path: "soul.md" }) },
-                  },
-                ],
+                tool_calls: ["soul.md", "bob.yaml"].map((path, index) => ({
+                  index,
+                  id: `call_${index}`,
+                  type: "function",
+                  function: { name: "read", arguments: JSON.stringify({ path }) },
+                })),
               },
               null,
             )}${chunk({}, "tool_calls")}data: [DONE]\n\n`,
@@ -709,7 +707,9 @@ describe("the way back's two hard shapes (#579 slice 4)", () => {
     const thrown = async () => {
       throw new Error("Entry a1 not found");
     };
-    const changes: Array<[Partial<NonNullable<RunSession["sessionTree"]>>, string]> = [
+    const note: TreeEntry = { id: "n1", type: "custom_message" };
+    type Change = Partial<NonNullable<RunSession["sessionTree"]>>;
+    const changes: Array<[Change, string, TreeEntry[]?]> = [
       [{ navigate: async () => ({ cancelled: true }) }, "an extension cancelled the move"],
       [
         { navigate: async () => ({ cancelled: false }) },
@@ -717,11 +717,13 @@ describe("the way back's two hard shapes (#579 slice 4)", () => {
       ],
       [{ navigate: thrown }, "Entry a1 not found"],
       [{ branch: () => [] }, "the remembered entry is no longer on the branch"],
+      [{ branch: () => [] }, "the prompt has no root entry", []],
+      [{ branch: () => [note] }, "the remembered entry has no child to move through", [note]],
     ];
-    for (const [change, reason] of changes) {
+    for (const [change, reason, entries = [entry]] of changes) {
       const log: string[] = [];
       const lines: string[] = [];
-      const resident = treeSession([entry], true, log);
+      const resident = treeSession(entries, true, log);
       Object.assign(resident.sessionTree as object, change);
       const admission = createTurnAdmission({
         log: (line) => lines.push(line),

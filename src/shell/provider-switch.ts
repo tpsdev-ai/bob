@@ -37,8 +37,7 @@ export async function moveBack(
     return err instanceof Error ? err.message : String(err);
   }
   if (result.cancelled) return "an extension cancelled the move";
-  const after = tree.leafId();
-  if (remembered === null ? after !== null : after !== remembered) {
+  if (tree.leafId() !== remembered) {
     return "the session did not land on the remembered entry";
   }
   return undefined;
