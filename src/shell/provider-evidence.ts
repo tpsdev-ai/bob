@@ -25,12 +25,22 @@ import {
   type ProviderRefusalEvidence,
   type ProviderRefusalMark,
 } from "./provider-refusal.js";
+import { withStreamTimeouts } from "./provider-request-policy.js";
 
 /** The most of a non-2xx body bob keeps a copy of. */
 export const MAX_ERROR_BODY_BYTES = 64 * 1024;
 
 /** The option key a transport reads to route its own fetch through the reader. */
 export const PROVIDER_EVIDENCE = Symbol.for("bob.providerRefusalEvidence");
+
+/** The option key a probe sets: how long, in ms, its request may wait for headers or a body chunk. */
+export const PROBE_IDLE_TIMEOUT = Symbol.for("bob.probeIdleTimeout");
+
+/** A probe's limit, when `options` carries one. */
+export function probeIdleTimeoutOf(options: unknown): number | undefined {
+  const value = (options as Record<PropertyKey, unknown> | undefined)?.[PROBE_IDLE_TIMEOUT];
+  return typeof value === "number" ? value : undefined;
+}
 
 /** The fields one attempt can add. Nothing is shared between attempts. */
 export interface ProviderEvidenceAttempt extends ProviderRefusalEvidence {
@@ -244,9 +254,26 @@ export function withProviderRefusalEvidence(
     };
     const callerResponse = supplied.onResponse;
     const callerEvent = supplied.onProviderStreamEvent;
-    const callerFetch = typeof supplied.fetch === "function" ? supplied.fetch : globalThis.fetch;
+    const suppliedFetch = typeof supplied.fetch === "function" ? supplied.fetch : globalThis.fetch;
+    // bob#579 slice 4: a probe's limit covers the headers and every body chunk,
+    // and its end is bob's own timeout. An adapter's timer covers the headers at
+    // most, and its abort leaves no evidence.
+    const idleTimeoutMs = probeIdleTimeoutOf(options);
+    const callerFetch =
+      idleTimeoutMs === undefined
+        ? suppliedFetch
+        : withStreamTimeouts(
+            suppliedFetch,
+            { idleTimeoutMs, totalTimeoutMs: 0, maxRetries: 0 },
+            model.provider,
+            undefined,
+            () => {
+              (sink.last ?? sink.startAttempt()).bobTimeout = true;
+            },
+          );
     const nextOptions = {
       ...supplied,
+      ...(idleTimeoutMs === undefined ? {} : { timeoutMs: 2_147_483_647 }),
       [PROVIDER_EVIDENCE]: sink,
       fetch: evidenceFetch(callerFetch, sink),
       onResponse: async (response: unknown, m: unknown) => {

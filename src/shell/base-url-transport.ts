@@ -14,6 +14,7 @@ import {
   evidenceFetch,
   PROVIDER_EVIDENCE,
   type ProviderEvidenceSink,
+  probeIdleTimeoutOf,
 } from "./provider-evidence.js";
 import {
   type ProviderRequestPolicy,
@@ -35,7 +36,7 @@ export function installBaseUrlTransport(
   runtime: ModelRuntime,
   provider: string,
   baseUrl: string,
-  request?: ProviderRequestPolicy,
+  rowRequest?: ProviderRequestPolicy,
   budget?: ProviderTurnBudget,
 ): void {
   const originalAuth = runtime.getAuth.bind(runtime);
@@ -95,6 +96,16 @@ export function installBaseUrlTransport(
     const transcript = normalizeContext(context);
     const controller = new AbortController();
     const supplied = (options ?? {}) as Record<string, unknown>;
+    // bob#579 slice 4: a probe is one request, whatever the row allows; a row
+    // without a policy of its own gets the probe's limit.
+    const probeIdleMs = probeIdleTimeoutOf(options);
+    const request: ProviderRequestPolicy | undefined =
+      probeIdleMs === undefined
+        ? rowRequest
+        : {
+            ...(rowRequest ?? { idleTimeoutMs: probeIdleMs, totalTimeoutMs: 0 }),
+            maxRetries: 0,
+          };
     // bob#579: the admission's evidence sink, when this request belongs to an
     // admitted turn. This transport's fetch then reports to it.
     const sink = (supplied as Record<PropertyKey, unknown>)[PROVIDER_EVIDENCE] as

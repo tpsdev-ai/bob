@@ -1,11 +1,14 @@
 // bob#579 slice 1 — Discord answers a refused turn with ONE fixed line, the
 // same client.reply call as any other answer. A turn that already posted
 // through discord_reply gets none; a failed reply is logged, never repeated.
-import { describe, expect, it } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { describe, expect, it, spyOn } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { wireDiscordCapability } from "../../src/capabilities/discord/capability.js";
+import { CONFIG_ENV_VAR } from "../../src/capabilities/discord/config.js";
+import { DiscordJsClient } from "../../src/capabilities/discord/discord-js-client.js";
+import discordExtension from "../../src/capabilities/discord/index.js";
 import type { DiscordClient, DiscordMessage } from "../../src/shell/discord-types.js";
 import { createProviderEpisode } from "../../src/shell/provider-episode.js";
 import {
@@ -13,7 +16,7 @@ import {
   type ProviderRefusalClass,
   ProviderRefusedError,
 } from "../../src/shell/provider-refusal.js";
-import { createTurnAdmission } from "../../src/shell/turn-admission.js";
+import { createTurnAdmission, runtimeEventBus } from "../../src/shell/turn-admission.js";
 
 class FakeClient implements DiscordClient {
   handler?: (m: DiscordMessage) => void;
@@ -363,6 +366,80 @@ describe("a fallback session answers a Discord turn once (#579 slice 4)", () => 
     } finally {
       admission.close();
       await admission.drain();
+    }
+  }, 20_000);
+});
+
+// The extension itself (index.ts), loaded once per session as the runtime loads
+// it: both loads must use the admission's one record of the turns with a reply.
+describe("two loads of the Discord extension (#579 slice 4)", () => {
+  it("a reply through the fallback session's tool is the resident session's only answer", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "bob-discord-loads-579-"));
+    const tokenFile = join(dir, "bot.token");
+    writeFileSync(tokenFile, "not-a-real-token\n");
+    const saved = { config: process.env[CONFIG_ENV_VAR], persistent: process.env.BOB_PERSISTENT };
+    const posts: string[] = [];
+    const handlers: Array<(message: DiscordMessage) => void> = [];
+    const spies = [
+      spyOn(DiscordJsClient.prototype, "connect").mockResolvedValue(undefined),
+      spyOn(DiscordJsClient.prototype, "sendTyping").mockResolvedValue(undefined),
+      spyOn(DiscordJsClient.prototype, "on").mockImplementation((_event, handler) => {
+        handlers.push(handler);
+      }),
+      spyOn(DiscordJsClient.prototype, "reply").mockImplementation(async (_channel, text) => {
+        posts.push(text);
+        return { messageId: "m9" };
+      }),
+    ];
+    const admission = createTurnAdmission({ log: () => {} });
+    const load = async (persistent: string) => {
+      const tools = new Map<string, { execute: (id: string, params: never) => Promise<unknown> }>();
+      process.env[CONFIG_ENV_VAR] = JSON.stringify({ tokenFile, channelIds: [CHANNEL] });
+      process.env.BOB_PERSISTENT = persistent;
+      await discordExtension({
+        events: runtimeEventBus({ admission }),
+        registerTool: (tool: { name: string }) => tools.set(tool.name, tool as never),
+        on() {},
+      } as never);
+      return tools;
+    };
+    try {
+      await load("1");
+      const fallbackTools = await load("");
+      let listener: ((event: Record<string, unknown>) => void) | undefined;
+      admission.bind({
+        subscribe(next: (event: Record<string, unknown>) => void) {
+          listener = next;
+          return () => {};
+        },
+        async prompt() {
+          const params = { channelId: CHANNEL, text: "through the tool" };
+          await fallbackTools.get("discord_reply")?.execute("c1", params as never);
+          const content = [{ type: "text", text: "final text" }];
+          listener?.({ type: "agent_end", messages: [{ role: "assistant", content }] });
+        },
+        dispose() {},
+      } as never);
+      handlers[0]?.({
+        id: "m1",
+        channelId: CHANNEL,
+        authorId: "u1",
+        authorName: "user",
+        content: "<@1> hello",
+        mentions: { botUserId: "1", users: {}, roles: {}, channels: {} },
+        mentionsBot: true,
+      });
+      await admission.drain();
+      await flush();
+      expect(posts).toEqual(["through the tool"]);
+    } finally {
+      admission.close();
+      for (const spy of spies) spy.mockRestore();
+      if (saved.config === undefined) delete process.env[CONFIG_ENV_VAR];
+      else process.env[CONFIG_ENV_VAR] = saved.config;
+      if (saved.persistent === undefined) delete process.env.BOB_PERSISTENT;
+      else process.env.BOB_PERSISTENT = saved.persistent;
+      rmSync(dir, { recursive: true, force: true });
     }
   }, 20_000);
 });

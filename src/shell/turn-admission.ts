@@ -117,9 +117,15 @@ const PRIVATE_DM_UNAVAILABLE =
 // bob#579 slice 4: one listed provider's session, for the turn that runs on it.
 // `names[index]` is `<provider>/<model>`; index 0 is the resident session.
 export interface ProviderService {
-  choose(): { index: number; probe: boolean } | undefined;
+  choose(tried?: ReadonlySet<number>): { index: number; probe: boolean } | undefined;
   earliestTry():
-    | { nextTry: Date; class: ProviderRefusalClass; provider: string; model: string }
+    | {
+        nextTry: Date;
+        class: ProviderRefusalClass;
+        provider: string;
+        model: string;
+        resetsAt?: Date;
+      }
     | undefined;
   turnRefused(index: number, err: ProviderRefusedError): void;
   turnAnswered(index: number): void;
@@ -529,7 +535,7 @@ export function createTurnAdmission(
                   class: earliest.class,
                   provider: earliest.provider,
                   model: earliest.model,
-                  resetsAt: earliest.nextTry.getTime(),
+                  ...(earliest.resetsAt ? { resetsAt: earliest.resetsAt.getTime() } : {}),
                 })
               : refusalNamed(0, "other");
             log(`[bob] turn not sent: no model provider can take it; next try ${at.toISOString()}`);
@@ -602,7 +608,7 @@ export function createTurnAdmission(
             if (service === undefined || !switchable(refusal.class)) throw refusal;
             // A shutdown already under way starts no further attempt.
             if (closed) throw refusal;
-            const next = nextStep(() => service.choose(), tried);
+            const next = nextStep((asked) => service.choose(asked), tried);
             if (next === undefined) throw refusal;
             const reason = await moveBack(attemptTarget, remembered ?? null);
             if (reason !== undefined) {

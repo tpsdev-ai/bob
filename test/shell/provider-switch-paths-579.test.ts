@@ -1,0 +1,380 @@
+// bob#579 slice 4 — the switch through the real runtime, on the paths
+// provider-switch-579.test.ts leaves out: a silent server behind each of pi's
+// adapters, three providers, pi's own session tree, and what is closed when.
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer, type Server } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { applyModelScaffold } from "../../src/shell/models.js";
+import {
+  defaultPersistentFactory,
+  type PersistentHandle,
+  type RunPersistentOptions,
+  startPersistent,
+} from "../../src/shell/persistent.js";
+import {
+  PROBE_IDLE_TIMEOUT,
+  withProviderRefusalEvidence,
+} from "../../src/shell/provider-evidence.js";
+import {
+  type ProviderRefusedError,
+  providerRefusalReply,
+} from "../../src/shell/provider-refusal.js";
+import { loadProviderRegistry, type ProviderRegistry } from "../../src/shell/provider-registry.js";
+import type { RunSessionConfig } from "../../src/shell/run.js";
+
+const DAY = 24 * 60 * 60 * 1000;
+const NAMES = ["agent-a", "agent-b", "agent-c"];
+
+type Reply = "ok" | "never" | "afterHeaders" | { status: number; resetsInDays?: number };
+
+interface Provider {
+  base: string;
+  posts: number;
+  upgrades: number;
+  reply: () => Reply;
+}
+
+const servers: Server[] = [];
+const handles: PersistentHandle[] = [];
+let root: string;
+let nowMs: number;
+
+beforeEach(() => {
+  root = mkdtempSync(join(tmpdir(), "bob-switch-paths-579-"));
+  nowMs = Date.now();
+});
+afterEach(async () => {
+  while (handles.length > 0) await handles.pop()?.shutdown();
+  while (servers.length > 0) {
+    const server = servers.pop();
+    server?.closeAllConnections();
+    server?.close();
+  }
+  rmSync(root, { recursive: true, force: true });
+});
+
+async function provider(reply: () => Reply): Promise<Provider> {
+  const own: Provider = { base: "", posts: 0, upgrades: 0, reply };
+  const server = createServer((req, res) => {
+    req.on("data", () => {});
+    req.on("end", () => {
+      own.posts += 1;
+      const next = own.reply();
+      if (next === "never") return;
+      if (typeof next === "object") {
+        const resets_at = Math.floor((Date.now() + (next.resetsInDays ?? 0) * DAY) / 1000);
+        res.writeHead(next.status, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: next.resetsInDays === undefined ? {} : { resets_at } }));
+        return;
+      }
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      if (next === "afterHeaders") {
+        res.write(": open\n\n");
+        return;
+      }
+      const chunk = (delta: unknown, finish: string | null) =>
+        `data: ${JSON.stringify({ id: "c", object: "chat.completion.chunk", created: 0, model: "m", choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`;
+      res.end(
+        `${chunk({ role: "assistant", content: "the answer" }, null)}${chunk({}, "stop")}data: [DONE]\n\n`,
+      );
+    });
+  });
+  // A WebSocket is accepted at the TCP level and never answered.
+  server.on("upgrade", () => {
+    own.upgrades += 1;
+  });
+  servers.push(server);
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  own.base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  return own;
+}
+
+interface Start {
+  primary?: { name: string; model: string; models: unknown };
+  maxRetries?: number;
+  // A refusal of the primary whose next try has come: the first turn is a probe.
+  due?: string;
+  factory?: (registry: ProviderRegistry) => RunPersistentOptions["sessionFactory"];
+}
+
+/** The agent: `list[0]` is its primary, the others are its fallbacks, keyless rows by default. */
+async function start(list: Provider[], opts: Start = {}): Promise<PersistentHandle> {
+  const dir = join(root, "agent-a");
+  const files = join(dir, ".pi-agent");
+  mkdirSync(join(dir, "work"), { recursive: true });
+  mkdirSync(files, { recursive: true });
+  writeFileSync(join(dir, "soul.md"), "You are Testbot.");
+  const rows = list.map(
+    ({ base }, index) => `  - id: ${NAMES[index]}
+    aliases: []
+    runtime: ${NAMES[index]}-runtime
+    auth: bob/none
+    endpoint: ${base}/v1
+    api: openai-completions
+    override: {}
+    request: { idleTimeoutMs: 1000, totalTimeoutMs: 0, maxRetries: ${opts.maxRetries ?? 0} }
+    budget: { maxOutputTokens: 4096, reasoning: off }
+`,
+  );
+  writeFileSync(join(root, "providers.yaml"), `version: 1\nproviders:\n${rows.join("")}`);
+  const entries = list
+    .slice(1)
+    .map(
+      ({ base }, index) =>
+        `    - name: ${NAMES[index + 1]}\n      model: m\n      context_window: 65536\n      base_url: ${base}/v1\n`,
+    );
+  const own = opts.primary;
+  writeFileSync(
+    join(dir, "bob.yaml"),
+    `agent:\n  id: agent-a\n  role: coder\nprovider:\n  name: ${own?.name ?? "agent-a"}\n  model: ${own?.model ?? "m"}\n  context_window: 65536\n${own ? "" : `  base_url: ${list[0]?.base}/v1\n`}  fallbacks:\n${entries.join("")}tools:\n  allow:\n    - read\n`,
+  );
+  if (own)
+    writeFileSync(
+      join(files, "models.json"),
+      JSON.stringify({ providers: { [own.name]: own.models } }),
+    );
+  const claims = { "https://api.openai.com/auth": { chatgpt_account_id: "account-a" } };
+  const login = { access: `x.${btoa(JSON.stringify(claims))}.x`, refresh: "fixture" };
+  const key = { type: "api_key", key: "sk-fixture" };
+  writeFileSync(
+    join(files, "auth.json"),
+    JSON.stringify({
+      openai: key,
+      anthropic: key,
+      "openai-codex": {
+        type: "oauth",
+        ...login,
+        expires: Date.now() + DAY,
+        accountId: "account-a",
+      },
+    }),
+    { mode: 0o600 },
+  );
+  if (opts.due !== undefined) {
+    const at = new Date(nowMs - 60_000).toISOString();
+    const [name, model] = opts.due.split("/");
+    const row = { provider: name, model, class: "limit", since: at, nextTry: at, tries: 1 };
+    writeFileSync(
+      join(dir, "provider-refusal.json"),
+      JSON.stringify({ version: 2, refusals: [row] }),
+    );
+  }
+  const registry = loadProviderRegistry({ path: join(root, "providers.yaml") });
+  applyModelScaffold("agent-a", root, registry);
+  const sessionFactory = opts.factory?.(registry);
+  const handle = await startPersistent({
+    name: "agent-a",
+    agentsRoot: root,
+    registry,
+    log: () => {},
+    providerNow: () => new Date(nowMs),
+    providerProbeMs: 500,
+    ...(sessionFactory ? { sessionFactory } : {}),
+  });
+  handles.push(handle);
+  return handle;
+}
+
+const ask = (handle: PersistentHandle, text = "do the thing") =>
+  handle.admitTurn({ kind: "cron", job: "a" }, text);
+const refused = (handle: PersistentHandle) =>
+  ask(handle).then(
+    () => undefined,
+    (reason: unknown) => reason as ProviderRefusedError,
+  );
+const recorded = () =>
+  JSON.parse(readFileSync(join(root, "agent-a", "provider-refusal.json"), "utf8")).refusals;
+
+describe("a probe (#579 slice 4)", () => {
+  const model = {
+    id: "gpt-x",
+    name: "fixture",
+    api: "openai-completions",
+    reasoning: false,
+    input: ["text"],
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    contextWindow: 65_536,
+    maxTokens: 4_096,
+  };
+  const primaries = [
+    ["openai-codex", "gpt-5.6-sol", (base: string) => ({ baseUrl: base })],
+    ["anthropic", "claude-sonnet-4-6", (base: string) => ({ baseUrl: base })],
+    [
+      "openai",
+      "gpt-x",
+      (base: string) => ({ baseUrl: `${base}/v1`, api: model.api, models: [model] }),
+    ],
+  ] as const;
+  for (const [name, id, models] of primaries) {
+    for (const [answer, reply] of [
+      ["no answer", "never"],
+      ["silence after the headers", "afterHeaders"],
+      ["a 503", { status: 503 }],
+    ] as const) {
+      it(`${name}, ${answer}: one request, the class down, and the fallback answers`, async () => {
+        const first = await provider(() => reply);
+        const second = await provider(() => "ok");
+        const handle = await start([first, second], {
+          primary: { name, model: id, models: models(first.base) },
+          due: `${name}/${id}`,
+        });
+        expect(JSON.stringify((await ask(handle)).at(-1))).toContain("the answer");
+        expect([first.posts, first.upgrades, second.posts]).toEqual([1, 0, 1]);
+        expect(recorded()).toMatchObject([{ provider: name, class: "down", tries: 2 }]);
+      }, 10_000);
+    }
+  }
+
+  it("ends by bob's limit, never by the adapter's own timer, which leaves no evidence", async () => {
+    // Under Node an equal timer of the adapter fires first; Bun hides that.
+    let adapterMs = 0;
+    const inner = (_model: unknown, _context: unknown, options: { timeoutMs: number }) => {
+      adapterMs = options.timeoutMs;
+      throw new Error("seen");
+    };
+    const wrapped = withProviderRefusalEvidence(inner as never, { isAdmitted: () => true });
+    const options = { timeoutMs: 500, [PROBE_IDLE_TIMEOUT]: 500 };
+    await Promise.resolve(wrapped({} as never, {} as never, options as never)).catch(() => {});
+    expect(adapterMs).toBeGreaterThan(DAY);
+  });
+
+  it("is one request although the provider's row allows retries", async () => {
+    const first = await provider(() => ({ status: 503 }));
+    const second = await provider(() => "ok");
+    const handle = await start([first, second], { maxRetries: 2, due: "agent-a-runtime/m" });
+    await ask(handle);
+    expect([first.posts, second.posts]).toEqual([1, 1]);
+  }, 10_000);
+});
+
+describe("the next provider (#579 slice 4)", () => {
+  it("a payment refusal switches", async () => {
+    const first = await provider(() => ({ status: 402 }));
+    const second = await provider(() => "ok");
+    await ask(await start([first, second]));
+    expect(second.posts).toBe(1);
+    expect(recorded()).toMatchObject([{ class: "payment" }]);
+  }, 10_000);
+
+  it("a provider that is due again during the turn does not hide the third", async () => {
+    const first = await provider(() => ({ status: 503 }));
+    const second = await provider(() => {
+      nowMs += 2 * 60_000; // the first provider's next try is one minute after its refusal
+      return { status: 503 };
+    });
+    const third = await provider(() => "ok");
+    const handle = await start([first, second, third]);
+    expect(JSON.stringify((await ask(handle)).at(-1))).toContain("the answer");
+    expect([first.posts, second.posts, third.posts]).toEqual([1, 1, 1]);
+  }, 10_000);
+
+  it("while none can answer, the reply names the reset the provider gave, not the next try", async () => {
+    const first = await provider(() => ({ status: 429, resetsInDays: 4 }));
+    const second = await provider(() => ({ status: 429 }));
+    const handle = await start([first, second]);
+    await refused(handle);
+    // The second provider's next try comes first; it named no reset.
+    expect(providerRefusalReply((await refused(handle)) as ProviderRefusedError)).toBe(
+      "I can't answer right now: my model provider's usage limit is reached.",
+    );
+    second.reply = () => ({ status: 429, resetsInDays: 5 });
+    nowMs += 2 * 60_000;
+    await refused(handle);
+    const err = await refused(handle);
+    expect(err?.provider).toBe("agent-a-runtime");
+    expect(Math.abs(Number(err?.resetsAt) - (Date.now() + 4 * DAY))).toBeLessThan(60_000);
+    expect([first.posts, second.posts]).toEqual([1, 2]);
+  }, 10_000);
+});
+
+describe("pi's own session tree (#579 slice 4)", () => {
+  interface Manager {
+    getLeafId(): string;
+    getBranch(): Array<{ id: string }>;
+    appendCustomEntry(type: string, data: unknown): string;
+    appendCustomMessageEntry(type: string, content: string, display: boolean): string;
+    appendCompaction(summary: string, firstKept: string, tokensBefore: number): string;
+  }
+  const managerOf = (handle: PersistentHandle) =>
+    (handle.session as unknown as { sessionManager: Manager }).sessionManager;
+
+  for (const [entry, append] of [
+    ["message", (m: Manager) => m.appendCustomMessageEntry("note", "a note", true)],
+    ["entry", (m: Manager) => m.appendCustomEntry("note", {})],
+  ] as const) {
+    it(`a session that ends in a custom ${entry} is restored to it`, async () => {
+      const first = await provider(() => "ok");
+      const second = await provider(() => "ok");
+      const handle = await start([first, second]);
+      await ask(handle, "earlier");
+      first.reply = () => ({ status: 503 });
+      const leaf = append(managerOf(handle));
+      await ask(handle);
+      expect(managerOf(handle).getLeafId()).toBe(leaf);
+      expect(second.posts).toBe(1);
+    }, 10_000);
+  }
+
+  it("a compaction after the refused prompt fails the turn", async () => {
+    const first = await provider(() => ({ status: 503 }));
+    const second = await provider(() => "ok");
+    const handle = await start([first, second]);
+    const manager = managerOf(handle);
+    const prompt = handle.session.prompt.bind(handle.session);
+    handle.session.prompt = async (text, options) => {
+      await prompt(text, options);
+      manager.appendCompaction("summary", manager.getBranch()[0]?.id ?? "", 10);
+    };
+    expect((await refused(handle))?.class).toBe("down");
+    expect(second.posts).toBe(0);
+  }, 10_000);
+});
+
+describe("a fallback's session is closed (#579 slice 4)", () => {
+  function watched(disposed: string[], fail: () => boolean = () => false) {
+    return (registry: ProviderRegistry) => {
+      const real = defaultPersistentFactory(registry);
+      return async (config: RunSessionConfig) => {
+        if (config.provider !== "agent-a-runtime" && fail()) throw new Error("no session");
+        const session = await real(config);
+        const dispose = session.dispose.bind(session);
+        session.dispose = () => {
+          disposed.push(config.provider);
+          dispose();
+        };
+        return session;
+      };
+    };
+  }
+
+  it("when the primary answers again, and at shutdown", async () => {
+    const disposed: string[] = [];
+    const first = await provider(() => ({ status: 503 }));
+    const second = await provider(() => "ok");
+    const handle = await start([first, second], { factory: watched(disposed) });
+    await ask(handle);
+    // The resident session's extensions read this flag again on a reload.
+    expect(process.env.BOB_PERSISTENT).toBe("1");
+    expect(disposed).toEqual([]);
+    nowMs += 2 * 60_000;
+    first.reply = () => "ok";
+    await ask(handle);
+    expect(disposed).toEqual(["agent-b-runtime"]);
+    first.reply = () => ({ status: 503 });
+    await ask(handle);
+    await handle.shutdown();
+    expect(disposed).toEqual(["agent-b-runtime", "agent-b-runtime", "agent-a-runtime"]);
+  }, 20_000);
+
+  it("one that cannot be built fails the turn with the primary's refusal; the next turn builds it", async () => {
+    let broken = true;
+    const first = await provider(() => ({ status: 429, resetsInDays: 4 }));
+    const second = await provider(() => "ok");
+    const handle = await start([first, second], { factory: watched([], () => broken) });
+    expect((await refused(handle))?.class).toBe("limit");
+    broken = false;
+    expect(JSON.stringify((await ask(handle)).at(-1))).toContain("the answer");
+  }, 10_000);
+});

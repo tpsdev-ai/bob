@@ -1,6 +1,6 @@
-// bob#579 slice 4 — a probe is one bounded request on each transport the real
-// Codex adapter uses. A local server refuses, or accepts and stays silent:
-// every case sees exactly one model request, and the turn ends as an error.
+// bob#579 slice 4 — a probe through the real Codex adapter is one bounded
+// request over SSE, whether or not the server offers a WebSocket. The server
+// refuses, or accepts and stays silent; the turn ends as an error.
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -11,7 +11,6 @@ import type { RunSession } from "../../src/shell/run.js";
 const MODEL = "gpt-5.6-sol";
 const LIMIT_BODY = JSON.stringify({ error: { type: "usage_limit_reached", message: "limit" } });
 
-type Transport = "SSE" | "WebSocket";
 type Mode = "refuse" | "silent";
 
 const handles: PersistentHandle[] = [];
@@ -62,8 +61,8 @@ async function startCodexAgent(base: string): Promise<PersistentHandle> {
   return handle;
 }
 
-describe("a probe over each transport (#579 slice 4)", () => {
-  for (const transport of ["SSE", "WebSocket"] as const) {
+describe("a probe through the Codex adapter (#579 slice 4)", () => {
+  for (const transport of ["SSE only", "WebSocket offered"] as const) {
     for (const mode of ["refuse", "silent"] as const) {
       it(`${transport}, ${mode}: one request, and the turn ends as an error`, async () => {
         let posts = 0;
@@ -73,10 +72,9 @@ describe("a probe over each transport (#579 slice 4)", () => {
           hostname: "127.0.0.1",
           fetch(request, self) {
             if (request.headers.get("upgrade") === "websocket") {
-              if (transport === "WebSocket" && self.upgrade(request)) return undefined;
+              if (transport === "WebSocket offered" && self.upgrade(request)) return undefined;
               return new Response(null, { status: 404 });
             }
-            if (transport !== "SSE") return new Response(null, { status: 404 });
             posts += 1;
             if (mode === "refuse") {
               return new Response(LIMIT_BODY, {
@@ -114,9 +112,8 @@ describe("a probe over each transport (#579 slice 4)", () => {
           .messages;
         const last = [...messages].reverse().find((message) => message.role === "assistant");
         expect(last?.stopReason).toBe("error");
-        if (transport === "SSE") expect(posts).toBe(1);
-        else expect(frames).toBe(1);
-        // The wording differs per transport; the fact is that it ended as an error.
+        expect([posts, frames]).toEqual([1, 0]);
+        // The wording differs per case; the fact is that it ended as an error.
         expect(String(last?.errorMessage ?? "").length).toBeGreaterThan(0);
       }, 20_000);
     }

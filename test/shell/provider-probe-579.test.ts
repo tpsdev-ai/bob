@@ -1,4 +1,4 @@
-// bob#579 slice 4 — a probe must not change the session's own retry setting.
+// bob#579 slice 4 — after a probe the session's own retry setting is as before.
 // Through the real pi session (the built-in Codex adapter, a local server) and
 // the real admission: a server that answers 500 gets the same number of
 // requests before any probe and after a probe that answered and one refused.
@@ -105,7 +105,7 @@ afterEach(async () => {
   rmSync(root, { recursive: true, force: true });
 });
 
-describe("a probe leaves the session's retry setting alone (#579 slice 4)", () => {
+describe("the session's retry setting after a probe (#579 slice 4)", () => {
   it("the same number of requests reaches a 500 server before and after a probe", async () => {
     const mode = { current: (): Mode => "fail" };
     const { handle, seen } = await start(mode);
@@ -129,6 +129,8 @@ describe("a probe leaves the session's retry setting alone (#579 slice 4)", () =
       mode.current = () => probeMode;
       const before = seen.length;
       const session = handle.session as RunSession;
+      const { agent } = handle.session as unknown as { agent: { streamFunction: unknown } };
+      const own = agent.streamFunction;
       const restore = session.beginProbe?.(2_000);
       if (restore === undefined) throw new Error("the session has no probe control");
       try {
@@ -136,6 +138,7 @@ describe("a probe leaves the session's retry setting alone (#579 slice 4)", () =
       } finally {
         restore();
       }
+      expect(agent.streamFunction).toBe(own);
       const retry = (
         handle.session as unknown as {
           settingsManager: {

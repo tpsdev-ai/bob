@@ -163,12 +163,13 @@ export interface ProviderEpisodeOptions {
 export interface ProviderEpisode {
   turnRefused(index: number, err: ProviderRefusedError): void;
   turnAnswered(index: number): void;
-  choose(): { index: number; probe: boolean } | undefined;
+  // `tried`: the providers this turn has asked already; they are passed over.
+  choose(tried?: ReadonlySet<number>): { index: number; probe: boolean } | undefined;
   earliestTry(): Date | undefined;
   // bob#579 slice 4: the refusal whose next try comes first, for the error a
   // turn fails with when no listed provider can take it.
   earliestRefusal():
-    | { index: number; nextTry: Date; class: ProviderEpisodeClass; provider: string; model: string }
+    | (ProviderEntry & Pick<Refusal, "class" | "nextTry" | "resetsAt"> & { index: number })
     | undefined;
   setNoticeSender(sender: ProviderNoticeSender): void;
 }
@@ -179,16 +180,20 @@ const DAY = 24 * HOUR;
 
 /**
  * Which listed provider takes the next turn, from each one's refusal in the
- * owner's order: the first that has none or whose next try is reached. One
- * listed provider takes every turn. `bob doctor` asks the same function.
+ * owner's order: the first that has none or whose next try is reached, passing
+ * over those the turn has `tried`. One listed provider takes every turn.
+ * `bob doctor` asks the same function.
  */
 export function nextProvider(
   refusals: readonly ({ readonly nextTry: Date } | undefined)[],
   at: Date,
+  tried?: ReadonlySet<number>,
 ): { index: number; probe: boolean } | undefined {
   if (refusals.length === 1) return { index: 0, probe: false };
   const index = refusals.findIndex(
-    (refusal) => refusal === undefined || refusal.nextTry.getTime() <= at.getTime(),
+    (refusal, index) =>
+      tried?.has(index) !== true &&
+      (refusal === undefined || refusal.nextTry.getTime() <= at.getTime()),
   );
   return index === -1 ? undefined : { index, probe: refusals[index] !== undefined };
 }
@@ -300,26 +305,17 @@ export function createProviderEpisode(opts: ProviderEpisodeOptions): ProviderEpi
       .catch((err) => log(`[bob] could not send the provider notice: ${describe(err)}`));
   };
 
-  const choose = (): { index: number; probe: boolean } | undefined =>
+  const choose = (tried?: ReadonlySet<number>): { index: number; probe: boolean } | undefined =>
     nextProvider(
       providers.map((_, index) => refusals.get(index)),
       now(),
+      tried,
     );
 
   const earliestTry = (): Date | undefined => earliestRefusal()?.nextTry;
 
-  const earliestRefusal = ():
-    | { index: number; nextTry: Date; class: ProviderEpisodeClass; provider: string; model: string }
-    | undefined => {
-    let earliest:
-      | {
-          index: number;
-          nextTry: Date;
-          class: ProviderEpisodeClass;
-          provider: string;
-          model: string;
-        }
-      | undefined;
+  const earliestRefusal: ProviderEpisode["earliestRefusal"] = () => {
+    let earliest: ReturnType<ProviderEpisode["earliestRefusal"]>;
     for (const [index, refusal] of refusals) {
       if (earliest === undefined || refusal.nextTry.getTime() < earliest.nextTry.getTime()) {
         const entry = providers[index];
@@ -330,6 +326,7 @@ export function createProviderEpisode(opts: ProviderEpisodeOptions): ProviderEpi
           class: refusal.class,
           provider: entry.provider,
           model: entry.model,
+          ...(refusal.resetsAt ? { resetsAt: refusal.resetsAt } : {}),
         };
       }
     }

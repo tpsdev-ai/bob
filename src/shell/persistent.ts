@@ -43,6 +43,7 @@ import {
 } from "./mail-consumer.js";
 import { createPrivateAnswers, type PrivateAnswersOptions } from "./private-answers.js";
 import { createProviderEpisode } from "./provider-episode.js";
+import { PROBE_IDLE_TIMEOUT } from "./provider-evidence.js";
 import {
   fallbackSessionConfig,
   fallbacksLogLine,
@@ -102,6 +103,8 @@ export interface RunPersistentOptions {
   privateAnswers?: Partial<PrivateAnswersOptions>;
   // bob#579 slice 4 test seam: the provider episode's clock (next-try times).
   providerNow?: () => Date;
+  // bob#579 slice 4 test seam: a probe's limit in ms where the provider's row has none.
+  providerProbeMs?: number;
 }
 
 // A handle the caller (or a test) can use to drive a clean shutdown without a
@@ -401,7 +404,7 @@ export async function startPersistent(opts: RunPersistentOptions): Promise<Persi
     ...(fallbackEntries.length > 0
       ? {
           providers: {
-            choose: () => episode.choose(),
+            choose: (tried?: ReadonlySet<number>) => episode.choose(tried),
             earliestTry: () => episode.earliestRefusal(),
             turnRefused: (index: number, err: ProviderRefusedError) =>
               episode.turnRefused(index, err),
@@ -411,13 +414,13 @@ export async function startPersistent(opts: RunPersistentOptions): Promise<Persi
             },
             session: providerSession,
             names: providerNames,
-            // The row's idle timeout bounds one probe request; without it pi's
-            // own request timeout would let a silent server hold the turn.
+            // The row's idle timeout bounds a probe's request; the admission's own
+            // default (two minutes) does where the row has none.
             probeTimeoutMs: (index: number) =>
-              index === 0
-                ? config.providerRecord?.request?.idleTimeoutMs
-                : opts.registry?.find(fallbackEntries[index - 1]?.name ?? "")?.request
-                    ?.idleTimeoutMs,
+              (index === 0
+                ? config.providerRecord
+                : opts.registry?.find(fallbackEntries[index - 1]?.name ?? "")
+              )?.request?.idleTimeoutMs ?? opts.providerProbeMs,
           },
         }
       : {
@@ -638,12 +641,18 @@ export const defaultPersistentFactory = (
           };
         }
         // pi's stream function reads options.maxRetries and options.timeoutMs
-        // BEFORE the settings (sdk.js), so a probe's one attempt gets them here.
-        // The settings are left alone: applyOverrides merges with a function
-        // that skips undefined, so maxRetries/timeoutMs could never be restored
-        // exactly after an agent whose settings never named them.
+        // BEFORE the settings (sdk.js), so a probe's attempt gets them here; its
+        // limit also covers a server that goes silent after the headers
+        // (provider-evidence.ts). Over WebSocket pi asks a silent server a second
+        // time over SSE, so a probe uses SSE from the start.
         const probeStream = (model: unknown, context: unknown, options?: Record<string, unknown>) =>
-          original(model, context, { ...options, maxRetries: 0, timeoutMs });
+          original(model, context, {
+            ...options,
+            transport: "sse",
+            maxRetries: 0,
+            timeoutMs,
+            [PROBE_IDLE_TIMEOUT]: timeoutMs,
+          });
         agent.streamFunction = probeStream;
         return () => {
           if (agent.streamFunction === probeStream) agent.streamFunction = original;

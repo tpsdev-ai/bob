@@ -6,6 +6,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { EMPTY_RESPONSE_EXHAUSTED } from "../../src/shell/empty-response-marker.js";
 import { applyModelScaffold } from "../../src/shell/models.js";
 import { type PersistentHandle, startPersistent } from "../../src/shell/persistent.js";
 import {
@@ -356,7 +357,7 @@ describe("a refused turn runs on the next listed provider (#579 slice 4)", () =>
       expect(err).toBeInstanceOf(ProviderRefusedError);
       // The second provider's next try is in a minute, the primary's in a day.
       expect(`${err.provider}/${err.model} ${err.class}`).toBe("agent-b-runtime/model-b down");
-      expect(err.resetsAt).toEqual(new Date(nowMs + 60_000));
+      expect(err.resetsAt).toBeUndefined(); // the next try is not a reset time
       expect(primarySeen).toHaveLength(1);
       expect(secondSeen).toHaveLength(1);
     } finally {
@@ -543,9 +544,9 @@ describe("a refused turn runs on the next listed provider (#579 slice 4)", () =>
   }, 30_000);
 });
 
-// The two tree shapes the real session cannot be put into from a test: a leaf
-// that is a custom message, and a compaction after the remembered entry. Driven
-// through the real admission with a fake session and a fake provider service.
+// Shapes and failures of the way back, through the real admission with a fake
+// session and a fake provider service. provider-switch-paths-579.test.ts has
+// pi's own tree.
 interface TreeEntry {
   id: string;
   type: string;
@@ -605,9 +606,9 @@ function treeSession(
       leafId: () => leaf,
       branch: () => branch,
       async navigate(targetId: string) {
-        // pi's parent rule: a user message or a custom entry goes to its parent.
+        // pi's parent rule: a user message or a custom message goes to its parent.
         const entry = branch.find((candidate) => candidate.id === targetId);
-        const toParent = entry?.type === "custom" || entry?.message?.role === "user";
+        const toParent = entry?.type === "custom_message" || entry?.message?.role === "user";
         const at = branch.findIndex((candidate) => candidate.id === targetId);
         if (toParent) {
           leaf = branch[at]?.parentId ?? null;
@@ -645,7 +646,7 @@ describe("the way back's two hard shapes (#579 slice 4)", () => {
       [
         { id: "u1", type: "message", message: { role: "user" } },
         { id: "a1", type: "message", message: { role: "assistant" } },
-        { id: "c1", type: "custom", parentId: "a1" },
+        { id: "c1", type: "custom_message", parentId: "a1" },
       ],
       true,
       log,
@@ -703,16 +704,25 @@ describe("the way back's two hard shapes (#579 slice 4)", () => {
     }
   }, 20_000);
 
-  it("a move that is cancelled or ends elsewhere fails the turn and never repeats it", async () => {
+  it("a move that is cancelled, throws, ends elsewhere or has lost its entry fails the turn and never repeats it", async () => {
     const entry: TreeEntry = { id: "a1", type: "message", message: { role: "assistant" } };
-    for (const [cancelled, reason] of [
-      [true, "an extension cancelled the move"],
-      [false, "the session did not land on the remembered entry"],
-    ] as const) {
+    const thrown = async () => {
+      throw new Error("Entry a1 not found");
+    };
+    const changes: Array<[Partial<NonNullable<RunSession["sessionTree"]>>, string]> = [
+      [{ navigate: async () => ({ cancelled: true }) }, "an extension cancelled the move"],
+      [
+        { navigate: async () => ({ cancelled: false }) },
+        "the session did not land on the remembered entry",
+      ],
+      [{ navigate: thrown }, "Entry a1 not found"],
+      [{ branch: () => [] }, "the remembered entry is no longer on the branch"],
+    ];
+    for (const [change, reason] of changes) {
       const log: string[] = [];
       const lines: string[] = [];
       const resident = treeSession([entry], true, log);
-      Object.assign(resident.sessionTree as object, { navigate: async () => ({ cancelled }) });
+      Object.assign(resident.sessionTree as object, change);
       const admission = createTurnAdmission({
         log: (line) => lines.push(line),
         providers: fakeProviders([resident, treeSession([], false, log)]),
@@ -731,10 +741,11 @@ describe("the way back's two hard shapes (#579 slice 4)", () => {
   }, 20_000);
 
   it("a probe's prompt runs between the start and the end of the session's probe, or not at all", async () => {
-    for (const [refused, probed, expected] of [
-      [false, true, ["probe 5000", "prompt", "restored"]],
-      [true, true, ["probe 5000", "prompt", "restored"]],
-      [false, false, []],
+    for (const [refused, probed, rowMs, expected] of [
+      [false, true, 5_000, ["probe 5000", "prompt", "restored"]],
+      [true, true, 5_000, ["probe 5000", "prompt", "restored"]],
+      [false, true, undefined, ["probe 120000", "prompt", "restored"]],
+      [false, false, 5_000, []],
     ] as const) {
       const log: string[] = [];
       const resident = treeSession([], refused, log);
@@ -749,7 +760,7 @@ describe("the way back's two hard shapes (#579 slice 4)", () => {
         providers: {
           ...fakeProviders([resident]),
           choose: () => (calls++ === 0 ? { index: 0, probe: true } : undefined),
-          probeTimeoutMs: () => 5_000,
+          probeTimeoutMs: () => rowMs,
         },
       });
       admission.bind(resident);
@@ -764,6 +775,65 @@ describe("the way back's two hard shapes (#579 slice 4)", () => {
       }
     }
   }, 20_000);
+});
+
+describe("an ending that is no refusal (#579 slice 4)", () => {
+  const ended = (stopReason: string, extra: object = {}) => ({
+    role: "assistant",
+    stopReason,
+    content: [],
+    ...extra,
+  });
+  const overflow = ended("error");
+  markProviderRefusal(overflow, { class: "other", provider: "a", model: "m", overflow: true });
+  const exhausted = { provider: "a", model: "m", retries: 3 };
+  const cases: Array<[string, unknown, string | undefined]> = [
+    ["an overflow", overflow, undefined],
+    ["an abort", ended("aborted"), undefined],
+    [
+      "an exhausted empty response",
+      ended("error", { [EMPTY_RESPONSE_EXHAUSTED]: exhausted }),
+      "EmptyResponseExhaustedError",
+    ],
+    ["a stopped loop", undefined, "ToolLoopError"],
+  ];
+  for (const [name, message, error] of cases) {
+    it(`${name} does not switch`, async () => {
+      let listener: ((event: unknown) => void) | undefined;
+      const resident = {
+        ...treeSession([], false, []),
+        subscribe(next: (event: unknown) => void) {
+          listener = next;
+          return () => {};
+        },
+        async prompt() {
+          if (message !== undefined) listener?.({ type: "agent_end", messages: [message] });
+          else
+            for (let i = 0; i < 2; i += 1)
+              listener?.({ type: "tool_execution_start", toolName: "read", args: { path: "x" } });
+        },
+        abort: async () => {},
+      } as unknown as RunSession;
+      const second: string[] = [];
+      const admission = createTurnAdmission({
+        log: () => {},
+        toolLoopLimit: 2,
+        providers: fakeProviders([resident, treeSession([], false, second)]),
+      });
+      admission.bind(resident);
+      try {
+        const result = await admission
+          .admitTurn({ kind: "cron", job: "a" }, "do the thing")
+          .catch((reason: unknown) => (reason as Error).name);
+        if (error === undefined) expect(result).toEqual([message]);
+        else expect(result).toBe(error);
+        expect(second).toEqual([]);
+      } finally {
+        admission.close();
+        await admission.drain();
+      }
+    }, 20_000);
+  }
 });
 
 describe("shutdown during a switch (#579 slice 4)", () => {

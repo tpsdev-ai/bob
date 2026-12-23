@@ -25,12 +25,12 @@ export async function moveBack(
     if (branch.slice(at + 1).some((entry) => entry.type === "compaction")) {
       return "a compaction came after the remembered entry";
     }
-    // pi moves a USER/custom entry to its PARENT: name its child to land on it.
+    // pi moves to the PARENT of a user message and of a custom message: name the
+    // child to land on the entry itself.
     const rememberedEntry = branch[at];
     const parentTarget =
       rememberedEntry !== undefined &&
       ((rememberedEntry.type === "message" && rememberedEntry.message?.role === "user") ||
-        rememberedEntry.type === "custom" ||
         rememberedEntry.type === "custom_message");
     if (parentTarget) {
       const child = branch[at + 1];
@@ -54,11 +54,11 @@ export async function moveBack(
   return undefined;
 }
 
-/** The provider `choose` names next, unless this turn already tried it. */
+/** The provider `choose` names next among those this turn has not tried. */
 export function nextStep(
-  choose: () => SwitchTarget | undefined,
+  choose: (tried: ReadonlySet<number>) => SwitchTarget | undefined,
   tried: ReadonlySet<number>,
 ): SwitchTarget | undefined {
-  const next = choose();
+  const next = choose(tried);
   return next === undefined || tried.has(next.index) ? undefined : next;
 }

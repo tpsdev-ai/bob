@@ -1347,8 +1347,9 @@ describe("runDoctor — provider refusal (#579 slice 4)", () => {
 
   const SINCE = "2026-12-22T12:00:00.000Z";
   const NEXT = "2026-12-22T12:01:00.000Z";
-  const SOON = "2026-12-23T12:00:00.000Z";
-  const LATER = "2026-12-24T12:00:00.000Z";
+  // doctor compares the next try with the real clock: keep both ahead of it.
+  const SOON = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+  const LATER = new Date(Date.now() + 48 * 60 * 60 * 1000).toISOString();
 
   function row(over: Record<string, unknown> = {}): Record<string, unknown> {
     return {
