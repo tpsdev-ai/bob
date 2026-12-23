@@ -59,7 +59,10 @@ export function fallbackSessionConfig(
   registry: ProviderRegistry = DEFAULT_PROVIDER_REGISTRY,
 ): RunSessionConfig {
   const provider = resolveRuntimeProviderName(entry.name, registry);
-  const { baseUrl: _residentBaseUrl, ...rest } = base;
+  // bob#579 slice 4: a fallback session must NOT take the runtime's one notice
+  // slot (the last loaded Discord capability wins, and this one closes with the
+  // session), so the hand-over is dropped here.
+  const { baseUrl: _residentBaseUrl, providerNotice: _notice, ...rest } = base;
   return {
     ...rest,
     provider,

@@ -580,6 +580,20 @@ export interface RunSession {
   // Optional so a fake session in tests need not provide it; without it, the
   // note is not sent.
   steer?(text: string): Promise<void>;
+  // bob#579 slice 4: the session tree, when this session keeps one. A refused
+  // prompt is moved back out of a KEPT session before the same text runs on
+  // another provider; a session without this cannot be moved back, and the
+  // turn fails instead of repeating the prompt. `navigate` is pi's
+  // `navigateTree(id, { summarize: false })`.
+  sessionTree?: {
+    leafId(): string | null;
+    branch(): ReadonlyArray<{ id: string; type: string; parentId?: string | null }>;
+    navigate(targetId: string): Promise<{ cancelled: boolean }>;
+  };
+  // bob#579 slice 4: what a probe turn needs — pi's auto-retry off and one
+  // bounded request for that attempt. Returns the restore, run on success and
+  // on failure. A session without it cannot be probed, and the turn fails.
+  beginProbe?(timeoutMs: number): () => void;
   dispose(): void;
 }
 

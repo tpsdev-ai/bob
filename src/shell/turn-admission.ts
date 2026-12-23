@@ -8,6 +8,7 @@ import {
 } from "./empty-response-marker.js";
 import type { ProviderNoticeService } from "./provider-episode.js";
 import {
+  type ProviderRefusalClass,
   ProviderRefusedError,
   providerRefusalLogLine,
   providerRefusalOf,
@@ -61,6 +62,13 @@ export interface TurnAdmission {
   // bob#478: the one path that admits a `discord-dm` turn: the same FIFO, serving
   // `opts.privateDm`. A false `isCurrent`, on entry or off the queue, rejects.
   admitPrivateDm(dm: PinnedDm, text: string, link: PrivateDmLink): Promise<void>;
+  // bob#579 slice 4: ONE "already replied" set for every session this runtime
+  // prompts, so a fallback session's discord_reply and the resident inbound
+  // handler cannot both answer the channel.
+  markReplied(token: AdmissionToken): void;
+  hasReplied(token: AdmissionToken): boolean;
+  // Stop observing a session the runtime disposed (a fallback session).
+  releaseSession(target: RunSession): void;
 }
 
 // bob#478: the DM an agent's Google policy pins, and where its text is submitted.
@@ -105,6 +113,21 @@ const PRIVATE_DM_UNAVAILABLE =
 // turn; at the configured limit the session is asked to stop and the admission
 // fails with `ToolLoopError`. The turn's origin binding lasts until its prompt
 // settles, which can be after the admission fails.
+// bob#579 slice 4: one listed provider's session, for the turn that runs on it.
+// `names[index]` is `<provider>/<model>`; index 0 is the resident session.
+export interface ProviderService {
+  choose(): { index: number; probe: boolean } | undefined;
+  earliestTry():
+    | { nextTry: Date; class: ProviderRefusalClass; provider: string; model: string }
+    | undefined;
+  turnRefused(index: number, err: ProviderRefusedError): void;
+  turnAnswered(index: number): void;
+  session(index: number): Promise<RunSession>;
+  names: string[];
+  // The row's idle timeout for a probe request, when the runtime knows it.
+  probeTimeoutMs?(index: number): number | undefined;
+}
+
 export function createTurnAdmission(
   opts: {
     log?: (m: string) => void;
@@ -131,6 +154,9 @@ export function createTurnAdmission(
     // A one-shot `bob run` supplies neither.
     onProviderRefused?: (err: ProviderRefusedError) => void;
     onProviderAnswered?: () => void;
+    // bob#579 slice 4: the switch. Present only when bob.yaml lists fallbacks;
+    // absent, every path, message and log line is the one-provider one.
+    providers?: ProviderService;
   } = {},
 ) {
   const log = opts.log ?? ((m: string) => process.stderr.write(`${m}\n`));
@@ -157,12 +183,20 @@ export function createTurnAdmission(
     abort?: (err: Error) => void;
     // The session this turn prompts (the resident one, or a fresh voice one).
     target?: RunSession;
+    // bob#579 slice 4: the listed provider this attempt runs on, and every
+    // tool that started in this turn (once each, in order).
+    providerIndex?: number;
+    toolsStarted: string[];
     // This turn's last assistant ending, for its reasoning-only re-prompt.
     endings: ReturnType<typeof createAssistantEndingTracker>;
   };
   const context = new AsyncLocalStorage<Turn>();
   let active: Turn | undefined;
   let session: RunSession | undefined;
+  // bob#579 slice 4: one "already replied" set for every session this runtime
+  // prompts, and the subscription each target session got from `observe`.
+  const replied = new Set<AdmissionToken>();
+  const targetSubscriptions = new Map<RunSession, () => void>();
   let closed = false;
   let tail: Promise<unknown> = Promise.resolve();
   let ready!: () => void;
@@ -190,6 +224,9 @@ export function createTurnAdmission(
       const turn = context.getStore();
       if (turn && turn === active && turn.target === source) {
         const { toolName, args } = event as unknown as { toolName: string; args: unknown };
+        // bob#579 slice 4: a turn that already started a tool must not run its
+        // text again on another provider, so the names are kept per turn.
+        if (!turn.toolsStarted.includes(toolName)) turn.toolsStarted.push(toolName);
         const observation = turn.detector.observe(toolName, args);
         if (observation.fire && turn.abort) {
           const abort = turn.abort;
@@ -227,7 +264,10 @@ export function createTurnAdmission(
   const admission = {
     bind(value: RunSession): void {
       session = value;
-      value.subscribe((event) => observe(event, value));
+      targetSubscriptions.set(
+        value,
+        value.subscribe((event) => observe(event, value)),
+      );
       ready();
     },
     admitTurn(
@@ -330,6 +370,7 @@ export function createTurnAdmission(
           token,
           live: true,
           target,
+          toolsStarted: [],
           endings: createAssistantEndingTracker(),
         };
         let abortTurn!: (err: Error) => void;
@@ -339,21 +380,45 @@ export function createTurnAdmission(
         turn.abort = (err) => abortTurn(err);
         beforePrompt(() => opts.onTurnStart?.());
         active = turn;
-        // The prompt itself, tracked apart from the race and from the abort:
-        // only its settlement releases the turn's origin binding.
-        let prompt: Promise<void> = Promise.resolve();
-        try {
-          // No await between installing the context and invoking the prompt.
-          prompt = context.run(turn, () => {
+        // bob#579 slice 4: one attempt on one listed provider. The turn, its
+        // origin, its token and its place in the queue stay; only the target and
+        // the per-attempt fields start again. A refusal is returned (the switch
+        // decides); an answer returns; an overflow or an abort keeps today's
+        // result. Everything else throws as it did before.
+        type AttemptOutcome =
+          | { kind: "answer" }
+          | { kind: "refused"; refusal: ProviderRefusedError }
+          | { kind: "aborted" }
+          | { kind: "none" }
+          | { kind: "overflow" };
+        // The last attempt's prompt, so the finally can wait for it before
+        // releasing the origin binding (a loop-broken prompt may outlive us).
+        let attemptPrompt: Promise<void> = Promise.resolve();
+        const runAttempt = async (
+          attemptTarget: RunSession,
+          providerIndex: number,
+        ): Promise<AttemptOutcome> => {
+          turn.target = attemptTarget;
+          turn.providerIndex = providerIndex;
+          turn.messages = [];
+          turn.endings = createAssistantEndingTracker();
+          turn.exhaustion = undefined;
+          if (!targetSubscriptions.has(attemptTarget)) {
+            targetSubscriptions.set(
+              attemptTarget,
+              attemptTarget.subscribe((event) => observe(event, attemptTarget)),
+            );
+          }
+          const prompt = context.run(turn, () => {
             turn.endings.reset();
             return (async () => {
-              await promptSession(target, text);
+              await promptSession(attemptTarget, text);
               // bob#256: continue through reasoning-only turns, bounded. Exhaustion
               // is a FAILED turn — thrown so the callers (the cron scheduler, the
               // Discord inbound listener) handle it as a failure rather than a
               // successful fire/reply.
               const reasoning = await repromptWhileReasoningOnly({
-                session: target,
+                session: attemptTarget,
                 readEnding: () => turn.endings.current(),
                 beginTurn: () => turn.endings.reset(),
                 shouldStop: () => turn.exhaustion !== undefined || turn.loopBroken === true,
@@ -367,31 +432,24 @@ export function createTurnAdmission(
               }
             })();
           });
+          attemptPrompt = prompt;
           // Race the turn against the loop breaker: when the detector fires,
           // `loopAbort` rejects and the turn fails, the same way a one-shot
           // `bob run` ends on a repeated call.
           await Promise.race([prompt, loopAbort]);
-          // bob#381: an admitted turn whose request exhausted the empty-response
-          // bound must FAIL, not resolve as if the turn had completed: a cron
-          // fire would otherwise record success and a Discord turn would return
-          // with no reply. The per-turn latch is read first, so a later
-          // compaction or answer cannot replace the failed request. The wrapper's
-          // typed provenance is the only signal read; a provider's error text is
-          // not.
           const lastAssistant = [...turn.messages]
             .reverse()
             .find((message) => (message as { role?: unknown }).role === "assistant");
           const exhaustion = turn.exhaustion ?? emptyResponseExhaustionOf(lastAssistant);
           if (exhaustion !== undefined) throw new EmptyResponseExhaustedError(exhaustion);
           rejectUnrecoveredEmptyResponse(lastAssistant);
-          // bob#579: a turn whose last assistant message is a provider error
-          // FAILS. The class and reset time come from the request's typed mark;
-          // an overflow keeps today's behaviour, and an unmarked error is the
-          // "other" class. One log line per failed turn, wherever it came from.
-          if ((lastAssistant as { stopReason?: unknown })?.stopReason === "error") {
+          const stopReason = (lastAssistant as { stopReason?: unknown } | undefined)?.stopReason;
+          if (stopReason === "error") {
             const mark = providerRefusalOf(lastAssistant);
-            if (mark?.overflow !== true) {
-              const refusal = new ProviderRefusedError(
+            if (mark?.overflow === true) return { kind: "overflow" };
+            return {
+              kind: "refused",
+              refusal: new ProviderRefusedError(
                 mark ?? {
                   class: "other",
                   provider:
@@ -403,31 +461,168 @@ export function createTurnAdmission(
                       ? (lastAssistant as { model: string }).model
                       : "unknown",
                 },
-              );
-              log(providerRefusalLogLine(refusal));
-              try {
-                opts.onProviderRefused?.(refusal);
-              } catch (err) {
-                log(
-                  `[bob] provider episode callback failed: ${err instanceof Error ? err.message : String(err)}`,
-                );
-              }
-              throw refusal;
-            }
+              ),
+            };
           }
-          // bob#579 slice 2: an answer closes an episode. Only the last
-          // assistant message counts, and an aborted turn is not an answer.
-          const stopReason = (lastAssistant as { stopReason?: unknown } | undefined)?.stopReason;
-          if (lastAssistant !== undefined && stopReason !== "error" && stopReason !== "aborted") {
+          if (stopReason === "aborted") return { kind: "aborted" };
+          if (lastAssistant === undefined) return { kind: "none" };
+          return { kind: "answer" };
+        };
+        // The prompt itself, tracked apart from the race and from the abort:
+        // only its settlement releases the turn's origin binding.
+        try {
+          const service = opts.providers;
+          const call = (fn: () => void): void => {
             try {
-              opts.onProviderAnswered?.();
+              fn();
             } catch (err) {
               log(
                 `[bob] provider episode callback failed: ${err instanceof Error ? err.message : String(err)}`,
               );
             }
+          };
+          const refusalNamed = (index: number, cls: ProviderRefusalClass): ProviderRefusedError => {
+            const name = service?.names[index] ?? "unknown/unknown";
+            const slash = name.indexOf("/");
+            return new ProviderRefusedError({
+              class: cls,
+              provider: slash === -1 ? name : name.slice(0, slash),
+              model: slash === -1 ? "unknown" : name.slice(slash + 1),
+            });
+          };
+          // The way back: after a refusal on a kept session, remove the refused
+          // prompt and its error from that session before the same text runs
+          // elsewhere. Anything that makes the move uncertain fails the turn.
+          const moveBack = async (
+            kept: RunSession,
+            remembered: string | null,
+            refusal: ProviderRefusedError,
+          ): Promise<void> => {
+            const why = (reason: string): never => {
+              log(`[bob] turn not sent: could not move the refused prompt back: ${reason}`);
+              throw refusal;
+            };
+            const tree = kept.sessionTree;
+            if (tree === undefined) return why("this session keeps no session tree");
+            await kept.waitForIdle?.();
+            const branch = tree.branch();
+            let targetId: string | undefined;
+            if (remembered === null) {
+              // An empty session: this prompt's root user message is the way back
+              // to before the first entry (navigateTree goes to its parent).
+              targetId = branch.find((entry) => entry.parentId === null)?.id;
+              if (targetId === undefined) return why("the prompt has no root entry");
+            } else {
+              const at = branch.findIndex((entry) => entry.id === remembered);
+              if (at === -1) return why("the remembered entry is no longer on the branch");
+              if (branch.slice(at + 1).some((entry) => entry.type === "compaction")) {
+                return why("a compaction came after the remembered entry");
+              }
+              targetId = remembered;
+            }
+            let result: { cancelled: boolean };
+            try {
+              result = await tree.navigate(targetId);
+            } catch (err) {
+              return why(err instanceof Error ? err.message : String(err));
+            }
+            if (result.cancelled) return why("an extension cancelled the move");
+            const after = tree.leafId();
+            if (remembered === null ? after !== null : after !== remembered) {
+              return why("the session did not land on the remembered entry");
+            }
+          };
+          const switchable = (cls: ProviderRefusalClass): boolean =>
+            cls === "limit" || cls === "payment" || cls === "down";
+          let lastRefusal: ProviderRefusedError | undefined;
+          let current = service === undefined ? { index: 0, probe: false } : service.choose();
+          if (service !== undefined && current === undefined) {
+            const earliest = service.earliestTry();
+            const at = earliest?.nextTry ?? new Date();
+            const refusal = earliest
+              ? new ProviderRefusedError({
+                  class: earliest.class,
+                  provider: earliest.provider,
+                  model: earliest.model,
+                  resetsAt: earliest.nextTry.getTime(),
+                })
+              : refusalNamed(0, "other");
+            log(`[bob] turn not sent: no model provider can take it; next try ${at.toISOString()}`);
+            throw refusal;
           }
-          return turn.messages;
+          const tried = new Set<number>();
+          for (;;) {
+            const index = current?.index ?? 0;
+            const probe = current?.probe === true;
+            tried.add(index);
+            let attemptTarget: RunSession;
+            if (index === 0 || service === undefined) {
+              attemptTarget = target;
+            } else {
+              try {
+                attemptTarget = await service.session(index);
+              } catch {
+                log(
+                  `[bob] turn not sent: the session for provider ${service.names[index] ?? index} could not be built`,
+                );
+                throw lastRefusal ?? refusalNamed(index, "other");
+              }
+            }
+            let remembered: string | null | undefined;
+            if (service !== undefined) {
+              if (attemptTarget.sessionTree === undefined) {
+                log(
+                  `[bob] turn not sent: the session for ${service.names[index] ?? index} keeps no session tree`,
+                );
+                throw lastRefusal ?? refusalNamed(index, "other");
+              }
+              remembered = attemptTarget.sessionTree.leafId();
+            }
+            let restoreProbe: (() => void) | undefined;
+            if (probe) {
+              if (attemptTarget.beginProbe === undefined) {
+                log(
+                  `[bob] turn not sent: the session for ${service?.names[index] ?? index} cannot be probed`,
+                );
+                throw lastRefusal ?? refusalNamed(index, "other");
+              }
+              restoreProbe = attemptTarget.beginProbe(service?.probeTimeoutMs?.(index) ?? 120_000);
+            }
+            let outcome: AttemptOutcome;
+            try {
+              outcome = await runAttempt(attemptTarget, index);
+            } finally {
+              restoreProbe?.();
+            }
+            if (outcome.kind === "answer") {
+              if (service !== undefined) call(() => service.turnAnswered(index));
+              else call(() => opts.onProviderAnswered?.());
+              return turn.messages;
+            }
+            if (outcome.kind !== "refused") return turn.messages;
+            const refusal = outcome.refusal;
+            lastRefusal = refusal;
+            if (service !== undefined) call(() => service.turnRefused(index, refusal));
+            else call(() => opts.onProviderRefused?.(refusal));
+            log(providerRefusalLogLine(refusal));
+            // bob#579 slice 4: work already ran under this turn. Running the
+            // same text elsewhere would start it again, so the turn fails here.
+            if (service !== undefined && turn.toolsStarted.length > 0) {
+              refusal.toolsStarted = [...turn.toolsStarted];
+              log(
+                `[bob] turn not sent: ${turn.toolsStarted.join(", ")} already started in this turn; not starting over`,
+              );
+              throw refusal;
+            }
+            if (service === undefined || !switchable(refusal.class)) throw refusal;
+            const next = service.choose();
+            if (next === undefined || tried.has(next.index)) throw refusal;
+            await moveBack(attemptTarget, remembered ?? null, refusal);
+            log(
+              `[bob] turn runs on ${service.names[next.index] ?? next.index} (${service.names[index] ?? index} refused: ${refusal.class})`,
+            );
+            current = next;
+          }
         } finally {
           // bob#143: the origin binding is released only when the PROMPT
           // settles. A loop break rejects `loopAbort` the moment the detector
@@ -462,13 +657,13 @@ export function createTurnAdmission(
               log(`[bob] could not dispose the voice session: ${describe(err)}`);
             }
           };
-          if (await settledWithin(prompt, graceMs)) {
+          if (await settledWithin(attemptPrompt, graceMs)) {
             finish();
           } else {
             log(
               `[bob] loop breaker: the loop-broken turn's prompt did not settle within ${graceMs}ms; keeping its origin binding until it settles`,
             );
-            prompt.then(finish, finish);
+            attemptPrompt.then(finish, finish);
           }
         }
       };
@@ -497,6 +692,7 @@ export function createTurnAdmission(
           token: {},
           live: true,
           endings: createAssistantEndingTracker(),
+          toolsStarted: [],
         };
         active = turn;
         const whenLive = async (call: () => Promise<void>): Promise<void> => {
@@ -539,6 +735,20 @@ export function createTurnAdmission(
       const turn = context.getStore();
       if (!turn || turn.released) return undefined;
       return { ...turn.origin };
+    },
+    markReplied(token: AdmissionToken): void {
+      replied.add(token);
+    },
+    hasReplied(token: AdmissionToken): boolean {
+      return replied.has(token);
+    },
+    releaseSession(target: RunSession): void {
+      try {
+        targetSubscriptions.get(target)?.();
+      } catch {
+        // the session is being disposed either way
+      }
+      targetSubscriptions.delete(target);
     },
     close(): void {
       closed = true;

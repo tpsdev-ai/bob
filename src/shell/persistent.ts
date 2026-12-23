@@ -44,11 +44,13 @@ import {
 import { createPrivateAnswers, type PrivateAnswersOptions } from "./private-answers.js";
 import { createProviderEpisode } from "./provider-episode.js";
 import {
+  fallbackSessionConfig,
   fallbacksLogLine,
   type PreparedFallbacks,
   prepareFallbacks,
 } from "./provider-fallbacks.js";
-import type { ProviderRegistry } from "./provider-registry.js";
+import type { ProviderRefusedError } from "./provider-refusal.js";
+import { type ProviderRegistry, resolveRuntimeProviderName } from "./provider-registry.js";
 import {
   attachFlairBootstrap,
   createPiRunSession,
@@ -98,6 +100,8 @@ export interface RunPersistentOptions {
   // bob#478 test seams: the Google policy's root, and what a private turn uses.
   hostRoot?: string;
   privateAnswers?: Partial<PrivateAnswersOptions>;
+  // bob#579 slice 4 test seam: the provider episode's clock (next-try times).
+  providerNow?: () => Date;
 }
 
 // A handle the caller (or a test) can use to drive a clean shutdown without a
@@ -253,6 +257,70 @@ export async function startPersistent(opts: RunPersistentOptions): Promise<Persi
 
   const factory =
     opts.sessionFactory ?? defaultPersistentFactory(opts.registry, prepared?.custodyKeys);
+  // bob#579 slice 4: the listed providers, primary first, by runtime id and
+  // model. One kept session per fallback entry, built on first use from the
+  // FINISHED resident config, so a conversation in a channel keeps its context
+  // while the episode lasts. Built inside the turn's place in the queue.
+  const providerNames = [
+    `${provider}/${model}`,
+    ...fallbackEntries.map(
+      (entry) => `${resolveRuntimeProviderName(entry.name, opts.registry)}/${entry.model}`,
+    ),
+  ];
+  const fallbackSessions = new Map<number, Promise<RunSession>>();
+  const disposeFallbacks = async (): Promise<void> => {
+    const built = [...fallbackSessions.entries()];
+    fallbackSessions.clear();
+    for (const [index, pending] of built) {
+      let target: RunSession;
+      try {
+        target = await pending;
+      } catch (err) {
+        log(
+          `[bob] could not dispose the session for fallback provider ${providerNames[index] ?? index}: ${err instanceof Error ? err.message : String(err)}`,
+        );
+        continue;
+      }
+      try {
+        admission.releaseSession(target);
+      } catch (err) {
+        log(
+          `[bob] could not stop observing the session for fallback provider ${providerNames[index] ?? index}: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+      try {
+        target.dispose();
+      } catch (err) {
+        log(
+          `[bob] could not dispose the session for fallback provider ${providerNames[index] ?? index}: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    }
+  };
+  const providerSession = async (index: number): Promise<RunSession> => {
+    const existing = fallbackSessions.get(index);
+    if (existing !== undefined) return existing;
+    const entry = fallbackEntries[index - 1];
+    if (entry === undefined) throw new Error(`bob: no fallback provider at index ${index}`);
+    const built = (async () => {
+      // The factory sets BOB_PERSISTENT from the config it builds (false here)
+      // and the resident session's extensions read it again: restore it.
+      const persistentFlag = process.env.BOB_PERSISTENT;
+      try {
+        return await factory(fallbackSessionConfig(config, entry, opts.registry));
+      } finally {
+        if (persistentFlag === undefined) delete process.env.BOB_PERSISTENT;
+        else process.env.BOB_PERSISTENT = persistentFlag;
+      }
+    })();
+    fallbackSessions.set(index, built);
+    try {
+      return await built;
+    } catch (err) {
+      fallbackSessions.delete(index);
+      throw err;
+    }
+  };
   // bob#356 V2a: a voice turn that starts runs in its OWN session, built fresh
   // from the same factory (a turn refused before that does not run). Its config
   // drops the private bootstrap (flairBootstrap) and prior-round (prMemory)
@@ -300,14 +368,20 @@ export async function startPersistent(opts: RunPersistentOptions): Promise<Persi
       else process.env.BOB_PERSISTENT = persistentFlag;
     }
   }
-  // bob#579 slice 4 (the state half): one provider episode for this runtime's
-  // one provider/model. The list holds the primary only and both callbacks pass
-  // index 0, so a running agent behaves as it did in slice 2. The file and the
-  // log work without a notice channel; only the Discord hand-over needs one.
+  // bob#579 slices 3-4: one provider episode for this runtime's listed
+  // providers, primary first. The notice and the file work without a notice
+  // channel. With no fallbacks the list holds the primary only.
   const episode = createProviderEpisode({
     path: join(agentDir, "provider-refusal.json"),
-    providers: [{ provider, model }],
+    providers: [
+      { provider, model },
+      ...fallbackEntries.map((entry) => ({
+        provider: resolveRuntimeProviderName(entry.name, opts.registry),
+        model: entry.model,
+      })),
+    ],
     log,
+    ...(opts.providerNow !== undefined ? { now: opts.providerNow } : {}),
   });
   if (noticeChannel !== undefined) {
     config.providerNotice = { channelId: noticeChannel, setSender: episode.setNoticeSender };
@@ -324,9 +398,27 @@ export async function startPersistent(opts: RunPersistentOptions): Promise<Persi
     voiceSession,
     // bob#478: without it, an admitted private DM's turn ends here, unanswered.
     privateDm: privateDm ?? (async () => {}),
-    // bob#579 slice 4: the episode table's two rows, for the primary (index 0).
-    onProviderRefused: (err) => episode.turnRefused(0, err),
-    onProviderAnswered: () => episode.turnAnswered(0),
+    // bob#579 slices 3-4: only an agent that lists fallbacks switches. Without
+    // them the two slice-2 callbacks are the whole story, unchanged.
+    ...(fallbackEntries.length > 0
+      ? {
+          providers: {
+            choose: () => episode.choose(),
+            earliestTry: () => episode.earliestRefusal(),
+            turnRefused: (index: number, err: ProviderRefusedError) =>
+              episode.turnRefused(index, err),
+            turnAnswered: (index: number) => {
+              episode.turnAnswered(index);
+              if (index === 0) void disposeFallbacks();
+            },
+            session: providerSession,
+            names: providerNames,
+          },
+        }
+      : {
+          onProviderRefused: (err) => episode.turnRefused(0, err),
+          onProviderAnswered: () => episode.turnAnswered(0),
+        }),
   });
   config.turnAdmission = admission;
   let session: RunSession;
@@ -387,6 +479,9 @@ export async function startPersistent(opts: RunPersistentOptions): Promise<Persi
       await mailConsumer?.stop();
       unsubscribeContract();
       await admission.drain();
+      // bob#579 slice 4: every kept fallback session goes too, each step on its
+      // own, a failure one log line. The queue has ended; nothing new starts.
+      await disposeFallbacks();
       // Await any in-flight turn so we don't cut off a reply mid-stream. The
       // RunSession seam exposes `prompt` but not an idle barrier; production's
       // pi AgentSession has `agent.waitForIdle()`. We call it best-effort
@@ -481,6 +576,60 @@ export const defaultPersistentFactory = (
       if (agent && typeof agent.waitForIdle === "function") {
         (session as RunSession).waitForIdle = () => agent.waitForIdle?.() ?? Promise.resolve();
       }
+    }
+    // bob#579 slice 4: pi's session tree and the probe controls, for the switch.
+    // A fake session in tests may lack them; the admission then refuses to
+    // switch or probe on it and says so.
+    const pi = session as unknown as {
+      sessionManager?: {
+        getLeafId(): string | null;
+        getBranch(): ReadonlyArray<{ id: string; type: string; parentId?: string | null }>;
+      };
+      navigateTree?(
+        targetId: string,
+        options?: { summarize?: boolean },
+      ): Promise<{ cancelled: boolean }>;
+      settingsManager?: {
+        getProviderRetrySettings(): {
+          maxRetries?: number;
+          timeoutMs?: number;
+          maxRetryDelayMs: number;
+        };
+        getHttpIdleTimeoutMs(): number;
+        applyOverrides(overrides: Record<string, unknown>): void;
+      };
+      autoRetryEnabled?: boolean;
+      setAutoRetryEnabled?(enabled: boolean): void;
+    };
+    if (pi.sessionManager !== undefined && typeof pi.navigateTree === "function") {
+      const manager = pi.sessionManager;
+      (session as RunSession).sessionTree = {
+        leafId: () => manager.getLeafId(),
+        branch: () => manager.getBranch(),
+        navigate: (targetId) =>
+          (pi.navigateTree as NonNullable<typeof pi.navigateTree>)(targetId, { summarize: false }),
+      };
+    }
+    if (pi.settingsManager !== undefined && typeof pi.setAutoRetryEnabled === "function") {
+      const settings = pi.settingsManager;
+      (session as RunSession).beginProbe = (timeoutMs) => {
+        const before = settings.getProviderRetrySettings();
+        const retry = pi.autoRetryEnabled ?? true;
+        pi.setAutoRetryEnabled?.(false);
+        settings.applyOverrides({ retry: { provider: { maxRetries: 0, timeoutMs } } });
+        return () => {
+          pi.setAutoRetryEnabled?.(retry);
+          settings.applyOverrides({
+            retry: {
+              provider: {
+                maxRetries: before.maxRetries,
+                timeoutMs: before.timeoutMs ?? settings.getHttpIdleTimeoutMs(),
+                maxRetryDelayMs: before.maxRetryDelayMs,
+              },
+            },
+          });
+        };
+      };
     }
     return session;
   };

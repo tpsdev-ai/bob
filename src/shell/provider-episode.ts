@@ -164,6 +164,11 @@ export interface ProviderEpisode {
   turnAnswered(index: number): void;
   choose(): { index: number; probe: boolean } | undefined;
   earliestTry(): Date | undefined;
+  // bob#579 slice 4: the refusal whose next try comes first, for the error a
+  // turn fails with when no listed provider can take it.
+  earliestRefusal():
+    | { index: number; nextTry: Date; class: ProviderEpisodeClass; provider: string; model: string }
+    | undefined;
   setNoticeSender(sender: ProviderNoticeSender): void;
 }
 
@@ -300,11 +305,31 @@ export function createProviderEpisode(opts: ProviderEpisodeOptions): ProviderEpi
       now(),
     );
 
-  const earliestTry = (): Date | undefined => {
-    let earliest: Date | undefined;
-    for (const refusal of refusals.values()) {
-      if (earliest === undefined || refusal.nextTry.getTime() < earliest.getTime()) {
-        earliest = refusal.nextTry;
+  const earliestTry = (): Date | undefined => earliestRefusal()?.nextTry;
+
+  const earliestRefusal = ():
+    | { index: number; nextTry: Date; class: ProviderEpisodeClass; provider: string; model: string }
+    | undefined => {
+    let earliest:
+      | {
+          index: number;
+          nextTry: Date;
+          class: ProviderEpisodeClass;
+          provider: string;
+          model: string;
+        }
+      | undefined;
+    for (const [index, refusal] of refusals) {
+      if (earliest === undefined || refusal.nextTry.getTime() < earliest.nextTry.getTime()) {
+        const entry = providers[index];
+        if (entry === undefined) continue;
+        earliest = {
+          index,
+          nextTry: refusal.nextTry,
+          class: refusal.class,
+          provider: entry.provider,
+          model: entry.model,
+        };
       }
     }
     return earliest;
@@ -413,6 +438,7 @@ export function createProviderEpisode(opts: ProviderEpisodeOptions): ProviderEpi
     },
     choose,
     earliestTry,
+    earliestRefusal,
     setNoticeSender(send: ProviderNoticeSender): void {
       sender = send;
     },
