@@ -1394,15 +1394,12 @@ describe("one turn over two sessions (#579 slice 4)", () => {
     expect([cls, provider, model]).toEqual(["down", "agent-b", "family/m"]);
   });
 
-  it("a stop while a fallback's session fails to build asks no other provider", async () => {
+  it("a stop while a fallback's session fails to build asks no other provider and keeps the refusal before it", async () => {
     const log: string[] = [];
     const refused: number[] = [];
     const sent = await admit(
       {
-        choose: (tried?: ReadonlySet<number>) => ({
-          index: tried === undefined ? 1 : 2,
-          probe: false,
-        }),
+        choose: (tried?: ReadonlySet<number>) => ({ index: tried?.size ?? 0, probe: false }),
         session: async (index: number) => {
           if (index === 2) return treeSession([], false, log);
           sent.admission.close();
@@ -1411,11 +1408,11 @@ describe("one turn over two sessions (#579 slice 4)", () => {
         turnRefused: (index: number) => void refused.push(index),
         names: ["agent-a/model-a", "agent-b/model-b", "agent-c/model-c"],
       },
-      treeSession([], false, log),
+      treeSession([], true, log),
     );
-    expect(await sent.turn()).toBeInstanceOf(ProviderRefusedError);
-    expect(log).toEqual([]);
-    expect(refused).toEqual([]);
+    expect(((await sent.turn()) as ProviderRefusedError).class).toBe("limit");
+    expect(log).toEqual(["prompt"]);
+    expect(refused).toEqual([0]);
   });
 
   it("names the fallback a turn could not be sent to while the primary is not due", async () => {
