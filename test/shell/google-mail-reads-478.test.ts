@@ -187,6 +187,8 @@ describe("bob#478 stage 3b — the mail read tools", () => {
     const { reads, google, gets } = await open({
       reply: (req) => (req.url.searchParams.get("q") === "down" ? { status: 400 } : inbox(req)),
     });
+    // Arguments that do not fit the tool are no search.
+    expect(await search(reads, { limit: 6 })).toEqual(INVALID);
     const [found] = rows(await search(reads));
     expect(await search(reads, { query: "down" })).toEqual(FAILED);
     expect(await search(reads, { query: "is:unread" })).toEqual(INVALID);
