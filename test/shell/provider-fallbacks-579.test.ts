@@ -310,6 +310,15 @@ describe("readProviderLimits — provider.fallbacks (#579)", () => {
   });
 });
 
+it("the README's bob.yaml example is one the reader accepts (#579)", () => {
+  const readme = readFileSync(join(import.meta.dir, "../../README.md"), "utf8");
+  const example = readme.match(/## Model budget\n[\s\S]*?```yaml\n([\s\S]*?)```/)?.[1] ?? "";
+  expect(readProviderLimits(example).fallbacks?.map((entry) => entry.name)).toEqual([
+    "omlx",
+    "anthropic",
+  ]);
+});
+
 describe("prepareFallbacks at start (#579)", () => {
   function setKeys(): void {
     process.env[deriveOperatorVariable(PRIMARY)] = KEY_A;
@@ -355,7 +364,41 @@ describe("prepareFallbacks at start (#579)", () => {
       "      context_window: 65536",
     ]);
     expect(err.message).toContain("provider.fallbacks[0]");
-    expect(err.message).toContain("reference to an environment variable");
+    expect(err.message).toContain("refers to an environment variable");
+    expect(err.message).toContain(`bob login ${PRIMARY} openai`);
+  });
+
+  it.each([
+    ["an empty key", { type: "api_key", key: "" }],
+    ["no key", { type: "api_key" }],
+    ["bob's placeholder", { type: "api_key", key: "REPLACE_WITH_YOUR_API_KEY" }],
+  ])("refuses a stored credential with %s, naming the login", async (_title, credential) => {
+    setKeys();
+    writeAgent(PRIMARY, {});
+    writeFileSync(
+      join(root, PRIMARY, ".pi-agent", "auth.json"),
+      JSON.stringify({ openai: credential }),
+    );
+    const err = await startError(PRIMARY, {}, [
+      `    - name: ${DISK}`,
+      "      model: gpt-5.4",
+      "      context_window: 65536",
+    ]);
+    expect(err.message).toContain("provider.fallbacks[0]");
+    expect(err.message).toContain("cannot be used");
+    expect(err.message).toContain(`bob login ${PRIMARY} openai`);
+  });
+
+  it("refuses a provider pi does not know, naming models.json before the login", async () => {
+    setKeys();
+    const err = await startError(PRIMARY, {}, [
+      "    - name: ollama-cloud",
+      "      model: some-model",
+      "      context_window: 65536",
+    ]);
+    expect(err.message).toContain("provider.fallbacks[0]: pi does not know the provider");
+    expect(err.message).toContain(join(root, PRIMARY, ".pi-agent", "models.json"));
+    expect(err.message).toContain(`then run bob login ${PRIMARY} ollama-cloud`);
   });
 
   it("refuses a model pi does not know, naming the model id remedy", async () => {
@@ -470,6 +513,28 @@ describe("prepareFallbacks at start (#579)", () => {
     expect(process.env[deriveOperatorVariable(SECOND)]).toBeUndefined();
     expect(process.env.OPENROUTER_API_KEY).toBeUndefined();
     expect(custodyKeys.get(deriveOperatorVariable(SECOND))).toBe(KEY_B);
+    expect(custodyKeys.get("OPENROUTER_API_KEY")).toBe(KEY_B);
+  });
+
+  it("takes the keys before the first session, which removes them from the environment", async () => {
+    setKeys();
+    process.env.OPENROUTER_API_KEY = KEY_B;
+    writeAgent(PRIMARY, {
+      fallbacks: fallbacksBlock([
+        "    - name: openrouter",
+        "      model: vendor/model-b",
+        "      context_window: 65536",
+      ]),
+    });
+    // The real session factory: no stand-in session.
+    const handle = await startPersistent({
+      name: PRIMARY,
+      agentsRoot: root,
+      registry: registry(),
+      log: () => {},
+    });
+    await handle.shutdown();
+    expect(process.env.OPENROUTER_API_KEY).toBeUndefined();
   });
 
   it("checks a provider bob has no row for: openai-codex needs a stored login", async () => {
@@ -897,11 +962,15 @@ describe("bob models writes every target with a base_url (#579)", () => {
     bobYaml(true);
     const path = applyModelScaffold(PRIMARY, root, registry());
     const document = JSON.parse(readFileSync(path, "utf8")) as {
-      providers: Record<string, { baseUrl: string; models: Array<{ id: string }> }>;
+      providers: Record<
+        string,
+        { baseUrl: string; models: Array<{ id: string; contextWindow: number }> }
+      >;
     };
     expect(document.providers["agent-c-runtime"]?.baseUrl).toBe("http://127.0.0.1:9/v1");
     expect(document.providers["agent-e-runtime"]?.baseUrl).toBe("https://agent-e.example/v1");
-    expect(document.providers["agent-e-runtime"]?.models.map((m) => m.id)).toEqual(["entry-model"]);
+    const written = document.providers["agent-e-runtime"]?.models ?? [];
+    expect(written.map((m) => [m.id, m.contextWindow])).toEqual([["entry-model", 32768]]);
   });
 
   it("allows an agent whose primary has no base_url but whose entry has one", () => {

@@ -186,11 +186,10 @@ export async function startPersistent(opts: RunPersistentOptions): Promise<Persi
   config.persistent = true;
   // bob#579 slice 3: `resolveRunConfig` returns `provider.fallbacks`; take every
   // listed provider's key into the runtime's ONE custody map BEFORE the first
-  // session is built — that session's cleanup removes the other providers'
-  // variables. Every check there refuses a start that could not run an entry
-  // later; bob does not switch to them yet (slice 4).
+  // session is built — that session's cleanup removes pi's own credential
+  // variables (for example OPENROUTER_API_KEY). An entry that fails a check
+  // there refuses the start; bob does not switch to them yet (slice 4).
   const fallbackEntries = fallbacks ?? [];
-  const custodyKeys = new Map<string, string>();
   let prepared: PreparedFallbacks | undefined;
   if (fallbackEntries.length > 0) {
     prepared = await prepareFallbacks({
@@ -199,7 +198,6 @@ export async function startPersistent(opts: RunPersistentOptions): Promise<Persi
       entries: fallbackEntries,
       agentDir: config.piAgentDir,
       capabilities: capabilities.map((capability) => capability.name),
-      custodyKeys,
       ...(opts.registry !== undefined ? { registry: opts.registry } : {}),
       ...(noticeChannel !== undefined ? { noticeChannel } : {}),
     });

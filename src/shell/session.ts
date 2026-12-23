@@ -1788,8 +1788,8 @@ export function createBobRuntimeFactory(input: BobFactoryInput): CreateAgentSess
     const yamlPath = join(dirname(config.piAgentDir), "bob.yaml");
     // bob#579 slice 3: a fallback session states its own address in its config
     // (`baseUrl`, null for "no override"), because bob.yaml describes the
-    // primary's provider only. Only a session that leaves the field absent
-    // (the resident one) reads bob.yaml.
+    // primary's provider only. Every other session leaves the field absent and
+    // reads bob.yaml.
     const baseUrl =
       config.baseUrl === null
         ? undefined
