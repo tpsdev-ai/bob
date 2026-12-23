@@ -391,14 +391,22 @@ export function createProviderEpisode(opts: ProviderEpisodeOptions): ProviderEpi
     probeEnded(index: number): void {
       // Only a provider with a refusal is probed.
       const refusal = refusals.get(index) as Refusal;
+      const { resetsAt, ...kept } = refusal;
+      const at = now();
       const tries = refusal.tries + 1;
       // Its old next try has passed: left there, every later turn would ask it again.
-      const nextTry = nextTryFor(undefined, tries, now());
-      refusals.set(index, { class: refusal.class, since: refusal.since, nextTry, tries });
+      const nextTry = nextTryFor(undefined, tries, at);
+      // A reset more than a day ahead is probed before it comes: it still holds.
+      const ahead = resetsAt !== undefined && resetsAt > at;
+      refusals.set(index, { ...kept, ...(ahead ? { resetsAt } : {}), nextTry, tries });
+      // It can have been the last provider that could take a turn.
+      const none = choose() === undefined && everyRefused === undefined;
+      if (none) everyRefused = at;
       log(
         `[bob] provider ${providers[index]?.provider}/${providers[index]?.model} did not answer its probe; next try ${nextTry.toISOString()}`,
       );
       writeFile();
+      if (none) notice(noneNotice(earliestTry() as Date));
     },
     turnRefused(index: number, err: ProviderRefusedError): void {
       const cls = err.class;

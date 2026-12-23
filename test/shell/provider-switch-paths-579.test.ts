@@ -33,7 +33,7 @@ type Reply =
   | "afterHeaders"
   | "empty"
   | { lateMs: number }
-  | { status: number; resetsInDays?: number; stalls?: boolean };
+  | { status: number; resetsInDays?: number; stalls?: boolean; message?: string };
 
 const chunk = (delta: unknown, finish: string | null) =>
   `data: ${JSON.stringify({ id: "c", object: "chat.completion.chunk", created: 0, model: "m", choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`;
@@ -87,7 +87,10 @@ async function provider(reply: () => Reply): Promise<Provider> {
           res.write("{");
           return;
         }
-        res.end(JSON.stringify({ error: next.resetsInDays === undefined ? {} : { resets_at } }));
+        const { message } = next;
+        res.end(
+          JSON.stringify({ error: next.resetsInDays === undefined ? { message } : { resets_at } }),
+        );
         return;
       }
       res.writeHead(200, { "content-type": "text/event-stream" });
@@ -322,6 +325,26 @@ describe("a probe (#579 slice 4)", () => {
       rmSync(join(root, "agent-a"), { recursive: true });
     }
   }, 20_000);
+
+  it("that ends in an overflow or an abort keeps the turn's result and gets a new next try too", async () => {
+    const message = "maximum context length is 100 tokens. However, your messages resulted in 200";
+    for (const [reply, stopReason] of [
+      [{ status: 400, message }, "error"],
+      ["never", "aborted"],
+    ] as const) {
+      const list = [await provider(() => reply), await provider(() => "ok")];
+      const handle = await start(list, { due: "agent-a-runtime/m" });
+      const turn = ask(handle);
+      while (list[0]?.posts === 0) await new Promise((resolve) => setTimeout(resolve, 5));
+      if (reply === "never") await handle.session.abort?.();
+      expect((await turn).at(-1)).toMatchObject({ stopReason });
+      expect(recorded()).toMatchObject([{ class: "limit", tries: 2 }]);
+      expect(JSON.stringify((await ask(handle)).at(-1))).toContain("the answer");
+      expect(list.map((one) => one.posts)).toEqual([1, 1]);
+      await handle.shutdown();
+      rmSync(join(root, "agent-a"), { recursive: true });
+    }
+  }, 10_000);
 
   it("ends by bob's limit, never by the adapter's own timer, which leaves no evidence; any other request keeps it", async () => {
     // Under Node an equal timer of the adapter fires first; Bun hides that.

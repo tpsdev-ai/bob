@@ -200,6 +200,35 @@ describe("createProviderEpisode (#579 slice 4)", () => {
       });
     }
 
+    it("keeps a reset that is still ahead when a probe ends without an answer, and only then", async () => {
+      const episode = make();
+      const resetsAt = new Date(NOW.getTime() + 4 * 24 * 60 * MIN);
+      episode.turnRefused(0, refused("limit", { resetsAt }));
+      for (const [days, tries, minutes, kept] of [
+        [1, 2, 15, resetsAt.toISOString()],
+        [4, 3, 60, undefined],
+      ] as const) {
+        clock = new Date(NOW.getTime() + days * 24 * 60 * MIN);
+        episode.probeEnded(0);
+        const nextTry = new Date(clock.getTime() + minutes * MIN).toISOString();
+        const { since, ...row } = stored().refusals[0] as Record<string, unknown>;
+        expect(since).toBe(NOW.toISOString());
+        const { provider, model } = ONE;
+        expect(row).toEqual({
+          provider,
+          model,
+          class: "limit",
+          ...(kept ? { resetsAt: kept } : {}),
+          nextTry,
+          tries,
+        });
+      }
+      // Another provider can take the turns: the owner heard of the hand-over only.
+      await settle();
+      expect(notices).toHaveLength(1);
+      expect(stored()).not.toHaveProperty("everyRefused");
+    });
+
     it("follows a reset after two tries without one", () => {
       const episode = make();
       episode.turnRefused(0, refused("down"));
@@ -355,6 +384,30 @@ describe("createProviderEpisode (#579 slice 4)", () => {
       await settle();
       expect(notices).toHaveLength(5);
       expect(notices[4]).toStartWith("None of my model providers answers now.");
+    });
+
+    it("says it when a probe without an answer leaves no provider for a turn", async () => {
+      const episode = make(PROVIDERS.slice(0, 2));
+      episode.turnRefused(0, refused("down"));
+      // The primary's next try comes while the second provider refuses its turn.
+      clock = new Date(NOW.getTime() + 2 * MIN);
+      episode.turnRefused(1, refused("limit", { resetsAt: RESETS }));
+      await settle();
+      expect(notices).toHaveLength(1);
+      episode.probeEnded(0);
+      await settle();
+      expect(notices).toHaveLength(2);
+      expect(notices[1]).toStartWith("None of my model providers answers now.");
+      expect(notices[1]).toEndWith(`${formatResetAt(new Date(NOW.getTime() + 17 * MIN))}.`);
+      expect(stored().everyRefused).toBe(clock.toISOString());
+      // Not again within the episode, and not while another provider can take a turn.
+      clock = new Date(NOW.getTime() + 20 * MIN);
+      episode.probeEnded(0);
+      episode.turnAnswered(1);
+      clock = new Date(NOW.getTime() + 200 * MIN);
+      episode.probeEnded(0);
+      await settle();
+      expect(notices).toHaveLength(2);
     });
 
     it("says it again after a restart with another provider in the list", async () => {
