@@ -237,11 +237,16 @@ function endNotice(refusal: Refusal): string {
   return `My model provider answers again. The first failed turn was on ${formatResetAt(refusal.since)}. Scheduled jobs that failed are not repeated.`;
 }
 
-function handOverNotice(refusal: Refusal, next: ProviderEntry): string {
+// Whether `next` can take a turn is not known yet; with more fallbacks another may.
+function handOverNotice(refusal: Refusal, next: ProviderEntry, only: boolean): string {
   const until = refusal.resetsAt
     ? `It resets on ${formatResetAt(refusal.resetsAt)}. Until then`
     : "Until it answers again";
-  return `${classSentence(refusal.class)} ${until} I answer with ${next.provider}/${next.model}, which does not know the conversation so far.`;
+  const name = `${next.provider}/${next.model}`;
+  const answer = only
+    ? `${name}, which does not know the conversation so far.`
+    : `my other providers, first ${name}. They do not know the conversation so far.`;
+  return `${classSentence(refusal.class)} ${until} I answer with ${answer}`;
 }
 
 function noneNotice(earliest: Date): string {
@@ -444,7 +449,11 @@ export function createProviderEpisode(opts: ProviderEpisodeOptions): ProviderEpi
         announcement =
           providers.length === 1
             ? startNotice(refusal)
-            : handOverNotice(refusal, providers[next.index] as ProviderEntry);
+            : handOverNotice(
+                refusal,
+                providers[next.index] as ProviderEntry,
+                providers.length === 2,
+              );
       }
       if (index > 0) {
         log(

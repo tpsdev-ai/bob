@@ -1,0 +1,1 @@
+- **The log says why a fallback provider's session could not be built (#579).** When the reason is a message of bob's own that begins with `bob: `, it adds the first line, for example which entry to remove from `models.json`. For any other error it still gives only the provider's name, because the text can hold an address with a password.

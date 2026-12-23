@@ -737,4 +737,17 @@ describe("a fallback's session is closed (#579 slice 4)", () => {
     expect(recorded()).toHaveLength(1);
     await handle.shutdown();
   }, 10_000);
+
+  it("one that cannot be built is logged with bob's own reason, and nothing from the file", async () => {
+    const logs: string[] = [];
+    const list = [await provider(() => ({ status: 503 })), await provider(() => "ok")];
+    const handle = await start(list, { logs });
+    const models = join(root, "agent-a", ".pi-agent", "models.json");
+    writeFileSync(models, '{ "apiKey": "sk-fixture" http://user:pw@host');
+    expect(await refused(handle)).toBeDefined();
+    expect(logs).toContain(
+      `[bob] the session for provider agent-b-runtime/m could not be built: refusing to start a session — bob cannot prove ${models} carries no reserved provider entry (could not parse it).`,
+    );
+    expect(logs.join("\n")).not.toMatch(/sk-fixture|user:pw/);
+  }, 10_000);
 });
