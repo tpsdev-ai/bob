@@ -7,7 +7,6 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { isRetryableAssistantError } from "@earendil-works/pi-ai";
 import { type PersistentHandle, startPersistent } from "../../src/shell/persistent.js";
 import type { RunSession } from "../../src/shell/run.js";
 

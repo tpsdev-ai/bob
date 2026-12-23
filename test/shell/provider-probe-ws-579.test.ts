@@ -11,8 +11,6 @@ import type { RunSession } from "../../src/shell/run.js";
 const MODEL = "gpt-5.6-sol";
 const LIMIT_BODY = JSON.stringify({ error: { type: "usage_limit_reached", message: "limit" } });
 
-type Mode = "refuse" | "silent";
-
 const handles: PersistentHandle[] = [];
 let root: string;
 let server: ReturnType<typeof Bun.serve> | undefined;

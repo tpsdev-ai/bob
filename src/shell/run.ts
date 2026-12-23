@@ -53,7 +53,6 @@ import {
   type PrivateAnswersBlock,
   type ProviderFallbackEntry,
   type ProviderLimitsBlock,
-  parseBobYamlBlock,
   readAgentRole,
   readBlock,
   readCapabilities,
