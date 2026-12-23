@@ -186,7 +186,8 @@ const DAY = 24 * HOUR;
 /**
  * Which listed provider takes the next turn, from each one's refusal in the
  * owner's order: the first that has none or whose next try is reached, passing
- * over those the turn has `tried`. One listed provider takes every turn.
+ * over those the turn has `tried`. One listed provider takes every turn, tried or
+ * not.
  * `bob doctor` asks the same function.
  */
 export function nextProvider(

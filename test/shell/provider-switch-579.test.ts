@@ -635,7 +635,7 @@ function fakeProviders(sessions: RunSession[]) {
     choose: (tried?: ReadonlySet<number>) =>
       tried?.has(1) ? undefined : { index: tried === undefined ? 0 : 1, probe: false },
     earliestTry: () => undefined,
-    turnRefused: () => {},
+    turnRefused: (_index: number, _err: ProviderRefusedError): void => {},
     probeEnded: () => {},
     turnAnswered: () => {},
     session: async (index: number) => sessions[index] as RunSession,
@@ -1338,19 +1338,98 @@ describe("one turn over two sessions (#579 slice 4)", () => {
     });
   }
 
+  for (const last of [false, true]) {
+    it(`a fallback whose session cannot be built counts as down${last ? "; with no provider left the turn fails with the refusal before it" : ", and the next one takes the turn"}`, async () => {
+      const log: string[] = [];
+      const logs: string[] = [];
+      const refused: Array<[number, string, string, string]> = [];
+      const third = treeSession([], false, log);
+      const { turn } = await admit(
+        {
+          choose: (tried?: ReadonlySet<number>) => {
+            const index = [0, 1, ...(last ? [] : [2])].find((i) => !tried?.has(i));
+            return index === undefined ? undefined : { index, probe: index === 1 };
+          },
+          session: async (index: number) =>
+            index === 2 ? third : Promise.reject(new Error("the address is http://user:pw@host")),
+          turnRefused: (index: number, err: ProviderRefusedError) => {
+            refused.push([index, err.class, err.provider, err.model]);
+          },
+          names: ["agent-a/model-a", "agent-b/family/m", "agent-c/model-c"],
+        },
+        treeSession([], true, log),
+        logs,
+      );
+      const result = await turn();
+      expect(refused.map(([index, cls]) => [index, cls])).toEqual([
+        [0, "limit"],
+        [1, "down"],
+      ]);
+      expect(refused[1]?.slice(2)).toEqual(["agent-b", "family/m"]);
+      expect(logs).toContain("[bob] the session for provider agent-b/family/m could not be built");
+      expect(logs.join("\n")).not.toContain("user:pw");
+      if (last) {
+        expect((result as ProviderRefusedError).class).toBe("limit");
+        expect(log).toEqual(["prompt"]);
+      } else {
+        expect(result).toHaveLength(1);
+        expect(logs.at(-1)).toBe(
+          "[bob] turn runs on agent-c/model-c (agent-b/family/m refused: down)",
+        );
+      }
+    });
+  }
+
+  it("fails with the fallback's own outage when no provider before it refused in this turn", async () => {
+    const { turn } = await admit(
+      {
+        choose: (tried?: ReadonlySet<number>) =>
+          tried === undefined ? { index: 1, probe: false } : undefined,
+        session: async () => Promise.reject(new Error("no session")),
+        names: ["agent-a/model-a", "agent-b/family/m"],
+      },
+      treeSession([], false, []),
+    );
+    const { class: cls, provider, model } = (await turn()) as ProviderRefusedError;
+    expect([cls, provider, model]).toEqual(["down", "agent-b", "family/m"]);
+  });
+
+  it("a stop while a fallback's session fails to build asks no other provider", async () => {
+    const log: string[] = [];
+    const refused: number[] = [];
+    const sent = await admit(
+      {
+        choose: (tried?: ReadonlySet<number>) => ({
+          index: tried === undefined ? 1 : 2,
+          probe: false,
+        }),
+        session: async (index: number) => {
+          if (index === 2) return treeSession([], false, log);
+          sent.admission.close();
+          throw new Error("no session");
+        },
+        turnRefused: (index: number) => void refused.push(index),
+        names: ["agent-a/model-a", "agent-b/model-b", "agent-c/model-c"],
+      },
+      treeSession([], false, log),
+    );
+    expect(await sent.turn()).toBeInstanceOf(ProviderRefusedError);
+    expect(log).toEqual([]);
+    expect(refused).toEqual([]);
+  });
+
   it("names the fallback a turn could not be sent to while the primary is not due", async () => {
     const log: string[] = [];
     const { sessionTree: _tree, ...treeless } = treeSession([], false, log);
     for (const [session, probe, said] of [
-      [undefined, false, "the session for provider agent-b/family/m could not be built"],
       [treeless, false, "the session for agent-b/family/m keeps no session tree"],
       [treeSession([], false, log), true, "the session for agent-b/family/m cannot be probed"],
-    ] as Array<[RunSession | undefined, boolean, string]>) {
+    ] as Array<[RunSession, boolean, string]>) {
       const logs: string[] = [];
       const { turn } = await admit(
         {
           choose: () => ({ index: 1, probe }),
-          session: async () => session ?? Promise.reject(new Error("no session")),
+          session: async () => session,
           names: ["agent-a/model-a", "agent-b/family/m"],
         },
         treeSession([], false, log),

@@ -511,15 +511,14 @@ export function createTurnAdmission(
           }
           let lastRefusal: ProviderRefusedError | undefined;
           const nameOf = (index: number): string => service.names[index] ?? "";
+          const unsent = (index: number, cls: ProviderRefusalClass): ProviderRefusedError => {
+            const [provider = "", ...model] = nameOf(index).split("/");
+            return new ProviderRefusedError({ class: cls, provider, model: model.join("/") });
+          };
           // The error of a turn that stops before its prompt is sent to provider
           // `index`: what the provider before it said, or this provider's name.
-          const notSent = (index: number): ProviderRefusedError => {
-            const [provider = "", ...model] = nameOf(index).split("/");
-            return (
-              lastRefusal ??
-              new ProviderRefusedError({ class: "other", provider, model: model.join("/") })
-            );
-          };
+          const notSent = (index: number): ProviderRefusedError =>
+            lastRefusal ?? unsent(index, "other");
           const chosen = service.choose();
           if (chosen === undefined) {
             const earliest = service.earliestTry();
@@ -538,22 +537,31 @@ export function createTurnAdmission(
           for (let current = chosen; ; ) {
             const { index, probe } = current;
             tried.add(index);
-            let attemptTarget: RunSession;
+            let attemptTarget: RunSession | undefined;
             if (index === 0) {
               attemptTarget = target;
             } else {
               try {
                 attemptTarget = await service.session(index);
               } catch {
-                log(
-                  `[bob] turn not sent: the session for provider ${nameOf(index)} could not be built`,
-                );
-                throw notSent(index);
+                log(`[bob] the session for provider ${nameOf(index)} could not be built`);
               }
               // As the resident session above: a loop-broken prompt can still run on it.
-              await attemptTarget.waitForIdle?.();
+              await attemptTarget?.waitForIdle?.();
               // bob#579 slice 4: a stop during the build or the wait sends no prompt.
               if (closed) throw notSent(index);
+            }
+            if (attemptTarget === undefined) {
+              // It counts as an outage of that provider: the next one takes the
+              // turn, and this one waits for its next try like any other. The
+              // prompt was not sent to it, so there is nothing to move back.
+              const down = unsent(index, "down");
+              call(() => service.turnRefused(index, down));
+              const next = service.choose(tried);
+              if (next === undefined) throw lastRefusal ?? down;
+              log(`[bob] turn runs on ${nameOf(next.index)} (${nameOf(index)} refused: down)`);
+              current = next;
+              continue;
             }
             const tree = attemptTarget.sessionTree;
             if (tree === undefined) {

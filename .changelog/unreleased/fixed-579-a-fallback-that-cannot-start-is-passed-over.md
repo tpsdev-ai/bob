@@ -1,0 +1,1 @@
+- **A fallback provider whose session cannot be built no longer stops the turn (#579).** It counts as an outage of that provider: the next listed one takes the turn, and `bob doctor` shows when bob tries it again. Before, every turn that reached it failed, although a later provider could have answered.

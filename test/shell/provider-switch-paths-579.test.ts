@@ -551,11 +551,16 @@ describe("pi's own session tree (#579 slice 4)", () => {
 });
 
 describe("a fallback's session is closed (#579 slice 4)", () => {
-  function watched(disposed: string[], fail: () => boolean = () => false, stuck?: string) {
+  function watched(
+    disposed: string[],
+    fail: () => boolean = () => false,
+    stuck?: string,
+    failing?: string,
+  ) {
     return (registry: ProviderRegistry) => {
       const real = defaultPersistentFactory(registry);
       return async (config: RunSessionConfig) => {
-        if (config.provider !== "agent-a-runtime" && fail()) throw new Error("no session");
+        if (config.provider === failing && fail()) throw new Error("no session");
         const session = await real(config);
         const dispose = session.dispose.bind(session);
         const subscribe = session.subscribe.bind(session);
@@ -618,13 +623,24 @@ describe("a fallback's session is closed (#579 slice 4)", () => {
     );
   }, 10_000);
 
-  it("one that cannot be built fails the turn with the primary's refusal; the next turn builds it", async () => {
+  it("one that cannot be built is passed over like one that is down, until its next try", async () => {
     let broken = true;
     const first = await provider(() => ({ status: 429, resetsInDays: 4 }));
     const second = await provider(() => "ok");
-    const handle = await start([first, second], { factory: watched([], () => broken) });
-    expect((await refused(handle))?.class).toBe("limit");
-    broken = false;
+    const third = await provider(() => "ok");
+    const factory = watched([], () => broken, undefined, "agent-b-runtime");
+    const handle = await start([first, second, third], { factory });
+    const asked = () => [first, second, third].map(({ posts }) => posts);
     expect(JSON.stringify((await ask(handle)).at(-1))).toContain("the answer");
+    expect(asked()).toEqual([1, 0, 1]);
+    expect(recorded().map((row: { class: string }) => row.class)).toEqual(["limit", "down"]);
+    broken = false;
+    await ask(handle);
+    expect(asked()).toEqual([1, 0, 2]);
+    nowMs += 2 * 60_000;
+    await ask(handle);
+    expect(asked()).toEqual([1, 1, 2]);
+    expect(recorded()).toHaveLength(1);
+    await handle.shutdown();
   }, 10_000);
 });
