@@ -413,6 +413,13 @@ export async function startPersistent(opts: RunPersistentOptions): Promise<Persi
             },
             session: providerSession,
             names: providerNames,
+            // The row's idle timeout bounds one probe request; without it pi's
+            // own request timeout would let a silent server hold the turn.
+            probeTimeoutMs: (index: number) =>
+              index === 0
+                ? config.providerRecord?.request?.idleTimeoutMs
+                : opts.registry?.find(fallbackEntries[index - 1]?.name ?? "")?.request
+                    ?.idleTimeoutMs,
           },
         }
       : {
@@ -598,6 +605,13 @@ export const defaultPersistentFactory = (
         getHttpIdleTimeoutMs(): number;
         applyOverrides(overrides: Record<string, unknown>): void;
       };
+      agent?: {
+        streamFunction?: (
+          model: unknown,
+          context: unknown,
+          options?: Record<string, unknown>,
+        ) => unknown;
+      };
       autoRetryEnabled?: boolean;
       setAutoRetryEnabled?(enabled: boolean): void;
     };
@@ -610,24 +624,32 @@ export const defaultPersistentFactory = (
           (pi.navigateTree as NonNullable<typeof pi.navigateTree>)(targetId, { summarize: false }),
       };
     }
-    if (pi.settingsManager !== undefined && typeof pi.setAutoRetryEnabled === "function") {
-      const settings = pi.settingsManager;
+    if (
+      pi.agent !== undefined &&
+      pi.settingsManager !== undefined &&
+      typeof pi.setAutoRetryEnabled === "function"
+    ) {
+      const agent = pi.agent;
       (session as RunSession).beginProbe = (timeoutMs) => {
-        const before = settings.getProviderRetrySettings();
         const retry = pi.autoRetryEnabled ?? true;
         pi.setAutoRetryEnabled?.(false);
-        settings.applyOverrides({ retry: { provider: { maxRetries: 0, timeoutMs } } });
+        const original = agent.streamFunction;
+        if (typeof original !== "function") {
+          return () => {
+            pi.setAutoRetryEnabled?.(retry);
+          };
+        }
+        // pi's stream function reads options.maxRetries and options.timeoutMs
+        // BEFORE the settings (sdk.js), so a probe's one attempt gets them here.
+        // The settings are left alone: applyOverrides merges with a function
+        // that skips undefined, so maxRetries/timeoutMs could never be restored
+        // exactly after an agent whose settings never named them.
+        const probeStream = (model: unknown, context: unknown, options?: Record<string, unknown>) =>
+          original(model, context, { ...options, maxRetries: 0, timeoutMs });
+        agent.streamFunction = probeStream;
         return () => {
+          if (agent.streamFunction === probeStream) agent.streamFunction = original;
           pi.setAutoRetryEnabled?.(retry);
-          settings.applyOverrides({
-            retry: {
-              provider: {
-                maxRetries: before.maxRetries,
-                timeoutMs: before.timeoutMs ?? settings.getHttpIdleTimeoutMs(),
-                maxRetryDelayMs: before.maxRetryDelayMs,
-              },
-            },
-          });
         };
       };
     }

@@ -6,13 +6,16 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type ModelRuntime, SessionManager } from "@earendil-works/pi-coding-agent";
+import { wireDiscordCapability } from "../../src/capabilities/discord/capability.js";
 import { readProviderLimits } from "../../src/shell/bob-yaml.js";
 import { piOpenAiCompletionsModel } from "../../src/shell/init.js";
 import { applyModelScaffold } from "../../src/shell/models.js";
 import { defaultPersistentFactory, startPersistent } from "../../src/shell/persistent.js";
 import { deriveOperatorVariable } from "../../src/shell/provider-custody.js";
+import { createProviderEpisode } from "../../src/shell/provider-episode.js";
 import { fallbackSessionConfig, prepareFallbacks } from "../../src/shell/provider-fallbacks.js";
 import { loadProviderRegistry, type ProviderRegistry } from "../../src/shell/provider-registry.js";
+import { ProviderRefusedError } from "../../src/shell/provider-refusal.js";
 import { type RunSession, resolveRunConfig } from "../../src/shell/run.js";
 import { createBobRuntimeFactory } from "../../src/shell/session.js";
 
@@ -947,5 +950,69 @@ describe("bob models writes every target with a base_url (#579)", () => {
       "declares no supported API",
     );
     expect(readFileSync(path, "utf8")).toBe(before);
+  });
+});
+
+// A fallback session built from the resident config must not take the one
+// notice slot: after it is built and disposed, the owner is still told.
+describe("a fallback session does not take the notice slot (#579 slice 4)", () => {
+  it("the all-refused notice still goes out after it was built and disposed", async () => {
+    const replies: string[] = [];
+    const fallbackReplies: string[] = [];
+    const clientFor = (into: string[]) =>
+      ({
+        on() {},
+        async reply(_channelId: string, text: string) {
+          into.push(text);
+          return { messageId: "m1" };
+        },
+      }) as never;
+    const client = clientFor(replies);
+    const episode = createProviderEpisode({
+      path: join(root, "provider-refusal.json"),
+      providers: [
+        { provider: "agent-a-runtime", model: "model-a" },
+        { provider: "agent-b-runtime", model: "model-b" },
+      ],
+      log: () => {},
+      now: () => new Date(0),
+    });
+    const residentNotice = { channelId: "111", setSender: episode.setNoticeSender };
+    const pi = { registerTool() {}, on() {} } as never;
+    wireDiscordCapability({
+      pi,
+      client,
+      config: { tokenFile: join(root, "discord.token"), channelIds: ["111"] },
+      notice: residentNotice,
+      log: () => {},
+    });
+    // The fallback session's capability load, exactly as the factory would wire
+    // it from the config the switch builds.
+    const config = fallbackSessionConfig(
+      { providerNotice: residentNotice } as never,
+      { name: SECOND, model: "model-b", contextWindow: 65_536 } as never,
+      registry(),
+    );
+    if (config.providerNotice !== undefined) {
+      wireDiscordCapability({
+        pi,
+        client: clientFor(fallbackReplies),
+        config: { tokenFile: join(root, "discord.token"), channelIds: ["111"] },
+        notice: config.providerNotice,
+        log: () => {},
+      });
+    }
+    // Built and disposed: the session object holds nothing that outlives it.
+    const fallback = { dispose() {} };
+    fallback.dispose();
+
+    episode.turnRefused(0, new ProviderRefusedError({ class: "limit", provider: "agent-a-runtime", model: "model-a" }));
+    episode.turnRefused(1, new ProviderRefusedError({ class: "down", provider: "agent-b-runtime", model: "model-b" }));
+    for (let i = 0; i < 5; i += 1) await Promise.resolve();
+    // The hand-over line and then the all-refused line reach the resident
+    // capability's channel; the fallback session sent none.
+    expect(replies).toHaveLength(2);
+    expect(replies[1]).toContain("None of my model providers answers now.");
+    expect(fallbackReplies).toHaveLength(0);
   });
 });

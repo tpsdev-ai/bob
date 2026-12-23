@@ -251,3 +251,118 @@ describe("the provider-notice hand-over (#579 slice 2)", () => {
     }
   });
 });
+
+// The fallback session's discord_reply is the turn's one answer: the resident
+// inbound handler must not post its final text too.
+describe("a fallback session answers a Discord turn once (#579 slice 4)", () => {
+  it("posts through discord_reply and the inbound handler stays quiet", async () => {
+    const client = new FakeClient();
+    const logs: string[] = [];
+    const tools = new Map<string, { execute: (id: string, params: never) => Promise<unknown> }>();
+    const message = terminalMessage("limit");
+
+    let residentListener: ((event: Record<string, unknown>) => void) | undefined;
+    let residentBranch: Array<{
+      id: string;
+      type: "message";
+      parentId: string | null;
+      message: { role: string };
+    }> = [{ id: "u1", type: "message", parentId: null, message: { role: "user" } }];
+    let residentLeaf: string | null = "u1";
+    const resident = {
+      subscribe(listener: (event: Record<string, unknown>) => void) {
+        residentListener = listener;
+        return () => {};
+      },
+      async prompt() {
+        residentBranch = [
+          ...residentBranch,
+          { id: "u2", type: "message", parentId: residentLeaf, message: { role: "user" } },
+          { id: "a2", type: "message", parentId: "u2", message: { role: "assistant" } },
+        ];
+        residentLeaf = "a2";
+        residentListener?.({ type: "message_end", message });
+        residentListener?.({ type: "agent_end", messages: [message] });
+      },
+      sessionTree: {
+        leafId: () => residentLeaf,
+        branch: () => residentBranch,
+        async navigate(targetId: string) {
+          const at = residentBranch.findIndex((entry) => entry.id === targetId);
+          residentLeaf = residentBranch[at]?.parentId ?? null;
+          residentBranch = residentBranch.slice(0, at);
+          return { cancelled: false };
+        },
+      },
+      dispose() {},
+    };
+
+    let fallbackListener: ((event: Record<string, unknown>) => void) | undefined;
+    const fallback = {
+      subscribe(listener: (event: Record<string, unknown>) => void) {
+        fallbackListener = listener;
+        return () => {};
+      },
+      async prompt() {
+        await tools.get("discord_reply")?.execute("c1", {
+          channelId: CHANNEL,
+          text: "posted from the fallback",
+        } as never);
+        fallbackListener?.({
+          type: "agent_end",
+          messages: [{ role: "assistant", content: [{ type: "text", text: "final text" }] }],
+        });
+      },
+      sessionTree: {
+        leafId: () => null,
+        branch: () => [],
+        async navigate() {
+          return { cancelled: false };
+        },
+      },
+      dispose() {},
+    };
+
+    let chosen = 0;
+    const admission = createTurnAdmission({
+      log: (m) => logs.push(m),
+      providers: {
+        choose: () => {
+          chosen += 1;
+          return chosen === 1 ? { index: 0, probe: false } : { index: 1, probe: false };
+        },
+        earliestTry: () => undefined,
+        turnRefused: () => {},
+        turnAnswered: () => {},
+        session: async () => fallback as never,
+        names: ["provider-a/model-a", "provider-b/model-b"],
+      },
+    });
+    admission.bind(resident as never);
+    wireDiscordCapability({
+      pi: {
+        registerTool(tool: { name: string }) {
+          tools.set(tool.name, tool as never);
+        },
+        on() {},
+      } as never,
+      client,
+      config: { tokenFile: "/secrets/bot.token", channelIds: [CHANNEL], dispatchAll: false },
+      admitTurn: admission.admitTurn,
+      readOrigin: admission.readOrigin,
+      activeAdmission: admission.activeAdmission,
+      markReplied: admission.markReplied,
+      hasReplied: admission.hasReplied,
+      log: (m) => logs.push(m),
+    });
+    try {
+      client.fire(CHANNEL);
+      await flush();
+      expect(client.replies.map((reply) => reply.text)).toEqual(["posted from the fallback"]);
+      expect(logs.some((m) => m.includes("already posted through discord_reply"))).toBe(true);
+    } finally {
+      admission.close();
+      await admission.drain();
+    }
+  }, 20_000);
+});

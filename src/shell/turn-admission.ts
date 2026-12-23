@@ -194,8 +194,10 @@ export function createTurnAdmission(
   let active: Turn | undefined;
   let session: RunSession | undefined;
   // bob#579 slice 4: one "already replied" set for every session this runtime
-  // prompts, and the subscription each target session got from `observe`.
-  const replied = new Set<AdmissionToken>();
+  // prompts, and the subscription each target session got from `observe`. The
+  // set is weak: a token is never needed again once its turn is gone, and it
+  // must not keep every token of the agent's life alive.
+  const replied = new WeakSet<AdmissionToken>();
   const targetSubscriptions = new Map<RunSession, () => void>();
   let closed = false;
   let tail: Promise<unknown> = Promise.resolve();
@@ -322,6 +324,7 @@ export function createTurnAdmission(
           } catch {
             // nothing else holds this session
           }
+          targetSubscriptions.delete(voiceTarget);
         };
         // Until the prompt starts, a failure in startup work discards the fresh
         // voice session before it propagates.
@@ -403,7 +406,10 @@ export function createTurnAdmission(
           turn.messages = [];
           turn.endings = createAssistantEndingTracker();
           turn.exhaustion = undefined;
-          if (!targetSubscriptions.has(attemptTarget)) {
+          // bob#579 slice 4: the turn's own session is observed already (the
+          // resident one by `bind`, a voice one where it is created); only a
+          // fallback session this attempt built needs a subscription.
+          if (attemptTarget !== target && !targetSubscriptions.has(attemptTarget)) {
             targetSubscriptions.set(
               attemptTarget,
               attemptTarget.subscribe((event) => observe(event, attemptTarget)),
@@ -550,8 +556,28 @@ export function createTurnAdmission(
           const switchable = (cls: ProviderRefusalClass): boolean =>
             cls === "limit" || cls === "payment" || cls === "down";
           let lastRefusal: ProviderRefusedError | undefined;
-          let current = service === undefined ? { index: 0, probe: false } : service.choose();
-          if (service !== undefined && current === undefined) {
+          // bob#579 slice 4: a voice turn runs once, on its own fresh session
+          // (README and the issue: voice never switches). It asks neither
+          // `choose()` nor a session tree, and its refusal or answer is
+          // reported as provider 0.
+          if (service === undefined || isVoice) {
+            if (closed) throw refusalNamed(0, "other");
+            const outcome = await runAttempt(target, 0);
+            if (outcome.kind === "answer") {
+              if (service !== undefined) call(() => service.turnAnswered(0));
+              else call(() => opts.onProviderAnswered?.());
+              return turn.messages;
+            }
+            if (outcome.kind === "refused") {
+              log(providerRefusalLogLine(outcome.refusal));
+              if (service !== undefined) call(() => service.turnRefused(0, outcome.refusal));
+              else call(() => opts.onProviderRefused?.(outcome.refusal));
+              throw outcome.refusal;
+            }
+            return turn.messages;
+          }
+          let current = service.choose();
+          if (current === undefined) {
             const earliest = service.earliestTry();
             const at = earliest?.nextTry ?? new Date();
             const refusal = earliest
@@ -573,7 +599,7 @@ export function createTurnAdmission(
             if (closed) throw lastRefusal ?? refusalNamed(index, "other");
             tried.add(index);
             let attemptTarget: RunSession;
-            if (index === 0 || service === undefined) {
+            if (index === 0) {
               attemptTarget = target;
             } else {
               try {
@@ -584,17 +610,17 @@ export function createTurnAdmission(
                 );
                 throw lastRefusal ?? refusalNamed(index, "other");
               }
+              // bob#579 slice 4: a stop during the build sends no prompt.
+              if (closed) throw lastRefusal ?? refusalNamed(index, "other");
             }
             let remembered: string | null | undefined;
-            if (service !== undefined) {
-              if (attemptTarget.sessionTree === undefined) {
-                log(
-                  `[bob] turn not sent: the session for ${service.names[index] ?? index} keeps no session tree`,
-                );
-                throw lastRefusal ?? refusalNamed(index, "other");
-              }
-              remembered = attemptTarget.sessionTree.leafId();
+            if (attemptTarget.sessionTree === undefined) {
+              log(
+                `[bob] turn not sent: the session for ${service.names[index] ?? index} keeps no session tree`,
+              );
+              throw lastRefusal ?? refusalNamed(index, "other");
             }
+            remembered = attemptTarget.sessionTree.leafId();
             let restoreProbe: (() => void) | undefined;
             if (probe) {
               if (attemptTarget.beginProbe === undefined) {
@@ -612,19 +638,17 @@ export function createTurnAdmission(
               restoreProbe?.();
             }
             if (outcome.kind === "answer") {
-              if (service !== undefined) call(() => service.turnAnswered(index));
-              else call(() => opts.onProviderAnswered?.());
+              call(() => service.turnAnswered(index));
               return turn.messages;
             }
             if (outcome.kind !== "refused") return turn.messages;
             const refusal = outcome.refusal;
             lastRefusal = refusal;
-            if (service !== undefined) call(() => service.turnRefused(index, refusal));
-            else call(() => opts.onProviderRefused?.(refusal));
             log(providerRefusalLogLine(refusal));
+            call(() => service.turnRefused(index, refusal));
             // bob#579 slice 4: work already ran under this turn. Running the
             // same text elsewhere would start it again, so the turn fails here.
-            if (service !== undefined && turn.toolsStarted.length > 0) {
+            if (turn.toolsStarted.length > 0) {
               refusal.toolsStarted = [...turn.toolsStarted];
               log(
                 `[bob] turn not sent: ${turn.toolsStarted.join(", ")} already started in this turn; not starting over`,
@@ -637,6 +661,8 @@ export function createTurnAdmission(
             const next = service.choose();
             if (next === undefined || tried.has(next.index)) throw refusal;
             await moveBack(attemptTarget, remembered ?? null, refusal);
+            // bob#579 slice 4: a stop during the move back sends no prompt.
+            if (closed) throw refusal;
             log(
               `[bob] turn runs on ${service.names[next.index] ?? next.index} (${service.names[index] ?? index} refused: ${refusal.class})`,
             );

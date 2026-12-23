@@ -635,3 +635,332 @@ describe("shutdown during a switch (#579 slice 4)", () => {
     expect(logs.filter((m) => m.startsWith("[bob] turn runs on"))).toEqual([]);
   }, 20_000);
 });
+
+// bob#579 slice 4 fixes: a voice turn never switches and is observed once; a
+// stop during a session build or the move back sends no prompt. Fake sessions,
+// the real admission.
+const VOICE_ORIGIN = {
+  kind: "voice" as const,
+  speakerVerified: false,
+  utteranceId: "u1",
+  correlationId: "c1",
+};
+
+function residentStub(): RunSession & { prompts: number } {
+  const session = {
+    prompts: 0,
+    subscribe() {
+      return () => {};
+    },
+    async prompt() {
+      session.prompts += 1;
+    },
+    dispose() {},
+  };
+  return session;
+}
+
+function scriptedVoice(script: {
+  toolStarts?: number;
+  answer?: string;
+  refusal?: ProviderRefusalClass;
+}): RunSession & { prompts: number; subscriptions: number; unsubscribes: number } {
+  let listener: ((event: unknown) => void) | undefined;
+  const session = {
+    prompts: 0,
+    subscriptions: 0,
+    unsubscribes: 0,
+    subscribe(next: (event: unknown) => void) {
+      session.subscriptions += 1;
+      listener = next;
+      return () => {
+        session.unsubscribes += 1;
+      };
+    },
+    async prompt() {
+      session.prompts += 1;
+      for (let i = 0; i < (script.toolStarts ?? 0); i += 1) {
+        listener?.({ type: "tool_execution_start", toolName: "reachy_say", args: { text: "hi" } });
+      }
+      if (script.refusal !== undefined) {
+        const message = { role: "assistant", stopReason: "error", content: [] };
+        markProviderRefusal(message, { class: script.refusal, provider: "agent-a", model: "model-a" });
+        listener?.({ type: "message_end", message });
+        listener?.({ type: "agent_end", messages: [message] });
+        return;
+      }
+      listener?.({
+        type: "agent_end",
+        messages: [{ role: "assistant", content: [{ type: "text", text: script.answer ?? "ok" }] }],
+      });
+    },
+    dispose() {},
+  };
+  return session;
+}
+
+describe("a voice turn (#579 slice 4)", () => {
+  it("is observed once: three tool starts under a limit of four do not break the loop", async () => {
+    const voice = scriptedVoice({ toolStarts: 3 });
+    const admission = createTurnAdmission({
+      log: () => {},
+      toolLoopLimit: 4,
+      voiceSession: async () => voice,
+    });
+    admission.bind(residentStub());
+    try {
+      const result = await admission.admitTurn(VOICE_ORIGIN, "hi").catch((err: unknown) => err);
+      expect(Array.isArray(result)).toBe(true);
+    } finally {
+      admission.close();
+      await admission.drain();
+    }
+    expect(voice.subscriptions).toBe(1);
+    expect(voice.unsubscribes).toBe(1);
+  }, 20_000);
+
+  it("asks no provider service and reports its answer as provider 0", async () => {
+    const voice = scriptedVoice({ answer: "done" });
+    const calls = { choose: 0, answered: [] as number[], refused: [] as number[], sessions: 0 };
+    const fallback = residentStub();
+    const admission = createTurnAdmission({
+      log: () => {},
+      voiceSession: async () => voice,
+      providers: {
+        choose: () => {
+          calls.choose += 1;
+          return { index: 1, probe: false };
+        },
+        earliestTry: () => undefined,
+        turnRefused: (index) => calls.refused.push(index),
+        turnAnswered: (index) => calls.answered.push(index),
+        session: async () => {
+          calls.sessions += 1;
+          return fallback;
+        },
+        names: ["agent-a/model-a", "agent-b/model-b"],
+      },
+    });
+    admission.bind(residentStub());
+    try {
+      const messages = await admission.admitTurn(VOICE_ORIGIN, "hi");
+      expect(messages).toHaveLength(1);
+    } finally {
+      admission.close();
+      await admission.drain();
+    }
+    expect(calls).toEqual({ choose: 0, answered: [0], refused: [], sessions: 0 });
+  }, 20_000);
+
+  it("reports a refusal as provider 0, keeps its tool names off the reply, and starts nothing else", async () => {
+    const voice = scriptedVoice({ toolStarts: 1, refusal: "limit" });
+    const calls = { choose: 0, answered: 0, refused: [] as number[], sessions: 0 };
+    const fallback = residentStub();
+    const admission = createTurnAdmission({
+      log: () => {},
+      voiceSession: async () => voice,
+      providers: {
+        choose: () => {
+          calls.choose += 1;
+          return { index: 1, probe: false };
+        },
+        earliestTry: () => undefined,
+        turnRefused: (index) => calls.refused.push(index),
+        turnAnswered: () => {
+          calls.answered += 1;
+        },
+        session: async () => {
+          calls.sessions += 1;
+          return fallback;
+        },
+        names: ["agent-a/model-a", "agent-b/model-b"],
+      },
+    });
+    admission.bind(residentStub());
+    try {
+      const err = (await admission
+        .admitTurn(VOICE_ORIGIN, "hi")
+        .catch((reason: unknown) => reason)) as ProviderRefusedError;
+      expect(err).toBeInstanceOf(ProviderRefusedError);
+      expect(err.class).toBe("limit");
+      expect(err.toolsStarted).toBeUndefined();
+      expect(providerRefusalReply(err)).not.toContain("Before that");
+    } finally {
+      admission.close();
+      await admission.drain();
+    }
+    expect(calls).toEqual({ choose: 0, answered: 0, refused: [0], sessions: 0 });
+    expect(fallback.prompts).toBe(0);
+  }, 20_000);
+});
+
+describe("a stop during the switch (#579 slice 4)", () => {
+  function switchService(session: (index: number) => Promise<RunSession>) {
+    let chosen = 0;
+    return {
+      choose: () => {
+        chosen += 1;
+        return chosen === 1 ? { index: 0, probe: false } : { index: 1, probe: false };
+      },
+      earliestTry: () => undefined,
+      turnRefused: () => {},
+      turnAnswered: () => {},
+      session,
+      names: ["agent-a/model-a", "agent-b/model-b"],
+    };
+  }
+
+  it("during a session build: the built session gets no prompt", async () => {
+    const resident = treeSession([{ id: "u1", type: "message", message: { role: "user" } }], true, []);
+    const fallback = residentStub();
+    fallback.sessionTree = {
+      leafId: () => null,
+      branch: () => [],
+      async navigate() {
+        return { cancelled: false };
+      },
+    };
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const built: string[] = [];
+    const admission = createTurnAdmission({
+      log: () => {},
+      providers: switchService(async () => {
+        built.push("build");
+        await gate;
+        return fallback;
+      }),
+    });
+    admission.bind(resident);
+    try {
+      const turn = admission
+        .admitTurn({ kind: "cron", job: "a" }, "do the thing")
+        .catch((reason: unknown) => reason);
+      // Let the refused primary settle and the build start.
+      for (let i = 0; i < 50 && built.length === 0; i += 1) await new Promise((r) => setTimeout(r, 2));
+      expect(built).toEqual(["build"]);
+      admission.close();
+      release();
+      const err = await turn;
+      expect(err).toBeInstanceOf(ProviderRefusedError);
+    } finally {
+      admission.close();
+      await admission.drain();
+    }
+    expect(fallback.prompts).toBe(0);
+  }, 20_000);
+
+  it("during the move back: the next provider gets no prompt", async () => {
+    const log: string[] = [];
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let navigated: string | undefined;
+    const resident = treeSession(
+      [{ id: "u1", type: "message", message: { role: "user" } }],
+      true,
+      log,
+    );
+    const tree = resident.sessionTree as NonNullable<RunSession["sessionTree"]>;
+    resident.sessionTree = {
+      leafId: () => tree.leafId(),
+      branch: () => tree.branch(),
+      async navigate(targetId: string) {
+        navigated = targetId;
+        await gate;
+        return tree.navigate(targetId);
+      },
+    };
+    const fallback = residentStub();
+    const admission = createTurnAdmission({
+      log: (m) => log.push(m),
+      providers: switchService(async () => fallback),
+    });
+    admission.bind(resident);
+    try {
+      const turn = admission
+        .admitTurn({ kind: "cron", job: "a" }, "do the thing")
+        .catch((reason: unknown) => reason);
+      for (let i = 0; i < 100 && navigated === undefined; i += 1)
+        await new Promise((r) => setTimeout(r, 2));
+      expect(navigated).toBeDefined();
+      admission.close();
+      release();
+      const err = await turn;
+      expect(err).toBeInstanceOf(ProviderRefusedError);
+    } finally {
+      admission.close();
+      await admission.drain();
+    }
+    expect(fallback.prompts).toBe(0);
+    expect(log.filter((m) => m.startsWith("[bob] turn runs on"))).toEqual([]);
+  }, 20_000);
+});
+
+function refusingSession(): RunSession & { prompts: number } {
+  let listener: ((event: unknown) => void) | undefined;
+  const session = {
+    prompts: 0,
+    subscribe(next: (event: unknown) => void) {
+      listener = next;
+      return () => {};
+    },
+    async prompt() {
+      session.prompts += 1;
+      const message = { role: "assistant", stopReason: "error", content: [] };
+      markProviderRefusal(message, { class: "limit", provider: "agent-a", model: "model-a" });
+      listener?.({ type: "message_end", message });
+      listener?.({ type: "agent_end", messages: [message] });
+    },
+    dispose() {},
+  };
+  return session;
+}
+
+describe("the refusal's order and the replied set (#579 slice 4)", () => {
+  it("writes the log line before it calls the episode callback", async () => {
+    const logs: string[] = [];
+    let loggedBeforeCallback: boolean | undefined;
+    const admission = createTurnAdmission({
+      log: (m) => logs.push(m),
+      onProviderRefused: () => {
+        loggedBeforeCallback = logs.some((m) => m.startsWith("[bob] turn failed:"));
+      },
+    });
+    admission.bind(refusingSession());
+    try {
+      await admission
+        .admitTurn({ kind: "cron", job: "a" }, "go")
+        .catch((reason: unknown) => reason);
+    } finally {
+      admission.close();
+      await admission.drain();
+    }
+    expect(loggedBeforeCallback).toBe(true);
+  }, 20_000);
+
+  it("holds a replied token weakly: the admission does not keep it alive", async () => {
+    const admission = createTurnAdmission({ log: () => {} });
+    admission.bind(residentStub());
+    const reference = (() => {
+      const token = {};
+      admission.markReplied(token as never);
+      expect(admission.hasReplied(token as never)).toBe(true);
+      return new WeakRef(token);
+    })();
+    try {
+      admission.close();
+      await admission.drain();
+    } finally {
+      admission.close();
+    }
+    for (let i = 0; i < 5 && reference.deref() !== undefined; i += 1) {
+      Bun.gc(true);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+    expect(reference.deref()).toBeUndefined();
+  }, 20_000);
+});
