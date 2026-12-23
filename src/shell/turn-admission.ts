@@ -124,8 +124,8 @@ export interface ProviderService {
   probeTimeoutMs?(index: number): number | undefined;
 }
 
-// The first line of one of bob's own refusals; "" for any other error, because its
-// text can hold an address with a password.
+// The first line of a message that begins with "bob: ", as most of bob's own do; ""
+// for any other error, because its text can hold an address with a password.
 function ownReason(err: unknown): string {
   const [first = ""] = err instanceof Error ? err.message.split("\n", 1) : [];
   return first.startsWith("bob: ") ? `: ${first.slice(5)}` : "";

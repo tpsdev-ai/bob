@@ -1243,7 +1243,7 @@ function refusingSession(): RunSession & { prompts: number } {
 }
 
 describe("one turn over two sessions (#579 slice 4)", () => {
-  // Not again after it was tried: a mistake in the loop then fails a test and ends.
+  // Not again after it was tried: a loop that gets no session from it then ends.
   const onlyFallback = (tried?: ReadonlySet<number>) =>
     tried?.has(1) ? undefined : { index: 1, probe: false };
   const admit = async (

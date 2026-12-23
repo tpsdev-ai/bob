@@ -344,6 +344,16 @@ describe("createProviderEpisode (#579 slice 4)", () => {
       ]);
     });
 
+    it("names the fallback bob tries first, also when one before it in the list waits", async () => {
+      const episode = make();
+      episode.turnRefused(1, refused("limit", { resetsAt: RESETS }));
+      episode.turnRefused(0, refused("down"));
+      await settle();
+      expect(notices).toEqual([
+        "My model provider is not answering. Until it answers again I answer with my other providers, first provider-c/model-c. They do not know the conversation so far.",
+      ]);
+    });
+
     it("names an only fallback as the one that answers", async () => {
       make(PROVIDERS.slice(0, 2)).turnRefused(0, refused("limit", { resetsAt: RESETS }));
       await settle();
