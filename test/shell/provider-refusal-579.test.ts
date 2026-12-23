@@ -1,6 +1,6 @@
 // bob#579 slice 1 — the classifier table, the typed mark, the fixed lines and
-// the bounded error-body read. The error-body tests use loopback sockets; there is
-// no other network and no session.
+// the bounded error-body read. The tests of the error body and of a refused
+// redirect use loopback sockets; there is no other network and no session.
 import { describe, expect, it } from "bun:test";
 import { createServer } from "node:http";
 import {
