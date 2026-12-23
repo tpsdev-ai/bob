@@ -237,6 +237,18 @@ describe("bob#478 stage 3a — the calendar read tools", () => {
     const bare = await narrow.reads.execute("calendar_events", { ...WEEK, calendar: "assistant" });
     expect(bare).toMatchObject({ status: "ok", items: [{ fields: { summary: "dentist" } }] });
     expect(JSON.stringify(bare)).not.toContain("described");
+    // The grant has the tool but no descriptions: the row does not say that there is one.
+    const silent = await open({
+      policy: { fields: ["summary", "start", "end"] },
+      reply: () => ({ json: { items: [described] } }),
+    });
+    expect(silent.reads.tools.map((t) => t.name)).toContain("calendar_event");
+    const untold = await silent.reads.execute("calendar_events", {
+      ...WEEK,
+      calendar: "assistant",
+    });
+    expect(untold).toMatchObject({ status: "ok", items: [{ fields: { summary: "dentist" } }] });
+    expect(JSON.stringify(untold)).not.toContain("described");
     const before = narrow.google.seen.length;
     expect(codeOf(await narrow.reads.execute("calendar_event", { handle: "h1" }))).toBe(
       "INVALID_ARGUMENT",

@@ -279,7 +279,9 @@ function mailRow(mail: Mail, excerpt: boolean, note: ReadItem["note"]): ReadItem
   const said = note ?? (mail.cut && "cut");
   const row = { fields, ...(said !== undefined ? { note: said } : {}) };
   if (excerpt) {
-    if (mail.text !== "") fields.excerpt = mail.text.slice(0, EXCERPT_CHARACTERS);
+    // One less when the cut would leave half of a character.
+    const start = mail.text.slice(0, EXCERPT_CHARACTERS).replace(/[\uD800-\uDBFF]$/, "");
+    if (start !== "") fields.excerpt = start;
     return row;
   }
   if (mail.text !== "") fields.text = mail.text;

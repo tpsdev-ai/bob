@@ -544,6 +544,33 @@ describe("private answers (bob#478)", () => {
     });
   });
 
+  it("event-hint: the text that a description exists is whole, or the event has no room", async () => {
+    const note = "There is one. calendar_event reads it.";
+    const shown: unknown[] = [];
+    // Six lists leave little room; then the title of the last list's one event grows.
+    const days = [10, 11, 12, 13, 14, 15].map((day) => {
+      const [start, end] = [day, day + 1].map((date) => `2026-12-${date}T00:00:00Z`);
+      return ["calendar_events", { start, end, calendar: "personal" }];
+    });
+    const many = Array.from({ length: 28 }, (_, n) => ({
+      ...event(`m${n}`, "t".repeat(n < 20 ? 200 : 20)),
+      ...(n < 20 ? { location: "p".repeat(20) } : {}),
+    }));
+    for (let length = 1; length <= 90; length += 5) {
+      const last = { ...event("e1", "t".repeat(length)), description: "bring the card" };
+      const h = await harness([{ calls: [...days, LOOKUP] as Said["calls"] }, { text: "ok" }], {
+        reply: ({ url }) => ({
+          json: { items: url.searchParams.get("timeMin") === DAY.start ? [last] : many },
+        }),
+        policy: { fields: ["summary", "start", "end", "location", "description"] },
+        block: BLOCK.replace("16384", "8192"),
+      });
+      expect(await h.ask("what is on?")).toBe("ok");
+      shown.push(results(h.requests[1]).at(-1).events[0]?.description);
+    }
+    expect([...new Set(shown)]).toEqual([note, undefined]);
+  });
+
   it("event-cut: a cut leaves no half character, and a text of quotes is cut no shorter than it must", async () => {
     // In JSON a quote takes two characters. One of the two emoji texts is cut inside a pair.
     const shown: string[] = [];
@@ -573,7 +600,7 @@ describe("private answers (bob#478)", () => {
       // One letter takes one character, so its text fills the room: half of what the list left.
       const room = Math.floor((8_192 - JSON.stringify(list).length) / 2);
       const taken = JSON.stringify(events[0]).length;
-      expect(description.startsWith("xx") ? taken : room).toBe(room);
+      expect(room - taken).toBeOneOf(description.startsWith("xx") ? [0] : [0, 1]);
     }
     expect(shown[0]).toMatch(/^(😀)+…$/u);
     expect(shown[1]).toMatch(/^x(😀)+…$/u);

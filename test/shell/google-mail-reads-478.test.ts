@@ -161,6 +161,11 @@ describe("bob#478 stage 3b — the mail read tools", () => {
     expect(further.google.seen[0]?.url.searchParams.get("maxResults")).toBe("2");
     const none = await open({ reply: mailbox([]) });
     expect(await search(none.reads)).toEqual({ status: "ok", items: [] });
+    // The 300th character is the first half of an emoji: the excerpt ends before it.
+    const face = await open({
+      reply: mailbox([{ id: "m1", text: `${"x".repeat(299)}\u{1F600}` }]),
+    });
+    expect(rows(await search(face.reads))[0]?.fields.excerpt).toBe("x".repeat(299));
   });
 
   it("search-arguments: a query or limit out of range, or an unknown operator, is refused before a request", async () => {

@@ -279,7 +279,7 @@ const MAIL_ARGUMENTS: Readonly<Record<string, string>> = {
     "Not looked up. Use only the arguments this tool has, with a handle from a mail_search result to this message.",
 };
 
-/** Said when a search found messages and could not read the first one. */
+/** Said when a search has no row because a message it found could not be read. */
 const MAIL_FOUND = "A message that matches was found, but it could not be read just now.";
 /** Said in an event's row of a list, in place of the description. */
 const DESCRIBED = "There is one. calendar_event reads it.";
@@ -378,13 +378,13 @@ function resultText(
     return said && isOver(end, timeZone, now) ? `${said} (already over)` : said;
   };
   const row = ({ handle, calendar, fields, described }: ReadItem) => {
-    const details = described ? DESCRIBED : clip(fields.description, 2_000);
-    return fitted(details, room, (text, cut) => ({
+    // A fixed text is not cut: the row has all of it, or no room.
+    return fitted(clip(fields.description, 2_000), room, (text, cut) => ({
       title: clip(fields.summary ?? "(no title)", 200),
       calendar,
       when: when(fields),
       place: clip(fields.location, 200),
-      description: cut ? `${text}…` : text,
+      description: described ? DESCRIBED : cut ? `${text}…` : text,
       handle,
     }));
   };
