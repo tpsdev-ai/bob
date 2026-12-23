@@ -1,1 +1,1 @@
-- **The lockfile release-age check asks the registry once more after a dropped connection.** One dropped connection failed the whole job.
+- **The lockfile release-age check asks the registry once more when the connection drops before an answer arrives.** One such drop failed the whole job.

@@ -12,7 +12,8 @@ const SCRIPTS = [
   "check-npm-pin-release-age.mjs",
 ];
 
-// An empty checkout: a check that runs there finds nothing to read and fails before any request.
+// An empty checkout, no GITHUB_TOKEN, and node instead of bun: each check that runs there fails
+// before any request.
 const home = mkdtempSync(join(realpathSync(tmpdir()), "bob-scripts-entry-"));
 const real = join(home, "real");
 const link = join(home, "link");

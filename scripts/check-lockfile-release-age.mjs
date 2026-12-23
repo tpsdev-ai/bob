@@ -436,7 +436,8 @@ async function lookupPublishTime(name, version, options) {
   let response;
   const totalSignal = AbortSignal.timeout(60_000);
   try {
-    // A dropped connection is tried once more; a timeout is not.
+    // A connection dropped before the response is tried once more; a timeout is not, nor a drop
+    // while the body is read.
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
         response = await fetchImpl(url, {

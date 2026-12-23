@@ -69,6 +69,11 @@ async function checkCli(
     requests.push(req.url ?? "");
     requestTimes.push(Date.now());
     const responseStatus = statuses[Math.min(requests.length - 1, statuses.length - 1)];
+    // 0: the connection drops before any answer.
+    if (responseStatus === 0) {
+      req.socket.destroy();
+      return;
+    }
     const timer = setTimeout(() => {
       timers.delete(timer);
       res.writeHead(responseStatus, {
@@ -107,7 +112,9 @@ async function checkCli(
     if (minimumWaitMs > 0)
       expect(requestTimes[1] - requestTimes[0]).toBeGreaterThanOrEqual(minimumWaitMs);
     expect(cli.code).toBe(status);
-    if (status === 2 && statuses.length > 1) {
+    if (status === 2 && statuses[1] === 0) {
+      expect(cli.stderr).toContain("registry request failed for old-pkg@1.0.0: ECONNRESET");
+    } else if (status === 2 && statuses.length > 1) {
       expect(cli.stderr).toContain(`registry returned HTTP ${statuses[1]} for old-pkg@1.0.0`);
     } else if (status === 2) {
       expect(cli.stderr).toContain("registry request failed for old-pkg@1.0.0:");
@@ -131,6 +138,16 @@ test(
 );
 
 test("Bun fetch: in-time publish-time lookup passes", () => checkCli(0, 5000, 0), 15_000);
+test(
+  "Bun fetch: a dropped connection then 200 passes after 250 ms",
+  () => checkCli(0, 5000, 0, [0, 200], "0", 200),
+  15_000,
+);
+test(
+  "Bun fetch: two dropped connections fail naming the package",
+  () => checkCli(0, 5000, 2, [0, 0]),
+  15_000,
+);
 
 test.each([429, 503])("Bun fetch: HTTP %s then 200 passes after Retry-After seconds", (status) =>
   checkCli(0, 5000, 0, [status, 200], "1", 900),
