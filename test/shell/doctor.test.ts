@@ -10,8 +10,12 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { readPrivateAnswers } from "../../src/shell/bob-yaml.js";
 import { formatReport, runDoctor } from "../../src/shell/doctor.js";
+import { googlePolicyPath, writeGooglePolicy } from "../../src/shell/google-broker/policy.js";
+import { runGoogleSetup } from "../../src/shell/google-broker/setup.js";
 import { MailConsumer, tpsMailStatsPath } from "../../src/shell/mail-consumer.js";
+import { createPrivateAnswers } from "../../src/shell/private-answers.js";
 import { resolveRunConfig } from "../../src/shell/run.js";
 import { sessionModelLimits } from "../../src/shell/session.js";
 import {
@@ -21,6 +25,7 @@ import {
   testKey,
   writeRecord,
 } from "../capabilities/tps-mail/helpers.js";
+import * as fake from "./google-fake-478.js";
 
 // Build a complete-and-healthy agent layout for doctor to scan. Tests
 // then delete/chmod individual pieces to drive specific failure paths.
@@ -1318,5 +1323,352 @@ describe("runDoctor — tps-mail", () => {
     expect(seen).toContain(`HOME=${home}\n`);
     expect(seen).toContain(`PATH=${pathDir}\n`);
     expect(seen).not.toContain("BOB_DOCTOR_PROBE_SENTINEL");
+  });
+});
+
+describe("runDoctor — provider refusal (#579 slice 2)", () => {
+  let home: string;
+
+  beforeEach(() => {
+    home = mkdtempSync(join(tmpdir(), "bob-doctor-refusal-"));
+  });
+
+  afterEach(() => {
+    rmSync(home, { recursive: true, force: true });
+  });
+
+  const report = () =>
+    runDoctor({
+      name: "testbot",
+      agentsRoot: join(home, "agents"),
+      flairKeysDir: join(home, ".flair", "keys"),
+      homeDir: home,
+    });
+
+  it("is OK with none recorded when there is no file", () => {
+    makeHealthyAgent({ home, name: "testbot" });
+    expect(report().checks.find((c) => c.name === "provider refusal")?.status).toBe("ok");
+    expect(report().checks.find((c) => c.name === "provider refusal")?.detail).toBe(
+      "none recorded",
+    );
+  });
+
+  it("warns with the class, since and reset time, and its fix", () => {
+    const { agentDir } = makeHealthyAgent({ home, name: "testbot" });
+    writeFileSync(
+      join(agentDir, "provider-refusal.json"),
+      JSON.stringify({
+        version: 1,
+        provider: "provider-a",
+        model: "model-a",
+        class: "limit",
+        since: "2026-12-22T12:00:00.000Z",
+        resetsAt: "2026-12-23T12:00:00.000Z",
+      }),
+    );
+    const check = report().checks.find((c) => c.name === "provider refusal");
+    expect(check?.status).toBe("warn");
+    expect(check?.detail).toBe(
+      "provider-a/model-a: limit since 2026-12-22T12:00:00.000Z, resets 2026-12-23T12:00:00.000Z",
+    );
+    expect(check?.fix).toBe("bob tries the provider again at the next turn");
+  });
+
+  it("names the billing fix for a payment refusal", () => {
+    const { agentDir } = makeHealthyAgent({ home, name: "testbot" });
+    writeFileSync(
+      join(agentDir, "provider-refusal.json"),
+      JSON.stringify({
+        version: 1,
+        provider: "provider-a",
+        model: "model-a",
+        class: "payment",
+        since: "2026-12-22T12:00:00.000Z",
+      }),
+    );
+    const check = report().checks.find((c) => c.name === "provider refusal");
+    expect(check?.status).toBe("warn");
+    expect(check?.fix).toBe("check the billing of the provider account");
+  });
+
+  it("warns on an unreadable file and never prints its content", () => {
+    const { agentDir } = makeHealthyAgent({ home, name: "testbot" });
+    const path = join(agentDir, "provider-refusal.json");
+    writeFileSync(
+      path,
+      JSON.stringify({
+        version: 1,
+        provider: "provider-a",
+        model: "secret\u0001model",
+        class: "limit",
+        since: "2026-12-22T12:00:00.000Z",
+      }),
+    );
+    const r = report();
+    const check = r.checks.find((c) => c.name === "provider refusal");
+    expect(check?.status).toBe("warn");
+    expect(check?.fix).toBe(`remove ${path}`);
+    const out = formatReport(r);
+    expect(out).not.toContain("secret");
+    expect(out).not.toContain("\u0001");
+  });
+});
+
+// bob#478: one row for each state of the answers to the owner's DM. `start` is what
+// `createPrivateAnswers` makes of the same files: "on", or its log line or error.
+describe("private answers check (bob#478)", () => {
+  const OWNER = "owner-a@example.com";
+  const KEY = "receipts-key-material";
+  const BLOCK = `private_answers:
+  model: local-a
+  context_window: 16384
+  time_zone: America/Chicago
+  calendars:
+    personal: ${OWNER}
+    family: ${fake.SHARED_CALENDAR}
+  receipts_identity: receipts-a
+`;
+  const SETUP = "'bob google setup --agent agent-a --grant <file> --operator-key <file>'";
+  const REVOKE = "'bob google revoke --agent agent-a'";
+  const YAML_FIX = "correct what the message names, then restart the agent";
+  const OFF = "[bob] private answers are off: ";
+  const SET_UP =
+    "set up; doctor reads local files only: the start checks the rest of the configuration, the running agent the DM and the model, and the log names a failure";
+  // The messages the start gives, which doctor repeats.
+  const FORM =
+    'bob.yaml "private_answers:" block, line 18: "time_zone" must be an IANA name (for example America/Chicago).';
+  const FIT =
+    'bob.yaml "private_answers:" block: "calendars" must give one name to each calendar the Google grant shares, and to no other.';
+  const NOT_JSON =
+    'bob: the Google policy for "agent-a" at ~/.bob/host/google/agent-a/policy.json is not JSON; refusing.';
+  const UNKNOWN_KEY =
+    'bob: the Google policy for "agent-a" at ~/.bob/host/google/agent-a/policy.json is malformed (the policy has an unknown key; it may hold version, status, issuer, agent, account, principalId, dmChannelId, operations, calendars, labels, fields, expiresAt, revision, limits, lanModelPins); refusing.';
+  const WRONG_ROLE =
+    'bob: the Google policy for "agent-a" at ~/.bob/host/google/agent-a/policy.json is malformed (a share calendar entry must be reader); refusing.';
+  const POLICY_FIX = `restore the policy file; without a copy, move it aside, run ${REVOKE} until it says revoked, run ${SETUP}, then restart the agent`;
+  interface Row {
+    block?: string;
+    /** What the policy says instead of the set-up one's values, its raw text, or no policy. */
+    policy?: object | string | null;
+    /** No key file for the receipts identity, a directory in its place, or a file without read permission. */
+    key?: false | "directory" | "unreadable";
+    capabilities?: string;
+    line?: { status: string; detail: string; fix?: string };
+    start: string;
+  }
+  const NO_KEY = {
+    status: "fail",
+    detail:
+      'the key file of the receipts identity "receipts-a" is missing or cannot be read: ~/.flair/keys/receipts-a.key',
+    fix: "put the key there, or run 'flair agent add receipts-a' for a new identity",
+  };
+  const UNREADABLE: Row = { key: "unreadable", line: NO_KEY, start: "on" };
+  const STATES: Record<string, Row> = {
+    "no block and no policy": { block: "", policy: null, start: "" },
+    "a block without a policy": {
+      policy: null,
+      line: { status: "skip", detail: `off: the agent has no Google policy; ${SETUP} adds it` },
+      start: `${OFF}the agent has no Google policy`,
+    },
+    "a policy without a block": {
+      block: "",
+      line: {
+        status: "skip",
+        detail: "off: bob.yaml has no private_answers block; add one to turn them on",
+      },
+      start: `${OFF}bob.yaml has no private_answers block`,
+    },
+    "a setting with a wrong form": {
+      block: BLOCK.replace("America/Chicago", OWNER),
+      line: { status: "fail", detail: FORM, fix: YAML_FIX },
+      start: FORM,
+    },
+    "a setting that does not fit the grant": {
+      block: BLOCK.replace(/ {4}family.*\n/, ""),
+      line: { status: "fail", detail: FIT, fix: YAML_FIX },
+      start: FIT,
+    },
+    "a policy that is not JSON": {
+      policy: `{"dmChannelId":"${fake.DM}"`,
+      line: {
+        status: "fail",
+        detail: NOT_JSON,
+        fix: POLICY_FIX,
+      },
+      start: NOT_JSON,
+    },
+    "a policy with a key it may not hold": {
+      policy: JSON.stringify({ version: 2, [OWNER]: true }),
+      line: { status: "fail", detail: UNKNOWN_KEY, fix: POLICY_FIX },
+      start: UNKNOWN_KEY,
+    },
+    "a policy with a private value in the place of a calendar role": {
+      policy: JSON.stringify({
+        ...fake.basePolicy(),
+        calendars: [{ id: OWNER, role: "share", accessRole: OWNER, deleted: false }],
+      }),
+      line: { status: "fail", detail: WRONG_ROLE, fix: POLICY_FIX },
+      start: WRONG_ROLE,
+    },
+    "a revoked grant": {
+      policy: { status: "revoked" },
+      line: {
+        status: "fail",
+        detail: "the Google grant is revoked",
+        fix: `run ${SETUP}, then restart the agent`,
+      },
+      start: `${OFF}the Google grant is not active`,
+    },
+    "a half revoked grant": {
+      policy: { status: "revoking" },
+      line: {
+        status: "fail",
+        detail: "the Google grant is revoking",
+        fix: `run ${REVOKE} until it says revoked, then ${SETUP}, then restart the agent`,
+      },
+      start: `${OFF}the Google grant is not active`,
+    },
+    "an expired grant": {
+      policy: { expiresAt: "2026-01-01T00:00:00Z" },
+      line: {
+        status: "fail",
+        detail: "the Google grant expired at 2026-01-01T00:00:00.000Z",
+        fix: `run ${REVOKE} until it says revoked, then ${SETUP}, then restart the agent`,
+      },
+      start: `${OFF}the Google grant is not active`,
+    },
+    "a grant that can look nothing up": {
+      policy: { operations: ["messages.get"] },
+      line: {
+        status: "fail",
+        detail:
+          "the Google grant allows neither events.list nor messages.list with messages.get, so there is nothing to look up",
+        fix: `run ${REVOKE} until it says revoked, add the operations to the grant, run ${SETUP}, then restart the agent`,
+      },
+      start: "on",
+    },
+    "a grant with mail and no calendar list": {
+      policy: { operations: ["messages.list", "messages.get"] },
+      line: { status: "ok", detail: SET_UP },
+      start: "on",
+    },
+    "an agent without discord": {
+      capabilities: "[tps-mail]",
+      line: {
+        status: "fail",
+        detail: "the agent does not have the discord capability, which receives the DM",
+        fix: "give the agent the discord capability, then restart it",
+      },
+      start: "on",
+    },
+    "a missing receipts key": {
+      key: false,
+      line: NO_KEY,
+      start: "on",
+    },
+    // Root reads the file anyway.
+    ...(process.getuid?.() === 0 ? {} : { "a receipts key without read permission": UNREADABLE }),
+    "a directory in the place of the receipts key": {
+      key: "directory",
+      line: NO_KEY,
+      start: "on",
+    },
+    "everything present": { line: { status: "ok", detail: SET_UP }, start: "on" },
+  };
+
+  let home: string;
+  beforeEach(() => {
+    home = mkdtempSync(join(tmpdir(), "bob-doctor-answers-"));
+  });
+  afterEach(() => {
+    rmSync(home, { recursive: true, force: true });
+  });
+
+  /** The report on an agent in this state, and what `createPrivateAnswers` makes of it. */
+  function look({ block = BLOCK, policy, key, capabilities = "[discord, tps-mail]" }: Row) {
+    const { agentDir, flairKeysDir } = makeHealthyAgent({ home, name: fake.AGENT });
+    const healthy = readFileSync(join(agentDir, "bob.yaml"), "utf8");
+    // The tps-mail checks end the report, so the line has to come before them.
+    const yaml = `${healthy}capabilities: ${capabilities}\n${block}`;
+    writeFileSync(join(agentDir, "bob.yaml"), yaml);
+    const keyFile = join(flairKeysDir, "receipts-a.key");
+    if (key === "directory") mkdirSync(keyFile);
+    else if (key === "unreadable") writeFileSync(keyFile, KEY, { mode: 0o000 });
+    else if (key !== false) writeFileSync(keyFile, KEY);
+    const hostRoot = join(home, ".bob", "host");
+    const shared = [OWNER, fake.SHARED_CALENDAR].map((id) => {
+      return { id, role: "share", accessRole: "reader", deleted: false };
+    });
+    const over = typeof policy === "string" ? {} : policy;
+    if (policy !== null)
+      writeGooglePolicy(hostRoot, fake.basePolicy({ calendars: shared, ...over }));
+    if (typeof policy === "string") writeFileSync(googlePolicyPath(hostRoot, fake.AGENT), policy);
+    let start = "";
+    try {
+      const settings = readPrivateAnswers(yaml);
+      const google = { hostRoot, agent: fake.AGENT };
+      const log = (line: string) => {
+        start = line;
+      };
+      if (createPrivateAnswers({ google, settings, log }) !== undefined) start = "on";
+    } catch (err) {
+      start = (err as Error).message;
+    }
+    const dirs = { agentsRoot: join(home, "agents"), flairKeysDir, homeDir: home, pathEnv: home };
+    const report = runDoctor({ name: fake.AGENT, ...dirs });
+    return { report, start: start.replaceAll(home, "~") };
+  }
+
+  for (const [state, row] of Object.entries(STATES)) {
+    it(`reports ${state} as ${row.line?.status ?? "no line"}`, () => {
+      const { report, start } = look(row);
+      const lines = report.checks.filter((c) => c.name === "private answers");
+      const expected = row.line ? [{ name: "private answers", ...row.line }] : [];
+      expect(JSON.parse(JSON.stringify(lines).replaceAll(home, "~"))).toEqual(expected);
+      expect(start).toBe(row.start);
+    });
+  }
+
+  it("docs/private-answers.md: setup accepts the grant request, and the settings fit it", async () => {
+    const page = readFileSync(join(import.meta.dir, "../../docs/private-answers.md"), "utf8");
+    const example = (language: string) =>
+      page.match(new RegExp(`\`\`\`${language}\\n([\\s\\S]*?)\`\`\``))?.[1] ?? "";
+    const hostRoot = join(home, ".bob", "host");
+    const grantPath = join(home, "grant.json");
+    writeFileSync(grantPath, example("json"));
+    const lines: string[] = [];
+    // Setup reads the grant request first; it stops at the OAuth client, which is not there.
+    await runGoogleSetup({
+      hostRoot,
+      agent: "agent-a",
+      grantPath,
+      out: (line) => lines.push(line),
+      now: () => new Date("2027-01-01T00:00:00Z"),
+    } as never);
+    expect(lines).toContain(
+      "setup refused: GOOGLE_CLIENT_INVALID: the OAuth client file is missing or invalid",
+    );
+
+    const grant = JSON.parse(example("json"));
+    const calendars = grant.calendars.map((entry: object) => {
+      return { ...entry, accessRole: "reader", deleted: false };
+    });
+    // The start reads the real clock: the example's date may pass, the test must not turn on it.
+    const expiresAt = "2099-01-01T00:00:00Z";
+    const policy = { ...grant, version: 2, status: "active", revision: 1, calendars, expiresAt };
+    writeGooglePolicy(hostRoot, policy);
+    const google = { hostRoot, agent: "agent-a" };
+    const settings = readPrivateAnswers(example("yaml"));
+    expect(createPrivateAnswers({ google, settings, log: () => {} })).toBeDefined();
+  });
+
+  it("prints no calendar id, channel id, person, account or key in any of these states", () => {
+    for (const [state, row] of Object.entries(STATES)) {
+      const output = formatReport(look(row).report);
+      for (const value of [OWNER, fake.SHARED_CALENDAR, fake.DM, fake.HUMAN, fake.ACCOUNT, KEY]) {
+        expect(output.includes(value), state).toBe(false);
+      }
+      rmSync(home, { recursive: true, force: true });
+    }
   });
 });

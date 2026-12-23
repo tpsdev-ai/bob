@@ -41,6 +41,7 @@
 
 import { spawnSync } from "node:child_process";
 import {
+  accessSync,
   closeSync,
   constants,
   existsSync,
@@ -73,6 +74,7 @@ import {
   readAgentRole,
   readBlock,
   readCapabilities,
+  readPrivateAnswers,
   readProviderLimits,
   readResident,
   readTools,
@@ -82,8 +84,17 @@ import {
 import { lookupCapability } from "./capability-catalog.js";
 import { conditionalToolRefusals } from "./capability-loader.js";
 import { WORK_ROOT_MAX_CHILD_DIRECTORIES, workTreeCandidates } from "./edit-evidence.js";
+import {
+  canHoldGooglePolicy,
+  GooglePolicyError,
+  pinnedDm,
+  readGooglePolicy,
+} from "./google-broker/policy.js";
+import { offeredReadTools } from "./google-broker/private-reads.js";
 import { SUBSCRIPTION_PROVIDERS, subscriptionCredentialCheck } from "./login.js";
 import { readTpsMailIdentity, type TpsMailIdentity, tpsMailStatsPath } from "./mail-consumer.js";
+import { sharedNames } from "./private-answers.js";
+import { readProviderEpisode } from "./provider-episode.js";
 import { type ProviderRegistry, providerRecord } from "./provider-registry.js";
 import {
   declaredProviderModel,
@@ -349,6 +360,10 @@ export function runDoctor(opts: DoctorOptions): DoctorReport {
   // it here during doctor, with the exact line to add.
   checks.push(contextWindowCheck(join(agentDir, "bob.yaml"), opts.registry));
 
+  // bob#579 slice 2: the provider-refusal episode file. Never reads or prints
+  // content that did not pass the shared reader.
+  checks.push(providerRefusalCheck(agentDir));
+
   // Launcher — exists + executable
   const launcherPath = join(agentDir, "bin", opts.name);
   if (!existsSync(launcherPath)) {
@@ -600,6 +615,15 @@ export function runDoctor(opts: DoctorOptions): DoctorReport {
   // names, and the fetch path itself — all without network I/O.
   checks.push(...webChecks(yamlText));
 
+  const hostRoot = opts.hostRoot ?? join(home, ".bob", "host");
+  const { positionsRoot } = opts;
+  checks.push(
+    ...privateAnswersChecks({
+      ...{ name: opts.name, agentDir, yamlText, hostRoot, flairKeysDir },
+      ...(positionsRoot !== undefined ? { positionsRoot } : {}),
+    }),
+  );
+
   const mail = tpsMailChecks({
     name: opts.name,
     yamlText,
@@ -608,7 +632,7 @@ export function runDoctor(opts: DoctorOptions): DoctorReport {
     pathEnv: opts.pathEnv ?? process.env.PATH ?? "",
     tpsProbeTimeoutMs: opts.tpsProbeTimeoutMs ?? TPS_PROBE_TIMEOUT_MS,
     agentDir,
-    hostRoot: opts.hostRoot ?? join(home, ".bob", "host"),
+    hostRoot,
     positionsRoot: opts.positionsRoot,
   });
   if (mail.declared) {
@@ -732,6 +756,92 @@ export function webChecks(yamlText: string | undefined): DoctorCheck[] {
   return checks;
 }
 
+// bob#478: the answers to the owner's DM, from local files. The settings, the policy and
+// how they fit are read with the functions the persistent runtime starts with. With
+// neither a `private_answers` block nor a Google policy there is no line.
+function privateAnswersChecks(o: {
+  name: string;
+  agentDir: string;
+  yamlText: string | undefined;
+  hostRoot: string;
+  flairKeysDir: string;
+  positionsRoot?: string;
+}): DoctorCheck[] {
+  const say = (status: CheckStatus, detail: string, fix?: string): DoctorCheck[] => [
+    { name: "private answers", status, detail, ...(fix !== undefined ? { fix } : {}) },
+  ];
+  const setup = `'bob google setup --agent ${o.name} --grant <file> --operator-key <file>'`;
+  const revoke = `'bob google revoke --agent ${o.name}'`;
+  const { yamlText } = o;
+  if (yamlText === undefined) return [];
+  try {
+    const settings = readPrivateAnswers(yamlText);
+    const policy = canHoldGooglePolicy(o.name) ? readGooglePolicy(o.hostRoot, o.name) : undefined;
+    if (policy === undefined) {
+      return settings ? say("skip", `off: the agent has no Google policy; ${setup} adds it`) : [];
+    }
+    if (settings === undefined) {
+      return say("skip", "off: bob.yaml has no private_answers block; add one to turn them on");
+    }
+    sharedNames(policy, settings);
+    if (!pinnedDm(o.hostRoot, policy).isCurrent()) {
+      const { status, expiresAt } = policy;
+      const expired = `expired at ${new Date(expiresAt).toISOString()}`;
+      // Setup refuses while a grant is active or half revoked.
+      const again = status === "revoked" ? setup : `${revoke} until it says revoked, then ${setup}`;
+      return say(
+        "fail",
+        `the Google grant ${status === "active" ? expired : `is ${status}`}`,
+        `run ${again}, then restart the agent`,
+      );
+    }
+    if (offeredReadTools(policy.operations).length === 0) {
+      return say(
+        "fail",
+        "the Google grant allows neither events.list nor messages.list with messages.get, so there is nothing to look up",
+        `run ${revoke} until it says revoked, add the operations to the grant, run ${setup}, then restart the agent`,
+      );
+    }
+    if (!effectiveCapabilities({ ...o, yamlText }).names.includes("discord")) {
+      return say(
+        "fail",
+        "the agent does not have the discord capability, which receives the DM",
+        "give the agent the discord capability, then restart it",
+      );
+    }
+    const identity = settings.receiptsIdentity;
+    const keyFile = join(o.flairKeysDir, `${identity}.key`);
+    if (!isReadableFile(keyFile)) {
+      return say(
+        "fail",
+        `the key file of the receipts identity "${identity}" is missing or cannot be read: ${keyFile}`,
+        `put the key there, or run 'flair agent add ${identity}' for a new identity`,
+      );
+    }
+    return say(
+      "ok",
+      "set up; doctor reads local files only: the start checks the rest of the configuration, the running agent the DM and the model, and the log names a failure",
+    );
+  } catch (err) {
+    return say(
+      "fail",
+      err instanceof Error ? err.message : String(err),
+      err instanceof GooglePolicyError
+        ? `restore the policy file; without a copy, move it aside, run ${revoke} until it says revoked, run ${setup}, then restart the agent`
+        : "correct what the message names, then restart the agent",
+    );
+  }
+}
+
+function isReadableFile(path: string): boolean {
+  try {
+    accessSync(path, constants.R_OK);
+    return statSync(path).isFile();
+  } catch {
+    return false;
+  }
+}
+
 function webFetchHealth(): DoctorCheck {
   const name = "web fetch health";
   const policy = { allowHttp: true, ports: WEB_PORTS, address: publicUnicastPolicy() };
@@ -816,6 +926,38 @@ function contextWindowCheck(yamlPath: string, registry?: ProviderRegistry): Doct
     status: "fail",
     detail: `provider.context_window is not declared for ${model}; a session for ${model} refuses to start without a declared context window`,
     fix: `add "context_window: <tokens>" under "provider:" in ${yamlPath}`,
+  };
+}
+
+// bob#579 slice 2: the provider-refusal episode. A missing file is OK; a valid
+// one warns (the provider refused at least one turn and has not answered since);
+// anything the reader rejects warns and names the file to remove. Never throws.
+function providerRefusalCheck(agentDir: string): DoctorCheck {
+  const name = "provider refusal";
+  const path = join(agentDir, "provider-refusal.json");
+  let text: string;
+  try {
+    text = readFileSync(path, "utf8");
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") {
+      return { name, status: "ok", detail: "none recorded" };
+    }
+    return { name, status: "warn", detail: `${path} is unreadable`, fix: `remove ${path}` };
+  }
+  const reading = readProviderEpisode(text);
+  if (!reading.valid) {
+    return { name, status: "warn", detail: `${path} is unreadable`, fix: `remove ${path}` };
+  }
+  const { provider, model, class: refusedClass, since, resetsAt } = reading.episode;
+  const resets = resetsAt === undefined ? "" : `, resets ${resetsAt}`;
+  return {
+    name,
+    status: "warn",
+    detail: `${provider}/${model}: ${refusedClass} since ${since}${resets}`,
+    fix:
+      refusedClass === "payment"
+        ? "check the billing of the provider account"
+        : "bob tries the provider again at the next turn",
   };
 }
 

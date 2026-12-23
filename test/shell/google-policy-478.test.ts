@@ -92,13 +92,15 @@ describe("bob#478 policy store", () => {
   });
 
   it("derived: a policy with an unknown key or an origins key refuses, at any level", () => {
-    expect(refusal({ ...basePolicy(), extra: true })).toMatch(/unknown key "extra"/);
+    expect(refusal({ ...basePolicy(), extra: true })).toMatch(
+      /\(the policy has an unknown key; it may hold version, /,
+    );
     expect(refusal({ ...basePolicy(), origins: [{ kind: "run" }] })).toMatch(/origins field/);
     expect(
       refusal({ ...basePolicy(), labels: [{ id: "Label_1", name: "A", origins: [] }] }),
     ).toMatch(/origins field/);
     expect(refusal({ ...basePolicy(), limits: { ...basePolicy().limits, weekly: {} } })).toMatch(
-      /unknown key "weekly"/,
+      /\(limits has an unknown key; it may hold task, daily\)/,
     );
     const { revision: _r, ...missing } = basePolicy();
     expect(refusal(missing)).toMatch(/missing "revision"/);
@@ -162,7 +164,7 @@ describe("bob#478 policy store", () => {
         ...basePolicy(),
         calendars: [{ id: "a@example.com", role: "own", accessRole: "reader", deleted: false }],
       }),
-    ).toMatch(/must be owner/);
+    ).toMatch(/must be owner, not reader/);
   });
 
   it("LAN-model pins are exact private literals: no CIDR, hostname, public or non-canonical address", () => {

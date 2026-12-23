@@ -484,8 +484,9 @@ describe("the reviewed tool classification (TOOL_EFFECTS)", () => {
 
   it("has no row for a name nothing provides", () => {
     const provided = new Set(providedHere());
-    // bob#478: these three are bob's own.
-    const bobOwned = new Set(["write_soul", "calendar_events", "calendar_event"]);
+    // bob#478: these are bob's own.
+    const reads = ["calendar_events", "calendar_event", "mail_search", "mail_read"];
+    const bobOwned = new Set(["write_soul", ...reads]);
     expect([...bobOwned].filter((name) => provided.has(name))).toEqual([]);
     expect([...bobOwned].filter((name) => knownToolNames().includes(name))).toEqual([]);
     expect(

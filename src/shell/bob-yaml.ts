@@ -200,6 +200,8 @@ const PROVIDER_KEYS = [
   "max_output_tokens",
   "base_url",
   "models",
+  // bob#579 slice 2: the Discord channel the owner wants provider notices in.
+  "notice_channel",
 ] as const;
 const PROVIDER_MODEL_KEYS = ["id", "context_window", "max_output_tokens"] as const;
 
@@ -212,6 +214,8 @@ export interface ProviderLimitsBlock extends DeclaredModelLimits {
   // Other models this agent may run on (a per-call `--model`), by model id.
   models: Record<string, DeclaredModelLimits>;
   baseUrl?: string;
+  // bob#579 slice 2: a Discord channel id (17–20 digits) as a STRING.
+  noticeChannel?: string;
 }
 
 // Endpoint eligibility is DERIVED FROM THE REGISTRY: a `provider.base_url`
@@ -347,7 +351,24 @@ export function readProviderLimits(
     }
     if (key === "context_window") out.contextWindow = tokensFor(yamlText, key, value);
     else if (key === "max_output_tokens") out.maxOutputTokens = tokensFor(yamlText, key, value);
-    else if (key === "base_url") {
+    else if (key === "notice_channel") {
+      const line = lineOfKey(yamlText, "provider", key);
+      if (typeof value === "number") {
+        throw new BobYamlError(
+          "provider",
+          line,
+          `"notice_channel" must be quoted: write it as a string of 17 to 20 digits, because YAML may round an unquoted number.`,
+        );
+      }
+      if (typeof value !== "string" || !/^[0-9]{17,20}$/.test(value)) {
+        throw new BobYamlError(
+          "provider",
+          line,
+          `"notice_channel" must be a string of 17 to 20 digits.`,
+        );
+      }
+      out.noticeChannel = value;
+    } else if (key === "base_url") {
       if (typeof value !== "string" || value.trim() === "") {
         throw new BobYamlError(
           "provider",
