@@ -54,6 +54,7 @@ type Shape =
   | "sseLimit"
   | "wsLimit"
   | "retry503"
+  | "statusOnly503"
   | "textLimit"
   | "ok"
   | "overflow"
@@ -150,6 +151,11 @@ function provider(shape: Shape) {
         if (shape === "retry503") {
           await options?.onResponse?.({ status: 503, headers: {} }, model);
           await options?.onResponse?.({ status: 200, headers: {} }, model);
+        }
+        if (shape === "statusOnly503") {
+          await options?.onResponse?.({ status: 503, headers: {} }, model);
+          failure(stream, errorMessage(model, "the request failed"));
+          return;
         }
         if (shape === "textLimit") {
           await options?.onResponse?.({ status: 400, headers: {} }, model);
@@ -422,6 +428,20 @@ describe("a provider refusal fails an admitted turn (#579)", () => {
     }
   }, 20_000);
 
+  it("a status that arrives without a fetch (Bedrock, Google) still counts", async () => {
+    const { handle } = await persistent("statusOnly503");
+    try {
+      const refused = (await handle
+        .admitTurn({ kind: "cron", job: "nightly" }, "go")
+        .catch((err: unknown) => err)) as ProviderRefusedError;
+      expect(refused).toBeInstanceOf(ProviderRefusedError);
+      expect(refused.class).toBe("down");
+      expect(refused.status).toBe(503);
+    } finally {
+      await handle.shutdown();
+    }
+  });
+
   it("a 400 whose text says usage limit reached is other", async () => {
     const { handle } = await persistent("textLimit");
     try {
@@ -591,6 +611,158 @@ describe("bob's own transports over pi's real adapter (#579)", () => {
       },
     );
     expect(paths).toEqual(["/v1/chat/completions"]);
+  }, 30_000);
+});
+
+/** A real persistent agent on one of pi's built-in providers, at a local address. */
+async function startBuiltin(
+  name: string,
+  provider: string,
+  model: string,
+  baseUrl: string,
+  credential: Record<string, unknown>,
+) {
+  initAgent({
+    name,
+    role: "coder",
+    provider,
+    model,
+    contextWindow: CONTEXT_WINDOW,
+    agentsRoot: root,
+    flairKeysDir: keysRoot,
+    skipFlair: true,
+  });
+  const piDir = join(root, name, ".pi-agent");
+  mkdirSync(piDir, { recursive: true });
+  writeFileSync(
+    join(piDir, "models.json"),
+    JSON.stringify({ providers: { [provider]: { baseUrl } } }),
+  );
+  writeFileSync(join(piDir, "auth.json"), JSON.stringify({ [provider]: credential }), {
+    mode: 0o600,
+  });
+  return startPersistent({ name, agentsRoot: root, log: () => {} });
+}
+
+// The adapters read the account id out of the token; nothing checks its signature.
+const CODEX_LOGIN = {
+  type: "oauth",
+  access: `x.${btoa(JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: "account-a" } }))}.x`,
+  refresh: "fixture-refresh",
+  expires: Date.now() + 86_400_000,
+  accountId: "account-a",
+};
+
+const ANSWER_EVENTS = [
+  {
+    type: "message_start",
+    message: {
+      id: "msg_1",
+      type: "message",
+      role: "assistant",
+      model: "claude-sonnet-5",
+      content: [],
+      stop_reason: null,
+      stop_sequence: null,
+      usage: { input_tokens: 1, output_tokens: 1 },
+    },
+  },
+  { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
+  { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "hello" } },
+  { type: "content_block_stop", index: 0 },
+  {
+    type: "message_delta",
+    delta: { stop_reason: "end_turn", stop_sequence: null },
+    usage: { output_tokens: 1 },
+  },
+  { type: "message_stop" },
+];
+
+describe("pi's built-in adapters, unwrapped by bob (#579)", () => {
+  for (const transport of ["SSE", "WebSocket"] as const) {
+    it(`the real Codex adapter over ${transport} gives limit and the reset time`, async () => {
+      globalThis.fetch = realFetch;
+      const asked: string[] = [];
+      const server = Bun.serve({
+        port: 0,
+        hostname: "127.0.0.1",
+        fetch(request, self) {
+          if (request.headers.get("upgrade") === "websocket") {
+            asked.push("WebSocket");
+            if (transport === "WebSocket" && self.upgrade(request)) return undefined;
+            return new Response(null, { status: 404 });
+          }
+          asked.push("SSE");
+          return new Response(LIMIT_BODY, {
+            status: 429,
+            headers: { "content-type": "application/json" },
+          });
+        },
+        websocket: {
+          message(socket) {
+            const { error } = JSON.parse(LIMIT_BODY);
+            socket.send(JSON.stringify({ type: "error", error, status_code: 429, headers: {} }));
+          },
+        },
+      });
+      const handle = await startBuiltin(
+        `codex${transport.toLowerCase()}`,
+        "openai-codex",
+        "gpt-5.6-sol",
+        `http://127.0.0.1:${server.port}`,
+        CODEX_LOGIN,
+      );
+      try {
+        const refused = (await handle
+          .admitTurn({ kind: "cron", job: "nightly" }, "go")
+          .catch((err: unknown) => err)) as ProviderRefusedError;
+        expect(refused).toBeInstanceOf(ProviderRefusedError);
+        expect(refused.class).toBe("limit");
+        expect(refused.status).toBe(429);
+        expect(refused.resetsAt?.getTime()).toBe(RESET_SECONDS * 1000);
+        expect(asked.at(-1)).toBe(transport);
+      } finally {
+        await handle.shutdown();
+        await server.stop(true);
+      }
+    }, 30_000);
+  }
+
+  it("the real Anthropic adapter: a 400 body code gives payment, a 200 still answers", async () => {
+    globalThis.fetch = realFetch;
+    let refuse = true;
+    const server = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      fetch: () =>
+        refuse
+          ? Response.json({ error: { code: "insufficient_quota" } }, { status: 400 })
+          : new Response(
+              ANSWER_EVENTS.map((e) => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`).join(""),
+              { headers: { "content-type": "text/event-stream" } },
+            ),
+    });
+    const handle = await startBuiltin(
+      "anthropicbot",
+      "anthropic",
+      "claude-sonnet-5",
+      `http://127.0.0.1:${server.port}`,
+      { type: "api_key", key: "fixture-key" },
+    );
+    try {
+      const refused = await handle
+        .admitTurn({ kind: "cron", job: "nightly" }, "go")
+        .catch((err: unknown) => err);
+      expect(refused).toBeInstanceOf(ProviderRefusedError);
+      // Only the body can give this class; the status is a 400.
+      expect((refused as ProviderRefusedError).class).toBe("payment");
+      refuse = false;
+      await handle.admitTurn({ kind: "cron", job: "nightly" }, "go");
+      expect(JSON.stringify(handle.session.messages.at(-1))).toContain("hello");
+    } finally {
+      await handle.shutdown();
+      await server.stop(true);
+    }
   }, 30_000);
 });
 
