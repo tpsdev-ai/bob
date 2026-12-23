@@ -539,22 +539,17 @@ describe("prepareFallbacks at start (#579)", () => {
     await handle.shutdown();
   });
 
-  it("refuses a keyless entry whose models.json address is not its row's endpoint", async () => {
+  it.each([
+    ["address is not its row's endpoint", "http://127.0.0.1:9/v1", "openai-completions"],
+    ["API is not openai-completions", "https://agent-c.example/v1", "anthropic-messages"],
+  ])("refuses a keyless entry whose models.json %s", async (_title, baseUrl, api) => {
     setKeys();
     writeAgent(PRIMARY, {});
     const model = piOpenAiCompletionsModel({ model: "entry-model", contextWindow: 32768 });
-    Object.assign(model, { baseUrl: "http://127.0.0.1:9/v1", api: "openai-completions" });
+    Object.assign(model, { baseUrl, api });
     writeFileSync(
       join(root, PRIMARY, ".pi-agent", "models.json"),
-      JSON.stringify({
-        providers: {
-          "agent-c-runtime": {
-            baseUrl: "http://127.0.0.1:9/v1",
-            api: "openai-completions",
-            models: [model],
-          },
-        },
-      }),
+      JSON.stringify({ providers: { "agent-c-runtime": { baseUrl, api, models: [model] } } }),
     );
     const err = await startError(PRIMARY, {}, [
       "    - name: agent-c",
@@ -843,20 +838,29 @@ describe("the real factory builds a session per entry (#579)", () => {
     expect((err as Error).message).toContain("bob/none requires");
   });
 
-  it("the entry's session is not persistent and writes no session file", async () => {
+  it("the entry's session is not persistent, writes no session file and stays resident", async () => {
     process.env[deriveOperatorVariable(PRIMARY)] = KEY_A;
     writeAgent(PRIMARY, {});
     const reg = registry();
-    const { config } = resolveRunConfig({ name: PRIMARY, agentsRoot: root, registry: reg });
+    // As startPersistent resolves it: the resident session is the persistent one.
+    const { config } = resolveRunConfig({
+      name: PRIMARY,
+      agentsRoot: root,
+      registry: reg,
+      persistent: true,
+    });
+    config.persistent = true;
     const sessions = join(config.piAgentDir, "sessions");
     expect(existsSync(sessions)).toBe(false);
     const factory = defaultPersistentFactory(reg, new Map());
     const entry = { name: "agent-a", model: "agent-a-model", contextWindow: 65536 };
-    const fallback = await factory(fallbackSessionConfig(config, entry, reg));
+    const own = fallbackSessionConfig(config, entry, reg);
+    // `read` stays the confined one: that follows the residency, not `persistent`.
+    expect(own.resident).toBe(true);
+    const fallback = await factory(own);
     fallback.dispose();
     expect(existsSync(sessions)).toBe(false);
-    // The resident session is the persistent one: its factory creates the dir.
-    await factory({ ...config, persistent: true });
+    await factory(config);
     expect(existsSync(sessions)).toBe(true);
   });
 });
