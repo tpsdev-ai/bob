@@ -1,0 +1,1 @@
+- **`web_fetch` reads a page whose tags nest very deeply (#152).** Such a page ended the read with a stack overflow; the text is now read without recursion.
