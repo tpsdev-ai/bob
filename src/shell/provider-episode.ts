@@ -387,7 +387,6 @@ export function createProviderEpisode(opts: ProviderEpisodeOptions): ProviderEpi
     turnRefused(index: number, err: ProviderRefusedError): void {
       const cls = err.class;
       if (cls !== "limit" && cls !== "payment" && cls !== "down") return;
-      if (index < 0 || index >= providers.length) return;
       const previous = refusals.get(index);
       const at = now();
       const refusal: Refusal = {
