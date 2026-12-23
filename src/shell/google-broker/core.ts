@@ -152,6 +152,8 @@ interface HandleRecord {
   readonly kind: "message" | "thread" | "event";
   readonly providerId: string;
   readonly calendar?: string;
+  /** A message's thread, once a read of the message named it. */
+  readonly threadId?: string;
   readonly token: AdmissionToken;
   readonly revision: number;
   readonly account: string;
@@ -337,6 +339,25 @@ export function heldContent(
   if (record === undefined || record.token !== token) return undefined;
   if (state.observed.get(handle) !== state.heldAt.get(handle)) return undefined;
   return state.held.get(handle);
+}
+
+/**
+ * A new handle, under `token`, for the thread of a message handle whose read
+ * named one. Undefined for another handle, and for one issued under another token.
+ */
+export function threadHandleFor(
+  grant: GoogleGrant,
+  handle: string,
+  token: AdmissionToken,
+): string | undefined {
+  const state = grants.get(grant);
+  if (state === undefined || state.closed) return undefined;
+  const message = state.handles.get(handle);
+  if (message?.threadId === undefined || message.token !== token) return undefined;
+  const thread = { ...message, kind: "thread", threadId: undefined } as const;
+  const minted = newId("h");
+  state.handles.set(minted, { ...thread, providerId: message.threadId });
+  return minted;
 }
 
 /**
@@ -757,9 +778,12 @@ function processResult(
           remainingBytes,
         );
         const handleRecord = state.handles.get(op.handle) as HandleRecord;
+        const { threadId } = record;
+        const named = typeof threadId === "string" && PROVIDER_ID.test(threadId);
+        const read = named ? { ...handleRecord, threadId } : handleRecord;
         return {
           ok: true,
-          minted: kept === undefined ? [] : [[op.handle, handleRecord, kept]],
+          minted: kept === undefined ? [] : [[op.handle, read, kept]],
           items: 1,
           filtered: kept === undefined ? 1 : 0,
           decodedBytes: bytes,

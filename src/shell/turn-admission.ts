@@ -6,6 +6,7 @@ import {
   type EmptyResponseExhaustion,
   emptyResponseExhaustionOf,
 } from "./empty-response-marker.js";
+import type { ProviderNoticeService } from "./provider-episode.js";
 import {
   ProviderRefusedError,
   providerRefusalLogLine,
@@ -125,6 +126,11 @@ export function createTurnAdmission(
     voiceSession?: () => Promise<RunSession>;
     // bob#478: what serves an admitted private DM. Absent: it is refused.
     privateDm?: ServePrivateDm;
+    // bob#579 slice 2: the two places the episode table names. Both are called
+    // synchronously inside a try/catch, so neither can change the turn's result.
+    // A one-shot `bob run` supplies neither.
+    onProviderRefused?: (err: ProviderRefusedError) => void;
+    onProviderAnswered?: () => void;
   } = {},
 ) {
   const log = opts.log ?? ((m: string) => process.stderr.write(`${m}\n`));
@@ -399,7 +405,26 @@ export function createTurnAdmission(
                 },
               );
               log(providerRefusalLogLine(refusal));
+              try {
+                opts.onProviderRefused?.(refusal);
+              } catch (err) {
+                log(
+                  `[bob] provider episode callback failed: ${err instanceof Error ? err.message : String(err)}`,
+                );
+              }
               throw refusal;
+            }
+          }
+          // bob#579 slice 2: an answer closes an episode. Only the last
+          // assistant message counts, and an aborted turn is not an answer.
+          const stopReason = (lastAssistant as { stopReason?: unknown } | undefined)?.stopReason;
+          if (lastAssistant !== undefined && stopReason !== "error" && stopReason !== "aborted") {
+            try {
+              opts.onProviderAnswered?.();
+            } catch (err) {
+              log(
+                `[bob] provider episode callback failed: ${err instanceof Error ? err.message : String(err)}`,
+              );
             }
           }
           return turn.messages;
@@ -580,6 +605,8 @@ const VOICE_SPEECH_SERVICE = "bob:voice-speech";
 // session factory. The discord capability takes them from here, not from its config.
 const PROTECTED_CHANNELS_SERVICE = "bob:protected-channels";
 const PRIVATE_DM_SERVICE = "bob:private-dm";
+// bob#579 slice 2: the Discord hand-over for provider notices.
+const PROVIDER_NOTICE_SERVICE = "bob:provider-notice";
 
 export type VoiceSpeech = (text: string) => Promise<unknown>;
 
@@ -609,9 +636,11 @@ export function runtimeEventBus(services: {
   voiceSpeech?: VoiceSpeech;
   protectedChannels?: readonly string[];
   privateDm?: PinnedDm;
+  providerNotice?: ProviderNoticeService;
 }): EventBus {
   const bus = createEventBus();
-  const { admission, sessionOrigin, voiceSpeech, protectedChannels, privateDm } = services;
+  const { admission, sessionOrigin, voiceSpeech, protectedChannels, privateDm, providerNotice } =
+    services;
   if (admission) {
     bus.on(SERVICE, (receive) => {
       (receive as (value: TurnAdmission) => void)(admission);
@@ -639,6 +668,11 @@ export function runtimeEventBus(services: {
       admission.admitPrivateDm(privateDm, text, link);
     bus.on(PRIVATE_DM_SERVICE, (receive) => {
       (receive as (value: PrivateDmIngress) => void)({ ...privateDm, admit });
+    });
+  }
+  if (providerNotice) {
+    bus.on(PROVIDER_NOTICE_SERVICE, (receive) => {
+      (receive as (value: ProviderNoticeService) => void)(providerNotice);
     });
   }
   return bus;
@@ -680,6 +714,17 @@ export function getPrivateDm(pi: { events: Pick<EventBus, "emit"> }): PrivateDmI
     ingress = value;
   });
   return ingress;
+}
+
+/** The provider-notice hand-over of this session, when the runtime supplied one. */
+export function getProviderNotice(pi: {
+  events: Pick<EventBus, "emit">;
+}): ProviderNoticeService | undefined {
+  let notice: ProviderNoticeService | undefined;
+  pi.events.emit(PROVIDER_NOTICE_SERVICE, (value: ProviderNoticeService) => {
+    notice = value;
+  });
+  return notice;
 }
 
 /** The runtime-declared origin of this session, when the runtime declared one. */

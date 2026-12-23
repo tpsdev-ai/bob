@@ -42,6 +42,7 @@ import {
   type MailConsumerOptions,
 } from "./mail-consumer.js";
 import { createPrivateAnswers, type PrivateAnswersOptions } from "./private-answers.js";
+import { createProviderEpisode } from "./provider-episode.js";
 import type { ProviderRegistry } from "./provider-registry.js";
 import {
   attachFlairBootstrap,
@@ -148,6 +149,7 @@ export async function startPersistent(opts: RunPersistentOptions): Promise<Persi
     flairBootstrapTarget,
     privateAnswers,
     toolLoopLimit,
+    noticeChannel,
   } = resolveRunConfig({
     name: opts.name,
     ...(opts.hostRoot !== undefined ? { hostRoot: opts.hostRoot } : {}),
@@ -270,6 +272,18 @@ export async function startPersistent(opts: RunPersistentOptions): Promise<Persi
       else process.env.BOB_PERSISTENT = persistentFlag;
     }
   }
+  // bob#579 slice 2: one provider episode for this runtime's one provider/model.
+  // The file and the log work without a notice channel; only the Discord
+  // hand-over needs one.
+  const episode = createProviderEpisode({
+    path: join(agentDir, "provider-refusal.json"),
+    provider,
+    model,
+    log,
+  });
+  if (noticeChannel !== undefined) {
+    config.providerNotice = { channelId: noticeChannel, setSender: episode.setNoticeSender };
+  }
   // bob#147's FIFO admission is for the WARM session only (cron and Discord).
   // Mail turns never enter it (bob#200 §1): each runs in a fresh session through
   // the launcher, so the consumer above neither holds nor submits to it.
@@ -282,6 +296,9 @@ export async function startPersistent(opts: RunPersistentOptions): Promise<Persi
     voiceSession,
     // bob#478: without it, an admitted private DM's turn ends here, unanswered.
     privateDm: privateDm ?? (async () => {}),
+    // bob#579 slice 2: the episode table's two rows.
+    onProviderRefused: (err) => episode.turnRefused(err),
+    onProviderAnswered: () => episode.turnAnswered(),
   });
   config.turnAdmission = admission;
   let session: RunSession;
