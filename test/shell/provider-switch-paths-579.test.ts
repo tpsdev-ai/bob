@@ -259,6 +259,21 @@ describe("a probe (#579 slice 4)", () => {
     expect(await sent({ timeoutMs: 500 })).toBe(500);
   });
 
+  it("sends through the fetch the caller gave, as any other request does", async () => {
+    const inner = (_model: unknown, _context: unknown, options: { fetch: typeof fetch }) =>
+      options.fetch("https://provider-a.example/v1");
+    const wrapped = withProviderRefusalEvidence(inner as never, { isAdmitted: () => true });
+    let sent = 0;
+    const fetch = async () => {
+      sent += 1;
+      return new Response("{}");
+    };
+    for (const probe of [{}, { [PROBE_IDLE_TIMEOUT]: 500 }]) {
+      await wrapped({} as never, {} as never, { fetch, ...probe } as never);
+    }
+    expect(sent).toBe(2);
+  });
+
   it("is one request although the provider's row allows retries, which any other turn has", async () => {
     for (const [due, posts] of [
       [{ due: "agent-a-runtime/m" }, [1, 1]],
