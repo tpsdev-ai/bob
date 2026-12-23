@@ -1,0 +1,1 @@
+- **A turn makes at most as many attempts as there are model providers.** The loop that moves a refused turn to the next provider now has a fixed end. Before, only the choice of the next provider ended it. (#579)

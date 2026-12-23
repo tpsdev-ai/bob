@@ -545,8 +545,15 @@ export function createTurnAdmission(
             });
           }
           const tried = new Set<number>();
-          for (let current = chosen; ; ) {
+          // As many attempts as providers. `choose` names each one at most once; the count
+          // ends the loop also when a mistake makes it name one again.
+          for (let current = chosen, left = service.names.length; ; left -= 1) {
             const { index, probe } = current;
+            if (left <= 0) {
+              log("[bob] turn not sent: as many attempts as providers in this turn");
+              // Without a refusal, every attempt so far was a session that could not be used.
+              throw lastRefusal ?? unsent(index, "down");
+            }
             tried.add(index);
             let attemptTarget: RunSession | undefined;
             if (index === 0) {
