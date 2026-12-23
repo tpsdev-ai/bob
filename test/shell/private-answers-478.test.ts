@@ -417,6 +417,26 @@ describe("private answers (bob#478)", () => {
     expect(searches).toEqual([true, true, false, true, false, false]);
   });
 
+  it("found-unreadable: when the first message found cannot be read, the model learns that there is one", async () => {
+    const search: Said = { calls: [["mail_search", { query: "plan" }]] };
+    const inbox = withMail([{ id: "m1" }]);
+    for (const [lost, error] of [
+      [/\/m1$/, "A message that matches was found, but it could not be read just now."],
+      [/\/messages$/, "This could not be read just now."],
+    ] as const) {
+      const reply = (req: fake.SeenRequest) =>
+        lost.test(req.url.pathname) ? { status: 404 } : inbox(req);
+      const h = await harness([search, { text: "ok" }], { policy: WITH_MAIL, reply });
+      expect(await h.ask("any plan?")).toBe("ok");
+      expect(results(h.requests[1])).toEqual([{ error }]);
+    }
+    const limits = { ...fake.basePolicy().limits, task: { requests: 1 } };
+    const setup = { policy: { ...WITH_MAIL, limits }, reply: inbox };
+    const h = await harness([search, { text: "ok" }], setup);
+    expect(await h.ask("any plan?")).toBe("ok");
+    expect(results(h.requests[1])).toEqual([{ error: "A limit prevented this lookup." }]);
+  });
+
   it("asked-before-unreadable: a lookup that could not read a text has one more try, one that a limit cut short has none", async () => {
     const search: Said = { calls: [["mail_search", { query: "plan" }]] };
     const inbox = withMail([{ id: "m1" }, { id: "m2" }]);
@@ -483,8 +503,9 @@ describe("private answers (bob#478)", () => {
   it("event-room: the description of an event is cut to half of the room that is left, or the event is left out", async () => {
     const description = "x".repeat(2_000);
     const items = Array.from({ length: 12 }, (_, n) => {
-      return { ...event(`e${n}`, "t".repeat(100)), location: "p".repeat(100), description };
+      return { ...event(`e${n}`, "t".repeat(80)), location: "p".repeat(80), description };
     });
+    Object.assign(items[9] ?? {}, { description: " \n" });
     Object.assign(items[10] ?? {}, { description: "" });
     Object.assign(items[11] ?? {}, { summary: undefined, description: undefined });
     const reply = ({ url }: { url: URL }) => {
@@ -503,19 +524,63 @@ describe("private answers (bob#478)", () => {
     const [list, bare, { events, more }, ...later] = results(h.requests[2]);
     expect(list.events).toHaveLength(12);
     expect(list.events[11].title).toBe("(no title)");
+    // A list says that an event has a description, not what it is.
+    const there = "There is one. calendar_event reads it.";
+    expect(list.events.map((row: { description?: string }) => row.description)).toEqual([
+      ...Array(9).fill(there),
+      undefined,
+      undefined,
+      undefined,
+    ]);
     expect(bare.events).toHaveLength(1);
     expect(bare.events[0]).not.toHaveProperty("description");
     expect(events).toHaveLength(1);
     expect(more).toBeUndefined();
     expect(events[0].description).toMatch(/^x{1000,1999}…$/);
     // Each read takes up to half of what is left; in the end not even the title and place fit.
-    expect(later.at(-1)).toMatchObject({ events: [], more: expect.any(String) });
+    expect(later.at(-1)).toMatchObject({
+      events: [],
+      more: "There is no room left to show this event.",
+    });
   });
 
-  it("event-cut: a cut leaves no half character, and a text of quotes does not cost the event", async () => {
+  it("event-hint: the text that a description exists is whole, or the event has no room", async () => {
+    const note = "There is one. calendar_event reads it.";
+    const shown: unknown[] = [];
+    // Six lists leave little room; then the title of the last list's one event grows.
+    const days = [10, 11, 12, 13, 14, 15].map((day) => {
+      const [start, end] = [day, day + 1].map((date) => `2026-12-${date}T00:00:00Z`);
+      return ["calendar_events", { start, end, calendar: "personal" }];
+    });
+    const many = Array.from({ length: 28 }, (_, n) => ({
+      ...event(`m${n}`, "t".repeat(n < 20 ? 200 : 20)),
+      ...(n < 20 ? { location: "p".repeat(20) } : {}),
+    }));
+    for (let length = 1; length <= 90; length += 5) {
+      const last = { ...event("e1", "t".repeat(length)), description: "bring the card" };
+      const h = await harness([{ calls: [...days, LOOKUP] as Said["calls"] }, { text: "ok" }], {
+        reply: ({ url }) => ({
+          json: { items: url.searchParams.get("timeMin") === DAY.start ? [last] : many },
+        }),
+        policy: { fields: ["summary", "start", "end", "location", "description"] },
+        block: BLOCK.replace("16384", "8192"),
+      });
+      expect(await h.ask("what is on?")).toBe("ok");
+      shown.push(results(h.requests[1]).at(-1).events[0]?.description);
+    }
+    expect([...new Set(shown)]).toEqual([note, undefined]);
+  });
+
+  it("event-cut: a cut leaves no half character, and a text of quotes is cut no shorter than it must", async () => {
     // In JSON a quote takes two characters. One of the two emoji texts is cut inside a pair.
     const shown: string[] = [];
-    for (const description of ["😀".repeat(1_000), `x${"😀".repeat(999)}`, '"'.repeat(2_000)]) {
+    const texts = [
+      "😀".repeat(1_000),
+      `x${"😀".repeat(999)}`,
+      '"'.repeat(2_000),
+      "x".repeat(2_000),
+    ];
+    for (const description of texts) {
       const items = Array.from({ length: 12 }, (_, n) => {
         return { ...event(`e${n}`, "t".repeat(100)), location: "p".repeat(100), description };
       });
@@ -529,13 +594,66 @@ describe("private answers (bob#478)", () => {
       const setup = { policy: { fields }, reply, block: BLOCK.replace("16384", "8192") };
       const h = await harness([{ calls: [LOOKUP] }, read, { text: "ok" }], setup);
       expect(await h.ask("where is it?")).toBe("ok");
-      const [, { events }] = results(h.requests[2]);
+      const [list, { events }] = results(h.requests[2]);
       expect(events).toHaveLength(1);
       shown.push(events[0].description);
+      // One letter takes one character, so its text fills the room: half of what the list left.
+      const room = Math.floor((8_192 - JSON.stringify(list).length) / 2);
+      const taken = JSON.stringify(events[0]).length;
+      expect(room - taken).toBeOneOf(description.startsWith("xx") ? [0] : [0, 1]);
     }
     expect(shown[0]).toMatch(/^(😀)+…$/u);
     expect(shown[1]).toMatch(/^x(😀)+…$/u);
-    expect(shown[2]).toMatch(/^"*…$/);
+    expect(shown[2]).toMatch(/^"+…$/);
+    expect(shown[3]).toMatch(/^x+…$/);
+    // Both rows had the same room: half as many quotes take it up, less at most one.
+    const [quotes, plain] = shown.slice(2).map((text) => text.length - 1) as [number, number];
+    expect(quotes).toBe(Math.floor(plain / 2));
+    // With more room, only the length a field may have cuts these texts.
+    const long = `x${"😀".repeat(1_500)}`;
+    const whole = "p".repeat(200);
+    const one = { ...event("e0", long), location: whole, description: long };
+    const reply = ({ url }: { url: URL }) => ({
+      json: url.pathname.endsWith("/e0") ? one : { items: [one] },
+    });
+    const read = (body: Body): Said => {
+      return { calls: [["calendar_event", { handle: results(body)[0].events[0].handle }]] };
+    };
+    const fields = ["summary", "start", "end", "location", "description"];
+    const h = await harness([{ calls: [LOOKUP] }, read, { text: "ok" }], {
+      policy: { fields },
+      reply,
+    });
+    expect(await h.ask("where is it?")).toBe("ok");
+    const [row] = results(h.requests[2])[1].events;
+    for (const [text, length] of [
+      [row.title, 200],
+      [row.description, 2_000],
+    ])
+      expect(text).toBe(`x${"😀".repeat(length / 2 - 1)}…`);
+    expect(row.place).toBe(whole);
+  });
+
+  it("event-order: when an event has no room, the list ends before it and says that there are more", async () => {
+    const quotes = '"'.repeat(200);
+    const wide = (id: string) => ({ ...event(id, quotes), location: quotes });
+    const items = [event("e1", "dentist"), wide("e2"), event("e3", "lunch")];
+    const days = [21, 22, 23, 24].map((day) => {
+      const [start, end] = [day, day + 1].map((date) => `2026-12-${date}T00:00:00Z`);
+      return ["calendar_events", { start, end, calendar: "personal" }];
+    }) as Said["calls"];
+    const many = Array.from({ length: 12 }, (_, n) => event(`m${n}`, "t".repeat(200)));
+    const h = await harness([{ calls: days }, { text: "ok" }], {
+      reply: ({ url }) => ({
+        json: { items: url.searchParams.get("timeMin")?.startsWith("2026-12-24") ? items : many },
+      }),
+      policy: { fields: ["summary", "start", "end", "location"] },
+      block: BLOCK.replace("16384", "8192"),
+    });
+    expect(await h.ask("what is on?")).toBe("ok");
+    const last = results(h.requests[1]).at(-1);
+    expect(last.events.map(({ title }: { title: string }) => title)).toEqual(["dentist"]);
+    expect(last.more).toBe("There are more events than these. Ask for a shorter window.");
   });
 
   it("asked-before-refused: a lookup that was refused may be made again", async () => {

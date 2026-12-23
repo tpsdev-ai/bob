@@ -227,8 +227,28 @@ describe("bob#478 stage 3a — the calendar read tools", () => {
 
     // This list-only grant offers `calendar_events`; the other name is an
     // argument refusal, not a lost turn.
-    const narrow = await open({ policy: { operations: ["events.list"] } });
+    const described = { ...event("e1", "dentist"), description: "bring the card" };
+    const narrow = await open({
+      policy: { operations: ["events.list"], fields: ["summary", "start", "end", "description"] },
+      reply: () => ({ json: { items: [described] } }),
+    });
     expect(narrow.reads.tools.map((t) => t.name)).toEqual(["calendar_events"]);
+    // No tool of this turn reads the description, so the row does not name it.
+    const bare = await narrow.reads.execute("calendar_events", { ...WEEK, calendar: "assistant" });
+    expect(bare).toMatchObject({ status: "ok", items: [{ fields: { summary: "dentist" } }] });
+    expect(JSON.stringify(bare)).not.toContain("described");
+    // The grant has the tool but no descriptions: the row does not say that there is one.
+    const silent = await open({
+      policy: { fields: ["summary", "start", "end"] },
+      reply: () => ({ json: { items: [described] } }),
+    });
+    expect(silent.reads.tools.map((t) => t.name)).toContain("calendar_event");
+    const untold = await silent.reads.execute("calendar_events", {
+      ...WEEK,
+      calendar: "assistant",
+    });
+    expect(untold).toMatchObject({ status: "ok", items: [{ fields: { summary: "dentist" } }] });
+    expect(JSON.stringify(untold)).not.toContain("described");
     const before = narrow.google.seen.length;
     expect(codeOf(await narrow.reads.execute("calendar_event", { handle: "h1" }))).toBe(
       "INVALID_ARGUMENT",
@@ -1574,8 +1594,9 @@ describe("bob#478 stage 3a — an event's published fields", () => {
     const fields = list.items[0]?.fields ?? {};
     expect(fields.summary).toBeUndefined();
     expect(fields.location).toBe("Room 2");
-    // A list keeps no description; the read of the one event does.
+    // A list keeps no description, only that there is one; the read of the one event does.
     expect(fields.description).toBeUndefined();
+    expect(list.items[0]?.described).toBe(true);
     const one = await reads.execute("calendar_event", { handle: list.items[0]?.handle as string });
     if (one.status !== "ok") throw new Error(`calendar_event refused ${one.code}`);
     expect(one.items[0]?.fields.description).toBe("doors open");
