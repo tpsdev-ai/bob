@@ -64,6 +64,7 @@ The divergence read remains signed with the agent's key. Only local onboarding a
 | Memory              | [Flair](https://github.com/tpsdev-ai/flair)                    |
 | Inbound mail        | The `tps-mail` capability: `bob run <name>` answers each verified, allow-listed TPS mail with ONE turn in a fresh session and replies to the sender (Bob) |
 | Discord             | Listener + reply via discord.js binding (Bob)                  |
+| Private calendar answers | A direct message from the person a Google grant names is answered from the granted calendars by a local model: [docs/private-answers.md](docs/private-answers.md) (Bob) |
 | Cron                | The persistent `bob run` runtime's in-process scheduler — it fires bob.yaml `cron:` entries into the live session (Bob)             |
 | Tool allowlist      | `roles/<role>/role.json` is the ceiling, `bob.yaml` may only narrow it, and bob's session factory applies the result to every session |
 
@@ -1220,6 +1221,18 @@ or a placeholder does not count). A store
 that cannot be read or fails bob's conservative validation is a different failure: its remedy is to
 repair `auth.json`. This set is the check's scope, not a limit on `bob login`; anthropic is simply
 outside it, so doctor requires no login credential for anthropic.
+
+**A provider refusal is a failed turn, not a silent one.** bob reads the status, the
+`error.code`, `error.type` and `error.resets_at` of a non-2xx response at the provider's
+HTTP boundary, and the raw error event over the WebSocket transport. A turn whose last
+assistant message is such an error fails, logs one `[bob] turn failed:` line (a cron fire
+is not counted as done), and — in Discord — answers once in the channel the message came
+from with a fixed line for the cause: a reached usage limit (with its reset time), a refused
+payment, a plan that does not include the model, a provider that is not answering, or any
+other failure. Message text never decides the class. pi's own context-overflow check reads
+the text, and an overflow keeps the behaviour it had. This covers turns bob admits in a
+running agent (Discord, cron, voice); a one-off `bob run` is unchanged. The line never
+carries provider text.
 
 ## Model budget
 
