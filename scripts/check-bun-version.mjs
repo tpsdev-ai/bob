@@ -12,7 +12,7 @@
 // Without Bun.YAML it still fails, with a parser-unavailable error; a failed
 // setup step stops the job before it runs.
 
-import { readdirSync, readFileSync } from "node:fs";
+import { readdirSync, readFileSync, realpathSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -158,7 +158,10 @@ export function checkBunVersionPins({ root = ROOT } = {}) {
   return { declared, pins, errors };
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (
+  process.argv[1] &&
+  realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))
+) {
   const { pins, errors } = checkBunVersionPins();
   for (const error of errors) console.error(`bun version pin: ${error}`);
   if (errors.length > 0) process.exitCode = 1;

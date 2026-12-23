@@ -2,7 +2,7 @@
 # Refuses a JUnit report from `bun test --reporter=junit` that holds a skipped
 # testcase, or that holds no testcase at all: a skipped proof is not a pass,
 # and neither is a missing or empty report (bun writes no report for a run
-# that collected no test). The macOS launcher job in ci.yml runs it on the
+# that collected no test). The macOS launcher job in voice-launcher.yml runs it on the
 # report of its proof step; test/junit-no-skips.test.ts runs it on reports
 # that bun writes in the Linux unit suite.
 #

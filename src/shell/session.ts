@@ -103,6 +103,7 @@ import {
   isRefusedRedirect,
   PROVIDER_EVIDENCE,
   type ProviderEvidenceSink,
+  probeFetch,
   withProviderRefusalEvidence,
 } from "./provider-evidence.js";
 import {
@@ -326,8 +327,14 @@ export function keyedTransport(input: {
     const sink = (opts as Record<symbol, unknown>)[PROVIDER_EVIDENCE] as
       | ProviderEvidenceSink
       | undefined;
+    // bob#579 slice 4: this fetch takes the place of the one that carries a probe's limit.
     const transportFetch =
-      sink === undefined ? guardedFetch : guardedKeyedFetch(row, evidenceFetch(baseFetch, sink));
+      sink === undefined
+        ? guardedFetch
+        : guardedKeyedFetch(
+            row,
+            evidenceFetch(probeFetch(baseFetch, opts, row.runtime, sink), sink),
+          );
     // The EFFECTIVE headers the delegate will send: the model's own headers AND
     // the caller's options.headers. A credential-bearing name in either refuses.
     const preparedHeaders = prepared.headers ?? {};
@@ -1071,6 +1078,7 @@ export function isolatedLoaderOptions(
     turnAdmission?: RunSessionConfig["turnAdmission"];
     sessionOrigin?: RunSessionConfig["sessionOrigin"];
     voiceSpeech?: RunSessionConfig["voiceSpeech"];
+    providerNotice?: RunSessionConfig["providerNotice"];
   },
   extra?: {
     guard?: InlineExtension;
@@ -1102,12 +1110,14 @@ export function isolatedLoaderOptions(
     ...(config.turnAdmission ||
     config.sessionOrigin ||
     config.voiceSpeech ||
+    config.providerNotice ||
     extra?.protectedChannels
       ? {
           eventBus: runtimeEventBus({
             ...(config.turnAdmission ? { admission: config.turnAdmission } : {}),
             ...(config.sessionOrigin ? { sessionOrigin: config.sessionOrigin } : {}),
             ...(config.voiceSpeech ? { voiceSpeech: config.voiceSpeech } : {}),
+            ...(config.providerNotice ? { providerNotice: config.providerNotice } : {}),
             ...(extra?.protectedChannels ? { protectedChannels: extra.protectedChannels } : {}),
             ...(extra?.privateDm ? { privateDm: extra.privateDm } : {}),
           }),
@@ -1783,9 +1793,17 @@ export function createBobRuntimeFactory(input: BobFactoryInput): CreateAgentSess
         modelsPath: join(agentDir, "models.json"),
       }));
     const yamlPath = join(dirname(config.piAgentDir), "bob.yaml");
-    const baseUrl = existsSync(yamlPath)
-      ? readProviderLimits(readFileSync(yamlPath, "utf8"), input.registry).baseUrl
-      : undefined;
+    // bob#579 slice 3: a fallback session states its own address in its config
+    // (`baseUrl`, null for "no override"), because bob.yaml describes the
+    // primary's provider only. Every other session leaves the field absent and
+    // reads bob.yaml.
+    const baseUrl =
+      config.baseUrl === null
+        ? undefined
+        : (config.baseUrl ??
+          (existsSync(yamlPath)
+            ? readProviderLimits(readFileSync(yamlPath, "utf8"), input.registry).baseUrl
+            : undefined));
     if (baseUrl !== undefined) {
       const effective = modelRuntime.getModel(config.provider, config.model);
       if (effective?.baseUrl !== baseUrl) {

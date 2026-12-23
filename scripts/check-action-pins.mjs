@@ -559,7 +559,10 @@ export function createGithubResolver(token, fetchImpl = fetch) {
   return { resolveTag, findTagForSha };
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (
+  process.argv[1] &&
+  realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))
+) {
   if (process.argv.length !== 2) {
     console.error("Usage: bun scripts/check-action-pins.mjs");
     process.exitCode = 2;

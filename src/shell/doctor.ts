@@ -90,9 +90,11 @@ import {
   pinnedDm,
   readGooglePolicy,
 } from "./google-broker/policy.js";
+import { offeredReadTools } from "./google-broker/private-reads.js";
 import { SUBSCRIPTION_PROVIDERS, subscriptionCredentialCheck } from "./login.js";
 import { readTpsMailIdentity, type TpsMailIdentity, tpsMailStatsPath } from "./mail-consumer.js";
 import { sharedNames } from "./private-answers.js";
+import { nextProvider, readProviderEpisode } from "./provider-episode.js";
 import { type ProviderRegistry, providerRecord } from "./provider-registry.js";
 import {
   declaredProviderModel,
@@ -357,6 +359,10 @@ export function runDoctor(opts: DoctorOptions): DoctorReport {
   // window; a guess can disagree with the server), at session creation. Report
   // it here during doctor, with the exact line to add.
   checks.push(contextWindowCheck(join(agentDir, "bob.yaml"), opts.registry));
+
+  // bob#579 slice 4: the provider-refusal episode file. Never reads or prints
+  // content that did not pass the shared reader.
+  checks.push(providerRefusalCheck(agentDir, join(agentDir, "bob.yaml"), opts.registry));
 
   // Launcher — exists + executable
   const launcherPath = join(agentDir, "bin", opts.name);
@@ -789,11 +795,11 @@ function privateAnswersChecks(o: {
         `run ${again}, then restart the agent`,
       );
     }
-    if (!policy.operations.includes("events.list")) {
+    if (offeredReadTools(policy.operations).length === 0) {
       return say(
         "fail",
-        "the Google grant has no events.list operation, which every answer needs",
-        `run ${revoke} until it says revoked, add events.list to the grant, run ${setup}, then restart the agent`,
+        "the Google grant allows neither events.list nor messages.list with messages.get, so there is nothing to look up",
+        `run ${revoke} until it says revoked, add the operations to the grant, run ${setup}, then restart the agent`,
       );
     }
     if (!effectiveCapabilities({ ...o, yamlText }).names.includes("discord")) {
@@ -920,6 +926,81 @@ function contextWindowCheck(yamlPath: string, registry?: ProviderRegistry): Doct
     status: "fail",
     detail: `provider.context_window is not declared for ${model}; a session for ${model} refuses to start without a declared context window`,
     fix: `add "context_window: <tokens>" under "provider:" in ${yamlPath}`,
+  };
+}
+
+// bob#579 slice 4 (the state half): the provider-refusal episode. A missing
+// file is OK; a valid one warns and lists every refused provider with its
+// class, since and next try, and says which provider takes the next turn. It
+// reads the file through the shared reader and compares it with the providers
+// bob.yaml lists. An agent that lists one provider has no next try: bob asks it
+// on every turn. Never throws.
+function providerRefusalCheck(
+  agentDir: string,
+  yamlPath: string,
+  registry?: ProviderRegistry,
+): DoctorCheck {
+  const name = "provider refusal";
+  const path = join(agentDir, "provider-refusal.json");
+  let text: string;
+  try {
+    text = readFileSync(path, "utf8");
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") {
+      return { name, status: "ok", detail: "none recorded" };
+    }
+    return { name, status: "warn", detail: `${path} is unreadable`, fix: `remove ${path}` };
+  }
+  const reading = readProviderEpisode(text);
+  if (!reading.valid) {
+    return { name, status: "warn", detail: `${path} is unreadable`, fix: `remove ${path}` };
+  }
+  // The providers bob.yaml lists, as the file names them (runtime id and model).
+  let listed: string[] | undefined;
+  try {
+    const yamlText = readFileSync(yamlPath, "utf8");
+    const block = readProviderLimits(yamlText, registry);
+    const primaryProvider = declaredProviderName(yamlText);
+    const primaryModel = declaredProviderModel(yamlText);
+    if (primaryProvider !== undefined && primaryModel !== undefined) {
+      listed = [
+        `${mapBobProviderToPi(primaryProvider, registry)}/${primaryModel}`,
+        ...(block.fallbacks ?? []).map(
+          (entry) => `${mapBobProviderToPi(entry.name, registry)}/${entry.model}`,
+        ),
+      ];
+    }
+  } catch {
+    // The check on bob.yaml says what is wrong with it.
+  }
+  const rows = reading.record.refusals;
+  const key = (row: { provider: string; model: string }) => `${row.provider}/${row.model}`;
+  const several = listed === undefined || listed.length > 1;
+  let turn = "";
+  if (listed !== undefined && several) {
+    const refused = listed.map((pair) => {
+      const row = rows.find((candidate) => key(candidate) === pair);
+      return row === undefined ? undefined : { nextTry: new Date(row.nextTry) };
+    });
+    const next = nextProvider(refused, new Date());
+    turn =
+      next === undefined
+        ? "; no provider can take the next turn"
+        : `; next turn: ${listed[next.index]}`;
+  }
+  const lines = rows.map((row) => {
+    const resets = row.resetsAt === undefined ? "" : `, resets ${row.resetsAt}`;
+    const gone =
+      listed !== undefined && !listed.includes(key(row)) ? " (not listed in bob.yaml)" : "";
+    return `${key(row)}: ${row.class} since ${row.since}${resets}${several ? `, next try ${row.nextTry}` : ""}${gone}`;
+  });
+  return {
+    name,
+    status: "warn",
+    detail: `${lines.join("; ")}${turn}`,
+    fix: rows.some((row) => row.class === "payment")
+      ? "check the billing of the provider account"
+      : "bob tries the provider again at the next turn",
   };
 }
 
