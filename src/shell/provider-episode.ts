@@ -387,8 +387,8 @@ export function createProviderEpisode(opts: ProviderEpisodeOptions): ProviderEpi
 
   return {
     probeEnded(index: number): void {
-      const refusal = refusals.get(index);
-      if (refusal === undefined) return;
+      // Only a provider with a refusal is probed.
+      const refusal = refusals.get(index) as Refusal;
       const tries = refusal.tries + 1;
       // Its old next try has passed: left there, every later turn would ask it again.
       const nextTry = nextTryFor(undefined, tries, now());

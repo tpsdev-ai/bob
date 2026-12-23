@@ -312,6 +312,12 @@ describe("a probe (#579 slice 4)", () => {
       await ask(handle);
       await ask(handle);
       expect(list.map((one) => one.posts)).toEqual([posts + 2, 1]);
+      // Outside a probe, such an end changes no next try.
+      answers = false;
+      expect(await ask(handle).catch(() => "failed")).toBe("failed");
+      expect(list.map((one) => one.posts)).toEqual([2 * posts + 2, 1]);
+      expect(logs.filter((line) => line.includes("did not answer its probe"))).toHaveLength(1);
+      expect(logs.filter((line) => line.includes("callback failed"))).toEqual([]);
       await handle.shutdown();
       rmSync(join(root, "agent-a"), { recursive: true });
     }
