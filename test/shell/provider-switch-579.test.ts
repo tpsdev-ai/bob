@@ -617,3 +617,21 @@ describe("the way back's two hard shapes (#579 slice 4)", () => {
     }
   }, 20_000);
 });
+
+describe("shutdown during a switch (#579 slice 4)", () => {
+  it("a shutdown during an attempt starts no further attempt and ends the queue", async () => {
+    const primary = { current: (): Mode => "silent" };
+    const second = { current: (): Mode => "ok" };
+    const { handle, secondSeen, logs } = await start(primary, second);
+    const turn = handle
+      .admitTurn({ kind: "cron", job: "a" }, "do the thing")
+      .catch((reason: unknown) => reason);
+    await new Promise<void>((resolve) => setTimeout(resolve, 150));
+    await handle.shutdown();
+    const err = await turn;
+    expect(err).toBeInstanceOf(ProviderRefusedError);
+    // The timeout ended the attempt; the closed admission allowed no second one.
+    expect(secondSeen).toHaveLength(0);
+    expect(logs.filter((m) => m.startsWith("[bob] turn runs on"))).toEqual([]);
+  }, 20_000);
+});

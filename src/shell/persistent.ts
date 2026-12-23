@@ -192,7 +192,7 @@ export async function startPersistent(opts: RunPersistentOptions): Promise<Persi
   // listed provider's key into the runtime's ONE custody map BEFORE the first
   // session is built — that session's cleanup removes the other providers'
   // variables. Every check there refuses a start that could not run an entry
-  // later; bob does not switch to them yet (slice 4).
+  // later; slice 4 runs a refused turn on the next one.
   const fallbackEntries = fallbacks ?? [];
   const custodyKeys = new Map<string, string>();
   let prepared: PreparedFallbacks | undefined;

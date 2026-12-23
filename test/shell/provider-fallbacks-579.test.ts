@@ -500,7 +500,7 @@ describe("prepareFallbacks at start (#579)", () => {
       sessionFactory: async () => fakeSession(),
       log: (m) => logs.push(m),
     });
-    expect(logs).toContain("[bob] provider.fallbacks: 1 checked; bob does not switch to them yet");
+    expect(logs).toContain("[bob] provider.fallbacks: 1 checked; a refused turn runs on the next listed provider");
     await handle.shutdown();
   });
 
@@ -535,7 +535,7 @@ describe("prepareFallbacks at start (#579)", () => {
       sessionFactory: async () => fakeSession(),
       log: (m) => logs.push(m),
     });
-    expect(logs).toContain("[bob] provider.fallbacks: 1 checked; bob does not switch to them yet");
+    expect(logs).toContain("[bob] provider.fallbacks: 1 checked; a refused turn runs on the next listed provider");
     await handle.shutdown();
   });
 
@@ -583,7 +583,7 @@ describe("prepareFallbacks at start (#579)", () => {
       sessionFactory: async () => fakeSession(),
       log: (m) => logs.push(m),
     });
-    expect(logs).toContain("[bob] provider.fallbacks: 1 checked; bob does not switch to them yet");
+    expect(logs).toContain("[bob] provider.fallbacks: 1 checked; a refused turn runs on the next listed provider");
     await handle.shutdown();
     expect(logs.join("\n")).not.toContain(KEY_A);
     expect(logs.join("\n")).not.toContain(KEY_B);

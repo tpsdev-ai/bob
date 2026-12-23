@@ -523,8 +523,7 @@ export function createTurnAdmission(
               const rememberedEntry = branch[at];
               const parentTarget =
                 rememberedEntry !== undefined &&
-                ((rememberedEntry.type === "message" &&
-                  rememberedEntry.message?.role === "user") ||
+                ((rememberedEntry.type === "message" && rememberedEntry.message?.role === "user") ||
                   rememberedEntry.type === "custom" ||
                   rememberedEntry.type === "custom_message");
               if (parentTarget) {
@@ -570,6 +569,8 @@ export function createTurnAdmission(
           for (;;) {
             const index = current?.index ?? 0;
             const probe = current?.probe === true;
+            // bob#579 slice 4: a shutdown mid-episode starts no further attempt.
+            if (closed) throw lastRefusal ?? refusalNamed(index, "other");
             tried.add(index);
             let attemptTarget: RunSession;
             if (index === 0 || service === undefined) {
@@ -631,6 +632,8 @@ export function createTurnAdmission(
               throw refusal;
             }
             if (service === undefined || !switchable(refusal.class)) throw refusal;
+            // A shutdown already under way starts no further attempt.
+            if (closed) throw refusal;
             const next = service.choose();
             if (next === undefined || tried.has(next.index)) throw refusal;
             await moveBack(attemptTarget, remembered ?? null, refusal);

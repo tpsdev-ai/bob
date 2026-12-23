@@ -217,5 +217,5 @@ export async function prepareFallbacks(input: PrepareFallbacksInput): Promise<Pr
 
 /** The one start-time log line, when every entry passed. */
 export function fallbacksLogLine(count: number): string {
-  return `[bob] provider.fallbacks: ${count} checked; bob does not switch to them yet`;
+  return `[bob] provider.fallbacks: ${count} checked; a refused turn runs on the next listed provider`;
 }
