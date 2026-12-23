@@ -275,6 +275,11 @@ const MAIL_ARGUMENTS: Readonly<Record<string, string>> = {
     "Not looked up. Use only the arguments this tool has, with a handle from a mail_search result to this message.",
 };
 
+/** Said when a search found messages and could not read the first one. */
+const MAIL_FOUND = "A message that matches was found, but it could not be read just now.";
+/** Said in an event's row of a list, in place of the description. */
+const DESCRIBED = "There is one. calendar_event reads it.";
+
 const isUnreadable = ({ note }: ReadItem) => note === "unreadable";
 
 const MAIL_NOTES = {
@@ -342,7 +347,8 @@ function resultText(
   now: Date,
 ) {
   if (outcome.status === "refused") {
-    const said = outcome.code === "INVALID_ARGUMENT" ? rules[tool] : undefined;
+    const found = outcome.found && REFUSALS[outcome.code] === undefined ? MAIL_FOUND : undefined;
+    const said = outcome.code === "INVALID_ARGUMENT" ? rules[tool] : found;
     const error = said ?? REFUSALS[outcome.code] ?? "This could not be read just now.";
     return JSON.stringify({ error });
   }
@@ -359,8 +365,8 @@ function resultText(
     const said = eventWhen(start, end, timeZone);
     return said && isOver(end, timeZone, now) ? `${said} (already over)` : said;
   };
-  const row = ({ handle, calendar, fields }: ReadItem) => {
-    const details = tool === "calendar_event" ? clip(fields.description, 2_000) : undefined;
+  const row = ({ handle, calendar, fields, described }: ReadItem) => {
+    const details = described ? DESCRIBED : clip(fields.description, 2_000);
     return fitted(details, room, (text, cut) => ({
       title: clip(fields.summary ?? "(no title)", 200),
       calendar,

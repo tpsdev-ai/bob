@@ -229,6 +229,9 @@ describe("bob#478 stage 3a — the calendar read tools", () => {
     // argument refusal, not a lost turn.
     const narrow = await open({ policy: { operations: ["events.list"] } });
     expect(narrow.reads.tools.map((t) => t.name)).toEqual(["calendar_events"]);
+    expect(JSON.stringify(await narrow.reads.execute("calendar_events", WEEK))).not.toContain(
+      "described",
+    );
     const before = narrow.google.seen.length;
     expect(codeOf(await narrow.reads.execute("calendar_event", { handle: "h1" }))).toBe(
       "INVALID_ARGUMENT",
@@ -1574,8 +1577,9 @@ describe("bob#478 stage 3a — an event's published fields", () => {
     const fields = list.items[0]?.fields ?? {};
     expect(fields.summary).toBeUndefined();
     expect(fields.location).toBe("Room 2");
-    // A list keeps no description; the read of the one event does.
+    // A list keeps no description, only that there is one; the read of the one event does.
     expect(fields.description).toBeUndefined();
+    expect(list.items[0]?.described).toBe(true);
     const one = await reads.execute("calendar_event", { handle: list.items[0]?.handle as string });
     if (one.status !== "ok") throw new Error(`calendar_event refused ${one.code}`);
     expect(one.items[0]?.fields.description).toBe("doors open");

@@ -417,6 +417,21 @@ describe("private answers (bob#478)", () => {
     expect(searches).toEqual([true, true, false, true, false, false]);
   });
 
+  it("found-unreadable: when the first message found cannot be read, the model learns that there is one", async () => {
+    const search: Said = { calls: [["mail_search", { query: "plan" }]] };
+    const inbox = withMail([{ id: "m1" }]);
+    for (const [lost, error] of [
+      [/\/m1$/, "A message that matches was found, but it could not be read just now."],
+      [/\/messages$/, "This could not be read just now."],
+    ] as const) {
+      const reply = (req: fake.SeenRequest) =>
+        lost.test(req.url.pathname) ? { status: 404 } : inbox(req);
+      const h = await harness([search, { text: "ok" }], { policy: WITH_MAIL, reply });
+      expect(await h.ask("any plan?")).toBe("ok");
+      expect(results(h.requests[1])).toEqual([{ error }]);
+    }
+  });
+
   it("asked-before-unreadable: a lookup that could not read a text has one more try, one that a limit cut short has none", async () => {
     const search: Said = { calls: [["mail_search", { query: "plan" }]] };
     const inbox = withMail([{ id: "m1" }, { id: "m2" }]);
@@ -483,8 +498,9 @@ describe("private answers (bob#478)", () => {
   it("event-room: the description of an event is cut to half of the room that is left, or the event is left out", async () => {
     const description = "x".repeat(2_000);
     const items = Array.from({ length: 12 }, (_, n) => {
-      return { ...event(`e${n}`, "t".repeat(100)), location: "p".repeat(100), description };
+      return { ...event(`e${n}`, "t".repeat(80)), location: "p".repeat(80), description };
     });
+    Object.assign(items[9] ?? {}, { description: " \n" });
     Object.assign(items[10] ?? {}, { description: "" });
     Object.assign(items[11] ?? {}, { summary: undefined, description: undefined });
     const reply = ({ url }: { url: URL }) => {
@@ -503,6 +519,14 @@ describe("private answers (bob#478)", () => {
     const [list, bare, { events, more }, ...later] = results(h.requests[2]);
     expect(list.events).toHaveLength(12);
     expect(list.events[11].title).toBe("(no title)");
+    // A list says that an event has a description, not what it is.
+    const there = "There is one. calendar_event reads it.";
+    expect(list.events.map((row: { description?: string }) => row.description)).toEqual([
+      ...Array(9).fill(there),
+      undefined,
+      undefined,
+      undefined,
+    ]);
     expect(bare.events).toHaveLength(1);
     expect(bare.events[0]).not.toHaveProperty("description");
     expect(events).toHaveLength(1);

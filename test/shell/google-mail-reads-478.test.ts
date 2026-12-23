@@ -358,9 +358,9 @@ describe("bob#478 stage 3b — a text that is absent or cut", () => {
     // The search stops before its first row: an empty result would say that there is none.
     const none = ({ url }: SeenRequest) => /m[12]$/.test(url.pathname);
     const nothing = await open({ reply: (req) => (none(req) ? { status: 404 } : inbox(req)) });
-    expect(await search(nothing.reads)).toEqual(FAILED);
+    expect(await search(nothing.reads)).toEqual({ ...FAILED, found: true });
     const spent = await open({ reply: inbox, task: { requests: 1 } });
-    expect(await search(spent.reads)).toEqual(LIMIT);
+    expect(await search(spent.reads)).toEqual({ ...LIMIT, found: true });
   });
 
   it("cut: a text the decoder cut says so in a search, alone and in a thread", async () => {
