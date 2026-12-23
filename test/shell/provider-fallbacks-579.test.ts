@@ -49,13 +49,13 @@ afterEach(() => {
 const REGISTRY_YAML = `version: 1
 providers:
   - id: agent-a
-    aliases: []
+    aliases: [agent-a-two]
     runtime: agent-a-runtime
     auth: bob/env
     endpoint: https://agent-a.example/v1
     api: openai-completions
   - id: agent-b
-    aliases: []
+    aliases: [agent-b-two]
     runtime: agent-b-runtime
     auth: bob/env
     endpoint: https://agent-b.example/v1
@@ -183,7 +183,7 @@ describe("readProviderLimits — provider.fallbacks (#579)", () => {
     expect(limits.fallbacks?.[1]?.baseUrl).toBeUndefined();
   });
 
-  it("reads four entries, trimmed, beside a primary it does not know", () => {
+  it("reads four entries, trimmed, beside a primary bob does not support", () => {
     const names = ['" ollama-newton "', "openrouter", "anthropic", "openai"];
     const text = [
       "provider:",
@@ -279,6 +279,8 @@ describe("readProviderLimits — provider.fallbacks (#579)", () => {
       'resolve to pi\'s "anthropic" provider',
     ],
     ["an entry that is not a mapping", ["    - ollama-newton"], "must be a mapping"],
+    ["an empty entry", ["    -"], "must be a mapping"],
+    ["an entry that is a list", ["    - [ollama-newton]"], "must be a mapping"],
     [
       "a provider bob does not support",
       ["    - name: azure", "      model: m", "      context_window: 65536"],
@@ -320,6 +322,30 @@ describe("readProviderLimits — provider.fallbacks (#579)", () => {
       expect(() => readProviderLimits(text)).toThrow(needle);
     });
   }
+
+  it("refuses a provider's second name, naming the entry that repeats it", () => {
+    const read = (...names: string[]) =>
+      readProviderLimits(
+        [
+          "provider:",
+          "  name: agent-a",
+          "  fallbacks:",
+          ...names.flatMap((name) => [
+            `    - name: ${name}`,
+            "      model: m",
+            "      context_window: 65536",
+          ]),
+          "",
+        ].join("\n"),
+        registry(),
+      );
+    expect(() => read("agent-a-two")).toThrow(
+      'provider.fallbacks[0]: agent-a-two and agent-a both resolve to pi\'s "agent-a-runtime"',
+    );
+    expect(() => read("agent-b", "agent-b-two")).toThrow(
+      'provider.fallbacks[1]: agent-b-two and agent-b both resolve to pi\'s "agent-b-runtime"',
+    );
+  });
 
   it("names the entry and the key for a bad context_window", () => {
     const text = [
@@ -640,6 +666,36 @@ describe("prepareFallbacks at start (#579)", () => {
       await handle.shutdown();
       expect(lines.join("\n")).toContain("provider.fallbacks: 1 checked");
     }
+  });
+
+  it("names the second entry when that one is wrong, and counts both when they pass", async () => {
+    const lines: string[] = [];
+    const start = (window: number) => {
+      setKeys();
+      process.env.OPENROUTER_API_KEY = KEY_B;
+      writeAgent(PRIMARY, {
+        fallbacks: fallbacksBlock([
+          `    - name: ${SECOND}`,
+          "      model: m",
+          "      context_window: 65536",
+          "    - name: openrouter",
+          "      model: vendor/model-b",
+          `      context_window: ${window}`,
+        ]),
+      });
+      return startPersistent({
+        name: PRIMARY,
+        agentsRoot: root,
+        registry: registry(),
+        sessionFactory: async () => fakeSession(),
+        log: (line) => lines.push(line),
+      });
+    };
+    await expect(start(10000)).rejects.toThrow("provider.fallbacks[1]: a 10000-token window");
+    expect(lines.join("\n")).not.toContain("provider.fallbacks");
+    const handle = await start(65536);
+    await handle.shutdown();
+    expect(lines).toContain("[bob] provider.fallbacks: 2 checked; bob does not switch to them yet");
   });
 
   it("refuses a reachy agent, naming it", async () => {
@@ -1181,7 +1237,11 @@ describe("bob models writes every target with a base_url (#579)", () => {
       models: [{ id: "kept" }, { ...model, ...entry }],
     });
     expect(document.providers["agent-c-runtime"]?.models).toEqual([
-      expect.objectContaining({ id: "primary-model", ...written("http://127.0.0.1:9/v1") }),
+      expect.objectContaining({
+        id: "primary-model",
+        contextWindow: 65536,
+        ...written("http://127.0.0.1:9/v1"),
+      }),
     ]);
   });
 
@@ -1222,6 +1282,18 @@ describe("bob models writes every target with a base_url (#579)", () => {
       [...PAIR, WINDOW, ...ENTRY],
       '{"providers":{"agent-e-runtime":[]}}',
       "invalid provider agent-e-runtime",
+    ],
+    [
+      "an entry's provider holds models that are not a list",
+      [...PAIR, WINDOW, ...ENTRY],
+      '{"providers":{"agent-e-runtime":{"models":{}}}}',
+      "invalid provider agent-e-runtime",
+    ],
+    [
+      "an entry's provider holds an empty model",
+      [...PAIR, WINDOW, ...ENTRY],
+      '{"providers":{"agent-e-runtime":{"models":[null]}}}',
+      "invalid model entry",
     ],
     [
       "an entry's provider holds a model without an id",
