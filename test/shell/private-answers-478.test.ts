@@ -417,6 +417,127 @@ describe("private answers (bob#478)", () => {
     expect(searches).toEqual([true, true, false, true, false, false]);
   });
 
+  it("asked-before-unreadable: a lookup that could not read a text has one more try, one that a limit cut short has none", async () => {
+    const search: Said = { calls: [["mail_search", { query: "plan" }]] };
+    const inbox = withMail([{ id: "m1" }, { id: "m2" }]);
+    const unread = "The text of this message could not be read.";
+    const halted =
+      "A message could not be read, and the search stopped there. There are more messages than these.";
+    const before = "You already made this same lookup;";
+    // The full read of m2 fails, or every read of it.
+    for (const [failing, note, stopped] of [
+      ["full", unread, undefined],
+      ["", undefined, halted],
+    ] as const) {
+      const reply = (req: fake.SeenRequest) => {
+        const { pathname, searchParams } = req.url;
+        const hit = pathname.endsWith("/m2") && searchParams.get("format")?.startsWith(failing);
+        return hit ? { status: 404 } : inbox(req);
+      };
+      const setup = { policy: WITH_MAIL, reply };
+      const h = await harness([search, search, search, { text: "ok" }], setup);
+      expect(await h.ask("any plan?")).toBe("ok");
+      const [first, second, third] = results(h.requests[3]);
+      expect(first.messages[1]?.note).toBe(note);
+      expect(first.stopped).toBe(stopped);
+      expect(second).toEqual({ ...first, messages: expect.any(Array) });
+      expect(third.error).toStartWith(before);
+    }
+    const parts = Array.from({ length: 200 }, () => fake.leaf("text/plain", "part"));
+    for (const whole_thread of [false, true]) {
+      const read = (body: Body): Said => {
+        return {
+          calls: [["mail_read", { handle: results(body)[0].messages[0].handle, whole_thread }]],
+        };
+      };
+      const setup = { policy: WITH_MAIL, reply: withMail([{ id: "m1", parts }]) };
+      const h = await harness([search, read, read, read, { text: "ok" }], setup);
+      expect(await h.ask("any plan?")).toBe("ok");
+      const [, first, second, third] = results(h.requests[4]);
+      expect([first, second].map(({ messages }) => messages[0].note)).toEqual([unread, unread]);
+      expect(third.error).toStartWith(before);
+    }
+    // The limit leaves out the text of the second message, not the row.
+    const spent = { ...fake.basePolicy().limits, task: { decodedBytes: 8_191 } };
+    const texts = withMail([
+      { id: "m1", text: "y".repeat(4_096) },
+      { id: "m2", text: "z".repeat(4_096) },
+    ]);
+    const short = await harness([search, search, { text: "ok" }], {
+      policy: { ...WITH_MAIL, limits: spent },
+      reply: texts,
+    });
+    expect(await short.ask("any plan?")).toBe("ok");
+    const [rows, repeat] = results(short.requests[2]);
+    expect(rows.messages[1].note).toBe("A limit left out the text of this message.");
+    expect(repeat.error).toStartWith(before);
+    const limits = { ...fake.basePolicy().limits, task: { requests: 2 } };
+    const setup = { policy: { ...WITH_MAIL, limits }, reply: inbox };
+    const h = await harness([search, search, { text: "ok" }], setup);
+    expect(await h.ask("any plan?")).toBe("ok");
+    const [first, second] = results(h.requests[2]);
+    expect(first.stopped).toStartWith("A limit stopped this search.");
+    expect(second.error).toStartWith(before);
+  });
+
+  it("event-room: the description of an event is cut to half of the room that is left, or the event is left out", async () => {
+    const description = "x".repeat(2_000);
+    const items = Array.from({ length: 12 }, (_, n) => {
+      return { ...event(`e${n}`, "t".repeat(100)), location: "p".repeat(100), description };
+    });
+    Object.assign(items[10] ?? {}, { description: "" });
+    Object.assign(items[11] ?? {}, { summary: undefined, description: undefined });
+    const reply = ({ url }: { url: URL }) => {
+      const one = items.find(({ id }) => url.pathname.endsWith(`/${id}`));
+      return { json: one ?? { items } };
+    };
+    const read = (body: Body): Said => {
+      const handles = results(body)[0].events.map(({ handle }: { handle: string }) => handle);
+      const asked = [handles[10], ...handles.slice(0, 5), handles[11]];
+      return { calls: asked.map((handle) => ["calendar_event", { handle }]) };
+    };
+    const fields = ["summary", "start", "end", "location", "description"];
+    const setup = { policy: { fields }, reply, block: BLOCK.replace("16384", "8192") };
+    const h = await harness([{ calls: [LOOKUP] }, read, { text: "ok" }], setup);
+    expect(await h.ask("where is it?")).toBe("ok");
+    const [list, bare, { events, more }, ...later] = results(h.requests[2]);
+    expect(list.events).toHaveLength(12);
+    expect(list.events[11].title).toBe("(no title)");
+    expect(bare.events).toHaveLength(1);
+    expect(bare.events[0]).not.toHaveProperty("description");
+    expect(events).toHaveLength(1);
+    expect(more).toBeUndefined();
+    expect(events[0].description).toMatch(/^x{1000,1999}…$/);
+    // Each read takes up to half of what is left; in the end not even the title and place fit.
+    expect(later.at(-1)).toMatchObject({ events: [], more: expect.any(String) });
+  });
+
+  it("event-cut: a cut leaves no half character, and a text of quotes does not cost the event", async () => {
+    // In JSON a quote takes two characters. One of the two emoji texts is cut inside a pair.
+    const shown: string[] = [];
+    for (const description of ["😀".repeat(1_000), `x${"😀".repeat(999)}`, '"'.repeat(2_000)]) {
+      const items = Array.from({ length: 12 }, (_, n) => {
+        return { ...event(`e${n}`, "t".repeat(100)), location: "p".repeat(100), description };
+      });
+      const reply = ({ url }: { url: URL }) => {
+        return { json: url.pathname.endsWith("/e0") ? items[0] : { items } };
+      };
+      const read = (body: Body): Said => {
+        return { calls: [["calendar_event", { handle: results(body)[0].events[0].handle }]] };
+      };
+      const fields = ["summary", "start", "end", "location", "description"];
+      const setup = { policy: { fields }, reply, block: BLOCK.replace("16384", "8192") };
+      const h = await harness([{ calls: [LOOKUP] }, read, { text: "ok" }], setup);
+      expect(await h.ask("where is it?")).toBe("ok");
+      const [, { events }] = results(h.requests[2]);
+      expect(events).toHaveLength(1);
+      shown.push(events[0].description);
+    }
+    expect(shown[0]).toMatch(/^(😀)+…$/u);
+    expect(shown[1]).toMatch(/^x(😀)+…$/u);
+    expect(shown[2]).toMatch(/^"*…$/);
+  });
+
   it("asked-before-refused: a lookup that was refused may be made again", async () => {
     const search: Said = { calls: [["mail_search", { query: "plan" }]] };
     let failures = 2; // The request is repeated once before the lookup is refused.
@@ -869,18 +990,18 @@ describe("private answers (bob#478)", () => {
       const setup = { policy: { ...WITH_MAIL, limits }, reply: withMail(mails) };
       const h = await harness([search, { text: "ok" }], setup);
       expect(await h.ask("what is the plan?")).toBe("ok");
-      const [{ messages, more }] = results(h.requests[1]);
-      return [...messages.map(({ note }: { note?: string }) => note), more];
+      const [{ messages, more, stopped }] = results(h.requests[1]);
+      expect(more).toBeUndefined();
+      return [...messages.map(({ note }: { note?: string }) => note), stopped];
     };
     const unread = "The text of this message could not be read.";
     const limited = "A limit left out the text of this message.";
     const more = "There are more messages than these.";
     expect(await looked({})).toEqual([undefined, unread, undefined, undefined]);
     expect(await looked({ decodedBytes: 8_191 })).toEqual([undefined, limited, limited, undefined]);
-    expect(await looked({ itemBytes: 1_000, requests: 2 })).toEqual([
-      "The message has more text than this.",
-      more,
-    ]);
+    const cut = "The message has more text than this.";
+    const stopped = `A limit stopped this search. ${more}`;
+    expect(await looked({ itemBytes: 1_000, requests: 2 })).toEqual([cut, stopped]);
   });
 
   it("mail-refusals: each mail tool says what its arguments must be; a fourth search meets a limit", async () => {
