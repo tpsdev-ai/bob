@@ -374,21 +374,23 @@ describe("a probe (#579 slice 4)", () => {
     }
   }, 20_000);
 
-  it("that ends in an overflow or an abort keeps the turn's result and gets a new next try too", async () => {
+  it("that ends in an overflow or an abort keeps the turn's result; only the overflow gets a new next try", async () => {
     const message = "maximum context length is 100 tokens. However, your messages resulted in 200";
-    for (const [reply, stopReason] of [
-      [{ status: 400, message }, "error"],
-      ["never", "aborted"],
+    for (const [reply, stopReason, tries, posts] of [
+      [{ status: 400, message }, "error", 2, [1, 1]],
+      ["never", "aborted", 1, [2, 0]],
     ] as const) {
-      const list = [await provider(() => reply), await provider(() => "ok")];
+      let answers = false;
+      const list = [await provider(() => (answers ? "ok" : reply)), await provider(() => "ok")];
       const handle = await start(list, { due: "agent-a-runtime/m" });
       const turn = ask(handle);
       while (list[0]?.posts === 0) await new Promise((resolve) => setTimeout(resolve, 5));
       if (reply === "never") await handle.session.abort?.();
       expect((await turn).at(-1)).toMatchObject({ stopReason });
-      expect(recorded()).toMatchObject([{ class: "limit", tries: 2 }]);
+      expect(recorded()).toMatchObject([{ class: "limit", tries }]);
+      answers = true;
       expect(JSON.stringify((await ask(handle)).at(-1))).toContain("the answer");
-      expect(list.map((one) => one.posts)).toEqual([1, 1]);
+      expect(list.map((one) => one.posts)).toEqual([...posts]);
       await handle.shutdown();
       rmSync(join(root, "agent-a"), { recursive: true });
     }

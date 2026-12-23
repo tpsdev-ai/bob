@@ -5,7 +5,7 @@
 //
 // A refusal counts when its class is `limit`, `payment` or `down`; an answer ends
 // it. Any other outcome changes nothing, except that of a probe: its provider gets
-// a new next try.
+// a new next try, unless the turn was aborted or its loop stopped.
 //
 // The admission reports each outcome inside a try/catch, so a failed report cannot
 // change a turn's result. The file is one small synchronous write; a notice is
@@ -164,7 +164,8 @@ export interface ProviderEpisodeOptions {
 export interface ProviderEpisode {
   turnRefused(index: number, err: ProviderRefusedError): void;
   turnAnswered(index: number): void;
-  // A probe that ended with neither an answer nor a refusal another provider takes.
+  // A probe that ended with neither an answer nor a refusal another provider takes,
+  // and that nothing stopped.
   probeEnded(index: number): void;
   // `tried`: the providers this turn has asked already; they are passed over.
   choose(tried?: ReadonlySet<number>): { index: number; probe: boolean } | undefined;

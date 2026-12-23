@@ -567,15 +567,22 @@ export function createTurnAdmission(
               }
               restoreProbe = attemptTarget.beginProbe(service.probeTimeoutMs?.(index) ?? 120_000);
             }
-            let outcome: AttemptOutcome | undefined;
+            let outcome: AttemptOutcome;
+            // An answer and a refusal are reported below. A stop is not the provider's
+            // doing, so that the next turn asks it again.
+            let failed = true;
             try {
               outcome = await runAttempt(attemptTarget);
+              failed =
+                outcome.kind === "refused"
+                  ? !switchable(outcome.refusal.class)
+                  : outcome.kind !== "answer" && outcome.kind !== "aborted";
+            } catch (err) {
+              failed = !(err instanceof ToolLoopError);
+              throw err;
             } finally {
               restoreProbe?.();
-              const settled =
-                outcome?.kind === "answer" ||
-                (outcome?.kind === "refused" && switchable(outcome.refusal.class));
-              if (probe && !settled) call(() => service.probeEnded(index));
+              if (probe && failed) call(() => service.probeEnded(index));
             }
             if (outcome.kind === "answer") {
               call(() => service.turnAnswered(index));

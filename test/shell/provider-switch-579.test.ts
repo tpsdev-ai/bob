@@ -799,18 +799,20 @@ describe("an ending that is no refusal (#579 slice 4)", () => {
   const overflow = ended("error");
   markProviderRefusal(overflow, { class: "other", provider: "a", model: "m", overflow: true });
   const exhausted = { provider: "a", model: "m", retries: 3 };
-  const cases: Array<[string, unknown, string | undefined]> = [
-    ["an overflow", overflow, undefined],
-    ["an abort", ended("aborted"), undefined],
+  // The last value: whether such an end of a probe gives its provider a new next try.
+  const cases: Array<[string, unknown, string | undefined, boolean]> = [
+    ["an overflow", overflow, undefined, true],
+    ["an abort", ended("aborted"), undefined, false],
     [
       "an exhausted empty response",
       ended("error", { [EMPTY_RESPONSE_EXHAUSTED]: exhausted }),
       "EmptyResponseExhaustedError",
+      true,
     ],
-    ["a stopped loop", undefined, "ToolLoopError"],
+    ["a stopped loop", undefined, "ToolLoopError", false],
   ];
-  for (const [name, message, error] of cases) {
-    it(`${name} does not switch`, async () => {
+  for (const [name, message, error, later] of cases) {
+    it(`${name} does not switch; as the end of a probe it ${later ? "delays" : "does not delay"} the next one`, async () => {
       let listener: ((event: unknown) => void) | undefined;
       const resident = {
         ...treeSession([], false, []),
@@ -825,21 +827,32 @@ describe("an ending that is no refusal (#579 slice 4)", () => {
               listener?.({ type: "tool_execution_start", toolName: "read", args: { path: "x" } });
         },
         abort: async () => {},
+        beginProbe: () => () => {},
       } as unknown as RunSession;
       const second: string[] = [];
+      let probe = false;
+      const probesEnded: number[] = [];
       const admission = createTurnAdmission({
         log: () => {},
         toolLoopLimit: 2,
-        providers: fakeProviders([resident, treeSession([], false, second)]),
+        providers: {
+          ...fakeProviders([resident, treeSession([], false, second)]),
+          choose: (tried?: ReadonlySet<number>) =>
+            tried === undefined ? { index: 0, probe } : { index: 1, probe: false },
+          probeEnded: (index) => probesEnded.push(index),
+        },
       });
       admission.bind(resident);
       try {
-        const result = await admission
-          .admitTurn({ kind: "cron", job: "a" }, "do the thing")
-          .catch((reason: unknown) => (reason as Error).name);
-        if (error === undefined) expect(result).toEqual([message]);
-        else expect(result).toBe(error);
-        expect(second).toEqual([]);
+        for (probe of [false, true]) {
+          const result = await admission
+            .admitTurn({ kind: "cron", job: "a" }, "do the thing")
+            .catch((reason: unknown) => (reason as Error).name);
+          if (error === undefined) expect(result).toEqual([message]);
+          else expect(result).toBe(error);
+          expect(second).toEqual([]);
+          expect(probesEnded).toEqual(probe && later ? [0] : []);
+        }
       } finally {
         admission.close();
         await admission.drain();

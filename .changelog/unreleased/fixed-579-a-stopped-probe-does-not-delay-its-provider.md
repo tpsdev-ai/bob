@@ -1,0 +1,1 @@
+- **A stopped probe does not delay a provider.** When a refused provider is asked again and that turn is aborted, or its loop is stopped, the next turn asks it again. Before, it waited 15 to 60 minutes longer, and the owner could be told that no provider answers.
