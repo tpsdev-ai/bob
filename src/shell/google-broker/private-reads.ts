@@ -1,11 +1,14 @@
-// bob#478 stage 3a: the calendar read tools of one admitted private session.
+// bob#478 stage 3: the calendar and mail read tools of one admitted private session.
 //
 // `calendar_events` lists events on the grant's calendars and `calendar_event`
-// reads one. A tool is offered only when the grant allows every operation it
-// needs. Every read goes through the broker's admittedDispatch, on a grant bound
-// to the policy and the token the reader opened with; this module maps
-// arguments, keeps the broker's opaque handles and returns what the broker
-// published. A handle from another reader is refused like an unknown one.
+// reads one. `mail_search` searches the inbox of the account the grant names and
+// `mail_read` reads one message it found, or that message's thread. A tool is
+// offered only when the grant allows every operation it needs; without
+// `threads.get`, `mail_read` takes no thread. Every read goes through the
+// broker's admittedDispatch, on a grant bound to the policy and the token the
+// reader opened with; this module maps arguments, keeps the broker's opaque
+// handles and returns what the broker published. A handle from another reader is
+// refused like an unknown one.
 //
 // A call that finds the turn's authority gone, before or after its reads,
 // returns no content and ends the turn. A request already refreshing its
@@ -26,6 +29,7 @@ import {
   heldContent,
   openGoogleGrant,
   reconcileReceipts,
+  threadHandleFor,
 } from "./core.js";
 import type { BrokerServices } from "./dispatch.js";
 import type { BrokerOperation, QueryValue } from "./operations.js";
@@ -33,6 +37,7 @@ import { parseInstant } from "./operations.js";
 import {
   effectiveTaskLimits,
   type GooglePolicy,
+  INBOX_ALIAS,
   type ReadOperationName,
   readGooglePolicy,
   type TaskLimits,
@@ -41,13 +46,25 @@ import {
 export const PRIVATE_READ_TOOL_NAMES = Object.freeze([
   "calendar_events",
   "calendar_event",
+  "mail_search",
+  "mail_read",
 ] as const);
 export type PrivateReadToolName = (typeof PRIVATE_READ_TOOL_NAMES)[number];
+
+/** The searches one reader makes, whatever their outcome. */
+const MAIL_SEARCHES = 3;
+/** The most messages one search returns, and its default. */
+const MAIL_ROWS = 5;
+const QUERY_CHARACTERS = 200;
+const EXCERPT_CHARACTERS = 300;
 
 const CALENDAR_NAME = /^[a-z][a-z0-9-]{0,31}$/;
 const RESERVED_CALENDAR_NAME = /^calendar[0-9]+$/;
 const NAME_RULE =
   "starts with a lowercase letter, then lowercase letters, digits or dashes, at most 32 characters";
+
+const HANDLE = Type.String({ minLength: 1, maxLength: 64 });
+const HANDLE_ONLY = Type.Object({ handle: HANDLE }, { additionalProperties: false });
 
 const PARAMETERS: Readonly<Record<PrivateReadToolName, TSchema>> = {
   calendar_events: Type.Object(
@@ -58,8 +75,16 @@ const PARAMETERS: Readonly<Record<PrivateReadToolName, TSchema>> = {
     },
     { additionalProperties: false },
   ),
-  calendar_event: Type.Object(
-    { handle: Type.String({ minLength: 1, maxLength: 64 }) },
+  calendar_event: HANDLE_ONLY,
+  mail_search: Type.Object(
+    {
+      query: Type.String({ minLength: 1, maxLength: QUERY_CHARACTERS }),
+      limit: Type.Optional(Type.Integer({ minimum: 1, maximum: MAIL_ROWS })),
+    },
+    { additionalProperties: false },
+  ),
+  mail_read: Type.Object(
+    { handle: HANDLE, whole_thread: Type.Optional(Type.Boolean()) },
     { additionalProperties: false },
   ),
 };
@@ -68,7 +93,11 @@ const NEEDS: Readonly<Record<PrivateReadToolName, readonly ReadOperationName[]>>
   calendar_events: ["events.list"],
   // A handle comes only from a list.
   calendar_event: ["events.list", "events.get"],
+  mail_search: ["messages.list", "messages.get"],
+  mail_read: ["messages.list", "messages.get"],
 };
+
+type Mail = Extract<HeldContent, { kind: "message" }>;
 
 export interface PrivateReadTool {
   readonly name: PrivateReadToolName;
@@ -81,13 +110,17 @@ export interface ReadItem {
   readonly handle?: string;
   readonly calendar?: string;
   readonly fields: Readonly<Record<string, string>>;
+  /** What a mail carries beside its text; no tool reads it. */
+  readonly attachments?: Mail["parts"];
+  /** A mail's text was cut, could not be read, or was left out by a limit. */
+  readonly note?: "cut" | "unreadable" | "limited";
 }
 
 export type PrivateReadOutcome =
   | {
       readonly status: "ok";
       readonly items: readonly ReadItem[];
-      /** At least one list that succeeded had a further page. */
+      /** A list that succeeded had a further page, or a search stopped before its last message. */
       readonly more?: true;
       /** Calendars that could not be read, or had an event that could not, by name. */
       readonly missing?: readonly string[];
@@ -208,13 +241,38 @@ function refusalCode(code: BrokerDenial | OwnDenial): RefusalCode {
   }
 }
 
-function descriptionFor(name: PrivateReadToolName, limits: TaskLimits): string {
+function descriptionFor(name: PrivateReadToolName, limits: TaskLimits, threads: boolean): string {
   switch (name) {
     case "calendar_events":
       return `List events between two RFC3339 instants (uppercase T, seconds 00 to 59, at most three fraction digits, then uppercase Z or a numeric offset), on the named calendar or on every calendar when no name is given. The window's maximum is ${limits.windowDays} days. Returns the title, times and place the grant permits, with a handle for each event. A successful answer names a calendar that could not be read, and one that a limit left out.`;
     case "calendar_event":
       return "Read one calendar event with the event fields the grant permits.";
+    case "mail_search":
+      return `Search the inbox of the assistant's mailbox. The query has at most ${Math.min(QUERY_CHARACTERS, limits.queryChars)} characters: words, "quoted phrases", and from:, to:, subject:, after: and before: with a value; a date is written 2026/01/31. Returns the sender, subject and date the grant permits, the start of the text and a handle for each message, ${MAIL_ROWS} messages at most, newest first. At most ${MAIL_SEARCHES} searches are made for one question.`;
+    case "mail_read":
+      return `Read one message that a search found, by its handle${threads ? "; with whole_thread, the messages of its thread" : ""}. Attachments are listed by name, type and size, not read.`;
   }
+}
+
+/** A message's row: the headers the grant permits, then its text and attachments, or the text's start. */
+function mailRow(mail: Mail, excerpt: boolean, note: ReadItem["note"]): ReadItem {
+  const fields: Record<string, string> = {};
+  for (const name of ["From", "Subject", "Date"]) {
+    const value = mail.headers[name];
+    if (value !== undefined) fields[name.toLowerCase()] = value;
+  }
+  const said = note ?? (mail.cut && "cut");
+  const row = { fields, ...(said !== undefined ? { note: said } : {}) };
+  if (excerpt) {
+    if (mail.text !== "") fields.excerpt = mail.text.slice(0, EXCERPT_CHARACTERS);
+    return row;
+  }
+  if (mail.text !== "") fields.text = mail.text;
+  // An unnamed plain or HTML part is another form of the text.
+  const attachments = mail.parts.filter(
+    (part) => part.filename !== "" || !/^text\/(plain|html)$/.test(part.mimeType),
+  );
+  return { ...row, ...(attachments.length > 0 ? { attachments } : {}) };
 }
 
 const get = (path: string, query: Record<string, QueryValue>): BrokerOperation => ({
@@ -224,7 +282,7 @@ const get = (path: string, query: Record<string, QueryValue>): BrokerOperation =
 });
 
 /**
- * Open one admitted turn's calendar read tools. Pending result receipts are
+ * Open one admitted turn's read tools. Pending result receipts are
  * written first; the open throws when one cannot be.
  */
 export async function openPrivateReads(options: PrivateReadsOptions): Promise<PrivateReads> {
@@ -258,7 +316,11 @@ export async function openPrivateReads(options: PrivateReadsOptions): Promise<Pr
   const offered = PRIVATE_READ_TOOL_NAMES.filter((name) =>
     NEEDS[name].every((op) => policy.operations.includes(op)),
   );
+  const threads = policy.operations.includes("threads.get");
   const events = new Map<string, { alias: string; name: string }>();
+  /** The messages this reader's searches returned. */
+  const mails = new Set<string>();
+  let searches = 0;
   let closed = false;
   let lapsed = false;
 
@@ -361,20 +423,96 @@ export async function openPrivateReads(options: PrivateReadsOptions): Promise<Pr
     };
   }
 
+  /**
+   * A message or a thread in full. When the broker refuses that and the turn's authority
+   * holds, its headers instead, and why the text is absent.
+   */
+  async function readMail(kind: "messages" | "threads", handle: string) {
+    const read = (format: "full" | "metadata") =>
+      call(get(`/gmail/v1/users/me/${kind}/${handle}`, { format }));
+    let result = await read("full");
+    let note: ReadItem["note"];
+    if (result.status !== "ok" && !AUTHORITY_GONE.has(result.code)) {
+      note = refusalCode(result.code) === "LIMIT_REACHED" ? "limited" : "unreadable";
+      result = await read("metadata");
+    }
+    if (result.status !== "ok") return { denied: result.code };
+    return { held: heldContent(grant, handle, token), note };
+  }
+
+  async function mailSearch(input: { query: string; limit?: number }): Promise<PrivateReadOutcome> {
+    if (searches === MAIL_SEARCHES) return refuse("BUDGET_EXHAUSTED");
+    searches += 1;
+    const list = await call(
+      get("/gmail/v1/users/me/messages", {
+        labelIds: [INBOX_ALIAS],
+        q: input.query,
+        maxResults: input.limit ?? MAIL_ROWS,
+      }),
+    );
+    if (list.status !== "ok") return refuse(list.code);
+    const items: ReadItem[] = [];
+    let more = list.cursor !== undefined;
+    for (const handle of list.handles) {
+      const { denied, held, note } = await readMail("messages", handle);
+      if (denied !== undefined) {
+        if (AUTHORITY_GONE.has(denied)) return refuse(denied);
+        more = true;
+        break;
+      }
+      // The broker publishes nothing of a message whose labels it filters.
+      if (held?.kind !== "message") continue;
+      mails.add(handle);
+      items.push({ handle, ...mailRow(held, true, note) });
+    }
+    return { status: "ok", items, ...(more ? { more: true as const } : {}) };
+  }
+
+  async function mailRead(input: {
+    handle: string;
+    whole_thread?: boolean;
+  }): Promise<PrivateReadOutcome> {
+    const { handle } = input;
+    if (!mails.has(handle)) return refuse("UNKNOWN_HANDLE");
+    if (input.whole_thread !== true) {
+      const { denied, held, note } = await readMail("messages", handle);
+      if (denied !== undefined) return refuse(denied);
+      if (held?.kind !== "message") return refuse("UNKNOWN_HANDLE");
+      return { status: "ok", items: [{ handle, ...mailRow(held, false, note) }] };
+    }
+    const thread = threadHandleFor(grant, handle, token);
+    // The answer that the message came from named no thread.
+    if (thread === undefined) return refuse("MALFORMED_RESPONSE");
+    const { denied, held, note } = await readMail("threads", thread);
+    if (denied !== undefined) return refuse(denied);
+    const members = held?.kind === "thread" ? held.members : [];
+    const items = members.flatMap((mail) =>
+      mail.kind === "message" ? [mailRow(mail, false, note)] : [],
+    );
+    return items.length > 0 ? { status: "ok", items } : refuse("UNKNOWN_HANDLE");
+  }
+
+  const parametersOf = (name: PrivateReadToolName): TSchema =>
+    name === "mail_read" && !threads ? HANDLE_ONLY : PARAMETERS[name];
+
   const tools: PrivateReadTool[] = offered.map((name) => ({
     name,
-    description: descriptionFor(name, limits),
-    parameters: PARAMETERS[name],
+    description: descriptionFor(name, limits, threads),
+    parameters: parametersOf(name),
   }));
 
   async function run(name: PrivateReadToolName, input: unknown): Promise<PrivateReadOutcome> {
     if (!offered.includes(name)) return refuse("NO_TOOL");
-    if (!Value.Check(PARAMETERS[name], input)) return refuse("INVALID_PARAMETER");
+    if (!Value.Check(parametersOf(name), input)) return refuse("INVALID_PARAMETER");
     switch (name) {
       case "calendar_events":
         return calendarEvents(input as { start: string; end: string; calendar?: string });
       case "calendar_event":
         return calendarEvent(input as { handle: string });
+      case "mail_search":
+        return mailSearch(input as { query: string; limit?: number });
+      case "mail_read":
+        return mailRead(input as { handle: string; whole_thread?: boolean });
     }
   }
 
