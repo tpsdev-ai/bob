@@ -490,7 +490,7 @@ export function createPrivateAnswers(options: PrivateAnswersOptions): ServePriva
     const answered = new Set<string>();
     let room = contextWindow;
     const repeats: string[] = [];
-    let repeated: string | undefined;
+    const paused = new Set<string>();
     let daysChecked = false;
     const now = options.now ?? (() => new Date());
     const today = now();
@@ -522,12 +522,12 @@ export function createPrivateAnswers(options: PrivateAnswersOptions): ServePriva
       if (tool === "mail_search") input.query = searchQuery(input.query);
       const key = () => JSON.stringify([tool, input]);
       // A model that repeats a lookup goes on repeating it. The coming days take the place of
-      // a repeated list. After another repeat, the model's next step is without that tool;
-      // after a second one, every later step is.
+      // a repeated list. After another repeat, the model's next step is not offered that tool;
+      // after a second one, no later step is. A different lookup that names it all the same is made.
       const wider = tool === UPCOMING && answered.has(key());
       if (wider) input = inZone(comingDays());
       if (answered.has(key())) {
-        repeated = tool;
+        paused.add(tool);
         repeats.push(tool);
         return JSON.stringify({ error: ASKED_BEFORE });
       }
@@ -572,8 +572,8 @@ export function createPrivateAnswers(options: PrivateAnswersOptions): ServePriva
         if (process.env.OPENAI_LOG?.trim() === "debug") throw new NoAnswer("OPENAI_LOG is debug");
         modelCalls += 1;
         const often = (name: string) => repeats.filter((tool) => tool === name).length > 1;
-        const offered = reads.tools.filter(({ name }) => name !== repeated && !often(name));
-        repeated = undefined;
+        const offered = reads.tools.filter(({ name }) => !paused.has(name) && !often(name));
+        paused.clear();
         const context = { systemPrompt, messages, tools: offered };
         const said = await within(runtime.completeSimple(model, context, request), signal);
         if (said.stopReason === "length") throw new NoAnswer("output limit");

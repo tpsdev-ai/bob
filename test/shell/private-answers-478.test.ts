@@ -417,6 +417,26 @@ describe("private answers (bob#478)", () => {
     expect(searches).toEqual([true, true, false, true, false, false]);
   });
 
+  it("asked-before-both: every tool a step repeats pauses, and a different lookup with one is made", async () => {
+    const search = (query: string) => ["mail_search", { query }] as const;
+    const both: Said = { calls: [search("plan"), LOOKUP] };
+    // The first repeat of a list brings the coming days; the next one counts as a repeat.
+    const list: Said = { calls: [LOOKUP] };
+    const other: Said = { calls: [search("budget")] };
+    const steps = [both, list, both, other, { text: "Nothing." }];
+    const h = await harness(steps, { policy: WITH_MAIL, reply: withMail([]) });
+    expect(await h.ask("any plan?")).toBe("Nothing.");
+    const paused = ["mail_search", LOOKUP[0]];
+    const offered = h.requests.map(({ tools }) =>
+      tools
+        .map((tool: { function: { name: string } }) => tool.function.name)
+        .filter((name: string) => paused.includes(name)),
+    );
+    expect(offered.map((names) => names.length)).toEqual([2, 2, 2, 0, 2]);
+    expect(results(h.requests[4]).at(-1)).toEqual({ messages: [] });
+    expect(h.google.filter(({ url }) => url.pathname.endsWith("/messages"))).toHaveLength(2);
+  });
+
   it("over: an event that has ended says so", async () => {
     const timed = (start: string, end: string) => {
       return {
@@ -670,7 +690,7 @@ describe("private answers (bob#478)", () => {
     expect(read).toEqual(rows.map(([from, to, a, b]) => [local(from) + a, local(to) + b]));
   });
 
-  it("system-text: without mail it is word for word the calendar text; mail changes one phrase and adds two sentences", async () => {
+  it("system-text: without mail it is word for word the calendar text; mail changes one phrase and adds four sentences", async () => {
     const before =
       "You are a private assistant answering one person in a chat. Now: Tuesday 2026-12-22 12:00, America/Chicago (UTC-06:00). The coming days: Tue 2026-12-22 (today), Wed 2026-12-23 (tomorrow), Thu 2026-12-24, Fri 2026-12-25, Sat 2026-12-26, Sun 2026-12-27, Mon 2026-12-28, Tue 2026-12-29, Wed 2026-12-30, Thu 2026-12-31, Fri 2027-01-01, Sat 2027-01-02, Sun 2027-01-03, Mon 2027-01-04. A day named without a date is the next one to come, unless the question is about the past. ";
     const calendars =
