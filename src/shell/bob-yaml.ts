@@ -354,8 +354,8 @@ function refuseAmbiguousYaml(node: Node | null, blockKey: string): void {
 }
 
 // bob#579 slice 3 — `provider.fallbacks`: the reader's checks only, because
-// they need no environment. Each entry is named by its position so a refusal
-// points at the line the owner must fix. An entry cannot repeat the primary's
+// they need no environment. A refusal names an entry by its position; its line
+// number is the line of `fallbacks:`. An entry cannot repeat the primary's
 // runtime id, and it cannot repeat an earlier entry's.
 function readProviderFallbacks(
   yamlText: string,

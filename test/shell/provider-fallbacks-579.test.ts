@@ -238,6 +238,11 @@ describe("readProviderLimits — provider.fallbacks (#579)", () => {
     ],
     ["an entry that is not a mapping", ["    - ollama-newton"], "must be a mapping"],
     [
+      "a provider bob does not support",
+      ["    - name: azure", "      model: m", "      context_window: 65536"],
+      "which bob does not support",
+    ],
+    [
       "a base_url that is not a string",
       [
         "    - name: ollama-newton",
@@ -404,6 +409,7 @@ describe("prepareFallbacks at start (#579)", () => {
     ]);
     expect(err.message).toContain("provider.fallbacks[0]");
     expect(err.message).toContain("cannot be used");
+    expect(err.message).toContain('not an empty value, a placeholder or a "!" command');
     expect(err.message).toContain(`bob login ${PRIMARY} openai`);
   });
 
@@ -428,11 +434,14 @@ describe("prepareFallbacks at start (#579)", () => {
   it("starts a VM-authenticated entry whose address and stand-in key are in the agent's files, as its own row and window", async () => {
     setKeys();
     writeAgent(PRIMARY, {
-      fallbacks: fallbacksBlock([
-        "    - name: exe-dev-gateway",
-        "      model: claude-sonnet-4-6",
-        "      context_window: 200000",
-      ]),
+      fallbacks: [
+        "  max_output_tokens: 1000",
+        ...fallbacksBlock([
+          "    - name: exe-dev-gateway",
+          "      model: claude-sonnet-4-6",
+          "      context_window: 200000",
+        ]),
+      ],
     });
     const files = join(root, PRIMARY, ".pi-agent");
     const endpoint = "http://169.254.169.254/gateway/llm/anthropic";
@@ -480,6 +489,8 @@ describe("prepareFallbacks at start (#579)", () => {
     });
     const own = fallbackSessionConfig(config, fallbacks?.[0] as never, reg);
     expect(own.providerRecord?.id).toBe("exe-dev-gateway");
+    expect(config.modelLimits?.maxOutputTokens).toBe(1000);
+    // The output cap is the primary's own.
     expect(own.modelLimits).toEqual({
       provider: "anthropic",
       model: "claude-sonnet-4-6",
@@ -532,6 +543,7 @@ describe("prepareFallbacks at start (#579)", () => {
       { sections: ["session:", "  compaction_threshold: 0.5"] },
       [`    - name: ${SECOND}`, "      model: fallback-model", "      context_window: 40000"],
     );
+    expect(withThreshold.message).toContain("provider.fallbacks[0]");
     expect(withThreshold.message).toContain("too small to compact");
   });
 
@@ -1082,6 +1094,64 @@ describe("bob models writes every target with a base_url (#579)", () => {
       providers: Record<string, unknown>;
     };
     expect(Object.keys(document.providers)).toEqual(["agent-e-runtime"]);
+  });
+
+  const PAIR = ["  name: agent-c", "  model: primary-model"];
+  const WINDOW = "  context_window: 65536";
+  const ENTRY = [
+    "  fallbacks:",
+    "    - name: agent-e",
+    "      model: entry-model",
+    "      context_window: 32768",
+    "      base_url: https://agent-e.example/v1",
+  ];
+  it.each([
+    ["no target names a base_url", [...PAIR, WINDOW], "{}", "provider.base_url is required"],
+    [
+      "the primary has a base_url and no window",
+      [...PAIR, "  base_url: http://127.0.0.1:9/v1"],
+      "{}",
+      "provider.context_window is required",
+    ],
+    [
+      "providers is not a mapping",
+      [...PAIR, WINDOW, ...ENTRY],
+      '{"providers":[]}',
+      "invalid providers in",
+    ],
+    [
+      "an entry's provider is not a mapping",
+      [...PAIR, WINDOW, ...ENTRY],
+      '{"providers":{"agent-e-runtime":[]}}',
+      "invalid provider agent-e-runtime",
+    ],
+    [
+      "an entry's provider holds a model without an id",
+      [...PAIR, WINDOW, ...ENTRY],
+      '{"providers":{"agent-e-runtime":{"models":[{}]}}}',
+      "invalid model entry",
+    ],
+  ])("refuses when %s, and leaves the file as it was", (_title, provider, before, needle) => {
+    const dir = join(root, PRIMARY);
+    mkdirSync(join(dir, ".pi-agent"), { recursive: true });
+    writeFileSync(
+      join(dir, "bob.yaml"),
+      [
+        "agent:",
+        `  id: ${PRIMARY}`,
+        "  role: coder",
+        "provider:",
+        ...provider,
+        "tools:",
+        "  allow:",
+        "    - read",
+        "",
+      ].join("\n"),
+    );
+    const path = join(dir, ".pi-agent", "models.json");
+    writeFileSync(path, before);
+    expect(() => applyModelScaffold(PRIMARY, root, registry())).toThrow(needle);
+    expect(readFileSync(path, "utf8")).toBe(before);
   });
 
   it("writes nothing when an entry is refused", () => {
