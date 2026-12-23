@@ -369,7 +369,7 @@ describe("readProviderLimits — notice_channel (#579)", () => {
       "must be quoted",
     );
     expect(() => readProviderLimits(block("  notice_channel: 123456789012345678\n"))).toThrow(
-      "rounded",
+      "may round",
     );
   });
 

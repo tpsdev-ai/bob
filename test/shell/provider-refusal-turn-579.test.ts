@@ -22,6 +22,10 @@ import {
 import { wireDiscordCapability } from "../../src/capabilities/discord/capability.js";
 import { startCronScheduler, type TimerHandle } from "../../src/shell/cron.js";
 import type { DiscordClient, DiscordMessage } from "../../src/shell/discord-types.js";
+import {
+  EMPTY_RESPONSE_EXHAUSTED,
+  EmptyResponseExhaustedError,
+} from "../../src/shell/empty-response-marker.js";
 import { initAgent } from "../../src/shell/init.js";
 import { startPersistent } from "../../src/shell/persistent.js";
 import {
@@ -34,8 +38,10 @@ import {
   PROVIDER_RECORDS,
   ProviderRegistry,
 } from "../../src/shell/provider-registry.js";
+import { ReasoningOnlyExhaustedError } from "../../src/shell/reasoning-retry.js";
 import type { RunSession, RunSessionFactory } from "../../src/shell/run.js";
 import { createBobRuntimeFactory } from "../../src/shell/session.js";
+import { ToolLoopError } from "../../src/shell/tool-loop.js";
 import { createTurnAdmission } from "../../src/shell/turn-admission.js";
 
 const STUB_PROVIDER = "bob-refusal-stub-579";
@@ -867,7 +873,10 @@ describe("a refused cron job (#579)", () => {
 // admission and the real wireDiscordCapability over a fake REST client.
 const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
 
-function fakeSession(messages: unknown[]): RunSession {
+function fakeSession(
+  messages: unknown[],
+  events: readonly unknown[] = [{ type: "agent_end", messages }],
+): RunSession {
   let handler: ((event: unknown) => void) | undefined;
   return {
     subscribe(listener: (event: unknown) => void) {
@@ -875,7 +884,7 @@ function fakeSession(messages: unknown[]): RunSession {
       return () => {};
     },
     async prompt() {
-      handler?.({ type: "agent_end", messages });
+      for (const event of events) handler?.(event);
     },
     dispose() {},
   } as unknown as RunSession;
@@ -1015,6 +1024,39 @@ describe("a provider episode sends the owner its notices (#579 slice 2)", () => 
       expect(client.replies).toHaveLength(1);
     } finally {
       await handle.shutdown();
+    }
+  }, 20_000);
+
+  it("an exhausted empty or reasoning-only response and a stopped loop call neither callback", async () => {
+    const assistant = (fields: object) => ({ role: "assistant", content: [], ...fields });
+    const thinking = assistant({
+      stopReason: "stop",
+      content: [{ type: "thinking", thinking: "hm" }],
+    });
+    const empty = assistant({
+      stopReason: "error",
+      [EMPTY_RESPONSE_EXHAUSTED]: { provider: "provider-a", model: "model-a", retries: 3 },
+    });
+    const call = { type: "tool_execution_start", toolCallId: "t", toolName: "read", args: {} };
+    for (const [events, failure] of [
+      [[{ type: "agent_end", messages: [empty] }], EmptyResponseExhaustedError],
+      [[{ type: "message_end", message: thinking }], ReasoningOnlyExhaustedError],
+      [Array(50).fill(call), ToolLoopError],
+    ] as const) {
+      const called: string[] = [];
+      const admission = createTurnAdmission({
+        log: () => {},
+        loopAbortGraceMs: 10,
+        onProviderRefused: () => called.push("refused"),
+        onProviderAnswered: () => called.push("answered"),
+      });
+      admission.bind(fakeSession([], events));
+      await expect(admission.admitTurn({ kind: "cron", job: "a" }, "go")).rejects.toBeInstanceOf(
+        failure,
+      );
+      expect(called).toEqual([]);
+      admission.close();
+      await admission.drain();
     }
   }, 20_000);
 
