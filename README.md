@@ -64,6 +64,7 @@ The divergence read remains signed with the agent's key. Only local onboarding a
 | Memory              | [Flair](https://github.com/tpsdev-ai/flair)                    |
 | Inbound mail        | The `tps-mail` capability: `bob run <name>` answers each verified, allow-listed TPS mail with ONE turn in a fresh session and replies to the sender (Bob) |
 | Discord             | Listener + reply via discord.js binding (Bob)                  |
+| Private calendar answers | A direct message from the person a Google grant names is answered from the granted calendars by a local model: [docs/private-answers.md](docs/private-answers.md) (Bob) |
 | Cron                | The persistent `bob run` runtime's in-process scheduler — it fires bob.yaml `cron:` entries into the live session (Bob)             |
 | Tool allowlist      | `roles/<role>/role.json` is the ceiling, `bob.yaml` may only narrow it, and bob's session factory applies the result to every session |
 

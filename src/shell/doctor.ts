@@ -41,6 +41,7 @@
 
 import { spawnSync } from "node:child_process";
 import {
+  accessSync,
   closeSync,
   constants,
   existsSync,
@@ -73,6 +74,7 @@ import {
   readAgentRole,
   readBlock,
   readCapabilities,
+  readPrivateAnswers,
   readProviderLimits,
   readResident,
   readTools,
@@ -82,8 +84,15 @@ import {
 import { lookupCapability } from "./capability-catalog.js";
 import { conditionalToolRefusals } from "./capability-loader.js";
 import { WORK_ROOT_MAX_CHILD_DIRECTORIES, workTreeCandidates } from "./edit-evidence.js";
+import {
+  canHoldGooglePolicy,
+  GooglePolicyError,
+  pinnedDm,
+  readGooglePolicy,
+} from "./google-broker/policy.js";
 import { SUBSCRIPTION_PROVIDERS, subscriptionCredentialCheck } from "./login.js";
 import { readTpsMailIdentity, type TpsMailIdentity, tpsMailStatsPath } from "./mail-consumer.js";
+import { sharedNames } from "./private-answers.js";
 import { nextProvider, readProviderEpisode } from "./provider-episode.js";
 import { type ProviderRegistry, providerRecord } from "./provider-registry.js";
 import {
@@ -605,6 +614,15 @@ export function runDoctor(opts: DoctorOptions): DoctorReport {
   // names, and the fetch path itself — all without network I/O.
   checks.push(...webChecks(yamlText));
 
+  const hostRoot = opts.hostRoot ?? join(home, ".bob", "host");
+  const { positionsRoot } = opts;
+  checks.push(
+    ...privateAnswersChecks({
+      ...{ name: opts.name, agentDir, yamlText, hostRoot, flairKeysDir },
+      ...(positionsRoot !== undefined ? { positionsRoot } : {}),
+    }),
+  );
+
   const mail = tpsMailChecks({
     name: opts.name,
     yamlText,
@@ -613,7 +631,7 @@ export function runDoctor(opts: DoctorOptions): DoctorReport {
     pathEnv: opts.pathEnv ?? process.env.PATH ?? "",
     tpsProbeTimeoutMs: opts.tpsProbeTimeoutMs ?? TPS_PROBE_TIMEOUT_MS,
     agentDir,
-    hostRoot: opts.hostRoot ?? join(home, ".bob", "host"),
+    hostRoot,
     positionsRoot: opts.positionsRoot,
   });
   if (mail.declared) {
@@ -735,6 +753,92 @@ export function webChecks(yamlText: string | undefined): DoctorCheck[] {
   // address rule and admits a public URL, without dispatching a request.
   checks.push(webFetchHealth());
   return checks;
+}
+
+// bob#478: the answers to the owner's DM, from local files. The settings, the policy and
+// how they fit are read with the functions the persistent runtime starts with. With
+// neither a `private_answers` block nor a Google policy there is no line.
+function privateAnswersChecks(o: {
+  name: string;
+  agentDir: string;
+  yamlText: string | undefined;
+  hostRoot: string;
+  flairKeysDir: string;
+  positionsRoot?: string;
+}): DoctorCheck[] {
+  const say = (status: CheckStatus, detail: string, fix?: string): DoctorCheck[] => [
+    { name: "private answers", status, detail, ...(fix !== undefined ? { fix } : {}) },
+  ];
+  const setup = `'bob google setup --agent ${o.name} --grant <file> --operator-key <file>'`;
+  const revoke = `'bob google revoke --agent ${o.name}'`;
+  const { yamlText } = o;
+  if (yamlText === undefined) return [];
+  try {
+    const settings = readPrivateAnswers(yamlText);
+    const policy = canHoldGooglePolicy(o.name) ? readGooglePolicy(o.hostRoot, o.name) : undefined;
+    if (policy === undefined) {
+      return settings ? say("skip", `off: the agent has no Google policy; ${setup} adds it`) : [];
+    }
+    if (settings === undefined) {
+      return say("skip", "off: bob.yaml has no private_answers block; add one to turn them on");
+    }
+    sharedNames(policy, settings);
+    if (!pinnedDm(o.hostRoot, policy).isCurrent()) {
+      const { status, expiresAt } = policy;
+      const expired = `expired at ${new Date(expiresAt).toISOString()}`;
+      // Setup refuses while a grant is active or half revoked.
+      const again = status === "revoked" ? setup : `${revoke} until it says revoked, then ${setup}`;
+      return say(
+        "fail",
+        `the Google grant ${status === "active" ? expired : `is ${status}`}`,
+        `run ${again}, then restart the agent`,
+      );
+    }
+    if (!policy.operations.includes("events.list")) {
+      return say(
+        "fail",
+        "the Google grant has no events.list operation, which every answer needs",
+        `run ${revoke} until it says revoked, add events.list to the grant, run ${setup}, then restart the agent`,
+      );
+    }
+    if (!effectiveCapabilities({ ...o, yamlText }).names.includes("discord")) {
+      return say(
+        "fail",
+        "the agent does not have the discord capability, which receives the DM",
+        "give the agent the discord capability, then restart it",
+      );
+    }
+    const identity = settings.receiptsIdentity;
+    const keyFile = join(o.flairKeysDir, `${identity}.key`);
+    if (!isReadableFile(keyFile)) {
+      return say(
+        "fail",
+        `the key file of the receipts identity "${identity}" is missing or cannot be read: ${keyFile}`,
+        `put the key there, or run 'flair agent add ${identity}' for a new identity`,
+      );
+    }
+    return say(
+      "ok",
+      "set up; doctor reads local files only: the start checks the rest of the configuration, the running agent the DM and the model, and the log names a failure",
+    );
+  } catch (err) {
+    return say(
+      "fail",
+      err instanceof Error ? err.message : String(err),
+      err instanceof GooglePolicyError
+        ? `restore the policy file; without a copy, move it aside, run ${revoke} until it says revoked, run ${setup}, then restart the agent`
+        : "correct what the message names, then restart the agent",
+    );
+  }
+}
+
+function isReadableFile(path: string): boolean {
+  try {
+    accessSync(path, constants.R_OK);
+    return statSync(path).isFile();
+  } catch {
+    return false;
+  }
 }
 
 function webFetchHealth(): DoctorCheck {
