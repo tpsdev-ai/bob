@@ -450,22 +450,26 @@ describe("private answers (bob#478)", () => {
     const items = Array.from({ length: 12 }, (_, n) => {
       return { ...event(`e${n}`, "t".repeat(100)), location: "p".repeat(100), description };
     });
-    Object.assign(items[11] ?? {}, { summary: undefined, description: "" });
+    Object.assign(items[10] ?? {}, { description: "" });
+    Object.assign(items[11] ?? {}, { summary: undefined, description: undefined });
     const reply = ({ url }: { url: URL }) => {
       const one = items.find(({ id }) => url.pathname.endsWith(`/${id}`));
       return { json: one ?? { items } };
     };
     const read = (body: Body): Said => {
       const handles = results(body)[0].events.map(({ handle }: { handle: string }) => handle);
-      return { calls: handles.slice(0, 5).map((handle: string) => ["calendar_event", { handle }]) };
+      const asked = [handles[10], ...handles.slice(0, 5), handles[11]];
+      return { calls: asked.map((handle) => ["calendar_event", { handle }]) };
     };
     const fields = ["summary", "start", "end", "location", "description"];
     const setup = { policy: { fields }, reply, block: BLOCK.replace("16384", "8192") };
     const h = await harness([{ calls: [LOOKUP] }, read, { text: "ok" }], setup);
     expect(await h.ask("where is it?")).toBe("ok");
-    const [list, { events, more }, ...later] = results(h.requests[2]);
+    const [list, bare, { events, more }, ...later] = results(h.requests[2]);
     expect(list.events).toHaveLength(12);
     expect(list.events[11].title).toBe("(no title)");
+    expect(bare.events).toHaveLength(1);
+    expect(bare.events[0]).not.toHaveProperty("description");
     expect(events).toHaveLength(1);
     expect(more).toBeUndefined();
     expect(events[0].description).toMatch(/^x{1000,1999}…$/);
