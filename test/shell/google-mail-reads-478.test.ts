@@ -248,6 +248,14 @@ describe("bob#478 stage 3b — one message and its thread", () => {
       await loose.reads.execute("mail_read", { handle: alone?.handle, whole_thread: true }),
     ).toEqual(FAILED);
     expect(loose.gets()).toHaveLength(2);
+
+    // A thread id that is not one, such as a path, is never asked for.
+    const path = await open({ reply: mailbox([{ id: "m1", thread: "t1/../../../calendar" }]) });
+    const [odd] = rows(await search(path.reads));
+    expect(
+      await path.reads.execute("mail_read", { handle: odd?.handle, whole_thread: true }),
+    ).toEqual(FAILED);
+    expect(path.google.seen).toHaveLength(2);
   });
 
   it("thread-not-granted: without threads.get, whole_thread is an invalid argument", async () => {
@@ -326,19 +334,19 @@ describe("bob#478 stage 3b — a text that is absent or cut", () => {
     );
   });
 
-  it("stopped: when the metadata read fails too, a search returns the rows so far and says there are more", async () => {
+  it("stopped: when the metadata read fails too, a search returns the rows so far and why it stopped, or the refusal", async () => {
     const inbox = mailbox([{ id: "m1" }, { id: "m2" }, { id: "m3" }]);
     const gone = (req: SeenRequest) =>
       req.url.pathname.endsWith("/m2") ? { status: 404 } : inbox(req);
     const first = { handle: HANDLE, fields: { ...headersOf("m1"), excerpt: "text of m1" } };
     // The list and the first message are the turn's two requests; or Gmail has no second message.
-    for (const [setup, requests, code] of [
-      [{ reply: inbox, task: { requests: 2 } }, 2, LIMIT],
-      [{ reply: gone }, 4, undefined],
-    ] as Array<[OpenOptions, number, object?]>) {
+    for (const [setup, requests, stopped, code] of [
+      [{ reply: inbox, task: { requests: 2 } }, 2, "limited", LIMIT],
+      [{ reply: gone }, 4, "unreadable", undefined],
+    ] as Array<[OpenOptions, number, string, object?]>) {
       const { reads, google } = await open(setup);
       const outcome = await search(reads);
-      expect(outcome).toEqual({ status: "ok", items: [first], more: true });
+      expect(outcome).toEqual({ status: "ok", items: [first], stopped });
       expect(google.seen).toHaveLength(requests);
       expect(reads.failed()).toBe(false);
       if (code === undefined) continue;
@@ -347,6 +355,12 @@ describe("bob#478 stage 3b — a text that is absent or cut", () => {
       expect(await reads.execute("mail_read", { handle, whole_thread: true })).toEqual(code);
       expect(await search(reads)).toEqual(code);
     }
+    // The search stops before its first row: an empty result would say that there is none.
+    const none = ({ url }: SeenRequest) => /m[12]$/.test(url.pathname);
+    const nothing = await open({ reply: (req) => (none(req) ? { status: 404 } : inbox(req)) });
+    expect(await search(nothing.reads)).toEqual(FAILED);
+    const spent = await open({ reply: inbox, task: { requests: 1 } });
+    expect(await search(spent.reads)).toEqual(LIMIT);
   });
 
   it("cut: a text the decoder cut says so in a search, alone and in a thread", async () => {
@@ -423,9 +437,10 @@ describe("bob#478 stage 3b — the turn's authority", () => {
   it("receipts: one receipt of a mail read that cannot be written ends the turn, with no later request", async () => {
     const mails = [{ id: "m1" }, { id: "m2" }];
     for (const kind of ["intent", "result"]) {
-      // The search's second receipt of this kind is the first message's.
+      // The search's second receipt of this kind is the first message's; at its third, a row is there.
       for (const [nth, sent] of [
         [2, ["messages", "messages/m1 full"]],
+        [3, ["messages", "messages/m1 full", "messages/m2 full"]],
         [4, ["messages", "messages/m1 full", "messages/m2 full", "messages/m1 full"]],
         [
           5,
