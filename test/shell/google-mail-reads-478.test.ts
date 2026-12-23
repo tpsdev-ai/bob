@@ -5,6 +5,13 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import {
+  admittedDispatch,
+  closeGoogleGrant,
+  heldContent,
+  openGoogleGrant,
+  threadHandleFor,
+} from "../../src/shell/google-broker/core.js";
 import { MAX_MIME_PARTS, MIN_TURN_BYTES } from "../../src/shell/google-broker/decoder.js";
 import { writeGooglePolicy } from "../../src/shell/google-broker/policy.js";
 import {
@@ -21,7 +28,9 @@ import {
   dmOrigin,
   type FakeReply,
   fakeGoogle,
+  getOp,
   leaf,
+  listOp,
   type Mail,
   mailbox,
   memoryReceipts,
@@ -411,5 +420,34 @@ describe("bob#478 stage 3b — the turn's authority", () => {
     });
     expect(await search(ctx.reads)).toEqual(UNAVAILABLE);
     expect(ctx.gets()).toEqual(["messages", "messages/m1 full"]);
+  });
+});
+
+describe("bob#478 stage 3b — the broker's thread handle", () => {
+  it("thread-handle: only a message this grant has read, under its own token, has one", async () => {
+    writeGooglePolicy(hostRoot, basePolicy());
+    const { services } = fakeGoogle(mailbox([{ id: "m1" }]));
+    const { admission, live } = admissionDouble(dmOrigin());
+    const token = live.token as object;
+    const receipts = memoryReceipts().store;
+    const now = () => NOON;
+    const grant = openGoogleGrant({ hostRoot, agent: AGENT, services, receipts, now });
+    const list = await admittedDispatch(admission, grant, listOp({ labelIds: ["INBOX"] }));
+    const handle = (list.status === "ok" && list.handles[0]) || "";
+    expect(threadHandleFor(grant, handle, token)).toBeUndefined();
+    await admittedDispatch(admission, grant, getOp(handle));
+    expect(threadHandleFor(grant, handle, {})).toBeUndefined();
+    expect(threadHandleFor(grant, "hMISTYPED", token)).toBeUndefined();
+    const thread = threadHandleFor(grant, handle, token) as string;
+    expect(thread).toEqual(HANDLE);
+    expect(threadHandleFor(grant, thread, token)).toBeUndefined();
+    // A thread's handle reads a thread and no message.
+    const asMessage = await admittedDispatch(admission, grant, getOp(thread));
+    expect(asMessage).toEqual({ status: "denied", code: "UNKNOWN_HANDLE" });
+    const read = await admittedDispatch(admission, grant, getOp(thread, undefined, "threads"));
+    expect(read.status).toBe("ok");
+    expect(heldContent(grant, thread, token)?.kind).toBe("thread");
+    closeGoogleGrant(grant);
+    expect(threadHandleFor(grant, handle, token)).toBeUndefined();
   });
 });

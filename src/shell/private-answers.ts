@@ -244,7 +244,7 @@ function mailRows(items: readonly ReadItem[], timeZone: string, room: number): o
     const share = Math.floor(left / (items.length - index));
     const row = (text: string | undefined, said = note) => ({
       from: clip(fields.from, 200),
-      subject: clip(fields.subject ?? "(no subject)", 200),
+      subject: clip(fields.subject, 200),
       date: mailWhen(fields.date, timeZone),
       ...(fields.excerpt !== undefined ? { excerpt: text } : { text }),
       attachments: attachments?.map(({ filename, mimeType, size }) => {
@@ -257,8 +257,9 @@ function mailRows(items: readonly ReadItem[], timeZone: string, room: number): o
     const text = fields.excerpt ?? fields.text ?? "";
     let shown = row(text || undefined);
     if (text !== "" && over(shown) > 0) {
-      // A character takes at least one in JSON, so leaving out this many is enough.
-      const kept = text.slice(0, Math.max(0, text.length - over(row(text, "cut"))));
+      // A character takes at least one in JSON, so leaving out `over` characters is enough.
+      const start = text.slice(0, share);
+      const kept = start.slice(0, Math.max(0, start.length - over(row(start, "cut"))));
       shown = row(kept.replace(/[\uD800-\uDBFF]$/, ""), "cut");
     }
     if (over(shown) > 0) return [];
@@ -492,8 +493,8 @@ export function createPrivateAnswers(options: PrivateAnswersOptions): ServePriva
           if (lookups.some((name) => name !== "unknown")) {
             return content.map((part) => (part.type === "text" ? part.text : "")).join("");
           }
-          // A text without a lookup is dropped: bob looks up the coming days and asks again.
           if (!tools.includes(UPCOMING)) throw new NoAnswer("no lookup");
+          // A text without a lookup is dropped: bob looks up the coming days and asks again.
           const [start, end] = [0, upcomingDays].map(
             (n) => `${dayFrom(today, timeZone, n).date}T00:00:00`,
           );
