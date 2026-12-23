@@ -436,12 +436,20 @@ async function lookupPublishTime(name, version, options) {
   let response;
   const totalSignal = AbortSignal.timeout(60_000);
   try {
+    // A dropped connection is tried once more; a timeout is not.
     for (let attempt = 0; attempt < 2; attempt++) {
-      response = await fetchImpl(url, {
-        headers: { accept: "application/json" },
-        signal: AbortSignal.any([totalSignal, AbortSignal.timeout(timeoutMs)]),
-        redirect: "error",
-      });
+      try {
+        response = await fetchImpl(url, {
+          headers: { accept: "application/json" },
+          signal: AbortSignal.any([totalSignal, AbortSignal.timeout(timeoutMs)]),
+          redirect: "error",
+        });
+      } catch (err) {
+        if (err?.name === "TimeoutError") throw err;
+        if (attempt !== 0) throw err;
+        await sleep(250, undefined, { signal: totalSignal });
+        continue;
+      }
       if (attempt !== 0 || ![429, 503].includes(response?.status)) break;
       const delayMs = retryAfterMs(response.headers?.get("retry-after"), Date.now());
       await response.body?.cancel();

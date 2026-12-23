@@ -993,3 +993,32 @@ test.each([
   expect(result.ok).toBe(ok);
   if (!ok) expect(result.lookupFailures[0].error).toContain(`HTTP ${second}`);
 });
+
+test.each([
+  ["reset", 200, 2, undefined],
+  ["reset", "reset", 2, "ECONNRESET"],
+  ["reset", 503, 2, "HTTP 503"],
+  [503, "reset", 2, "ECONNRESET"],
+  ["timeout", 200, 1, "timed out"],
+])("a dropped connection is tried once more: %p / %p", async (first, second, requests, error) => {
+  const root = oldFixture();
+  const answers = [first, second];
+  let calls = 0;
+  const result = await checkLockfileReleaseAge({
+    root,
+    now: NOW,
+    fetchImpl: async () => {
+      calls++;
+      const answer = answers.shift();
+      if (answer === "reset") throw Object.assign(new Error("ECONNRESET"), { code: "ECONNRESET" });
+      if (answer === "timeout") throw new DOMException("The operation timed out.", "TimeoutError");
+      return new Response(JSON.stringify({ time: { "2.0.0": "2000-01-01T00:00:00Z" } }), {
+        status: Number(answer),
+        headers: { "retry-after": "0" },
+      });
+    },
+  });
+  expect(calls).toBe(requests);
+  expect(result.ok).toBe(error === undefined);
+  if (error !== undefined) expect(result.lookupFailures[0].error).toContain(error);
+});
