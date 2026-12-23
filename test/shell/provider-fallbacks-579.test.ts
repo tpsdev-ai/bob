@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type ModelRuntime, SessionManager } from "@earendil-works/pi-coding-agent";
 import { wireDiscordCapability } from "../../src/capabilities/discord/capability.js";
-import { readProviderLimits } from "../../src/shell/bob-yaml.js";
+import { readProviderField, readProviderLimits } from "../../src/shell/bob-yaml.js";
 import { piOpenAiCompletionsModel } from "../../src/shell/init.js";
 import { applyModelScaffold } from "../../src/shell/models.js";
 import { defaultPersistentFactory, startPersistent } from "../../src/shell/persistent.js";
@@ -186,6 +186,41 @@ describe("readProviderLimits — provider.fallbacks (#579)", () => {
     expect(limits.fallbacks?.[1]?.baseUrl).toBeUndefined();
   });
 
+  it("reads four entries, trimmed, beside a primary it does not know", () => {
+    const names = ['" ollama-newton "', "openrouter", "anthropic", "openai"];
+    const text = [
+      "provider:",
+      "  name: azure",
+      "  fallbacks:",
+      ...names.flatMap((name) => [
+        `    - name: ${name}`,
+        '      model: " m "',
+        "      context_window: 65536",
+        ...(name.includes("newton") ? ["      base_url: https://NEWTON.example/v1"] : []),
+      ]),
+      "",
+    ].join("\n");
+    const plain = { model: "m", contextWindow: 65536 };
+    expect(readProviderLimits(text).fallbacks).toEqual([
+      { name: "ollama-newton", ...plain, baseUrl: "https://newton.example/v1" },
+      { name: "openrouter", ...plain },
+      { name: "anthropic", ...plain },
+      { name: "openai", ...plain },
+    ]);
+  });
+
+  it("reads a provider field as its scalar text", () => {
+    for (const [value, expected] of [
+      ["123", "123"],
+      [`"'omlx'"`, "omlx"],
+      ['" omlx "', "omlx"],
+      ['" "', undefined],
+      ["", undefined],
+    ] as const) {
+      expect(readProviderField(`provider:\n  name: ${value}\n`, "name")).toBe(expected);
+    }
+  });
+
   it("is absent when bob.yaml declares none", () => {
     expect(readProviderLimits("provider:\n  name: ollama\n").fallbacks).toBeUndefined();
   });
@@ -197,6 +232,16 @@ describe("readProviderLimits — provider.fallbacks (#579)", () => {
       "unknown key",
     ],
     ["a missing name", ["    - model: m", "      context_window: 65536"], 'needs a "name"'],
+    [
+      "a name that is a number",
+      ["    - name: 5", "      model: m", "      context_window: 65536"],
+      'needs a "name"',
+    ],
+    [
+      "a model that is a number",
+      ["    - name: ollama-newton", "      model: 5", "      context_window: 65536"],
+      'needs a "model"',
+    ],
     [
       "a missing model",
       ["    - name: ollama-newton", "      context_window: 65536"],
@@ -264,7 +309,7 @@ describe("readProviderLimits — provider.fallbacks (#579)", () => {
     ],
   ];
   for (const [title, entries, needle] of refusals) {
-    it(`refuses ${title}, naming the entry`, () => {
+    it(`refuses ${title}, naming the entry and the line of the list`, () => {
       const text = [
         "provider:",
         "  name: ollama",
@@ -274,7 +319,7 @@ describe("readProviderLimits — provider.fallbacks (#579)", () => {
         ...entries,
         "",
       ].join("\n");
-      expect(() => readProviderLimits(text)).toThrow("provider.fallbacks[");
+      expect(() => readProviderLimits(text)).toThrow("line 5: provider.fallbacks[");
       expect(() => readProviderLimits(text)).toThrow(needle);
     });
   }
@@ -358,6 +403,8 @@ describe("prepareFallbacks at start (#579)", () => {
     expect(err.message).toContain("provider.fallbacks[0]");
     expect(err.message).toContain(deriveOperatorVariable(SECOND));
     expect(err.message).not.toContain(KEY_A);
+    // The key's own refusal starts with "bob: " too; the line has it once.
+    expect(err.message.match(/bob: /g)).toHaveLength(1);
   });
 
   it("refuses a disk row with no stored credential", async () => {
@@ -496,6 +543,37 @@ describe("prepareFallbacks at start (#579)", () => {
       model: "claude-sonnet-4-6",
       contextWindow: 200000,
     });
+    expect(own.yamlModel).toEqual({ provider: "anthropic", model: "claude-sonnet-4-6" });
+  });
+
+  it("refuses a keyless entry whose model models.json does not have, naming bob models", async () => {
+    setKeys();
+    const entry = ["    - name: agent-e", "      model: m", "      context_window: 65536"];
+    const address = "      base_url: https://own.example/v1";
+    for (const [lines, needs, remedy] of [
+      [entry, "https://agent-e.example/v1", "give this entry a base_url and"],
+      [[...entry, address], "https://own.example/v1", "check the model id and"],
+    ] as const) {
+      const err = await startError(PRIMARY, {}, [...lines]);
+      expect(err.message).toContain("provider.fallbacks[0]: a keyless entry needs");
+      expect(err.message).toContain(`model at ${needs} in models.json`);
+      expect(err.message).toContain(`${remedy} run bob models ${PRIMARY}.`);
+    }
+  });
+
+  it("says nothing about fallbacks at the start of an agent without them", async () => {
+    setKeys();
+    writeAgent(PRIMARY, {});
+    const lines: string[] = [];
+    const handle = await startPersistent({
+      name: PRIMARY,
+      agentsRoot: root,
+      registry: registry(),
+      sessionFactory: async () => fakeSession(),
+      log: (line) => lines.push(line),
+    });
+    await handle.shutdown();
+    expect(lines.filter((line) => line.includes("fallbacks"))).toEqual([]);
   });
 
   it("refuses a provider pi does not know, naming models.json before the login", async () => {
@@ -532,7 +610,7 @@ describe("prepareFallbacks at start (#579)", () => {
     const entries = [
       `    - name: ${SECOND}`,
       "      model: fallback-model",
-      "      context_window: 10000",
+      "      context_window: 36384",
     ];
     const err = await startError(PRIMARY, {}, entries);
     expect(err.message).toContain("provider.fallbacks[0]");
@@ -565,6 +643,40 @@ describe("prepareFallbacks at start (#579)", () => {
     );
     expect(err.message).toContain("provider.fallbacks[0]");
     expect(err.message).toContain("provider.notice_channel");
+  });
+
+  it("starts a discord agent with a notice_channel, and with a window that has room", async () => {
+    const discord = [
+      "capabilities:",
+      "  - discord",
+      "discord:",
+      `  tokenFile: ${join(root, "discord.token")}`,
+      "  channelIds:",
+      '    - "123456789012345678"',
+    ];
+    const threshold = ["session:", "  compaction_threshold: 0.5"];
+    for (const [provider, sections, window] of [
+      [['  notice_channel: "123456789012345678"'], discord, 65536],
+      [[], threshold, 65536],
+      [[], [], 36385],
+    ] as const) {
+      setKeys();
+      const entry = [`    - name: ${SECOND}`, "      model: m", `      context_window: ${window}`];
+      writeAgent(PRIMARY, {
+        fallbacks: [...provider, ...fallbacksBlock(entry)],
+        sections: [...sections],
+      });
+      const lines: string[] = [];
+      const handle = await startPersistent({
+        name: PRIMARY,
+        agentsRoot: root,
+        registry: registry(),
+        sessionFactory: async () => fakeSession(),
+        log: (line) => lines.push(line),
+      });
+      await handle.shutdown();
+      expect(lines.join("\n")).toContain("provider.fallbacks: 1 checked");
+    }
   });
 
   it("refuses a reachy agent, naming it", async () => {
@@ -1060,6 +1172,9 @@ describe("bob models writes every target with a base_url (#579)", () => {
         "  context_window: 65536",
         ...(primaryBaseUrl ? ["  base_url: http://127.0.0.1:9/v1"] : []),
         "  fallbacks:",
+        "    - name: anthropic",
+        "      model: no-address",
+        "      context_window: 200000",
         "    - name: agent-e",
         "      model: entry-model",
         "      context_window: 32768",
@@ -1072,7 +1187,7 @@ describe("bob models writes every target with a base_url (#579)", () => {
     );
   }
 
-  it("writes the primary and the entry in one file", () => {
+  it("writes the primary and the entry with a base_url in one file, and no other entry", () => {
     bobYaml(true);
     const path = applyModelScaffold(PRIMARY, root, registry());
     const document = JSON.parse(readFileSync(path, "utf8")) as {
@@ -1081,10 +1196,36 @@ describe("bob models writes every target with a base_url (#579)", () => {
         { baseUrl: string; models: Array<{ id: string; contextWindow: number }> }
       >;
     };
+    expect(Object.keys(document.providers).sort()).toEqual(["agent-c-runtime", "agent-e-runtime"]);
     expect(document.providers["agent-c-runtime"]?.baseUrl).toBe("http://127.0.0.1:9/v1");
     expect(document.providers["agent-e-runtime"]?.baseUrl).toBe("https://agent-e.example/v1");
     const written = document.providers["agent-e-runtime"]?.models ?? [];
     expect(written.map((m) => [m.id, m.contextWindow])).toEqual([["entry-model", 32768]]);
+  });
+
+  it("updates an entry's model in place and keeps what models.json has", () => {
+    bobYaml(true);
+    const path = join(root, PRIMARY, ".pi-agent", "models.json");
+    const written = (url: string) => ({ baseUrl: url, api: "openai-completions" });
+    const other = { models: [{ id: "x" }] };
+    const model = { id: "entry-model", maxTokens: 5 };
+    const models = [{ id: "kept" }, { ...model, baseUrl: "https://old.example/v1" }];
+    const providers = { other, "agent-e-runtime": { note: "kept", models } };
+    writeFileSync(path, JSON.stringify({ providers }));
+    applyModelScaffold(PRIMARY, root, registry());
+    const document = JSON.parse(readFileSync(path, "utf8")) as {
+      providers: Record<string, { models: unknown[] }>;
+    };
+    const entry = written("https://agent-e.example/v1");
+    expect(document.providers.other).toEqual(other);
+    expect(document.providers["agent-e-runtime"]).toEqual({
+      note: "kept",
+      ...entry,
+      models: [{ id: "kept" }, { ...model, ...entry }],
+    });
+    expect(document.providers["agent-c-runtime"]?.models).toEqual([
+      expect.objectContaining({ id: "primary-model", ...written("http://127.0.0.1:9/v1") }),
+    ]);
   });
 
   it("allows an agent whose primary has no base_url but whose entry has one", () => {
