@@ -2,6 +2,7 @@ import { describe, expect, it } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { getBuiltinModels } from "@earendil-works/pi-ai/providers/all";
+import { parse } from "yaml";
 
 // The README tells a subscription user which model to put in bob.yaml. pi drops old
 // models from its built-in catalog, and an agent moved to a dropped one does not start.
@@ -22,9 +23,9 @@ describe("the README's subscription models", () => {
   });
 
   it("include the one of the bob.yaml example below the table", () => {
-    // Only the block right below the table: a later one shows another provider.
-    const example = README.split(`${table}\n\n`)[1]?.match(/^```yaml\n([\s\S]*?)```/)?.[1] ?? "";
-    const value = (key: string) => example.match(new RegExp(`^ {2}${key}: (\\S+)`, "m"))?.[1];
-    expect(rows).toContainEqual([value("name"), value("model")]);
+    // Only a block that begins right below the table: a later one shows another provider.
+    const below = README.split(`${table}\n\n`)[1] ?? "";
+    const { provider } = parse(below.match(/^```yaml\n([\s\S]*?)```/)?.[1] ?? "{}");
+    expect(rows).toContainEqual([provider?.name, provider?.model]);
   });
 });

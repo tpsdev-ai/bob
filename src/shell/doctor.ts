@@ -988,21 +988,28 @@ function providerRefusalCheck(
         ? "; no provider can take the next turn"
         : `; next turn: ${listed[next.index]}`;
   }
+  const gone = (row: (typeof rows)[0]) => listed !== undefined && !listed.includes(key(row));
   const lines = rows.map((row) => {
     const resets = row.resetsAt === undefined ? "" : `, resets ${row.resetsAt}`;
-    const gone =
-      listed !== undefined && !listed.includes(key(row)) ? " (not listed in bob.yaml)" : "";
-    return `${key(row)}: ${row.class} since ${row.since}${resets}${several ? `, next try ${row.nextTry}` : ""}${gone}`;
+    const mark = gone(row) ? " (not listed in bob.yaml)" : "";
+    return `${key(row)}: ${row.class} since ${row.since}${resets}${several ? `, next try ${row.nextTry}` : ""}${mark}`;
   });
+  let fix = "bob tries the provider again at the next turn";
+  if (rows.some((row) => row.class === "payment" && !gone(row))) {
+    fix = "check the billing of the provider account";
+  } else if (listed === undefined) {
+    fix = "correct bob.yaml first: this check cannot read there which providers the agent has";
+  } else if (rows.some(gone)) {
+    fix = "restart the agent: a start drops the record of a provider that bob.yaml does not list";
+  } else if (several) {
+    fix =
+      "a refused provider that bob.yaml lists can take channel and scheduled turns again from its next try on";
+  }
   return {
     name,
     status: "warn",
     detail: `${lines.join("; ")}${turn}`,
-    fix: rows.some((row) => row.class === "payment")
-      ? "check the billing of the provider account"
-      : several
-        ? "a refused provider that bob.yaml lists can take channel and scheduled turns again from its next try on"
-        : "bob tries the provider again at the next turn",
+    fix,
   };
 }
 

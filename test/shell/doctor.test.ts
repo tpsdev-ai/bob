@@ -1442,13 +1442,28 @@ describe("runDoctor — provider refusal (#579 slice 4)", () => {
     expect(check?.fix).toBe("bob tries the provider again at the next turn");
   });
 
-  it("marks a record bob.yaml no longer lists", () => {
+  it("marks a record bob.yaml no longer lists, and names the restart that drops it", () => {
     const { agentDir } = makeHealthyAgent({ home, name: "testbot" });
-    writeEpisode(agentDir, [row({ provider: "provider-z", model: "model-z" })]);
-    const check = report().checks.find((c) => c.name === "provider refusal");
+    const gone = row({ provider: "provider-z", model: "model-z" });
+    const payment = { class: "payment", resetsAt: undefined };
+    const restart =
+      "restart the agent: a start drops the record of a provider that bob.yaml does not list";
+    const billing = "check the billing of the provider account";
+    const look = (rows: Parameters<typeof writeEpisode>[1]) => {
+      writeEpisode(agentDir, rows);
+      return report().checks.find((c) => c.name === "provider refusal");
+    };
+    const check = look([gone]);
     expect(check?.status).toBe("warn");
     expect(check?.detail).toContain("provider-z/model-z: limit");
     expect(check?.detail).toContain("(not listed in bob.yaml)");
+    expect(check?.fix).toBe(restart);
+    // The bill of an account that the agent no longer uses is not the remedy.
+    expect(look([{ ...gone, ...payment }])?.fix).toBe(restart);
+    expect(look([row(), gone])?.fix).toBe(restart);
+    expect(look([row(payment), gone])?.fix).toBe(billing);
+    withFallback(agentDir);
+    expect(look([row(), gone])?.fix).toBe(restart);
   });
 
   it("names no next turn when bob.yaml does not say which providers there are", () => {
@@ -1467,6 +1482,9 @@ describe("runDoctor — provider refusal (#579 slice 4)", () => {
       const check = report().checks.find((c) => c.name === "provider refusal");
       expect(check?.detail, text).toBe(
         `anthropic/claude-x: limit since ${SINCE}, resets ${SOON}, next try ${LATER}`,
+      );
+      expect(check?.fix, text).toBe(
+        "correct bob.yaml first: this check cannot read there which providers the agent has",
       );
     }
   });

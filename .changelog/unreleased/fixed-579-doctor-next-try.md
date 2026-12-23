@@ -1,1 +1,1 @@
-- **With several model providers, `bob doctor` says when a refused one is tried again.** It said "at the next turn"; bob sends it no channel or scheduled turn before its next try, which the same check prints. (#579)
+- **With several model providers, `bob doctor` says from when a refused one can take a turn again.** It said "at the next turn"; bob sends it no channel or scheduled turn before its next try, which the same check prints. For a provider that bob.yaml no longer lists it now names the restart. (#579)
