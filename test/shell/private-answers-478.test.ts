@@ -417,7 +417,7 @@ describe("private answers (bob#478)", () => {
     expect(searches).toEqual([true, true, false, true, false, false]);
   });
 
-  it("asked-before-unreadable: a lookup that lacks a text has one more try", async () => {
+  it("asked-before-unreadable: a lookup that could not read a text has one more try, one that a limit cut short has none", async () => {
     const search: Said = { calls: [["mail_search", { query: "plan" }]] };
     const inbox = withMail([{ id: "m1" }, { id: "m2" }]);
     const unread = "The text of this message could not be read.";
@@ -443,9 +443,30 @@ describe("private answers (bob#478)", () => {
       expect(second).toEqual({ ...first, messages: expect.any(Array) });
       expect(third.error).toStartWith(before);
     }
+    const parts = Array.from({ length: 200 }, () => fake.leaf("text/plain", "part"));
+    for (const whole_thread of [false, true]) {
+      const read = (body: Body): Said => {
+        return {
+          calls: [["mail_read", { handle: results(body)[0].messages[0].handle, whole_thread }]],
+        };
+      };
+      const setup = { policy: WITH_MAIL, reply: withMail([{ id: "m1", parts }]) };
+      const h = await harness([search, read, read, read, { text: "ok" }], setup);
+      expect(await h.ask("any plan?")).toBe("ok");
+      const [, first, second, third] = results(h.requests[4]);
+      expect([first, second].map(({ messages }) => messages[0].note)).toEqual([unread, unread]);
+      expect(third.error).toStartWith(before);
+    }
+    const limits = { ...fake.basePolicy().limits, task: { requests: 2 } };
+    const setup = { policy: { ...WITH_MAIL, limits }, reply: inbox };
+    const h = await harness([search, search, { text: "ok" }], setup);
+    expect(await h.ask("any plan?")).toBe("ok");
+    const [first, second] = results(h.requests[2]);
+    expect(first.stopped).toStartWith("A limit stopped this search.");
+    expect(second.error).toStartWith(before);
   });
 
-  it("event-room: the details of an event are cut to the room that is left, or the event is left out", async () => {
+  it("event-room: the description of an event is cut to half of the room that is left, or the event is left out", async () => {
     const description = "x".repeat(2_000);
     const items = Array.from({ length: 12 }, (_, n) => {
       return { ...event(`e${n}`, "t".repeat(100)), location: "p".repeat(100), description };
@@ -475,6 +496,32 @@ describe("private answers (bob#478)", () => {
     expect(events[0].description).toMatch(/^x{1000,1999}…$/);
     // Each read takes up to half of what is left; in the end not even the title and place fit.
     expect(later.at(-1)).toMatchObject({ events: [], more: expect.any(String) });
+  });
+
+  it("event-cut: a cut leaves no half character, and a text of quotes does not cost the event", async () => {
+    // In JSON a quote takes two characters. One of the two emoji texts is cut inside a pair.
+    const shown: string[] = [];
+    for (const description of ["😀".repeat(1_000), `x${"😀".repeat(999)}`, '"'.repeat(2_000)]) {
+      const items = Array.from({ length: 12 }, (_, n) => {
+        return { ...event(`e${n}`, "t".repeat(100)), location: "p".repeat(100), description };
+      });
+      const reply = ({ url }: { url: URL }) => {
+        return { json: url.pathname.endsWith("/e0") ? items[0] : { items } };
+      };
+      const read = (body: Body): Said => {
+        return { calls: [["calendar_event", { handle: results(body)[0].events[0].handle }]] };
+      };
+      const fields = ["summary", "start", "end", "location", "description"];
+      const setup = { policy: { fields }, reply, block: BLOCK.replace("16384", "8192") };
+      const h = await harness([{ calls: [LOOKUP] }, read, { text: "ok" }], setup);
+      expect(await h.ask("where is it?")).toBe("ok");
+      const [, { events }] = results(h.requests[2]);
+      expect(events).toHaveLength(1);
+      shown.push(events[0].description);
+    }
+    expect(shown[0]).toMatch(/^(😀)+…$/u);
+    expect(shown[1]).toMatch(/^x(😀)+…$/u);
+    expect(shown[2]).toMatch(/^"*…$/);
   });
 
   it("asked-before-refused: a lookup that was refused may be made again", async () => {

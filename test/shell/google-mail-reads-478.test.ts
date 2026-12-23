@@ -355,7 +355,7 @@ describe("bob#478 stage 3b — a text that is absent or cut", () => {
       expect(await reads.execute("mail_read", { handle, whole_thread: true })).toEqual(code);
       expect(await search(reads)).toEqual(code);
     }
-    // Not one message could be read: an empty result would say that there is none.
+    // The search stops before its first row: an empty result would say that there is none.
     const none = ({ url }: SeenRequest) => /m[12]$/.test(url.pathname);
     const nothing = await open({ reply: (req) => (none(req) ? { status: 404 } : inbox(req)) });
     expect(await search(nothing.reads)).toEqual(FAILED);
@@ -437,9 +437,10 @@ describe("bob#478 stage 3b — the turn's authority", () => {
   it("receipts: one receipt of a mail read that cannot be written ends the turn, with no later request", async () => {
     const mails = [{ id: "m1" }, { id: "m2" }];
     for (const kind of ["intent", "result"]) {
-      // The search's second receipt of this kind is the first message's.
+      // The search's second receipt of this kind is the first message's; at its third, a row is there.
       for (const [nth, sent] of [
         [2, ["messages", "messages/m1 full"]],
+        [3, ["messages", "messages/m1 full", "messages/m2 full"]],
         [4, ["messages", "messages/m1 full", "messages/m2 full", "messages/m1 full"]],
         [
           5,

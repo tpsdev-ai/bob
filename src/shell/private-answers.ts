@@ -290,7 +290,7 @@ const SEARCH_STOPPED = {
     "A message could not be read, and the search stopped there. There are more messages than these.",
 };
 
-/** The row with as much of `text` as keeps it within `share` characters of JSON, if it fits without any. */
+/** The row, its `text` cut until it is within `share` characters of JSON; undefined when it cannot be. */
 function fitted<T extends object>(
   text: string | undefined,
   share: number,
