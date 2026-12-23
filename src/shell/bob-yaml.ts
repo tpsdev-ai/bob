@@ -591,7 +591,9 @@ function isCalendarNames(value: unknown): boolean {
 /** Whether `value` names a model that the Ollama server runs itself. It passes one with the tag
  *  `cloud`, or a tag that ends in `-cloud`, on to ollama.com. */
 export function isOwnServerModel(value: unknown): boolean {
-  return typeof value === "string" && value.trim() !== "" && !/:([^:/]*-)?cloud\s*$/i.test(value);
+  if (typeof value !== "string" || value.trim() === "") return false;
+  // Ollama drops the spaces around a tag too, and U+0085 is a space to it.
+  return !/:([^:/]*-|[\s\u0085]*)cloud[\s\u0085]*$/i.test(value);
 }
 
 /** What each `private_answers` setting must be, and how that is said when it is not. */

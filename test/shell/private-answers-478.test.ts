@@ -908,10 +908,26 @@ describe("private answers (bob#478)", () => {
   });
 
   it("own-model: only a tag names an Ollama cloud model", () => {
-    for (const id of ["large:cloud", "large:31b-cloud", "hf.co/a/large:CLOUD", "large:cloud "]) {
+    for (const id of [
+      "large:cloud",
+      "large:31b-cloud",
+      "large:31b:cloud",
+      "host.example:5000/a/large:CLOUD",
+      "large:cloud ",
+      "large: cloud",
+      "large:cloud\u0085",
+    ]) {
       expect([id, isOwnServerModel(id)]).toEqual([id, false]);
     }
-    for (const id of ["large", "large:31b", "cloud", "my-cloud", "x-cloud:8b", "large:cloudy"]) {
+    for (const id of [
+      "large",
+      "large:31b",
+      "cloud",
+      "my-cloud",
+      "x-cloud:8b",
+      "large:cloudy",
+      "host.example:5000/my-cloud",
+    ]) {
       expect([id, isOwnServerModel(id)]).toEqual([id, true]);
     }
   });
