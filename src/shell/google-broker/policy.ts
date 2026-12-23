@@ -203,7 +203,9 @@ export function calendarEntryProblem(entry: GoogleCalendarEntry): string | undef
   if (entry.accessRole === "freeBusyReader") return "a calendar entry is freeBusyReader";
   const expected = entry.role === "own" ? "owner" : "reader";
   if (entry.accessRole !== expected) {
-    return `a ${entry.role} calendar entry must be ${expected}, not ${entry.accessRole}`;
+    // Only Google's own role names are repeated: in a policy file this can be any text.
+    const known = ["owner", "writer", "reader"].includes(entry.accessRole);
+    return `a ${entry.role} calendar entry must be ${expected}${known ? `, not ${entry.accessRole}` : ""}`;
   }
   return undefined;
 }

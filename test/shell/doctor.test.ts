@@ -1355,6 +1355,8 @@ describe("private answers check (bob#478)", () => {
     'bob: the Google policy for "agent-a" at ~/.bob/host/google/agent-a/policy.json is not JSON; refusing.';
   const UNKNOWN_KEY =
     'bob: the Google policy for "agent-a" at ~/.bob/host/google/agent-a/policy.json is malformed (the policy has an unknown key; it may hold version, status, issuer, agent, account, principalId, dmChannelId, operations, calendars, labels, fields, expiresAt, revision, limits, lanModelPins); refusing.';
+  const WRONG_ROLE =
+    'bob: the Google policy for "agent-a" at ~/.bob/host/google/agent-a/policy.json is malformed (a share calendar entry must be reader); refusing.';
   const POLICY_FIX = `restore the policy file; without a copy, move it aside, run ${REVOKE} until it says revoked, run ${SETUP}, then restart the agent`;
   interface Row {
     block?: string;
@@ -1411,6 +1413,14 @@ describe("private answers check (bob#478)", () => {
       policy: JSON.stringify({ version: 2, [OWNER]: true }),
       line: { status: "fail", detail: UNKNOWN_KEY, fix: POLICY_FIX },
       start: UNKNOWN_KEY,
+    },
+    "a policy with a private value in the place of a calendar role": {
+      policy: JSON.stringify({
+        ...fake.basePolicy(),
+        calendars: [{ id: OWNER, role: "share", accessRole: OWNER, deleted: false }],
+      }),
+      line: { status: "fail", detail: WRONG_ROLE, fix: POLICY_FIX },
+      start: WRONG_ROLE,
     },
     "a revoked grant": {
       policy: { status: "revoked" },

@@ -30,6 +30,7 @@ private_answers:
 
 ## What it needs
 
+- macOS: the Google credentials are kept in the login keychain, and setup refuses on another system.
 - A Google account for the agent. Each calendar is shared with that account with the permission
   "See all event details"; setup refuses a wider one.
 - An OAuth client: a Google Cloud project with the Gmail API and the Google Calendar API enabled, and
@@ -82,9 +83,11 @@ private_answers:
    `tools.allowResidentShell: false`, and take their tools out of `tools.allow`.
 4. If the agent has a grant that is active or half revoked, revoke it first (see [Stop](#stop)).
 5. Run `bob google setup --agent agent-a --grant <file> --operator-key <file>`, with the grant request
-   and the key file of the issuer. It prints two links, one for Gmail and one for Calendar. Open each
+   and the key file of the issuer. It does not read `bob.yaml`: when `flair.url` there is not
+   `http://127.0.0.1:19926`, add `--flair-url` with the same address. It prints two links, one for Gmail and one for Calendar. Open each
    within 5 minutes in a browser on this machine that is signed in to the agent's account.
-6. Run `bob restart agent-a`: the grant is read at start.
+6. Run `bob restart agent-a`: the grant is read at start. This restarts the agent's service. An agent
+   that you started with `bob run agent-a` yourself has to be stopped and started again.
 7. Run `bob doctor agent-a`. Its `private answers` line reads local files only. The start checks the
    rest of the configuration, for example that `discord.channelIds` does not list the DM.
 
