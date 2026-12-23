@@ -76,7 +76,12 @@ export type HeldContent =
       readonly cut?: true;
     }
   | { readonly kind: "thread"; readonly members: readonly HeldContent[] }
-  | { readonly kind: "event"; readonly fields: Readonly<Record<string, string>> };
+  | {
+      readonly kind: "event";
+      readonly fields: Readonly<Record<string, string>>;
+      /** In a list: the event has a permitted description, which only a detail read keeps. */
+      readonly described?: true;
+    };
 
 export type BrokerDenial =
   | OperationDenial
@@ -869,12 +874,17 @@ function processResult(
           if (typeof id !== "string" || !EVENT_ID.test(id))
             return { ok: false, code: "MALFORMED_RESPONSE" };
           const fields: Record<string, string> = {};
+          let described = false;
           let itemBytes = 0;
           for (const field of EVENT_FIELDS) {
             if (!policy.fields.includes(field)) continue;
-            // A list keeps no description; a detail read keeps a permitted one that fits the limits.
-            if (field === "description" && op.name === "events.list") continue;
             const value = projectEventField(field, (item as Record<string, unknown>)[field]);
+            // A list keeps no description, only that there is one; a detail read keeps a permitted
+            // one that fits the limits.
+            if (field === "description" && op.name === "events.list") {
+              described = value !== undefined && value.trim() !== "";
+              continue;
+            }
             if (value === undefined) continue;
             itemBytes += Buffer.byteLength(value, "utf8");
             fields[field] = value;
@@ -888,7 +898,8 @@ function processResult(
             op.name === "events.get"
               ? (state.handles.get(op.handle) as HandleRecord)
               : { kind: "event" as const, providerId: id, calendar: entry.id, ...base };
-          minted.push([handle, handleRecord, { kind: "event", fields }]);
+          const held = { kind: "event" as const, fields, ...(described && { described }) };
+          minted.push([handle, handleRecord, held]);
         }
         return {
           ok: true,

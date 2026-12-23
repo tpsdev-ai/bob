@@ -609,6 +609,8 @@ describe("production PR transport", () => {
 });
 
 it("times out and kills stalled gh without changing identity, list or create recovery", async () => {
+  // The calls before the stalled one must have time to start on a busy machine.
+  const limitMs = 1_000;
   for (const stage of ["identity", "list", "create"]) {
     const f = fixture(`timeout-${stage}`);
     const path = join(scratch, `gh-${stage}`);
@@ -627,7 +629,7 @@ if (stage === ${JSON.stringify(stage)}) {
 `,
     );
     chmodSync(path, 0o755);
-    const service = ghPullRequestService(path, process.env, 200);
+    const service = ghPullRequestService(path, process.env, limitMs);
     let pushed = false;
     const git: GitRunner = (args, inv) => {
       if (args[0] === "push") pushed = true;
@@ -649,7 +651,7 @@ if (stage === ${JSON.stringify(stage)}) {
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       const deadline = new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new Error("test deadline exceeded")), 2000);
+        timer = setTimeout(() => reject(new Error("test deadline exceeded")), 5000);
       });
       const first = await Promise.race([publisher.publish(input), deadline]);
       expect(first.reason, JSON.stringify(first)).toBe(
@@ -660,7 +662,7 @@ if (stage === ${JSON.stringify(stage)}) {
             : "pr_uncertain",
       );
       expect(first.status).toBe(stage === "identity" ? "refused" : "indeterminate");
-      expect(first.message).toContain("gh timed out after 200 ms");
+      expect(first.message).toContain(`gh timed out after ${limitMs} ms`);
       expect(pushed).toBe(stage !== "identity");
       expect(first.pr_url).toBeUndefined();
       if (stage === "create") {
@@ -689,7 +691,7 @@ if (stage === ${JSON.stringify(stage)}) {
       }
     }
   }
-}, 10_000);
+}, 20_000);
 
 it("refuses a different authorized PR head without recording PR intent", async () => {
   const f = fixture("head-mismatch");

@@ -252,8 +252,12 @@ export function mailWhen(header: string | undefined, timeZone: string): string |
   return `${p.weekday} ${p.month} ${p.day} ${p.year}, ${p.hour}:${p.minute} ${p.dayPeriod}`;
 }
 
+/** The first `length` characters, less one when the cut would leave half of a character. */
+const cutTo = (text: string, length: number) =>
+  text.slice(0, length).replace(/[\uD800-\uDBFF]$/, "");
+
 const clip = (text: string | undefined, length: number) =>
-  text !== undefined && text.length > length ? `${text.slice(0, length)}…` : text;
+  text !== undefined && text.length > length ? `${cutTo(text, length)}…` : text;
 
 const REFUSALS: Readonly<Record<string, string>> = {
   INVALID_ARGUMENT: "Not looked up. Use a handle from a result to this message.",
@@ -275,7 +279,15 @@ const MAIL_ARGUMENTS: Readonly<Record<string, string>> = {
     "Not looked up. Use only the arguments this tool has, with a handle from a mail_search result to this message.",
 };
 
+/** Said when a search has no row because a message it found could not be read. */
+const MAIL_FOUND = "A message that matches was found, but it could not be read just now.";
+/** Said in an event's row of a list, in place of the description. */
+const DESCRIBED = "There is one. calendar_event reads it.";
+
 const isUnreadable = ({ note }: ReadItem) => note === "unreadable";
+
+const MORE_EVENTS = "There are more events than these. Ask for a shorter window.";
+const NO_ROOM = "There is no room left to show this event.";
 
 const MAIL_NOTES = {
   cut: "The message has more text than this.",
@@ -299,10 +311,15 @@ function fitted<T extends object>(
   const over = (value: object) => JSON.stringify(value).length - share;
   let shown = row(text || undefined, false);
   if (text && over(shown) > 0) {
-    // A character takes at least one in JSON, so leaving out `over` characters is enough.
-    const start = text.slice(0, share);
-    const kept = start.slice(0, Math.max(0, start.length - over(row(start, true))));
-    shown = row(kept.replace(/[\uD800-\uDBFF]$/, ""), true);
+    // The longest start of the text with which the row fits: a longer one never takes less room.
+    let fits = 0;
+    let end = text.length;
+    while (fits < end) {
+      const middle = Math.ceil((fits + end) / 2);
+      if (over(row(cutTo(text, middle), true)) > 0) end = middle - 1;
+      else fits = middle;
+    }
+    shown = row(cutTo(text, fits), true);
   }
   return over(shown) > 0 ? undefined : shown;
 }
@@ -342,7 +359,8 @@ function resultText(
   now: Date,
 ) {
   if (outcome.status === "refused") {
-    const said = outcome.code === "INVALID_ARGUMENT" ? rules[tool] : undefined;
+    const found = outcome.found && REFUSALS[outcome.code] === undefined ? MAIL_FOUND : undefined;
+    const said = outcome.code === "INVALID_ARGUMENT" ? rules[tool] : found;
     const error = said ?? REFUSALS[outcome.code] ?? "This could not be read just now.";
     return JSON.stringify({ error });
   }
@@ -359,30 +377,32 @@ function resultText(
     const said = eventWhen(start, end, timeZone);
     return said && isOver(end, timeZone, now) ? `${said} (already over)` : said;
   };
-  const row = ({ handle, calendar, fields }: ReadItem) => {
-    const details = tool === "calendar_event" ? clip(fields.description, 2_000) : undefined;
-    return fitted(details, room, (text, cut) => ({
+  const row = ({ handle, calendar, fields, described }: ReadItem) => {
+    // A fixed text is not cut: the row has all of it, or no room.
+    return fitted(clip(fields.description, 2_000), room, (text, cut) => ({
       title: clip(fields.summary ?? "(no title)", 200),
       calendar,
       when: when(fields),
       place: clip(fields.location, 200),
-      description: cut ? `${text}…` : text,
+      description: described ? DESCRIBED : cut ? `${text}…` : text,
       handle,
     }));
   };
+  // The list ends at the first event that does not fit, so that none before its end is missing.
   let used = 0;
   const events = outcome.items.map(row).filter((event) => {
-    used += JSON.stringify(event ?? {}).length;
-    return event !== undefined && used <= room;
+    used += event === undefined ? room + 1 : JSON.stringify(event).length;
+    return used <= room;
   });
   const more = outcome.more === true || events.length < outcome.items.length;
+  const listed = tool === UPCOMING;
   const unread = [...(outcome.missing ?? []), ...(outcome.limited ?? [])];
   const read = asked.filter((name) => !unread.includes(name));
   return JSON.stringify({
     note,
-    ...(tool === UPCOMING ? { calendars_read: read } : {}),
+    ...(listed ? { calendars_read: read } : {}),
     events,
-    ...(more ? { more: "There are more events than these. Ask for a shorter window." } : {}),
+    ...(more ? { more: listed ? MORE_EVENTS : NO_ROOM } : {}),
     ...(outcome.missing !== undefined ? { could_not_be_read: outcome.missing } : {}),
     ...(outcome.limited !== undefined ? { left_out_by_the_limit: outcome.limited } : {}),
   });
