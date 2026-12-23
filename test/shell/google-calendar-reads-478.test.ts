@@ -507,7 +507,8 @@ describe("bob#478 stage 3a — mail and calendar reads on one grant and token", 
     readonly narrowed?: Record<string, number>;
   }
   const SPENT = "BUDGET_EXHAUSTED";
-  // The message body has 8 bytes and the event's summary 7.
+  // The message body has 4,098 bytes and the event's summary 7. With less than
+  // 4,096 bytes left no message is decoded.
   const ROWS: readonly SharedRow[] = [
     {
       name: "requests are shared, mail first",
@@ -531,7 +532,7 @@ describe("bob#478 stage 3a — mail and calendar reads on one grant and token", 
     },
     {
       name: "decoded bytes are shared, mail first",
-      task: { decodedBytes: 12 },
+      task: { decodedBytes: 4_100 },
       reads: [
         ["messages.list", "ok"],
         ["messages.get", "ok"],
@@ -540,11 +541,11 @@ describe("bob#478 stage 3a — mail and calendar reads on one grant and token", 
     },
     {
       name: "decoded bytes are shared, calendar first",
-      task: { decodedBytes: 12 },
+      task: { decodedBytes: 4_100 },
       reads: [
         ["events.list", "ok"],
         ["messages.list", "ok"],
-        ["messages.get", "DECODE_REFUSED"],
+        ["messages.get", SPENT],
       ],
     },
     {
@@ -614,7 +615,7 @@ describe("bob#478 stage 3a — mail and calendar reads on one grant and token", 
     const google = fakeGoogle((req) => {
       if (path(req).endsWith("/messages")) return { json: { messages: [{ id: "m1" }] } };
       if (path(req).endsWith("/messages/m1"))
-        return { json: gmailMessage("m1", ["INBOX"], { body: "12345678" }) };
+        return { json: gmailMessage("m1", ["INBOX"], { body: "x".repeat(4_098) }) };
       return route(req);
     });
     const { admission } = admissionDouble(dmOrigin());
