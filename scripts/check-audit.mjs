@@ -18,9 +18,9 @@
  */
 
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 
 export const LIST_REL = join(".github", "audit-exceptions.json");
 const GHSA_ID = "GHSA-[a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{4}";
@@ -212,6 +212,9 @@ export function main(options = {}) {
   return 0;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (
+  process.argv[1] &&
+  realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))
+) {
   process.exit(main());
 }
