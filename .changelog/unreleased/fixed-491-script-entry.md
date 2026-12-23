@@ -1,0 +1,1 @@
+- **The repository's check scripts also run when `node` starts them through a symlinked path.** Five of them did nothing there and exited 0.
