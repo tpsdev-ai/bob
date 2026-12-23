@@ -10,6 +10,7 @@ import { InMemoryCredentialStore } from "@earendil-works/pi-ai";
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { ChannelType, Events, Status } from "discord.js";
 import { DiscordJsClient } from "../../src/capabilities/discord/discord-js-client.js";
+import { isOwnServerModel } from "../../src/shell/bob-yaml.js";
 import { pinnedDm, writeGooglePolicy } from "../../src/shell/google-broker/policy.js";
 import { startPersistent } from "../../src/shell/persistent.js";
 import {
@@ -877,6 +878,8 @@ describe("private answers (bob#478)", () => {
     for (const [from, to, setting] of [
       ["model: local-a", "model: 7", "model"],
       ["model: local-a", 'model: "  "', "model"],
+      ["model: local-a", "model: large:cloud", "model"],
+      ["model: local-a", 'model: "team/large:31b-Cloud "', "model"],
       ["context_window: 16384", "context_window: many", "context_window"],
       ["time_zone: America/Chicago", "time_zone: America/Nowhere", "time_zone"],
       ["family:", "Family:", "calendars"],
@@ -901,6 +904,15 @@ describe("private answers (bob#478)", () => {
     ] as const) {
       const lines = (await harness([], setup)).logs.filter((line) => line.includes("private"));
       expect(lines).toEqual(why === undefined ? [] : [`[bob] private answers are off: ${why}`]);
+    }
+  });
+
+  it("own-model: only a tag names an Ollama cloud model", () => {
+    for (const id of ["large:cloud", "large:31b-cloud", "hf.co/a/large:CLOUD", "large:cloud "]) {
+      expect([id, isOwnServerModel(id)]).toEqual([id, false]);
+    }
+    for (const id of ["large", "large:31b", "cloud", "my-cloud", "x-cloud:8b", "large:cloudy"]) {
+      expect([id, isOwnServerModel(id)]).toEqual([id, true]);
     }
   });
 

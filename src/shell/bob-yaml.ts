@@ -588,9 +588,18 @@ function isCalendarNames(value: unknown): boolean {
   );
 }
 
+/** Whether `value` names a model that the Ollama server runs itself. It passes one with the tag
+ *  `cloud`, or a tag that ends in `-cloud`, on to ollama.com. */
+export function isOwnServerModel(value: unknown): boolean {
+  return typeof value === "string" && value.trim() !== "" && !/:([^:/]*-)?cloud\s*$/i.test(value);
+}
+
 /** What each `private_answers` setting must be, and how that is said when it is not. */
 const PRIVATE_ANSWERS: Record<string, [check: (value: unknown) => boolean, what: string]> = {
-  model: [(v) => typeof v === "string" && v.trim() !== "", "a model id on the local row"],
+  model: [
+    isOwnServerModel,
+    'the id of a model that the local Ollama runs itself, not an Ollama cloud model such as "name:cloud"',
+  ],
   context_window: [(v) => (positiveTokens(v) ?? 0) >= 8192, "a whole number, 8192 or more"],
   time_zone: [isTimeZone, "an IANA name (for example America/Chicago)"],
   calendars: [isCalendarNames, "a mapping of short lower-case names to calendar ids"],

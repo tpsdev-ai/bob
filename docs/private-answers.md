@@ -20,7 +20,9 @@ private_answers:
 ```
 
 - `model`: a model id on the local Ollama (the `ollama` provider row, whose endpoint must be a
-  loopback address).
+  loopback address). The name of an Ollama cloud model, such as `name:cloud` or `name:31b-cloud`, is
+  refused, because Ollama would pass the text on to ollama.com. bob does not notice a cloud model
+  that was copied to another name.
 - `context_window`: the model's context window in tokens, 8192 or more.
 - `time_zone`: an IANA name. The model is given the date and the event times in it.
 - `calendars`: a short lower-case name for each calendar id. Each calendar the grant shares needs
