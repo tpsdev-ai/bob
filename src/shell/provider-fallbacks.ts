@@ -118,9 +118,8 @@ export async function prepareFallbacks(input: PrepareFallbacksInput): Promise<Pr
         throw refusal(where, (error as Error).message.replace(/^bob: /, ""));
       }
     } else if (kind !== "none" && kind !== "vm") {
-      // A provider with no row of bob's own (pi owns the login, for example
-      // openai-codex) is still checked: every provider that is not keyless or
-      // VM-authenticated needs a stored credential to run.
+      // Every other provider needs a stored credential to run, one with no row of
+      // bob's own (pi owns the login, for example openai-codex) included.
       const login = `bob login ${input.agent} ${provider}`;
       // `bob login` offers only the providers pi knows.
       if (modelRuntime?.getProvider(provider) === undefined) {
