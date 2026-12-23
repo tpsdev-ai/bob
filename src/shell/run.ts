@@ -50,6 +50,7 @@ import {
 } from "../capabilities/tps-mail/prompt.js";
 import { parseTaskBinding, type TaskBinding } from "../capabilities/work/task-binding.js";
 import {
+  type PrivateAnswersBlock,
   type ProviderFallbackEntry,
   type ProviderLimitsBlock,
   parseBobYamlBlock,
@@ -58,6 +59,7 @@ import {
   readCapabilities,
   readCron,
   readExplorationBudget,
+  readPrivateAnswers,
   readProviderField,
   readProviderLimits,
   readResident,
@@ -2195,6 +2197,8 @@ export interface ResolvedRunConfig {
   // bob#254 — where to call Flair at session start, when the agent configures
   // the flair capability. Absent: no bootstrap is loaded.
   flairBootstrapTarget?: FlairBootstrapTarget;
+  // bob#478 — bob.yaml `private_answers:`, for the persistent runtime.
+  privateAnswers?: PrivateAnswersBlock;
   // bob#143 item 3 — bob.yaml `run.tool_loop_limit`, or the default. One-shot
   // runs and the persistent runtime both observe it.
   toolLoopLimit: number;
@@ -2898,6 +2902,7 @@ export function resolveRunConfig(opts: ResolveRunConfigOptions): ResolvedRunConf
   // SAME validated capability config the session loads; the async call happens
   // in each runtime entry path (runAgent, runLaunch, startPersistent).
   const flairBootstrapTarget = resolveFlairBootstrapTarget(capabilities, opts.name);
+  const privateAnswers = readPrivateAnswers(yamlText);
 
   const config: RunSessionConfig = {
     provider,
@@ -2945,6 +2950,7 @@ export function resolveRunConfig(opts: ResolveRunConfigOptions): ResolvedRunConf
     agent,
     policy: toolPolicy,
     capabilities,
+    ...(privateAnswers !== undefined ? { privateAnswers } : {}),
     toolLoopLimit: readToolLoopLimit(yamlText) ?? DEFAULT_TOOL_LOOP_LIMIT,
     runLimits: readRunLimits(yamlText),
     ...(workRoot !== undefined ? { workRoot } : {}),

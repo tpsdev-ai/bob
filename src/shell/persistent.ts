@@ -41,6 +41,7 @@ import {
   type MailConsumer,
   type MailConsumerOptions,
 } from "./mail-consumer.js";
+import { createPrivateAnswers, type PrivateAnswersOptions } from "./private-answers.js";
 import { createProviderEpisode } from "./provider-episode.js";
 import {
   fallbacksLogLine,
@@ -94,6 +95,9 @@ export interface RunPersistentOptions {
   // sender). Production passes neither.
   mailHome?: string;
   mailConsumer?: Partial<MailConsumerOptions>;
+  // bob#478 test seams: the Google policy's root, and what a private turn uses.
+  hostRoot?: string;
+  privateAnswers?: Partial<PrivateAnswersOptions>;
 }
 
 // A handle the caller (or a test) can use to drive a clean shutdown without a
@@ -148,11 +152,13 @@ export async function startPersistent(opts: RunPersistentOptions): Promise<Persi
     capabilities,
     agentDir,
     flairBootstrapTarget,
+    privateAnswers,
     toolLoopLimit,
     noticeChannel,
     fallbacks,
   } = resolveRunConfig({
     name: opts.name,
+    ...(opts.hostRoot !== undefined ? { hostRoot: opts.hostRoot } : {}),
     agentsRoot: root,
     model: opts.model,
     ...(opts.registry !== undefined ? { registry: opts.registry } : {}),
@@ -161,6 +167,16 @@ export async function startPersistent(opts: RunPersistentOptions): Promise<Persi
     // what the resident tool policy keys off (tool-allowlist.ts). A bob.yaml
     // `resident: true` says the same thing for the one-shot path.
     persistent: true,
+  });
+
+  // bob#478: a private_answers setting that does not fit the policy stops the start.
+  const privateDm = createPrivateAnswers({
+    log,
+    google: config.googleSetPoint,
+    settings: privateAnswers,
+    flair: flairBootstrapTarget,
+    registry: opts.registry,
+    ...opts.privateAnswers,
   });
 
   // Mark this as the persistent runtime so "serving" capabilities (discord's
@@ -306,8 +322,8 @@ export async function startPersistent(opts: RunPersistentOptions): Promise<Persi
     name: opts.name,
     onTurnStart: () => observer?.beginOperation(),
     voiceSession,
-    // bob#478: nothing answers a private DM yet; its admitted turn ends here.
-    privateDm: async () => {},
+    // bob#478: without it, an admitted private DM's turn ends here, unanswered.
+    privateDm: privateDm ?? (async () => {}),
     // bob#579 slice 2: the episode table's two rows.
     onProviderRefused: (err) => episode.turnRefused(err),
     onProviderAnswered: () => episode.turnAnswered(),

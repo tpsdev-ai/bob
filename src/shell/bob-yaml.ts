@@ -561,6 +561,70 @@ export function readProviderLimits(
   return out;
 }
 
+/** bob#478: the `private_answers:` block, which turns on answers to the owner's DM. */
+export interface PrivateAnswersBlock {
+  model: string;
+  contextWindow: number;
+  timeZone: string;
+  calendars: Record<string, string>;
+  /** The Flair identity that signs the read receipts; not the agent's own. */
+  receiptsIdentity: string;
+}
+
+function isTimeZone(value: unknown): boolean {
+  if (typeof value !== "string" || !/^[A-Za-z]/.test(value)) return false; // an offset is no zone
+  try {
+    Intl.DateTimeFormat("en-US", { timeZone: value }); // throws for an unknown zone
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function isCalendarNames(value: unknown): boolean {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
+  return Object.entries(value).every(
+    ([name, id]) => /^[a-z][a-z0-9-]{0,31}$/.test(name) && typeof id === "string" && id !== "",
+  );
+}
+
+/** What each `private_answers` setting must be, and how that is said when it is not. */
+const PRIVATE_ANSWERS: Record<string, [check: (value: unknown) => boolean, what: string]> = {
+  model: [(v) => typeof v === "string" && v.trim() !== "", "a model id on the local row"],
+  context_window: [(v) => (positiveTokens(v) ?? 0) >= 8192, "a whole number, 8192 or more"],
+  time_zone: [isTimeZone, "an IANA name (for example America/Chicago)"],
+  calendars: [isCalendarNames, "a mapping of short lower-case names to calendar ids"],
+  receipts_identity: [
+    (v) => typeof v === "string" && /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(v),
+    "a Flair agent id",
+  ],
+};
+
+/** Read `private_answers:`. Undefined when absent. An error names the setting, not its value. */
+export function readPrivateAnswers(yamlText: string): PrivateAnswersBlock | undefined {
+  const block = "private_answers";
+  const parsed = parseBobYamlBlock(yamlText, block);
+  if (parsed === undefined) return undefined;
+  const raw = (typeof parsed === "object" ? (parsed ?? {}) : {}) as Record<string, unknown>;
+  const refuse = (key: string, detail: string) =>
+    new BobYamlError(block, lineOfKey(yamlText, block, key), detail);
+  const known = Object.keys(PRIVATE_ANSWERS);
+  for (const key of Object.keys(raw).filter((k) => !known.includes(k))) {
+    const named = /^[a-z_]{1,40}$/.test(key) ? `unknown key "${key}"` : "an unknown key";
+    throw refuse(key, `${named} — supported keys are ${known.join(", ")}.`);
+  }
+  for (const [key, [check, what]] of Object.entries(PRIVATE_ANSWERS)) {
+    if (!check(raw[key])) throw refuse(key, `"${key}" must be ${what}.`);
+  }
+  return {
+    model: raw.model as string,
+    contextWindow: raw.context_window as number,
+    timeZone: raw.time_zone as string,
+    calendars: raw.calendars as Record<string, string>,
+    receiptsIdentity: raw.receipts_identity as string,
+  };
+}
+
 // The agent's own session budget, overriding its role's (role.json `session`):
 //
 //   session:
