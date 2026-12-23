@@ -417,6 +417,57 @@ describe("private answers (bob#478)", () => {
     expect(searches).toEqual([true, true, false, true, false, false]);
   });
 
+  it("asked-before-unreadable: a lookup that lacks a text has one more try", async () => {
+    const search: Said = { calls: [["mail_search", { query: "plan" }]] };
+    const inbox = withMail([{ id: "m1" }, { id: "m2" }]);
+    const unread = "The text of this message could not be read.";
+    const halted =
+      "A message could not be read, and the search stopped there. There are more messages than these.";
+    const before = "You already made this same lookup;";
+    // The full read of m2 fails, or every read of it.
+    for (const [failing, note, stopped] of [
+      ["full", unread, undefined],
+      ["", undefined, halted],
+    ] as const) {
+      const reply = (req: fake.SeenRequest) => {
+        const { pathname, searchParams } = req.url;
+        const hit = pathname.endsWith("/m2") && searchParams.get("format")?.startsWith(failing);
+        return hit ? { status: 404 } : inbox(req);
+      };
+      const setup = { policy: WITH_MAIL, reply };
+      const h = await harness([search, search, search, { text: "ok" }], setup);
+      expect(await h.ask("any plan?")).toBe("ok");
+      const [first, second, third] = results(h.requests[3]);
+      expect(first.messages[1]?.note).toBe(note);
+      expect(first.stopped).toBe(stopped);
+      expect(second).toEqual({ ...first, messages: expect.any(Array) });
+      expect(third.error).toStartWith(before);
+    }
+  });
+
+  it("event-room: the details of an event are cut to the room that is left", async () => {
+    const description = "x".repeat(2_000);
+    const items = Array.from({ length: 12 }, (_, n) => {
+      return { ...event(`e${n}`, "t".repeat(100)), location: "p".repeat(100), description };
+    });
+    const reply = ({ url }: { url: URL }) => {
+      const one = items.find(({ id }) => url.pathname.endsWith(`/${id}`));
+      return { json: one ?? { items } };
+    };
+    const read = (body: Body): Said => {
+      return { calls: [["calendar_event", { handle: results(body)[0].events[0].handle }]] };
+    };
+    const fields = ["summary", "start", "end", "location", "description"];
+    const setup = { policy: { fields }, reply, block: BLOCK.replace("16384", "8192") };
+    const h = await harness([{ calls: [LOOKUP] }, read, { text: "ok" }], setup);
+    expect(await h.ask("where is it?")).toBe("ok");
+    const [list, { events, more }] = results(h.requests[2]);
+    expect(list.events).toHaveLength(12);
+    expect(events).toHaveLength(1);
+    expect(more).toBeUndefined();
+    expect(events[0].description).toMatch(/^x{1000,1999}…$/);
+  });
+
   it("asked-before-refused: a lookup that was refused may be made again", async () => {
     const search: Said = { calls: [["mail_search", { query: "plan" }]] };
     let failures = 2; // The request is repeated once before the lookup is refused.
@@ -869,18 +920,18 @@ describe("private answers (bob#478)", () => {
       const setup = { policy: { ...WITH_MAIL, limits }, reply: withMail(mails) };
       const h = await harness([search, { text: "ok" }], setup);
       expect(await h.ask("what is the plan?")).toBe("ok");
-      const [{ messages, more }] = results(h.requests[1]);
-      return [...messages.map(({ note }: { note?: string }) => note), more];
+      const [{ messages, more, stopped }] = results(h.requests[1]);
+      expect(more).toBeUndefined();
+      return [...messages.map(({ note }: { note?: string }) => note), stopped];
     };
     const unread = "The text of this message could not be read.";
     const limited = "A limit left out the text of this message.";
     const more = "There are more messages than these.";
     expect(await looked({})).toEqual([undefined, unread, undefined, undefined]);
     expect(await looked({ decodedBytes: 8_191 })).toEqual([undefined, limited, limited, undefined]);
-    expect(await looked({ itemBytes: 1_000, requests: 2 })).toEqual([
-      "The message has more text than this.",
-      more,
-    ]);
+    const cut = "The message has more text than this.";
+    const stopped = `A limit stopped this search. ${more}`;
+    expect(await looked({ itemBytes: 1_000, requests: 2 })).toEqual([cut, stopped]);
   });
 
   it("mail-refusals: each mail tool says what its arguments must be; a fourth search meets a limit", async () => {
