@@ -3,7 +3,7 @@
 // test clock and local servers as providers; only OpenRouter's answer comes from a
 // stand-in fetch. The others run the real admission with stand-ins for the sessions
 // and, where a turn can switch, for the provider service.
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
@@ -1336,6 +1336,60 @@ describe("one turn over two sessions (#579 slice 4)", () => {
       const result = await turn();
       expect(log).toEqual(stop ? ["idle"] : ["idle", "prompt"]);
       if (stop) expect(result).toBeInstanceOf(ProviderRefusedError);
+    });
+  }
+
+  for (const last of [false, true]) {
+    it(`a fallback whose stopped prompt does not end within 30 s counts as down${last ? "; the turn fails and the next one runs" : ", and the next one takes the turn"}`, async () => {
+      const log: string[] = [];
+      const logs: string[] = [];
+      const downs: Array<[number, string]> = [];
+      const primary = treeSession([], false, log);
+      const stuck = { ...treeSession([], false, []), prompt: async () => log.push("stuck") };
+      stuck.waitForIdle = () => new Promise(() => {});
+      let first = true;
+      const { turn } = await admit(
+        {
+          choose: (tried?: ReadonlySet<number>) => {
+            if (tried === undefined && !first) return { index: 0, probe: false };
+            first = false;
+            if (tried === undefined) return { index: 1, probe: false };
+            return last ? undefined : { index: 2, probe: false };
+          },
+          session: async (index: number) =>
+            (index === 1 ? stuck : treeSession([], false, log)) as RunSession,
+          turnRefused: (index: number, err: ProviderRefusedError) => {
+            downs.push([index, err.class]);
+          },
+          names: ["agent-a/model-a", "agent-b/model-b", "agent-c/model-c"],
+        },
+        primary,
+        logs,
+      );
+      const real = globalThis.setTimeout;
+      const waits: Array<number | undefined> = [];
+      const clock = spyOn(globalThis, "setTimeout").mockImplementation(((
+        run: () => void,
+        ms?: number,
+      ) => {
+        waits.push(ms);
+        return real(run, ms === 30_000 ? 0 : ms);
+      }) as typeof setTimeout);
+      try {
+        const result = await turn();
+        expect(waits).toContain(30_000);
+        expect(downs).toEqual([[1, "down"]]);
+        expect(logs[0]).toBe(
+          "[bob] the session for provider agent-b/model-b still runs a stopped prompt after 30000ms",
+        );
+        if (last) expect((result as ProviderRefusedError).class).toBe("down");
+        else expect(result).toHaveLength(1);
+        expect(log).toEqual(last ? [] : ["prompt"]);
+        expect(await turn()).toHaveLength(1);
+        expect(log).toEqual(last ? ["prompt"] : ["prompt", "prompt"]);
+      } finally {
+        clock.mockRestore();
+      }
     });
   }
 

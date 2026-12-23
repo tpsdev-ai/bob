@@ -124,6 +124,10 @@ export interface ProviderService {
   probeTimeoutMs?(index: number): number | undefined;
 }
 
+// How long a turn waits for a fallback's session that still runs a stopped prompt.
+// Then that fallback counts as down: every other turn waits behind this one.
+const FALLBACK_IDLE_MS = 30_000;
+
 // One runtime owns one FIFO. Async context binds the origin to the actual
 // prompt call, including its preflight awaits. A bare prompt outside this call
 // reads run, even while an admitted prompt is paused before before_agent_start.
@@ -541,13 +545,20 @@ export function createTurnAdmission(
             if (index === 0) {
               attemptTarget = target;
             } else {
+              let built: RunSession | undefined;
               try {
-                attemptTarget = await service.session(index);
+                built = await service.session(index);
               } catch {
                 log(`[bob] the session for provider ${nameOf(index)} could not be built`);
               }
               // As the resident session above: a loop-broken prompt can still run on it.
-              await attemptTarget?.waitForIdle?.();
+              const idle = built?.waitForIdle?.();
+              if (idle === undefined || (await settledWithin(idle, FALLBACK_IDLE_MS)))
+                attemptTarget = built;
+              else
+                log(
+                  `[bob] the session for provider ${nameOf(index)} still runs a stopped prompt after ${FALLBACK_IDLE_MS}ms`,
+                );
               // bob#579 slice 4: a stop during the build or the wait sends no prompt.
               if (closed) throw notSent(index);
             }
