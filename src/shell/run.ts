@@ -51,6 +51,7 @@ import {
 import { parseTaskBinding, type TaskBinding } from "../capabilities/work/task-binding.js";
 import {
   type PrivateAnswersBlock,
+  type ProviderFallbackEntry,
   type ProviderLimitsBlock,
   parseBobYamlBlock,
   readAgentRole,
@@ -59,6 +60,7 @@ import {
   readCron,
   readExplorationBudget,
   readPrivateAnswers,
+  readProviderField,
   readProviderLimits,
   readResident,
   readRunLimits,
@@ -712,6 +714,11 @@ export interface RunSessionConfig {
   // declared window: there is no default, because a window bob guessed can
   // disagree with the server. Absent here means "not declared".
   modelLimits?: ModelLimits;
+  // bob#579 slice 3: this session's own provider address. A fallback entry
+  // always sets it — its own `base_url`, or null for "no override" — because
+  // bob.yaml's `provider.base_url` describes the PRIMARY. Only a session that
+  // leaves the field absent reads bob.yaml.
+  baseUrl?: string | null;
   // bob#214: bob.yaml's own provider (pi's id) and provider.model — the pair
   // provider.context_window describes. When the session's pair has no declared
   // window, the factory's refusal uses it to name the key that would declare one
@@ -2197,6 +2204,10 @@ export interface ResolvedRunConfig {
   toolLoopLimit: number;
   // bob#579 slice 2 — provider.notice_channel, when declared and validated.
   noticeChannel?: string;
+  // bob#579 slice 3 — `provider.fallbacks`, in the owner's order. Absent when
+  // the block declares none; the persistent runtime checks and takes each
+  // entry's key before the first session is built.
+  fallbacks?: ProviderFallbackEntry[];
   // bob#279 — the effective exploration budget: bob.yaml `run.exploration_budget`
   // over the role's role.json `exploration_budget`. Absent when neither sets one,
   // which leaves the budget off.
@@ -2946,6 +2957,7 @@ export function resolveRunConfig(opts: ResolveRunConfigOptions): ResolvedRunConf
     ...(explorationBudget !== undefined ? { explorationBudget } : {}),
     ...(requireEditOrBlocked ? { requireEditOrBlocked: true as const } : {}),
     ...(noticeChannel !== undefined ? { noticeChannel } : {}),
+    ...(providerLimits.fallbacks !== undefined ? { fallbacks: providerLimits.fallbacks } : {}),
     ...(finalMarkers !== undefined ? { finalMarkers } : {}),
     ...(flairBootstrapTarget !== undefined ? { flairBootstrapTarget } : {}),
   };
@@ -3149,20 +3161,6 @@ export function declaredProviderModel(yamlText: string): string | undefined {
 export function declaredProviderName(yamlText: string): string | undefined {
   const name = readProviderField(yamlText, "name");
   return name ? name : undefined;
-}
-
-function readProviderField(yamlText: string, key: string): string | undefined {
-  const provider = parseBobYamlBlock(yamlText, "provider");
-  if (provider === null || typeof provider !== "object" || Array.isArray(provider)) {
-    return undefined;
-  }
-  const value = (provider as Record<string, unknown>)[key];
-  if (value === null || value === undefined) return undefined;
-  if (!["string", "number", "boolean"].includes(typeof value)) {
-    throw new Error(`bob: provider.${key} must be a scalar`);
-  }
-  const text = typeof value === "string" ? value.trim() : String(value).trim();
-  return text === "" ? undefined : text.replace(/^["']|["']$/g, "");
 }
 
 // Map a bob provider name to pi's provider id, reading the provider registry:
