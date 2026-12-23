@@ -137,9 +137,10 @@ export function isRefusedRedirect(err: unknown): boolean {
 /**
  * Wrap a fetch so the typed error fields in the first 64 KiB of a non-2xx body
  * land in this attempt's object once the caller has read the body to its end, and
- * a request that got no answer is recorded as such. A redirect that fetch refuses
- * is an answer, so it leaves no evidence. A 2xx response is returned as it is; any
- * other has the same status, headers and bytes.
+ * a request that got no answer is recorded as such. Two failures leave no evidence:
+ * a redirect that fetch refuses, which is an answer, and a request whose signal was
+ * aborted (bob records its own timeouts as `bobTimeout`). A 2xx response is returned
+ * as it is; any other has the same status, headers and bytes.
  */
 export function evidenceFetch(
   base: typeof globalThis.fetch,
