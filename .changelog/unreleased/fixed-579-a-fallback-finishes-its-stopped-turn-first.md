@@ -1,1 +1,1 @@
-- **A fallback provider finishes a stopped turn first.** When a looping turn on a fallback provider is stopped and takes longer than a second to end, the next turn and a shutdown wait for it. Before, the next turn could fail, and a shutdown could close the session under it.
+- **A fallback provider finishes a stopped turn first.** When a looping turn on a fallback provider is stopped and takes longer than a second to end, the next turn in the same session and a shutdown wait for it. Before, that turn could fail, and a shutdown could close the session under it.

@@ -7,6 +7,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { AgentSession } from "@earendil-works/pi-coding-agent";
 import { applyModelScaffold } from "../../src/shell/models.js";
 import {
   defaultPersistentFactory,
@@ -30,6 +31,7 @@ const NAMES = ["agent-a", "agent-b", "agent-c"];
 
 type Reply =
   | "ok"
+  | "tool"
   | "never"
   | "afterHeaders"
   | "empty"
@@ -38,11 +40,15 @@ type Reply =
 
 const chunk = (delta: unknown, finish: string | null) =>
   `data: ${JSON.stringify({ id: "c", object: "chat.completion.chunk", created: 0, model: "m", choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`;
+const CALL = { name: "read", arguments: '{"path":"soul.md"}' };
+const TOOL = `${chunk({ role: "assistant", tool_calls: [{ index: 0, id: "t", type: "function", function: CALL }] }, null)}${chunk({}, "tool_calls")}data: [DONE]\n\n`;
 const ANSWER = `${chunk({ role: "assistant", content: "the answer" }, null)}${chunk({}, "stop")}data: [DONE]\n\n`;
 
 interface Provider {
   base: string;
   posts: number;
+  // The last request's body.
+  body: string;
   upgrades: number;
   reply: () => Reply;
 }
@@ -67,11 +73,15 @@ afterEach(async () => {
 });
 
 async function provider(reply: () => Reply): Promise<Provider> {
-  const own: Provider = { base: "", posts: 0, upgrades: 0, reply };
+  const own: Provider = { base: "", posts: 0, body: "", upgrades: 0, reply };
   const server = createServer((req, res) => {
-    req.on("data", () => {});
+    let body = "";
+    req.on("data", (part) => {
+      body += part;
+    });
     req.on("end", () => {
       own.posts += 1;
+      own.body = body;
       const next = own.reply();
       if (next === "never") return;
       if (typeof next === "object" && "lateMs" in next) {
@@ -99,7 +109,8 @@ async function provider(reply: () => Reply): Promise<Provider> {
         res.write(": open\n\n");
         return;
       }
-      res.end(next === "empty" ? `${chunk({}, "stop")}data: [DONE]\n\n` : ANSWER);
+      if (next === "tool") res.end(TOOL);
+      else res.end(next === "empty" ? `${chunk({}, "stop")}data: [DONE]\n\n` : ANSWER);
     });
   });
   // A WebSocket is accepted at the TCP level and never answered.
@@ -547,6 +558,89 @@ describe("pi's own session tree (#579 slice 4)", () => {
     };
     expect((await refused(handle))?.class).toBe("down");
     expect(second.posts).toBe(0);
+  }, 10_000);
+});
+
+describe("a stopped prompt that still runs in a fallback's session (#579 slice 4)", () => {
+  // pi's own session and its own idle state: pi's run ends when its last listener has.
+  for (const what of [
+    "the next turn there",
+    "a shutdown",
+    "a shutdown after the primary's return",
+  ]) {
+    it(`holds up ${what}`, async () => {
+      const events: string[] = [];
+      let end = () => {};
+      const held = new Promise<void>((resolve) => {
+        end = resolve;
+      });
+      const factory = (registry: ProviderRegistry) => {
+        const real = defaultPersistentFactory(registry);
+        return async (config: RunSessionConfig) => {
+          const session = await real(config);
+          if (config.persistent === true) return session;
+          (session as unknown as AgentSession).agent.subscribe(async (event) => {
+            if (event.type === "agent_end") await held;
+          });
+          const dispose = session.dispose.bind(session);
+          session.dispose = () => {
+            events.push("closed");
+            dispose();
+          };
+          return session;
+        };
+      };
+      const first = await provider(() => "ok");
+      const second = await provider(() => "tool");
+      const handle = await start([first, second], { factory, waiting: "agent-a-runtime/m" });
+      expect((await refused(handle))?.name).toBe("ToolLoopError");
+      second.reply = () => "ok";
+      const { posts } = second;
+      if (what.includes("return")) {
+        nowMs += 61 * 60_000;
+        await ask(handle);
+        expect(first.posts).toBe(1);
+      }
+      const next = what.includes("turn there") ? ask(handle) : handle.shutdown();
+      const done = next.then(() => events.push("done"));
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect([second.posts, events]).toEqual([posts, []]);
+      end();
+      await done;
+      if (what.includes("turn there")) {
+        expect(JSON.stringify((await next)?.at(-1))).toContain("the answer");
+        expect(second.posts).toBe(posts + 1);
+      } else expect(events).toEqual(["closed", "done"]);
+    }, 10_000);
+  }
+});
+
+describe("what a fallback is sent (#579 slice 4)", () => {
+  it("the agent's instructions and its context from Flair, but not the chat so far", async () => {
+    const first = await provider(() => "ok");
+    const second = await provider(() => "ok");
+    const factory = (registry: ProviderRegistry) => {
+      const real = defaultPersistentFactory(registry);
+      return (config: RunSessionConfig) => {
+        // As the start leaves it in the main session's config.
+        if (config.persistent === true) config.flairBootstrap = "the context from Flair";
+        return real(config);
+      };
+    };
+    const handle = await start([first, second], { factory });
+    await ask(handle, "an earlier message");
+    first.reply = () => ({ status: 503 });
+    await ask(handle);
+    expect(first.body).toContain("an earlier message");
+    expect(second.body).not.toContain("an earlier message");
+    for (const part of [
+      "You are Testbot.",
+      "BOB STANDING CONTRACT",
+      "the context from Flair",
+      "do the thing",
+    ]) {
+      expect(second.body).toContain(part);
+    }
   }, 10_000);
 });
 

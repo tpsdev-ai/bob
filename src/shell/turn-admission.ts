@@ -556,6 +556,7 @@ export function createTurnAdmission(
               // turn, and this one waits for its next try like any other. The
               // prompt was not sent to it, so there is nothing to move back.
               const down = unsent(index, "down");
+              log(providerRefusalLogLine(down));
               call(() => service.turnRefused(index, down));
               const next = service.choose(tried);
               if (next === undefined) throw lastRefusal ?? down;
@@ -579,7 +580,7 @@ export function createTurnAdmission(
             }
             let outcome: AttemptOutcome;
             // An answer and a refusal are reported below. A stop is not the provider's
-            // doing, so that the next turn asks it again.
+            // doing: it stays due.
             let failed = true;
             try {
               outcome = await runAttempt(attemptTarget);

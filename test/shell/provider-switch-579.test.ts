@@ -812,6 +812,7 @@ describe("an ending that is no refusal (#579 slice 4)", () => {
       "EmptyResponseExhaustedError",
       true,
     ],
+    ["no assistant message", { role: "user", content: [] }, undefined, true],
     ["a stopped loop", undefined, "ToolLoopError", false],
   ];
   for (const [name, message, error, later] of cases) {
@@ -1380,7 +1381,8 @@ describe("one turn over two sessions (#579 slice 4)", () => {
     });
   }
 
-  it("fails with the fallback's own outage when no provider before it refused in this turn", async () => {
+  it("fails with the fallback's own outage when no provider before it refused in this turn, and logs it", async () => {
+    const logs: string[] = [];
     const { turn } = await admit(
       {
         choose: (tried?: ReadonlySet<number>) =>
@@ -1389,9 +1391,12 @@ describe("one turn over two sessions (#579 slice 4)", () => {
         names: ["agent-a/model-a", "agent-b/family/m"],
       },
       treeSession([], false, []),
+      logs,
     );
     const { class: cls, provider, model } = (await turn()) as ProviderRefusedError;
     expect([cls, provider, model]).toEqual(["down", "agent-b", "family/m"]);
+    // The cron scheduler logs nothing for such an error: this line says that the turn failed.
+    expect(logs.at(-1)).toBe("[bob] turn failed: agent-b/family/m down");
   });
 
   it("a stop while a fallback's session fails to build asks no other provider and keeps the refusal before it", async () => {

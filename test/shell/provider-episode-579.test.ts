@@ -69,7 +69,7 @@ describe("readProviderEpisode (#579 slice 4)", () => {
     expect(readProviderEpisode(JSON.stringify(record(rows))).valid).toBe(true);
   });
 
-  it("accepts a name with any printable character except a space", () => {
+  it("accepts a name with any printable ASCII character except a space", () => {
     const names = "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~";
     const rows = [refusalRow({ provider: names, model: names })];
     expect(readProviderEpisode(JSON.stringify(record(rows))).valid).toBe(true);
