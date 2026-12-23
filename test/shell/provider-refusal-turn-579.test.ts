@@ -598,29 +598,29 @@ describe("a refused cron job (#579)", () => {
   it("logs one turn-failed line and does not count the fire as done", async () => {
     const { handle, logs } = await persistent("sseLimit");
     const timers: Array<() => void> = [];
-    let settled: () => void = () => {};
-    const fireSettled = new Promise<void>((resolve) => {
-      settled = resolve;
+    // The scheduler sets its next timer after it has handled the failed fire.
+    let rearmed: () => void = () => {};
+    const fireHandled = new Promise<void>((resolve) => {
+      rearmed = resolve;
     });
+    let armed = 0;
     const scheduler = startCronScheduler({
       entries: [{ name: "nightly", schedule: "* * * * *", prompt: "do it" }],
       fire: async (entry) => {
-        try {
-          return await handle.admitTurn({ kind: "cron", job: entry.name }, entry.prompt ?? "");
-        } finally {
-          settled();
-        }
+        await handle.admitTurn({ kind: "cron", job: entry.name }, entry.prompt ?? "");
       },
       log: (m) => logs.push(m),
       setTimer: (cb: () => void): TimerHandle => {
         timers.push(cb);
+        armed += 1;
+        if (armed === 2) rearmed();
         return 0 as unknown as TimerHandle;
       },
       clearTimer: () => {},
     });
     try {
       for (const cb of timers.splice(0)) cb();
-      await fireSettled;
+      await fireHandled;
       expect(logs.filter((m) => m.startsWith("[bob] turn failed:"))).toHaveLength(1);
       expect(logs.some((m) => m.includes("fire error"))).toBe(false);
     } finally {

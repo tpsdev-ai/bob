@@ -8,6 +8,8 @@ import {
   createAssistantMessageEventStream,
   type Model,
 } from "@earendil-works/pi-ai";
+import { ModelRuntime } from "@earendil-works/pi-coding-agent";
+import { installBaseUrlTransport } from "../../src/shell/base-url-transport.js";
 import {
   createEvidenceSink,
   evidenceFetch,
@@ -43,20 +45,26 @@ describe("classifyProviderRefusal (#579)", () => {
   it("maps every code and status of the exported table", () => {
     for (const code of LIMIT_CODES) {
       expect([code, classify({ code })?.class]).toEqual([code, "limit"]);
+      expect([code, classify({ type: code })?.class]).toEqual([code, "limit"]);
       expect(isListedCode(code)).toBe(true);
     }
     for (const code of PAYMENT_CODES) {
       expect([code, classify({ code })?.class]).toEqual([code, "payment"]);
+      expect([code, classify({ type: code })?.class]).toEqual([code, "payment"]);
       expect(isListedCode(code)).toBe(true);
     }
     for (const code of NOT_INCLUDED_CODES) {
       expect([code, classify({ code })?.class]).toEqual([code, "not-included"]);
+      expect([code, classify({ type: code })?.class]).toEqual([code, "not-included"]);
       expect(isListedCode(code)).toBe(true);
     }
     for (const status of DOWN_STATUSES) {
       expect([status, classify({ status })?.class]).toEqual([status, "down"]);
     }
     expect(classify({ status: 429 })?.class).toBe("limit");
+    // A listed code or type decides before the status.
+    expect(classify({ status: 429, code: "usage_not_included" })?.class).toBe("not-included");
+    expect(classify({ status: 429, type: "usage_not_included" })?.class).toBe("not-included");
     expect(classify({ status: 402 })?.class).toBe("payment");
     for (const status of [400, 401, 403, 404, 413, 422]) {
       expect([status, classify({ status })?.class]).toEqual([status, "other"]);
@@ -487,20 +495,13 @@ describe("the reader sits inside the guard (#579)", () => {
     );
   }, 10_000);
 
-  it("a guard refusal before sending leaves no evidence", async () => {
-    const row = {
-      id: "keyed-fixture",
-      runtime: "keyed-fixture-runtime",
-      endpoint: "https://keyed-fixture.example/v1",
-      api: "openai-completions",
-      variable: "BOB_PROVIDER_KEYED_FIXTURE_KEY",
-    } as never;
-    // The transport's endpoint check reads `baseUrl` first; the adapter then sees
-    // a foreign URL, which the guard refuses before it calls the base fetch.
+  // The transport's endpoint check reads `baseUrl` first; the adapter then sees a
+  // foreign URL, which the guard refuses before it calls the base fetch.
+  async function sendElsewhere(streamSimple: unknown, provider: string, endpoint: string) {
     let reads = 0;
     const model = {
       id: "model-a",
-      provider: "keyed-fixture-runtime",
+      provider,
       api: "openai-completions",
       contextWindow: 1000,
       name: "model-a",
@@ -511,16 +512,38 @@ describe("the reader sits inside the guard (#579)", () => {
       headers: {},
       get baseUrl() {
         reads += 1;
-        return reads === 1 ? "https://keyed-fixture.example/v1" : "https://foreign.example/v1";
+        return reads === 1 ? endpoint : "https://foreign.example/v1";
       },
     };
-    const wrapped = withProviderRefusalEvidence(
-      keyedTransport({ row, apiKey: "fixture-key" }) as never,
-      { isAdmitted: () => true },
+    const wrapped = withProviderRefusalEvidence(streamSimple as never, { isAdmitted: () => true });
+    const stream = await wrapped(
+      model as never,
+      { messages: [] } as never,
+      { maxRetries: 0 } as never,
     );
-    const message = await (
-      await wrapped(model as never, { messages: [] } as never, {} as never)
-    ).result();
+    return stream.result();
+  }
+
+  it("a guard refusal before sending leaves no evidence", async () => {
+    const endpoint = "https://keyed-fixture.example/v1";
+    const row = {
+      id: "keyed-fixture",
+      runtime: "keyed-fixture-runtime",
+      endpoint,
+      api: "openai-completions",
+      variable: "BOB_PROVIDER_KEYED_FIXTURE_KEY",
+    } as never;
+    const keyed = keyedTransport({ row, apiKey: "fixture-key" });
+    const message = await sendElsewhere(keyed, "keyed-fixture-runtime", endpoint);
+    expect(message.stopReason).toBe("error");
+    expect(providerRefusalOf(message)).toBeUndefined();
+  });
+
+  it("the same holds for provider.base_url", async () => {
+    const endpoint = "http://127.0.0.1:9/v1";
+    const runtime = await ModelRuntime.create({ modelsPath: null });
+    installBaseUrlTransport(runtime, "local-fixture", endpoint);
+    const message = await sendElsewhere(runtime.streamSimple, "local-fixture", endpoint);
     expect(message.stopReason).toBe("error");
     expect(providerRefusalOf(message)).toBeUndefined();
   });
