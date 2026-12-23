@@ -1358,10 +1358,10 @@ describe("runDoctor — provider refusal (#579 slice 4)", () => {
     };
   }
 
-  function writeEpisode(agentDir: string, refusals: unknown[], everyRefused?: true): void {
+  function writeEpisode(agentDir: string, refusals: unknown[], everyRefused?: string): void {
     writeFileSync(
       join(agentDir, "provider-refusal.json"),
-      JSON.stringify({ version: 2, refusals, ...(everyRefused ? { everyRefused: true } : {}) }),
+      JSON.stringify({ version: 2, refusals, ...(everyRefused ? { everyRefused } : {}) }),
     );
   }
 
@@ -1419,12 +1419,19 @@ describe("runDoctor — provider refusal (#579 slice 4)", () => {
         row(),
         row({ provider: "provider-b", model: "model-b", class: "down", resetsAt: undefined }),
       ],
-      true,
+      SINCE,
     );
     const check = report().checks.find((c) => c.name === "provider refusal");
     expect(check?.status).toBe("warn");
     expect(check?.detail).toContain("no provider can take the next turn");
     expect(check?.detail).toContain("provider-b/model-b: down");
+  });
+
+  it("names no next try for an agent with one provider: bob asks it on every turn", () => {
+    const { agentDir } = makeHealthyAgent({ home, name: "testbot" });
+    writeEpisode(agentDir, [row()]);
+    const check = report().checks.find((c) => c.name === "provider refusal");
+    expect(check?.detail).toBe(`anthropic/claude-x: limit since ${SINCE}, resets ${SOON}`);
   });
 
   it("marks a record bob.yaml no longer lists", () => {

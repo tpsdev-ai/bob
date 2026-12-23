@@ -58,9 +58,9 @@ function refusalRow(over: Record<string, unknown> = {}): Record<string, unknown>
 
 function record(
   refusals: unknown[] = [refusalRow()],
-  everyRefused?: true,
+  everyRefused?: string,
 ): Record<string, unknown> {
-  return { version: 2, refusals, ...(everyRefused ? { everyRefused: true } : {}) };
+  return { version: 2, refusals, ...(everyRefused ? { everyRefused } : {}) };
 }
 
 describe("readProviderEpisode (#579 slice 4)", () => {
@@ -70,9 +70,10 @@ describe("readProviderEpisode (#579 slice 4)", () => {
       record: record(),
     });
     const { resetsAt: _resetsAt, ...withoutReset } = refusalRow();
-    expect(readProviderEpisode(JSON.stringify(record([withoutReset], true)))).toEqual({
+    const told = NOW.toISOString();
+    expect(readProviderEpisode(JSON.stringify(record([withoutReset], told)))).toEqual({
       valid: true,
-      record: record([withoutReset], true),
+      record: record([withoutReset], told),
     });
   });
 
@@ -81,6 +82,7 @@ describe("readProviderEpisode (#579 slice 4)", () => {
     ["version 1", (value) => (value.version = 1)],
     ["a refusals value that is not a list", (value) => (value.refusals = {})],
     ["no refusals", (value) => (value.refusals = [])],
+    ["an everyRefused that is not a time", (value) => (value.everyRefused = true)],
     [
       "six refusals",
       (value) =>
@@ -288,11 +290,19 @@ describe("createProviderEpisode (#579 slice 4)", () => {
       episode.turnRefused(0, refused("limit", { resetsAt: RESETS }));
       await settle();
       expect(notices).toEqual([
-        `My model provider's usage limit is reached. It resets on ${formatResetAt(RESETS)}. I answer with provider-b/model-b until then.`,
+        `My model provider's usage limit is reached. It resets on ${formatResetAt(RESETS)}. Until then I answer with provider-b/model-b, which does not know the conversation so far.`,
       ]);
     });
 
-    it("says no provider answers, once per episode, and allows it again after an answer", async () => {
+    it("names no time when the primary gave none", async () => {
+      make().turnRefused(0, refused("down"));
+      await settle();
+      expect(notices).toEqual([
+        "My model provider is not answering. Until it answers again I answer with provider-b/model-b, which does not know the conversation so far.",
+      ]);
+    });
+
+    it("says no provider answers, at most once an hour until the primary answers", async () => {
       const episode = make();
       for (const index of [0, 1, 2]) episode.turnRefused(index, refused("down"));
       await settle();
@@ -300,15 +310,39 @@ describe("createProviderEpisode (#579 slice 4)", () => {
       expect(notices[1]).toBe(
         `None of my model providers answers now. Until one does I can't answer in channels, and scheduled jobs fail. I try again on ${formatResetAt(new Date(NOW.getTime() + MIN))}.`,
       );
-      expect(stored().everyRefused).toBe(true);
+      expect(stored().everyRefused).toBe(NOW.toISOString());
       // A restart does not repeat it.
       const restarted = make();
       restarted.turnRefused(1, refused("down"));
       await settle();
       expect(notices).toHaveLength(2);
-      // An answer from any provider allows it again.
-      restarted.turnAnswered(2);
-      restarted.turnRefused(2, refused("down"));
+      // A fallback that answers now and then does not repeat it within the hour.
+      const answersThenRefuses = async (minutes: number) => {
+        clock = new Date(NOW.getTime() + minutes * MIN);
+        restarted.turnAnswered(2);
+        // The next turn asks each one that is due, in order.
+        for (const index of [0, 1, 2]) restarted.turnRefused(index, refused("down"));
+        await settle();
+      };
+      await answersThenRefuses(59);
+      expect(notices).toHaveLength(2);
+      await answersThenRefuses(60);
+      expect(notices).toHaveLength(3);
+      // The primary's answer ends the episode: its end text, then both texts again.
+      restarted.turnAnswered(0);
+      restarted.turnRefused(0, refused("down"));
+      await settle();
+      expect(notices).toHaveLength(5);
+      expect(notices[4]).toStartWith("None of my model providers answers now.");
+    });
+
+    it("says it again after a restart with another provider in the list", async () => {
+      const [a, b] = PROVIDERS as [(typeof PROVIDERS)[0], (typeof PROVIDERS)[0]];
+      const episode = make([a, b]);
+      for (const index of [0, 1]) episode.turnRefused(index, refused("down"));
+      await settle();
+      expect(notices).toHaveLength(2);
+      make().turnRefused(2, refused("down"));
       await settle();
       expect(notices).toHaveLength(3);
     });
@@ -372,7 +406,7 @@ describe("createProviderEpisode (#579 slice 4)", () => {
       const episode = make();
       for (const index of [0, 1, 2]) episode.turnRefused(index, refused("down"));
       await settle();
-      expect(stored().everyRefused).toBe(true);
+      expect(stored().everyRefused).toBe(NOW.toISOString());
       const restarted = make();
       await settle();
       expect(notices).toHaveLength(2);
@@ -390,7 +424,14 @@ describe("createProviderEpisode (#579 slice 4)", () => {
       writeFileSync(
         path,
         JSON.stringify(
-          record([refusalRow(), refusalRow({ provider: "provider-z", model: "model-z" })]),
+          record([
+            refusalRow(),
+            refusalRow({
+              provider: "provider-z",
+              model: "model-z",
+              nextTry: NOW.toISOString(),
+            }),
+          ]),
         ),
       );
       const episode = make();
@@ -398,6 +439,16 @@ describe("createProviderEpisode (#579 slice 4)", () => {
       expect(logs.join(" ")).toContain("1 provider(s)");
       expect(stored().refusals).toHaveLength(1);
       expect(episode.choose()).toEqual({ index: 1, probe: false });
+      // The kept record's, not the earlier one of the dropped provider.
+      expect(episode.earliestTry()).toEqual(new Date(NOW.getTime() + 24 * 60 * MIN));
+    });
+
+    it("takes no next try from the file that is more than a day ahead", () => {
+      writeFileSync(
+        path,
+        JSON.stringify(record([refusalRow({ nextTry: "2099-01-01T00:00:00.000Z" })])),
+      );
+      expect(make().earliestTry()).toEqual(new Date(NOW.getTime() + 24 * 60 * MIN));
     });
 
     it("removes an unreadable file with one log line", () => {

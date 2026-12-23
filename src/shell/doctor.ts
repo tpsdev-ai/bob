@@ -84,7 +84,7 @@ import { conditionalToolRefusals } from "./capability-loader.js";
 import { WORK_ROOT_MAX_CHILD_DIRECTORIES, workTreeCandidates } from "./edit-evidence.js";
 import { SUBSCRIPTION_PROVIDERS, subscriptionCredentialCheck } from "./login.js";
 import { readTpsMailIdentity, type TpsMailIdentity, tpsMailStatsPath } from "./mail-consumer.js";
-import { readProviderEpisode } from "./provider-episode.js";
+import { nextProvider, readProviderEpisode } from "./provider-episode.js";
 import { type ProviderRegistry, providerRecord } from "./provider-registry.js";
 import {
   declaredProviderModel,
@@ -828,7 +828,8 @@ function contextWindowCheck(yamlPath: string, registry?: ProviderRegistry): Doct
 // file is OK; a valid one warns and lists every refused provider with its
 // class, since and next try, and says which provider takes the next turn. It
 // reads the file through the shared reader and compares it with the providers
-// bob.yaml lists. Never throws.
+// bob.yaml lists. An agent that lists one provider has no next try: bob asks it
+// on every turn. Never throws.
 function providerRefusalCheck(
   agentDir: string,
   yamlPath: string,
@@ -850,38 +851,48 @@ function providerRefusalCheck(
     return { name, status: "warn", detail: `${path} is unreadable`, fix: `remove ${path}` };
   }
   // The providers bob.yaml lists, as the file names them (runtime id and model).
-  let listed: Set<string> | undefined;
+  let listed: string[] | undefined;
   try {
     const yamlText = readFileSync(yamlPath, "utf8");
     const block = readProviderLimits(yamlText, registry);
     const primaryProvider = declaredProviderName(yamlText);
     const primaryModel = declaredProviderModel(yamlText);
     if (primaryProvider !== undefined && primaryModel !== undefined) {
-      listed = new Set([`${mapBobProviderToPi(primaryProvider, registry)}/${primaryModel}`]);
-      for (const entry of block.fallbacks ?? []) {
-        listed.add(`${mapBobProviderToPi(entry.name, registry)}/${entry.model}`);
-      }
+      listed = [
+        `${mapBobProviderToPi(primaryProvider, registry)}/${primaryModel}`,
+        ...(block.fallbacks ?? []).map(
+          (entry) => `${mapBobProviderToPi(entry.name, registry)}/${entry.model}`,
+        ),
+      ];
     }
   } catch {
     listed = undefined;
   }
   const rows = reading.record.refusals;
   const key = (row: { provider: string; model: string }) => `${row.provider}/${row.model}`;
-  const at = Date.now();
-  const order = listed === undefined ? rows.map(key) : [...listed];
-  const next = order.find((pair) => {
-    const row = rows.find((candidate) => key(candidate) === pair);
-    return row === undefined || new Date(row.nextTry).getTime() <= at;
-  });
+  const several = listed === undefined || listed.length > 1;
+  let turn = "";
+  if (listed !== undefined && several) {
+    const refused = listed.map((pair) => {
+      const row = rows.find((candidate) => key(candidate) === pair);
+      return row === undefined ? undefined : { nextTry: new Date(row.nextTry) };
+    });
+    const next = nextProvider(refused, new Date());
+    turn =
+      next === undefined
+        ? "; no provider can take the next turn"
+        : `; next turn: ${listed[next.index]}`;
+  }
   const lines = rows.map((row) => {
     const resets = row.resetsAt === undefined ? "" : `, resets ${row.resetsAt}`;
-    const gone = listed !== undefined && !listed.has(key(row)) ? " (not listed in bob.yaml)" : "";
-    return `${key(row)}: ${row.class} since ${row.since}${resets}, next try ${row.nextTry}${gone}`;
+    const gone =
+      listed !== undefined && !listed.includes(key(row)) ? " (not listed in bob.yaml)" : "";
+    return `${key(row)}: ${row.class} since ${row.since}${resets}${several ? `, next try ${row.nextTry}` : ""}${gone}`;
   });
   return {
     name,
     status: "warn",
-    detail: `${lines.join("; ")}; ${next === undefined ? "no provider can take the next turn" : `next turn: ${next}`}`,
+    detail: `${lines.join("; ")}${turn}`,
     fix: rows.some((row) => row.class === "payment")
       ? "check the billing of the provider account"
       : "bob tries the provider again at the next turn",

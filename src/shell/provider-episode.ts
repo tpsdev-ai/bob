@@ -31,7 +31,8 @@ export interface ProviderEpisodeRefusal {
 export interface ProviderEpisodeRecord {
   readonly version: 2;
   readonly refusals: readonly ProviderEpisodeRefusal[];
-  readonly everyRefused?: boolean;
+  /** When the owner was told that every listed provider refuses. */
+  readonly everyRefused?: string;
 }
 
 export type ProviderEpisodeReading =
@@ -81,7 +82,8 @@ export function readProviderEpisode(text: string): ProviderEpisodeReading {
     if (!FILE_KEYS.has(key)) return { valid: false };
   }
   if (raw.version !== 2) return { valid: false };
-  if (raw.everyRefused !== undefined && raw.everyRefused !== true) return { valid: false };
+  const everyRefused = raw.everyRefused === undefined ? undefined : isoTime(raw.everyRefused);
+  if (raw.everyRefused !== undefined && everyRefused === undefined) return { valid: false };
   if (!Array.isArray(raw.refusals)) return { valid: false };
   if (raw.refusals.length < 1 || raw.refusals.length > MAX_REFUSALS) return { valid: false };
   const refusals: ProviderEpisodeRefusal[] = [];
@@ -118,7 +120,7 @@ export function readProviderEpisode(text: string): ProviderEpisodeReading {
   }
   return {
     valid: true,
-    record: { version: 2, refusals, ...(raw.everyRefused === true ? { everyRefused: true } : {}) },
+    record: { version: 2, refusals, ...(everyRefused ? { everyRefused } : {}) },
   };
 }
 
@@ -166,7 +168,24 @@ export interface ProviderEpisode {
 }
 
 const MINUTE = 60_000;
-const DAY = 24 * 60 * MINUTE;
+const HOUR = 60 * MINUTE;
+const DAY = 24 * HOUR;
+
+/**
+ * Which listed provider takes the next turn, from each one's refusal in the
+ * owner's order: the first that has none or whose next try is reached. One
+ * listed provider takes every turn. `bob doctor` asks the same function.
+ */
+export function nextProvider(
+  refusals: readonly ({ readonly nextTry: Date } | undefined)[],
+  at: Date,
+): { index: number; probe: boolean } | undefined {
+  if (refusals.length === 1) return { index: 0, probe: false };
+  const index = refusals.findIndex(
+    (refusal) => refusal === undefined || refusal.nextTry.getTime() <= at.getTime(),
+  );
+  return index === -1 ? undefined : { index, probe: refusals[index] !== undefined };
+}
 
 // A reset time plus one minute, never more than a day ahead. Without one the
 // steps are 1, 15, then 60 minutes for every further refusal.
@@ -201,8 +220,10 @@ function endNotice(refusal: Refusal): string {
 }
 
 function handOverNotice(refusal: Refusal, next: ProviderEntry): string {
-  const reset = refusal.resetsAt ? ` It resets on ${formatResetAt(refusal.resetsAt)}.` : "";
-  return `${classSentence(refusal.class)}${reset} I answer with ${next.provider}/${next.model} until then.`;
+  const until = refusal.resetsAt
+    ? `It resets on ${formatResetAt(refusal.resetsAt)}. Until then`
+    : "Until it answers again";
+  return `${classSentence(refusal.class)} ${until} I answer with ${next.provider}/${next.model}, which does not know the conversation so far.`;
 }
 
 function noneNotice(earliest: Date): string {
@@ -213,13 +234,15 @@ function noneNotice(earliest: Date): string {
  * The provider episode for one running agent. A valid file continues the
  * recorded refusals at start without a second notice; records for a provider
  * that is no longer listed are dropped with one log line; an unreadable file is
- * removed with one.
+ * removed with one. The notice that every provider refuses goes out at most once
+ * an hour until the primary answers, so a fallback that answers now and then
+ * does not repeat it.
  */
 export function createProviderEpisode(opts: ProviderEpisodeOptions): ProviderEpisode {
   const { path, providers, log } = opts;
   const now = opts.now ?? (() => new Date());
   const refusals = new Map<number, Refusal>();
-  let everyRefused = false;
+  let everyRefused: Date | undefined;
   let sender: ProviderNoticeSender | undefined;
 
   const removeFile = (): void => {
@@ -254,7 +277,7 @@ export function createProviderEpisode(opts: ProviderEpisodeOptions): ProviderEpi
     const record: ProviderEpisodeRecord = {
       version: 2,
       refusals: rows,
-      ...(everyRefused ? { everyRefused: true } : {}),
+      ...(everyRefused ? { everyRefused: everyRefused.toISOString() } : {}),
     };
     try {
       writeFileReplacing(path, `${JSON.stringify(record, null, 2)}\n`, 0o600);
@@ -271,16 +294,11 @@ export function createProviderEpisode(opts: ProviderEpisodeOptions): ProviderEpi
       .catch((err) => log(`[bob] could not send the provider notice: ${describe(err)}`));
   };
 
-  const choose = (): { index: number; probe: boolean } | undefined => {
-    if (providers.length === 1) return { index: 0, probe: false };
-    const at = now().getTime();
-    for (let index = 0; index < providers.length; index += 1) {
-      const refusal = refusals.get(index);
-      if (refusal === undefined) return { index, probe: false };
-      if (refusal.nextTry.getTime() <= at) return { index, probe: true };
-    }
-    return undefined;
-  };
+  const choose = (): { index: number; probe: boolean } | undefined =>
+    nextProvider(
+      providers.map((_, index) => refusals.get(index)),
+      now(),
+    );
 
   const earliestTry = (): Date | undefined => {
     let earliest: Date | undefined;
@@ -312,6 +330,8 @@ export function createProviderEpisode(opts: ProviderEpisodeOptions): ProviderEpi
       removeFile();
     } else {
       let dropped = 0;
+      // No next try is more than a day ahead, whatever the file or the clock says.
+      const latest = now().getTime() + DAY;
       for (const row of reading.record.refusals) {
         const index = providers.findIndex(
           (entry) => entry.provider === row.provider && entry.model === row.model,
@@ -323,12 +343,15 @@ export function createProviderEpisode(opts: ProviderEpisodeOptions): ProviderEpi
         refusals.set(index, {
           class: row.class,
           since: new Date(row.since),
-          nextTry: new Date(row.nextTry),
+          nextTry: new Date(Math.min(Date.parse(row.nextTry), latest)),
           tries: row.tries,
           ...(row.resetsAt ? { resetsAt: new Date(row.resetsAt) } : {}),
         });
       }
-      everyRefused = reading.record.everyRefused === true;
+      // Another list may hold a provider that has not refused: say it again then.
+      if (reading.record.everyRefused !== undefined && refusals.size === providers.length) {
+        everyRefused = new Date(reading.record.everyRefused);
+      }
       if (dropped > 0) {
         log(
           `[bob] the provider refusal file names ${dropped} provider(s) no longer listed; dropping them`,
@@ -355,13 +378,16 @@ export function createProviderEpisode(opts: ProviderEpisodeOptions): ProviderEpi
       refusals.set(index, refusal);
       const next = choose();
       let announcement: string | undefined;
-      if (next === undefined && !everyRefused) {
-        everyRefused = true;
-        announcement = noneNotice(earliestTry() as Date);
-      } else if (providers.length === 1) {
-        if (previous === undefined) announcement = startNotice(refusal);
+      if (next === undefined) {
+        if (everyRefused === undefined) {
+          everyRefused = at;
+          announcement = noneNotice(earliestTry() as Date);
+        }
       } else if (index === 0 && previous === undefined) {
-        announcement = handOverNotice(refusal, providers[next?.index ?? 0] as ProviderEntry);
+        announcement =
+          providers.length === 1
+            ? startNotice(refusal)
+            : handOverNotice(refusal, providers[next.index] as ProviderEntry);
       }
       if (index > 0) {
         log(
@@ -375,7 +401,9 @@ export function createProviderEpisode(opts: ProviderEpisodeOptions): ProviderEpi
       const ended = refusals.get(index);
       if (ended === undefined) return;
       refusals.delete(index);
-      everyRefused = false;
+      if (index === 0 || (everyRefused && now().getTime() - everyRefused.getTime() >= HOUR)) {
+        everyRefused = undefined;
+      }
       writeFile();
       const { provider, model } = providers[index] as ProviderEntry;
       log(
