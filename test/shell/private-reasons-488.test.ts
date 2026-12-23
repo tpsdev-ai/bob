@@ -1,6 +1,6 @@
 // bob#488: a private session holds only the tools allowed for every reason its
 // provenance tag was made private with. `voice-transcript` allows `reachy_say`;
-// `google-read` allows the two calendar read tools.
+// `google-read` allows the calendar and mail read tools.
 
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";

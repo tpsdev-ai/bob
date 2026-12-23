@@ -173,7 +173,9 @@ const codeOf = (outcome: { status: string; code?: string }) =>
 
 describe("bob#478 stage 3a — the calendar read tools", () => {
   it("calendar-reads: each tool's method, origin, decoded path, ordered query and redirect, and its complete result", async () => {
-    const { reads, google } = await open();
+    const { reads, google } = await open({
+      policy: { operations: ["events.list", "events.get"] },
+    });
     expect(reads.tools.map((t) => t.name)).toEqual(["calendar_events", "calendar_event"]);
 
     const week = await reads.execute("calendar_events", WEEK);
@@ -1620,10 +1622,10 @@ describe("bob#478 stage 3a — held content", () => {
 });
 
 describe("bob#478 stage 3a — the tools and their effect", () => {
-  it("toolsets: google-read lists the two calendar tools, and both effect rows are read-only", () => {
-    expect(PRIVATE_SESSION_TOOLS["google-read"]).toEqual(["calendar_events", "calendar_event"]);
-    expect(TOOL_EFFECTS.calendar_events).toBe("read-only");
-    expect(TOOL_EFFECTS.calendar_event).toBe("read-only");
+  it("toolsets: google-read lists the calendar and mail tools, and each effect row is read-only", () => {
+    const names = ["calendar_events", "calendar_event", "mail_search", "mail_read"];
+    expect(PRIVATE_SESSION_TOOLS["google-read"]).toEqual(names);
+    for (const name of names) expect(TOOL_EFFECTS[name], name).toBe("read-only");
   });
 });
 

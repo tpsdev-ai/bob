@@ -164,7 +164,7 @@ describe("bob#478 policy store", () => {
         ...basePolicy(),
         calendars: [{ id: "a@example.com", role: "own", accessRole: "reader", deleted: false }],
       }),
-    ).toMatch(/must be owner/);
+    ).toMatch(/must be owner, not reader/);
   });
 
   it("LAN-model pins are exact private literals: no CIDR, hostname, public or non-canonical address", () => {
