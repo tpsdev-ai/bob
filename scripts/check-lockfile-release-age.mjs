@@ -28,7 +28,7 @@ import { readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 import { parseArgs, parseEnv } from "node:util";
 
 const DEFAULT_REGISTRY = "https://registry.npmjs.org";
@@ -436,12 +436,21 @@ async function lookupPublishTime(name, version, options) {
   let response;
   const totalSignal = AbortSignal.timeout(60_000);
   try {
+    // A connection dropped before the response is tried once more; a timeout is not, nor a drop
+    // while the body is read.
     for (let attempt = 0; attempt < 2; attempt++) {
-      response = await fetchImpl(url, {
-        headers: { accept: "application/json" },
-        signal: AbortSignal.any([totalSignal, AbortSignal.timeout(timeoutMs)]),
-        redirect: "error",
-      });
+      try {
+        response = await fetchImpl(url, {
+          headers: { accept: "application/json" },
+          signal: AbortSignal.any([totalSignal, AbortSignal.timeout(timeoutMs)]),
+          redirect: "error",
+        });
+      } catch (err) {
+        if (err?.name === "TimeoutError") throw err;
+        if (attempt !== 0) throw err;
+        await sleep(250, undefined, { signal: totalSignal });
+        continue;
+      }
       if (attempt !== 0 || ![429, 503].includes(response?.status)) break;
       const delayMs = retryAfterMs(response.headers?.get("retry-after"), Date.now());
       await response.body?.cancel();
@@ -643,7 +652,10 @@ async function main() {
   );
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (
+  process.argv[1] &&
+  realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))
+) {
   main().catch((err) => {
     console.error(err);
     process.exit(2);
