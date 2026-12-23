@@ -28,21 +28,64 @@ private_answers:
 - `receipts_identity`: the Flair agent id that signs the receipts of the Google reads. It must
   differ from the agent and from the grant's issuer.
 
+## What it needs
+
+- A Google account for the agent. Each calendar is shared with that account with the permission
+  "See all event details"; setup refuses a wider one.
+- An OAuth client: a Google Cloud project with the Gmail API and the Google Calendar API enabled, and
+  in it an OAuth client of the type "Desktop app". Save the JSON file that Google offers as
+  `~/.bob/host/google/oauth-client.json`, with mode 0600, in a directory with mode 0700. Without it,
+  setup refuses with `GOOGLE_CLIENT_INVALID`. Set the project's app to "In production": while it is in
+  "Testing", Google ends a consent after 7 days.
+- Three identities in the Flair that the agent uses, all different: the agent, the grant's issuer (the
+  operator) and the one that signs the receipts.
+- The grant request, a JSON file with all of these keys:
+
+```json
+{
+  "issuer": "operator-a",
+  "agent": "agent-a",
+  "account": "agent-a@example.com",
+  "principalId": "123456789012345678",
+  "dmChannelId": "234567890123456789",
+  "operations": ["events.list", "events.get"],
+  "calendars": [
+    { "id": "owner-a@example.com", "role": "share" },
+    { "id": "family-a@group.calendar.google.com", "role": "share" }
+  ],
+  "labels": [],
+  "fields": ["summary", "start", "end", "location", "description"],
+  "expiresAt": "2027-06-30T00:00:00Z",
+  "limits": {
+    "task": {},
+    "daily": { "requests": 200, "items": 1000, "decodedBytes": 8388608 }
+  },
+  "lanModelPins": []
+}
+```
+
+- `principalId` and `dmChannelId` are the Discord ids of the person and of their DM with the agent's bot.
+- `operations` needs `events.list`, and `events.get` for the details of one event. `fields` are what
+  the model sees of an event.
+- A calendar of the agent's own account has the role `own`.
+- `expiresAt` must be in the future.
+- `limits.task` can lower a limit of one message, for example `{ "windowDays": 14 }`.
+- `labels` and `lanModelPins` are not used by calendar answers.
+
 ## Set it up
 
-1. Make a separate identity for the receipts in the Flair that the agent uses:
-   `flair agent add agent-a-receipts`. Its key file must be `~/.flair/keys/agent-a-receipts.key`
-   for the user that runs the agent.
+1. Make the identity for the receipts: `flair agent add agent-a-receipts`. Its key file must be
+   `~/.flair/keys/agent-a-receipts.key` for the user that runs the agent.
 2. Add the `private_answers` block.
-3. If the agent's role has web, set `tools.allowResidentWeb: false` in `bob.yaml`; if it has a
-   resident shell, `tools.allowResidentShell: false`. An agent with a Google policy does not start
-   with either of them on. Take the tools this turns off out of `tools.allow`, or `bob doctor`
-   reports them.
-4. Run `bob google setup --agent agent-a --grant <file> --operator-key <file>`. The grant's
-   `principalId` and `dmChannelId` name the person and the DM. Its `operations` need `events.list`,
-   and `events.get` for the details of one event. Its `fields` are what the model sees of an event.
-5. Run `bob restart agent-a`: the grant is read at start.
-6. Run `bob doctor agent-a`. Its `private answers` line reads local files only. The start checks the
+3. An agent with a Google policy does not start with web or a resident shell. If its role has them:
+   take `web` out of `capabilities`, set `tools.allowResidentWeb: false` and
+   `tools.allowResidentShell: false`, and take their tools out of `tools.allow`.
+4. If the agent has a grant that is active or half revoked, revoke it first (see [Stop](#stop)).
+5. Run `bob google setup --agent agent-a --grant <file> --operator-key <file>`, with the grant request
+   and the key file of the issuer. It prints two links, one for Gmail and one for Calendar. Open each
+   within 5 minutes in a browser on this machine that is signed in to the agent's account.
+6. Run `bob restart agent-a`: the grant is read at start.
+7. Run `bob doctor agent-a`. Its `private answers` line reads local files only. The start checks the
    rest of the configuration, for example that `discord.channelIds` does not list the DM.
 
 ## What the log says
@@ -96,4 +139,11 @@ run it once more to finish.
 `bob google revoke --agent agent-a` disables the grant first, so the next message gets no answer,
 and then revokes the Google credentials. Rerun it until it reports `revoked`. Until you remove the
 `private_answers` block, `bob doctor` reports the revoked grant as a failure. To start again, run the
-setup command and restart the agent. An expired grant is renewed the same way: revoke, setup, restart.
+setup command and restart the agent.
+
+To renew an expired grant, revoke it, set a later `expiresAt` in the grant request, run the setup command
+and restart the agent.
+
+A policy file that cannot be read stops the start. Restore it. Without a copy, move it aside and run the
+revoke command until it reports `revoked`, before you run the setup command: a revoke that is still
+unfinished would end the new grant.

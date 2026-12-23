@@ -41,6 +41,7 @@
 
 import { spawnSync } from "node:child_process";
 import {
+  accessSync,
   closeSync,
   constants,
   existsSync,
@@ -781,7 +782,7 @@ function privateAnswersChecks(o: {
       const { status, expiresAt } = policy;
       const expired = `expired at ${new Date(expiresAt).toISOString()}`;
       // Setup refuses while a grant is active or half revoked.
-      const again = status === "revoked" ? setup : `${revoke}, then ${setup}`;
+      const again = status === "revoked" ? setup : `${revoke} until it says revoked, then ${setup}`;
       return say(
         "fail",
         `the Google grant ${status === "active" ? expired : `is ${status}`}`,
@@ -792,7 +793,7 @@ function privateAnswersChecks(o: {
       return say(
         "fail",
         "the Google grant has no events.list operation, which every answer needs",
-        `run ${revoke}, add events.list to the grant, run ${setup}, then restart the agent`,
+        `run ${revoke} until it says revoked, add events.list to the grant, run ${setup}, then restart the agent`,
       );
     }
     if (!effectiveCapabilities({ ...o, yamlText }).names.includes("discord")) {
@@ -804,10 +805,10 @@ function privateAnswersChecks(o: {
     }
     const identity = settings.receiptsIdentity;
     const keyFile = join(o.flairKeysDir, `${identity}.key`);
-    if (!existsSync(keyFile)) {
+    if (!isReadableFile(keyFile)) {
       return say(
         "fail",
-        `the key file of the receipts identity "${identity}" is missing: ${keyFile}`,
+        `the key file of the receipts identity "${identity}" is missing or cannot be read: ${keyFile}`,
         `put the key there, or run 'flair agent add ${identity}' for a new identity`,
       );
     }
@@ -820,9 +821,18 @@ function privateAnswersChecks(o: {
       "fail",
       err instanceof Error ? err.message : String(err),
       err instanceof GooglePolicyError
-        ? `restore the policy file; without a copy, run ${revoke}, move the file aside, then run ${setup}`
+        ? `restore the policy file; without a copy, move it aside, run ${revoke} until it says revoked, run ${setup}, then restart the agent`
         : "correct what the message names, then restart the agent",
     );
+  }
+}
+
+function isReadableFile(path: string): boolean {
+  try {
+    accessSync(path, constants.R_OK);
+    return statSync(path).isFile();
+  } catch {
+    return false;
   }
 }
 

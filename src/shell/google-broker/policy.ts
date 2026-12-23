@@ -166,7 +166,9 @@ function exactKeys(
 ): string | undefined {
   for (const key of Object.keys(value)) {
     if (key === "origins") return `${where} has an origins field; a grant names no origins`;
-    if (!allowed.includes(key)) return `${where} has an unknown key "${key}"`;
+    // Without the key itself: this text reaches the log and `bob doctor`.
+    if (!allowed.includes(key))
+      return `${where} has an unknown key; it may hold ${allowed.join(", ")}`;
   }
   for (const key of required) {
     if (!Object.hasOwn(value, key)) return `${where} is missing "${key}"`;

@@ -13,6 +13,7 @@ import { join } from "node:path";
 import { readPrivateAnswers } from "../../src/shell/bob-yaml.js";
 import { formatReport, runDoctor } from "../../src/shell/doctor.js";
 import { googlePolicyPath, writeGooglePolicy } from "../../src/shell/google-broker/policy.js";
+import { runGoogleSetup } from "../../src/shell/google-broker/setup.js";
 import { MailConsumer, tpsMailStatsPath } from "../../src/shell/mail-consumer.js";
 import { createPrivateAnswers } from "../../src/shell/private-answers.js";
 import { resolveRunConfig } from "../../src/shell/run.js";
@@ -1352,11 +1353,15 @@ describe("private answers check (bob#478)", () => {
     'bob.yaml "private_answers:" block: "calendars" must give one name to each calendar the Google grant shares, and to no other.';
   const NOT_JSON =
     'bob: the Google policy for "agent-a" at ~/.bob/host/google/agent-a/policy.json is not JSON; refusing.';
+  const UNKNOWN_KEY =
+    'bob: the Google policy for "agent-a" at ~/.bob/host/google/agent-a/policy.json is malformed (the policy has an unknown key; it may hold version, status, issuer, agent, account, principalId, dmChannelId, operations, calendars, labels, fields, expiresAt, revision, limits, lanModelPins); refusing.';
+  const POLICY_FIX = `restore the policy file; without a copy, move it aside, run ${REVOKE} until it says revoked, run ${SETUP}, then restart the agent`;
   interface Row {
     block?: string;
     /** What the policy says instead of the set-up one's values, its raw text, or no policy. */
     policy?: object | string | null;
-    key?: false;
+    /** No key file for the receipts identity, or a directory in its place. */
+    key?: false | "directory";
     capabilities?: string;
     line?: { status: string; detail: string; fix?: string };
     start: string;
@@ -1391,9 +1396,14 @@ describe("private answers check (bob#478)", () => {
       line: {
         status: "fail",
         detail: NOT_JSON,
-        fix: `restore the policy file; without a copy, run ${REVOKE}, move the file aside, then run ${SETUP}`,
+        fix: POLICY_FIX,
       },
       start: NOT_JSON,
+    },
+    "a policy with a key it may not hold": {
+      policy: JSON.stringify({ version: 2, [OWNER]: true }),
+      line: { status: "fail", detail: UNKNOWN_KEY, fix: POLICY_FIX },
+      start: UNKNOWN_KEY,
     },
     "a revoked grant": {
       policy: { status: "revoked" },
@@ -1409,7 +1419,7 @@ describe("private answers check (bob#478)", () => {
       line: {
         status: "fail",
         detail: "the Google grant is revoking",
-        fix: `run ${REVOKE}, then ${SETUP}, then restart the agent`,
+        fix: `run ${REVOKE} until it says revoked, then ${SETUP}, then restart the agent`,
       },
       start: `${OFF}the Google grant is not active`,
     },
@@ -1418,7 +1428,7 @@ describe("private answers check (bob#478)", () => {
       line: {
         status: "fail",
         detail: "the Google grant expired at 2026-01-01T00:00:00.000Z",
-        fix: `run ${REVOKE}, then ${SETUP}, then restart the agent`,
+        fix: `run ${REVOKE} until it says revoked, then ${SETUP}, then restart the agent`,
       },
       start: `${OFF}the Google grant is not active`,
     },
@@ -1427,7 +1437,7 @@ describe("private answers check (bob#478)", () => {
       line: {
         status: "fail",
         detail: "the Google grant has no events.list operation, which every answer needs",
-        fix: `run ${REVOKE}, add events.list to the grant, run ${SETUP}, then restart the agent`,
+        fix: `run ${REVOKE} until it says revoked, add events.list to the grant, run ${SETUP}, then restart the agent`,
       },
       start: "on",
     },
@@ -1445,7 +1455,17 @@ describe("private answers check (bob#478)", () => {
       line: {
         status: "fail",
         detail:
-          'the key file of the receipts identity "receipts-a" is missing: ~/.flair/keys/receipts-a.key',
+          'the key file of the receipts identity "receipts-a" is missing or cannot be read: ~/.flair/keys/receipts-a.key',
+        fix: "put the key there, or run 'flair agent add receipts-a' for a new identity",
+      },
+      start: "on",
+    },
+    "a directory in the place of the receipts key": {
+      key: "directory",
+      line: {
+        status: "fail",
+        detail:
+          'the key file of the receipts identity "receipts-a" is missing or cannot be read: ~/.flair/keys/receipts-a.key',
         fix: "put the key there, or run 'flair agent add receipts-a' for a new identity",
       },
       start: "on",
@@ -1468,7 +1488,9 @@ describe("private answers check (bob#478)", () => {
     // The tps-mail checks end the report, so the line has to come before them.
     const yaml = `${healthy}capabilities: ${capabilities}\n${block}`;
     writeFileSync(join(agentDir, "bob.yaml"), yaml);
-    if (key !== false) writeFileSync(join(flairKeysDir, "receipts-a.key"), KEY);
+    const keyFile = join(flairKeysDir, "receipts-a.key");
+    if (key === "directory") mkdirSync(keyFile);
+    else if (key !== false) writeFileSync(keyFile, KEY);
     const hostRoot = join(home, ".bob", "host");
     const shared = [OWNER, fake.SHARED_CALENDAR].map((id) => {
       return { id, role: "share", accessRole: "reader", deleted: false };
@@ -1502,6 +1524,37 @@ describe("private answers check (bob#478)", () => {
       expect(start).toBe(row.start);
     });
   }
+
+  it("docs/private-answers.md: setup accepts the grant request, and the settings fit it", async () => {
+    const page = readFileSync(join(import.meta.dir, "../../docs/private-answers.md"), "utf8");
+    const example = (language: string) =>
+      page.match(new RegExp(`\`\`\`${language}\\n([\\s\\S]*?)\`\`\``))?.[1] ?? "";
+    const hostRoot = join(home, ".bob", "host");
+    const grantPath = join(home, "grant.json");
+    writeFileSync(grantPath, example("json"));
+    const lines: string[] = [];
+    // Setup reads the grant request first; it stops at the OAuth client, which is not there.
+    await runGoogleSetup({
+      hostRoot,
+      agent: "agent-a",
+      grantPath,
+      out: (line) => lines.push(line),
+      now: () => new Date("2027-01-01T00:00:00Z"),
+    } as never);
+    expect(lines).toContain(
+      "setup refused: GOOGLE_CLIENT_INVALID: the OAuth client file is missing or invalid",
+    );
+
+    const grant = JSON.parse(example("json"));
+    const calendars = grant.calendars.map((entry: object) => {
+      return { ...entry, accessRole: "reader", deleted: false };
+    });
+    const policy = { ...grant, version: 2, status: "active", revision: 1, calendars };
+    writeGooglePolicy(hostRoot, policy);
+    const google = { hostRoot, agent: "agent-a" };
+    const settings = readPrivateAnswers(example("yaml"));
+    expect(createPrivateAnswers({ google, settings, log: () => {} })).toBeDefined();
+  });
 
   it("prints no calendar id, channel id, person, account or key in any of these states", () => {
     for (const [state, row] of Object.entries(STATES)) {
