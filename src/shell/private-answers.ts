@@ -434,7 +434,7 @@ async function openPrivateModel(
 }
 
 /** The names of the calendars the grant shares. A setting that does not fit it throws. */
-function sharedNames(policy: GooglePolicy, settings: PrivateAnswersBlock, flairId?: string) {
+export function sharedNames(policy: GooglePolicy, settings: PrivateAnswersBlock, flairId?: string) {
   const refuse = (detail: string) => new Error(`bob.yaml "private_answers:" block: ${detail}`);
   let names: string[];
   try {
