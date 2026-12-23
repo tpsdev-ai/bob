@@ -483,16 +483,16 @@ export class DiscordJsClient implements DiscordClient {
       else if (lookups.length < MAX_CHANNEL_LOOKUPS) lookups.push(id);
     }
 
-    for (const id of lookups) {
-      try {
-        const channel = (await this.client.rest.get(Routes.channel(id))) as {
-          name?: unknown;
-        };
-        if (typeof channel.name === "string") resolved[id] = channel.name;
-      } catch {
-        // A failed lookup leaves the id unnamed; the fetch still returns.
-      }
-    }
+    await Promise.all(
+      lookups.map(async (id) => {
+        try {
+          const channel = (await this.client.rest.get(Routes.channel(id))) as { name?: unknown };
+          if (typeof channel.name === "string") resolved[id] = channel.name;
+        } catch {
+          // A failed lookup leaves the id unnamed; the fetch still returns.
+        }
+      }),
+    );
 
     for (let i = 0; i < tokens.length; i++) {
       const channels = mentions[i]?.channels;
