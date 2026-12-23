@@ -53,8 +53,10 @@ export type PrivateReadToolName = (typeof PRIVATE_READ_TOOL_NAMES)[number];
 
 /** The searches one reader makes, whatever their outcome. */
 const MAIL_SEARCHES = 3;
-/** The most messages one search returns, and its default. */
+/** The most messages one search returns. */
 const MAIL_ROWS = 5;
+/** The messages a search returns without a limit: each one costs a request of the turn. */
+const MAIL_ROWS_DEFAULT = 3;
 const QUERY_CHARACTERS = 200;
 const EXCERPT_CHARACTERS = 300;
 
@@ -248,7 +250,7 @@ function descriptionFor(name: PrivateReadToolName, limits: TaskLimits, threads: 
     case "calendar_event":
       return "Read one calendar event with the event fields the grant permits.";
     case "mail_search":
-      return `Search the inbox of the assistant's mailbox. The query has at most ${Math.min(QUERY_CHARACTERS, limits.queryChars)} characters: words, "quoted phrases", and from:, to:, subject:, after: and before: with a value; a date is written 2026/01/31. Returns the sender, subject and date the grant permits, the start of the text and a handle for each message, ${MAIL_ROWS} messages at most, newest first. At most ${MAIL_SEARCHES} searches are made for one question.`;
+      return `Search the inbox of the assistant's mailbox. The query has at most ${Math.min(QUERY_CHARACTERS, limits.queryChars)} characters: words, "quoted phrases", and from:, to:, subject:, after: and before: with a value; a date is written 2026/01/31. Returns the sender, subject and date the grant permits, the start of the text and a handle for each message, newest first: ${MAIL_ROWS_DEFAULT} messages, or up to ${MAIL_ROWS} with limit. At most ${MAIL_SEARCHES} searches are made for one question.`;
     case "mail_read":
       return `Read one message that a search found, by its handle${threads ? "; with whole_thread, the messages of its thread" : ""}. Attachments are listed by name, type and size, not read.`;
   }
@@ -447,7 +449,7 @@ export async function openPrivateReads(options: PrivateReadsOptions): Promise<Pr
       get("/gmail/v1/users/me/messages", {
         labelIds: [INBOX_ALIAS],
         q: input.query,
-        maxResults: input.limit ?? MAIL_ROWS,
+        maxResults: input.limit ?? MAIL_ROWS_DEFAULT,
       }),
     );
     if (list.status !== "ok") return refuse(list.code);

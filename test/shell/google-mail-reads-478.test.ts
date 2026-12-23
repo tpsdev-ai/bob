@@ -143,16 +143,16 @@ describe("bob#478 stage 3b — the mail read tools", () => {
     const row = ({ id }: Mail) => {
       return { handle: HANDLE, fields: { ...headersOf(id), excerpt: excerpt(id) } };
     };
-    expect(outcome).toEqual({ status: "ok", items: mails.slice(0, 5).map(row) });
-    expect(new Set(rows(outcome).map(({ handle }) => handle)).size).toBe(5);
+    expect(outcome).toEqual({ status: "ok", items: mails.slice(0, 3).map(row) });
+    expect(new Set(rows(outcome).map(({ handle }) => handle)).size).toBe(3);
     expect(google.seen[0]?.url.origin).toBe("https://gmail.googleapis.com");
     expect([...(google.seen[0]?.url.searchParams ?? [])]).toEqual([
       ["q", "invoice"],
-      ["maxResults", "5"],
+      ["maxResults", "3"],
       ["labelIds", "INBOX"],
       ["includeSpamTrash", "false"],
     ]);
-    const each = ["m1", "m2", "m3", "m4", "m5"].map((id) => `messages/${id} full`);
+    const each = ["m1", "m2", "m3"].map((id) => `messages/${id} full`);
     expect(gets()).toEqual(["messages", ...each]);
 
     const further = await open({ reply: mailbox(mails, { nextPageToken: "p2" }) });

@@ -331,10 +331,13 @@ describe("private answers (bob#478)", () => {
     const text = "Dentist. I could not read family.";
     // Room for two calendars after the first list, which asks for three.
     const limits = { ...fake.basePolicy().limits, task: { calendarPages: 5 } };
+    // The same list again: a calendar that could not be read may be there on a second try.
     const list = { calls: [["calendar_events", DAY]] } as Said;
+    const wide = { ...DAY, end: "2026-12-25T00:00:00-06:00" };
+    const last = { calls: [["calendar_events", wide]] } as Said;
     const calendars_read = ["assistant", "personal"];
     const events = [expect.objectContaining({ title: "dentist" })];
-    const h = await harness([{ calls }, list, list, list, { text }], { reply, policy: { limits } });
+    const h = await harness([{ calls }, list, list, last, { text }], { reply, policy: { limits } });
     expect(await h.ask("tomorrow?")).toBe(text);
     expect(results(h.requests[4])).toEqual([
       { error: expect.stringContaining("Not looked up") },
@@ -365,6 +368,72 @@ describe("private answers (bob#478)", () => {
       expect(cut).toBe(json.items.length === 40);
       expect(list.more).toBe(cut || "nextPageToken" in json ? more : undefined);
     }
+  });
+
+  it("asked-before: the coming days take the place of a repeated list, then the tool pauses", async () => {
+    const before = "You already made this same lookup; its result is above and has not changed.";
+    const again: Said = { calls: [LOOKUP] };
+    const text = "Dentist.";
+    const h = await harness([again, again, again, { text }, again, { text }]);
+    expect(await h.ask("tomorrow?")).toBe(text);
+    const [first, coming, third] = results(h.requests[3]);
+    expect(first.note).toBeUndefined();
+    expect(first.calendars_read).toEqual(["personal"]);
+    expect(coming.note).toBe(`${before} These are the coming days instead.`);
+    expect(coming.calendars_read).toEqual(["assistant", "personal", "family"]);
+    expect(third.error).toStartWith(before);
+    const [asked, ...wider] = h.google.map(({ url }) => url.searchParams);
+    expect(asked?.get("timeMin")).toBe(DAY.start);
+    expect(wider.map((query) => [query.get("timeMin"), query.get("timeMax")])).toEqual(
+      Array(3).fill(["2026-12-22T00:00:00-06:00", "2027-01-05T00:00:00-06:00"]),
+    );
+    const offered = h.requests.map(({ tools }) => {
+      return tools.map((tool: { function: { name: string } }) => tool.function.name);
+    });
+    const both = ["calendar_events", "calendar_event"];
+    expect(offered).toEqual([both, both, both, ["calendar_event"]]);
+    // Another turn starts anew.
+    expect(await h.ask("and now?")).toBe(text);
+    expect(h.google).toHaveLength(5);
+  });
+
+  it("asked-before-mail: a repeated search is not made, and the tool pauses for one step", async () => {
+    const search: Said = { calls: [["mail_search", { query: "plan" }]] };
+    const setup = { policy: WITH_MAIL, reply: withMail([]) };
+    const steps = [search, search, { calls: [LOOKUP] } as Said, { text: "Nothing." }];
+    const h = await harness(steps, setup);
+    expect(await h.ask("any plan?")).toBe("Nothing.");
+    const [first, second] = results(h.requests[3]);
+    expect(first).toEqual({ messages: [] });
+    expect(second.error).toStartWith("You already made this same lookup;");
+    expect(h.google.filter(({ url }) => url.pathname.endsWith("/messages"))).toHaveLength(1);
+    const searches = h.requests.map(({ tools }) =>
+      tools.some((tool: { function: { name: string } }) => tool.function.name === "mail_search"),
+    );
+    expect(searches).toEqual([true, true, false, true]);
+  });
+
+  it("shared-room: the results of one turn stay within the context window together", async () => {
+    const room = 8_192;
+    const text = "a plan ".repeat(3_000);
+    const mails = ["m1", "m2", "m3"].map((id) => ({ id, text }));
+    const search: Said = { calls: [["mail_search", { query: "plan" }]] };
+    const read = (body: Body): Said => ({
+      calls: results(body)[0].messages.map(({ handle }: { handle: string }) => {
+        return ["mail_read", { handle }];
+      }),
+    });
+    const block = BLOCK.replace("16384", String(room));
+    const setup = { policy: WITH_MAIL, reply: withMail(mails), block };
+    const h = await harness([search, read, { text: "ok" }], setup);
+    expect(await h.ask("what is the plan?")).toBe("ok");
+    const said = results(h.requests[2]);
+    const sizes = said.map((result: object) => JSON.stringify(result).length);
+    expect(said).toHaveLength(4);
+    expect(sizes.reduce((sum: number, size: number) => sum + size, 0)).toBeLessThan(room);
+    // The first mail read has the largest part, and the last one still has text.
+    expect(sizes[1]).toBeGreaterThan(sizes[3]);
+    expect(said[3].messages[0].text).toStartWith("a plan ");
   });
 
   it("bounded: a turn without an answer ends in one fixed line, and the next one works", async () => {
@@ -647,7 +716,7 @@ describe("private answers (bob#478)", () => {
       const { messages, more } = results(h.requests[2])[1];
       const sizes = messages.map((row: object) => JSON.stringify(row).length);
       const used = sizes.reduce((sum: number, size: number) => sum + size, 0);
-      expect(used).toBeLessThanOrEqual(room);
+      expect(used).toBeLessThanOrEqual(room / 2);
       return { messages, more, used };
     };
     const quoted = '"A plan"\n'.repeat(2_000);
@@ -661,7 +730,7 @@ describe("private answers (bob#478)", () => {
       expect(note).toBe(cut);
       expect(text.startsWith(kept)).toBe(true);
       expect(kept).not.toMatch(/[\uD800-\uDBFF]$/);
-      expect(one.used).toBeGreaterThan(room / 2);
+      expect(one.used).toBeGreaterThan(room / 4);
     }
     // The oldest message is long: the two after it are whole.
     const three = await look([{ id: "m3" }, { id: "m2" }, { id: "m1", text: quoted }], true);
@@ -718,8 +787,8 @@ describe("private answers (bob#478)", () => {
       ["mail_read", { handle: "h1" }],
       ["calendar_event", { handle: "h1" }],
       search("plan"),
-      search("plan"),
-      search("plan"),
+      search("a plan"),
+      search("the plan"),
     ];
     const setup = { policy: WITH_MAIL, reply: withMail([{ id: "m1" }]) };
     const h = await harness([{ calls }, { text: "ok" }], setup);
@@ -732,6 +801,19 @@ describe("private answers (bob#478)", () => {
       found,
       found,
       { error: "A limit prevented this lookup." },
+    ]);
+  });
+
+  it("mail-query: a space after an operator's colon is left out", async () => {
+    const queries = ["from: hollis", "plan from:  hollis -subject: old", "re from hollis"];
+    const calls: Said["calls"] = queries.map((query) => ["mail_search", { query }]);
+    const setup = { policy: WITH_MAIL, reply: withMail([]) };
+    const h = await harness([{ calls }, { text: "ok" }], setup);
+    expect(await h.ask("what did hollis write?")).toBe("ok");
+    expect(h.google.map(({ url }) => url.searchParams.get("q"))).toEqual([
+      "from:hollis",
+      "plan from:hollis -subject:old",
+      "re from hollis",
     ]);
   });
 

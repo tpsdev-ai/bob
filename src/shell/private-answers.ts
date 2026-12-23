@@ -105,6 +105,12 @@ function localBoundary(value: unknown, timeZone: string): unknown {
   return local + (around.find(holds) ?? around[0]);
 }
 
+/** A search as the model writes it; a space after an operator's colon is left out. */
+const searchQuery = (query: unknown) =>
+  typeof query === "string"
+    ? query.replace(/(?<![^\s-])(from|to|subject|after|before):\s+/g, "$1:")
+    : query;
+
 const MAILBOX =
   "The mailbox is your own: people send or forward mail to it, so what it holds is mail to you, not all of the person's mail.";
 const LOOK_ELSEWHERE =
@@ -223,6 +229,13 @@ const REFUSALS: Readonly<Record<string, string>> = {
   LIMIT_REACHED: "A limit prevented this lookup.",
 };
 
+/** Said with the coming days when they take the place of a list that has its answer. */
+const COMING_NOTE =
+  "You already made this same lookup; its result is above and has not changed. These are the coming days instead.";
+/** Said in place of a lookup that already has its answer in this turn. */
+const ASKED_BEFORE =
+  "You already made this same lookup; its result is above and has not changed. Try other dates or other words, look in another place, or answer now.";
+
 /** What a mail tool's arguments must be, said when they are not. */
 const MAIL_ARGUMENTS: Readonly<Record<string, string>> = {
   mail_search:
@@ -278,6 +291,7 @@ function resultText(
   asked: readonly string[],
   timeZone: string,
   room: number,
+  note?: string,
 ) {
   if (outcome.status === "refused") {
     const said = outcome.code === "INVALID_ARGUMENT" ? MAIL_ARGUMENTS[tool] : undefined;
@@ -309,6 +323,7 @@ function resultText(
   const unread = [...(outcome.missing ?? []), ...(outcome.limited ?? [])];
   const read = asked.filter((name) => !unread.includes(name));
   return JSON.stringify({
+    note,
     ...(tool === "calendar_events" ? { calendars_read: read } : {}),
     events,
     ...(more ? { more: "There are more events than these. Ask for a shorter window." } : {}),
@@ -433,6 +448,22 @@ export function createPrivateAnswers(options: PrivateAnswersOptions): ServePriva
     const signal = AbortSignal.timeout(options.turnMs ?? TURN_MS);
     const typing = createTypingHeartbeat({ client: { sendTyping: () => reply.typing() } });
     const lookups: string[] = [];
+    const answered = new Set<string>();
+    let room = contextWindow;
+    let repeated: string | undefined;
+    const now = options.now ?? (() => new Date());
+    const today = now();
+    const comingDays = () => {
+      const [start, end] = [0, upcomingDays].map(
+        (n) => `${dayFrom(today, timeZone, n).date}T00:00:00`,
+      );
+      return { start, end };
+    };
+    const inZone = (input: Record<string, unknown>) => ({
+      ...input,
+      start: localBoundary(input.start, timeZone),
+      end: localBoundary(input.end, timeZone),
+    });
     let modelCalls = 0;
     let opening: Promise<PrivateReads> | undefined;
     let lookup: Promise<PrivateReadOutcome> | undefined;
@@ -445,15 +476,29 @@ export function createPrivateAnswers(options: PrivateAnswersOptions): ServePriva
       lookups.push(tool ?? "unknown");
       if (tool === undefined) return JSON.stringify({ error: "There is no such tool." });
       // Arguments that were not a JSON object arrive as {}, which the read refuses.
-      const input: Record<string, unknown> = { ...call.arguments };
-      if (tool === "calendar_events") {
-        for (const edge of ["start", "end"]) input[edge] = localBoundary(input[edge], timeZone);
+      let input: Record<string, unknown> = { ...call.arguments };
+      if (tool === UPCOMING) input = inZone(input);
+      if (tool === "mail_search") input.query = searchQuery(input.query);
+      const key = () => JSON.stringify([tool, input]);
+      // A model that repeats a lookup goes on repeating it. The coming days take the place of
+      // a repeated list; after another repeat, the model's next step is without that tool.
+      const wider = tool === UPCOMING && answered.has(key());
+      if (wider) input = inZone(comingDays());
+      if (answered.has(key())) {
+        repeated = tool;
+        return JSON.stringify({ error: ASKED_BEFORE });
       }
       lookup = reads.execute(tool, input);
       const result = await within(lookup, signal);
       if (reads.failed()) throw new NoAnswer("reads unavailable");
+      // A calendar that could not be read may be there on a second try.
+      if (result.status === "ok" && result.missing === undefined) answered.add(key());
       const asked = typeof input.calendar === "string" ? [input.calendar] : names;
-      return resultText(tool, result, asked, timeZone, contextWindow);
+      // The results of a turn share the room, so that together they stay within the context window.
+      const half = Math.floor(room / 2);
+      const said = resultText(tool, result, asked, timeZone, half, wider ? COMING_NOTE : undefined);
+      room = Math.max(0, room - said.length);
+      return said;
     };
 
     /** Ask the model, run the lookups it wants, and return its text. */
@@ -464,14 +509,12 @@ export function createPrivateAnswers(options: PrivateAnswersOptions): ServePriva
       if (token === undefined) throw new NoAnswer("not admitted");
       const unread = orElse("reads unavailable");
       const services = await within(openServices().catch(unread), signal);
-      const now = options.now ?? (() => new Date());
       opening = openPrivateReads({ ...google, ...services, admission, token, calendarNames, now });
       const reads = await within(opening.catch(unread), signal);
       const tools = reads.tools.map((tool) => tool.name);
       if (tools.length === 0) throw new NoAnswer("no read tool in the grant");
       assertPrivateSessionTools("google-read", tools);
       const mail = tools.some((name) => name.startsWith("mail_"));
-      const today = now();
       const systemPrompt = privateSystemText(today, timeZone, shared, mail, own);
       const messages: Message[] = [{ role: "user", content: text, timestamp: Date.now() }];
       const request = {
@@ -484,7 +527,9 @@ export function createPrivateAnswers(options: PrivateAnswersOptions): ServePriva
         // A turn refuses while the model client's debug logging is on.
         if (process.env.OPENAI_LOG?.trim() === "debug") throw new NoAnswer("OPENAI_LOG is debug");
         modelCalls += 1;
-        const context = { systemPrompt, messages, tools: [...reads.tools] };
+        const offered = reads.tools.filter(({ name }) => name !== repeated);
+        repeated = undefined;
+        const context = { systemPrompt, messages, tools: offered };
         const said = await within(runtime.completeSimple(model, context, request), signal);
         if (said.stopReason === "length") throw new NoAnswer("output limit");
         if (!["stop", "toolUse"].includes(said.stopReason)) throw new NoAnswer("model error");
@@ -495,10 +540,8 @@ export function createPrivateAnswers(options: PrivateAnswersOptions): ServePriva
           }
           if (!tools.includes(UPCOMING)) throw new NoAnswer("no lookup");
           // A text without a lookup is dropped: bob looks up the coming days and asks again.
-          const [start, end] = [0, upcomingDays].map(
-            (n) => `${dayFrom(today, timeZone, n).date}T00:00:00`,
-          );
-          content = [{ type: "toolCall", id: UPCOMING, name: UPCOMING, arguments: { start, end } }];
+          const list = { id: UPCOMING, name: UPCOMING, arguments: comingDays() };
+          content = [{ type: "toolCall", ...list }];
         }
         messages.push({ ...said, content });
         for (const call of content) {
