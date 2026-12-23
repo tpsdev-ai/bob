@@ -341,9 +341,9 @@ describe("private answers (bob#478)", () => {
     const h = await harness([{ calls }, list, list, last, { text }], { reply, policy: { limits } });
     expect(await h.ask("tomorrow?")).toBe(text);
     expect(results(h.requests[4])).toEqual([
-      { error: expect.stringContaining("Not looked up") },
+      { error: expect.stringContaining("after the start and at most 30 days later") },
       { error: "There is no such tool." },
-      { error: expect.stringContaining("Not looked up") },
+      { error: "Not looked up. Use a handle from a result to this message." },
       { calendars_read, events, could_not_be_read: ["family"] },
       { calendars_read, events, left_out_by_the_limit: ["family"] },
       { error: "A limit prevented this lookup." },
@@ -398,20 +398,23 @@ describe("private answers (bob#478)", () => {
     expect(h.google).toHaveLength(5);
   });
 
-  it("asked-before-mail: a repeated search is not made, and the tool pauses for one step", async () => {
+  it("asked-before-mail: a repeated search is not made, and the tool pauses, the second time for good", async () => {
     const search: Said = { calls: [["mail_search", { query: "plan" }]] };
     const setup = { policy: WITH_MAIL, reply: withMail([]) };
-    const steps = [search, search, { calls: [LOOKUP] } as Said, { text: "Nothing." }];
+    const other = (start: string): Said => ({ calls: [["calendar_events", { ...DAY, start }]] });
+    const [one, two] = ["2026-12-22T00:00:00", "2026-12-21T00:00:00"].map(other) as [Said, Said];
+    const steps = [search, search, one, search, two, { text: "Nothing." }];
     const h = await harness(steps, setup);
     expect(await h.ask("any plan?")).toBe("Nothing.");
-    const [first, second] = results(h.requests[3]);
+    const [first, second, , fourth] = results(h.requests[5]);
     expect(first).toEqual({ messages: [] });
     expect(second.error).toStartWith("You already made this same lookup;");
+    expect(fourth).toEqual(second);
     expect(h.google.filter(({ url }) => url.pathname.endsWith("/messages"))).toHaveLength(1);
     const searches = h.requests.map(({ tools }) =>
       tools.some((tool: { function: { name: string } }) => tool.function.name === "mail_search"),
     );
-    expect(searches).toEqual([true, true, false, true]);
+    expect(searches).toEqual([true, true, false, true, false, false]);
   });
 
   it("over: an event that has ended says so", async () => {
@@ -451,6 +454,7 @@ describe("private answers (bob#478)", () => {
       ["By **Sat, January 2** or Mon Jan 3.", "Jan 3, 2027 is a Sunday."],
       ["It was Friday, June 26 2026, not Friday June 27, 2026.", "Jun 27, 2026 is a Saturday."],
       ["Sun Dec 23 and Mon Dec 24.", "Dec 23, 2026 is a Wednesday; Dec 24, 2026 is a Thursday."],
+      ["Nothing on Tuesday (Dec 24).", "Dec 24, 2026 is a Thursday."],
       ["Monday at 3, and on Dec 24.", undefined],
       ["The last one was Sat, Dec 23, 2023.", undefined],
     ] as const) {
@@ -464,7 +468,7 @@ describe("private answers (bob#478)", () => {
     expect(h.requests[2]?.messages.at(-1)).toEqual({
       role: "user",
       content:
-        "Dec 23, 2026 is a Wednesday. Correct the weekday or the date, and write the whole answer again.",
+        "Dec 23, 2026 is a Wednesday. If you looked up the wrong day, look up the right one now. Then write only the corrected answer, whole, as if it were your first.",
     });
     // The second answer is sent as it is, and so is one at the call limit.
     const stubborn = await harness([look, { text: wrong }, { text: wrong }, { text: "unread" }]);
@@ -859,7 +863,7 @@ describe("private answers (bob#478)", () => {
     expect(results(h.requests[1])).toEqual([
       { error: expect.stringMatching(/^Not looked up\. Use a short query/) },
       { error: expect.stringMatching(/^Not looked up\. .*a handle from a mail_search result/) },
-      { error: expect.stringMatching(/^Not looked up\. Use start and end/) },
+      { error: expect.stringMatching(/^Not looked up\. Use a handle from/) },
       found,
       found,
       { error: "A limit prevented this lookup." },

@@ -218,7 +218,7 @@ function isOver(end: string | undefined, timeZone: string, now: Date): boolean {
 const WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 const MONTHS = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(" ");
 const DATED = new RegExp(
-  `\\b(Sun|Mon|Tue|Wed|Thu|Fri|Sat)[a-z]*\\.?,? (${MONTHS.join("|")})[a-z]*\\.? (\\d{1,2})(?!\\d)(?:,? (\\d{4}))?`,
+  `\\b(Sun|Mon|Tue|Wed|Thu|Fri|Sat)[a-z]*\\.?,? \\(?(${MONTHS.join("|")})[a-z]*\\.? (\\d{1,2})(?!\\d)(?:,? (\\d{4}))?`,
   "g",
 );
 
@@ -256,8 +256,7 @@ const clip = (text: string | undefined, length: number) =>
   text !== undefined && text.length > length ? `${text.slice(0, length)}…` : text;
 
 const REFUSALS: Readonly<Record<string, string>> = {
-  INVALID_ARGUMENT:
-    "Not looked up. Use start and end with an offset inside the maximum window, a calendar name you were given, or a handle from a result to this message.",
+  INVALID_ARGUMENT: "Not looked up. Use a handle from a result to this message.",
   LIMIT_REACHED: "A limit prevented this lookup.",
 };
 
@@ -320,14 +319,13 @@ function mailRows(items: readonly ReadItem[], timeZone: string, room: number): o
 function resultText(
   tool: string,
   outcome: PrivateReadOutcome,
-  asked: readonly string[],
+  { asked, rules, note }: { asked: readonly string[]; rules: typeof MAIL_ARGUMENTS; note?: string },
   timeZone: string,
   room: number,
   now: Date,
-  note?: string,
 ) {
   if (outcome.status === "refused") {
-    const said = outcome.code === "INVALID_ARGUMENT" ? MAIL_ARGUMENTS[tool] : undefined;
+    const said = outcome.code === "INVALID_ARGUMENT" ? rules[tool] : undefined;
     const error = said ?? REFUSALS[outcome.code] ?? "This could not be read just now.";
     return JSON.stringify({ error });
   }
@@ -361,7 +359,7 @@ function resultText(
   const read = asked.filter((name) => !unread.includes(name));
   return JSON.stringify({
     note,
-    ...(tool === "calendar_events" ? { calendars_read: read } : {}),
+    ...(tool === UPCOMING ? { calendars_read: read } : {}),
     events,
     ...(more ? { more: "There are more events than these. Ask for a shorter window." } : {}),
     ...(outcome.missing !== undefined ? { could_not_be_read: outcome.missing } : {}),
@@ -473,6 +471,10 @@ export function createPrivateAnswers(options: PrivateAnswersOptions): ServePriva
   // One day less than the grant's window: a day can have 25 hours.
   const window = effectiveTaskLimits(policy).windowDays - 1;
   const upcomingDays = Math.max(1, Math.min(COMING_DAYS, window));
+  const rules = {
+    ...MAIL_ARGUMENTS,
+    [UPCOMING]: `Not looked up. The end must be after the start and at most ${Math.max(1, window)} days later. Use only calendar names you were given.`,
+  };
   const names = [...calendarTable(policy, calendarNames).byAlias.values()];
   const own = names.find((name) => !shared.includes(name));
   const flairUrl = options.flair?.url ?? DEFAULT_FLAIR_URL;
@@ -487,6 +489,7 @@ export function createPrivateAnswers(options: PrivateAnswersOptions): ServePriva
     const lookups: string[] = [];
     const answered = new Set<string>();
     let room = contextWindow;
+    const repeats: string[] = [];
     let repeated: string | undefined;
     let daysChecked = false;
     const now = options.now ?? (() => new Date());
@@ -519,11 +522,13 @@ export function createPrivateAnswers(options: PrivateAnswersOptions): ServePriva
       if (tool === "mail_search") input.query = searchQuery(input.query);
       const key = () => JSON.stringify([tool, input]);
       // A model that repeats a lookup goes on repeating it. The coming days take the place of
-      // a repeated list; after another repeat, the model's next step is without that tool.
+      // a repeated list. After another repeat, the model's next step is without that tool;
+      // after a second one, every later step is.
       const wider = tool === UPCOMING && answered.has(key());
       if (wider) input = inZone(comingDays());
       if (answered.has(key())) {
         repeated = tool;
+        repeats.push(tool);
         return JSON.stringify({ error: ASKED_BEFORE });
       }
       lookup = reads.execute(tool, input);
@@ -534,15 +539,8 @@ export function createPrivateAnswers(options: PrivateAnswersOptions): ServePriva
       const asked = typeof input.calendar === "string" ? [input.calendar] : names;
       // The results of a turn share the room, so that together they stay within the context window.
       const half = Math.floor(room / 2);
-      const said = resultText(
-        tool,
-        result,
-        asked,
-        timeZone,
-        half,
-        today,
-        wider ? COMING_NOTE : undefined,
-      );
+      const about = { asked, rules, note: wider ? COMING_NOTE : undefined };
+      const said = resultText(tool, result, about, timeZone, half, today);
       room = Math.max(0, room - said.length);
       return said;
     };
@@ -573,7 +571,8 @@ export function createPrivateAnswers(options: PrivateAnswersOptions): ServePriva
         // A turn refuses while the model client's debug logging is on.
         if (process.env.OPENAI_LOG?.trim() === "debug") throw new NoAnswer("OPENAI_LOG is debug");
         modelCalls += 1;
-        const offered = reads.tools.filter(({ name }) => name !== repeated);
+        const often = (name: string) => repeats.filter((tool) => tool === name).length > 1;
+        const offered = reads.tools.filter(({ name }) => name !== repeated && !often(name));
         repeated = undefined;
         const context = { systemPrompt, messages, tools: offered };
         const said = await within(runtime.completeSimple(model, context, request), signal);
@@ -586,7 +585,7 @@ export function createPrivateAnswers(options: PrivateAnswersOptions): ServePriva
             const wrong = daysChecked ? undefined : wrongWeekdays(written, today);
             if (wrong === undefined || modelCalls === MODEL_CALLS) return written;
             daysChecked = true;
-            const check = `${wrong} Correct the weekday or the date, and write the whole answer again.`;
+            const check = `${wrong} If you looked up the wrong day, look up the right one now. Then write only the corrected answer, whole, as if it were your first.`;
             messages.push({ ...said, content });
             messages.push({ role: "user", content: check, timestamp: Date.now() });
             continue;
