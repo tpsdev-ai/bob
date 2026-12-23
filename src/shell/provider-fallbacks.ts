@@ -1,9 +1,8 @@
-// bob#579 slice 3 — `provider.fallbacks`: the reader's checks (bob-yaml.ts) run
-// wherever bob.yaml is read; THIS module is the start-time half. It takes every
+// bob#579 slice 3 — `provider.fallbacks`: the start-time half. It takes every
 // listed provider's key into the runtime's shared custody map BEFORE the first
-// session is built, so the resident session's environment cleanup cannot lose a
-// key the fallback session will need, and it refuses a start that could not run
-// an entry later. bob does not switch to an entry yet (slice 4).
+// session is built, so that session's environment cleanup cannot lose a key a
+// fallback session needs, and it refuses a start that could not run an entry.
+// bob does not switch to an entry yet (slice 4).
 import { join } from "node:path";
 import { ModelRuntime, readStoredCredential } from "@earendil-works/pi-coding-agent";
 import type { ProviderFallbackEntry } from "./bob-yaml.js";
@@ -45,19 +44,15 @@ export interface PrepareFallbacksInput {
   modelRuntime?: unknown;
 }
 
+/** One config per entry, in the owner's order (slice 4 runs them). */
 export interface PreparedFallbacks {
-  // The shared map the factory must receive: one key per listed env row.
   custodyKeys: Map<string, string>;
-  // One config per entry, in the owner's order. Slice 3 builds them; slice 4
-  // runs them.
   sessions: RunSessionConfig[];
 }
 
 /**
  * The resident session's config with the entry's provider, row, model, window,
- * limits and address. Everything else — tools, exclusions, contract, soul,
- * admission, session budget — is the resident config's. It is not persistent,
- * and it copies nothing of a conversation.
+ * limits and address; not persistent; nothing else changes.
  */
 export function fallbackSessionConfig(
   base: RunSessionConfig,
@@ -87,10 +82,10 @@ function refusal(where: string, detail: string): Error {
 }
 
 /**
- * Check every listed entry and take its key into custody. Runs BEFORE the first
+ * Check every listed entry and take its key into custody, BEFORE the first
  * session is built. Refuses, naming the entry, a key that could not be read, a
- * model the agent's models.json cannot serve, a window too small to compact, a
- * discord agent with no notice_channel, and a reachy agent (not supported yet).
+ * model models.json cannot serve, a window too small to compact, a discord
+ * agent with no notice_channel, and a reachy agent (not supported yet).
  */
 export async function prepareFallbacks(input: PrepareFallbacksInput): Promise<PreparedFallbacks> {
   const registry = input.registry ?? DEFAULT_PROVIDER_REGISTRY;

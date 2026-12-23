@@ -224,8 +224,8 @@ export interface ProviderLimitsBlock extends DeclaredModelLimits {
   baseUrl?: string;
   // bob#579 slice 2: a Discord channel id (17–20 digits) as a STRING.
   noticeChannel?: string;
-  // bob#579 slice 3: `provider.fallbacks`, in the owner's order. Absent when
-  // the block declares none; a present list is 1 to 4 entries.
+  // bob#579 slice 3: `provider.fallbacks`, in the owner's order. Absent when the
+  // block declares none; a present list is 1 to 4 entries.
   fallbacks?: ProviderFallbackEntry[];
 }
 
@@ -365,8 +365,7 @@ function readProviderFallbacks(
     try {
       runtimes.set(resolveRuntimeProviderName(primaryName, registry), primaryName);
     } catch {
-      // The primary's own name is resolved (and refused) by the callers that
-      // read it; an unsupported primary name must not read as a duplicate here.
+      // An unsupported primary name is refused by the callers that read it.
     }
   }
   return value.map((item, index) => {
