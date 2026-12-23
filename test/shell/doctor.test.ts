@@ -1449,11 +1449,32 @@ describe("runDoctor — provider refusal (#579 slice 4)", () => {
     expect(check?.detail).toContain("(not listed in bob.yaml)");
   });
 
+  it("names no next turn when bob.yaml does not say which providers there are", () => {
+    const { agentDir } = makeHealthyAgent({ home, name: "testbot" });
+    writeEpisode(agentDir, [row()]);
+    const path = join(agentDir, "bob.yaml");
+    const agent = "agent:\n  id: testbot\n";
+    for (const text of [
+      agent,
+      `${agent}provider:\n  name: anthropic\n`,
+      `${agent}provider:\n  model: claude-x\n`,
+      undefined,
+    ]) {
+      if (text === undefined) rmSync(path);
+      else writeFileSync(path, text);
+      const check = report().checks.find((c) => c.name === "provider refusal");
+      expect(check?.detail, text).toBe(
+        `anthropic/claude-x: limit since ${SINCE}, resets ${SOON}, next try ${LATER}`,
+      );
+    }
+  });
+
   it("names the billing fix for a payment refusal", () => {
     const { agentDir } = makeHealthyAgent({ home, name: "testbot" });
     writeEpisode(agentDir, [row({ class: "payment", resetsAt: undefined })]);
     const check = report().checks.find((c) => c.name === "provider refusal");
     expect(check?.status).toBe("warn");
+    expect(check?.detail).toBe(`anthropic/claude-x: payment since ${SINCE}`);
     expect(check?.fix).toBe("check the billing of the provider account");
   });
 

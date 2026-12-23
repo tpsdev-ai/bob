@@ -971,7 +971,7 @@ function providerRefusalCheck(
       ];
     }
   } catch {
-    listed = undefined;
+    // The check on bob.yaml says what is wrong with it.
   }
   const rows = reading.record.refusals;
   const key = (row: { provider: string; model: string }) => `${row.provider}/${row.model}`;

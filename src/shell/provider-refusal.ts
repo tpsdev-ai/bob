@@ -123,7 +123,7 @@ export function formatResetAt(at: Date): string {
 /** The one fixed reply line for a refused turn. */
 export function providerRefusalReply(refusal: ProviderRefusedError): string {
   const tools =
-    refusal.toolsStarted !== undefined && refusal.toolsStarted.length > 0
+    refusal.toolsStarted !== undefined
       ? ` Before that I had already started: ${refusal.toolsStarted.join(", ")}. I did not start over.`
       : "";
   return `${refusalReplyLine(refusal)}${tools}`;

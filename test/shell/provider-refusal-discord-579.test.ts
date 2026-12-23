@@ -138,6 +138,8 @@ function harness(
     admitTurn: admission.admitTurn,
     readOrigin: admission.readOrigin,
     activeAdmission: admission.activeAdmission,
+    markReplied: admission.markReplied,
+    hasReplied: admission.hasReplied,
     log: (m) => {
       logs.push(m);
     },
