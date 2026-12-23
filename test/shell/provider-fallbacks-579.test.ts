@@ -14,8 +14,8 @@ import { defaultPersistentFactory, startPersistent } from "../../src/shell/persi
 import { deriveOperatorVariable } from "../../src/shell/provider-custody.js";
 import { createProviderEpisode } from "../../src/shell/provider-episode.js";
 import { fallbackSessionConfig, prepareFallbacks } from "../../src/shell/provider-fallbacks.js";
-import { loadProviderRegistry, type ProviderRegistry } from "../../src/shell/provider-registry.js";
 import { ProviderRefusedError } from "../../src/shell/provider-refusal.js";
+import { loadProviderRegistry, type ProviderRegistry } from "../../src/shell/provider-registry.js";
 import { type RunSession, resolveRunConfig } from "../../src/shell/run.js";
 import { createBobRuntimeFactory } from "../../src/shell/session.js";
 
@@ -1006,8 +1006,14 @@ describe("a fallback session does not take the notice slot (#579 slice 4)", () =
     const fallback = { dispose() {} };
     fallback.dispose();
 
-    episode.turnRefused(0, new ProviderRefusedError({ class: "limit", provider: "agent-a-runtime", model: "model-a" }));
-    episode.turnRefused(1, new ProviderRefusedError({ class: "down", provider: "agent-b-runtime", model: "model-b" }));
+    episode.turnRefused(
+      0,
+      new ProviderRefusedError({ class: "limit", provider: "agent-a-runtime", model: "model-a" }),
+    );
+    episode.turnRefused(
+      1,
+      new ProviderRefusedError({ class: "down", provider: "agent-b-runtime", model: "model-b" }),
+    );
     for (let i = 0; i < 5; i += 1) await Promise.resolve();
     // The hand-over line and then the all-refused line reach the resident
     // capability's channel; the fallback session sent none.

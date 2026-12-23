@@ -7,8 +7,8 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type PersistentHandle, startPersistent } from "../../src/shell/persistent.js";
 import { isRetryableAssistantError } from "@earendil-works/pi-ai";
+import { type PersistentHandle, startPersistent } from "../../src/shell/persistent.js";
 import type { RunSession } from "../../src/shell/run.js";
 
 const MODEL = "gpt-x";
@@ -31,7 +31,9 @@ function answerStream(): string {
   return `${chunk({ role: "assistant", content: "pong" }, null)}${chunk({}, "stop")}data: [DONE]\n\n`;
 }
 
-async function start(mode: { current: () => Mode }): Promise<{ handle: PersistentHandle; seen: number[] }> {
+async function start(mode: {
+  current: () => Mode;
+}): Promise<{ handle: PersistentHandle; seen: number[] }> {
   const seen: number[] = [];
   const server = createServer((req, res) => {
     req.on("data", () => {});

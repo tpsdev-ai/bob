@@ -684,7 +684,11 @@ function scriptedVoice(script: {
       }
       if (script.refusal !== undefined) {
         const message = { role: "assistant", stopReason: "error", content: [] };
-        markProviderRefusal(message, { class: script.refusal, provider: "agent-a", model: "model-a" });
+        markProviderRefusal(message, {
+          class: script.refusal,
+          provider: "agent-a",
+          model: "model-a",
+        });
         listener?.({ type: "message_end", message });
         listener?.({ type: "agent_end", messages: [message] });
         return;
@@ -811,7 +815,11 @@ describe("a stop during the switch (#579 slice 4)", () => {
   }
 
   it("during a session build: the built session gets no prompt", async () => {
-    const resident = treeSession([{ id: "u1", type: "message", message: { role: "user" } }], true, []);
+    const resident = treeSession(
+      [{ id: "u1", type: "message", message: { role: "user" } }],
+      true,
+      [],
+    );
     const fallback = residentStub();
     fallback.sessionTree = {
       leafId: () => null,
@@ -839,7 +847,8 @@ describe("a stop during the switch (#579 slice 4)", () => {
         .admitTurn({ kind: "cron", job: "a" }, "do the thing")
         .catch((reason: unknown) => reason);
       // Let the refused primary settle and the build start.
-      for (let i = 0; i < 50 && built.length === 0; i += 1) await new Promise((r) => setTimeout(r, 2));
+      for (let i = 0; i < 50 && built.length === 0; i += 1)
+        await new Promise((r) => setTimeout(r, 2));
       expect(built).toEqual(["build"]);
       admission.close();
       release();

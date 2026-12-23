@@ -92,7 +92,9 @@ describe("a probe over each transport (#579 slice 4)", () => {
               frames += 1;
               if (mode === "refuse") {
                 const { error } = JSON.parse(LIMIT_BODY);
-                socket.send(JSON.stringify({ type: "error", error, status_code: 429, headers: {} }));
+                socket.send(
+                  JSON.stringify({ type: "error", error, status_code: 429, headers: {} }),
+                );
               }
             },
           },
