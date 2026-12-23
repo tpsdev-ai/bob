@@ -7,6 +7,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { AgentSession } from "@earendil-works/pi-coding-agent";
 import { applyModelScaffold } from "../../src/shell/models.js";
 import {
   defaultPersistentFactory,
@@ -30,6 +31,7 @@ const NAMES = ["agent-a", "agent-b", "agent-c"];
 
 type Reply =
   | "ok"
+  | "tool"
   | "never"
   | "afterHeaders"
   | "empty"
@@ -38,11 +40,15 @@ type Reply =
 
 const chunk = (delta: unknown, finish: string | null) =>
   `data: ${JSON.stringify({ id: "c", object: "chat.completion.chunk", created: 0, model: "m", choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`;
+const CALL = { name: "read", arguments: '{"path":"soul.md"}' };
+const TOOL = `${chunk({ role: "assistant", tool_calls: [{ index: 0, id: "t", type: "function", function: CALL }] }, null)}${chunk({}, "tool_calls")}data: [DONE]\n\n`;
 const ANSWER = `${chunk({ role: "assistant", content: "the answer" }, null)}${chunk({}, "stop")}data: [DONE]\n\n`;
 
 interface Provider {
   base: string;
   posts: number;
+  // The last request's body.
+  body: string;
   upgrades: number;
   reply: () => Reply;
 }
@@ -67,11 +73,15 @@ afterEach(async () => {
 });
 
 async function provider(reply: () => Reply): Promise<Provider> {
-  const own: Provider = { base: "", posts: 0, upgrades: 0, reply };
+  const own: Provider = { base: "", posts: 0, body: "", upgrades: 0, reply };
   const server = createServer((req, res) => {
-    req.on("data", () => {});
+    let body = "";
+    req.on("data", (part) => {
+      body += part;
+    });
     req.on("end", () => {
       own.posts += 1;
+      own.body = body;
       const next = own.reply();
       if (next === "never") return;
       if (typeof next === "object" && "lateMs" in next) {
@@ -99,7 +109,8 @@ async function provider(reply: () => Reply): Promise<Provider> {
         res.write(": open\n\n");
         return;
       }
-      res.end(next === "empty" ? `${chunk({}, "stop")}data: [DONE]\n\n` : ANSWER);
+      if (next === "tool") res.end(TOOL);
+      else res.end(next === "empty" ? `${chunk({}, "stop")}data: [DONE]\n\n` : ANSWER);
     });
   });
   // A WebSocket is accepted at the TCP level and never answered.
@@ -374,21 +385,23 @@ describe("a probe (#579 slice 4)", () => {
     }
   }, 20_000);
 
-  it("that ends in an overflow or an abort keeps the turn's result and gets a new next try too", async () => {
+  it("that ends in an overflow or an abort keeps the turn's result; only the overflow gets a new next try", async () => {
     const message = "maximum context length is 100 tokens. However, your messages resulted in 200";
-    for (const [reply, stopReason] of [
-      [{ status: 400, message }, "error"],
-      ["never", "aborted"],
+    for (const [reply, stopReason, tries, posts] of [
+      [{ status: 400, message }, "error", 2, [1, 1]],
+      ["never", "aborted", 1, [2, 0]],
     ] as const) {
-      const list = [await provider(() => reply), await provider(() => "ok")];
+      let answers = false;
+      const list = [await provider(() => (answers ? "ok" : reply)), await provider(() => "ok")];
       const handle = await start(list, { due: "agent-a-runtime/m" });
       const turn = ask(handle);
       while (list[0]?.posts === 0) await new Promise((resolve) => setTimeout(resolve, 5));
       if (reply === "never") await handle.session.abort?.();
       expect((await turn).at(-1)).toMatchObject({ stopReason });
-      expect(recorded()).toMatchObject([{ class: "limit", tries: 2 }]);
+      expect(recorded()).toMatchObject([{ class: "limit", tries }]);
+      answers = true;
       expect(JSON.stringify((await ask(handle)).at(-1))).toContain("the answer");
-      expect(list.map((one) => one.posts)).toEqual([1, 1]);
+      expect(list.map((one) => one.posts)).toEqual([...posts]);
       await handle.shutdown();
       rmSync(join(root, "agent-a"), { recursive: true });
     }
@@ -548,12 +561,100 @@ describe("pi's own session tree (#579 slice 4)", () => {
   }, 10_000);
 });
 
+describe("a stopped prompt that still runs in a fallback's session (#579 slice 4)", () => {
+  // pi's own session and its own idle state: pi's run ends when its last listener has.
+  for (const what of [
+    "the next turn there",
+    "a shutdown",
+    "a shutdown after the primary's return",
+  ]) {
+    it(`holds up ${what}`, async () => {
+      const events: string[] = [];
+      let end = () => {};
+      const held = new Promise<void>((resolve) => {
+        end = resolve;
+      });
+      const factory = (registry: ProviderRegistry) => {
+        const real = defaultPersistentFactory(registry);
+        return async (config: RunSessionConfig) => {
+          const session = await real(config);
+          if (config.persistent === true) return session;
+          (session as unknown as AgentSession).agent.subscribe(async (event) => {
+            if (event.type === "agent_end") await held;
+          });
+          const dispose = session.dispose.bind(session);
+          session.dispose = () => {
+            events.push("closed");
+            dispose();
+          };
+          return session;
+        };
+      };
+      const first = await provider(() => "ok");
+      const second = await provider(() => "tool");
+      const handle = await start([first, second], { factory, waiting: "agent-a-runtime/m" });
+      expect((await refused(handle))?.name).toBe("ToolLoopError");
+      second.reply = () => "ok";
+      const { posts } = second;
+      if (what.includes("return")) {
+        nowMs += 61 * 60_000;
+        await ask(handle);
+        expect(first.posts).toBe(1);
+      }
+      const next = what.includes("turn there") ? ask(handle) : handle.shutdown();
+      const done = next.then(() => events.push("done"));
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect([second.posts, events]).toEqual([posts, []]);
+      end();
+      await done;
+      if (what.includes("turn there")) {
+        expect(JSON.stringify((await next)?.at(-1))).toContain("the answer");
+        expect(second.posts).toBe(posts + 1);
+      } else expect(events).toEqual(["closed", "done"]);
+    }, 10_000);
+  }
+});
+
+describe("what a fallback is sent (#579 slice 4)", () => {
+  it("the agent's instructions and its context from Flair, but not the chat so far", async () => {
+    const first = await provider(() => "ok");
+    const second = await provider(() => "ok");
+    const factory = (registry: ProviderRegistry) => {
+      const real = defaultPersistentFactory(registry);
+      return (config: RunSessionConfig) => {
+        // As the start leaves it in the main session's config.
+        if (config.persistent === true) config.flairBootstrap = "the context from Flair";
+        return real(config);
+      };
+    };
+    const handle = await start([first, second], { factory });
+    await ask(handle, "an earlier message");
+    first.reply = () => ({ status: 503 });
+    await ask(handle);
+    expect(first.body).toContain("an earlier message");
+    expect(second.body).not.toContain("an earlier message");
+    for (const part of [
+      "You are Testbot.",
+      "BOB STANDING CONTRACT",
+      "the context from Flair",
+      "do the thing",
+    ]) {
+      expect(second.body).toContain(part);
+    }
+  }, 10_000);
+});
+
 describe("a fallback's session is closed (#579 slice 4)", () => {
-  function watched(disposed: string[], fail: () => boolean = () => false, stuck?: string) {
+  function watched(
+    disposed: string[],
+    fail: () => boolean = () => false,
+    stuck?: string,
+    failing?: string,
+  ) {
     return (registry: ProviderRegistry) => {
       const real = defaultPersistentFactory(registry);
       return async (config: RunSessionConfig) => {
-        if (config.provider !== "agent-a-runtime" && fail()) throw new Error("no session");
+        if (config.provider === failing && fail()) throw new Error("no session");
         const session = await real(config);
         const dispose = session.dispose.bind(session);
         const subscribe = session.subscribe.bind(session);
@@ -616,13 +717,24 @@ describe("a fallback's session is closed (#579 slice 4)", () => {
     );
   }, 10_000);
 
-  it("one that cannot be built fails the turn with the primary's refusal; the next turn builds it", async () => {
+  it("one that cannot be built is passed over like one that is down, until its next try", async () => {
     let broken = true;
     const first = await provider(() => ({ status: 429, resetsInDays: 4 }));
     const second = await provider(() => "ok");
-    const handle = await start([first, second], { factory: watched([], () => broken) });
-    expect((await refused(handle))?.class).toBe("limit");
-    broken = false;
+    const third = await provider(() => "ok");
+    const factory = watched([], () => broken, undefined, "agent-b-runtime");
+    const handle = await start([first, second, third], { factory });
+    const asked = () => [first, second, third].map(({ posts }) => posts);
     expect(JSON.stringify((await ask(handle)).at(-1))).toContain("the answer");
+    expect(asked()).toEqual([1, 0, 1]);
+    expect(recorded().map((row: { class: string }) => row.class)).toEqual(["limit", "down"]);
+    broken = false;
+    await ask(handle);
+    expect(asked()).toEqual([1, 0, 2]);
+    nowMs += 2 * 60_000;
+    await ask(handle);
+    expect(asked()).toEqual([1, 1, 2]);
+    expect(recorded()).toHaveLength(1);
+    await handle.shutdown();
   }, 10_000);
 });

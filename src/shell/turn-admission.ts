@@ -124,6 +124,10 @@ export interface ProviderService {
   probeTimeoutMs?(index: number): number | undefined;
 }
 
+// How long a turn waits for a fallback's session that still runs a stopped prompt.
+// Then that fallback counts as down: every other turn waits behind this one.
+const FALLBACK_IDLE_MS = 30_000;
+
 // One runtime owns one FIFO. Async context binds the origin to the actual
 // prompt call, including its preflight awaits. A bare prompt outside this call
 // reads run, even while an admitted prompt is paused before before_agent_start.
@@ -511,15 +515,14 @@ export function createTurnAdmission(
           }
           let lastRefusal: ProviderRefusedError | undefined;
           const nameOf = (index: number): string => service.names[index] ?? "";
+          const unsent = (index: number, cls: ProviderRefusalClass): ProviderRefusedError => {
+            const [provider = "", ...model] = nameOf(index).split("/");
+            return new ProviderRefusedError({ class: cls, provider, model: model.join("/") });
+          };
           // The error of a turn that stops before its prompt is sent to provider
           // `index`: what the provider before it said, or this provider's name.
-          const notSent = (index: number): ProviderRefusedError => {
-            const [provider = "", ...model] = nameOf(index).split("/");
-            return (
-              lastRefusal ??
-              new ProviderRefusedError({ class: "other", provider, model: model.join("/") })
-            );
-          };
+          const notSent = (index: number): ProviderRefusedError =>
+            lastRefusal ?? unsent(index, "other");
           const chosen = service.choose();
           if (chosen === undefined) {
             const earliest = service.earliestTry();
@@ -538,20 +541,39 @@ export function createTurnAdmission(
           for (let current = chosen; ; ) {
             const { index, probe } = current;
             tried.add(index);
-            let attemptTarget: RunSession;
+            let attemptTarget: RunSession | undefined;
             if (index === 0) {
               attemptTarget = target;
             } else {
+              let built: RunSession | undefined;
               try {
-                attemptTarget = await service.session(index);
+                built = await service.session(index);
               } catch {
-                log(
-                  `[bob] turn not sent: the session for provider ${nameOf(index)} could not be built`,
-                );
-                throw notSent(index);
+                log(`[bob] the session for provider ${nameOf(index)} could not be built`);
               }
-              // bob#579 slice 4: a stop during the build sends no prompt.
+              // As the resident session above: a loop-broken prompt can still run on it.
+              const idle = built?.waitForIdle?.();
+              if (idle === undefined || (await settledWithin(idle, FALLBACK_IDLE_MS)))
+                attemptTarget = built;
+              else
+                log(
+                  `[bob] the session for provider ${nameOf(index)} still runs a stopped prompt after ${FALLBACK_IDLE_MS}ms`,
+                );
+              // bob#579 slice 4: a stop during the build or the wait sends no prompt.
               if (closed) throw notSent(index);
+            }
+            if (attemptTarget === undefined) {
+              // It counts as an outage of that provider: the next one takes the
+              // turn, and this one waits for its next try like any other. The
+              // prompt was not sent to it, so there is nothing to move back.
+              const down = unsent(index, "down");
+              log(providerRefusalLogLine(down));
+              call(() => service.turnRefused(index, down));
+              const next = service.choose(tried);
+              if (next === undefined) throw lastRefusal ?? down;
+              log(`[bob] turn runs on ${nameOf(next.index)} (${nameOf(index)} refused: down)`);
+              current = next;
+              continue;
             }
             const tree = attemptTarget.sessionTree;
             if (tree === undefined) {
@@ -567,15 +589,22 @@ export function createTurnAdmission(
               }
               restoreProbe = attemptTarget.beginProbe(service.probeTimeoutMs?.(index) ?? 120_000);
             }
-            let outcome: AttemptOutcome | undefined;
+            let outcome: AttemptOutcome;
+            // An answer and a refusal are reported below. A stop is not the provider's
+            // doing: it stays due.
+            let failed = true;
             try {
               outcome = await runAttempt(attemptTarget);
+              failed =
+                outcome.kind === "refused"
+                  ? !switchable(outcome.refusal.class)
+                  : outcome.kind !== "answer" && outcome.kind !== "aborted";
+            } catch (err) {
+              failed = !(err instanceof ToolLoopError);
+              throw err;
             } finally {
               restoreProbe?.();
-              const settled =
-                outcome?.kind === "answer" ||
-                (outcome?.kind === "refused" && switchable(outcome.refusal.class));
-              if (probe && !settled) call(() => service.probeEnded(index));
+              if (probe && failed) call(() => service.probeEnded(index));
             }
             if (outcome.kind === "answer") {
               call(() => service.turnAnswered(index));

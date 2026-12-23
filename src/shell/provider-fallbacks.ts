@@ -128,7 +128,9 @@ export async function prepareFallbacks(input: PrepareFallbacksInput): Promise<Pr
     : undefined;
 
   if (modelRuntime !== undefined) {
-    const model = modelRuntime.getModel(primary, primaryModel);
+    const kind = providerRecord?.auth.kind;
+    // The session build refuses an entry in models.json for an `env` row and says to remove it.
+    const model = kind === "env" ? undefined : modelRuntime.getModel(primary, primaryModel);
     if (model !== undefined && !PROBE_APIS.has(model.api)) {
       throw refusal(
         "provider",
@@ -136,10 +138,12 @@ export async function prepareFallbacks(input: PrepareFallbacksInput): Promise<Pr
       );
     }
     // An `env` or keyless row takes no key from auth.json.
-    const kind = providerRecord?.auth.kind;
     const stored =
       kind === "env" || kind === "none" ? undefined : readStoredCredential(primary, authPath);
     if (stored?.type === "api_key" && piConfigValueEnvVarNames(stored.key).length > 0) {
+      // `bob login` refuses a damaged store, so the login is no remedy there.
+      const check = storedCredentialFingerprint(input.agentDir, primary);
+      if (!check.ok) throw refusal("provider", `${check.reason}. ${REPAIR}`);
       throw refusal(
         "provider",
         `the stored key for ${primary} refers to an environment variable, which bob does not support with provider.fallbacks. Remedy: store the key itself with bob login ${input.agent} ${primary}.`,

@@ -1,0 +1,1 @@
+- **A model name with a character such as `~` or `+` no longer costs the recorded next-try times at a restart (#579).** bob wrote such a name to `provider-refusal.json` but called the file unreadable when it read it back.

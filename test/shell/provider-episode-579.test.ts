@@ -69,6 +69,17 @@ describe("readProviderEpisode (#579 slice 4)", () => {
     expect(readProviderEpisode(JSON.stringify(record(rows))).valid).toBe(true);
   });
 
+  it("accepts a name with any printable ASCII character except a space", () => {
+    const names = "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~";
+    const rows = [refusalRow({ provider: names, model: names })];
+    expect(readProviderEpisode(JSON.stringify(record(rows))).valid).toBe(true);
+    for (const bad of ["a b", "a\n", "a\u001b[31m", "\u00e9", "", "a".repeat(201)]) {
+      for (const row of [refusalRow({ provider: bad }), refusalRow({ model: bad })]) {
+        expect(readProviderEpisode(JSON.stringify(record([row]))).valid).toBe(false);
+      }
+    }
+  });
+
   it("accepts exactly the written shape, without resetsAt or everyRefused too", () => {
     expect(readProviderEpisode(JSON.stringify(record()))).toEqual({
       valid: true,

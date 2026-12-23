@@ -3,7 +3,7 @@
 // test clock and local servers as providers; only OpenRouter's answer comes from a
 // stand-in fetch. The others run the real admission with stand-ins for the sessions
 // and, where a turn can switch, for the provider service.
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
@@ -559,7 +559,7 @@ interface TreeEntry {
 
 function treeSession(
   entries: TreeEntry[],
-  refused: boolean,
+  refused: boolean | (() => boolean),
   log: string[],
   postRefusal?: { branch: TreeEntry[]; leaf: string },
 ): RunSession {
@@ -569,17 +569,20 @@ function treeSession(
     content: [],
   };
   markProviderRefusal(error, { class: "limit", provider: "agent-a", model: "model-a" });
-  let handler: ((event: unknown) => void) | undefined;
+  const listeners = new Set<(event: unknown) => void>();
+  const emit = (event: unknown) => {
+    for (const listener of listeners) listener(event);
+  };
   let leaf = entries.at(-1)?.id ?? null;
   let branch = [...entries];
   return {
     subscribe(listener: (event: unknown) => void) {
-      handler = listener;
-      return () => {};
+      listeners.add(listener);
+      return () => listeners.delete(listener);
     },
     async prompt() {
       log.push("prompt");
-      if (refused) {
+      if (typeof refused === "function" ? refused() : refused) {
         if (postRefusal !== undefined) {
           branch = postRefusal.branch;
           leaf = postRefusal.leaf;
@@ -596,11 +599,11 @@ function treeSession(
           ];
           leaf = "e-refused";
         }
-        handler?.({ type: "agent_end", messages: [error] });
+        emit({ type: "agent_end", messages: [error] });
         return;
       }
       leaf = "answer";
-      handler?.({
+      emit({
         type: "agent_end",
         messages: [{ role: "assistant", content: [{ type: "text", text: "ok" }] }],
       });
@@ -632,7 +635,7 @@ function fakeProviders(sessions: RunSession[]) {
     choose: (tried?: ReadonlySet<number>) =>
       tried?.has(1) ? undefined : { index: tried === undefined ? 0 : 1, probe: false },
     earliestTry: () => undefined,
-    turnRefused: () => {},
+    turnRefused: (_index: number, _err: ProviderRefusedError): void => {},
     probeEnded: () => {},
     turnAnswered: () => {},
     session: async (index: number) => sessions[index] as RunSession,
@@ -799,18 +802,21 @@ describe("an ending that is no refusal (#579 slice 4)", () => {
   const overflow = ended("error");
   markProviderRefusal(overflow, { class: "other", provider: "a", model: "m", overflow: true });
   const exhausted = { provider: "a", model: "m", retries: 3 };
-  const cases: Array<[string, unknown, string | undefined]> = [
-    ["an overflow", overflow, undefined],
-    ["an abort", ended("aborted"), undefined],
+  // The last value: whether such an end of a probe gives its provider a new next try.
+  const cases: Array<[string, unknown, string | undefined, boolean]> = [
+    ["an overflow", overflow, undefined, true],
+    ["an abort", ended("aborted"), undefined, false],
     [
       "an exhausted empty response",
       ended("error", { [EMPTY_RESPONSE_EXHAUSTED]: exhausted }),
       "EmptyResponseExhaustedError",
+      true,
     ],
-    ["a stopped loop", undefined, "ToolLoopError"],
+    ["no assistant message", { role: "user", content: [] }, undefined, true],
+    ["a stopped loop", undefined, "ToolLoopError", false],
   ];
-  for (const [name, message, error] of cases) {
-    it(`${name} does not switch`, async () => {
+  for (const [name, message, error, later] of cases) {
+    it(`${name} does not switch; as the end of a probe it ${later ? "delays" : "does not delay"} the next one`, async () => {
       let listener: ((event: unknown) => void) | undefined;
       const resident = {
         ...treeSession([], false, []),
@@ -825,21 +831,32 @@ describe("an ending that is no refusal (#579 slice 4)", () => {
               listener?.({ type: "tool_execution_start", toolName: "read", args: { path: "x" } });
         },
         abort: async () => {},
+        beginProbe: () => () => {},
       } as unknown as RunSession;
       const second: string[] = [];
+      let probe = false;
+      const probesEnded: number[] = [];
       const admission = createTurnAdmission({
         log: () => {},
         toolLoopLimit: 2,
-        providers: fakeProviders([resident, treeSession([], false, second)]),
+        providers: {
+          ...fakeProviders([resident, treeSession([], false, second)]),
+          choose: (tried?: ReadonlySet<number>) =>
+            tried === undefined ? { index: 0, probe } : { index: 1, probe: false },
+          probeEnded: (index) => probesEnded.push(index),
+        },
       });
       admission.bind(resident);
       try {
-        const result = await admission
-          .admitTurn({ kind: "cron", job: "a" }, "do the thing")
-          .catch((reason: unknown) => (reason as Error).name);
-        if (error === undefined) expect(result).toEqual([message]);
-        else expect(result).toBe(error);
-        expect(second).toEqual([]);
+        for (probe of [false, true]) {
+          const result = await admission
+            .admitTurn({ kind: "cron", job: "a" }, "do the thing")
+            .catch((reason: unknown) => (reason as Error).name);
+          if (error === undefined) expect(result).toEqual([message]);
+          else expect(result).toBe(error);
+          expect(second).toEqual([]);
+          expect(probesEnded).toEqual(probe && later ? [0] : []);
+        }
       } finally {
         admission.close();
         await admission.drain();
@@ -849,6 +866,68 @@ describe("an ending that is no refusal (#579 slice 4)", () => {
 });
 
 describe("shutdown during a switch (#579 slice 4)", () => {
+  for (const wait of ["ends", "fails"] as const) {
+    it(`a fallback's session is disposed after the wait for its running prompt ${wait}`, async () => {
+      const log: string[] = [];
+      const kept = [treeSession([], true, []), treeSession([], false, [])];
+      const fallback = kept[1] as RunSession;
+      fallback.dispose = () => {
+        log.push("disposed");
+      };
+      writeAgent("http://127.0.0.1:9/v1", "http://127.0.0.1:9/v1");
+      const registry = registryFor("http://127.0.0.1:9/v1", "http://127.0.0.1:9/v1");
+      applyModelScaffold(PRIMARY, root, registry);
+      const handle = await startPersistent({
+        name: PRIMARY,
+        agentsRoot: root,
+        registry,
+        sessionFactory: async () => kept.shift() as RunSession,
+        log: () => {},
+      });
+      handles.push(handle);
+      await handle.admitTurn({ kind: "cron", job: "a" }, "do the thing");
+      fallback.waitForIdle = async () => {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        log.push("idle");
+        if (wait === "fails") throw new Error("no idle state");
+      };
+      await handle.shutdown();
+      expect(log).toEqual(["idle", "disposed"]);
+    });
+  }
+
+  it("a shutdown waits for a fallback's session that the primary's answer is closing", async () => {
+    let down = true;
+    const primary = treeSession([], () => down, []);
+    primary.beginProbe = () => () => {};
+    const fallback = treeSession([], false, []);
+    const kept = [primary, fallback];
+    let disposed = false;
+    fallback.dispose = () => {
+      disposed = true;
+    };
+    writeAgent("http://127.0.0.1:9/v1", "http://127.0.0.1:9/v1");
+    const registry = registryFor("http://127.0.0.1:9/v1", "http://127.0.0.1:9/v1");
+    applyModelScaffold(PRIMARY, root, registry);
+    const handle = await startPersistent({
+      name: PRIMARY,
+      agentsRoot: root,
+      registry,
+      sessionFactory: async () => kept.shift() as RunSession,
+      log: () => {},
+      providerNow: () => new Date(nowMs),
+    });
+    handles.push(handle);
+    await handle.admitTurn({ kind: "cron", job: "a" }, "do the thing");
+    fallback.waitForIdle = () => new Promise((resolve) => setTimeout(resolve, 20));
+    down = false;
+    nowMs += 24 * 60 * 60 * 1000 + 60_000;
+    await handle.admitTurn({ kind: "cron", job: "b" }, "the primary is back");
+    expect(disposed).toBe(false);
+    await handle.shutdown();
+    expect(disposed).toBe(true);
+  });
+
   it("a shutdown during an attempt starts no further attempt and ends the queue", async () => {
     const primary = { current: (): Mode => "silent" };
     const second = { current: (): Mode => "ok" };
@@ -1223,9 +1302,10 @@ describe("one turn over two sessions (#579 slice 4)", () => {
     let observers = 0;
     fallback.subscribe = (listener) => {
       observers += 1;
-      subscribe(listener);
+      const stop = subscribe(listener);
       return () => {
         observers -= 1;
+        stop();
       };
     };
     const { admission, turn } = await admit(
@@ -1240,19 +1320,172 @@ describe("one turn over two sessions (#579 slice 4)", () => {
     expect(observers).toBe(1);
   });
 
+  for (const stop of [false, true]) {
+    it(`waits for a fallback's session that is still busy${stop ? "; a stop meanwhile sends it nothing" : ""}`, async () => {
+      const log: string[] = [];
+      const fallback = treeSession([], false, log);
+      const { admission, turn } = await admit(
+        { choose: () => ({ index: 1, probe: false }), session: async () => fallback },
+        treeSession([], false, []),
+      );
+      fallback.waitForIdle = async () => {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        log.push("idle");
+        if (stop) admission.close();
+      };
+      const result = await turn();
+      expect(log).toEqual(stop ? ["idle"] : ["idle", "prompt"]);
+      if (stop) expect(result).toBeInstanceOf(ProviderRefusedError);
+    });
+  }
+
+  for (const last of [false, true]) {
+    it(`a fallback whose stopped prompt does not end within 30 s counts as down${last ? "; the turn fails and the next one runs" : ", and the next one takes the turn"}`, async () => {
+      const log: string[] = [];
+      const logs: string[] = [];
+      const downs: Array<[number, string]> = [];
+      const primary = treeSession([], false, log);
+      const stuck = { ...treeSession([], false, []), prompt: async () => log.push("stuck") };
+      stuck.waitForIdle = () => new Promise(() => {});
+      let first = true;
+      const { turn } = await admit(
+        {
+          choose: (tried?: ReadonlySet<number>) => {
+            if (tried === undefined && !first) return { index: 0, probe: false };
+            first = false;
+            if (tried === undefined) return { index: 1, probe: false };
+            return last ? undefined : { index: 2, probe: false };
+          },
+          session: async (index: number) =>
+            (index === 1 ? stuck : treeSession([], false, log)) as RunSession,
+          turnRefused: (index: number, err: ProviderRefusedError) => {
+            downs.push([index, err.class]);
+          },
+          names: ["agent-a/model-a", "agent-b/model-b", "agent-c/model-c"],
+        },
+        primary,
+        logs,
+      );
+      const real = globalThis.setTimeout;
+      const waits: Array<number | undefined> = [];
+      const clock = spyOn(globalThis, "setTimeout").mockImplementation(((
+        run: () => void,
+        ms?: number,
+      ) => {
+        waits.push(ms);
+        return real(run, ms === 30_000 ? 0 : ms);
+      }) as typeof setTimeout);
+      try {
+        const result = await turn();
+        expect(waits).toContain(30_000);
+        expect(downs).toEqual([[1, "down"]]);
+        expect(logs[0]).toBe(
+          "[bob] the session for provider agent-b/model-b still runs a stopped prompt after 30000ms",
+        );
+        if (last) expect((result as ProviderRefusedError).class).toBe("down");
+        else expect(result).toHaveLength(1);
+        expect(log).toEqual(last ? [] : ["prompt"]);
+        expect(await turn()).toHaveLength(1);
+        expect(log).toEqual(last ? ["prompt"] : ["prompt", "prompt"]);
+      } finally {
+        clock.mockRestore();
+      }
+    });
+  }
+
+  for (const last of [false, true]) {
+    it(`a fallback whose session cannot be built counts as down${last ? "; with no provider left the turn fails with the refusal before it" : ", and the next one takes the turn"}`, async () => {
+      const log: string[] = [];
+      const logs: string[] = [];
+      const refused: Array<[number, string, string, string]> = [];
+      const third = treeSession([], false, log);
+      const { turn } = await admit(
+        {
+          choose: (tried?: ReadonlySet<number>) => {
+            const index = [0, 1, ...(last ? [] : [2])].find((i) => !tried?.has(i));
+            return index === undefined ? undefined : { index, probe: index === 1 };
+          },
+          session: async (index: number) =>
+            index === 2 ? third : Promise.reject(new Error("the address is http://user:pw@host")),
+          turnRefused: (index: number, err: ProviderRefusedError) => {
+            refused.push([index, err.class, err.provider, err.model]);
+          },
+          names: ["agent-a/model-a", "agent-b/family/m", "agent-c/model-c"],
+        },
+        treeSession([], true, log),
+        logs,
+      );
+      const result = await turn();
+      expect(refused.map(([index, cls]) => [index, cls])).toEqual([
+        [0, "limit"],
+        [1, "down"],
+      ]);
+      expect(refused[1]?.slice(2)).toEqual(["agent-b", "family/m"]);
+      expect(logs).toContain("[bob] the session for provider agent-b/family/m could not be built");
+      expect(logs.join("\n")).not.toContain("user:pw");
+      if (last) {
+        expect((result as ProviderRefusedError).class).toBe("limit");
+        expect(log).toEqual(["prompt"]);
+      } else {
+        expect(result).toHaveLength(1);
+        expect(logs.at(-1)).toBe(
+          "[bob] turn runs on agent-c/model-c (agent-b/family/m refused: down)",
+        );
+      }
+    });
+  }
+
+  it("fails with the fallback's own outage when no provider before it refused in this turn, and logs it", async () => {
+    const logs: string[] = [];
+    const { turn } = await admit(
+      {
+        choose: (tried?: ReadonlySet<number>) =>
+          tried === undefined ? { index: 1, probe: false } : undefined,
+        session: async () => Promise.reject(new Error("no session")),
+        names: ["agent-a/model-a", "agent-b/family/m"],
+      },
+      treeSession([], false, []),
+      logs,
+    );
+    const { class: cls, provider, model } = (await turn()) as ProviderRefusedError;
+    expect([cls, provider, model]).toEqual(["down", "agent-b", "family/m"]);
+    // The cron scheduler logs nothing for such an error: this line says that the turn failed.
+    expect(logs.at(-1)).toBe("[bob] turn failed: agent-b/family/m down");
+  });
+
+  it("a stop while a fallback's session fails to build asks no other provider and keeps the refusal before it", async () => {
+    const log: string[] = [];
+    const refused: number[] = [];
+    const sent = await admit(
+      {
+        choose: (tried?: ReadonlySet<number>) => ({ index: tried?.size ?? 0, probe: false }),
+        session: async (index: number) => {
+          if (index === 2) return treeSession([], false, log);
+          sent.admission.close();
+          throw new Error("no session");
+        },
+        turnRefused: (index: number) => void refused.push(index),
+        names: ["agent-a/model-a", "agent-b/model-b", "agent-c/model-c"],
+      },
+      treeSession([], true, log),
+    );
+    expect(((await sent.turn()) as ProviderRefusedError).class).toBe("limit");
+    expect(log).toEqual(["prompt"]);
+    expect(refused).toEqual([0]);
+  });
+
   it("names the fallback a turn could not be sent to while the primary is not due", async () => {
     const log: string[] = [];
     const { sessionTree: _tree, ...treeless } = treeSession([], false, log);
     for (const [session, probe, said] of [
-      [undefined, false, "the session for provider agent-b/family/m could not be built"],
       [treeless, false, "the session for agent-b/family/m keeps no session tree"],
       [treeSession([], false, log), true, "the session for agent-b/family/m cannot be probed"],
-    ] as Array<[RunSession | undefined, boolean, string]>) {
+    ] as Array<[RunSession, boolean, string]>) {
       const logs: string[] = [];
       const { turn } = await admit(
         {
           choose: () => ({ index: 1, probe }),
-          session: async () => session ?? Promise.reject(new Error("no session")),
+          session: async () => session,
           names: ["agent-a/model-a", "agent-b/family/m"],
         },
         treeSession([], false, log),

@@ -269,20 +269,29 @@ export async function startPersistent(opts: RunPersistentOptions): Promise<Persi
     ),
   ];
   const fallbackSessions = new Map<number, Promise<RunSession>>();
-  const disposeFallbacks = async (): Promise<void> => {
+  // The last closing of fallback sessions; the next one, and a shutdown, wait for it.
+  let closing: Promise<void> = Promise.resolve();
+  const disposeFallbacks = (): Promise<void> => {
     const built = [...fallbackSessions.entries()];
     fallbackSessions.clear();
-    for (const [index, pending] of built) {
-      try {
-        const target = await pending;
-        admission.releaseSession(target);
-        target.dispose();
-      } catch (err) {
-        log(
-          `[bob] could not dispose the session for fallback provider ${providerNames[index]}: ${err instanceof Error ? err.message : String(err)}`,
-        );
+    const before = closing;
+    closing = (async () => {
+      await before;
+      for (const [index, pending] of built) {
+        try {
+          const target = await pending;
+          // A loop-broken prompt can still run on it. A failed wait still disposes.
+          await target.waitForIdle?.().catch(() => {});
+          admission.releaseSession(target);
+          target.dispose();
+        } catch (err) {
+          log(
+            `[bob] could not dispose the session for fallback provider ${providerNames[index]}: ${err instanceof Error ? err.message : String(err)}`,
+          );
+        }
       }
-    }
+    })();
+    return closing;
   };
   const providerSession = async (index: number): Promise<RunSession> => {
     const existing = fallbackSessions.get(index);

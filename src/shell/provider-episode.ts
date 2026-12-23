@@ -5,7 +5,7 @@
 //
 // A refusal counts when its class is `limit`, `payment` or `down`; an answer ends
 // it. Any other outcome changes nothing, except that of a probe: its provider gets
-// a new next try.
+// a new next try, unless the turn was aborted or its loop stopped.
 //
 // The admission reports each outcome inside a try/catch, so a failed report cannot
 // change a turn's result. The file is one small synchronous write; a notice is
@@ -55,8 +55,9 @@ const REFUSAL_KEYS: ReadonlySet<string> = new Set([
 
 const MAX_REFUSALS = 5;
 
-// Letters, digits and `._:/@-`, 1 to 200 characters.
-const NAME_PATTERN = /^[A-Za-z0-9._:/@-]{1,200}$/;
+// Printable ASCII without a space, 1 to 200 characters. One name outside it
+// makes the record of every provider unreadable after a restart.
+const NAME_PATTERN = /^[!-~]{1,200}$/;
 
 // Only what Date's toISOString writes: Date.parse also takes free text in parentheses.
 function isoTime(value: unknown): string | undefined {
@@ -164,7 +165,8 @@ export interface ProviderEpisodeOptions {
 export interface ProviderEpisode {
   turnRefused(index: number, err: ProviderRefusedError): void;
   turnAnswered(index: number): void;
-  // A probe that ended with neither an answer nor a refusal another provider takes.
+  // A probe that ended with neither an answer nor a refusal another provider takes,
+  // and that nothing stopped.
   probeEnded(index: number): void;
   // `tried`: the providers this turn has asked already; they are passed over.
   choose(tried?: ReadonlySet<number>): { index: number; probe: boolean } | undefined;
@@ -184,7 +186,8 @@ const DAY = 24 * HOUR;
 /**
  * Which listed provider takes the next turn, from each one's refusal in the
  * owner's order: the first that has none or whose next try is reached, passing
- * over those the turn has `tried`. One listed provider takes every turn.
+ * over those the turn has `tried`. One listed provider takes every turn, tried or
+ * not.
  * `bob doctor` asks the same function.
  */
 export function nextProvider(

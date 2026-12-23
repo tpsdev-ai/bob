@@ -1,0 +1,1 @@
+- **A fallback provider whose session cannot be built is passed over (#579).** It counts as an outage of that provider: the turn goes to the next listed one that is not due later, and fails when there is none. `bob doctor` shows from when bob may try the provider again. Before, every turn that reached it failed, although a later provider could have answered.
