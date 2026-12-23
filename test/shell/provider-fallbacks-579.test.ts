@@ -698,6 +698,22 @@ describe("prepareFallbacks at start (#579)", () => {
     expect(lines).toContain("[bob] provider.fallbacks: 2 checked; bob does not switch to them yet");
   });
 
+  it("checks an entry against bob's own providers when the start is given no registry", async () => {
+    process.env.OPENROUTER_API_KEY = KEY_B;
+    const entry = ["    - name: openrouter", "      model: m", "      context_window: 65536"];
+    writeAgent(PRIMARY, { provider: "ollama", fallbacks: fallbacksBlock(entry) });
+    const lines: string[] = [];
+    const handle = await startPersistent({
+      name: PRIMARY,
+      agentsRoot: root,
+      sessionFactory: async () => fakeSession(),
+      log: (line) => lines.push(line),
+    });
+    await handle.shutdown();
+    expect(lines.join("\n")).toContain("provider.fallbacks: 1 checked");
+    expect(process.env.OPENROUTER_API_KEY).toBeUndefined();
+  });
+
   it("refuses a reachy agent, naming it", async () => {
     setKeys();
     const err = await startError(
