@@ -386,6 +386,55 @@ describe("createProviderEpisode (#579 slice 4)", () => {
       expect(notices[4]).toStartWith("None of my model providers answers now.");
     });
 
+    it("says it again when a fallback answered within the hour and refuses again, an hour or more later", async () => {
+      // The minutes of the fallback's next refusals, and the number of notices after each.
+      const cases: Array<Array<[number, number]>> = [
+        [[59, 2]],
+        [[60, 3]],
+        [[3 * 24 * 60, 3]],
+        // It refused again within the hour: the owner hears it at the first refusal after it.
+        [
+          [40, 2],
+          [59, 2],
+          [116, 3],
+          [200, 3],
+        ],
+      ];
+      for (const steps of cases) {
+        for (const lastEnd of ["turnRefused", "probeEnded"] as const) {
+          clock = NOW;
+          notices = [];
+          let episode = make(PROVIDERS.slice(0, 2));
+          for (const index of [0, 1]) episode.turnRefused(index, refused("down"));
+          clock = new Date(NOW.getTime() + 30 * MIN);
+          episode.turnAnswered(1);
+          for (const [minutes, count] of steps) {
+            clock = new Date(NOW.getTime() + minutes * MIN);
+            // The primary is due too, and is asked last.
+            episode.turnRefused(1, refused("down"));
+            episode[lastEnd](0, refused("down"));
+            await settle();
+            expect(episode.choose()).toBeUndefined();
+            expect(notices).toHaveLength(count);
+            expect(notices.at(-1)).toStartWith("None of my model providers answers now.");
+            // A restart keeps this.
+            episode = make(PROVIDERS.slice(0, 2));
+          }
+          rmSync(path);
+        }
+      }
+    });
+
+    it("does not repeat it while every provider keeps refusing", async () => {
+      const episode = make(PROVIDERS.slice(0, 2));
+      for (const minutes of [0, 1, 61, 3 * 24 * 60]) {
+        clock = new Date(NOW.getTime() + minutes * MIN);
+        for (const index of [0, 1]) episode.turnRefused(index, refused("down"));
+      }
+      await settle();
+      expect(notices).toHaveLength(2);
+    });
+
     it("says it when a probe without an answer leaves no provider for a turn", async () => {
       const episode = make(PROVIDERS.slice(0, 2));
       episode.turnRefused(0, refused("down"));

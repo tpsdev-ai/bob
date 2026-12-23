@@ -249,9 +249,9 @@ function noneNotice(earliest: Date): string {
  * The provider episode for one running agent. A valid file continues the
  * recorded refusals at start without a second notice; records for a provider
  * that is no longer listed are dropped with one log line; an unreadable file is
- * removed with one. The notice that every provider refuses goes out at most once
- * an hour until the primary answers, so a fallback that answers now and then
- * does not repeat it.
+ * removed with one. Until the primary answers, the notice that no provider
+ * answers is repeated only after a fallback has answered and refused again, and
+ * not within an hour. A restart forgets it when a listed provider has no refusal.
  */
 export function createProviderEpisode(opts: ProviderEpisodeOptions): ProviderEpisode {
   const { path, providers, log } = opts;
@@ -336,6 +336,19 @@ export function createProviderEpisode(opts: ProviderEpisodeOptions): ProviderEpi
     return earliest;
   };
 
+  // Whether the owner is to hear now that no provider can take a turn. A refusal
+  // younger than the last such notice is of a provider that answered after it.
+  const noneLeft = (at: Date): boolean => {
+    if (choose() !== undefined) return false;
+    const told = everyRefused;
+    if (told !== undefined) {
+      const answeredSince = [...refusals.values()].some((refusal) => refusal.since > told);
+      if (!answeredSince || at.getTime() - told.getTime() < HOUR) return false;
+    }
+    everyRefused = at;
+    return true;
+  };
+
   // At start: continue the recorded refusals; drop a pair this agent no longer
   // lists; clear what cannot be one.
   let text: string | undefined;
@@ -400,8 +413,7 @@ export function createProviderEpisode(opts: ProviderEpisodeOptions): ProviderEpi
       const ahead = resetsAt !== undefined && resetsAt > at;
       refusals.set(index, { ...kept, ...(ahead ? { resetsAt } : {}), nextTry, tries });
       // It can have been the last provider that could take a turn.
-      const none = choose() === undefined && everyRefused === undefined;
-      if (none) everyRefused = at;
+      const none = noneLeft(at);
       log(
         `[bob] provider ${providers[index]?.provider}/${providers[index]?.model} did not answer its probe; next try ${nextTry.toISOString()}`,
       );
@@ -424,10 +436,7 @@ export function createProviderEpisode(opts: ProviderEpisodeOptions): ProviderEpi
       const next = choose();
       let announcement: string | undefined;
       if (next === undefined) {
-        if (everyRefused === undefined) {
-          everyRefused = at;
-          announcement = noneNotice(earliestTry() as Date);
-        }
+        if (noneLeft(at)) announcement = noneNotice(earliestTry() as Date);
       } else if (index === 0 && previous === undefined) {
         announcement =
           providers.length === 1
@@ -446,9 +455,7 @@ export function createProviderEpisode(opts: ProviderEpisodeOptions): ProviderEpi
       const ended = refusals.get(index);
       if (ended === undefined) return;
       refusals.delete(index);
-      if (index === 0 || (everyRefused && now().getTime() - everyRefused.getTime() >= HOUR)) {
-        everyRefused = undefined;
-      }
+      if (index === 0) everyRefused = undefined;
       writeFile();
       const { provider, model } = providers[index] as ProviderEntry;
       log(
