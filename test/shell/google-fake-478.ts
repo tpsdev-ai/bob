@@ -178,6 +178,72 @@ export const eventsListOp = (calendar: string, query: Record<string, unknown> = 
   } as Record<string, string>,
 });
 
+// bob#478 stage 3b: a mailbox behind the fake transport.
+
+export const MAIL_DATE = "Tue, 22 Dec 2026 09:30:00 -0600";
+
+export interface Mail {
+  id: string;
+  /** The thread the message names; null names none. */
+  thread?: string | null;
+  text?: string;
+  labels?: string[];
+  /** The payload's parts, in place of `text`. */
+  parts?: unknown[];
+  subject?: string;
+  date?: string;
+}
+
+export const leaf = (mimeType: string, text: string, filename = "") => ({
+  mimeType,
+  filename,
+  body: { size: text.length, data: b64url(text) },
+});
+export const attached = (mimeType: string, filename: string, size: number) => ({
+  mimeType,
+  filename,
+  body: { size, attachmentId: `a-${filename}` },
+});
+
+/** Gmail's message resource, as `format` has it. */
+function mailResource(mail: Mail, format: string | null) {
+  const { id, thread = "t1", text = `text of ${id}`, labels = ["INBOX"], parts } = mail;
+  const headers = [
+    { name: "From", value: `Sender ${id} <${id}@example.net>` },
+    { name: "Subject", value: mail.subject ?? `subject of ${id}` },
+    { name: "Date", value: mail.date ?? MAIL_DATE },
+  ];
+  const full =
+    parts === undefined
+      ? leaf("text/plain", text)
+      : { mimeType: "multipart/mixed", filename: "", body: { size: 0 }, parts };
+  return {
+    id,
+    ...(thread === null ? {} : { threadId: thread }),
+    labelIds: labels,
+    payload: { ...(format === "full" ? full : { mimeType: full.mimeType }), headers },
+  };
+}
+
+/** The replies of a mailbox that holds `mails`, newest first; a thread has them oldest first. */
+export const mailbox =
+  (mails: Mail[], list: object = {}) =>
+  ({ url }: SeenRequest): FakeReply => {
+    const [, kind, id] = url.pathname.split("/me/")[1]?.match(/^(\w+)(?:\/(\w+))?$/) ?? [];
+    const format = url.searchParams.get("format");
+    if (kind === "messages" && id === undefined) {
+      const most = Number(url.searchParams.get("maxResults"));
+      const messages = mails.slice(0, most).map((mail) => ({ id: mail.id }));
+      return { json: { messages, ...list } };
+    }
+    if (kind === "messages") {
+      const mail = mails.find((one) => one.id === id);
+      return mail === undefined ? { status: 404 } : { json: mailResource(mail, format) };
+    }
+    const messages = mails.map((mail) => mailResource(mail, format)).reverse();
+    return { json: { id, messages } };
+  };
+
 // bob#478 stage 2: the fake `fetch` behind the production transport, and the
 // Desktop client file. Requests and replies follow Google's documented shapes;
 // nothing here reaches a network.

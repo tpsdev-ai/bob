@@ -474,6 +474,25 @@ describe("bob#478 — production sessions of an agent with a Google policy", () 
     });
   }
 
+  it("private-reads-stay-out: a resident's bob.yaml cannot allow a google-read tool, its session registers none, and one that is active anyway refuses", async () => {
+    const names = PRIVATE_SESSION_TOOLS["google-read"];
+    expect(names).toEqual(expect.arrayContaining(["mail_search", "mail_read"]));
+    for (const name of names) {
+      const f = factoryFor("run", { policyTools: ["read"], active: ["read", name] });
+      const refusal = `active tool outside the effective policy: ${name}`;
+      await expect(f.run(), name).rejects.toThrow(refusal);
+    }
+    for (const name of names) {
+      const allow = () => residentAs("jarvis", ["tools:", `  allow: [${name}]`]);
+      expect(allow, name).toThrow(`not a tool pi can enable: ${name} (remove it`);
+    }
+    const session = (await createPiRunSession(jarvis("office").config)) as unknown as Built;
+    const registered = [...session._toolRegistry.keys()];
+    session.dispose();
+    expect(registered).toContain("discord_reply");
+    expect(registered.filter((name) => names.includes(name))).toEqual([]);
+  });
+
   it("policy-source: a malformed installed policy refuses before the session composes; an absent one starts, as does a name no policy can hold", async () => {
     delete process.env.BOB_CAP_DISCORD;
     writeFileSync(googlePolicyPath(hostRoot, AGENT), "{}\n");

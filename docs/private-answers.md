@@ -1,8 +1,8 @@
-# Private calendar answers
+# Private calendar and mail answers
 
-A direct message on Discord from the person the Google grant names is answered from the
-calendars the grant holds, by a model on the agent's own machine. The persistent
-`bob run <name>` of an agent with the `discord` capability serves it.
+A direct message on Discord from the person the Google grant names is answered from the calendars the
+grant holds, and from the agent's own mailbox when the grant allows it, by a model on the agent's own
+machine. The persistent `bob run <name>` of an agent with the `discord` capability serves it.
 
 ## Settings
 
@@ -66,12 +66,20 @@ private_answers:
 ```
 
 - `principalId` and `dmChannelId` are the Discord ids of the person and of their DM with the agent's bot.
-- `operations` needs `events.list`, and `events.get` for the details of one event. `fields` are what
-  the model sees of an event.
+- For calendars, `operations` needs `events.list`, and `events.get` for the details of one event.
+  `fields` are what the model sees of an event.
 - A calendar of the agent's own account has the role `own`.
 - `expiresAt` must be in the future.
 - `limits.task` can lower a limit of one message, for example `{ "windowDays": 14 }`.
-- `labels` and `lanModelPins` are not used by calendar answers.
+- `lanModelPins` is not used by these answers.
+
+For mail, add to the grant request:
+
+- `operations`: `messages.list` and `messages.get` let the model search the mailbox and read a message.
+  `threads.get` also lets it read a whole thread. There is no other switch: a grant with the first two
+  has mail, also without `events.list`.
+- `fields`: `from`, `subject`, `date` and `body`. A field that is left out is not shown to the model.
+- `labels`: names of Gmail labels whose messages a thread may also show. The inbox and sent mail need none.
 
 ## Set it up
 
@@ -129,13 +137,28 @@ run it once more to finish.
 - When bob could not get an answer and the grant is still current, it sends
   `I couldn't check that. Please try again.`
 
+## Mail
+
+The mailbox is the one of the agent's own Google account, not the person's. People send or forward mail
+to it.
+
+- A search covers the inbox. Archived, sent, spam and deleted mail is not found.
+- A search takes words, "quoted phrases" and `from:`, `to:`, `subject:`, `after:` and `before:`. It
+  returns three messages, or up to five when the model asks for more, with the first 300 characters of
+  each text. One message to the agent gets at most three searches.
+- Each request to Google counts: a message to the agent has 12 of them, for calendars and mail together.
+  A list takes one for each calendar, a search one and at least one more for each message it returns.
+- HTML mail is read as text. Attachments are listed by name, type and size, not read.
+- The model is told when a text was cut, could not be read, or was left out by a limit.
+
 ## What to know
 
 - Questions and answers go through Discord.
-- An answer can be wrong. Check the calendar when it matters.
-- Text that others wrote into an event can influence the wording of an answer, not where it goes:
+- An answer can be wrong. Check the calendar or the mail when it matters.
+- Text that others wrote into an event or a mail can influence the wording of an answer, not where it goes:
   answers go to the DM the grant names.
-- The model runs on the same machine as the agent, and that machine is trusted with the event text.
+- The model runs on the same machine as the agent, and that machine is trusted with the text of
+  events and mail.
 
 ## Stop
 

@@ -1602,13 +1602,19 @@ describe("private answers check (bob#478)", () => {
       },
       start: `${OFF}the Google grant is not active`,
     },
-    "a grant that cannot list events": {
+    "a grant that can look nothing up": {
       policy: { operations: ["messages.get"] },
       line: {
         status: "fail",
-        detail: "the Google grant has no events.list operation, which every answer needs",
-        fix: `run ${REVOKE} until it says revoked, add events.list to the grant, run ${SETUP}, then restart the agent`,
+        detail:
+          "the Google grant allows neither events.list nor messages.list with messages.get, so there is nothing to look up",
+        fix: `run ${REVOKE} until it says revoked, add the operations to the grant, run ${SETUP}, then restart the agent`,
       },
+      start: "on",
+    },
+    "a grant with mail and no calendar list": {
+      policy: { operations: ["messages.list", "messages.get"] },
+      line: { status: "ok", detail: SET_UP },
       start: "on",
     },
     "an agent without discord": {
