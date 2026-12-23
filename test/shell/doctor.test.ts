@@ -1346,7 +1346,7 @@ describe("private answers check (bob#478)", () => {
   const OFF = "[bob] private answers are off: ";
   const SET_UP =
     "set up; doctor reads local files only: the start checks the rest of the configuration, the running agent the DM and the model, and the log names a failure";
-  // The messages of `createPrivateAnswers`, which doctor repeats.
+  // The messages the start gives, which doctor repeats.
   const FORM =
     'bob.yaml "private_answers:" block, line 18: "time_zone" must be an IANA name (for example America/Chicago).';
   const FIT =
@@ -1360,12 +1360,19 @@ describe("private answers check (bob#478)", () => {
     block?: string;
     /** What the policy says instead of the set-up one's values, its raw text, or no policy. */
     policy?: object | string | null;
-    /** No key file for the receipts identity, or a directory in its place. */
-    key?: false | "directory";
+    /** No key file for the receipts identity, a directory in its place, or a file without read permission. */
+    key?: false | "directory" | "unreadable";
     capabilities?: string;
     line?: { status: string; detail: string; fix?: string };
     start: string;
   }
+  const NO_KEY = {
+    status: "fail",
+    detail:
+      'the key file of the receipts identity "receipts-a" is missing or cannot be read: ~/.flair/keys/receipts-a.key',
+    fix: "put the key there, or run 'flair agent add receipts-a' for a new identity",
+  };
+  const UNREADABLE: Row = { key: "unreadable", line: NO_KEY, start: "on" };
   const STATES: Record<string, Row> = {
     "no block and no policy": { block: "", policy: null, start: "" },
     "a block without a policy": {
@@ -1452,22 +1459,14 @@ describe("private answers check (bob#478)", () => {
     },
     "a missing receipts key": {
       key: false,
-      line: {
-        status: "fail",
-        detail:
-          'the key file of the receipts identity "receipts-a" is missing or cannot be read: ~/.flair/keys/receipts-a.key',
-        fix: "put the key there, or run 'flair agent add receipts-a' for a new identity",
-      },
+      line: NO_KEY,
       start: "on",
     },
+    // Root reads the file anyway.
+    ...(process.getuid?.() === 0 ? {} : { "a receipts key without read permission": UNREADABLE }),
     "a directory in the place of the receipts key": {
       key: "directory",
-      line: {
-        status: "fail",
-        detail:
-          'the key file of the receipts identity "receipts-a" is missing or cannot be read: ~/.flair/keys/receipts-a.key',
-        fix: "put the key there, or run 'flair agent add receipts-a' for a new identity",
-      },
+      line: NO_KEY,
       start: "on",
     },
     "everything present": { line: { status: "ok", detail: SET_UP }, start: "on" },
@@ -1490,6 +1489,7 @@ describe("private answers check (bob#478)", () => {
     writeFileSync(join(agentDir, "bob.yaml"), yaml);
     const keyFile = join(flairKeysDir, "receipts-a.key");
     if (key === "directory") mkdirSync(keyFile);
+    else if (key === "unreadable") writeFileSync(keyFile, KEY, { mode: 0o000 });
     else if (key !== false) writeFileSync(keyFile, KEY);
     const hostRoot = join(home, ".bob", "host");
     const shared = [OWNER, fake.SHARED_CALENDAR].map((id) => {
@@ -1549,7 +1549,9 @@ describe("private answers check (bob#478)", () => {
     const calendars = grant.calendars.map((entry: object) => {
       return { ...entry, accessRole: "reader", deleted: false };
     });
-    const policy = { ...grant, version: 2, status: "active", revision: 1, calendars };
+    // The start reads the real clock: the example's date may pass, the test must not turn on it.
+    const expiresAt = "2099-01-01T00:00:00Z";
+    const policy = { ...grant, version: 2, status: "active", revision: 1, calendars, expiresAt };
     writeGooglePolicy(hostRoot, policy);
     const google = { hostRoot, agent: "agent-a" };
     const settings = readPrivateAnswers(example("yaml"));

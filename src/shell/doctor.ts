@@ -751,8 +751,8 @@ export function webChecks(yamlText: string | undefined): DoctorCheck[] {
 }
 
 // bob#478: the answers to the owner's DM, from local files. The settings, the policy and
-// how they fit are read with the functions the persistent runtime starts with. Without a
-// `private_answers` block and a Google policy there is no line.
+// how they fit are read with the functions the persistent runtime starts with. With
+// neither a `private_answers` block nor a Google policy there is no line.
 function privateAnswersChecks(o: {
   name: string;
   agentDir: string;
