@@ -344,6 +344,26 @@ describe("a refused turn runs on the next listed provider (#579 slice 4)", () =>
     }
   }, 30_000);
 
+  it("while no provider can take a turn, no request goes out and the error is the one of the next try", async () => {
+    const primary = { current: (): Mode => "limit" };
+    const second = { current: (): Mode => "down" };
+    const { handle, primarySeen, secondSeen } = await start(primary, second);
+    try {
+      const turn = (job: string) =>
+        handle.admitTurn({ kind: "cron", job }, "do the thing").catch((reason: unknown) => reason);
+      await turn("a");
+      const err = (await turn("b")) as ProviderRefusedError;
+      expect(err).toBeInstanceOf(ProviderRefusedError);
+      // The second provider's next try is in a minute, the primary's in a day.
+      expect(`${err.provider}/${err.model} ${err.class}`).toBe("agent-b-runtime/model-b down");
+      expect(err.resetsAt).toEqual(new Date(nowMs + 60_000));
+      expect(primarySeen).toHaveLength(1);
+      expect(secondSeen).toHaveLength(1);
+    } finally {
+      await handle.shutdown();
+    }
+  }, 30_000);
+
   it("a class other than limit, payment or down does not switch", async () => {
     const primary = { current: (): Mode => "other" };
     const second = { current: (): Mode => "ok" };
@@ -629,6 +649,68 @@ describe("the way back's two hard shapes (#579 slice 4)", () => {
     } finally {
       admission.close();
       await admission.drain();
+    }
+  }, 20_000);
+
+  it("a move that is cancelled or ends elsewhere fails the turn and never repeats it", async () => {
+    const entry: TreeEntry = { id: "a1", type: "message", message: { role: "assistant" } };
+    for (const [cancelled, reason] of [
+      [true, "an extension cancelled the move"],
+      [false, "the session did not land on the remembered entry"],
+    ] as const) {
+      const log: string[] = [];
+      const lines: string[] = [];
+      const resident = treeSession([entry], true, log);
+      Object.assign(resident.sessionTree as object, { navigate: async () => ({ cancelled }) });
+      const admission = createTurnAdmission({
+        log: (line) => lines.push(line),
+        providers: fakeProviders([resident, treeSession([], false, log)]),
+      });
+      admission.bind(resident);
+      try {
+        const turn = admission.admitTurn({ kind: "cron", job: "a" }, "do the thing");
+        await expect(turn).rejects.toBeInstanceOf(ProviderRefusedError);
+        expect(log).toEqual(["prompt"]);
+        expect(lines.at(-1)).toEndWith(reason);
+      } finally {
+        admission.close();
+        await admission.drain();
+      }
+    }
+  }, 20_000);
+
+  it("a probe's prompt runs between the start and the end of the session's probe, or not at all", async () => {
+    for (const [refused, probed, expected] of [
+      [false, true, ["probe 5000", "prompt", "restored"]],
+      [true, true, ["probe 5000", "prompt", "restored"]],
+      [false, false, []],
+    ] as const) {
+      const log: string[] = [];
+      const resident = treeSession([], refused, log);
+      const beginProbe = (ms: number) => {
+        log.push(`probe ${ms}`);
+        return () => log.push("restored");
+      };
+      if (probed) Object.assign(resident, { beginProbe });
+      let calls = 0;
+      const admission = createTurnAdmission({
+        log: () => {},
+        providers: {
+          ...fakeProviders([resident]),
+          choose: () => (calls++ === 0 ? { index: 0, probe: true } : undefined),
+          probeTimeoutMs: () => 5_000,
+        },
+      });
+      admission.bind(resident);
+      try {
+        const turn = admission.admitTurn({ kind: "cron", job: "a" }, "do the thing");
+        if (refused || !probed) await expect(turn).rejects.toBeInstanceOf(ProviderRefusedError);
+        else expect(await turn).toHaveLength(1);
+        expect(log).toEqual([...expected]);
+      } finally {
+        admission.close();
+        await admission.drain();
+      }
     }
   }, 20_000);
 });
