@@ -275,18 +275,44 @@ const MAIL_ARGUMENTS: Readonly<Record<string, string>> = {
     "Not looked up. Use only the arguments this tool has, with a handle from a mail_search result to this message.",
 };
 
+const isUnreadable = ({ note }: ReadItem) => note === "unreadable";
+
 const MAIL_NOTES = {
   cut: "The message has more text than this.",
   unreadable: "The text of this message could not be read.",
   limited: "A limit left out the text of this message.",
 };
 
+/** Said with the rows of a search that stopped before the last message it found. */
+const SEARCH_STOPPED = {
+  limited: "A limit stopped this search. There are more messages than these.",
+  unreadable:
+    "A message could not be read, and the search stopped there. There are more messages than these.",
+};
+
+/** The row, its `text` cut until it is within `share` characters of JSON; undefined when it cannot be. */
+function fitted<T extends object>(
+  text: string | undefined,
+  share: number,
+  row: (text: string | undefined, cut: boolean) => T,
+): T | undefined {
+  const over = (value: object) => JSON.stringify(value).length - share;
+  let shown = row(text || undefined, false);
+  if (text && over(shown) > 0) {
+    // A character takes at least one in JSON, so leaving out `over` characters is enough.
+    const start = text.slice(0, share);
+    const kept = start.slice(0, Math.max(0, start.length - over(row(start, true))));
+    shown = row(kept.replace(/[\uD800-\uDBFF]$/, ""), true);
+  }
+  return over(shown) > 0 ? undefined : shown;
+}
+
 /** The mail rows that fit in `room`: each may take an equal share of what is left, its text cut to it. */
 function mailRows(items: readonly ReadItem[], timeZone: string, room: number): object[] {
   let left = room;
   return items.flatMap(({ handle, fields, attachments, note }, index) => {
     const share = Math.floor(left / (items.length - index));
-    const row = (text: string | undefined, said = note) => ({
+    const shown = fitted(fields.excerpt ?? fields.text, share, (text, cut) => ({
       from: clip(fields.from, 200),
       subject: clip(fields.subject, 200),
       date: mailWhen(fields.date, timeZone),
@@ -294,19 +320,10 @@ function mailRows(items: readonly ReadItem[], timeZone: string, room: number): o
       attachments: attachments?.map(({ filename, mimeType, size }) => {
         return { name: clip(filename, 200), type: clip(mimeType, 100), size };
       }),
-      note: said && MAIL_NOTES[said],
+      note: cut ? MAIL_NOTES.cut : note && MAIL_NOTES[note],
       handle,
-    });
-    const over = (value: object) => JSON.stringify(value).length - share;
-    const text = fields.excerpt ?? fields.text ?? "";
-    let shown = row(text || undefined);
-    if (text !== "" && over(shown) > 0) {
-      // A character takes at least one in JSON, so leaving out `over` characters is enough.
-      const start = text.slice(0, share);
-      const kept = start.slice(0, Math.max(0, start.length - over(row(start, "cut"))));
-      shown = row(kept.replace(/[\uD800-\uDBFF]$/, ""), "cut");
-    }
-    if (over(shown) > 0) return [];
+    }));
+    if (shown === undefined) return [];
     left -= JSON.stringify(shown).length;
     return [shown];
   });
@@ -335,24 +352,28 @@ function resultText(
     return JSON.stringify({
       messages,
       ...(more ? { more: "There are more messages than these." } : {}),
+      ...(outcome.stopped !== undefined ? { stopped: SEARCH_STOPPED[outcome.stopped] } : {}),
     });
   }
   const when = ({ start, end }: ReadItem["fields"]) => {
     const said = eventWhen(start, end, timeZone);
     return said && isOver(end, timeZone, now) ? `${said} (already over)` : said;
   };
-  const row = ({ handle, calendar, fields }: ReadItem) => ({
-    title: clip(fields.summary ?? "(no title)", 200),
-    calendar,
-    when: when(fields),
-    place: clip(fields.location, 200),
-    ...(tool === "calendar_event" ? { description: clip(fields.description, 2_000) } : {}),
-    handle,
-  });
+  const row = ({ handle, calendar, fields }: ReadItem) => {
+    const details = tool === "calendar_event" ? clip(fields.description, 2_000) : undefined;
+    return fitted(details, room, (text, cut) => ({
+      title: clip(fields.summary ?? "(no title)", 200),
+      calendar,
+      when: when(fields),
+      place: clip(fields.location, 200),
+      description: cut ? `${text}…` : text,
+      handle,
+    }));
+  };
   let used = 0;
   const events = outcome.items.map(row).filter((event) => {
-    used += JSON.stringify(event).length;
-    return used <= room;
+    used += JSON.stringify(event ?? {}).length;
+    return event !== undefined && used <= room;
   });
   const more = outcome.more === true || events.length < outcome.items.length;
   const unread = [...(outcome.missing ?? []), ...(outcome.limited ?? [])];
@@ -488,6 +509,7 @@ export function createPrivateAnswers(options: PrivateAnswersOptions): ServePriva
     const typing = createTypingHeartbeat({ client: { sendTyping: () => reply.typing() } });
     const lookups: string[] = [];
     const answered = new Set<string>();
+    const unreadable = new Set<string>();
     let room = contextWindow;
     const repeats: string[] = [];
     const paused = new Set<string>();
@@ -534,8 +556,12 @@ export function createPrivateAnswers(options: PrivateAnswersOptions): ServePriva
       lookup = reads.execute(tool, input);
       const result = await within(lookup, signal);
       if (reads.failed()) throw new NoAnswer("reads unavailable");
-      // A calendar that could not be read may be there on a second try.
-      if (result.status === "ok" && result.missing === undefined) answered.add(key());
+      // A calendar that could not be read may be there on a second try. The text of a message
+      // may too, but some texts never can be read: that lookup has one more try.
+      if (result.status === "ok" && result.missing === undefined) {
+        const lacking = result.stopped === "unreadable" || result.items.some(isUnreadable);
+        (lacking && !unreadable.has(key()) ? unreadable : answered).add(key());
+      }
       const asked = typeof input.calendar === "string" ? [input.calendar] : names;
       // The results of a turn share the room, so that together they stay within the context window.
       const half = Math.floor(room / 2);

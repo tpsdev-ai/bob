@@ -129,8 +129,10 @@ export type PrivateReadOutcome =
   | {
       readonly status: "ok";
       readonly items: readonly ReadItem[];
-      /** A list that succeeded had a further page, or a search stopped before its last message. */
+      /** A list that succeeded had a further page. */
       readonly more?: true;
+      /** Why a search stopped before the last message it found. */
+      readonly stopped?: "limited" | "unreadable";
       /** Calendars that could not be read, or had an event that could not, by name. */
       readonly missing?: readonly string[];
       /** Calendars this call left out because a limit was reached, by name. */
@@ -459,12 +461,12 @@ export async function openPrivateReads(options: PrivateReadsOptions): Promise<Pr
     );
     if (list.status !== "ok") return refuse(list.code);
     const items: ReadItem[] = [];
-    let more = list.cursor !== undefined;
+    let stopped: "limited" | "unreadable" | undefined;
     for (const handle of list.handles) {
       const { denied, held, note } = await readMail("messages", handle);
       if (denied !== undefined) {
-        if (AUTHORITY_GONE.has(denied)) return refuse(denied);
-        more = true;
+        if (items.length === 0 || AUTHORITY_GONE.has(denied)) return refuse(denied);
+        stopped = refusalCode(denied) === "LIMIT_REACHED" ? "limited" : "unreadable";
         break;
       }
       // The broker publishes nothing of a message whose labels it filters.
@@ -472,7 +474,12 @@ export async function openPrivateReads(options: PrivateReadsOptions): Promise<Pr
       mails.add(handle);
       items.push({ handle, ...mailRow(held, true, note) });
     }
-    return { status: "ok", items, ...(more ? { more: true as const } : {}) };
+    return {
+      status: "ok",
+      items,
+      ...(list.cursor !== undefined ? { more: true as const } : {}),
+      ...(stopped !== undefined ? { stopped } : {}),
+    };
   }
 
   async function mailRead(input: {

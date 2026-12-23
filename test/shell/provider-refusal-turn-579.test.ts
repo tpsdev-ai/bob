@@ -1093,8 +1093,9 @@ describe("a provider episode sends the owner its notices (#579 slice 2)", () => 
       provider: "provider-a",
       model: "model-a",
     });
+    const logs: string[] = [];
     const admission = createTurnAdmission({
-      log: () => {},
+      log: (line) => logs.push(line),
       onProviderRefused: () => {
         throw new Error("callback boom");
       },
@@ -1106,6 +1107,7 @@ describe("a provider episode sends the owner its notices (#579 slice 2)", () => 
         .admitTurn({ kind: "cron", job: "a" }, "go")
         .catch((err: unknown) => err);
       expect(rejection).toBeInstanceOf(ProviderRefusedError);
+      expect(logs.at(-1)).toBe("[bob] provider episode callback failed: callback boom");
     } finally {
       admission.close();
       await admission.drain();

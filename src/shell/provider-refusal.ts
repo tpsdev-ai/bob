@@ -69,6 +69,9 @@ export class ProviderRefusedError extends Error {
   readonly code?: string;
   readonly unlistedCode?: boolean;
   readonly resetsAt?: Date;
+  // bob#579 slice 4: the tools that started in this turn before the refusal,
+  // for an agent with fallbacks. Work already ran, so the turn is not repeated.
+  toolsStarted?: string[];
 
   constructor(refusal: ProviderRefusalMark) {
     super(`the provider ${refusal.provider} refused ${refusal.model}: ${refusal.class}`);
@@ -119,6 +122,14 @@ export function formatResetAt(at: Date): string {
 
 /** The one fixed reply line for a refused turn. */
 export function providerRefusalReply(refusal: ProviderRefusedError): string {
+  const tools =
+    refusal.toolsStarted !== undefined
+      ? ` Before that I had already started: ${refusal.toolsStarted.join(", ")}. I did not start over.`
+      : "";
+  return `${refusalReplyLine(refusal)}${tools}`;
+}
+
+function refusalReplyLine(refusal: ProviderRefusedError): string {
   switch (refusal.class) {
     case "limit": {
       const base = "I can't answer right now: my model provider's usage limit is reached.";

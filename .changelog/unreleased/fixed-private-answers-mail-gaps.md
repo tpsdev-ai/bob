@@ -1,0 +1,1 @@
+- **A mail search in a private answer says why it stopped early.** When it stops before its first row, the model gets a refusal and not an empty list. A lookup that could not read a text has one more try, and the description of an event is shortened when little room is left.

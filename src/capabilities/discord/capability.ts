@@ -188,6 +188,10 @@ export interface WireOptions {
   readOrigin?: TurnAdmission["readOrigin"];
   // The caller's own admission token (see TurnAdmission.activeAdmission).
   activeAdmission?: TurnAdmission["activeAdmission"];
+  // bob#579 slice 4: the admission's ONE "already replied" set, shared by the
+  // resident and every fallback session.
+  markReplied?: TurnAdmission["markReplied"];
+  hasReplied?: TurnAdmission["hasReplied"];
   // bob#579 slice 2: the runtime's provider-notice hand-over. When present,
   // this session becomes its one sender; a rebuilt session replaces it.
   notice?: ProviderNoticeService;
@@ -255,12 +259,12 @@ export function wireDiscordCapability(opts: WireOptions): WiredCapability {
   const notice = opts.notice;
   notice?.setSender((text) => client.reply(notice.channelId, text));
 
-  // bob#527: the admission tokens of the turns that posted to their own
-  // channel through discord_reply. A mention turn in this set does not also
-  // post its final text. discord_reply names its turn through the caller's own
-  // activeAdmission(), so a late call from a loop-broken prompt marks that
-  // prompt's turn.
-  const repliedTurns = new WeakSet<AdmissionToken>();
+  // bob#527: a mention turn that posted to its own channel through
+  // discord_reply does not also post its final text. bob#579 slice 4: the
+  // ADMISSION keeps the tokens of those turns, so a fallback session's
+  // discord_reply and the resident inbound handler share one answer.
+  const hasReplied = (token: AdmissionToken | undefined): boolean =>
+    token !== undefined && opts.hasReplied?.(token) === true;
 
   const isProtected = (channelId: string): boolean =>
     isProtectedChannel(opts.protectedChannels ?? new Set(), channelId);
@@ -360,7 +364,7 @@ export function wireDiscordCapability(opts: WireOptions): WiredCapability {
       const origin = opts.readOrigin?.();
       const token = opts.activeAdmission?.();
       if (origin?.kind === "discord" && origin.channelId === channelId && token !== undefined) {
-        repliedTurns.add(token);
+        opts.markReplied?.(token);
       }
       const messageId = sent?.messageId;
       return !messageId
@@ -482,7 +486,7 @@ export function wireDiscordCapability(opts: WireOptions): WiredCapability {
         );
         const text = finalAssistantText(messages as AssistantMessageLike[]);
         if (text.length === 0) return;
-        if (turnToken !== undefined && repliedTurns.has(turnToken)) {
+        if (hasReplied(turnToken)) {
           log(
             `discord: turn on channel ${turn.channelId} already posted through discord_reply; not posting its final text (length ${text.length})`,
           );
@@ -498,7 +502,7 @@ export function wireDiscordCapability(opts: WireOptions): WiredCapability {
         // from. A turn that already posted through discord_reply gets none;
         // a failed reply is logged, never repeated.
         if (err instanceof ProviderRefusedError) {
-          if (turnToken === undefined || !repliedTurns.has(turnToken)) {
+          if (!hasReplied(turnToken)) {
             try {
               await client.reply(turn.channelId, providerRefusalReply(err), {
                 replyTo: turn.messageId,
