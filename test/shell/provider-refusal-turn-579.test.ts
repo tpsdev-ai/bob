@@ -1060,6 +1060,32 @@ describe("a provider episode sends the owner its notices (#579 slice 2)", () => 
     }
   }, 20_000);
 
+  it("only a last assistant message that ended well counts as an answer", async () => {
+    const ended = (stopReason: string) => ({
+      role: "assistant",
+      stopReason,
+      content: [{ type: "text", text: "answer" }],
+    });
+    for (const [messages, count] of [
+      [[], 0],
+      [[ended("stop"), ended("aborted")], 0],
+      [[ended("aborted"), ended("stop")], 1],
+    ] as const) {
+      let answers = 0;
+      const admission = createTurnAdmission({
+        log: () => {},
+        onProviderAnswered: () => {
+          answers += 1;
+        },
+      });
+      admission.bind(fakeSession([...messages]));
+      await admission.admitTurn({ kind: "cron", job: "a" }, "go");
+      expect(answers).toBe(count);
+      admission.close();
+      await admission.drain();
+    }
+  }, 20_000);
+
   it("a throwing callback leaves the turn's result unchanged", async () => {
     const refusedMessage = { role: "assistant", stopReason: "error" };
     markProviderRefusal(refusedMessage, {
