@@ -1,0 +1,1 @@
+- **An agent that answers its owner's Discord DM is told which events are today and tomorrow.** It had only the date and could name the wrong day.

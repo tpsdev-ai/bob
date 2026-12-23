@@ -177,19 +177,28 @@ function instant(text: string | undefined): { at: number; allDay: boolean } | un
   return Number.isNaN(at) || !/(Z|[+-]\d\d:\d\d)$/.test(iso) ? undefined : { at, allDay };
 }
 
-/** When an event is, in `timeZone`; an all-day event keeps its own dates. */
+/**
+ * When an event is, in `timeZone`; an all-day event keeps its own dates.
+ * With `now`, a day that is today's or tomorrow's in `timeZone` is named "(today)" or "(tomorrow)".
+ */
 export function eventWhen(
   start: string | undefined,
   end: string | undefined,
   timeZone: string,
+  now?: Date,
 ): string | undefined {
   const from = instant(start);
   const to = instant(end);
   if (from === undefined) return undefined;
+  const today = now === undefined ? undefined : dayFrom(now, timeZone, 0).date;
+  const tomorrow = now === undefined ? undefined : dayFrom(now, timeZone, 1).date;
   const day = (at: number) => {
     const zone = from.allDay ? "UTC" : timeZone;
+    const date = dayFrom(new Date(at), zone, 0).date;
     const p = partsOf(new Date(at), zone, { weekday: "short", month: "short", day: "numeric" });
-    return `${p.weekday} ${p.month} ${p.day}`;
+    const said = `${p.weekday} ${p.month} ${p.day}`;
+    const mark = date === today ? " (today)" : date === tomorrow ? " (tomorrow)" : "";
+    return `${said}${mark}`;
   };
   const time = (at: number) => {
     const p = partsOf(new Date(at), timeZone, { hour: "numeric", minute: "2-digit", hour12: true });
@@ -338,7 +347,7 @@ function resultText(
     });
   }
   const when = ({ start, end }: ReadItem["fields"]) => {
-    const said = eventWhen(start, end, timeZone);
+    const said = eventWhen(start, end, timeZone, now);
     return said && isOver(end, timeZone, now) ? `${said} (already over)` : said;
   };
   const row = ({ handle, calendar, fields }: ReadItem) => ({

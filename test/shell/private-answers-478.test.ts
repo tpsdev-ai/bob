@@ -217,7 +217,7 @@ describe("private answers (bob#478)", () => {
     const fixed = { reasoning_effort: "none", temperature: 0, max_tokens: 900 };
     const tools = ["calendar_events", "calendar_event"].map((name) => ({ function: { name } }));
     expect(h.requests[0]).toMatchObject({ model: "local-a", ...fixed, tools });
-    const when = "Wed Dec 23, 9:00 AM - 9:30 AM";
+    const when = "Wed Dec 23 (tomorrow), 9:00 AM - 9:30 AM";
     const row = { title: "dentist", calendar: "personal", when, handle: expect.any(String) };
     const list = { calendars_read: ["personal"], events: [row] };
     expect(results(h.requests[2])).toEqual([list, { events: [row] }]);
@@ -476,10 +476,10 @@ describe("private answers (bob#478)", () => {
     expect(await h.ask("what is left today?")).toBe("ok");
     const [{ events }] = results(h.requests[1]);
     expect(events.map(({ when }: { when: string }) => when)).toEqual([
-      "Tue Dec 22, 5:00 AM - 6:00 AM (already over)",
-      "Tue Dec 22, 5:30 AM - 6:00 AM",
+      "Tue Dec 22 (today), 5:00 AM - 6:00 AM (already over)",
+      "Tue Dec 22 (today), 5:30 AM - 6:00 AM",
       "Mon Dec 21, all day (already over)",
-      "Mon Dec 21 - Tue Dec 22, all day",
+      "Mon Dec 21 - Tue Dec 22 (today), all day",
     ]);
   });
 
@@ -684,6 +684,44 @@ describe("private answers (bob#478)", () => {
     expect(privateSystemText(now, "America/Chicago", ["family"], false)).toContain(
       "The coming days: Mon 2026-10-26 (today), Tue 2026-10-27 (tomorrow), Wed 2026-10-28, Thu 2026-10-29, Fri 2026-10-30, Sat 2026-10-31, Sun 2026-11-01, Mon 2026-11-02, Tue 2026-11-03, Wed 2026-11-04, Thu 2026-11-05, Fri 2026-11-06, Sat 2026-11-07, Sun 2026-11-08. A day",
     );
+  });
+
+  it("event-days: today and tomorrow are named, by the date in the zone", () => {
+    const rows = [
+      ["2027-09-08T21:00:00Z", "2027-09-08T22:00:00Z", "Wed Sep 8 (today), 4:00 PM - 5:00 PM"],
+      ["2027-09-09T23:30:00Z", "2027-09-10T01:30:00Z", "Thu Sep 9 (tomorrow), 6:30 PM - 8:30 PM"],
+      ["2027-09-10T13:20:00Z", "2027-09-10T13:40:00Z", "Fri Sep 10, 8:20 AM - 8:40 AM"],
+      [
+        "2027-09-09T04:00:00Z",
+        "2027-09-09T05:45:00Z",
+        "Wed Sep 8 (today), 11:00 PM - Thu Sep 9 (tomorrow), 12:45 AM",
+      ],
+      [
+        "2027-09-08T04:00:00Z",
+        "2027-09-08T06:00:00Z",
+        "Tue Sep 7, 11:00 PM - Wed Sep 8 (today), 1:00 AM",
+      ],
+      ["2026-09-08T21:00:00Z", "2026-09-08T22:00:00Z", "Tue Sep 8, 4:00 PM - 5:00 PM"],
+      ["2027-09-08", "2027-09-09", "Wed Sep 8 (today), all day"],
+      ["2027-09-09", "2027-09-10", "Thu Sep 9 (tomorrow), all day"],
+      ["2027-09-07", "2027-09-11", "Tue Sep 7 - Fri Sep 10, all day"],
+      ["2027-09-08", "2027-09-10", "Wed Sep 8 (today) - Thu Sep 9 (tomorrow), all day"],
+    ] as const;
+    const end = (value: string) =>
+      JSON.stringify({ [value.includes("T") ? "dateTime" : "date"]: value });
+    // Half past midnight, noon and half past eleven at night of September 8 in Chicago.
+    for (const now of ["2027-09-08T05:30:00Z", "2027-09-08T17:00:00Z", "2027-09-09T04:30:00Z"]) {
+      const said = rows.map(([a, b]) =>
+        eventWhen(end(a), end(b), "America/Chicago", new Date(now)),
+      );
+      expect(said).toEqual(rows.map((row) => row[2]));
+    }
+    // Tomorrow is in the next month; in Tokyo it is a day later than in London.
+    const now = new Date("2027-08-31T16:00:00Z");
+    const first = [end("2027-09-01"), end("2027-09-02")] as const;
+    expect(eventWhen(...first, "Europe/London", now)).toBe("Wed Sep 1 (tomorrow), all day");
+    expect(eventWhen(...first, "Asia/Tokyo", now)).toBe("Wed Sep 1 (today), all day");
+    expect(eventWhen(...first, "Asia/Tokyo")).toBe("Wed Sep 1, all day");
   });
 
   it("lookup-times: a boundary is a local time of the zone, whatever offset it has", async () => {
