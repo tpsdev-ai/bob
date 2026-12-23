@@ -141,7 +141,7 @@ export async function makeDiscordRestRequest(
   return res;
 }
 
-/** The longest that one request to the private DM takes, its response body included. */
+/** The longest that one send or typing request takes, its response body included. */
 const PRIVATE_REQUEST_MS = 10_000;
 
 export interface DiscordJsClientOptions {
@@ -362,30 +362,22 @@ export class DiscordJsClient implements DiscordClient {
       handlerSweepInterval: 0,
       makeRequest: makeDiscordRestRequest as unknown as RESTOptions["makeRequest"],
     }).setToken(this.token);
-    const requireOpen = (): void => {
+    const post = async (route: `/${string}`, body?: object): Promise<void> => {
       const connected = this.client.ws.shards.some((shard) => shard.status === Status.Ready);
       if (!connected || this.verifiedDmBot === undefined)
         throw new Error("discord: private DM unavailable");
+      await rest.post(route, { body, signal: AbortSignal.timeout(PRIVATE_REQUEST_MS) });
     };
     return {
-      send: async (content, nonce) => {
-        requireOpen();
-        await rest.post(Routes.channelMessages(channelId), {
-          signal: AbortSignal.timeout(PRIVATE_REQUEST_MS),
-          body: {
-            content,
-            nonce,
-            enforce_nonce: true,
-            allowed_mentions: { parse: [], users: [], roles: [], replied_user: false },
-            flags: MessageFlags.SuppressEmbeds,
-          },
-        });
-      },
-      typing: async () => {
-        requireOpen();
-        const signal = AbortSignal.timeout(PRIVATE_REQUEST_MS);
-        await rest.post(Routes.channelTyping(channelId), { signal });
-      },
+      send: (content, nonce) =>
+        post(Routes.channelMessages(channelId), {
+          content,
+          nonce,
+          enforce_nonce: true,
+          allowed_mentions: { parse: [], users: [], roles: [], replied_user: false },
+          flags: MessageFlags.SuppressEmbeds,
+        }),
+      typing: () => post(Routes.channelTyping(channelId)),
     };
   }
 

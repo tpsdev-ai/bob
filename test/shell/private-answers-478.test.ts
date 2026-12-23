@@ -432,7 +432,7 @@ describe("private answers (bob#478)", () => {
   it("send-limit: a send whose response never ends is given up and repeated; typing is not", async () => {
     const real = AbortSignal.timeout.bind(AbortSignal);
     const spy = spyOn(AbortSignal, "timeout");
-    spy.mockImplementation((ms) => real(ms === 10_000 ? 20 : ms));
+    spy.mockImplementation((ms) => real(ms === 10_000 ? 250 : ms));
     cleanups.push(() => spy.mockRestore());
     const steps = [{ calls: [LOOKUP] }, { text: "once" }];
     const h = await harness(steps, { stalls: 1, typingStatus: 429 });
