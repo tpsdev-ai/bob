@@ -114,7 +114,7 @@ const searchQuery = (query: unknown) =>
 const MAILBOX =
   "The mailbox is your own: people send or forward mail to it, so what it holds is mail to you, not all of the person's mail.";
 const LOOK_ELSEWHERE =
-  "When a question names a thing (an appointment, invoice, delivery, person) and one place has no answer, look in the other place too: invoices, bookings and changes usually arrive by mail. Search with one or two key words.";
+  "When a question names a thing (an appointment, invoice, delivery, person) and one place has no answer, look in the other place too: invoices, bookings and changes usually arrive by mail. When an event or a mail leaves out what is asked (a place, a time, a name, an amount), look for it in the other place, by a word from its title, before you answer. Search with one or two key words.";
 
 /** The date `n` days from `now` in `timeZone`; a day has 23 or 25 hours when the clock changes. */
 function dayFrom(now: Date, timeZone: string, n: number) {
@@ -207,6 +207,38 @@ export function eventWhen(
   return `${opening} - ${last === first ? "" : `${last}, `}${time(to.at)}`;
 }
 
+/** Whether an event has ended at `now`; an all-day event ends with its last day. */
+function isOver(end: string | undefined, timeZone: string, now: Date): boolean {
+  const to = instant(end);
+  if (to === undefined) return false;
+  if (!to.allDay) return to.at <= now.getTime();
+  return new Date(to.at).toISOString().slice(0, 10) <= dayFrom(now, timeZone, 0).date;
+}
+
+const WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+const MONTHS = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(" ");
+const DATED = new RegExp(
+  `\\b(Sun|Mon|Tue|Wed|Thu|Fri|Sat)[a-z]*\\.?,? (${MONTHS.join("|")})[a-z]*\\.? (\\d{1,2})(?!\\d)(?:,? (\\d{4}))?`,
+  "g",
+);
+
+/**
+ * The right weekday of each date that `text` gives a wrong one, as a sentence for the model;
+ * undefined when there is none. A date without a year is the one nearest to `now`.
+ */
+export function wrongWeekdays(text: string, now: Date): string | undefined {
+  const wrong = new Set<string>();
+  for (const [, weekday = "", month = "", day, year] of text.matchAll(DATED)) {
+    const at = (y: number) => Date.UTC(y, MONTHS.indexOf(month), Number(day));
+    const distance = (y: number) => Math.abs(at(y) - now.getTime());
+    const near = [-1, 0, 1].map((n) => now.getUTCFullYear() + n);
+    const y = year ? Number(year) : near.reduce((a, b) => (distance(b) < distance(a) ? b : a));
+    const right = WEEKDAYS[new Date(at(y)).getUTCDay()] ?? "";
+    if (!right.startsWith(weekday)) wrong.add(`${month} ${day}, ${y} is a ${right}`);
+  }
+  return wrong.size === 0 ? undefined : `${[...wrong].join("; ")}.`;
+}
+
 const MAIL_DATE =
   /^([A-Za-z]{3}, *)?\d{1,2} [A-Za-z]{3} \d{4} \d{2}:\d{2}(:\d{2})? ([+-]\d{4}|[A-Z]{2,3})\b/;
 
@@ -291,6 +323,7 @@ function resultText(
   asked: readonly string[],
   timeZone: string,
   room: number,
+  now: Date,
   note?: string,
 ) {
   if (outcome.status === "refused") {
@@ -306,10 +339,14 @@ function resultText(
       ...(more ? { more: "There are more messages than these." } : {}),
     });
   }
+  const when = ({ start, end }: ReadItem["fields"]) => {
+    const said = eventWhen(start, end, timeZone);
+    return said && isOver(end, timeZone, now) ? `${said} (already over)` : said;
+  };
   const row = ({ handle, calendar, fields }: ReadItem) => ({
     title: clip(fields.summary ?? "(no title)", 200),
     calendar,
-    when: eventWhen(fields.start, fields.end, timeZone),
+    when: when(fields),
     place: clip(fields.location, 200),
     ...(tool === "calendar_event" ? { description: clip(fields.description, 2_000) } : {}),
     handle,
@@ -451,6 +488,7 @@ export function createPrivateAnswers(options: PrivateAnswersOptions): ServePriva
     const answered = new Set<string>();
     let room = contextWindow;
     let repeated: string | undefined;
+    let daysChecked = false;
     const now = options.now ?? (() => new Date());
     const today = now();
     const comingDays = () => {
@@ -496,7 +534,15 @@ export function createPrivateAnswers(options: PrivateAnswersOptions): ServePriva
       const asked = typeof input.calendar === "string" ? [input.calendar] : names;
       // The results of a turn share the room, so that together they stay within the context window.
       const half = Math.floor(room / 2);
-      const said = resultText(tool, result, asked, timeZone, half, wider ? COMING_NOTE : undefined);
+      const said = resultText(
+        tool,
+        result,
+        asked,
+        timeZone,
+        half,
+        today,
+        wider ? COMING_NOTE : undefined,
+      );
       room = Math.max(0, room - said.length);
       return said;
     };
@@ -536,7 +582,14 @@ export function createPrivateAnswers(options: PrivateAnswersOptions): ServePriva
         let content = said.content.filter((part) => part.type !== "thinking");
         if (!content.some((part) => part.type === "toolCall")) {
           if (lookups.some((name) => name !== "unknown")) {
-            return content.map((part) => (part.type === "text" ? part.text : "")).join("");
+            const written = content.map((part) => (part.type === "text" ? part.text : "")).join("");
+            const wrong = daysChecked ? undefined : wrongWeekdays(written, today);
+            if (wrong === undefined || modelCalls === MODEL_CALLS) return written;
+            daysChecked = true;
+            const check = `${wrong} Correct the weekday or the date, and write the whole answer again.`;
+            messages.push({ ...said, content });
+            messages.push({ role: "user", content: check, timestamp: Date.now() });
+            continue;
           }
           if (!tools.includes(UPCOMING)) throw new NoAnswer("no lookup");
           // A text without a lookup is dropped: bob looks up the coming days and asks again.
