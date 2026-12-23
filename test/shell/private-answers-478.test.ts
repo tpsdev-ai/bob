@@ -544,10 +544,16 @@ describe("private answers (bob#478)", () => {
     });
   });
 
-  it("event-cut: a cut leaves no half character, and a text of quotes does not cost the event", async () => {
+  it("event-cut: a cut leaves no half character, and a text of quotes is cut no shorter than it must", async () => {
     // In JSON a quote takes two characters. One of the two emoji texts is cut inside a pair.
     const shown: string[] = [];
-    for (const description of ["😀".repeat(1_000), `x${"😀".repeat(999)}`, '"'.repeat(2_000)]) {
+    const texts = [
+      "😀".repeat(1_000),
+      `x${"😀".repeat(999)}`,
+      '"'.repeat(2_000),
+      "x".repeat(2_000),
+    ];
+    for (const description of texts) {
       const items = Array.from({ length: 12 }, (_, n) => {
         return { ...event(`e${n}`, "t".repeat(100)), location: "p".repeat(100), description };
       });
@@ -561,13 +567,21 @@ describe("private answers (bob#478)", () => {
       const setup = { policy: { fields }, reply, block: BLOCK.replace("16384", "8192") };
       const h = await harness([{ calls: [LOOKUP] }, read, { text: "ok" }], setup);
       expect(await h.ask("where is it?")).toBe("ok");
-      const [, { events }] = results(h.requests[2]);
+      const [list, { events }] = results(h.requests[2]);
       expect(events).toHaveLength(1);
       shown.push(events[0].description);
+      // One letter takes one character, so its text fills the room: half of what the list left.
+      const room = Math.floor((8_192 - JSON.stringify(list).length) / 2);
+      const taken = JSON.stringify(events[0]).length;
+      expect(description.startsWith("xx") ? taken : room).toBe(room);
     }
     expect(shown[0]).toMatch(/^(😀)+…$/u);
     expect(shown[1]).toMatch(/^x(😀)+…$/u);
-    expect(shown[2]).toMatch(/^"*…$/);
+    expect(shown[2]).toMatch(/^"+…$/);
+    expect(shown[3]).toMatch(/^x+…$/);
+    // Both rows had the same room: half as many quotes take it up, less at most one.
+    const [quotes, plain] = shown.slice(2).map((text) => text.length - 1) as [number, number];
+    expect(quotes).toBe(Math.floor(plain / 2));
     // With more room, only the length a field may have cuts these texts.
     const long = `x${"😀".repeat(1_500)}`;
     const whole = "p".repeat(200);

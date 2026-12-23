@@ -311,9 +311,15 @@ function fitted<T extends object>(
   const over = (value: object) => JSON.stringify(value).length - share;
   let shown = row(text || undefined, false);
   if (text && over(shown) > 0) {
-    // A character takes at least one in JSON, so leaving out `over` characters is enough.
-    const start = text.slice(0, share);
-    shown = row(cutTo(start, Math.max(0, start.length - over(row(start, true)))), true);
+    // The longest start of the text with which the row fits: a longer one never takes less room.
+    let fits = 0;
+    let end = text.length;
+    while (fits < end) {
+      const middle = Math.ceil((fits + end) / 2);
+      if (over(row(cutTo(text, middle), true)) > 0) end = middle - 1;
+      else fits = middle;
+    }
+    shown = row(cutTo(text, fits), true);
   }
   return over(shown) > 0 ? undefined : shown;
 }
