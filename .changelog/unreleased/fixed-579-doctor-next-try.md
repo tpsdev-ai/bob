@@ -1,1 +1,1 @@
-- **With several model providers, `bob doctor` says when a refused one is tried again.** It said "at the next turn"; bob waits for that provider's next try, which the same check prints. (#579)
+- **With several model providers, `bob doctor` says when a refused one is tried again.** It said "at the next turn"; bob sends it no channel or scheduled turn before its next try, which the same check prints. (#579)

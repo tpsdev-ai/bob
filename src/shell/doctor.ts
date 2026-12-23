@@ -1001,7 +1001,7 @@ function providerRefusalCheck(
     fix: rows.some((row) => row.class === "payment")
       ? "check the billing of the provider account"
       : several
-        ? "bob tries a refused provider again from its next try on"
+        ? "a refused provider that bob.yaml lists can take channel and scheduled turns again from its next try on"
         : "bob tries the provider again at the next turn",
   };
 }

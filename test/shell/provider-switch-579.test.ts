@@ -1512,6 +1512,22 @@ describe("one turn over two sessions (#579 slice 4)", () => {
     }
   });
 
+  it("ends with an outage when the choice names a provider again whose session cannot be built, and none refused before", async () => {
+    const logs: string[] = [];
+    const { turn } = await admit(
+      {
+        choose: () => ({ index: 1, probe: false }),
+        session: async () => Promise.reject(new Error("no session")),
+        names: ["agent-a/model-a", "agent-b/model-b"],
+      },
+      treeSession([], false, []),
+      logs,
+    );
+    const { class: cls, provider, model } = (await turn()) as ProviderRefusedError;
+    expect([cls, provider, model]).toEqual(["down", "agent-b", "model-b"]);
+    expect(logs).toContain("[bob] turn not sent: as many attempts as providers in this turn");
+  });
+
   it("a stop while a fallback's session fails to build asks no other provider and keeps the refusal before it", async () => {
     const log: string[] = [];
     const refused: number[] = [];

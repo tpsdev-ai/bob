@@ -1412,7 +1412,9 @@ describe("runDoctor — provider refusal (#579 slice 4)", () => {
     expect(check?.detail).toBe(
       `anthropic/claude-x: limit since ${SINCE}, resets ${SOON}, next try ${LATER}; next turn: provider-b/model-b`,
     );
-    expect(check?.fix).toBe("bob tries a refused provider again from its next try on");
+    expect(check?.fix).toBe(
+      "a refused provider that bob.yaml lists can take channel and scheduled turns again from its next try on",
+    );
   });
 
   it("says when no provider can take the next turn", () => {
