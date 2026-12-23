@@ -59,7 +59,7 @@ export interface TurnAdmission {
   readAdmittedOrigin(): TurnOrigin | undefined;
   // bob#478: the one path that admits a `discord-dm` turn: the same FIFO, serving
   // `opts.privateDm`. A false `isCurrent`, on entry or off the queue, rejects.
-  admitPrivateDm(dm: PinnedDm, text: string): Promise<void>;
+  admitPrivateDm(dm: PinnedDm, text: string, link: PrivateDmLink): Promise<void>;
 }
 
 // bob#478: the DM an agent's Google policy pins, and where its text is submitted.
@@ -69,7 +69,15 @@ export interface PinnedDm {
   readonly isCurrent: () => boolean;
 }
 export interface PrivateDmIngress extends Omit<PinnedDm, "isCurrent"> {
-  admit(text: string): Promise<void>;
+  admit(text: string, link: PrivateDmLink): Promise<void>;
+}
+
+// bob#478: the way back to the pinned DM, from the client that received the text. For
+// the callback, both calls reject once the turn has settled or the policy is not
+// current. `nonce` identifies the message when a send is repeated.
+export interface PrivateDmLink {
+  send(text: string, nonce: string): Promise<void>;
+  typing(): Promise<void>;
 }
 
 // bob#478: serves one admitted private DM. `admission` reads that turn's origin
@@ -77,6 +85,7 @@ export interface PrivateDmIngress extends Omit<PinnedDm, "isCurrent"> {
 export type ServePrivateDm = (
   admission: Pick<TurnAdmission, "readAdmittedOrigin" | "activeAdmission">,
   text: string,
+  reply: PrivateDmLink,
 ) => Promise<void>;
 
 const PRIVATE_DM_UNAVAILABLE =
@@ -443,7 +452,7 @@ export function createTurnAdmission(
       tail = result.catch(() => {});
       return result;
     },
-    async admitPrivateDm(dm: PinnedDm, text: string): Promise<void> {
+    async admitPrivateDm(dm: PinnedDm, text: string, link: PrivateDmLink): Promise<void> {
       const serve = opts.privateDm;
       if (serve === undefined) throw new Error(PRIVATE_DM_UNAVAILABLE);
       const { channelId, principalId } = dm;
@@ -465,8 +474,17 @@ export function createTurnAdmission(
           endings: createAssistantEndingTracker(),
         };
         active = turn;
+        const whenLive = async (call: () => Promise<void>): Promise<void> => {
+          if (!turn.live || !dm.isCurrent())
+            throw new Error("bob: private DM not sent: the turn or its policy is not current");
+          await call();
+        };
+        const reply: PrivateDmLink = {
+          send: (answer, nonce) => whenLive(() => link.send(answer, nonce)),
+          typing: () => whenLive(() => link.typing()),
+        };
         await context
-          .run(turn, async () => serve(admission, text))
+          .run(turn, async () => serve(admission, text, reply))
           .finally(() => {
             Object.assign(turn, { live: false, released: true, origin: { kind: "run" } });
             active = undefined;
@@ -617,7 +635,8 @@ export function runtimeEventBus(services: {
     });
   }
   if (admission && privateDm) {
-    const admit = (text: string) => admission.admitPrivateDm(privateDm, text);
+    const admit = (text: string, link: PrivateDmLink) =>
+      admission.admitPrivateDm(privateDm, text, link);
     bus.on(PRIVATE_DM_SERVICE, (receive) => {
       (receive as (value: PrivateDmIngress) => void)({ ...privateDm, admit });
     });
