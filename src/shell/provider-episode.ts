@@ -55,8 +55,9 @@ const REFUSAL_KEYS: ReadonlySet<string> = new Set([
 
 const MAX_REFUSALS = 5;
 
-// Letters, digits and `._:/@-`, 1 to 200 characters.
-const NAME_PATTERN = /^[A-Za-z0-9._:/@-]{1,200}$/;
+// Printable ASCII without a space, 1 to 200 characters. One name outside it
+// makes the record of every provider unreadable after a restart.
+const NAME_PATTERN = /^[!-~]{1,200}$/;
 
 // Only what Date's toISOString writes: Date.parse also takes free text in parentheses.
 function isoTime(value: unknown): string | undefined {

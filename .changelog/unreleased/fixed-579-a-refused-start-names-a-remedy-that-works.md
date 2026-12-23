@@ -1,0 +1,1 @@
+- **Two refusals at the start name a remedy that works (#579).** With `provider.fallbacks`, an entry in `models.json` for a primary that takes its key from the environment is now named as the thing to remove. When `auth.json` is damaged, bob says to repair it instead of naming `bob login`, which refuses the file too.
