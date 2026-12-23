@@ -229,6 +229,24 @@ export interface ProviderLimitsBlock extends DeclaredModelLimits {
   fallbacks?: ProviderFallbackEntry[];
 }
 
+// provider.<key> as the session resolver reads it: the scalar text under
+// `provider:`, surrounding quotes stripped; an empty value is not present.
+// A YAML scalar may be a number or boolean, so `name: 123` is the name "123"
+// to every reader (`bob doctor`, a session, and the fallbacks entry check).
+export function readProviderField(yamlText: string, key: string): string | undefined {
+  const provider = parseBobYamlBlock(yamlText, "provider");
+  if (provider === null || typeof provider !== "object" || Array.isArray(provider)) {
+    return undefined;
+  }
+  const value = (provider as Record<string, unknown>)[key];
+  if (value === null || value === undefined) return undefined;
+  if (!["string", "number", "boolean"].includes(typeof value)) {
+    throw new Error(`bob: provider.${key} must be a scalar`);
+  }
+  const text = typeof value === "string" ? value.trim() : String(value).trim();
+  return text === "" ? undefined : text.replace(/^["']|["']$/g, "");
+}
+
 // One `provider.fallbacks` entry: the provider to run and the pair that
 // describes it. `baseUrl` is that entry's own address, when it declares one.
 export interface ProviderFallbackEntry {
@@ -337,11 +355,10 @@ function refuseAmbiguousYaml(node: Node | null, blockKey: string): void {
 
 // bob#579 slice 3 — `provider.fallbacks`: the reader's checks only, because
 // they need no environment. Each entry is named by its position so a refusal
-// points at the line the owner must fix. The primary's name/model pair and
-// runtime id count, so an entry cannot repeat either.
+// points at the line the owner must fix. An entry cannot repeat the primary's
+// runtime id, and it cannot repeat an earlier entry's.
 function readProviderFallbacks(
   yamlText: string,
-  raw: Record<string, unknown>,
   value: unknown,
   registry: ProviderRegistry,
 ): ProviderFallbackEntry[] {
@@ -356,12 +373,11 @@ function readProviderFallbacks(
   if (value.length < 1 || value.length > FALLBACK_LIMIT) {
     return refuse(undefined, `must list 1 to ${FALLBACK_LIMIT} entries.`);
   }
-  const primaryName = typeof raw.name === "string" ? raw.name.trim() : "";
-  const primaryModel = typeof raw.model === "string" ? raw.model.trim() : "";
-  const pairs = new Set<string>();
+  // The primary's name read as the session reads it (a YAML scalar may be a
+  // number): an entry that resolves to the same runtime id repeats the primary.
+  const primaryName = readProviderField(yamlText, "name") ?? "";
   const runtimes = new Map<string, string>();
-  if (primaryName !== "" && primaryModel !== "") {
-    pairs.add(`${primaryName}\u0000${primaryModel}`);
+  if (primaryName !== "") {
     try {
       runtimes.set(resolveRuntimeProviderName(primaryName, registry), primaryName);
     } catch {
@@ -388,12 +404,13 @@ function readProviderFallbacks(
     if (entry.context_window === undefined) {
       return refuse(index, `needs a "context_window" (the tokens ${name}/${model} may hold).`);
     }
-    const contextWindow = tokensFor(yamlText, "fallbacks", entry.context_window);
-    const pair = `${name}\u0000${model}`;
-    if (pairs.has(pair)) {
-      return refuse(index, `lists ${name}/${model} twice — each name/model pair may appear once.`);
+    const contextWindow = positiveTokens(entry.context_window);
+    if (contextWindow === undefined) {
+      return refuse(
+        index,
+        `"context_window" must be a positive whole number of tokens (for example 262144).`,
+      );
     }
-    pairs.add(pair);
     let runtime: string;
     try {
       runtime = resolveRuntimeProviderName(name, registry);
@@ -404,7 +421,9 @@ function readProviderFallbacks(
     if (runtimeOwner !== undefined) {
       return refuse(
         index,
-        `${name} and ${runtimeOwner} both resolve to pi's "${runtime}" provider — each runtime id may appear once.`,
+        runtimeOwner === name
+          ? `lists ${name} twice — each provider may appear once.`
+          : `${name} and ${runtimeOwner} both resolve to pi's "${runtime}" provider — each runtime id may appear once.`,
       );
     }
     runtimes.set(runtime, name);
@@ -489,7 +508,7 @@ export function readProviderLimits(
       }
       out.baseUrl = new URL(value).href;
     } else if (key === "fallbacks") {
-      out.fallbacks = readProviderFallbacks(yamlText, raw, value, registry);
+      out.fallbacks = readProviderFallbacks(yamlText, value, registry);
     } else if (key === "models") {
       const line = lineOfKey(yamlText, "provider", key);
       if (!Array.isArray(value)) {

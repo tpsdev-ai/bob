@@ -25,12 +25,10 @@
 // `onboard` installs a launchd unit that runs THIS (KeepAlive + RunAtLoad), so
 // the agent self-runs. Bob installs it; Bob doesn't babysit the process.
 
-import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { TPS_MAIL_CAPABILITY } from "../capabilities/tps-mail/config.js";
-import { readProviderLimits } from "./bob-yaml.js";
 import {
   buildStandingContract,
   createCompactionObserver,
@@ -152,6 +150,7 @@ export async function startPersistent(opts: RunPersistentOptions): Promise<Persi
     flairBootstrapTarget,
     toolLoopLimit,
     noticeChannel,
+    fallbacks,
   } = resolveRunConfig({
     name: opts.name,
     agentsRoot: root,
@@ -169,14 +168,12 @@ export async function startPersistent(opts: RunPersistentOptions): Promise<Persi
   // BOB_PERSISTENT before loading extensions. A one-shot `bob run` leaves it
   // falsy and stays outbound-only.
   config.persistent = true;
-  // bob#579 slice 3: read `provider.fallbacks` and take every listed provider's
-  // key into the runtime's ONE custody map BEFORE the first session is built —
-  // that session's cleanup removes the other providers' variables. Every check
-  // here refuses a start that could not run an entry later; bob does not switch
-  // to them yet (slice 4).
-  const fallbackEntries =
-    readProviderLimits(readFileSync(join(agentDir, "bob.yaml"), "utf8"), opts.registry).fallbacks ??
-    [];
+  // bob#579 slice 3: `resolveRunConfig` returns `provider.fallbacks`; take every
+  // listed provider's key into the runtime's ONE custody map BEFORE the first
+  // session is built — that session's cleanup removes the other providers'
+  // variables. Every check there refuses a start that could not run an entry
+  // later; bob does not switch to them yet (slice 4).
+  const fallbackEntries = fallbacks ?? [];
   const custodyKeys = new Map<string, string>();
   let prepared: PreparedFallbacks | undefined;
   if (fallbackEntries.length > 0) {

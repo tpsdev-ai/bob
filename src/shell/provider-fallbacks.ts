@@ -4,7 +4,11 @@
 // fallback session needs, and it refuses a start that could not run an entry.
 // bob does not switch to an entry yet (slice 4).
 import { join } from "node:path";
-import { ModelRuntime, readStoredCredential } from "@earendil-works/pi-coding-agent";
+import {
+  DEFAULT_COMPACTION_SETTINGS,
+  ModelRuntime,
+  readStoredCredential,
+} from "@earendil-works/pi-coding-agent";
 import type { ProviderFallbackEntry } from "./bob-yaml.js";
 import { compactionSettingsFor } from "./model-budget.js";
 import { piConfigValueEnvVarNames } from "./provider-custody.js";
@@ -14,12 +18,7 @@ import {
   resolveRuntimeProviderName,
 } from "./provider-registry.js";
 import type { RunSessionConfig } from "./run.js";
-import { PI_KEEP_RECENT_TOKENS } from "./session-budget.js";
-
-// pi's default compaction reserve (its DEFAULT_COMPACTION_SETTINGS.reserveTokens):
-// without a session.compaction_threshold the window must leave room for both the
-// reserve and the tokens pi keeps verbatim.
-const DEFAULT_COMPACTION_RESERVE_TOKENS = 16_384;
+import { takeProviderKey } from "./session.js";
 
 export interface PrepareFallbacksInput {
   // The agent's name, for the `bob models <agent>` remedy.
@@ -44,10 +43,10 @@ export interface PrepareFallbacksInput {
   modelRuntime?: unknown;
 }
 
-/** One config per entry, in the owner's order (slice 4 runs them). */
+/** The keys taken into custody, for the runtime's shared map (slice 4 builds
+ * the sessions from the finished resident config). */
 export interface PreparedFallbacks {
   custodyKeys: Map<string, string>;
-  sessions: RunSessionConfig[];
 }
 
 /**
@@ -72,7 +71,10 @@ export function fallbackSessionConfig(
       contextWindow: entry.contextWindow,
     },
     yamlModel: { provider, model: entry.model },
-    ...(entry.baseUrl !== undefined ? { baseUrl: entry.baseUrl } : {}),
+    // Every entry states its address: its own base_url, or null for "no
+    // override" (the factory then reads no address from bob.yaml, which
+    // describes the PRIMARY and would refuse the entry's model).
+    baseUrl: entry.baseUrl ?? null,
     persistent: false,
   };
 }
@@ -83,16 +85,21 @@ function refusal(where: string, detail: string): Error {
 
 /**
  * Check every listed entry and take its key into custody, BEFORE the first
- * session is built. Refuses, naming the entry, a key that could not be read, a
- * model models.json cannot serve, a window too small to compact, a discord
- * agent with no notice_channel, and a reachy agent (not supported yet).
+ * session is built. It returns only the custody map: the resident config is
+ * not finished yet (the standing contract and later fields are added after
+ * this step), so slice 4 builds each entry's session from that finished
+ * config with `fallbackSessionConfig`.
+ *
+ * Refuses, naming the entry, a credential that could not be read, a model
+ * models.json cannot serve at the entry's address, a window too small to
+ * compact, a discord agent with no notice_channel, and a reachy agent (not
+ * supported yet).
  */
 export async function prepareFallbacks(input: PrepareFallbacksInput): Promise<PreparedFallbacks> {
   const registry = input.registry ?? DEFAULT_PROVIDER_REGISTRY;
   const env = input.env ?? process.env;
   const custodyKeys = input.custodyKeys ?? new Map<string, string>();
   const authPath = join(input.agentDir, "auth.json");
-  const sessions: RunSessionConfig[] = [];
   const needsRuntime = input.entries.some((entry) => {
     const row = registry.find(entry.name);
     return row?.auth.kind !== "env";
@@ -110,20 +117,31 @@ export async function prepareFallbacks(input: PrepareFallbacksInput): Promise<Pr
     const where = `provider.fallbacks[${index}]`;
     const row = registry.find(entry.name);
     const provider = resolveRuntimeProviderName(entry.name, registry);
+    const kind = row?.auth.kind;
 
     // (a) the credential this entry would authenticate with.
-    if (row?.auth.kind === "env") {
-      const value = env[row.auth.variable];
-      if (value === undefined || value === "") {
-        throw refusal(where, `the key ${row.auth.variable} is not set in the environment.`);
-      }
+    if (kind === "env" && row !== undefined) {
+      const variable = row.auth.variable;
       // Custody BEFORE the first session: its cleanup removes the other
-      // providers' variables from the environment.
-      custodyKeys.set(row.auth.variable, value);
-    } else if (row?.auth.kind === "disk" || row?.auth.kind === "login") {
+      // providers' variables from the environment. A map that already holds
+      // the variable keeps its key.
+      if (!custodyKeys.has(variable)) {
+        try {
+          custodyKeys.set(variable, takeProviderKey(variable, row.id, env));
+        } catch (error) {
+          throw refusal(where, (error as Error).message.replace(/^bob: /, ""));
+        }
+      }
+    } else if (kind !== "none" && kind !== "vm") {
+      // A provider with no row of bob's own (pi owns the login, for example
+      // openai-codex) is still checked: every provider that is not keyless or
+      // VM-authenticated needs a stored credential to run.
       const stored = readStoredCredential(provider, authPath);
       if (stored === undefined) {
-        throw refusal(where, `no stored credential for ${entry.name} in auth.json.`);
+        throw refusal(
+          where,
+          `no stored credential for ${entry.name} in auth.json. Remedy: bob login ${input.agent} ${provider}.`,
+        );
       }
       if (stored.type === "api_key" && piConfigValueEnvVarNames(stored.key).length > 0) {
         throw refusal(
@@ -133,20 +151,26 @@ export async function prepareFallbacks(input: PrepareFallbacksInput): Promise<Pr
       }
     }
 
-    // (b) the model pi knows, at the address the entry names. An env row is
+    // (b) the model pi knows, at the address the entry runs at. An env row is
     // built in memory, so models.json decides nothing for it.
-    if (row?.auth.kind !== "env" && modelRuntime !== undefined) {
-      const model = modelRuntime.getModel(provider, entry.model);
-      if (model === undefined) {
+    if (kind === "none" && row !== undefined) {
+      const address = entry.baseUrl ?? row.endpoint;
+      const model = modelRuntime?.getModel(provider, entry.model);
+      if (model === undefined || model.baseUrl !== address || model.api !== "openai-completions") {
+        const remedy =
+          entry.baseUrl === undefined
+            ? `give this entry a base_url and run bob models ${input.agent}.`
+            : `check the model id and run bob models ${input.agent}.`;
         throw refusal(
           where,
-          `pi does not know ${provider}/${entry.model} — run bob models ${input.agent}.`,
+          `a keyless entry needs an openai-completions model at ${address ?? "its row's endpoint"} in models.json — ${remedy}`,
         );
       }
-      if (entry.baseUrl !== undefined && model.baseUrl !== entry.baseUrl) {
+    } else if (kind !== "env" && modelRuntime !== undefined) {
+      if (modelRuntime.getModel(provider, entry.model) === undefined) {
         throw refusal(
           where,
-          `${provider}/${entry.model}'s address in models.json is not base_url — run bob models ${input.agent}.`,
+          `pi does not know ${provider}/${entry.model}. Remedy: check the model id.`,
         );
       }
     }
@@ -161,10 +185,13 @@ export async function prepareFallbacks(input: PrepareFallbacksInput): Promise<Pr
           `a ${entry.contextWindow}-token window is too small to compact with session.compaction_threshold ${input.config.compactionThreshold}.`,
         );
       }
-    } else if (entry.contextWindow - DEFAULT_COMPACTION_RESERVE_TOKENS <= PI_KEEP_RECENT_TOKENS) {
+    } else if (
+      entry.contextWindow - DEFAULT_COMPACTION_SETTINGS.reserveTokens <=
+      DEFAULT_COMPACTION_SETTINGS.keepRecentTokens
+    ) {
       throw refusal(
         where,
-        `a ${entry.contextWindow}-token window leaves no room to compact (needs more than ${DEFAULT_COMPACTION_RESERVE_TOKENS + PI_KEEP_RECENT_TOKENS}).`,
+        `a ${entry.contextWindow}-token window leaves no room to compact (needs more than ${DEFAULT_COMPACTION_SETTINGS.reserveTokens + DEFAULT_COMPACTION_SETTINGS.keepRecentTokens}).`,
       );
     }
 
@@ -180,11 +207,9 @@ export async function prepareFallbacks(input: PrepareFallbacksInput): Promise<Pr
     if (input.capabilities.includes("reachy")) {
       throw refusal(where, "the reachy capability is not supported with provider.fallbacks yet.");
     }
-
-    sessions.push(fallbackSessionConfig(input.config, entry, registry));
   }
 
-  return { custodyKeys, sessions };
+  return { custodyKeys };
 }
 
 /** The one start-time log line, when every entry passed. */

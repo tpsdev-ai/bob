@@ -90,7 +90,13 @@ function registry(): ProviderRegistry {
 
 function writeAgent(
   name: string,
-  body: { provider?: string; model?: string; fallbacks?: string[]; sections?: string[] },
+  body: {
+    provider?: string;
+    model?: string;
+    baseUrl?: string;
+    fallbacks?: string[];
+    sections?: string[];
+  },
 ): string {
   const dir = join(root, name);
   mkdirSync(join(dir, "work"), { recursive: true });
@@ -106,6 +112,7 @@ function writeAgent(
       `  name: ${body.provider ?? PRIMARY}`,
       `  model: ${body.model ?? "resident-model"}`,
       "  context_window: 65536",
+      ...(body.baseUrl !== undefined ? [`  base_url: ${body.baseUrl}`] : []),
       ...(body.fallbacks ?? []),
       "",
       "tools:",
@@ -253,6 +260,40 @@ describe("readProviderLimits — provider.fallbacks (#579)", () => {
     });
   }
 
+  it("names the entry and the key for a bad context_window", () => {
+    const text = [
+      "provider:",
+      "  name: ollama",
+      "  model: primary-model",
+      "  context_window: 65536",
+      "  fallbacks:",
+      "    - name: ollama-newton",
+      "      model: m",
+      "      context_window: nope",
+      "",
+    ].join("\n");
+    expect(() => readProviderLimits(text)).toThrow("provider.fallbacks[0]:");
+    expect(() => readProviderLimits(text)).toThrow(
+      '"context_window" must be a positive whole number of tokens',
+    );
+  });
+
+  it("reads the primary's name as a number, so an entry cannot repeat its runtime", () => {
+    const text = [
+      "provider:",
+      "  name: 123",
+      "  model: primary-model",
+      "  context_window: 65536",
+      "  fallbacks:",
+      '    - name: "123"',
+      "      model: m",
+      "      context_window: 65536",
+      "",
+    ].join("\n");
+    expect(() => readProviderLimits(text)).toThrow("provider.fallbacks[0]");
+    expect(() => readProviderLimits(text)).toThrow("lists 123 twice");
+  });
+
   it("refuses an empty list and more than four entries", () => {
     const head = ["provider:", "  name: ollama", "  model: p", "  context_window: 65536"];
     expect(() => readProviderLimits([...head, "  fallbacks: []"].join("\n"))).toThrow(
@@ -317,7 +358,7 @@ describe("prepareFallbacks at start (#579)", () => {
     expect(err.message).toContain("reference to an environment variable");
   });
 
-  it("refuses a model pi does not know, with the models remedy", async () => {
+  it("refuses a model pi does not know, naming the model id remedy", async () => {
     setKeys();
     writeAgent(PRIMARY, {});
     writeFileSync(
@@ -331,7 +372,7 @@ describe("prepareFallbacks at start (#579)", () => {
       "      context_window: 65536",
     ]);
     expect(err.message).toContain("provider.fallbacks[0]");
-    expect(err.message).toContain(`run bob models ${PRIMARY}`);
+    expect(err.message).toContain("check the model id");
   });
 
   it("refuses a window too small to compact, with and without a threshold", async () => {
@@ -344,6 +385,7 @@ describe("prepareFallbacks at start (#579)", () => {
     const err = await startError(PRIMARY, {}, entries);
     expect(err.message).toContain("provider.fallbacks[0]");
     expect(err.message).toContain("no room to compact");
+    setKeys();
     const withThreshold = await startError(
       PRIMARY,
       { sections: ["session:", "  compaction_threshold: 0.5"] },
@@ -389,6 +431,139 @@ describe("prepareFallbacks at start (#579)", () => {
     );
     expect(err.message).toContain("provider.fallbacks[0]");
     expect(err.message).toContain("reachy capability is not supported");
+  });
+
+  it("refuses an env key of two spaces, naming the variable", async () => {
+    setKeys();
+    process.env[deriveOperatorVariable(SECOND)] = "  ";
+    const err = await startError(PRIMARY, {}, [
+      `    - name: ${SECOND}`,
+      "      model: fallback-model",
+      "      context_window: 65536",
+    ]);
+    expect(err.message).toContain("provider.fallbacks[0]");
+    expect(err.message).toContain(deriveOperatorVariable(SECOND));
+  });
+
+  it("takes every listed key out of the environment", async () => {
+    setKeys();
+    process.env.OPENROUTER_API_KEY = KEY_B;
+    writeAgent(PRIMARY, {
+      fallbacks: fallbacksBlock([
+        `    - name: ${SECOND}`,
+        "      model: fallback-model",
+        "      context_window: 65536",
+        "    - name: openrouter",
+        "      model: vendor/model-b",
+        "      context_window: 65536",
+      ]),
+    });
+    const { custodyKeys } = await prepareFallbacks({
+      agent: PRIMARY,
+      config: resolveRunConfig({ name: PRIMARY, agentsRoot: root, registry: registry() }).config,
+      entries:
+        readProviderLimits(readFileSync(join(root, PRIMARY, "bob.yaml"), "utf8")).fallbacks ?? [],
+      agentDir: join(root, PRIMARY, ".pi-agent"),
+      registry: registry(),
+      capabilities: [],
+    });
+    expect(process.env[deriveOperatorVariable(SECOND)]).toBeUndefined();
+    expect(process.env.OPENROUTER_API_KEY).toBeUndefined();
+    expect(custodyKeys.get(deriveOperatorVariable(SECOND))).toBe(KEY_B);
+  });
+
+  it("checks a provider bob has no row for: openai-codex needs a stored login", async () => {
+    setKeys();
+    writeAgent(PRIMARY, {});
+    writeFileSync(join(root, PRIMARY, ".pi-agent", "auth.json"), "{}");
+    const entries = [
+      "    - name: openai-codex",
+      "      model: gpt-5.6-luna",
+      "      context_window: 65536",
+    ];
+    const err = await startError(PRIMARY, {}, entries);
+    expect(err.message).toContain("provider.fallbacks[0]");
+    expect(err.message).toContain("no stored credential for openai-codex");
+    expect(err.message).toContain(`bob login ${PRIMARY} openai-codex`);
+
+    writeFileSync(
+      join(root, PRIMARY, ".pi-agent", "auth.json"),
+      JSON.stringify({
+        "openai-codex": { type: "oauth", access: "fixture", refresh: "fixture", expires: 1 },
+      }),
+    );
+    const logs: string[] = [];
+    const handle = await startPersistent({
+      name: PRIMARY,
+      agentsRoot: root,
+      registry: registry(),
+      sessionFactory: async () => fakeSession(),
+      log: (m) => logs.push(m),
+    });
+    expect(logs).toContain("[bob] provider.fallbacks: 1 checked; bob does not switch to them yet");
+    await handle.shutdown();
+  });
+
+  it("starts a keyless entry at its row's endpoint without a base_url", async () => {
+    setKeys();
+    writeAgent(PRIMARY, {
+      fallbacks: fallbacksBlock([
+        "    - name: agent-c",
+        "      model: entry-model",
+        "      context_window: 65536",
+      ]),
+    });
+    const model = piOpenAiCompletionsModel({ model: "entry-model", contextWindow: 65536 });
+    Object.assign(model, { baseUrl: "https://agent-c.example/v1", api: "openai-completions" });
+    writeFileSync(
+      join(root, PRIMARY, ".pi-agent", "models.json"),
+      JSON.stringify({
+        providers: {
+          "agent-c-runtime": {
+            baseUrl: "https://agent-c.example/v1",
+            api: "openai-completions",
+            models: [model],
+          },
+        },
+      }),
+    );
+    const logs: string[] = [];
+    const handle = await startPersistent({
+      name: PRIMARY,
+      agentsRoot: root,
+      registry: registry(),
+      sessionFactory: async () => fakeSession(),
+      log: (m) => logs.push(m),
+    });
+    expect(logs).toContain("[bob] provider.fallbacks: 1 checked; bob does not switch to them yet");
+    await handle.shutdown();
+  });
+
+  it("refuses a keyless entry whose models.json address is not its row's endpoint", async () => {
+    setKeys();
+    writeAgent(PRIMARY, {});
+    const model = piOpenAiCompletionsModel({ model: "entry-model", contextWindow: 32768 });
+    Object.assign(model, { baseUrl: "http://127.0.0.1:9/v1", api: "openai-completions" });
+    writeFileSync(
+      join(root, PRIMARY, ".pi-agent", "models.json"),
+      JSON.stringify({
+        providers: {
+          "agent-c-runtime": {
+            baseUrl: "http://127.0.0.1:9/v1",
+            api: "openai-completions",
+            models: [model],
+          },
+        },
+      }),
+    );
+    const err = await startError(PRIMARY, {}, [
+      "    - name: agent-c",
+      "      model: entry-model",
+      "      context_window: 32768",
+    ]);
+    expect(err.message).toContain("provider.fallbacks[0]");
+    expect(err.message).toContain("give this entry a base_url");
+    expect(err.message).toContain(`run bob models ${PRIMARY}`);
   });
 
   it("starts and logs one line when every entry passes", async () => {
@@ -540,6 +715,77 @@ describe("the real factory builds a session per entry (#579)", () => {
       (resident.session as unknown as { dispose(): void }).dispose();
       (second.session as unknown as { dispose(): void }).dispose();
       (keyless.session as unknown as { dispose(): void }).dispose();
+    } finally {
+      stub.restore();
+    }
+  });
+
+  it("an entry without a base_url does not inherit the primary's address", async () => {
+    process.env[deriveOperatorVariable(PRIMARY)] = KEY_A;
+    process.env.OPENROUTER_API_KEY = KEY_B;
+    const primaryBase = "http://127.0.0.1:9/v1";
+    writeAgent(PRIMARY, { provider: "agent-c", model: "primary-model", baseUrl: primaryBase });
+    const piDir = join(root, PRIMARY, ".pi-agent");
+    const primaryModel = piOpenAiCompletionsModel({
+      model: "primary-model",
+      contextWindow: 65536,
+    });
+    Object.assign(primaryModel, { baseUrl: primaryBase, api: "openai-completions" });
+    writeFileSync(
+      join(piDir, "models.json"),
+      JSON.stringify({
+        providers: {
+          "agent-c-runtime": {
+            baseUrl: primaryBase,
+            api: "openai-completions",
+            models: [primaryModel],
+          },
+        },
+      }),
+    );
+    const reg = registry();
+    const { config, policy } = resolveRunConfig({ name: PRIMARY, agentsRoot: root, registry: reg });
+    const entry = { name: "openrouter", model: "vendor/model-b", contextWindow: 65536 };
+    const { custodyKeys } = await prepareFallbacks({
+      agent: PRIMARY,
+      config,
+      entries: [entry],
+      agentDir: config.piAgentDir,
+      registry: reg,
+      capabilities: [],
+      custodyKeys: new Map(),
+    });
+    const stub = stubFetch();
+    try {
+      const resident = await createBobRuntimeFactory({
+        config,
+        policy,
+        registry: reg,
+        custodyKeys,
+      })({ sessionManager: SessionManager.inMemory(config.cwd) as never });
+      await request(
+        resident.services.modelRuntime as unknown as ModelRuntime,
+        "agent-c-runtime",
+        "primary-model",
+      );
+      const second = await createBobRuntimeFactory({
+        config: fallbackSessionConfig(config, entry, reg),
+        policy,
+        registry: reg,
+        custodyKeys,
+      })({ sessionManager: SessionManager.inMemory(config.cwd) as never });
+      await request(
+        second.services.modelRuntime as unknown as ModelRuntime,
+        "openrouter",
+        "vendor/model-b",
+      );
+      expect(stub.seen.map((s) => s.url)).toEqual([
+        `${primaryBase}/chat/completions`,
+        "https://openrouter.ai/api/v1/chat/completions",
+      ]);
+      expect(stub.seen[1]?.auth).toBe(`Bearer ${KEY_B}`);
+      (resident.session as unknown as { dispose(): void }).dispose();
+      (second.session as unknown as { dispose(): void }).dispose();
     } finally {
       stub.restore();
     }
