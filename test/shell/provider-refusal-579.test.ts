@@ -101,7 +101,7 @@ describe("classifyProviderRefusal (#579)", () => {
       `[bob] turn failed: provider-a/model-a limit (429), resets ${new Date(IN_10_DAYS * 1000).toISOString()}`,
     );
     expect(formatResetAt(new Date(IN_10_DAYS * 1000))).toMatch(
-      /^(Mon|Tue|Wed|Thu|Fri|Sat|Sun) [A-Z][a-z]{2} \d{1,2}, \d{1,2}:\d{2}\s?(AM|PM) \S+$/,
+      /^(Mon|Tue|Wed|Thu|Fri|Sat|Sun) [A-Z][a-z]{2} \d{1,2}, \d{1,2}:\d{2} (AM|PM) \S+$/,
     );
     const payment = new ProviderRefusedError({
       class: "payment",

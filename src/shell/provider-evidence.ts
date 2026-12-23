@@ -26,7 +26,7 @@ import {
   type ProviderRefusalMark,
 } from "./provider-refusal.js";
 
-/** The most of a non-2xx body bob reads. */
+/** The most of a non-2xx body bob keeps a copy of. */
 export const MAX_ERROR_BODY_BYTES = 64 * 1024;
 
 /** The option key a transport reads to route its own fetch through the reader. */
@@ -126,8 +126,8 @@ function withErrorBodyCapture(response: Response, attempt: ProviderEvidenceAttem
 
 /**
  * Wrap a fetch so every non-2xx response's typed error fields land in `sink`
- * and a request that never got a response is recorded as such. The response is
- * returned unchanged.
+ * and a request that never got a response is recorded as such. A 2xx response is
+ * returned as it is; any other has the same status, headers and bytes.
  */
 export function evidenceFetch(
   base: typeof globalThis.fetch,

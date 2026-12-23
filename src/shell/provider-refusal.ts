@@ -103,16 +103,18 @@ export function providerRefusalLogLine(refusal: ProviderRefusedError): string {
 
 /** The reset time in the host's time zone with its short zone name. */
 export function formatResetAt(at: Date): string {
-  return new Intl.DateTimeFormat("en-US", {
+  const format = new Intl.DateTimeFormat("en-US", {
     weekday: "short",
     month: "short",
     day: "numeric",
     hour: "numeric",
     minute: "2-digit",
     timeZoneName: "short",
-  })
-    .format(at)
-    .replace(",", "");
+  });
+  // Joined here: the text between the parts differs from one runtime to the next.
+  const parts = format.formatToParts(at).map((part) => [part.type, part.value]);
+  const p = Object.fromEntries(parts) as Record<string, string>;
+  return `${p.weekday} ${p.month} ${p.day}, ${p.hour}:${p.minute} ${p.dayPeriod} ${p.timeZoneName}`;
 }
 
 /** The one fixed reply line for a refused turn. */
