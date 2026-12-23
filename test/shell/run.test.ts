@@ -1019,3 +1019,87 @@ describe("runAgent — the completion contract (#145)", () => {
     expect(steeringPrompts).toEqual([]);
   });
 });
+
+describe("provider.notice_channel start checks (#579 slice 2)", () => {
+  let agentsRoot: string;
+  const NOTICE = "123456789012345678";
+
+  function writeAgent(yaml: string): void {
+    const agentDir = join(agentsRoot, "testbot");
+    mkdirSync(join(agentDir, "work"), { recursive: true });
+    mkdirSync(join(agentDir, ".pi-agent"), { recursive: true });
+    writeFileSync(join(agentDir, "bob.yaml"), yaml);
+    writeFileSync(join(agentDir, "soul.md"), "You are Testbot.");
+  }
+
+  const base = (extra: string, blocks = ""): string =>
+    [
+      "agent:",
+      "  id: testbot",
+      "  name: Testbot",
+      "  role: reviewer",
+      "",
+      "provider:",
+      "  name: anthropic",
+      "  model: claude-sonnet-4-6",
+      "  context_window: 200000",
+      extra,
+      "tools:",
+      "  allow:",
+      "    - read",
+      blocks,
+      "",
+    ].join("\n");
+
+  beforeEach(() => {
+    agentsRoot = mkdtempSync(join(tmpdir(), "bob-run-notice-"));
+  });
+
+  afterEach(() => {
+    rmSync(agentsRoot, { recursive: true, force: true });
+  });
+
+  it("refuses a notice channel when the agent has no discord capability", () => {
+    writeAgent(base(`  notice_channel: "${NOTICE}"`));
+    expect(() => resolveRunConfig({ name: "testbot", agentsRoot })).toThrow(
+      "has no discord capability",
+    );
+  });
+
+  it("refuses a notice channel the discord block does not list", () => {
+    writeAgent(
+      base(
+        `  notice_channel: "${NOTICE}"`,
+        `capabilities:\n  - discord\ndiscord:\n  tokenFile: /secrets/bot.token\n  channelIds:\n    - "999"\n`,
+      ),
+    );
+    expect(() => resolveRunConfig({ name: "testbot", agentsRoot })).toThrow(
+      "is not listed in the discord block's channelIds",
+    );
+  });
+
+  it("resolves a listed notice channel", () => {
+    writeAgent(
+      base(
+        `  notice_channel: "${NOTICE}"`,
+        `capabilities:\n  - discord\ndiscord:\n  tokenFile: /secrets/bot.token\n  channelIds:\n    - "${NOTICE}"\n`,
+      ),
+    );
+    expect(resolveRunConfig({ name: "testbot", agentsRoot }).noticeChannel).toBe(NOTICE);
+  });
+
+  it("gives a one-shot run no notice, no callback and no file", async () => {
+    writeAgent(
+      base(
+        `  notice_channel: "${NOTICE}"`,
+        `capabilities:\n  - discord\ndiscord:\n  tokenFile: /secrets/bot.token\n  channelIds:\n    - "${NOTICE}"\n`,
+      ),
+    );
+    const { factory, lastConfig } = factoryReturning(fakeSession({ textDeltas: ["ok"] }).session);
+    await runAgent({ name: "testbot", prompt: "hi", agentsRoot, sessionFactory: factory });
+    expect(lastConfig()).toBeDefined();
+    expect(lastConfig()?.providerNotice).toBeUndefined();
+    expect(lastConfig()?.turnAdmission).toBeUndefined();
+    expect(existsSync(join(agentsRoot, "testbot", "provider-refusal.json"))).toBe(false);
+  });
+});

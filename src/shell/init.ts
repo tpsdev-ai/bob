@@ -601,7 +601,7 @@ function fileExists(path: string): boolean {
 /** Writes `content` to `path`, with `mode` set exactly when given. */
 type Publish = (path: string, content: string, mode?: number) => void;
 
-function writeFileReplacing(
+export function writeFileReplacing(
   path: string,
   content: string,
   mode?: number,
