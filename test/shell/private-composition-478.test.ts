@@ -17,7 +17,11 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import * as os from "node:os";
 import { join } from "node:path";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
-import { googlePolicyPath, writeGooglePolicy } from "../../src/shell/google-broker/policy.js";
+import {
+  googlePolicyPath,
+  pinnedDm,
+  writeGooglePolicy,
+} from "../../src/shell/google-broker/policy.js";
 import { initAgent } from "../../src/shell/init.js";
 import { runOnboard } from "../../src/shell/onboard.js";
 import {
@@ -35,7 +39,7 @@ import {
   SETUP_TOOL_POLICY,
 } from "../../src/shell/session.js";
 import { MAIL_TURN_ALLOWED_TOOLS, type ToolPolicy } from "../../src/shell/tool-allowlist.js";
-import { createTurnAdmission } from "../../src/shell/turn-admission.js";
+import { createTurnAdmission, getPrivateDm } from "../../src/shell/turn-admission.js";
 import { AGENT, basePolicy, DM, HUMAN } from "./google-fake-478.js";
 
 let root: string;
@@ -600,6 +604,80 @@ describe("bob#478 — production sessions of an agent with a Google policy", () 
     } finally {
       globalThis.fetch = realFetch;
       homedir.mockRestore();
+    }
+  });
+
+  it("queued-policy: the session's ingress serves a DM only under the unchanged, unexpired policy, on entry and off the queue", async () => {
+    const write = (over = {}) => writeGooglePolicy(hostRoot, basePolicy(over));
+    const { config } = jarvis("office");
+    const probe = join(root, "probe.js");
+    writeFileSync(probe, "export default (pi) => { globalThis.bob478(pi); };\n");
+    let dm: ReturnType<typeof getPrivateDm>;
+    const hooks = globalThis as unknown as Record<string, unknown>;
+    hooks.bob478 = (pi: never) => (dm = getPrivateDm(pi));
+    const expire = () =>
+      void spyOn(Date, "now").mockReturnValue(Date.parse(basePolicy().expiresAt));
+    const resume = () => spyOn(Date, "now").mockRestore();
+    const seen: string[] = [];
+    let started = Promise.withResolvers<void>();
+    let finish = Promise.withResolvers<void>();
+    const admission = createTurnAdmission({
+      privateDm: async (_turn, text) => {
+        seen.push(text);
+        started.resolve();
+        await finish.promise;
+      },
+    });
+    admission.bind({ subscribe() {} } as never);
+    config.turnAdmission = admission;
+    config.extensionSources.push(probe);
+    config.capabilityBySource = { ...config.capabilityBySource, [probe]: "probe" };
+    const send = async (text: string) => dm?.admit(text).catch((err: Error) => err.message);
+    const refused = "bob: private DM not admitted: closing, or the policy is not current";
+    try {
+      (await createPiRunSession(config)).dispose();
+      expect(dm).toMatchObject({ channelId: DM, principalId: HUMAN });
+      for (const [name, change] of [
+        ["revision", () => write({ revision: 2 })],
+        ["channel", () => write({ dmChannelId: GUILD })],
+        ["no file", () => rmSync(googlePolicyPath(hostRoot, AGENT))],
+        ["expiry", expire],
+      ] as const) {
+        started = Promise.withResolvers();
+        finish = Promise.withResolvers();
+        change();
+        const early = send("early");
+        write();
+        resume();
+        const first = send(name);
+        const queued = send("queued");
+        await started.promise;
+        change();
+        finish.resolve();
+        const results = await Promise.all([early, first, queued]);
+        expect(results, name).toEqual([refused, undefined, refused]);
+        write();
+        resume();
+      }
+      expect(seen).toEqual(["revision", "channel", "no file", "expiry"]);
+      for (const over of [{ status: "revoked" }, { expiresAt: "2001-01-01T00:00:00Z" }]) {
+        write(over);
+        (await createPiRunSession(config)).dispose();
+        expect(await send("closed")).toBe(refused);
+      }
+      // The grant expires as the read begins.
+      write();
+      const granted = Object.defineProperty(basePolicy(), "agent", {
+        enumerable: true,
+        get: () => {
+          expire();
+          return AGENT;
+        },
+      });
+      expect(pinnedDm(hostRoot, granted).isCurrent()).toBe(false);
+    } finally {
+      resume();
+      delete hooks.bob478;
     }
   });
 });

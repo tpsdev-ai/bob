@@ -1,19 +1,27 @@
-import { afterEach, describe, expect, it } from "bun:test";
+import { afterEach, describe, expect, it, spyOn } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { wireDiscordCapability } from "../../src/capabilities/discord/capability.js";
+import { DiscordJsClient } from "../../src/capabilities/discord/discord-js-client.js";
 import { wirePresence } from "../../src/capabilities/presence/capability.js";
 import type { CronSchedulerDeps } from "../../src/shell/cron.js";
-import type { DiscordMessage } from "../../src/shell/discord-types.js";
+import type { DiscordClient, DiscordMessage } from "../../src/shell/discord-types.js";
 import {
   EMPTY_RESPONSE_EXHAUSTED,
   EmptyResponseExhaustedError,
 } from "../../src/shell/empty-response-marker.js";
 import { startPersistent } from "../../src/shell/persistent.js";
 import { isolatedLoaderOptions } from "../../src/shell/session.js";
-import { type createTurnAdmission, getTurnAdmission } from "../../src/shell/turn-admission.js";
+import {
+  createTurnAdmission,
+  getPrivateDm,
+  getTurnAdmission,
+  runtimeEventBus,
+  type TurnAdmission,
+} from "../../src/shell/turn-admission.js";
 import type { TurnOrigin } from "../../src/shell/turn-origin.js";
+import { DM, dmOrigin, HUMAN } from "./google-fake-478.js";
 
 type ProbeEvent = { type: string; prompt?: string; messages?: unknown[] };
 
@@ -32,7 +40,7 @@ afterEach(async () => {
 
 // Real runtime, cron fire callback, Discord inbound core and presence hooks.
 // Only pi's model/session, Discord transport and Flair transport are fakes.
-async function harness() {
+async function harness(clientFor?: (admission: TurnAdmission) => DiscordClient) {
   const root = mkdtempSync(join(tmpdir(), "bob-admission-"));
   // Register the directory's removal up front (afterEach drains `cleanups`),
   // BEFORE the setup below, which can throw — otherwise a failed start leaked
@@ -186,8 +194,8 @@ async function harness() {
       const discord = wireDiscordCapability({
         pi,
         admitTurn: service.admitTurn,
-        config: { tokenFile: "/unused", channelIds: ["123", "456"], dispatchAll: true },
-        client: {
+        config: { tokenFile: "/unused", channelIds: ["123", "456", DM], dispatchAll: true },
+        client: clientFor?.(service) ?? {
           on(_type, handler) {
             inbound = handler;
           },
@@ -383,6 +391,127 @@ describe("round 5 interleavings", () => {
     await shutdown;
     expect(h.origins).toEqual([{ text: "started", origin: { kind: "cron", job: "started" } }]);
     expect(h.summaries.map((s) => s.origin)).toEqual([{ kind: "cron", job: "started" }]);
+  });
+
+  for (const rejects of [false, true]) {
+    it(`private-queue (bob#478): a DM waits its turn between two ordinary turns${rejects ? "; its callback rejects" : ""}`, async () => {
+      const steps: string[] = [];
+      const names = ["one", "private", "two"];
+      const phases = new Map(names.map((n) => [n, { started: deferred(), finish: deferred() }]));
+      const run = async (name: string) => {
+        steps.push(name);
+        phases.get(name)?.started.resolve();
+        await phases.get(name)?.finish.promise;
+      };
+      const settled = deferred();
+      const link = { send: async () => run("send"), typing: async () => run("typing") };
+      let after: Promise<unknown[]> | undefined;
+      const admission = createTurnAdmission({
+        log: () => {},
+        privateDm: async (turn, text, reply) => {
+          const read = () => [turn.readAdmittedOrigin(), turn.activeAdmission()];
+          const [origin, token] = read();
+          await run(text);
+          expect(origin).toEqual(dmOrigin());
+          expect(token).toBeDefined();
+          expect(read()[0]).toEqual(dmOrigin());
+          expect(read()[1]).toBe(token);
+          after = settled.promise.then(async () => {
+            const kept = [reply.send("late", "1"), reply.typing()];
+            return [...read(), ...(await Promise.allSettled(kept)).map(({ status }) => status)];
+          });
+          if (rejects) throw new Error("synthetic");
+        },
+      });
+      const text = [{ type: "text", text: "done" }];
+      let end = (_event: ProbeEvent) => {};
+      admission.bind({
+        subscribe: (listener: typeof end) => (end = listener),
+        waitForIdle: async () => {},
+        prompt: async (name: string) => {
+          await run(name);
+          end({ type: "agent_end", messages: [{ role: "assistant", content: text }] });
+        },
+      } as never);
+      const dm = { kind: "run", channelId: DM, principalId: HUMAN, isCurrent: () => true };
+      const results = [
+        admission.admitTurn({ kind: "cron", job: "one" }, "one"),
+        admission.admitPrivateDm(dm, "private", link),
+        admission.admitTurn({ kind: "cron", job: "two" }, "two"),
+      ].map((turn) => turn.then(() => "ok").catch((err: Error) => err.message));
+      for (const [n, name] of names.entries()) {
+        await phases.get(name)?.started.promise;
+        await checkpoint();
+        expect(steps).toEqual(names.slice(0, n + 1));
+        phases.get(name)?.finish.resolve();
+      }
+      expect(await Promise.all(results)).toEqual(["ok", rejects ? "synthetic" : "ok", "ok"]);
+      settled.resolve();
+      expect(await after).toEqual([undefined, undefined, "rejected", "rejected"]);
+      expect(steps).toEqual(names);
+      admission.close();
+      await expect(admission.admitPrivateDm(dm, "late")).rejects.toThrow("not admitted: closing");
+      await expect(createTurnAdmission().admitPrivateDm(dm, "x")).rejects.toThrow(
+        "bob: private DM admission unavailable. Use the verified Discord connection.",
+      );
+    });
+  }
+
+  it("private-silence (bob#478): an accepted and a refused DM make no call, prompt or log; a guild message is answered before and after", async () => {
+    const realFetch = globalThis.fetch;
+    const log = spyOn(console, "error").mockImplementation(() => {});
+    const calls: string[] = [];
+    globalThis.fetch = (async (url: unknown, init?: RequestInit) => {
+      calls.push(`${init?.method} ${String(url).split("/channels/")[1]}`);
+      return Response.json({ id: DM, type: 1, recipients: [{ id: HUMAN }] });
+    }) as unknown as typeof fetch;
+    let asked = 0;
+    const dm = { channelId: DM, principalId: HUMAN, isCurrent: () => ++asked > 0 };
+    let real!: DiscordJsClient;
+    const h = await harness((admission) => {
+      const privateDm = getPrivateDm({ events: runtimeEventBus({ admission, privateDm: dm }) });
+      real = new DiscordJsClient({ token: "fake", privateDm });
+      return real;
+    });
+    // Last, after the harness has shut down.
+    cleanups.push(async () => {
+      globalThis.fetch = realFetch;
+      log.mockRestore();
+    });
+    // biome-ignore lint/suspicious/noExplicitAny: the wrapped discord.js client
+    const inner = (real as any).client;
+    inner.user = { id: "9" };
+    inner.guilds._add({ id: "7", channels: [{ id: "123", name: "general", type: 0 }] });
+    const send = (content: string, over: object) =>
+      inner.actions.MessageCreate.handle({
+        ...{ id: `${h.starts.length}`, type: 0, author: { id: HUMAN, username: "human" }, content },
+        ...over,
+      });
+    const until = async (count: number) => {
+      while (calls.length < count) await checkpoint();
+    };
+    const answered = async (text: string) => {
+      h.turn(text).before.resolve();
+      h.turn(text).finish.resolve();
+      send(text, { channel_id: "123", guild_id: "7" });
+      await until(2);
+      expect(calls.splice(0)).toEqual(["POST 123/typing", "POST 123/messages"]);
+    };
+    await answered("before");
+    inner.emit("shardReady", 0);
+    await until(1);
+    while ((real as unknown as { dmCheckRunning: boolean }).dmCheckRunning) await checkpoint();
+    expect(calls.splice(0)).toEqual([`GET ${DM}`]);
+    send("accepted", { channel_id: DM });
+    send("refused", { channel_id: DM, message_reference: { channel_id: DM } });
+    // Off the same queue, through the runtime's own callback.
+    await h.admission.admitPrivateDm(dm, "last");
+    await checkpoint();
+    expect(asked).toBe(4);
+    expect(calls).toEqual([]);
+    await answered("after");
+    expect(h.starts).toEqual(["before", "after"]);
+    expect([h.discordLogs, log.mock.calls]).toEqual([[], []]);
   });
 
   it("a bare prompt outside admission reads run while an admitted preflight is paused", async () => {

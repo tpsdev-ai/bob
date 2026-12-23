@@ -90,6 +90,11 @@ describe("extraction", () => {
     );
   });
 
+  it("reads a page whose tags nest deeper than the call stack", () => {
+    const page = `${"<div>".repeat(150_000)}deep <a href="/z">${"<b>".repeat(150_000)}link`;
+    expect(extractText("text/html", page, BASE)).toBe("deep link (https://page.test/z)");
+  });
+
   it("returns every other allowed type as it arrived, trimmed", () => {
     expect(extractText("text/plain", "  plain text \n", BASE)).toBe("plain text");
     expect(extractText("text/markdown", "# heading\n\n- item\n", BASE)).toBe("# heading\n\n- item");

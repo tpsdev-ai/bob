@@ -15,6 +15,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { ensurePrivateDir, entryPresent, GoogleStoreError, writeFileDurable } from "./store.js";
 
 export const GOOGLE_POLICY_VERSION = 2;
@@ -27,10 +28,15 @@ export const GOOGLE_POLICY_VERSION = 2;
 export const GOOGLE_POLICY_STATUSES = Object.freeze(["active", "revoking", "revoked"] as const);
 export type GooglePolicyStatus = (typeof GOOGLE_POLICY_STATUSES)[number];
 
-/** Round 7's task maxima. A grant may narrow each; none may be raised. */
+/**
+ * One turn's maxima. A grant may narrow each; none may be raised. `pages` and `items`
+ * are for mail; calendar reads have their own two.
+ */
 export const TASK_MAXIMA = Object.freeze({
   pages: 3,
   items: 50,
+  calendarPages: 12,
+  calendarItems: 200,
   requests: 12,
   decodedBytes: 256 * 1024,
   itemBytes: 32 * 1024,
@@ -385,6 +391,18 @@ export function readGooglePolicy(hostRoot: string, agent: string): GooglePolicy 
     throw new GooglePolicyError(`bob: the Google policy at ${path} names another agent; refusing.`);
   }
   return deepFreeze(policy);
+}
+
+/** The DM a grant pins. `isCurrent` re-reads the file, then asks: unchanged, active, unexpired? */
+export function pinnedDm(hostRoot: string, granted: GooglePolicy) {
+  return {
+    channelId: granted.dmChannelId,
+    principalId: granted.principalId,
+    isCurrent: () =>
+      isDeepStrictEqual(readGooglePolicy(hostRoot, granted.agent), granted) &&
+      granted.status === "active" &&
+      Date.parse(granted.expiresAt) > Date.now(),
+  };
 }
 
 /** Write a policy through a temp file and rename, into directories ensurePrivateDir accepts. */

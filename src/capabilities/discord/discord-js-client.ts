@@ -20,14 +20,23 @@
 //     run gets the outbound REST tools with no gateway, no duplicate login.
 
 import {
+  type APIDMChannel,
+  ChannelType,
   Client,
   Events,
   GatewayIntentBits,
   type Message,
+  MessageFlags,
+  MessageType,
+  Options,
+  Partials,
+  REST,
   type RESTOptions,
   Routes,
+  Status,
 } from "discord.js";
 import type { DiscordClient, DiscordMentions, DiscordMessage } from "../../shell/discord-types.js";
+import type { PrivateDmIngress, PrivateDmLink } from "../../shell/turn-admission.js";
 import { isProtectedChannel } from "./capability.js";
 
 // The REST request function this binding hands to discord.js, replacing
@@ -132,6 +141,9 @@ export async function makeDiscordRestRequest(
   return res;
 }
 
+/** The longest that one send or typing request takes, its response body included. */
+const PRIVATE_REQUEST_MS = 10_000;
+
 export interface DiscordJsClientOptions {
   // Bot token. Read from a secret file in production; passed inline in
   // tests is OK.
@@ -143,7 +155,15 @@ export interface DiscordJsClientOptions {
   // bob#478: the channels the runtime protects. A fetched message's `<#id>`
   // mention of one is not looked up, in the cache or over REST.
   protectedChannels?: ReadonlySet<string>;
+  privateDm?: PrivateDmIngress;
 }
+
+// bob#478: whether `ids` is the human alone, or the human and this bot in either order.
+// A grant that names the bot itself as the human matches no DM.
+const isOneToOne = (ids: readonly string[] | undefined, human: string, bot: string): boolean =>
+  human !== bot &&
+  ids?.includes(human) === true &&
+  (ids.length === 1 || (ids.length === 2 && ids.includes(bot)));
 
 // Whether the gateway listener should process an inbound message. We skip ONLY
 // the agent's OWN messages (self-loop guard), keyed on the resolved bot user id.
@@ -225,10 +245,15 @@ export class DiscordJsClient implements DiscordClient {
   private readonly protectedChannels: ReadonlySet<string>;
   private resolvedBotUserId?: string;
   private messageHandler?: (msg: DiscordMessage) => void;
+  private verifiedDmBot?: string; // bob#478: this bot's id, once the private DM is verified
+  private verifiedRecipients?: readonly string[];
+  private dmCheckRunning = false;
+  private dmFailureLogged = false;
 
   constructor(opts: DiscordJsClientOptions) {
     this.token = opts.token;
     this.protectedChannels = opts.protectedChannels ?? new Set();
+    const dm = opts.privateDm;
     this.resolvedBotUserId = opts.botUserId;
     this.client = new Client({
       intents: [
@@ -241,6 +266,12 @@ export class DiscordJsClient implements DiscordClient {
       // h2-tagged response (see makeDiscordRestRequest). Without this, the
       // capability cannot make ANY REST call under Node.
       rest: { makeRequest: makeDiscordRestRequest as unknown as RESTOptions["makeRequest"] },
+      // bob#478: deliver a typed DM whose channel is not cached; set the one-to-one DM message cache's limit to zero.
+      partials: dm !== undefined ? [Partials.Channel] : [],
+      makeCache: Options.cacheWithLimits({
+        ...Options.DefaultMakeCacheSettings,
+        ...(dm !== undefined ? { DMMessageManager: 0 } : {}),
+      }),
     });
     // Enable the REST manager WITHOUT logging in — outbound works in a one-shot
     // run with no gateway connection. (login() also sets the token; doing it
@@ -252,7 +283,25 @@ export class DiscordJsClient implements DiscordClient {
       this.resolvedBotUserId ??= c.user.id;
     });
 
+    const link = dm !== undefined ? this.privateLink(dm.channelId) : undefined;
+    if (dm !== undefined) {
+      // bob#478: a check starts here unless one runs or has succeeded.
+      this.client.on(Events.ShardReady, () => void this.verifyPrivateDm(dm));
+      this.client.on(Events.ShardResume, () => void this.verifyPrivateDm(dm));
+    }
+
     this.client.on(Events.MessageCreate, (m: Message) => {
+      if (dm !== undefined && link !== undefined) {
+        // bob#478: the private DM ends here, before anything else reads it.
+        if (m.channelId === dm.channelId) {
+          if (this.isPrivateOriginal(m, dm)) dm.admit(m.content, link).catch(() => {});
+          else this.restoreRecipients(m);
+          return;
+        }
+        // Partials.Channel also delivers messages of other uncached channels, which
+        // the ordinary path never got. Such a channel has no name; nor has a one-to-one DM.
+        if ((m.channel as { name?: unknown }).name === undefined) return;
+      }
       if (!this.messageHandler) return;
       // Skip ONLY our own messages (self-loop guard) — NOT all bots. See
       // shouldProcessMessage: other agents must be able to reach the EA.
@@ -271,6 +320,91 @@ export class DiscordJsClient implements DiscordClient {
         ...(m.guildId !== null ? { guildId: m.guildId } : {}),
       });
     });
+  }
+
+  // bob#478: verify the pinned channel once per client, through REST. A DM's two users
+  // and this client's bot do not change, so a reconnect needs no new check. The raw
+  // response is the evidence: discord.js adds message authors to a cached DM's recipients.
+  private async verifyPrivateDm(dm: PrivateDmIngress): Promise<void> {
+    if (this.verifiedDmBot !== undefined || this.dmCheckRunning) return;
+    this.dmCheckRunning = true;
+    try {
+      const route = Routes.channel(dm.channelId);
+      const raw = (await this.client.rest.get(route)) as Partial<APIDMChannel>;
+      const ids = raw.recipients?.map((r) => r.id);
+      const bot = this.client.user?.id;
+      const pinned = raw.id === dm.channelId && raw.type === ChannelType.DM;
+      if (!bot || !pinned || !isOneToOne(ids, dm.principalId, bot)) throw new Error("not the DM");
+      // A message without a channel type needs a cached channel: hold this one.
+      this.client.channels.cache.delete(dm.channelId);
+      (this.client.channels as unknown as { _add(data: unknown): unknown })._add(raw);
+      this.verifiedDmBot = bot;
+      this.verifiedRecipients = ids;
+    } catch {
+      if (!this.dmFailureLogged)
+        console.error("discord: private DM unavailable. Check the configured DM and reconnect.");
+      this.dmFailureLogged = true;
+    } finally {
+      this.dmCheckRunning = false;
+    }
+  }
+
+  // bob#478: sends to the pinned DM, and to no other channel, once it is verified and
+  // while the gateway is connected. Its REST manager neither repeats a failed request
+  // nor waits out a rate limit: the caller repeats, and each repeat is checked again.
+  // Its own `timeout` ends at the response headers, so a signal also bounds the body.
+  private privateLink(channelId: string): PrivateDmLink {
+    const rest = new REST({
+      retries: 0,
+      timeout: PRIVATE_REQUEST_MS,
+      rejectOnRateLimit: () => true,
+      hashSweepInterval: 0,
+      handlerSweepInterval: 0,
+      makeRequest: makeDiscordRestRequest as unknown as RESTOptions["makeRequest"],
+    }).setToken(this.token);
+    const post = async (route: `/${string}`, body?: object): Promise<void> => {
+      const connected = this.client.ws.shards.some((shard) => shard.status === Status.Ready);
+      if (!connected || this.verifiedDmBot === undefined)
+        throw new Error("discord: private DM unavailable");
+      await rest.post(route, { body, signal: AbortSignal.timeout(PRIVATE_REQUEST_MS) });
+    };
+    return {
+      send: (content, nonce) =>
+        post(Routes.channelMessages(channelId), {
+          content,
+          nonce,
+          enforce_nonce: true,
+          allowed_mentions: { parse: [], users: [], roles: [], replied_user: false },
+          flags: MessageFlags.SuppressEmbeds,
+        }),
+      typing: () => post(Routes.channelTyping(channelId)),
+    };
+  }
+
+  // bob#478: whether `m` is the human's own unedited text in the verified DM. Missing
+  // evidence is a no.
+  private isPrivateOriginal(m: Message, dm: PrivateDmIngress): boolean {
+    const bot = this.verifiedDmBot;
+    return (
+      bot !== undefined &&
+      m.channel?.type === ChannelType.DM &&
+      isOneToOne(m.channel.recipientIds, dm.principalId, bot) &&
+      m.guildId === null &&
+      m.author?.id === dm.principalId &&
+      m.author.bot === false &&
+      m.webhookId === null &&
+      m.type === MessageType.Default &&
+      m.reference === null && // a reply and a forward carry one
+      m.editedTimestamp === null &&
+      Boolean(m.content?.trim())
+    );
+  }
+
+  // bob#478: discord.js adds a message's author to the cached DM's recipients, and the check
+  // above then refuses the human too. After a refused message the verified ones go back.
+  private restoreRecipients(m: Message): void {
+    if (this.verifiedRecipients !== undefined && m.channel?.type === ChannelType.DM)
+      m.channel.recipientIds = [...this.verifiedRecipients] as typeof m.channel.recipientIds;
   }
 
   on(_event: "message", handler: (msg: DiscordMessage) => void): void {

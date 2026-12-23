@@ -211,9 +211,9 @@ describe("bob#478 broker — callers and origins", () => {
       undefined,
       { status: "denied", code: "ORIGIN_NOT_ADMITTED" },
     ]);
-    // And the real admission refuses to admit a discord-dm turn at all (no producer).
+    // And the real admission refuses a discord-dm turn through admitTurn.
     await expect(admission.admitTurn(dmOrigin(), "hi")).rejects.toThrow(
-      /discord-dm turn has no producer/,
+      /private DM admission unavailable/,
     );
     expect(t.google.seen).toEqual([]);
     admission.close();
