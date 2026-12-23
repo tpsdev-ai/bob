@@ -994,12 +994,16 @@ function providerRefusalCheck(
     const mark = gone(row) ? " (not listed in bob.yaml)" : "";
     return `${key(row)}: ${row.class} since ${row.since}${resets}${several ? `, next try ${row.nextTry}` : ""}${mark}`;
   });
+  // By provider, not by model: an agent started with --model runs another model of a
+  // listed provider, and a restart keeps the record of that one.
+  const dropped = (row: (typeof rows)[0]) =>
+    listed?.some((pair) => pair.startsWith(`${row.provider}/`)) !== true;
   let fix = "bob tries the provider again at the next turn";
-  if (rows.some((row) => row.class === "payment" && !gone(row))) {
-    fix = "check the billing of the provider account";
-  } else if (listed === undefined) {
+  if (listed === undefined) {
     fix = "correct bob.yaml first: this check cannot read there which providers the agent has";
-  } else if (rows.some(gone)) {
+  } else if (rows.some((row) => row.class === "payment" && !dropped(row))) {
+    fix = "check the billing of the provider account";
+  } else if (rows.some(dropped)) {
     fix = "restart the agent: a start drops the record of a provider that bob.yaml does not list";
   } else if (several) {
     fix =

@@ -1466,6 +1466,22 @@ describe("runDoctor — provider refusal (#579 slice 4)", () => {
     expect(look([row(), gone])?.fix).toBe(restart);
   });
 
+  it("names no restart for another model of a listed provider: with --model a start keeps its record", () => {
+    const { agentDir } = makeHealthyAgent({ home, name: "testbot" });
+    const fix = (over: Record<string, unknown>) => {
+      writeEpisode(agentDir, [row({ model: "claude-y", ...over })]);
+      return report().checks.find((c) => c.name === "provider refusal")?.fix;
+    };
+    const payment = { class: "payment", resetsAt: undefined };
+    expect(fix({})).toBe("bob tries the provider again at the next turn");
+    expect(fix(payment)).toBe("check the billing of the provider account");
+    withFallback(agentDir);
+    expect(fix({})).toBe(
+      "a refused provider that bob.yaml lists can take channel and scheduled turns again from its next try on",
+    );
+    expect(fix(payment)).toBe("check the billing of the provider account");
+  });
+
   it("names no next turn when bob.yaml does not say which providers there are", () => {
     const { agentDir } = makeHealthyAgent({ home, name: "testbot" });
     writeEpisode(agentDir, [row()]);
@@ -1487,6 +1503,11 @@ describe("runDoctor — provider refusal (#579 slice 4)", () => {
         "correct bob.yaml first: this check cannot read there which providers the agent has",
       );
     }
+    // Also for a payment refusal: the list says whether the agent still uses that account.
+    writeEpisode(agentDir, [row({ class: "payment", resetsAt: undefined })]);
+    expect(report().checks.find((c) => c.name === "provider refusal")?.fix).toStartWith(
+      "correct bob.yaml first",
+    );
   });
 
   it("names the billing fix for a payment refusal", () => {
