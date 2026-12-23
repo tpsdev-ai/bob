@@ -90,6 +90,7 @@ import {
   pinnedDm,
   readGooglePolicy,
 } from "./google-broker/policy.js";
+import { offeredReadTools } from "./google-broker/private-reads.js";
 import { SUBSCRIPTION_PROVIDERS, subscriptionCredentialCheck } from "./login.js";
 import { readTpsMailIdentity, type TpsMailIdentity, tpsMailStatsPath } from "./mail-consumer.js";
 import { sharedNames } from "./private-answers.js";
@@ -794,11 +795,11 @@ function privateAnswersChecks(o: {
         `run ${again}, then restart the agent`,
       );
     }
-    if (!policy.operations.includes("events.list")) {
+    if (offeredReadTools(policy.operations).length === 0) {
       return say(
         "fail",
-        "the Google grant has no events.list operation, which every answer needs",
-        `run ${revoke} until it says revoked, add events.list to the grant, run ${setup}, then restart the agent`,
+        "the Google grant allows neither events.list nor messages.list with messages.get, so there is nothing to look up",
+        `run ${revoke} until it says revoked, add the operations to the grant, run ${setup}, then restart the agent`,
       );
     }
     if (!effectiveCapabilities({ ...o, yamlText }).names.includes("discord")) {
