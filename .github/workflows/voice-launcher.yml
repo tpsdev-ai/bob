@@ -1,8 +1,8 @@
 name: Voice Launcher
 
 # Its own workflow, because hosted macOS runners are few and all repositories of
-# the organization share them. It runs on a pull request that changes a file it
-# builds, tests or calls, and once a week on main, for a change in the runner image.
+# the organization share them. It runs on a pull request to main that changes a
+# file under the paths below, and once a week on main for everything else.
 on:
   pull_request:
     branches: [main]
@@ -11,8 +11,12 @@ on:
       - "sidecar/**"
       - "src/capabilities/reachy/**"
       - "test/capabilities/reachy/**"
+      - "test/fixtures/reachy-voice/**"
+      - "test/state-root.setup.ts"
+      - "test/tracked-temp-roots.ts"
       - "scripts/**"
       - "bunfig.toml"
+      - "tsconfig.json"
   schedule:
     # Mondays 09:30 UTC.
     - cron: "30 9 * * 1"

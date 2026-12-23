@@ -317,6 +317,36 @@ test("workflow keys, conditions, shapes and checker ordering", () => {
   expect(problems).toEqual([]);
 });
 
+test("the Mac job runs for the paths it covers, weekly and by hand, once per ref", () => {
+  const read = (name: string) => readFileSync(join(WORKFLOWS, name), "utf8");
+  const workflow = parseYaml(read("voice-launcher.yml"));
+  expect(workflow.on).toEqual({
+    pull_request: {
+      branches: ["main"],
+      paths: [
+        ".github/workflows/voice-launcher.yml",
+        "sidecar/**",
+        "src/capabilities/reachy/**",
+        "test/capabilities/reachy/**",
+        "test/fixtures/reachy-voice/**",
+        "test/state-root.setup.ts",
+        "test/tracked-temp-roots.ts",
+        "scripts/**",
+        "bunfig.toml",
+        "tsconfig.json",
+      ],
+    },
+    schedule: [{ cron: "30 9 * * 1" }],
+    workflow_dispatch: null,
+  });
+  expect(workflow.concurrency).toEqual({
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: a GitHub Actions expression.
+    group: "voice-launcher-${{ github.ref }}",
+    "cancel-in-progress": true,
+  });
+  expect(read("ci.yml")).not.toContain("runs-on: macos");
+});
+
 test("ci.yml action-pins runs the npm pin release-age checker with no condition", () => {
   const workflow = loadWorkflow("ci.yml");
   const job = workflow.jobs?.["action-pins"];
