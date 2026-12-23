@@ -13,6 +13,7 @@ import {
   providerRefusalLogLine,
   providerRefusalOf,
 } from "./provider-refusal.js";
+import { moveBack, nextStep } from "./provider-switch.js";
 import { ReasoningOnlyExhaustedError, repromptWhileReasoningOnly } from "./reasoning-retry.js";
 import type { RunSession } from "./run.js";
 import { promptSession } from "./session.js";
@@ -496,63 +497,6 @@ export function createTurnAdmission(
               model: slash === -1 ? "unknown" : name.slice(slash + 1),
             });
           };
-          // The way back: after a refusal on a kept session, remove the refused
-          // prompt and its error from that session before the same text runs
-          // elsewhere. Anything that makes the move uncertain fails the turn.
-          const moveBack = async (
-            kept: RunSession,
-            remembered: string | null,
-            refusal: ProviderRefusedError,
-          ): Promise<void> => {
-            const why = (reason: string): never => {
-              log(`[bob] turn not sent: could not move the refused prompt back: ${reason}`);
-              throw refusal;
-            };
-            const tree = kept.sessionTree;
-            if (tree === undefined) return why("this session keeps no session tree");
-            await kept.waitForIdle?.();
-            const branch = tree.branch();
-            let targetId: string | undefined;
-            if (remembered === null) {
-              // An empty session: this prompt's root user message is the way back
-              // to before the first entry (navigateTree goes to its parent).
-              targetId = branch.find((entry) => entry.parentId === null)?.id;
-              if (targetId === undefined) return why("the prompt has no root entry");
-            } else {
-              const at = branch.findIndex((entry) => entry.id === remembered);
-              if (at === -1) return why("the remembered entry is no longer on the branch");
-              if (branch.slice(at + 1).some((entry) => entry.type === "compaction")) {
-                return why("a compaction came after the remembered entry");
-              }
-              // pi moves to a USER or custom entry's PARENT, so to land ON such
-              // an entry the move names its child — this prompt's own entry.
-              const rememberedEntry = branch[at];
-              const parentTarget =
-                rememberedEntry !== undefined &&
-                ((rememberedEntry.type === "message" && rememberedEntry.message?.role === "user") ||
-                  rememberedEntry.type === "custom" ||
-                  rememberedEntry.type === "custom_message");
-              if (parentTarget) {
-                const child = branch[at + 1];
-                if (child === undefined)
-                  return why("the remembered entry has no child to move through");
-                targetId = child.id;
-              } else {
-                targetId = remembered;
-              }
-            }
-            let result: { cancelled: boolean };
-            try {
-              result = await tree.navigate(targetId);
-            } catch (err) {
-              return why(err instanceof Error ? err.message : String(err));
-            }
-            if (result.cancelled) return why("an extension cancelled the move");
-            const after = tree.leafId();
-            if (remembered === null ? after !== null : after !== remembered) {
-              return why("the session did not land on the remembered entry");
-            }
-          };
           const switchable = (cls: ProviderRefusalClass): boolean =>
             cls === "limit" || cls === "payment" || cls === "down";
           let lastRefusal: ProviderRefusedError | undefined;
@@ -658,9 +602,13 @@ export function createTurnAdmission(
             if (service === undefined || !switchable(refusal.class)) throw refusal;
             // A shutdown already under way starts no further attempt.
             if (closed) throw refusal;
-            const next = service.choose();
-            if (next === undefined || tried.has(next.index)) throw refusal;
-            await moveBack(attemptTarget, remembered ?? null, refusal);
+            const next = nextStep(() => service.choose(), tried);
+            if (next === undefined) throw refusal;
+            const reason = await moveBack(attemptTarget, remembered ?? null);
+            if (reason !== undefined) {
+              log(`[bob] turn not sent: could not move the refused prompt back: ${reason}`);
+              throw refusal;
+            }
             // bob#579 slice 4: a stop during the move back sends no prompt.
             if (closed) throw refusal;
             log(
