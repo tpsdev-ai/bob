@@ -569,13 +569,16 @@ function treeSession(
     content: [],
   };
   markProviderRefusal(error, { class: "limit", provider: "agent-a", model: "model-a" });
-  let handler: ((event: unknown) => void) | undefined;
+  const listeners = new Set<(event: unknown) => void>();
+  const emit = (event: unknown) => {
+    for (const listener of listeners) listener(event);
+  };
   let leaf = entries.at(-1)?.id ?? null;
   let branch = [...entries];
   return {
     subscribe(listener: (event: unknown) => void) {
-      handler = listener;
-      return () => {};
+      listeners.add(listener);
+      return () => listeners.delete(listener);
     },
     async prompt() {
       log.push("prompt");
@@ -596,11 +599,11 @@ function treeSession(
           ];
           leaf = "e-refused";
         }
-        handler?.({ type: "agent_end", messages: [error] });
+        emit({ type: "agent_end", messages: [error] });
         return;
       }
       leaf = "answer";
-      handler?.({
+      emit({
         type: "agent_end",
         messages: [{ role: "assistant", content: [{ type: "text", text: "ok" }] }],
       });
@@ -862,6 +865,36 @@ describe("an ending that is no refusal (#579 slice 4)", () => {
 });
 
 describe("shutdown during a switch (#579 slice 4)", () => {
+  for (const wait of ["ends", "fails"] as const) {
+    it(`a fallback's session is disposed after the wait for its running prompt ${wait}`, async () => {
+      const log: string[] = [];
+      const kept = [treeSession([], true, []), treeSession([], false, [])];
+      const fallback = kept[1] as RunSession;
+      fallback.dispose = () => {
+        log.push("disposed");
+      };
+      writeAgent("http://127.0.0.1:9/v1", "http://127.0.0.1:9/v1");
+      const registry = registryFor("http://127.0.0.1:9/v1", "http://127.0.0.1:9/v1");
+      applyModelScaffold(PRIMARY, root, registry);
+      const handle = await startPersistent({
+        name: PRIMARY,
+        agentsRoot: root,
+        registry,
+        sessionFactory: async () => kept.shift() as RunSession,
+        log: () => {},
+      });
+      handles.push(handle);
+      await handle.admitTurn({ kind: "cron", job: "a" }, "do the thing");
+      fallback.waitForIdle = async () => {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        log.push("idle");
+        if (wait === "fails") throw new Error("no idle state");
+      };
+      await handle.shutdown();
+      expect(log).toEqual(["idle", "disposed"]);
+    });
+  }
+
   it("a shutdown during an attempt starts no further attempt and ends the queue", async () => {
     const primary = { current: (): Mode => "silent" };
     const second = { current: (): Mode => "ok" };
@@ -1236,9 +1269,10 @@ describe("one turn over two sessions (#579 slice 4)", () => {
     let observers = 0;
     fallback.subscribe = (listener) => {
       observers += 1;
-      subscribe(listener);
+      const stop = subscribe(listener);
       return () => {
         observers -= 1;
+        stop();
       };
     };
     const { admission, turn } = await admit(
@@ -1252,6 +1286,25 @@ describe("one turn over two sessions (#579 slice 4)", () => {
     expect(await turn()).toHaveLength(1);
     expect(observers).toBe(1);
   });
+
+  for (const stop of [false, true]) {
+    it(`waits for a fallback's session that is still busy${stop ? "; a stop meanwhile sends it nothing" : ""}`, async () => {
+      const log: string[] = [];
+      const fallback = treeSession([], false, log);
+      const { admission, turn } = await admit(
+        { choose: () => ({ index: 1, probe: false }), session: async () => fallback },
+        treeSession([], false, []),
+      );
+      fallback.waitForIdle = async () => {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        log.push("idle");
+        if (stop) admission.close();
+      };
+      const result = await turn();
+      expect(log).toEqual(stop ? ["idle"] : ["idle", "prompt"]);
+      if (stop) expect(result).toBeInstanceOf(ProviderRefusedError);
+    });
+  }
 
   it("names the fallback a turn could not be sent to while the primary is not due", async () => {
     const log: string[] = [];

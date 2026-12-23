@@ -550,7 +550,9 @@ export function createTurnAdmission(
                 );
                 throw notSent(index);
               }
-              // bob#579 slice 4: a stop during the build sends no prompt.
+              // As the resident session above: a loop-broken prompt can still run on it.
+              await attemptTarget.waitForIdle?.();
+              // bob#579 slice 4: a stop during the build or the wait sends no prompt.
               if (closed) throw notSent(index);
             }
             const tree = attemptTarget.sessionTree;

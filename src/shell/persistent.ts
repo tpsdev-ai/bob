@@ -275,6 +275,8 @@ export async function startPersistent(opts: RunPersistentOptions): Promise<Persi
     for (const [index, pending] of built) {
       try {
         const target = await pending;
+        // A loop-broken prompt can still run on it. A failed wait still disposes.
+        await target.waitForIdle?.().catch(() => {});
         admission.releaseSession(target);
         target.dispose();
       } catch (err) {
