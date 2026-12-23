@@ -507,6 +507,18 @@ describe("prepareFallbacks at start (#579)", () => {
       "bob: provider: the stored key for openai refers to an environment variable",
     );
     expect(err.message).toContain(`bob login ${PRIMARY} openai`);
+    // `bob login` refuses a damaged store, so the login is no remedy there.
+    writeFileSync(
+      join(files, "auth.json"),
+      JSON.stringify({
+        openai: { type: "api_key", key: "$OPENAI_API_KEY" },
+        other: { type: "api_key", key: 1 },
+      }),
+    );
+    const damaged = await startError(PRIMARY, body, entry);
+    expect(damaged.message).toContain("bob: provider: ");
+    expect(damaged.message).toContain("Remedy: repair that file, then start again.");
+    expect(damaged.message).not.toContain("bob login");
     // The key itself is accepted.
     writeFileSync(
       join(files, "auth.json"),
@@ -555,9 +567,19 @@ describe("prepareFallbacks at start (#579)", () => {
       api: "bedrock-converse-stream",
       models: [{ ...piOpenAiCompletionsModel({ model: "m" }), api: "bedrock-converse-stream" }],
     };
+    const residentBedrock = {
+      ...bedrock,
+      models: [
+        {
+          ...piOpenAiCompletionsModel({ model: "resident-model" }),
+          api: "bedrock-converse-stream",
+        },
+      ],
+    };
     for (const [auth, providers, named] of [
       [{ openai, "agent-a-runtime": reference }, {}, "an auth.json entry for agent-a-runtime"],
       [{ openai }, { "agent-b-runtime": bedrock }, "a providers.agent-b-runtime entry"],
+      [{ openai }, { "agent-a-runtime": residentBedrock }, "a providers.agent-a-runtime entry"],
     ] as const) {
       setKeys();
       const entries = [...lines(SECOND, "m"), ...lines(DISK, "gpt-5.6-sol")];
