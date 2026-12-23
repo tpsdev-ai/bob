@@ -1,8 +1,8 @@
 // bob#579 slice 3 — `provider.fallbacks`: the start-time half. It takes every
-// listed provider's key into the runtime's shared custody map BEFORE the first
-// session is built, so that session's environment cleanup cannot lose a key a
-// fallback session needs, and it refuses a start that could not run an entry.
-// bob does not switch to an entry yet (slice 4).
+// listed provider's key out of the environment BEFORE the first session is
+// built, so that session's environment cleanup cannot lose a key a
+// fallback session needs, and it refuses a start when an entry fails a check below.
+// The switch itself is in provider-switch.ts and persistent.ts (slice 4).
 import { join } from "node:path";
 import {
   DEFAULT_COMPACTION_SETTINGS,
@@ -10,6 +10,7 @@ import {
   readStoredCredential,
 } from "@earendil-works/pi-coding-agent";
 import type { ProviderFallbackEntry } from "./bob-yaml.js";
+import { storedCredentialFingerprint } from "./login.js";
 import { compactionSettingsFor } from "./model-budget.js";
 import { piConfigValueEnvVarNames } from "./provider-custody.js";
 import {
@@ -34,17 +35,14 @@ export interface PrepareFallbacksInput {
   // cannot serve the agent's channels is refused here.
   capabilities: readonly string[];
   noticeChannel?: string;
-  // The runtime's shared custody map (the same one the factory reads). Absent:
-  // a fresh one is returned for the caller to pass on.
-  custodyKeys?: Map<string, string>;
   env?: NodeJS.ProcessEnv;
   // Test seam: a prepared runtime, so a test can drive the model check without
   // a real models.json.
   modelRuntime?: unknown;
 }
 
-/** The keys taken into custody, for the runtime's shared map (slice 4 builds
- * the sessions from the finished resident config). */
+/** The keys taken into custody, by variable, for the map that every session of
+ * the runtime shares. */
 export interface PreparedFallbacks {
   custodyKeys: Map<string, string>;
 }
@@ -93,15 +91,16 @@ function refusal(where: string, detail: string): Error {
  * this step), so slice 4 builds each entry's session from that finished
  * config with `fallbackSessionConfig`.
  *
- * Refuses, naming the entry, a credential that could not be read, a model
- * models.json cannot serve at the entry's address, a window too small to
- * compact, a discord agent with no notice_channel, and a reachy agent (not
- * supported yet).
+ * Refuses, naming the entry: a credential that is missing or cannot be used, a
+ * provider or model pi does not know (an env row's model is not checked), a
+ * keyless entry whose model models.json does not serve at the entry's address,
+ * a window too small to compact, a discord agent with no notice_channel, and a
+ * reachy agent (not supported yet).
  */
 export async function prepareFallbacks(input: PrepareFallbacksInput): Promise<PreparedFallbacks> {
   const registry = input.registry ?? DEFAULT_PROVIDER_REGISTRY;
   const env = input.env ?? process.env;
-  const custodyKeys = input.custodyKeys ?? new Map<string, string>();
+  const custodyKeys = new Map<string, string>();
   const authPath = join(input.agentDir, "auth.json");
   const needsRuntime = input.entries.some((entry) => {
     const row = registry.find(entry.name);
@@ -125,31 +124,43 @@ export async function prepareFallbacks(input: PrepareFallbacksInput): Promise<Pr
     // (a) the credential this entry would authenticate with.
     if (kind === "env" && row !== undefined) {
       const variable = row.auth.variable;
-      // Custody BEFORE the first session: its cleanup removes the other
-      // providers' variables from the environment. A map that already holds
-      // the variable keeps its key.
-      if (!custodyKeys.has(variable)) {
-        try {
-          custodyKeys.set(variable, takeProviderKey(variable, row.id, env));
-        } catch (error) {
-          throw refusal(where, (error as Error).message.replace(/^bob: /, ""));
-        }
+      // Custody BEFORE the first session: its cleanup removes pi's own credential
+      // variables (for example OPENROUTER_API_KEY) from the environment.
+      try {
+        custodyKeys.set(variable, takeProviderKey(variable, row.id, env));
+      } catch (error) {
+        throw refusal(where, (error as Error).message.replace(/^bob: /, ""));
       }
     } else if (kind !== "none" && kind !== "vm") {
       // A provider with no row of bob's own (pi owns the login, for example
       // openai-codex) is still checked: every provider that is not keyless or
       // VM-authenticated needs a stored credential to run.
+      const login = `bob login ${input.agent} ${provider}`;
+      // `bob login` offers only the providers pi knows.
+      if (modelRuntime?.getProvider(provider) === undefined) {
+        throw refusal(
+          where,
+          `pi does not know the provider ${provider}. Remedy: add it with its model to ${join(input.agentDir, "models.json")}, then run ${login}.`,
+        );
+      }
       const stored = readStoredCredential(provider, authPath);
       if (stored === undefined) {
         throw refusal(
           where,
-          `no stored credential for ${entry.name} in auth.json. Remedy: bob login ${input.agent} ${provider}.`,
+          `no stored credential for ${entry.name} in auth.json. Remedy: ${login}.`,
         );
       }
       if (stored.type === "api_key" && piConfigValueEnvVarNames(stored.key).length > 0) {
         throw refusal(
           where,
-          `the stored key for ${entry.name} is a reference to an environment variable, which the first session removes from the environment.`,
+          `the stored key for ${entry.name} refers to an environment variable, which bob does not support for a fallback. Remedy: store the key itself with ${login}.`,
+        );
+      }
+      const check = storedCredentialFingerprint(input.agentDir, provider);
+      if (!check.ok || !check.usable) {
+        throw refusal(
+          where,
+          `the stored credential for ${entry.name} cannot be used: ${check.ok ? "it holds no key, or a placeholder" : check.reason}. Remedy: ${login}.`,
         );
       }
     }

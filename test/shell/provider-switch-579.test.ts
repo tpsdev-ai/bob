@@ -2,7 +2,7 @@
 // session factory, the real turn admission) with local servers as providers.
 // Fakes only for Discord's REST and the clock.
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -413,6 +413,57 @@ describe("a refused turn runs on the next listed provider (#579 slice 4)", () =>
       expect(logs.filter((m) => m.includes("turn runs on"))).toHaveLength(0);
     } finally {
       await handle.shutdown();
+    }
+  }, 30_000);
+
+  it("a fallback with an env key gets the key that left the environment at the start", async () => {
+    const primaryBase = await serve({ current: () => "limit" }, []);
+    writeAgent(primaryBase, "http://127.0.0.1:9/v1");
+    const yaml = join(root, PRIMARY, "bob.yaml");
+    const listed = `    - name: ${SECOND}\n      model: ${SECOND_MODEL}\n      context_window: ${CONTEXT_WINDOW}\n      base_url: http://127.0.0.1:9/v1\n`;
+    const text = readFileSync(yaml, "utf8");
+    expect(text).toContain(listed);
+    writeFileSync(
+      yaml,
+      text.replace(
+        listed,
+        `    - name: openrouter\n      model: vendor/model-b\n      context_window: ${CONTEXT_WINDOW}\n`,
+      ),
+    );
+    const registry = registryFor(primaryBase, primaryBase);
+    applyModelScaffold(PRIMARY, root, registry);
+    const key = "sk-or-switch-579";
+    const saved = process.env.OPENROUTER_API_KEY;
+    const realFetch = globalThis.fetch;
+    const asked: Array<string | null> = [];
+    process.env.OPENROUTER_API_KEY = key;
+    globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
+      const address = url instanceof Request ? url.url : String(url);
+      if (!address.startsWith("https://openrouter.ai/")) return realFetch(url, init);
+      asked.push(new Headers(init?.headers).get("authorization"));
+      return new Response(answerBody("the answer"), {
+        status: 200,
+        headers: { "content-type": "text/event-stream" },
+      });
+    }) as typeof globalThis.fetch;
+    try {
+      const handle = await startPersistent({
+        name: PRIMARY,
+        agentsRoot: root,
+        registry,
+        log: () => {},
+        providerNow: () => new Date(nowMs),
+      });
+      handles.push(handle);
+      expect(process.env.OPENROUTER_API_KEY).toBeUndefined();
+      const messages = await handle.admitTurn({ kind: "cron", job: "a" }, "do the thing");
+      expect(JSON.stringify(messages.at(-1))).toContain("the answer");
+      expect(asked).toEqual([`Bearer ${key}`]);
+      expect(process.env.OPENROUTER_API_KEY).toBeUndefined();
+    } finally {
+      globalThis.fetch = realFetch;
+      if (saved === undefined) delete process.env.OPENROUTER_API_KEY;
+      else process.env.OPENROUTER_API_KEY = saved;
     }
   }, 30_000);
 
