@@ -737,6 +737,38 @@ describe("bob#478 stage 2 round 2 — the calendar token's account and the calen
     expect(apiPaths(ok.google.seen)).toContain(calendarPath("primary"));
   });
 
+  it("a shared calendar that Google does not return: the refusal says how to add it to the account's list; the own calendar's and a malformed answer's do not", async () => {
+    const hint = `If it is shared with "${ACCOUNT}" but not in that account's calendar list, sign in to Google as the account, open the link in the e-mail about the share, then run setup again`;
+    const run = (missing: string) =>
+      drive({
+        google: setupGoogle({
+          calendar: (id) =>
+            id === missing
+              ? { status: 404, json: { error: { code: 404 } } }
+              : { json: { id, accessRole: id === OWN_CALENDAR ? "owner" : "reader" } },
+        }),
+      });
+    const shared = await run(SHARED_CALENDAR);
+    expect(shared.code).toBe(1);
+    expect(shared.text).toContain(
+      "the calendarList.get probe for grant calendar 2 failed (UPSTREAM_FAILED). If it is shared",
+    );
+    expect(shared.text).toContain(hint);
+    expect(shared.keychain.entries.size).toBe(0);
+    expect(entryPresent(googlePolicyPath(hostRoot, AGENT))).toBe(false);
+    const own = await run(OWN_CALENDAR);
+    expect(own.code).toBe(1);
+    expect(own.text).toContain("probe for grant calendar 1 failed (UPSTREAM_FAILED)");
+    expect(own.text).not.toContain("calendar list");
+    const malformed = await drive({
+      google: setupGoogle({
+        calendar: (id) => ({ json: { id, accessRole: id === OWN_CALENDAR ? "owner" : 7 } }),
+      }),
+    });
+    expect(malformed.text).toContain("probe for grant calendar 2 failed (MALFORMED_RESPONSE)");
+    expect(malformed.text).not.toContain("calendar list");
+  });
+
   it("(10) a calendar response whose deleted is present and not a boolean refuses", async () => {
     const r = await drive({
       google: setupGoogle({

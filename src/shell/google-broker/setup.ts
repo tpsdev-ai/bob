@@ -587,10 +587,16 @@ async function steps(opts: SetupOptions, attempt: Attempt): Promise<void> {
       name: "calendarList.get",
       path: `/calendar/v3/users/me/calendarList/${encodeURIComponent(cal.id)}`,
     });
-    if (!got.ok)
+    if (!got.ok) {
+      // Google does not put a shared calendar into the account's calendar list by itself.
+      const hint =
+        got.code === "UPSTREAM_FAILED" && cal.role === "share"
+          ? `. If it is shared with "${grant.account}" but not in that account's calendar list, sign in to Google as the account, open the link in the e-mail about the share, then run setup again`
+          : "";
       throw new SetupRefusal(
-        `the calendarList.get probe for grant calendar ${i + 1} failed (${got.code})`,
+        `the calendarList.get probe for grant calendar ${i + 1} failed (${got.code})${hint}`,
       );
+    }
     if (got.name !== "calendarList.get") throw new SetupRefusal("the calendar probe failed");
     const entry = { id: cal.id, role: cal.role, accessRole: got.accessRole, deleted: got.deleted };
     const problem = calendarEntryProblem(entry);

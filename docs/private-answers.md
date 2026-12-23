@@ -33,6 +33,8 @@ private_answers:
 - macOS: the Google credentials are kept in the login keychain, and setup refuses on another system.
 - A Google account for the agent. Each calendar is shared with that account with the permission
   "See all event details"; setup refuses a wider one.
+  Google does not add a shared calendar to that account's calendar list by itself: signed in as the
+  account, open the link in Google's e-mail about each share. Setup looks for the calendars in that list.
 - An OAuth client: a Google Cloud project with the Gmail API and the Google Calendar API enabled, and
   in it an OAuth client of the type "Desktop app". Save the JSON file that Google offers as
   `~/.bob/host/google/oauth-client.json`, with mode 0600, in a directory with mode 0700. Without it,

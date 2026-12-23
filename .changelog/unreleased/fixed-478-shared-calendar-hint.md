@@ -1,0 +1,1 @@
+- **`bob google setup` says what to do when it cannot find a shared calendar.** Google does not add a shared calendar to the agent account's calendar list by itself. The refusal and docs/private-answers.md now name the step: open the link in Google's e-mail about the share, signed in as that account.
