@@ -222,8 +222,7 @@ describe("the provider-notice hand-over (#579 slice 2)", () => {
     try {
       const episode = createProviderEpisode({
         path: join(dir, "provider-refusal.json"),
-        provider: "provider-a",
-        model: "model-a",
+        providers: [{ provider: "provider-a", model: "model-a" }],
         log: () => {},
       });
       const service = { channelId: NOTICE, setSender: episode.setNoticeSender };
@@ -240,6 +239,7 @@ describe("the provider-notice hand-over (#579 slice 2)", () => {
       const second = new FakeClient();
       wire(second);
       episode.turnRefused(
+        0,
         new ProviderRefusedError({ class: "limit", provider: "provider-a", model: "model-a" }),
       );
       await new Promise((resolve) => setTimeout(resolve, 0));

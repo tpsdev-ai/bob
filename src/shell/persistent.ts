@@ -300,13 +300,13 @@ export async function startPersistent(opts: RunPersistentOptions): Promise<Persi
       else process.env.BOB_PERSISTENT = persistentFlag;
     }
   }
-  // bob#579 slice 2: one provider episode for this runtime's one provider/model.
-  // The file and the log work without a notice channel; only the Discord
-  // hand-over needs one.
+  // bob#579 slice 4 (the state half): one provider episode for this runtime's
+  // one provider/model. The list holds the primary only and both callbacks pass
+  // index 0, so a running agent behaves as it did in slice 2. The file and the
+  // log work without a notice channel; only the Discord hand-over needs one.
   const episode = createProviderEpisode({
     path: join(agentDir, "provider-refusal.json"),
-    provider,
-    model,
+    providers: [{ provider, model }],
     log,
   });
   if (noticeChannel !== undefined) {
@@ -324,9 +324,9 @@ export async function startPersistent(opts: RunPersistentOptions): Promise<Persi
     voiceSession,
     // bob#478: without it, an admitted private DM's turn ends here, unanswered.
     privateDm: privateDm ?? (async () => {}),
-    // bob#579 slice 2: the episode table's two rows.
-    onProviderRefused: (err) => episode.turnRefused(err),
-    onProviderAnswered: () => episode.turnAnswered(),
+    // bob#579 slice 4: the episode table's two rows, for the primary (index 0).
+    onProviderRefused: (err) => episode.turnRefused(0, err),
+    onProviderAnswered: () => episode.turnAnswered(0),
   });
   config.turnAdmission = admission;
   let session: RunSession;

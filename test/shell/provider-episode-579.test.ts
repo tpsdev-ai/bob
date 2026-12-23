@@ -1,14 +1,33 @@
-// bob#579 slice 2 — the episode file, the reader and the notice texts, without
-// a session. The clock is passed; nothing here depends on the real date.
+// bob#579 slice 4 (the state half) — the episode file, the reader, the next
+// try, which provider takes the next turn, and the notice texts, without a
+// session. The clock is passed; nothing here depends on the real date.
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createProviderEpisode, readProviderEpisode } from "../../src/shell/provider-episode.js";
 import { formatResetAt, ProviderRefusedError } from "../../src/shell/provider-refusal.js";
 
 const NOW = new Date("2026-12-22T12:00:00.000Z");
+const MIN = 60_000;
 const RESETS = new Date("2026-12-23T12:00:00.000Z");
+const NEXT = new Date(RESETS.getTime() + MIN);
+
+const ONE = { provider: "provider-a", model: "model-a" };
+
+const PROVIDERS = [
+  { provider: "provider-a", model: "model-a" },
+  { provider: "provider-b", model: "model-b" },
+  { provider: "provider-c", model: "model-c" },
+];
 
 function refused(
   cls: "limit" | "payment" | "down" | "other" | "not-included",
@@ -24,260 +43,407 @@ function refused(
 
 const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
 
-function validRecord(): Record<string, unknown> {
+function refusalRow(over: Record<string, unknown> = {}): Record<string, unknown> {
   return {
-    version: 1,
     provider: "provider-a",
     model: "model-a",
     class: "limit",
     since: NOW.toISOString(),
     resetsAt: RESETS.toISOString(),
+    nextTry: NEXT.toISOString(),
+    tries: 1,
+    ...over,
   };
 }
 
-describe("readProviderEpisode (#579 slice 2)", () => {
-  it("accepts exactly the written shape, without resetsAt too", () => {
-    expect(readProviderEpisode(JSON.stringify(validRecord()))).toEqual({
+function record(
+  refusals: unknown[] = [refusalRow()],
+  everyRefused?: true,
+): Record<string, unknown> {
+  return { version: 2, refusals, ...(everyRefused ? { everyRefused: true } : {}) };
+}
+
+describe("readProviderEpisode (#579 slice 4)", () => {
+  it("accepts exactly the written shape, without resetsAt or everyRefused too", () => {
+    expect(readProviderEpisode(JSON.stringify(record()))).toEqual({
       valid: true,
-      episode: validRecord(),
+      record: record(),
     });
-    const { resetsAt: _resetsAt, ...without } = validRecord();
-    expect(readProviderEpisode(JSON.stringify(without)).valid).toBe(true);
+    const { resetsAt: _resetsAt, ...withoutReset } = refusalRow();
+    expect(readProviderEpisode(JSON.stringify(record([withoutReset], true)))).toEqual({
+      valid: true,
+      record: record([withoutReset], true),
+    });
   });
 
-  const refusedRows: Array<[string, (record: Record<string, unknown>) => void]> = [
-    ["an extra key", (record) => (record.extra = "x")],
-    ["version 2", (record) => (record.version = 2)],
-    ["the class other", (record) => (record.class = "other")],
-    ["the class not-included", (record) => (record.class = "not-included")],
-    ["a missing since", (record) => delete record.since],
-    ["a since that is not a time", (record) => (record.since = "yesterday")],
-    ["a resetsAt that is not a time", (record) => (record.resetsAt = "soon")],
-    // Date.parse takes both of these.
-    ["a since with text after it", (record) => (record.since = "2026-12-22 (\u001b[31mtext)")],
-    ["a resetsAt in another form", (record) => (record.resetsAt = "Dec 22 2026")],
-    ["a control character in model", (record) => (record.model = "model\u0001a")],
-    ["a 201-character model", (record) => (record.model = "m".repeat(201))],
-    ["an empty provider", (record) => (record.provider = "")],
-    ["a provider with a space", (record) => (record.provider = "provider a")],
+  const refusedRows: Array<[string, (value: Record<string, unknown>) => void]> = [
+    ["an extra top-level key", (value) => (value.extra = "x")],
+    ["version 1", (value) => (value.version = 1)],
+    ["a refusals value that is not a list", (value) => (value.refusals = {})],
+    ["no refusals", (value) => (value.refusals = [])],
+    [
+      "six refusals",
+      (value) =>
+        (value.refusals = ["a", "b", "c", "d", "e", "f"].map((name) =>
+          refusalRow({ provider: `provider-${name}` }),
+        )),
+    ],
+    ["an extra refusal key", (value) => (first(value).extra = "x")],
+    ["the class other", (value) => (first(value).class = "other")],
+    ["a missing since", (value) => delete first(value).since],
+    ["a since that is not a time", (value) => (first(value).since = "yesterday")],
+    ["a nextTry that is not a time", (value) => (first(value).nextTry = "soon")],
+    ["a resetsAt in another form", (value) => (first(value).resetsAt = "Dec 22 2026")],
+    ["a missing nextTry", (value) => delete first(value).nextTry],
+    ["tries 0", (value) => (first(value).tries = 0)],
+    ["tries 1.5", (value) => (first(value).tries = 1.5)],
+    ["tries as text", (value) => (first(value).tries = "1")],
+    [
+      "a provider listed twice",
+      (value) => (value.refusals = [refusalRow(), refusalRow({ model: "model-z" })]),
+    ],
+    ["a control character in model", (value) => (first(value).model = "model\u0001a")],
+    ["an empty provider", (value) => (first(value).provider = "")],
   ];
   for (const [label, mutate] of refusedRows) {
     it(`calls ${label} unreadable`, () => {
-      const record = validRecord();
-      mutate(record);
-      expect(readProviderEpisode(JSON.stringify(record)).valid).toBe(false);
+      const value = record();
+      mutate(value);
+      expect(readProviderEpisode(JSON.stringify(value)).valid).toBe(false);
     });
   }
 
-  it("calls a non-object and broken JSON unreadable", () => {
+  it("calls a non-object, broken JSON and a bare version 1 file unreadable", () => {
     expect(readProviderEpisode("[]").valid).toBe(false);
     expect(readProviderEpisode("{").valid).toBe(false);
+    expect(
+      readProviderEpisode(
+        JSON.stringify({ version: 1, provider: "provider-a", model: "model-a", class: "limit" }),
+      ).valid,
+    ).toBe(false);
   });
 });
 
-describe("createProviderEpisode (#579 slice 2)", () => {
+type Row = Record<string, unknown>;
+
+function first(value: Record<string, unknown>): Row {
+  return (value.refusals as Row[])[0] as Row;
+}
+
+describe("createProviderEpisode (#579 slice 4)", () => {
   let dir: string;
   let path: string;
   let logs: string[];
   let notices: string[];
+  let clock: Date;
 
   beforeEach(() => {
     dir = mkdtempSync(join(tmpdir(), "bob-episode-579-"));
     path = join(dir, "provider-refusal.json");
     logs = [];
     notices = [];
+    clock = NOW;
   });
 
   afterEach(() => {
     rmSync(dir, { recursive: true, force: true });
   });
 
-  function make(now: () => Date = () => NOW) {
+  function make(providers = PROVIDERS, options: { sender?: boolean } = {}) {
     const episode = createProviderEpisode({
       path,
-      provider: "provider-a",
-      model: "model-a",
+      providers,
       log: (m) => logs.push(m),
-      now,
+      now: () => clock,
     });
-    episode.setNoticeSender((text) => {
-      notices.push(text);
-    });
+    if (options.sender !== false) {
+      episode.setNoticeSender((text) => {
+        notices.push(text);
+      });
+    }
     return episode;
   }
 
-  it("writes the file before the START notice, with mode 0600", async () => {
-    const episode = make();
-    episode.setNoticeSender((text) => {
-      notices.push(text);
-      expect(existsSync(path)).toBe(true);
-    });
-    episode.turnRefused(refused("limit", { resetsAt: RESETS }));
-    await settle();
-    expect(logs).toEqual([]);
-    expect(notices).toHaveLength(1);
-    expect(notices[0]).toContain("usage limit is reached");
-    expect(notices[0]).toContain(formatResetAt(RESETS));
-    const text = readFileSync(path, "utf8");
-    expect(readProviderEpisode(text)).toEqual({
-      valid: true,
-      episode: {
-        version: 1,
-        provider: "provider-a",
-        model: "model-a",
+  const stored = () => JSON.parse(readFileSync(path, "utf8"));
+
+  describe("next try", () => {
+    const soon = new Date(NOW.getTime() + 10 * MIN);
+    const far = new Date(NOW.getTime() + 3 * 24 * 60 * MIN);
+    const rows: Array<[string, Date | undefined, number, Date]> = [
+      ["a reset in 10 minutes", soon, 1, new Date(soon.getTime() + MIN)],
+      ["a reset in 3 days is capped at 24 hours", far, 1, new Date(NOW.getTime() + 24 * 60 * MIN)],
+      ["no reset on the first try", undefined, 1, new Date(NOW.getTime() + MIN)],
+      ["no reset on the second try", undefined, 2, new Date(NOW.getTime() + 15 * MIN)],
+      ["no reset on the third try", undefined, 3, new Date(NOW.getTime() + 60 * MIN)],
+      ["no reset on the fourth try", undefined, 4, new Date(NOW.getTime() + 60 * MIN)],
+    ];
+    for (const [label, resetsAt, tries, nextTry] of rows) {
+      it(`takes ${label}`, () => {
+        const episode = make();
+        for (let attempt = 0; attempt < tries; attempt += 1) {
+          episode.turnRefused(0, refused("limit", resetsAt ? { resetsAt } : {}));
+        }
+        expect(stored().refusals[0]).toMatchObject({
+          nextTry: nextTry.toISOString(),
+          tries,
+        });
+      });
+    }
+
+    it("follows a reset after two tries without one", () => {
+      const episode = make();
+      episode.turnRefused(0, refused("down"));
+      episode.turnRefused(0, refused("down"));
+      episode.turnRefused(0, refused("limit", { resetsAt: soon }));
+      expect(stored().refusals[0]).toMatchObject({
         class: "limit",
         since: NOW.toISOString(),
-        resetsAt: RESETS.toISOString(),
-      },
+        resetsAt: soon.toISOString(),
+        nextTry: new Date(soon.getTime() + MIN).toISOString(),
+        tries: 3,
+      });
     });
-    expect(Object.keys(JSON.parse(text)).sort()).toEqual(
-      ["class", "model", "provider", "resetsAt", "since", "version"].sort(),
-    );
-    expect(statSync(path).mode & 0o777).toBe(0o600);
+
+    it("counts a try after an answer from one again", () => {
+      const episode = make();
+      episode.turnRefused(0, refused("down"));
+      episode.turnRefused(0, refused("down"));
+      episode.turnAnswered(0);
+      episode.turnRefused(0, refused("down"));
+      expect(stored().refusals[0]).toMatchObject({
+        nextTry: new Date(NOW.getTime() + MIN).toISOString(),
+        tries: 1,
+      });
+    });
   });
 
-  it("keeps since and sends no second notice for the same class and reset", async () => {
-    let clock = NOW;
-    const episode = make(() => clock);
-    episode.turnRefused(refused("limit", { resetsAt: RESETS }));
-    await settle();
-    clock = new Date(NOW.getTime() + 60_000);
-    episode.turnRefused(refused("limit", { resetsAt: RESETS }));
-    await settle();
-    expect(notices).toHaveLength(1);
-    expect(JSON.parse(readFileSync(path, "utf8")).since).toBe(NOW.toISOString());
+  describe("choose", () => {
+    it("picks the primary when none refused", () => {
+      expect(make().choose()).toEqual({ index: 0, probe: false });
+    });
+
+    it("skips the primary once it refused", () => {
+      const episode = make();
+      episode.turnRefused(0, refused("limit"));
+      expect(episode.choose()).toEqual({ index: 1, probe: false });
+    });
+
+    it("gives the primary back as a probe when it is due", () => {
+      const episode = make();
+      episode.turnRefused(0, refused("limit"));
+      clock = new Date(NOW.getTime() + 2 * MIN);
+      expect(episode.choose()).toEqual({ index: 0, probe: true });
+    });
+
+    it("skips the first two refused", () => {
+      const episode = make();
+      episode.turnRefused(0, refused("limit"));
+      episode.turnRefused(1, refused("down"));
+      expect(episode.choose()).toEqual({ index: 2, probe: false });
+    });
+
+    it("answers undefined when every provider refused", () => {
+      const episode = make();
+      for (const index of [0, 1, 2]) episode.turnRefused(index, refused("down"));
+      expect(episode.choose()).toBeUndefined();
+    });
+
+    it("gives the second back as a probe when only it is due", () => {
+      const episode = make();
+      episode.turnRefused(0, refused("limit", { resetsAt: new Date(NOW.getTime() + 60 * MIN) }));
+      episode.turnRefused(1, refused("down"));
+      episode.turnRefused(2, refused("down"));
+      clock = new Date(NOW.getTime() + 2 * MIN);
+      expect(episode.choose()).toEqual({ index: 1, probe: true });
+    });
   });
 
-  it("rewrites a changed class or reset time and keeps since", async () => {
-    const episode = make();
-    episode.turnRefused(refused("limit"));
-    episode.turnRefused(refused("payment"));
-    await settle();
-    const rewritten = JSON.parse(readFileSync(path, "utf8"));
-    expect(rewritten.class).toBe("payment");
-    expect(rewritten.since).toBe(NOW.toISOString());
-    expect("resetsAt" in rewritten).toBe(false);
-    episode.turnRefused(refused("payment", { resetsAt: RESETS }));
-    expect(JSON.parse(readFileSync(path, "utf8")).resetsAt).toBe(RESETS.toISOString());
-    // The reset time belonged to that refusal; an outage after it has none.
-    episode.turnRefused(refused("down"));
-    const outage = JSON.parse(readFileSync(path, "utf8"));
-    expect([outage.class, outage.since]).toEqual(["down", NOW.toISOString()]);
-    expect("resetsAt" in outage).toBe(false);
-    expect(notices).toHaveLength(1);
+  it("keeps trying the one provider on every turn", () => {
+    const episode = make([ONE]);
+    episode.turnRefused(0, refused("limit"));
+    expect(episode.choose()).toEqual({ index: 0, probe: false });
+    expect(episode.earliestTry()).toEqual(new Date(NOW.getTime() + MIN));
   });
 
-  it("deletes the file, logs one line and sends the END notice on an answer", async () => {
-    const episode = make();
-    episode.turnRefused(refused("down"));
-    episode.turnAnswered();
-    await settle();
-    expect(notices).toHaveLength(2);
-    expect(notices[1]).toContain(formatResetAt(NOW));
-    expect(notices[1]).toContain("Scheduled jobs that failed are not repeated.");
-    expect(logs).toContain(
-      `[bob] provider answers again: provider-a/model-a, refused since ${NOW.toISOString()}`,
-    );
-    expect(() => statSync(path)).toThrow();
+  describe("notices", () => {
+    it("sends today's start and end texts for one provider", async () => {
+      const episode = make([ONE]);
+      episode.turnRefused(0, refused("limit", { resetsAt: RESETS }));
+      await settle();
+      expect(notices).toEqual([
+        `My model provider's usage limit is reached. It resets on ${formatResetAt(RESETS)}. Until then I can't answer in channels, and scheduled jobs fail.`,
+      ]);
+      episode.turnAnswered(0);
+      await settle();
+      expect(notices[1]).toBe(
+        `My model provider answers again. The first failed turn was on ${formatResetAt(NOW)}. Scheduled jobs that failed are not repeated.`,
+      );
+      expect(logs).toEqual([
+        `[bob] provider answers again: provider-a/model-a, refused since ${NOW.toISOString()}`,
+      ]);
+    });
+
+    it("hands the turn to the next provider on the primary's first refusal", async () => {
+      const episode = make();
+      episode.turnRefused(0, refused("limit", { resetsAt: RESETS }));
+      await settle();
+      expect(notices).toEqual([
+        `My model provider's usage limit is reached. It resets on ${formatResetAt(RESETS)}. I answer with provider-b/model-b until then.`,
+      ]);
+    });
+
+    it("says no provider answers, once per episode, and allows it again after an answer", async () => {
+      const episode = make();
+      for (const index of [0, 1, 2]) episode.turnRefused(index, refused("down"));
+      await settle();
+      expect(notices).toHaveLength(2);
+      expect(notices[1]).toBe(
+        `None of my model providers answers now. Until one does I can't answer in channels, and scheduled jobs fail. I try again on ${formatResetAt(new Date(NOW.getTime() + MIN))}.`,
+      );
+      expect(stored().everyRefused).toBe(true);
+      // A restart does not repeat it.
+      const restarted = make();
+      restarted.turnRefused(1, refused("down"));
+      await settle();
+      expect(notices).toHaveLength(2);
+      // An answer from any provider allows it again.
+      restarted.turnAnswered(2);
+      restarted.turnRefused(2, refused("down"));
+      await settle();
+      expect(notices).toHaveLength(3);
+    });
+
+    it("logs a fallback's refusal and answer without a notice", async () => {
+      const episode = make();
+      episode.turnRefused(0, refused("down"));
+      episode.turnRefused(1, refused("down"));
+      episode.turnAnswered(1);
+      await settle();
+      expect(notices).toHaveLength(1);
+      expect(logs.some((m) => m.includes("provider refused: provider-b/model-b"))).toBe(true);
+      expect(logs.some((m) => m.includes("provider answers again: provider-b/model-b"))).toBe(true);
+    });
+
+    it("has the file on disk when the sender runs", async () => {
+      const episode = make();
+      episode.setNoticeSender((text) => {
+        notices.push(text);
+        expect(existsSync(path)).toBe(true);
+      });
+      episode.turnRefused(0, refused("payment"));
+      await settle();
+      expect(notices).toHaveLength(1);
+      expect(stored().refusals[0]).toMatchObject({ class: "payment", tries: 1 });
+    });
+
+    it("keeps since and sends no second starting notice", async () => {
+      const episode = make();
+      episode.turnRefused(0, refused("limit", { resetsAt: RESETS }));
+      clock = new Date(NOW.getTime() + MIN);
+      episode.turnRefused(0, refused("limit", { resetsAt: RESETS }));
+      await settle();
+      expect(notices).toHaveLength(1);
+      expect(stored().refusals[0].since).toBe(NOW.toISOString());
+      expect(stored().refusals[0].tries).toBe(2);
+    });
+
+    it("ignores other and not-included", async () => {
+      const episode = make();
+      episode.turnRefused(0, refused("other"));
+      episode.turnRefused(0, refused("not-included"));
+      await settle();
+      expect(notices).toHaveLength(0);
+      expect(() => statSync(path)).toThrow();
+    });
   });
 
-  it("ignores other and not-included", async () => {
-    const episode = make();
-    episode.turnRefused(refused("other"));
-    episode.turnRefused(refused("not-included"));
-    await settle();
-    expect(notices).toHaveLength(0);
-    expect(() => statSync(path)).toThrow();
-  });
+  describe("the file", () => {
+    it("writes version 2 with mode 0600 and the exact keys", async () => {
+      const episode = make();
+      episode.turnRefused(0, refused("limit", { resetsAt: RESETS }));
+      expect(Object.keys(stored()).sort()).toEqual(["refusals", "version"].sort());
+      expect(Object.keys(stored().refusals[0]).sort()).toEqual(
+        ["class", "model", "nextTry", "provider", "resetsAt", "since", "tries"].sort(),
+      );
+      expect(statSync(path).mode & 0o777).toBe(0o600);
+    });
 
-  it("continues a valid file at start without a second START", async () => {
-    make().turnRefused(refused("limit", { resetsAt: RESETS }));
-    await settle();
-    const restarted = make();
-    await settle();
-    expect(notices).toHaveLength(1);
-    restarted.turnAnswered();
-    await settle();
-    expect(notices).toHaveLength(2);
-  });
+    it("survives a restart with everyRefused and no second notice", async () => {
+      const episode = make();
+      for (const index of [0, 1, 2]) episode.turnRefused(index, refused("down"));
+      await settle();
+      expect(stored().everyRefused).toBe(true);
+      const restarted = make();
+      await settle();
+      expect(notices).toHaveLength(2);
+      expect(restarted.choose()).toBeUndefined();
+      expect(restarted.earliestTry()?.toISOString()).toBe(
+        new Date(NOW.getTime() + MIN).toISOString(),
+      );
+      restarted.turnAnswered(0);
+      await settle();
+      expect(notices).toHaveLength(3);
+      expect(stored().refusals).toHaveLength(2);
+    });
 
-  it("removes a file for another provider or model with one log line", () => {
-    for (const [provider, model] of [
-      ["provider-b", "model-a"],
-      ["provider-a", "model-b"],
-    ] as const) {
-      logs = [];
-      make().turnRefused(refused("limit"));
-      createProviderEpisode({ path, provider, model, log: (m) => logs.push(m), now: () => NOW });
-      expect(logs).toHaveLength(1);
-      expect(logs[0]).toContain("names another provider/model");
+    it("drops a removed provider's record with one log line", () => {
+      writeFileSync(
+        path,
+        JSON.stringify(
+          record([refusalRow(), refusalRow({ provider: "provider-z", model: "model-z" })]),
+        ),
+      );
+      const episode = make();
+      expect(logs.filter((m) => m.includes("no longer listed"))).toHaveLength(1);
+      expect(logs.join(" ")).toContain("1 provider(s)");
+      expect(stored().refusals).toHaveLength(1);
+      expect(episode.choose()).toEqual({ index: 1, probe: false });
+    });
+
+    it("removes an unreadable file with one log line", () => {
+      writeFileSync(path, JSON.stringify({ version: 1 }));
+      make();
+      expect(logs).toEqual(["[bob] the provider refusal file is unreadable; removing it"]);
       expect(existsSync(path)).toBe(false);
-    }
-  });
-
-  it("still sends the START notice when the write fails", async () => {
-    path = join(dir, "missing", "provider-refusal.json");
-    make().turnRefused(refused("payment"));
-    await settle();
-    expect(logs.some((m) => m.includes("could not write the provider refusal file"))).toBe(true);
-    expect(notices).toHaveLength(1);
-    expect(notices[0]).toContain("refuses my requests for payment");
-  });
-
-  it("still sends the END notice when the delete fails", async () => {
-    const episode = make();
-    episode.turnRefused(refused("down"));
-    rmSync(path);
-    mkdirSync(path);
-    episode.turnAnswered();
-    await settle();
-    expect(logs.some((m) => m.includes("could not remove the provider refusal file"))).toBe(true);
-    expect(notices).toHaveLength(2);
-    expect(notices[1]).toContain("answers again");
-  });
-
-  it("logs one line when the notice fails and carries on", async () => {
-    const episode = createProviderEpisode({
-      path,
-      provider: "provider-a",
-      model: "model-a",
-      log: (m) => logs.push(m),
-      now: () => NOW,
     });
-    episode.setNoticeSender(() => {
-      throw new Error("rest failed");
-    });
-    episode.turnRefused(refused("limit"));
-    episode.turnAnswered();
-    await settle();
-    expect(logs.filter((m) => m.includes("could not send the provider notice"))).toHaveLength(2);
-    expect(() => statSync(path)).toThrow();
-  });
 
-  it("does nothing at all without a sender", async () => {
-    const episode = createProviderEpisode({
-      path,
-      provider: "provider-a",
-      model: "model-a",
-      log: (m) => logs.push(m),
-      now: () => NOW,
+    it("still sends the notice when the write fails", async () => {
+      path = join(dir, "missing", "provider-refusal.json");
+      make().turnRefused(0, refused("payment"));
+      await settle();
+      expect(logs.some((m) => m.includes("could not write the provider refusal file"))).toBe(true);
+      expect(notices).toHaveLength(1);
     });
-    episode.turnRefused(refused("limit", { resetsAt: RESETS }));
-    await settle();
-    expect(notices).toHaveLength(0);
-    expect(existsSyncNow(path)).toBe(true);
-    episode.turnAnswered();
-    expect(logs.some((m) => m.startsWith("[bob] provider answers again: provider-a/model-a"))).toBe(
-      true,
-    );
+
+    it("logs one line when the delete fails", async () => {
+      const episode = make();
+      episode.turnRefused(0, refused("down"));
+      rmSync(path);
+      mkdirSync(path);
+      episode.turnAnswered(0);
+      await settle();
+      expect(logs.some((m) => m.includes("could not remove the provider refusal file"))).toBe(true);
+      expect(notices.some((m) => m.includes("answers again"))).toBe(true);
+    });
+
+    it("logs one line when the notice fails and carries on", async () => {
+      const episode = make();
+      episode.setNoticeSender(() => {
+        throw new Error("rest failed");
+      });
+      episode.turnRefused(0, refused("down"));
+      episode.turnAnswered(0);
+      await settle();
+      expect(logs.filter((m) => m.includes("could not send the provider notice"))).toHaveLength(2);
+      expect(existsSync(path)).toBe(false);
+    });
+
+    it("does nothing at all without a sender", async () => {
+      const episode = make(PROVIDERS, { sender: false });
+      episode.turnRefused(0, refused("limit", { resetsAt: RESETS }));
+      await settle();
+      expect(notices).toHaveLength(0);
+      expect(existsSync(path)).toBe(true);
+    });
   });
 });
-
-function existsSyncNow(path: string): boolean {
-  try {
-    statSync(path);
-    return true;
-  } catch {
-    return false;
-  }
-}

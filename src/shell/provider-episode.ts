@@ -1,11 +1,10 @@
-// bob#579 slice 2 — one provider episode per running agent: the small file
-// that survives a restart, the two notices the owner named a channel for, and
-// the one log line when the provider answers again.
+// bob#579 slice 4 (the state half) — one provider episode per running agent:
+// which provider takes the next turn, when a refused one is tried again, and
+// what the owner is told. The switch itself (running the refused prompt on
+// another session) is the other half.
 //
-// The episode only counts the three classes that decide: `limit`, `payment`
-// and `down`. Every other outcome (`other`, `not-included`, an overflow, an
-// abort, the tool-loop stop, an exhausted empty or reasoning-only response)
-// changes nothing, in either row of the table.
+// An episode only counts the three classes that decide: `limit`, `payment` and
+// `down`. Every other outcome changes nothing, in either row of the table.
 //
 // Nothing here changes a turn's own result or delays it: the admission calls
 // these methods synchronously inside a try/catch, and a notice is never awaited.
@@ -19,27 +18,39 @@ export type ProviderEpisodeClass = "limit" | "payment" | "down";
 const EPISODE_CLASSES: ReadonlySet<string> = new Set(["limit", "payment", "down"]);
 
 /** The file's exact shape. Times are ISO strings. Nothing else is stored. */
-export interface ProviderEpisodeRecord {
-  readonly version: 1;
+export interface ProviderEpisodeRefusal {
   readonly provider: string;
   readonly model: string;
   readonly class: ProviderEpisodeClass;
   readonly since: string;
   readonly resetsAt?: string;
+  readonly nextTry: string;
+  readonly tries: number;
+}
+
+export interface ProviderEpisodeRecord {
+  readonly version: 2;
+  readonly refusals: readonly ProviderEpisodeRefusal[];
+  readonly everyRefused?: boolean;
 }
 
 export type ProviderEpisodeReading =
-  | { readonly valid: true; readonly episode: ProviderEpisodeRecord }
+  | { readonly valid: true; readonly record: ProviderEpisodeRecord }
   | { readonly valid: false };
 
-const FILE_KEYS: ReadonlySet<string> = new Set([
-  "version",
+const FILE_KEYS: ReadonlySet<string> = new Set(["version", "refusals", "everyRefused"]);
+
+const REFUSAL_KEYS: ReadonlySet<string> = new Set([
   "provider",
   "model",
   "class",
   "since",
   "resetsAt",
+  "nextTry",
+  "tries",
 ]);
+
+const MAX_REFUSALS = 5;
 
 // Letters, digits and `._:/@-`, 1 to 200 characters.
 const NAME_PATTERN = /^[A-Za-z0-9._:/@-]{1,200}$/;
@@ -69,36 +80,45 @@ export function readProviderEpisode(text: string): ProviderEpisodeReading {
   for (const key of Object.keys(raw)) {
     if (!FILE_KEYS.has(key)) return { valid: false };
   }
-  if (raw.version !== 1) return { valid: false };
-  if (typeof raw.class !== "string" || !EPISODE_CLASSES.has(raw.class)) return { valid: false };
-  if (typeof raw.provider !== "string" || !NAME_PATTERN.test(raw.provider)) return { valid: false };
-  if (typeof raw.model !== "string" || !NAME_PATTERN.test(raw.model)) return { valid: false };
-  const since = isoTime(raw.since);
-  if (since === undefined) return { valid: false };
-  if (raw.resetsAt !== undefined) {
-    const resetsAt = isoTime(raw.resetsAt);
-    if (resetsAt === undefined) return { valid: false };
-    return {
-      valid: true,
-      episode: {
-        version: 1,
-        provider: raw.provider,
-        model: raw.model,
-        class: raw.class as ProviderEpisodeClass,
-        since,
-        resetsAt,
-      },
-    };
+  if (raw.version !== 2) return { valid: false };
+  if (raw.everyRefused !== undefined && raw.everyRefused !== true) return { valid: false };
+  if (!Array.isArray(raw.refusals)) return { valid: false };
+  if (raw.refusals.length < 1 || raw.refusals.length > MAX_REFUSALS) return { valid: false };
+  const refusals: ProviderEpisodeRefusal[] = [];
+  const seen = new Set<string>();
+  for (const item of raw.refusals) {
+    if (item === null || typeof item !== "object" || Array.isArray(item)) return { valid: false };
+    const row = item as Record<string, unknown>;
+    for (const key of Object.keys(row)) {
+      if (!REFUSAL_KEYS.has(key)) return { valid: false };
+    }
+    if (typeof row.provider !== "string" || !NAME_PATTERN.test(row.provider))
+      return { valid: false };
+    if (typeof row.model !== "string" || !NAME_PATTERN.test(row.model)) return { valid: false };
+    if (seen.has(row.provider)) return { valid: false };
+    seen.add(row.provider);
+    if (typeof row.class !== "string" || !EPISODE_CLASSES.has(row.class)) return { valid: false };
+    const since = isoTime(row.since);
+    const nextTry = isoTime(row.nextTry);
+    if (since === undefined || nextTry === undefined) return { valid: false };
+    if (typeof row.tries !== "number" || !Number.isInteger(row.tries) || row.tries < 1) {
+      return { valid: false };
+    }
+    const resetsAt = row.resetsAt === undefined ? undefined : isoTime(row.resetsAt);
+    if (row.resetsAt !== undefined && resetsAt === undefined) return { valid: false };
+    refusals.push({
+      provider: row.provider,
+      model: row.model,
+      class: row.class as ProviderEpisodeClass,
+      since,
+      nextTry,
+      tries: row.tries,
+      ...(resetsAt ? { resetsAt } : {}),
+    });
   }
   return {
     valid: true,
-    episode: {
-      version: 1,
-      provider: raw.provider,
-      model: raw.model,
-      class: raw.class as ProviderEpisodeClass,
-      since,
-    },
+    record: { version: 2, refusals, ...(raw.everyRefused === true ? { everyRefused: true } : {}) },
   };
 }
 
@@ -115,59 +135,91 @@ export interface ProviderNoticeService {
   setSender(sender: ProviderNoticeSender): void;
 }
 
-interface Episode {
+/** One listed provider, in the owner's order: the primary first. */
+export interface ProviderEntry {
   provider: string;
   model: string;
+}
+
+interface Refusal {
   class: ProviderEpisodeClass;
   since: Date;
   resetsAt?: Date;
+  nextTry: Date;
+  tries: number;
 }
 
 export interface ProviderEpisodeOptions {
   path: string;
-  provider: string;
-  model: string;
+  providers: readonly ProviderEntry[];
   log: (message: string) => void;
   /** Test seam; defaults to the real clock. */
   now?: () => Date;
 }
 
 export interface ProviderEpisode {
-  turnRefused(err: ProviderRefusedError): void;
-  turnAnswered(): void;
+  turnRefused(index: number, err: ProviderRefusedError): void;
+  turnAnswered(index: number): void;
+  choose(): { index: number; probe: boolean } | undefined;
+  earliestTry(): Date | undefined;
   setNoticeSender(sender: ProviderNoticeSender): void;
 }
 
-function sameInstant(a: Date | undefined, b: Date | undefined): boolean {
-  if (a === undefined || b === undefined) return a === b;
-  return a.getTime() === b.getTime();
+const MINUTE = 60_000;
+const DAY = 24 * 60 * MINUTE;
+
+// A reset time plus one minute, never more than a day ahead. Without one the
+// steps are 1, 15, then 60 minutes for every further refusal.
+function nextTryFor(resetsAt: Date | undefined, tries: number, now: Date): Date {
+  if (resetsAt !== undefined) {
+    return new Date(Math.min(resetsAt.getTime() + MINUTE, now.getTime() + DAY));
+  }
+  const minutes = tries <= 1 ? 1 : tries === 2 ? 15 : 60;
+  return new Date(now.getTime() + minutes * MINUTE);
 }
 
-function startNotice(episode: Episode): string {
-  if (episode.class === "limit") {
-    return episode.resetsAt
-      ? `My model provider's usage limit is reached. It resets on ${formatResetAt(episode.resetsAt)}. Until then I can't answer in channels, and scheduled jobs fail.`
+function classSentence(cls: ProviderEpisodeClass): string {
+  if (cls === "limit") return "My model provider's usage limit is reached.";
+  if (cls === "payment") return "My model provider refuses my requests for payment.";
+  return "My model provider is not answering.";
+}
+
+function startNotice(refusal: Refusal): string {
+  if (refusal.class === "limit") {
+    return refusal.resetsAt
+      ? `My model provider's usage limit is reached. It resets on ${formatResetAt(refusal.resetsAt)}. Until then I can't answer in channels, and scheduled jobs fail.`
       : "My model provider's usage limit is reached. Until it is lifted I can't answer in channels, and scheduled jobs fail.";
   }
-  if (episode.class === "payment") {
+  if (refusal.class === "payment") {
     return "My model provider refuses my requests for payment. Until that is settled I can't answer in channels, and scheduled jobs fail.";
   }
   return "My model provider is not answering. Until it does I can't answer in channels, and scheduled jobs fail.";
 }
 
-function endNotice(episode: Episode): string {
-  return `My model provider answers again. The first failed turn was on ${formatResetAt(episode.since)}. Scheduled jobs that failed are not repeated.`;
+function endNotice(refusal: Refusal): string {
+  return `My model provider answers again. The first failed turn was on ${formatResetAt(refusal.since)}. Scheduled jobs that failed are not repeated.`;
+}
+
+function handOverNotice(refusal: Refusal, next: ProviderEntry): string {
+  const reset = refusal.resetsAt ? ` It resets on ${formatResetAt(refusal.resetsAt)}.` : "";
+  return `${classSentence(refusal.class)}${reset} I answer with ${next.provider}/${next.model} until then.`;
+}
+
+function noneNotice(earliest: Date): string {
+  return `None of my model providers answers now. Until one does I can't answer in channels, and scheduled jobs fail. I try again on ${formatResetAt(earliest)}.`;
 }
 
 /**
- * One agent's provider episode. A valid file for this provider/model continues
- * the episode at start without a second START notice; a file for another pair,
- * or an unreadable one, is removed with one log line.
+ * The provider episode for one running agent. A valid file continues the
+ * recorded refusals at start without a second notice; records for a provider
+ * that is no longer listed are dropped with one log line; an unreadable file is
+ * removed with one.
  */
 export function createProviderEpisode(opts: ProviderEpisodeOptions): ProviderEpisode {
-  const { path, provider, model, log } = opts;
+  const { path, providers, log } = opts;
   const now = opts.now ?? (() => new Date());
-  let episode: Episode | undefined;
+  const refusals = new Map<number, Refusal>();
+  let everyRefused = false;
   let sender: ProviderNoticeSender | undefined;
 
   const removeFile = (): void => {
@@ -179,14 +231,30 @@ export function createProviderEpisode(opts: ProviderEpisodeOptions): ProviderEpi
     }
   };
 
-  const writeFile = (value: Episode): void => {
+  const writeFile = (): void => {
+    if (refusals.size === 0) {
+      removeFile();
+      return;
+    }
+    const rows: ProviderEpisodeRefusal[] = [];
+    for (let index = 0; index < providers.length; index += 1) {
+      const refusal = refusals.get(index);
+      if (refusal === undefined) continue;
+      const { provider, model } = providers[index] as ProviderEntry;
+      rows.push({
+        provider,
+        model,
+        class: refusal.class,
+        since: refusal.since.toISOString(),
+        ...(refusal.resetsAt ? { resetsAt: refusal.resetsAt.toISOString() } : {}),
+        nextTry: refusal.nextTry.toISOString(),
+        tries: refusal.tries,
+      });
+    }
     const record: ProviderEpisodeRecord = {
-      version: 1,
-      provider: value.provider,
-      model: value.model,
-      class: value.class,
-      since: value.since.toISOString(),
-      ...(value.resetsAt ? { resetsAt: value.resetsAt.toISOString() } : {}),
+      version: 2,
+      refusals: rows,
+      ...(everyRefused ? { everyRefused: true } : {}),
     };
     try {
       writeFileReplacing(path, `${JSON.stringify(record, null, 2)}\n`, 0o600);
@@ -203,12 +271,36 @@ export function createProviderEpisode(opts: ProviderEpisodeOptions): ProviderEpi
       .catch((err) => log(`[bob] could not send the provider notice: ${describe(err)}`));
   };
 
-  // At start: continue this provider/model's episode, or clear what cannot be one.
+  const choose = (): { index: number; probe: boolean } | undefined => {
+    if (providers.length === 1) return { index: 0, probe: false };
+    const at = now().getTime();
+    for (let index = 0; index < providers.length; index += 1) {
+      const refusal = refusals.get(index);
+      if (refusal === undefined) return { index, probe: false };
+      if (refusal.nextTry.getTime() <= at) return { index, probe: true };
+    }
+    return undefined;
+  };
+
+  const earliestTry = (): Date | undefined => {
+    let earliest: Date | undefined;
+    for (const refusal of refusals.values()) {
+      if (earliest === undefined || refusal.nextTry.getTime() < earliest.getTime()) {
+        earliest = refusal.nextTry;
+      }
+    }
+    return earliest;
+  };
+
+  // At start: continue the recorded refusals; drop a pair this agent no longer
+  // lists; clear what cannot be one.
   let text: string | undefined;
   try {
     text = readFileSync(path, "utf8");
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code !== "ENOENT") {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") {
+      // No episode yet.
+    } else {
       log("[bob] the provider refusal file is unreadable; removing it");
       removeFile();
     }
@@ -218,53 +310,81 @@ export function createProviderEpisode(opts: ProviderEpisodeOptions): ProviderEpi
     if (!reading.valid) {
       log("[bob] the provider refusal file is unreadable; removing it");
       removeFile();
-    } else if (reading.episode.provider !== provider || reading.episode.model !== model) {
-      log("[bob] the provider refusal file names another provider/model; removing it");
-      removeFile();
     } else {
-      episode = {
-        provider: reading.episode.provider,
-        model: reading.episode.model,
-        class: reading.episode.class,
-        since: new Date(reading.episode.since),
-        ...(reading.episode.resetsAt ? { resetsAt: new Date(reading.episode.resetsAt) } : {}),
-      };
+      let dropped = 0;
+      for (const row of reading.record.refusals) {
+        const index = providers.findIndex(
+          (entry) => entry.provider === row.provider && entry.model === row.model,
+        );
+        if (index === -1) {
+          dropped += 1;
+          continue;
+        }
+        refusals.set(index, {
+          class: row.class,
+          since: new Date(row.since),
+          nextTry: new Date(row.nextTry),
+          tries: row.tries,
+          ...(row.resetsAt ? { resetsAt: new Date(row.resetsAt) } : {}),
+        });
+      }
+      everyRefused = reading.record.everyRefused === true;
+      if (dropped > 0) {
+        log(
+          `[bob] the provider refusal file names ${dropped} provider(s) no longer listed; dropping them`,
+        );
+        writeFile();
+      }
     }
   }
 
   return {
-    turnRefused(err: ProviderRefusedError): void {
+    turnRefused(index: number, err: ProviderRefusedError): void {
       const cls = err.class;
       if (cls !== "limit" && cls !== "payment" && cls !== "down") return;
-      const resetsAt = err.resetsAt;
-      if (episode === undefined) {
-        episode = {
-          provider,
-          model,
-          class: cls,
-          since: now(),
-          ...(resetsAt ? { resetsAt } : {}),
-        };
-        writeFile(episode);
-        notice(startNotice(episode));
-        return;
+      if (index < 0 || index >= providers.length) return;
+      const previous = refusals.get(index);
+      const at = now();
+      const refusal: Refusal = {
+        class: cls,
+        since: previous?.since ?? at,
+        nextTry: nextTryFor(err.resetsAt, (previous?.tries ?? 0) + 1, at),
+        tries: (previous?.tries ?? 0) + 1,
+        ...(err.resetsAt ? { resetsAt: err.resetsAt } : {}),
+      };
+      refusals.set(index, refusal);
+      const next = choose();
+      let announcement: string | undefined;
+      if (next === undefined && !everyRefused) {
+        everyRefused = true;
+        announcement = noneNotice(earliestTry() as Date);
+      } else if (providers.length === 1) {
+        if (previous === undefined) announcement = startNotice(refusal);
+      } else if (index === 0 && previous === undefined) {
+        announcement = handOverNotice(refusal, providers[next?.index ?? 0] as ProviderEntry);
       }
-      if (episode.class === cls && sameInstant(episode.resetsAt, resetsAt)) return;
-      // The reset time belongs to the refusal, so an earlier one does not stay.
-      const { since } = episode;
-      episode = { provider, model, class: cls, since, ...(resetsAt ? { resetsAt } : {}) };
-      writeFile(episode);
+      if (index > 0) {
+        log(
+          `[bob] provider refused: ${providers[index]?.provider}/${providers[index]?.model}, ${cls} until ${refusal.nextTry.toISOString()}`,
+        );
+      }
+      writeFile();
+      if (announcement !== undefined) notice(announcement);
     },
-    turnAnswered(): void {
-      const ended = episode;
+    turnAnswered(index: number): void {
+      const ended = refusals.get(index);
       if (ended === undefined) return;
-      episode = undefined;
-      removeFile();
+      refusals.delete(index);
+      everyRefused = false;
+      writeFile();
+      const { provider, model } = providers[index] as ProviderEntry;
       log(
-        `[bob] provider answers again: ${ended.provider}/${ended.model}, refused since ${ended.since.toISOString()}`,
+        `[bob] provider answers again: ${provider}/${model}, refused since ${ended.since.toISOString()}`,
       );
-      notice(endNotice(ended));
+      if (index === 0) notice(endNotice(ended));
     },
+    choose,
+    earliestTry,
     setNoticeSender(send: ProviderNoticeSender): void {
       sender = send;
     },
