@@ -124,10 +124,22 @@ function withErrorBodyCapture(response: Response, attempt: ProviderEvidenceAttem
   });
 }
 
+/** Whether a fetch rejected because the answer was a redirect and `redirect` was "error". */
+export function isRefusedRedirect(err: unknown): boolean {
+  try {
+    const { message, cause } = err as { message?: unknown; cause?: { message?: unknown } };
+    return /redirect/i.test(`${message ?? ""} ${cause?.message ?? ""}`);
+  } catch {
+    return false;
+  }
+}
+
 /**
- * Wrap a fetch so every non-2xx response's typed error fields land in `sink`
- * and a request that never got a response is recorded as such. A 2xx response is
- * returned as it is; any other has the same status, headers and bytes.
+ * Wrap a fetch so the typed error fields in the first 64 KiB of a non-2xx body
+ * land in this attempt's object once the caller has read the body to its end, and
+ * a request that got no answer is recorded as such. A redirect that fetch refuses
+ * is an answer, so it leaves no evidence. A 2xx response is returned as it is; any
+ * other has the same status, headers and bytes.
  */
 export function evidenceFetch(
   base: typeof globalThis.fetch,
@@ -141,7 +153,7 @@ export function evidenceFetch(
     try {
       response = await base(input, init);
     } catch (err) {
-      if (!(init?.signal?.aborted === true)) attempt.noResponse = true;
+      if (init?.signal?.aborted !== true && !isRefusedRedirect(err)) attempt.noResponse = true;
       throw err;
     }
     // A 2xx is not evidence.

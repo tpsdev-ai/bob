@@ -566,34 +566,31 @@ describe("bob's own transports over pi's real adapter (#579)", () => {
     );
   }, 30_000);
 
-  it("a request the keyed guard refuses gives other", async () => {
-    const saved = process.env[KEYED_VARIABLE];
-    process.env[KEYED_VARIABLE] = "fixture-sentinel";
-    let calls = 0;
-    globalThis.fetch = (async () => {
-      calls += 1;
-      // The guard receives the response and refuses the redirect before pi sees
-      // it. That is not an outage: the status is evidence, not `noResponse`.
-      return new Response(null, {
-        status: 302,
-        headers: { location: "https://other.example/v1/chat/completions" },
-      });
-    }) as typeof globalThis.fetch;
-    let handle: Awaited<ReturnType<typeof startAgent>>["handle"] | undefined;
-    try {
-      ({ handle } = await startAgent("guardbot", keyedRegistry(), "keyed-fixture"));
-      const rejection = await handle
-        .admitTurn({ kind: "cron", job: "nightly" }, "go")
-        .catch((err: unknown) => err);
-      expect(rejection).toBeInstanceOf(ProviderRefusedError);
-      expect((rejection as ProviderRefusedError).class).toBe("other");
-      expect((rejection as ProviderRefusedError).status).toBe(302);
-      expect(calls).toBe(1);
-    } finally {
-      await handle?.shutdown();
-      if (saved === undefined) delete process.env[KEYED_VARIABLE];
-      else process.env[KEYED_VARIABLE] = saved;
-    }
+  it("provider.base_url: a refused redirect gives other", async () => {
+    const paths: Array<string | undefined> = [];
+    await withServer(
+      (req, res) => {
+        paths.push(req.url);
+        res.writeHead(302, { location: "/elsewhere" });
+        res.end();
+      },
+      async (endpoint) => {
+        globalThis.fetch = realFetch;
+        const { handle } = await startAgent("movedbot", localRegistry(endpoint), "local-fixture", {
+          baseUrl: endpoint,
+        });
+        try {
+          const rejection = await handle
+            .admitTurn({ kind: "cron", job: "nightly" }, "go")
+            .catch((err: unknown) => err);
+          expect(rejection).toBeInstanceOf(ProviderRefusedError);
+          expect((rejection as ProviderRefusedError).class).toBe("other");
+        } finally {
+          await handle.shutdown();
+        }
+      },
+    );
+    expect(paths).toEqual(["/v1/chat/completions"]);
   }, 30_000);
 });
 

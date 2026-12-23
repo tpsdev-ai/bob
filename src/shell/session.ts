@@ -100,6 +100,7 @@ import {
 import { piConfigValueEnvVarNames, piCredentialEnvNames } from "./provider-custody.js";
 import {
   evidenceFetch,
+  isRefusedRedirect,
   PROVIDER_EVIDENCE,
   type ProviderEvidenceSink,
   withProviderRefusalEvidence,
@@ -286,13 +287,7 @@ export function guardedKeyedFetch(
         redirect: "error",
       } as never);
     } catch (err: unknown) {
-      let text = "";
-      try {
-        text = `${(err as { message?: unknown })?.message ?? ""} ${(err as { cause?: { message?: unknown } })?.cause?.message ?? ""}`;
-      } catch {
-        text = "";
-      }
-      if (/redirect/i.test(text)) {
+      if (isRefusedRedirect(err)) {
         return Promise.reject(
           new Error(
             `bob: refusing redirect for provider row "${row.id}" — bob's transport does not follow redirects (redirect: "error")`,

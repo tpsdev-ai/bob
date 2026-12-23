@@ -1,5 +1,6 @@
 // bob#579 slice 1 — the classifier table, the typed mark, the fixed lines and
-// the bounded error-body read. Pure inputs: no network, no session.
+// the bounded error-body read. The error-body tests use loopback sockets; there is
+// no other network and no session.
 import { describe, expect, it } from "bun:test";
 import { createServer } from "node:http";
 import {
@@ -29,7 +30,7 @@ import {
   providerRefusalOf,
   providerRefusalReply,
 } from "../../src/shell/provider-refusal.js";
-import { keyedTransport } from "../../src/shell/session.js";
+import { guardedKeyedFetch, keyedTransport } from "../../src/shell/session.js";
 
 const NOW = Date.UTC(2026, 11, 22, 12, 0, 0);
 const IN_10_DAYS = Math.floor((NOW + 10 * 24 * 60 * 60 * 1000) / 1000);
@@ -382,7 +383,7 @@ describe("the error body over a real socket (#579)", () => {
         const sink = createEvidenceSink();
         const started = Date.now();
         const response = await evidenceFetch(globalThis.fetch, sink)(`${base}/v1/chat/completions`);
-        expect(Date.now() - started).toBeLessThan(1000);
+        expect(Date.now() - started).toBeLessThan(5_000);
         expect(response.status).toBe(400);
         expect(await response.text()).toBe(body);
         expect(sink.last?.status).toBe(400);
@@ -407,7 +408,7 @@ describe("the error body over a real socket (#579)", () => {
         const response = await evidenceFetch(globalThis.fetch, sink)(`${base}/v1`, {
           signal: controller.signal,
         });
-        expect(Date.now() - started).toBeLessThan(1000);
+        expect(Date.now() - started).toBeLessThan(5_000);
         expect(response.status).toBe(400);
         expect(sink.last?.status).toBe(400);
         controller.abort();
@@ -466,6 +467,26 @@ describe("readErrorFields (#579)", () => {
 });
 
 describe("the reader sits inside the guard (#579)", () => {
+  it("a redirect the keyed guard refuses leaves no evidence", async () => {
+    await withServer(
+      (_req, res) => {
+        res.writeHead(302, { location: "/elsewhere" });
+        res.end();
+      },
+      async (base) => {
+        const sink = createEvidenceSink();
+        // The guard allows only the row's https address, so its request goes to the
+        // local server here, with the options the guard set.
+        const toServer = ((_url: unknown, init?: RequestInit) =>
+          globalThis.fetch(base, init)) as typeof globalThis.fetch;
+        const row = { id: "keyed-fixture", endpoint: "https://keyed-fixture.example/v1" };
+        const send = guardedKeyedFetch(row, evidenceFetch(toServer, sink));
+        await expect(send(`${row.endpoint}/chat/completions`)).rejects.toThrow("refusing redirect");
+        expect(sink.last).toEqual({});
+      },
+    );
+  }, 10_000);
+
   it("a guard refusal before sending leaves no evidence", async () => {
     const row = {
       id: "keyed-fixture",

@@ -96,7 +96,7 @@ export function installBaseUrlTransport(
     const controller = new AbortController();
     const supplied = (options ?? {}) as Record<string, unknown>;
     // bob#579: the admission's evidence sink, when this request belongs to an
-    // admitted turn. The read-only base_url transport routes its fetch through it.
+    // admitted turn. This transport's fetch then reports to it.
     const sink = (supplied as Record<PropertyKey, unknown>)[PROVIDER_EVIDENCE] as
       | ProviderEvidenceSink
       | undefined;

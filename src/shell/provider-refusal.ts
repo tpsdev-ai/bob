@@ -191,7 +191,8 @@ function resetTime(raw: number | string | undefined, nowMs: number): Date | unde
 
 /**
  * Classify one request's evidence. Returns undefined when the evidence is not a
- * refusal of the provider: a context overflow, an abort, or nothing at all.
+ * refusal of the provider: a context overflow, or none at all (an aborted
+ * request leaves none).
  */
 export function classifyProviderRefusal(
   evidence: ProviderRefusalEvidence,
