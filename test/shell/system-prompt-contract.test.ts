@@ -21,6 +21,7 @@ import {
   scanRequestPayload,
   wellFormedContractText,
 } from "../../src/shell/system-prompt-contract.js";
+import { getProviderNotice } from "../../src/shell/turn-admission.js";
 
 /** pi's own summarization system prompt, VERBATIM (pi 0.84.3,
  *  core/compaction/utils.js `SUMMARIZATION_SYSTEM_PROMPT`). pi does not export
@@ -269,6 +270,15 @@ describe("the loader options the factory builds", () => {
     // `appendSystemPrompt` — reading a FILE when the string names one — so the
     // contract must not be in that list.
     expect(options.appendSystemPrompt).toEqual(["soul text"]);
+  });
+
+  it("puts the provider notice service on the extensions' event bus, and only when there is one (#579)", () => {
+    const base = { appendSystemPrompt: "", extensionSources: [], piAgentDir: "/unused" };
+    const providerNotice = { channelId: "123456789012345678", setSender: () => {} };
+    const { eventBus } = isolatedLoaderOptions({ ...base, providerNotice });
+    if (eventBus === undefined) throw new Error("no event bus");
+    expect(getProviderNotice({ events: eventBus })).toBe(providerNotice);
+    expect(isolatedLoaderOptions(base).eventBus).toBeUndefined();
   });
 
   it("appends identity after resolved sources and before the contract", () => {

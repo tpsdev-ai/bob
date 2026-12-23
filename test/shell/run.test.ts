@@ -1087,4 +1087,19 @@ describe("provider.notice_channel start checks (#579 slice 2)", () => {
     );
     expect(resolveRunConfig({ name: "testbot", agentsRoot }).noticeChannel).toBe(NOTICE);
   });
+
+  it("gives a one-shot run no notice, no callback and no file", async () => {
+    writeAgent(
+      base(
+        `  notice_channel: "${NOTICE}"`,
+        `capabilities:\n  - discord\ndiscord:\n  tokenFile: /secrets/bot.token\n  channelIds:\n    - "${NOTICE}"\n`,
+      ),
+    );
+    const { factory, lastConfig } = factoryReturning(fakeSession({ textDeltas: ["ok"] }).session);
+    await runAgent({ name: "testbot", prompt: "hi", agentsRoot, sessionFactory: factory });
+    expect(lastConfig()).toBeDefined();
+    expect(lastConfig()?.providerNotice).toBeUndefined();
+    expect(lastConfig()?.turnAdmission).toBeUndefined();
+    expect(existsSync(join(agentsRoot, "testbot", "provider-refusal.json"))).toBe(false);
+  });
 });

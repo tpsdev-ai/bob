@@ -1,19 +1,25 @@
 // bob#478: the broker's MIME decoder, over the Gmail API's message part tree.
-// A test-time scan of src/ (test/shell/google-broker-imports-478.test.ts), a
-// review guard and not a runtime boundary, flags direct import syntax that
-// reaches this module from outside src/shell/google-broker/. Indirect loading,
-// such as an aliased `require` or `createRequire`, is outside the scan.
+// test/shell/google-broker-imports-478.test.ts scans src/ for imports of it.
 //
-// Text parts are decoded within the per-item and task budgets; an attachment
-// (a filename or `Content-Disposition: attachment`), a part carrying an
-// `attachmentId` (content stored outside the message, never fetched) and every
-// non-text leaf part yield `{filename, mimeType, size}` only, their bytes never
-// decoded; the rest of the message still decodes. In full-format decoding, a
-// tree past the depth or part-count bound, or text past a budget, refuses the
-// message; a metadata read returns headers only and is not walked.
+// An attachment, a part carrying an `attachmentId` (never fetched) and every
+// non-text leaf yield `{filename, mimeType, size}` only, their bytes never
+// decoded. When text is read, one branch of a multipart/alternative is kept: the
+// first with plain text beyond whitespace, else the first with HTML, else the
+// first with any text; the other branches' text leaves are listed.
+//
+// A full decode refuses a message whose walked parts pass the depth or count
+// bound, or whose decoded leaves pass the raw bound. An accepted one cuts its text
+// to the item size and the task's remaining bytes, with `cut: true` when text was
+// left out.
+
+import { htmlToText } from "./html-text.js";
 
 export const MAX_MIME_DEPTH = 8;
 export const MAX_MIME_PARTS = 64;
+/** Most base64url characters of text decoded for one message. */
+export const MAX_RAW_BYTES = 1024 * 1024;
+/** A full decode refuses, before walking the parts, with fewer task bytes left. */
+export const MIN_TURN_BYTES = 4 * 1024;
 
 export interface PartSummary {
   readonly filename: string;
@@ -26,12 +32,14 @@ export interface DecodedMessage {
   readonly text: string;
   readonly parts: readonly PartSummary[];
   readonly decodedBytes: number;
+  readonly cut?: true;
 }
 
 export type DecodeRefusalCode =
   | "MIME_TOO_DEEP"
   | "MIME_TOO_MANY_PARTS"
-  | "DECODED_TOO_LARGE"
+  | "RAW_TOO_LARGE"
+  | "BUDGET_EXHAUSTED"
   | "MALFORMED_PART";
 
 export class DecodeRefusal extends Error {
@@ -44,9 +52,9 @@ export class DecodeRefusal extends Error {
 }
 
 export interface DecodeBudget {
-  /** Most decoded bytes one message may keep. */
+  /** Most kept text bytes one message may hold. */
   readonly itemBytes: number;
-  /** Decoded bytes left in the task. */
+  /** Kept text bytes left in the task. */
   readonly remainingBytes: number;
 }
 
@@ -66,33 +74,64 @@ function headerValue(part: Record<string, unknown>, name: string): string | unde
   return undefined;
 }
 
+/** A text leaf; `text` is set once it is decoded. */
+interface TextLeaf {
+  readonly summary: PartSummary;
+  readonly data: string;
+  text?: string;
+}
+
+function declaredSize(body: Record<string, unknown>, data: string): number {
+  const declared = body.size;
+  if (typeof declared === "number" && Number.isInteger(declared) && declared >= 0) return declared;
+  return Math.floor((data.replace(/=+$/, "").length * 3) / 4);
+}
+
+/** The longest start of `text` within `limit` UTF-8 bytes, ending on a whole code point. */
+function cutToBytes(text: string, limit: number): string {
+  return text.slice(0, new TextEncoder().encodeInto(text, new Uint8Array(limit)).read);
+}
+
 /**
  * Decode one message payload. `keepHeaders` names the top-level headers kept;
  * nothing else of the header block is retained. A `metadata` payload carries
- * headers only, so only they are read.
+ * headers only, so only they are read. With `readText` false no body is decoded.
  */
 export function decodeMessagePayload(
   payload: unknown,
   budget: DecodeBudget,
   keepHeaders: readonly string[],
   format: "metadata" | "full" = "full",
+  readText = true,
 ): DecodedMessage {
   if (!isRecord(payload)) throw new DecodeRefusal("MALFORMED_PART");
-  const limit = Math.min(budget.itemBytes, budget.remainingBytes);
-  let used = 0;
-  let count = 0;
-  let text = "";
-  const parts: PartSummary[] = [];
   const headers: Record<string, string> = {};
   for (const name of keepHeaders) {
     const value = headerValue(payload, name);
-    if (value === undefined) continue;
-    used += Buffer.byteLength(value, "utf8");
-    if (used > limit) throw new DecodeRefusal("DECODED_TOO_LARGE");
-    headers[name] = value;
+    if (value !== undefined) headers[name] = value;
   }
+  if (format !== "full") return { headers, text: "", parts: [], decodedBytes: 0 };
+  if (budget.remainingBytes < MIN_TURN_BYTES) throw new DecodeRefusal("BUDGET_EXHAUSTED");
 
-  const walk = (part: unknown, depth: number): void => {
+  const parts: PartSummary[] = [];
+  let count = 0;
+  let raw = 0;
+
+  // Each leaf is decoded, and counted against the raw bound, at most once.
+  const textOf = (leaf: TextLeaf): string => {
+    if (leaf.text === undefined) {
+      raw += leaf.data.length;
+      if (raw > MAX_RAW_BYTES) throw new DecodeRefusal("RAW_TOO_LARGE");
+      leaf.text = Buffer.from(leaf.data, "base64url").toString("utf8");
+    }
+    return leaf.text;
+  };
+  const isHtml = (leaf: TextLeaf) => leaf.summary.mimeType === "text/html";
+  const isReadablePlain = (leaf: TextLeaf) =>
+    leaf.summary.mimeType === "text/plain" && textOf(leaf).trim() !== "";
+
+  // Returns the text leaves the message keeps from `part`, in order.
+  const walk = (part: unknown, depth: number): TextLeaf[] => {
     if (depth > MAX_MIME_DEPTH) throw new DecodeRefusal("MIME_TOO_DEEP");
     count += 1;
     if (count > MAX_MIME_PARTS) throw new DecodeRefusal("MIME_TOO_MANY_PARTS");
@@ -100,46 +139,48 @@ export function decodeMessagePayload(
     const mimeType = typeof part.mimeType === "string" ? part.mimeType.toLowerCase() : "";
     const filename = typeof part.filename === "string" ? part.filename : "";
     const body = isRecord(part.body) ? part.body : {};
-    // Content stored outside the message: metadata only, never decoded or fetched.
     if (body.attachmentId !== undefined) {
-      const declared = body.size;
-      const size =
-        typeof declared === "number" && Number.isInteger(declared) && declared >= 0 ? declared : 0;
-      parts.push({ filename, mimeType, size });
-      return;
+      parts.push({ filename, mimeType, size: declaredSize(body, "") });
+      return [];
     }
-    // An attachment is metadata only, a multipart one included: its children are not read.
     const disposition = (headerValue(part, "Content-Disposition") ?? "").trim().toLowerCase();
     const attachment = filename !== "" || disposition.startsWith("attachment");
     if (mimeType.startsWith("multipart/") && !attachment) {
       if (!Array.isArray(part.parts)) throw new DecodeRefusal("MALFORMED_PART");
-      for (const child of part.parts) walk(child, depth + 1);
-      return;
+      const branches = part.parts.map((child) => walk(child, depth + 1));
+      if (mimeType !== "multipart/alternative" || !readText) return branches.flat();
+      const chosen =
+        branches.find((branch) => branch.some(isReadablePlain)) ??
+        branches.find((branch) => branch.some(isHtml)) ??
+        branches.find((branch) => branch.length > 0);
+      for (const branch of branches) {
+        if (branch !== chosen) parts.push(...branch.map((leaf) => leaf.summary));
+      }
+      return chosen ?? [];
     }
     const data = typeof body.data === "string" ? body.data : "";
     if (!BASE64URL.test(data)) throw new DecodeRefusal("MALFORMED_PART");
     // A final group of one symbol encodes no whole byte.
     if (data.replace(/=+$/, "").length % 4 === 1) throw new DecodeRefusal("MALFORMED_PART");
-    if (attachment || !mimeType.startsWith("text/")) {
-      const declared = body.size;
-      const size =
-        typeof declared === "number" && Number.isInteger(declared) && declared >= 0
-          ? declared
-          : Math.floor((data.replace(/=+$/, "").length * 3) / 4);
-      parts.push({ filename, mimeType, size });
-      return;
-    }
-    // Bound before decoding: base64 decodes to at most 3/4 of its length.
-    if (used + Math.floor((data.length * 3) / 4) > limit + 3) {
-      throw new DecodeRefusal("DECODED_TOO_LARGE");
-    }
-    // Count the text that is kept: invalid UTF-8 becomes wider replacement characters.
-    const decoded = Buffer.from(data, "base64url").toString("utf8");
-    used += Buffer.byteLength(decoded, "utf8");
-    if (used > limit) throw new DecodeRefusal("DECODED_TOO_LARGE");
-    text += decoded;
+    const summary = { filename, mimeType, size: declaredSize(body, data) };
+    if (!attachment && mimeType.startsWith("text/")) return [{ summary, data }];
+    parts.push(summary);
+    return [];
   };
 
-  if (format === "full") walk(payload, 1);
-  return { headers, text, parts, decodedBytes: used };
+  const leaves = walk(payload, 1);
+  const limit = Math.min(budget.itemBytes, budget.remainingBytes);
+  let text = "";
+  let cut = false;
+  for (const leaf of readText ? leaves : []) {
+    const decoded = textOf(leaf);
+    const next = isHtml(leaf) ? htmlToText(decoded, limit) : { text: decoded, cut: false };
+    if (next.text !== "") text += (text === "" ? "" : "\n\n") + next.text;
+    // Trailing whitespace goes at the end, so it does not count as text left out.
+    cut = next.cut || Buffer.byteLength(text.trimEnd(), "utf8") > limit;
+    if (cut) break;
+  }
+  text = cutToBytes(text, limit).trimEnd();
+  const decodedBytes = Buffer.byteLength(text, "utf8");
+  return { headers, text, parts, decodedBytes, ...(cut ? { cut } : {}) };
 }

@@ -451,11 +451,22 @@ describe("createProviderEpisode (#579 slice 4)", () => {
       expect(make().earliestTry()).toEqual(new Date(NOW.getTime() + 24 * 60 * MIN));
     });
 
-    it("removes an unreadable file with one log line", () => {
-      writeFileSync(path, JSON.stringify({ version: 1 }));
-      make();
-      expect(logs).toEqual(["[bob] the provider refusal file is unreadable; removing it"]);
-      expect(existsSync(path)).toBe(false);
+    it("removes an unreadable file with one log line and starts without a refusal", async () => {
+      for (const text of [
+        "not JSON, private text",
+        '{"version":1}',
+        '{"version":2,"refusals":["private text"]}',
+      ]) {
+        logs = [];
+        writeFileSync(path, text);
+        const episode = make();
+        expect(logs).toEqual(["[bob] the provider refusal file is unreadable; removing it"]);
+        expect(existsSync(path)).toBe(false);
+        expect(episode.choose()).toEqual({ index: 0, probe: false });
+        episode.turnAnswered(0);
+        await settle();
+        expect(notices).toEqual([]);
+      }
     });
 
     it("still sends the notice when the write fails", async () => {
