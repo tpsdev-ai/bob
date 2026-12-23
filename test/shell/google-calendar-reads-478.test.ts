@@ -227,11 +227,16 @@ describe("bob#478 stage 3a — the calendar read tools", () => {
 
     // This list-only grant offers `calendar_events`; the other name is an
     // argument refusal, not a lost turn.
-    const narrow = await open({ policy: { operations: ["events.list"] } });
+    const described = { ...event("e1", "dentist"), description: "bring the card" };
+    const narrow = await open({
+      policy: { operations: ["events.list"], fields: ["summary", "start", "end", "description"] },
+      reply: () => ({ json: { items: [described] } }),
+    });
     expect(narrow.reads.tools.map((t) => t.name)).toEqual(["calendar_events"]);
-    expect(JSON.stringify(await narrow.reads.execute("calendar_events", WEEK))).not.toContain(
-      "described",
-    );
+    // No tool of this turn reads the description, so the row does not name it.
+    const bare = await narrow.reads.execute("calendar_events", { ...WEEK, calendar: "assistant" });
+    expect(bare).toMatchObject({ status: "ok", items: [{ fields: { summary: "dentist" } }] });
+    expect(JSON.stringify(bare)).not.toContain("described");
     const before = narrow.google.seen.length;
     expect(codeOf(await narrow.reads.execute("calendar_event", { handle: "h1" }))).toBe(
       "INVALID_ARGUMENT",

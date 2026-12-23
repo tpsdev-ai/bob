@@ -430,6 +430,11 @@ describe("private answers (bob#478)", () => {
       expect(await h.ask("any plan?")).toBe("ok");
       expect(results(h.requests[1])).toEqual([{ error }]);
     }
+    const limits = { ...fake.basePolicy().limits, task: { requests: 1 } };
+    const setup = { policy: { ...WITH_MAIL, limits }, reply: inbox };
+    const h = await harness([search, { text: "ok" }], setup);
+    expect(await h.ask("any plan?")).toBe("ok");
+    expect(results(h.requests[1])).toEqual([{ error: "A limit prevented this lookup." }]);
   });
 
   it("asked-before-unreadable: a lookup that could not read a text has one more try, one that a limit cut short has none", async () => {
