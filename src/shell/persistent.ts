@@ -27,7 +27,7 @@
 
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { SessionManager } from "@earendil-works/pi-coding-agent";
+import { type AgentSession, SessionManager } from "@earendil-works/pi-coding-agent";
 import { TPS_MAIL_CAPABILITY } from "../capabilities/tps-mail/config.js";
 import {
   buildStandingContract,
@@ -287,8 +287,7 @@ export async function startPersistent(opts: RunPersistentOptions): Promise<Persi
   const providerSession = async (index: number): Promise<RunSession> => {
     const existing = fallbackSessions.get(index);
     if (existing !== undefined) return existing;
-    const entry = fallbackEntries[index - 1];
-    if (entry === undefined) throw new Error(`bob: no fallback provider at index ${index}`);
+    const entry = fallbackEntries[index - 1] as (typeof fallbackEntries)[number];
     const built = (async () => {
       // The factory sets BOB_PERSISTENT from the config it builds (false here)
       // and the resident session's extensions read it again: restore it.
@@ -571,81 +570,31 @@ export const defaultPersistentFactory = (
         (session as RunSession).waitForIdle = () => agent.waitForIdle?.() ?? Promise.resolve();
       }
     }
-    // bob#579 slice 4: pi's session tree and the probe controls, for the switch.
-    // A fake session in tests may lack them; the admission then refuses to
-    // switch or probe on it and says so.
-    const pi = session as unknown as {
-      sessionManager?: {
-        getLeafId(): string | null;
-        getBranch(): ReadonlyArray<{ id: string; type: string; parentId?: string | null }>;
-      };
-      navigateTree?(
-        targetId: string,
-        options?: { summarize?: boolean },
-      ): Promise<{ cancelled: boolean }>;
-      settingsManager?: {
-        getProviderRetrySettings(): {
-          maxRetries?: number;
-          timeoutMs?: number;
-          maxRetryDelayMs: number;
-        };
-        getHttpIdleTimeoutMs(): number;
-        applyOverrides(overrides: Record<string, unknown>): void;
-      };
-      agent?: {
-        streamFunction?: (
-          model: unknown,
-          context: unknown,
-          options?: Record<string, unknown>,
-        ) => unknown;
-      };
-      autoRetryEnabled?: boolean;
-      setAutoRetryEnabled?(enabled: boolean): void;
+    // bob#579 slice 4: pi's session tree and the probe control, for the switch.
+    const pi = session as unknown as AgentSession;
+    const { agent, sessionManager } = pi;
+    session.sessionTree = {
+      leafId: () => sessionManager.getLeafId(),
+      branch: () => sessionManager.getBranch(),
+      navigate: (targetId) => pi.navigateTree(targetId, { summarize: false }),
     };
-    if (pi.sessionManager !== undefined && typeof pi.navigateTree === "function") {
-      const manager = pi.sessionManager;
-      (session as RunSession).sessionTree = {
-        leafId: () => manager.getLeafId(),
-        branch: () => manager.getBranch(),
-        navigate: (targetId) =>
-          (pi.navigateTree as NonNullable<typeof pi.navigateTree>)(targetId, { summarize: false }),
+    session.beginProbe = (timeoutMs) => {
+      const retry = pi.autoRetryEnabled;
+      const original = agent.streamFunction;
+      pi.setAutoRetryEnabled(false);
+      // pi's stream function reads options.maxRetries and options.timeoutMs
+      // BEFORE the settings (sdk.js), so a probe's attempt gets them here; its
+      // limit also covers a server that goes silent after the headers
+      // (provider-evidence.ts). Over WebSocket pi asks a silent server a second
+      // time over SSE, so a probe uses SSE from the start.
+      const once = { transport: "sse", maxRetries: 0, timeoutMs, [PROBE_IDLE_TIMEOUT]: timeoutMs };
+      agent.streamFunction = (model, context, options) =>
+        original(model, context, { ...options, ...once } as typeof options);
+      return () => {
+        agent.streamFunction = original;
+        pi.setAutoRetryEnabled(retry);
       };
-    }
-    if (
-      pi.agent !== undefined &&
-      pi.settingsManager !== undefined &&
-      typeof pi.setAutoRetryEnabled === "function"
-    ) {
-      const agent = pi.agent;
-      (session as RunSession).beginProbe = (timeoutMs) => {
-        const retry = pi.autoRetryEnabled ?? true;
-        pi.setAutoRetryEnabled?.(false);
-        const original = agent.streamFunction;
-        if (typeof original !== "function") {
-          return () => {
-            pi.setAutoRetryEnabled?.(retry);
-          };
-        }
-        // pi's stream function reads options.maxRetries and options.timeoutMs
-        // BEFORE the settings (sdk.js), so a probe's attempt gets them here; its
-        // limit also covers a server that goes silent after the headers
-        // (provider-evidence.ts). Over WebSocket pi asks a silent server a second
-        // time over SSE, so a probe uses SSE from the start.
-        const probeStream = (model: unknown, context: unknown, options?: Record<string, unknown>) =>
-          original(model, context, {
-            ...options,
-            transport: "sse",
-            maxRetries: 0,
-            timeoutMs,
-            [PROBE_IDLE_TIMEOUT]: timeoutMs,
-          });
-        agent.streamFunction = probeStream;
-        return () => {
-          if (agent.streamFunction === probeStream) agent.streamFunction = original;
-          pi.setAutoRetryEnabled?.(retry);
-        };
-      };
-    }
+    };
     return session;
   };
 };

@@ -38,8 +38,7 @@ export const PROBE_IDLE_TIMEOUT = Symbol.for("bob.probeIdleTimeout");
 
 /** A probe's limit, when `options` carries one. */
 export function probeIdleTimeoutOf(options: unknown): number | undefined {
-  const value = (options as Record<PropertyKey, unknown> | undefined)?.[PROBE_IDLE_TIMEOUT];
-  return typeof value === "number" ? value : undefined;
+  return (options as { [PROBE_IDLE_TIMEOUT]?: number } | undefined)?.[PROBE_IDLE_TIMEOUT];
 }
 
 /** The fields one attempt can add. Nothing is shared between attempts. */

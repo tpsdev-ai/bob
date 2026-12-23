@@ -27,7 +27,11 @@ import type { RunSessionConfig } from "../../src/shell/run.js";
 const DAY = 24 * 60 * 60 * 1000;
 const NAMES = ["agent-a", "agent-b", "agent-c"];
 
-type Reply = "ok" | "never" | "afterHeaders" | { status: number; resetsInDays?: number };
+type Reply = "ok" | "late" | "never" | "afterHeaders" | { status: number; resetsInDays?: number };
+
+const chunk = (delta: unknown, finish: string | null) =>
+  `data: ${JSON.stringify({ id: "c", object: "chat.completion.chunk", created: 0, model: "m", choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`;
+const ANSWER = `${chunk({ role: "assistant", content: "the answer" }, null)}${chunk({}, "stop")}data: [DONE]\n\n`;
 
 interface Provider {
   base: string;
@@ -63,6 +67,11 @@ async function provider(reply: () => Reply): Promise<Provider> {
       own.posts += 1;
       const next = own.reply();
       if (next === "never") return;
+      if (next === "late") {
+        setTimeout(() => res.writeHead(200, { "content-type": "text/event-stream" }), 700);
+        setTimeout(() => res.end(ANSWER), 700);
+        return;
+      }
       if (typeof next === "object") {
         const resets_at = Math.floor((Date.now() + (next.resetsInDays ?? 0) * DAY) / 1000);
         res.writeHead(next.status, { "content-type": "application/json" });
@@ -74,11 +83,7 @@ async function provider(reply: () => Reply): Promise<Provider> {
         res.write(": open\n\n");
         return;
       }
-      const chunk = (delta: unknown, finish: string | null) =>
-        `data: ${JSON.stringify({ id: "c", object: "chat.completion.chunk", created: 0, model: "m", choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`;
-      res.end(
-        `${chunk({ role: "assistant", content: "the answer" }, null)}${chunk({}, "stop")}data: [DONE]\n\n`,
-      );
+      res.end(ANSWER);
     });
   });
   // A WebSocket is accepted at the TCP level and never answered.
@@ -93,9 +98,11 @@ async function provider(reply: () => Reply): Promise<Provider> {
 
 interface Start {
   primary?: { name: string; model: string; models: unknown };
-  maxRetries?: number;
-  // A refusal of the primary whose next try has come: the first turn is a probe.
+  // The rows' request policy: its retries, or no policy at all.
+  maxRetries?: number | "no policy";
+  // A provider whose next try has come (a turn on it is a probe), and one not due yet.
   due?: string;
+  waiting?: string;
   factory?: (registry: ProviderRegistry) => RunPersistentOptions["sessionFactory"];
   logs?: string[];
 }
@@ -115,8 +122,7 @@ async function start(list: Provider[], opts: Start = {}): Promise<PersistentHand
     endpoint: ${base}/v1
     api: openai-completions
     override: {}
-    request: { idleTimeoutMs: 1000, totalTimeoutMs: 0, maxRetries: ${opts.maxRetries ?? 0} }
-    budget: { maxOutputTokens: 4096, reasoning: off }
+${opts.maxRetries === "no policy" ? "" : `    request: { idleTimeoutMs: 1000, totalTimeoutMs: 0, maxRetries: ${opts.maxRetries ?? 0} }\n`}    budget: { maxOutputTokens: 4096, reasoning: off }
 `,
   );
   writeFileSync(join(root, "providers.yaml"), `version: 1\nproviders:\n${rows.join("")}`);
@@ -153,15 +159,17 @@ async function start(list: Provider[], opts: Start = {}): Promise<PersistentHand
     }),
     { mode: 0o600 },
   );
-  if (opts.due !== undefined) {
-    const at = new Date(nowMs - 60_000).toISOString();
-    const [name, model] = opts.due.split("/");
-    const row = { provider: name, model, class: "limit", since: at, nextTry: at, tries: 1 };
-    writeFileSync(
-      join(dir, "provider-refusal.json"),
-      JSON.stringify({ version: 2, refusals: [row] }),
-    );
-  }
+  const row = (pair: string, minutes: number) => {
+    const at = new Date(nowMs + minutes * 60_000).toISOString();
+    const [name, model] = pair.split("/");
+    return { provider: name, model, class: "limit", since: at, nextTry: at, tries: 1 };
+  };
+  const refusals = [
+    ...(opts.waiting ? [row(opts.waiting, 60)] : []),
+    ...(opts.due ? [row(opts.due, -1)] : []),
+  ];
+  if (refusals.length > 0)
+    writeFileSync(join(dir, "provider-refusal.json"), JSON.stringify({ version: 2, refusals }));
   const registry = loadProviderRegistry({ path: join(root, "providers.yaml") });
   applyModelScaffold("agent-a", root, registry);
   const sessionFactory = opts.factory?.(registry);
@@ -244,12 +252,42 @@ describe("a probe (#579 slice 4)", () => {
     expect(await sent({ timeoutMs: 500 })).toBe(500);
   });
 
-  it("is one request although the provider's row allows retries", async () => {
-    const first = await provider(() => ({ status: 503 }));
-    const second = await provider(() => "ok");
-    const handle = await start([first, second], { maxRetries: 2, due: "agent-a-runtime/m" });
+  it("is one request although the provider's row allows retries, which any other turn has", async () => {
+    for (const [due, posts] of [
+      [{ due: "agent-a-runtime/m" }, [1, 1]],
+      [{}, [3, 1]],
+    ] as const) {
+      const list = [await provider(() => ({ status: 503 })), await provider(() => "ok")];
+      const handle = await start(list, { maxRetries: 2, ...due });
+      await ask(handle);
+      expect(list.map((one) => one.posts)).toEqual([...posts]);
+      await handle.shutdown();
+      rmSync(join(root, "agent-a"), { recursive: true });
+    }
+  }, 10_000);
+});
+
+describe("a probe's limit (#579 slice 4)", () => {
+  it("ends a silent request where the row has no policy", async () => {
+    const list = [await provider(() => "never"), await provider(() => "ok")];
+    const handle = await start(list, { maxRetries: "no policy", due: "agent-a-runtime/m" });
     await ask(handle);
-    expect([first.posts, second.posts]).toEqual([1, 1]);
+    expect(list.map((one) => one.posts)).toEqual([1, 1]);
+    expect(recorded()).toMatchObject([{ class: "down", tries: 2 }]);
+  }, 5_000);
+
+  // The rows allow a second, a provider without such a row half a second.
+  it("is the row's own, for the primary and for a fallback", async () => {
+    for (const [due, waiting, posts] of [
+      ["agent-a-runtime/m", undefined, [1, 0]],
+      ["agent-b-runtime/m", "agent-a-runtime/m", [0, 1]],
+    ] as const) {
+      const list = [await provider(() => "late"), await provider(() => "late")];
+      const handle = await start(list, { due, ...(waiting ? { waiting } : {}) });
+      expect(JSON.stringify((await ask(handle)).at(-1))).toContain("the answer");
+      expect(list.map((one) => one.posts)).toEqual([...posts]);
+      await handle.shutdown();
+    }
   }, 10_000);
 });
 
