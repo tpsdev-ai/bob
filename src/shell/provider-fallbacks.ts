@@ -24,7 +24,7 @@ import { takeProviderKey } from "./session.js";
 export interface PrepareFallbacksInput {
   // The agent's name, for the remedies that name a bob command.
   agent: string;
-  // The resident session's config; only its compaction threshold is read here.
+  // The resident session's config: its provider, model and compaction threshold.
   config: RunSessionConfig;
   entries: readonly ProviderFallbackEntry[];
   // The pi agent directory that holds auth.json and models.json.
@@ -226,11 +226,14 @@ export async function prepareFallbacks(input: PrepareFallbacksInput): Promise<Pr
       // The gateway's row says how it authenticates; pi takes its address and a
       // stand-in key from the agent's own files, as `bob onboard` writes them.
       if (kind === "vm") {
-        const key = storedCredentialFingerprint(input.agentDir, provider);
-        if (model.baseUrl !== row?.endpoint || !key.ok || !key.present) {
+        const { ok } = storedCredentialFingerprint(input.agentDir, provider);
+        const stored = ok ? readStoredCredential(provider, authPath) : undefined;
+        const key = stored?.type === "api_key" ? stored.key : undefined;
+        const literal = key && !key.startsWith("!") && piConfigValueEnvVarNames(key).length === 0;
+        if (model.baseUrl !== row?.endpoint || !literal) {
           throw refusal(
             where,
-            `${entry.name} needs its address and a stand-in key in ${input.agentDir}. Remedy: set providers.${provider}.baseUrl to ${row?.endpoint} in models.json and store any api_key for ${provider} in auth.json.`,
+            `${entry.name} needs its address and a stand-in key in ${input.agentDir}. Remedy: set providers.${provider}.baseUrl to ${row?.endpoint} in models.json and store any api_key for ${provider} in auth.json, but no reference to a variable and no "!" command.`,
           );
         }
       }

@@ -1,5 +1,5 @@
 // bob#579 slice 4 — after a probe the session's own retry setting is as before.
-// Through the real pi session (the built-in Codex adapter, a local server) and
+// Through the real pi session (pi's OpenAI completions adapter, a local server) and
 // the real admission: a server that answers 500 gets the same number of
 // requests before any probe and after a probe that answered and one refused.
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
@@ -111,7 +111,7 @@ describe("the session's retry setting after a probe (#579 slice 4)", () => {
     const attempt = async (): Promise<number> => {
       const before = seen.length;
       // pi waits 2, 4 and 8 seconds between its own retries; the test only counts
-      // them. A probe rebuilds the settings, so this is set for each attempt.
+      // them, so it takes the waiting out.
       (
         handle.session as unknown as {
           settingsManager: { applyOverrides(overrides: object): void };

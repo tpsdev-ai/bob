@@ -606,6 +606,12 @@ describe("prepareFallbacks at start (#579)", () => {
       [endpoint, "{}"],
       [endpoint, key.replace("anthropic", "openai")],
       [endpoint, "{oops"],
+      [endpoint, key.replace("}}", '},"openai":{"type":"api_key","key":1}}')],
+      [endpoint, '{"anthropic":{"type":"api_key"}}'],
+      [endpoint, key.replace("exe-gateway-placeholder", "")],
+      [endpoint, key.replace("exe-gateway-placeholder", "$ANTHROPIC_API_KEY")],
+      [endpoint, key.replace("exe-gateway-placeholder", "!printf k")],
+      [endpoint, '{"anthropic":{"type":"oauth","access":"a","refresh":"r","expires":1}}'],
     ] as const) {
       settings(baseUrl, stored);
       const err = await startPersistent({

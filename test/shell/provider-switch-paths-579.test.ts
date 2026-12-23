@@ -1,6 +1,6 @@
 // bob#579 slice 4 — the switch through the real runtime, on the paths
-// provider-switch-579.test.ts leaves out: a silent server behind each of pi's
-// adapters, three providers, pi's own session tree, and what is closed when.
+// provider-switch-579.test.ts leaves out: a silent server behind each pi API that
+// the start accepts, three providers, pi's own session tree, and what is closed when.
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";

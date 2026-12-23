@@ -1,6 +1,7 @@
-// bob#579 slice 4 — the switch, through the real persistent runtime (the real
-// session factory, the real turn admission) with local servers as providers.
-// Fakes only for Discord's REST and the clock.
+// bob#579 slice 4 — the switch. A test that starts an agent runs the real
+// persistent runtime (the real session factory, the real turn admission) with
+// local servers as providers and a test clock. The others run the real admission
+// with stand-ins for the sessions and the provider service.
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
