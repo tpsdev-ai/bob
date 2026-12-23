@@ -46,9 +46,9 @@ afterEach(() => {
   rmSync(root, { recursive: true, force: true });
 });
 
-// Neutral fixture rows: two keyed env rows, one disk row, one keyless row whose
-// endpoint is NOT the address a fallback entry may name (so the entry's own
-// base_url is the only source of the address the request reaches).
+// Neutral fixture rows: two keyed env rows and three keyless rows (agent-f
+// declares no API). The disk row the tests use is bob's own `openai`. The
+// request tests give agent-c an address that is not its row's endpoint.
 const REGISTRY_YAML = `version: 1
 providers:
   - id: agent-a
@@ -236,6 +236,17 @@ describe("readProviderLimits — provider.fallbacks (#579)", () => {
       ],
       'resolve to pi\'s "anthropic" provider',
     ],
+    ["an entry that is not a mapping", ["    - ollama-newton"], "must be a mapping"],
+    [
+      "a base_url that is not a string",
+      [
+        "    - name: ollama-newton",
+        "      model: m",
+        "      context_window: 65536",
+        "      base_url: 1",
+      ],
+      '"base_url" must be an http/https URL string',
+    ],
     [
       "a base_url with a query",
       [
@@ -301,6 +312,9 @@ describe("readProviderLimits — provider.fallbacks (#579)", () => {
     const head = ["provider:", "  name: ollama", "  model: p", "  context_window: 65536"];
     expect(() => readProviderLimits([...head, "  fallbacks: []"].join("\n"))).toThrow(
       "provider.fallbacks: must list 1 to 4 entries.",
+    );
+    expect(() => readProviderLimits([...head, "  fallbacks: omlx"].join("\n"))).toThrow(
+      "provider.fallbacks: must be a list",
     );
     const five = Array.from({ length: 5 }, (_, i) => [
       `    - name: ollama-newton`,
@@ -375,6 +389,7 @@ describe("prepareFallbacks at start (#579)", () => {
     ["an empty key", { type: "api_key", key: "" }],
     ["no key", { type: "api_key" }],
     ["bob's placeholder", { type: "api_key", key: "REPLACE_WITH_YOUR_API_KEY" }],
+    ["a command", { type: "api_key", key: "!printf key" }],
   ])("refuses a stored credential with %s, naming the login", async (_title, credential) => {
     setKeys();
     writeAgent(PRIMARY, {});
@@ -390,6 +405,86 @@ describe("prepareFallbacks at start (#579)", () => {
     expect(err.message).toContain("provider.fallbacks[0]");
     expect(err.message).toContain("cannot be used");
     expect(err.message).toContain(`bob login ${PRIMARY} openai`);
+  });
+
+  it.each([
+    ["not JSON", "{oops"],
+    ["null for this provider", '{"openai":null}'],
+    ["invalid for another provider", '{"openai":{"type":"api_key","key":"k"},"zai":{"type":"x"}}'],
+  ])("refuses an auth.json that is %s, naming the file and no login", async (_title, auth) => {
+    setKeys();
+    writeAgent(PRIMARY, {});
+    writeFileSync(join(root, PRIMARY, ".pi-agent", "auth.json"), auth);
+    const err = await startError(PRIMARY, {}, [
+      `    - name: ${DISK}`,
+      "      model: gpt-5.4",
+      "      context_window: 65536",
+    ]);
+    expect(err.message).toContain("provider.fallbacks[0]");
+    expect(err.message).toContain("auth.json");
+    expect(err.message).not.toContain("bob login");
+  });
+
+  it("starts a VM-authenticated entry whose address and stand-in key are in the agent's files, as its own row and window", async () => {
+    setKeys();
+    writeAgent(PRIMARY, {
+      fallbacks: fallbacksBlock([
+        "    - name: exe-dev-gateway",
+        "      model: claude-sonnet-4-6",
+        "      context_window: 200000",
+      ]),
+    });
+    const files = join(root, PRIMARY, ".pi-agent");
+    const endpoint = "http://169.254.169.254/gateway/llm/anthropic";
+    const settings = (baseUrl: string | undefined, key: string) => {
+      const anthropic = baseUrl === undefined ? undefined : { baseUrl };
+      writeFileSync(
+        join(files, "models.json"),
+        JSON.stringify({ providers: anthropic === undefined ? {} : { anthropic } }),
+      );
+      writeFileSync(join(files, "auth.json"), key);
+    };
+    const key = '{"anthropic":{"type":"api_key","key":"exe-gateway-placeholder"}}';
+    for (const [baseUrl, stored] of [
+      [undefined, key],
+      ["https://api.anthropic.com", key],
+      [endpoint, "{}"],
+      [endpoint, "{oops"],
+    ] as const) {
+      settings(baseUrl, stored);
+      const err = await startPersistent({
+        name: PRIMARY,
+        agentsRoot: root,
+        registry: registry(),
+        sessionFactory: async () => fakeSession(),
+        log: () => {},
+      }).catch((error: unknown) => error as Error);
+      expect((err as Error).message).toContain(
+        "provider.fallbacks[0]: exe-dev-gateway needs its address and a stand-in key",
+      );
+    }
+    settings(endpoint, key);
+    const handle = await startPersistent({
+      name: PRIMARY,
+      agentsRoot: root,
+      registry: registry(),
+      sessionFactory: async () => fakeSession(),
+      log: () => {},
+    });
+    await handle.shutdown();
+    const reg = registry();
+    const { config, fallbacks } = resolveRunConfig({
+      name: PRIMARY,
+      agentsRoot: root,
+      registry: reg,
+    });
+    const own = fallbackSessionConfig(config, fallbacks?.[0] as never, reg);
+    expect(own.providerRecord?.id).toBe("exe-dev-gateway");
+    expect(own.modelLimits).toEqual({
+      provider: "anthropic",
+      model: "claude-sonnet-4-6",
+      contextWindow: 200000,
+    });
   });
 
   it("refuses a provider pi does not know, naming models.json before the login", async () => {

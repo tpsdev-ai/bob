@@ -72,7 +72,7 @@ export function applyModelScaffold(
   // The emitted adapter is CONSUMED from the row, never a literal: a new keyless
   // row reaches models.json with its own declared API, and a row that declares
   // none is refused rather than written as an OpenAI-compatible scaffold. Every
-  // target is refused BEFORE anything is written.
+  // check runs BEFORE anything is written.
   for (const target of targets) {
     if (providerApiForRuntime(target.provider, registry) === undefined) {
       throw new Error(
