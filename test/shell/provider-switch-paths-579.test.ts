@@ -165,6 +165,9 @@ ${opts.maxRetries === "no policy" ? "" : `    request: { idleTimeoutMs: ${index 
     JSON.stringify({
       openai: key,
       anthropic: key,
+      google: key,
+      mistral: key,
+      custom: key,
       "openai-codex": {
         type: "oauth",
         ...login,
@@ -222,6 +225,11 @@ describe("a probe (#579 slice 4)", () => {
     contextWindow: 65_536,
     maxTokens: 4_096,
   };
+  const other = (api: string, id: string) => (base: string) => ({
+    baseUrl: base,
+    api,
+    models: [{ ...model, id, name: id, api }],
+  });
   const primaries = [
     ["openai-codex", "gpt-5.6-sol", (base: string) => ({ baseUrl: base })],
     ["anthropic", "claude-sonnet-4-6", (base: string) => ({ baseUrl: base })],
@@ -230,6 +238,12 @@ describe("a probe (#579 slice 4)", () => {
       "gpt-x",
       (base: string) => ({ baseUrl: `${base}/v1`, api: model.api, models: [model] }),
     ],
+    // The other APIs that provider-fallbacks.ts lists as ones a probe can limit.
+    ["google", "gemini-x", other("google-generative-ai", "gemini-x")],
+    ["mistral", "mistral-x", other("mistral-conversations", "mistral-x")],
+    ["custom", "responses", other("openai-responses", "responses")],
+    ["custom", "azure", other("azure-openai-responses", "azure")],
+    ["custom", "messages", other("pi-messages", "messages")],
   ] as const;
   for (const [name, id, models] of primaries) {
     for (const [answer, reply] of [
@@ -237,7 +251,7 @@ describe("a probe (#579 slice 4)", () => {
       ["silence after the headers", "afterHeaders"],
       ["a 503", { status: 503 }],
     ] as const) {
-      it(`${name}, ${answer}: one request, the class down, and the fallback answers`, async () => {
+      it(`${name}/${id}, ${answer}: one request, the class down, and the fallback answers`, async () => {
         const first = await provider(() => reply);
         const second = await provider(() => "ok");
         const handle = await start([first, second], {

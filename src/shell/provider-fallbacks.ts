@@ -36,6 +36,23 @@ export interface PrepareFallbacksInput {
   noticeChannel?: string;
 }
 
+/**
+ * bob#579 slice 4: pi's adapters that send every request through the fetch bob gives
+ * them. The limit, the single request and the evidence of a probe depend on that.
+ * Bedrock's sends through the AWS SDK's own client; Vertex's can first wait for a
+ * token from Google, with no limit.
+ */
+const PROBE_APIS: ReadonlySet<string> = new Set([
+  "anthropic-messages",
+  "azure-openai-responses",
+  "google-generative-ai",
+  "mistral-conversations",
+  "openai-codex-responses",
+  "openai-completions",
+  "openai-responses",
+  "pi-messages",
+]);
+
 /** The keys taken into custody, by variable, for the map that every session of
  * the runtime shares. */
 export interface PreparedFallbacks {
@@ -90,20 +107,39 @@ function refusal(where: string, detail: string): Error {
  * provider or model pi does not know (an env row's model is not checked), a
  * keyless entry whose model models.json does not serve at the entry's address,
  * a VM-authenticated entry without its address or stand-in key in those files,
- * a window too small to compact, a discord agent with no notice_channel, and a
- * reachy agent (not supported yet).
+ * a model whose API is not in `PROBE_APIS`, a window too small to compact, a
+ * discord agent with no notice_channel, and a reachy agent (not supported yet).
+ * The primary comes back through a probe too, so it is refused for such an API and
+ * for a stored key that refers to an environment variable: building a fallback's
+ * session can remove that variable.
  */
 export async function prepareFallbacks(input: PrepareFallbacksInput): Promise<PreparedFallbacks> {
   const registry = input.registry ?? DEFAULT_PROVIDER_REGISTRY;
   const custodyKeys = new Map<string, string>();
   const authPath = join(input.agentDir, "auth.json");
-  const needsRuntime = input.entries.some((entry) => {
-    const row = registry.find(entry.name);
-    return row?.auth.kind !== "env";
-  });
+  const { provider: primary, model: primaryModel, providerRecord } = input.config;
+  const rows = [providerRecord, ...input.entries.map((entry) => registry.find(entry.name))];
+  const needsRuntime = rows.some((row) => row?.auth.kind !== "env");
   const modelRuntime = needsRuntime
     ? await ModelRuntime.create({ authPath, modelsPath: join(input.agentDir, "models.json") })
     : undefined;
+
+  if (modelRuntime !== undefined) {
+    const model = modelRuntime.getModel(primary, primaryModel);
+    if (model !== undefined && !PROBE_APIS.has(model.api)) {
+      throw refusal(
+        "provider",
+        `${primary}/${primaryModel} is not supported with provider.fallbacks yet: bob cannot limit its requests. Remedy: remove provider.fallbacks or change the provider.`,
+      );
+    }
+    const stored = readStoredCredential(primary, authPath);
+    if (stored?.type === "api_key" && piConfigValueEnvVarNames(stored.key).length > 0) {
+      throw refusal(
+        "provider",
+        `the stored key for ${primary} refers to an environment variable, which bob does not support with provider.fallbacks. Remedy: store the key itself with bob login ${input.agent} ${primary}.`,
+      );
+    }
+  }
 
   for (const [index, entry] of input.entries.entries()) {
     const where = `provider.fallbacks[${index}]`;
@@ -179,6 +215,12 @@ export async function prepareFallbacks(input: PrepareFallbacksInput): Promise<Pr
         throw refusal(
           where,
           `pi does not know ${provider}/${entry.model}. Remedy: check the model id.`,
+        );
+      }
+      if (!PROBE_APIS.has(model.api)) {
+        throw refusal(
+          where,
+          `${provider}/${entry.model} is not supported as a fallback yet: bob cannot limit its requests. Remedy: list another provider.`,
         );
       }
       // The gateway's row says how it authenticates; pi takes its address and a

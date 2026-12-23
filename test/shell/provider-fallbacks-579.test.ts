@@ -446,6 +446,79 @@ describe("prepareFallbacks at start (#579)", () => {
     expect(err.message).toContain("no stored credential");
   });
 
+  it.each([
+    ["amazon-bedrock", "bedrock-converse-stream"],
+    ["google-vertex", "google-vertex"],
+    ["agent-g", "bedrock-converse-stream"],
+  ])(
+    "refuses %s on %s, as the primary and as an entry: a probe has no limit there",
+    async (provider, api) => {
+      setKeys();
+      const files = join(root, PRIMARY, ".pi-agent");
+      mkdirSync(files, { recursive: true });
+      writeFileSync(
+        join(files, "models.json"),
+        JSON.stringify({
+          providers: {
+            [provider]: {
+              baseUrl: "http://127.0.0.1:9",
+              api,
+              models: [{ ...piOpenAiCompletionsModel({ model: "m" }), api }],
+            },
+          },
+        }),
+      );
+      writeFileSync(
+        join(files, "auth.json"),
+        JSON.stringify({ [provider]: { type: "api_key", key: "fixture" } }),
+      );
+      const entry = (name: string) => [
+        `    - name: ${name}`,
+        "      model: m",
+        "      context_window: 65536",
+      ];
+      const asPrimary = await startError(PRIMARY, { provider, model: "m" }, entry(SECOND));
+      expect(asPrimary.message).toContain(
+        `bob: provider: ${provider}/m is not supported with provider.fallbacks yet`,
+      );
+      const asEntry = await startError(PRIMARY, {}, entry(provider));
+      expect(asEntry.message).toContain(
+        `bob: provider.fallbacks[0]: ${provider}/m is not supported as a fallback yet`,
+      );
+    },
+  );
+
+  it("refuses a primary whose stored key is an environment reference", async () => {
+    setKeys();
+    const files = join(root, PRIMARY, ".pi-agent");
+    mkdirSync(files, { recursive: true });
+    const entry = [`    - name: ${SECOND}`, "      model: m", "      context_window: 65536"];
+    const body = { provider: "openai", model: "gpt-5.6-sol" };
+    writeFileSync(
+      join(files, "auth.json"),
+      JSON.stringify({ openai: { type: "api_key", key: "$OPENAI_API_KEY" } }),
+    );
+    const err = await startError(PRIMARY, body, entry);
+    expect(err.message).toContain(
+      "bob: provider: the stored key for openai refers to an environment variable",
+    );
+    expect(err.message).toContain(`bob login ${PRIMARY} openai`);
+    // The key itself is accepted.
+    writeFileSync(
+      join(files, "auth.json"),
+      JSON.stringify({ openai: { type: "api_key", key: "sk-fixture" } }),
+    );
+    setKeys();
+    const handle = await startPersistent({
+      name: PRIMARY,
+      agentsRoot: root,
+      registry: registry(),
+      sessionFactory: async () => fakeSession(),
+      log: () => {},
+    });
+    await handle.shutdown();
+  });
+
   it("refuses a stored key that is an environment reference", async () => {
     setKeys();
     writeAgent(PRIMARY, {});
