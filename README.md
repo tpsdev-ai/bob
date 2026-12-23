@@ -1233,6 +1233,15 @@ the text, and an overflow keeps the behaviour it had. This covers turns bob admi
 running agent (Discord, cron, voice); a one-off `bob run` is unchanged. The line never
 carries provider text.
 
+While a running agent's provider refuses for a usage limit, a payment refusal or an outage, bob
+keeps one small file, `<agentDir>/provider-refusal.json` (mode 0600), holding the provider, model,
+class and start time. It writes the file, logs one line and — when `provider.notice_channel` names
+a 17-to-20-digit Discord channel the agent's discord block already lists — sends one fixed notice;
+a turn that answers again deletes the file, logs one line and sends one end notice. A restart
+continues the episode from the file without a second start notice. Other classes, aborted turns,
+overflows and exhausted empty or reasoning-only responses change nothing. `bob doctor` reports the
+recorded episode (`none recorded` when there is none) and names an unreadable file to remove.
+
 ## Model budget
 
 bob.yaml's `provider:` block names the model and its limits; an optional `session:` block sets when to compact and how much to think:
@@ -1246,6 +1255,7 @@ provider:
   models:                     # optional: other models a --model override may name
     - id: other-model
       context_window: 131072
+  notice_channel: "123456789012345678"  # optional: a Discord channel for provider notices
 
 session:                      # optional; each key overrides the role's default
   compaction_threshold: 0.5   # compact once the context passes this fraction of the window

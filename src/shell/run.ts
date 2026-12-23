@@ -635,6 +635,8 @@ export interface RunSessionConfig {
   persistent?: boolean;
   // Owned by startPersistent; capabilities obtain it from the loader service.
   turnAdmission?: TurnAdmission;
+  // bob#579 slice 2: the Discord hand-over for provider notices (persistent only).
+  providerNotice?: import("./provider-episode.js").ProviderNoticeService;
   // bob#356 V2a: the resident reachy capability's speech bridge. Set on a
   // fresh voice session, so its `reachy_say` reaches the one live sidecar link
   // instead of opening a second connection. Absent everywhere else.
@@ -2189,6 +2191,8 @@ export interface ResolvedRunConfig {
   // bob#143 item 3 — bob.yaml `run.tool_loop_limit`, or the default. One-shot
   // runs and the persistent runtime both observe it.
   toolLoopLimit: number;
+  // bob#579 slice 2 — provider.notice_channel, when declared and validated.
+  noticeChannel?: string;
   // bob#279 — the effective exploration budget: bob.yaml `run.exploration_budget`
   // over the role's role.json `exploration_budget`. Absent when neither sets one,
   // which leaves the budget off.
@@ -2737,6 +2741,7 @@ export function resolveRunConfig(opts: ResolveRunConfigOptions): ResolvedRunConf
   }
 
   const yamlText = readBobYaml(agentDir, opts.name);
+  const providerLimits = readProviderLimits(yamlText, opts.registry);
   const {
     provider,
     providerRecord: selectedRow,
@@ -2750,12 +2755,7 @@ export function resolveRunConfig(opts: ResolveRunConfigOptions): ResolvedRunConf
   // a per-call override. Bound to the pair it describes; a model with no
   // declared window leaves this undefined, and the factory refuses that session
   // with the remedy.
-  const modelLimits = declaredModelLimits(
-    readProviderLimits(yamlText, opts.registry),
-    provider,
-    yamlModel,
-    model,
-  );
+  const modelLimits = declaredModelLimits(providerLimits, provider, yamlModel, model);
 
   // The ONE effective-config resolver. For an ADOPTED agent (a host grant
   // exists) it applies the grant/position/override/secret layers through every
@@ -2815,6 +2815,25 @@ export function resolveRunConfig(opts: ResolveRunConfigOptions): ResolvedRunConf
   // row lacks is refused HERE, by name, for both branches — before the
   // session's registry audit would refuse it only as "not active".
   assertConditionalTools(toolPolicy, capabilities);
+
+  // bob#579 slice 2: provider.notice_channel names a channel the owner wants
+  // notices in. Refused by name unless this agent has the discord capability
+  // and its allow-list already lists the channel.
+  const noticeChannel = providerLimits.noticeChannel;
+  if (noticeChannel !== undefined) {
+    const discord = capabilities.find((c) => c.name === "discord");
+    if (discord === undefined) {
+      throw new Error(
+        "bob: provider.notice_channel is set but this agent has no discord capability; add the discord capability or remove notice_channel.",
+      );
+    }
+    const channelIds = discord.config.channelIds;
+    if (!Array.isArray(channelIds) || !channelIds.includes(noticeChannel)) {
+      throw new Error(
+        `bob: provider.notice_channel ${noticeChannel} is not listed in the discord block's channelIds.`,
+      );
+    }
+  }
 
   // bob#214: the session budget (bob.yaml `session:` over role.json `session`),
   // resolved after the tool policy so a config the policy already refuses is
@@ -2920,6 +2939,7 @@ export function resolveRunConfig(opts: ResolveRunConfigOptions): ResolvedRunConf
     ...(workRoot !== undefined ? { workRoot } : {}),
     ...(explorationBudget !== undefined ? { explorationBudget } : {}),
     ...(requireEditOrBlocked ? { requireEditOrBlocked: true as const } : {}),
+    ...(noticeChannel !== undefined ? { noticeChannel } : {}),
     ...(finalMarkers !== undefined ? { finalMarkers } : {}),
     ...(flairBootstrapTarget !== undefined ? { flairBootstrapTarget } : {}),
   };

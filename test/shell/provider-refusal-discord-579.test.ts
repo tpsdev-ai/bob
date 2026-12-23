@@ -2,8 +2,12 @@
 // same client.reply call as any other answer. A turn that already posted
 // through discord_reply gets none; a failed reply is logged, never repeated.
 import { describe, expect, it } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { wireDiscordCapability } from "../../src/capabilities/discord/capability.js";
 import type { DiscordClient, DiscordMessage } from "../../src/shell/discord-types.js";
+import { createProviderEpisode } from "../../src/shell/provider-episode.js";
 import {
   markProviderRefusal,
   type ProviderRefusalClass,
@@ -208,5 +212,49 @@ describe("Discord answers a refused turn (#579)", () => {
     expect(err.message).not.toContain("example-plan");
     expect(err.message).toContain("provider-a");
     expect(err.message).toContain("model-a");
+  });
+});
+
+describe("the provider-notice hand-over (#579 slice 2)", () => {
+  it("a rebuilt session replaces the one sender, and stop clears it", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "bob-notice-wire-579-"));
+    const NOTICE = "222222222222222222";
+    try {
+      const episode = createProviderEpisode({
+        path: join(dir, "provider-refusal.json"),
+        provider: "provider-a",
+        model: "model-a",
+        log: () => {},
+      });
+      const service = { channelId: NOTICE, setSender: episode.setNoticeSender };
+      const wire = (client: FakeClient) =>
+        wireDiscordCapability({
+          pi: { registerTool: () => {}, on: () => {} } as never,
+          client,
+          config: { tokenFile: "/secrets/bot.token", channelIds: [CHANNEL] },
+          notice: service,
+          log: () => {},
+        });
+      const first = new FakeClient();
+      wire(first);
+      const second = new FakeClient();
+      wire(second);
+      episode.turnRefused(
+        new ProviderRefusedError({ class: "limit", provider: "provider-a", model: "model-a" }),
+      );
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(first.replies).toHaveLength(0);
+      expect(second.replies).toHaveLength(1);
+      expect(second.replies[0]?.channelId).toBe(NOTICE);
+
+      const third = new FakeClient();
+      const wired = wire(third);
+      await wired.stop();
+      episode.turnAnswered();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(third.replies).toHaveLength(0);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

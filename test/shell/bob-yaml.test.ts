@@ -3,6 +3,7 @@ import {
   BobYamlError,
   readBlock,
   readCapabilities,
+  readProviderLimits,
   readToolLoopLimit,
 } from "../../src/shell/bob-yaml.js";
 
@@ -350,5 +351,38 @@ describe("readBlock — reserved keys", () => {
     expect(() => readBlock("x:\n  items:\n    - __proto__: 1\n", "x")).toThrow(
       /line 3: "__proto__" is a reserved key/,
     );
+  });
+});
+
+describe("readProviderLimits — notice_channel (#579)", () => {
+  const block = (value: string): string =>
+    `provider:\n  name: anthropic\n  model: m\n  context_window: 100000\n${value}`;
+
+  it("reads a quoted 17-20 digit channel id as a string", () => {
+    expect(
+      readProviderLimits(block('  notice_channel: "123456789012345678"\n')).noticeChannel,
+    ).toBe("123456789012345678");
+  });
+
+  it("refuses an unquoted number and says to quote it", () => {
+    expect(() => readProviderLimits(block("  notice_channel: 123456789012345678\n"))).toThrow(
+      "must be quoted",
+    );
+    expect(() => readProviderLimits(block("  notice_channel: 123456789012345678\n"))).toThrow(
+      "rounded",
+    );
+  });
+
+  it("refuses the wrong length or a non-digit", () => {
+    expect(() => readProviderLimits(block('  notice_channel: "1234567890123456"\n'))).toThrow(
+      "must be a string of 17 to 20 digits",
+    );
+    expect(() => readProviderLimits(block('  notice_channel: "12345678901234567a"\n'))).toThrow(
+      "must be a string of 17 to 20 digits",
+    );
+  });
+
+  it("leaves noticeChannel undefined when absent", () => {
+    expect(readProviderLimits(block("")).noticeChannel).toBeUndefined();
   });
 });

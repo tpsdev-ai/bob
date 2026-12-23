@@ -2,7 +2,7 @@
 // the measured SSE and WebSocket shapes reject the turn with class `limit` and
 // the reset time; a retried 503 does not; message text never decides the class.
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -19,10 +19,16 @@ import {
   ModelRuntime,
   SessionManager,
 } from "@earendil-works/pi-coding-agent";
+import { wireDiscordCapability } from "../../src/capabilities/discord/capability.js";
 import { startCronScheduler, type TimerHandle } from "../../src/shell/cron.js";
+import type { DiscordClient, DiscordMessage } from "../../src/shell/discord-types.js";
 import { initAgent } from "../../src/shell/init.js";
 import { startPersistent } from "../../src/shell/persistent.js";
-import { ProviderRefusedError, providerRefusalOf } from "../../src/shell/provider-refusal.js";
+import {
+  markProviderRefusal,
+  ProviderRefusedError,
+  providerRefusalOf,
+} from "../../src/shell/provider-refusal.js";
 import {
   loadProviderRegistry,
   PROVIDER_RECORDS,
@@ -30,6 +36,7 @@ import {
 } from "../../src/shell/provider-registry.js";
 import type { RunSession, RunSessionFactory } from "../../src/shell/run.js";
 import { createBobRuntimeFactory } from "../../src/shell/session.js";
+import { createTurnAdmission } from "../../src/shell/turn-admission.js";
 
 const STUB_PROVIDER = "bob-refusal-stub-579";
 const STUB_API = "bob-refusal-stub-579-api";
@@ -53,12 +60,15 @@ const LIMIT_BODY = JSON.stringify({
 type Shape =
   | "sseLimit"
   | "wsLimit"
+  | "wsNotIncluded"
   | "retry503"
   | "textLimit"
   | "ok"
   | "overflow"
   | "aborted"
   | "break200";
+// A shape may change between turns (one runtime, refused then answered).
+type ShapeSource = Shape | (() => Shape);
 
 function errorMessage(model: Model<string>, text: string): AssistantMessage {
   return {
@@ -86,12 +96,13 @@ function failure(stream: AssistantMessageEventStream, failed: AssistantMessage):
   stream.end(failed);
 }
 
-function provider(shape: Shape) {
+function provider(source: ShapeSource) {
   return (
     model: Model<string>,
     _context: TranscriptContext,
     options?: SimpleStreamOptions,
   ): AssistantMessageEventStream => {
+    const shape = typeof source === "function" ? source() : source;
     if (shape === "break200") {
       // A 2xx whose stream then breaks: the fetch and onResponse see a 200, and
       // the source throws outside its own event contract.
@@ -128,23 +139,24 @@ function provider(shape: Shape) {
           failure(stream, errorMessage(model, "Codex error: The usage limit has been reached"));
           return;
         }
-        if (shape === "wsLimit") {
+        if (shape === "wsLimit" || shape === "wsNotIncluded") {
+          const code = shape === "wsLimit" ? "usage_limit_reached" : "usage_not_included";
           await options?.onProviderStreamEvent?.(
             {
               type: "error",
               error: {
-                type: "usage_limit_reached",
-                message: "The usage limit has been reached",
-                plan_type: "example-plan",
-                resets_at: RESET_SECONDS,
-                resets_in_seconds: 341361,
+                type: code,
+                message: "the provider refused",
+                ...(shape === "wsLimit"
+                  ? { resets_at: RESET_SECONDS, resets_in_seconds: 341361 }
+                  : {}),
               },
-              status_code: 429,
+              status_code: shape === "wsLimit" ? 429 : 400,
               headers: {},
             },
             model,
           );
-          failure(stream, errorMessage(model, "Codex error: The usage limit has been reached"));
+          failure(stream, errorMessage(model, `provider error: ${code}`));
           return;
         }
         if (shape === "retry503") {
@@ -228,8 +240,43 @@ afterEach(() => {
   rmSync(keysRoot, { recursive: true, force: true });
 });
 
-async function persistent(shape: Shape) {
+const NOTICE_CHANNEL = "123456789012345678";
+
+class NoticeClient implements DiscordClient {
+  readonly replies: Array<{ channelId: string; text: string }> = [];
+  replyThrows = false;
+  on(_event: "message", _handler: (msg: DiscordMessage) => void): void {}
+  async connect(): Promise<void> {}
+  async disconnect(): Promise<void> {}
+  async reply(channelId: string, text: string): Promise<{ messageId?: string }> {
+    if (this.replyThrows) throw new Error("discord REST failed");
+    this.replies.push({ channelId, text });
+    return { messageId: "m-notice" };
+  }
+  async react(): Promise<void> {}
+  async fetchRecent(): Promise<DiscordMessage[]> {
+    return [];
+  }
+  async fetchMessage(): Promise<DiscordMessage | null> {
+    return null;
+  }
+  async sendTyping(): Promise<void> {}
+}
+
+// A notice needs a channel: the provider block names one and the discord
+// capability lists it.
+function enableNotice(): void {
+  const agentDir = join(root, "testbot");
+  writeFileSync(
+    join(agentDir, "bob.yaml"),
+    `agent:\n  id: testbot\n  role: reviewer\nprovider:\n  name: anthropic\n  model: ${STUB_MODEL}\n  context_window: ${CONTEXT_WINDOW}\n  notice_channel: "${NOTICE_CHANNEL}"\ncapabilities:\n  - discord\ntools:\n  allow:\n    - read\ndiscord:\n  tokenFile: ${join(root, "discord.token")}\n  channelIds:\n    - "${NOTICE_CHANNEL}"\n`,
+  );
+}
+
+async function persistent(shape: ShapeSource, options: { notice?: boolean } = {}) {
   const logs: string[] = [];
+  if (options.notice) enableNotice();
+  const client = new NoticeClient();
   const modelRuntime = await ModelRuntime.create({
     authPath: join(root, "testbot", ".pi-agent", "auth.json"),
     modelsPath: null,
@@ -254,11 +301,25 @@ async function persistent(shape: Shape) {
     ],
   });
   const factory: RunSessionFactory = async (config) => {
+    // The runtime's hand-over, when it created one (persistent.ts).
+    if (options.notice && config.providerNotice !== undefined) {
+      wireDiscordCapability({
+        pi: { registerTool: () => {}, on: () => {} },
+        client,
+        config: { tokenFile: join(root, "discord.token"), channelIds: [NOTICE_CHANNEL] },
+        notice: config.providerNotice,
+        log: (m) => logs.push(m),
+      });
+    }
     const bobFactory = createBobRuntimeFactory({
       config: {
         ...config,
         provider: STUB_PROVIDER,
         providerRecord: undefined,
+        // The stub session loads no capability extension; the notice hand-over
+        // is wired to the real wireDiscordCapability over the fake REST client.
+        extensionSources: [],
+        capabilityBySource: {},
         modelLimits: {
           provider: STUB_PROVIDER,
           model: config.model,
@@ -291,7 +352,7 @@ async function persistent(shape: Shape) {
     log: (m) => logs.push(m),
     sessionFactory: factory,
   });
-  return { handle, logs };
+  return { handle, logs, client };
 }
 
 const KEYED_VARIABLE = "BOB_PROVIDER_KEYED_FIXTURE_KEY";
@@ -626,6 +687,199 @@ describe("a refused cron job (#579)", () => {
     } finally {
       scheduler.stop();
       await handle.shutdown();
+    }
+  }, 20_000);
+});
+
+// bob#579 slice 2 — the episode table through the real factory, the real
+// admission and the real wireDiscordCapability over a fake REST client.
+const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+function fakeSession(messages: unknown[]): RunSession {
+  let handler: ((event: unknown) => void) | undefined;
+  return {
+    subscribe(listener: (event: unknown) => void) {
+      handler = listener;
+      return () => {};
+    },
+    async prompt() {
+      handler?.({ type: "agent_end", messages });
+    },
+    dispose() {},
+  } as unknown as RunSession;
+}
+
+describe("a provider episode sends the owner its notices (#579 slice 2)", () => {
+  it("refused, refused again, answered: one START and one END", async () => {
+    let mode: Shape = "sseLimit";
+    const { handle, client } = await persistent(() => mode, { notice: true });
+    try {
+      const first = await handle
+        .admitTurn({ kind: "cron", job: "nightly" }, "go")
+        .catch((err: unknown) => err);
+      expect(first).toBeInstanceOf(ProviderRefusedError);
+      await settle();
+      expect(client.replies).toHaveLength(1);
+      expect(client.replies[0]?.channelId).toBe(NOTICE_CHANNEL);
+      expect(client.replies[0]?.text).toContain("usage limit is reached");
+      expect(existsSync(join(root, "testbot", "provider-refusal.json"))).toBe(true);
+
+      const second = await handle
+        .admitTurn({ kind: "cron", job: "nightly" }, "go")
+        .catch((err: unknown) => err);
+      expect(second).toBeInstanceOf(ProviderRefusedError);
+      await settle();
+      expect(client.replies).toHaveLength(1);
+
+      mode = "ok";
+      const messages = await handle.admitTurn({ kind: "cron", job: "nightly" }, "go");
+      expect(messages.length).toBeGreaterThan(0);
+      await settle();
+      expect(client.replies).toHaveLength(2);
+      expect(client.replies[1]?.text).toContain("answers again");
+      expect(existsSync(join(root, "testbot", "provider-refusal.json"))).toBe(false);
+    } finally {
+      await handle.shutdown();
+    }
+  }, 20_000);
+
+  it("a restart continues the episode without a second START", async () => {
+    const first = await persistent("sseLimit", { notice: true });
+    await first.handle
+      .admitTurn({ kind: "cron", job: "nightly" }, "go")
+      .catch((err: unknown) => err);
+    await settle();
+    expect(first.client.replies).toHaveLength(1);
+    await first.handle.shutdown();
+
+    const second = await persistent("ok", { notice: true });
+    try {
+      expect(second.client.replies).toHaveLength(0);
+      await second.handle.admitTurn({ kind: "cron", job: "nightly" }, "go");
+      await settle();
+      expect(second.client.replies).toHaveLength(1);
+      expect(second.client.replies[0]?.text).toContain("answers again");
+    } finally {
+      await second.handle.shutdown();
+    }
+  }, 20_000);
+
+  it("other and not-included neither open nor close an episode", async () => {
+    let mode: Shape = "sseLimit";
+    const { handle, client } = await persistent(() => mode, { notice: true });
+    try {
+      await handle.admitTurn({ kind: "cron", job: "a" }, "go").catch((err: unknown) => err);
+      await settle();
+      expect(client.replies).toHaveLength(1);
+      mode = "textLimit";
+      const other = await handle
+        .admitTurn({ kind: "cron", job: "b" }, "go")
+        .catch((err: unknown) => err);
+      expect(other).toBeInstanceOf(ProviderRefusedError);
+      mode = "wsNotIncluded";
+      const notIncluded = await handle
+        .admitTurn({ kind: "cron", job: "c" }, "go")
+        .catch((err: unknown) => err);
+      expect(notIncluded).toBeInstanceOf(ProviderRefusedError);
+      await settle();
+      expect(client.replies).toHaveLength(1);
+      expect(existsSync(join(root, "testbot", "provider-refusal.json"))).toBe(true);
+    } finally {
+      await handle.shutdown();
+    }
+  }, 20_000);
+
+  it("an aborted turn does not close an episode", async () => {
+    let mode: Shape = "sseLimit";
+    const { handle, client } = await persistent(() => mode, { notice: true });
+    try {
+      await handle.admitTurn({ kind: "cron", job: "a" }, "go").catch((err: unknown) => err);
+      mode = "aborted";
+      await handle.admitTurn({ kind: "cron", job: "b" }, "go").catch((err: unknown) => err);
+      await settle();
+      expect(client.replies).toHaveLength(1);
+      expect(existsSync(join(root, "testbot", "provider-refusal.json"))).toBe(true);
+    } finally {
+      await handle.shutdown();
+    }
+  }, 20_000);
+
+  it("a failing notice leaves the refused turn's result unchanged", async () => {
+    const { handle, client, logs } = await persistent("sseLimit", { notice: true });
+    client.replyThrows = true;
+    try {
+      const rejection = await handle
+        .admitTurn({ kind: "cron", job: "a" }, "go")
+        .catch((err: unknown) => err);
+      expect(rejection).toBeInstanceOf(ProviderRefusedError);
+      await settle();
+      expect(logs.some((m) => m.includes("could not send the provider notice"))).toBe(true);
+      expect(existsSync(join(root, "testbot", "provider-refusal.json"))).toBe(true);
+    } finally {
+      await handle.shutdown();
+    }
+  }, 20_000);
+
+  it("a failing write still sends the notice and fails the turn as before", async () => {
+    // A directory in the file's place makes the atomic rename fail for any uid.
+    mkdirSync(join(root, "testbot", "provider-refusal.json"));
+    const { handle, client, logs } = await persistent("sseLimit", { notice: true });
+    try {
+      const rejection = await handle
+        .admitTurn({ kind: "cron", job: "a" }, "go")
+        .catch((err: unknown) => err);
+      expect(rejection).toBeInstanceOf(ProviderRefusedError);
+      await settle();
+      expect(logs.some((m) => m.includes("could not write the provider refusal file"))).toBe(true);
+      expect(client.replies).toHaveLength(1);
+    } finally {
+      await handle.shutdown();
+    }
+  }, 20_000);
+
+  it("a throwing callback leaves the turn's result unchanged", async () => {
+    const refusedMessage = { role: "assistant", stopReason: "error" };
+    markProviderRefusal(refusedMessage, {
+      class: "limit",
+      provider: "provider-a",
+      model: "model-a",
+    });
+    const admission = createTurnAdmission({
+      log: () => {},
+      onProviderRefused: () => {
+        throw new Error("callback boom");
+      },
+    });
+    const session = fakeSession([refusedMessage]);
+    admission.bind(session);
+    try {
+      const rejection = await admission
+        .admitTurn({ kind: "cron", job: "a" }, "go")
+        .catch((err: unknown) => err);
+      expect(rejection).toBeInstanceOf(ProviderRefusedError);
+    } finally {
+      admission.close();
+      await admission.drain();
+    }
+
+    const answerMessage = {
+      role: "assistant",
+      stopReason: "stop",
+      content: [{ type: "text", text: "answer" }],
+    };
+    const answered = createTurnAdmission({
+      log: () => {},
+      onProviderAnswered: () => {
+        throw new Error("callback boom");
+      },
+    });
+    answered.bind(fakeSession([answerMessage]));
+    try {
+      const messages = await answered.admitTurn({ kind: "cron", job: "b" }, "go");
+      expect(messages).toHaveLength(1);
+    } finally {
+      answered.close();
+      await answered.drain();
     }
   }, 20_000);
 });

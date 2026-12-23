@@ -84,6 +84,7 @@ import { conditionalToolRefusals } from "./capability-loader.js";
 import { WORK_ROOT_MAX_CHILD_DIRECTORIES, workTreeCandidates } from "./edit-evidence.js";
 import { SUBSCRIPTION_PROVIDERS, subscriptionCredentialCheck } from "./login.js";
 import { readTpsMailIdentity, type TpsMailIdentity, tpsMailStatsPath } from "./mail-consumer.js";
+import { readProviderEpisode } from "./provider-episode.js";
 import { type ProviderRegistry, providerRecord } from "./provider-registry.js";
 import {
   declaredProviderModel,
@@ -348,6 +349,10 @@ export function runDoctor(opts: DoctorOptions): DoctorReport {
   // window; a guess can disagree with the server), at session creation. Report
   // it here during doctor, with the exact line to add.
   checks.push(contextWindowCheck(join(agentDir, "bob.yaml"), opts.registry));
+
+  // bob#579 slice 2: the provider-refusal episode file. Never reads or prints
+  // content that did not pass the shared reader.
+  checks.push(providerRefusalCheck(agentDir));
 
   // Launcher — exists + executable
   const launcherPath = join(agentDir, "bin", opts.name);
@@ -816,6 +821,38 @@ function contextWindowCheck(yamlPath: string, registry?: ProviderRegistry): Doct
     status: "fail",
     detail: `provider.context_window is not declared for ${model}; a session for ${model} refuses to start without a declared context window`,
     fix: `add "context_window: <tokens>" under "provider:" in ${yamlPath}`,
+  };
+}
+
+// bob#579 slice 2: the provider-refusal episode. A missing file is OK; a valid
+// one warns (the provider refused at least one turn and has not answered since);
+// anything the reader rejects warns and names the file to remove. Never throws.
+function providerRefusalCheck(agentDir: string): DoctorCheck {
+  const name = "provider refusal";
+  const path = join(agentDir, "provider-refusal.json");
+  let text: string;
+  try {
+    text = readFileSync(path, "utf8");
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") {
+      return { name, status: "ok", detail: "none recorded" };
+    }
+    return { name, status: "warn", detail: `${path} is unreadable`, fix: `remove ${path}` };
+  }
+  const reading = readProviderEpisode(text);
+  if (!reading.valid) {
+    return { name, status: "warn", detail: `${path} is unreadable`, fix: `remove ${path}` };
+  }
+  const { provider, model, class: refusedClass, since, resetsAt } = reading.episode;
+  const resets = resetsAt === undefined ? "" : `, resets ${resetsAt}`;
+  return {
+    name,
+    status: "warn",
+    detail: `${provider}/${model}: ${refusedClass} since ${since}${resets}`,
+    fix:
+      refusedClass === "payment"
+        ? "check the billing of the provider account"
+        : "bob tries the provider again at the next turn",
   };
 }
 
