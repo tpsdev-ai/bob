@@ -74,6 +74,12 @@ async function checkCli(
       req.socket.destroy();
       return;
     }
+    // -1: the connection drops while the answer is being read.
+    if (responseStatus === -1) {
+      res.writeHead(200, { "content-length": "100" });
+      res.write('{"time":', () => req.socket.destroy());
+      return;
+    }
     const timer = setTimeout(() => {
       timers.delete(timer);
       res.writeHead(responseStatus, {
@@ -112,7 +118,9 @@ async function checkCli(
     if (minimumWaitMs > 0)
       expect(requestTimes[1] - requestTimes[0]).toBeGreaterThanOrEqual(minimumWaitMs);
     expect(cli.code).toBe(status);
-    if (status === 2 && statuses[1] === 0) {
+    if (statuses[0] === -1) {
+      expect(cli.stderr).toContain("registry response is not JSON for old-pkg@1.0.0: ECONNRESET");
+    } else if (status === 2 && statuses[1] === 0) {
       expect(cli.stderr).toContain("registry request failed for old-pkg@1.0.0: ECONNRESET");
     } else if (status === 2 && statuses.length > 1) {
       expect(cli.stderr).toContain(`registry returned HTTP ${statuses[1]} for old-pkg@1.0.0`);
@@ -146,6 +154,11 @@ test(
 test(
   "Bun fetch: two dropped connections fail naming the package",
   () => checkCli(0, 5000, 2, [0, 0]),
+  15_000,
+);
+test(
+  "Bun fetch: a connection dropped while the answer is read fails after one request",
+  () => checkCli(0, 5000, 2, [-1]),
   15_000,
 );
 
