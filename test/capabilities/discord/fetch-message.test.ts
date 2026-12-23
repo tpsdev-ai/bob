@@ -706,16 +706,18 @@ describe("fetched channel mentions resolve through cache and REST (real REST man
     );
   }, 2_000);
 
-  it("(i) a failed lookup leaves its placeholder in a single fetched message and names the others", async () => {
+  it("(i) a failed lookup, and a channel without a name, leave the placeholder in a single fetched message; the others are named", async () => {
+    const unnamed = "100000000000000404";
     const raw = {
       ...rawMessage(BOUND_CHANNEL),
-      content: `<#${DENIED_CHANNEL}> <#${LOOKED_UP_CHANNEL}>`,
+      content: `<#${DENIED_CHANNEL}> <#${unnamed}> <#${LOOKED_UP_CHANNEL}>`,
       mentions: [],
     };
     await withStubbedFetch(
       (_n, url) => {
         const id = channelLookupId(url.pathname);
         if (id === DENIED_CHANNEL) return json({ message: "Missing Access", code: 50001 }, 403);
+        if (id === unnamed) return json({ id, name: null }, 200);
         if (id === LOOKED_UP_CHANNEL) return json({ id, name: "looked-up" }, 200);
         return json(raw, 200);
       },
@@ -723,7 +725,9 @@ describe("fetched channel mentions resolve through cache and REST (real REST man
         const one = await realClient().fetchMessage(BOUND_CHANNEL, MESSAGE_ID);
         if (!one) throw new Error("fetchMessage returned null");
         expect(one.mentions.channels).toEqual({ [LOOKED_UP_CHANNEL]: "looked-up" });
-        expect(cleanContent(one.content, one.mentions)).toBe("#unknown-channel #looked-up");
+        expect(cleanContent(one.content, one.mentions)).toBe(
+          "#unknown-channel #unknown-channel #looked-up",
+        );
       },
     );
   });
