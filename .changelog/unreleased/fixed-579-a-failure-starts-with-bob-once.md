@@ -1,0 +1,1 @@
+- **A command that fails with one of bob's own messages prints `bob: ` once, not twice.** "Model not found" now counts as one of them, so the log also gives it as the reason when a fallback provider cannot start.

@@ -1973,7 +1973,7 @@ export function createBobRuntimeFactory(input: BobFactoryInput): CreateAgentSess
     }
     if (!model) {
       throw new Error(
-        `model not found: ${config.provider}/${config.model} (check bob.yaml provider/model and ${join(agentDir, "models.json")})`,
+        `bob: model not found: ${config.provider}/${config.model} (check bob.yaml provider/model and ${join(agentDir, "models.json")})`,
       );
     }
 

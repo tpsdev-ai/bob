@@ -902,7 +902,7 @@ async function main(): Promise<number> {
     const usage = usageError(err);
     if (usage !== undefined) return usage;
     const msg = err instanceof Error ? err.message : String(err);
-    console.error(`bob: ${msg}`);
+    console.error(msg.startsWith("bob: ") ? msg : `bob: ${msg}`);
     return 1;
   }
 }

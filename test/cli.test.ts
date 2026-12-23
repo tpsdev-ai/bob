@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, it } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -91,6 +91,20 @@ describe("bob CLI", () => {
     } catch (err: any) {
       expect(err.stdout || err.message).toContain("unknown role");
     }
+  });
+
+  it("starts a failure with `bob: ` once, whether or not the message has it (#579)", () => {
+    const home = scratchDir("bob-failure-prefix-");
+    const failure = (command: string): string => {
+      try {
+        return spawnNode([CLI, command, "nobody"], { env: { ...process.env, HOME: home } });
+      } catch (err) {
+        return (err as SpawnError).stdout;
+      }
+    };
+    expect(failure("models")).toStartWith("bob: agent dir not found at ");
+    mkdirSync(join(home, "agents", "nobody"), { recursive: true });
+    expect(failure("run")).toStartWith("bob: bob run nobody: config not found at ");
   });
 
   it("init is a soft alias for onboard (with deprecation hint)", () => {
