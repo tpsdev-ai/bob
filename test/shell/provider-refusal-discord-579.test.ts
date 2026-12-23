@@ -216,7 +216,7 @@ describe("Discord answers a refused turn (#579)", () => {
 });
 
 describe("the provider-notice hand-over (#579 slice 2)", () => {
-  it("a rebuilt session replaces the one sender, and stop clears it", async () => {
+  it("a rebuilt session replaces the one sender", async () => {
     const dir = mkdtempSync(join(tmpdir(), "bob-notice-wire-579-"));
     const NOTICE = "222222222222222222";
     try {
@@ -246,13 +246,6 @@ describe("the provider-notice hand-over (#579 slice 2)", () => {
       expect(first.replies).toHaveLength(0);
       expect(second.replies).toHaveLength(1);
       expect(second.replies[0]?.channelId).toBe(NOTICE);
-
-      const third = new FakeClient();
-      const wired = wire(third);
-      await wired.stop();
-      episode.turnAnswered();
-      await new Promise((resolve) => setTimeout(resolve, 0));
-      expect(third.replies).toHaveLength(0);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

@@ -1235,10 +1235,11 @@ carries provider text.
 
 While a running agent's provider refuses for a usage limit, a payment refusal or an outage, bob
 keeps one small file, `<agentDir>/provider-refusal.json` (mode 0600), holding the provider, model,
-class and start time. It writes the file, logs one line and — when `provider.notice_channel` names
-a 17-to-20-digit Discord channel the agent's discord block already lists — sends one fixed notice;
-a turn that answers again deletes the file, logs one line and sends one end notice. A restart
-continues the episode from the file without a second start notice. Other classes, aborted turns,
+class, start time and, when known, the reset time. When `provider.notice_channel` names a Discord
+channel that the agent's `channelIds` list, bob sends one fixed notice there at the start and one
+at the end; a notice that cannot be sent is one log line and is not repeated. The first turn that
+the provider answers deletes the file and logs one line. A restart continues the episode from the
+file without a second start notice. Other classes, aborted turns,
 overflows and exhausted empty or reasoning-only responses change nothing. `bob doctor` reports the
 recorded episode (`none recorded` when there is none) and names an unreadable file to remove.
 

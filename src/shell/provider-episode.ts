@@ -44,9 +44,11 @@ const FILE_KEYS: ReadonlySet<string> = new Set([
 // Letters, digits and `._:/@-`, 1 to 200 characters.
 const NAME_PATTERN = /^[A-Za-z0-9._:/@-]{1,200}$/;
 
+// Only what Date's toISOString writes: Date.parse also takes free text in parentheses.
 function isoTime(value: unknown): string | undefined {
-  if (typeof value !== "string" || value === "") return undefined;
-  return Number.isFinite(Date.parse(value)) ? value : undefined;
+  if (typeof value !== "string") return undefined;
+  const at = new Date(value);
+  return Number.isFinite(at.getTime()) && at.toISOString() === value ? value : undefined;
 }
 
 /**
@@ -110,7 +112,7 @@ export type ProviderNoticeSender = (text: string) => unknown;
 /** The Discord hand-over: the channel to post notices in, and one sender slot. */
 export interface ProviderNoticeService {
   readonly channelId: string;
-  setSender(sender: ProviderNoticeSender | undefined): void;
+  setSender(sender: ProviderNoticeSender): void;
 }
 
 interface Episode {
@@ -133,7 +135,7 @@ export interface ProviderEpisodeOptions {
 export interface ProviderEpisode {
   turnRefused(err: ProviderRefusedError): void;
   turnAnswered(): void;
-  setNoticeSender(sender: ProviderNoticeSender | undefined): void;
+  setNoticeSender(sender: ProviderNoticeSender): void;
 }
 
 function sameInstant(a: Date | undefined, b: Date | undefined): boolean {
@@ -248,11 +250,9 @@ export function createProviderEpisode(opts: ProviderEpisodeOptions): ProviderEpi
         return;
       }
       if (episode.class === cls && sameInstant(episode.resetsAt, resetsAt)) return;
-      episode = {
-        ...episode,
-        class: cls,
-        ...(resetsAt ? { resetsAt } : {}),
-      };
+      // The reset time belongs to the refusal, so an earlier one does not stay.
+      const { since } = episode;
+      episode = { provider, model, class: cls, since, ...(resetsAt ? { resetsAt } : {}) };
       writeFile(episode);
     },
     turnAnswered(): void {
@@ -265,7 +265,7 @@ export function createProviderEpisode(opts: ProviderEpisodeOptions): ProviderEpi
       );
       notice(endNotice(ended));
     },
-    setNoticeSender(send: ProviderNoticeSender | undefined): void {
+    setNoticeSender(send: ProviderNoticeSender): void {
       sender = send;
     },
   };

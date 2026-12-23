@@ -532,9 +532,6 @@ export function wireDiscordCapability(opts: WireOptions): WiredCapability {
       );
     },
     async stop() {
-      // A stopped session leaves no sender behind: a notice after this would
-      // reach a closed gateway.
-      notice?.setSender(undefined);
       // Clear any live heartbeat BEFORE dropping the gateway — a shutdown must
       // not leave an interval poking a channel we're no longer connected to.
       for (const typing of typings) typing.stop();

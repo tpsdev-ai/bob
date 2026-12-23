@@ -765,9 +765,16 @@ describe("a provider episode sends the owner its notices (#579 slice 2)", () => 
   }, 20_000);
 
   it("other and not-included neither open nor close an episode", async () => {
-    let mode: Shape = "sseLimit";
+    let mode: Shape = "textLimit";
     const { handle, client } = await persistent(() => mode, { notice: true });
     try {
+      await handle.admitTurn({ kind: "cron", job: "a" }, "go").catch((err: unknown) => err);
+      mode = "wsNotIncluded";
+      await handle.admitTurn({ kind: "cron", job: "a" }, "go").catch((err: unknown) => err);
+      await settle();
+      expect(client.replies).toHaveLength(0);
+      expect(existsSync(join(root, "testbot", "provider-refusal.json"))).toBe(false);
+      mode = "sseLimit";
       await handle.admitTurn({ kind: "cron", job: "a" }, "go").catch((err: unknown) => err);
       await settle();
       expect(client.replies).toHaveLength(1);
@@ -789,13 +796,15 @@ describe("a provider episode sends the owner its notices (#579 slice 2)", () => 
     }
   }, 20_000);
 
-  it("an aborted turn does not close an episode", async () => {
+  it("an aborted turn and an overflow do not close an episode", async () => {
     let mode: Shape = "sseLimit";
     const { handle, client } = await persistent(() => mode, { notice: true });
     try {
       await handle.admitTurn({ kind: "cron", job: "a" }, "go").catch((err: unknown) => err);
-      mode = "aborted";
-      await handle.admitTurn({ kind: "cron", job: "b" }, "go").catch((err: unknown) => err);
+      for (const shape of ["aborted", "overflow"] as const) {
+        mode = shape;
+        await handle.admitTurn({ kind: "cron", job: "b" }, "go").catch((err: unknown) => err);
+      }
       await settle();
       expect(client.replies).toHaveLength(1);
       expect(existsSync(join(root, "testbot", "provider-refusal.json"))).toBe(true);

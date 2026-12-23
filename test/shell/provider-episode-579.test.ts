@@ -1,7 +1,7 @@
 // bob#579 slice 2 — the episode file, the reader and the notice texts, without
 // a session. The clock is passed; nothing here depends on the real date.
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createProviderEpisode, readProviderEpisode } from "../../src/shell/provider-episode.js";
@@ -53,6 +53,9 @@ describe("readProviderEpisode (#579 slice 2)", () => {
     ["a missing since", (record) => delete record.since],
     ["a since that is not a time", (record) => (record.since = "yesterday")],
     ["a resetsAt that is not a time", (record) => (record.resetsAt = "soon")],
+    // Date.parse takes both of these.
+    ["a since with text after it", (record) => (record.since = "2026-12-22 (\u001b[31mtext)")],
+    ["a resetsAt in another form", (record) => (record.resetsAt = "Dec 22 2026")],
     ["a control character in model", (record) => (record.model = "model\u0001a")],
     ["a 201-character model", (record) => (record.model = "m".repeat(201))],
     ["an empty provider", (record) => (record.provider = "")],
@@ -104,8 +107,14 @@ describe("createProviderEpisode (#579 slice 2)", () => {
   }
 
   it("writes the file before the START notice, with mode 0600", async () => {
-    make().turnRefused(refused("limit", { resetsAt: RESETS }));
+    const episode = make();
+    episode.setNoticeSender((text) => {
+      notices.push(text);
+      expect(existsSync(path)).toBe(true);
+    });
+    episode.turnRefused(refused("limit", { resetsAt: RESETS }));
     await settle();
+    expect(logs).toEqual([]);
     expect(notices).toHaveLength(1);
     expect(notices[0]).toContain("usage limit is reached");
     expect(notices[0]).toContain(formatResetAt(RESETS));
@@ -150,6 +159,11 @@ describe("createProviderEpisode (#579 slice 2)", () => {
     expect("resetsAt" in rewritten).toBe(false);
     episode.turnRefused(refused("payment", { resetsAt: RESETS }));
     expect(JSON.parse(readFileSync(path, "utf8")).resetsAt).toBe(RESETS.toISOString());
+    // The reset time belonged to that refusal; an outage after it has none.
+    episode.turnRefused(refused("down"));
+    const outage = JSON.parse(readFileSync(path, "utf8"));
+    expect([outage.class, outage.since]).toEqual(["down", NOW.toISOString()]);
+    expect("resetsAt" in outage).toBe(false);
     expect(notices).toHaveLength(1);
   });
 
@@ -187,19 +201,18 @@ describe("createProviderEpisode (#579 slice 2)", () => {
     expect(notices).toHaveLength(2);
   });
 
-  it("removes a file for another provider/model with one log line", async () => {
-    make().turnRefused(refused("limit"));
-    const other = createProviderEpisode({
-      path,
-      provider: "provider-b",
-      model: "model-b",
-      log: (m) => logs.push(m),
-      now: () => NOW,
-    });
-    other.setNoticeSender((text) => notices.push(text));
-    expect(logs.some((m) => m.includes("names another provider/model"))).toBe(true);
-    await settle();
-    expect(() => statSync(path)).toThrow();
+  it("removes a file for another provider or model with one log line", () => {
+    for (const [provider, model] of [
+      ["provider-b", "model-a"],
+      ["provider-a", "model-b"],
+    ] as const) {
+      logs = [];
+      make().turnRefused(refused("limit"));
+      createProviderEpisode({ path, provider, model, log: (m) => logs.push(m), now: () => NOW });
+      expect(logs).toHaveLength(1);
+      expect(logs[0]).toContain("names another provider/model");
+      expect(existsSync(path)).toBe(false);
+    }
   });
 
   it("still sends the START notice when the write fails", async () => {
