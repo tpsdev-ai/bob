@@ -8,12 +8,18 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { applyModelScaffold } from "../../src/shell/models.js";
 import { type PersistentHandle, startPersistent } from "../../src/shell/persistent.js";
-import { ProviderRefusedError } from "../../src/shell/provider-refusal.js";
+import {
+  markProviderRefusal,
+  ProviderRefusedError,
+  providerRefusalReply,
+} from "../../src/shell/provider-refusal.js";
 import {
   loadProviderRegistry,
   PROVIDER_RECORDS,
   type ProviderRegistry,
 } from "../../src/shell/provider-registry.js";
+import type { RunSession } from "../../src/shell/run.js";
+import { createTurnAdmission } from "../../src/shell/turn-admission.js";
 
 const PRIMARY = "agent-a";
 const SECOND = "agent-b";
@@ -32,7 +38,7 @@ const LIMIT_BODY = JSON.stringify({
   },
 });
 
-type Mode = "ok" | "limit" | "down" | "other" | "silent";
+type Mode = "ok" | "limit" | "down" | "other" | "silent" | "toolThenLimit";
 
 interface Seen {
   body: string;
@@ -86,6 +92,7 @@ function answerBody(text: string): string {
 }
 
 async function serve(modes: { current: () => Mode }, seen: Seen[]): Promise<string> {
+  let calls = 0;
   const server: Server = createServer((req, res) => {
     let body = "";
     req.on("data", (chunk) => {
@@ -93,8 +100,43 @@ async function serve(modes: { current: () => Mode }, seen: Seen[]): Promise<stri
     });
     req.on("end", () => {
       seen.push({ body, at: Date.now() });
+      calls += 1;
       const mode = modes.current();
       if (mode === "silent") return; // accept and never answer: the idle timeout ends it
+      if (mode === "toolThenLimit") {
+        if (calls === 1) {
+          // One read call, so a tool starts under this turn before the refusal.
+          const chunk = (delta: unknown, finish: string | null) =>
+            `data: ${JSON.stringify({
+              id: "chatcmpl-tool",
+              object: "chat.completion.chunk",
+              created: 0,
+              model: "fixture",
+              choices: [{ index: 0, delta, finish_reason: finish }],
+            })}\n\n`;
+          res.writeHead(200, { "content-type": "text/event-stream" });
+          res.end(
+            `${chunk(
+              {
+                role: "assistant",
+                tool_calls: [
+                  {
+                    index: 0,
+                    id: "call_1",
+                    type: "function",
+                    function: { name: "read", arguments: JSON.stringify({ path: "soul.md" }) },
+                  },
+                ],
+              },
+              null,
+            )}${chunk({}, "tool_calls")}data: [DONE]\n\n`,
+          );
+          return;
+        }
+        res.writeHead(429, { "content-type": "application/json" });
+        res.end(LIMIT_BODY);
+        return;
+      }
       if (mode === "limit") {
         res.writeHead(429, { "content-type": "application/json" });
         res.end(LIMIT_BODY);
@@ -338,4 +380,240 @@ describe("a refused turn runs on the next listed provider (#579 slice 4)", () =>
       await handle.shutdown();
     }
   }, 30_000);
+
+  it("work that already started stops the switch, and the reply names the tool", async () => {
+    const primary = { current: (): Mode => "toolThenLimit" };
+    const second = { current: (): Mode => "ok" };
+    const { handle, secondSeen, logs } = await start(primary, second);
+    try {
+      const err = await handle
+        .admitTurn({ kind: "cron", job: "a" }, "do the thing")
+        .catch((reason: unknown) => reason);
+      expect(err).toBeInstanceOf(ProviderRefusedError);
+      const refused = err as ProviderRefusedError;
+      expect(refused.toolsStarted).toEqual(["read"]);
+      expect(providerRefusalReply(refused)).toContain("Before that I had already started: read.");
+      expect(secondSeen).toHaveLength(0);
+      expect(logs.some((m) => m.includes("read already started"))).toBe(true);
+    } finally {
+      await handle.shutdown();
+    }
+  }, 30_000);
+
+  it("before the next try the primary is not asked; after it, one probe, and a silent server is outrun by the second provider", async () => {
+    const primary = { current: (): Mode => "limit" };
+    const second = { current: (): Mode => "ok" };
+    const { handle, primarySeen, secondSeen } = await start(primary, second);
+    try {
+      await handle.admitTurn({ kind: "cron", job: "a" }, "first");
+      const afterRefusal = primarySeen.length;
+      // Same instant: the primary's next try is a day away.
+      await handle.admitTurn({ kind: "cron", job: "b" }, "second");
+      expect(primarySeen.length).toBe(afterRefusal);
+      expect(secondSeen).toHaveLength(2);
+
+      // Past the next try, the primary gets ONE probe. It never answers (the
+      // row's 1s idle timeout ends it), and the second provider answers.
+      nowMs += 24 * 60 * 60 * 1000 + 60_000;
+      primary.current = () => "silent";
+      const beforeProbe = primarySeen.length;
+      const messages = await handle
+        .admitTurn({ kind: "cron", job: "c" }, "third")
+        .catch((reason: unknown) => reason);
+      expect(Array.isArray(messages)).toBe(true);
+      expect(primarySeen.length).toBe(beforeProbe + 1);
+      expect(secondSeen).toHaveLength(3);
+    } finally {
+      await handle.shutdown();
+    }
+  }, 30_000);
+
+  it("two turns in one episode share the fallback session, and the primary's answer disposes it", async () => {
+    const primary = { current: (): Mode => "limit" };
+    const second = { current: (): Mode => "ok" };
+    const { handle, secondSeen } = await start(primary, second);
+    try {
+      await handle.admitTurn({ kind: "cron", job: "a" }, "first question");
+      await handle.admitTurn({ kind: "cron", job: "b" }, "second question");
+      // The second request on the fallback carries the first exchange.
+      expect(secondSeen).toHaveLength(2);
+      expect(secondSeen[1]?.body).toContain("first question");
+      expect(secondSeen[1]?.body).toContain("the answer");
+      expect(lastUser(secondSeen[1]?.body ?? "")).toBe("second question");
+
+      // The primary answers again: the episode ends and the fallback session is
+      // disposed. A later refusal builds a FRESH one, without the old exchange.
+      nowMs += 24 * 60 * 60 * 1000 + 60_000;
+      primary.current = () => "ok";
+      await handle.admitTurn({ kind: "cron", job: "c" }, "primary is back");
+      primary.current = () => "limit";
+      nowMs += 24 * 60 * 60 * 1000 + 60_000;
+      await handle.admitTurn({ kind: "cron", job: "d" }, "after the fallback was gone");
+      expect(secondSeen.at(-1)?.body).not.toContain("first question");
+      expect(lastUser(secondSeen.at(-1)?.body ?? "")).toBe("after the fallback was gone");
+    } finally {
+      await handle.shutdown();
+    }
+  }, 30_000);
+});
+
+// The two tree shapes the real session cannot be put into from a test: a leaf
+// that is a custom message, and a compaction after the remembered entry. Driven
+// through the real admission with a fake session and a fake provider service.
+interface TreeEntry {
+  id: string;
+  type: string;
+  parentId?: string | null;
+  message?: { role?: string };
+}
+
+function treeSession(
+  entries: TreeEntry[],
+  refused: boolean,
+  log: string[],
+  postRefusal?: { branch: TreeEntry[]; leaf: string },
+): RunSession {
+  const error = {
+    role: "assistant",
+    stopReason: "error",
+    content: [],
+  };
+  markProviderRefusal(error, { class: "limit", provider: "agent-a", model: "model-a" });
+  let handler: ((event: unknown) => void) | undefined;
+  let leaf = entries.at(-1)?.id ?? null;
+  let branch = [...entries];
+  return {
+    subscribe(listener: (event: unknown) => void) {
+      handler = listener;
+      return () => {};
+    },
+    async prompt() {
+      log.push("prompt");
+      if (refused) {
+        if (postRefusal !== undefined) {
+          branch = postRefusal.branch;
+          leaf = postRefusal.leaf;
+        } else {
+          branch = [
+            ...branch,
+            { id: "u-refused", type: "message", parentId: leaf, message: { role: "user" } },
+            {
+              id: "e-refused",
+              type: "message",
+              parentId: "u-refused",
+              message: { role: "assistant" },
+            },
+          ];
+          leaf = "e-refused";
+        }
+        handler?.({ type: "agent_end", messages: [error] });
+        return;
+      }
+      leaf = "answer";
+      handler?.({
+        type: "agent_end",
+        messages: [{ role: "assistant", content: [{ type: "text", text: "ok" }] }],
+      });
+    },
+    sessionTree: {
+      leafId: () => leaf,
+      branch: () => branch,
+      async navigate(targetId: string) {
+        // pi's parent rule: a user message or a custom entry goes to its parent.
+        const entry = branch.find((candidate) => candidate.id === targetId);
+        const toParent = entry?.type === "custom" || entry?.message?.role === "user";
+        const at = branch.findIndex((candidate) => candidate.id === targetId);
+        if (toParent) {
+          leaf = branch[at]?.parentId ?? null;
+          branch = branch.slice(0, at);
+        } else {
+          leaf = targetId;
+          branch = branch.slice(0, at + 1);
+        }
+        return { cancelled: false };
+      },
+    },
+    dispose() {},
+  };
+}
+
+function fakeProviders(sessions: RunSession[], log: string[]) {
+  let calls = 0;
+  return {
+    choose: () => {
+      calls += 1;
+      return calls === 1 ? { index: 0, probe: false } : { index: 1, probe: false };
+    },
+    earliestTry: () => undefined,
+    turnRefused: () => {},
+    turnAnswered: () => {},
+    session: async (index: number) => sessions[index] as RunSession,
+    names: ["agent-a/model-a", "agent-b/model-b"],
+  };
+}
+
+describe("the way back's two hard shapes (#579 slice 4)", () => {
+  it("a session whose last entry is a custom message is restored through its child", async () => {
+    const log: string[] = [];
+    const resident = treeSession(
+      [
+        { id: "u1", type: "message", message: { role: "user" } },
+        { id: "a1", type: "message", message: { role: "assistant" } },
+        { id: "c1", type: "custom", parentId: "a1" },
+      ],
+      true,
+      log,
+    );
+    const fallback = treeSession([], false, log);
+    const admission = createTurnAdmission({
+      log: () => {},
+      providers: fakeProviders([resident, fallback], log),
+    });
+    admission.bind(resident);
+    try {
+      const messages = await admission.admitTurn({ kind: "cron", job: "a" }, "do the thing");
+      expect(messages).toHaveLength(1);
+      expect(resident.sessionTree?.leafId()).toBe("c1");
+      expect(resident.sessionTree?.branch().map((entry) => entry.id)).toEqual(["u1", "a1", "c1"]);
+    } finally {
+      admission.close();
+      await admission.drain();
+    }
+  }, 20_000);
+
+  it("a compaction after the remembered entry fails the turn and never repeats it", async () => {
+    const log: string[] = [];
+    const resident = treeSession(
+      [{ id: "u1", type: "message", message: { role: "user" } }],
+      true,
+      log,
+      {
+        leaf: "compact",
+        branch: [
+          { id: "u1", type: "message", parentId: null, message: { role: "user" } },
+          { id: "u-refused", type: "message", parentId: "u1", message: { role: "user" } },
+          { id: "e-refused", type: "message", parentId: "u-refused" },
+          { id: "compact", type: "compaction", parentId: "e-refused" },
+        ],
+      },
+    );
+    const fallback = treeSession([], false, log);
+    const admission = createTurnAdmission({
+      log: () => {},
+      providers: fakeProviders([resident, fallback], log),
+    });
+    admission.bind(resident);
+    try {
+      const err = await admission
+        .admitTurn({ kind: "cron", job: "a" }, "do the thing")
+        .catch((reason: unknown) => reason);
+      expect(err).toBeInstanceOf(ProviderRefusedError);
+      expect((err as ProviderRefusedError).class).toBe("limit");
+      // Only the resident's one prompt ran.
+      expect(log).toEqual(["prompt"]);
+    } finally {
+      admission.close();
+      await admission.drain();
+    }
+  }, 20_000);
 });
