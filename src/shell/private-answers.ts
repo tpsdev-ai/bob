@@ -252,8 +252,12 @@ export function mailWhen(header: string | undefined, timeZone: string): string |
   return `${p.weekday} ${p.month} ${p.day} ${p.year}, ${p.hour}:${p.minute} ${p.dayPeriod}`;
 }
 
+/** The first `length` characters, less one when the cut would leave half of a character. */
+const cutTo = (text: string, length: number) =>
+  text.slice(0, length).replace(/[\uD800-\uDBFF]$/, "");
+
 const clip = (text: string | undefined, length: number) =>
-  text !== undefined && text.length > length ? `${text.slice(0, length)}…` : text;
+  text !== undefined && text.length > length ? `${cutTo(text, length)}…` : text;
 
 const REFUSALS: Readonly<Record<string, string>> = {
   INVALID_ARGUMENT: "Not looked up. Use a handle from a result to this message.",
@@ -282,6 +286,9 @@ const DESCRIBED = "There is one. calendar_event reads it.";
 
 const isUnreadable = ({ note }: ReadItem) => note === "unreadable";
 
+const MORE_EVENTS = "There are more events than these. Ask for a shorter window.";
+const NO_ROOM = "There is no room left to show this event.";
+
 const MAIL_NOTES = {
   cut: "The message has more text than this.",
   unreadable: "The text of this message could not be read.",
@@ -306,8 +313,7 @@ function fitted<T extends object>(
   if (text && over(shown) > 0) {
     // A character takes at least one in JSON, so leaving out `over` characters is enough.
     const start = text.slice(0, share);
-    const kept = start.slice(0, Math.max(0, start.length - over(row(start, true))));
-    shown = row(kept.replace(/[\uD800-\uDBFF]$/, ""), true);
+    shown = row(cutTo(start, Math.max(0, start.length - over(row(start, true)))), true);
   }
   return over(shown) > 0 ? undefined : shown;
 }
@@ -376,19 +382,21 @@ function resultText(
       handle,
     }));
   };
+  // The list ends at the first event that does not fit, so that none before its end is missing.
   let used = 0;
   const events = outcome.items.map(row).filter((event) => {
-    used += JSON.stringify(event ?? {}).length;
-    return event !== undefined && used <= room;
+    used += event === undefined ? room + 1 : JSON.stringify(event).length;
+    return used <= room;
   });
   const more = outcome.more === true || events.length < outcome.items.length;
+  const listed = tool === UPCOMING;
   const unread = [...(outcome.missing ?? []), ...(outcome.limited ?? [])];
   const read = asked.filter((name) => !unread.includes(name));
   return JSON.stringify({
     note,
-    ...(tool === UPCOMING ? { calendars_read: read } : {}),
+    ...(listed ? { calendars_read: read } : {}),
     events,
-    ...(more ? { more: "There are more events than these. Ask for a shorter window." } : {}),
+    ...(more ? { more: listed ? MORE_EVENTS : NO_ROOM } : {}),
     ...(outcome.missing !== undefined ? { could_not_be_read: outcome.missing } : {}),
     ...(outcome.limited !== undefined ? { left_out_by_the_limit: outcome.limited } : {}),
   });

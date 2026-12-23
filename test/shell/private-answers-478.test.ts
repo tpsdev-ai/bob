@@ -538,7 +538,10 @@ describe("private answers (bob#478)", () => {
     expect(more).toBeUndefined();
     expect(events[0].description).toMatch(/^x{1000,1999}…$/);
     // Each read takes up to half of what is left; in the end not even the title and place fit.
-    expect(later.at(-1)).toMatchObject({ events: [], more: expect.any(String) });
+    expect(later.at(-1)).toMatchObject({
+      events: [],
+      more: "There is no room left to show this event.",
+    });
   });
 
   it("event-cut: a cut leaves no half character, and a text of quotes does not cost the event", async () => {
@@ -565,6 +568,51 @@ describe("private answers (bob#478)", () => {
     expect(shown[0]).toMatch(/^(😀)+…$/u);
     expect(shown[1]).toMatch(/^x(😀)+…$/u);
     expect(shown[2]).toMatch(/^"*…$/);
+    // With more room, only the length a field may have cuts these texts.
+    const long = `x${"😀".repeat(1_500)}`;
+    const whole = "p".repeat(200);
+    const one = { ...event("e0", long), location: whole, description: long };
+    const reply = ({ url }: { url: URL }) => ({
+      json: url.pathname.endsWith("/e0") ? one : { items: [one] },
+    });
+    const read = (body: Body): Said => {
+      return { calls: [["calendar_event", { handle: results(body)[0].events[0].handle }]] };
+    };
+    const fields = ["summary", "start", "end", "location", "description"];
+    const h = await harness([{ calls: [LOOKUP] }, read, { text: "ok" }], {
+      policy: { fields },
+      reply,
+    });
+    expect(await h.ask("where is it?")).toBe("ok");
+    const [row] = results(h.requests[2])[1].events;
+    for (const [text, length] of [
+      [row.title, 200],
+      [row.description, 2_000],
+    ])
+      expect(text).toBe(`x${"😀".repeat(length / 2 - 1)}…`);
+    expect(row.place).toBe(whole);
+  });
+
+  it("event-order: when an event has no room, the list ends before it and says that there are more", async () => {
+    const quotes = '"'.repeat(200);
+    const wide = (id: string) => ({ ...event(id, quotes), location: quotes });
+    const items = [event("e1", "dentist"), wide("e2"), event("e3", "lunch")];
+    const days = [21, 22, 23, 24].map((day) => {
+      const [start, end] = [day, day + 1].map((date) => `2026-12-${date}T00:00:00Z`);
+      return ["calendar_events", { start, end, calendar: "personal" }];
+    }) as Said["calls"];
+    const many = Array.from({ length: 12 }, (_, n) => event(`m${n}`, "t".repeat(200)));
+    const h = await harness([{ calls: days }, { text: "ok" }], {
+      reply: ({ url }) => ({
+        json: { items: url.searchParams.get("timeMin")?.startsWith("2026-12-24") ? items : many },
+      }),
+      policy: { fields: ["summary", "start", "end", "location"] },
+      block: BLOCK.replace("16384", "8192"),
+    });
+    expect(await h.ask("what is on?")).toBe("ok");
+    const last = results(h.requests[1]).at(-1);
+    expect(last.events.map(({ title }: { title: string }) => title)).toEqual(["dentist"]);
+    expect(last.more).toBe("There are more events than these. Ask for a shorter window.");
   });
 
   it("asked-before-refused: a lookup that was refused may be made again", async () => {
