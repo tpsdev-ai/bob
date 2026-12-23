@@ -99,6 +99,13 @@ const NEEDS: Readonly<Record<PrivateReadToolName, readonly ReadOperationName[]>>
   mail_read: ["messages.list", "messages.get"],
 };
 
+/** The read tools a grant with these operations gives the model. */
+export function offeredReadTools(operations: readonly ReadOperationName[]): PrivateReadToolName[] {
+  return PRIVATE_READ_TOOL_NAMES.filter((name) =>
+    NEEDS[name].every((operation) => operations.includes(operation)),
+  );
+}
+
 type Mail = Extract<HeldContent, { kind: "message" }>;
 
 export interface PrivateReadTool {
@@ -315,9 +322,7 @@ export async function openPrivateReads(options: PrivateReadsOptions): Promise<Pr
       "bob: reconciliation is pending: a receipt from an earlier turn could not be written; try again when the memory service answers",
     );
   }
-  const offered = PRIVATE_READ_TOOL_NAMES.filter((name) =>
-    NEEDS[name].every((op) => policy.operations.includes(op)),
-  );
+  const offered = offeredReadTools(policy.operations);
   const threads = policy.operations.includes("threads.get");
   const events = new Map<string, { alias: string; name: string }>();
   /** The messages this reader's searches returned. */
