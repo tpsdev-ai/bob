@@ -106,6 +106,9 @@ describe("readProviderEpisode (#579 slice 4)", () => {
     ],
     ["a control character in model", (value) => (first(value).model = "model\u0001a")],
     ["an empty provider", (value) => (first(value).provider = "")],
+    ["a provider that is a number", (value) => (first(value).provider = 5)],
+    ["a model that is a number", (value) => (first(value).model = 5)],
+    ["a refusal that is null", (value) => (value.refusals = [null])],
   ];
   for (const [label, mutate] of refusedRows) {
     it(`calls ${label} unreadable`, () => {
@@ -230,10 +233,12 @@ describe("createProviderEpisode (#579 slice 4)", () => {
       expect(episode.choose()).toEqual({ index: 1, probe: false });
     });
 
-    it("gives the primary back as a probe when it is due", () => {
+    it("gives the primary back as a probe from its next try on", () => {
       const episode = make();
       episode.turnRefused(0, refused("limit"));
-      clock = new Date(NOW.getTime() + 2 * MIN);
+      clock = new Date(NOW.getTime() + MIN - 1);
+      expect(episode.choose()).toEqual({ index: 1, probe: false });
+      clock = new Date(NOW.getTime() + MIN);
       expect(episode.choose()).toEqual({ index: 0, probe: true });
     });
 
@@ -294,12 +299,23 @@ describe("createProviderEpisode (#579 slice 4)", () => {
       ]);
     });
 
-    it("names no time when the primary gave none", async () => {
-      make().turnRefused(0, refused("down"));
-      await settle();
-      expect(notices).toEqual([
-        "My model provider is not answering. Until it answers again I answer with provider-b/model-b, which does not know the conversation so far.",
-      ]);
+    it("names no time when the primary gave none, with and without a fallback", async () => {
+      const alone = "I can't answer in channels, and scheduled jobs fail.";
+      const helped =
+        "Until it answers again I answer with provider-b/model-b, which does not know the conversation so far.";
+      for (const [cls, reason, until] of [
+        ["down", "My model provider is not answering.", "Until it does"],
+        ["limit", "My model provider's usage limit is reached.", "Until it is lifted"],
+        ["payment", "My model provider refuses my requests for payment.", "Until that is settled"],
+      ] as const) {
+        notices = [];
+        for (const providers of [[ONE], PROVIDERS]) {
+          rmSync(path, { force: true });
+          make(providers).turnRefused(0, refused(cls));
+          await settle();
+        }
+        expect(notices).toEqual([`${reason} ${until} ${alone}`, `${reason} ${helped}`]);
+      }
     });
 
     it("says no provider answers, at most once an hour until the primary answers", async () => {
@@ -420,15 +436,17 @@ describe("createProviderEpisode (#579 slice 4)", () => {
       expect(stored().refusals).toHaveLength(2);
     });
 
-    it("drops a removed provider's record with one log line", () => {
+    it("drops the records of removed providers with one log line", () => {
       writeFileSync(
         path,
         JSON.stringify(
           record([
             refusalRow(),
+            // Another model of a listed provider, and a listed model of another provider.
+            refusalRow({ provider: "provider-b", model: "model-z" }),
             refusalRow({
               provider: "provider-z",
-              model: "model-z",
+              model: "model-c",
               nextTry: NOW.toISOString(),
             }),
           ]),
@@ -436,7 +454,7 @@ describe("createProviderEpisode (#579 slice 4)", () => {
       );
       const episode = make();
       expect(logs.filter((m) => m.includes("no longer listed"))).toHaveLength(1);
-      expect(logs.join(" ")).toContain("1 provider(s)");
+      expect(logs.join(" ")).toContain("2 provider(s)");
       expect(stored().refusals).toHaveLength(1);
       expect(episode.choose()).toEqual({ index: 1, probe: false });
       // The kept record's, not the earlier one of the dropped provider.
@@ -467,6 +485,13 @@ describe("createProviderEpisode (#579 slice 4)", () => {
         await settle();
         expect(notices).toEqual([]);
       }
+    });
+
+    it("tries to remove a file that cannot be read, and starts without a refusal", () => {
+      mkdirSync(path);
+      expect(make().choose()).toEqual({ index: 0, probe: false });
+      expect(logs[0]).toBe("[bob] the provider refusal file is unreadable; removing it");
+      expect(logs[1]).toStartWith("[bob] could not remove the provider refusal file:");
     });
 
     it("still sends the notice when the write fails", async () => {

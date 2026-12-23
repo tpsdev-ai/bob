@@ -83,7 +83,7 @@ export function readProviderEpisode(text: string): ProviderEpisodeReading {
     if (!FILE_KEYS.has(key)) return { valid: false };
   }
   if (raw.version !== 2) return { valid: false };
-  const everyRefused = raw.everyRefused === undefined ? undefined : isoTime(raw.everyRefused);
+  const everyRefused = isoTime(raw.everyRefused);
   if (raw.everyRefused !== undefined && everyRefused === undefined) return { valid: false };
   if (!Array.isArray(raw.refusals)) return { valid: false };
   if (raw.refusals.length < 1 || raw.refusals.length > MAX_REFUSALS) return { valid: false };
@@ -107,7 +107,7 @@ export function readProviderEpisode(text: string): ProviderEpisodeReading {
     if (typeof row.tries !== "number" || !Number.isInteger(row.tries) || row.tries < 1) {
       return { valid: false };
     }
-    const resetsAt = row.resetsAt === undefined ? undefined : isoTime(row.resetsAt);
+    const resetsAt = isoTime(row.resetsAt);
     if (row.resetsAt !== undefined && resetsAt === undefined) return { valid: false };
     refusals.push({
       provider: row.provider,
@@ -318,14 +318,13 @@ export function createProviderEpisode(opts: ProviderEpisodeOptions): ProviderEpi
     let earliest: ReturnType<ProviderEpisode["earliestRefusal"]>;
     for (const [index, refusal] of refusals) {
       if (earliest === undefined || refusal.nextTry.getTime() < earliest.nextTry.getTime()) {
-        const entry = providers[index];
-        if (entry === undefined) continue;
+        const { provider, model } = providers[index] as ProviderEntry;
         earliest = {
           index,
           nextTry: refusal.nextTry,
           class: refusal.class,
-          provider: entry.provider,
-          model: entry.model,
+          provider,
+          model,
           ...(refusal.resetsAt ? { resetsAt: refusal.resetsAt } : {}),
         };
       }
