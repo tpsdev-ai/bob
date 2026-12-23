@@ -166,7 +166,9 @@ function exactKeys(
 ): string | undefined {
   for (const key of Object.keys(value)) {
     if (key === "origins") return `${where} has an origins field; a grant names no origins`;
-    if (!allowed.includes(key)) return `${where} has an unknown key "${key}"`;
+    // Without the key itself: this text reaches the log and `bob doctor`.
+    if (!allowed.includes(key))
+      return `${where} has an unknown key; it may hold ${allowed.join(", ")}`;
   }
   for (const key of required) {
     if (!Object.hasOwn(value, key)) return `${where} is missing "${key}"`;
@@ -201,7 +203,9 @@ export function calendarEntryProblem(entry: GoogleCalendarEntry): string | undef
   if (entry.accessRole === "freeBusyReader") return "a calendar entry is freeBusyReader";
   const expected = entry.role === "own" ? "owner" : "reader";
   if (entry.accessRole !== expected) {
-    return `a ${entry.role} calendar entry must be ${expected}, not ${entry.accessRole}`;
+    // Only Google's own role names are repeated: in a policy file this can be any text.
+    const known = ["owner", "writer", "reader"].includes(entry.accessRole);
+    return `a ${entry.role} calendar entry must be ${expected}${known ? `, not ${entry.accessRole}` : ""}`;
   }
   return undefined;
 }
