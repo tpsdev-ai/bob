@@ -7,8 +7,9 @@
 // abort, the tool-loop stop, an exhausted empty or reasoning-only response)
 // changes nothing, in either row of the table.
 //
-// Nothing here changes a turn's own result or delays it: the admission calls
-// these methods synchronously inside a try/catch, and a notice is never awaited.
+// Nothing here changes a turn's own result: the admission calls these methods
+// inside a try/catch. The file is one small synchronous write; a notice is
+// never awaited.
 
 import { readFileSync, unlinkSync } from "node:fs";
 import { writeFileReplacing } from "./init.js";

@@ -1,7 +1,15 @@
 // bob#579 slice 2 — the episode file, the reader and the notice texts, without
 // a session. The clock is passed; nothing here depends on the real date.
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createProviderEpisode, readProviderEpisode } from "../../src/shell/provider-episode.js";
@@ -212,6 +220,18 @@ describe("createProviderEpisode (#579 slice 2)", () => {
       expect(logs).toHaveLength(1);
       expect(logs[0]).toContain("names another provider/model");
       expect(existsSync(path)).toBe(false);
+    }
+  });
+
+  it("removes an unreadable file with one log line and starts without an episode", async () => {
+    for (const text of ["not JSON, private text", '{"version":1,"since":"private text"}']) {
+      logs = [];
+      writeFileSync(path, text);
+      make().turnAnswered();
+      await settle();
+      expect(logs).toEqual(["[bob] the provider refusal file is unreadable; removing it"]);
+      expect(existsSync(path)).toBe(false);
+      expect(notices).toEqual([]);
     }
   });
 

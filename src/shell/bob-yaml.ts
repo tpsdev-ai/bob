@@ -482,7 +482,7 @@ export function readProviderLimits(
         throw new BobYamlError(
           "provider",
           line,
-          `"notice_channel" must be quoted: write it as a string of 17 to 20 digits, because YAML has already rounded this number.`,
+          `"notice_channel" must be quoted: write it as a string of 17 to 20 digits, because YAML may round an unquoted number.`,
         );
       }
       if (typeof value !== "string" || !/^[0-9]{17,20}$/.test(value)) {
