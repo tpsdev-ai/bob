@@ -1,0 +1,1 @@
+- **Private answers refuse the name of an Ollama cloud model.** With `private_answers.model` set to a name such as `name:cloud` or `name:31b-cloud`, the local Ollama would pass calendar and mail text on to ollama.com. bob now refuses such a name at the start, and `bob doctor` reports it. A cloud model that was copied to another name is not noticed.
