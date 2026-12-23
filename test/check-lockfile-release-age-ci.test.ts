@@ -1,4 +1,4 @@
-// The test pins the structure of ci.yml, codeql.yml, socket.yml and release-publish.yml: every workflow, job and step key is from a fixed allow set, every action any step uses is from a fixed allow set, pinned to a full commit SHA, with fixed input names, a `uses:` step may not set `env`, a job with no run step must depend on a job that runs the checker first, no job or step condition uses a status-check function, and the checker and the ancestry guard have fixed shapes; an edit outside these sets fails the test until the sets are deliberately changed in review. Whether the SHA is the right release commit is checked by scripts/check-action-pins.mjs and review, not here. The npm pin prefix checks two input values: the pinned Bun version and `persist-credentials: false`. The action allow-set check does not inspect other input values or action contents.
+// The test pins the structure of ci.yml, codeql.yml, socket.yml, release-publish.yml and voice-launcher.yml: every workflow, job and step key is from a fixed allow set, every action any step uses is from a fixed allow set, pinned to a full commit SHA, with fixed input names, a `uses:` step may not set `env`, a job with no run step must depend on a job that runs the checker first, no job or step condition uses a status-check function, and the checker and the ancestry guard have fixed shapes; an edit outside these sets fails the test until the sets are deliberately changed in review. Whether the SHA is the right release commit is checked by scripts/check-action-pins.mjs and review, not here. The npm pin prefix checks two input values: the pinned Bun version and `persist-credentials: false`. The action allow-set check does not inspect other input values or action contents.
 import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
@@ -303,7 +303,13 @@ test("workflow keys, conditions, shapes and checker ordering", () => {
   const sources = readdirSync(WORKFLOWS)
     .filter((name) => name.endsWith(".yml") || name.endsWith(".yaml"))
     .sort();
-  expect(sources).toEqual(["ci.yml", "codeql.yml", "release-publish.yml", "socket.yml"]);
+  expect(sources).toEqual([
+    "ci.yml",
+    "codeql.yml",
+    "release-publish.yml",
+    "socket.yml",
+    "voice-launcher.yml",
+  ]);
   const problems = sources.flatMap((name) => {
     const workflow = parseYaml(readFileSync(join(WORKFLOWS, name), "utf8")) as Workflow;
     return orderingProblems(workflow, `.github/workflows/${name}`);
