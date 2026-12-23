@@ -96,8 +96,8 @@ export function installBaseUrlTransport(
     const transcript = normalizeContext(context);
     const controller = new AbortController();
     const supplied = (options ?? {}) as Record<string, unknown>;
-    // bob#579 slice 4: a probe is one request, whatever the row allows, and has
-    // the probe's limit, which is the row's own where it has one.
+    // bob#579 slice 4: a probe's request is sent once, whatever the row allows, and
+    // has the probe's limit, which is the row's own where it has one.
     const probeIdleMs = probeIdleTimeoutOf(options);
     const request: ProviderRequestPolicy | undefined =
       probeIdleMs === undefined

@@ -734,7 +734,9 @@ describe("the way back's two hard shapes (#579 slice 4)", () => {
         const turn = admission.admitTurn({ kind: "cron", job: "a" }, "do the thing");
         await expect(turn).rejects.toBeInstanceOf(ProviderRefusedError);
         expect(log).toEqual(["prompt"]);
-        expect(lines.at(-1)).toEndWith(reason);
+        expect(lines.at(-1)).toBe(
+          `[bob] turn not sent: could not move the refused prompt back: ${reason}`,
+        );
       } finally {
         admission.close();
         await admission.drain();

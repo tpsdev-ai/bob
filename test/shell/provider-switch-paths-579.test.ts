@@ -31,8 +31,9 @@ type Reply =
   | "ok"
   | "never"
   | "afterHeaders"
+  | "empty"
   | { lateMs: number }
-  | { status: number; resetsInDays?: number };
+  | { status: number; resetsInDays?: number; stalls?: boolean };
 
 const chunk = (delta: unknown, finish: string | null) =>
   `data: ${JSON.stringify({ id: "c", object: "chat.completion.chunk", created: 0, model: "m", choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`;
@@ -82,6 +83,10 @@ async function provider(reply: () => Reply): Promise<Provider> {
       if (typeof next === "object") {
         const resets_at = Math.floor((Date.now() + (next.resetsInDays ?? 0) * DAY) / 1000);
         res.writeHead(next.status, { "content-type": "application/json" });
+        if (next.stalls) {
+          res.write("{");
+          return;
+        }
         res.end(JSON.stringify({ error: next.resetsInDays === undefined ? {} : { resets_at } }));
         return;
       }
@@ -90,7 +95,7 @@ async function provider(reply: () => Reply): Promise<Provider> {
         res.write(": open\n\n");
         return;
       }
-      res.end(ANSWER);
+      res.end(next === "empty" ? `${chunk({}, "stop")}data: [DONE]\n\n` : ANSWER);
     });
   });
   // A WebSocket is accepted at the TCP level and never answered.
@@ -243,6 +248,45 @@ describe("a probe (#579 slice 4)", () => {
     }
   }
 
+  it("keeps the class of a refusal whose body never ends", async () => {
+    const [name, id, models] = primaries[0];
+    for (const [status, cls] of [
+      [429, "limit"],
+      [402, "payment"],
+    ] as const) {
+      const list = [await provider(() => ({ status, stalls: true })), await provider(() => "ok")];
+      const primary = { name, model: id, models: models(list[0]?.base ?? "") };
+      const handle = await start(list, { primary, due: `${name}/${id}` });
+      expect(JSON.stringify((await ask(handle)).at(-1))).toContain("the answer");
+      expect(list.map((one) => one.posts)).toEqual([1, 1]);
+      expect(recorded()).toMatchObject([{ provider: name, class: cls, tries: 2 }]);
+      await handle.shutdown();
+    }
+  }, 10_000);
+
+  it("alone has the limit: any other request may take longer", async () => {
+    const list = [await provider(() => ({ lateMs: 800 })), await provider(() => "ok")];
+    const [name, id, models] = primaries[2];
+    const primary = { name, model: id, models: models(list[0]?.base ?? "") };
+    const handle = await start(list, { primary });
+    expect(JSON.stringify((await ask(handle)).at(-1))).toContain("the answer");
+    expect(list.map((one) => one.posts)).toEqual([1, 0]);
+  }, 10_000);
+
+  it("asks again after an empty answer, as any turn does", async () => {
+    let calls = 0;
+    const list = [
+      await provider(() => {
+        calls += 1;
+        return calls === 1 ? "empty" : "ok";
+      }),
+      await provider(() => "ok"),
+    ];
+    const handle = await start(list, { due: "agent-a-runtime/m" });
+    expect(JSON.stringify((await ask(handle)).at(-1))).toContain("the answer");
+    expect(list.map((one) => one.posts)).toEqual([2, 0]);
+  }, 10_000);
+
   it("ends by bob's limit, never by the adapter's own timer, which leaves no evidence; any other request keeps it", async () => {
     // Under Node an equal timer of the adapter fires first; Bun hides that.
     let adapterMs = 0;
@@ -302,8 +346,8 @@ describe("a probe's limit (#579 slice 4)", () => {
   // without such a row has half a second here.
   it("is the row's own, for the primary and for a fallback", async () => {
     for (const [due, waiting, lateMs, posts] of [
-      ["agent-a-runtime/m", undefined, 700, [1, 0]],
-      ["agent-b-runtime/m", "agent-a-runtime/m", 1_300, [0, 1]],
+      ["agent-a-runtime/m", undefined, 600, [1, 0]],
+      ["agent-b-runtime/m", "agent-a-runtime/m", 1_100, [0, 1]],
     ] as const) {
       const list = [await provider(() => ({ lateMs })), await provider(() => ({ lateMs }))];
       const handle = await start(list, { due, ...(waiting ? { waiting } : {}) });

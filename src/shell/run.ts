@@ -595,9 +595,10 @@ export interface RunSession {
     }>;
     navigate(targetId: string): Promise<{ cancelled: boolean }>;
   };
-  // bob#579 slice 4: what a probe turn needs — pi's auto-retry off, and each of
-  // its requests sent once and bounded by `timeoutMs`. Returns the restore, run
-  // on success and on failure. A session without it cannot be probed, and the turn fails.
+  // bob#579 slice 4: what a probe turn needs — pi's auto-retry and the row's
+  // retries off, and each request bounded by `timeoutMs`. Only an empty answer is
+  // asked for again, as in any turn. Returns the restore, run on success and on
+  // failure. A session without it cannot be probed, and the turn fails.
   beginProbe?(timeoutMs: number): () => void;
   dispose(): void;
 }

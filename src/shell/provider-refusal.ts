@@ -69,8 +69,8 @@ export class ProviderRefusedError extends Error {
   readonly code?: string;
   readonly unlistedCode?: boolean;
   readonly resetsAt?: Date;
-  // bob#579 slice 4: the tools that started in this turn before the refusal.
-  // Present only when a switch was refused because work had already run.
+  // bob#579 slice 4: the tools that started in this turn before the refusal,
+  // for an agent with fallbacks. Work already ran, so the turn is not repeated.
   toolsStarted?: string[];
 
   constructor(refusal: ProviderRefusalMark) {
