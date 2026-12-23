@@ -1,5 +1,5 @@
 // bob#356 V2b slice 1a: host proofs for the voice-launcher, run by the macOS
-// CI job (.github/workflows/ci.yml, "macos-launcher"), opt-in elsewhere.
+// CI job (.github/workflows/voice-launcher.yml, "macos-launcher"), opt-in elsewhere.
 //
 //   BOB_ROOT_PROOFS=1     runs the built launcher under real root (`sudo -n`)
 //                         and asserts the refusal; reads every account's
