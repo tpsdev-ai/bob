@@ -22,10 +22,9 @@ import type { RunSessionConfig } from "./run.js";
 import { takeProviderKey } from "./session.js";
 
 export interface PrepareFallbacksInput {
-  // The agent's name, for the `bob models <agent>` remedy.
+  // The agent's name, for the remedies that name a bob command.
   agent: string;
-  // The resident session's config: its tools, exclusions, contract, soul,
-  // admission and session budget are what an entry's session copies.
+  // The resident session's config; only its compaction threshold is read here.
   config: RunSessionConfig;
   entries: readonly ProviderFallbackEntry[];
   // The pi agent directory that holds auth.json and models.json.
@@ -35,10 +34,6 @@ export interface PrepareFallbacksInput {
   // cannot serve the agent's channels is refused here.
   capabilities: readonly string[];
   noticeChannel?: string;
-  env?: NodeJS.ProcessEnv;
-  // Test seam: a prepared runtime, so a test can drive the model check without
-  // a real models.json.
-  modelRuntime?: unknown;
 }
 
 /** The keys taken into custody, by variable. Nothing uses them yet: slice 4
@@ -96,21 +91,15 @@ function refusal(where: string, detail: string): Error {
  */
 export async function prepareFallbacks(input: PrepareFallbacksInput): Promise<PreparedFallbacks> {
   const registry = input.registry ?? DEFAULT_PROVIDER_REGISTRY;
-  const env = input.env ?? process.env;
   const custodyKeys = new Map<string, string>();
   const authPath = join(input.agentDir, "auth.json");
   const needsRuntime = input.entries.some((entry) => {
     const row = registry.find(entry.name);
     return row?.auth.kind !== "env";
   });
-  const modelRuntime =
-    (input.modelRuntime as ModelRuntime | undefined) ??
-    (needsRuntime
-      ? await ModelRuntime.create({
-          authPath,
-          modelsPath: join(input.agentDir, "models.json"),
-        })
-      : undefined);
+  const modelRuntime = needsRuntime
+    ? await ModelRuntime.create({ authPath, modelsPath: join(input.agentDir, "models.json") })
+    : undefined;
 
   for (const [index, entry] of input.entries.entries()) {
     const where = `provider.fallbacks[${index}]`;
@@ -124,7 +113,7 @@ export async function prepareFallbacks(input: PrepareFallbacksInput): Promise<Pr
       // Custody BEFORE the first session: its cleanup removes pi's own credential
       // variables (for example OPENROUTER_API_KEY) from the environment.
       try {
-        custodyKeys.set(variable, takeProviderKey(variable, row.id, env));
+        custodyKeys.set(variable, takeProviderKey(variable, row.id));
       } catch (error) {
         throw refusal(where, (error as Error).message.replace(/^bob: /, ""));
       }
@@ -140,24 +129,28 @@ export async function prepareFallbacks(input: PrepareFallbacksInput): Promise<Pr
           `pi does not know the provider ${provider}. Remedy: add it with its model to ${join(input.agentDir, "models.json")}, then run ${login}.`,
         );
       }
-      const stored = readStoredCredential(provider, authPath);
-      if (stored === undefined) {
+      const check = storedCredentialFingerprint(input.agentDir, provider);
+      if (!check.ok) {
+        // `bob login` refuses the same store, so the login is no remedy here.
+        throw refusal(where, `${check.reason}. Remedy: repair that file, then start again.`);
+      }
+      if (!check.present) {
         throw refusal(
           where,
           `no stored credential for ${entry.name} in auth.json. Remedy: ${login}.`,
         );
       }
-      if (stored.type === "api_key" && piConfigValueEnvVarNames(stored.key).length > 0) {
+      const stored = readStoredCredential(provider, authPath);
+      if (stored?.type === "api_key" && piConfigValueEnvVarNames(stored.key).length > 0) {
         throw refusal(
           where,
           `the stored key for ${entry.name} refers to an environment variable, which bob does not support for a fallback. Remedy: store the key itself with ${login}.`,
         );
       }
-      const check = storedCredentialFingerprint(input.agentDir, provider);
-      if (!check.ok || !check.usable) {
+      if (!check.usable) {
         throw refusal(
           where,
-          `the stored credential for ${entry.name} cannot be used: ${check.ok ? "it holds no key, or a placeholder" : check.reason}. Remedy: ${login}.`,
+          `the stored credential for ${entry.name} cannot be used: a fallback needs a stored key or a completed sign-in, not an empty value, a placeholder or a "!" command. Remedy: ${login}.`,
         );
       }
     }
