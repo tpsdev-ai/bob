@@ -842,7 +842,11 @@ describe("an ending that is no refusal (#579 slice 4)", () => {
         providers: {
           ...fakeProviders([resident, treeSession([], false, second)]),
           choose: (tried?: ReadonlySet<number>) =>
-            tried === undefined ? { index: 0, probe } : { index: 1, probe: false },
+            tried?.has(1)
+              ? undefined
+              : tried === undefined
+                ? { index: 0, probe }
+                : { index: 1, probe: false },
           probeEnded: (index) => probesEnded.push(index),
         },
       });
@@ -1112,10 +1116,8 @@ describe("a voice turn (#579 slice 4)", () => {
 describe("a stop during the switch (#579 slice 4)", () => {
   function switchService(session: (index: number) => Promise<RunSession>) {
     return {
-      choose: (tried?: ReadonlySet<number>) => ({
-        index: tried === undefined ? 0 : 1,
-        probe: false,
-      }),
+      choose: (tried?: ReadonlySet<number>) =>
+        tried?.has(1) ? undefined : { index: tried === undefined ? 0 : 1, probe: false },
       earliestTry: () => undefined,
       turnRefused: () => {},
       probeEnded: () => {},
@@ -1241,6 +1243,9 @@ function refusingSession(): RunSession & { prompts: number } {
 }
 
 describe("one turn over two sessions (#579 slice 4)", () => {
+  // Not again after it was tried: a mistake in the loop then fails a test and ends.
+  const onlyFallback = (tried?: ReadonlySet<number>) =>
+    tried?.has(1) ? undefined : { index: 1, probe: false };
   const admit = async (
     providers: Partial<ReturnType<typeof fakeProviders>>,
     resident: RunSession,
@@ -1309,7 +1314,7 @@ describe("one turn over two sessions (#579 slice 4)", () => {
       };
     };
     const { admission, turn } = await admit(
-      { choose: () => ({ index: 1, probe: false }), session: async () => fallback },
+      { choose: onlyFallback, session: async () => fallback },
       treeSession([], false, []),
     );
     for (const _ of [1, 2]) expect(await turn()).toHaveLength(1);
@@ -1325,7 +1330,7 @@ describe("one turn over two sessions (#579 slice 4)", () => {
       const log: string[] = [];
       const fallback = treeSession([], false, log);
       const { admission, turn } = await admit(
-        { choose: () => ({ index: 1, probe: false }), session: async () => fallback },
+        { choose: onlyFallback, session: async () => fallback },
         treeSession([], false, []),
       );
       fallback.waitForIdle = async () => {
@@ -1354,7 +1359,7 @@ describe("one turn over two sessions (#579 slice 4)", () => {
             if (tried === undefined && !first) return { index: 0, probe: false };
             first = false;
             if (tried === undefined) return { index: 1, probe: false };
-            return last ? undefined : { index: 2, probe: false };
+            return last || tried.has(2) ? undefined : { index: 2, probe: false };
           },
           session: async (index: number) =>
             (index === 1 ? stuck : treeSession([], false, log)) as RunSession,
@@ -1435,6 +1440,31 @@ describe("one turn over two sessions (#579 slice 4)", () => {
     });
   }
 
+  it("logs the first line of bob's own reason why a fallback's session cannot be built", async () => {
+    const logs: string[] = [];
+    const reasons = [
+      new Error("bob: X is not set. Remedy: export X.\nmore"),
+      new Error("no: bob: http://user:pw@host"),
+      "bob: not an Error",
+    ];
+    const { turn } = await admit(
+      {
+        choose: (tried?: ReadonlySet<number>) =>
+          tried?.has(3) ? undefined : { index: (tried?.size ?? 0) + 1, probe: false },
+        session: async (index: number) => Promise.reject(reasons[index - 1]),
+        names: ["agent-a/model-a", "agent-b/model-b", "agent-c/model-c", "agent-d/model-d"],
+      },
+      treeSession([], false, []),
+      logs,
+    );
+    await turn();
+    expect(logs.filter((line) => line.includes("could not be built"))).toEqual([
+      "[bob] the session for provider agent-b/model-b could not be built: X is not set. Remedy: export X.",
+      "[bob] the session for provider agent-c/model-c could not be built",
+      "[bob] the session for provider agent-d/model-d could not be built",
+    ]);
+  });
+
   it("fails with the fallback's own outage when no provider before it refused in this turn, and logs it", async () => {
     const logs: string[] = [];
     const { turn } = await admit(
@@ -1458,7 +1488,8 @@ describe("one turn over two sessions (#579 slice 4)", () => {
     const refused: number[] = [];
     const sent = await admit(
       {
-        choose: (tried?: ReadonlySet<number>) => ({ index: tried?.size ?? 0, probe: false }),
+        choose: (tried?: ReadonlySet<number>) =>
+          tried?.has(2) ? undefined : { index: tried?.size ?? 0, probe: false },
         session: async (index: number) => {
           if (index === 2) return treeSession([], false, log);
           sent.admission.close();
@@ -1484,7 +1515,8 @@ describe("one turn over two sessions (#579 slice 4)", () => {
       const logs: string[] = [];
       const { turn } = await admit(
         {
-          choose: () => ({ index: 1, probe }),
+          choose: (tried?: ReadonlySet<number>) =>
+            tried?.has(1) ? undefined : { index: 1, probe },
           session: async () => session,
           names: ["agent-a/model-a", "agent-b/family/m"],
         },

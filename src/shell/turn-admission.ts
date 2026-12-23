@@ -124,6 +124,13 @@ export interface ProviderService {
   probeTimeoutMs?(index: number): number | undefined;
 }
 
+// The first line of one of bob's own refusals; "" for any other error, because its
+// text can hold an address with a password.
+function ownReason(err: unknown): string {
+  const [first = ""] = err instanceof Error ? err.message.split("\n", 1) : [];
+  return first.startsWith("bob: ") ? `: ${first.slice(5)}` : "";
+}
+
 // How long a turn waits for a fallback's session that still runs a stopped prompt.
 // Then that fallback counts as down: every other turn waits behind this one.
 const FALLBACK_IDLE_MS = 30_000;
@@ -548,8 +555,10 @@ export function createTurnAdmission(
               let built: RunSession | undefined;
               try {
                 built = await service.session(index);
-              } catch {
-                log(`[bob] the session for provider ${nameOf(index)} could not be built`);
+              } catch (err) {
+                log(
+                  `[bob] the session for provider ${nameOf(index)} could not be built${ownReason(err)}`,
+                );
               }
               // As the resident session above: a loop-broken prompt can still run on it.
               const idle = built?.waitForIdle?.();

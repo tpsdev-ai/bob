@@ -1,0 +1,1 @@
+- **The notice about a provider switch no longer promises which fallback answers (#579).** With more than one entry in `provider.fallbacks` it names the first one bob tries, because another one may answer.

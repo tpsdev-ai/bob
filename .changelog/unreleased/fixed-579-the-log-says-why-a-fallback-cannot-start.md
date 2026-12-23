@@ -1,0 +1,1 @@
+- **The log says why a fallback provider's session could not be built (#579).** It adds the first line of bob's own message, for example a missing variable and its remedy. For any other error it still gives only the provider's name, because the text can hold an address with a password.

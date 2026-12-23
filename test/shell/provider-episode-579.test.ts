@@ -340,6 +340,14 @@ describe("createProviderEpisode (#579 slice 4)", () => {
       episode.turnRefused(0, refused("limit", { resetsAt: RESETS }));
       await settle();
       expect(notices).toEqual([
+        `My model provider's usage limit is reached. It resets on ${formatResetAt(RESETS)}. Until then I answer with my other providers, first provider-b/model-b. They do not know the conversation so far.`,
+      ]);
+    });
+
+    it("names an only fallback as the one that answers", async () => {
+      make(PROVIDERS.slice(0, 2)).turnRefused(0, refused("limit", { resetsAt: RESETS }));
+      await settle();
+      expect(notices).toEqual([
         `My model provider's usage limit is reached. It resets on ${formatResetAt(RESETS)}. Until then I answer with provider-b/model-b, which does not know the conversation so far.`,
       ]);
     });
@@ -347,7 +355,7 @@ describe("createProviderEpisode (#579 slice 4)", () => {
     it("names no time when the primary gave none, with and without a fallback", async () => {
       const alone = "I can't answer in channels, and scheduled jobs fail.";
       const helped =
-        "Until it answers again I answer with provider-b/model-b, which does not know the conversation so far.";
+        "Until it answers again I answer with my other providers, first provider-b/model-b. They do not know the conversation so far.";
       for (const [cls, reason, until] of [
         ["down", "My model provider is not answering.", "Until it does"],
         ["limit", "My model provider's usage limit is reached.", "Until it is lifted"],
