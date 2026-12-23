@@ -1197,16 +1197,16 @@ built-in ones (see pi's `docs/models.md`); the table lists a built-in choice for
 
 | provider | a model pi lists |
 | --- | --- |
-| `openai-codex` | `gpt-5.4` |
+| `openai-codex` | `gpt-6.2-sol` |
 | `xai` | `grok-4.3` |
 | `kimi-coding` | `k3` |
-| `github-copilot` | `claude-sonnet-4` |
+| `github-copilot` | `claude-sonnet-5.5` |
 | `anthropic` | `claude-sonnet-4-6` |
 
 ```yaml
 provider:
   name: openai-codex
-  model: gpt-5.4
+  model: gpt-6.2-sol
   context_window: <tokens>    # REQUIRED (see Model budget)
 ```
 

@@ -1,0 +1,1 @@
+- **The README's subscription table names models that pi still has.** It is now `gpt-6.2-sol` for `openai-codex`, also in the `bob.yaml` example, and `claude-sonnet-5.5` for `github-copilot`. An agent whose `bob.yaml` was changed to either old name, as that section describes, did not start: "model not found".
