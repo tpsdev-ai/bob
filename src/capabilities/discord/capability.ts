@@ -33,6 +33,7 @@
 
 import { type TSchema, Type } from "typebox";
 import type { DiscordClient, DiscordMessage } from "../../shell/discord-types.js";
+import type { ProviderNoticeService } from "../../shell/provider-episode.js";
 import { ProviderRefusedError, providerRefusalReply } from "../../shell/provider-refusal.js";
 import type { AdmissionToken, TurnAdmission } from "../../shell/turn-admission.js";
 import { cleanContent } from "./clean.js";
@@ -187,6 +188,9 @@ export interface WireOptions {
   readOrigin?: TurnAdmission["readOrigin"];
   // The caller's own admission token (see TurnAdmission.activeAdmission).
   activeAdmission?: TurnAdmission["activeAdmission"];
+  // bob#579 slice 2: the runtime's provider-notice hand-over. When present,
+  // this session becomes its one sender; a rebuilt session replaces it.
+  notice?: ProviderNoticeService;
   pi: PiLike;
   client: DiscordClient;
   config: DiscordCapabilityConfig;
@@ -245,6 +249,11 @@ export function wireDiscordCapability(opts: WireOptions): WiredCapability {
   const { pi, client, config } = opts;
   const log = opts.log ?? ((m: string) => console.error(m));
   const allowed = new Set(config.channelIds);
+
+  // bob#579 slice 2: one sender slot. The runtime owns it; this session replaces
+  // whatever was there, so a notice is never sent twice.
+  const notice = opts.notice;
+  notice?.setSender((text) => client.reply(notice.channelId, text));
 
   // bob#527: the admission tokens of the turns that posted to their own
   // channel through discord_reply. A mention turn in this set does not also

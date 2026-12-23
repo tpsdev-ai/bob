@@ -1326,6 +1326,94 @@ describe("runDoctor — tps-mail", () => {
   });
 });
 
+describe("runDoctor — provider refusal (#579 slice 2)", () => {
+  let home: string;
+
+  beforeEach(() => {
+    home = mkdtempSync(join(tmpdir(), "bob-doctor-refusal-"));
+  });
+
+  afterEach(() => {
+    rmSync(home, { recursive: true, force: true });
+  });
+
+  const report = () =>
+    runDoctor({
+      name: "testbot",
+      agentsRoot: join(home, "agents"),
+      flairKeysDir: join(home, ".flair", "keys"),
+      homeDir: home,
+    });
+
+  it("is OK with none recorded when there is no file", () => {
+    makeHealthyAgent({ home, name: "testbot" });
+    expect(report().checks.find((c) => c.name === "provider refusal")?.status).toBe("ok");
+    expect(report().checks.find((c) => c.name === "provider refusal")?.detail).toBe(
+      "none recorded",
+    );
+  });
+
+  it("warns with the class, since and reset time, and its fix", () => {
+    const { agentDir } = makeHealthyAgent({ home, name: "testbot" });
+    writeFileSync(
+      join(agentDir, "provider-refusal.json"),
+      JSON.stringify({
+        version: 1,
+        provider: "provider-a",
+        model: "model-a",
+        class: "limit",
+        since: "2026-12-22T12:00:00.000Z",
+        resetsAt: "2026-12-23T12:00:00.000Z",
+      }),
+    );
+    const check = report().checks.find((c) => c.name === "provider refusal");
+    expect(check?.status).toBe("warn");
+    expect(check?.detail).toBe(
+      "provider-a/model-a: limit since 2026-12-22T12:00:00.000Z, resets 2026-12-23T12:00:00.000Z",
+    );
+    expect(check?.fix).toBe("bob tries the provider again at the next turn");
+  });
+
+  it("names the billing fix for a payment refusal", () => {
+    const { agentDir } = makeHealthyAgent({ home, name: "testbot" });
+    writeFileSync(
+      join(agentDir, "provider-refusal.json"),
+      JSON.stringify({
+        version: 1,
+        provider: "provider-a",
+        model: "model-a",
+        class: "payment",
+        since: "2026-12-22T12:00:00.000Z",
+      }),
+    );
+    const check = report().checks.find((c) => c.name === "provider refusal");
+    expect(check?.status).toBe("warn");
+    expect(check?.fix).toBe("check the billing of the provider account");
+  });
+
+  it("warns on an unreadable file and never prints its content", () => {
+    const { agentDir } = makeHealthyAgent({ home, name: "testbot" });
+    const path = join(agentDir, "provider-refusal.json");
+    writeFileSync(
+      path,
+      JSON.stringify({
+        version: 1,
+        provider: "provider-a",
+        model: "secret\u0001model",
+        class: "limit",
+        since: "2026-12-22T12:00:00.000Z",
+      }),
+    );
+    const r = report();
+    const check = r.checks.find((c) => c.name === "provider refusal");
+    expect(check?.status).toBe("warn");
+    expect(check?.fix).toBe(`remove ${path}`);
+    const out = formatReport(r);
+    expect(out).not.toContain("secret");
+    expect(out).not.toContain("\u0001");
+  });
+});
+
 // bob#478: one row for each state of the answers to the owner's DM. `start` is what
 // `createPrivateAnswers` makes of the same files: "on", or its log line or error.
 describe("private answers check (bob#478)", () => {
@@ -1449,13 +1537,19 @@ describe("private answers check (bob#478)", () => {
       },
       start: `${OFF}the Google grant is not active`,
     },
-    "a grant that cannot list events": {
+    "a grant that can look nothing up": {
       policy: { operations: ["messages.get"] },
       line: {
         status: "fail",
-        detail: "the Google grant has no events.list operation, which every answer needs",
-        fix: `run ${REVOKE} until it says revoked, add events.list to the grant, run ${SETUP}, then restart the agent`,
+        detail:
+          "the Google grant allows neither events.list nor messages.list with messages.get, so there is nothing to look up",
+        fix: `run ${REVOKE} until it says revoked, add the operations to the grant, run ${SETUP}, then restart the agent`,
       },
+      start: "on",
+    },
+    "a grant with mail and no calendar list": {
+      policy: { operations: ["messages.list", "messages.get"] },
+      line: { status: "ok", detail: SET_UP },
       start: "on",
     },
     "an agent without discord": {

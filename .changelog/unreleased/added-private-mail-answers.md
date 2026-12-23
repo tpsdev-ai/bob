@@ -1,0 +1,1 @@
+- **An agent's answer to its owner's Discord DM can also use the mailbox its Google grant names.** The model gets a mail search when the grant allows `messages.list` and `messages.get`, and can read a found message; reading a message's thread also needs `threads.get`.

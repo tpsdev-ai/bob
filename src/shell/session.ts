@@ -1071,6 +1071,7 @@ export function isolatedLoaderOptions(
     turnAdmission?: RunSessionConfig["turnAdmission"];
     sessionOrigin?: RunSessionConfig["sessionOrigin"];
     voiceSpeech?: RunSessionConfig["voiceSpeech"];
+    providerNotice?: RunSessionConfig["providerNotice"];
   },
   extra?: {
     guard?: InlineExtension;
@@ -1102,12 +1103,14 @@ export function isolatedLoaderOptions(
     ...(config.turnAdmission ||
     config.sessionOrigin ||
     config.voiceSpeech ||
+    config.providerNotice ||
     extra?.protectedChannels
       ? {
           eventBus: runtimeEventBus({
             ...(config.turnAdmission ? { admission: config.turnAdmission } : {}),
             ...(config.sessionOrigin ? { sessionOrigin: config.sessionOrigin } : {}),
             ...(config.voiceSpeech ? { voiceSpeech: config.voiceSpeech } : {}),
+            ...(config.providerNotice ? { providerNotice: config.providerNotice } : {}),
             ...(extra?.protectedChannels ? { protectedChannels: extra.protectedChannels } : {}),
             ...(extra?.privateDm ? { privateDm: extra.privateDm } : {}),
           }),

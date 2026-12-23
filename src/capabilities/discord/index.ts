@@ -20,6 +20,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import {
   getPrivateDm,
   getProtectedChannels,
+  getProviderNotice,
   getTurnAdmission,
 } from "../../shell/turn-admission.js";
 import { isProtectedChannel, wireDiscordCapability } from "./capability.js";
@@ -52,6 +53,9 @@ export default async function (pi: ExtensionAPI): Promise<void> {
   // inside that turn's channel. Both are absent in a one-shot `bob run`, where
   // there is no admission and the tools keep today's behaviour.
   const admission = getTurnAdmission(pi);
+  // bob#579 slice 2: the runtime's provider-notice hand-over, when it named a
+  // notice_channel. Absent: notices go nowhere, the file and the log still work.
+  const notice = getProviderNotice(pi);
 
   // The real ExtensionAPI satisfies the structural PiLike the core needs.
   // wireDiscordCapability registers the tools + listener SYNCHRONOUSLY before
@@ -65,6 +69,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
     readOrigin: admission?.readOrigin,
     activeAdmission: admission?.activeAdmission,
     protectedChannels,
+    ...(notice !== undefined ? { notice } : {}),
   });
 
   // Open the gateway (inbound listener) ONLY in the persistent runtime. A
