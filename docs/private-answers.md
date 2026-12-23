@@ -62,7 +62,13 @@ DM did not match the grant or could not be checked.
 A message that is served ends with a line such as
 `[bob] private turn ended: no answer (model error); 0.4 s, model calls 1`. `model error` can mean
 that Ollama is not running or does not have the model. `reads unavailable` can mean that the
-keychain or Flair did not answer.
+keychain or Flair did not answer, or that a bob process was killed during an answer and left its
+lock on the journal behind.
+
+A lock that stays behind stops every answer until it is gone. It is the file
+`~/.bob/host/google/agent-a/journal/writer.lock`. Remove it only when no bob process for this agent is
+running, then start the agent again. A revoke that says `epoch bump pending` waits for the same file:
+run it once more to finish.
 
 ## Limits
 
