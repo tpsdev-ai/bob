@@ -1827,7 +1827,7 @@ describe("wireDiscordCapability — protected channels (bob#478)", () => {
       expect(setToken).toHaveBeenCalledTimes(0);
       expect(connect).toHaveBeenCalledTimes(0);
       await load([GUILD]);
-      expect(setToken).toHaveBeenCalledTimes(1);
+      expect(setToken).toHaveBeenCalledTimes(2); // the client's REST manager and the private DM's
       expect(connect).toHaveBeenCalledTimes(1);
       const options = { partials: [Partials.Channel] };
       expect(connect.mock.contexts[0] as object).toMatchObject({ client: { options } });

@@ -26,14 +26,17 @@ import {
   Events,
   GatewayIntentBits,
   type Message,
+  MessageFlags,
   MessageType,
   Options,
   Partials,
+  REST,
   type RESTOptions,
   Routes,
+  Status,
 } from "discord.js";
 import type { DiscordClient, DiscordMentions, DiscordMessage } from "../../shell/discord-types.js";
-import type { PrivateDmIngress } from "../../shell/turn-admission.js";
+import type { PrivateDmIngress, PrivateDmLink } from "../../shell/turn-admission.js";
 import { isProtectedChannel } from "./capability.js";
 
 // The REST request function this binding hands to discord.js, replacing
@@ -137,6 +140,9 @@ export async function makeDiscordRestRequest(
   }
   return res;
 }
+
+/** The longest that one send or typing request takes, its response body included. */
+const PRIVATE_REQUEST_MS = 10_000;
 
 export interface DiscordJsClientOptions {
   // Bot token. Read from a secret file in production; passed inline in
@@ -277,6 +283,7 @@ export class DiscordJsClient implements DiscordClient {
       this.resolvedBotUserId ??= c.user.id;
     });
 
+    const link = dm !== undefined ? this.privateLink(dm.channelId) : undefined;
     if (dm !== undefined) {
       // bob#478: a check starts here unless one runs or has succeeded.
       this.client.on(Events.ShardReady, () => void this.verifyPrivateDm(dm));
@@ -284,10 +291,10 @@ export class DiscordJsClient implements DiscordClient {
     }
 
     this.client.on(Events.MessageCreate, (m: Message) => {
-      if (dm !== undefined) {
+      if (dm !== undefined && link !== undefined) {
         // bob#478: the private DM ends here, before anything else reads it.
         if (m.channelId === dm.channelId) {
-          if (this.isPrivateOriginal(m, dm)) dm.admit(m.content).catch(() => {});
+          if (this.isPrivateOriginal(m, dm)) dm.admit(m.content, link).catch(() => {});
           else this.restoreRecipients(m);
           return;
         }
@@ -340,6 +347,38 @@ export class DiscordJsClient implements DiscordClient {
     } finally {
       this.dmCheckRunning = false;
     }
+  }
+
+  // bob#478: sends to the pinned DM, and to no other channel, once it is verified and
+  // while the gateway is connected. Its REST manager neither repeats a failed request
+  // nor waits out a rate limit: the caller repeats, and each repeat is checked again.
+  // Its own `timeout` ends at the response headers, so a signal also bounds the body.
+  private privateLink(channelId: string): PrivateDmLink {
+    const rest = new REST({
+      retries: 0,
+      timeout: PRIVATE_REQUEST_MS,
+      rejectOnRateLimit: () => true,
+      hashSweepInterval: 0,
+      handlerSweepInterval: 0,
+      makeRequest: makeDiscordRestRequest as unknown as RESTOptions["makeRequest"],
+    }).setToken(this.token);
+    const post = async (route: `/${string}`, body?: object): Promise<void> => {
+      const connected = this.client.ws.shards.some((shard) => shard.status === Status.Ready);
+      if (!connected || this.verifiedDmBot === undefined)
+        throw new Error("discord: private DM unavailable");
+      await rest.post(route, { body, signal: AbortSignal.timeout(PRIVATE_REQUEST_MS) });
+    };
+    return {
+      send: (content, nonce) =>
+        post(Routes.channelMessages(channelId), {
+          content,
+          nonce,
+          enforce_nonce: true,
+          allowed_mentions: { parse: [], users: [], roles: [], replied_user: false },
+          flags: MessageFlags.SuppressEmbeds,
+        }),
+      typing: () => post(Routes.channelTyping(channelId)),
+    };
   }
 
   // bob#478: whether `m` is the human's own unedited text in the verified DM. Missing

@@ -1,0 +1,1 @@
+- **An agent with a Google grant can answer its owner's Discord DM from their calendars, with a local model.** It needs a `private_answers` block in bob.yaml.
