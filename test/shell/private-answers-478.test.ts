@@ -675,6 +675,10 @@ describe("private answers (bob#478)", () => {
       "text of m3",
     ]);
     expect(three.more).toBeUndefined();
+    // Three long ones: each has a part of the room.
+    const long3 = ["m3", "m2", "m1"].map((id) => ({ id, text: quoted }));
+    const even = await look(long3, true);
+    expect(even.messages.map(({ note }: { note?: string }) => note)).toEqual([cut, cut, cut]);
     // More messages than the room holds: the newest is there.
     const subject = "plan ".repeat(30);
     const many = Array.from({ length: 45 }, (_, n) => ({ id: `m${45 - n}`, subject }));

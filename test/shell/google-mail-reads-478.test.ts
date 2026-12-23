@@ -64,9 +64,16 @@ interface OpenOptions {
   policy?: Parameters<typeof basePolicy>[0];
   /** Task limits narrower than the maxima. */
   task?: Record<string, number>;
+  receipts?: ReturnType<typeof memoryReceipts>;
 }
 
-async function open({ reply = mailbox([{ id: "m1" }]), policy, task = {} }: OpenOptions = {}) {
+async function open(options: OpenOptions = {}) {
+  const {
+    reply = mailbox([{ id: "m1" }]),
+    policy,
+    task = {},
+    receipts = memoryReceipts(),
+  } = options;
   const root = mkdtempSync(join(hostRoot, "s-"));
   const limits = { ...basePolicy().limits, task };
   const granted = (over: object = {}) => basePolicy({ limits, ...policy, ...over });
@@ -79,7 +86,7 @@ async function open({ reply = mailbox([{ id: "m1" }]), policy, task = {} }: Open
     admission: double.admission,
     token: double.live.token as object,
     services: google.services,
-    receipts: memoryReceipts().store,
+    receipts: receipts.store,
     calendarNames: { team: SHARED_CALENDAR },
     now: () => NOON,
   });
@@ -408,6 +415,47 @@ describe("bob#478 stage 3b — the turn's authority", () => {
       expect(await search(ctx.reads), at).toEqual(UNAVAILABLE);
       expect(await ctx.reads.execute("mail_read", { handle: "h1" }), at).toEqual(UNAVAILABLE);
       expect(ctx.google.seen, at).toHaveLength(sent);
+    }
+  });
+
+  it("receipts: one receipt of a mail read that cannot be written ends the turn, with no later request", async () => {
+    const mails = [{ id: "m1" }, { id: "m2" }];
+    for (const kind of ["intent", "result"]) {
+      // The search's second receipt of this kind is the first message's.
+      for (const [nth, sent] of [
+        [2, ["messages", "messages/m1 full"]],
+        [4, ["messages", "messages/m1 full", "messages/m2 full", "messages/m1 full"]],
+        [
+          5,
+          [
+            "messages",
+            "messages/m1 full",
+            "messages/m2 full",
+            "messages/m1 full",
+            "threads/t1 full",
+          ],
+        ],
+      ] as const) {
+        let written = 0;
+        const receipts = memoryReceipts(undefined, (receipt) => {
+          if (receipt.kind !== kind) return;
+          written += 1;
+          if (written === nth) throw new Error("receipt store down");
+        });
+        const { reads, gets } = await open({ reply: mailbox(mails), receipts });
+        const outcomes = [await search(reads)];
+        for (const whole_thread of nth === 2 ? [] : [false, true].slice(0, nth - 3)) {
+          const { handle } = rows(outcomes[0] as PrivateReadOutcome)[0] ?? {};
+          outcomes.push(await reads.execute("mail_read", { handle, whole_thread }));
+        }
+        expect(outcomes.at(-1), `${kind} ${nth}`).toEqual(UNAVAILABLE);
+        // An intent that is not written stops its request.
+        const requests = kind === "intent" ? sent.slice(0, -1) : sent;
+        expect(gets(), `${kind} ${nth}`).toEqual([...requests]);
+        expect(reads.failed()).toBe(true);
+        expect(await search(reads)).toEqual(UNAVAILABLE);
+        expect(gets()).toHaveLength(requests.length);
+      }
     }
   });
 
