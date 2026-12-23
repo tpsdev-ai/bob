@@ -559,7 +559,7 @@ interface TreeEntry {
 
 function treeSession(
   entries: TreeEntry[],
-  refused: boolean,
+  refused: boolean | (() => boolean),
   log: string[],
   postRefusal?: { branch: TreeEntry[]; leaf: string },
 ): RunSession {
@@ -582,7 +582,7 @@ function treeSession(
     },
     async prompt() {
       log.push("prompt");
-      if (refused) {
+      if (typeof refused === "function" ? refused() : refused) {
         if (postRefusal !== undefined) {
           branch = postRefusal.branch;
           leaf = postRefusal.leaf;
@@ -894,6 +894,38 @@ describe("shutdown during a switch (#579 slice 4)", () => {
       expect(log).toEqual(["idle", "disposed"]);
     });
   }
+
+  it("a shutdown waits for a fallback's session that the primary's answer is closing", async () => {
+    let down = true;
+    const primary = treeSession([], () => down, []);
+    primary.beginProbe = () => () => {};
+    const fallback = treeSession([], false, []);
+    const kept = [primary, fallback];
+    let disposed = false;
+    fallback.dispose = () => {
+      disposed = true;
+    };
+    writeAgent("http://127.0.0.1:9/v1", "http://127.0.0.1:9/v1");
+    const registry = registryFor("http://127.0.0.1:9/v1", "http://127.0.0.1:9/v1");
+    applyModelScaffold(PRIMARY, root, registry);
+    const handle = await startPersistent({
+      name: PRIMARY,
+      agentsRoot: root,
+      registry,
+      sessionFactory: async () => kept.shift() as RunSession,
+      log: () => {},
+      providerNow: () => new Date(nowMs),
+    });
+    handles.push(handle);
+    await handle.admitTurn({ kind: "cron", job: "a" }, "do the thing");
+    fallback.waitForIdle = () => new Promise((resolve) => setTimeout(resolve, 20));
+    down = false;
+    nowMs += 24 * 60 * 60 * 1000 + 60_000;
+    await handle.admitTurn({ kind: "cron", job: "b" }, "the primary is back");
+    expect(disposed).toBe(false);
+    await handle.shutdown();
+    expect(disposed).toBe(true);
+  });
 
   it("a shutdown during an attempt starts no further attempt and ends the queue", async () => {
     const primary = { current: (): Mode => "silent" };
