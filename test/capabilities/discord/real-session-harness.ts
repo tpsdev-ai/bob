@@ -146,6 +146,8 @@ export async function realSession(steps: Step[], mode: "direct" | "production" =
       admitTurn: admission.admitTurn,
       readOrigin: admission.readOrigin,
       activeAdmission: admission.activeAdmission,
+      markReplied: admission.markReplied,
+      hasReplied: admission.hasReplied,
       log: (m) => logs.push(m),
     });
   };

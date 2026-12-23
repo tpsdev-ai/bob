@@ -6,12 +6,15 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type ModelRuntime, SessionManager } from "@earendil-works/pi-coding-agent";
+import { wireDiscordCapability } from "../../src/capabilities/discord/capability.js";
 import { readProviderField, readProviderLimits } from "../../src/shell/bob-yaml.js";
 import { piOpenAiCompletionsModel } from "../../src/shell/init.js";
 import { applyModelScaffold } from "../../src/shell/models.js";
 import { defaultPersistentFactory, startPersistent } from "../../src/shell/persistent.js";
 import { deriveOperatorVariable } from "../../src/shell/provider-custody.js";
+import { createProviderEpisode } from "../../src/shell/provider-episode.js";
 import { fallbackSessionConfig, prepareFallbacks } from "../../src/shell/provider-fallbacks.js";
+import { ProviderRefusedError } from "../../src/shell/provider-refusal.js";
 import { loadProviderRegistry, type ProviderRegistry } from "../../src/shell/provider-registry.js";
 import { type RunSession, resolveRunConfig } from "../../src/shell/run.js";
 import { createBobRuntimeFactory } from "../../src/shell/session.js";
@@ -443,6 +446,136 @@ describe("prepareFallbacks at start (#579)", () => {
     expect(err.message).toContain("no stored credential");
   });
 
+  it.each([
+    ["amazon-bedrock", "bedrock-converse-stream"],
+    ["google-vertex", "google-vertex"],
+    ["agent-g", "bedrock-converse-stream"],
+  ])(
+    "refuses %s on %s, as the primary and as an entry: a probe has no limit there",
+    async (provider, api) => {
+      setKeys();
+      const files = join(root, PRIMARY, ".pi-agent");
+      mkdirSync(files, { recursive: true });
+      writeFileSync(
+        join(files, "models.json"),
+        JSON.stringify({
+          providers: {
+            [provider]: {
+              baseUrl: "http://127.0.0.1:9",
+              api,
+              models: [{ ...piOpenAiCompletionsModel({ model: "m" }), api }],
+            },
+          },
+        }),
+      );
+      writeFileSync(
+        join(files, "auth.json"),
+        JSON.stringify({ [provider]: { type: "api_key", key: "fixture" } }),
+      );
+      const entry = (name: string) => [
+        `    - name: ${name}`,
+        "      model: m",
+        "      context_window: 65536",
+      ];
+      const asPrimary = await startError(PRIMARY, { provider, model: "m" }, entry(SECOND));
+      expect(asPrimary.message).toContain(
+        `bob: provider: ${provider}/m is not supported with provider.fallbacks yet`,
+      );
+      // Without a credential too: a login would not help.
+      for (const stored of [undefined, "{}"]) {
+        if (stored !== undefined) writeFileSync(join(files, "auth.json"), stored);
+        const asEntry = await startError(PRIMARY, {}, entry(provider));
+        expect(asEntry.message).toContain(
+          `bob: provider.fallbacks[0]: ${provider}/m is not supported as a fallback yet`,
+        );
+      }
+    },
+  );
+
+  it("refuses a primary whose stored key is an environment reference", async () => {
+    setKeys();
+    const files = join(root, PRIMARY, ".pi-agent");
+    mkdirSync(files, { recursive: true });
+    const entry = [`    - name: ${SECOND}`, "      model: m", "      context_window: 65536"];
+    const body = { provider: "openai", model: "gpt-5.6-sol" };
+    writeFileSync(
+      join(files, "auth.json"),
+      JSON.stringify({ openai: { type: "api_key", key: "$OPENAI_API_KEY" } }),
+    );
+    const err = await startError(PRIMARY, body, entry);
+    expect(err.message).toContain(
+      "bob: provider: the stored key for openai refers to an environment variable",
+    );
+    expect(err.message).toContain(`bob login ${PRIMARY} openai`);
+    // The key itself is accepted.
+    writeFileSync(
+      join(files, "auth.json"),
+      JSON.stringify({ openai: { type: "api_key", key: "sk-fixture" } }),
+    );
+    setKeys();
+    const handle = await startPersistent({
+      name: PRIMARY,
+      agentsRoot: root,
+      registry: registry(),
+      sessionFactory: async () => fakeSession(),
+      log: () => {},
+    });
+    await handle.shutdown();
+  });
+
+  it("starts a keyless primary although auth.json has an environment reference for it: it uses no stored key", async () => {
+    setKeys();
+    const entry = [`    - name: ${SECOND}`, "      model: m", "      context_window: 65536"];
+    writeAgent(PRIMARY, { provider: "agent-c", model: "m", fallbacks: fallbacksBlock(entry) });
+    writeFileSync(
+      join(root, PRIMARY, ".pi-agent", "auth.json"),
+      JSON.stringify({ "agent-c-runtime": { type: "api_key", key: "$OPENAI_API_KEY" } }),
+    );
+    const handle = await startPersistent({
+      name: PRIMARY,
+      agentsRoot: root,
+      registry: registry(),
+      sessionFactory: async () => fakeSession(),
+      log: () => {},
+    });
+    await handle.shutdown();
+  });
+
+  it("leaves an entry in the agent's files for an `env` row to the session build, which says to remove it", async () => {
+    const files = join(root, PRIMARY, ".pi-agent");
+    const lines = (name: string, model: string) => [
+      `    - name: ${name}`,
+      `      model: ${model}`,
+      "      context_window: 65536",
+    ];
+    const openai = { type: "api_key", key: "sk-fixture" };
+    const reference = { type: "api_key", key: "$OPENAI_API_KEY" };
+    const bedrock = {
+      baseUrl: "http://127.0.0.1:9",
+      api: "bedrock-converse-stream",
+      models: [{ ...piOpenAiCompletionsModel({ model: "m" }), api: "bedrock-converse-stream" }],
+    };
+    for (const [auth, providers, named] of [
+      [{ openai, "agent-a-runtime": reference }, {}, "an auth.json entry for agent-a-runtime"],
+      [{ openai }, { "agent-b-runtime": bedrock }, "a providers.agent-b-runtime entry"],
+    ] as const) {
+      setKeys();
+      const entries = [...lines(SECOND, "m"), ...lines(DISK, "gpt-5.6-sol")];
+      writeAgent(PRIMARY, { fallbacks: fallbacksBlock(entries) });
+      writeFileSync(join(files, "auth.json"), JSON.stringify(auth));
+      writeFileSync(join(files, "models.json"), JSON.stringify({ providers }));
+      const start = startPersistent({
+        name: PRIMARY,
+        agentsRoot: root,
+        registry: registry(),
+        log: () => {},
+      });
+      const err = await start.catch((error: unknown) => error as Error);
+      expect((err as Error).message).toContain(`carries ${named}`);
+      expect((err as Error).message).toContain("Remove this entry.");
+    }
+  });
+
   it("refuses a stored key that is an environment reference", async () => {
     setKeys();
     writeAgent(PRIMARY, {});
@@ -501,16 +634,59 @@ describe("prepareFallbacks at start (#579)", () => {
     expect(err.message).not.toContain("bob login");
   });
 
-  it("starts a VM-authenticated entry with no stored credential, as its own row and window", async () => {
+  it("starts a VM-authenticated entry whose address and stand-in key are in the agent's files, as its own row and window", async () => {
     setKeys();
     writeAgent(PRIMARY, {
-      fallbacks: fallbacksBlock([
-        "    - name: exe-dev-gateway",
-        "      model: claude-sonnet-4-6",
-        "      context_window: 200000",
-      ]),
+      fallbacks: [
+        "  max_output_tokens: 1000",
+        ...fallbacksBlock([
+          "    - name: exe-dev-gateway",
+          "      model: claude-sonnet-4-6",
+          "      context_window: 200000",
+        ]),
+      ],
     });
-    writeFileSync(join(root, PRIMARY, ".pi-agent", "auth.json"), "{}");
+    const files = join(root, PRIMARY, ".pi-agent");
+    const endpoint = "http://169.254.169.254/gateway/llm/anthropic";
+    const settings = (baseUrl: string | undefined, key: string) => {
+      const anthropic = baseUrl === undefined ? undefined : { baseUrl };
+      writeFileSync(
+        join(files, "models.json"),
+        JSON.stringify({ providers: anthropic === undefined ? {} : { anthropic } }),
+      );
+      writeFileSync(join(files, "auth.json"), key);
+    };
+    const key = '{"anthropic":{"type":"api_key","key":"exe-gateway-placeholder"}}';
+    const repair = "Remedy: repair that file, then start again.";
+    for (const [baseUrl, stored, said = "exe-dev-gateway needs its address and a stand-in key"] of [
+      [undefined, key],
+      ["https://api.anthropic.com", key],
+      [endpoint, "{}"],
+      [endpoint, key.replace("anthropic", "openai")],
+      [endpoint, "{oops", `auth.json is not valid JSON. ${repair}`],
+      [
+        endpoint,
+        key.replace("}}", '},"openai":{"type":"api_key","key":1}}'),
+        `provider "openai" fails bob's conservative store validation. ${repair}`,
+      ],
+      [endpoint, '{"anthropic":{"type":"api_key"}}'],
+      [endpoint, key.replace("exe-gateway-placeholder", "")],
+      [endpoint, key.replace("exe-gateway-placeholder", "$ANTHROPIC_API_KEY")],
+      [endpoint, key.replace("exe-gateway-placeholder", "!printf k")],
+      [endpoint, '{"anthropic":{"type":"oauth","access":"a","refresh":"r","expires":1}}'],
+    ] as Array<[string | undefined, string, string?]>) {
+      settings(baseUrl, stored);
+      const err = await startPersistent({
+        name: PRIMARY,
+        agentsRoot: root,
+        registry: registry(),
+        sessionFactory: async () => fakeSession(),
+        log: () => {},
+      }).catch((error: unknown) => error as Error);
+      expect((err as Error).message).toContain("bob: provider.fallbacks[0]: ");
+      expect((err as Error).message).toContain(said);
+    }
+    settings(endpoint, key);
     const handle = await startPersistent({
       name: PRIMARY,
       agentsRoot: root,
@@ -527,6 +703,8 @@ describe("prepareFallbacks at start (#579)", () => {
     });
     const own = fallbackSessionConfig(config, fallbacks?.[0] as never, reg);
     expect(own.providerRecord?.id).toBe("exe-dev-gateway");
+    expect(config.modelLimits?.maxOutputTokens).toBe(1000);
+    // The output cap is the primary's own.
     expect(own.modelLimits).toEqual({
       provider: "anthropic",
       model: "claude-sonnet-4-6",
@@ -695,7 +873,7 @@ describe("prepareFallbacks at start (#579)", () => {
     expect(lines.join("\n")).not.toContain("provider.fallbacks");
     const handle = await start(65536);
     await handle.shutdown();
-    expect(lines).toContain("[bob] provider.fallbacks: 2 checked; bob does not switch to them yet");
+    expect(lines.join("\n")).toContain("[bob] provider.fallbacks: 2 checked; a refused turn runs");
   });
 
   it("checks an entry against bob's own providers when the start is given no registry", async () => {
@@ -822,7 +1000,9 @@ describe("prepareFallbacks at start (#579)", () => {
       sessionFactory: async () => fakeSession(),
       log: (m) => logs.push(m),
     });
-    expect(logs).toContain("[bob] provider.fallbacks: 1 checked; bob does not switch to them yet");
+    expect(logs).toContain(
+      "[bob] provider.fallbacks: 1 checked; a refused turn runs on the next listed provider",
+    );
     await handle.shutdown();
   });
 
@@ -857,7 +1037,9 @@ describe("prepareFallbacks at start (#579)", () => {
       sessionFactory: async () => fakeSession(),
       log: (m) => logs.push(m),
     });
-    expect(logs).toContain("[bob] provider.fallbacks: 1 checked; bob does not switch to them yet");
+    expect(logs).toContain(
+      "[bob] provider.fallbacks: 1 checked; a refused turn runs on the next listed provider",
+    );
     await handle.shutdown();
   });
 
@@ -900,7 +1082,9 @@ describe("prepareFallbacks at start (#579)", () => {
       sessionFactory: async () => fakeSession(),
       log: (m) => logs.push(m),
     });
-    expect(logs).toContain("[bob] provider.fallbacks: 1 checked; bob does not switch to them yet");
+    expect(logs).toContain(
+      "[bob] provider.fallbacks: 1 checked; a refused turn runs on the next listed provider",
+    );
     await handle.shutdown();
     expect(logs.join("\n")).not.toContain(KEY_A);
     expect(logs.join("\n")).not.toContain(KEY_B);
@@ -1372,5 +1556,72 @@ describe("bob models writes every target with a base_url (#579)", () => {
       "declares no supported API",
     );
     expect(readFileSync(path, "utf8")).toBe(before);
+  });
+});
+
+// A fallback session's config must not hand over the one notice slot: the session
+// closes, and the owner must still be told. No session is built here.
+describe("a fallback session does not take the notice slot (#579 slice 4)", () => {
+  it("the all-refused notice goes out through the resident session's sender", async () => {
+    const replies: string[] = [];
+    const fallbackReplies: string[] = [];
+    const clientFor = (into: string[]) =>
+      ({
+        on() {},
+        async reply(_channelId: string, text: string) {
+          into.push(text);
+          return { messageId: "m1" };
+        },
+      }) as never;
+    const client = clientFor(replies);
+    const episode = createProviderEpisode({
+      path: join(root, "provider-refusal.json"),
+      providers: [
+        { provider: "agent-a-runtime", model: "model-a" },
+        { provider: "agent-b-runtime", model: "model-b" },
+      ],
+      log: () => {},
+      now: () => new Date(0),
+    });
+    const residentNotice = { channelId: "111", setSender: episode.setNoticeSender };
+    const pi = { registerTool() {}, on() {} } as never;
+    wireDiscordCapability({
+      pi,
+      client,
+      config: { tokenFile: join(root, "discord.token"), channelIds: ["111"] },
+      notice: residentNotice,
+      log: () => {},
+    });
+    // With the hand-over in its config, a fallback session's capability would
+    // become the sender.
+    const config = fallbackSessionConfig(
+      { providerNotice: residentNotice } as never,
+      { name: SECOND, model: "model-b", contextWindow: 65_536 } as never,
+      registry(),
+    );
+    if (config.providerNotice !== undefined) {
+      wireDiscordCapability({
+        pi,
+        client: clientFor(fallbackReplies),
+        config: { tokenFile: join(root, "discord.token"), channelIds: ["111"] },
+        notice: config.providerNotice,
+        log: () => {},
+      });
+    }
+
+    episode.turnRefused(
+      0,
+      new ProviderRefusedError({ class: "limit", provider: "agent-a-runtime", model: "model-a" }),
+    );
+    episode.turnRefused(
+      1,
+      new ProviderRefusedError({ class: "down", provider: "agent-b-runtime", model: "model-b" }),
+    );
+    for (let i = 0; i < 5; i += 1) await Promise.resolve();
+    // The hand-over line and then the all-refused line go out through the resident
+    // session's capability; the fallback's sends none.
+    expect(replies).toHaveLength(2);
+    expect(replies[1]).toContain("None of my model providers answers now.");
+    expect(fallbackReplies).toHaveLength(0);
   });
 });

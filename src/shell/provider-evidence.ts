@@ -25,12 +25,21 @@ import {
   type ProviderRefusalEvidence,
   type ProviderRefusalMark,
 } from "./provider-refusal.js";
+import { withStreamTimeouts } from "./provider-request-policy.js";
 
 /** The most of a non-2xx body bob keeps a copy of. */
 export const MAX_ERROR_BODY_BYTES = 64 * 1024;
 
 /** The option key a transport reads to route its own fetch through the reader. */
 export const PROVIDER_EVIDENCE = Symbol.for("bob.providerRefusalEvidence");
+
+/** The option key a probe sets: how long, in ms, its request may wait for headers or a body chunk. */
+export const PROBE_IDLE_TIMEOUT = Symbol.for("bob.probeIdleTimeout");
+
+/** A probe's limit, when `options` carries one. */
+export function probeIdleTimeoutOf(options: unknown): number | undefined {
+  return (options as { [PROBE_IDLE_TIMEOUT]?: number } | undefined)?.[PROBE_IDLE_TIMEOUT];
+}
 
 /** The fields one attempt can add. Nothing is shared between attempts. */
 export interface ProviderEvidenceAttempt extends ProviderRefusalEvidence {
@@ -222,6 +231,27 @@ export function providerRefusalMarkOf(
 }
 
 /**
+ * bob#579 slice 4: `fetch` with the limit of the probe that `options` belong to, or
+ * `fetch` itself. The limit covers the headers and every body chunk, and its end is
+ * bob's own timeout. An adapter's timer covers the headers at most, and its abort
+ * leaves no evidence. `keyedTransport` (session.ts) sends through a fetch of its own
+ * and calls this too; base-url-transport.ts puts the limit into its row's policy.
+ */
+export function probeFetch(
+  fetch: typeof globalThis.fetch,
+  options: unknown,
+  provider: string,
+  sink: ProviderEvidenceSink,
+): typeof globalThis.fetch {
+  const idleTimeoutMs = probeIdleTimeoutOf(options);
+  if (idleTimeoutMs === undefined) return fetch;
+  const policy = { idleTimeoutMs, totalTimeoutMs: 0, maxRetries: 0 };
+  return withStreamTimeouts(fetch, policy, provider, undefined, () => {
+    (sink.last ?? sink.startAttempt()).bobTimeout = true;
+  });
+}
+
+/**
  * Wrap pi's stream function: observe one request's responses and raw events,
  * then mark the terminal error message with what they showed. Any callback the
  * caller already set still runs. Outside `isAdmitted()` the request is untouched.
@@ -244,11 +274,13 @@ export function withProviderRefusalEvidence(
     };
     const callerResponse = supplied.onResponse;
     const callerEvent = supplied.onProviderStreamEvent;
-    const callerFetch = typeof supplied.fetch === "function" ? supplied.fetch : globalThis.fetch;
+    const suppliedFetch = typeof supplied.fetch === "function" ? supplied.fetch : globalThis.fetch;
     const nextOptions = {
       ...supplied,
+      // The adapter's own timer would end a probe without evidence: see `probeFetch`.
+      ...(probeIdleTimeoutOf(options) === undefined ? {} : { timeoutMs: 2_147_483_647 }),
       [PROVIDER_EVIDENCE]: sink,
-      fetch: evidenceFetch(callerFetch, sink),
+      fetch: evidenceFetch(probeFetch(suppliedFetch, options, model.provider, sink), sink),
       onResponse: async (response: unknown, m: unknown) => {
         const status = (response as { status?: unknown }).status;
         // A 2xx status is not evidence.

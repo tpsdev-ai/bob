@@ -1,8 +1,9 @@
 // bob#579 slice 3 — `provider.fallbacks`: the start-time half. It takes every
 // listed provider's key out of the environment BEFORE the first session is
 // built, so that session's environment cleanup cannot lose a key a
-// fallback session needs, and it refuses a start when an entry fails a check below.
-// bob does not switch to an entry yet (slice 4).
+// fallback session needs, and it refuses a start when an entry or the primary fails
+// a check below.
+// The switch itself is in provider-switch.ts and persistent.ts (slice 4).
 import { join } from "node:path";
 import {
   DEFAULT_COMPACTION_SETTINGS,
@@ -24,7 +25,7 @@ import { takeProviderKey } from "./session.js";
 export interface PrepareFallbacksInput {
   // The agent's name, for the remedies that name a bob command.
   agent: string;
-  // The resident session's config; only its compaction threshold is read here.
+  // The resident session's config: its provider, model and compaction threshold.
   config: RunSessionConfig;
   entries: readonly ProviderFallbackEntry[];
   // The pi agent directory that holds auth.json and models.json.
@@ -36,8 +37,25 @@ export interface PrepareFallbacksInput {
   noticeChannel?: string;
 }
 
-/** The keys taken into custody, by variable. Nothing uses them yet: slice 4
- * hands them to the sessions it builds. */
+/**
+ * bob#579 slice 4: pi's adapters that send every request through the fetch bob gives
+ * them. The limit, the single request and the evidence of a probe depend on that.
+ * Bedrock's sends through the AWS SDK's own client; Vertex's can first wait for a
+ * token from Google, with no limit.
+ */
+const PROBE_APIS: ReadonlySet<string> = new Set([
+  "anthropic-messages",
+  "azure-openai-responses",
+  "google-generative-ai",
+  "mistral-conversations",
+  "openai-codex-responses",
+  "openai-completions",
+  "openai-responses",
+  "pi-messages",
+]);
+
+/** The keys taken into custody, by variable, for the map that every session of
+ * the runtime shares. */
 export interface PreparedFallbacks {
   custodyKeys: Map<string, string>;
 }
@@ -52,7 +70,10 @@ export function fallbackSessionConfig(
   registry: ProviderRegistry = DEFAULT_PROVIDER_REGISTRY,
 ): RunSessionConfig {
   const provider = resolveRuntimeProviderName(entry.name, registry);
-  const { baseUrl: _residentBaseUrl, ...rest } = base;
+  // bob#579 slice 4: a fallback session must NOT take the runtime's one notice
+  // slot (the last loaded Discord capability wins, and this one closes with the
+  // session), so the hand-over is dropped here.
+  const { baseUrl: _residentBaseUrl, providerNotice: _notice, ...rest } = base;
   return {
     ...rest,
     provider,
@@ -72,6 +93,8 @@ export function fallbackSessionConfig(
   };
 }
 
+const REPAIR = "Remedy: repair that file, then start again.";
+
 function refusal(where: string, detail: string): Error {
   return new Error(`bob: ${where}: ${detail}`);
 }
@@ -86,26 +109,58 @@ function refusal(where: string, detail: string): Error {
  * Refuses, naming the entry: a credential that is missing or cannot be used, a
  * provider or model pi does not know (an env row's model is not checked), a
  * keyless entry whose model models.json does not serve at the entry's address,
- * a window too small to compact, a discord agent with no notice_channel, and a
- * reachy agent (not supported yet).
+ * a VM-authenticated entry without its address or stand-in key in the agent's files,
+ * a model whose API is not in `PROBE_APIS`, a window too small to compact, a
+ * discord agent with no notice_channel, and a reachy agent (not supported yet).
+ * The primary comes back through a probe too, so it is refused for such an API, and,
+ * when its key comes from auth.json, for a key that refers to an environment
+ * variable: building a fallback's session can remove that variable.
  */
 export async function prepareFallbacks(input: PrepareFallbacksInput): Promise<PreparedFallbacks> {
   const registry = input.registry ?? DEFAULT_PROVIDER_REGISTRY;
   const custodyKeys = new Map<string, string>();
   const authPath = join(input.agentDir, "auth.json");
-  const needsRuntime = input.entries.some((entry) => {
-    const row = registry.find(entry.name);
-    return row?.auth.kind !== "env";
-  });
+  const { provider: primary, model: primaryModel, providerRecord } = input.config;
+  const rows = [providerRecord, ...input.entries.map((entry) => registry.find(entry.name))];
+  const needsRuntime = rows.some((row) => row?.auth.kind !== "env");
   const modelRuntime = needsRuntime
     ? await ModelRuntime.create({ authPath, modelsPath: join(input.agentDir, "models.json") })
     : undefined;
+
+  if (modelRuntime !== undefined) {
+    const model = modelRuntime.getModel(primary, primaryModel);
+    if (model !== undefined && !PROBE_APIS.has(model.api)) {
+      throw refusal(
+        "provider",
+        `${primary}/${primaryModel} is not supported with provider.fallbacks yet: bob cannot limit its requests. Remedy: remove provider.fallbacks or change the provider.`,
+      );
+    }
+    // An `env` or keyless row takes no key from auth.json.
+    const kind = providerRecord?.auth.kind;
+    const stored =
+      kind === "env" || kind === "none" ? undefined : readStoredCredential(primary, authPath);
+    if (stored?.type === "api_key" && piConfigValueEnvVarNames(stored.key).length > 0) {
+      throw refusal(
+        "provider",
+        `the stored key for ${primary} refers to an environment variable, which bob does not support with provider.fallbacks. Remedy: store the key itself with bob login ${input.agent} ${primary}.`,
+      );
+    }
+  }
 
   for (const [index, entry] of input.entries.entries()) {
     const where = `provider.fallbacks[${index}]`;
     const row = registry.find(entry.name);
     const provider = resolveRuntimeProviderName(entry.name, registry);
     const kind = row?.auth.kind;
+    const model = kind === "env" ? undefined : modelRuntime?.getModel(provider, entry.model);
+
+    // Before the credential: no login makes such a model a fallback.
+    if (model !== undefined && !PROBE_APIS.has(model.api)) {
+      throw refusal(
+        where,
+        `${provider}/${entry.model} is not supported as a fallback yet: bob cannot limit its requests. Remedy: list another provider.`,
+      );
+    }
 
     // (a) the credential this entry would authenticate with.
     if (kind === "env" && row !== undefined) {
@@ -131,7 +186,7 @@ export async function prepareFallbacks(input: PrepareFallbacksInput): Promise<Pr
       const check = storedCredentialFingerprint(input.agentDir, provider);
       if (!check.ok) {
         // `bob login` refuses the same store, so the login is no remedy here.
-        throw refusal(where, `${check.reason}. Remedy: repair that file, then start again.`);
+        throw refusal(where, `${check.reason}. ${REPAIR}`);
       }
       if (!check.present) {
         throw refusal(
@@ -158,7 +213,6 @@ export async function prepareFallbacks(input: PrepareFallbacksInput): Promise<Pr
     // built in memory, so models.json decides nothing for it.
     if (kind === "none" && row !== undefined) {
       const address = entry.baseUrl ?? row.endpoint;
-      const model = modelRuntime?.getModel(provider, entry.model);
       if (model === undefined || model.baseUrl !== address || model.api !== "openai-completions") {
         const remedy =
           entry.baseUrl === undefined
@@ -169,12 +223,27 @@ export async function prepareFallbacks(input: PrepareFallbacksInput): Promise<Pr
           `a keyless entry needs an openai-completions model at ${address ?? "its row's endpoint"} in models.json — ${remedy}`,
         );
       }
-    } else if (kind !== "env" && modelRuntime !== undefined) {
-      if (modelRuntime.getModel(provider, entry.model) === undefined) {
+    } else if (kind !== "env") {
+      if (model === undefined) {
         throw refusal(
           where,
           `pi does not know ${provider}/${entry.model}. Remedy: check the model id.`,
         );
+      }
+      // The gateway's row says how it authenticates; pi takes its address and a
+      // stand-in key from the agent's own files, as `bob onboard` writes them.
+      if (kind === "vm") {
+        const check = storedCredentialFingerprint(input.agentDir, provider);
+        if (!check.ok) throw refusal(where, `${check.reason}. ${REPAIR}`);
+        const stored = readStoredCredential(provider, authPath);
+        const key = stored?.type === "api_key" ? stored.key : undefined;
+        const literal = key && !key.startsWith("!") && piConfigValueEnvVarNames(key).length === 0;
+        if (model.baseUrl !== row?.endpoint || !literal) {
+          throw refusal(
+            where,
+            `${entry.name} needs its address and a stand-in key in ${input.agentDir}. Remedy: set providers.${provider}.baseUrl to ${row?.endpoint} in models.json and store any api_key for ${provider} in auth.json, but no reference to a variable and no "!" command.`,
+          );
+        }
       }
     }
 
@@ -217,5 +286,5 @@ export async function prepareFallbacks(input: PrepareFallbacksInput): Promise<Pr
 
 /** The one start-time log line, when every entry passed. */
 export function fallbacksLogLine(count: number): string {
-  return `[bob] provider.fallbacks: ${count} checked; bob does not switch to them yet`;
+  return `[bob] provider.fallbacks: ${count} checked; a refused turn runs on the next listed provider`;
 }
