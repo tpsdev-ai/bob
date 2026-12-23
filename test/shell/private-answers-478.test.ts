@@ -417,6 +417,23 @@ describe("private answers (bob#478)", () => {
     expect(searches).toEqual([true, true, false, true, false, false]);
   });
 
+  it("asked-before-refused: a lookup that was refused may be made again", async () => {
+    const search: Said = { calls: [["mail_search", { query: "plan" }]] };
+    let failures = 2; // The request is repeated once before the lookup is refused.
+    const reply = (req: fake.SeenRequest) => {
+      const failed = req.url.pathname.startsWith("/gmail/") && failures-- > 0;
+      return failed ? { status: 500 } : withMail([])(req);
+    };
+    const h = await harness([search, search, { text: "Nothing." }], { policy: WITH_MAIL, reply });
+    expect(await h.ask("any plan?")).toBe("Nothing.");
+    const [refused, found] = results(h.requests[2]);
+    expect(refused.error).toBeString();
+    expect(found).toEqual({ messages: [] });
+    expect(h.requests.every(({ tools }) => tools.length === h.requests[0]?.tools.length)).toBe(
+      true,
+    );
+  });
+
   it("asked-before-both: every tool a step repeats pauses, and a different lookup with one is made", async () => {
     const search = (query: string) => ["mail_search", { query }] as const;
     const both: Said = { calls: [search("plan"), LOOKUP] };
