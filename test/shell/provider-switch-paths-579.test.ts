@@ -287,6 +287,36 @@ describe("a probe (#579 slice 4)", () => {
     expect(list.map((one) => one.posts)).toEqual([2, 0]);
   }, 10_000);
 
+  it("that ends without an answer or a refusal gets a new next try: the next turn goes to the fallback", async () => {
+    for (const [reply, posts] of [
+      [{ status: 400 }, 1],
+      ["empty", 4],
+    ] as const) {
+      nowMs = Date.now();
+      let answers = false;
+      const list = [await provider(() => (answers ? "ok" : reply)), await provider(() => "ok")];
+      const logs: string[] = [];
+      const handle = await start(list, { due: "agent-a-runtime/m", logs });
+      expect(await ask(handle).catch(() => "failed")).toBe("failed");
+      expect(list.map((one) => one.posts)).toEqual([posts, 0]);
+      const nextTry = new Date(nowMs + 15 * 60_000).toISOString();
+      expect(recorded()).toMatchObject([{ class: "limit", nextTry, tries: 2 }]);
+      expect(logs).toContain(
+        `[bob] provider agent-a-runtime/m did not answer its probe; next try ${nextTry}`,
+      );
+      expect(JSON.stringify((await ask(handle)).at(-1))).toContain("the answer");
+      expect(list.map((one) => one.posts)).toEqual([posts, 1]);
+      // At its next try the primary answers, and has the turns again.
+      answers = true;
+      nowMs += 15 * 60_000;
+      await ask(handle);
+      await ask(handle);
+      expect(list.map((one) => one.posts)).toEqual([posts + 2, 1]);
+      await handle.shutdown();
+      rmSync(join(root, "agent-a"), { recursive: true });
+    }
+  }, 20_000);
+
   it("ends by bob's limit, never by the adapter's own timer, which leaves no evidence; any other request keeps it", async () => {
     // Under Node an equal timer of the adapter fires first; Bun hides that.
     let adapterMs = 0;

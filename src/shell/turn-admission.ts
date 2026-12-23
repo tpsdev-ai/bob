@@ -129,6 +129,7 @@ export interface ProviderService {
     | undefined;
   turnRefused(index: number, err: ProviderRefusedError): void;
   turnAnswered(index: number): void;
+  probeEnded(index: number): void;
   session(index: number): Promise<RunSession>;
   names: string[];
   // The row's idle timeout for a probe request, when the runtime knows it.
@@ -564,11 +565,15 @@ export function createTurnAdmission(
               }
               restoreProbe = attemptTarget.beginProbe(service.probeTimeoutMs?.(index) ?? 120_000);
             }
-            let outcome: AttemptOutcome;
+            let outcome: AttemptOutcome | undefined;
             try {
               outcome = await runAttempt(attemptTarget);
             } finally {
               restoreProbe?.();
+              const settled =
+                outcome?.kind === "answer" ||
+                (outcome?.kind === "refused" && switchable(outcome.refusal.class));
+              if (probe && !settled) call(() => service.probeEnded(index));
             }
             if (outcome.kind === "answer") {
               call(() => service.turnAnswered(index));

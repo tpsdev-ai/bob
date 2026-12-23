@@ -397,6 +397,7 @@ export async function startPersistent(opts: RunPersistentOptions): Promise<Persi
               episode.turnAnswered(index);
               if (index === 0) void disposeFallbacks();
             },
+            probeEnded: (index: number) => episode.probeEnded(index),
             session: providerSession,
             names: providerNames,
             // The row's idle timeout bounds a probe's request; the admission's own

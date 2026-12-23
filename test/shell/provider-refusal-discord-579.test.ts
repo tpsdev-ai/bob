@@ -338,6 +338,7 @@ describe("a fallback session answers a Discord turn once (#579 slice 4)", () => 
         },
         earliestTry: () => undefined,
         turnRefused: () => {},
+        probeEnded: () => {},
         turnAnswered: () => {},
         session: async () => fallback as never,
         names: ["provider-a/model-a", "provider-b/model-b"],

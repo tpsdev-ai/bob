@@ -163,6 +163,8 @@ export interface ProviderEpisodeOptions {
 export interface ProviderEpisode {
   turnRefused(index: number, err: ProviderRefusedError): void;
   turnAnswered(index: number): void;
+  // A probe that ended with neither an answer nor a refusal another provider takes.
+  probeEnded(index: number): void;
   // `tried`: the providers this turn has asked already; they are passed over.
   choose(tried?: ReadonlySet<number>): { index: number; probe: boolean } | undefined;
   earliestTry(): Date | undefined;
@@ -384,6 +386,18 @@ export function createProviderEpisode(opts: ProviderEpisodeOptions): ProviderEpi
   }
 
   return {
+    probeEnded(index: number): void {
+      const refusal = refusals.get(index);
+      if (refusal === undefined) return;
+      const tries = refusal.tries + 1;
+      // Its old next try has passed: left there, every later turn would ask it again.
+      const nextTry = nextTryFor(undefined, tries, now());
+      refusals.set(index, { class: refusal.class, since: refusal.since, nextTry, tries });
+      log(
+        `[bob] provider ${providers[index]?.provider}/${providers[index]?.model} did not answer its probe; next try ${nextTry.toISOString()}`,
+      );
+      writeFile();
+    },
     turnRefused(index: number, err: ProviderRefusedError): void {
       const cls = err.class;
       if (cls !== "limit" && cls !== "payment" && cls !== "down") return;

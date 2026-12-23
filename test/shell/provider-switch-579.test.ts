@@ -631,6 +631,7 @@ function fakeProviders(sessions: RunSession[]) {
       tried?.has(1) ? undefined : { index: tried === undefined ? 0 : 1, probe: false },
     earliestTry: () => undefined,
     turnRefused: () => {},
+    probeEnded: () => {},
     turnAnswered: () => {},
     session: async (index: number) => sessions[index] as RunSession,
     names: ["agent-a/model-a", "agent-b/model-b"],
@@ -959,6 +960,7 @@ describe("a voice turn (#579 slice 4)", () => {
         },
         earliestTry: () => undefined,
         turnRefused: (index) => calls.refused.push(index),
+        probeEnded: () => {},
         turnAnswered: (index) => calls.answered.push(index),
         session: async () => {
           calls.sessions += 1;
@@ -992,6 +994,7 @@ describe("a voice turn (#579 slice 4)", () => {
         },
         earliestTry: () => undefined,
         turnRefused: (index) => calls.refused.push(index),
+        probeEnded: () => {},
         turnAnswered: () => {
           calls.answered += 1;
         },
@@ -1029,6 +1032,7 @@ describe("a stop during the switch (#579 slice 4)", () => {
       }),
       earliestTry: () => undefined,
       turnRefused: () => {},
+      probeEnded: () => {},
       turnAnswered: () => {},
       session,
       names: ["agent-a/model-a", "agent-b/model-b"],
