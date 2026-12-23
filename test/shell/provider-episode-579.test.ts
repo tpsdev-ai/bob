@@ -64,6 +64,11 @@ function record(
 }
 
 describe("readProviderEpisode (#579 slice 4)", () => {
+  it("accepts a refusal of each of five providers", () => {
+    const rows = [1, 2, 3, 4, 5].map((n) => refusalRow({ provider: `provider-${n}` }));
+    expect(readProviderEpisode(JSON.stringify(record(rows))).valid).toBe(true);
+  });
+
   it("accepts exactly the written shape, without resetsAt or everyRefused too", () => {
     expect(readProviderEpisode(JSON.stringify(record()))).toEqual({
       valid: true,
