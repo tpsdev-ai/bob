@@ -4,7 +4,8 @@
 // another session) is the other half.
 //
 // An episode only counts the three classes that decide: `limit`, `payment` and
-// `down`. Every other outcome changes nothing, in either row of the table.
+// `down`. Any other outcome changes nothing, except that of a probe: its
+// provider gets a new next try.
 //
 // Nothing here changes a turn's own result: the admission calls these methods
 // inside a try/catch. The file is one small synchronous write; a notice is
@@ -201,7 +202,8 @@ export function nextProvider(
 }
 
 // A reset time plus one minute, never more than a day ahead. Without one the
-// steps are 1, 15, then 60 minutes for every further refusal.
+// steps are 1, 15, then 60 minutes for every further refusal, or probe that
+// ended without an answer.
 function nextTryFor(resetsAt: Date | undefined, tries: number, now: Date): Date {
   if (resetsAt !== undefined) {
     return new Date(Math.min(resetsAt.getTime() + MINUTE, now.getTime() + DAY));
