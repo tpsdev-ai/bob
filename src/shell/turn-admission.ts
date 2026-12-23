@@ -518,7 +518,23 @@ export function createTurnAdmission(
               if (branch.slice(at + 1).some((entry) => entry.type === "compaction")) {
                 return why("a compaction came after the remembered entry");
               }
-              targetId = remembered;
+              // pi moves to a USER or custom entry's PARENT, so to land ON such
+              // an entry the move names its child — this prompt's own entry.
+              const rememberedEntry = branch[at];
+              const parentTarget =
+                rememberedEntry !== undefined &&
+                ((rememberedEntry.type === "message" &&
+                  rememberedEntry.message?.role === "user") ||
+                  rememberedEntry.type === "custom" ||
+                  rememberedEntry.type === "custom_message");
+              if (parentTarget) {
+                const child = branch[at + 1];
+                if (child === undefined)
+                  return why("the remembered entry has no child to move through");
+                targetId = child.id;
+              } else {
+                targetId = remembered;
+              }
             }
             let result: { cancelled: boolean };
             try {

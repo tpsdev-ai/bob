@@ -587,7 +587,12 @@ export interface RunSession {
   // `navigateTree(id, { summarize: false })`.
   sessionTree?: {
     leafId(): string | null;
-    branch(): ReadonlyArray<{ id: string; type: string; parentId?: string | null }>;
+    branch(): ReadonlyArray<{
+      id: string;
+      type: string;
+      parentId?: string | null;
+      message?: { role?: string };
+    }>;
     navigate(targetId: string): Promise<{ cancelled: boolean }>;
   };
   // bob#579 slice 4: what a probe turn needs — pi's auto-retry off and one
