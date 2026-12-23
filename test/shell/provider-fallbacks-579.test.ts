@@ -1,0 +1,699 @@
+// bob#579 slice 3 — `provider.fallbacks`: the reader's checks, the start-time
+// checks, and the per-entry session the factory builds. No switching happens
+// here; slice 4 is the switch.
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { type ModelRuntime, SessionManager } from "@earendil-works/pi-coding-agent";
+import { readProviderLimits } from "../../src/shell/bob-yaml.js";
+import { piOpenAiCompletionsModel } from "../../src/shell/init.js";
+import { applyModelScaffold } from "../../src/shell/models.js";
+import { defaultPersistentFactory, startPersistent } from "../../src/shell/persistent.js";
+import { deriveOperatorVariable } from "../../src/shell/provider-custody.js";
+import { fallbackSessionConfig, prepareFallbacks } from "../../src/shell/provider-fallbacks.js";
+import { loadProviderRegistry, type ProviderRegistry } from "../../src/shell/provider-registry.js";
+import { type RunSession, resolveRunConfig } from "../../src/shell/run.js";
+import { createBobRuntimeFactory } from "../../src/shell/session.js";
+
+const KEY_A = "sk-fixture-RESIDENT-KEY-DO-NOT-WRITE";
+const KEY_B = "sk-fixture-FALLBACK-KEY-DO-NOT-WRITE";
+const PRIMARY = "agent-a";
+const SECOND = "agent-b";
+const DISK = "openai";
+
+let root: string;
+const savedEnv = new Map<string, string | undefined>();
+const envNames = [
+  deriveOperatorVariable(PRIMARY),
+  deriveOperatorVariable(SECOND),
+  "OPENROUTER_API_KEY",
+];
+
+beforeEach(() => {
+  root = mkdtempSync(join(tmpdir(), "bob-579-fallback-"));
+  for (const name of envNames) savedEnv.set(name, process.env[name]);
+});
+afterEach(() => {
+  for (const [name, value] of savedEnv) {
+    if (value === undefined) delete process.env[name];
+    else process.env[name] = value;
+  }
+  savedEnv.clear();
+  rmSync(root, { recursive: true, force: true });
+});
+
+// Neutral fixture rows: two keyed env rows, one disk row, one keyless row whose
+// endpoint is NOT the address a fallback entry may name (so the entry's own
+// base_url is the only source of the address the request reaches).
+const REGISTRY_YAML = `version: 1
+providers:
+  - id: agent-a
+    aliases: []
+    runtime: agent-a-runtime
+    auth: bob/env
+    endpoint: https://agent-a.example/v1
+    api: openai-completions
+  - id: agent-b
+    aliases: []
+    runtime: agent-b-runtime
+    auth: bob/env
+    endpoint: https://agent-b.example/v1
+    api: openai-completions
+  - id: agent-c
+    aliases: []
+    runtime: agent-c-runtime
+    auth: bob/none
+    endpoint: https://agent-c.example/v1
+    api: openai-completions
+    override: {}
+  - id: agent-e
+    aliases: []
+    runtime: agent-e-runtime
+    auth: bob/none
+    endpoint: https://agent-e.example/v1
+    api: openai-completions
+    override: {}
+  - id: agent-f
+    aliases: []
+    runtime: agent-f-runtime
+    auth: bob/none
+    endpoint: https://agent-f.example/v1
+    override: {}
+`;
+
+function registry(): ProviderRegistry {
+  const path = join(root, "providers.yaml");
+  writeFileSync(path, REGISTRY_YAML);
+  return loadProviderRegistry({ path });
+}
+
+function writeAgent(
+  name: string,
+  body: { provider?: string; model?: string; fallbacks?: string[]; sections?: string[] },
+): string {
+  const dir = join(root, name);
+  mkdirSync(join(dir, "work"), { recursive: true });
+  mkdirSync(join(dir, ".pi-agent"), { recursive: true });
+  writeFileSync(
+    join(dir, "bob.yaml"),
+    [
+      "agent:",
+      `  id: ${name}`,
+      "  role: coder",
+      "",
+      "provider:",
+      `  name: ${body.provider ?? PRIMARY}`,
+      `  model: ${body.model ?? "resident-model"}`,
+      "  context_window: 65536",
+      ...(body.fallbacks ?? []),
+      "",
+      "tools:",
+      "  allow:",
+      "    - read",
+      ...(body.sections ?? []),
+      "",
+    ].join("\n"),
+  );
+  return dir;
+}
+
+function fallbacksBlock(entries: string[]): string[] {
+  return ["  fallbacks:", ...entries];
+}
+
+function fakeSession(): RunSession {
+  return {
+    subscribe: () => () => {},
+    async prompt() {},
+    dispose() {},
+  };
+}
+
+async function startError(
+  name: string,
+  body: { provider?: string; model?: string; sections?: string[] },
+  entries: string[],
+): Promise<Error> {
+  writeAgent(name, { ...body, fallbacks: fallbacksBlock(entries) });
+  const err = await startPersistent({
+    name,
+    agentsRoot: root,
+    registry: registry(),
+    sessionFactory: async () => fakeSession(),
+    log: () => {},
+  }).catch((error: unknown) => error);
+  if (!(err instanceof Error)) throw new Error("expected a refusal");
+  return err;
+}
+
+const VALID_BLOCK = [
+  "provider:",
+  "  name: ollama",
+  "  model: primary-model",
+  "  context_window: 65536",
+  "  fallbacks:",
+  "    - name: ollama-newton",
+  "      model: newton-model",
+  "      context_window: 32768",
+  "      base_url: https://newton.example/v1",
+  "    - name: openrouter",
+  "      model: vendor/model-b",
+  "      context_window: 65536",
+  "",
+].join("\n");
+
+describe("readProviderLimits — provider.fallbacks (#579)", () => {
+  it("keeps the owner's order and each entry's fields", () => {
+    const limits = readProviderLimits(VALID_BLOCK);
+    expect(limits.fallbacks?.map((entry) => entry.name)).toEqual(["ollama-newton", "openrouter"]);
+    expect(limits.fallbacks?.[0]).toEqual({
+      name: "ollama-newton",
+      model: "newton-model",
+      contextWindow: 32768,
+      baseUrl: "https://newton.example/v1",
+    });
+    expect(limits.fallbacks?.[1]?.baseUrl).toBeUndefined();
+  });
+
+  it("is absent when bob.yaml declares none", () => {
+    expect(readProviderLimits("provider:\n  name: ollama\n").fallbacks).toBeUndefined();
+  });
+
+  const refusals: Array<[string, string[], string]> = [
+    [
+      "an unknown key",
+      ["    - name: ollama-newton", "      model: m", "      window: 1"],
+      "unknown key",
+    ],
+    ["a missing name", ["    - model: m", "      context_window: 65536"], 'needs a "name"'],
+    [
+      "a missing model",
+      ["    - name: ollama-newton", "      context_window: 65536"],
+      'needs a "model"',
+    ],
+    [
+      "a missing window",
+      ["    - name: ollama-newton", "      model: m"],
+      'needs a "context_window"',
+    ],
+    [
+      "a pair listed twice",
+      [
+        "    - name: ollama-newton",
+        "      model: m",
+        "      context_window: 65536",
+        "    - name: ollama-newton",
+        "      model: m",
+        "      context_window: 65536",
+      ],
+      "twice",
+    ],
+    [
+      "the primary's pair",
+      ["    - name: ollama", "      model: primary-model", "      context_window: 65536"],
+      "twice",
+    ],
+    [
+      "a repeated runtime id",
+      [
+        "    - name: anthropic",
+        "      model: m",
+        "      context_window: 65536",
+        "    - name: exe-dev-gateway",
+        "      model: m2",
+        "      context_window: 65536",
+      ],
+      'resolve to pi\'s "anthropic" provider',
+    ],
+    [
+      "a base_url with a query",
+      [
+        "    - name: ollama-newton",
+        "      model: m",
+        "      context_window: 65536",
+        "      base_url: https://x.example/v1?k=1",
+      ],
+      "query string",
+    ],
+  ];
+  for (const [title, entries, needle] of refusals) {
+    it(`refuses ${title}, naming the entry`, () => {
+      const text = [
+        "provider:",
+        "  name: ollama",
+        "  model: primary-model",
+        "  context_window: 65536",
+        "  fallbacks:",
+        ...entries,
+        "",
+      ].join("\n");
+      expect(() => readProviderLimits(text)).toThrow("provider.fallbacks[");
+      expect(() => readProviderLimits(text)).toThrow(needle);
+    });
+  }
+
+  it("refuses an empty list and more than four entries", () => {
+    const head = ["provider:", "  name: ollama", "  model: p", "  context_window: 65536"];
+    expect(() => readProviderLimits([...head, "  fallbacks: []"].join("\n"))).toThrow(
+      "provider.fallbacks: must list 1 to 4 entries.",
+    );
+    const five = Array.from({ length: 5 }, (_, i) => [
+      `    - name: ollama-newton`,
+      `      model: m${i}`,
+      "      context_window: 65536",
+    ]).flat();
+    expect(() => readProviderLimits([...head, "  fallbacks:", ...five].join("\n"))).toThrow(
+      "1 to 4 entries",
+    );
+  });
+});
+
+describe("prepareFallbacks at start (#579)", () => {
+  function setKeys(): void {
+    process.env[deriveOperatorVariable(PRIMARY)] = KEY_A;
+    process.env[deriveOperatorVariable(SECOND)] = KEY_B;
+  }
+
+  it("refuses an unset env key, naming the entry and the variable", async () => {
+    setKeys();
+    delete process.env[deriveOperatorVariable(SECOND)];
+    const err = await startError(PRIMARY, {}, [
+      `    - name: ${SECOND}`,
+      "      model: fallback-model",
+      "      context_window: 65536",
+    ]);
+    expect(err.message).toContain("provider.fallbacks[0]");
+    expect(err.message).toContain(deriveOperatorVariable(SECOND));
+    expect(err.message).not.toContain(KEY_A);
+  });
+
+  it("refuses a disk row with no stored credential", async () => {
+    setKeys();
+    writeAgent(PRIMARY, {});
+    writeFileSync(join(root, PRIMARY, ".pi-agent", "auth.json"), "{}");
+    const err = await startError(PRIMARY, {}, [
+      `    - name: ${DISK}`,
+      "      model: disk-model",
+      "      context_window: 65536",
+    ]);
+    expect(err.message).toContain("provider.fallbacks[0]");
+    expect(err.message).toContain("no stored credential");
+  });
+
+  it("refuses a stored key that is an environment reference", async () => {
+    setKeys();
+    writeAgent(PRIMARY, {});
+    writeFileSync(
+      join(root, PRIMARY, ".pi-agent", "auth.json"),
+      JSON.stringify({ openai: { type: "api_key", key: "${GEMINI_API_KEY}" } }),
+    );
+    const err = await startError(PRIMARY, {}, [
+      `    - name: ${DISK}`,
+      "      model: disk-model",
+      "      context_window: 65536",
+    ]);
+    expect(err.message).toContain("provider.fallbacks[0]");
+    expect(err.message).toContain("reference to an environment variable");
+  });
+
+  it("refuses a model pi does not know, with the models remedy", async () => {
+    setKeys();
+    writeAgent(PRIMARY, {});
+    writeFileSync(
+      join(root, PRIMARY, ".pi-agent", "auth.json"),
+      JSON.stringify({ openai: { type: "api_key", key: "stored-key" } }),
+    );
+    writeFileSync(join(root, PRIMARY, ".pi-agent", "models.json"), '{"providers":{}}');
+    const err = await startError(PRIMARY, {}, [
+      `    - name: ${DISK}`,
+      "      model: unknown-model",
+      "      context_window: 65536",
+    ]);
+    expect(err.message).toContain("provider.fallbacks[0]");
+    expect(err.message).toContain(`run bob models ${PRIMARY}`);
+  });
+
+  it("refuses a window too small to compact, with and without a threshold", async () => {
+    setKeys();
+    const entries = [
+      `    - name: ${SECOND}`,
+      "      model: fallback-model",
+      "      context_window: 10000",
+    ];
+    const err = await startError(PRIMARY, {}, entries);
+    expect(err.message).toContain("provider.fallbacks[0]");
+    expect(err.message).toContain("no room to compact");
+    const withThreshold = await startError(
+      PRIMARY,
+      { sections: ["session:", "  compaction_threshold: 0.5"] },
+      [`    - name: ${SECOND}`, "      model: fallback-model", "      context_window: 40000"],
+    );
+    expect(withThreshold.message).toContain("too small to compact");
+  });
+
+  it("refuses a discord agent with no notice_channel", async () => {
+    setKeys();
+    const err = await startError(
+      PRIMARY,
+      {
+        sections: [
+          "capabilities:",
+          "  - discord",
+          "discord:",
+          `  tokenFile: ${join(root, "discord.token")}`,
+          "  channelIds:",
+          '    - "123456789012345678"',
+        ],
+      },
+      [`    - name: ${SECOND}`, "      model: fallback-model", "      context_window: 65536"],
+    );
+    expect(err.message).toContain("provider.fallbacks[0]");
+    expect(err.message).toContain("provider.notice_channel");
+  });
+
+  it("refuses a reachy agent, naming it", async () => {
+    setKeys();
+    const err = await startError(
+      PRIMARY,
+      {
+        sections: [
+          "capabilities:",
+          "  - reachy",
+          "reachy:",
+          `  socket: ${join(root, "reachy.sock")}`,
+          '  sidecarVersion: "1"',
+        ],
+      },
+      [`    - name: ${SECOND}`, "      model: fallback-model", "      context_window: 65536"],
+    );
+    expect(err.message).toContain("provider.fallbacks[0]");
+    expect(err.message).toContain("reachy capability is not supported");
+  });
+
+  it("starts and logs one line when every entry passes", async () => {
+    setKeys();
+    writeAgent(PRIMARY, {
+      fallbacks: fallbacksBlock([
+        `    - name: ${SECOND}`,
+        "      model: fallback-model",
+        "      context_window: 65536",
+      ]),
+    });
+    const logs: string[] = [];
+    const handle = await startPersistent({
+      name: PRIMARY,
+      agentsRoot: root,
+      registry: registry(),
+      sessionFactory: async () => fakeSession(),
+      log: (m) => logs.push(m),
+    });
+    expect(logs).toContain("[bob] provider.fallbacks: 1 checked; bob does not switch to them yet");
+    await handle.shutdown();
+    expect(logs.join("\n")).not.toContain(KEY_A);
+    expect(logs.join("\n")).not.toContain(KEY_B);
+  });
+});
+
+// ── the factory per entry: its own key, its own address, its own model ──────
+
+const CTX = {
+  messages: [{ role: "user", content: [{ type: "text", text: "hi" }], timestamp: 0 }],
+};
+
+function sse(): string {
+  return (
+    'data: {"id":"1","object":"chat.completion.chunk","created":0,"model":"m","choices":[{"index":0,"delta":{"role":"assistant","content":"ok"},"finish_reason":null}]}\n\n' +
+    'data: {"id":"1","object":"chat.completion.chunk","created":0,"model":"m","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}\n\n' +
+    "data: [DONE]\n\n"
+  );
+}
+
+function stubFetch() {
+  const seen: Array<{ url: string; auth?: string; model?: string }> = [];
+  const real = globalThis.fetch;
+  globalThis.fetch = (async (url: unknown, init?: { headers?: HeadersInit; body?: unknown }) => {
+    const u = typeof url === "string" ? url : (url as { url: string }).url;
+    const headers = new Headers(init?.headers ?? {});
+    let model: string | undefined;
+    if (typeof init?.body === "string") {
+      try {
+        model = (JSON.parse(init.body) as { model?: string }).model;
+      } catch {
+        model = undefined;
+      }
+    }
+    seen.push({ url: u, auth: headers.get("authorization") ?? undefined, model });
+    return new Response(sse(), { status: 200, headers: { "content-type": "text/event-stream" } });
+  }) as typeof globalThis.fetch;
+  return { seen, restore: () => (globalThis.fetch = real) };
+}
+
+async function request(rt: ModelRuntime, provider: string, model: string) {
+  const stream = rt.streamSimple(rt.getModel(provider, model) as never, CTX as never, {} as never);
+  await stream.result?.().catch(() => undefined);
+}
+
+describe("the real factory builds a session per entry (#579)", () => {
+  it("sends each request to the entry's own address with its own key and model", async () => {
+    process.env[deriveOperatorVariable(PRIMARY)] = KEY_A;
+    process.env.OPENROUTER_API_KEY = KEY_B;
+    const baseUrl = "http://127.0.0.1:9/v1";
+    writeAgent(PRIMARY, {});
+    const piDir = join(root, PRIMARY, ".pi-agent");
+    const model = piOpenAiCompletionsModel({ model: "keyless-model", contextWindow: 40000 });
+    Object.assign(model, { baseUrl, api: "openai-completions" });
+    writeFileSync(
+      join(piDir, "models.json"),
+      JSON.stringify({
+        providers: {
+          "agent-c-runtime": { baseUrl, api: "openai-completions", models: [model] },
+        },
+      }),
+    );
+    const reg = registry();
+    const { config, policy } = resolveRunConfig({ name: PRIMARY, agentsRoot: root, registry: reg });
+    const entries = [
+      { name: "openrouter", model: "vendor/model-b", contextWindow: 65536 },
+      { name: "agent-c", model: "keyless-model", contextWindow: 40000, baseUrl },
+    ];
+    const { custodyKeys } = await prepareFallbacks({
+      agent: PRIMARY,
+      config,
+      entries,
+      agentDir: config.piAgentDir,
+      registry: reg,
+      capabilities: [],
+      custodyKeys: new Map(),
+    });
+    const stub = stubFetch();
+    try {
+      const resident = await createBobRuntimeFactory({
+        config,
+        policy,
+        registry: reg,
+        custodyKeys,
+      })({ sessionManager: SessionManager.inMemory(config.cwd) as never });
+      await request(
+        resident.services.modelRuntime as unknown as ModelRuntime,
+        "agent-a-runtime",
+        "resident-model",
+      );
+      const second = await createBobRuntimeFactory({
+        config: fallbackSessionConfig(config, entries[0] as never, reg),
+        policy,
+        registry: reg,
+        custodyKeys,
+      })({ sessionManager: SessionManager.inMemory(config.cwd) as never });
+      await request(
+        second.services.modelRuntime as unknown as ModelRuntime,
+        "openrouter",
+        "vendor/model-b",
+      );
+      expect(stub.seen.map((s) => s.url)).toEqual([
+        "https://agent-a.example/v1/chat/completions",
+        "https://openrouter.ai/api/v1/chat/completions",
+      ]);
+      expect(stub.seen[0]?.auth).toBe(`Bearer ${KEY_A}`);
+      expect(stub.seen[1]?.auth).toBe(`Bearer ${KEY_B}`);
+      expect(stub.seen[0]?.model).toBe("resident-model");
+      expect(stub.seen[1]?.model).toBe("vendor/model-b");
+      expect(stub.seen[1]?.auth).not.toContain(KEY_A);
+
+      const keyless = await createBobRuntimeFactory({
+        config: fallbackSessionConfig(config, entries[1] as never, reg),
+        policy,
+        registry: reg,
+        custodyKeys,
+      })({ sessionManager: SessionManager.inMemory(config.cwd) as never });
+      await request(
+        keyless.services.modelRuntime as unknown as ModelRuntime,
+        "agent-c-runtime",
+        "keyless-model",
+      );
+      expect(stub.seen[2]?.url).toBe("http://127.0.0.1:9/v1/chat/completions");
+      // The keyless row carries bob's fixed placeholder, never another provider's key.
+      expect(stub.seen[2]?.auth).toBe("Bearer bob-base-url-placeholder-not-a-secret");
+      expect(stub.seen[2]?.auth).not.toContain(KEY_A);
+      expect(stub.seen[2]?.auth).not.toContain(KEY_B);
+      expect(stub.seen[2]?.model).toBe("keyless-model");
+      (resident.session as unknown as { dispose(): void }).dispose();
+      (second.session as unknown as { dispose(): void }).dispose();
+      (keyless.session as unknown as { dispose(): void }).dispose();
+    } finally {
+      stub.restore();
+    }
+  });
+
+  it("a second keyed entry fails without the custody step (its variable is removed by the first session)", async () => {
+    process.env[deriveOperatorVariable(PRIMARY)] = KEY_A;
+    process.env.OPENROUTER_API_KEY = KEY_B;
+    writeAgent(PRIMARY, {});
+    const reg = registry();
+    const { config, policy } = resolveRunConfig({ name: PRIMARY, agentsRoot: root, registry: reg });
+    const stub = stubFetch();
+    try {
+      await createBobRuntimeFactory({ config, policy, registry: reg, custodyKeys: new Map() })({
+        sessionManager: SessionManager.inMemory(config.cwd) as never,
+      });
+      const entry = { name: "openrouter", model: "vendor/model-b", contextWindow: 65536 };
+      const err = await createBobRuntimeFactory({
+        config: fallbackSessionConfig(config, entry, reg),
+        policy,
+        registry: reg,
+        custodyKeys: new Map(),
+      })({ sessionManager: SessionManager.inMemory(config.cwd) as never }).catch(
+        (error: unknown) => error as Error,
+      );
+      expect(err).toBeInstanceOf(Error);
+      expect((err as Error).message).toContain("OPENROUTER_API_KEY");
+      expect((err as Error).message).not.toContain(KEY_B);
+    } finally {
+      stub.restore();
+    }
+  });
+
+  it("a keyless entry fails without its address in the config", async () => {
+    process.env[deriveOperatorVariable(PRIMARY)] = KEY_A;
+    const baseUrl = "http://127.0.0.1:9/v1";
+    writeAgent(PRIMARY, {});
+    const piDir = join(root, PRIMARY, ".pi-agent");
+    const model = piOpenAiCompletionsModel({ model: "keyless-model", contextWindow: 40000 });
+    Object.assign(model, { baseUrl, api: "openai-completions" });
+    writeFileSync(
+      join(piDir, "models.json"),
+      JSON.stringify({
+        providers: { "agent-c-runtime": { baseUrl, api: "openai-completions", models: [model] } },
+      }),
+    );
+    const reg = registry();
+    const { config, policy } = resolveRunConfig({ name: PRIMARY, agentsRoot: root, registry: reg });
+    const entry = { name: "agent-c", model: "keyless-model", contextWindow: 40000, baseUrl };
+    const { baseUrl: _drop, ...withoutAddress } = fallbackSessionConfig(config, entry, reg);
+    const err = await createBobRuntimeFactory({ config: withoutAddress, policy, registry: reg })({
+      sessionManager: SessionManager.inMemory(config.cwd) as never,
+    }).catch((error: unknown) => error as Error);
+    expect(err).toBeInstanceOf(Error);
+    expect((err as Error).message).toContain("bob/none requires");
+  });
+
+  it("the entry's session is not persistent and writes no session file", async () => {
+    process.env[deriveOperatorVariable(PRIMARY)] = KEY_A;
+    writeAgent(PRIMARY, {});
+    const reg = registry();
+    const { config } = resolveRunConfig({ name: PRIMARY, agentsRoot: root, registry: reg });
+    const sessions = join(config.piAgentDir, "sessions");
+    expect(existsSync(sessions)).toBe(false);
+    const factory = defaultPersistentFactory(reg, new Map());
+    const entry = { name: "agent-a", model: "agent-a-model", contextWindow: 65536 };
+    const fallback = await factory(fallbackSessionConfig(config, entry, reg));
+    fallback.dispose();
+    expect(existsSync(sessions)).toBe(false);
+    // The resident session is the persistent one: its factory creates the dir.
+    await factory({ ...config, persistent: true });
+    expect(existsSync(sessions)).toBe(true);
+  });
+});
+
+describe("bob models writes every target with a base_url (#579)", () => {
+  function bobYaml(primaryBaseUrl: boolean): void {
+    const dir = join(root, PRIMARY);
+    mkdirSync(join(dir, ".pi-agent"), { recursive: true });
+    writeFileSync(
+      join(dir, "bob.yaml"),
+      [
+        "agent:",
+        `  id: ${PRIMARY}`,
+        "  role: coder",
+        "provider:",
+        "  name: agent-c",
+        "  model: primary-model",
+        "  context_window: 65536",
+        ...(primaryBaseUrl ? ["  base_url: http://127.0.0.1:9/v1"] : []),
+        "  fallbacks:",
+        "    - name: agent-e",
+        "      model: entry-model",
+        "      context_window: 32768",
+        "      base_url: https://agent-e.example/v1",
+        "tools:",
+        "  allow:",
+        "    - read",
+        "",
+      ].join("\n"),
+    );
+  }
+
+  it("writes the primary and the entry in one file", () => {
+    bobYaml(true);
+    const path = applyModelScaffold(PRIMARY, root, registry());
+    const document = JSON.parse(readFileSync(path, "utf8")) as {
+      providers: Record<string, { baseUrl: string; models: Array<{ id: string }> }>;
+    };
+    expect(document.providers["agent-c-runtime"]?.baseUrl).toBe("http://127.0.0.1:9/v1");
+    expect(document.providers["agent-e-runtime"]?.baseUrl).toBe("https://agent-e.example/v1");
+    expect(document.providers["agent-e-runtime"]?.models.map((m) => m.id)).toEqual(["entry-model"]);
+  });
+
+  it("allows an agent whose primary has no base_url but whose entry has one", () => {
+    bobYaml(false);
+    const path = applyModelScaffold(PRIMARY, root, registry());
+    const document = JSON.parse(readFileSync(path, "utf8")) as {
+      providers: Record<string, unknown>;
+    };
+    expect(Object.keys(document.providers)).toEqual(["agent-e-runtime"]);
+  });
+
+  it("writes nothing when an entry is refused", () => {
+    const dir = join(root, PRIMARY);
+    mkdirSync(join(dir, ".pi-agent"), { recursive: true });
+    writeFileSync(
+      join(dir, "bob.yaml"),
+      [
+        "agent:",
+        `  id: ${PRIMARY}`,
+        "  role: coder",
+        "provider:",
+        "  name: agent-c",
+        "  model: primary-model",
+        "  context_window: 65536",
+        "  base_url: http://127.0.0.1:9/v1",
+        "  fallbacks:",
+        "    - name: agent-f",
+        "      model: entry-model",
+        "      context_window: 32768",
+        "      base_url: https://agent-f.example/v1",
+        "tools:",
+        "  allow:",
+        "    - read",
+        "",
+      ].join("\n"),
+    );
+    const path = join(dir, ".pi-agent", "models.json");
+    const before = '{"providers":{"keep":{"baseUrl":"https://keep.example/v1"}}}\n';
+    writeFileSync(path, before);
+    expect(() => applyModelScaffold(PRIMARY, root, registry())).toThrow(
+      "declares no supported API",
+    );
+    expect(readFileSync(path, "utf8")).toBe(before);
+  });
+});

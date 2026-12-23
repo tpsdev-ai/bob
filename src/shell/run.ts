@@ -710,6 +710,10 @@ export interface RunSessionConfig {
   // declared window: there is no default, because a window bob guessed can
   // disagree with the server. Absent here means "not declared".
   modelLimits?: ModelLimits;
+  // bob#579 slice 3: this session's own provider address, when it is not the
+  // one bob.yaml's `provider.base_url` describes (a fallback entry's). The
+  // factory reads bob.yaml only for a session that does not carry one.
+  baseUrl?: string;
   // bob#214: bob.yaml's own provider (pi's id) and provider.model — the pair
   // provider.context_window describes. When the session's pair has no declared
   // window, the factory's refusal uses it to name the key that would declare one

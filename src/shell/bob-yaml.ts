@@ -2,7 +2,11 @@ import { statSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, resolve } from "node:path";
 import { isAlias, isMap, isSeq, type Node, parseDocument } from "yaml";
-import { DEFAULT_PROVIDER_REGISTRY, type ProviderRegistry } from "./provider-registry.js";
+import {
+  DEFAULT_PROVIDER_REGISTRY,
+  type ProviderRegistry,
+  resolveRuntimeProviderName,
+} from "./provider-registry.js";
 import { MAX_TIMER_MS, type RunLimitsBlock } from "./run-bounds.js";
 import {
   ModelBudgetError,
@@ -202,8 +206,12 @@ const PROVIDER_KEYS = [
   "models",
   // bob#579 slice 2: the Discord channel the owner wants provider notices in.
   "notice_channel",
+  // bob#579 slice 3: further providers, tried in the owner's order.
+  "fallbacks",
 ] as const;
 const PROVIDER_MODEL_KEYS = ["id", "context_window", "max_output_tokens"] as const;
+const FALLBACK_KEYS = ["name", "model", "context_window", "base_url"] as const;
+const FALLBACK_LIMIT = 4;
 
 export interface DeclaredModelLimits {
   contextWindow?: number;
@@ -216,6 +224,18 @@ export interface ProviderLimitsBlock extends DeclaredModelLimits {
   baseUrl?: string;
   // bob#579 slice 2: a Discord channel id (17–20 digits) as a STRING.
   noticeChannel?: string;
+  // bob#579 slice 3: `provider.fallbacks`, in the owner's order. Absent when
+  // the block declares none; a present list is 1 to 4 entries.
+  fallbacks?: ProviderFallbackEntry[];
+}
+
+// One `provider.fallbacks` entry: the provider to run and the pair that
+// describes it. `baseUrl` is that entry's own address, when it declares one.
+export interface ProviderFallbackEntry {
+  name: string;
+  model: string;
+  contextWindow: number;
+  baseUrl?: string;
 }
 
 // Endpoint eligibility is DERIVED FROM THE REGISTRY: a `provider.base_url`
@@ -315,6 +335,93 @@ function refuseAmbiguousYaml(node: Node | null, blockKey: string): void {
   }
 }
 
+// bob#579 slice 3 — `provider.fallbacks`: the reader's checks only, because
+// they need no environment. Each entry is named by its position so a refusal
+// points at the line the owner must fix. The primary's name/model pair and
+// runtime id count, so an entry cannot repeat either.
+function readProviderFallbacks(
+  yamlText: string,
+  raw: Record<string, unknown>,
+  value: unknown,
+  registry: ProviderRegistry,
+): ProviderFallbackEntry[] {
+  const line = lineOfKey(yamlText, "provider", "fallbacks");
+  const refuse = (index: number | undefined, detail: string): never => {
+    const where = index === undefined ? "provider.fallbacks" : `provider.fallbacks[${index}]`;
+    throw new BobYamlError("provider", line, `${where}: ${detail}`);
+  };
+  if (!Array.isArray(value)) {
+    return refuse(undefined, `must be a list of name/model/context_window entries.`);
+  }
+  if (value.length < 1 || value.length > FALLBACK_LIMIT) {
+    return refuse(undefined, `must list 1 to ${FALLBACK_LIMIT} entries.`);
+  }
+  const primaryName = typeof raw.name === "string" ? raw.name.trim() : "";
+  const primaryModel = typeof raw.model === "string" ? raw.model.trim() : "";
+  const pairs = new Set<string>();
+  const runtimes = new Map<string, string>();
+  if (primaryName !== "" && primaryModel !== "") {
+    pairs.add(`${primaryName}\u0000${primaryModel}`);
+    try {
+      runtimes.set(resolveRuntimeProviderName(primaryName, registry), primaryName);
+    } catch {
+      // The primary's own name is resolved (and refused) by the callers that
+      // read it; an unsupported primary name must not read as a duplicate here.
+    }
+  }
+  return value.map((item, index) => {
+    if (item === null || typeof item !== "object" || Array.isArray(item)) {
+      return refuse(index, `each entry must be a mapping with name, model and context_window.`);
+    }
+    const entry = item as Record<string, unknown>;
+    for (const k of Object.keys(entry)) {
+      if (!(FALLBACK_KEYS as readonly string[]).includes(k)) {
+        return refuse(
+          index,
+          `unknown key "${k}" — supported keys are ${FALLBACK_KEYS.join(", ")}.`,
+        );
+      }
+    }
+    const name = typeof entry.name === "string" ? entry.name.trim() : "";
+    const model = typeof entry.model === "string" ? entry.model.trim() : "";
+    if (name === "") return refuse(index, `needs a "name" (the provider to fall back to).`);
+    if (model === "") return refuse(index, `needs a "model" (the model id to run on ${name}).`);
+    if (entry.context_window === undefined) {
+      return refuse(index, `needs a "context_window" (the tokens ${name}/${model} may hold).`);
+    }
+    const contextWindow = tokensFor(yamlText, "fallbacks", entry.context_window);
+    const pair = `${name}\u0000${model}`;
+    if (pairs.has(pair)) {
+      return refuse(index, `lists ${name}/${model} twice — each name/model pair may appear once.`);
+    }
+    pairs.add(pair);
+    let runtime: string;
+    try {
+      runtime = resolveRuntimeProviderName(name, registry);
+    } catch (error) {
+      return refuse(index, (error as Error).message);
+    }
+    const runtimeOwner = runtimes.get(runtime);
+    if (runtimeOwner !== undefined) {
+      return refuse(
+        index,
+        `${name} and ${runtimeOwner} both resolve to pi's "${runtime}" provider — each runtime id may appear once.`,
+      );
+    }
+    runtimes.set(runtime, name);
+    let baseUrl: string | undefined;
+    if (entry.base_url !== undefined) {
+      if (typeof entry.base_url !== "string" || entry.base_url.trim() === "") {
+        return refuse(index, `"base_url" must be an http/https URL string.`);
+      }
+      const refusal = providerBaseUrlRefusal(name, entry.base_url, registry);
+      if (refusal !== undefined) return refuse(index, refusal);
+      baseUrl = new URL(entry.base_url).href;
+    }
+    return { name, model, contextWindow, ...(baseUrl !== undefined ? { baseUrl } : {}) };
+  });
+}
+
 function tokensFor(yamlText: string, key: string, value: unknown): number {
   const tokens = positiveTokens(value);
   if (tokens === undefined) {
@@ -382,6 +489,8 @@ export function readProviderLimits(
         throw new BobYamlError("provider", lineOfKey(yamlText, "provider", key), refusal);
       }
       out.baseUrl = new URL(value).href;
+    } else if (key === "fallbacks") {
+      out.fallbacks = readProviderFallbacks(yamlText, raw, value, registry);
     } else if (key === "models") {
       const line = lineOfKey(yamlText, "provider", key);
       if (!Array.isArray(value)) {

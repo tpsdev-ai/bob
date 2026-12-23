@@ -25,10 +25,12 @@
 // `onboard` installs a launchd unit that runs THIS (KeepAlive + RunAtLoad), so
 // the agent self-runs. Bob installs it; Bob doesn't babysit the process.
 
+import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { TPS_MAIL_CAPABILITY } from "../capabilities/tps-mail/config.js";
+import { readProviderLimits } from "./bob-yaml.js";
 import {
   buildStandingContract,
   createCompactionObserver,
@@ -42,6 +44,11 @@ import {
   type MailConsumerOptions,
 } from "./mail-consumer.js";
 import { createProviderEpisode } from "./provider-episode.js";
+import {
+  fallbacksLogLine,
+  type PreparedFallbacks,
+  prepareFallbacks,
+} from "./provider-fallbacks.js";
 import type { ProviderRegistry } from "./provider-registry.js";
 import {
   attachFlairBootstrap,
@@ -162,6 +169,29 @@ export async function startPersistent(opts: RunPersistentOptions): Promise<Persi
   // BOB_PERSISTENT before loading extensions. A one-shot `bob run` leaves it
   // falsy and stays outbound-only.
   config.persistent = true;
+  // bob#579 slice 3: read `provider.fallbacks` and take every listed provider's
+  // key into the runtime's ONE custody map BEFORE the first session is built —
+  // that session's cleanup removes the other providers' variables. Every check
+  // here refuses a start that could not run an entry later; bob does not switch
+  // to them yet (slice 4).
+  const fallbackEntries =
+    readProviderLimits(readFileSync(join(agentDir, "bob.yaml"), "utf8"), opts.registry).fallbacks ??
+    [];
+  const custodyKeys = new Map<string, string>();
+  let prepared: PreparedFallbacks | undefined;
+  if (fallbackEntries.length > 0) {
+    prepared = await prepareFallbacks({
+      agent: opts.name,
+      config,
+      entries: fallbackEntries,
+      agentDir: config.piAgentDir,
+      capabilities: capabilities.map((capability) => capability.name),
+      custodyKeys,
+      ...(opts.registry !== undefined ? { registry: opts.registry } : {}),
+      ...(noticeChannel !== undefined ? { noticeChannel } : {}),
+    });
+    log(fallbacksLogLine(fallbackEntries.length));
+  }
   // #145: the STANDING CONTRACT, and it lives in the SYSTEM PROMPT — the one
   // place pi's compaction cannot reach. It is built from the agent's bob.yaml
   // `agent:` block plus its declared cron duties, and the factory appends it as
@@ -208,7 +238,8 @@ export async function startPersistent(opts: RunPersistentOptions): Promise<Persi
     log(`[bob] tps-mail consumer up for ${opts.name}: one fresh-session turn per accepted mail`);
   }
 
-  const factory = opts.sessionFactory ?? defaultPersistentFactory(opts.registry);
+  const factory =
+    opts.sessionFactory ?? defaultPersistentFactory(opts.registry, prepared?.custodyKeys);
   // bob#356 V2a: a voice turn that starts runs in its OWN session, built fresh
   // from the same factory (a turn refused before that does not run). Its config
   // drops the private bootstrap (flairBootstrap) and prior-round (prMemory)
@@ -416,8 +447,13 @@ export async function runPersistent(opts: RunPersistentOptions): Promise<void> {
 // read and deleted once, by the warm session), and the persistent session alone
 // is durable: a non-persistent one (a voice turn) gets an in-memory manager, so
 // nothing it says is written under .pi-agent/sessions.
-export const defaultPersistentFactory = (registry?: ProviderRegistry): RunSessionFactory => {
-  const custodyKeys = new Map<string, string>();
+export const defaultPersistentFactory = (
+  registry?: ProviderRegistry,
+  sharedCustodyKeys?: Map<string, string>,
+): RunSessionFactory => {
+  // bob#579 slice 3: `prepareFallbacks` may have filled this map before the
+  // first session; the warm session and every later session share it.
+  const custodyKeys = sharedCustodyKeys ?? new Map<string, string>();
   return async (config: RunSessionConfig) => {
     const session = await createPiRunSession(
       config,
