@@ -99,6 +99,13 @@ import {
 } from "./provenance-guard.js";
 import { piConfigValueEnvVarNames, piCredentialEnvNames } from "./provider-custody.js";
 import {
+  evidenceFetch,
+  isRefusedRedirect,
+  PROVIDER_EVIDENCE,
+  type ProviderEvidenceSink,
+  withProviderRefusalEvidence,
+} from "./provider-evidence.js";
+import {
   assertProviderEndpointAllowed,
   DEFAULT_PROVIDER_REGISTRY,
   type ProviderRegistry,
@@ -280,13 +287,7 @@ export function guardedKeyedFetch(
         redirect: "error",
       } as never);
     } catch (err: unknown) {
-      let text = "";
-      try {
-        text = `${(err as { message?: unknown })?.message ?? ""} ${(err as { cause?: { message?: unknown } })?.cause?.message ?? ""}`;
-      } catch {
-        text = "";
-      }
-      if (/redirect/i.test(text)) {
+      if (isRefusedRedirect(err)) {
         return Promise.reject(
           new Error(
             `bob: refusing redirect for provider row "${row.id}" — bob's transport does not follow redirects (redirect: "error")`,
@@ -319,6 +320,14 @@ export function keyedTransport(input: {
       );
     }
     const opts = (options ?? {}) as { headers?: Record<string, string | null> };
+    // bob#579: the admission's evidence sink, when this request belongs to an
+    // admitted turn. The reader sits INSIDE the guard, so a request the guard
+    // refuses before sending leaves no `noResponse` behind.
+    const sink = (opts as Record<symbol, unknown>)[PROVIDER_EVIDENCE] as
+      | ProviderEvidenceSink
+      | undefined;
+    const transportFetch =
+      sink === undefined ? guardedFetch : guardedKeyedFetch(row, evidenceFetch(baseFetch, sink));
     // The EFFECTIVE headers the delegate will send: the model's own headers AND
     // the caller's options.headers. A credential-bearing name in either refuses.
     const preparedHeaders = prepared.headers ?? {};
@@ -338,7 +347,7 @@ export function keyedTransport(input: {
       {
         ...(opts as object),
         apiKey: input.apiKey,
-        fetch: guardedFetch,
+        fetch: transportFetch,
       } as never,
     );
   };
@@ -1007,6 +1016,9 @@ export function installSessionBudget(
     log?: (message: string) => void;
     outputBudget?: number;
     onDroppedAttempt?: (message: unknown) => void;
+    // bob#579: true only while an admitted turn's prompt runs; a request pi
+    // sends while idle leaves no evidence behind.
+    isAdmittedTurn?: () => boolean;
   },
 ): void {
   const s = session as Partial<MidRunCompactionSession> & {
@@ -1023,7 +1035,9 @@ export function installSessionBudget(
     );
   }
   s.agent.streamFunction = withEmptyResponseRetry(
-    capOutputStream(s.agent.streamFunction, deps),
+    withProviderRefusalEvidence(capOutputStream(s.agent.streamFunction, deps), {
+      isAdmitted: deps?.isAdmittedTurn ?? (() => false),
+    }),
     deps,
   );
   installMidRunCompaction(s as MidRunCompactionSession, deps);
@@ -2126,6 +2140,7 @@ export function createBobRuntimeFactory(input: BobFactoryInput): CreateAgentSess
         ...(config.onDroppedAttempt !== undefined
           ? { onDroppedAttempt: config.onDroppedAttempt }
           : {}),
+        isAdmittedTurn: () => config.turnAdmission?.activeAdmission() !== undefined,
       });
     } catch (err) {
       try {

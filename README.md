@@ -1221,6 +1221,18 @@ that cannot be read or fails bob's conservative validation is a different failur
 repair `auth.json`. This set is the check's scope, not a limit on `bob login`; anthropic is simply
 outside it, so doctor requires no login credential for anthropic.
 
+**A provider refusal is a failed turn, not a silent one.** bob reads the status, the
+`error.code`, `error.type` and `error.resets_at` of a non-2xx response at the provider's
+HTTP boundary, and the raw error event over the WebSocket transport. A turn whose last
+assistant message is such an error fails, logs one `[bob] turn failed:` line (a cron fire
+is not counted as done), and — in Discord — answers once in the channel the message came
+from with a fixed line for the cause: a reached usage limit (with its reset time), a refused
+payment, a plan that does not include the model, a provider that is not answering, or any
+other failure. Message text never decides the class. pi's own context-overflow check reads
+the text, and an overflow keeps the behaviour it had. This covers turns bob admits in a
+running agent (Discord, cron, voice); a one-off `bob run` is unchanged. The line never
+carries provider text.
+
 ## Model budget
 
 bob.yaml's `provider:` block names the model and its limits; an optional `session:` block sets when to compact and how much to think:

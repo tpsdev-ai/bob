@@ -6,6 +6,11 @@ import {
   type EmptyResponseExhaustion,
   emptyResponseExhaustionOf,
 } from "./empty-response-marker.js";
+import {
+  ProviderRefusedError,
+  providerRefusalLogLine,
+  providerRefusalOf,
+} from "./provider-refusal.js";
 import { ReasoningOnlyExhaustedError, repromptWhileReasoningOnly } from "./reasoning-retry.js";
 import type { RunSession } from "./run.js";
 import { promptSession } from "./session.js";
@@ -373,6 +378,30 @@ export function createTurnAdmission(
           const exhaustion = turn.exhaustion ?? emptyResponseExhaustionOf(lastAssistant);
           if (exhaustion !== undefined) throw new EmptyResponseExhaustedError(exhaustion);
           rejectUnrecoveredEmptyResponse(lastAssistant);
+          // bob#579: a turn whose last assistant message is a provider error
+          // FAILS. The class and reset time come from the request's typed mark;
+          // an overflow keeps today's behaviour, and an unmarked error is the
+          // "other" class. One log line per failed turn, wherever it came from.
+          if ((lastAssistant as { stopReason?: unknown })?.stopReason === "error") {
+            const mark = providerRefusalOf(lastAssistant);
+            if (mark?.overflow !== true) {
+              const refusal = new ProviderRefusedError(
+                mark ?? {
+                  class: "other",
+                  provider:
+                    typeof (lastAssistant as { provider?: unknown }).provider === "string"
+                      ? (lastAssistant as { provider: string }).provider
+                      : "unknown",
+                  model:
+                    typeof (lastAssistant as { model?: unknown }).model === "string"
+                      ? (lastAssistant as { model: string }).model
+                      : "unknown",
+                },
+              );
+              log(providerRefusalLogLine(refusal));
+              throw refusal;
+            }
+          }
           return turn.messages;
         } finally {
           // bob#143: the origin binding is released only when the PROMPT

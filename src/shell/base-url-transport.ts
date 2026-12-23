@@ -11,6 +11,11 @@ import {
 import { clampMaxTokensToContext } from "@earendil-works/pi-ai/api/simple-options";
 import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import {
+  evidenceFetch,
+  PROVIDER_EVIDENCE,
+  type ProviderEvidenceSink,
+} from "./provider-evidence.js";
+import {
   type ProviderRequestPolicy,
   ProviderRequestTimeoutError,
   type ProviderStreamIdleTimeoutError,
@@ -52,24 +57,30 @@ export function installBaseUrlTransport(
   runtime.refresh = (options) => originalRefresh({ ...options, allowNetwork: false });
   const baseFetch = globalThis.fetch;
   const endpoint = `${baseUrl.replace(/\/+$/, "")}/chat/completions`;
-  const guardedFetch: typeof globalThis.fetch = async (url, init) => {
-    if ((typeof url !== "string" && !(url instanceof URL)) || String(url) !== endpoint) {
-      throw new Error("bob: refusing a provider.base_url request outside the scaffold endpoint");
-    }
-    const response = await baseFetch(url, {
-      ...init,
-      headers: {
-        "content-type": "application/json",
-        accept: "text/event-stream",
-        authorization: `Bearer ${BASE_URL_PLACEHOLDER}`,
-      },
-      redirect: "error",
-    });
-    if (response.status >= 300 && response.status < 400) {
-      throw new Error("bob: refusing a provider.base_url redirect");
-    }
-    return response;
-  };
+  // The guard wraps whatever fetch it is given; the evidence reader goes
+  // INSIDE it, so a request the guard refuses before sending leaves no
+  // `noResponse` behind.
+  const guardedFetchFor =
+    (fetchImpl: typeof globalThis.fetch): typeof globalThis.fetch =>
+    async (url, init) => {
+      if ((typeof url !== "string" && !(url instanceof URL)) || String(url) !== endpoint) {
+        throw new Error("bob: refusing a provider.base_url request outside the scaffold endpoint");
+      }
+      const response = await fetchImpl(url, {
+        ...init,
+        headers: {
+          "content-type": "application/json",
+          accept: "text/event-stream",
+          authorization: `Bearer ${BASE_URL_PLACEHOLDER}`,
+        },
+        redirect: "error",
+      });
+      if (response.status >= 300 && response.status < 400) {
+        throw new Error("bob: refusing a provider.base_url redirect");
+      }
+      return response;
+    };
+  const guardedFetch = guardedFetchFor(baseFetch);
   const send = (
     delegate: typeof openaiStreamSimple,
     model: Parameters<ModelRuntime["streamSimple"]>[0],
@@ -84,6 +95,13 @@ export function installBaseUrlTransport(
     const transcript = normalizeContext(context);
     const controller = new AbortController();
     const supplied = (options ?? {}) as Record<string, unknown>;
+    // bob#579: the admission's evidence sink, when this request belongs to an
+    // admitted turn. This transport's fetch then reports to it.
+    const sink = (supplied as Record<PropertyKey, unknown>)[PROVIDER_EVIDENCE] as
+      | ProviderEvidenceSink
+      | undefined;
+    const baseGuardedFetch =
+      sink === undefined ? guardedFetch : guardedFetchFor(evidenceFetch(baseFetch, sink));
     const callerSignal = supplied.signal as AbortSignal | undefined;
     const stream = createAssistantMessageEventStream();
     let finished = false;
@@ -114,6 +132,7 @@ export function installBaseUrlTransport(
     };
     const onTimeout = (error: ProviderStreamIdleTimeoutError | ProviderRequestTimeoutError) => {
       if (finished) return;
+      if (sink !== undefined) (sink.last ?? sink.startAttempt()).bobTimeout = true;
       const message = structuredClone(partial);
       message.stopReason = "error";
       message.errorMessage = `${error.name}: ${error.message}`;
@@ -137,8 +156,8 @@ export function installBaseUrlTransport(
     }
     const requestFetch =
       request === undefined
-        ? guardedFetch
-        : withStreamTimeouts(guardedFetch, request, provider, undefined, onTimeout, deadlineMs);
+        ? baseGuardedFetch
+        : withStreamTimeouts(baseGuardedFetch, request, provider, undefined, onTimeout, deadlineMs);
     // bob#185 item 2: the row's per-turn budget sets the request's thinking
     // level and names `max_tokens` as its output-cap field. The row's keyless
     // model is scaffolded non-reasoning, so a budget marks it reasoning-capable
