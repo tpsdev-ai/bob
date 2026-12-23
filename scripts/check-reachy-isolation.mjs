@@ -28,8 +28,8 @@
 // database records it (never the inherited HOME), and the check refuses when
 // the inherited HOME conflicts with it or a substitute root is set: the install
 // root, the state root and the agents root (<bob's home>/agents) are pinned.
-// This is a MANUAL release-host prerequisite: no CI workflow runs it (CI runs
-// on Linux, where the seatbelt proofs cannot exist).
+// This is a MANUAL release-host prerequisite: no CI workflow runs it (its proofs
+// need an install on the release host).
 
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
