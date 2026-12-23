@@ -1000,7 +1000,9 @@ function providerRefusalCheck(
     detail: `${lines.join("; ")}${turn}`,
     fix: rows.some((row) => row.class === "payment")
       ? "check the billing of the provider account"
-      : "bob tries the provider again at the next turn",
+      : several
+        ? "bob tries a refused provider again from its next try on"
+        : "bob tries the provider again at the next turn",
   };
 }
 

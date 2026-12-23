@@ -1412,7 +1412,7 @@ describe("runDoctor — provider refusal (#579 slice 4)", () => {
     expect(check?.detail).toBe(
       `anthropic/claude-x: limit since ${SINCE}, resets ${SOON}, next try ${LATER}; next turn: provider-b/model-b`,
     );
-    expect(check?.fix).toBe("bob tries the provider again at the next turn");
+    expect(check?.fix).toBe("bob tries a refused provider again from its next try on");
   });
 
   it("says when no provider can take the next turn", () => {
@@ -1437,6 +1437,7 @@ describe("runDoctor — provider refusal (#579 slice 4)", () => {
     writeEpisode(agentDir, [row()]);
     const check = report().checks.find((c) => c.name === "provider refusal");
     expect(check?.detail).toBe(`anthropic/claude-x: limit since ${SINCE}, resets ${SOON}`);
+    expect(check?.fix).toBe("bob tries the provider again at the next turn");
   });
 
   it("marks a record bob.yaml no longer lists", () => {

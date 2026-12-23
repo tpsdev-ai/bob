@@ -545,8 +545,14 @@ export function createTurnAdmission(
             });
           }
           const tried = new Set<number>();
-          for (let current = chosen; ; ) {
+          // Each provider is asked at most once in a turn: the count ends the loop
+          // even when a mistake makes `choose` name one again.
+          for (let current = chosen, left = service.names.length; ; left -= 1) {
             const { index, probe } = current;
+            if (left <= 0) {
+              log("[bob] turn not sent: as many attempts as providers in this turn");
+              throw notSent(index);
+            }
             tried.add(index);
             let attemptTarget: RunSession | undefined;
             if (index === 0) {

@@ -1483,6 +1483,35 @@ describe("one turn over two sessions (#579 slice 4)", () => {
     expect(logs.at(-1)).toBe("[bob] turn failed: agent-b/family/m down");
   });
 
+  it("ends after one attempt per provider when the choice names a provider again", async () => {
+    for (const built of [false, true]) {
+      const logs: string[] = [];
+      const sent: string[] = [];
+      let choices = 0;
+      const { turn } = await admit(
+        {
+          choose: () => {
+            choices += 1;
+            if (choices > 10) throw new Error("the loop does not end");
+            return { index: choices === 1 ? 0 : 1, probe: false };
+          },
+          session: async () => {
+            if (!built) throw new Error("no session");
+            return treeSession([], true, sent);
+          },
+          names: ["agent-a/model-a", "agent-b/model-b", "agent-c/model-c"],
+        },
+        treeSession([], true, sent),
+        logs,
+      );
+      // The error is the last refusal a provider gave in this turn.
+      expect(((await turn()) as ProviderRefusedError).class).toBe("limit");
+      expect(sent).toEqual(built ? ["prompt", "prompt", "prompt"] : ["prompt"]);
+      expect(logs).toContain("[bob] turn not sent: as many attempts as providers in this turn");
+      expect(choices).toBe(4);
+    }
+  });
+
   it("a stop while a fallback's session fails to build asks no other provider and keeps the refusal before it", async () => {
     const log: string[] = [];
     const refused: number[] = [];
