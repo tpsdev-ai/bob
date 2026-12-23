@@ -121,6 +121,8 @@ export interface ReadItem {
   readonly fields: Readonly<Record<string, string>>;
   /** What a mail carries beside its text; no tool reads it. */
   readonly attachments?: Mail["parts"];
+  /** In a list of events: `calendar_event` reads this event's description. */
+  readonly described?: true;
   /** A mail's text was cut, could not be read, or was left out by a limit. */
   readonly note?: "cut" | "unreadable" | "limited";
 }
@@ -145,6 +147,8 @@ export type PrivateReadOutcome =
         | "LOOKUP_FAILED"
         | "LIMIT_REACHED"
         | "PRIVATE_READ_UNAVAILABLE";
+      /** A search found a message that could not be read, and had no row before it. */
+      readonly found?: true;
     };
 
 export interface PrivateReads {
@@ -275,7 +279,9 @@ function mailRow(mail: Mail, excerpt: boolean, note: ReadItem["note"]): ReadItem
   const said = note ?? (mail.cut && "cut");
   const row = { fields, ...(said !== undefined ? { note: said } : {}) };
   if (excerpt) {
-    if (mail.text !== "") fields.excerpt = mail.text.slice(0, EXCERPT_CHARACTERS);
+    // One less when the cut would leave half of a character.
+    const start = mail.text.slice(0, EXCERPT_CHARACTERS).replace(/[\uD800-\uDBFF]$/, "");
+    if (start !== "") fields.excerpt = start;
     return row;
   }
   if (mail.text !== "") fields.text = mail.text;
@@ -343,10 +349,10 @@ export async function openPrivateReads(options: PrivateReadsOptions): Promise<Pr
 
   const live = (): boolean => !closed && !lapsed && grantHolds(admission, grant);
 
-  const refuse = (code: BrokerDenial | OwnDenial): PrivateReadOutcome => {
+  const refuse = (code: BrokerDenial | OwnDenial, found?: true): PrivateReadOutcome => {
     const refused = refusalCode(code);
     if (refused === "PRIVATE_READ_UNAVAILABLE") return lapse();
-    return { status: "refused", code: refused };
+    return { status: "refused", code: refused, ...(found && { found }) };
   };
 
   /** The events read so far, as the broker counts them. */
@@ -403,7 +409,13 @@ export async function openPrivateReads(options: PrivateReadsOptions): Promise<Pr
           continue;
         }
         events.set(handle, { alias, name });
-        items.push({ handle, calendar: name, fields: held.fields });
+        const described = held.described && offered.includes("calendar_event");
+        items.push({
+          handle,
+          calendar: name,
+          fields: held.fields,
+          ...(described && { described }),
+        });
       }
       if (unreadable && !missing.includes(name)) missing.push(name);
     }
@@ -465,7 +477,7 @@ export async function openPrivateReads(options: PrivateReadsOptions): Promise<Pr
     for (const handle of list.handles) {
       const { denied, held, note } = await readMail("messages", handle);
       if (denied !== undefined) {
-        if (items.length === 0 || AUTHORITY_GONE.has(denied)) return refuse(denied);
+        if (items.length === 0 || AUTHORITY_GONE.has(denied)) return refuse(denied, true);
         stopped = refusalCode(denied) === "LIMIT_REACHED" ? "limited" : "unreadable";
         break;
       }
