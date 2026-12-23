@@ -370,7 +370,7 @@ describe("createProviderEpisode (#579 slice 4)", () => {
       const answersThenRefuses = async (minutes: number) => {
         clock = new Date(NOW.getTime() + minutes * MIN);
         restarted.turnAnswered(2);
-        // The next turn asks each one that is due, in order.
+        // Then every one refuses, whether a turn would have asked it by now or not.
         for (const index of [0, 1, 2]) restarted.turnRefused(index, refused("down"));
         await settle();
       };
@@ -378,7 +378,8 @@ describe("createProviderEpisode (#579 slice 4)", () => {
       expect(notices).toHaveLength(2);
       await answersThenRefuses(60);
       expect(notices).toHaveLength(3);
-      // The primary's answer ends the episode: its end text, then both texts again.
+      // The primary's answer has its own text; its next refusal, which leaves no
+      // provider again, repeats the last one without waiting for the hour.
       restarted.turnAnswered(0);
       restarted.turnRefused(0, refused("down"));
       await settle();
@@ -410,7 +411,7 @@ describe("createProviderEpisode (#579 slice 4)", () => {
           episode.turnAnswered(1);
           for (const [minutes, count] of steps) {
             clock = new Date(NOW.getTime() + minutes * MIN);
-            // The primary is due too, and is asked last.
+            // The primary's ending comes last, whether a turn would have asked it or not.
             episode.turnRefused(1, refused("down"));
             episode[lastEnd](0, refused("down"));
             await settle();
@@ -651,7 +652,7 @@ describe("createProviderEpisode (#579 slice 4)", () => {
       expect(existsSync(path)).toBe(false);
     });
 
-    it("does nothing at all without a sender", async () => {
+    it("sends nothing without a sender, and still writes the file", async () => {
       const episode = make(PROVIDERS, { sender: false });
       episode.turnRefused(0, refused("limit", { resetsAt: RESETS }));
       await settle();

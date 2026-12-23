@@ -101,21 +101,9 @@ export type ServePrivateDm = (
 const PRIVATE_DM_UNAVAILABLE =
   "bob: private DM admission unavailable. Use the verified Discord connection.";
 
-// One runtime owns one FIFO. Async context binds the origin to the actual
-// prompt call, including its preflight awaits. A bare prompt outside this call
-// reads run, even while an admitted prompt is paused before before_agent_start.
-//
-// Every admitted turn is also re-prompted while its last turn ends with
-// reasoning only (bob#256), bounded; an exhausted admitted turn FAILS the turn
-// (it throws), so a cron/Discord turn cannot end the agent mid-task either.
-//
-// bob#143 item 3: every admitted turn runs the same loop breaker as a one-shot
-// `bob run`. The detector counts consecutive identical tool calls within the
-// turn; at the configured limit the session is asked to stop and the admission
-// fails with `ToolLoopError`. The turn's origin binding lasts until its prompt
-// settles, which can be after the admission fails.
-// bob#579 slice 4: one listed provider's session, for the turn that runs on it.
-// `names[index]` is `<provider>/<model>`; index 0 is the resident session.
+// bob#579 slice 4: what the switch asks of the runtime: the provider episode, and the
+// session of each listed provider. `names[index]` is `<provider>/<model>`; index 0 is
+// the primary, whose session is the resident one.
 export interface ProviderService {
   choose(tried?: ReadonlySet<number>): { index: number; probe: boolean } | undefined;
   earliestTry():
@@ -136,6 +124,19 @@ export interface ProviderService {
   probeTimeoutMs?(index: number): number | undefined;
 }
 
+// One runtime owns one FIFO. Async context binds the origin to the actual
+// prompt call, including its preflight awaits. A bare prompt outside this call
+// reads run, even while an admitted prompt is paused before before_agent_start.
+//
+// Every admitted turn is also re-prompted while its last turn ends with
+// reasoning only (bob#256), bounded; an exhausted admitted turn FAILS the turn
+// (it throws), so a cron/Discord turn cannot end the agent mid-task either.
+//
+// bob#143 item 3: every admitted turn runs the same loop breaker as a one-shot
+// `bob run`. The detector counts consecutive identical tool calls within the
+// turn; at the configured limit the session is asked to stop and the admission
+// fails with `ToolLoopError`. The turn's origin binding lasts until its prompt
+// settles, which can be after the admission fails.
 export function createTurnAdmission(
   opts: {
     log?: (m: string) => void;
@@ -189,7 +190,7 @@ export function createTurnAdmission(
     // continuation when it settles.
     loopBroken?: boolean;
     abort?: (err: Error) => void;
-    // The session this turn prompts (the resident one, or a fresh voice one).
+    // The session this turn prompts: the resident one, a fallback's or a fresh voice one.
     target?: RunSession;
     // bob#579 slice 4: every tool that started in this turn (once each, in order).
     toolsStarted: string[];
@@ -200,9 +201,10 @@ export function createTurnAdmission(
   let active: Turn | undefined;
   let session: RunSession | undefined;
   // bob#579 slice 4: one "already replied" set for every session this runtime
-  // prompts, and the subscription each target session got from `observe`. The
-  // set is weak: a token is never needed again once its turn is gone, and it
-  // must not keep every token of the agent's life alive.
+  // prompts, and the subscriptions of the resident session and of each fallback
+  // session (a voice turn keeps its own). The set is weak: a token is never needed
+  // again once its turn is gone, and it must not keep every token of the agent's
+  // life alive.
   const replied = new WeakSet<AdmissionToken>();
   const targetSubscriptions = new Map<RunSession, () => void>();
   let closed = false;
@@ -211,10 +213,10 @@ export function createTurnAdmission(
   const bound = new Promise<void>((resolve) => {
     ready = resolve;
   });
-  // One event handler for the sessions this runtime prompts: the resident one
-  // and each fresh voice session. An event counts for the active turn when the
-  // AsyncLocalStorage store it was emitted under is that turn AND the session
-  // that emitted it is that turn's target.
+  // One event handler for the sessions this runtime prompts: the resident one,
+  // each fallback session and each fresh voice session. An event counts for the
+  // active turn when the AsyncLocalStorage store it was emitted under is that turn
+  // AND the session that emitted it is that turn's target.
   const observe = (
     event: Parameters<Parameters<RunSession["subscribe"]>[0]>[0],
     source: RunSession,
@@ -391,16 +393,18 @@ export function createTurnAdmission(
         // bob#579 slice 4: one attempt on one listed provider. The turn, its
         // origin, its token and its place in the queue stay; only the target and
         // the per-attempt fields start again. A refusal is returned (the switch
-        // decides); an answer returns; an overflow or an abort keeps today's
-        // result. Everything else throws as it did before.
+        // decides). So are an answer, an overflow, an abort and an attempt without
+        // an assistant message: the turn then returns its messages, as it did
+        // before. Everything else throws.
         type AttemptOutcome =
           | { kind: "answer" }
           | { kind: "refused"; refusal: ProviderRefusedError }
           | { kind: "aborted" }
           | { kind: "none" }
           | { kind: "overflow" };
-        // The last attempt's prompt, so the finally can wait for it before
-        // releasing the origin binding (a loop-broken prompt may outlive us).
+        // The last attempt's prompt, tracked apart from the race and from the abort:
+        // only its settlement releases the turn's origin binding (a loop-broken
+        // prompt may outlive us).
         let attemptPrompt: Promise<void> = Promise.resolve();
         const runAttempt = async (attemptTarget: RunSession): Promise<AttemptOutcome> => {
           turn.target = attemptTarget;
@@ -473,8 +477,6 @@ export function createTurnAdmission(
           if (lastAssistant === undefined) return { kind: "none" };
           return { kind: "answer" };
         };
-        // The prompt itself, tracked apart from the race and from the abort:
-        // only its settlement releases the turn's origin binding.
         try {
           const service = opts.providers;
           const call = (fn: () => void): void => {

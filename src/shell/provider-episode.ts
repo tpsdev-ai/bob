@@ -3,12 +3,12 @@
 // what the owner is told. The switch itself (running the refused prompt on
 // another session) is the other half.
 //
-// An episode only counts the three classes that decide: `limit`, `payment` and
-// `down`. Any other outcome changes nothing, except that of a probe: its
-// provider gets a new next try.
+// A refusal counts when its class is `limit`, `payment` or `down`; an answer ends
+// it. Any other outcome changes nothing, except that of a probe: its provider gets
+// a new next try.
 //
-// Nothing here changes a turn's own result: the admission calls these methods
-// inside a try/catch. The file is one small synchronous write; a notice is
+// The admission reports each outcome inside a try/catch, so a failed report cannot
+// change a turn's result. The file is one small synchronous write; a notice is
 // never awaited.
 
 import { readFileSync, unlinkSync } from "node:fs";
@@ -33,7 +33,7 @@ export interface ProviderEpisodeRefusal {
 export interface ProviderEpisodeRecord {
   readonly version: 2;
   readonly refusals: readonly ProviderEpisodeRefusal[];
-  /** When the owner was told that every listed provider refuses. */
+  /** When the last notice that no listed provider can take a turn was due, sent or not. */
   readonly everyRefused?: string;
 }
 

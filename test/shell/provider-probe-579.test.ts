@@ -125,8 +125,7 @@ describe("the session's retry setting after a probe (#579 slice 4)", () => {
           };
         }
       ).settingsManager.getProviderRetrySettings();
-      // The attempt's values were in the stream options, not the settings: the
-      // session's own retry state is exactly as it was.
+      // No probe has left a value in the settings.
       expect(retry.maxRetries).toBeUndefined();
       expect(retry.timeoutMs).toBeUndefined();
       return seen.length - before;
@@ -152,7 +151,7 @@ describe("the session's retry setting after a probe (#579 slice 4)", () => {
           };
         }
       ).settingsManager.getProviderRetrySettings();
-      // The attempt's values were in the stream options, not the settings: the
+      // The probe's values were in the stream options, not the settings: the
       // session's own retry state is exactly as it was.
       expect(retry.maxRetries).toBeUndefined();
       expect(retry.timeoutMs).toBeUndefined();

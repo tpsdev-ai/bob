@@ -544,11 +544,11 @@ export async function runPersistent(opts: RunPersistentOptions): Promise<void> {
 // docs), not as a top-level method, so we adapt it here. Best-effort — if the
 // shape ever changes, shutdown still proceeds to dispose().
 //
-// bob#356 V2a: one factory serves the warm session AND the fresh voice sessions
-// of a runtime. They share ONE provider-key custody (a keyed row's variable is
-// read and deleted once, by the warm session), and the persistent session alone
-// is durable: a non-persistent one (a voice turn) gets an in-memory manager, so
-// nothing it says is written under .pi-agent/sessions.
+// bob#356 V2a: one factory serves the warm session, the fallback sessions AND the
+// fresh voice sessions of a runtime. They share ONE provider-key custody (a keyed
+// row's variable is read and deleted once, by the warm session or, for a fallback,
+// before it), and the persistent session alone is durable: any other one gets an
+// in-memory manager, so nothing it says is written under .pi-agent/sessions.
 export const defaultPersistentFactory = (
   registry?: ProviderRegistry,
   sharedCustodyKeys?: Map<string, string>,

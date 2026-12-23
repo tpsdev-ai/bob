@@ -481,10 +481,14 @@ describe("prepareFallbacks at start (#579)", () => {
       expect(asPrimary.message).toContain(
         `bob: provider: ${provider}/m is not supported with provider.fallbacks yet`,
       );
-      const asEntry = await startError(PRIMARY, {}, entry(provider));
-      expect(asEntry.message).toContain(
-        `bob: provider.fallbacks[0]: ${provider}/m is not supported as a fallback yet`,
-      );
+      // Without a credential too: a login would not help.
+      for (const stored of [undefined, "{}"]) {
+        if (stored !== undefined) writeFileSync(join(files, "auth.json"), stored);
+        const asEntry = await startError(PRIMARY, {}, entry(provider));
+        expect(asEntry.message).toContain(
+          `bob: provider.fallbacks[0]: ${provider}/m is not supported as a fallback yet`,
+        );
+      }
     },
   );
 
@@ -517,6 +521,59 @@ describe("prepareFallbacks at start (#579)", () => {
       log: () => {},
     });
     await handle.shutdown();
+  });
+
+  it("starts a keyless primary although auth.json has an environment reference for it: it uses no stored key", async () => {
+    setKeys();
+    const entry = [`    - name: ${SECOND}`, "      model: m", "      context_window: 65536"];
+    writeAgent(PRIMARY, { provider: "agent-c", model: "m", fallbacks: fallbacksBlock(entry) });
+    writeFileSync(
+      join(root, PRIMARY, ".pi-agent", "auth.json"),
+      JSON.stringify({ "agent-c-runtime": { type: "api_key", key: "$OPENAI_API_KEY" } }),
+    );
+    const handle = await startPersistent({
+      name: PRIMARY,
+      agentsRoot: root,
+      registry: registry(),
+      sessionFactory: async () => fakeSession(),
+      log: () => {},
+    });
+    await handle.shutdown();
+  });
+
+  it("leaves an entry in the agent's files for an `env` row to the session build, which says to remove it", async () => {
+    const files = join(root, PRIMARY, ".pi-agent");
+    const lines = (name: string, model: string) => [
+      `    - name: ${name}`,
+      `      model: ${model}`,
+      "      context_window: 65536",
+    ];
+    const openai = { type: "api_key", key: "sk-fixture" };
+    const reference = { type: "api_key", key: "$OPENAI_API_KEY" };
+    const bedrock = {
+      baseUrl: "http://127.0.0.1:9",
+      api: "bedrock-converse-stream",
+      models: [{ ...piOpenAiCompletionsModel({ model: "m" }), api: "bedrock-converse-stream" }],
+    };
+    for (const [auth, providers, named] of [
+      [{ openai, "agent-a-runtime": reference }, {}, "an auth.json entry for agent-a-runtime"],
+      [{ openai }, { "agent-b-runtime": bedrock }, "a providers.agent-b-runtime entry"],
+    ] as const) {
+      setKeys();
+      const entries = [...lines(SECOND, "m"), ...lines(DISK, "gpt-5.6-sol")];
+      writeAgent(PRIMARY, { fallbacks: fallbacksBlock(entries) });
+      writeFileSync(join(files, "auth.json"), JSON.stringify(auth));
+      writeFileSync(join(files, "models.json"), JSON.stringify({ providers }));
+      const start = startPersistent({
+        name: PRIMARY,
+        agentsRoot: root,
+        registry: registry(),
+        log: () => {},
+      });
+      const err = await start.catch((error: unknown) => error as Error);
+      expect((err as Error).message).toContain(`carries ${named}`);
+      expect((err as Error).message).toContain("Remove this entry.");
+    }
   });
 
   it("refuses a stored key that is an environment reference", async () => {
@@ -600,19 +657,24 @@ describe("prepareFallbacks at start (#579)", () => {
       writeFileSync(join(files, "auth.json"), key);
     };
     const key = '{"anthropic":{"type":"api_key","key":"exe-gateway-placeholder"}}';
-    for (const [baseUrl, stored] of [
+    const repair = "Remedy: repair that file, then start again.";
+    for (const [baseUrl, stored, said = "exe-dev-gateway needs its address and a stand-in key"] of [
       [undefined, key],
       ["https://api.anthropic.com", key],
       [endpoint, "{}"],
       [endpoint, key.replace("anthropic", "openai")],
-      [endpoint, "{oops"],
-      [endpoint, key.replace("}}", '},"openai":{"type":"api_key","key":1}}')],
+      [endpoint, "{oops", `auth.json is not valid JSON. ${repair}`],
+      [
+        endpoint,
+        key.replace("}}", '},"openai":{"type":"api_key","key":1}}'),
+        `provider "openai" fails bob's conservative store validation. ${repair}`,
+      ],
       [endpoint, '{"anthropic":{"type":"api_key"}}'],
       [endpoint, key.replace("exe-gateway-placeholder", "")],
       [endpoint, key.replace("exe-gateway-placeholder", "$ANTHROPIC_API_KEY")],
       [endpoint, key.replace("exe-gateway-placeholder", "!printf k")],
       [endpoint, '{"anthropic":{"type":"oauth","access":"a","refresh":"r","expires":1}}'],
-    ] as const) {
+    ] as Array<[string | undefined, string, string?]>) {
       settings(baseUrl, stored);
       const err = await startPersistent({
         name: PRIMARY,
@@ -621,9 +683,8 @@ describe("prepareFallbacks at start (#579)", () => {
         sessionFactory: async () => fakeSession(),
         log: () => {},
       }).catch((error: unknown) => error as Error);
-      expect((err as Error).message).toContain(
-        "provider.fallbacks[0]: exe-dev-gateway needs its address and a stand-in key",
-      );
+      expect((err as Error).message).toContain("bob: provider.fallbacks[0]: ");
+      expect((err as Error).message).toContain(said);
     }
     settings(endpoint, key);
     const handle = await startPersistent({
@@ -1498,10 +1559,10 @@ describe("bob models writes every target with a base_url (#579)", () => {
   });
 });
 
-// A fallback session built from the resident config must not take the one
-// notice slot: after it is built and disposed, the owner is still told.
+// A fallback session's config must not hand over the one notice slot: the session
+// closes, and the owner must still be told. No session is built here.
 describe("a fallback session does not take the notice slot (#579 slice 4)", () => {
-  it("the all-refused notice still goes out after it was built and disposed", async () => {
+  it("the all-refused notice goes out through the resident session's sender", async () => {
     const replies: string[] = [];
     const fallbackReplies: string[] = [];
     const clientFor = (into: string[]) =>
@@ -1531,8 +1592,8 @@ describe("a fallback session does not take the notice slot (#579 slice 4)", () =
       notice: residentNotice,
       log: () => {},
     });
-    // The fallback session's capability load, exactly as the factory would wire
-    // it from the config the switch builds.
+    // With the hand-over in its config, a fallback session's capability would
+    // become the sender.
     const config = fallbackSessionConfig(
       { providerNotice: residentNotice } as never,
       { name: SECOND, model: "model-b", contextWindow: 65_536 } as never,
@@ -1547,9 +1608,6 @@ describe("a fallback session does not take the notice slot (#579 slice 4)", () =
         log: () => {},
       });
     }
-    // Built and disposed: the session object holds nothing that outlives it.
-    const fallback = { dispose() {} };
-    fallback.dispose();
 
     episode.turnRefused(
       0,
@@ -1560,8 +1618,8 @@ describe("a fallback session does not take the notice slot (#579 slice 4)", () =
       new ProviderRefusedError({ class: "down", provider: "agent-b-runtime", model: "model-b" }),
     );
     for (let i = 0; i < 5; i += 1) await Promise.resolve();
-    // The hand-over line and then the all-refused line reach the resident
-    // capability's channel; the fallback session sent none.
+    // The hand-over line and then the all-refused line go out through the resident
+    // session's capability; the fallback's sends none.
     expect(replies).toHaveLength(2);
     expect(replies[1]).toContain("None of my model providers answers now.");
     expect(fallbackReplies).toHaveLength(0);

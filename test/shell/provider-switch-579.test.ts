@@ -1,7 +1,8 @@
 // bob#579 slice 4 — the switch. A test that starts an agent runs the real
-// persistent runtime (the real session factory, the real turn admission) with
-// local servers as providers and a test clock. The others run the real admission
-// with stand-ins for the sessions and the provider service.
+// persistent runtime (the real session factory, the real turn admission) with a
+// test clock and local servers as providers; only OpenRouter's answer comes from a
+// stand-in fetch. The others run the real admission with stand-ins for the sessions
+// and, where a turn can switch, for the provider service.
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
@@ -243,7 +244,7 @@ function lastUser(body: string): string {
 }
 
 describe("a refused turn runs on the next listed provider (#579 slice 4)", () => {
-  it("limit: the second provider answers, and the primary's context never held the refused prompt", async () => {
+  it("limit: the second provider answers, and the primary's context no longer holds the refused prompt", async () => {
     const primary = { current: (): Mode => "ok" };
     const second = { current: (): Mode => "ok" };
     const { handle, primarySeen, secondSeen, logs } = await start(primary, second);
@@ -302,7 +303,7 @@ describe("a refused turn runs on the next listed provider (#579 slice 4)", () =>
     }
   }, 30_000);
 
-  it("both refuse: each provider got one prompt, and the all-refused state is written once", async () => {
+  it("both refuse: each provider got one prompt, and the file says since when none can answer", async () => {
     const primary = { current: (): Mode => "limit" };
     const second = { current: (): Mode => "down" };
     const { handle, primarySeen, secondSeen } = await start(primary, second);
@@ -639,7 +640,7 @@ function fakeProviders(sessions: RunSession[]) {
   };
 }
 
-describe("the way back's two hard shapes (#579 slice 4)", () => {
+describe("the way back and a probe, with a fake session (#579 slice 4)", () => {
   it("a session whose last entry is a custom message is restored through its child", async () => {
     const log: string[] = [];
     const resident = treeSession(

@@ -1,7 +1,8 @@
 // bob#579 slice 3 — `provider.fallbacks`: the start-time half. It takes every
 // listed provider's key out of the environment BEFORE the first session is
 // built, so that session's environment cleanup cannot lose a key a
-// fallback session needs, and it refuses a start when an entry fails a check below.
+// fallback session needs, and it refuses a start when an entry or the primary fails
+// a check below.
 // The switch itself is in provider-switch.ts and persistent.ts (slice 4).
 import { join } from "node:path";
 import {
@@ -92,6 +93,8 @@ export function fallbackSessionConfig(
   };
 }
 
+const REPAIR = "Remedy: repair that file, then start again.";
+
 function refusal(where: string, detail: string): Error {
   return new Error(`bob: ${where}: ${detail}`);
 }
@@ -106,12 +109,12 @@ function refusal(where: string, detail: string): Error {
  * Refuses, naming the entry: a credential that is missing or cannot be used, a
  * provider or model pi does not know (an env row's model is not checked), a
  * keyless entry whose model models.json does not serve at the entry's address,
- * a VM-authenticated entry without its address or stand-in key in those files,
+ * a VM-authenticated entry without its address or stand-in key in the agent's files,
  * a model whose API is not in `PROBE_APIS`, a window too small to compact, a
  * discord agent with no notice_channel, and a reachy agent (not supported yet).
- * The primary comes back through a probe too, so it is refused for such an API and
- * for a stored key that refers to an environment variable: building a fallback's
- * session can remove that variable.
+ * The primary comes back through a probe too, so it is refused for such an API, and,
+ * when its key comes from auth.json, for a key that refers to an environment
+ * variable: building a fallback's session can remove that variable.
  */
 export async function prepareFallbacks(input: PrepareFallbacksInput): Promise<PreparedFallbacks> {
   const registry = input.registry ?? DEFAULT_PROVIDER_REGISTRY;
@@ -132,7 +135,10 @@ export async function prepareFallbacks(input: PrepareFallbacksInput): Promise<Pr
         `${primary}/${primaryModel} is not supported with provider.fallbacks yet: bob cannot limit its requests. Remedy: remove provider.fallbacks or change the provider.`,
       );
     }
-    const stored = readStoredCredential(primary, authPath);
+    // An `env` or keyless row takes no key from auth.json.
+    const kind = providerRecord?.auth.kind;
+    const stored =
+      kind === "env" || kind === "none" ? undefined : readStoredCredential(primary, authPath);
     if (stored?.type === "api_key" && piConfigValueEnvVarNames(stored.key).length > 0) {
       throw refusal(
         "provider",
@@ -146,6 +152,15 @@ export async function prepareFallbacks(input: PrepareFallbacksInput): Promise<Pr
     const row = registry.find(entry.name);
     const provider = resolveRuntimeProviderName(entry.name, registry);
     const kind = row?.auth.kind;
+    const model = kind === "env" ? undefined : modelRuntime?.getModel(provider, entry.model);
+
+    // Before the credential: no login makes such a model a fallback.
+    if (model !== undefined && !PROBE_APIS.has(model.api)) {
+      throw refusal(
+        where,
+        `${provider}/${entry.model} is not supported as a fallback yet: bob cannot limit its requests. Remedy: list another provider.`,
+      );
+    }
 
     // (a) the credential this entry would authenticate with.
     if (kind === "env" && row !== undefined) {
@@ -171,7 +186,7 @@ export async function prepareFallbacks(input: PrepareFallbacksInput): Promise<Pr
       const check = storedCredentialFingerprint(input.agentDir, provider);
       if (!check.ok) {
         // `bob login` refuses the same store, so the login is no remedy here.
-        throw refusal(where, `${check.reason}. Remedy: repair that file, then start again.`);
+        throw refusal(where, `${check.reason}. ${REPAIR}`);
       }
       if (!check.present) {
         throw refusal(
@@ -198,7 +213,6 @@ export async function prepareFallbacks(input: PrepareFallbacksInput): Promise<Pr
     // built in memory, so models.json decides nothing for it.
     if (kind === "none" && row !== undefined) {
       const address = entry.baseUrl ?? row.endpoint;
-      const model = modelRuntime?.getModel(provider, entry.model);
       if (model === undefined || model.baseUrl !== address || model.api !== "openai-completions") {
         const remedy =
           entry.baseUrl === undefined
@@ -209,25 +223,19 @@ export async function prepareFallbacks(input: PrepareFallbacksInput): Promise<Pr
           `a keyless entry needs an openai-completions model at ${address ?? "its row's endpoint"} in models.json — ${remedy}`,
         );
       }
-    } else if (kind !== "env" && modelRuntime !== undefined) {
-      const model = modelRuntime.getModel(provider, entry.model);
+    } else if (kind !== "env") {
       if (model === undefined) {
         throw refusal(
           where,
           `pi does not know ${provider}/${entry.model}. Remedy: check the model id.`,
         );
       }
-      if (!PROBE_APIS.has(model.api)) {
-        throw refusal(
-          where,
-          `${provider}/${entry.model} is not supported as a fallback yet: bob cannot limit its requests. Remedy: list another provider.`,
-        );
-      }
       // The gateway's row says how it authenticates; pi takes its address and a
       // stand-in key from the agent's own files, as `bob onboard` writes them.
       if (kind === "vm") {
-        const { ok } = storedCredentialFingerprint(input.agentDir, provider);
-        const stored = ok ? readStoredCredential(provider, authPath) : undefined;
+        const check = storedCredentialFingerprint(input.agentDir, provider);
+        if (!check.ok) throw refusal(where, `${check.reason}. ${REPAIR}`);
+        const stored = readStoredCredential(provider, authPath);
         const key = stored?.type === "api_key" ? stored.key : undefined;
         const literal = key && !key.startsWith("!") && piConfigValueEnvVarNames(key).length === 0;
         if (model.baseUrl !== row?.endpoint || !literal) {

@@ -234,7 +234,8 @@ export function providerRefusalMarkOf(
  * bob#579 slice 4: `fetch` with the limit of the probe that `options` belong to, or
  * `fetch` itself. The limit covers the headers and every body chunk, and its end is
  * bob's own timeout. An adapter's timer covers the headers at most, and its abort
- * leaves no evidence. A transport that sends through a fetch of its own calls this too.
+ * leaves no evidence. `keyedTransport` (session.ts) sends through a fetch of its own
+ * and calls this too; base-url-transport.ts puts the limit into its row's policy.
  */
 export function probeFetch(
   fetch: typeof globalThis.fetch,
