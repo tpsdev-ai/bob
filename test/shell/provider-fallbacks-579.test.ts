@@ -531,6 +531,7 @@ describe("prepareFallbacks at start (#579)", () => {
       [undefined, key],
       ["https://api.anthropic.com", key],
       [endpoint, "{}"],
+      [endpoint, key.replace("anthropic", "openai")],
       [endpoint, "{oops"],
     ] as const) {
       settings(baseUrl, stored);
