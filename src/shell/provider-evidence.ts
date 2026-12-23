@@ -231,6 +231,26 @@ export function providerRefusalMarkOf(
 }
 
 /**
+ * bob#579 slice 4: `fetch` with the limit of the probe that `options` belong to, or
+ * `fetch` itself. The limit covers the headers and every body chunk, and its end is
+ * bob's own timeout. An adapter's timer covers the headers at most, and its abort
+ * leaves no evidence. A transport that sends through a fetch of its own calls this too.
+ */
+export function probeFetch(
+  fetch: typeof globalThis.fetch,
+  options: unknown,
+  provider: string,
+  sink: ProviderEvidenceSink,
+): typeof globalThis.fetch {
+  const idleTimeoutMs = probeIdleTimeoutOf(options);
+  if (idleTimeoutMs === undefined) return fetch;
+  const policy = { idleTimeoutMs, totalTimeoutMs: 0, maxRetries: 0 };
+  return withStreamTimeouts(fetch, policy, provider, undefined, () => {
+    (sink.last ?? sink.startAttempt()).bobTimeout = true;
+  });
+}
+
+/**
  * Wrap pi's stream function: observe one request's responses and raw events,
  * then mark the terminal error message with what they showed. Any callback the
  * caller already set still runs. Outside `isAdmitted()` the request is untouched.
@@ -254,27 +274,12 @@ export function withProviderRefusalEvidence(
     const callerResponse = supplied.onResponse;
     const callerEvent = supplied.onProviderStreamEvent;
     const suppliedFetch = typeof supplied.fetch === "function" ? supplied.fetch : globalThis.fetch;
-    // bob#579 slice 4: a probe's limit covers the headers and every body chunk,
-    // and its end is bob's own timeout. An adapter's timer covers the headers at
-    // most, and its abort leaves no evidence.
-    const idleTimeoutMs = probeIdleTimeoutOf(options);
-    const callerFetch =
-      idleTimeoutMs === undefined
-        ? suppliedFetch
-        : withStreamTimeouts(
-            suppliedFetch,
-            { idleTimeoutMs, totalTimeoutMs: 0, maxRetries: 0 },
-            model.provider,
-            undefined,
-            () => {
-              (sink.last ?? sink.startAttempt()).bobTimeout = true;
-            },
-          );
     const nextOptions = {
       ...supplied,
-      ...(idleTimeoutMs === undefined ? {} : { timeoutMs: 2_147_483_647 }),
+      // The adapter's own timer would end a probe without evidence: see `probeFetch`.
+      ...(probeIdleTimeoutOf(options) === undefined ? {} : { timeoutMs: 2_147_483_647 }),
       [PROVIDER_EVIDENCE]: sink,
-      fetch: evidenceFetch(callerFetch, sink),
+      fetch: evidenceFetch(probeFetch(suppliedFetch, options, model.provider, sink), sink),
       onResponse: async (response: unknown, m: unknown) => {
         const status = (response as { status?: unknown }).status;
         // A 2xx status is not evidence.

@@ -709,6 +709,10 @@ describe("the way back's two hard shapes (#579 slice 4)", () => {
       throw new Error("Entry a1 not found");
     };
     const note: TreeEntry = { id: "n1", type: "custom_message" };
+    const compacted: TreeEntry[] = [
+      { id: "u1", type: "message", message: { role: "user" }, parentId: null },
+      { id: "compact", type: "compaction", parentId: "u1" },
+    ];
     type Change = Partial<NonNullable<RunSession["sessionTree"]>>;
     const changes: Array<[Change, string, TreeEntry[]?]> = [
       [{ navigate: async () => ({ cancelled: true }) }, "an extension cancelled the move"],
@@ -719,6 +723,7 @@ describe("the way back's two hard shapes (#579 slice 4)", () => {
       [{ navigate: thrown }, "Entry a1 not found"],
       [{ branch: () => [] }, "the remembered entry is no longer on the branch"],
       [{ branch: () => [] }, "the prompt has no root entry", []],
+      [{ branch: () => compacted }, "a compaction came in between", []],
       [{ branch: () => [note] }, "the remembered entry has no child to move through", [note]],
     ];
     for (const [change, reason, entries = [entry]] of changes) {

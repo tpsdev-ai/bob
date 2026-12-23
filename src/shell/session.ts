@@ -103,6 +103,7 @@ import {
   isRefusedRedirect,
   PROVIDER_EVIDENCE,
   type ProviderEvidenceSink,
+  probeFetch,
   withProviderRefusalEvidence,
 } from "./provider-evidence.js";
 import {
@@ -326,8 +327,14 @@ export function keyedTransport(input: {
     const sink = (opts as Record<symbol, unknown>)[PROVIDER_EVIDENCE] as
       | ProviderEvidenceSink
       | undefined;
+    // bob#579 slice 4: this fetch takes the place of the one that carries a probe's limit.
     const transportFetch =
-      sink === undefined ? guardedFetch : guardedKeyedFetch(row, evidenceFetch(baseFetch, sink));
+      sink === undefined
+        ? guardedFetch
+        : guardedKeyedFetch(
+            row,
+            evidenceFetch(probeFetch(baseFetch, opts, row.runtime, sink), sink),
+          );
     // The EFFECTIVE headers the delegate will send: the model's own headers AND
     // the caller's options.headers. A credential-bearing name in either refuses.
     const preparedHeaders = prepared.headers ?? {};

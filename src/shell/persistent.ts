@@ -355,7 +355,7 @@ export async function startPersistent(opts: RunPersistentOptions): Promise<Persi
     }
   }
   // bob#579 slices 3-4: one provider episode for this runtime's listed
-  // providers, primary first. The notice and the file work without a notice
+  // providers, primary first. The log and the file work without a notice
   // channel. With no fallbacks the list holds the primary only.
   const episode = createProviderEpisode({
     path: join(agentDir, "provider-refusal.json"),

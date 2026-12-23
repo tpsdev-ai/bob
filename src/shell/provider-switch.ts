@@ -9,17 +9,17 @@ export async function moveBack(
 ): Promise<string | undefined> {
   await kept.waitForIdle?.();
   const branch = tree.branch();
+  const at = branch.findIndex((entry) => entry.id === remembered);
+  if (remembered !== null && at === -1) return "the remembered entry is no longer on the branch";
+  if (branch.slice(at + 1).some((entry) => entry.type === "compaction")) {
+    return "a compaction came in between";
+  }
   let targetId: string | undefined;
   if (remembered === null) {
     // An empty session: its root user message is the way back (to its parent).
     targetId = branch.find((entry) => entry.parentId === null)?.id;
     if (targetId === undefined) return "the prompt has no root entry";
   } else {
-    const at = branch.findIndex((entry) => entry.id === remembered);
-    if (at === -1) return "the remembered entry is no longer on the branch";
-    if (branch.slice(at + 1).some((entry) => entry.type === "compaction")) {
-      return "a compaction came after the remembered entry";
-    }
     // pi moves to the PARENT of a user message and of a custom message: name the
     // child to land on the entry itself.
     if (branch[at]?.message?.role === "user" || branch[at]?.type === "custom_message") {

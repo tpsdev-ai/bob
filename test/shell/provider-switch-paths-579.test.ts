@@ -267,6 +267,39 @@ describe("a probe (#579 slice 4)", () => {
     }
   }, 10_000);
 
+  it("has the limit and is one request on a provider with an environment key too", async () => {
+    const [saved, realFetch] = [process.env.OPENROUTER_API_KEY, globalThis.fetch];
+    let base = "";
+    globalThis.fetch = ((url: string | URL | Request, init?: RequestInit) => {
+      const address = url instanceof Request ? url.url : String(url);
+      return realFetch(address.startsWith("https://openrouter.ai/") ? base : url, init);
+    }) as typeof globalThis.fetch;
+    try {
+      for (const [reply, cls] of [
+        ["never", "down"],
+        ["afterHeaders", "down"],
+        [{ status: 503 }, "down"],
+        [{ status: 429, stalls: true }, "limit"],
+        [{ status: 402, stalls: true }, "payment"],
+      ] as const) {
+        process.env.OPENROUTER_API_KEY = "sk-or-fixture";
+        const list = [await provider(() => reply), await provider(() => "ok")];
+        base = list[0]?.base ?? "";
+        const primary = { name: "openrouter", model: "model-a", models: undefined };
+        const handle = await start(list, { primary, due: "openrouter/model-a" });
+        expect(JSON.stringify((await ask(handle)).at(-1))).toContain("the answer");
+        expect(list.map((one) => one.posts)).toEqual([1, 1]);
+        expect(recorded()).toMatchObject([{ provider: "openrouter", class: cls, tries: 2 }]);
+        await handle.shutdown();
+        rmSync(join(root, "agent-a"), { recursive: true });
+      }
+    } finally {
+      globalThis.fetch = realFetch;
+      if (saved === undefined) delete process.env.OPENROUTER_API_KEY;
+      else process.env.OPENROUTER_API_KEY = saved;
+    }
+  }, 10_000);
+
   it("alone has the limit: any other request may take longer", async () => {
     const list = [await provider(() => ({ lateMs: 800 })), await provider(() => "ok")];
     const [name, id, models] = primaries[2];
