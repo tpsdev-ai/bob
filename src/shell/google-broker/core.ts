@@ -73,6 +73,7 @@ export type HeldContent =
       readonly headers: Readonly<Record<string, string>>;
       readonly text: string;
       readonly parts: readonly { filename: string; mimeType: string; size: number }[];
+      readonly cut?: true;
     }
   | { readonly kind: "thread"; readonly members: readonly HeldContent[] }
   | { readonly kind: "event"; readonly fields: Readonly<Record<string, string>> };
@@ -693,10 +694,11 @@ function decodeMember(
     { itemBytes: limits.itemBytes, remainingBytes },
     keepHeaders,
     format,
+    policy.fields.includes("body"),
   );
-  const text = format === "full" && policy.fields.includes("body") ? decoded.text : "";
+  const { headers, text, parts, cut } = decoded;
   return {
-    kept: { kind: "message", headers: decoded.headers, text, parts: decoded.parts },
+    kept: { kind: "message", headers, text, parts, ...(cut ? { cut } : {}) },
     bytes: decoded.decodedBytes,
   };
 }
@@ -876,7 +878,11 @@ function processResult(
       }
     }
   } catch (err) {
-    if (err instanceof DecodeRefusal) return { ok: false, code: "DECODE_REFUSED" };
+    if (err instanceof DecodeRefusal)
+      return {
+        ok: false,
+        code: err.code === "BUDGET_EXHAUSTED" ? "BUDGET_EXHAUSTED" : "DECODE_REFUSED",
+      };
     throw err;
   }
 }
