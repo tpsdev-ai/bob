@@ -445,27 +445,32 @@ describe("private answers (bob#478)", () => {
     }
   });
 
-  it("event-room: the details of an event are cut to the room that is left", async () => {
+  it("event-room: the details of an event are cut to the room that is left, or the event is left out", async () => {
     const description = "x".repeat(2_000);
     const items = Array.from({ length: 12 }, (_, n) => {
       return { ...event(`e${n}`, "t".repeat(100)), location: "p".repeat(100), description };
     });
+    Object.assign(items[11] ?? {}, { summary: undefined, description: "" });
     const reply = ({ url }: { url: URL }) => {
       const one = items.find(({ id }) => url.pathname.endsWith(`/${id}`));
       return { json: one ?? { items } };
     };
     const read = (body: Body): Said => {
-      return { calls: [["calendar_event", { handle: results(body)[0].events[0].handle }]] };
+      const handles = results(body)[0].events.map(({ handle }: { handle: string }) => handle);
+      return { calls: handles.slice(0, 5).map((handle: string) => ["calendar_event", { handle }]) };
     };
     const fields = ["summary", "start", "end", "location", "description"];
     const setup = { policy: { fields }, reply, block: BLOCK.replace("16384", "8192") };
     const h = await harness([{ calls: [LOOKUP] }, read, { text: "ok" }], setup);
     expect(await h.ask("where is it?")).toBe("ok");
-    const [list, { events, more }] = results(h.requests[2]);
+    const [list, { events, more }, ...later] = results(h.requests[2]);
     expect(list.events).toHaveLength(12);
+    expect(list.events[11].title).toBe("(no title)");
     expect(events).toHaveLength(1);
     expect(more).toBeUndefined();
     expect(events[0].description).toMatch(/^x{1000,1999}…$/);
+    // Each read takes up to half of what is left; in the end not even the title and place fit.
+    expect(later.at(-1)).toMatchObject({ events: [], more: expect.any(String) });
   });
 
   it("asked-before-refused: a lookup that was refused may be made again", async () => {
