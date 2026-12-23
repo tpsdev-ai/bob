@@ -1,7 +1,7 @@
 // bob#579 slice 1 — the classifier table, the typed mark, the fixed lines and
 // the bounded error-body read. Pure inputs: no network, no session.
 import { describe, expect, it } from "bun:test";
-import { createServer, type Server } from "node:http";
+import { createServer } from "node:http";
 import {
   type AssistantMessage,
   createAssistantMessageEventStream,
@@ -29,6 +29,7 @@ import {
   providerRefusalOf,
   providerRefusalReply,
 } from "../../src/shell/provider-refusal.js";
+import { keyedTransport } from "../../src/shell/session.js";
 
 const NOW = Date.UTC(2026, 11, 22, 12, 0, 0);
 const IN_10_DAYS = Math.floor((NOW + 10 * 24 * 60 * 60 * 1000) / 1000);
@@ -158,6 +159,30 @@ describe("classifyProviderRefusal (#579)", () => {
 });
 
 describe("the request collector (#579)", () => {
+  it("a source that throws ends the stream with an error message", async () => {
+    const model = {
+      id: "model-a",
+      provider: "provider-a",
+      api: "stub",
+      contextWindow: 1000,
+    } as Model<string>;
+    const inner = (async () => ({
+      [Symbol.asyncIterator]() {
+        return {
+          next: async () => {
+            throw new Error("boom");
+          },
+        };
+      },
+      result: async () => undefined,
+    })) as never;
+    const wrapped = withProviderRefusalEvidence(inner, { isAdmitted: () => true });
+    const stream = await wrapped(model, { messages: [] } as never, {} as never);
+    const message = await stream.result();
+    expect(message.stopReason).toBe("error");
+    expect(message.errorMessage).toBe("boom");
+  });
+
   it("leaves an idle request's message unmarked", async () => {
     const model = {
       id: "model-a",
@@ -226,21 +251,30 @@ describe("the request collector (#579)", () => {
     }) as never;
     const wrapped = withProviderRefusalEvidence(inner, { isAdmitted: () => true });
     await (
-      await wrapped(model, { messages: [] } as never, {
-        onResponse: (r: unknown, m: unknown) => {
-          seenResponses.push([r, m]);
-        },
-        onProviderStreamEvent: (d: unknown, m: unknown) => {
-          seenEvents.push([d, m]);
-        },
-      } as never)
+      await wrapped(
+        model,
+        { messages: [] } as never,
+        {
+          onResponse: (r: unknown, m: unknown) => {
+            seenResponses.push([r, m]);
+          },
+          onProviderStreamEvent: (d: unknown, m: unknown) => {
+            seenEvents.push([d, m]);
+          },
+        } as never,
+      )
     ).result();
     expect(seenResponses).toEqual([[response, model]]);
     expect(seenEvents).toEqual([[event, model]]);
   });
 });
 
-const MODEL = { id: "model-a", provider: "provider-a", api: "stub", contextWindow: 1000 } as Model<string>;
+const MODEL = {
+  id: "model-a",
+  provider: "provider-a",
+  api: "stub",
+  contextWindow: 1000,
+} as Model<string>;
 
 function terminalError(): AssistantMessage {
   return {
@@ -335,7 +369,10 @@ async function withServer(
 
 describe("the error body over a real socket (#579)", () => {
   it("a 300 KiB body returns at once and reaches the caller unchanged", async () => {
-    const body = JSON.stringify({ pad: "x".repeat(300 * 1024), error: { code: "insufficient_quota" } });
+    const body = JSON.stringify({
+      pad: "x".repeat(300 * 1024),
+      error: { code: "insufficient_quota" },
+    });
     await withServer(
       (_req, res) => {
         res.writeHead(400, { "content-type": "application/json" });
@@ -425,5 +462,45 @@ describe("readErrorFields (#579)", () => {
     );
     await expect(fetchImpl("https://provider-a.example/v1")).rejects.toThrow("connection refused");
     expect(sink.last?.noResponse).toBe(true);
+  });
+});
+
+describe("the reader sits inside the guard (#579)", () => {
+  it("a guard refusal before sending leaves no evidence", async () => {
+    const row = {
+      id: "keyed-fixture",
+      runtime: "keyed-fixture-runtime",
+      endpoint: "https://keyed-fixture.example/v1",
+      api: "openai-completions",
+      variable: "BOB_PROVIDER_KEYED_FIXTURE_KEY",
+    } as never;
+    // The transport's endpoint check reads `baseUrl` first; the adapter then sees
+    // a foreign URL, which the guard refuses before it calls the base fetch.
+    let reads = 0;
+    const model = {
+      id: "model-a",
+      provider: "keyed-fixture-runtime",
+      api: "openai-completions",
+      contextWindow: 1000,
+      name: "model-a",
+      input: ["text"],
+      reasoning: false,
+      maxTokens: 4096,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+      headers: {},
+      get baseUrl() {
+        reads += 1;
+        return reads === 1 ? "https://keyed-fixture.example/v1" : "https://foreign.example/v1";
+      },
+    };
+    const wrapped = withProviderRefusalEvidence(
+      keyedTransport({ row, apiKey: "fixture-key" }) as never,
+      { isAdmitted: () => true },
+    );
+    const message = await (
+      await wrapped(model as never, { messages: [] } as never, {} as never)
+    ).result();
+    expect(message.stopReason).toBe("error");
+    expect(providerRefusalOf(message)).toBeUndefined();
   });
 });

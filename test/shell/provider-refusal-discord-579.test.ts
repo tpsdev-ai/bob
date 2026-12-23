@@ -27,9 +27,17 @@ class FakeClient implements DiscordClient {
     opts?: { replyTo?: string },
   ): Promise<{ messageId?: string }> {
     // Count the attempt BEFORE it can fail.
-    this.attempts.push({ channelId, text, ...(opts?.replyTo !== undefined ? { replyTo: opts.replyTo } : {}) });
+    this.attempts.push({
+      channelId,
+      text,
+      ...(opts?.replyTo !== undefined ? { replyTo: opts.replyTo } : {}),
+    });
     if (this.replyThrows) throw new Error("rest failed");
-    this.replies.push({ channelId, text, ...(opts?.replyTo !== undefined ? { replyTo: opts.replyTo } : {}) });
+    this.replies.push({
+      channelId,
+      text,
+      ...(opts?.replyTo !== undefined ? { replyTo: opts.replyTo } : {}),
+    });
     return { messageId: "m9" };
   }
   async react(): Promise<void> {}

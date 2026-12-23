@@ -1,6 +1,6 @@
 // bob#579 slice 1 — through the real session factory and the real admission:
 // the measured SSE and WebSocket shapes reject the turn with class `limit` and
-// the reset time; a retried 503 does not; message text never decides.
+// the reset time; a retried 503 does not; message text never decides the class.
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
@@ -22,12 +22,12 @@ import {
 import { startCronScheduler, type TimerHandle } from "../../src/shell/cron.js";
 import { initAgent } from "../../src/shell/init.js";
 import { startPersistent } from "../../src/shell/persistent.js";
+import { ProviderRefusedError, providerRefusalOf } from "../../src/shell/provider-refusal.js";
 import {
   loadProviderRegistry,
   PROVIDER_RECORDS,
   ProviderRegistry,
 } from "../../src/shell/provider-registry.js";
-import { ProviderRefusedError, providerRefusalOf } from "../../src/shell/provider-refusal.js";
 import type { RunSession, RunSessionFactory } from "../../src/shell/run.js";
 import { createBobRuntimeFactory } from "../../src/shell/session.js";
 
@@ -50,7 +50,15 @@ const LIMIT_BODY = JSON.stringify({
   },
 });
 
-type Shape = "sseLimit" | "wsLimit" | "retry503" | "textLimit" | "ok" | "overflow" | "aborted" | "break200";
+type Shape =
+  | "sseLimit"
+  | "wsLimit"
+  | "retry503"
+  | "textLimit"
+  | "ok"
+  | "overflow"
+  | "aborted"
+  | "break200";
 
 function errorMessage(model: Model<string>, text: string): AssistantMessage {
   return {
@@ -88,12 +96,20 @@ function provider(shape: Shape) {
       // A 2xx whose stream then breaks: the fetch and onResponse see a 200, and
       // the source throws outside its own event contract.
       return {
-        async *[Symbol.asyncIterator]() {
-          const response = await options?.fetch?.("https://provider-a.example/v1/responses", {
-            method: "POST",
-          });
-          await options?.onResponse?.(response, model);
-          throw new Error("socket closed");
+        [Symbol.asyncIterator]() {
+          let started = false;
+          return {
+            next: async () => {
+              if (!started) {
+                started = true;
+                const response = await options?.fetch?.("https://provider-a.example/v1/responses", {
+                  method: "POST",
+                });
+                await options?.onResponse?.(response, model);
+              }
+              throw new Error("socket closed");
+            },
+          };
         },
         result: async () => errorMessage(model, "socket closed"),
       } as unknown as AssistantMessageEventStream;
@@ -142,7 +158,10 @@ function provider(shape: Shape) {
         }
         if (shape === "overflow") {
           await options?.onResponse?.({ status: 400, headers: {} }, model);
-          failure(stream, errorMessage(model, "prompt is too long: 213462 tokens > 200000 maximum"));
+          failure(
+            stream,
+            errorMessage(model, "prompt is too long: 213462 tokens > 200000 maximum"),
+          );
           return;
         }
         if (shape === "aborted") {
@@ -275,9 +294,7 @@ async function persistent(shape: Shape) {
   return { handle, logs };
 }
 
-const KEYED_RUNTIME = "keyed-fixture-runtime";
 const KEYED_VARIABLE = "BOB_PROVIDER_KEYED_FIXTURE_KEY";
-const KEYED_ENDPOINT = "https://keyed-fixture.example/v1";
 
 function keyedRegistry(): ProviderRegistry {
   const path = join(root, "providers.yaml");
@@ -532,12 +549,9 @@ describe("bob's own transports over pi's real adapter (#579)", () => {
       },
       async (endpoint) => {
         globalThis.fetch = realFetch;
-        const { handle } = await startAgent(
-          "idlebot",
-          localRegistry(endpoint),
-          "local-fixture",
-          { baseUrl: endpoint },
-        );
+        const { handle } = await startAgent("idlebot", localRegistry(endpoint), "local-fixture", {
+          baseUrl: endpoint,
+        });
         try {
           const rejection = await handle
             .admitTurn({ kind: "cron", job: "nightly" }, "go")
@@ -552,30 +566,29 @@ describe("bob's own transports over pi's real adapter (#579)", () => {
     );
   }, 30_000);
 
-  it("a request the keyed guard refuses before sending gives other", async () => {
+  it("a request the keyed guard refuses gives other", async () => {
     const saved = process.env[KEYED_VARIABLE];
     process.env[KEYED_VARIABLE] = "fixture-sentinel";
     let calls = 0;
     globalThis.fetch = (async () => {
       calls += 1;
-      return new Response("{}", { status: 200 });
+      // The guard receives the response and refuses the redirect before pi sees
+      // it. That is not an outage: the status is evidence, not `noResponse`.
+      return new Response(null, {
+        status: 302,
+        headers: { location: "https://other.example/v1/chat/completions" },
+      });
     }) as typeof globalThis.fetch;
     let handle: Awaited<ReturnType<typeof startAgent>>["handle"] | undefined;
     try {
       ({ handle } = await startAgent("guardbot", keyedRegistry(), "keyed-fixture"));
-      const agent = handle.session as unknown as {
-        agent: { state: { model: Record<string, unknown> } };
-      };
-      agent.agent.state.model = {
-        ...agent.agent.state.model,
-        baseUrl: "https://other.example/v1",
-      };
       const rejection = await handle
         .admitTurn({ kind: "cron", job: "nightly" }, "go")
         .catch((err: unknown) => err);
       expect(rejection).toBeInstanceOf(ProviderRefusedError);
       expect((rejection as ProviderRefusedError).class).toBe("other");
-      expect(calls).toBe(0);
+      expect((rejection as ProviderRefusedError).status).toBe(302);
+      expect(calls).toBe(1);
     } finally {
       await handle?.shutdown();
       if (saved === undefined) delete process.env[KEYED_VARIABLE];

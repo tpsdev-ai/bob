@@ -93,10 +93,7 @@ function applyFields(record: Record<string, unknown>, attempt: ProviderEvidenceA
  * passes every chunk on unchanged while copying at most the first 64 KiB. The
  * copy is parsed when the body ends, into THIS attempt's object.
  */
-function withErrorBodyCapture(
-  response: Response,
-  attempt: ProviderEvidenceAttempt,
-): Response {
+function withErrorBodyCapture(response: Response, attempt: ProviderEvidenceAttempt): Response {
   const body = response.body;
   if (body === null) return response;
   const chunks: Uint8Array[] = [];

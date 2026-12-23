@@ -1228,7 +1228,10 @@ assistant message is such an error fails, logs one `[bob] turn failed:` line (a 
 is not counted as done), and — in Discord — answers once in the channel the message came
 from with a fixed line for the cause: a reached usage limit (with its reset time), a refused
 payment, a plan that does not include the model, a provider that is not answering, or any
-other failure. Message text never decides, and the line never carries provider text.
+other failure. Message text never decides the class. pi's own context-overflow check reads
+the text, and an overflow keeps the behaviour it had. This covers turns bob admits in a
+running agent (Discord, cron, voice); a one-off `bob run` is unchanged. The line never
+carries provider text.
 
 ## Model budget
 
