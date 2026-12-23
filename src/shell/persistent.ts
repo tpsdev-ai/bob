@@ -43,6 +43,7 @@ import {
 } from "./mail-consumer.js";
 import { createPrivateAnswers, type PrivateAnswersOptions } from "./private-answers.js";
 import { createProviderEpisode } from "./provider-episode.js";
+import { fallbacksLogLine, prepareFallbacks } from "./provider-fallbacks.js";
 import type { ProviderRegistry } from "./provider-registry.js";
 import {
   attachFlairBootstrap,
@@ -150,6 +151,7 @@ export async function startPersistent(opts: RunPersistentOptions): Promise<Persi
     privateAnswers,
     toolLoopLimit,
     noticeChannel,
+    fallbacks,
   } = resolveRunConfig({
     name: opts.name,
     ...(opts.hostRoot !== undefined ? { hostRoot: opts.hostRoot } : {}),
@@ -178,6 +180,24 @@ export async function startPersistent(opts: RunPersistentOptions): Promise<Persi
   // BOB_PERSISTENT before loading extensions. A one-shot `bob run` leaves it
   // falsy and stays outbound-only.
   config.persistent = true;
+  // bob#579 slice 3: `resolveRunConfig` returns `provider.fallbacks`; take every
+  // listed provider's key out of the environment BEFORE the first session is
+  // built — that session's cleanup removes pi's own credential variables (for
+  // example OPENROUTER_API_KEY). An entry that fails a check there refuses the
+  // start; bob does not switch to them yet (slice 4), so nothing uses the keys.
+  const fallbackEntries = fallbacks ?? [];
+  if (fallbackEntries.length > 0) {
+    await prepareFallbacks({
+      agent: opts.name,
+      config,
+      entries: fallbackEntries,
+      agentDir: config.piAgentDir,
+      capabilities: capabilities.map((capability) => capability.name),
+      ...(opts.registry !== undefined ? { registry: opts.registry } : {}),
+      ...(noticeChannel !== undefined ? { noticeChannel } : {}),
+    });
+    log(fallbacksLogLine(fallbackEntries.length));
+  }
   // #145: the STANDING CONTRACT, and it lives in the SYSTEM PROMPT — the one
   // place pi's compaction cannot reach. It is built from the agent's bob.yaml
   // `agent:` block plus its declared cron duties, and the factory appends it as

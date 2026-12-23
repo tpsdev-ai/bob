@@ -1786,9 +1786,17 @@ export function createBobRuntimeFactory(input: BobFactoryInput): CreateAgentSess
         modelsPath: join(agentDir, "models.json"),
       }));
     const yamlPath = join(dirname(config.piAgentDir), "bob.yaml");
-    const baseUrl = existsSync(yamlPath)
-      ? readProviderLimits(readFileSync(yamlPath, "utf8"), input.registry).baseUrl
-      : undefined;
+    // bob#579 slice 3: a fallback session states its own address in its config
+    // (`baseUrl`, null for "no override"), because bob.yaml describes the
+    // primary's provider only. Every other session leaves the field absent and
+    // reads bob.yaml.
+    const baseUrl =
+      config.baseUrl === null
+        ? undefined
+        : (config.baseUrl ??
+          (existsSync(yamlPath)
+            ? readProviderLimits(readFileSync(yamlPath, "utf8"), input.registry).baseUrl
+            : undefined));
     if (baseUrl !== undefined) {
       const effective = modelRuntime.getModel(config.provider, config.model);
       if (effective?.baseUrl !== baseUrl) {

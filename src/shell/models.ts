@@ -19,6 +19,7 @@ import {
   type ProviderRegistry,
   providerApiForRuntime,
   reservedProviderNames,
+  resolveRuntimeProviderName,
 } from "./provider-registry.js";
 import { resolveRunConfig } from "./run.js";
 import { assertNoReservedProviderEntries } from "./session.js";
@@ -37,13 +38,47 @@ export function applyModelScaffold(
     agentsRoot,
     ...(registry !== undefined ? { registry } : {}),
   });
-  const { baseUrl } = readProviderLimits(
-    readFileSync(join(agentDir, "bob.yaml"), "utf8"),
-    registry,
-  );
-  if (baseUrl === undefined) throw new Error("bob models: provider.base_url is required");
-  if (config.modelLimits === undefined) {
-    throw new Error("bob models: provider.context_window is required");
+  const limits = readProviderLimits(readFileSync(join(agentDir, "bob.yaml"), "utf8"), registry);
+  // bob#579 slice 3: every target with a base_url — the primary and any
+  // fallback entry that names one — is written by ONE pass and ONE write. An
+  // agent whose primary has no base_url but whose fallback has one is allowed.
+  const targets: Array<{
+    provider: string;
+    model: string;
+    baseUrl: string;
+    contextWindow?: number;
+  }> = [];
+  if (limits.baseUrl !== undefined) {
+    if (config.modelLimits === undefined) {
+      throw new Error("bob models: provider.context_window is required");
+    }
+    targets.push({
+      provider,
+      model,
+      baseUrl: limits.baseUrl,
+      contextWindow: config.modelLimits.contextWindow,
+    });
+  }
+  for (const entry of limits.fallbacks ?? []) {
+    if (entry.baseUrl === undefined) continue;
+    targets.push({
+      provider: resolveRuntimeProviderName(entry.name, registry),
+      model: entry.model,
+      baseUrl: entry.baseUrl,
+      contextWindow: entry.contextWindow,
+    });
+  }
+  if (targets.length === 0) throw new Error("bob models: provider.base_url is required");
+  // The emitted adapter is CONSUMED from the row, never a literal: a new keyless
+  // row reaches models.json with its own declared API, and a row that declares
+  // none is refused rather than written as an OpenAI-compatible scaffold. Every
+  // check runs BEFORE anything is written.
+  for (const target of targets) {
+    if (providerApiForRuntime(target.provider, registry) === undefined) {
+      throw new Error(
+        `bob models: provider "${target.provider}" declares no supported API — refusing to write a model scaffold for it.`,
+      );
+    }
   }
   const piDir = join(agentDir, ".pi-agent");
   const dir = lstatSync(piDir);
@@ -87,35 +122,34 @@ export function applyModelScaffold(
   assertNoReservedProviderEntries(piDir, reservedProviderNames(registry), {
     modelsProviders: providers,
   });
-  const entry = Object.hasOwn(providers, provider) ? providers[provider] : {};
-  if (!object(entry) || (entry.models !== undefined && !Array.isArray(entry.models))) {
-    throw new Error(`bob models: invalid provider ${provider} in ${path}`);
-  }
-  const models = (entry.models ?? []) as unknown[];
-  if (models.some((item) => !object(item) || typeof item.id !== "string")) {
-    throw new Error(`bob models: invalid model entry in ${path}`);
-  }
-  // The emitted adapter is CONSUMED from the row, never a literal: a new keyless
-  // row reaches models.json with its own declared API, and a row that declares
-  // none is refused rather than written as an OpenAI-compatible scaffold.
-  const api = providerApiForRuntime(provider, registry);
-  if (api === undefined) {
-    throw new Error(
-      `bob models: provider "${provider}" declares no supported API — refusing to write a model scaffold for it.`,
+  for (const target of targets) {
+    const current = Object.hasOwn(providers, target.provider) ? providers[target.provider] : {};
+    if (!object(current) || (current.models !== undefined && !Array.isArray(current.models))) {
+      throw new Error(`bob models: invalid provider ${target.provider} in ${path}`);
+    }
+    const models = (current.models ?? []) as unknown[];
+    if (models.some((item) => !object(item) || typeof item.id !== "string")) {
+      throw new Error(`bob models: invalid model entry in ${path}`);
+    }
+    const api = providerApiForRuntime(target.provider, registry);
+    const update = { baseUrl: target.baseUrl, api };
+    const found = models.some((item) => (item as Record<string, unknown>).id === target.model);
+    const updated = models.map((item) =>
+      (item as Record<string, unknown>).id === target.model
+        ? { ...(item as object), ...update }
+        : item,
     );
+    if (!found) {
+      updated.push(
+        piOpenAiCompletionsModel({
+          model: target.model,
+          contextWindow: target.contextWindow,
+        }),
+      );
+      Object.assign(updated[updated.length - 1] as object, update);
+    }
+    providers[target.provider] = { ...current, ...update, models: updated };
   }
-  const update = { baseUrl, api };
-  const found = models.some((item) => (item as Record<string, unknown>).id === model);
-  const updated = models.map((item) =>
-    (item as Record<string, unknown>).id === model ? { ...(item as object), ...update } : item,
-  );
-  if (!found) {
-    updated.push(
-      piOpenAiCompletionsModel({ model, contextWindow: config.modelLimits.contextWindow }),
-    );
-    Object.assign(updated[updated.length - 1] as object, update);
-  }
-  providers[provider] = { ...entry, ...update, models: updated };
   document.providers = providers;
   const content = `${JSON.stringify(document, null, 2)}\n`;
   const temp = join(piDir, `.models.json-${randomUUID()}.tmp`);
