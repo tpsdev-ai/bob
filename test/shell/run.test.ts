@@ -904,7 +904,7 @@ describe("runAgent — the completion contract (#145)", () => {
     // Every turn: a compaction, no message. So the first judge is
     // settled_after_compaction, the retry runs, and the second judge refuses.
     const scripted = scriptedSession(() => [
-      { type: "compaction_end", reason: "threshold", aborted: false },
+      { type: "compaction_end", reason: "threshold", result: {}, aborted: false },
     ]);
     const { factory } = factoryReturning(scripted.session);
     let res: Awaited<ReturnType<typeof runAgent>> | undefined;
@@ -930,7 +930,7 @@ describe("runAgent — the completion contract (#145)", () => {
     // The FIRST turn compacts and goes silent; the retry ends with a message.
     const scripted = scriptedSession((_text, call) =>
       call === 1
-        ? [{ type: "compaction_end", reason: "threshold" }]
+        ? [{ type: "compaction_end", reason: "threshold", result: {} }]
         : [assistantEnd("finished after the retry")],
     );
     const { factory } = factoryReturning(scripted.session);
@@ -948,7 +948,7 @@ describe("runAgent — the completion contract (#145)", () => {
 
   it("does NOT retry when the turn ended with a message after a compaction", async () => {
     const scripted = scriptedSession(() => [
-      { type: "compaction_end", reason: "threshold" },
+      { type: "compaction_end", reason: "threshold", result: {} },
       assistantEnd("still here"),
     ]);
     const { factory } = factoryReturning(scripted.session);
@@ -1000,7 +1000,7 @@ describe("runAgent — the completion contract (#145)", () => {
           return;
         }
         for (const listener of listeners) {
-          listener({ type: "compaction_end", reason: "threshold" });
+          listener({ type: "compaction_end", reason: "threshold", result: {} });
           listener(assistantEnd("turn done"));
         }
       },

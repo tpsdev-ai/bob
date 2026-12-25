@@ -602,13 +602,16 @@ describe("runAgent termination bounds (bob#135)", () => {
     // Known-present: a compaction during the live turn queues the "what remains"
     // note. Known-absent: the turn then times out, and a compaction that ends
     // while the abort is pending sends nothing more.
-    const compactionEnd = { type: "compaction_end", reason: "threshold" };
+    const compactionEnd = { type: "compaction_end", reason: "threshold", result: {} };
     const fake = fakeSession(
       (emit) => {
         emit(compactionEnd);
         return new Promise<void>(() => {});
       },
       async (emit) => {
+        // A tool call after the first note: only the timeout stops a second one.
+        const content = [{ type: "toolCall", id: "t1", name: "read", arguments: {} }];
+        emit({ type: "message_end", message: { role: "assistant", content } });
         emit(compactionEnd);
       },
     );
@@ -635,7 +638,7 @@ describe("runAgent termination bounds (bob#135)", () => {
 
   it("a compaction during a live turn queues the note with steer() and starts no other prompt", async () => {
     const fake = fakeSession(async (emit) => {
-      emit({ type: "compaction_end", reason: "threshold" });
+      emit({ type: "compaction_end", reason: "threshold", result: {} });
       emit(messageEnd("done"));
     });
     const res = await runAgent({
@@ -660,7 +663,7 @@ describe("runAgent termination bounds (bob#135)", () => {
     const fake = fakeSession(async (emit, _text, call, setStreaming) => {
       if (call > 1) return new Promise<void>(() => {}); // an unbounded turn
       setStreaming(false);
-      emit({ type: "compaction_end", reason: "threshold" });
+      emit({ type: "compaction_end", reason: "threshold", result: {} });
       setStreaming(true);
       emit(messageEnd("done"));
     });

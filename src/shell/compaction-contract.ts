@@ -24,6 +24,7 @@
 // session wiring lives in run.ts / persistent.ts and passes the event stream in.
 
 import { spawnSync } from "node:child_process";
+import { sanitizeString } from "../capabilities/observatory/sanitize.js";
 import {
   type EmptyResponseExhaustion,
   emptyResponseExhaustionOf,
@@ -186,6 +187,7 @@ export interface SessionEventLike {
   willRetry?: boolean;
   result?: unknown;
   reason?: string;
+  errorMessage?: unknown;
   message?: {
     role?: string;
     content?: unknown;
@@ -195,6 +197,12 @@ export interface SessionEventLike {
   assistantMessageEvent?: { type?: string; delta?: string } | null;
   toolName?: string;
   args?: unknown;
+}
+
+/** A failure's text for an operator: one line, cut, and without the secrets and home
+ *  paths bob recognises. "" without one. */
+export function failureText(text: unknown): string {
+  return capText(sanitizeString(text), 300).replace(/[\s\u0085]+/g, " ");
 }
 
 /** pi ends a failed or aborted stream with a final assistant message whose
@@ -432,6 +440,8 @@ export function createCompactionObserver(opts: CompactionObserverOptions = {}): 
   let emptyResponseExhaustion: EmptyResponseExhaustion | undefined;
   let lastStopReason: string | undefined;
   let agentEnded = false;
+  // bob#480: a note went out, and the model has called no tool since.
+  let noteOpen = false;
 
   const clearCapture = (): void => {
     finalMessage = "";
@@ -465,6 +475,7 @@ export function createCompactionObserver(opts: CompactionObserverOptions = {}): 
     beginOperation: () => {
       clearCapture();
       emptyResponseExhaustion = undefined;
+      noteOpen = false;
     },
     observe(event: unknown): void {
       const e = (event ?? {}) as SessionEventLike;
@@ -472,8 +483,9 @@ export function createCompactionObserver(opts: CompactionObserverOptions = {}): 
         case "compaction_end": {
           if (e.aborted) return; // an aborted compaction changed nothing to restore
           compactions += 1;
+          const cause = failureText(e.errorMessage);
           log(
-            `bob: ${e.result ? "context compacted" : "context compaction failed"}${e.reason ? ` (${e.reason})` : ""}`,
+            `bob: ${e.result ? "context compacted" : "context compaction failed"}${e.reason ? ` (${e.reason})` : ""}${cause && `: ${cause}`}`,
           );
           if (
             agentEnded &&
@@ -490,6 +502,15 @@ export function createCompactionObserver(opts: CompactionObserverOptions = {}): 
             }
             return;
           }
+          // bob#480: a failed compaction changed nothing, so there is nothing to
+          // restore, and a second note says what the first one said. After agent_end
+          // each note starts one more request, and pi would compact again: without
+          // an end while the provider fails or the context stays too long for it.
+          if (!e.result || noteOpen) {
+            // A reasoning-only ending stays one: it gets its re-prompts.
+            if (!lastEnding?.reasoningOnly) clearCapture();
+            return;
+          }
           // The boundary: everything streamed BEFORE this compaction is not the
           // run's final message. The exhaustion latch is deliberately NOT part
           // of the capture: a compaction cannot undo a failed request.
@@ -501,6 +522,7 @@ export function createCompactionObserver(opts: CompactionObserverOptions = {}): 
             return;
           }
           if (opts.inject === undefined) return;
+          noteOpen = true;
           const note = noteFor();
           log(`bob: sending the best-effort "what remains" note (${note.length} chars)`);
           try {
@@ -551,6 +573,7 @@ export function createCompactionObserver(opts: CompactionObserverOptions = {}): 
             lastEndFailed = failed;
             lastStopReason = e.message.stopReason;
             lastEnding = failed ? undefined : classifyAssistantEnding(e.message.content);
+            if (lastEnding?.hasToolCall) noteOpen = false;
             emptyResponseExhaustion ??= emptyResponseExhaustionOf(e.message);
           }
           deltaBuffer = "";

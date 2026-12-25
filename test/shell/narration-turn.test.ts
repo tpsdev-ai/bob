@@ -81,7 +81,7 @@ const TOOL_CALL: Emission = {
   },
 };
 const COMPACTION: Emission = {
-  event: { type: "compaction_end", reason: "threshold", aborted: false },
+  event: { type: "compaction_end", reason: "threshold", result: {}, aborted: false },
 };
 
 /**

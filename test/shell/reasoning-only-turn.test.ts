@@ -61,7 +61,7 @@ const FAILURE_ENDED: Emission = {
   message: { content: [{ type: "thinking", thinking: "partial" }], stopReason: "error" },
 };
 const COMPACTION: Emission = {
-  event: { type: "compaction_end", reason: "threshold", aborted: false },
+  event: { type: "compaction_end", reason: "threshold", result: {}, aborted: false },
 };
 
 /**

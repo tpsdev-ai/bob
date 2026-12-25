@@ -63,7 +63,7 @@ function compactingSession(steers: string[]): RunSession {
         return;
       }
       for (const listener of listeners) {
-        listener({ type: "compaction_end", reason: "threshold" });
+        listener({ type: "compaction_end", reason: "threshold", result: {} });
         listener({
           type: "message_end",
           message: {
@@ -158,7 +158,7 @@ describe("the persistent runtime's compaction note", () => {
       sessionFactory: async () => warm.session,
     });
     try {
-      warm.emit({ type: "compaction_end", reason: "threshold" });
+      warm.emit({ type: "compaction_end", reason: "threshold", result: {} });
       // The refusal and the send both settle on a later microtask.
       await new Promise((resolve) => setTimeout(resolve, 0));
       return { steers, logs: logs.join("\n") };

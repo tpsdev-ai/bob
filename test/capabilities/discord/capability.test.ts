@@ -21,6 +21,7 @@ import type {
   DiscordMentions,
   DiscordMessage,
 } from "../../../src/shell/discord-types.js";
+import { ProviderRefusedError } from "../../../src/shell/provider-refusal.js";
 import { ReasoningOnlyExhaustedError } from "../../../src/shell/reasoning-retry.js";
 import { createTurnAdmission, runtimeEventBus } from "../../../src/shell/turn-admission.js";
 import type { TurnOrigin } from "../../../src/shell/turn-origin.js";
@@ -819,9 +820,13 @@ function setupRealAdmission(
     toolLoopLimit?: number;
     loopAbortGraceMs?: number;
     abort?: "stops" | "rejects" | "missing";
+    /** The final text of every turn, instead of its own. */
+    answer?: string;
+    /** The turn with this text ends in a context overflow. */
+    overflow?: string;
   } = {},
 ) {
-  const { abort: abortMode = "stops", ...admissionOpts } = opts;
+  const { abort: abortMode = "stops", answer, overflow, ...admissionOpts } = opts;
   const pi = new FakePi();
   const client = new FakeDiscordClient();
   const logs: string[] = [];
@@ -868,7 +873,16 @@ function setupRealAdmission(
       }
       listener?.({
         type: "agent_end",
-        messages: [{ role: "assistant", content: [{ type: "text", text: `${text}::answer` }] }],
+        messages: [
+          text === overflow
+            ? {
+                role: "assistant",
+                content: [],
+                stopReason: "error",
+                bobProviderRefusal: { class: "other", provider: "p", model: "m", overflow: true },
+              }
+            : { role: "assistant", content: [{ type: "text", text: answer ?? `${text}::answer` }] },
+        ],
       });
     },
     dispose(): void {},
@@ -1588,7 +1602,7 @@ describe("wireDiscordCapability — secret hygiene", () => {
 });
 
 describe("wireDiscordCapability — a failed admitted turn", () => {
-  it("signals the failure and sends no reply when an admitted turn is exhausted (reasoning-only)", async () => {
+  it("signals the failure and says so once when an admitted turn is exhausted (reasoning-only)", async () => {
     const pi = new FakePi();
     const client = new FakeDiscordClient();
     const logs: string[] = [];
@@ -1607,7 +1621,42 @@ describe("wireDiscordCapability — a failed admitted turn", () => {
     expect(
       logs.some((l) => l.includes("inbound turn/reply failed") && l.includes("reasoning only")),
     ).toBe(true);
-    expect(client.replies).toHaveLength(0);
+    expect(client.replies.map((reply) => reply.text)).toEqual([
+      "I can't answer right now: the request to my model provider failed.",
+    ]);
+  }, 10_000);
+
+  it("a turn that ends without a text gets a reply, unless it added a reaction (bob#480)", async () => {
+    const h = setupRealAdmission({ answer: "", overflow: "too long" });
+    const limit = new ProviderRefusedError({ class: "limit", provider: "p", model: "m" });
+    h.setOnTurn(async (text) => {
+      const react = text !== "fetch";
+      const params = react ? { messageId: "m1", emoji: "ok" } : {};
+      await h.pi.call(react ? "discord_react" : "discord_fetch", { channelId: "111", ...params });
+      if (text === "refused") throw limit;
+    });
+    const told = async (text: string) => {
+      h.client.fire({ id: "m1", channelId: "111", content: `<@1> ${text}`, mentionsBot: true });
+      await h.flush();
+      h.release(text);
+      await h.flush();
+      await h.flush();
+      return h.client.replies.splice(0).map((reply) => reply.text);
+    };
+    expect(await told("react")).toEqual([]);
+    expect(h.client.reactions).toHaveLength(1);
+    expect(await told("fetch")).toEqual([
+      "I can't answer right now: the request to my model provider failed.",
+    ]);
+    // A provider's refusal is said also after a reaction.
+    expect(await told("refused")).toEqual([
+      "I can't answer right now: my model provider's usage limit is reached.",
+    ]);
+    // So is a conversation that is too long for the model.
+    expect(await told("too long")).toEqual([
+      "I can't answer right now: the request to my model provider failed.",
+    ]);
+    expect(h.logs.filter((line) => line.includes("context overflow"))).toHaveLength(1);
   }, 10_000);
 });
 

@@ -33,9 +33,12 @@
 
 import { type TSchema, Type } from "typebox";
 import type { DiscordClient, DiscordMessage } from "../../shell/discord-types.js";
+import { EmptyResponseExhaustedError } from "../../shell/empty-response-marker.js";
 import type { ProviderNoticeService } from "../../shell/provider-episode.js";
 import { ProviderRefusedError, providerRefusalReply } from "../../shell/provider-refusal.js";
+import { ReasoningOnlyExhaustedError } from "../../shell/reasoning-retry.js";
 import type { AdmissionToken, TurnAdmission } from "../../shell/turn-admission.js";
+import { UnrecoveredEmptyResponseError } from "../../shell/unrecovered-empty-response.js";
 import { cleanContent } from "./clean.js";
 import type { DiscordCapabilityConfig } from "./config.js";
 import { createTypingHeartbeat } from "./typing.js";
@@ -71,7 +74,18 @@ export interface AssistantMessageLike {
   // we read only the text blocks. `unknown[]` keeps the fake + real type
   // compatible without importing pi-ai here.
   content: unknown;
+  stopReason?: string;
 }
+
+// bob#480: the turns in which the model gave no answer, and what the person is told.
+const NO_ANSWER = new ProviderRefusedError({ class: "other", provider: "", model: "" });
+const NO_ANSWER_ERRORS = [
+  EmptyResponseExhaustedError,
+  ReasoningOnlyExhaustedError,
+  UnrecoveredEmptyResponseError,
+];
+// The turns that added a reaction. That is an answer, so they may end without a text.
+const reacted = new WeakSet<AdmissionToken>();
 
 // The minimal slice of pi's ExtensionAPI this core needs. Declared structurally
 // so tests pass a tiny fake and the real ExtensionAPI satisfies it. Keeping it
@@ -395,6 +409,8 @@ export function wireDiscordCapability(opts: WireOptions): WiredCapability {
       requireTurnChannel(channelId);
       await requireTurnMessage(messageId);
       await client.react(channelId, messageId, emoji);
+      const token = opts.activeAdmission?.();
+      if (token !== undefined) reacted.add(token);
       return ok(`reacted ${emoji} on ${messageId}`);
     },
   });
@@ -485,7 +501,13 @@ export function wireDiscordCapability(opts: WireOptions): WiredCapability {
           },
         );
         const text = finalAssistantText(messages as AssistantMessageLike[]);
-        if (text.length === 0) return;
+        if (text.length === 0) {
+          // bob#480: a turn that a context overflow ended returns its messages.
+          const said = (messages as AssistantMessageLike[]).filter((m) => m?.role === "assistant");
+          if (said.at(-1)?.stopReason !== "error") return;
+          log(`discord: turn on channel ${turn.channelId} ended in a context overflow`);
+          throw NO_ANSWER;
+        }
         if (hasReplied(turnToken)) {
           log(
             `discord: turn on channel ${turn.channelId} already posted through discord_reply; not posting its final text (length ${text.length})`,
@@ -501,10 +523,16 @@ export function wireDiscordCapability(opts: WireOptions): WiredCapability {
         // bob#579: a refused turn gets ONE fixed reply in the channel it came
         // from. A turn that already posted through discord_reply gets none;
         // a failed reply is logged, never repeated.
-        if (err instanceof ProviderRefusedError) {
+        const refused = err instanceof ProviderRefusedError;
+        if (!refused) {
+          const reason = err instanceof Error ? err.message : "inbound turn failed";
+          log(`discord: inbound turn/reply failed for ${turn.channelId}: ${reason}`);
+        }
+        const answered = turnToken !== undefined && reacted.has(turnToken);
+        if (refused || (!answered && NO_ANSWER_ERRORS.some((type) => err instanceof type))) {
           if (!hasReplied(turnToken)) {
             try {
-              await client.reply(turn.channelId, providerRefusalReply(err), {
+              await client.reply(turn.channelId, providerRefusalReply(refused ? err : NO_ANSWER), {
                 replyTo: turn.messageId,
               });
             } catch (replyErr) {
@@ -514,10 +542,7 @@ export function wireDiscordCapability(opts: WireOptions): WiredCapability {
               );
             }
           }
-          return;
         }
-        const reason = err instanceof Error ? err.message : "inbound turn failed";
-        log(`discord: inbound turn/reply failed for ${turn.channelId}: ${reason}`);
       } finally {
         typing.stop();
         typings.delete(typing);

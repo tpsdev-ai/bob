@@ -275,7 +275,7 @@ describe("round 5 interleavings", () => {
     expect(h.replies).toEqual([]);
   });
 
-  it("an exhausted empty-response Discord turn reports the failure and sends no reply", async () => {
+  it("an exhausted empty-response Discord turn reports the failure and says so once", async () => {
     const h = await harness();
     h.setExhausted("discord-secret");
     h.discord("discord-secret");
@@ -285,7 +285,9 @@ describe("round 5 interleavings", () => {
     await h.turn("discord-secret").ended.promise;
     // The inbound handler runs after the admission rejects.
     for (let i = 0; i < 100 && h.discordLogs.length === 0; i += 1) await checkpoint();
-    expect(h.replies).toEqual([]);
+    expect(h.replies.map((reply) => reply.text)).toEqual([
+      "I can't answer right now: the request to my model provider failed.",
+    ]);
     expect(
       h.discordLogs.some(
         (line) => line.includes("inbound turn/reply failed") && line.includes("empty response"),
