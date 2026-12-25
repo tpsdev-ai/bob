@@ -82,6 +82,7 @@ import {
   DEFAULT_MAX_NARRATION_REPROMPTS,
   DEFAULT_MAX_REASONING_REPROMPTS,
   evaluateCompletion,
+  failureText,
   invalidFinalMarkerNote,
   isNarrationEnding,
   parseFinalMarkers,
@@ -1587,7 +1588,10 @@ async function runBoundedSession(
       ? { outputCap: sessionOutputCap }
       : {}),
   });
-  let terminalAssistant: unknown;
+  let terminalAssistant: { stopReason?: string; errorMessage?: string } | undefined;
+  // bob#480: why the last context compaction failed, and what a failed run ended on.
+  let compactionError: unknown;
+  let cause = "";
   const recordRequestUsage = (message: unknown): void => {
     const record = usageTracker.observe({ type: "message_end", message });
     if (record !== undefined) writeRunLog({ t: now().toISOString(), requestUsage: record }, false);
@@ -1597,6 +1601,7 @@ async function runBoundedSession(
     if (event.type === "message_end" && event.message.role === "assistant") {
       terminalAssistant = event.message;
     }
+    if (event.type === "compaction_end") compactionError = event.errorMessage;
     const record = usageTracker.observe(event);
     if (record !== undefined) writeRunLog({ t: now().toISOString(), requestUsage: record }, false);
   });
@@ -1783,6 +1788,7 @@ async function runBoundedSession(
           throw err;
         const m = err instanceof Error ? err.message : String(err);
         process.stderr.write(`bob run ${opts.name}: the continue turn failed — ${m}\n`);
+        cause = failureText(m);
       }
       outcome = judge();
       // Still reasoning-only after the retry is a failure, never a normal
@@ -1814,6 +1820,10 @@ async function runBoundedSession(
       // dirty paths, if the agent's cwd is a git worktree).
       exitCode = 1;
       reason = outcome.reason;
+      if (reason === "settled_after_compaction" || reason === "no_final_message") {
+        const refused = terminalAssistant?.stopReason === "error";
+        cause ||= failureText(refused ? terminalAssistant?.errorMessage : compactionError);
+      }
       if (reason === "reasoning_only") {
         // The honest outcome record. NO model reasoning is written: length
         // limiting cannot establish that a model's thinking carries no secret
@@ -1850,7 +1860,7 @@ async function runBoundedSession(
       process.stderr.write(
         `bob run ${opts.name}: REFUSING to report success — ${reason}` +
           (reason === "settled_after_compaction"
-            ? " (the session settled after a context compaction without a final message)"
+            ? ` (the session settled after a context compaction without a final message${cause && `; ${cause}`})`
             : reason === "final_shape_mismatch"
               ? " (the final message did not match the declared shape)"
               : reason === "reasoning_only"
@@ -1859,7 +1869,7 @@ async function runBoundedSession(
                   ? ` (the session ended without a final report — its last turn carried ${narrationShape()}, after ${narrationReprompts} re-prompt(s))`
                   : reason === "empty_response"
                     ? ` (the provider ${emptyFailure.provider} returned an empty response for model ${emptyFailure.model} — no content blocks and zero output tokens — after ${emptyFailure.retries} re-issued request(s))`
-                    : " (the session settled without a final message)") +
+                    : ` (the session settled without a final message${cause && `; ${cause}`})`) +
           "\n",
       );
       reportWorktreeStatus(opts.name, config.cwd, true);
@@ -1932,6 +1942,7 @@ async function runBoundedSession(
       // made a cap-hit look like a silent clean exit. Label a provider
       // rate-limit/cap so a budget stall is distinguishable from a crash.
       const msg = err instanceof Error ? err.message : String(err);
+      cause = failureText(msg);
       const isCap =
         /rate.?limit|quota|\b429\b|too many requests|usage limit|capacity|overloaded/i.test(msg);
       process.stderr.write(
@@ -1987,6 +1998,7 @@ async function runBoundedSession(
         done: true,
         exitCode,
         ...(reason !== undefined ? { reason } : {}),
+        ...(cause !== "" ? { error: cause } : {}),
         ...(repositoryAtLaunch.kind === "git" && repositoryAtLaunch.historyCheckSkipped
           ? { repositoryHistoryCheckSkipped: repositoryAtLaunch.historyCheckSkipped }
           : {}),

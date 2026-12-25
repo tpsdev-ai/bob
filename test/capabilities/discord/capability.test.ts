@@ -1588,7 +1588,7 @@ describe("wireDiscordCapability — secret hygiene", () => {
 });
 
 describe("wireDiscordCapability — a failed admitted turn", () => {
-  it("signals the failure and sends no reply when an admitted turn is exhausted (reasoning-only)", async () => {
+  it("signals the failure and says so once when an admitted turn is exhausted (reasoning-only)", async () => {
     const pi = new FakePi();
     const client = new FakeDiscordClient();
     const logs: string[] = [];
@@ -1607,7 +1607,9 @@ describe("wireDiscordCapability — a failed admitted turn", () => {
     expect(
       logs.some((l) => l.includes("inbound turn/reply failed") && l.includes("reasoning only")),
     ).toBe(true);
-    expect(client.replies).toHaveLength(0);
+    expect(client.replies.map((reply) => reply.text)).toEqual([
+      "I can't answer right now: the request to my model provider failed.",
+    ]);
   }, 10_000);
 });
 

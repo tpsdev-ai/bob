@@ -35,6 +35,7 @@ import {
   emptyResponseErrorText,
 } from "./empty-response-marker.js";
 import type { StreamFunction } from "./model-budget.js";
+import { rejectUnrecoveredEmptyResponse } from "./unrecovered-empty-response.js";
 
 export {
   EMPTY_RESPONSE_EXHAUSTED,
@@ -236,4 +237,29 @@ export function withEmptyResponseRetry(
     return out;
   };
   return wrapped as StreamFunction;
+}
+
+/**
+ * bob#480: pi stores the text of a summary call as it came, also when there is none,
+ * and what it stands for is then gone. While `isCompacting()`, an answer without text
+ * ends as an error: the compaction fails, and the context stays as it was.
+ */
+export function withSummaryText(
+  inner: StreamFunction,
+  isCompacting: () => boolean,
+): StreamFunction {
+  return (async (...[model, context, options]: Parameters<StreamFunction>) => {
+    const source = await inner(model, context, options);
+    if (!isCompacting()) return source;
+    try {
+      rejectUnrecoveredEmptyResponse(await source.result());
+      return source;
+    } catch (err) {
+      const message = failureMessage(model, err);
+      const out = createAssistantMessageEventStream();
+      out.push({ type: "error", reason: "error", error: message });
+      out.end(message);
+      return out;
+    }
+  }) as StreamFunction;
 }

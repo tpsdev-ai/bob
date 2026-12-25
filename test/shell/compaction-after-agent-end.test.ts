@@ -71,12 +71,6 @@ describe("createCompactionObserver — a compaction after agent_end (#179)", () 
       result: { summary: "compacted" },
     },
     {
-      name: "nonempty length text + failed compaction",
-      stopReason: "length",
-      willRetry: false,
-      errorMessage: "compaction failed",
-    },
-    {
       name: "text + tool-call checkpoint",
       stopReason: "toolUse",
       willRetry: false,
@@ -112,6 +106,24 @@ describe("createCompactionObserver — a compaction after agent_end (#179)", () 
       expect(injected[0]).toContain("WHAT REMAINS");
     });
   }
+
+  it("clears the boundary and sends no note for a failed compaction (#480)", () => {
+    const injected: string[] = [];
+    const observer = createCompactionObserver({ inject: (t) => injected.push(t) });
+    observer.observe(assistantEnd("partial report", "length"));
+    observer.observe({ type: "agent_end", messages: [] });
+    observer.observe({
+      type: "compaction_end",
+      reason: "overflow",
+      aborted: false,
+      willRetry: false,
+      errorMessage: "compaction failed",
+    });
+    expect(observer.finalText()).toBe("");
+    expect(observer.assistantEnded()).toBe(false);
+    expect(observer.lastEnding()).toBeUndefined();
+    expect(injected).toHaveLength(0);
+  });
 
   it("still sends the note when the interrupted run had no final message (overflow retry)", () => {
     const injected: string[] = [];
@@ -323,8 +335,7 @@ describe("runAgent — terminal responses and compaction recovery (#179)", () =>
     expect(res.stdout).toBe("");
     expect(judged).toEqual([]);
     expect(scripted.prompts).toHaveLength(2);
-    expect(scripted.steers).toHaveLength(1);
-    expect(scripted.steers[0]).toContain("WHAT REMAINS");
+    expect(scripted.steers).toHaveLength(0);
   });
 
   it('still sends the "what remains" note when the compaction interrupts an unfinished run', async () => {

@@ -24,6 +24,7 @@
 // session wiring lives in run.ts / persistent.ts and passes the event stream in.
 
 import { spawnSync } from "node:child_process";
+import { sanitizeString } from "../capabilities/observatory/sanitize.js";
 import {
   type EmptyResponseExhaustion,
   emptyResponseExhaustionOf,
@@ -186,6 +187,7 @@ export interface SessionEventLike {
   willRetry?: boolean;
   result?: unknown;
   reason?: string;
+  errorMessage?: unknown;
   message?: {
     role?: string;
     content?: unknown;
@@ -195,6 +197,11 @@ export interface SessionEventLike {
   assistantMessageEvent?: { type?: string; delta?: string } | null;
   toolName?: string;
   args?: unknown;
+}
+
+/** A failure's text for an operator: secrets and paths removed, and cut. "" without one. */
+export function failureText(text: unknown): string {
+  return capText(sanitizeString(text), 300);
 }
 
 /** pi ends a failed or aborted stream with a final assistant message whose
@@ -472,8 +479,9 @@ export function createCompactionObserver(opts: CompactionObserverOptions = {}): 
         case "compaction_end": {
           if (e.aborted) return; // an aborted compaction changed nothing to restore
           compactions += 1;
+          const cause = failureText(e.errorMessage);
           log(
-            `bob: ${e.result ? "context compacted" : "context compaction failed"}${e.reason ? ` (${e.reason})` : ""}`,
+            `bob: ${e.result ? "context compacted" : "context compaction failed"}${e.reason ? ` (${e.reason})` : ""}${cause && `: ${cause}`}`,
           );
           if (
             agentEnded &&
@@ -488,6 +496,13 @@ export function createCompactionObserver(opts: CompactionObserverOptions = {}): 
                 'bob: terminal response (stop, no tool calls); compaction willRetry false — not sending the "what remains" note',
               );
             }
+            return;
+          }
+          // bob#480: a failed compaction changed nothing, so there is nothing to
+          // restore. After agent_end a note would start one more request, and pi
+          // would try to compact again: without an end while the provider fails.
+          if (e.errorMessage !== undefined) {
+            if (!lastEndFailed) clearCapture(); // a failed ending stays one
             return;
           }
           // The boundary: everything streamed BEFORE this compaction is not the

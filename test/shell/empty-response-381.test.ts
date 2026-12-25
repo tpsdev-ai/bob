@@ -1001,13 +1001,14 @@ describe("dropped-attempt teardown (#429)", () => {
       if (logName === undefined) throw new Error("missing run log");
       const log = join(runsDir, logName);
       const before = readFileSync(log, "utf8");
-      expect(runLogRecords().at(-1)).toEqual({ done: true, exitCode: 1 });
+      const done = { done: true, exitCode: 1, error: "end run while the provider is pending" };
+      expect(runLogRecords().at(-1)).toEqual(done);
       reply.resolve({ kind: "empty", inputTokens: 1_000 });
       await pending;
       expect(reports).toBe(1);
       expect(live.logs.some((line) => line.includes("onDroppedAttempt failed"))).toBe(false);
       expect(readFileSync(log, "utf8")).toBe(before);
-      expect(runLogRecords().at(-1)).toEqual({ done: true, exitCode: 1 });
+      expect(runLogRecords().at(-1)).toEqual(done);
     } finally {
       reply.resolve({ kind: "text", text: "DONE: cleanup", inputTokens: 1_000 });
       await pending;
@@ -1151,7 +1152,9 @@ describe("classified length stops and turn settlement (#395)", () => {
               m.includes("inbound turn/reply failed") && m.includes("unrecovered empty response"),
           ),
         ).toBe(true);
-        expect(replies).toEqual([]);
+        expect(replies).toEqual([
+          "I can't answer right now: the request to my model provider failed.",
+        ]);
         expect(seen.filter((r) => !r.summarization)).toHaveLength(1);
         expect(live.compactionStarts).toEqual([]);
         expect(live.compactions).toEqual([]);

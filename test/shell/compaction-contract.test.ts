@@ -15,6 +15,7 @@ import {
   createCompactionObserver,
   DEFAULT_REMAINING_NOTE_CAP_CHARS,
   evaluateCompletion,
+  failureText,
   readWorktreeStatus,
   readWorktreeStatusResult,
   renderWorktreeNote,
@@ -106,13 +107,18 @@ describe("createCompactionObserver", () => {
       type: "compaction_end",
       reason: "overflow",
       aborted: false,
-      errorMessage: "compaction failed",
+      errorMessage: "no summary from http://user:hidden@models.example/v1",
     });
     observer.observe({ type: "compaction_end", aborted: true });
     expect(logs).toEqual([
       "bob: context compacted (threshold)",
-      "bob: context compaction failed (overflow)",
+      "bob: context compaction failed (overflow): no summary from [redacted]models.example/v1",
     ]);
+  });
+
+  it("cuts a long failure text, and has none for an event without one", () => {
+    expect(failureText("word ".repeat(100))).toHaveLength(300);
+    expect(failureText(undefined)).toBe("");
   });
 
   it("counts non-aborted compactions only", () => {

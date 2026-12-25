@@ -69,7 +69,7 @@ import {
   WEB_SESSION_CWD,
   WEB_SESSION_SYSTEM_PROMPT,
 } from "./data-class.js";
-import { withEmptyResponseRetry } from "./empty-response.js";
+import { withEmptyResponseRetry, withSummaryText } from "./empty-response.js";
 import { ADMIN_PASS_ENV } from "./flair-pair.js";
 import { pinnedDm, readGooglePolicy } from "./google-broker/policy.js";
 import {
@@ -1030,6 +1030,7 @@ export function installSessionBudget(
 ): void {
   const s = session as Partial<MidRunCompactionSession> & {
     agent?: { streamFunction?: StreamFunction };
+    isCompacting?: boolean;
   };
   if (
     typeof s?.agent?.streamFunction !== "function" ||
@@ -1041,12 +1042,13 @@ export function installSessionBudget(
       "bob: refusing a session that does not expose pi's agent stream function, compaction settings, steer() and subscribe() — bob installs the output-cap backstop and the between-calls compaction check on those (bob#214)",
     );
   }
-  s.agent.streamFunction = withEmptyResponseRetry(
+  const stream = withEmptyResponseRetry(
     withProviderRefusalEvidence(capOutputStream(s.agent.streamFunction, deps), {
       isAdmitted: deps?.isAdmittedTurn ?? (() => false),
     }),
     deps,
   );
+  s.agent.streamFunction = withSummaryText(stream, () => s.isCompacting === true);
   installMidRunCompaction(s as MidRunCompactionSession, deps);
 }
 

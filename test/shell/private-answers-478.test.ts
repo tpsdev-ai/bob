@@ -59,7 +59,7 @@ const setVariable = (name: string, value: string) => {
 };
 
 type Body = { messages: Array<{ role: string; content: string }>; [key: string]: unknown };
-type Said = { text?: string; calls?: Array<[string, unknown]>; finish?: string };
+type Said = { text?: string; calls?: Array<[string, unknown]>; finish?: string; status?: number };
 type Step = Said | ((body: Body) => Said | Promise<Said>);
 
 const share = (id: string) => ({ id, role: "share", accessRole: "reader", deleted: false });
@@ -86,7 +86,8 @@ const withMail = (mails: fake.Mail[]) => (req: fake.SeenRequest) =>
   req.url.pathname.startsWith("/gmail/") ? fake.mailbox(mails)(req) : calendars(req);
 
 /** The model's reply as one streamed chunk. */
-function streamed({ text = "", calls, finish }: Said): Response {
+function streamed({ text = "", calls, finish, status }: Said): Response {
+  if (status !== undefined) return new Response("{}", { status });
   const tool_calls = calls?.map(([name, args], index) => {
     const call = { name, arguments: JSON.stringify(args) };
     return { index, id: `call_${index}`, type: "function", function: call };
@@ -100,6 +101,8 @@ function streamed({ text = "", calls, finish }: Said): Response {
 
 interface Setup extends Partial<PrivateAnswersOptions> {
   block?: string;
+  /** Further lines of bob.yaml's `provider:` block. */
+  provider?: string;
   policy?: object | null;
   /** The HTTP status Discord gives each send, in order; 200 once they run out. */
   statuses?: Array<number | Promise<number>>;
@@ -111,15 +114,22 @@ interface Setup extends Partial<PrivateAnswersOptions> {
 
 async function harness(steps: Step[], setup: Setup = {}) {
   const { block = BLOCK, policy, statuses = [], reply = calendars, typingStatus, ...rest } = setup;
-  let { stalls = 0, ...seams } = rest;
+  let { stalls = 0, ...others } = rest;
+  const { provider = "", ...seams } = others;
   const root = mkdtempSync(join(tmpdir(), "bob-478-answers-"));
   cleanups.push(() => rmSync(root, { recursive: true, force: true }));
   const hostRoot = join(root, "host");
   const granted = fake.basePolicy({ ...GRANT, ...policy });
   if (policy !== null) writeGooglePolicy(hostRoot, granted);
   mkdirSync(join(root, AGENT, "work"), { recursive: true });
-  const yaml = "provider:\n  name: ollama\n  model: other\ntools:\n  allow:\n    - read\n";
+  const yaml = `provider:\n  name: ollama\n  model: other\n${provider}tools:\n  allow:\n    - read\n`;
   writeFileSync(join(root, AGENT, "bob.yaml"), `agent:\n  role: coder\n${yaml}${block}`);
+  if (provider !== "") {
+    const files = join(root, AGENT, ".pi-agent");
+    mkdirSync(files, { recursive: true });
+    const auth = JSON.stringify({ anthropic: { type: "api_key", key: "sk-fixture" } });
+    writeFileSync(join(files, "auth.json"), auth, { mode: 0o600 });
+  }
 
   const requests: Body[] = [];
   const sent: Array<Record<string, unknown>> = [];
@@ -280,6 +290,20 @@ describe("private answers (bob#478)", () => {
       expect(h.logs.at(-1)).toContain(`no answer (${reason}); `);
       await cleanUp();
     }
+  });
+
+  it("no-fallback: a failed private turn asks no other provider, not even one that is listed", async () => {
+    const listed = "name: anthropic\n      model: claude-sonnet-4-6\n      context_window: 200000";
+    const provider = `  context_window: 65536\n  fallbacks:\n    - ${listed}\n`;
+    const h = await harness([{ calls: [LOOKUP] }, { status: 500 }], { provider });
+    expect(h.logs.some((line) => line.startsWith("[bob] provider.fallbacks: 1 checked"))).toBe(
+      true,
+    );
+    expect(await h.ask("tomorrow?")).toBe(NO_ANSWER_LINE);
+    expect(h.requests.length).toBeGreaterThan(1);
+    expect(h.urls.filter((url) => !url.startsWith("https://discord.com/"))).toEqual(
+      h.requests.map(() => MODEL),
+    );
   });
 
   it("looks-first: a text without a lookup is dropped, and bob looks up the coming days itself", async () => {
