@@ -11,4 +11,5 @@
 
   A Discord turn that ends without an answer (an empty response, reasoning only, or a
   conversation too long for the model) is answered with "I can't answer right now: the
-  request to my model provider failed." A reaction counts as an answer.
+  request to my model provider failed." A reaction counts as an answer, except when the
+  conversation is too long for the model.

@@ -822,9 +822,11 @@ function setupRealAdmission(
     abort?: "stops" | "rejects" | "missing";
     /** The final text of every turn, instead of its own. */
     answer?: string;
+    /** The turn with this text ends in a context overflow. */
+    overflow?: string;
   } = {},
 ) {
-  const { abort: abortMode = "stops", answer, ...admissionOpts } = opts;
+  const { abort: abortMode = "stops", answer, overflow, ...admissionOpts } = opts;
   const pi = new FakePi();
   const client = new FakeDiscordClient();
   const logs: string[] = [];
@@ -872,7 +874,14 @@ function setupRealAdmission(
       listener?.({
         type: "agent_end",
         messages: [
-          { role: "assistant", content: [{ type: "text", text: answer ?? `${text}::answer` }] },
+          text === overflow
+            ? {
+                role: "assistant",
+                content: [],
+                stopReason: "error",
+                bobProviderRefusal: { class: "other", provider: "p", model: "m", overflow: true },
+              }
+            : { role: "assistant", content: [{ type: "text", text: answer ?? `${text}::answer` }] },
         ],
       });
     },
@@ -1618,7 +1627,7 @@ describe("wireDiscordCapability — a failed admitted turn", () => {
   }, 10_000);
 
   it("a turn that ends without a text gets a reply, unless it added a reaction (bob#480)", async () => {
-    const h = setupRealAdmission({ answer: "" });
+    const h = setupRealAdmission({ answer: "", overflow: "too long" });
     const limit = new ProviderRefusedError({ class: "limit", provider: "p", model: "m" });
     h.setOnTurn(async (text) => {
       const react = text !== "fetch";
@@ -1643,6 +1652,11 @@ describe("wireDiscordCapability — a failed admitted turn", () => {
     expect(await told("refused")).toEqual([
       "I can't answer right now: my model provider's usage limit is reached.",
     ]);
+    // So is a conversation that is too long for the model.
+    expect(await told("too long")).toEqual([
+      "I can't answer right now: the request to my model provider failed.",
+    ]);
+    expect(h.logs.filter((line) => line.includes("context overflow"))).toHaveLength(1);
   }, 10_000);
 });
 
