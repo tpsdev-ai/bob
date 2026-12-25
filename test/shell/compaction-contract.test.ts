@@ -120,6 +120,7 @@ describe("createCompactionObserver", () => {
     expect(failureText("word ".repeat(100))).toHaveLength(300);
     expect(failureText("word ".repeat(100))).not.toContain("\n");
     expect(failureText("<html>\r\n\t<b>502</b>\n")).toBe("<html> <b>502</b>");
+    expect(failureText("upstream\u0085failed\u2028twice")).toBe("upstream failed twice");
     expect(failureText(undefined)).toBe("");
   });
 

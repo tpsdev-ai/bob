@@ -202,7 +202,7 @@ export interface SessionEventLike {
 /** A failure's text for an operator: one line, cut, and without the secrets and home
  *  paths bob recognises. "" without one. */
 export function failureText(text: unknown): string {
-  return capText(sanitizeString(text), 300).replace(/\s+/g, " ");
+  return capText(sanitizeString(text), 300).replace(/[\s\u0085]+/g, " ");
 }
 
 /** pi ends a failed or aborted stream with a final assistant message whose
