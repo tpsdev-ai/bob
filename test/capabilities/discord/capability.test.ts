@@ -21,6 +21,7 @@ import type {
   DiscordMentions,
   DiscordMessage,
 } from "../../../src/shell/discord-types.js";
+import { ProviderRefusedError } from "../../../src/shell/provider-refusal.js";
 import { ReasoningOnlyExhaustedError } from "../../../src/shell/reasoning-retry.js";
 import { createTurnAdmission, runtimeEventBus } from "../../../src/shell/turn-admission.js";
 import type { TurnOrigin } from "../../../src/shell/turn-origin.js";
@@ -819,9 +820,11 @@ function setupRealAdmission(
     toolLoopLimit?: number;
     loopAbortGraceMs?: number;
     abort?: "stops" | "rejects" | "missing";
+    /** The final text of every turn, instead of its own. */
+    answer?: string;
   } = {},
 ) {
-  const { abort: abortMode = "stops", ...admissionOpts } = opts;
+  const { abort: abortMode = "stops", answer, ...admissionOpts } = opts;
   const pi = new FakePi();
   const client = new FakeDiscordClient();
   const logs: string[] = [];
@@ -868,7 +871,9 @@ function setupRealAdmission(
       }
       listener?.({
         type: "agent_end",
-        messages: [{ role: "assistant", content: [{ type: "text", text: `${text}::answer` }] }],
+        messages: [
+          { role: "assistant", content: [{ type: "text", text: answer ?? `${text}::answer` }] },
+        ],
       });
     },
     dispose(): void {},
@@ -1609,6 +1614,34 @@ describe("wireDiscordCapability — a failed admitted turn", () => {
     ).toBe(true);
     expect(client.replies.map((reply) => reply.text)).toEqual([
       "I can't answer right now: the request to my model provider failed.",
+    ]);
+  }, 10_000);
+
+  it("a turn that ends without a text gets a reply, unless it added a reaction (bob#480)", async () => {
+    const h = setupRealAdmission({ answer: "" });
+    const limit = new ProviderRefusedError({ class: "limit", provider: "p", model: "m" });
+    h.setOnTurn(async (text) => {
+      const react = text !== "fetch";
+      const params = react ? { messageId: "m1", emoji: "ok" } : {};
+      await h.pi.call(react ? "discord_react" : "discord_fetch", { channelId: "111", ...params });
+      if (text === "refused") throw limit;
+    });
+    const told = async (text: string) => {
+      h.client.fire({ id: "m1", channelId: "111", content: `<@1> ${text}`, mentionsBot: true });
+      await h.flush();
+      h.release(text);
+      await h.flush();
+      await h.flush();
+      return h.client.replies.splice(0).map((reply) => reply.text);
+    };
+    expect(await told("react")).toEqual([]);
+    expect(h.client.reactions).toHaveLength(1);
+    expect(await told("fetch")).toEqual([
+      "I can't answer right now: the request to my model provider failed.",
+    ]);
+    // A provider's refusal is said also after a reaction.
+    expect(await told("refused")).toEqual([
+      "I can't answer right now: my model provider's usage limit is reached.",
     ]);
   }, 10_000);
 });

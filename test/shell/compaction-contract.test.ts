@@ -116,16 +116,38 @@ describe("createCompactionObserver", () => {
     ]);
   });
 
-  it("cuts a long failure text, and has none for an event without one", () => {
+  it("cuts a long failure text, puts it on one line, and has none for an event without one", () => {
     expect(failureText("word ".repeat(100))).toHaveLength(300);
+    expect(failureText("word ".repeat(100))).not.toContain("\n");
+    expect(failureText("<html>\r\n\t<b>502</b>\n")).toBe("<html> <b>502</b>");
     expect(failureText(undefined)).toBe("");
+  });
+
+  it("sends a further note only when the model called a tool after the last one, or in a new turn", () => {
+    const injected: string[] = [];
+    const observer = createCompactionObserver({ inject: (text) => injected.push(text) });
+    const compacted = { type: "compaction_end", reason: "threshold", result: {} };
+    observer.observe({ ...compacted, result: undefined }); // neither a result nor an error
+    expect(injected).toHaveLength(0);
+    observer.observe(compacted);
+    observer.observe(compacted);
+    for (const event of assistantTurn("let me look")) observer.observe(event);
+    observer.observe(compacted);
+    expect(injected).toHaveLength(1);
+    const content = [{ type: "toolCall", id: "t1", name: "read", arguments: {} }];
+    observer.observe({ type: "message_end", message: { role: "assistant", content } });
+    observer.observe(compacted);
+    expect(injected).toHaveLength(2);
+    observer.beginOperation();
+    observer.observe(compacted);
+    expect(injected).toHaveLength(3);
   });
 
   it("counts non-aborted compactions only", () => {
     const observer = createCompactionObserver();
-    observer.observe({ type: "compaction_end", reason: "threshold", aborted: false });
+    observer.observe({ type: "compaction_end", reason: "threshold", result: {}, aborted: false });
     observer.observe({ type: "compaction_end", reason: "manual", aborted: true });
-    observer.observe({ type: "compaction_end", reason: "overflow" });
+    observer.observe({ type: "compaction_end", reason: "overflow", result: {} });
     expect(observer.compactions()).toBe(2);
   });
 
@@ -160,7 +182,7 @@ describe("createCompactionObserver", () => {
       type: "message_end",
       message: { role: "assistant", content: [], stopReason: "error" },
     });
-    second.observe({ type: "compaction_end", reason: "threshold" });
+    second.observe({ type: "compaction_end", reason: "threshold", result: {} });
     expect(injected[0]).toContain("No plan was captured");
   });
 
@@ -183,11 +205,11 @@ describe("createCompactionObserver", () => {
 
   it("clears the capture at a compaction (text before it is not the final message)", () => {
     const observer = createCompactionObserver();
-    observer.observe({ type: "compaction_end", reason: "threshold" });
+    observer.observe({ type: "compaction_end", reason: "threshold", result: {} });
     expect(observer.compactions()).toBe(1);
     for (const event of assistantTurn("before the compaction")) observer.observe(event);
     expect(observer.finalText()).toBe("before the compaction");
-    observer.observe({ type: "compaction_end", reason: "threshold" });
+    observer.observe({ type: "compaction_end", reason: "threshold", result: {} });
     expect(observer.finalText()).toBe("");
     expect(observer.assistantEnded()).toBe(false);
   });
@@ -206,7 +228,7 @@ describe("createCompactionObserver", () => {
     for (const event of assistantTurn("Step 1: write the file; step 2: commit")) {
       observer.observe(event);
     }
-    observer.observe({ type: "compaction_end", reason: "threshold", aborted: false });
+    observer.observe({ type: "compaction_end", reason: "threshold", result: {}, aborted: false });
     expect(injected).toHaveLength(1);
     expect(injected[0]).toContain("WHAT REMAINS");
     expect(injected[0]).toContain("Step 1: write the file; step 2: commit");
@@ -224,7 +246,7 @@ describe("createCompactionObserver", () => {
     });
     observer.observe({ type: "tool_execution_start", toolName: "write" });
     observer.observe({ type: "tool_execution_start", toolName: "bash" });
-    observer.observe({ type: "compaction_end", reason: "threshold" });
+    observer.observe({ type: "compaction_end", reason: "threshold", result: {} });
     expect(injected[0]).toContain("No plan was captured");
     expect(injected[0]).toContain("git status --short:");
     expect(injected[0]).toContain("M src/a.ts");
@@ -240,7 +262,9 @@ describe("createCompactionObserver", () => {
       log: (m) => logs.push(m),
     });
     for (const event of assistantTurn("a plan")) observer.observe(event);
-    expect(() => observer.observe({ type: "compaction_end", reason: "threshold" })).not.toThrow();
+    expect(() =>
+      observer.observe({ type: "compaction_end", reason: "threshold", result: {} }),
+    ).not.toThrow();
     expect(logs.join("\n")).toContain('could not send the "what remains" note');
     expect(logs.join("\n")).toContain("the session refused the steer");
     expect(logs.join("\n")).toContain("best-effort");
@@ -252,7 +276,7 @@ describe("createCompactionObserver", () => {
       inject: () => Promise.reject(new Error("late rejection")),
       log: (m) => logs.push(m),
     });
-    observer.observe({ type: "compaction_end", reason: "threshold" });
+    observer.observe({ type: "compaction_end", reason: "threshold", result: {} });
     return new Promise<void>((resolve) => {
       setTimeout(() => {
         expect(logs.join("\n")).toContain("late rejection");
@@ -268,7 +292,7 @@ describe("createCompactionObserver", () => {
       noteCapChars: 700,
     });
     for (const event of assistantTurn("plan ".repeat(2000))) observer.observe(event);
-    observer.observe({ type: "compaction_end", reason: "threshold" });
+    observer.observe({ type: "compaction_end", reason: "threshold", result: {} });
     expect(injected[0].length).toBeLessThanOrEqual(700);
     expect(injected[0]).toContain("[truncated]");
   });

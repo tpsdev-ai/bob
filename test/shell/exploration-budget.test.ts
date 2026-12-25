@@ -749,7 +749,7 @@ describe("runAgent exploration budget", () => {
     const limit = BUILDER_LOCAL_EXPLORATION_BUDGET;
     const fake = makeSession({
       script: [
-        (emit) => emit({ type: "compaction_end", reason: "threshold", aborted: false }),
+        (emit) => emit({ type: "compaction_end", reason: "threshold", result: {}, aborted: false }),
         (emit) => {
           for (let i = 0; i < 2 * limit; i += 1) {
             emit({

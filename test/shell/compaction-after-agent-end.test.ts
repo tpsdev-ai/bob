@@ -36,6 +36,7 @@ describe("createCompactionObserver — a compaction after agent_end (#179)", () 
       reason: "overflow",
       aborted: false,
       willRetry: false,
+      result: {},
     });
     expect(injected).toHaveLength(0);
     // The captured final text survives the post-completion compaction.
@@ -55,7 +56,7 @@ describe("createCompactionObserver — a compaction after agent_end (#179)", () 
     });
     observer.observe(assistantEnd("partial report"));
     observer.observe({ type: "agent_end", messages: [] });
-    observer.observe({ type: "compaction_end", reason: "threshold", willRetry: false });
+    observer.observe({ type: "compaction_end", reason: "threshold", result: {}, willRetry: false });
     expect(observer.finalText()).toBe("");
     expect(observer.assistantEnded()).toBe(false);
     expect(observer.lastEnding()).toBeUndefined();
@@ -98,7 +99,13 @@ describe("createCompactionObserver — a compaction after agent_end (#179)", () 
         },
       });
       observer.observe({ type: "agent_end", messages: [] });
-      observer.observe({ type: "compaction_end", reason: "overflow", aborted: false, ...scenario });
+      observer.observe({
+        type: "compaction_end",
+        reason: "overflow",
+        result: {},
+        aborted: false,
+        ...scenario,
+      });
       expect(observer.finalText()).toBe("");
       expect(observer.assistantEnded()).toBe(false);
       expect(observer.lastEnding()).toBeUndefined();
@@ -135,7 +142,7 @@ describe("createCompactionObserver — a compaction after agent_end (#179)", () 
       message: { role: "assistant", content: [], stopReason: "error" },
     });
     observer.observe({ type: "agent_end", messages: [] });
-    observer.observe({ type: "compaction_end", reason: "overflow", willRetry: true });
+    observer.observe({ type: "compaction_end", reason: "overflow", result: {}, willRetry: true });
     expect(injected).toHaveLength(1);
     expect(injected[0]).toContain("WHAT REMAINS");
   });
@@ -144,7 +151,7 @@ describe("createCompactionObserver — a compaction after agent_end (#179)", () 
     const injected: string[] = [];
     const observer = createCompactionObserver({ inject: (t) => injected.push(t) });
     observer.observe({ type: "agent_start" });
-    observer.observe({ type: "compaction_end", reason: "threshold" });
+    observer.observe({ type: "compaction_end", reason: "threshold", result: {} });
     expect(injected).toHaveLength(1);
     expect(injected[0]).toContain("WHAT REMAINS");
   });
@@ -217,7 +224,7 @@ describe("runAgent — terminal responses and compaction recovery (#179)", () =>
       assistantEnd("## DONE — PR #178, head a2a00b6a"),
       { type: "agent_end", messages: [] },
       { type: "compaction_start", reason: "overflow" },
-      { type: "compaction_end", reason: "overflow", aborted: false, willRetry: false },
+      { type: "compaction_end", reason: "overflow", result: {}, aborted: false, willRetry: false },
     ]);
     const res = await runAgent({
       name: "testbot",
@@ -240,7 +247,7 @@ describe("runAgent — terminal responses and compaction recovery (#179)", () =>
             { type: "agent_start" },
             assistantEnd(" partial report "),
             { type: "agent_end", messages: [] },
-            { type: "compaction_end", reason: "threshold", willRetry: false },
+            { type: "compaction_end", reason: "threshold", result: {}, willRetry: false },
           ]
         : [{ type: "agent_start" }, assistantEnd("## DONE"), { type: "agent_end", messages: [] }],
     );
@@ -342,7 +349,7 @@ describe("runAgent — terminal responses and compaction recovery (#179)", () =>
     const scripted = scriptedSession(() => [
       { type: "agent_start" },
       { type: "compaction_start", reason: "threshold" },
-      { type: "compaction_end", reason: "threshold", aborted: false, willRetry: false },
+      { type: "compaction_end", reason: "threshold", result: {}, aborted: false, willRetry: false },
       assistantEnd("carried on after the compaction"),
     ]);
     const res = await runAgent({

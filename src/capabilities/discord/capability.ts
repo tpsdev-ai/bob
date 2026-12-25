@@ -84,6 +84,8 @@ const NO_ANSWER_ERRORS = [
   ReasoningOnlyExhaustedError,
   UnrecoveredEmptyResponseError,
 ];
+// The turns that added a reaction. That is an answer, so they may end without a text.
+const reacted = new WeakSet<AdmissionToken>();
 
 // The minimal slice of pi's ExtensionAPI this core needs. Declared structurally
 // so tests pass a tiny fake and the real ExtensionAPI satisfies it. Keeping it
@@ -407,6 +409,8 @@ export function wireDiscordCapability(opts: WireOptions): WiredCapability {
       requireTurnChannel(channelId);
       await requireTurnMessage(messageId);
       await client.react(channelId, messageId, emoji);
+      const token = opts.activeAdmission?.();
+      if (token !== undefined) reacted.add(token);
       return ok(`reacted ${emoji} on ${messageId}`);
     },
   });
@@ -524,7 +528,8 @@ export function wireDiscordCapability(opts: WireOptions): WiredCapability {
           const reason = err instanceof Error ? err.message : "inbound turn failed";
           log(`discord: inbound turn/reply failed for ${turn.channelId}: ${reason}`);
         }
-        if (refused || NO_ANSWER_ERRORS.some((type) => err instanceof type)) {
+        const answered = turnToken !== undefined && reacted.has(turnToken);
+        if (refused || (!answered && NO_ANSWER_ERRORS.some((type) => err instanceof type))) {
           if (!hasReplied(turnToken)) {
             try {
               await client.reply(turn.channelId, providerRefusalReply(refused ? err : NO_ANSWER), {

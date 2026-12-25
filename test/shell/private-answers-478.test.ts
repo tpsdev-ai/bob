@@ -87,7 +87,7 @@ const withMail = (mails: fake.Mail[]) => (req: fake.SeenRequest) =>
 
 /** The model's reply as one streamed chunk. */
 function streamed({ text = "", calls, finish, status }: Said): Response {
-  if (status !== undefined) return new Response("{}", { status });
+  if (status !== undefined) return Response.json({ error: { message: text } }, { status });
   const tool_calls = calls?.map(([name, args], index) => {
     const call = { name, arguments: JSON.stringify(args) };
     return { index, id: `call_${index}`, type: "function", function: call };
@@ -295,7 +295,13 @@ describe("private answers (bob#478)", () => {
   it("no-fallback: a failed private turn asks no other provider, not even one that is listed", async () => {
     const listed = "name: anthropic\n      model: claude-sonnet-4-6\n      context_window: 200000";
     const provider = `  context_window: 65536\n  fallbacks:\n    - ${listed}\n`;
-    const h = await harness([{ calls: [LOOKUP] }, { status: 500 }], { provider });
+    // The provider quotes the conversation in its error.
+    const quoted: string[] = [];
+    const refuse = ({ messages }: Body) => {
+      quoted.push(JSON.stringify(messages));
+      return { status: 500, text: quoted.at(-1) };
+    };
+    const h = await harness([{ calls: [LOOKUP] }, refuse], { provider });
     expect(h.logs.some((line) => line.startsWith("[bob] provider.fallbacks: 1 checked"))).toBe(
       true,
     );
@@ -304,6 +310,8 @@ describe("private answers (bob#478)", () => {
     expect(h.urls.filter((url) => !url.startsWith("https://discord.com/"))).toEqual(
       h.requests.map(() => MODEL),
     );
+    expect(quoted.at(-1)).toContain("tomorrow?");
+    for (const line of h.logs) expect(line).not.toContain("tomorrow?");
   });
 
   it("looks-first: a text without a lookup is dropped, and bob looks up the coming days itself", async () => {

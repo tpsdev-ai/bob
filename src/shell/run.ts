@@ -86,6 +86,7 @@ import {
   invalidFinalMarkerNote,
   isNarrationEnding,
   parseFinalMarkers,
+  REASONING_CONTINUE_TURN,
   readWorktreeStatus,
   readWorktreeStatusResult,
   type SilenceReason,
@@ -1588,7 +1589,7 @@ async function runBoundedSession(
       ? { outputCap: sessionOutputCap }
       : {}),
   });
-  let terminalAssistant: { stopReason?: string; errorMessage?: string } | undefined;
+  let terminalAssistant: { errorMessage?: string } | undefined;
   // bob#480: why the last context compaction failed, and what a failed run ended on.
   let compactionError: unknown;
   let cause = "";
@@ -1776,7 +1777,8 @@ async function runBoundedSession(
         observer.startTurn(); // the retry is its own turn: its final message counts
         // Through the one non-interactive prompt entry point, so template and
         // command expansion stay off by construction (not because of the text).
-        await raceLoop(boundedPrompt(session, CONTINUE_TURN, bounds, loopController.signal));
+        const text = compactionError === undefined ? CONTINUE_TURN : REASONING_CONTINUE_TURN;
+        await raceLoop(boundedPrompt(session, text, bounds, loopController.signal));
         await raceLoop(bounds.guard(drainNonFinal())); // shared re-prompt budgets
       } catch (err) {
         // Every turn-level stop must fail the whole run.
@@ -1787,8 +1789,8 @@ async function runBoundedSession(
         )
           throw err;
         const m = err instanceof Error ? err.message : String(err);
-        process.stderr.write(`bob run ${opts.name}: the continue turn failed — ${m}\n`);
         cause = failureText(m);
+        process.stderr.write(`bob run ${opts.name}: the continue turn failed — ${cause}\n`);
       }
       outcome = judge();
       // Still reasoning-only after the retry is a failure, never a normal
@@ -1821,8 +1823,8 @@ async function runBoundedSession(
       exitCode = 1;
       reason = outcome.reason;
       if (reason === "settled_after_compaction" || reason === "no_final_message") {
-        const refused = terminalAssistant?.stopReason === "error";
-        cause ||= failureText(refused ? terminalAssistant?.errorMessage : compactionError);
+        if (compactionError !== undefined) failed = true; // so a mail is tried again
+        cause ||= failureText(terminalAssistant?.errorMessage) || failureText(compactionError);
       }
       if (reason === "reasoning_only") {
         // The honest outcome record. NO model reasoning is written: length
@@ -1946,7 +1948,7 @@ async function runBoundedSession(
       const isCap =
         /rate.?limit|quota|\b429\b|too many requests|usage limit|capacity|overloaded/i.test(msg);
       process.stderr.write(
-        `bob run ${opts.name}: ${isCap ? "PROVIDER RATE-LIMIT/CAP" : "run failed"} — ${msg}\n`,
+        `bob run ${opts.name}: ${isCap ? "PROVIDER RATE-LIMIT/CAP" : "run failed"} — ${cause}\n`,
       );
     }
   } finally {
@@ -1998,7 +2000,7 @@ async function runBoundedSession(
         done: true,
         exitCode,
         ...(reason !== undefined ? { reason } : {}),
-        ...(cause !== "" ? { error: cause } : {}),
+        ...(exitCode !== 0 && cause !== "" ? { error: cause } : {}),
         ...(repositoryAtLaunch.kind === "git" && repositoryAtLaunch.historyCheckSkipped
           ? { repositoryHistoryCheckSkipped: repositoryAtLaunch.historyCheckSkipped }
           : {}),
