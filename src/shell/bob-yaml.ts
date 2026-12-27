@@ -27,7 +27,7 @@ import {
 export function readCapabilities(yamlText: string): string[] {
   const lines = yamlText.split(/\r?\n/);
   for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
+    const line = stripYamlComment(lines[i]);
     // Drop the post-colon `\s*` (the capture trims anyway) to avoid a
     // polynomial regex (CodeQL js/polynomial-redos) — `\s*` overlapping `(.*)`.
     const m = line.match(/^capabilities\s*:(.*)$/);
@@ -37,7 +37,7 @@ export function readCapabilities(yamlText: string): string[] {
     // Inline-flow form: capabilities: [a, b, c] (also handles `[]`).
     if (inline.startsWith("[")) {
       const inner = inline.replace(/^\[/, "").replace(/\]\s*$/, "");
-      return splitList(inner);
+      return splitList(inner).map((item) => String(coerceScalar(item)));
     }
     // Inline scalar after the colon is unusual for a list; ignore it and read
     // the following block-sequence items.
@@ -46,7 +46,7 @@ export function readCapabilities(yamlText: string): string[] {
     // column-0 key (or EOF).
     const items: string[] = [];
     for (let j = i + 1; j < lines.length; j++) {
-      const l = lines[j];
+      const l = stripYamlComment(lines[j]);
       if (l.trim() === "" || l.trim().startsWith("#")) continue;
       // A new column-0, non-comment key ends the block.
       if (/^[A-Za-z0-9_-]+\s*:/.test(l)) break;
@@ -116,8 +116,8 @@ export function readTools(yamlText: string): ToolsBlock | undefined {
   // for the block: `tools:` followed by allow:/exclude:/allowResidentShell: on
   // indented lines.
   const inline = /^tools[ \t]*:(.*)$/m.exec(yamlText);
-  const inlineValue = inline?.[1].trim() ?? "";
-  if (inlineValue !== "" && !inlineValue.startsWith("#")) {
+  const inlineValue = stripYamlComment(inline?.[1] ?? "").trim();
+  if (inlineValue !== "") {
     throw new BobYamlError(
       "tools",
       lineOf(yamlText, /^tools[ \t]*:/m),
@@ -645,8 +645,8 @@ export function readPrivateAnswers(yamlText: string): PrivateAnswersBlock | unde
 // Absent keys fall back to the role. Unknown keys and malformed values throw.
 export function readSessionBudget(yamlText: string): SessionBudget {
   const inline = /^session[ \t]*:(.*)$/m.exec(yamlText);
-  const inlineValue = inline?.[1].trim() ?? "";
-  if (inlineValue !== "" && !inlineValue.startsWith("#")) {
+  const inlineValue = stripYamlComment(inline?.[1] ?? "").trim();
+  if (inlineValue !== "") {
     throw new BobYamlError(
       "session",
       lineOf(yamlText, /^session[ \t]*:/m),
@@ -754,8 +754,8 @@ function readRunSettings(yamlText: string): {
 } {
   refuseDuplicateRunKeys(yamlText);
   const inline = /^run[ \t]*:(.*)$/m.exec(yamlText);
-  const inlineValue = inline?.[1].trim() ?? "";
-  if (inlineValue !== "" && !inlineValue.startsWith("#")) {
+  const inlineValue = stripYamlComment(inline?.[1] ?? "").trim();
+  if (inlineValue !== "") {
     throw new BobYamlError(
       "run",
       lineOf(yamlText, /^run[ \t]*:/m),
@@ -858,7 +858,7 @@ export function readAgentRole(yamlText: string): string {
 export function readResident(yamlText: string): boolean {
   const m = yamlText.match(/^resident[ \t]*:(.*)$/m);
   if (!m) return false;
-  const value = m[1].trim();
+  const value = stripYamlComment(m[1]).trim();
   if (value === "true") return true;
   if (value === "false") return false;
   throw new BobYamlError(
@@ -1009,7 +1009,7 @@ export function readBlock(yamlText: string, key: string): Record<string, unknown
   let list: OpenList | undefined;
 
   for (let i = 0; i < lines.length; i++) {
-    const rawLine = lines[i];
+    const rawLine = stripYamlComment(lines[i]);
     const lineNo = i + 1;
 
     if (/^[A-Za-z0-9_-]+\s*:/.test(rawLine)) {
@@ -1269,7 +1269,8 @@ export function readCron(yamlText: string): Array<Record<string, string>> {
   let current: Record<string, string> | undefined;
   let dashIndent = -1;
 
-  for (const rawLine of lines) {
+  for (const line of lines) {
+    const rawLine = stripYamlComment(line);
     if (/^[A-Za-z0-9_-]+\s*:/.test(rawLine)) {
       inBlock = rawLine.match(/^([A-Za-z0-9_-]+)\s*:/)?.[1] === "cron";
       current = undefined;
@@ -1305,12 +1306,98 @@ function addCronKv(obj: Record<string, string>, kv: string): void {
   obj[m[1]] = String(coerceScalar(m[2].trim()));
 }
 
+// Remove a YAML comment from one line. A `#` starts a comment at the start of
+// the line or after a space or tab, and never inside a quoted text. A quote
+// opens quoted text only where a value begins: after `- `, after `name: `, and
+// inside an inline list after `[` or `,`. Anywhere else an apostrophe is part
+// of an unquoted value (`it's # note`).
+function stripYamlComment(line: string): string {
+  let inSingle = false;
+  let inDouble = false;
+  // The next non-blank character starts a value, so a quote there is a quote.
+  let valueStart = true;
+  // Inside an inline-flow list (`[...]`), where `,` starts the next item.
+  let listDepth = 0;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (inSingle) {
+      if (ch === "'") inSingle = false;
+      continue;
+    }
+    if (inDouble) {
+      if (ch === '"') inDouble = false;
+      continue;
+    }
+    if (ch === "#" && (i === 0 || line[i - 1] === " " || line[i - 1] === "\t")) {
+      return line.slice(0, i);
+    }
+    if (ch === " " || ch === "\t") continue;
+    if (valueStart) {
+      valueStart = false;
+      if (ch === '"') {
+        inDouble = true;
+        continue;
+      }
+      if (ch === "'") {
+        inSingle = true;
+        continue;
+      }
+      if (ch === "-" && (i + 1 >= line.length || line[i + 1] === " " || line[i + 1] === "\t")) {
+        // A block-sequence dash keeps the next token at a value start.
+        valueStart = true;
+        continue;
+      }
+    }
+    if (ch === "[") {
+      listDepth++;
+      valueStart = true;
+      continue;
+    }
+    if (ch === "]") {
+      if (listDepth > 0) listDepth--;
+      continue;
+    }
+    if (ch === "," && listDepth > 0) {
+      valueStart = true;
+      continue;
+    }
+    if (ch === ":" && (line[i + 1] === " " || line[i + 1] === "\t")) {
+      valueStart = true;
+    }
+  }
+  return line;
+}
+
 function splitList(inner: string): string[] {
-  if (inner.trim() === "") return [];
-  return inner
-    .split(",")
-    .map((s) => stripQuotes(s.trim()))
-    .filter((s) => s.length > 0);
+  const items: string[] = [];
+  let i = 0;
+  while (i < inner.length) {
+    while (i < inner.length && (inner[i] === " " || inner[i] === "\t")) i++;
+    if (i >= inner.length) break;
+    let item = "";
+    const quote = inner[i] === '"' || inner[i] === "'" ? inner[i] : undefined;
+    if (quote !== undefined) {
+      item += quote;
+      i++;
+      while (i < inner.length && inner[i] !== quote) {
+        item += inner[i];
+        i++;
+      }
+      if (i < inner.length) {
+        item += quote;
+        i++;
+      }
+    }
+    // A comma inside the quote was consumed above; the next one splits.
+    while (i < inner.length && inner[i] !== ",") {
+      item += inner[i];
+      i++;
+    }
+    const trimmed = item.trim();
+    if (trimmed !== "") items.push(trimmed);
+    if (i < inner.length && inner[i] === ",") i++;
+  }
+  return items;
 }
 
 function stripQuotes(s: string): string {

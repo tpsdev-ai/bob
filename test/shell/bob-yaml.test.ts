@@ -1,10 +1,20 @@
 import { describe, expect, it } from "bun:test";
 import {
   BobYamlError,
+  readAgentRole,
   readBlock,
   readCapabilities,
+  readCron,
+  readExplorationBudget,
+  readPrivateAnswers,
+  readProviderField,
   readProviderLimits,
+  readResident,
+  readRunLimits,
+  readSessionBudget,
   readToolLoopLimit,
+  readTools,
+  readWorkRoot,
 } from "../../src/shell/bob-yaml.js";
 
 describe("readCapabilities", () => {
@@ -384,5 +394,174 @@ describe("readProviderLimits — notice_channel (#579)", () => {
 
   it("leaves noticeChannel undefined when absent", () => {
     expect(readProviderLimits(block("")).noticeChannel).toBeUndefined();
+  });
+});
+
+// tpsdev-ai/bob#619: a `#` comment behind a value, a list item, an inline list
+// or a name is not part of the value.
+describe("readBlock — YAML comments (#619)", () => {
+  const cases: Array<[name: string, yaml: string, expected: Record<string, unknown>]> = [
+    ["behind a value", ["b:", "  key: value # a note", ""].join("\n"), { key: "value" }],
+    [
+      "behind a double-quoted value",
+      ["b:", '  key: "Look at #team" # a note', ""].join("\n"),
+      { key: "Look at #team" },
+    ],
+    [
+      "behind a single-quoted value",
+      ["b:", "  key: 'c # d' # a note", ""].join("\n"),
+      { key: "c # d" },
+    ],
+    [
+      "behind a list item",
+      ["b:", "  key:", "    - item # a note", ""].join("\n"),
+      { key: ["item"] },
+    ],
+    ["behind an inline list", ["b:", "  key: [a, b] # a note", ""].join("\n"), { key: ["a", "b"] }],
+    [
+      "behind a name that opens a list",
+      ["b:", "  key: # a note", "    - one", ""].join("\n"),
+      { key: ["one"] },
+    ],
+    [
+      "behind a name that opens a block",
+      ["b: # a note", "  key: value", ""].join("\n"),
+      { key: "value" },
+    ],
+    ["with no space before the hash", ["b:", "  key: a#b # a note", ""].join("\n"), { key: "a#b" }],
+    [
+      "after a URL fragment",
+      ["b:", "  key: http://host/#part # a note", ""].join("\n"),
+      { key: "http://host/#part" },
+    ],
+    [
+      "after an apostrophe inside an unquoted value",
+      ["b:", "  key: it's # a note", ""].join("\n"),
+      { key: "it's" },
+    ],
+  ];
+  for (const [name, yaml, expected] of cases) {
+    it(`takes the comment off ${name}`, () => {
+      expect(readBlock(yaml, "b")).toEqual(expected);
+    });
+  }
+
+  it("keeps a quoted value and a comma in an inline list as text", () => {
+    const yaml = ["b:", "  key: [\"123456789012345678\", 'a, b'] # a note", ""].join("\n");
+    expect(readBlock(yaml, "b")).toEqual({ key: ["123456789012345678", "a, b"] });
+  });
+});
+
+describe("every bob.yaml reader takes a comment off the line (#619)", () => {
+  it("readCapabilities", () => {
+    const blockForm = ["capabilities: # a note", "  - discord # a note", "  - flair", ""].join(
+      "\n",
+    );
+    expect(readCapabilities(blockForm)).toEqual(["discord", "flair"]);
+    expect(readCapabilities("capabilities: [discord, flair] # a note")).toEqual([
+      "discord",
+      "flair",
+    ]);
+  });
+
+  it("readTools", () => {
+    const yaml = [
+      "tools: # a note",
+      "  allow:",
+      "    - read # a note",
+      "  allowResidentShell: false # a note",
+      "",
+    ].join("\n");
+    expect(readTools(yaml)).toEqual({ allow: ["read"], allowResidentShell: false });
+  });
+
+  it("readAgentRole", () => {
+    expect(readAgentRole("agent:\n  role: ea # a note\n")).toBe("ea");
+  });
+
+  it("readResident", () => {
+    expect(readResident("resident: true # a note\n")).toBe(true);
+  });
+
+  it("readSessionBudget", () => {
+    const yaml = [
+      "session: # a note",
+      "  compaction_threshold: 0.5 # a note",
+      "  thinking: low # a note",
+      "",
+    ].join("\n");
+    expect(readSessionBudget(yaml)).toEqual({ compactionThreshold: 0.5, thinking: "low" });
+  });
+
+  it("readRunLimits, readToolLoopLimit and readExplorationBudget", () => {
+    const yaml = [
+      "run: # a note",
+      "  wall_clock_seconds: 1800 # a note",
+      "  tool_loop_limit: 4 # a note",
+      "  exploration_budget: 6 # a note",
+      "",
+    ].join("\n");
+    expect(readRunLimits(yaml)).toEqual({ wallClockSeconds: 1800 });
+    expect(readToolLoopLimit(yaml)).toBe(4);
+    expect(readExplorationBudget(yaml)).toBe(6);
+  });
+
+  it("readCron", () => {
+    const yaml = [
+      "cron:",
+      "  - name: morning # a note",
+      '    schedule: "0 9 * * *" # a note',
+      '    prompt: "Compose # the brief." # a note',
+      "",
+    ].join("\n");
+    expect(readCron(yaml)).toEqual([
+      { name: "morning", schedule: "0 9 * * *", prompt: "Compose # the brief." },
+    ]);
+  });
+
+  it("readPrivateAnswers", () => {
+    const yaml = [
+      "private_answers: # a note",
+      "  model: llama3 # a note",
+      "  context_window: 16384 # a note",
+      "  time_zone: America/Chicago # a note",
+      "  calendars:",
+      "    work: cal-1 # a note",
+      "  receipts_identity: agent-one # a note",
+      "",
+    ].join("\n");
+    expect(readPrivateAnswers(yaml)).toEqual({
+      model: "llama3",
+      contextWindow: 16384,
+      timeZone: "America/Chicago",
+      calendars: { work: "cal-1" },
+      receiptsIdentity: "agent-one",
+    });
+  });
+
+  it("readProviderLimits and readProviderField (not line based)", () => {
+    const yaml = [
+      "provider: # a note",
+      "  name: ollama # a note",
+      "  model: some-model # a note",
+      "  context_window: 262144 # a note",
+      "  max_output_tokens: 32000 # a note",
+      '  notice_channel: "123456789012345678" # a note',
+      "  models: # a note",
+      "    - id: other-model # a note",
+      "      context_window: 131072 # a note",
+      "",
+    ].join("\n");
+    expect(readProviderField(yaml, "name")).toBe("ollama");
+    expect(readProviderLimits(yaml)).toEqual({
+      contextWindow: 262144,
+      maxOutputTokens: 32000,
+      noticeChannel: "123456789012345678",
+      models: { "other-model": { contextWindow: 131072 } },
+    });
+  });
+
+  it("readWorkRoot (not line based)", () => {
+    expect(readWorkRoot("work_root: /tmp # a note\n")).toBe("/tmp");
   });
 });
