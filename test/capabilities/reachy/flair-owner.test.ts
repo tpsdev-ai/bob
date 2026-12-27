@@ -18,8 +18,8 @@ import {
   UnixSocketReachyClient,
 } from "../../../src/capabilities/reachy/client.js";
 import reachyExtension from "../../../src/capabilities/reachy/index.js";
-import { createTurnAdmission, runtimeEventBus } from "../../../src/shell/turn-admission.js";
-import { jobsOn } from "../../shell/job-session.js";
+import { runtimeEventBus } from "../../../src/shell/turn-admission.js";
+import { createBoundAdmission as createTurnAdmission } from "../../shell/bound-admission.js";
 import { type FlairDouble, startFlairDouble } from "./flair-double.js";
 
 let dir: string;
@@ -122,7 +122,7 @@ describe("the source of reachy's records (#604)", () => {
       });
       type Tool = { name: string; execute(id: string, args: object): Promise<unknown> };
       const tools = new Map<string, Tool>();
-      const admission = createTurnAdmission({ log: () => {}, jobSession: jobsOn(() => session) });
+      const admission = createTurnAdmission({ log: () => {} });
       await reachyExtension({
         events: runtimeEventBus({ admission }),
         registerTool: (tool: Tool) => tools.set(tool.name, tool),

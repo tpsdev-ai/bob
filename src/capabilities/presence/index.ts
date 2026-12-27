@@ -20,7 +20,7 @@
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { memorySourceField } from "../../shell/memory-source.js";
-import { borrowed, getJobRun, getTurnAdmission } from "../../shell/turn-admission.js";
+import { borrowed, getBorrower, getTurnAdmission } from "../../shell/turn-admission.js";
 import { FlairHttpClient } from "../flair/client.js";
 import {
   CONFIG_ENV_VAR as FLAIR_ENV,
@@ -30,10 +30,11 @@ import { type PresenceHandle, type PresencePiLike, wirePresence } from "./capabi
 import { loadConfigFromEnv } from "./config.js";
 
 export default async function (pi: ExtensionAPI): Promise<void> {
-  // bob#234: a job's run on the primary reports its turn through the resident session's
-  // presence, which has the one beacon. On a fallback it reports nothing, as any turn there.
-  if (getJobRun(pi) === "primary")
-    (borrowed(pi, "presence") as PresenceHandle["watch"])(pi as unknown as PresencePiLike);
+  // bob#234: the primary's sessions for channels, ordinary direct messages and jobs report
+  // through the resident session's presence, which has the one beacon: idle once none of
+  // them is at work. A voice turn and a turn on a fallback report nothing.
+  if (getBorrower(pi) === "primary")
+    (borrowed(pi, "presence") as PresenceHandle).watch(pi as unknown as PresencePiLike);
   // Presence only wires in the persistent runtime. Bob sets
   // BOB_PERSISTENT=1 there (createPiRunSession); a one-shot run leaves it
   // unset, so this is a silent no-op — no beacon, no turn summary — exactly
@@ -64,7 +65,8 @@ export default async function (pi: ExtensionAPI): Promise<void> {
       ? { memorySource: () => memorySourceField(admission?.readAdmittedOrigin()) }
       : {}),
   });
-  admission?.lend("presence", presence.watch);
+  // The runtime stops it at shutdown (persistent.ts).
+  admission?.lend("presence", presence);
   pi.on("session_shutdown", () => {
     presence.stop();
   });

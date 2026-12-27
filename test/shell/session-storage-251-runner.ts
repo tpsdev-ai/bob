@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import { join } from "node:path";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { initAgent } from "../../src/shell/init.js";
-import { startPersistent } from "../../src/shell/persistent.js";
-import { resolveRunConfig } from "../../src/shell/run.js";
+import { defaultPersistentFactory, startPersistent } from "../../src/shell/persistent.js";
+import { type RunSession, resolveRunConfig } from "../../src/shell/run.js";
 import { runInteractiveSession } from "../../src/shell/session.js";
 
 const name = process.argv[2];
@@ -56,15 +56,25 @@ function hasUserMessage(manager: SessionManager, text: string): boolean {
 
 let file: string | undefined;
 if (name === "persistent") {
+  const real = defaultPersistentFactory();
+  let channel: RunSession | undefined;
   const handle = await startPersistent({
     name: "testbot",
     agentsRoot,
     installSignalHandlers: false,
     log: () => {},
+    // The session of a server channel's conversation. No request is made: its turn ends here.
+    sessionFactory: async (config) => {
+      const session = await real(config);
+      if (config.borrower === undefined) return session;
+      channel = session;
+      session.prompt = async () => {};
+      return session;
+    },
   });
   try {
-    const manager = (handle.session as typeof handle.session & { sessionManager: SessionManager })
-      .sessionManager;
+    await handle.admitTurn({ kind: "discord", channelId: "100", guildId: "900" }, "hi");
+    const manager = (channel as RunSession & { sessionManager: SessionManager }).sessionManager;
     writeExchange(manager, "persistent transcript");
     file = manager.getSessionFile();
     assert.equal(manager.getSessionDir(), sessionDir);

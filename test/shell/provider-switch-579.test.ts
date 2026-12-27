@@ -18,7 +18,7 @@ import {
 } from "../../src/shell/provider-refusal.js";
 import { loadProviderRegistry, type ProviderRegistry } from "../../src/shell/provider-registry.js";
 import type { RunSession } from "../../src/shell/run.js";
-import { createTurnAdmission } from "../../src/shell/turn-admission.js";
+import { createBoundAdmission as createTurnAdmission } from "./bound-admission.js";
 
 const PRIMARY = "agent-a";
 const SECOND = "agent-b";

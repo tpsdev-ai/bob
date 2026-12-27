@@ -2,7 +2,7 @@
 //
 // Bob's persistent runtime (`bob run <name>`) can run prompts on a schedule: the
 // bob.yaml `cron:` entries { name, schedule (cron expr), prompt }. Each run gets a new
-// session for each provider that it asks (bob#234, persistent.ts `jobSession`). This is
+// session for each provider that it asks (bob#234, persistent.ts `ownSession`). This is
 // how an agent does proactive work (e.g. Pulse's daily intel brief) without a second
 // process.
 //

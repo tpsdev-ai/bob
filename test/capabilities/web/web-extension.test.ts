@@ -8,8 +8,8 @@ import type { WebSettings } from "../../../src/capabilities/web/core.js";
 import { isWebFetchError } from "../../../src/capabilities/web/errors.js";
 import type { FetchResult } from "../../../src/capabilities/web/fetch.js";
 import type { AdmissionToken } from "../../../src/shell/turn-admission.js";
-import { createTurnAdmission } from "../../../src/shell/turn-admission.js";
 import type { TurnOrigin } from "../../../src/shell/turn-origin.js";
+import { createBoundAdmission as createTurnAdmission } from "../../shell/bound-admission.js";
 
 const RUN: TurnOrigin = { kind: "run" };
 // Two admitted operations: distinct tokens.
@@ -214,7 +214,7 @@ describe("web extension — admission token lifetime (real turn admission)", () 
       admission,
       fetch: async (url) => ok(url, "page text"),
     });
-    await admission.admitTurn({ kind: "run" }, "https://a.test/x");
+    await admission.admitTurn({ kind: "discord", channelId: "100" }, "https://a.test/x");
     // The operation has settled. The tool is called directly, outside any
     // admission context and without starting another prompt: no state is
     // exposed, though the settled operation's state was retained.
@@ -244,7 +244,7 @@ describe("web extension — admission token lifetime (real turn admission)", () 
       admission,
       fetch: async (url) => ok(url, "page text"),
     });
-    await admission.admitTurn({ kind: "run" }, "https://a.test/x");
+    await admission.admitTurn({ kind: "discord", channelId: "100" }, "https://a.test/x");
     release();
     expect(await codeOf(late as Promise<unknown>)).toBe("no-admission");
   });

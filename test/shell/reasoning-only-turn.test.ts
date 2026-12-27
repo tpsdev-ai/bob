@@ -36,8 +36,7 @@ import {
   resolveMaxReprompts,
 } from "../../src/shell/reasoning-retry.js";
 import { type RunSession, type RunSessionFactory, runAgent } from "../../src/shell/run.js";
-import { createTurnAdmission } from "../../src/shell/turn-admission.js";
-import { jobsOn } from "./job-session.js";
+import { createBoundAdmission as createTurnAdmission } from "./bound-admission.js";
 
 /** A scripted emission: an assistant message, or a raw session event. */
 type Emission = { message: { content: unknown; stopReason?: string } } | { event: unknown };
@@ -328,7 +327,6 @@ describe("reasoning-only turn (#256)", () => {
     const logs: string[] = [];
     const admission = createTurnAdmission({
       log: (m) => logs.push(m),
-      jobSession: jobsOn(() => stub.session),
     });
     admission.bind(stub.session);
     const timers: Array<() => void> = [];

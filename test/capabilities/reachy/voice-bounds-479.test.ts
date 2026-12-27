@@ -16,8 +16,9 @@ import {
   wireReachyCapability,
 } from "../../../src/capabilities/reachy/capability.js";
 import type { OrgEvent, PolicyState } from "../../../src/capabilities/reachy/policy.js";
-import { boundOrigin, createTurnAdmission } from "../../../src/shell/turn-admission.js";
+import { boundOrigin } from "../../../src/shell/turn-admission.js";
 import type { TurnOrigin } from "../../../src/shell/turn-origin.js";
+import { createBoundAdmission as createTurnAdmission } from "../../shell/bound-admission.js";
 import { readyLink, TEST_SIDECAR_VERSION } from "./handshake.js";
 
 class NoPi implements PiLike {

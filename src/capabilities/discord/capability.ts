@@ -23,11 +23,9 @@
 //      (mail, or an unknown one) is refused. Outside an admitted turn (a
 //      one-shot `bob run`, no admission) the channel allow-list is the only
 //      boundary, after the protected channels (bob#478), which each tool refuses
-//      first. This binds the outbound tools to the turn's channel; the
-//      CONVERSATION CONTEXT is still shared across channels and DMs, so channel
-//      isolation is not provided until per-channel history lands (tracked in
-//      #234). A scheduled job's run has a conversation of its own, and these
-//      tools from the resident session (index.ts).
+//      first. Each admitted channel, thread and ordinary direct message has a
+//      conversation of its own, and so has a scheduled job's run (#234); all of
+//      them get these tools from the resident session (index.ts).
 //   5. A typing-indicator heartbeat spanning that turn, so the channel shows
 //      "<bot> is typing…" for as long as the agent is actually working (see
 //      typing.ts for why it has to repeat).
@@ -39,7 +37,11 @@ import { encodeJsonLineString } from "../../shell/json-line.js";
 import type { ProviderNoticeService } from "../../shell/provider-episode.js";
 import { ProviderRefusedError, providerRefusalReply } from "../../shell/provider-refusal.js";
 import { ReasoningOnlyExhaustedError } from "../../shell/reasoning-retry.js";
-import type { AdmissionToken, TurnAdmission } from "../../shell/turn-admission.js";
+import {
+  type AdmissionToken,
+  SessionNotBuiltError,
+  type TurnAdmission,
+} from "../../shell/turn-admission.js";
 import { UnrecoveredEmptyResponseError } from "../../shell/unrecovered-empty-response.js";
 import { cleanContent } from "./clean.js";
 import type { DiscordCapabilityConfig } from "./config.js";
@@ -77,8 +79,11 @@ const NO_ANSWER = new ProviderRefusedError({ class: "other", provider: "", model
 const NO_ANSWER_ERRORS = [
   EmptyResponseExhaustedError,
   ReasoningOnlyExhaustedError,
+  SessionNotBuiltError,
   UnrecoveredEmptyResponseError,
 ];
+// bob#234: what the person is told when the session for the turn could not be built.
+const NOT_STARTED = "I can't answer right now. Something went wrong on my side.";
 // The turns that added a reaction. That is an answer, so they may end without a text.
 const reacted = new WeakSet<AdmissionToken>();
 
@@ -145,8 +150,7 @@ export interface WiredCapability {
 // destination (channel + message), the author and the surface kind. It is
 // captured once, at dispatch, and the final reply is addressed to THIS identity
 // — never to a shared "latest message" slot a later message could overwrite.
-// `authorId` and `isDM` are #227 groundwork: captured here so a later
-// per-channel-history change can key on the surface; nothing consumes them
+// `authorId` and `isDM` are #227 groundwork; nothing consumes them
 // today. `guildId` is absent for a DM and goes into the turn's origin (bob#600);
 // `isDM` is the explicit projection of that.
 export interface DiscordTurn {
@@ -193,7 +197,7 @@ export interface WireOptions {
   // keeps it current from admission until the prompt settles (it is NOT cleared
   // at agent_end, which fires mid-prompt) — and the outbound tools use it to
   // bind to the turn's channel. Absent in a one-shot `bob run`, where the
-  // channel allow-list is the only boundary.
+  // channel allow-list is the only boundary, after the protected channels.
   readOrigin?: TurnAdmission["readOrigin"];
   // The caller's own admission token (see TurnAdmission.activeAdmission).
   activeAdmission?: TurnAdmission["activeAdmission"];
@@ -493,6 +497,7 @@ export function wireDiscordCapability(opts: WireOptions): WiredCapability {
       // bob#527: the turn's own admission token, handed to beforeStart. Declared
       // outside the try so a refusal's catch can tell whether it already replied.
       let turnToken: AdmissionToken | undefined;
+      let replied = (): void => {};
       try {
         if (!opts.admitTurn) throw new Error("bob turn admission is unavailable");
         const messages = await opts.admitTurn(
@@ -507,6 +512,10 @@ export function wireDiscordCapability(opts: WireOptions): WiredCapability {
               turnToken = token;
               return null;
             },
+            // bob#234: settled below, once the reply went out or none will.
+            replied: new Promise<void>((resolve) => {
+              replied = resolve;
+            }),
           },
         );
         const text = finalAssistantText(messages as AssistantMessageLike[]);
@@ -541,9 +550,11 @@ export function wireDiscordCapability(opts: WireOptions): WiredCapability {
         if (refused || (!answered && NO_ANSWER_ERRORS.some((type) => err instanceof type))) {
           if (!hasReplied(turnToken)) {
             try {
-              await client.reply(turn.channelId, providerRefusalReply(refused ? err : NO_ANSWER), {
-                replyTo: turn.messageId,
-              });
+              const fixed =
+                err instanceof SessionNotBuiltError
+                  ? NOT_STARTED
+                  : providerRefusalReply(refused ? err : NO_ANSWER);
+              await client.reply(turn.channelId, fixed, { replyTo: turn.messageId });
             } catch (replyErr) {
               const replyReason = replyErr instanceof Error ? replyErr.message : "reply failed";
               log(
@@ -555,6 +566,7 @@ export function wireDiscordCapability(opts: WireOptions): WiredCapability {
       } finally {
         typing.stop();
         typings.delete(typing);
+        replied();
       }
     })();
   });

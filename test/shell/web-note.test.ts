@@ -125,16 +125,18 @@ describe("bob's compaction note and the web composition rule", () => {
 });
 
 describe("the persistent runtime's compaction note", () => {
-  // A warm session whose events the test fires directly.
-  function warmSession(steers: string[]) {
+  // A session whose events the test fires directly. bob#234: the note is only queued.
+  function scriptedSession() {
+    const steers: string[] = [];
     const listeners: Array<(event: unknown) => void> = [];
     const session = {
       subscribe(listener: (event: unknown) => void) {
         listeners.push(listener);
         return () => {};
       },
-      async prompt(text: string, options?: { streamingBehavior?: string }) {
-        if (options?.streamingBehavior !== undefined) steers.push(text);
+      async prompt() {},
+      async steer(text: string) {
+        steers.push(text);
       },
       async waitForIdle() {},
       dispose() {},
@@ -142,39 +144,45 @@ describe("the persistent runtime's compaction note", () => {
     const emit = (event: unknown) => {
       for (const listener of listeners) listener(event);
     };
-    return { session, emit };
+    return { session, emit, steers };
   }
 
   async function persistentNote(capabilities: string[]) {
     writeAgent(capabilities);
-    const steers: string[] = [];
     const logs: string[] = [];
-    const warm = warmSession(steers);
+    const [resident, conversation] = [scriptedSession(), scriptedSession()];
     const handle = await startPersistent({
       name: "notebot",
       agentsRoot,
       installSignalHandlers: false,
       log: (m) => logs.push(m),
-      sessionFactory: async () => warm.session,
+      sessionFactory: async ({ borrower }) =>
+        (borrower === undefined ? resident : conversation).session,
     });
     try {
-      warm.emit({ type: "compaction_end", reason: "threshold", result: {} });
+      await handle.admitTurn({ kind: "discord", channelId: "100" }, "hi");
+      for (const { emit } of [resident, conversation])
+        emit({ type: "compaction_end", reason: "threshold", result: {} });
       // The refusal and the send both settle on a later microtask.
       await new Promise((resolve) => setTimeout(resolve, 0));
-      return { steers, logs: logs.join("\n") };
+      const refusals = logs.filter((line) =>
+        line.includes("not sending the compaction-note into a web session"),
+      );
+      return { resident: resident.steers, steers: conversation.steers, refusals };
     } finally {
       await handle.shutdown();
     }
   }
 
   it("a web session gets no note, and the refusal is logged", async () => {
-    const { steers, logs } = await persistentNote(["web"]);
-    expect(steers).toEqual([]);
-    expect(logs).toContain("not sending the compaction-note into a web session");
+    const { resident, steers, refusals } = await persistentNote(["web"]);
+    expect([resident, steers]).toEqual([[], []]);
+    expect(refusals).toHaveLength(1);
   });
 
-  it("the control: without web the warm session gets the note", async () => {
-    const { steers } = await persistentNote(["fixture"]);
+  it("the control: without web the channel's session gets the note, and the resident one none", async () => {
+    const { resident, steers, refusals } = await persistentNote(["fixture"]);
+    expect([resident, refusals]).toEqual([[], []]);
     expect(steers).toHaveLength(1);
     expect(steers[0]).toContain("WHAT REMAINS");
   });

@@ -24,7 +24,7 @@ import {
   providerRefusalReply,
 } from "../../src/shell/provider-refusal.js";
 import { loadProviderRegistry, type ProviderRegistry } from "../../src/shell/provider-registry.js";
-import type { RunSessionConfig } from "../../src/shell/run.js";
+import type { RunSession, RunSessionConfig } from "../../src/shell/run.js";
 
 const DAY = 24 * 60 * 60 * 1000;
 const NAMES = ["agent-a", "agent-b", "agent-c"];
@@ -216,8 +216,6 @@ ${opts.maxRetries === "no policy" ? "" : `    request: { idleTimeoutMs: ${index 
   return handle;
 }
 
-// A turn on the shared conversation: a scheduled job's run has a session of its own
-// (bob#234).
 const ask = (handle: PersistentHandle, text = "do the thing") =>
   handle.admitTurn({ kind: "discord", channelId: "100" }, text);
 const refused = (handle: PersistentHandle) =>
@@ -225,6 +223,19 @@ const refused = (handle: PersistentHandle) =>
     () => undefined,
     (reason: unknown) => reason as ProviderRefusedError,
   );
+// The sessions a start built, with the config that each one was built from.
+type Built = Array<{ config: RunSessionConfig; session: RunSession }>;
+const recording = (built: Built) => (registry: ProviderRegistry) => {
+  const real = defaultPersistentFactory(registry);
+  return async (config: RunSessionConfig) => {
+    const session = await real(config);
+    built.push({ config, session });
+    return session;
+  };
+};
+// bob#234: the conversation's session on the primary.
+const conversationOf = (built: Built) =>
+  built.find(({ config }) => config.borrower === "primary")?.session as RunSession;
 const recorded = () =>
   JSON.parse(readFileSync(join(root, "agent-a", "provider-refusal.json"), "utf8")).refusals;
 
@@ -395,10 +406,11 @@ describe("a probe (#579 slice 4)", () => {
     ] as const) {
       let answers = false;
       const list = [await provider(() => (answers ? "ok" : reply)), await provider(() => "ok")];
-      const handle = await start(list, { due: "agent-a-runtime/m" });
+      const built: Built = [];
+      const handle = await start(list, { due: "agent-a-runtime/m", factory: recording(built) });
       const turn = ask(handle);
       while (list[0]?.posts === 0) await new Promise((resolve) => setTimeout(resolve, 5));
-      if (reply === "never") await handle.session.abort?.();
+      if (reply === "never") await conversationOf(built).abort?.();
       expect((await turn).at(-1)).toMatchObject({ stopReason });
       expect(recorded()).toMatchObject([{ class: "limit", tries }]);
       answers = true;
@@ -528,8 +540,8 @@ describe("pi's own session tree (#579 slice 4)", () => {
     appendCustomMessageEntry(type: string, content: string, display: boolean): string;
     appendCompaction(summary: string, firstKept: string, tokensBefore: number): string;
   }
-  const managerOf = (handle: PersistentHandle) =>
-    (handle.session as unknown as { sessionManager: Manager }).sessionManager;
+  const managerOf = (built: Built) =>
+    (conversationOf(built) as unknown as { sessionManager: Manager }).sessionManager;
 
   for (const [entry, append] of [
     ["message", (m: Manager) => m.appendCustomMessageEntry("note", "a note", true)],
@@ -538,23 +550,28 @@ describe("pi's own session tree (#579 slice 4)", () => {
     it(`a session that ends in a custom ${entry} is restored to it`, async () => {
       const first = await provider(() => "ok");
       const second = await provider(() => "ok");
-      const handle = await start([first, second]);
+      const built: Built = [];
+      const handle = await start([first, second], { factory: recording(built) });
       await ask(handle, "earlier");
       first.reply = () => ({ status: 503 });
-      const leaf = append(managerOf(handle));
+      const leaf = append(managerOf(built));
       await ask(handle);
-      expect(managerOf(handle).getLeafId()).toBe(leaf);
+      expect(managerOf(built).getLeafId()).toBe(leaf);
       expect(second.posts).toBe(1);
     }, 10_000);
   }
 
   it("a compaction after the refused prompt fails the turn", async () => {
-    const first = await provider(() => ({ status: 503 }));
+    const first = await provider(() => "ok");
     const second = await provider(() => "ok");
-    const handle = await start([first, second]);
-    const manager = managerOf(handle);
-    const prompt = handle.session.prompt.bind(handle.session);
-    handle.session.prompt = async (text, options) => {
+    const built: Built = [];
+    const handle = await start([first, second], { factory: recording(built) });
+    await ask(handle, "earlier");
+    first.reply = () => ({ status: 503 });
+    const manager = managerOf(built);
+    const session = conversationOf(built);
+    const prompt = session.prompt.bind(session);
+    session.prompt = async (text, options) => {
       await prompt(text, options);
       manager.appendCompaction("summary", manager.getBranch()[0]?.id ?? "", 10);
     };
@@ -580,7 +597,7 @@ describe("a stopped prompt that still runs in a fallback's session (#579 slice 4
         const real = defaultPersistentFactory(registry);
         return async (config: RunSessionConfig) => {
           const session = await real(config);
-          if (config.persistent === true) return session;
+          if (config.borrower !== "fallback") return session;
           (session as unknown as AgentSession).agent.subscribe(async (event) => {
             if (event.type === "agent_end") await held;
           });
@@ -660,7 +677,7 @@ describe("a fallback's session is closed (#579 slice 4)", () => {
         const session = await real(config);
         const dispose = session.dispose.bind(session);
         const subscribe = session.subscribe.bind(session);
-        if (config.persistent !== true)
+        if (config.borrower === "fallback")
           session.subscribe = (listener) => {
             const stop = subscribe(listener);
             return () => {
@@ -669,7 +686,7 @@ describe("a fallback's session is closed (#579 slice 4)", () => {
             };
           };
         session.dispose = () => {
-          disposed.push(config.provider);
+          disposed.push(config.borrower === undefined ? "resident" : config.provider);
           dispose();
           if (config.provider === stuck) throw new Error("stuck");
         };
@@ -692,12 +709,18 @@ describe("a fallback's session is closed (#579 slice 4)", () => {
     first.reply = () => "ok";
     await ask(handle);
     expect(recorded).toThrow("ENOENT"); // no refusal, no file
-    const closed = ["agent-b-runtime no longer observed", "agent-b-runtime"];
-    expect(disposed).toEqual(closed);
+    // Observed twice: by the admission and for its compactions.
+    const unobserved = "agent-b-runtime no longer observed";
+    expect(disposed.splice(0)).toEqual([unobserved, unobserved, "agent-b-runtime"]);
     first.reply = () => ({ status: 503 });
     await ask(handle);
     await handle.shutdown();
-    expect(disposed).toEqual([...closed, ...closed, "agent-a-runtime"]);
+    expect(disposed).toContain(unobserved);
+    expect(disposed.filter((line) => line !== unobserved)).toEqual([
+      "agent-a-runtime",
+      "agent-b-runtime",
+      "resident",
+    ]);
   }, 20_000);
 
   it("each one is closed at shutdown, also when another cannot be", async () => {
@@ -710,13 +733,12 @@ describe("a fallback's session is closed (#579 slice 4)", () => {
     await ask(handle);
     await handle.shutdown();
     expect(disposed.filter((line) => !line.includes(" "))).toEqual([
+      "agent-a-runtime",
       "agent-b-runtime",
       "agent-c-runtime",
-      "agent-a-runtime",
+      "resident",
     ]);
-    expect(logs).toContain(
-      "[bob] could not dispose the session for fallback provider agent-b-runtime/m: stuck",
-    );
+    expect(logs).toContain("[bob] could not close a session: stuck");
   }, 10_000);
 
   it("one that cannot be built is passed over like one that is down, until its next try", async () => {
@@ -742,8 +764,10 @@ describe("a fallback's session is closed (#579 slice 4)", () => {
 
   it("one that cannot be built is logged with bob's own reason, and nothing from the file", async () => {
     const logs: string[] = [];
-    const list = [await provider(() => ({ status: 503 })), await provider(() => "ok")];
+    const list = [await provider(() => "ok"), await provider(() => "ok")];
     const handle = await start(list, { logs });
+    await ask(handle);
+    (list[0] as Provider).reply = () => ({ status: 503 });
     const models = join(root, "agent-a", ".pi-agent", "models.json");
     writeFileSync(models, '{ "apiKey": "sk-fixture" http://user:pw@host');
     expect(await refused(handle)).toBeDefined();
@@ -751,5 +775,56 @@ describe("a fallback's session is closed (#579 slice 4)", () => {
       `[bob] the session for provider agent-b-runtime/m could not be built: refusing to start a session — bob cannot prove ${models} carries no reserved provider entry (could not parse it).`,
     );
     expect(logs.join("\n")).not.toMatch(/sk-fixture|user:pw/);
+  }, 10_000);
+
+  it("a models.json that is not JSON fails a new conversation on the primary before any model request, also with a model that pi knows without the file", async () => {
+    const list = [await provider(() => "ok"), await provider(() => "ok")];
+    const models = join(root, "agent-a", ".pi-agent", "models.json");
+    let broken = false;
+    let sent = 0;
+    const factory = (registry: ProviderRegistry) => {
+      const real = defaultPersistentFactory(registry);
+      return async (config: RunSessionConfig) => {
+        const session = await real(config);
+        // Without the file, the model's address is the vendor's: nothing goes out there.
+        if (broken)
+          (session as unknown as AgentSession).agent.streamFunction = () => {
+            sent += 1;
+            throw new Error("a request");
+          };
+        return session;
+      };
+    };
+    const own = {
+      id: "gpt-4o",
+      name: "fixture",
+      reasoning: false,
+      input: ["text"],
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+      contextWindow: 65_536,
+      maxTokens: 4_096,
+    };
+    const entry = { baseUrl: `${list[0]?.base}/v1`, api: "openai-completions", models: [own] };
+    const primary = { name: "openai", model: own.id, models: entry };
+    const handle = await start(list, { primary, factory });
+    const posts = () => list.map((one) => one.posts);
+    const inNew = () => handle.admitTurn({ kind: "discord", channelId: "200" }, "do the thing");
+    await ask(handle);
+    const whole = readFileSync(models, "utf8");
+    writeFileSync(models, "{");
+    broken = true;
+    await expect(inNew()).rejects.toThrow(
+      `bob: the session for this conversation could not be built: refusing to start a session — bob cannot prove ${models} carries no reserved provider entry (could not parse it).`,
+    );
+    expect(sent).toBe(0);
+    expect(posts()).toEqual([1, 0]);
+    // The conversation that has its session goes on.
+    await ask(handle);
+    expect(posts()).toEqual([2, 0]);
+    expect(recorded).toThrow("ENOENT"); // no refusal, no file
+    writeFileSync(models, whole);
+    broken = false;
+    expect(JSON.stringify((await inNew()).at(-1))).toContain("the answer");
+    expect(posts()).toEqual([3, 0]);
   }, 10_000);
 });

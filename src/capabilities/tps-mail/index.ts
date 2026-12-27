@@ -9,8 +9,8 @@
 // The inbox consumer is NOT started here. The persistent runtime (`bob run
 // <name>`, src/shell/persistent.ts) runs it, because it owns the agent's
 // identity, its launcher and its lifecycle; the consumer answers each mail with
-// ONE turn in a FRESH session through the launcher, so mail never enters the
-// warm session and nothing here needs a session at all.
+// ONE turn in a FRESH session through the launcher, so mail never enters a
+// channel's conversation and nothing here needs a session at all.
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { loadConfigFromEnv } from "./config.js";

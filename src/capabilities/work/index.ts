@@ -14,8 +14,8 @@ import { loadConfigFromEnv } from "./config.js";
 import { parseTaskBinding, TASK_BINDING_ENV, TaskBindingError } from "./task-binding.js";
 
 export default async function (pi: ExtensionAPI): Promise<void> {
-  // bob#234: what a scheduled job starts in the background belongs to the bob run, not
-  // to the job's session, so its tools are the resident session's.
+  // bob#234: what a turn starts in the background belongs to the bob run, not to the
+  // turn's session, so its tools are the resident session's.
   if (borrowTools(pi, "work")) return;
   // Validate the (empty) config block so a bad bob.yaml block fails at load.
   loadConfigFromEnv();

@@ -11,13 +11,13 @@ import { describe, expect, it } from "bun:test";
 import { type PiLike, wireDiscordCapability } from "../../src/capabilities/discord/capability.js";
 import type { DiscordClient } from "../../src/shell/discord-types.js";
 import { ORIGIN_FIELD_LIMITS } from "../../src/shell/origin-limits.js";
-import { createTurnAdmission } from "../../src/shell/turn-admission.js";
 import {
   approvedOrigin,
   originLabel,
   originValidationError,
   type TurnOrigin,
 } from "../../src/shell/turn-origin.js";
+import { createBoundAdmission as createTurnAdmission } from "./bound-admission.js";
 
 const CHANNEL = "222222222222222222";
 const PRINCIPAL = "111111111111111111";

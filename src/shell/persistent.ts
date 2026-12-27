@@ -1,15 +1,16 @@
-// Persistent run — the agent keeps running as one warm pi AgentSession.
+// Persistent run — the agent keeps running, with one resident pi AgentSession.
 //
 // This is the "persistent" lifespan from the spec (§3/§5): unlike `bob run`
 // (ephemeral: one prompt, exit), the agent's process does NOT exit after a
-// prompt. It stands up ONE warm `createAgentSession` (the same builder as
-// `bob run`, only with a DURABLE SessionManager) with the agent's capabilities
-// loaded — including the discord capability, whose gateway listener feeds
-// inbound messages into bob's FIFO admission over the
-// session's whole lifetime, and routes each reply back to the originating
-// channel (see src/capabilities/discord). A voice turn and a scheduled job's run
-// go through the same admission, in sessions of their own (`voiceSession`,
-// `jobSession`).
+// prompt. It stands up ONE resident `createAgentSession` (the same builder as
+// `bob run`) with the agent's capabilities loaded — including the discord
+// capability, whose gateway listener feeds inbound messages into bob's FIFO
+// admission over the session's whole lifetime, and routes each reply back to the
+// originating channel (see src/capabilities/discord). bob#234: that session is never
+// prompted. It has what one runtime has once: the gateway, the presence beacon, the
+// robot link, background commands and the sender of provider notices. Each admitted Discord
+// channel, thread and ordinary direct message has a conversation of its own, and a
+// scheduled job's run and a voice turn have new sessions (`ownSession`, `voiceSession`).
 //
 // WHY this stays alive (researched against pi 0.73.1 SDK, docs/sdk.md +
 // docs/extensions.md + the installed .d.ts): an `AgentSession` is multi-prompt
@@ -65,9 +66,10 @@ import {
 import {
   createTurnAdmission,
   getRegisteredVoiceSpeech,
-  type JobSession,
+  type OwnSession,
   type TurnAdmission,
 } from "./turn-admission.js";
+import type { TurnOrigin } from "./turn-origin.js";
 
 export interface RunPersistentOptions {
   // Agent name. Config lives at <agentsRoot>/<name>/.
@@ -109,13 +111,15 @@ export interface RunPersistentOptions {
   providerNow?: () => Date;
   // bob#579 slice 4 test seam: a probe's limit in ms where the provider's row has none.
   providerProbeMs?: number;
+  // bob#234 test seam: how many conversations are kept.
+  maxConversations?: number;
 }
 
 // A handle the caller (or a test) can use to drive a clean shutdown without a
 // real OS signal. `shutdown()` is idempotent and awaits in-flight work before
 // disposing — the graceful path `bob restart` relies on.
 export interface PersistentHandle {
-  // The warm session (so tests can assert it stays usable across prompts).
+  // The resident session. No turn prompts it.
   session: RunSession;
   admitTurn: TurnAdmission["admitTurn"];
   // Resolved provider/model for diagnostics.
@@ -147,7 +151,7 @@ function neverResolves(): Promise<void> {
   });
 }
 
-// Stand up the warm session and return a handle. Does NOT block — call
+// Stand up the resident session and return a handle. Does NOT block — call
 // `awaitForever` (or rely on the returned blocking promise from runPersistent)
 // to keep the process up. Factored out so tests can build the handle, exercise
 // multiple prompts, and shut down without keeping a process alive.
@@ -195,7 +199,6 @@ export async function startPersistent(opts: RunPersistentOptions): Promise<Persi
   // BOB_PERSISTENT before loading extensions. A one-shot `bob run` leaves it
   // falsy and stays outbound-only.
   config.persistent = true;
-  config.sessionFile = true;
   // bob#579 slice 3: `resolveRunConfig` returns `provider.fallbacks`; take every
   // listed provider's key into the runtime's ONE custody map BEFORE the first
   // session is built — that session's cleanup removes pi's own credential
@@ -227,14 +230,14 @@ export async function startPersistent(opts: RunPersistentOptions): Promise<Persi
     role: agent.role,
     duties: cron,
   });
-  // bob#254 — the warm session builds a system prompt like every other entry
-  // path, so it loads the Flair bootstrap too. A job's session is built from the same
-  // config. A failure attaches the one-line "could not load" note rather than stopping
-  // the runtime.
+  // bob#254 — the resident session builds a system prompt like every other entry
+  // path, so it loads the Flair bootstrap too. The sessions of conversations and jobs are
+  // built from the same config; a voice session leaves the bootstrap out (`voiceSession`).
+  // A failure attaches the one-line "could not load" note rather than stopping the runtime.
   await attachFlairBootstrap(flairBootstrapTarget, config, log);
   // bob#200: the tps-mail inbox consumer. It answers each accepted mail with
   // ONE turn in a FRESH session through the agent's launcher, so mail never
-  // enters this warm session. Started BEFORE the warm session so a second
+  // enters a channel's conversation. Started BEFORE the resident session so a second
   // runtime for the same agent fails on the consumer lock before it logs in
   // anywhere; a failed session start releases the lock again.
   //
@@ -245,7 +248,7 @@ export async function startPersistent(opts: RunPersistentOptions): Promise<Persi
   // erase a running mail turn (and the reverse). The liveness beacon is
   // unaffected. Reporting mail as a `{kind:"mail"}` origin needs a
   // runtime-level arbiter over concurrent busy sources — a follow-up, and never
-  // by routing mail through the warm session's admission.
+  // by routing mail through this runtime's admission.
   const mailCapability = capabilities.find((c) => c.name === TPS_MAIL_CAPABILITY);
   let mailConsumer: MailConsumer | undefined;
   if (mailCapability) {
@@ -263,41 +266,13 @@ export async function startPersistent(opts: RunPersistentOptions): Promise<Persi
 
   const factory =
     opts.sessionFactory ?? defaultPersistentFactory(opts.registry, prepared?.custodyKeys);
-  // bob#579 slice 4: the listed providers, primary first, by runtime id and
-  // model. One kept session per fallback entry, built on first use from the
-  // FINISHED resident config, so a conversation in a channel keeps its context
-  // while the episode lasts. Built inside the turn's place in the queue.
+  // bob#579 slice 4: the listed providers, primary first, by runtime id and model.
   const providerNames = [
     `${provider}/${model}`,
     ...fallbackEntries.map(
       (entry) => `${resolveRuntimeProviderName(entry.name, opts.registry)}/${entry.model}`,
     ),
   ];
-  const fallbackSessions = new Map<number, Promise<RunSession>>();
-  // The last closing of fallback sessions; the next one, and a shutdown, wait for it.
-  let closing: Promise<void> = Promise.resolve();
-  const disposeFallbacks = (): Promise<void> => {
-    const built = [...fallbackSessions.entries()];
-    fallbackSessions.clear();
-    const before = closing;
-    closing = (async () => {
-      await before;
-      for (const [index, pending] of built) {
-        try {
-          const target = await pending;
-          // A loop-broken prompt can still run on it. A failed wait still disposes.
-          await target.waitForIdle?.().catch(() => {});
-          admission.releaseSession(target);
-          target.dispose();
-        } catch (err) {
-          log(
-            `[bob] could not dispose the session for fallback provider ${providerNames[index]}: ${err instanceof Error ? err.message : String(err)}`,
-          );
-        }
-      }
-    })();
-    return closing;
-  };
   // Build a session beside the resident one. The factory sets BOB_PERSISTENT from the
   // config it builds (false here) and the resident session's extensions read it again:
   // restore it.
@@ -308,19 +283,6 @@ export async function startPersistent(opts: RunPersistentOptions): Promise<Persi
     } finally {
       if (persistentFlag === undefined) delete process.env.BOB_PERSISTENT;
       else process.env.BOB_PERSISTENT = persistentFlag;
-    }
-  };
-  const providerSession = async (index: number): Promise<RunSession> => {
-    const existing = fallbackSessions.get(index);
-    if (existing !== undefined) return existing;
-    const entry = fallbackEntries[index - 1] as (typeof fallbackEntries)[number];
-    const built = buildBeside(fallbackSessionConfig(config, entry, opts.registry));
-    fallbackSessions.set(index, built);
-    try {
-      return await built;
-    } catch (err) {
-      fallbackSessions.delete(index);
-      throw err;
     }
   };
   // bob#356 V2a: a voice turn that starts runs in its OWN session, built fresh
@@ -347,12 +309,7 @@ export async function startPersistent(opts: RunPersistentOptions): Promise<Persi
       throw new Error(
         "bob: this agent's tool policy does not allow reachy_say (absent from its allowlist, or excluded); refusing to start a voice turn that could not speak",
       );
-    const {
-      flairBootstrap: _bootstrap,
-      prMemory: _prMemory,
-      sessionFile: _sessionFile,
-      ...base
-    } = config;
+    const { flairBootstrap: _bootstrap, prMemory: _prMemory, ...base } = config;
     const reachySources = config.extensionSources.filter(
       (source) => config.capabilityBySource?.[source] === "reachy",
     );
@@ -367,36 +324,46 @@ export async function startPersistent(opts: RunPersistentOptions): Promise<Persi
       voiceSpeech: speak,
     });
   }
-  // bob#234: a scheduled job runs in NEW sessions from the finished config, one for each
-  // provider it asks. The set holds how to stop each one's compaction observer.
-  const jobObservers = new Set<() => void>();
-  const jobSession = async (index: number): Promise<JobSession> => {
+  // bob#234: a conversation and a scheduled job's run have sessions of their own, built
+  // from the finished config, one for each provider they ask. The set holds how to stop
+  // each one's compaction observer.
+  const observers = new Set<() => void>();
+  const ownSession = async (origin: TurnOrigin, index: number): Promise<OwnSession> => {
     const entry = fallbackEntries[index - 1];
+    // In a file: a job's history, and a server channel's on the primary. An ordinary
+    // direct message is kept in memory only.
+    const inServer = origin.kind === "discord" && origin.guildId !== undefined;
     const own: RunSessionConfig = {
       ...(entry === undefined ? config : fallbackSessionConfig(config, entry, opts.registry)),
       persistent: false,
-      sessionFile: true,
-      jobRun: entry === undefined ? "primary" : "fallback",
+      sessionFile: origin.kind === "cron" || (inServer && entry === undefined),
+      borrower: entry === undefined ? "primary" : "fallback",
     };
     const session = await buildBeside(own);
-    // The "what remains" note is only queued, so it starts no request after the job's
-    // prompt: pi sends it inside that prompt, or never.
+    // Steering queues the "what remains" note and starts no request of its own. pi sends it
+    // inside the turn's prompt while that runs; `beginTurn` drops one that is in the queue
+    // when the next turn starts.
     const compactions = createCompactionObserver({
       worktreeStatus: () => readWorktreeStatus(own.cwd),
       inject: gatedNoteInjection(own, "compaction-note", (text) => session.steer?.(text)),
       log,
     });
+    session.beginTurn = () => {
+      // This drops a note that the turn before left in pi's queue.
+      session.clearQueue?.();
+      compactions.beginOperation();
+    };
     const unsubscribe = session.subscribe((event) => compactions.observe(event));
-    jobObservers.add(unsubscribe);
+    observers.add(unsubscribe);
     const close = (): void => {
       admission.releaseSession(session);
-      jobObservers.delete(unsubscribe);
+      observers.delete(unsubscribe);
       for (const step of [unsubscribe, () => session.dispose()]) {
         try {
           step();
         } catch (err) {
           log(
-            `[bob] could not close a scheduled job's session: ${err instanceof Error ? err.message : String(err)}`,
+            `[bob] could not close a session: ${err instanceof Error ? err.message : String(err)}`,
           );
         }
       }
@@ -424,14 +391,13 @@ export async function startPersistent(opts: RunPersistentOptions): Promise<Persi
   // bob#147's FIFO admission serves cron, Discord and voice turns.
   // Mail turns never enter it (bob#200 §1): each runs in a fresh session through
   // the launcher, so the consumer above neither holds nor submits to it.
-  let observer: ReturnType<typeof createCompactionObserver> | undefined;
   const admission = createTurnAdmission({
     log,
     toolLoopLimit,
     name: opts.name,
-    onTurnStart: () => observer?.beginOperation(),
     voiceSession,
-    jobSession,
+    ownSession,
+    ...(opts.maxConversations !== undefined ? { maxConversations: opts.maxConversations } : {}),
     // bob#478: without it, an admitted private DM's turn ends here, unanswered.
     privateDm: privateDm ?? (async () => {}),
     privateDmAnswers: privateDm !== undefined,
@@ -444,12 +410,8 @@ export async function startPersistent(opts: RunPersistentOptions): Promise<Persi
             earliestTry: () => episode.earliestRefusal(),
             turnRefused: (index: number, err: ProviderRefusedError) =>
               episode.turnRefused(index, err),
-            turnAnswered: (index: number) => {
-              episode.turnAnswered(index);
-              if (index === 0) void disposeFallbacks();
-            },
+            turnAnswered: (index: number) => episode.turnAnswered(index),
             probeEnded: (index: number) => episode.probeEnded(index),
-            session: providerSession,
             names: providerNames,
             // The row's idle timeout bounds a probe's request; the admission's own
             // default (two minutes) does where the row has none.
@@ -469,7 +431,7 @@ export async function startPersistent(opts: RunPersistentOptions): Promise<Persi
   let session: RunSession;
   try {
     session = await factory(config);
-    admission.bind(session);
+    admission.start();
   } catch (error) {
     // A failed start leaves nothing running: close the admission (it also
     // releases startup admissions) and release the mail consumer's lock.
@@ -479,20 +441,6 @@ export async function startPersistent(opts: RunPersistentOptions): Promise<Persi
   }
 
   log(`[bob] persistent session up for ${opts.name} (${provider}/${model})`);
-
-  // The standing contract is in the system prompt, so a failed note is logged and the
-  // runtime keeps serving. The note uses pi's steer path; it does not
-  // submit a new bob admission or supply an origin.
-  const compactionObserver = createCompactionObserver({
-    worktreeStatus: () => readWorktreeStatus(config.cwd),
-    // bob#244: refused in a web session (the note carries workspace data).
-    inject: gatedNoteInjection(config, "compaction-note", (text) =>
-      session.prompt(text, { streamingBehavior: "steer" }),
-    ),
-    log,
-  });
-  observer = compactionObserver;
-  const unsubscribeContract = session.subscribe((event) => compactionObserver.observe(event));
 
   // Every scheduled turn goes through the same admission as inbound Discord.
   let cronScheduler: CronSchedulerHandle | undefined;
@@ -515,29 +463,21 @@ export async function startPersistent(opts: RunPersistentOptions): Promise<Persi
     disposing = (async () => {
       // Close synchronously FIRST: even a fire already inside its callback
       // cannot start a prompt after this point. Then stop every intake — cron,
-      // and the mail consumer — BEFORE draining admitted warm work, so no new
+      // and the mail consumer — BEFORE draining admitted work, so no new
       // turn of either kind starts during the drain. Drain before dispose.
       admission.close();
       cronScheduler?.stop();
       // No new "what remains" note, which could start one more request.
-      for (const unsubscribe of [unsubscribeContract, ...jobObservers]) unsubscribe();
+      for (const unsubscribe of observers) unsubscribe();
       // An in-flight mail turn is killed and its mail stays in new/, so the
       // next runtime re-delivers it (post-before-ack); the lock is released.
       await mailConsumer?.stop();
+      // bob#234: this waits for admitted work and for reply attempts under way, then closes
+      // the conversations. The resident session, which has the gateway, is the last one. A
+      // turn that has not reached the model yet can end without an answer.
       await admission.drain();
-      // bob#579 slice 4: every kept fallback session goes too, each step on its
-      // own, a failure one log line. The queue has ended; nothing new starts.
-      await disposeFallbacks();
-      // Await any in-flight turn so we don't cut off a reply mid-stream. The
-      // RunSession seam exposes `prompt` but not an idle barrier; production's
-      // pi AgentSession has `agent.waitForIdle()`. We call it best-effort
-      // through the optional hook so a fake session in tests need not implement
-      // it.
-      try {
-        await session.waitForIdle?.();
-      } catch {
-        // ignore — proceed to dispose regardless
-      }
+      // pi's `session_shutdown` is not emitted here, so the beacon is stopped here.
+      (admission.lent("presence") as { stop(): void } | undefined)?.stop();
       session.dispose();
       disposed = true;
       log(`[bob] persistent session for ${opts.name} disposed cleanly`);
@@ -586,8 +526,8 @@ export async function runPersistent(opts: RunPersistentOptions): Promise<void> {
   await handle.shutdown();
 }
 
-// Production factory: build the SAME session as `bob run`, but with a DURABLE
-// SessionManager so the warm session persists on disk (the working window).
+// Production factory: build the SAME session as `bob run`, with a DURABLE
+// SessionManager for the sessions whose config asks for a file.
 // Flair remains the long-term store; restart-rehydration from Flair is a
 // documented TODO (spec §7) — a clean SIGTERM→dispose is what PR4 guarantees.
 //
@@ -597,14 +537,14 @@ export async function runPersistent(opts: RunPersistentOptions): Promise<void> {
 // shape ever changes, shutdown still proceeds to dispose().
 //
 // bob#356 V2a: the sessions built through one factory share ONE provider-key custody.
-// One whose config has `sessionFile` (the warm session, a job's) is kept under
+// One whose config has `sessionFile` (a server channel's, a job's) is kept under
 // .pi-agent/sessions; any other one gets an in-memory manager.
 export const defaultPersistentFactory = (
   registry?: ProviderRegistry,
   sharedCustodyKeys?: Map<string, string>,
 ): RunSessionFactory => {
   // bob#579 slice 3: `prepareFallbacks` may have filled this map before the
-  // first session; the warm session and every later session share it.
+  // first session; the resident session and every later session share it.
   const custodyKeys = sharedCustodyKeys ?? new Map<string, string>();
   return async (config: RunSessionConfig) => {
     const session = await createPiRunSession(

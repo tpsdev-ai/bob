@@ -19,9 +19,9 @@ import { type PersistentHandle, startPersistent } from "../../../src/shell/persi
 import { adoptAgent } from "../../../src/shell/position-runtime.js";
 import { loadProviderRegistry } from "../../../src/shell/provider-registry.js";
 import { resolveRunConfig, runAgent, runMailTurnLaunch } from "../../../src/shell/run.js";
-import { createTurnAdmission, runtimeEventBus } from "../../../src/shell/turn-admission.js";
+import { runtimeEventBus } from "../../../src/shell/turn-admission.js";
 import type { TurnOrigin } from "../../../src/shell/turn-origin.js";
-import { jobsOn } from "../../shell/job-session.js";
+import { createBoundAdmission as createTurnAdmission } from "../../shell/bound-admission.js";
 
 const AGENT = "agent-a";
 const CHANNEL = "111111111111111111";
@@ -126,7 +126,7 @@ providers:
     budget: { maxOutputTokens: 4096, reasoning: off }
 `,
   );
-  // `handle.shutdown()` does not stop the presence beacon; this interval keeps it out of later tests.
+  // With this interval no beat of the beacon is due within a test run.
   const beacon = "  beaconIntervalMs: 2000000000\n";
   writeFileSync(
     join(dir, "bob.yaml"),
@@ -177,7 +177,10 @@ describe("who can read a memory of the jarvis role (#600)", () => {
     expect(visibilities(office)).toEqual(["private", "shared", "shared"]);
 
     expect(await turn(dm, { share: true })).toContain("direct message");
-    expect(await turn({ kind: "mail", from: "agent-b" }, { share: true })).toContain("a mail");
+    // A mail has its turn in a process of its own; this runtime refuses one.
+    await expect(turn({ kind: "mail", from: "agent-b" }, { share: true })).rejects.toThrow(
+      "a mail turn has no conversation of its own",
+    );
     expect(office.writes).toHaveLength(3);
     expect(await turn(dm, {})).toContain("(private)");
     expect(visibilities(office)).toEqual(["private", "shared", "shared", "private"]);
@@ -244,6 +247,9 @@ describe("who can read a memory of the jarvis role (#600)", () => {
       '{"v":1,"via":"channel","author":"unknown","label":"office"}',
       '{"v":1,"author":"unknown","label":"private"}',
     ]);
+    admission.readAdmittedOrigin = () => ({ kind: "mail", from: "agent-b" });
+    await expect(share()).rejects.toThrow("this turn came from a mail");
+    expect(office.writes).toHaveLength(2);
   }, 60_000);
 
   it("another role: no share parameter, no visibility in the request, the same answer", async () => {
@@ -281,11 +287,6 @@ describe("the source of a memory (#604)", () => {
       "a direct message",
       { kind: "discord", channelId: CHANNEL },
       '{"v":1,"via":"dm","author":"unknown","label":"office"}',
-    ],
-    [
-      "a mail",
-      { kind: "mail", from: "agent-b" },
-      '{"v":1,"via":"mail","author":"unknown","label":"office"}',
     ],
     [
       "a job",
@@ -339,7 +340,7 @@ describe("the source of a memory (#604)", () => {
   const originOf = (body: Record<string, unknown>) => JSON.parse(String(body.content)).origin.kind;
 
   it("a job, which has a conversation of its own, and the channel turn after it: each has its own source", async () => {
-    const rows = [3, 0, 3, 0].flatMap((i) => ROWS.slice(i, i + 1));
+    const rows = [2, 0, 2, 0].flatMap((i) => ROWS.slice(i, i + 1));
     const { facts, summaries, heard } = await turns("jarvis", "", rows);
     expect(heard).toEqual([1, 1, 1, 2]);
     expect(facts.map((body) => body.source)).toEqual([JOB, IN_CHANNEL, JOB, IN_CHANNEL]);
@@ -409,7 +410,7 @@ describe("the source of a memory (#604)", () => {
     process.env.BOB_CAP_FLAIR = JSON.stringify({ ...flair, private_memories: true });
     const handlers = new Map<string, (event: object) => void>();
     const session = { subscribe: () => () => {}, dispose() {}, prompt: () => end(true) } as never;
-    const admission = createTurnAdmission({ log: () => {}, jobSession: jobsOn(() => session) });
+    const admission = createTurnAdmission({ log: () => {} });
     await presenceExtension({
       events: runtimeEventBus({ admission }),
       on: (event: string, handler: (event: object) => void) => handlers.set(event, handler),
@@ -448,17 +449,17 @@ describe("the source of a memory (#604)", () => {
     const log: string[] = [];
     const held = Promise.withResolvers<void>();
     /** The two extensions as pi loads them into one session, here a session without a model. */
-    const load = async (jobRun?: "primary") => {
+    const load = async (borrower?: "primary") => {
       type Tool = { name: string; execute(id: string, args: object): Promise<unknown> };
       const tools = new Map<string, Tool>();
       const handlers = new Map<string, (event: object) => void>();
       const pi = {
-        events: runtimeEventBus({ admission, ...(jobRun ? { jobRun } : {}) }),
+        events: runtimeEventBus({ admission, ...(borrower ? { borrower } : {}) }),
         on: (event: string, handler: (event: object) => void) => handlers.set(event, handler),
         registerTool: (tool: Tool) => tools.set(tool.name, tool),
         getAllTools: () => [],
       } as never;
-      process.env.BOB_PERSISTENT = jobRun ? "" : "1";
+      process.env.BOB_PERSISTENT = borrower ? "" : "1";
       await flairExtension(pi);
       await presenceExtension(pi);
       const end = async (fact: string) => {
@@ -488,16 +489,17 @@ describe("the source of a memory (#604)", () => {
       ...{ log: (line: string) => log.push(line), loopAbortGraceMs: 1, jobSession },
     });
     const resident = await load();
+    const channel = await load("primary");
     const sent = async (count: number) => {
       const deadline = Date.now() + 5_000;
       while (office.writes.length < count && Date.now() < deadline)
         await new Promise((resolve) => setTimeout(resolve, 5));
     };
     const prompt = async () => {
-      resident.start();
+      channel.start();
       held.resolve();
       await sent(2); // both of the job
-      await resident.end("a fact");
+      await channel.end("a fact");
     };
     admission.bind({ subscribe: () => () => {}, dispose() {}, prompt } as never);
     try {

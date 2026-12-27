@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
-import { createTurnAdmission } from "../../src/shell/turn-admission.js";
 import { approvedOrigin, isValidOrigin, type TurnOrigin } from "../../src/shell/turn-origin.js";
+import { createBoundAdmission as createTurnAdmission } from "./bound-admission.js";
 
 const valid: TurnOrigin[] = [
   { kind: "run" },
@@ -63,6 +63,33 @@ describe("admission origin projection", () => {
     expect(prompts).toBe(0);
   });
 
+  it("refuses a turn that has no conversation before it is queued", async () => {
+    const admission = createTurnAdmission();
+    const held = Promise.withResolvers<void>();
+    const prompts: string[] = [];
+    admission.bind({
+      subscribe: () => () => {},
+      dispose() {},
+      async prompt(text) {
+        prompts.push(text);
+        await held.promise;
+      },
+    });
+    const first = admission.admitTurn({ kind: "discord", channelId: "100" }, "first");
+    const errors: string[] = [];
+    for (const origin of [{ kind: "run" }, { kind: "mail", from: "agent-b" }] as const)
+      admission.admitTurn(origin, "prompt").catch((err: Error) => errors.push(err.message));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    // `first` has not ended: these errors did not wait for it.
+    expect(errors).toEqual([
+      "bob: turn refused: a run turn has no conversation of its own",
+      "bob: turn refused: a mail turn has no conversation of its own",
+    ]);
+    held.resolve();
+    await first;
+    expect(prompts).toEqual(["first"]);
+  });
+
   it("copies approved fields before queuing and discards extra fields", async () => {
     const admission = createTurnAdmission();
     const seen: TurnOrigin[] = [];
@@ -73,11 +100,11 @@ describe("admission origin projection", () => {
         seen.push(admission.readOrigin());
       },
     });
-    const input = { kind: "mail" as const, from: "flint", extra: "PROMPT_SECRET" };
+    const input = { kind: "cron" as const, job: "brief", extra: "PROMPT_SECRET" };
     const done = admission.admitTurn(input, "prompt");
-    input.from = "SECRET";
+    input.job = "SECRET";
     await done;
-    expect(seen).toEqual([{ kind: "mail", from: "flint" }]);
+    expect(seen).toEqual([{ kind: "cron", job: "brief" }]);
     expect(JSON.stringify(seen)).not.toContain("PROMPT_SECRET");
     expect(admission.readOrigin()).toEqual({ kind: "run" });
   });
@@ -107,10 +134,10 @@ describe("admission origin projection", () => {
       },
     });
     const failed = admission.admitTurn({ kind: "discord", channelId: "100" }, "reject");
-    const next = admission.admitTurn({ kind: "run" }, "next");
+    const next = admission.admitTurn({ kind: "cron", job: "brief" }, "next");
     await expect(failed).rejects.toThrow("preflight failed");
     await next;
-    expect(seen).toEqual([{ kind: "run" }]);
+    expect(seen).toEqual([{ kind: "cron", job: "brief" }]);
   });
 
   it("close cancels already queued work as well as new admissions", async () => {
@@ -133,16 +160,16 @@ describe("admission origin projection", () => {
         await barrier;
       },
     });
-    const first = admission.admitTurn({ kind: "run" }, "first");
+    const first = admission.admitTurn({ kind: "discord", channelId: "100" }, "first");
     const next = admission.admitTurn({ kind: "cron", job: "queued" }, "next");
     await started;
     admission.close();
     release();
     await first;
     await expect(next).rejects.toThrow("admission is closed");
-    await expect(admission.admitTurn({ kind: "run" }, "late")).rejects.toThrow(
-      "admission is closed",
-    );
+    await expect(
+      admission.admitTurn({ kind: "discord", channelId: "100" }, "late"),
+    ).rejects.toThrow("admission is closed");
     await admission.drain();
     expect(prompts).toEqual(["first"]);
   });

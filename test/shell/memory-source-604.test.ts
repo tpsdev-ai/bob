@@ -39,7 +39,7 @@ describe("which source a path gives (#604)", () => {
       '"via":"dm","author":"unknown","label":"office"',
     ],
     [
-      "an admitted mail",
+      "a mail with its sender",
       { kind: "mail", from: "agent-b" },
       '"via":"mail","author":"unknown","label":"office"',
     ],

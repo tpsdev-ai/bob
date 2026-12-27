@@ -197,13 +197,16 @@ async function harness(steps: Step[], setup: Setup = {}) {
       resendMs: 1,
       ...seams,
     },
-    sessionFactory: async ({ turnAdmission: admission }: RunSessionConfig) => {
+    sessionFactory: async ({ turnAdmission: admission, borrower }: RunSessionConfig) => {
+      const prompt = async (text: string) => void prompted.push(text);
+      const session = { subscribe: () => () => {}, prompt, dispose() {} } as never;
+      // A channel's conversation: the one connection is the resident session's.
+      if (borrower !== undefined) return session;
       drain = (admission as unknown as { drain: typeof drain }).drain;
       const events = runtimeEventBus({ admission, privateDm: pinnedDm(hostRoot, granted) });
       client = new DiscordJsClient({ token: "fake", privateDm: getPrivateDm({ events }) });
       inner = (client as unknown as { client: unknown }).client;
-      const prompt = async (text: string) => void prompted.push(text);
-      return { subscribe: () => () => {}, prompt, dispose() {} } as never;
+      return session;
     },
   });
   cleanups.push(() => handle.shutdown());

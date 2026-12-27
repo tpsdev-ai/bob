@@ -14,9 +14,8 @@ import {
   wirePresence,
 } from "../../../src/capabilities/presence/index.js";
 import type { RunSession } from "../../../src/shell/run.js";
-import { createTurnAdmission } from "../../../src/shell/turn-admission.js";
 import type { TurnOrigin } from "../../../src/shell/turn-origin.js";
-import { jobsOn } from "../../shell/job-session.js";
+import { createBoundAdmission as createTurnAdmission } from "../../shell/bound-admission.js";
 
 // ── Fakes (no live Flair, no real key, no network, fake clock) ──────────────
 
@@ -91,13 +90,15 @@ class FakePresencePi implements PresencePiLike {
       this.handlers.before_agent_start?.({ prompt });
     },
   };
-  readonly admission = createTurnAdmission({ jobSession: jobsOn(() => this.session) });
+  readonly admission = createTurnAdmission();
   rejectNext = false;
   constructor() {
     this.admission.bind(this.session);
   }
-  async fireBeforeAgentStart(prompt: string, origin: TurnOrigin = { kind: "run" }): Promise<void> {
-    await this.admission.admitTurn(origin, prompt);
+  // Without an origin: a prompt outside every admitted turn, which reads as `run`.
+  async fireBeforeAgentStart(prompt: string, origin?: TurnOrigin): Promise<void> {
+    if (origin === undefined) await this.session.prompt(prompt);
+    else await this.admission.admitTurn(origin, prompt);
   }
   fireAgentStart(): void {
     this.handlers.agent_start?.({});
@@ -174,14 +175,14 @@ describe("wirePresence — beats", () => {
       scheduleBeacon: scheduler,
     });
 
-    // A mail-tagged prompt drives the origin.
+    // The admitted origin drives the label.
     const p = "please do the thing";
-    await pi.fireBeforeAgentStart(p, { kind: "mail", from: "flint" });
+    await pi.fireBeforeAgentStart(p, { kind: "cron", job: "brief" });
     pi.fireAgentStart();
     await settle();
 
     expect(flair.beats).toHaveLength(1);
-    expect(flair.beats[0]).toEqual({ activity: "coding", currentTask: "mail from flint" });
+    expect(flair.beats[0]).toEqual({ activity: "coding", currentTask: "cron brief" });
   });
 
   it("honors a custom busyActivity (e.g. 'debugging')", async () => {
@@ -246,10 +247,10 @@ describe("wirePresence — beats", () => {
 
     // First a busy beat lands so the roster reads "busy".
     const p = "x";
-    await pi.fireBeforeAgentStart(p, { kind: "mail", from: "flint" });
+    await pi.fireBeforeAgentStart(p, { kind: "cron", job: "brief" });
     pi.fireAgentStart();
     await settle();
-    expect(flair.beats[0]).toEqual({ activity: "coding", currentTask: "mail from flint" });
+    expect(flair.beats[0]).toEqual({ activity: "coding", currentTask: "cron brief" });
 
     // Now fire the beacon. It must NOT carry activity/currentTask.
     tick();
@@ -333,7 +334,7 @@ describe("wirePresence — resilience", () => {
     for (let i = 0; i < 5; i++) {
       try {
         const p = "x";
-        await pi.fireBeforeAgentStart(p, { kind: "mail", from: "flint" });
+        await pi.fireBeforeAgentStart(p, { kind: "cron", job: "brief" });
         pi.fireAgentStart();
       } catch {
         threw = true;
@@ -503,7 +504,7 @@ describe("wirePresence — turn summary (agent_end)", () => {
     });
 
     const p = "the user prompt has SECRET in it";
-    await pi.fireBeforeAgentStart(p, { kind: "mail", from: "flint" });
+    await pi.fireBeforeAgentStart(p, { kind: "cron", job: "brief" });
     pi.fireAgentStart();
     pi.fireAgentEnd(secretMessages());
     await settle();
@@ -511,7 +512,7 @@ describe("wirePresence — turn summary (agent_end)", () => {
     const content = flair.writes[0].content;
     // The load-bearing assertion: none of the SECRET-bearing text leaks in.
     expect(content.includes("SECRET")).toBe(false);
-    expect(JSON.parse(content).origin).toEqual({ kind: "mail", from: "flint" });
+    expect(JSON.parse(content).origin).toEqual({ kind: "cron", job: "brief" });
   });
 
   it("truncates a summary that exceeds maxChars and flags truncated:true", async () => {
@@ -1036,7 +1037,7 @@ describe("wirePresence — state transitions never dropped (item 4)", () => {
 
     // Busy beat (in-flight, held by the fake client).
     const p = "x";
-    await pi.fireBeforeAgentStart(p, { kind: "mail", from: "flint" });
+    await pi.fireBeforeAgentStart(p, { kind: "cron", job: "brief" });
     pi.fireAgentStart();
     // Idle beat arrives while the busy beat is still in flight.
     pi.fireAgentSettled();

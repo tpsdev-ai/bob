@@ -16,7 +16,8 @@ import {
   type ProviderRefusalClass,
   ProviderRefusedError,
 } from "../../src/shell/provider-refusal.js";
-import { createTurnAdmission, runtimeEventBus } from "../../src/shell/turn-admission.js";
+import { runtimeEventBus } from "../../src/shell/turn-admission.js";
+import { createBoundAdmission as createTurnAdmission } from "./bound-admission.js";
 
 class FakeClient implements DiscordClient {
   handler?: (m: DiscordMessage) => void;

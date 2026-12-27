@@ -983,12 +983,15 @@ export interface AuditExtensions {
 // package to resolve). projectTrusted:false keeps project discovery off
 // regardless of any trust.json on disk.
 //
+// bob#234: pi's cache refresh repeats a request to keep the provider's cache. By default
+// ("idle") pi also does that after a turn; bob allows it while a turn runs.
 export function isolatedSettings(
   compaction?: { reserveTokens: number },
   request?: import("./provider-request-policy.js").ProviderRequestPolicy,
 ): SettingsManager {
   return SettingsManager.inMemory(
     {
+      cacheWarming: "streaming",
       ...(compaction !== undefined ? { compaction } : {}),
       ...(request !== undefined
         ? { retry: { enabled: false, provider: { maxRetries: request.maxRetries } } }
@@ -1086,7 +1089,7 @@ export function isolatedLoaderOptions(
     mailTurn?: RunSessionConfig["mailTurn"];
     voiceSpeech?: RunSessionConfig["voiceSpeech"];
     providerNotice?: RunSessionConfig["providerNotice"];
-    jobRun?: RunSessionConfig["jobRun"];
+    borrower?: RunSessionConfig["borrower"];
   },
   extra?: {
     guard?: InlineExtension;
@@ -1129,7 +1132,7 @@ export function isolatedLoaderOptions(
             mailTurn: config.mailTurn,
             ...(config.voiceSpeech ? { voiceSpeech: config.voiceSpeech } : {}),
             ...(config.providerNotice ? { providerNotice: config.providerNotice } : {}),
-            ...(config.jobRun ? { jobRun: config.jobRun } : {}),
+            ...(config.borrower ? { borrower: config.borrower } : {}),
             ...(extra?.protectedChannels ? { protectedChannels: extra.protectedChannels } : {}),
             ...(extra?.privateDm ? { privateDm: extra.privateDm } : {}),
           }),
@@ -1445,7 +1448,7 @@ export interface BobFactoryInput {
   buildSession?: typeof createAgentSessionFromServices;
   // bob#356 V2a: provider-key custody SHARED with the other factories of one
   // runtime. The persistent runtime builds each voice session through a new
-  // factory; the warm session's factory already read and
+  // factory; the resident session's factory already read and
   // deleted a keyed row's variable, so those factories reuse the key this map
   // holds instead of reading the environment again. The map lives in the
   // runtime's factory closure, not in a config object or at module scope.
@@ -1679,9 +1682,9 @@ export function createBobRuntimeFactory(input: BobFactoryInput): CreateAgentSess
         ? readGooglePolicy(setPoints.google.hostRoot, setPoints.google.agent)
         : undefined;
     const policy = granted !== undefined ? dropUnclassifiedTools(input.policy) : input.policy;
-    // bob#234: a job's run gets the resident session's Discord tools. They refuse the
-    // channel that was protected when the agent started.
-    const lent = (config.jobRun && config.turnAdmission?.lent(LENT_PROTECTED)) as
+    // bob#234: a conversation and a job's run get the resident session's Discord tools.
+    // They refuse the channel that was protected when the agent started.
+    const lent = (config.borrower && config.turnAdmission?.lent(LENT_PROTECTED)) as
       | ReadonlySet<string>
       | undefined;
     if (lent !== undefined && [...lent].join() !== (granted?.dmChannelId ?? ""))

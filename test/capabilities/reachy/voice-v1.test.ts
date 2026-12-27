@@ -39,8 +39,9 @@ import {
   HEALTH_LINE,
   VOICE_PROTOCOL,
 } from "../../../src/capabilities/reachy/wire.js";
-import { boundOrigin, createTurnAdmission } from "../../../src/shell/turn-admission.js";
+import { boundOrigin } from "../../../src/shell/turn-admission.js";
 import type { TurnOrigin } from "../../../src/shell/turn-origin.js";
+import { createBoundAdmission as createTurnAdmission } from "../../shell/bound-admission.js";
 import { handshake, healthLine, must, TEST_MODEL_HASH, TEST_SIDECAR_VERSION } from "./handshake.js";
 
 type Tool = {
