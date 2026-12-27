@@ -65,9 +65,9 @@ to `flair_write`.
 
 With the same setting, `flair_search`, `flair_list` and `flair_get` leave out some of the agent's own
 memories, depending on the turn that asks. Of those that Flair returns, the owner's own direct
-message shows all, except one noted (see below) as from a direct message that bob did not know to be
-the owner's. Every other turn shows one noted as from a channel, a job or a run, and a shared one
-with an absent or null `source`. Other agents' memories are not filtered by turn. Only with
+message lets through all, except one noted (see below) as from a direct message that bob did not know
+to be the owner's. Every other turn lets through one noted as from a channel, a job or a run, and a
+shared one with an absent or null `source`. Other agents' memories are not filtered by turn. Only with
 `ownerUserId` and without a Google policy does a direct message with these tools count as the
 owner's; otherwise the agent's own memories noted as from a direct message or a mail are shown in no
 turn. The start-up context, which Flair chooses, can still contain a memory that the tools leave out.
@@ -108,10 +108,9 @@ that channel must not be in `channelIds`.
   `via` and the label is `private`.
 
 Except for `reachy`, the value describes the turn that wrote the memory, not where the text first
-came from. Flair controls which other agents can read a memory.
-When it names the kind of turn, the three tools show that in words with the agent's own memories, such
-as `from: a channel`. It is not proof: whoever can write as
-the agent can put any text there.
+came from. Flair controls which other agents can read a memory. When the value names the kind of
+turn, the three tools show that in words with the agent's own memories, such as `from: a channel`.
+It is not proof: whoever can write as the agent can put any text there.
 
 ### Flair identity, and where the soul lives
 

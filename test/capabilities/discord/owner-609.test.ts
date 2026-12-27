@@ -121,12 +121,12 @@ async function onDuty(own: string, role = "jarvis", dispatchAll = true) {
         const own = seen.rows.filter(({ agentId }) => agentId === AGENT);
         // This non-admin agent cannot read another agent's private memory.
         const readable = seen.rows.filter(
-          (row) => own.includes(row) || row.visibility === "shared",
+          (row) => row.agentId === AGENT || row.visibility !== "private",
         );
         let answer: unknown = { context: "" };
         if (req.url === "/SemanticSearch") {
           const hits = readable.slice(0, body.limit);
-          answer = { results: hits.map((row) => ({ ...row, _score: 0.5 })) };
+          answer = { results: hits.map((row) => ({ _score: 0.5, ...row })) };
         }
         if (req.method === "GET") answer = id === "" ? own : readable.find((row) => row.id === id);
         res.writeHead(answer === undefined ? 404 : 200, { "content-type": "application/json" });
@@ -745,13 +745,13 @@ describe("which memories the memory tools show (#609)", () => {
     write("done in a job");
     await job();
     await until(() => seen.summaries.length > 2);
-    // What turns of other kinds wrote, and two memories of another agent.
+    // What turns of other kinds wrote, and three memories of another agent.
     const note = (via: string, author: string, label = "office") =>
       JSON.stringify({ v: 1, via, author, label });
     const row = (id: string, content: string, source?: string, over: object = {}) => ({
       ...{ id, agentId: AGENT, visibility: "private", content, source, ...over },
     });
-    const theirs = { agentId: "agent-b", visibility: "shared" };
+    const theirs = (visibility?: string) => ({ agentId: "agent-b", visibility });
     seen.rows = [
       ...[...seen.facts, ...seen.summaries],
       row("id-mail", "came by mail", note("mail", "unknown")),
@@ -759,8 +759,9 @@ describe("which memories the memory tools show (#609)", () => {
       row("id-person", "told by another person", note("dm", "unknown")),
       row("id-unmarked", "old and private"),
       row("id-shared", "old and shared", undefined, { visibility: "shared" }),
-      row("id-theirs", "of another agent", note("dm", "owner"), theirs),
-      row("id-theirs-private", "private to another agent", undefined, { agentId: "agent-b" }),
+      row("id-theirs", "of another agent", note("dm", "owner"), theirs("shared")),
+      row("id-theirs-old", "old, of another agent", undefined, theirs()),
+      row("id-theirs-private", "private to another agent", undefined, theirs("private")),
     ].map((one, i) => ({ ...one, createdAt: new Date(1_800_000_000_000 - i).toISOString() }));
 
     const ids = [...seen.rows.map(({ id }) => String(id)), "id-of-nothing"];
@@ -810,6 +811,7 @@ describe("which memories the memory tools show (#609)", () => {
       [undefined, "old and private", "owner's"],
       [undefined, "old and shared", "every"],
       [undefined, "of another agent", "every"],
+      [undefined, "old, of another agent", "every"],
       [undefined, "private to another agent", "none"],
       [undefined, "", "none"],
     ];
@@ -822,7 +824,7 @@ describe("which memories the memory tools show (#609)", () => {
     const gets = ids.map((id): [string, object] => ["flair_get", { id }]);
     const check = (answers: string[], memories: Array<Memory | undefined>) => {
       const shown = memories.filter((one) => one !== undefined);
-      const own = shown.filter(([id]) => id !== "id-theirs");
+      const own = shown.filter(([id]) => !id.startsWith("id-theirs"));
       expect(both(answers)).toEqual([shown.slice(0, 10), own]);
     };
 

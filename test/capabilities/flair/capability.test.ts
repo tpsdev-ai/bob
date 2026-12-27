@@ -1565,13 +1565,14 @@ describe("what the reading tools show with private_memories (#609)", () => {
     ...{ visibility: "private", createdAt: "2026-12-26T10:00:00.000Z", source, ...over },
   });
 
-  // The real client over a fetch that answers from `rows` and keeps each request: a search in
-  // their order, with a score and without those that another memory replaced, a list newest first.
+  // The real client over a fetch that answers from `rows` and keeps each request. Search preserves
+  // input order, assigns a numeric score and skips fixture rows with a defined `validTo`. Lists are
+  // newest first.
   function flair(rows: Array<Record<string, unknown>>, origin: unknown, options: object = {}) {
     const time = (one: Record<string, unknown>) => `${one.createdAt} ${one.id}`;
     const hits = rows
       .filter((one) => one.validTo === undefined)
-      .map((one) => ({ ...one, _score: 0.5 }));
+      .map((one) => ({ _score: 0.5, ...one }));
     const newest = [...rows].sort((a, b) => (time(a) < time(b) ? 1 : -1));
     const pi = new FakePi();
     const requests: string[] = [];
@@ -1701,15 +1702,17 @@ describe("what the reading tools show with private_memories (#609)", () => {
     ]);
   });
 
+  // The complete result of a call through pi.
+  const answer = async (pi: FakePi, name: string, args: Record<string, unknown>) => {
+    const { result, isError } = await callThroughPi(pi, name, args);
+    return { result, isError };
+  };
+  const complete = (text: string) => ({
+    result: { content: [{ type: "text", text }], details: {} },
+    isError: false,
+  });
+
   it("the complete results: flair_get's for a memory that it leaves out and for an id that no memory has, flair_search's and flair_list's with and without memories to leave out", async () => {
-    const complete = (text: string) => ({
-      result: { content: [{ type: "text", text }], details: {} },
-      isError: false,
-    });
-    const answer = async (pi: FakePi, name: string, args: Record<string, unknown>) => {
-      const { result, isError } = await callThroughPi(pi, name, args);
-      return { result, isError };
-    };
     const hidden = [row("secret-1", IN_DM), row("secret-2", BY_MAIL)];
     const { pi } = flair(hidden, CHANNEL_TURN);
     for (const id of ["secret-1", "secret-2", "nobody"])
@@ -1731,6 +1734,30 @@ describe("what the reading tools show with private_memories (#609)", () => {
       }
   });
 
+  it("an own shared memory whose source bob does not recognize is left out in a channel, one without a source is not; the owner's direct message shows both", async () => {
+    const shared = { visibility: "shared" };
+    const rows = [row("seeded", "seed", shared), row("plain", undefined, shared)];
+    for (const [origin, ids] of [
+      [CHANNEL_TURN, ["plain"]],
+      [OWNER_DM, ["seeded", "plain"]],
+    ] as const) {
+      const { pi } = flair(rows, origin);
+      const hits = ids.map((id) => `[0.500] 2026-12-26 ${id}: text of ${id}`);
+      expect(await answer(pi, "flair_search", { query: "q" })).toEqual(complete(hits.join("\n")));
+      const lines = ids.map((id) => `${id} 2026-12-26T10:00:00.000Z standard text of ${id}\n`);
+      for (const args of [{}, { source: "agent-a" }])
+        expect(await answer(pi, "flair_list", args)).toEqual(
+          complete(`${lines.join("")}more: false`),
+        );
+      for (const id of ["seeded", "plain"] as const) {
+        const record = JSON.stringify(row(id, undefined, shared));
+        const shown = (ids as readonly string[]).includes(id);
+        const got = await answer(pi, "flair_get", { id });
+        expect(got).toEqual(complete(shown ? record : "(not found)"));
+      }
+    }
+  });
+
   const LONG = {
     ...{ contentHash: "h", embedding: [1], supersedes: "secret-1", derivedFrom: ["secret-2"] },
     ...{ parentId: "secret-3", metadata: "{}", provenance: "{}", instanceToken: "t" },
@@ -1746,23 +1773,16 @@ describe("what the reading tools show with private_memories (#609)", () => {
       ...{ expiresAt: "2027-01-01T00:00:00.000Z", _safetyFlags: ["f"] },
     };
     const get = async (origin: TurnOrigin, source: string) => {
-      // The hidden memory that this one replaced is there too.
+      // The predecessor is hidden from the channel and visible to the owner.
       const rows = [{ ...LONG, ...shown, source }, row("secret-1", IN_DM)];
       const { pi } = flair(rows, origin);
-      const { result, isError } = await callThroughPi(pi, "flair_get", { id: "a" });
-      return { result, isError };
+      return answer(pi, "flair_get", { id: "a" });
     };
-    const complete = (from: object) => ({
-      result: {
-        content: [{ type: "text", text: JSON.stringify({ ...shown, ...from }) }],
-        details: {},
-      },
-      isError: false,
-    });
-    expect(await get(CHANNEL_TURN, OFFICE)).toEqual(complete({ from: "a channel" }));
+    const shows = (from: object) => complete(JSON.stringify({ ...shown, ...from }));
+    expect(await get(CHANNEL_TURN, OFFICE)).toEqual(shows({ from: "a channel" }));
     const byOwner = { from: "the owner, in a direct message" };
-    expect(await get(OWNER_DM, IN_DM)).toEqual(complete(byOwner));
-    expect(await get(OWNER_DM, "seed")).toEqual(complete({}));
+    expect(await get(OWNER_DM, IN_DM)).toEqual(shows(byOwner));
+    expect(await get(OWNER_DM, "seed")).toEqual(shows({}));
   });
 
   it("another agent's memory is shown in a channel too, without where it came from", async () => {
@@ -1850,7 +1870,9 @@ describe("what the reading tools show with private_memories (#609)", () => {
     const search = SEARCH.replace(
       "your own long-term memory",
       "your own memories and other agents' memories that Flair returns",
-    ).replace("the whole record", "the full content");
+    )
+      .replace("the whole record", "the full content")
+      .replace("the tool returns an error asking", "the tool returns a message asking");
     const list = LIST.replace("shared memories", "memories that are not private");
     expect(told(flair([], CHANNEL_TURN).pi)).toEqual({
       flair_search: search + leftOut,

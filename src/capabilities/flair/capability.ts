@@ -331,7 +331,7 @@ export function wireFlairCapability(opts: WireOptions): void {
       privateMemories
         ? "your own memories and other agents' memories that Flair returns"
         : "your own long-term memory"
-    }. Use it to recall facts, decisions, and context from past sessions before answering. A hit stays whole when it fits its share; each hit's share is computed after reserving room for its cut marker, so some of the 6000-code-point result budget can go unused. A cut hit names flair_get <id> for the ${privateMemories ? "full content" : "whole record"}; when the full rendering exceeds the budget and the headers, newlines and markers alone do not fit, the tool returns an error asking for a smaller limit.${leftOut}`,
+    }. Use it to recall facts, decisions, and context from past sessions before answering. A hit stays whole when it fits its share; each hit's share is computed after reserving room for its cut marker, so some of the 6000-code-point result budget can go unused. A cut hit names flair_get <id> for the ${privateMemories ? "full content" : "whole record"}; when the full rendering exceeds the budget and the headers, newlines and markers alone do not fit, the tool returns ${privateMemories ? "a message" : "an error"} asking for a smaller limit.${leftOut}`,
     parameters: Type.Object({
       query: Type.String({ minLength: 1, description: "What you want to recall." }),
       limit: Type.Optional(
