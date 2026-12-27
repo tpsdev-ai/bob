@@ -437,12 +437,14 @@ describe("runAlign — an override cannot change the credential source (#170)", 
       provider: _p0,
       model: _m0,
       providerRecord: selectedOverride,
+      trail: _t0,
       ...overridden
     } = runs[0].fullConfig;
     const {
       provider: _p1,
       model: _m1,
       providerRecord: selectedDefault,
+      trail: _t1,
       ...unflagged
     } = runs[1].fullConfig;
     expect(selectedOverride).toMatchObject({ id: "exe-dev-gateway", runtime: "anthropic" });

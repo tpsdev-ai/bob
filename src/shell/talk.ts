@@ -15,6 +15,7 @@ import { googlePolicyDir, grantIsCurrent, readGooglePolicy } from "./google-brok
 import { createPrivateAnswers, NO_ANSWER_LINE } from "./private-answers.js";
 import type { ProviderRegistry } from "./provider-registry.js";
 import { resolveRunConfig } from "./run.js";
+import { TrailRecorder } from "./trail/record.js";
 import type { ServePrivateDm } from "./turn-admission.js";
 
 /** How long a talk waits for a question. */
@@ -103,7 +104,21 @@ export async function runTalk(options: TalkOptions): Promise<number> {
   });
   if (serve === undefined) throw new Error(logged.replace("[bob]", "bob:"));
   const why = () => /: no answer (\([^)]*\))/.exec(logged)?.[1];
-  return await converse(name, serve, why, isCurrent);
+  // bob#625: a talk is a process of its own; start and stop are recorded even
+  // though its session's questions are answered by the private-answers broker.
+  const trail = new TrailRecorder({ agent: name });
+  trail.start({ ver: readBuildInfo().version, pid: process.pid });
+  let code: number;
+  try {
+    code = await converse(name, serve, why, isCurrent);
+  } catch (err) {
+    trail.stop(1);
+    trail.close();
+    throw err;
+  }
+  trail.stop(code);
+  trail.close();
+  return code;
 }
 
 async function converse(

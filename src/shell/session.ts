@@ -128,6 +128,7 @@ import {
 } from "./system-prompt-contract.js";
 import { createToolAdmissionExtension } from "./tool-admission.js";
 import { PI_BUILTIN_TOOLS, type ToolPolicy } from "./tool-allowlist.js";
+import { createTrailExtension } from "./trail/extension.js";
 import { LENT_PROTECTED, type PinnedDm, runtimeEventBus } from "./turn-admission.js";
 import { createWriteSoulExtension } from "./write-soul.js";
 
@@ -1653,6 +1654,9 @@ export function createBobRuntimeFactory(input: BobFactoryInput): CreateAgentSess
   // load no gate (nothing there can bind a voice origin).
   const toolAdmissionExt =
     config.turnAdmission !== undefined ? createToolAdmissionExtension() : undefined;
+  // bob#625: registered AFTER every other extension, so a gate that refuses a
+  // call before this listener runs is recorded as `tool.no` by its end event.
+  const trailExt = config.trail !== undefined ? createTrailExtension(config.trail) : undefined;
   // The active-tool check mirrors run.ts's assertAllowedToolsActive; kept as a
   // parameter so this module does not depend on run.ts at runtime.
   // (round 8, item 4) pi calls this factory AGAIN for `/new`, `/resume`, `/fork`,
@@ -1965,11 +1969,14 @@ export function createBobRuntimeFactory(input: BobFactoryInput): CreateAgentSess
           { ...config, ...(contractBlock !== undefined ? { contractBlock } : {}) },
           {
             ...(guard !== undefined ? { guard } : {}),
-            ...(writeSoulExt !== undefined || toolAdmissionExt !== undefined
+            ...(writeSoulExt !== undefined ||
+            toolAdmissionExt !== undefined ||
+            trailExt !== undefined
               ? {
                   toolExtensions: [
                     ...(writeSoulExt !== undefined ? [writeSoulExt] : []),
                     ...(toolAdmissionExt !== undefined ? [toolAdmissionExt] : []),
+                    ...(trailExt !== undefined ? [trailExt] : []),
                   ],
                 }
               : {}),
@@ -1992,6 +1999,7 @@ export function createBobRuntimeFactory(input: BobFactoryInput): CreateAgentSess
     // leave every request unchecked while the session looked healthy.
     assertContractGuardLoaded(services.resourceLoader, guard);
     assertToolAdmissionGateLoaded(services.resourceLoader, toolAdmissionExt);
+    assertTrailExtensionLoaded(services.resourceLoader, trailExt);
     if (keyedProvider !== undefined && keyedRow !== undefined) {
       await assertKeyedRuntimeUnchanged(modelRuntime as ModelRuntime, {
         row: keyedRow,
@@ -2063,6 +2071,7 @@ export function createBobRuntimeFactory(input: BobFactoryInput): CreateAgentSess
       // a gate that does not load again leaves the session ungated, so the
       // reload and bind audit refuses it like creation does.
       assertToolAdmissionGateLoaded(services.resourceLoader, toolAdmissionExt);
+      assertTrailExtensionLoaded(services.resourceLoader, trailExt);
       // bob#478: the composition rules again, on what pi composed, at creation
       // and after every bind and reload.
       if (granted !== undefined) {
@@ -2341,4 +2350,20 @@ export async function runInteractiveSession(input: InteractiveRunInput): Promise
       });
   await mode.run();
   return 0;
+}
+
+/** Fail the session unless bob's trail extension loaded (bob#625). */
+export function assertTrailExtensionLoaded(
+  loader: GateLoadSource,
+  trail: InlineExtension | undefined,
+): void {
+  if (trail === undefined) return;
+  const { errors, extensions } = loader.getExtensions();
+  const failures = (errors ?? []).filter((e) => e.path.startsWith("<inline:"));
+  const present =
+    Array.isArray(extensions) && extensions.some((e) => e.path === `<inline:${trail.name}>`);
+  if (failures.length === 0 && present) return;
+  throw new Error(
+    `bob: the audit-trail extension ${`<inline:${trail.name}>`} did not load; the session is refused rather than run unrecorded.`,
+  );
 }

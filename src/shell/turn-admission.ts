@@ -31,6 +31,7 @@ import {
   ToolLoopDetector,
   ToolLoopError,
 } from "./tool-loop.js";
+import type { TrailRecorder } from "./trail/record.js";
 import { approvedOrigin, type TurnOrigin } from "./turn-origin.js";
 import { rejectUnrecoveredEmptyResponse } from "./unrecovered-empty-response.js";
 
@@ -221,12 +222,25 @@ export function createTurnAdmission(
     // bob#579 slice 4: the switch. Present only when bob.yaml lists fallbacks;
     // absent, every path, message and log line is the one-provider one.
     providers?: ProviderService;
+    // bob#625: the resident process's audit-trail recorder.
+    trail?: TrailRecorder;
   } = {},
 ) {
   const log = opts.log ?? ((m: string) => process.stderr.write(`${m}\n`));
   const limit = opts.toolLoopLimit ?? DEFAULT_TOOL_LOOP_LIMIT;
   const graceMs = opts.loopAbortGraceMs ?? LOOP_ABORT_GRACE_MS;
   const agentName = opts.name ?? "agent";
+  // bob#625: one conversation number per conversation in this process, never a
+  // Discord id.
+  const convNumbers = new Map<string, number>();
+  let nextConv = 0;
+  const convNumber = (conversation: string): number => {
+    const seen = convNumbers.get(conversation);
+    if (seen !== undefined) return seen;
+    nextConv += 1;
+    convNumbers.set(conversation, nextConv);
+    return nextConv;
+  };
   type Turn = {
     origin: TurnOrigin;
     // Set when the prompt settled and the origin binding was released.
@@ -494,7 +508,7 @@ export function createTurnAdmission(
           if (!isJob) await own.waitForIdle?.();
           return own;
         };
-        const runAttempt = async (attemptTarget: RunSession): Promise<AttemptOutcome> => {
+        const runAttemptInner = async (attemptTarget: RunSession): Promise<AttemptOutcome> => {
           turn.target = attemptTarget;
           turn.messages = [];
           // A voice session is observed where it is created.
@@ -563,6 +577,51 @@ export function createTurnAdmission(
           if (stopReason === "aborted") return { kind: "aborted" };
           if (lastAssistant === undefined) return { kind: "none" };
           return { kind: "answer" };
+        };
+        // bob#625: one turn line per admitted logical turn, and the ambient turn
+        // number the tool extension reads.
+        const resultFor = (outcome: AttemptOutcome): string => {
+          switch (outcome.kind) {
+            case "answer":
+              return "ok";
+            case "refused":
+              return "refused";
+            case "overflow":
+              return "limit";
+            case "aborted":
+              return "cut-off";
+            default:
+              return "failed";
+          }
+        };
+        const runAttempt = async (attemptTarget: RunSession): Promise<AttemptOutcome> => {
+          const trail = opts.trail;
+          const org = approved.kind;
+          const refs = {
+            ...(approved.kind === "cron" ? { job: approved.job } : {}),
+            ...(key !== undefined ? { conv: convNumber(key) } : {}),
+            ...(approved.kind === "discord" && approved.owner === true ? { owner: true } : {}),
+          };
+          const turnN = trail?.record("turn", { org, ...refs });
+          try {
+            const outcome =
+              trail !== undefined && turnN !== undefined
+                ? await trail.runInTurn(turnN, () => runAttemptInner(attemptTarget))
+                : await runAttemptInner(attemptTarget);
+            trail?.record(
+              "turn.end",
+              { org, res: resultFor(outcome), ...refs },
+              turnN !== undefined ? { turn: turnN } : {},
+            );
+            return outcome;
+          } catch (err) {
+            trail?.record(
+              "turn.end",
+              { org, res: "failed", ...refs },
+              turnN !== undefined ? { turn: turnN } : {},
+            );
+            throw err;
+          }
         };
         try {
           const service = opts.providers;

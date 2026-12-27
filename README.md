@@ -546,6 +546,30 @@ change one, the named test is what tells you.
    send): capabilities are trusted code running in the same process as the
    session, and a hostile one could disable the guard outright.
 
+## What an agent did
+
+Each runtime process (a one-shot run, the resident runtime, a setup session or
+a talk) writes a trail of the steps it sees to
+`~/.bob/trail/<agent>/<YYYY-MM>/<boot>.jsonl` (month in UTC; folders `0700`,
+files `0600`). One line per step: `start`, `stop`, `turn`, `turn.end`, `tool`,
+`tool.end`, `tool.no` and `gap` (a step whose line could not be written). Each
+line carries a number, a monotonic time and a SHA-256 chain over the previous
+line, so `bob audit` can show a hole or a changed line. Lines hold no message,
+answer, path, argument, error text or secret: each kind has a fixed field table,
+and a value that does not fit its type becomes `other`.
+
+`bob audit <agent> [--from <time>] [--to <time>] [--turn <n>] [--json] [--check]`
+prints the turns with their tools and refusals, the starts and stops, and a
+process that ended without a stop line. `--check` prints only the findings and
+exits 1 for a broken chain, a changed, removed or added line, or a hole. The
+report ends by naming what is not recorded yet: arrivals, model calls, requests,
+programs, memory and files, the lookups of a talk; and that the agent's own
+account writes the file.
+
+Two exceptions to "no contents" will be named here when their slices land: the
+host of a connection that was really started, and the names in `bob.yaml`. Trail
+files older than 13 months are deleted at the next start.
+
 ## `run` logs and retention
 
 Every one-shot `bob run <name> <prompt>` (but **not** the persistent `bob run <name>`:

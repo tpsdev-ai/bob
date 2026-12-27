@@ -32,6 +32,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { type AgentSession, SessionManager } from "@earendil-works/pi-coding-agent";
 import { TPS_MAIL_CAPABILITY } from "../capabilities/tps-mail/config.js";
+import { readBuildInfo } from "./build-info.js";
 import {
   buildStandingContract,
   createCompactionObserver,
@@ -63,6 +64,7 @@ import {
   type RunSessionFactory,
   resolveRunConfig,
 } from "./run.js";
+import { TrailRecorder } from "./trail/record.js";
 import {
   createTurnAdmission,
   getRegisteredVoiceSpeech,
@@ -113,6 +115,8 @@ export interface RunPersistentOptions {
   providerProbeMs?: number;
   // bob#234 test seam: how many conversations are kept.
   maxConversations?: number;
+  // bob#625: inject the process's trail recorder (tests).
+  trail?: TrailRecorder;
 }
 
 // A handle the caller (or a test) can use to drive a clean shutdown without a
@@ -199,6 +203,14 @@ export async function startPersistent(opts: RunPersistentOptions): Promise<Persi
   // BOB_PERSISTENT before loading extensions. A one-shot `bob run` leaves it
   // falsy and stays outbound-only.
   config.persistent = true;
+  // bob#625: one recorder for this resident process. Its start line is written
+  // before the first session exists; stop is written on orderly shutdown.
+  const trail = opts.trail ?? new TrailRecorder({ agent: opts.name });
+  config.trail = trail;
+  const startN = trail.start({ ver: readBuildInfo().version, pid: process.pid });
+  // bob#625: a bob this process starts itself (a mail turn through its launcher)
+  // learns its parent as `<boot>:<start line>`.
+  process.env.BOB_TRAIL_PARENT = `${trail.boot}:${startN ?? 1}`;
   // bob#579 slice 3: `resolveRunConfig` returns `provider.fallbacks`; take every
   // listed provider's key into the runtime's ONE custody map BEFORE the first
   // session is built — that session's cleanup removes pi's own credential
@@ -395,6 +407,7 @@ export async function startPersistent(opts: RunPersistentOptions): Promise<Persi
     log,
     toolLoopLimit,
     name: opts.name,
+    trail,
     voiceSession,
     ownSession,
     ...(opts.maxConversations !== undefined ? { maxConversations: opts.maxConversations } : {}),
@@ -480,6 +493,8 @@ export async function startPersistent(opts: RunPersistentOptions): Promise<Persi
       await admission.drain();
       // pi's `session_shutdown` is not emitted here, so the beacon is stopped here.
       (admission.lent("presence") as { stop(): void } | undefined)?.stop();
+      trail.stop(0);
+      trail.close();
       session.dispose();
       disposed = true;
       log(`[bob] persistent session for ${opts.name} disposed cleanly`);

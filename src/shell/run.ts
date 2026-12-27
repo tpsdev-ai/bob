@@ -171,6 +171,7 @@ import {
   ToolLoopDetector,
   ToolLoopError,
 } from "./tool-loop.js";
+import { TrailRecorder } from "./trail/record.js";
 import type { TurnAdmission } from "./turn-admission.js";
 import { originValidationError, type TurnOrigin } from "./turn-origin.js";
 import {
@@ -616,6 +617,8 @@ export interface RunSession {
 // Resolved from bob.yaml/soul.md + the per-call model override before the
 // factory is called, so a fake factory in tests doesn't need filesystem access.
 export interface RunSessionConfig {
+  // bob#625: the process's audit-trail recorder, when this session has one.
+  trail?: import("./trail/record.js").TrailRecorder;
   // pi provider id (already mapped from the bob provider, e.g.
   // exe-dev-gateway → anthropic).
   provider: string;
@@ -831,6 +834,9 @@ export interface RunOptions {
   prMemorySeams?: PrMemorySeams;
   // Inject the pi session factory (tests). Defaults to the real SDK factory.
   sessionFactory?: RunSessionFactory;
+  // bob#625: inject the process's trail recorder (tests). Otherwise one is made
+  // for this agent under <home>/.bob/trail.
+  trail?: TrailRecorder;
   // Per-run run-log DELTA cap in bytes (see DEFAULT_RUNLOG_DELTA_CAP_BYTES). It
   // caps the STREAMED DELTA events only (message_update, tool_execution_update,
   // bash_execution_update, queue_update). Past it those deltas stop being written;
@@ -1071,11 +1077,45 @@ export async function runAgent(opts: RunOptions): Promise<RunResult> {
   }
   if (opts.mailTurn === true) resolved.config.mailTurn = true;
   const bounds = createRunBounds(limits, opts.timer);
+  // bob#625: one recorder per process. Its start line is written before the
+  // session exists, so a crash anywhere after this point leaves the start line.
+  const recorder = opts.trail ?? new TrailRecorder({ agent: opts.name });
+  resolved.config.trail = recorder;
+  const parent = trailParentValue(homedir());
+  recorder.start({
+    ver: readBuildInfo().version,
+    pid: process.pid,
+    ...(parent !== undefined ? { parent } : {}),
+  });
   try {
-    return await runBoundedSession(opts, opts.prompt, taskContract, resolved, bounds);
+    const result = await runBoundedSession(opts, opts.prompt, taskContract, resolved, bounds);
+    recorder.stop(result.exitCode);
+    return result;
   } finally {
     bounds.stop();
+    recorder.close();
   }
+}
+
+/** The BOB_TRAIL_PARENT value, accepted only when a trail file of that boot exists. */
+function trailParentValue(home: string): string | undefined {
+  const raw = process.env.BOB_TRAIL_PARENT;
+  if (raw === undefined) return undefined;
+  if (!/^[0-9a-f]{16}:[0-9]+$/.test(raw)) return "unknown";
+  const boot = raw.slice(0, 16);
+  try {
+    const root = join(home, ".bob", "trail");
+    for (const agent of readdirSync(root, { withFileTypes: true })) {
+      if (!agent.isDirectory()) continue;
+      for (const month of readdirSync(join(root, agent.name), { withFileTypes: true })) {
+        if (!month.isDirectory()) continue;
+        if (existsSync(join(root, agent.name, month.name, `${boot}.jsonl`))) return raw;
+      }
+    }
+  } catch {
+    return "unknown";
+  }
+  return "unknown";
 }
 
 // The run itself, under the bounds created by runAgent. Split out so the timer
@@ -1759,10 +1799,20 @@ async function runBoundedSession(
     };
 
     observer.startTurn();
-    // bob's own runner: the text IS the prompt (no command/template/skill
-    // expansion — see session.ts promptSession). Both bounds and loop breaker
-    // observe the turn; every send goes through the single bounded sender.
-    await raceLoop(boundedPrompt(session, prompt, bounds, loopController.signal));
+    // bob#625: one logical turn line per admitted run turn, and the ambient
+    // turn number the tool extension reads for its own lines.
+    const trail = config.trail;
+    const org = config.mailTurn === true ? "mail" : (config.sessionOrigin?.kind ?? "run");
+    const turnN = trail?.record("turn", { org });
+    const sendTurn = () => raceLoop(boundedPrompt(session, prompt, bounds, loopController.signal));
+    try {
+      if (trail !== undefined && turnN !== undefined) await trail.runInTurn(turnN, sendTurn);
+      else await sendTurn();
+    } catch (err) {
+      trail?.record("turn.end", { org, res: "failed" }, turnN !== undefined ? { turn: turnN } : {});
+      throw err;
+    }
+    trail?.record("turn.end", { org, res: "ok" }, turnN !== undefined ? { turn: turnN } : {});
     await raceLoop(bounds.guard(drainNonFinal()));
 
     // #145: the completion contract. Before this, a run settled `exitCode 0`
