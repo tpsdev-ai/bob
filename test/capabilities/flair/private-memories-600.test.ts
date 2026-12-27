@@ -1,6 +1,6 @@
 // bob#600: who can read a memory that the jarvis role saves, from bob.yaml to the request
-// Flair receives. Real: the runtime, the built flair extension, pi's tool loop and the turn
-// admission. Fake, on 127.0.0.1: the model and Flair.
+// Flair receives; bob#604: the source that this request carries. Real: the runtime, the built
+// extensions, pi's tool loop and the turn admission. Fake, on 127.0.0.1: the model and Flair.
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { generateKeyPairSync } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -8,6 +8,8 @@ import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import flairExtension from "../../../src/capabilities/flair/index.js";
+import presenceExtension from "../../../src/capabilities/presence/index.js";
+import { serializeMailTurnInput } from "../../../src/capabilities/tps-mail/prompt.js";
 import { projectPrivateMemories } from "../../../src/shell/capability-loader.js";
 import { runDoctor } from "../../../src/shell/doctor.js";
 import { initAgent } from "../../../src/shell/init.js";
@@ -16,14 +18,15 @@ import { overridesDir } from "../../../src/shell/overrides.js";
 import { type PersistentHandle, startPersistent } from "../../../src/shell/persistent.js";
 import { adoptAgent } from "../../../src/shell/position-runtime.js";
 import { loadProviderRegistry } from "../../../src/shell/provider-registry.js";
-import { resolveRunConfig, runAgent } from "../../../src/shell/run.js";
+import { resolveRunConfig, runAgent, runMailTurnLaunch } from "../../../src/shell/run.js";
 import { createTurnAdmission, runtimeEventBus } from "../../../src/shell/turn-admission.js";
 import type { TurnOrigin } from "../../../src/shell/turn-origin.js";
+import { jobsOn } from "../../shell/job-session.js";
 
 const AGENT = "agent-a";
 const CHANNEL = "111111111111111111";
 const GUILD = "222222222222222222";
-const ENV = ["BOB_CAP_FLAIR", "BOB_PERSISTENT"] as const;
+const ENV = ["BOB_CAP_FLAIR", "BOB_CAP_PRESENCE", "BOB_CAP_REACHY", "BOB_PERSISTENT"] as const;
 
 let root: string;
 let server: Server | undefined;
@@ -53,10 +56,13 @@ afterEach(async () => {
 const chunk = (delta: object, finish: string | null) =>
   `data: ${JSON.stringify({ id: "c", object: "chat.completion.chunk", created: 0, model: "m", choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`;
 
-/** An agent of `role` whose model calls flair_write once per turn, with `office.args`. */
-async function open(role: string) {
+/** An agent of `role` whose model asks for flair_write once per turn, with `office.args`; with
+ *  the capability `presence` it also writes a summary of each turn. `own` is added to its flair block. */
+async function open(role: string, capabilities = ["flair"], own = "") {
   const office = {
     args: {} as Record<string, unknown>,
+    /** How many user messages each question to the model had. */
+    heard: [] as number[],
     /** The bodies of the memory writes Flair received. */
     writes: [] as Array<Record<string, unknown>>,
     /** What flair_write answered the model, in order. */
@@ -74,7 +80,9 @@ async function open(role: string) {
       const body = text === "" ? {} : JSON.parse(text);
       if (req.method === "PUT") office.writes.push(body);
       if (!req.url?.startsWith("/v1/")) {
-        res.writeHead(200, { "content-type": "application/json" });
+        // Flair refuses a `supersedes` that names no row; the agent has one, "old".
+        const missing = body.supersedes !== undefined && body.supersedes !== "old";
+        res.writeHead(missing ? 409 : 200, { "content-type": "application/json" });
         res.end(JSON.stringify({ context: "" }));
         return;
       }
@@ -83,6 +91,8 @@ async function open(role: string) {
       const call = { name: "flair_write", arguments: JSON.stringify(office.args) };
       const calls = [{ index: 0, id: "t1", type: "function", function: call }];
       if (last.role === "tool") office.answers.push(JSON.stringify(last.content));
+      else
+        office.heard.push(body.messages.filter((m: { role: string }) => m.role === "user").length);
       const done = last.role === "tool";
       const delta = done ? { content: "done" } : { tool_calls: calls };
       res.writeHead(200, { "content-type": "text/event-stream" });
@@ -116,6 +126,8 @@ providers:
     budget: { maxOutputTokens: 4096, reasoning: off }
 `,
   );
+  // `handle.shutdown()` does not stop the presence beacon; this interval keeps it out of later tests.
+  const beacon = "  beaconIntervalMs: 2000000000\n";
   writeFileSync(
     join(dir, "bob.yaml"),
     `agent:
@@ -128,14 +140,9 @@ provider:
   base_url: ${base}/v1
 tools:
   allow:
-    - flair_write
-capabilities:
-  - flair
-flair:
-  url: ${base}
-  agentId: ${AGENT}
-  keyFile: ${keyFile}
-`,
+    - ${capabilities.includes("flair") ? "flair_write" : "read"}
+capabilities: [${capabilities.join(", ")}]
+${capabilities.map((name) => `${name}:\n  url: ${base}\n  agentId: ${AGENT}\n  keyFile: ${keyFile}\n${name === "flair" ? own : beacon}`).join("")}`,
   );
   office.registry = loadProviderRegistry({ path: join(root, "providers.yaml") });
   applyModelScaffold(AGENT, root, office.registry);
@@ -232,6 +239,11 @@ describe("who can read a memory of the jarvis role (#600)", () => {
     expect(visibilities(office)).toEqual(["shared"]);
     await expect(share()).rejects.toThrow("cannot tell where this turn came from");
     expect(office.writes).toHaveLength(1);
+    await tools.get("flair_write")?.execute("t1", { content: "a fact" });
+    expect(office.writes.map((body) => body.source)).toEqual([
+      '{"v":1,"via":"channel","author":"unknown","label":"office"}',
+      '{"v":1,"author":"unknown","label":"private"}',
+    ]);
   }, 60_000);
 
   it("another role: no share parameter, no visibility in the request, the same answer", async () => {
@@ -255,6 +267,304 @@ describe("who can read a memory of the jarvis role (#600)", () => {
       "createdAt",
     ]);
     expect(office.answers.at(-1)).toContain(`stored memory ${body?.id}"`);
+  }, 60_000);
+});
+
+describe("the source of a memory (#604)", () => {
+  const ROWS: Array<[string, TurnOrigin, string]> = [
+    [
+      "a server channel",
+      { kind: "discord", channelId: CHANNEL, guildId: GUILD },
+      '{"v":1,"via":"channel","author":"unknown","label":"office"}',
+    ],
+    [
+      "a direct message",
+      { kind: "discord", channelId: CHANNEL },
+      '{"v":1,"via":"dm","author":"unknown","label":"office"}',
+    ],
+    [
+      "a mail",
+      { kind: "mail", from: "agent-b" },
+      '{"v":1,"via":"mail","author":"unknown","label":"office"}',
+    ],
+    [
+      "a job",
+      { kind: "cron", job: "brief" },
+      '{"v":1,"via":"job","author":"self","label":"office"}',
+    ],
+  ];
+  const isSummary = (body: Record<string, unknown>) =>
+    String(body.content).startsWith('{"kind":"turn-summary"');
+
+  /** Runs one turn per row; gives what flair_write and what presence sent, in order. */
+  async function turns(role: string, own = "", rows = ROWS) {
+    const office = await open(role, ["flair", "presence"], own);
+    handle = await startPersistent({
+      name: AGENT,
+      agentsRoot: root,
+      hostRoot: join(root, "host"),
+      registry: office.registry,
+      log: () => {},
+    });
+    for (const [i, [, origin]] of rows.entries()) {
+      // pi passes an unknown argument on, and flair_write does not use it.
+      office.args = { content: "a fact", supersedes: "old", source: "a claim" };
+      await handle.admitTurn(origin, "remember this");
+      // The turn does not wait for the summary's request.
+      const deadline = Date.now() + 5_000;
+      while (office.writes.filter(isSummary).length <= i && Date.now() < deadline)
+        await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    expect(office.answers.map((answer) => answer.includes("stored memory"))).toEqual(
+      rows.map(() => true),
+    );
+    return {
+      heard: office.heard,
+      facts: office.writes.filter((body) => !isSummary(body)),
+      summaries: office.writes.filter(isSummary),
+      parameters: office.parameters,
+    };
+  }
+
+  it("the persistent runtime: flair_write and the turn summary send the source of their turn, also with `supersedes`", async () => {
+    const { facts, summaries } = await turns("jarvis");
+    const sources = ROWS.map(([, , source]) => source);
+    expect(facts.map((body) => body.source)).toEqual(sources);
+    expect(facts.map((body) => body.supersedes)).toEqual(ROWS.map(() => "old"));
+    expect(summaries.map((body) => body.source)).toEqual(sources);
+  }, 60_000);
+
+  const JOB = '{"v":1,"via":"job","author":"self","label":"office"}';
+  const IN_CHANNEL = '{"v":1,"via":"channel","author":"unknown","label":"office"}';
+  const originOf = (body: Record<string, unknown>) => JSON.parse(String(body.content)).origin.kind;
+
+  it("a job, which has a conversation of its own, and the channel turn after it: each has its own source", async () => {
+    const rows = [3, 0, 3, 0].flatMap((i) => ROWS.slice(i, i + 1));
+    const { facts, summaries, heard } = await turns("jarvis", "", rows);
+    expect(heard).toEqual([1, 1, 1, 2]);
+    expect(facts.map((body) => body.source)).toEqual([JOB, IN_CHANNEL, JOB, IN_CHANNEL]);
+    expect(summaries.map((body) => [originOf(body), body.source])).toEqual([
+      ["cron", JOB],
+      ["discord", IN_CHANNEL],
+      ["cron", JOB],
+      ["discord", IN_CHANNEL],
+    ]);
+  }, 60_000);
+
+  it.each([
+    ["absent", ""],
+    ["false", "  private_memories: false\n"],
+  ])(
+    "private_memories %s: neither request has a source, and the fields are those of before",
+    async (_name, own) => {
+      const { facts, summaries, parameters } = await turns("ea", own);
+      expect(parameters).toEqual(["content", "durability", "supersedes"]);
+      const fields = ["id", "agentId", "content", "durability", "createdAt"];
+      expect(facts.map((body) => Object.keys(body))).toEqual(
+        ROWS.map(() => [...fields, "supersedes"]),
+      );
+      expect(summaries.map((body) => Object.keys(body))).toEqual(ROWS.map(() => fields));
+    },
+    60_000,
+  );
+
+  it.each([
+    [
+      "a valid one",
+      '{"url":"http://127.0.0.1:9","agentId":"b","keyFile":"/b","private_memories":true}',
+    ],
+    ["a malformed one", '{"url":'],
+  ])(
+    "an agent with presence and without flair does not take a leftover flair setting: %s",
+    async (_name, leftover) => {
+      process.env.BOB_CAP_FLAIR = leftover;
+      process.env.BOB_CAP_REACHY = leftover;
+      const office = await open("reviewer", ["presence"]);
+      handle = await startPersistent({
+        name: AGENT,
+        agentsRoot: root,
+        hostRoot: join(root, "host"),
+        registry: office.registry,
+        log: () => {},
+      });
+      await handle.admitTurn({ kind: "cron", job: "brief" }, "hi");
+      const deadline = Date.now() + 5_000;
+      while (office.writes.length === 0 && Date.now() < deadline)
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      expect(office.writes.map(isSummary)).toEqual([true]);
+      expect(office.writes[0]).not.toHaveProperty("source");
+      expect(process.env.BOB_CAP_REACHY).toBeUndefined();
+      // An unrelated variable stays.
+      expect(process.env.PATH).toBeDefined();
+    },
+    60_000,
+  );
+
+  it("the presence extension: a summary outside every admitted turn is `private`, also after an admitted one", async () => {
+    const office = await open("jarvis");
+    const url = `http://127.0.0.1:${((server as Server).address() as { port: number }).port}`;
+    const flair = { url, agentId: AGENT, keyFile: join(root, "agent.key") };
+    process.env.BOB_PERSISTENT = "1";
+    process.env.BOB_CAP_PRESENCE = JSON.stringify(flair);
+    process.env.BOB_CAP_FLAIR = JSON.stringify({ ...flair, private_memories: true });
+    const handlers = new Map<string, (event: object) => void>();
+    const session = { subscribe: () => () => {}, dispose() {}, prompt: () => end(true) } as never;
+    const admission = createTurnAdmission({ log: () => {}, jobSession: jobsOn(() => session) });
+    await presenceExtension({
+      events: runtimeEventBus({ admission }),
+      on: (event: string, handler: (event: object) => void) => handlers.set(event, handler),
+      getAllTools: () => [],
+    } as never);
+    const end = async (start: boolean) => {
+      const sent = office.writes.length;
+      if (start) handlers.get("before_agent_start")?.({ prompt: "hi" });
+      handlers.get("agent_end")?.({ messages: [] });
+      const deadline = Date.now() + 5_000;
+      while (office.writes.length === sent && Date.now() < deadline)
+        await new Promise((resolve) => setTimeout(resolve, 5));
+    };
+    admission.bind(session);
+    try {
+      await end(true);
+      await admission.admitTurn({ kind: "cron", job: "brief" }, "hi");
+      await end(false);
+    } finally {
+      handlers.get("session_shutdown")?.({});
+    }
+    const outside = '{"v":1,"author":"unknown","label":"private"}';
+    expect(office.writes.map((body) => body.source)).toEqual([
+      outside,
+      '{"v":1,"via":"job","author":"self","label":"office"}',
+      outside,
+    ]);
+  }, 60_000);
+
+  it("a stopped job that goes on during a channel turn keeps the source of a job, and the channel its own", async () => {
+    const office = await open("jarvis");
+    const url = `http://127.0.0.1:${((server as Server).address() as { port: number }).port}`;
+    const flair = { url, agentId: AGENT, keyFile: join(root, "agent.key") };
+    process.env.BOB_CAP_PRESENCE = JSON.stringify(flair);
+    process.env.BOB_CAP_FLAIR = JSON.stringify({ ...flair, private_memories: true });
+    const log: string[] = [];
+    const held = Promise.withResolvers<void>();
+    /** The two extensions as pi loads them into one session, here a session without a model. */
+    const load = async (jobRun?: "primary") => {
+      type Tool = { name: string; execute(id: string, args: object): Promise<unknown> };
+      const tools = new Map<string, Tool>();
+      const handlers = new Map<string, (event: object) => void>();
+      const pi = {
+        events: runtimeEventBus({ admission, ...(jobRun ? { jobRun } : {}) }),
+        on: (event: string, handler: (event: object) => void) => handlers.set(event, handler),
+        registerTool: (tool: Tool) => tools.set(tool.name, tool),
+        getAllTools: () => [],
+      } as never;
+      process.env.BOB_PERSISTENT = jobRun ? "" : "1";
+      await flairExtension(pi);
+      await presenceExtension(pi);
+      const end = async (fact: string) => {
+        await tools.get("flair_write")?.execute("t1", { content: fact });
+        handlers.get("agent_end")?.({ messages: [] });
+      };
+      const start = () => handlers.get("before_agent_start")?.({ prompt: "hi" });
+      return { start, end, stop: () => handlers.get("session_shutdown")?.({}) };
+    };
+    const jobSession = async () => {
+      const own = await load("primary");
+      let emit = (_event: object) => {};
+      const prompt = async () => {
+        own.start();
+        for (let i = 0; i < 4; i++)
+          emit({ type: "tool_execution_start", toolName: "flair_write", args: {} });
+        await held.promise;
+        await own.end("a job's fact");
+      };
+      const subscribe = (next: typeof emit) => {
+        emit = next;
+        return () => {};
+      };
+      return { session: { subscribe, prompt, dispose() {} } as never, close() {} };
+    };
+    const admission = createTurnAdmission({
+      ...{ log: (line: string) => log.push(line), loopAbortGraceMs: 1, jobSession },
+    });
+    const resident = await load();
+    const sent = async (count: number) => {
+      const deadline = Date.now() + 5_000;
+      while (office.writes.length < count && Date.now() < deadline)
+        await new Promise((resolve) => setTimeout(resolve, 5));
+    };
+    const prompt = async () => {
+      resident.start();
+      held.resolve();
+      await sent(2); // both of the job
+      await resident.end("a fact");
+    };
+    admission.bind({ subscribe: () => () => {}, dispose() {}, prompt } as never);
+    try {
+      await expect(admission.admitTurn({ kind: "cron", job: "brief" }, "brief")).rejects.toThrow(
+        "tool call",
+      );
+      expect(log.join("\n")).toContain("prompt did not settle within 1ms");
+      expect(office.writes).toEqual([]);
+      await admission.admitTurn({ kind: "discord", channelId: CHANNEL, guildId: GUILD }, "hi");
+      await sent(4);
+    } finally {
+      resident.stop();
+    }
+    expect(
+      office.writes.map((body) => [isSummary(body) ? originOf(body) : body.content, body.source]),
+    ).toEqual([
+      ["a job's fact", JOB],
+      ["cron", JOB],
+      ["a fact", IN_CHANNEL],
+      ["discord", IN_CHANNEL],
+    ]);
+  }, 60_000);
+
+  it("one-shot: `bob run`, a mail turn, and a session that declares neither", async () => {
+    const office = await open("jarvis");
+    office.args = { content: "a fact" };
+    const options = {
+      name: AGENT,
+      agentsRoot: root,
+      hostRoot: join(root, "host"),
+      registry: office.registry,
+    };
+    const run = (declared: object) =>
+      runAgent({ ...options, prompt: "remember this", captureStdout: true, ...declared });
+    await run({ sessionOrigin: { kind: "run" } });
+    const input = serializeMailTurnInput({ sender: "agent-b", messageId: "m-1", body: "hi" });
+    expect(await runMailTurnLaunch({ ...options, input, write: async () => {} })).toBe(0);
+    await run({});
+    expect(office.writes.map((body) => body.source)).toEqual([
+      '{"v":1,"via":"run","author":"self","label":"office"}',
+      '{"v":1,"via":"mail","author":"unknown","label":"office"}',
+      '{"v":1,"author":"unknown","label":"private"}',
+    ]);
+  }, 60_000);
+
+  it("a mail turn that is also declared a run counts as a mail, and may not share a memory", async () => {
+    const office = await open("jarvis");
+    const run = () =>
+      runAgent({
+        name: AGENT,
+        prompt: "remember this",
+        agentsRoot: root,
+        hostRoot: join(root, "host"),
+        registry: office.registry,
+        captureStdout: true,
+        mailTurn: true,
+        sessionOrigin: { kind: "run" },
+      });
+    office.args = { content: "a fact", share: true };
+    await run();
+    expect(office.answers.at(-1)).toContain("a mail");
+    expect(office.writes).toEqual([]);
+    office.args = { content: "a fact" };
+    await run();
+    expect(office.writes.map((body) => body.source)).toEqual([
+      '{"v":1,"via":"mail","author":"unknown","label":"office"}',
+    ]);
   }, 60_000);
 });
 

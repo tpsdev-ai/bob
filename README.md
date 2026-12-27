@@ -68,6 +68,24 @@ ordinary direct message: server channels and ordinary direct messages share one
 conversation (bob#234). Where their tools allow it, a channel turn and a scheduled job can
 also read the agent's private memories, those from a direct message or a mail turn included.
 
+With the same setting, bob notes in which kind of turn it wrote a memory of the agent, in
+Flair's `source` field: `{"v":1,"via":"channel","author":"unknown","label":"office"}`. `via` is
+`channel`, `dm`, `mail`, `job`, `run` or `voice`; `label` is `office` or `private`. `author` is
+`self` for a job and a run, and `unknown` for a channel, an ordinary direct message, a mail and
+the room, where bob does not know whether it was the owner.
+
+- `flair_write` and the turn summaries of `presence` take the value from the turn, not from what
+  the model passes. A memory that replaces another one gets the source of the turn that writes it.
+- When `bob run` writes the record of a pull request, it is `run`.
+- `reachy` sends its records with `voice`, also that of a `reachy_say` from a job or a channel.
+- When bob does not know the kind of turn, as in an interactive session, the value has no `via`
+  and the label is `private`.
+
+Except for `reachy`, the value describes the turn that wrote the memory, not where the text first
+came from. It also does not say who can read the memory; that is its visibility. bob does not act
+on it yet. `flair_get` returns the whole record, so the agent can see it there. It is not proof:
+whoever can write as the agent can put any text there.
+
 ### Flair identity, and where the soul lives
 
 Registering an Agent record writes to Flair's admin-only `Agent` table, so onboarding needs an **admin credential** for the target instance. Registration reads `FLAIR_ADMIN_PASS` or the `0600` `~/.flair/admin-pass` file `flair init` writes. bob takes `FLAIR_ADMIN_PASS` out of its environment at startup and hands the value only to registration. Soul writes by `bob onboard` and `bob align` use operator Basic auth and read **only that file**, at each push; an environment password alone cannot authorize the Soul step. `--admin-pass-file <path>` overrides the file path and `--admin-user <user>` overrides the default `admin` username for these setup commands. Never pass the password value as a command-line flag, since argv is world-readable and lands in shell history. A missing file stops the Soul push with a path and remedy. `--no-flair` scaffolds an agent with no Flair identity at all; `--flair-url` points onboard at a hub instead of the local spoke. For `bob align`, pass `--flair-url <url>` again: align compares this operator-selected URL with the agent-writable `bob.yaml` URL and refuses a mismatch before sending Basic auth. Operator Basic auth is sent only over HTTPS or numeric loopback HTTP.

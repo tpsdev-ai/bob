@@ -87,7 +87,7 @@ export interface PresenceFlairClient {
   presenceBeat(opts: PresenceBeatOpts): Promise<void>;
   write(
     content: string,
-    opts?: { durability?: Durability; supersedes?: string },
+    opts?: { durability?: Durability; supersedes?: string; source?: string },
   ): Promise<{ id: string }>;
 }
 
@@ -127,6 +127,9 @@ export type BeaconScheduler = (intervalMs: number, fire: () => void) => BeaconHa
 
 export interface WirePresenceOptions {
   admission?: Pick<TurnAdmission, "readOrigin">;
+  // bob#604: the source of a memory written now (shell/memory-source.ts), read when a
+  // turn's summary is built. Absent: a summary carries none.
+  memorySource?: () => string;
   pi: PresencePiLike;
   flair: PresenceFlairClient;
   config: PresenceCapabilityConfig;
@@ -456,6 +459,8 @@ export function wirePresence(opts: WirePresenceOptions): PresenceHandle {
     pi.on("agent_end", (e) => {
       if (!summaryEnabled) return;
       const messages = e.messages;
+      // Read here, inside the turn; the next turn may start before the last retry.
+      const source = opts.memorySource?.();
       void (async (): Promise<void> => {
         let content: string;
         try {
@@ -478,7 +483,7 @@ export function wirePresence(opts: WirePresenceOptions): PresenceHandle {
         }
         for (let attempt = 0; attempt <= SUMMARY_MAX_RETRIES; attempt++) {
           try {
-            await flair.write(content, { durability: summaryDurability });
+            await flair.write(content, { durability: summaryDurability, source });
             return;
           } catch (err) {
             if (attempt < SUMMARY_MAX_RETRIES) {

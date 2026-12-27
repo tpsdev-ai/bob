@@ -43,6 +43,8 @@ export interface FlairBootstrapTarget {
   agentId: string;
   keyFile: string;
   maxTokens: number;
+  // bob#604: the resolved `flair.private_memories`; absent when it is off.
+  privateMemories?: true;
 }
 
 // Test seams, mirroring FlairHttpClientOptions. Production passes none.
@@ -87,6 +89,7 @@ export function flairBootstrapTarget(
     agentId,
     keyFile,
     maxTokens: typeof tokens === "number" && tokens > 0 ? tokens : DEFAULT_FLAIR_BOOTSTRAP_TOKENS,
+    ...(cfg.private_memories === true ? { privateMemories: true } : {}),
   };
 }
 

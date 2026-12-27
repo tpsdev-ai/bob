@@ -310,25 +310,31 @@ export class UnixSocketReachyClient implements ReachyCommands {
  * metadata (spec §3.4). Its Flair OWNER is the client's authenticated agent
  * (bob#356 round 2): Flair's Memory owner guard refuses a body whose agentId is
  * not the signing agent, so no `authorId` label is sent as the owner.
+ * A nonempty `source` (bob#604) is sent as it is.
  */
-export function flairMemoryWriter(client: {
-  write(
-    content: string,
-    opts?: {
-      durability?: string;
-      visibility?: string;
-      authorId?: string;
-      // The client also accepts string metadata (bob#478); reachy sends an object.
-      metadata?: Record<string, unknown> | string;
-    },
-  ): Promise<{ id: string }>;
-}): MemoryWriter {
+export function flairMemoryWriter(
+  client: {
+    write(
+      content: string,
+      opts?: {
+        durability?: string;
+        visibility?: string;
+        authorId?: string;
+        // The client also accepts string metadata (bob#478); reachy sends an object.
+        metadata?: Record<string, unknown> | string;
+        source?: string;
+      },
+    ): Promise<{ id: string }>;
+  },
+  source?: string,
+): MemoryWriter {
   return {
     writePrivate(write) {
       return client.write(write.content, {
         durability: "standard",
         visibility: "private",
         metadata: write.metadata,
+        source,
       });
     },
   };
@@ -336,24 +342,28 @@ export function flairMemoryWriter(client: {
 
 /**
  * The DURABLE OrgEvent store over the SAME flair client the memory goes through
- * (round 2 item 2): each event is persisted as a private record and read back by
- * its correlation id. No new event store is invented.
+ * (round 2 item 2): `write` requests a private record for an event, and `getById` reads
+ * one by its record id. No new event store is invented. `source` as above.
  */
-export function flairOrgEventStore(client: {
-  write(
-    content: string,
-    opts?: {
-      id?: string;
-      durability?: string;
-      visibility?: string;
-      authorId?: string;
-      // The client also accepts string metadata (bob#478); reachy sends an object.
-      metadata?: Record<string, unknown> | string;
-    },
-  ): Promise<{ id: string }>;
-  /** The exact-id read: GET /Memory/<id> (bob's FlairHttpClient.get). */
-  get(id: string): Promise<{ content?: string } | null>;
-}): OrgEventStore {
+export function flairOrgEventStore(
+  client: {
+    write(
+      content: string,
+      opts?: {
+        id?: string;
+        durability?: string;
+        visibility?: string;
+        authorId?: string;
+        // The client also accepts string metadata (bob#478); reachy sends an object.
+        metadata?: Record<string, unknown> | string;
+        source?: string;
+      },
+    ): Promise<{ id: string }>;
+    /** The exact-id read: GET /Memory/<id> (bob's FlairHttpClient.get). */
+    get(id: string): Promise<{ content?: string } | null>;
+  },
+  source?: string,
+): OrgEventStore {
   return {
     async write(event) {
       const recordId = orgEventRecordId(event);
@@ -364,6 +374,7 @@ export function flairOrgEventStore(client: {
         // No authorId: the record's owner is the authenticated agent (round 2).
         // The event's own `authorId` label travels inside its content.
         metadata: { kind: event.kind, orgEventId: recordId },
+        source,
       });
       return { id };
     },

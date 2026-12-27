@@ -9,7 +9,8 @@
 //   signature = Ed25519( "<agentId>:<tsMs>:<nonce>:<METHOD>:<path>" )
 //   - tsMs is Date.now() in MILLISECONDS (NOT seconds — a 1000x error → 401).
 //   search: POST /SemanticSearch {agentId, q, limit} -> { results:[{id,content,createdAt,_score}] }
-//   write : PUT  /Memory/<id> {id, agentId, content, durability, createdAt, supersedes?, visibility?}
+//   write : PUT  /Memory/<id> {id, agentId, content, durability, createdAt, supersedes?, visibility?,
+//           metadata?, tags?, subject?, source?}
 //   get   : GET  /Memory/<id>
 //   soul  : PUT  /Soul/<agentId:key> {id, agentId, key, value, durability, createdAt}
 //           GET  /Soul/<agentId:key>
@@ -193,6 +194,8 @@ export interface FlairWriteOptions {
   metadata?: Record<string, unknown> | string;
   tags?: string[];
   subject?: string;
+  // bob#604: the text of Flair's Memory `source` (shell/memory-source.ts).
+  source?: string;
   timeoutMs?: number;
   maxResponseBytes?: number;
 }
@@ -556,6 +559,7 @@ export class FlairHttpClient implements FlairClient {
     if (opts.metadata) body.metadata = opts.metadata;
     if (opts.tags && opts.tags.length > 0) body.tags = opts.tags;
     if (opts.subject) body.subject = opts.subject;
+    if (opts.source) body.source = opts.source;
     await this.signedFetchWithBounds("PUT", `/Memory/${encodeURIComponent(id)}`, body, opts);
     return { id, createdAt };
   }

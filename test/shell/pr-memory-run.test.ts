@@ -106,7 +106,7 @@ function scriptedSession(prompts?: string[]): RunSession {
   };
 }
 
-function scaffold(root: string, url: string, keyFile: string): void {
+function scaffold(root: string, url: string, keyFile: string, flair: string[] = []): void {
   const dir = join(root, AGENT);
   mkdirSync(join(dir, "work"), { recursive: true });
   mkdirSync(join(dir, ".pi-agent"), { recursive: true });
@@ -134,6 +134,7 @@ function scaffold(root: string, url: string, keyFile: string): void {
       `  url: ${url}`,
       `  agentId: ${AGENT}`,
       `  keyFile: ${keyFile}`,
+      ...flair,
       "",
     ].join("\n"),
   );
@@ -290,6 +291,45 @@ describe("`bob run` with a launcher pr_ref", () => {
     }
   });
 
+  it.each([
+    ["on", "true", ["source"], '{"v":1,"via":"run","author":"self","label":"office"}'],
+    ["off", "false", [], undefined],
+    ["absent", undefined, [], undefined],
+  ])(
+    "flair.private_memories %s: the records of two rounds and their source (#604)",
+    async (_name, value, added, source) => {
+      const stub = await startMemoryStub();
+      stubs.push(stub);
+      scaffold(
+        root,
+        stub.url,
+        keyFile,
+        value === undefined ? [] : [`  private_memories: ${value}`],
+      );
+      const recalled: unknown[] = [];
+      for (const prompt of ["round N", "round N+1"]) {
+        await runAgent({
+          name: AGENT,
+          prompt,
+          agentsRoot: root,
+          taskBinding: binding(PR),
+          sessionFactory: async (c) => {
+            recalled.push(c.prMemory);
+            return scriptedSession();
+          },
+        });
+      }
+      // The second round reads the first one's record back, with or without a source.
+      expect(recalled[0]).toBeUndefined();
+      expect(recalled[1]).toContain(PR_MEMORY_PROMPT_HEADING);
+      const records = [...stub.memories.values()];
+      const fields = ["id", "agentId", "content", "durability", "createdAt", "visibility"];
+      const expected = [...fields, "tags", "subject", ...added];
+      expect(records.map((record) => Object.keys(record))).toEqual([expected, expected]);
+      expect(records.map((record) => record.source)).toEqual([source, source]);
+    },
+  );
+
   it("a different PR recalls nothing", async () => {
     const stub = await startMemoryStub();
     stubs.push(stub);
@@ -361,16 +401,20 @@ describe("`bob run` with a launcher pr_ref", () => {
 // factory from being invoked.
 describe("`bob run` recall under the run's cancellation guard (bob#319)", () => {
   it("a run terminated while recall is in flight aborts the recall request and builds no session", async () => {
-    scaffold(root, "http://127.0.0.1:1", keyFile); // no Flair is listening
+    // No Flair is listening.
+    scaffold(root, "http://127.0.0.1:1", keyFile, ["  private_memories: true"]);
+    const written: Array<{ content: string; source?: string }> = [];
     const wall = captureWallClock();
     const started = Date.now();
     const state = { aborts: 0, firstAbortMs: Number.POSITIVE_INFINITY };
     // Hold the two recall requests (the by-id read and the listing) and report
     // the abort the run's signal delivers to them; serve the round-end write and
     // the prune listing so the run can finish.
-    const fetchImpl = ((url: string, init: { method?: string; signal?: AbortSignal }) =>
+    type Init = { method?: string; signal?: AbortSignal; body?: string };
+    const fetchImpl = ((url: string, init: Init) =>
       new Promise((resolve, reject) => {
         if (init.method === "PUT") {
+          written.push(JSON.parse(init.body ?? ""));
           resolve({ ok: true, status: 200, text: async () => JSON.stringify({ id: "x" }) });
           return;
         }
@@ -416,6 +460,11 @@ describe("`bob run` recall under the run's cancellation guard (bob#319)", () => 
     expect(state.aborts).toBeGreaterThan(0);
     expect(state.firstAbortMs).toBeLessThan(1000);
     expect(stderr).toContain("the run was terminated");
+    // The aborted round's record has a source too (#604).
+    expect(written.map((record) => record.source)).toEqual([
+      '{"v":1,"via":"run","author":"self","label":"office"}',
+    ]);
+    expect(written[0]?.content).toContain('"outcome":"aborted"');
   }, 15_000);
 
   it("a run terminated after recall returns, before the session factory is invoked, does not invoke it", async () => {

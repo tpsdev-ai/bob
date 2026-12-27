@@ -24,6 +24,9 @@ export interface FlairDouble {
   url: string;
   /** OrgEvents written (parsed from the Memory content), in order. */
   audits: Array<{ kind: string; summary: string; owner: string }>;
+  /** The body of every Memory PUT that passed the signature and owner checks, in order, also of
+   *  one that `refuseObjectMetadata` then refused. */
+  memories: Array<Record<string, unknown>>;
   /** Every refusal, with its reason. */
   refusals: Array<{ status: number; reason: string }>;
   close(): void;
@@ -31,9 +34,11 @@ export interface FlairDouble {
 
 export async function startFlairDouble(
   agents: Record<string, KeyObject>,
-  opts: { bootstrap?: string } = {},
+  // `refuseObjectMetadata`: as Flair's schema, where `metadata` is a String (bob#497).
+  opts: { bootstrap?: string; refuseObjectMetadata?: boolean } = {},
 ): Promise<FlairDouble> {
   const audits: FlairDouble["audits"] = [];
+  const memories: FlairDouble["memories"] = [];
   const refusals: FlairDouble["refusals"] = [];
   const keys = new Map(Object.entries(agents).map(([id, k]) => [id, createPublicKey(k)]));
   const server: Server = createServer((req, res) => {
@@ -74,7 +79,7 @@ export async function startFlairDouble(
         return;
       }
       if (req.method === "PUT" && path.startsWith("/Memory/")) {
-        let parsed: { agentId?: string; content?: string };
+        let parsed: { agentId?: string; content?: string; metadata?: unknown };
         try {
           parsed = JSON.parse(body);
         } catch {
@@ -82,6 +87,10 @@ export async function startFlairDouble(
         }
         if (parsed.agentId !== agentId) {
           return refuse(403, `owner ${parsed.agentId} is not the signing agent ${agentId}`);
+        }
+        memories.push(parsed);
+        if (opts.refuseObjectMetadata && typeof parsed.metadata === "object") {
+          return refuse(400, "metadata must be a string");
         }
         try {
           const event = JSON.parse(parsed.content ?? "") as { kind: string; summary: string };
@@ -100,5 +109,6 @@ export async function startFlairDouble(
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
   const addr = server.address();
   const port = typeof addr === "object" && addr ? addr.port : 0;
-  return { url: `http://127.0.0.1:${port}`, audits, refusals, close: () => server.close() };
+  const url = `http://127.0.0.1:${port}`;
+  return { url, audits, memories, refusals, close: () => server.close() };
 }

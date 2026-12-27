@@ -936,6 +936,9 @@ const SERVICE = "bob:turn-admission";
 // today only an operator's one-shot `bob run` ({kind:"run"}). Absent for every
 // other session (a mail turn, an interactive launch), so nothing defaults to it.
 const SESSION_ORIGIN_SERVICE = "bob:session-origin";
+// bob#604: declared for a one-shot session that answers one mail. It is not an origin:
+// `boundOrigin` stays undefined in that session.
+const MAIL_TURN_SERVICE = "bob:mail-turn";
 // bob#356 V2a: the resident reachy capability's speech bridge, handed to the
 // FRESH voice session so its `reachy_say` sends through the one live sidecar
 // link (the sidecar accepts one connection). The function is a runtime service,
@@ -980,6 +983,7 @@ export function admissionEventBus(admission: TurnAdmission): EventBus {
 export function runtimeEventBus(services: {
   admission?: TurnAdmission;
   sessionOrigin?: TurnOrigin;
+  mailTurn?: boolean;
   voiceSpeech?: VoiceSpeech;
   protectedChannels?: readonly string[];
   privateDm?: PinnedDm;
@@ -999,6 +1003,11 @@ export function runtimeEventBus(services: {
     const frozen = approvedOrigin(sessionOrigin);
     bus.on(SESSION_ORIGIN_SERVICE, (receive) => {
       (receive as (value: TurnOrigin) => void)({ ...frozen });
+    });
+  }
+  if (services.mailTurn === true) {
+    bus.on(MAIL_TURN_SERVICE, (receive) => {
+      (receive as (value: true) => void)(true);
     });
   }
   if (voiceSpeech) {
@@ -1136,6 +1145,15 @@ export function getSessionOrigin(pi: { events: Pick<EventBus, "emit"> }): TurnOr
     origin = value;
   });
   return origin;
+}
+
+/** Whether the runtime declared this session a one-shot mail turn (bob#604). */
+export function isMailTurn(pi: { events: Pick<EventBus, "emit"> }): boolean {
+  let mailTurn = false;
+  pi.events.emit(MAIL_TURN_SERVICE, () => {
+    mailTurn = true;
+  });
+  return mailTurn;
 }
 
 /**

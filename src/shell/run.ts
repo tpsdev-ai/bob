@@ -679,6 +679,9 @@ export interface RunSessionConfig {
   // passes RunOptions.sessionOrigin); absent for `bob launch`, a mail turn and
   // every other caller. Never read from bob.yaml or a prompt.
   sessionOrigin?: TurnOrigin;
+  // bob#604: this one-shot session answers one mail (RunOptions.mailTurn). Read for the
+  // source of its memories and for the reason that a refused share names, not as an origin.
+  mailTurn?: boolean;
   // The tool policy resolved from bob.yaml's `tools:` block + top-level
   // `resident:` flag, with role.json as the ceiling (see tool-allowlist.ts).
   // `tools` is pi's STRICT allowlist and is REQUIRED: the type says so, and
@@ -957,7 +960,12 @@ async function finalizePrMemory(
   if (target === undefined || ref === undefined) return;
   try {
     await writePrMemoryRound({
-      target: { url: target.url, agentId: target.agentId, keyFile: target.keyFile },
+      target: {
+        url: target.url,
+        agentId: target.agentId,
+        keyFile: target.keyFile,
+        privateMemories: target.privateMemories,
+      },
       ref,
       identity: { agentId: target.agentId, repository: ref.repository, prNumber: ref.number },
       evidence,
@@ -1053,6 +1061,7 @@ export async function runAgent(opts: RunOptions): Promise<RunResult> {
   if (opts.sessionOrigin?.kind === "run" && opts.mailTurn !== true) {
     resolved.config.sessionOrigin = { kind: "run" };
   }
+  if (opts.mailTurn === true) resolved.config.mailTurn = true;
   const bounds = createRunBounds(limits, opts.timer);
   try {
     return await runBoundedSession(opts, opts.prompt, taskContract, resolved, bounds);
