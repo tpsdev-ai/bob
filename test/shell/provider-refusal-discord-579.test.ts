@@ -56,7 +56,7 @@ class FakeClient implements DiscordClient {
     return null;
   }
   async sendTyping(): Promise<void> {}
-  fire(channelId: string): void {
+  fire(channelId: string, guildId: string | null = "900"): void {
     this.handler?.({
       id: "m1",
       channelId,
@@ -65,6 +65,7 @@ class FakeClient implements DiscordClient {
       content: "<@1> hello",
       mentions: { botUserId: "1", users: {}, roles: {}, channels: {} },
       mentionsBot: true,
+      ...(guildId !== null ? { guildId } : {}),
     });
   }
 }
@@ -166,6 +167,15 @@ describe("Discord answers a refused turn (#579)", () => {
     expect(text).not.toContain("example-plan");
     expect(text).not.toContain("usage limit has been reached");
     expect(h.logs.filter((m) => m.startsWith("[bob] turn failed:"))).toHaveLength(1);
+    h.admission.close();
+  });
+
+  it("a direct message's fixed line does not quote the message (bob#622)", async () => {
+    const h = harness("limit", { withReset: true });
+    h.client.fire(CHANNEL, null);
+    await flush();
+    expect(h.client.replies).toHaveLength(1);
+    expect(h.client.replies[0]?.replyTo).toBeUndefined();
     h.admission.close();
   });
 
