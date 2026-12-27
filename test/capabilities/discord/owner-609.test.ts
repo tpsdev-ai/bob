@@ -361,9 +361,8 @@ describe("whose message it was (#609)", () => {
       const id = "300000000000000001";
       expect(await say({ ...inDm, ...form, id })).toBe("dm owner");
       expect(seen.discord).toEqual([CHECK, ...answerIn(DM)]);
-      expect(seen.posts).toMatchObject([
-        { content: "done", message_reference: { message_id: id } },
-      ]);
+      expect(seen.posts).toMatchObject([{ content: "done" }]);
+      expect(seen.posts[0]).not.toHaveProperty("message_reference");
       // Without text there is no turn. The channel is not checked again.
       deliver({ ...inDm, ...form, content: "", attachments: [{ id: "1" }] });
       expect(await say({ ...inDm, ...form })).toBe("dm owner");
