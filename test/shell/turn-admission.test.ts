@@ -163,6 +163,12 @@ async function harness(clientFor?: (admission: TurnAdmission) => DiscordClient) 
       return { stop() {} };
     },
     sessionFactory: async (config) => {
+      // The run of a job: the same fake, wired once and kept after the run. Its build
+      // can be held up as the wait for the resident session can.
+      if (config.jobRun !== undefined) {
+        await idle();
+        return { ...session, dispose() {} };
+      }
       admission = config.turnAdmission as typeof admission;
       const events = isolatedLoaderOptions(config).eventBus;
       if (!events) throw new Error("missing admission event bus");
@@ -335,32 +341,41 @@ describe("round 5 interleavings", () => {
     }
   });
 
-  it("(b) a cron fire released during shutdown sets no origin and starts no turn", async () => {
-    const h = await harness();
-    h.turn("cron-secret").before.resolve();
-    h.turn("cron-secret").finish.resolve();
-    const insideIdle = deferred();
-    const release = deferred();
-    h.setIdle(async () => {
-      insideIdle.resolve();
-      await release.promise;
+  type Harness = Awaited<ReturnType<typeof harness>>;
+  for (const [what, start] of [
+    ["a cron fire", (h: Harness) => h.fireCron()],
+    [
+      "a channel turn",
+      (h: Harness) =>
+        h.handle.admitTurn({ kind: "discord", channelId: "123", guildId: "900" }, "cron-secret"),
+    ],
+  ] as const) {
+    it(`(b) ${what} released during shutdown sets no origin and starts no turn`, async () => {
+      const h = await harness();
+      h.turn("cron-secret").before.resolve();
+      h.turn("cron-secret").finish.resolve();
+      const insideIdle = deferred();
+      const release = deferred();
+      h.setIdle(async () => {
+        insideIdle.resolve();
+        await release.promise;
+      });
+      const outcome = start(h).then(
+        () => "started",
+        () => "closed",
+      );
+      await insideIdle.promise;
+      const shutdown = h.handle.shutdown();
+      release.resolve();
+      expect(await outcome).toBe("closed");
+      await shutdown;
+      expect(h.starts).toEqual([]);
+      expect(h.origins).toEqual([]);
+      expect(h.admission.readOrigin()).toEqual({ kind: "run" });
+      expect(h.beats).toEqual([]);
+      expect(h.summaries).toEqual([]);
     });
-    const cron = h.fireCron();
-    const outcome = cron.then(
-      () => "started",
-      () => "closed",
-    );
-    await insideIdle.promise;
-    const shutdown = h.handle.shutdown();
-    release.resolve();
-    expect(await outcome).toBe("closed");
-    await shutdown;
-    expect(h.starts).toEqual([]);
-    expect(h.origins).toEqual([]);
-    expect(h.admission.readOrigin()).toEqual({ kind: "run" });
-    expect(h.beats).toEqual([]);
-    expect(h.summaries).toEqual([]);
-  });
+  }
 
   it("(c) back-to-back admissions run strictly in FIFO order without interleaving", async () => {
     const h = await harness();
@@ -437,9 +452,9 @@ describe("round 5 interleavings", () => {
       } as never);
       const dm = { kind: "run", channelId: DM, principalId: HUMAN, isCurrent: () => true };
       const results = [
-        admission.admitTurn({ kind: "cron", job: "one" }, "one"),
+        admission.admitTurn({ kind: "discord", channelId: "100" }, "one"),
         admission.admitPrivateDm(dm, "private", link),
-        admission.admitTurn({ kind: "cron", job: "two" }, "two"),
+        admission.admitTurn({ kind: "discord", channelId: "100" }, "two"),
       ].map((turn) => turn.then(() => "ok").catch((err: Error) => err.message));
       for (const [n, name] of names.entries()) {
         await phases.get(name)?.started.promise;

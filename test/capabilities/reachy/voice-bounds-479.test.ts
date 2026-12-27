@@ -169,21 +169,21 @@ const capacityFull = "reachy: dropped an addressed transcript (VOICE_CAPACITY_FU
 
 describe("bob#479 — voice admission bounds, reserved before any await", () => {
   it("two transcripts during a slow audit admit one", async () => {
-    // A resident cron turn is inside its say's audit, which the store holds.
+    // A resident channel turn is inside its say's audit, which the store holds.
     // Two addressed transcripts arrive in the same tick: the first reserves
     // and is queued behind that turn; the second is dropped on arrival.
     const store = new HeldStore();
     const w = world({
       clock: () => 0,
       store,
-      roomSpeechOrigins: ["cron:remind"],
+      roomSpeechOrigins: ["discord:100"],
       residentPrompt: async () => {
         await w.wired.speak("the meeting starts in five minutes");
       },
     });
     await w.ready();
     store.held = true;
-    const resident = w.admission.admitTurn({ kind: "cron", job: "remind" }, "remind");
+    const resident = w.admission.admitTurn({ kind: "discord", channelId: "100" }, "remind");
     await waitFor(() => store.waiting === 1, "the say's audit to be in flight");
     const first = w.wired.handleLine(line("jarvis, what time is it"));
     const second = w.wired.handleLine(line("jarvis, turn it up"));
@@ -263,7 +263,7 @@ describe("bob#479 — voice admission bounds, reserved before any await", () => 
     });
     const w = world({ clock: () => mono, residentPrompt: () => residentHeld });
     await w.ready();
-    const holding = w.admission.admitTurn({ kind: "cron", job: "hold" }, "hold");
+    const holding = w.admission.admitTurn({ kind: "discord", channelId: "100" }, "hold");
     const first = w.wired.handleLine(line("jarvis, first")); // pending behind the resident turn
     mono += 60_000;
     const second = w.wired.handleLine(line("jarvis, second"));
@@ -284,7 +284,7 @@ describe("bob#479 — voice admission bounds, reserved before any await", () => 
     });
     const w = world({ clock: () => mono, residentPrompt: () => residentHeld });
     await w.ready();
-    const holding = w.admission.admitTurn({ kind: "cron", job: "hold" }, "hold");
+    const holding = w.admission.admitTurn({ kind: "discord", channelId: "100" }, "hold");
     const queued = w.wired.handleLine(line("jarvis, are you there"));
     mono += waitedMs;
     releaseResident();
@@ -316,7 +316,7 @@ describe("bob#479 — voice admission bounds, reserved before any await", () => 
     });
     const w = world({ clock: () => mono, residentPrompt: () => residentHeld });
     await w.ready();
-    const holding = w.admission.admitTurn({ kind: "cron", job: "hold" }, "hold");
+    const holding = w.admission.admitTurn({ kind: "discord", channelId: "100" }, "hold");
     const queued = w.wired.handleLine(line("jarvis, are you there"));
     mono += 5_001;
     w.state.mute = true;

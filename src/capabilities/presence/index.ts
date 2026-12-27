@@ -19,12 +19,16 @@
 // stays outbound-only — same gate as discord's gateway (see discord/index.ts).
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { getTurnAdmission } from "../../shell/turn-admission.js";
+import { borrowed, getJobRun, getTurnAdmission } from "../../shell/turn-admission.js";
 import { FlairHttpClient } from "../flair/client.js";
-import { wirePresence } from "./capability.js";
+import { type PresenceHandle, type PresencePiLike, wirePresence } from "./capability.js";
 import { loadConfigFromEnv } from "./config.js";
 
 export default async function (pi: ExtensionAPI): Promise<void> {
+  // bob#234: a job's run on the primary reports its turn through the resident session's
+  // presence, which has the one beacon. On a fallback it reports nothing, as any turn there.
+  if (getJobRun(pi) === "primary")
+    (borrowed(pi, "presence") as PresenceHandle["watch"])(pi as unknown as PresencePiLike);
   // Presence only wires in the persistent runtime. Bob sets
   // BOB_PERSISTENT=1 there (createPiRunSession); a one-shot run leaves it
   // unset, so this is a silent no-op — no beacon, no turn summary — exactly
@@ -38,14 +42,16 @@ export default async function (pi: ExtensionAPI): Promise<void> {
     keyFile: config.keyFile,
   });
 
+  const admission = getTurnAdmission(pi);
   // The real ExtensionAPI satisfies the structural PresencePiLike the core
   // needs. wirePresence wires the turn subscriptions + the beacon.
   const presence = wirePresence({
-    pi: pi as unknown as Parameters<typeof wirePresence>[0]["pi"],
+    pi: pi as unknown as PresencePiLike,
     flair,
     config,
-    admission: getTurnAdmission(pi),
+    admission,
   });
+  admission?.lend("presence", presence.watch);
   pi.on("session_shutdown", () => {
     presence.stop();
   });

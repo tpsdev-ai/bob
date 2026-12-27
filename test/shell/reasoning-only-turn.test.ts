@@ -37,6 +37,7 @@ import {
 } from "../../src/shell/reasoning-retry.js";
 import { type RunSession, type RunSessionFactory, runAgent } from "../../src/shell/run.js";
 import { createTurnAdmission } from "../../src/shell/turn-admission.js";
+import { jobsOn } from "./job-session.js";
 
 /** A scripted emission: an assistant message, or a raw session event. */
 type Emission = { message: { content: unknown; stopReason?: string } } | { event: unknown };
@@ -316,7 +317,7 @@ describe("reasoning-only turn (#256)", () => {
     const admission = createTurnAdmission({ log: () => {} });
     admission.bind(stub.session);
     await expect(
-      admission.admitTurn({ kind: "cron", job: "nightly" }, "do the thing"),
+      admission.admitTurn({ kind: "discord", channelId: "100" }, "do the thing"),
     ).rejects.toBeInstanceOf(ReasoningOnlyExhaustedError);
     expect(stub.promptCalls).toHaveLength(DEFAULT_MAX_REASONING_REPROMPTS + 1);
     admission.close();
@@ -325,7 +326,10 @@ describe("reasoning-only turn (#256)", () => {
   it("an exhausted CRON fire is reported as a failure, not a successful fire", async () => {
     const stub = stubSession(() => [REASONING_ONLY()]);
     const logs: string[] = [];
-    const admission = createTurnAdmission({ log: (m) => logs.push(m) });
+    const admission = createTurnAdmission({
+      log: (m) => logs.push(m),
+      jobSession: jobsOn(() => stub.session),
+    });
     admission.bind(stub.session);
     const timers: Array<() => void> = [];
     const scheduler = startCronScheduler({

@@ -1376,6 +1376,7 @@ describe("the real factory builds a session per entry (#579)", () => {
       persistent: true,
     });
     config.persistent = true;
+    config.sessionFile = true;
     const sessions = join(config.piAgentDir, "sessions");
     expect(existsSync(sessions)).toBe(false);
     const factory = defaultPersistentFactory(reg);

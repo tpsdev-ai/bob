@@ -216,8 +216,10 @@ ${opts.maxRetries === "no policy" ? "" : `    request: { idleTimeoutMs: ${index 
   return handle;
 }
 
+// A turn on the shared conversation: a scheduled job's run has a session of its own
+// (bob#234).
 const ask = (handle: PersistentHandle, text = "do the thing") =>
-  handle.admitTurn({ kind: "cron", job: "a" }, text);
+  handle.admitTurn({ kind: "discord", channelId: "100" }, text);
 const refused = (handle: PersistentHandle) =>
   ask(handle).then(
     () => undefined,

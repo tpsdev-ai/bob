@@ -114,7 +114,10 @@ describe("classification completeness", () => {
       "task-contract": "admitted-prompt",
       "web-system-prompt": "public",
     });
-    expect({ ...BOB_INJECTION_DATA_CLASS }).toEqual({ "compaction-note": "private" });
+    expect({ ...BOB_INJECTION_DATA_CLASS }).toEqual({
+      "compaction-note": "private",
+      "job-post-note": "private",
+    });
   });
 });
 

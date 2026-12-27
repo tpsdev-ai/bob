@@ -601,6 +601,9 @@ export interface RunSession {
   // asked for again, as in any turn. Returns the restore, run on success and on
   // failure. A session without it cannot be probed, and the turn fails.
   beginProbe?(timeoutMs: number): () => void;
+  // bob#234: append a text to the history without a model call. Called only while
+  // nothing runs on the session.
+  addNote?(text: string): void | Promise<void>;
   dispose(): void;
 }
 
@@ -658,6 +661,11 @@ export interface RunSessionConfig {
   // one-shot `bob run` stays minimal (outbound tools, no gateway). Defaults
   // falsy (ephemeral run).
   persistent?: boolean;
+  // bob#234: whether the persistent runtime's session writes its history to a file
+  // under .pi-agent/sessions. Absent: in memory only.
+  sessionFile?: boolean;
+  // bob#234: set on a scheduled job's session; capabilities read it with `getJobRun`.
+  jobRun?: import("./turn-admission.js").JobRun;
   // Owned by startPersistent; capabilities obtain it from the loader service.
   turnAdmission?: TurnAdmission;
   // bob#579 slice 2: the Discord hand-over for provider notices (persistent only).
@@ -2213,8 +2221,7 @@ export interface ResolvedRunConfig {
   provider: string;
   model: string;
   config: RunSessionConfig;
-  // bob.yaml `cron:` entries (validated). Only the PERSISTENT runtime uses
-  // these (it schedules them into the live session); `bob run` ignores them.
+  // bob.yaml `cron:` entries (validated). Only the PERSISTENT runtime uses them.
   cron: CronEntry[];
   // bob.yaml `agent:` block (id/name/role). The persistent runtime's standing
   // contract — the text carried in its system prompt — is built from it.

@@ -123,7 +123,7 @@ import {
 } from "./system-prompt-contract.js";
 import { createToolAdmissionExtension } from "./tool-admission.js";
 import { PI_BUILTIN_TOOLS, type ToolPolicy } from "./tool-allowlist.js";
-import { type PinnedDm, runtimeEventBus } from "./turn-admission.js";
+import { LENT_PROTECTED, type PinnedDm, runtimeEventBus } from "./turn-admission.js";
 import { createWriteSoulExtension } from "./write-soul.js";
 
 // pi does not export DefaultResourceLoaderOptions at the package root, so
@@ -1081,6 +1081,7 @@ export function isolatedLoaderOptions(
     sessionOrigin?: RunSessionConfig["sessionOrigin"];
     voiceSpeech?: RunSessionConfig["voiceSpeech"];
     providerNotice?: RunSessionConfig["providerNotice"];
+    jobRun?: RunSessionConfig["jobRun"];
   },
   extra?: {
     guard?: InlineExtension;
@@ -1120,6 +1121,7 @@ export function isolatedLoaderOptions(
             ...(config.sessionOrigin ? { sessionOrigin: config.sessionOrigin } : {}),
             ...(config.voiceSpeech ? { voiceSpeech: config.voiceSpeech } : {}),
             ...(config.providerNotice ? { providerNotice: config.providerNotice } : {}),
+            ...(config.jobRun ? { jobRun: config.jobRun } : {}),
             ...(extra?.protectedChannels ? { protectedChannels: extra.protectedChannels } : {}),
             ...(extra?.privateDm ? { privateDm: extra.privateDm } : {}),
           }),
@@ -1669,6 +1671,15 @@ export function createBobRuntimeFactory(input: BobFactoryInput): CreateAgentSess
         ? readGooglePolicy(setPoints.google.hostRoot, setPoints.google.agent)
         : undefined;
     const policy = granted !== undefined ? dropUnclassifiedTools(input.policy) : input.policy;
+    // bob#234: a job's run gets the resident session's Discord tools. They refuse the
+    // channel that was protected when the agent started.
+    const lent = (config.jobRun && config.turnAdmission?.lent(LENT_PROTECTED)) as
+      | ReadonlySet<string>
+      | undefined;
+    if (lent !== undefined && [...lent].join() !== (granted?.dmChannelId ?? ""))
+      throw new Error(
+        "bob: the agent's Google policy does not protect the same Discord channel as when the agent started; restart the agent",
+      );
     // The session's live tag: the caller's (promotable later) or one of its own,
     // tagged private now when this session has its own set point.
     const tag = input.provenance ?? new ProvenanceTag();

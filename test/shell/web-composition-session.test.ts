@@ -14,7 +14,7 @@
 // Each refusal is paired with the control that shows the same session is
 // accepted without the private input, so the refusal is the rule's and not an
 // accident of the fixture.
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -22,6 +22,7 @@ import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { capabilityConfigEnv, resolveCapabilities } from "../../src/shell/capability-loader.js";
 import { WebCompositionError, webSessionSystemPrompt } from "../../src/shell/data-class.js";
 import { initAgent } from "../../src/shell/init.js";
+import { defaultPersistentFactory } from "../../src/shell/persistent.js";
 import { type RunSessionConfig, resolveRunConfig } from "../../src/shell/run.js";
 import {
   auditWebSession,
@@ -561,4 +562,39 @@ describe("refused at REBIND and RELOAD, on what pi composed", () => {
     expect(built.disposals(), "the session is disposed").toBe(1);
     expect(built.exits, "the process is ended").toEqual([1]);
   });
+});
+
+describe("the note about a scheduled job's post (#234)", () => {
+  it.each([
+    ["refused by a web session", ["fixture", "web"], []],
+    ["added once by a session without web", ["fixture"], ["the-post"]],
+  ])(
+    "is %s of the persistent runtime's factory, without a request",
+    async (_name, capabilities, added) => {
+      const agent = scaffold();
+      const { config, policy } = compose(agent, { capabilities, tools: ["bob_fixture_noop"] });
+      const fetched = spyOn(globalThis, "fetch");
+      const session = await defaultPersistentFactory()({
+        ...config,
+        tools: policy.tools,
+        excludeTools: policy.excludeTools,
+      });
+      try {
+        const { sessionManager } = session as unknown as { sessionManager: SessionManager };
+        const before = sessionManager.getEntries().length;
+        const outcome = (async () => session.addNote?.("the-post"))();
+        if (added.length > 0) await outcome;
+        else
+          await expect(outcome).rejects.toThrow("not sending the job-post-note into a web session");
+        const entries = sessionManager.getEntries().slice(before);
+        const notes = entries.filter((entry) => entry.type === "custom_message");
+        expect(notes.map((entry) => (entry as { content: unknown }).content)).toEqual(added);
+        if (added.length === 0) expect(entries).toEqual([]);
+        expect(fetched).not.toHaveBeenCalled();
+      } finally {
+        session.dispose();
+        fetched.mockRestore();
+      }
+    },
+  );
 });

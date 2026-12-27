@@ -17,10 +17,12 @@
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import {
+  borrowTools,
   boundOrigin,
   getSessionOrigin,
   getTurnAdmission,
   getVoiceSpeech,
+  lendTools,
   registerVoiceSpeech,
 } from "../../shell/turn-admission.js";
 import { FlairHttpClient } from "../flair/client.js";
@@ -52,6 +54,8 @@ function speechResult(result: Decision, text: string): string {
 }
 
 export default async function (pi: ExtensionAPI): Promise<void> {
+  // bob#234: the sidecar accepts one connection, and the resident instance owns it.
+  if (borrowTools(pi, "reachy")) return;
   const config = loadConfigFromEnv();
 
   // bob#356 V2a: a FRESH voice session loads this capability with the resident
@@ -136,7 +140,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
   const sessionOrigin = getSessionOrigin(pi);
 
   const wired = wireReachyCapability({
-    pi: pi as unknown as PiLike,
+    pi: lendTools(pi, "reachy") as unknown as PiLike,
     commands,
     memory,
     store,

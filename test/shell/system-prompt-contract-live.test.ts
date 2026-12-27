@@ -821,6 +821,7 @@ it("presence admission survives the real pi loader and names the turn's origin a
     }
   `;
   let admission: RunSessionConfig["turnAdmission"];
+  const afterEnd: unknown[] = [];
   const handle = await startPersistent({
     name: "testbot",
     agentsRoot,
@@ -833,12 +834,12 @@ it("presence admission survives the real pi loader and names the turn's origin a
         agentDir: config.piAgentDir,
         sessionManager: SessionManager.inMemory(config.cwd) as never,
       });
+      // The shared session, and the one of the job's run.
+      result.session.subscribe((event) => {
+        if (event.type === "agent_end") afterEnd.push(admission?.readOrigin());
+      });
       return result.session as unknown as RunSession;
     },
-  });
-  const afterEnd: unknown[] = [];
-  handle.session.subscribe((event) => {
-    if (event.type === "agent_end") afterEnd.push(admission?.readOrigin());
   });
   try {
     const first = handle.admitTurn({ kind: "discord", channelId: "123" }, "first");

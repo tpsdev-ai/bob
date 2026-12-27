@@ -824,8 +824,8 @@ describe("pi's built-in adapters, unwrapped by bob (#579)", () => {
       // Only the body can give this class; the status is a 400.
       expect((refused as ProviderRefusedError).class).toBe("payment");
       refuse = false;
-      await handle.admitTurn({ kind: "cron", job: "nightly" }, "go");
-      expect(JSON.stringify(handle.session.messages.at(-1))).toContain("hello");
+      const messages = await handle.admitTurn({ kind: "cron", job: "nightly" }, "go");
+      expect(JSON.stringify(messages.at(-1))).toContain("hello");
     } finally {
       await handle.shutdown();
       await server.stop(true);
@@ -1051,9 +1051,9 @@ describe("a provider episode sends the owner its notices (#579 slice 2)", () => 
         onProviderAnswered: () => called.push("answered"),
       });
       admission.bind(fakeSession([], events));
-      await expect(admission.admitTurn({ kind: "cron", job: "a" }, "go")).rejects.toBeInstanceOf(
-        failure,
-      );
+      await expect(
+        admission.admitTurn({ kind: "discord", channelId: "100" }, "go"),
+      ).rejects.toBeInstanceOf(failure);
       expect(called).toEqual([]);
       admission.close();
       await admission.drain();
@@ -1079,7 +1079,7 @@ describe("a provider episode sends the owner its notices (#579 slice 2)", () => 
         },
       });
       admission.bind(fakeSession([...messages]));
-      await admission.admitTurn({ kind: "cron", job: "a" }, "go");
+      await admission.admitTurn({ kind: "discord", channelId: "100" }, "go");
       expect(answers).toBe(count);
       admission.close();
       await admission.drain();
@@ -1104,7 +1104,7 @@ describe("a provider episode sends the owner its notices (#579 slice 2)", () => 
     admission.bind(session);
     try {
       const rejection = await admission
-        .admitTurn({ kind: "cron", job: "a" }, "go")
+        .admitTurn({ kind: "discord", channelId: "100" }, "go")
         .catch((err: unknown) => err);
       expect(rejection).toBeInstanceOf(ProviderRefusedError);
       expect(logs.at(-1)).toBe("[bob] provider episode callback failed: callback boom");
@@ -1126,7 +1126,7 @@ describe("a provider episode sends the owner its notices (#579 slice 2)", () => 
     });
     answered.bind(fakeSession([answerMessage]));
     try {
-      const messages = await answered.admitTurn({ kind: "cron", job: "b" }, "go");
+      const messages = await answered.admitTurn({ kind: "discord", channelId: "100" }, "go");
       expect(messages).toHaveLength(1);
     } finally {
       answered.close();

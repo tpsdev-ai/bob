@@ -1,11 +1,17 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { createEventBus, type EventBus } from "@earendil-works/pi-coding-agent";
+import {
+  createEventBus,
+  type EventBus,
+  type ExtensionAPI,
+  type ToolDefinition,
+} from "@earendil-works/pi-coding-agent";
 import { createAssistantEndingTracker } from "./compaction-contract.js";
 import {
   EmptyResponseExhaustedError,
   type EmptyResponseExhaustion,
   emptyResponseExhaustionOf,
 } from "./empty-response-marker.js";
+import { createJobPosts } from "./job-posts.js";
 import type { ProviderNoticeService } from "./provider-episode.js";
 import {
   type ProviderRefusalClass,
@@ -57,7 +63,7 @@ export interface TurnAdmission {
   activeAdmission(): AdmissionToken | undefined;
   // bob#356: the same binding, WITHOUT the default. The origin of the admitted
   // turn the caller runs inside, or undefined anywhere else — a prompt outside
-  // every admission, or a turn whose prompt has settled. A gate that grants by
+  // every admission, or a turn that was released. A gate that grants by
   // origin reads this, so a missing admission can never pass as `run`.
   readAdmittedOrigin(): TurnOrigin | undefined;
   // bob#478: the one path that admits a `discord-dm` turn: the same FIFO, serving
@@ -71,8 +77,22 @@ export interface TurnAdmission {
   // handler cannot both answer the channel.
   markReplied(token: AdmissionToken): void;
   hasReplied(token: AdmissionToken): boolean;
-  // Stop observing a session the runtime disposed (a fallback session).
+  // Stop observing a session before the runtime disposes it.
   releaseSession(target: RunSession): void;
+  // bob#234: the text as a successful `discord_reply` sent it. A scheduled job's is
+  // kept for the shared sessions.
+  jobPosted(post: { channelId: string; text: string }): void;
+  // bob#234: what a capability of the resident session lends to the sessions of job
+  // runs (its tools, its presence lane), by capability name.
+  lend(capability: string, value: unknown): void;
+  lent(capability: string): unknown;
+}
+
+// bob#234: a NEW session for one run of a scheduled job. `close` releases what listens to
+// it and tries to dispose it; it never throws.
+export interface JobSession {
+  session: RunSession;
+  close(): void;
 }
 
 // bob#478: the DM an agent's Google policy pins, and where its text is submitted.
@@ -108,8 +128,8 @@ const PRIVATE_DM_UNAVAILABLE =
   "bob: private DM admission unavailable. Use the verified Discord connection.";
 
 // bob#579 slice 4: what the switch asks of the runtime: the provider episode, and the
-// session of each listed provider. `names[index]` is `<provider>/<model>`; index 0 is
-// the primary, whose session is the resident one.
+// kept session of each fallback. `names[index]` is `<provider>/<model>`; index 0 is
+// the primary.
 export interface ProviderService {
   choose(tried?: ReadonlySet<number>): { index: number; probe: boolean } | undefined;
   earliestTry():
@@ -135,6 +155,13 @@ export interface ProviderService {
 function ownReason(err: unknown): string {
   const [first = ""] = err instanceof Error ? err.message.split("\n", 1) : [];
   return first.startsWith("bob: ") ? `: ${first.slice(5)}` : "";
+}
+
+// An error's code, else its name, if it is one short identifier.
+function errorId(err: unknown): string {
+  const { code, name } = (err ?? {}) as { code?: unknown; name?: unknown };
+  const id = [code, name].find((value) => typeof value === "string" && /^\w{1,40}$/.test(value));
+  return typeof id === "string" ? id : "no reason given";
 }
 
 // How long a turn waits for a fallback's session that still runs a stopped prompt.
@@ -163,9 +190,9 @@ export function createTurnAdmission(
     // rejects anyway (test seam; default LOOP_ABORT_GRACE_MS). The binding is
     // kept until the prompt settles either way.
     loopAbortGraceMs?: number;
-    // The start of a NEW admitted turn. A persistent runtime uses it to open a
-    // fresh compaction boundary and clear its empty-response latch; the
-    // admission's own latch is per Turn and needs no reset.
+    // The start of a NEW admitted turn, a scheduled job's excepted. A persistent
+    // runtime uses it to open a fresh compaction boundary and clear its
+    // empty-response latch; the admission's own latch is per Turn and needs no reset.
     onTurnStart?: () => void;
     // bob#356 V2a: create the FRESH session a voice-origin turn runs in, one per
     // call, not the resident one. The runtime that supplies it decides what
@@ -173,6 +200,10 @@ export function createTurnAdmission(
     // memory, reachy_say as its one tool). Absent: a voice turn is refused (fail closed) —
     // no voice prompt can fall back to the resident session.
     voiceSession?: () => Promise<RunSession>;
+    // bob#234: create the NEW session that one run of a scheduled job uses on the listed
+    // provider `index` (0: the primary), one per call. Absent: a job's turn is refused,
+    // because it must not prompt the resident session.
+    jobSession?: (index: number) => Promise<JobSession>;
     // bob#478: what serves an admitted private DM. Absent: it is refused.
     privateDm?: ServePrivateDm;
     // bob#601: true when `privateDm` answers. A runtime whose callback does nothing says no.
@@ -209,7 +240,8 @@ export function createTurnAdmission(
     // continuation when it settles.
     loopBroken?: boolean;
     abort?: (err: Error) => void;
-    // The session this turn prompts: the resident one, a fallback's or a fresh voice one.
+    // The session this turn prompts: the resident one, a fallback's, a fresh voice one
+    // or a job run's own.
     target?: RunSession;
     // bob#579 slice 4: every tool that started in this turn (once each, in order).
     toolsStarted: string[];
@@ -226,18 +258,23 @@ export function createTurnAdmission(
   // life alive.
   const replied = new WeakSet<AdmissionToken>();
   const targetSubscriptions = new Map<RunSession, () => void>();
+  const posts = createJobPosts(log);
+  const loans = new Map<string, unknown>();
   let closed = false;
   // bob#478: the check of a private DM's admission, on entry and off the queue.
   const privateDmOpen = (dm: PinnedDm): boolean => !closed && dm.isCurrent();
   let tail: Promise<unknown> = Promise.resolve();
+  // bob#234: the ends of the stopped jobs whose prompts went on, for `drain`.
+  let stoppedJobs: Promise<unknown> = Promise.resolve();
   let ready!: () => void;
   const bound = new Promise<void>((resolve) => {
     ready = resolve;
   });
   // One event handler for the sessions this runtime prompts: the resident one,
-  // each fallback session and each fresh voice session. An event counts for the
-  // active turn when the AsyncLocalStorage store it was emitted under is that turn
-  // AND the session that emitted it is that turn's target.
+  // each fallback session, each fresh voice session and each session of a job's
+  // run. An event counts for the active turn when the AsyncLocalStorage store it
+  // was emitted under is that turn AND the session that emitted it is that turn's
+  // target.
   const observe = (
     event: Parameters<Parameters<RunSession["subscribe"]>[0]>[0],
     source: RunSession,
@@ -320,6 +357,9 @@ export function createTurnAdmission(
         return Promise.reject(new Error(PRIVATE_DM_UNAVAILABLE));
       }
       const isVoice = approved.kind === "voice";
+      // bob#234: a scheduled job's run has sessions of its own, one per provider it
+      // tries. It never prompts the resident session or a kept fallback session.
+      const isJob = approved.kind === "cron";
       // bob#356 V2a: a voice-origin turn can be admitted now. Its origin carries
       // `speakerVerified`, which is false in V2a (bob has no speaker
       // authentication until V3), and the utterance/correlation ids bob issued
@@ -336,7 +376,8 @@ export function createTurnAdmission(
       const run = async (): Promise<unknown[]> => {
         await bound;
         if (closed) throw new Error("bob: turn admission is closed");
-        let target: RunSession;
+        // Undefined for a job: its session is built below, once its provider is chosen.
+        let target: RunSession | undefined;
         let voiceTarget: RunSession | undefined;
         let unsubscribeVoice: (() => void) | undefined;
         const discardVoice = (): void => {
@@ -373,6 +414,11 @@ export function createTurnAdmission(
           target = fresh;
           voiceTarget = fresh;
           unsubscribeVoice = beforePrompt(() => fresh.subscribe((event) => observe(event, fresh)));
+        } else if (isJob) {
+          if (opts.jobSession === undefined)
+            throw new Error(
+              "bob: a scheduled job needs a session of its own, and this runtime configured none",
+            );
         } else {
           const resident = session;
           if (!resident) throw new Error("bob: turn admission has no session");
@@ -409,7 +455,8 @@ export function createTurnAdmission(
           abortTurn = reject;
         });
         turn.abort = (err) => abortTurn(err);
-        beforePrompt(() => opts.onTurnStart?.());
+        // A job's session is new, and so is its compaction observer.
+        if (!isJob) beforePrompt(() => opts.onTurnStart?.());
         active = turn;
         // bob#579 slice 4: one attempt on one listed provider. The turn, its
         // origin, its token and its place in the queue stay; only the target and
@@ -427,12 +474,29 @@ export function createTurnAdmission(
         // only its settlement releases the turn's origin binding (a loop-broken
         // prompt may outlive us).
         let attemptPrompt: Promise<void> = Promise.resolve();
+        const jobs: JobSession[] = [];
+        // A job's session on provider `index`. A failed build fails the run, on a
+        // fallback too: as an outage it would take that provider from the channel turns.
+        // For a message that begins with "bob: ", the log line has the rest of its first
+        // line. Otherwise it has a short code or name, or "no reason given": other text
+        // can hold an address with a password.
+        const openJob = async (index: number): Promise<RunSession> => {
+          try {
+            const job = await (opts.jobSession as NonNullable<typeof opts.jobSession>)(index);
+            jobs.push(job);
+            return job.session;
+          } catch (err) {
+            throw new Error(
+              `bob: the session for this run of the job could not be built${ownReason(err) || `: ${errorId(err)}`}`,
+            );
+          }
+        };
         const runAttempt = async (attemptTarget: RunSession): Promise<AttemptOutcome> => {
           turn.target = attemptTarget;
           turn.messages = [];
           // bob#579 slice 4: the turn's own session is observed already (the
           // resident one by `bind`, a voice one where it is created); only a
-          // fallback session this attempt built needs a subscription.
+          // fallback session or a job's needs a subscription.
           if (attemptTarget !== target && !targetSubscriptions.has(attemptTarget)) {
             targetSubscriptions.set(
               attemptTarget,
@@ -516,7 +580,11 @@ export function createTurnAdmission(
           // `choose()` nor a session tree, and its refusal or answer is
           // reported as provider 0.
           if (service === undefined || isVoice) {
-            const outcome = await runAttempt(target);
+            const only = target ?? (await openJob(0));
+            if (!isVoice && !isJob) await posts.tell(only);
+            // bob#234: a stop during the build or the note sends no prompt.
+            if (closed) throw new Error("bob: turn admission is closed");
+            const outcome = await runAttempt(only);
             if (outcome.kind === "answer") {
               if (service !== undefined) call(() => service.turnAnswered(0));
               else call(() => opts.onProviderAnswered?.());
@@ -566,8 +634,8 @@ export function createTurnAdmission(
             }
             tried.add(index);
             let attemptTarget: RunSession | undefined;
-            if (index === 0) {
-              attemptTarget = target;
+            if (isJob || index === 0) {
+              attemptTarget = target ?? (await openJob(index));
             } else {
               let built: RunSession | undefined;
               try {
@@ -606,6 +674,10 @@ export function createTurnAdmission(
               log(`[bob] turn not sent: the session for ${nameOf(index)} keeps no session tree`);
               throw notSent(index);
             }
+            // bob#234: before the leaf is remembered, so a refused prompt that is moved
+            // back leaves the note where it is.
+            if (!isJob) await posts.tell(attemptTarget);
+            if (closed) throw notSent(index);
             const remembered = tree.leafId();
             let restoreProbe: (() => void) | undefined;
             if (probe) {
@@ -686,6 +758,7 @@ export function createTurnAdmission(
           // the turn's origin.
           const finish = (): void => {
             release();
+            for (const job of jobs) job.close();
             if (voiceTarget === undefined) return;
             const describe = (err: unknown) => (err instanceof Error ? err.message : String(err));
             try {
@@ -705,7 +778,8 @@ export function createTurnAdmission(
             log(
               `[bob] loop breaker: the loop-broken turn's prompt did not settle within ${graceMs}ms; keeping its origin binding until it settles`,
             );
-            attemptPrompt.then(finish, finish);
+            const ended = attemptPrompt.then(finish, finish);
+            if (isJob) stoppedJobs = Promise.all([stoppedJobs, ended]).then(() => {});
           }
         }
       };
@@ -795,6 +869,16 @@ export function createTurnAdmission(
       }
       targetSubscriptions.delete(target);
     },
+    jobPosted(post: { channelId: string; text: string }): void {
+      const origin = context.getStore()?.origin;
+      if (origin?.kind === "cron") posts.add({ job: origin.job, at: new Date(), ...post });
+    },
+    lend(capability: string, value: unknown): void {
+      loans.set(capability, value);
+    },
+    lent(capability: string): unknown {
+      return loans.get(capability);
+    },
     close(): void {
       closed = true;
       // An already started prompt keeps its metadata through agent_end.
@@ -802,6 +886,7 @@ export function createTurnAdmission(
     },
     async drain(): Promise<void> {
       await tail;
+      await stoppedJobs;
     },
   };
   return admission;
@@ -862,6 +947,13 @@ const PROTECTED_CHANNELS_SERVICE = "bob:protected-channels";
 const PRIVATE_DM_SERVICE = "bob:private-dm";
 // bob#579 slice 2: the Discord hand-over for provider notices.
 const PROVIDER_NOTICE_SERVICE = "bob:provider-notice";
+// bob#234: this session is one run of a scheduled job, on the primary or on a fallback.
+const JOB_RUN_SERVICE = "bob:job-run";
+
+export type JobRun = "primary" | "fallback";
+
+// bob#234: the loan that names the resident session's protected Discord channels.
+export const LENT_PROTECTED = "bob:lent-protected-channels";
 
 export type VoiceSpeech = (text: string) => Promise<unknown>;
 
@@ -892,10 +984,12 @@ export function runtimeEventBus(services: {
   protectedChannels?: readonly string[];
   privateDm?: PinnedDm;
   providerNotice?: ProviderNoticeService;
+  jobRun?: JobRun;
 }): EventBus {
   const bus = createEventBus();
   const { admission, sessionOrigin, voiceSpeech, protectedChannels, privateDm, providerNotice } =
     services;
+  const { jobRun } = services;
   if (admission) {
     bus.on(SERVICE, (receive) => {
       (receive as (value: TurnAdmission) => void)(admission);
@@ -929,6 +1023,11 @@ export function runtimeEventBus(services: {
   if (providerNotice) {
     bus.on(PROVIDER_NOTICE_SERVICE, (receive) => {
       (receive as (value: ProviderNoticeService) => void)(providerNotice);
+    });
+  }
+  if (jobRun) {
+    bus.on(JOB_RUN_SERVICE, (receive) => {
+      (receive as (value: JobRun) => void)(jobRun);
     });
   }
   return bus;
@@ -981,6 +1080,53 @@ export function getProviderNotice(pi: {
     notice = value;
   });
   return notice;
+}
+
+/** Set in the session of one run of a scheduled job: the provider it was built for. */
+export function getJobRun(pi: { events: Pick<EventBus, "emit"> }): JobRun | undefined {
+  let jobRun: JobRun | undefined;
+  pi.events.emit(JOB_RUN_SERVICE, (value: JobRun) => {
+    jobRun = value;
+  });
+  return jobRun;
+}
+
+/** What the resident session's `capability` lends to the session of a job's run. */
+export function borrowed(pi: { events: Pick<EventBus, "emit"> }, capability: string): unknown {
+  const value = getTurnAdmission(pi)?.lent(capability);
+  if (value === undefined)
+    throw new Error(`bob: the resident session's ${capability} capability lends nothing to a job`);
+  return value;
+}
+
+/**
+ * bob#234: for a capability whose tools hold a connection or running processes. In the
+ * session of a job's run it registers the resident session's own tools and returns
+ * true: the caller then opens nothing itself.
+ */
+export function borrowTools(pi: ExtensionAPI, capability: string): boolean {
+  if (getJobRun(pi) === undefined) return false;
+  for (const tool of borrowed(pi, capability) as ToolDefinition[]) pi.registerTool(tool);
+  return true;
+}
+
+/** The other half: `pi` for the capability to register with. In the resident session
+ *  (BOB_PERSISTENT) each tool is also lent to the sessions of job runs. */
+export function lendTools(
+  pi: ExtensionAPI,
+  capability: string,
+): Pick<ExtensionAPI, "registerTool" | "on"> {
+  const admission = getTurnAdmission(pi);
+  if (admission === undefined || process.env.BOB_PERSISTENT !== "1") return pi;
+  const tools: unknown[] = [];
+  admission.lend(capability, tools);
+  return {
+    on: pi.on.bind(pi) as ExtensionAPI["on"],
+    registerTool: ((tool: ToolDefinition) => {
+      tools.push(tool);
+      pi.registerTool(tool);
+    }) as ExtensionAPI["registerTool"],
+  };
 }
 
 /** The runtime-declared origin of this session, when the runtime declared one. */

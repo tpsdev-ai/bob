@@ -106,7 +106,7 @@ describe("admission origin projection", () => {
         seen.push(admission.readOrigin());
       },
     });
-    const failed = admission.admitTurn({ kind: "cron", job: "stale" }, "reject");
+    const failed = admission.admitTurn({ kind: "discord", channelId: "100" }, "reject");
     const next = admission.admitTurn({ kind: "run" }, "next");
     await expect(failed).rejects.toThrow("preflight failed");
     await next;

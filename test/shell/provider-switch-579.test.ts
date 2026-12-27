@@ -223,6 +223,10 @@ afterEach(async () => {
   rmSync(root, { recursive: true, force: true });
 });
 
+// A turn on the shared conversation. A scheduled job's run has a session of its own
+// (bob#234), so what this file says about the shared one is proved with channel turns.
+const CHANNEL = { kind: "discord", channelId: "100", guildId: "900" } as const;
+
 // The text a request body carried in its last user message.
 function lastUser(body: string): string {
   const parsed = JSON.parse(body) as {
@@ -250,9 +254,9 @@ describe("a refused turn runs on the next listed provider (#579 slice 4)", () =>
     const { handle, primarySeen, secondSeen, logs } = await start(primary, second);
     try {
       // An earlier conversation the primary must keep.
-      await handle.admitTurn({ kind: "cron", job: "a" }, "earlier question");
+      await handle.admitTurn(CHANNEL, "earlier question");
       primary.current = () => "limit";
-      const messages = await handle.admitTurn({ kind: "cron", job: "b" }, "do the thing");
+      const messages = await handle.admitTurn(CHANNEL, "do the thing");
       const last = messages.at(-1) as { content?: Array<{ text?: string }> };
       expect(JSON.stringify(last)).toContain("the answer");
       // The same text reached the second provider once.
@@ -272,7 +276,7 @@ describe("a refused turn runs on the next listed provider (#579 slice 4)", () =>
       nowMs += 24 * 60 * 60 * 1000 + 60_000;
       primary.current = () => "ok";
       const before = primarySeen.length;
-      await handle.admitTurn({ kind: "cron", job: "c" }, "after the reset");
+      await handle.admitTurn(CHANNEL, "after the reset");
       expect(primarySeen.length).toBe(before + 1);
       const body = primarySeen.at(-1)?.body ?? "";
       expect(body).toContain("earlier question");
@@ -283,16 +287,46 @@ describe("a refused turn runs on the next listed provider (#579 slice 4)", () =>
     }
   }, 30_000);
 
+  it("limit: the second provider answers a job in a session of its own, and the next job starts from nothing on the primary", async () => {
+    const primary = { current: (): Mode => "ok" };
+    const second = { current: (): Mode => "ok" };
+    const { handle, primarySeen, secondSeen, logs } = await start(primary, second);
+    try {
+      await handle.admitTurn(CHANNEL, "earlier question");
+      primary.current = () => "limit";
+      const messages = await handle.admitTurn({ kind: "cron", job: "b" }, "do the thing");
+      expect(JSON.stringify(messages.at(-1))).toContain("the answer");
+      expect(secondSeen).toHaveLength(1);
+      expect(lastUser(secondSeen[0]?.body ?? "")).toBe("do the thing");
+      expect(secondSeen[0]?.body).not.toContain("earlier question");
+      expect(logs.filter((m) => m.startsWith("[bob] turn runs on"))).toEqual([
+        "[bob] turn runs on agent-b-runtime/model-b (agent-a-runtime/model-a refused: limit)",
+      ]);
+
+      nowMs += 24 * 60 * 60 * 1000 + 60_000;
+      primary.current = () => "ok";
+      const before = primarySeen.length;
+      await handle.admitTurn({ kind: "cron", job: "c" }, "after the reset");
+      expect(primarySeen.length).toBe(before + 1);
+      const body = primarySeen.at(-1)?.body ?? "";
+      expect(lastUser(body)).toBe("after the reset");
+      for (const old of ["earlier question", "do the thing", "usage limit"])
+        expect(body).not.toContain(old);
+    } finally {
+      await handle.shutdown();
+    }
+  }, 30_000);
+
   it("an empty resident session is left empty again before the second provider runs", async () => {
     const primary = { current: (): Mode => "limit" };
     const second = { current: (): Mode => "ok" };
     const { handle, primarySeen } = await start(primary, second);
     try {
-      await handle.admitTurn({ kind: "cron", job: "a" }, "do the thing");
+      await handle.admitTurn(CHANNEL, "do the thing");
       nowMs += 24 * 60 * 60 * 1000 + 60_000;
       primary.current = () => "ok";
       const before = primarySeen.length;
-      await handle.admitTurn({ kind: "cron", job: "b" }, "after the reset");
+      await handle.admitTurn(CHANNEL, "after the reset");
       expect(primarySeen.length).toBe(before + 1);
       const body = primarySeen.at(-1)?.body ?? "";
       expect(body).not.toContain("do the thing");
@@ -309,7 +343,7 @@ describe("a refused turn runs on the next listed provider (#579 slice 4)", () =>
     const { handle, primarySeen, secondSeen } = await start(primary, second);
     try {
       const err = await handle
-        .admitTurn({ kind: "cron", job: "a" }, "do the thing")
+        .admitTurn(CHANNEL, "do the thing")
         .catch((reason: unknown) => reason);
       expect(err).toBeInstanceOf(ProviderRefusedError);
       // The LAST refusal is the turn's.
@@ -336,7 +370,7 @@ describe("a refused turn runs on the next listed provider (#579 slice 4)", () =>
     };
     const { handle, primarySeen, secondSeen } = await start(primary, second);
     try {
-      const turn = handle.admitTurn({ kind: "cron", job: "a" }, "do the thing");
+      const turn = handle.admitTurn(CHANNEL, "do the thing");
       await expect(turn).rejects.toBeInstanceOf(ProviderRefusedError);
       expect(primarySeen).toHaveLength(1);
       expect(secondSeen).toHaveLength(1);
@@ -350,10 +384,10 @@ describe("a refused turn runs on the next listed provider (#579 slice 4)", () =>
     const second = { current: (): Mode => "down" };
     const { handle, primarySeen, secondSeen, logs } = await start(primary, second);
     try {
-      const turn = (job: string) =>
-        handle.admitTurn({ kind: "cron", job }, "do the thing").catch((reason: unknown) => reason);
-      await turn("a");
-      const err = (await turn("b")) as ProviderRefusedError;
+      const turn = () =>
+        handle.admitTurn(CHANNEL, "do the thing").catch((reason: unknown) => reason);
+      await turn();
+      const err = (await turn()) as ProviderRefusedError;
       expect(err).toBeInstanceOf(ProviderRefusedError);
       // The second provider's next try is in a minute, the primary's in a day.
       expect(`${err.provider}/${err.model} ${err.class}`).toBe("agent-b-runtime/model-b down");
@@ -374,7 +408,7 @@ describe("a refused turn runs on the next listed provider (#579 slice 4)", () =>
     const { handle, secondSeen } = await start(primary, second);
     try {
       const err = await handle
-        .admitTurn({ kind: "cron", job: "a" }, "do the thing")
+        .admitTurn(CHANNEL, "do the thing")
         .catch((reason: unknown) => reason);
       expect(err).toBeInstanceOf(ProviderRefusedError);
       expect((err as ProviderRefusedError).class).toBe("other");
@@ -410,7 +444,7 @@ describe("a refused turn runs on the next listed provider (#579 slice 4)", () =>
     handles.push(handle);
     try {
       const err = await handle
-        .admitTurn({ kind: "cron", job: "a" }, "do the thing")
+        .admitTurn(CHANNEL, "do the thing")
         .catch((reason: unknown) => reason);
       expect(err).toBeInstanceOf(ProviderRefusedError);
       expect(primarySeen).toHaveLength(1);
@@ -460,7 +494,7 @@ describe("a refused turn runs on the next listed provider (#579 slice 4)", () =>
       });
       handles.push(handle);
       expect(process.env.OPENROUTER_API_KEY).toBeUndefined();
-      const messages = await handle.admitTurn({ kind: "cron", job: "a" }, "do the thing");
+      const messages = await handle.admitTurn(CHANNEL, "do the thing");
       expect(JSON.stringify(messages.at(-1))).toContain("the answer");
       expect(asked).toEqual([`Bearer ${key}`]);
       expect(process.env.OPENROUTER_API_KEY).toBeUndefined();
@@ -477,7 +511,7 @@ describe("a refused turn runs on the next listed provider (#579 slice 4)", () =>
     const { handle, secondSeen, logs } = await start(primary, second);
     try {
       const err = await handle
-        .admitTurn({ kind: "cron", job: "a" }, "do the thing")
+        .admitTurn(CHANNEL, "do the thing")
         .catch((reason: unknown) => reason);
       expect(err).toBeInstanceOf(ProviderRefusedError);
       const refused = err as ProviderRefusedError;
@@ -495,10 +529,10 @@ describe("a refused turn runs on the next listed provider (#579 slice 4)", () =>
     const second = { current: (): Mode => "ok" };
     const { handle, primarySeen, secondSeen } = await start(primary, second);
     try {
-      await handle.admitTurn({ kind: "cron", job: "a" }, "first");
+      await handle.admitTurn(CHANNEL, "first");
       const afterRefusal = primarySeen.length;
       // Same instant: the primary's next try is a day away.
-      await handle.admitTurn({ kind: "cron", job: "b" }, "second");
+      await handle.admitTurn(CHANNEL, "second");
       expect(primarySeen.length).toBe(afterRefusal);
       expect(secondSeen).toHaveLength(2);
 
@@ -507,9 +541,7 @@ describe("a refused turn runs on the next listed provider (#579 slice 4)", () =>
       nowMs += 24 * 60 * 60 * 1000 + 60_000;
       primary.current = () => "silent";
       const beforeProbe = primarySeen.length;
-      const messages = await handle
-        .admitTurn({ kind: "cron", job: "c" }, "third")
-        .catch((reason: unknown) => reason);
+      const messages = await handle.admitTurn(CHANNEL, "third").catch((reason: unknown) => reason);
       expect(Array.isArray(messages)).toBe(true);
       expect(primarySeen.length).toBe(beforeProbe + 1);
       expect(secondSeen).toHaveLength(3);
@@ -518,13 +550,13 @@ describe("a refused turn runs on the next listed provider (#579 slice 4)", () =>
     }
   }, 30_000);
 
-  it("two turns in one episode share the fallback session, and the primary's answer disposes it", async () => {
+  it("two channel turns in one episode share the fallback session, and the primary's answer disposes it", async () => {
     const primary = { current: (): Mode => "limit" };
     const second = { current: (): Mode => "ok" };
     const { handle, secondSeen } = await start(primary, second);
     try {
-      await handle.admitTurn({ kind: "cron", job: "a" }, "first question");
-      await handle.admitTurn({ kind: "cron", job: "b" }, "second question");
+      await handle.admitTurn(CHANNEL, "first question");
+      await handle.admitTurn(CHANNEL, "second question");
       // The second request on the fallback carries the first exchange.
       expect(secondSeen).toHaveLength(2);
       expect(secondSeen[1]?.body).toContain("first question");
@@ -535,12 +567,40 @@ describe("a refused turn runs on the next listed provider (#579 slice 4)", () =>
       // disposed. A later refusal builds a FRESH one, without the old exchange.
       nowMs += 24 * 60 * 60 * 1000 + 60_000;
       primary.current = () => "ok";
-      await handle.admitTurn({ kind: "cron", job: "c" }, "primary is back");
+      await handle.admitTurn(CHANNEL, "primary is back");
       primary.current = () => "limit";
       nowMs += 24 * 60 * 60 * 1000 + 60_000;
-      await handle.admitTurn({ kind: "cron", job: "d" }, "after the fallback was gone");
+      await handle.admitTurn(CHANNEL, "after the fallback was gone");
       expect(secondSeen.at(-1)?.body).not.toContain("first question");
       expect(lastUser(secondSeen.at(-1)?.body ?? "")).toBe("after the fallback was gone");
+    } finally {
+      await handle.shutdown();
+    }
+  }, 30_000);
+
+  it("two jobs in one episode each get a session of their own on the fallback, and leave the shared one alone", async () => {
+    const primary = { current: (): Mode => "limit" };
+    const second = { current: (): Mode => "ok" };
+    const { handle, secondSeen } = await start(primary, second);
+    try {
+      await handle.admitTurn(CHANNEL, "first question");
+      await handle.admitTurn({ kind: "cron", job: "a" }, "first job");
+      await handle.admitTurn({ kind: "cron", job: "b" }, "second job");
+      await handle.admitTurn(CHANNEL, "second question");
+      expect(secondSeen.map(({ body }) => lastUser(body))).toEqual([
+        "first question",
+        "first job",
+        "second job",
+        "second question",
+      ]);
+      const [, firstJob = "", secondJob = "", channel = ""] = secondSeen.map(({ body }) => body);
+      for (const body of [firstJob, secondJob]) {
+        expect(body).not.toContain("first question");
+        expect(body).not.toContain("the answer");
+      }
+      expect(secondJob).not.toContain("first job");
+      expect(channel).toContain("first question");
+      expect(channel).not.toContain("job");
     } finally {
       await handle.shutdown();
     }
@@ -662,7 +722,7 @@ describe("the way back and a probe, with a fake session (#579 slice 4)", () => {
     });
     admission.bind(resident);
     try {
-      const messages = await admission.admitTurn({ kind: "cron", job: "a" }, "do the thing");
+      const messages = await admission.admitTurn(CHANNEL, "do the thing");
       expect(messages).toHaveLength(1);
       expect(resident.sessionTree?.leafId()).toBe("c1");
       expect(resident.sessionTree?.branch().map((entry) => entry.id)).toEqual(["u1", "a1", "c1"]);
@@ -696,7 +756,7 @@ describe("the way back and a probe, with a fake session (#579 slice 4)", () => {
     admission.bind(resident);
     try {
       const err = await admission
-        .admitTurn({ kind: "cron", job: "a" }, "do the thing")
+        .admitTurn(CHANNEL, "do the thing")
         .catch((reason: unknown) => reason);
       expect(err).toBeInstanceOf(ProviderRefusedError);
       expect((err as ProviderRefusedError).class).toBe("limit");
@@ -742,7 +802,7 @@ describe("the way back and a probe, with a fake session (#579 slice 4)", () => {
       });
       admission.bind(resident);
       try {
-        const turn = admission.admitTurn({ kind: "cron", job: "a" }, "do the thing");
+        const turn = admission.admitTurn(CHANNEL, "do the thing");
         await expect(turn).rejects.toBeInstanceOf(ProviderRefusedError);
         expect(log).toEqual(["prompt"]);
         expect(lines.at(-1)).toBe(
@@ -780,7 +840,7 @@ describe("the way back and a probe, with a fake session (#579 slice 4)", () => {
       });
       admission.bind(resident);
       try {
-        const turn = admission.admitTurn({ kind: "cron", job: "a" }, "do the thing");
+        const turn = admission.admitTurn(CHANNEL, "do the thing");
         if (refused || !probed) await expect(turn).rejects.toBeInstanceOf(ProviderRefusedError);
         else expect(await turn).toHaveLength(1);
         expect(log).toEqual([...expected]);
@@ -854,7 +914,7 @@ describe("an ending that is no refusal (#579 slice 4)", () => {
       try {
         for (probe of [false, true]) {
           const result = await admission
-            .admitTurn({ kind: "cron", job: "a" }, "do the thing")
+            .admitTurn(CHANNEL, "do the thing")
             .catch((reason: unknown) => (reason as Error).name);
           if (error === undefined) expect(result).toEqual([message]);
           else expect(result).toBe(error);
@@ -889,7 +949,7 @@ describe("shutdown during a switch (#579 slice 4)", () => {
         log: () => {},
       });
       handles.push(handle);
-      await handle.admitTurn({ kind: "cron", job: "a" }, "do the thing");
+      await handle.admitTurn(CHANNEL, "do the thing");
       fallback.waitForIdle = async () => {
         await new Promise((resolve) => setTimeout(resolve, 5));
         log.push("idle");
@@ -922,11 +982,11 @@ describe("shutdown during a switch (#579 slice 4)", () => {
       providerNow: () => new Date(nowMs),
     });
     handles.push(handle);
-    await handle.admitTurn({ kind: "cron", job: "a" }, "do the thing");
+    await handle.admitTurn(CHANNEL, "do the thing");
     fallback.waitForIdle = () => new Promise((resolve) => setTimeout(resolve, 20));
     down = false;
     nowMs += 24 * 60 * 60 * 1000 + 60_000;
-    await handle.admitTurn({ kind: "cron", job: "b" }, "the primary is back");
+    await handle.admitTurn(CHANNEL, "the primary is back");
     expect(disposed).toBe(false);
     await handle.shutdown();
     expect(disposed).toBe(true);
@@ -936,9 +996,7 @@ describe("shutdown during a switch (#579 slice 4)", () => {
     const primary = { current: (): Mode => "silent" };
     const second = { current: (): Mode => "ok" };
     const { handle, secondSeen, logs } = await start(primary, second);
-    const turn = handle
-      .admitTurn({ kind: "cron", job: "a" }, "do the thing")
-      .catch((reason: unknown) => reason);
+    const turn = handle.admitTurn(CHANNEL, "do the thing").catch((reason: unknown) => reason);
     await new Promise<void>((resolve) => setTimeout(resolve, 150));
     await handle.shutdown();
     const err = await turn;
@@ -1156,9 +1214,7 @@ describe("a stop during the switch (#579 slice 4)", () => {
     });
     admission.bind(resident);
     try {
-      const turn = admission
-        .admitTurn({ kind: "cron", job: "a" }, "do the thing")
-        .catch((reason: unknown) => reason);
+      const turn = admission.admitTurn(CHANNEL, "do the thing").catch((reason: unknown) => reason);
       // Let the refused primary settle and the build start.
       for (let i = 0; i < 50 && built.length === 0; i += 1)
         await new Promise((r) => setTimeout(r, 2));
@@ -1203,9 +1259,7 @@ describe("a stop during the switch (#579 slice 4)", () => {
     });
     admission.bind(resident);
     try {
-      const turn = admission
-        .admitTurn({ kind: "cron", job: "a" }, "do the thing")
-        .catch((reason: unknown) => reason);
+      const turn = admission.admitTurn(CHANNEL, "do the thing").catch((reason: unknown) => reason);
       for (let i = 0; i < 100 && navigated === undefined; i += 1)
         await new Promise((r) => setTimeout(r, 2));
       expect(navigated).toBeDefined();
@@ -1257,9 +1311,7 @@ describe("one turn over two sessions (#579 slice 4)", () => {
     });
     admission.bind(resident);
     const turn = () =>
-      admission
-        .admitTurn({ kind: "cron", job: "a" }, "do the thing")
-        .catch((reason: unknown) => reason);
+      admission.admitTurn(CHANNEL, "do the thing").catch((reason: unknown) => reason);
     return { admission, turn };
   };
 
@@ -1593,9 +1645,7 @@ describe("the refusal's order and the replied set (#579 slice 4)", () => {
     });
     admission.bind(refusingSession());
     try {
-      await admission
-        .admitTurn({ kind: "cron", job: "a" }, "go")
-        .catch((reason: unknown) => reason);
+      await admission.admitTurn(CHANNEL, "go").catch((reason: unknown) => reason);
     } finally {
       admission.close();
       await admission.drain();

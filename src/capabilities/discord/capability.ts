@@ -26,7 +26,8 @@
 //      first. This binds the outbound tools to the turn's channel; the
 //      CONVERSATION CONTEXT is still shared across channels and DMs, so channel
 //      isolation is not provided until per-channel history lands (tracked in
-//      #234).
+//      #234). A scheduled job's run has a conversation of its own, and these
+//      tools from the resident session (index.ts).
 //   5. A typing-indicator heartbeat spanning that turn, so the channel shows
 //      "<bot> is typing…" for as long as the agent is actually working (see
 //      typing.ts for why it has to repeat).
@@ -34,6 +35,7 @@
 import { type TSchema, Type } from "typebox";
 import type { DiscordClient, DiscordMessage } from "../../shell/discord-types.js";
 import { EmptyResponseExhaustedError } from "../../shell/empty-response-marker.js";
+import { encodeJsonLineString } from "../../shell/json-line.js";
 import type { ProviderNoticeService } from "../../shell/provider-episode.js";
 import { ProviderRefusedError, providerRefusalReply } from "../../shell/provider-refusal.js";
 import { ReasoningOnlyExhaustedError } from "../../shell/reasoning-retry.js";
@@ -55,13 +57,6 @@ function renderAuthorName(name: string): string {
         : ch;
   }
   return out.trim() || "unknown-user";
-}
-
-function encodeJsonLineString(text: string): string {
-  return JSON.stringify(text)
-    .replace(/\u0085/g, "\\u0085")
-    .replace(/\u2028/g, "\\u2028")
-    .replace(/\u2029/g, "\\u2029");
 }
 
 // A pi assistant message, narrowed to what reply-routing reads. The real
@@ -206,6 +201,8 @@ export interface WireOptions {
   // resident and every fallback session.
   markReplied?: TurnAdmission["markReplied"];
   hasReplied?: TurnAdmission["hasReplied"];
+  // bob#234: told of each successful discord_reply.
+  jobPosted?: TurnAdmission["jobPosted"];
   // bob#579 slice 2: the runtime's provider-notice hand-over. When present,
   // this session becomes its one sender; a rebuilt session replaces it.
   notice?: ProviderNoticeService;
@@ -261,6 +258,22 @@ function assistantContentToText(content: unknown): string {
     if (b && b.type === "text" && typeof b.text === "string") out += b.text;
   }
   return out;
+}
+
+// --- 429 surfacing (spec §3/§7) ---------------------------------------
+// discord.js already honors retry-after on the REST path; this hook surfaces
+// the model-provider's 429s (the after_provider_response event exposes HTTP
+// status + headers) so a rate-limited agent turn is visible in logs.
+export function logProviderRateLimits(
+  pi: Pick<PiLike, "on">,
+  log: (msg: string) => void = (m) => console.error(m),
+): void {
+  pi.on("after_provider_response", (event) => {
+    if (event.status === 429) {
+      const retryAfter = event.headers["retry-after"] ?? "?";
+      log(`discord: provider returned 429 (retry-after: ${retryAfter}s)`);
+    }
+  });
 }
 
 export function wireDiscordCapability(opts: WireOptions): WiredCapability {
@@ -380,6 +393,7 @@ export function wireDiscordCapability(opts: WireOptions): WiredCapability {
       if (origin?.kind === "discord" && origin.channelId === channelId && token !== undefined) {
         opts.markReplied?.(token);
       }
+      opts.jobPosted?.({ channelId, text: trimmed });
       const messageId = sent?.messageId;
       return !messageId
         ? ok(`posted to ${channelId}; message id unavailable`, { channelId })
@@ -451,16 +465,7 @@ export function wireDiscordCapability(opts: WireOptions): WiredCapability {
     },
   });
 
-  // --- 429 surfacing (spec §3/§7) ---------------------------------------
-  // discord.js already honors retry-after on the REST path; this hook surfaces
-  // the model-provider's 429s (the after_provider_response event exposes HTTP
-  // status + headers) so a rate-limited agent turn is visible in logs.
-  pi.on("after_provider_response", (event) => {
-    if (event.status === 429) {
-      const retryAfter = event.headers["retry-after"] ?? "?";
-      log(`discord: provider returned 429 (retry-after: ${retryAfter}s)`);
-    }
-  });
+  logProviderRateLimits(pi, log);
 
   // Each inbound request owns its reply target and typing heartbeat until its
   // admission settles. No latest-sender slot can route a cron reply to Discord.
