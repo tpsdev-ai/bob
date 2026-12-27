@@ -1321,10 +1321,19 @@ function stripYamlComment(line: string): string {
   for (let i = 0; i < line.length; i++) {
     const ch = line[i];
     if (inSingle) {
-      if (ch === "'") inSingle = false;
+      if (ch === "'") {
+        // Two single quotes in a row are one quote and do not end the text.
+        if (line[i + 1] === "'") i++;
+        else inSingle = false;
+      }
       continue;
     }
     if (inDouble) {
+      // A backslash takes the next character with it, so `\"` stays inside.
+      if (ch === "\\") {
+        if (i + 1 < line.length) i++;
+        continue;
+      }
       if (ch === '"') inDouble = false;
       continue;
     }
@@ -1379,7 +1388,20 @@ function splitList(inner: string): string[] {
     if (quote !== undefined) {
       item += quote;
       i++;
-      while (i < inner.length && inner[i] !== quote) {
+      while (i < inner.length) {
+        // An escape holds the quoted item open: `\"` in double quotes, `''`
+        // in single quotes. Neither ends the text, so a later comma is text.
+        if (quote === '"' && inner[i] === "\\" && i + 1 < inner.length) {
+          item += inner[i] + inner[i + 1];
+          i += 2;
+          continue;
+        }
+        if (quote === "'" && inner[i] === "'" && inner[i + 1] === "'") {
+          item += "''";
+          i += 2;
+          continue;
+        }
+        if (inner[i] === quote) break;
         item += inner[i];
         i++;
       }

@@ -452,6 +452,55 @@ describe("readBlock — YAML comments (#619)", () => {
   });
 });
 
+describe("readBlock — an escape holds a quoted text open (#619)", () => {
+  const escapedDouble = 'say \\"hi\\" in #team # now';
+  const escapedSingle = "it''s in #team # now";
+
+  it("keeps a backslash-escaped quote and the text after it", () => {
+    const yaml = ["b:", `  key: "${escapedDouble}" # a note`, ""].join("\n");
+    expect(readBlock(yaml, "b")).toEqual({ key: escapedDouble });
+  });
+
+  it("keeps two single quotes and the text after them", () => {
+    const yaml = ["b:", `  key: '${escapedSingle}' # a note`, ""].join("\n");
+    expect(readBlock(yaml, "b")).toEqual({ key: escapedSingle });
+  });
+
+  it("does not split a list item at a comma after an escape", () => {
+    const yaml = ["b:", "  key: [\"a \\\"b\\\", c\", 'it''s, d'] # a note", ""].join("\n");
+    expect(readBlock(yaml, "b")).toEqual({ key: ['a \\"b\\", c', "it''s, d"] });
+  });
+
+  it("keeps a quoted text that ends in an escaped backslash", () => {
+    const yaml = ["b:", '  key: "C:\\\\" # a note', ""].join("\n");
+    expect(readBlock(yaml, "b")).toEqual({ key: "C:\\\\" });
+  });
+
+  it("ends an unquoted value at a space and a hash, and keeps a quoted one", () => {
+    expect(readBlock(["b:", "  key: Post it in #team", ""].join("\n"), "b")).toEqual({
+      key: "Post it in",
+    });
+    expect(readBlock(["b:", '  key: "Post it in #team"', ""].join("\n"), "b")).toEqual({
+      key: "Post it in #team",
+    });
+  });
+
+  it("readCron keeps both escapes", () => {
+    const yaml = [
+      "cron:",
+      "  - name: a",
+      `    prompt: "${escapedDouble}" # a note`,
+      "  - name: b",
+      `    prompt: '${escapedSingle}' # a note`,
+      "",
+    ].join("\n");
+    expect(readCron(yaml)).toEqual([
+      { name: "a", prompt: escapedDouble },
+      { name: "b", prompt: escapedSingle },
+    ]);
+  });
+});
+
 describe("every bob.yaml reader takes a comment off the line (#619)", () => {
   it("readCapabilities", () => {
     const blockForm = ["capabilities: # a note", "  - discord # a note", "  - flair", ""].join(
