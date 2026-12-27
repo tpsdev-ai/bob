@@ -171,7 +171,9 @@ describe("the source of reachy's records (#604)", () => {
     }
   }, 30_000);
 
-  it("the extension's memory writer sends the source `voice`; the double refuses the object metadata", async () => {
+  // The writer that the extension builds for a transcript, called directly: in `replay` the
+  // refused audit ends the exchange before it. The double refuses the object metadata.
+  async function checkTranscript(setting: object, fields: readonly string[]) {
     const own = await startFlairDouble({ voicebot: privateKey }, { refuseObjectMetadata: true });
     const wire = spyOn(reachyCapability, "wireReachyCapability");
     const quiet = spyOn(console, "error").mockImplementation(() => {});
@@ -182,7 +184,7 @@ describe("the source of reachy's records (#604)", () => {
         ...{ wakeName: "jarvis", mute: true }, // no connection to a sidecar
       });
       process.env.BOB_CAP_FLAIR = JSON.stringify({
-        ...{ url: own.url, agentId: "voicebot", keyFile, private_memories: true },
+        ...{ url: own.url, agentId: "voicebot", keyFile, ...setting },
       });
       const admission = createTurnAdmission({ log: () => {} });
       const pi = { events: runtimeEventBus({ admission }), registerTool() {}, on() {} };
@@ -197,11 +199,9 @@ describe("the source of reachy's records (#604)", () => {
       await expect(write).rejects.toThrow("400");
       expect(own.refusals.map((refusal) => refusal.status)).toEqual([400]);
       expect(own.memories).toHaveLength(1);
-      expect(own.memories[0]).toMatchObject({
-        agentId: "voicebot",
-        visibility: "private",
-        source: '{"v":1,"via":"voice","author":"unknown","label":"private"}',
-      });
+      expect(own.memories[0]).toMatchObject({ agentId: "voicebot", visibility: "private" });
+      expect(Object.keys(own.memories[0] ?? {})).toEqual([...fields]);
+      return own.memories[0]?.source;
     } finally {
       wire.mockRestore();
       quiet.mockRestore();
@@ -211,6 +211,12 @@ describe("the source of reachy's records (#604)", () => {
         else process.env[variable] = saved[i];
       }
     }
+  }
+
+  it("with private_memories the extension's writer for a transcript sends the source `voice`", async () => {
+    expect(await checkTranscript({ private_memories: true }, [...FIELDS, "source"])).toBe(
+      '{"v":1,"via":"voice","author":"unknown","label":"private"}',
+    );
   });
 
   it.each([
@@ -219,6 +225,7 @@ describe("the source of reachy's records (#604)", () => {
   ])(
     "private_memories %s: no attempted record has a source",
     async (name, setting) => {
+      await checkTranscript(setting, FIELDS);
       const bodies = await replay(name, setting);
       expect(bodies.length).toBeGreaterThan(2);
       for (const body of bodies) expect(Object.keys(body)).toEqual(FIELDS);
