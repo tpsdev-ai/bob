@@ -28,7 +28,6 @@ import type { AgentSession } from "@earendil-works/pi-coding-agent";
 import { DiscordJsClient } from "../../dist/capabilities/discord/discord-js-client.js";
 import { FlairHttpClient } from "../../dist/capabilities/flair/client.js";
 import { startCronScheduler } from "../../dist/shell/cron.js";
-import { googlePolicyPath, writeGooglePolicy } from "../../dist/shell/google-broker/policy.js";
 import { applyModelScaffold } from "../../dist/shell/models.js";
 import { defaultPersistentFactory, startPersistent } from "../../dist/shell/persistent.js";
 import { loadProviderRegistry } from "../../dist/shell/provider-registry.js";
@@ -42,7 +41,6 @@ import {
   testKey,
   writeRecord,
 } from "../capabilities/tps-mail/helpers.js";
-import { basePolicy } from "./google-fake-478.js";
 
 const CHANNEL = "111";
 const OTHER_CHANNEL = "222";
@@ -51,7 +49,6 @@ const DM = "333";
 const THREAD = "444";
 const GUILD = "77777777777777777";
 const NOTICES = "44444444444444444";
-const PRIVATE_DM = "55555555555555555";
 const NOTE = "BOB WHAT REMAINS";
 const NOT_STARTED = "I can't answer right now. Something went wrong on my side.";
 // With this interval no beat of the beacon is due within a test run.
@@ -1795,85 +1792,6 @@ describe("what one runtime has once (#234)", () => {
     expect(events).toContain("build fallback");
     expect(used.filter(([, text]) => text === "brief")).toEqual([[true, "brief"]]);
   }, 30_000);
-
-  const POLICY_CHANGES: Array<[string, string | undefined, string | undefined]> = [
-    ["none, then one", undefined, NOTICES],
-    ["one, then another", PRIVATE_DM, NOTICES],
-    ["one, then none: the policy file is gone", PRIVATE_DM, undefined],
-  ];
-  /** Starts with the first protected channel; the returned function changes it to `later`. */
-  const startProtected = async (dmChannelId: string | undefined, later: string | undefined) => {
-    const protect = (channel: string) =>
-      writeGooglePolicy(join(root, "host"), basePolicy({ agent: "agent-a", dmChannelId: channel }));
-    if (dmChannelId !== undefined) protect(dmChannelId);
-    await start({ fallbacks: 1, tools: ["discord_reply", "discord_fetch"] });
-    return () => {
-      if (dmChannelId !== undefined) rmSync(googlePolicyPath(join(root, "host"), "agent-a"));
-      if (later !== undefined) protect(later);
-    };
-  };
-  const RESTART =
-    "could not be built: the agent's Google policy does not protect the same Discord channel as when the agent started; restart the agent";
-
-  it.each(POLICY_CHANGES)(
-    "a protected channel that is not the one of the start fails a new conversation, in a server channel and in a DM, before any model request (%s)",
-    async (_name, dmChannelId, later) => {
-      const lines = spyOn(console, "error");
-      spies.push(lines);
-      const change = await startProtected(dmChannelId, later);
-      expect(await say(OTHER_CHANNEL, "a question")).toBe("fine");
-      [asks.length, used.length] = [0, 0];
-      change();
-      for (const place of [CHANNEL, DM]) {
-        expect(await say(place, "a question")).toBe(NOT_STARTED);
-        const logged = lines.mock.calls.flat().map(String);
-        const failed = logged.filter((line) => line.includes(`turn/reply failed for ${place}:`));
-        expect(only(failed)).toContain(`the session for this conversation ${RESTART}`);
-      }
-      // No provider was asked. The recorded Discord calls were the two fixed replies, with no
-      // history fetch.
-      expect(asks).toEqual([]);
-      expect(used).toEqual(Array(2).fill([true, NOT_STARTED]));
-      expect(logs.filter((line) => line.includes("provider refused"))).toEqual([]);
-    },
-    30_000,
-  );
-
-  it("a protected channel that is not the one of the start fails a new conversation that begins on a fallback, before any model request", async () => {
-    const change = await startProtected(undefined, PRIVATE_DM);
-    reply = ({ from }) => (from === "a" ? 429 : "from the fallback");
-    expect(await say(OTHER_CHANNEL, "a question")).toBe("from the fallback");
-    await until(() => posts.length === 2, "the notice about the primary");
-    [asks.length, used.length, posts.length, logs.length] = [0, 0, 0, 0];
-    change();
-    const answer = await say(DM, "a question");
-    expect(asks).toEqual([]);
-    expect(logs).toContain(`[bob] the session for provider agent-b-runtime/model-b ${RESTART}`);
-    // On a fallback, a session that cannot be built counts as an outage of that provider.
-    expect(answer).toBe("I can't answer right now: my model provider is not answering.");
-    expect(only(logs.filter((line) => line.includes("provider refused")))).toContain("agent-b");
-    await until(() => posts.length === 2, "the notice about the fallback");
-    expect(posts.map(({ channelId }) => channelId).sort()).toEqual([DM, NOTICES]);
-    expect(used).toHaveLength(2); // these two posts, and no tool call
-  }, 30_000);
-
-  it.each(POLICY_CHANGES)(
-    "a protected channel that is not the one of the start fails the job before any Discord call (%s)",
-    async (_name, dmChannelId, later) => {
-      const change = await startProtected(dmChannelId, later);
-      reply = ({ last }) =>
-        last === "user" ? { call: "discord_fetch", args: { channelId: NOTICES } } : "fine";
-      await fire("job-a", "prompt-one");
-      expect(asks.at(-1)?.talk).toContain("read-text");
-      [asks.length, used.length] = [0, 0];
-      change();
-      const failed = await fire("job-a", "prompt-two").catch((err: Error) => err.message);
-      expect(failed).toBe(`bob: the session for this run of the job ${RESTART}`);
-      expect([asks, used]).toEqual([[], []]);
-      expect(logs.filter((line) => line.includes("provider refused"))).toEqual([]);
-    },
-    30_000,
-  );
 
   it("a job's session loses the admission's and the compaction observer's subscriptions with its run", async () => {
     let [listeners, most] = [0, 0];

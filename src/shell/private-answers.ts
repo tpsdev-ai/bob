@@ -1,20 +1,13 @@
-// bob#478 stage 3: answers the owner's Discord DM, or their question in `bob talk` (talk.ts),
-// from their calendars and the agent's mailbox.
+// bob#478 stage 3, bob#613: answers the owner's question in `bob talk` (talk.ts) from their
+// calendars and the agent's mailbox.
 
-import { randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import { InMemoryCredentialStore, type Message, type ToolCall } from "@earendil-works/pi-ai";
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
-import { createTypingHeartbeat } from "../capabilities/discord/typing.js";
 import { BASE_URL_PLACEHOLDER, installBaseUrlTransport } from "./base-url-transport.js";
 import type { PrivateAnswersBlock } from "./bob-yaml.js";
 import { parseInstant } from "./google-broker/operations.js";
-import {
-  effectiveTaskLimits,
-  type GooglePolicy,
-  grantIsCurrent,
-  readGooglePolicy,
-} from "./google-broker/policy.js";
+import { effectiveTaskLimits, type GooglePolicy, grantIsCurrent } from "./google-broker/policy.js";
 import {
   calendarTable,
   openPrivateReads,
@@ -30,15 +23,13 @@ import { DEFAULT_FLAIR_URL } from "./init.js";
 import { assertPrivateSessionTools } from "./private-composition.js";
 import { assertPrivateModel, installProvenanceGuard, ProvenanceTag } from "./provenance-guard.js";
 import { DEFAULT_PROVIDER_REGISTRY, type ProviderRegistry } from "./provider-registry.js";
-import type { PrivateDmLink, ServePrivateDm } from "./turn-admission.js";
+import type { TurnAdmission } from "./turn-admission.js";
 
 export const NO_ANSWER_LINE = "I couldn't check that. Please try again.";
 const MODEL_CALLS = 8;
 const LOOKUPS = 12;
 const OUTPUT_TOKENS = 900;
 const TURN_MS = 90_000;
-const SEND_ATTEMPTS = 3;
-const ANSWER_CHARACTERS = 1_800;
 /** How long the next turn may wait for a lookup that outlived this one to settle. */
 const SETTLE_MS = 35_000;
 const PROVIDER = "ollama";
@@ -48,18 +39,28 @@ const COMING_DAYS = 14;
 const UPCOMING = "calendar_events";
 
 export interface PrivateAnswersOptions {
-  /** Where the agent's Google policy would be; absent for a name that cannot hold one. */
-  readonly google?: { readonly hostRoot: string; readonly agent: string };
+  readonly google: { readonly hostRoot: string; readonly agent: string };
+  readonly granted: GooglePolicy;
   readonly settings?: PrivateAnswersBlock;
   readonly flair?: { readonly url: string; readonly agentId: string };
-  readonly log: (line: string) => void;
+  /** Called when a read finds that the grant has changed or ended. */
+  readonly grantLost?: () => void;
   readonly registry?: Pick<ProviderRegistry, "find">;
   // Test seams.
   readonly openServices?: () => Promise<PrivateReadServices>;
   readonly now?: () => Date;
   readonly turnMs?: number;
-  readonly resendMs?: number;
 }
+
+/**
+ * Answers one question: `show` gets one text, the model's or NO_ANSWER_LINE. For the latter, the
+ * promise resolves to the reason. `admission` is this question's.
+ */
+export type AnswerQuestion = (
+  admission: Pick<TurnAdmission, "readAdmittedOrigin" | "activeAdmission">,
+  question: string,
+  show: (text: string) => void,
+) => Promise<string | undefined>;
 
 /** Ends a turn without an answer; the message is one of this module's fixed phrases. */
 class NoAnswer extends Error {}
@@ -409,37 +410,6 @@ function resultText(
   });
 }
 
-const BREAK = "\u200B"; // a zero-width space
-
-/** The model's text as a chat message: controls removed, common address forms broken, then cut. */
-export function messageText(text: string): string {
-  const broken = text
-    .normalize("NFC")
-    .replace(/\r\n?/g, "\n")
-    .replace(/\t/g, " ")
-    // biome-ignore lint/suspicious/noControlCharactersInRegex: these are what is removed
-    .replace(/[\u0000-\u0009\u000B-\u001F\u007F-\u009F\u202A-\u202E\u2066-\u2069]/g, "")
-    .trim()
-    .replace(/:(?=\/\/)|[<@]|[.\u3002\uFF0E\uFF61](?=\p{L}[\p{L}\p{M}])/gu, `$&${BREAK}`);
-  if (broken.length <= ANSWER_CHARACTERS) return broken;
-  const cut = broken.slice(0, ANSWER_CHARACTERS).replace(/[\uD800-\uDBFF]$/, "");
-  return `${cut}…\n(This answer was cut here.)`;
-}
-
-/** Repeats the send of one settled text; the nonce lets Discord drop a duplicate. */
-async function deliver(reply: PrivateDmLink, text: string, resendMs: number): Promise<boolean> {
-  const nonce = randomUUID().replaceAll("-", "").slice(0, 25);
-  for (let attempt = 1; ; attempt += 1) {
-    try {
-      await reply.send(text, nonce);
-      return true;
-    } catch {
-      if (attempt === SEND_ATTEMPTS) return false;
-      await sleep(resendMs * attempt);
-    }
-  }
-}
-
 /** A runtime in memory that holds the local row's model, guarded as a private session's. */
 async function openPrivateModel(
   registry: Pick<ProviderRegistry, "find">,
@@ -495,42 +465,30 @@ export function sharedNames(policy: GooglePolicy, settings: PrivateAnswersBlock,
   return names.filter((_, index) => policy.calendars[index]?.role === "share");
 }
 
-/**
- * The callback that answers an admitted private DM, or undefined and one log line that
- * says why; without a Google policy and a `private_answers` block, no line either.
- */
-export function createPrivateAnswers(options: PrivateAnswersOptions): ServePrivateDm | undefined {
-  const { google, settings, log } = options;
-  const off = (why: string) => {
-    log(`[bob] private answers are off: ${why}`);
-    return undefined;
-  };
-  const policy = google && readGooglePolicy(google.hostRoot, google.agent);
-  if (google === undefined || policy === undefined) {
-    return settings && off("the agent has no Google policy");
-  }
-  if (settings === undefined) return off("bob.yaml has no private_answers block");
-  const shared = sharedNames(policy, settings, options.flair?.agentId);
-  if (!grantIsCurrent(google.hostRoot, policy)) return off("the Google grant is not active");
+/** What answers the questions of a talk. Throws when the settings do not fit or the grant is not current. */
+export function createPrivateAnswers(options: PrivateAnswersOptions): AnswerQuestion {
+  const { google, granted, settings } = options;
+  const off = (why: string) => new Error(`bob: private answers are off: ${why}`);
+  if (settings === undefined) throw off("bob.yaml has no private_answers block");
+  const shared = sharedNames(granted, settings, options.flair?.agentId);
+  if (!grantIsCurrent(google.hostRoot, granted)) throw off("the Google grant is not active");
   const { timeZone, receiptsIdentity, contextWindow, calendars: calendarNames } = settings;
   // One day less than the grant's window: a day can have 25 hours.
-  const window = effectiveTaskLimits(policy).windowDays - 1;
+  const window = effectiveTaskLimits(granted).windowDays - 1;
   const upcomingDays = Math.max(1, Math.min(COMING_DAYS, window));
   const rules = {
     ...MAIL_ARGUMENTS,
     [UPCOMING]: `Not looked up. The end must be after the start and at most ${Math.max(1, window)} days later. Use only calendar names you were given.`,
   };
-  const names = [...calendarTable(policy, calendarNames).byAlias.values()];
+  const names = [...calendarTable(granted, calendarNames).byAlias.values()];
   const own = names.find((name) => !shared.includes(name));
   const flairUrl = options.flair?.url ?? DEFAULT_FLAIR_URL;
   const openServices =
     options.openServices ??
-    (() => openPrivateReadServices({ ...google, receiptsIdentity, flairUrl }));
+    (() => openPrivateReadServices({ ...google, granted, receiptsIdentity, flairUrl }));
 
-  return async (admission, text, reply) => {
-    const started = Date.now();
+  return async (admission, question, show) => {
     const signal = AbortSignal.timeout(options.turnMs ?? TURN_MS);
-    const typing = createTypingHeartbeat({ client: { sendTyping: () => reply.typing() } });
     const lookups: string[] = [];
     const answered = new Set<string>();
     const unreadable = new Set<string>();
@@ -554,8 +512,6 @@ export function createPrivateAnswers(options: PrivateAnswersOptions): ServePriva
     let modelCalls = 0;
     let opening: Promise<PrivateReads> | undefined;
     let lookup: Promise<PrivateReadOutcome> | undefined;
-    let closing: Promise<unknown> | undefined;
-    let outcome = "failed";
 
     const lookUp = async (reads: PrivateReads, call: ToolCall): Promise<string> => {
       const tool = reads.tools.find(({ name }) => name === call.name)?.name;
@@ -603,14 +559,15 @@ export function createPrivateAnswers(options: PrivateAnswersOptions): ServePriva
       if (token === undefined) throw new NoAnswer("not admitted");
       const unread = orElse("reads unavailable");
       const services = await within(openServices().catch(unread), signal);
-      opening = openPrivateReads({ ...google, ...services, admission, token, calendarNames, now });
+      const grant = { ...google, granted, lost: options.grantLost };
+      opening = openPrivateReads({ ...grant, ...services, admission, token, calendarNames, now });
       const reads = await within(opening.catch(unread), signal);
       const tools = reads.tools.map((tool) => tool.name);
       if (tools.length === 0) throw new NoAnswer("no read tool in the grant");
       assertPrivateSessionTools("google-read", tools);
       const mail = tools.some((name) => name.startsWith("mail_"));
       const systemPrompt = privateSystemText(today, timeZone, shared, mail, own);
-      const messages: Message[] = [{ role: "user", content: text, timestamp: Date.now() }];
+      const messages: Message[] = [{ role: "user", content: question, timestamp: Date.now() }];
       const request = {
         temperature: 0,
         maxTokens: OUTPUT_TOKENS,
@@ -662,29 +619,18 @@ export function createPrivateAnswers(options: PrivateAnswersOptions): ServePriva
       throw new NoAnswer("model call limit");
     };
 
-    log("[bob] private turn started");
-    typing.start("");
+    let text = NO_ANSWER_LINE;
+    let reason: string | undefined;
     try {
-      let message = "";
-      try {
-        message = messageText(await answer());
-        outcome = message === "" ? "no answer (empty answer)" : "answered";
-      } catch (err) {
-        const reason = err instanceof NoAnswer ? err.message : "error";
-        outcome = `no answer (${reason})`;
-      }
-      // Closing is scheduled before delivery: a lookup still running goes on to no other calendar.
-      const closed = opening?.then((reads) => reads.close());
-      closing = closed?.then(() => lookup).catch(() => {});
-      const sent = await deliver(reply, message || NO_ANSWER_LINE, options.resendMs ?? 1_000);
-      if (!sent) outcome += ", not sent";
-    } finally {
-      typing.stop();
-      await Promise.race([closing, sleep(SETTLE_MS, undefined, { ref: false })]);
-      const seconds = ((Date.now() - started) / 1000).toFixed(1);
-      const count = (name: string) => `, ${name} ${lookups.filter((n) => n === name).length}`;
-      const counts = [...new Set(lookups)].map(count).join("");
-      log(`[bob] private turn ended: ${outcome}; ${seconds} s, model calls ${modelCalls}${counts}`);
+      text = await answer();
+    } catch (err) {
+      reason = err instanceof NoAnswer ? err.message : "error";
     }
+    // After the text, the reads close as soon as they are open: a lookup still running goes on to no other calendar.
+    const closed = opening?.then((reads) => reads.close());
+    const settled = closed?.then(() => lookup).catch(() => {});
+    show(text);
+    await Promise.race([settled, sleep(SETTLE_MS, undefined, { ref: false })]);
+    return reason;
   };
 }

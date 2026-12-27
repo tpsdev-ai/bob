@@ -216,8 +216,6 @@ function shareRefusal(origin: MemoryPath | undefined): string | undefined {
       return origin.guildId !== undefined
         ? undefined
         : "this turn came from a Discord message outside a server (a direct message)";
-    case "discord-dm":
-      return "this turn came from a direct message";
     case "mail":
       return "this turn came from a mail";
     case "voice":

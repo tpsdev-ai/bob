@@ -620,19 +620,26 @@ export function evaluateCompletion(opts: {
   return { ok: true };
 }
 
+/** bob#613: said to an agent that has Discord. */
+export const NO_MAIL_IN_DISCORD =
+  "E-mail and calendars, the owner's and yours, are private and never go through Discord, direct messages included: if somebody asks about them there, say so in one sentence, and do not guess an appointment or an e-mail.";
+
 /**
  * Build the standing contract for the PERSISTENT runtime from the agent's
- * bob.yaml `agent:` block and its declared `cron:` duties. It is the text that
- * goes into the system prompt, so it is written for the model to read.
+ * bob.yaml `agent:` block, its declared `cron:` duties and whether it has
+ * Discord. It is the text that goes into the system prompt, so it is written
+ * for the model to read. The duties come last: the cap cuts from the end.
  */
 export function buildStandingContract(opts: {
   name?: string;
   role?: string;
+  discord?: boolean;
   duties?: ReadonlyArray<{ name?: string; schedule?: string; prompt?: string }>;
 }): string {
   const who = opts.name?.trim() || "this agent";
   const role = opts.role?.trim();
   const lines = [
+    ...(opts.discord ? [NO_MAIL_IN_DISCORD] : []),
     `You are ${who}${role ? `, on duty as ${role}` : ""} for this office.`,
     "This is your standing contract: keep working your duties. A context compaction is not the",
     "end of your shift.",

@@ -1,7 +1,7 @@
 // bob#613: `bob talk <agent>`. The owner asks about mail and calendars in a terminal, and this
-// process answers there with the parts that answer their Discord DM (private-answers.ts). It
-// needs no running agent. Its two locks, on the talk and on the Google journal, are the kernel's
-// and end with this process, so an end does not wait for the answer it cuts short.
+// process answers there (private-answers.ts). It needs no running agent. Its two locks, on the
+// talk and on the Google journal, are the kernel's and end with this process, so an end does not
+// wait for the answer it cuts short.
 
 import { fstatSync } from "node:fs";
 import { homedir } from "node:os";
@@ -12,13 +12,14 @@ import { UsageError } from "./argv.js";
 import { readBuildInfo } from "./build-info.js";
 import { openLocked } from "./google-broker/journal.js";
 import { googlePolicyDir, grantIsCurrent, readGooglePolicy } from "./google-broker/policy.js";
-import { createPrivateAnswers, NO_ANSWER_LINE } from "./private-answers.js";
+import { type AnswerQuestion, createPrivateAnswers, NO_ANSWER_LINE } from "./private-answers.js";
 import type { ProviderRegistry } from "./provider-registry.js";
 import { resolveRunConfig } from "./run.js";
-import type { ServePrivateDm } from "./turn-admission.js";
 
 /** How long a talk waits for a question. */
 const IDLE_MS = 10 * 60_000;
+/** How often a dot shows that the answer is on its way. */
+const DOT_MS = 8_000;
 
 export interface TalkOptions {
   readonly name: string;
@@ -35,9 +36,12 @@ export interface TalkOptions {
  *  or combining mark: most addresses are no links then. */
 const clean = (text: string): string =>
   text
-    .replace(/[\u2028\u2029]/g, "\n")
+    .normalize("NFC")
+    .replace(/\r\n?|[\u2028\u2029]/g, "\n")
+    .replace(/\t/g, " ")
     .replace(/[^\P{C}\n]|\p{DI}/gu, "")
-    .replace(/(?<=\p{L}):(?=\S)|[.\u3002\uFF0E\uFF61](?=\p{L}[\p{L}\p{M}])/gu, "$& ");
+    .replace(/(?<=\p{L}):(?=\S)|[.\u3002\uFF0E\uFF61](?=\p{L}[\p{L}\p{M}])/gu, "$& ")
+    .trim();
 
 /**
  * The bytes that show `text`, with two spaces before each line: the left edge is the prompt's.
@@ -81,35 +85,28 @@ export async function runTalk(options: TalkOptions): Promise<number> {
     throw new Error(`bob: agent "${name}" has no Google grant; bob google setup makes one`);
   }
   let current = true;
-  /** Whether the grant is still the one from the start. After a no here, it stays no. */
+  /** Whether the grant is still the one from the start. After a no, here or in a read, it stays no. */
   const isCurrent = (): boolean => {
-    try {
-      current &&= grantIsCurrent(google.hostRoot, granted);
-    } catch {
-      current = false; // a policy that cannot be read
-    }
+    current &&= grantIsCurrent(google.hostRoot, granted);
     return current;
   };
   (options.lock ?? lockTalk)(join(googlePolicyDir(google.hostRoot, name), "talk.lock"));
-  let logged = "";
-  const serve = (options.answers ?? createPrivateAnswers)({
+  const answer = (options.answers ?? createPrivateAnswers)({
     google,
+    granted,
     settings: run.privateAnswers,
     flair: run.flairBootstrapTarget,
     registry,
-    log: (line) => {
-      logged = line;
+    grantLost: () => {
+      current = false;
     },
   });
-  if (serve === undefined) throw new Error(logged.replace("[bob]", "bob:"));
-  const why = () => /: no answer (\([^)]*\))/.exec(logged)?.[1];
-  return await converse(name, serve, why, isCurrent);
+  return await converse(name, answer, isCurrent);
 }
 
 async function converse(
   name: string,
-  serve: ServePrivateDm,
-  why: () => string | undefined,
+  answer: AnswerQuestion,
   isCurrent: () => boolean,
 ): Promise<number> {
   const { stdin: input, stdout: output } = process;
@@ -151,20 +148,19 @@ async function converse(
       readAdmittedOrigin: () => (isCurrent() ? ({ kind: "talk" } as const) : undefined),
       activeAdmission: () => (over ? undefined : token),
     };
-    const reply = {
-      send: async (answer: string) => {
-        const empty = clean(answer).trim() === "";
-        if (isCurrent()) say(empty ? `${NO_ANSWER_LINE}\n(empty answer)` : answer);
-      },
-      typing: async () => {
-        if (!over) output.write(".");
-      },
+    const dot = (): void => {
+      if (!over) output.write(".");
     };
-    await serve(admission, question, reply).finally(() => {
+    dot();
+    const dots = setInterval(dot, DOT_MS);
+    const show = (text: string): void => {
+      clearInterval(dots);
+      if (isCurrent()) say(clean(text) === "" ? `${NO_ANSWER_LINE}\n(empty answer)` : text);
+    };
+    const reason = await answer(admission, question, show).finally(() => {
       token = undefined;
     });
-    const reason = why();
-    if (reason !== undefined) say(reason);
+    if (reason !== undefined && isCurrent()) say(`(${reason})`);
   };
   const questions = async (): Promise<number> => {
     let idle: ReturnType<typeof setTimeout> | undefined;

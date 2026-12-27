@@ -19,27 +19,21 @@
 //     connect() (login). Only the PERSISTENT runtime calls connect(); a one-shot
 //     run gets the outbound REST tools with no gateway, no duplicate login.
 
-import { randomUUID } from "node:crypto";
 import {
   type APIDMChannel,
   ChannelType,
   Client,
   Events,
-  GatewayDispatchEvents,
   GatewayIntentBits,
   type Message,
-  MessageFlags,
   MessageType,
   Options,
   Partials,
-  REST,
   type RESTOptions,
   Routes,
-  Status,
 } from "discord.js";
 import type { DiscordClient, DiscordMentions, DiscordMessage } from "../../shell/discord-types.js";
-import type { PrivateDmIngress, PrivateDmLink } from "../../shell/turn-admission.js";
-import { isProtectedChannel, withTimeout } from "./capability.js";
+import { withTimeout } from "./capability.js";
 
 // The REST request function this binding hands to discord.js, replacing
 // @discordjs/rest's own strategy.
@@ -143,15 +137,6 @@ export async function makeDiscordRestRequest(
   return res;
 }
 
-/** The longest that one send or typing request takes, its response body included. */
-const PRIVATE_REQUEST_MS = 10_000;
-
-// bob#601: what bob tries to send when the human's message in the private DM was refused for
-// its form, and the minimum interval between attempts.
-const FORM_NOTICE =
-  "I only read new messages with text here, not replies, forwards or edits. Please send your question as a new message.";
-const FORM_NOTICE_MS = 60_000;
-
 /** bob#609: the longest that the owner's direct message waits for the check of its channel. */
 const OWNER_CHECK_MS = 2_000;
 
@@ -163,41 +148,17 @@ export interface DiscordJsClientOptions {
   // @-mentioned us. If unset, we accept anything that contains the
   // configured bot's user ID once the gateway READY event arrives.
   botUserId?: string;
-  // bob#478: the channels the runtime protects. A fetched message's `<#id>`
-  // mention of one is not looked up, in the cache or over REST.
-  protectedChannels?: ReadonlySet<string>;
-  privateDm?: PrivateDmIngress;
   /** bob#609: the owner's user id. `fromOwner` of their new message or reply is true in a
    *  server, and in a direct message once Discord has confirmed that the DM is theirs. */
   ownerUserId?: string;
-  /** The time in milliseconds since the epoch, for the private DM (default: Date.now). */
-  now?: () => number;
 }
 
-// bob#478: whether `ids` is the human alone, or the human and this bot in either order.
-// A grant that names the bot itself as the human matches no DM.
+// Whether `ids` is the human alone, or the human and this bot in either order. The bot itself
+// as the human matches no DM.
 const isOneToOne = (ids: readonly string[] | undefined, human: string, bot: string): boolean =>
   human !== bot &&
   ids?.includes(human) === true &&
   (ids.length === 1 || (ids.length === 2 && ids.includes(bot)));
-
-// bob#601: what a new and an updated message in the private DM are both asked: whether it is
-// the human's own, and whether its type and text are there. Missing evidence is a no.
-interface PrivateEvidence {
-  guildId: unknown;
-  webhookId: unknown;
-  authorId: unknown;
-  fromBot: unknown;
-  type: unknown;
-  content: unknown;
-}
-const isOwnMessage = (evidence: PrivateEvidence, human: string): boolean =>
-  evidence.guildId === null &&
-  evidence.webhookId === null &&
-  evidence.authorId === human &&
-  evidence.fromBot === false &&
-  typeof evidence.type === "number" &&
-  typeof evidence.content === "string";
 
 // bob#609: whether the owner's account wrote the message: that id, no bot, no webhook, and a new
 // message or a reply. A forward is a plain message with a reference; who wrote its text is not
@@ -207,17 +168,6 @@ const isOwnersMessage = (m: Message, owner: string): boolean =>
   m.author.bot === false &&
   m.webhookId === null &&
   (m.type === MessageType.Reply || (m.type === MessageType.Default && m.reference === null));
-
-// bob#601: the fields of a MESSAGE_UPDATE packet that are read, as they arrived.
-interface RawUpdate {
-  channel_id?: unknown;
-  guild_id?: unknown;
-  webhook_id?: unknown;
-  author?: { id?: unknown; bot?: unknown } | null;
-  type?: unknown;
-  content?: unknown;
-  edited_timestamp?: unknown;
-}
 
 // Whether the gateway listener should process an inbound message. We skip ONLY
 // the agent's OWN messages (self-loop guard), keyed on the resolved bot user id.
@@ -296,28 +246,17 @@ function restMentions(m: RawApiMessage, botUserId: string | undefined): DiscordM
 export class DiscordJsClient implements DiscordClient {
   private readonly client: Client;
   private readonly token: string;
-  private readonly protectedChannels: ReadonlySet<string>;
   private resolvedBotUserId?: string;
   private messageHandler?: (msg: DiscordMessage) => void;
-  private verifiedDmBot?: string; // bob#478: this bot's id, once the private DM is verified
-  private verifiedRecipients?: readonly string[];
-  private dmCheckRunning = false;
-  private dmFailureLogged = false;
-  private readonly now: () => number;
-  private lastFormNotice?: number; // bob#601: when the last one was tried
   private directDropLogged = false; // bob#612
   // bob#609: the checks of the owner's direct messages, by channel id; a failed one is removed.
   private readonly ownerDms = new Map<string, Promise<boolean>>();
-  private newestEdit = 0; // bob#601: an edit of a private message counts when it is later
 
   constructor(opts: DiscordJsClientOptions) {
     this.token = opts.token;
-    this.protectedChannels = opts.protectedChannels ?? new Set();
-    this.now = opts.now ?? Date.now;
     const owner = opts.ownerUserId;
-    const dm = opts.privateDm;
     // bob#612: whether bob takes messages of a direct message channel that is not cached.
-    const direct = dm !== undefined || owner !== undefined;
+    const direct = owner !== undefined;
     this.resolvedBotUserId = opts.botUserId;
     this.client = new Client({
       intents: [
@@ -330,7 +269,7 @@ export class DiscordJsClient implements DiscordClient {
       // h2-tagged response (see makeDiscordRestRequest). Without this, the
       // capability cannot make ANY REST call under Node.
       rest: { makeRequest: makeDiscordRestRequest as unknown as RESTOptions["makeRequest"] },
-      // bob#478: deliver a typed DM whose channel is not cached; keep no message of a DM or a group.
+      // With an owner: deliver a DM whose channel is not cached; keep no message of a DM or a group.
       partials: direct ? [Partials.Channel] : [],
       makeCache: Options.cacheWithLimits({
         ...Options.DefaultMakeCacheSettings,
@@ -347,38 +286,8 @@ export class DiscordJsClient implements DiscordClient {
       this.resolvedBotUserId ??= c.user.id;
     });
 
-    const link = dm !== undefined ? this.privateLink(dm.channelId) : undefined;
-    // bob#601: a link, and so a request queue, that only the form notice uses: an answer never
-    // waits behind a notice, nor a notice behind an answer.
-    const noticeLink = dm !== undefined ? this.privateLink(dm.channelId) : undefined;
-    if (dm !== undefined && noticeLink !== undefined) {
-      // bob#478: a check starts here unless one runs or has succeeded.
-      this.client.on(Events.ShardReady, () => void this.verifyPrivateDm(dm));
-      this.client.on(Events.ShardResume, () => void this.verifyPrivateDm(dm));
-      // bob#601: with this client's partials, discord.js reports no edit of a message that is
-      // not cached, and the DM caches none. Its gateway manager hands out the packet itself.
-      this.client.ws.on(GatewayDispatchEvents.MessageUpdate, (raw: RawUpdate | null) => {
-        if (raw?.channel_id === dm.channelId) this.onPrivateUpdate(raw, dm, noticeLink);
-      });
-    }
-
     this.client.on(Events.MessageCreate, (m: Message) => {
-      if (dm !== undefined && link !== undefined && noticeLink !== undefined) {
-        // bob#478: the private DM ends here, before anything else reads it.
-        if (m.channelId === dm.channelId) {
-          const verdict = this.judgePrivate(m, dm);
-          if (verdict === "admit") dm.admit(m.content, link).catch(() => {});
-          else this.restoreRecipients(m);
-          if (verdict === "form") {
-            this.countEdit(m.editedTimestamp);
-            void this.sendFormNotice(dm, noticeLink);
-          }
-          return;
-        }
-      }
       const inServer = m.guildId !== null;
-      // bob#612: with a pinned DM nothing else outside a server goes on.
-      if (dm !== undefined && !inServer) return;
       // Partials.Channel also delivers messages of uncached server channels, which the
       // ordinary path never got. Such a channel has no name.
       if (direct && inServer && (m.channel as { name?: unknown }).name === undefined) return;
@@ -419,17 +328,15 @@ export class DiscordJsClient implements DiscordClient {
     });
   }
 
-  // The channel as Discord has it, when it is the one-to-one DM of `human` and this bot; it
-  // throws otherwise. The raw response is the evidence: discord.js adds message authors to a
-  // cached DM's recipients.
-  private async fetchOneToOneDm(channelId: string, human: string, signal?: AbortSignal) {
+  // Throws unless the channel, as Discord has it, is the one-to-one DM of `human` and this bot.
+  // The raw response is the evidence: discord.js adds message authors to a cached DM's recipients.
+  private async checkOneToOneDm(channelId: string, human: string, signal: AbortSignal) {
     const route = Routes.channel(channelId);
     const raw = (await this.client.rest.get(route, { signal })) as Partial<APIDMChannel>;
     const ids = raw.recipients?.map((r) => r.id);
     const bot = this.client.user?.id;
     const dm = raw.id === channelId && raw.type === ChannelType.DM;
     if (!bot || !dm || !isOneToOne(ids, human, bot)) throw new Error("not the DM");
-    return { raw, ids, bot };
   }
 
   // bob#609: whether the channel is the owner's own DM with this bot. A DM's two users do not
@@ -438,9 +345,9 @@ export class DiscordJsClient implements DiscordClient {
   private isOwnerDm(channelId: string, owner: string): Promise<boolean> {
     const known = this.ownerDms.get(channelId);
     if (known !== undefined) return known;
-    const fetched = this.fetchOneToOneDm(channelId, owner, AbortSignal.timeout(OWNER_CHECK_MS));
+    const checked = this.checkOneToOneDm(channelId, owner, AbortSignal.timeout(OWNER_CHECK_MS));
     // The signal ends the request, but not a wait for Discord's rate limit.
-    const check = withTimeout(fetched, OWNER_CHECK_MS, "no answer").then(
+    const check = withTimeout(checked, OWNER_CHECK_MS, "no answer").then(
       () => true,
       () => {
         this.ownerDms.delete(channelId);
@@ -452,142 +359,6 @@ export class DiscordJsClient implements DiscordClient {
     );
     this.ownerDms.set(channelId, check);
     return check;
-  }
-
-  // bob#478: verify the pinned channel once per client, through REST. A DM's two users
-  // and this client's bot do not change, so a reconnect needs no new check.
-  private async verifyPrivateDm(dm: PrivateDmIngress): Promise<void> {
-    if (this.verifiedDmBot !== undefined || this.dmCheckRunning) return;
-    this.dmCheckRunning = true;
-    try {
-      const { raw, ids, bot } = await this.fetchOneToOneDm(dm.channelId, dm.principalId);
-      // A message without a channel type needs a cached channel: hold this one.
-      this.client.channels.cache.delete(dm.channelId);
-      (this.client.channels as unknown as { _add(data: unknown): unknown })._add(raw);
-      this.verifiedDmBot = bot;
-      this.verifiedRecipients = ids;
-      this.newestEdit = this.now();
-    } catch {
-      if (!this.dmFailureLogged)
-        console.error("discord: private DM unavailable. Check the configured DM and reconnect.");
-      this.dmFailureLogged = true;
-    } finally {
-      this.dmCheckRunning = false;
-    }
-  }
-
-  // bob#478: sends to the pinned DM, and to no other channel, once it is verified and
-  // while the gateway is connected. Its REST manager neither repeats a failed request
-  // nor waits out a rate limit. The caller of an answer repeats, and each repeat is checked
-  // again; the form notice is not repeated.
-  // Its own `timeout` ends at the response headers, so a signal also bounds the body.
-  private privateLink(channelId: string): PrivateDmLink {
-    const rest = new REST({
-      retries: 0,
-      timeout: PRIVATE_REQUEST_MS,
-      rejectOnRateLimit: () => true,
-      hashSweepInterval: 0,
-      handlerSweepInterval: 0,
-      makeRequest: makeDiscordRestRequest as unknown as RESTOptions["makeRequest"],
-    }).setToken(this.token);
-    const post = async (route: `/${string}`, body?: object): Promise<void> => {
-      const connected = this.client.ws.shards.some((shard) => shard.status === Status.Ready);
-      if (!connected || this.verifiedDmBot === undefined)
-        throw new Error("discord: private DM unavailable");
-      await rest.post(route, { body, signal: AbortSignal.timeout(PRIVATE_REQUEST_MS) });
-    };
-    return {
-      send: (content, nonce) =>
-        post(Routes.channelMessages(channelId), {
-          content,
-          nonce,
-          enforce_nonce: true,
-          allowed_mentions: { parse: [], users: [], roles: [], replied_user: false },
-          flags: MessageFlags.SuppressEmbeds,
-        }),
-      typing: () => post(Routes.channelTyping(channelId)),
-    };
-  }
-
-  // bob#478, bob#601: the one decision about a message in the private DM. "admit" is the
-  // human's own new text in the verified DM. "form" is a message of the same human there
-  // that is something else: a reply, a forward, an edited text, no text or another type.
-  // Everything else, missing evidence included, is "nothing".
-  private judgePrivate(m: Message, dm: PrivateDmIngress): "admit" | "form" | "nothing" {
-    const bot = this.verifiedDmBot;
-    const evidence = {
-      guildId: m.guildId,
-      webhookId: m.webhookId,
-      authorId: m.author?.id,
-      fromBot: m.author?.bot,
-      type: m.type,
-      content: m.content,
-    };
-    const fromHuman =
-      bot !== undefined &&
-      m.channel?.type === ChannelType.DM &&
-      isOneToOne(m.channel.recipientIds, dm.principalId, bot) &&
-      isOwnMessage(evidence, dm.principalId);
-    if (!fromHuman) return "nothing";
-    const original =
-      m.type === MessageType.Default &&
-      m.reference === null && // a reply and a forward carry one
-      m.editedTimestamp === null &&
-      m.content.trim() !== "";
-    return original ? "admit" : "form";
-  }
-
-  // bob#601: whether `time` is later than the DM's check and than each edit time counted so
-  // far; it then counts. NaN is not later than any time.
-  private countEdit(time: number | null): boolean {
-    if (time === null || !(time > this.newestEdit)) return false;
-    this.newestEdit = time;
-    return true;
-  }
-
-  // bob#601: an update of a message in the private DM counts as an edit when the message is the
-  // human's own and carries a later edit time. The packet is judged as it arrived: discord.js
-  // does not decode it here, so its caches stay as they were. The check that set `verifiedDmBot`
-  // also found the DM one-to-one.
-  private onPrivateUpdate(raw: RawUpdate, dm: PrivateDmIngress, link: PrivateDmLink): void {
-    const { author, type, content, edited_timestamp: edited } = raw;
-    const evidence = {
-      guildId: raw.guild_id ?? null,
-      webhookId: raw.webhook_id ?? null,
-      authorId: author?.id,
-      fromBot: author?.bot === undefined ? false : author.bot, // Discord may leave out a false one
-      type,
-      content,
-    };
-    if (this.verifiedDmBot === undefined || !isOwnMessage(evidence, dm.principalId)) return;
-    if (typeof edited !== "string" || !this.countEdit(Date.parse(edited))) return;
-    void this.sendFormNotice(dm, link);
-  }
-
-  // bob#601: tells the human why there is no answer. The line is fixed, so nothing of the
-  // refused message reaches it or the log. A failed send is not repeated.
-  private async sendFormNotice(dm: PrivateDmIngress, link: PrivateDmLink): Promise<void> {
-    const now = this.now();
-    if (this.lastFormNotice !== undefined && now - this.lastFormNotice < FORM_NOTICE_MS) return;
-    try {
-      if (!dm.answersNow()) return;
-    } catch {
-      return; // the grant could not be read
-    }
-    this.lastFormNotice = now;
-    const nonce = randomUUID().replaceAll("-", "").slice(0, 25);
-    const outcome = await link.send(FORM_NOTICE, nonce).then(
-      () => "the line that says so was sent",
-      () => "sending the line that says so failed",
-    );
-    console.error(`discord: a message in the private DM was refused for its form; ${outcome}.`);
-  }
-
-  // bob#478: discord.js adds a message's author to the cached DM's recipients, and the check
-  // above then refuses the human too. After a refused message the verified ones go back.
-  private restoreRecipients(m: Message): void {
-    if (this.verifiedRecipients !== undefined && m.channel?.type === ChannelType.DM)
-      m.channel.recipientIds = [...this.verifiedRecipients] as typeof m.channel.recipientIds;
   }
 
   on(_event: "message", handler: (msg: DiscordMessage) => void): void {
@@ -652,7 +423,6 @@ export class DiscordJsClient implements DiscordClient {
     const unnamed = new Set<string>();
     for (let i = 0; i < tokens.length; i++) {
       for (const id of tokens[i] ?? []) {
-        if (isProtectedChannel(this.protectedChannels, id)) continue;
         if (!(id in (mentions[i]?.channels ?? {}))) unnamed.add(id);
       }
     }

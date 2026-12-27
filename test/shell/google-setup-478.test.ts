@@ -67,13 +67,10 @@ import {
   basePolicy,
   CLIENT_ID,
   CLIENT_SECRET,
-  DM,
-  dmOrigin,
   type FakeReply,
   fakeEgress,
   fakeGoogle,
   formOf,
-  HUMAN,
   listOp,
   memoryReceipts,
   OWN_CALENDAR,
@@ -81,6 +78,7 @@ import {
   type SeenFetch,
   SHARED_CALENDAR,
   TOKEN_URL,
+  talkOrigin,
   USER_LABEL_ID,
   writeOAuthClient,
 } from "./google-fake-478.js";
@@ -107,8 +105,6 @@ function grantRequest(over: Record<string, unknown> = {}): Record<string, unknow
     issuer: "operator-a",
     agent: AGENT,
     account: ACCOUNT,
-    principalId: HUMAN,
-    dmChannelId: DM,
     operations: [
       "messages.list",
       "threads.list",
@@ -355,7 +351,7 @@ describe("bob#478 stage 2 — bob google setup", () => {
     expect(r.keychain.entries.get(`bob/${AGENT}/gmail`)?.reveal()).toBe("1//gmail-refresh");
     expect(r.keychain.entries.get(`bob/${AGENT}/calendar`)?.reveal()).toBe("1//calendar-refresh");
     const policy = readGooglePolicy(hostRoot, AGENT);
-    expect([policy?.status, policy?.revision, policy?.version]).toEqual(["active", 1, 2]);
+    expect([policy?.status, policy?.revision, policy?.version]).toEqual(["active", 1, 3]);
     expect(policy?.labels).toEqual([{ id: USER_LABEL_ID, name: "Receipts" }]);
     expect(policy?.calendars).toEqual([
       { id: OWN_CALENDAR, role: "own", accessRole: "owner", deleted: false },
@@ -1843,7 +1839,8 @@ describe("bob#478 stage 2 — the canary", () => {
         ),
       ).toBe(0);
       expect(items.size).toBe(2);
-      const ctx = { hostRoot: root, agent: AGENT, keychain, egress: google.egress, now };
+      const granted = readGooglePolicy(root, AGENT) as GooglePolicy;
+      const ctx = { hostRoot: root, granted, keychain, egress: google.egress, now };
       const grant = openGoogleGrant({
         hostRoot: root,
         agent: AGENT,
@@ -1853,7 +1850,7 @@ describe("bob#478 stage 2 — the canary", () => {
       });
       try {
         const read = await admittedDispatch(
-          admissionDouble(dmOrigin()).admission,
+          admissionDouble(talkOrigin()).admission,
           grant,
           listOp({ labelIds: ["INBOX"] }),
         );

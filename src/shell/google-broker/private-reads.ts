@@ -39,7 +39,6 @@ import {
   type GooglePolicy,
   INBOX_ALIAS,
   type ReadOperationName,
-  readGooglePolicy,
   type TaskLimits,
 } from "./policy.js";
 
@@ -165,6 +164,10 @@ export interface PrivateReadsOptions {
   readonly admission: Pick<TurnAdmission, "readAdmittedOrigin" | "activeAdmission">;
   /** The admission token this turn was opened under. */
   readonly token: AdmissionToken;
+  /** The grant to read with. */
+  readonly granted: GooglePolicy;
+  /** Called when a check finds that `granted` does not hold. */
+  readonly lost?: () => void;
   readonly services: BrokerServices;
   readonly receipts: BrokerReceiptStore;
   /** Runtime calendar names: each name to the granted calendar it names. */
@@ -220,8 +223,6 @@ const AUTHORITY_GONE: ReadonlySet<BrokerDenial> = new Set<BrokerDenial>([
   "NO_GRANT",
   "ORIGIN_NOT_ADMITTED",
   "NO_LIVE_ADMISSION",
-  "WRONG_PRINCIPAL",
-  "WRONG_CHANNEL",
   "GRANT_STALE",
   "GRANT_REVOKED",
   "GRANT_EXPIRED",
@@ -304,9 +305,7 @@ const get = (path: string, query: Record<string, QueryValue>): BrokerOperation =
  * written first; the open throws when one cannot be.
  */
 export async function openPrivateReads(options: PrivateReadsOptions): Promise<PrivateReads> {
-  const { admission, token } = options;
-  const policy = readGooglePolicy(options.hostRoot, options.agent);
-  if (policy === undefined) throw new Error(`bob: agent "${options.agent}" has no Google policy`);
+  const { admission, token, granted: policy, lost } = options;
   const calendars = calendarTable(policy, options.calendarNames);
   const limits: TaskLimits = effectiveTaskLimits(policy);
   const grant: GoogleGrant = openGoogleGrant({
@@ -314,7 +313,7 @@ export async function openPrivateReads(options: PrivateReadsOptions): Promise<Pr
     agent: options.agent,
     services: options.services,
     receipts: options.receipts,
-    turn: { policy, token },
+    turn: { policy, token, lost },
     ...(options.now !== undefined ? { now: options.now } : {}),
     ...(options.held !== undefined ? { held: options.held } : {}),
   });

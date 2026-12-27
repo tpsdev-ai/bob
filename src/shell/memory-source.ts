@@ -30,8 +30,7 @@ export type MemoryPath = TurnOrigin | { readonly kind: "mail" | "launch" | "voic
  * The source of a memory written on `path`. A kind without a case here, and no path at all,
  * get the label `private`.
  *
- * `author` is `self` for a job and a run. Of the people bob only knows the owner: the one whose
- * direct message the Google policy pins (no agent memory is written there today), and the one
+ * `author` is `self` for a job and a run. Of the people bob only knows the owner, whom
  * `discord.ownerUserId` names (bob#609). Everybody else is `unknown`.
  */
 export function memorySource(path: MemoryPath | undefined): MemorySource {
@@ -48,8 +47,6 @@ export function memorySource(path: MemoryPath | undefined): MemorySource {
     }
     case "mail":
       return { v: 1, via: "mail", author: "unknown", label: "office" };
-    case "discord-dm":
-      return { v: 1, via: "dm", author: "owner", label: "private" };
     case "voice":
       return { v: 1, via: "voice", author: "unknown", label: "private" };
     default:
@@ -74,7 +71,6 @@ const PATHS: readonly (MemoryPath | undefined)[] = [
   { kind: "discord", channelId: "", guildId: "", owner: true },
   { kind: "discord", channelId: "" },
   { kind: "discord", channelId: "", owner: true },
-  { kind: "discord-dm", channelId: "", principalId: "" },
   { kind: "mail" },
   { kind: "voice" },
   undefined,

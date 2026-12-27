@@ -2254,7 +2254,7 @@ export interface ResolvedRunConfig {
   // bob#254 — where to call Flair at session start, when the agent configures
   // the flair capability. Absent: no bootstrap is loaded.
   flairBootstrapTarget?: FlairBootstrapTarget;
-  // bob#478 — bob.yaml `private_answers:`, for the persistent runtime.
+  // bob#478 — bob.yaml `private_answers:`, for `bob talk`.
   privateAnswers?: PrivateAnswersBlock;
   // bob#143 item 3 — bob.yaml `run.tool_loop_limit`, or the default. One-shot
   // runs and the persistent runtime both observe it.

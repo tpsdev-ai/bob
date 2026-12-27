@@ -38,18 +38,16 @@ import {
   admissionDouble,
   b64url,
   basePolicy,
-  DM,
-  dmOrigin,
   eventsListOp,
   type FakeReply,
   fakeGoogle,
   getOp,
   gmailMessage,
-  HUMAN,
   listOp,
   memoryReceipts,
   type SeenRequest,
   SHARED_CALENDAR,
+  talkOrigin,
   USER_LABEL_ID,
 } from "./google-fake-478.js";
 
@@ -92,7 +90,7 @@ function setup(
     now,
   });
   opened.push(grant);
-  const { admission, live } = admissionDouble(dmOrigin());
+  const { admission, live } = admissionDouble(talkOrigin());
   return { grant, google, receipts, held, admission, live };
 }
 
@@ -128,14 +126,16 @@ async function until(
 }
 
 describe("bob#478 broker — callers and origins", () => {
-  it("admittedDispatch with a run, cron, mail or voice origin denies, with zero transport calls", async () => {
+  it("admittedDispatch with a run, cron, mail, voice or discord origin denies, with zero transport calls", async () => {
     const t = setup();
     for (const origin of [
       { kind: "run" },
       { kind: "cron", job: "morning" },
       { kind: "mail", from: "peer-a" },
       { kind: "voice", speakerVerified: true, utteranceId: "u1", correlationId: "c1" },
-      { kind: "discord", channelId: DM },
+      { kind: "discord", channelId: "1", guildId: "2", owner: true },
+      // The owner's direct message.
+      { kind: "discord", channelId: "1", owner: true },
     ] as const) {
       t.live.origin = origin as never;
       expect(await admittedDispatch(t.admission, t.grant, inbox())).toEqual({
@@ -151,7 +151,7 @@ describe("bob#478 broker — callers and origins", () => {
     expect(t.google.seen).toEqual([]);
   });
 
-  it("discord-dm without a live token denies", async () => {
+  it("talk without a live token denies", async () => {
     const t = setup();
     t.live.token = undefined;
     expect(await admittedDispatch(t.admission, t.grant, inbox())).toEqual({
@@ -159,24 +159,6 @@ describe("bob#478 broker — callers and origins", () => {
       code: "NO_LIVE_ADMISSION",
     });
     expect(t.google.seen).toEqual([]);
-  });
-
-  it("wrong-principal and wrong-channel origins deny", async () => {
-    const t = setup();
-    t.live.origin = dmOrigin({ principalId: "333333333333333333" });
-    expect(await admittedDispatch(t.admission, t.grant, inbox())).toEqual({
-      status: "denied",
-      code: "WRONG_PRINCIPAL",
-    });
-    t.live.origin = dmOrigin({ channelId: "444444444444444444" });
-    expect(await admittedDispatch(t.admission, t.grant, inbox())).toEqual({
-      status: "denied",
-      code: "WRONG_CHANNEL",
-    });
-    expect(t.google.seen).toEqual([]);
-    // The right principal in the right DM reads.
-    t.live.origin = dmOrigin();
-    expect((await admittedDispatch(t.admission, t.grant, inbox())).status).toBe("ok");
   });
 
   it("a real turn admission: a live guild discord token and a settled token both deny", async () => {
@@ -203,7 +185,7 @@ describe("bob#478 broker — callers and origins", () => {
       waitForIdle: async () => {},
     };
     admission.bind(session as never);
-    await admission.admitTurn({ kind: "discord", channelId: DM }, "hello");
+    await admission.admitTurn({ kind: "discord", channelId: "1" }, "hello");
     expect(results).toEqual([{ status: "denied", code: "ORIGIN_NOT_ADMITTED" }]);
     release();
     expect(await late).toEqual([
@@ -211,12 +193,30 @@ describe("bob#478 broker — callers and origins", () => {
       undefined,
       { status: "denied", code: "ORIGIN_NOT_ADMITTED" },
     ]);
-    // And the real admission refuses a discord-dm turn through admitTurn.
-    await expect(admission.admitTurn(dmOrigin(), "hi")).rejects.toThrow(
-      /private DM admission unavailable/,
+    // And the real admission refuses a talk turn.
+    await expect(admission.admitTurn(talkOrigin(), "hi")).rejects.toThrow(
+      "only bob talk serves a talk turn",
     );
     expect(t.google.seen).toEqual([]);
     admission.close();
+  });
+
+  it("openGoogleGrant with turn reads the policy file once", () => {
+    const policy = basePolicy();
+    writeGooglePolicy(hostRoot, policy);
+    const grant = openGoogleGrant({
+      hostRoot,
+      agent: AGENT,
+      services: {},
+      receipts: memoryReceipts().store,
+      turn: { policy, token: {} },
+      now: () => {
+        rmSync(googlePolicyPath(hostRoot, AGENT));
+        return now();
+      },
+    });
+    closeGoogleGrant(grant);
+    expect(grant.agent).toBe(AGENT);
   });
 });
 
@@ -879,7 +879,7 @@ describe("bob#478 broker — oversized input, budgets and cursors", () => {
       now,
     });
     opened.push(reopened);
-    const fresh = admissionDouble(dmOrigin());
+    const fresh = admissionDouble(talkOrigin());
     expect(await admittedDispatch(fresh.admission, reopened, inbox())).toEqual({
       status: "denied",
       code: "DAILY_LIMIT",
@@ -910,7 +910,7 @@ describe("bob#478 broker — oversized input, budgets and cursors", () => {
         listOp({ labelIds: ["INBOX"], q: "invoice", cursor }, "threads"),
       ),
     ).toEqual(denied);
-    const other = admissionDouble(dmOrigin(), {});
+    const other = admissionDouble(talkOrigin(), {});
     expect(
       await admittedDispatch(other.admission, t.grant, inbox({ q: "invoice", cursor })),
     ).toEqual(denied);
@@ -1142,7 +1142,7 @@ describe("bob#478 broker — review round 4", () => {
     t.live.origin = { kind: "run" };
     await admittedDispatch(t.admission, t.grant, inbox());
     receipts.state.down = false;
-    t.live.origin = dmOrigin();
+    t.live.origin = talkOrigin();
     const results = await Promise.all([
       admittedDispatch(t.admission, t.grant, inbox()),
       admittedDispatch(t.admission, t.grant, inbox()),
@@ -1317,7 +1317,7 @@ describe("bob#478 broker — review round 4", () => {
       now,
     });
     opened.push(reopened);
-    const fresh = admissionDouble(dmOrigin());
+    const fresh = admissionDouble(talkOrigin());
     expect(await admittedDispatch(fresh.admission, reopened, inbox())).toEqual({
       status: "denied",
       code: "RECONCILIATION_PENDING",
@@ -1873,7 +1873,7 @@ describe("bob#478 broker — review round 6", () => {
     });
     // Each read is its own task, so the reads do not share a page budget.
     const read = (op: BrokerOperation) =>
-      admittedDispatch(admissionDouble(dmOrigin()).admission, t.grant, op);
+      admittedDispatch(admissionDouble(talkOrigin()).admission, t.grant, op);
     const labelled = inbox({ labelIds: ["INBOX", "label1"] });
     for (const labels of [[], [{ id: "Label_9999", name: "Receipts" }]]) {
       writeGooglePolicy(hostRoot, basePolicy());
@@ -2029,7 +2029,7 @@ describe("bob#478 broker — receipts", () => {
       now,
     });
     opened.push(reopened);
-    const fresh = admissionDouble(dmOrigin());
+    const fresh = admissionDouble(talkOrigin());
     expect(await admittedDispatch(fresh.admission, reopened, inbox())).toEqual({
       status: "denied",
       code: "RECONCILIATION_PENDING",
@@ -2096,7 +2096,7 @@ describe("bob#478 broker — receipts", () => {
     });
     expect(receipts.written).toEqual([]);
     receipts.state.down = false;
-    t.live.origin = dmOrigin();
+    t.live.origin = talkOrigin();
     expect((await admittedDispatch(t.admission, t.grant, inbox())).status).toBe("ok");
     const refusals = receipts.written.filter((r) => r.kind === "refusal");
     // Both were refused at the origin, before the operation was classified.
@@ -2129,7 +2129,6 @@ describe("bob#478 broker — receipts", () => {
       ).toBe(true);
     }
     expect(t.receipts.written[1]?.handles).toEqual(listed.handles);
-    expect(HUMAN.length).toBeGreaterThan(0);
   });
 });
 

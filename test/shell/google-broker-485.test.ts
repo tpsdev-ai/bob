@@ -34,7 +34,6 @@ import {
   AGENT,
   admissionDouble,
   basePolicy,
-  dmOrigin,
   type FakeReply,
   fakeGoogle,
   getOp,
@@ -42,6 +41,7 @@ import {
   listOp,
   memoryReceipts,
   type SeenRequest,
+  talkOrigin,
 } from "./google-fake-478.js";
 
 let hostRoot: string;
@@ -80,7 +80,7 @@ function open(
     now: opts.now ?? fixedNow,
   });
   opened.push(grant);
-  const { admission } = admissionDouble(dmOrigin());
+  const { admission } = admissionDouble(talkOrigin());
   return { grant, google, receipts, admission, held };
 }
 

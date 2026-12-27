@@ -12,7 +12,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { readPrivateAnswers } from "../../src/shell/bob-yaml.js";
 import { formatReport, runDoctor } from "../../src/shell/doctor.js";
-import { googlePolicyPath, writeGooglePolicy } from "../../src/shell/google-broker/policy.js";
+import {
+  googlePolicyPath,
+  readGooglePolicy,
+  writeGooglePolicy,
+} from "../../src/shell/google-broker/policy.js";
 import { runGoogleSetup } from "../../src/shell/google-broker/setup.js";
 import { MailConsumer, tpsMailStatsPath } from "../../src/shell/mail-consumer.js";
 import { createPrivateAnswers } from "../../src/shell/private-answers.js";
@@ -1542,8 +1546,9 @@ describe("runDoctor — provider refusal (#579 slice 4)", () => {
   });
 });
 
-// bob#478: one row for each state of the answers to the owner's DM. `start` is what
-// `createPrivateAnswers` makes of the same files: "on", or its log line or error.
+// bob#478: one row for each state of the answers of `bob talk`. `start` is
+// "no grant" without a policy, "on" when createPrivateAnswers accepts the settings and
+// the policy, else the error of the step that refused.
 describe("private answers check (bob#478)", () => {
   const OWNER = "owner-a@example.com";
   const KEY = "receipts-key-material";
@@ -1558,10 +1563,10 @@ describe("private answers check (bob#478)", () => {
 `;
   const SETUP = "'bob google setup --agent agent-a --grant <file> --operator-key <file>'";
   const REVOKE = "'bob google revoke --agent agent-a'";
-  const YAML_FIX = "correct what the message names, then restart the agent";
-  const OFF = "[bob] private answers are off: ";
+  const YAML_FIX = "correct what the message names";
+  const OFF = "bob: private answers are off: ";
   const SET_UP =
-    "set up; doctor reads local files only: the start checks the rest of the configuration, the running agent the DM and the model, and the log names a failure";
+    "set up; doctor checked local files only, bob talk uses the model, Google and Flair";
   // The messages the start gives, which doctor repeats.
   const FORM =
     'bob.yaml "private_answers:" block, line 18: "time_zone" must be an IANA name (for example America/Chicago).';
@@ -1570,10 +1575,10 @@ describe("private answers check (bob#478)", () => {
   const NOT_JSON =
     'bob: the Google policy for "agent-a" at ~/.bob/host/google/agent-a/policy.json is not JSON; refusing.';
   const UNKNOWN_KEY =
-    'bob: the Google policy for "agent-a" at ~/.bob/host/google/agent-a/policy.json is malformed (the policy has an unknown key; it may hold version, status, issuer, agent, account, principalId, dmChannelId, operations, calendars, labels, fields, expiresAt, revision, limits, lanModelPins); refusing.';
+    'bob: the Google policy for "agent-a" at ~/.bob/host/google/agent-a/policy.json is malformed (the policy has an unknown key; it may hold version, status, issuer, agent, account, operations, calendars, labels, fields, expiresAt, revision, limits, lanModelPins); refusing.';
   const WRONG_ROLE =
     'bob: the Google policy for "agent-a" at ~/.bob/host/google/agent-a/policy.json is malformed (a share calendar entry must be reader); refusing.';
-  const POLICY_FIX = `restore the policy file; without a copy, move it aside, run ${REVOKE} until it says revoked, run ${SETUP}, then restart the agent`;
+  const POLICY_FIX = `restore the policy file; without a copy, move it aside, run ${REVOKE} until it says revoked, run ${SETUP}`;
   interface Row {
     block?: string;
     /** What the policy says instead of the set-up one's values, its raw text, or no policy. */
@@ -1592,11 +1597,11 @@ describe("private answers check (bob#478)", () => {
   };
   const UNREADABLE: Row = { key: "unreadable", line: NO_KEY, start: "on" };
   const STATES: Record<string, Row> = {
-    "no block and no policy": { block: "", policy: null, start: "" },
+    "no block and no policy": { block: "", policy: null, start: "no grant" },
     "a block without a policy": {
       policy: null,
       line: { status: "skip", detail: `off: the agent has no Google policy; ${SETUP} adds it` },
-      start: `${OFF}the agent has no Google policy`,
+      start: "no grant",
     },
     "a policy without a block": {
       block: "",
@@ -1617,7 +1622,7 @@ describe("private answers check (bob#478)", () => {
       start: FIT,
     },
     "a policy that is not JSON": {
-      policy: `{"dmChannelId":"${fake.DM}"`,
+      policy: `{"account":"${fake.ACCOUNT}"`,
       line: {
         status: "fail",
         detail: NOT_JSON,
@@ -1626,7 +1631,7 @@ describe("private answers check (bob#478)", () => {
       start: NOT_JSON,
     },
     "a policy with a key it may not hold": {
-      policy: JSON.stringify({ version: 2, [OWNER]: true }),
+      policy: JSON.stringify({ version: 3, [OWNER]: true }),
       line: { status: "fail", detail: UNKNOWN_KEY, fix: POLICY_FIX },
       start: UNKNOWN_KEY,
     },
@@ -1643,7 +1648,7 @@ describe("private answers check (bob#478)", () => {
       line: {
         status: "fail",
         detail: "the Google grant is revoked",
-        fix: `run ${SETUP}, then restart the agent`,
+        fix: `run ${SETUP}`,
       },
       start: `${OFF}the Google grant is not active`,
     },
@@ -1652,7 +1657,7 @@ describe("private answers check (bob#478)", () => {
       line: {
         status: "fail",
         detail: "the Google grant is revoking",
-        fix: `run ${REVOKE} until it says revoked, then ${SETUP}, then restart the agent`,
+        fix: `run ${REVOKE} until it says revoked, then ${SETUP}`,
       },
       start: `${OFF}the Google grant is not active`,
     },
@@ -1661,7 +1666,7 @@ describe("private answers check (bob#478)", () => {
       line: {
         status: "fail",
         detail: "the Google grant expired at 2026-01-01T00:00:00.000Z",
-        fix: `run ${REVOKE} until it says revoked, then ${SETUP}, then restart the agent`,
+        fix: `run ${REVOKE} until it says revoked, then ${SETUP}`,
       },
       start: `${OFF}the Google grant is not active`,
     },
@@ -1671,7 +1676,7 @@ describe("private answers check (bob#478)", () => {
         status: "fail",
         detail:
           "the Google grant allows neither events.list nor messages.list with messages.get, so there is nothing to look up",
-        fix: `run ${REVOKE} until it says revoked, add the operations to the grant, run ${SETUP}, then restart the agent`,
+        fix: `run ${REVOKE} until it says revoked, add the operations to the grant, run ${SETUP}`,
       },
       start: "on",
     },
@@ -1682,11 +1687,7 @@ describe("private answers check (bob#478)", () => {
     },
     "an agent without discord": {
       capabilities: "[tps-mail]",
-      line: {
-        status: "fail",
-        detail: "the agent does not have the discord capability, which receives the DM",
-        fix: "give the agent the discord capability, then restart it",
-      },
+      line: { status: "ok", detail: SET_UP },
       start: "on",
     },
     "a missing receipts key": {
@@ -1712,7 +1713,7 @@ describe("private answers check (bob#478)", () => {
     rmSync(home, { recursive: true, force: true });
   });
 
-  /** The report on an agent in this state, and what `createPrivateAnswers` makes of it. */
+  /** The report on an agent in this state, and the result of those steps. */
   function look({ block = BLOCK, policy, key, capabilities = "[discord, tps-mail]" }: Row) {
     const { agentDir, flairKeysDir } = makeHealthyAgent({ home, name: fake.AGENT });
     const healthy = readFileSync(join(agentDir, "bob.yaml"), "utf8");
@@ -1731,14 +1732,15 @@ describe("private answers check (bob#478)", () => {
     if (policy !== null)
       writeGooglePolicy(hostRoot, fake.basePolicy({ calendars: shared, ...over }));
     if (typeof policy === "string") writeFileSync(googlePolicyPath(hostRoot, fake.AGENT), policy);
-    let start = "";
+    let start = "no grant";
     try {
       const settings = readPrivateAnswers(yaml);
       const google = { hostRoot, agent: fake.AGENT };
-      const log = (line: string) => {
-        start = line;
-      };
-      if (createPrivateAnswers({ google, settings, log }) !== undefined) start = "on";
+      const granted = readGooglePolicy(hostRoot, fake.AGENT);
+      if (granted !== undefined) {
+        createPrivateAnswers({ google, granted, settings });
+        start = "on";
+      }
     } catch (err) {
       start = (err as Error).message;
     }
@@ -1783,17 +1785,17 @@ describe("private answers check (bob#478)", () => {
     });
     // The start reads the real clock: the example's date may pass, the test must not turn on it.
     const expiresAt = "2099-01-01T00:00:00Z";
-    const policy = { ...grant, version: 2, status: "active", revision: 1, calendars, expiresAt };
-    writeGooglePolicy(hostRoot, policy);
+    const granted = { ...grant, version: 3, status: "active", revision: 1, calendars, expiresAt };
+    writeGooglePolicy(hostRoot, granted);
     const google = { hostRoot, agent: "agent-a" };
     const settings = readPrivateAnswers(example("yaml"));
-    expect(createPrivateAnswers({ google, settings, log: () => {} })).toBeDefined();
+    expect(createPrivateAnswers({ google, granted, settings })).toBeFunction();
   });
 
-  it("prints no calendar id, channel id, person, account or key in any of these states", () => {
+  it("prints no calendar id, account or key in any of these states", () => {
     for (const [state, row] of Object.entries(STATES)) {
       const output = formatReport(look(row).report);
-      for (const value of [OWNER, fake.SHARED_CALENDAR, fake.DM, fake.HUMAN, fake.ACCOUNT, KEY]) {
+      for (const value of [OWNER, fake.SHARED_CALENDAR, fake.ACCOUNT, KEY]) {
         expect(output.includes(value), state).toBe(false);
       }
       rmSync(home, { recursive: true, force: true });

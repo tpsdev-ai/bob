@@ -29,10 +29,7 @@ const MESSAGES = Object.freeze({
   GOOGLE_REAUTH_REQUIRED: "Google refused the stored credential; rerun bob google setup",
   GOOGLE_TOKEN_FAILED: "the Google token request failed or returned no usable access token",
   GOOGLE_CLIENT_INVALID: "the OAuth client file is missing or invalid",
-  GOOGLE_POLICY_INVALID: "the agent's Google policy is unreadable",
-  GOOGLE_NO_GRANT: "the agent has no Google policy",
-  GRANT_REVOKED: "the agent's Google grant is not active",
-  GRANT_STALE: "the agent's Google policy changed while a token was being issued",
+  GRANT_STALE: "the agent's Google grant has changed or ended",
 });
 export type GoogleAuthCode = keyof typeof MESSAGES;
 
@@ -154,19 +151,26 @@ export async function readAuthJson(
  * A service's broker transport: each request asks `accessToken` for a token
  * (which re-reads the policy) and sends one GET with the bearer header added
  * here. The input keeps exactly method, URL and redirect: no caller supplies a
- * header.
+ * header. A request without a token fails as GRANT_STALE when the grant is why, and as
+ * GOOGLE_TOKEN_FAILED otherwise. `refused` is called after a 401.
  */
 export function bearerTransport(
   egress: GoogleEgress,
   accessToken: () => Promise<Secret>,
+  refused: () => void = () => {},
 ): BrokerTransport {
   return {
     async request(input) {
       if (input.method !== "GET" || input.redirect !== "error" || !isApiUrl(input.url)) {
         throw new GoogleAuthError("GOOGLE_ENDPOINT_REFUSED");
       }
-      const token = await accessToken();
-      return sendToGoogle(egress, { method: "GET", url: input.url, bearer: token });
+      const bearer = await accessToken().catch((err: unknown) => {
+        const lost = err instanceof GoogleAuthError && err.code === "GRANT_STALE";
+        throw new GoogleAuthError(lost ? "GRANT_STALE" : "GOOGLE_TOKEN_FAILED");
+      });
+      const response = await sendToGoogle(egress, { method: "GET", url: input.url, bearer });
+      if (response.status === 401) refused();
+      return response;
     },
   };
 }

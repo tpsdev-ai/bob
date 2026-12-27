@@ -1,6 +1,5 @@
-// bob#234 — one conversation for each admitted Discord channel, thread and ordinary direct
-// message: which ones the persistent runtime keeps, and which one goes when there are too
-// many.
+// bob#234 — one conversation for each admitted Discord channel, thread and direct message: which
+// ones the persistent runtime keeps, and which one goes when there are too many.
 import type { OwnSession } from "./turn-admission.js";
 import type { TurnOrigin } from "./turn-origin.js";
 
@@ -13,8 +12,7 @@ export interface Conversation {
 }
 
 /** The conversation a turn belongs to. `origin` is the admission's validated copy. A
- *  thread has a channel id of its own; without a server id it is an ordinary direct
- *  message. */
+ *  thread has a channel id of its own; without a server id it is a direct message. */
 export function conversationKey(origin: TurnOrigin): string {
   if (origin.kind !== "discord")
     throw new Error(`bob: turn refused: a ${origin.kind} turn has no conversation of its own`);

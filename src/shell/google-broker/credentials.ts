@@ -1,10 +1,11 @@
 // bob#478 stage 2: access tokens, held only in this process's memory per
-// (agent, service). Every request for a token re-reads the policy. A missing,
-// unreadable or non-active policy clears all of the agent's cached tokens and
-// refuses; an active policy at a new revision, or an expired token, drops that
-// service's cached token and refreshes it. A refresh reads the refresh token from the keychain and posts it to
-// the fixed token endpoint; the policy is read again after that await. Google's
-// invalid_grant is GOOGLE_REAUTH_REQUIRED: nothing here starts a consent,
+// (agent, service). Every request for a token asks whether the grant on disk is
+// still the one the tokens are for; if not, all of the agent's cached tokens are
+// cleared and the request is refused. An expired token is dropped and refreshed:
+// that reads the refresh token from the keychain and posts it to the fixed token
+// endpoint. The grant is checked again once the keychain has answered, also without
+// an entry, and after a successful refresh, before the token is held or returned.
+// Google's invalid_grant is GOOGLE_REAUTH_REQUIRED: nothing here starts a consent,
 // opens a listener or prints an authorization URL.
 
 import { closeSync, constants as fsConstants, fstatSync, openSync, readFileSync } from "node:fs";
@@ -12,7 +13,7 @@ import { join } from "node:path";
 import { inspect } from "node:util";
 import type { BrokerServices } from "./dispatch.js";
 import { type GoogleCredentialService, type RefreshTokenStore, Secret } from "./keychain.js";
-import { type GooglePolicy, readGooglePolicy } from "./policy.js";
+import { type GooglePolicy, grantIsCurrent } from "./policy.js";
 import { ensurePrivateDir } from "./store.js";
 import {
   bearerTransport,
@@ -136,28 +137,18 @@ export function cachedTokenCount(agent: string): number {
 
 export interface CredentialContext {
   readonly hostRoot: string;
-  readonly agent: string;
+  /** The grant that the tokens are for. */
+  readonly granted: GooglePolicy;
   readonly keychain: RefreshTokenStore;
   readonly egress: GoogleEgress;
   readonly now?: () => Date;
 }
 
-// The policy as it is on disk now; any refusal first clears the agent's tokens.
-function activePolicy(ctx: CredentialContext): GooglePolicy {
-  let policy: GooglePolicy | undefined;
-  let code: "GOOGLE_POLICY_INVALID" | "GOOGLE_NO_GRANT" | "GRANT_REVOKED" | undefined;
-  try {
-    policy = readGooglePolicy(ctx.hostRoot, ctx.agent);
-    if (policy === undefined) code = "GOOGLE_NO_GRANT";
-    else if (policy.status !== "active") code = "GRANT_REVOKED";
-  } catch {
-    code = "GOOGLE_POLICY_INVALID";
-  }
-  if (code !== undefined || policy === undefined) {
-    holder.clear(ctx.agent);
-    throw new GoogleAuthError(code ?? "GOOGLE_NO_GRANT");
-  }
-  return policy;
+/** Drops the agent's tokens and refuses, unless the grant on disk is the one the tokens are for. */
+function checkGrant({ hostRoot, granted, now }: CredentialContext): void {
+  if (grantIsCurrent(hostRoot, granted, now && (() => now().getTime()))) return;
+  holder.clear(granted.agent);
+  throw new GoogleAuthError("GRANT_STALE");
 }
 
 /** The longest an issued access token is held, and how long before its expiry it is dropped. */
@@ -167,17 +158,13 @@ export const EXPIRY_MARGIN_MS = 60 * 1000;
 async function refresh(
   ctx: CredentialContext,
   service: GoogleCredentialService,
-  revision: number,
 ): Promise<{ token: Secret; lifetimeMs: number }> {
   const client = readOAuthClient(ctx.hostRoot);
-  const refreshToken = await ctx.keychain.read(ctx.agent, service);
-  if (refreshToken === undefined) throw new GoogleAuthError("GOOGLE_REAUTH_REQUIRED");
+  const refreshToken = await ctx.keychain.read(ctx.granted.agent, service);
   // The keychain read is an await: a revoke may have disabled the grant during
-  // it, so the policy is checked again before the refresh token is posted.
-  if (activePolicy(ctx).revision !== revision) {
-    holder.clear(ctx.agent);
-    throw new GoogleAuthError("GRANT_STALE");
-  }
+  // it, so the grant is checked again before the refresh token is posted.
+  checkGrant(ctx);
+  if (refreshToken === undefined) throw new GoogleAuthError("GOOGLE_REAUTH_REQUIRED");
   const form = new URLSearchParams({
     grant_type: "refresh_token",
     refresh_token: refreshToken.reveal(),
@@ -209,44 +196,40 @@ async function refresh(
 }
 
 /**
- * An access token for one service. A cached token is served only while the
- * policy on disk is active at the revision it was issued under. A missing,
- * unreadable or non-active policy clears the agent's cached tokens and
- * refuses; an active policy at a new revision, or an expired token, is
- * refreshed, and the policy is checked again after that await before the token
- * is cached or returned.
+ * An access token for one service, for as long as the grant on disk is the one in `ctx`:
+ * checked before a held token is returned, before the refresh token is posted, and before
+ * a new token is held or returned. An expired token is refreshed.
  */
 export async function accessTokenFor(
   ctx: CredentialContext,
   service: GoogleCredentialService,
 ): Promise<Secret> {
-  const policy = activePolicy(ctx);
+  const { agent, revision } = ctx.granted;
+  checkGrant(ctx);
   const now = () => (ctx.now ?? (() => new Date()))().getTime();
-  const cached = holder.get(ctx.agent, service);
+  const cached = holder.get(agent, service);
   if (cached !== undefined) {
-    if (cached.revision === policy.revision && now() < cached.expiresAt) return cached.token;
-    holder.delete(ctx.agent, service);
+    if (cached.revision === revision && now() < cached.expiresAt) return cached.token;
+    holder.delete(agent, service);
   }
-  const issued = await refresh(ctx, service, policy.revision);
-  const after = activePolicy(ctx);
-  if (after.revision !== policy.revision) {
-    holder.clear(ctx.agent);
-    throw new GoogleAuthError("GRANT_STALE");
+  const { token, lifetimeMs } = await refresh(ctx, service);
+  checkGrant(ctx);
+  if (lifetimeMs > 0) {
+    holder.set(agent, service, { token, revision, expiresAt: now() + lifetimeMs });
   }
-  if (issued.lifetimeMs > 0) {
-    holder.set(ctx.agent, service, {
-      token: issued.token,
-      revision: policy.revision,
-      expiresAt: now() + issued.lifetimeMs,
-    });
-  }
-  return issued.token;
+  return token;
 }
 
-/** The broker's production services: each one's transport takes its token from accessTokenFor. */
+/**
+ * The broker's production services: each one's transport takes its token from accessTokenFor,
+ * and after a 401 the held token is dropped.
+ */
 export function googleBrokerServices(ctx: CredentialContext): BrokerServices {
-  return Object.freeze({
-    gmail: () => bearerTransport(ctx.egress, () => accessTokenFor(ctx, "gmail")),
-    calendar: () => bearerTransport(ctx.egress, () => accessTokenFor(ctx, "calendar")),
-  });
+  const transport = (service: GoogleCredentialService) => () =>
+    bearerTransport(
+      ctx.egress,
+      () => accessTokenFor(ctx, service),
+      () => holder.delete(ctx.granted.agent, service),
+    );
+  return Object.freeze({ gmail: transport("gmail"), calendar: transport("calendar") });
 }

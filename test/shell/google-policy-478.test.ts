@@ -28,6 +28,7 @@ import {
 import {
   effectiveTaskLimits,
   googlePolicyPath,
+  grantIsCurrent,
   LABEL_NAME_MAX_CHARS,
   RESERVED_LABEL_IDS,
   readGooglePolicy,
@@ -48,6 +49,10 @@ const notOnMac = it.skipIf(process.platform === "darwin");
 
 /** The files of a journal, without the one of its lock, which stays on macOS. */
 const journalFiles = (dir: string) => readdirSync(dir).filter((name) => name !== "writer.lock");
+/** Off macOS the lock is a file: an open that cannot load the state removes the one it made. */
+const noLockFileLeft = (dir: string) => {
+  if (process.platform !== "darwin") expect(readdirSync(dir)).not.toContain("writer.lock");
+};
 
 let hostRoot: string;
 
@@ -223,6 +228,20 @@ describe("bob#478 policy store", () => {
   it("a policy naming another agent refuses", () => {
     expect(refusal({ ...basePolicy(), agent: "agent-b" })).toMatch(/names another agent/);
   });
+
+  it("grantIsCurrent reads the policy file before the clock, and treats expiresAt as expired", () => {
+    const granted = basePolicy();
+    const expiry = Date.parse(granted.expiresAt);
+    writeGooglePolicy(hostRoot, granted);
+    expect(
+      grantIsCurrent(hostRoot, granted, () => {
+        rmSync(googlePolicyPath(hostRoot, AGENT));
+        return expiry - 1;
+      }),
+    ).toBe(true);
+    writeGooglePolicy(hostRoot, granted);
+    expect(grantIsCurrent(hostRoot, granted, () => expiry)).toBe(false);
+  });
 });
 
 describe("bob#478 journal", () => {
@@ -243,6 +262,7 @@ describe("bob#478 journal", () => {
     // and a second open refuses the same way (no lock was left behind).
     expect(lstatSync(state).isSymbolicLink()).toBe(true);
     expect(existsSync(target)).toBe(false);
+    noLockFileLeft(dir);
     expect(() => GrantJournal.open(dir)).toThrow(/not a regular file; refusing/);
   });
 
@@ -256,6 +276,7 @@ describe("bob#478 journal", () => {
     renameSync(state, real);
     symlinkSync(real, state);
     expect(() => GrantJournal.open(dir)).toThrow(/not a regular file; refusing/);
+    noLockFileLeft(dir);
     expect(lstatSync(state).isSymbolicLink()).toBe(true);
     expect(() => GrantJournal.open(dir)).toThrow(/not a regular file; refusing/);
   });
@@ -275,6 +296,7 @@ describe("bob#478 journal", () => {
     GrantJournal.open(dir).close();
     mkdirSync(join(dir, "state.json"));
     expect(() => GrantJournal.open(dir)).toThrow(/not a regular file; refusing/);
+    noLockFileLeft(dir);
     expect(() => GrantJournal.open(dir)).toThrow(/not a regular file; refusing/);
   });
 

@@ -18,7 +18,7 @@ import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { ensurePrivateDir, entryPresent, GoogleStoreError, writeFileDurable } from "./store.js";
 
-export const GOOGLE_POLICY_VERSION = 2;
+export const GOOGLE_POLICY_VERSION = 3;
 
 /**
  * Whether the grant may be used. Only `active` admits a dispatch; `bob google
@@ -108,8 +108,6 @@ export interface GooglePolicy {
   readonly issuer: string;
   readonly agent: string;
   readonly account: string;
-  readonly principalId: string;
-  readonly dmChannelId: string;
   readonly operations: readonly ReadOperationName[];
   readonly calendars: readonly GoogleCalendarEntry[];
   readonly labels: readonly GoogleLabel[];
@@ -131,7 +129,6 @@ export class GooglePolicyError extends Error {
 const AGENT_NAME = /^[a-z0-9-]{1,64}$/;
 const ISSUER = /^[A-Za-z0-9._@-]{1,128}$/;
 const ACCOUNT = /^[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,189}$/;
-const SNOWFLAKE = /^[0-9]{1,20}$/;
 const LABEL_ID = /^[A-Za-z0-9_-]{1,128}$/;
 const CALENDAR_ID = /^[A-Za-z0-9._@#+-]{1,256}$/;
 const NAME_FORBIDDEN = /[\p{Cc}\p{Zl}\p{Zp}]/u;
@@ -142,8 +139,6 @@ const TOP_KEYS = [
   "issuer",
   "agent",
   "account",
-  "principalId",
-  "dmChannelId",
   "operations",
   "calendars",
   "labels",
@@ -233,8 +228,8 @@ export function lanModelPinProblem(pin: unknown): string | undefined {
 /** The one shape check every read runs. Returns the problem, or undefined. */
 export function googlePolicyProblem(value: unknown): string | undefined {
   if (!isRecord(value)) return "the policy is not an object";
-  if (value.version === 1) {
-    return "policy version 1 is not supported: revoke any remaining credentials with bob google revoke, move the unsupported policy file aside, then rerun bob google setup";
+  if (value.version === 1 || value.version === 2) {
+    return `policy version ${value.version} is not supported: revoke any remaining credentials with bob google revoke, move the unsupported policy file aside, then rerun bob google setup`;
   }
   if (value.version !== GOOGLE_POLICY_VERSION) return "the policy version is not supported";
   const top = exactKeys(value, TOP_KEYS, "the policy");
@@ -246,10 +241,6 @@ export function googlePolicyProblem(value: unknown): string | undefined {
   if (typeof value.agent !== "string" || !AGENT_NAME.test(value.agent)) return "agent is invalid";
   if (typeof value.account !== "string" || !ACCOUNT.test(value.account))
     return "account is invalid";
-  if (typeof value.principalId !== "string" || !SNOWFLAKE.test(value.principalId))
-    return "principalId is invalid";
-  if (typeof value.dmChannelId !== "string" || !SNOWFLAKE.test(value.dmChannelId))
-    return "dmChannelId is invalid";
   const ops = value.operations;
   if (
     !Array.isArray(ops) ||
@@ -397,22 +388,18 @@ export function readGooglePolicy(hostRoot: string, agent: string): GooglePolicy 
   return deepFreeze(policy);
 }
 
-/** Re-reads the policy file, then asks: is it still `granted`, active, unexpired? */
-export function grantIsCurrent(hostRoot: string, granted: GooglePolicy): boolean {
-  return (
-    isDeepStrictEqual(readGooglePolicy(hostRoot, granted.agent), granted) &&
-    granted.status === "active" &&
-    Date.parse(granted.expiresAt) > Date.now()
-  );
-}
-
-/** The DM a grant pins. */
-export function pinnedDm(hostRoot: string, granted: GooglePolicy) {
-  return {
-    channelId: granted.dmChannelId,
-    principalId: granted.principalId,
-    isCurrent: () => grantIsCurrent(hostRoot, granted),
-  };
+/** Re-reads the policy file, then asks: is it readable, still `granted`, active, unexpired? */
+export function grantIsCurrent(
+  hostRoot: string,
+  granted: GooglePolicy,
+  now: () => number = Date.now,
+): boolean {
+  try {
+    if (!isDeepStrictEqual(readGooglePolicy(hostRoot, granted.agent), granted)) return false;
+  } catch {
+    return false;
+  }
+  return granted.status === "active" && Date.parse(granted.expiresAt) > now();
 }
 
 /** Write a policy through a temp file and rename, into directories ensurePrivateDir accepts. */
