@@ -7,7 +7,9 @@ export type TurnOrigin =
   | { kind: "run" }
   | { kind: "mail"; from: string }
   | { kind: "cron"; job: string }
-  | { kind: "discord"; channelId: string }
+  // bob#600: `guildId` is the server the message itself names. A direct message
+  // has none, so an origin without one never counts as a server channel.
+  | { kind: "discord"; channelId: string; guildId?: string }
   // bob#356: speech heard in the room (both reachy profiles use this one kind).
   // V2's producer will compute every field at admission: `speakerVerified` from
   // bob's own enrolment, the utterance and correlation ids issued by bob. V1
@@ -83,11 +85,11 @@ export function originValidationError(o: TurnOrigin): string | undefined {
       // bob init documents names with underscores (morning_briefing).
       return check(o.job, "cron.job", ORIGIN_FIELD_LIMITS.cronJob, /^[a-z0-9_-]+$/);
     case "discord":
-      return check(
-        o.channelId,
-        "discord.channelId",
-        ORIGIN_FIELD_LIMITS.discordChannelId,
-        /^[0-9]+$/,
+      return (
+        check(o.channelId, "discord.channelId", ORIGIN_FIELD_LIMITS.discordChannelId, /^[0-9]+$/) ??
+        (o.guildId === undefined
+          ? undefined
+          : check(o.guildId, "discord.guildId", ORIGIN_FIELD_LIMITS.discordGuildId, /^[0-9]+$/))
       );
     case "voice":
       if (typeof o.speakerVerified !== "boolean") return "voice.speakerVerified must be a boolean";
@@ -139,9 +141,11 @@ export function approvedOrigin(o: TurnOrigin): TurnOrigin {
     case "cron":
       approved = { kind: "cron", job: o.job };
       break;
-    case "discord":
-      approved = { kind: "discord", channelId: o.channelId };
+    case "discord": {
+      const { channelId, guildId } = o;
+      approved = { kind: "discord", channelId, ...(guildId !== undefined ? { guildId } : {}) };
       break;
+    }
     case "voice":
       approved = {
         kind: "voice",

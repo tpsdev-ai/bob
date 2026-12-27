@@ -61,6 +61,16 @@ export const CONFIG_SCHEMA = Type.Object(
           "Size budget, in estimated tokens, for the Flair bootstrap block the shell appends at session start (default 2000).",
       }),
     ),
+    // bob#600 — flair_write saves a memory privately unless the call shares it.
+    // The shell sets it for a role with `privateMemories` (role.json); bob.yaml
+    // may turn it on for one agent, never off against the role
+    // (shell/capability-loader.ts). Absent or false: no visibility is sent.
+    private_memories: Type.Optional(
+      Type.Boolean({
+        description:
+          "flair_write saves a memory privately unless the call has share: true (default: the role's privateMemories).",
+      }),
+    ),
   },
   { additionalProperties: false },
 );

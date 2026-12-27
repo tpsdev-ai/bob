@@ -14,6 +14,7 @@
     "allowResidentShell": false,
     "allowResidentWeb": true
   },
+  "privateMemories": true,
   "default_provider": "ollama",
   "default_model": "qwen3:8b"
 }

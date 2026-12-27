@@ -6,6 +6,7 @@ export const ORIGIN_FIELD_LIMITS = {
   mailFrom: 64,
   cronJob: 64,
   discordChannelId: 20,
+  discordGuildId: 20,
   // bob issues both voice identifiers at admission (bob#356 V2a).
   voiceUtteranceId: 64,
   voiceCorrelationId: 64,
