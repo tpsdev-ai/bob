@@ -110,7 +110,7 @@ export async function runTalk(options: TalkOptions): Promise<number> {
   trail.start({ ver: readBuildInfo().version, pid: process.pid });
   let code: number;
   try {
-    code = await converse(name, serve, why, isCurrent);
+    code = await converse(name, serve, why, isCurrent, trail);
   } catch (err) {
     trail.stop(1);
     trail.close();
@@ -126,6 +126,7 @@ async function converse(
   serve: ServePrivateDm,
   why: () => string | undefined,
   isCurrent: () => boolean,
+  trail?: TrailRecorder,
 ): Promise<number> {
   const { stdin: input, stdout: output } = process;
   const lines = createInterface({ input, output, prompt: "> ", historySize: 0 });
@@ -175,9 +176,22 @@ async function converse(
         if (!over) output.write(".");
       },
     };
-    await serve(admission, question, reply).finally(() => {
+    // bob#625: one `talk` turn per question. The broker's own lookups stay
+    // outside the trail, as the audit report says.
+    const turn = trail?.record("turn", { org: "talk" });
+    try {
+      if (trail !== undefined && turn !== undefined) {
+        await trail.runInTurn(turn, () => serve(admission, question, reply));
+      } else {
+        await serve(admission, question, reply);
+      }
+      trail?.record("turn.end", { org: "talk", res: "ok" }, turn !== undefined ? { turn } : {});
+    } catch (err) {
+      trail?.record("turn.end", { org: "talk", res: "failed" }, turn !== undefined ? { turn } : {});
+      throw err;
+    } finally {
       token = undefined;
-    });
+    }
     const reason = why();
     if (reason !== undefined) say(reason);
   };

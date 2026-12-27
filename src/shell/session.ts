@@ -2348,7 +2348,31 @@ export async function runInteractiveSession(input: InteractiveRunInput): Promise
           : {}),
         ...(input.initialMessage ? { initialMessage: input.initialMessage } : {}),
       });
-  await mode.run();
+  // bob#625: a setup session (onboard/align) is one logical `setup` turn.
+  const trail = config.trail;
+  const setupTurn =
+    trail !== undefined && config.setupSoulPath !== undefined
+      ? trail.record("turn", { org: "setup" })
+      : undefined;
+  try {
+    if (trail !== undefined && setupTurn !== undefined) {
+      await trail.runInTurn(setupTurn, () => mode.run());
+    } else {
+      await mode.run();
+    }
+  } catch (err) {
+    trail?.record(
+      "turn.end",
+      { org: "setup", res: "failed" },
+      setupTurn !== undefined ? { turn: setupTurn } : {},
+    );
+    throw err;
+  }
+  trail?.record(
+    "turn.end",
+    { org: "setup", res: "ok" },
+    setupTurn !== undefined ? { turn: setupTurn } : {},
+  );
   return 0;
 }
 
