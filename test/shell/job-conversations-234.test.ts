@@ -49,7 +49,9 @@ const GUILD = "77777777777777777";
 const NOTICES = "44444444444444444";
 const PRIVATE_DM = "55555555555555555";
 const NOTE = "BOB WHAT REMAINS";
-const BEACON_MS = 54_321;
+// A runtime's beacon goes on after its shutdown, and a beat then logs into a later test.
+// With this interval none is due within a test run.
+const BEACON_MS = 2_000_000_000;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 type From = "a" | "b" | "c";
