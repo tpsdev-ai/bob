@@ -13,6 +13,7 @@ import {
   recallPrMemoryRound,
   writePrMemoryRound,
 } from "../../../src/shell/pr-memory.js";
+import type { TurnOrigin } from "../../../src/shell/turn-origin.js";
 
 const url = process.env.BOB_TEST_FLAIR_URL;
 const ownerId = process.env.BOB_TEST_FLAIR_OWNER_ID;
@@ -502,4 +503,75 @@ it.skipIf(!configured)(
     );
   },
   30_000,
+);
+
+it.skipIf(!configured)(
+  "with private_memories: a direct message's memories, one like another and one that replaces another, keep their source in real Flair; a channel turn finds none of them, the owner does (bob#609)",
+  async () => {
+    if (!url || !readerId || !readerKey) throw new Error("missing Flair test configuration");
+    const client = new FlairHttpClient({ url, agentId: readerId, keyFile: readerKey });
+    const bounds = { timeoutMs: 5_000, maxResponseBytes: 512 * 1024 };
+    type Tool = {
+      execute: (id: string, params: object) => Promise<{ content: Array<{ text: string }> }>;
+    };
+    const tools = new Map<string, Tool>();
+    let origin: object = {};
+    wireFlairCapability({
+      pi: {
+        registerTool: (tool: { name: string }) => tools.set(tool.name, tool as unknown as Tool),
+      } as unknown as PiLike,
+      ...{ client, log: () => {}, privateMemories: true, agentId: readerId },
+      readOrigin: () => origin as TurnOrigin,
+    });
+    const call = async (name: string, params: object) =>
+      (await tools.get(name)?.execute("t", params))?.content[0]?.text ?? "?";
+    const owner = { kind: "discord", channelId: "111", owner: true };
+    const channel = { kind: "discord", channelId: "222", guildId: "333" };
+    const topic = `the blue bicycle ${randomUUID()}`;
+    // The other tests of this file leave memories of the same agent.
+    const since = new Date().toISOString();
+    const ids: string[] = [];
+    const write = async (from: object, content: string, more: object = {}) => {
+      origin = from;
+      const answer = await call("flair_write", { content, ...more });
+      const [, id = "?"] = /stored memory (\S+)/.exec(answer) ?? [];
+      ids.push(id);
+      return id;
+    };
+    /** Which of these memories each tool shows a turn of `from`. */
+    const found = async (from: object) => {
+      origin = from;
+      const search = await call("flair_search", { query: topic, limit: 5 });
+      const list = await call("flair_list", { since, limit: 50 });
+      const records = await Promise.all(ids.map((id) => call("flair_get", { id })));
+      return {
+        search: ids.filter((id) => search.includes(id)),
+        list: ids.filter((id) => list.includes(id)),
+        get: ids.filter((_, i) => records[i] !== "(not found)"),
+      };
+    };
+    await runLiveFixture(
+      async () => {
+        const first = await write(owner, `${topic} is in the cellar`);
+        const alike = await write(owner, `${topic} is in the cellar.`);
+        const next = await write(owner, `${topic} is in the garden`, { supersedes: first });
+        const open = await write(channel, `${topic} needs a new chain`);
+        const sources = await Promise.all(ids.map((id) => client.get(id, bounds)));
+        const note = (via: string, author: string) =>
+          JSON.stringify({ v: 1, via, author, label: "office" });
+        const dm = note("dm", "owner");
+        expect(sources.map((row) => row?.source)).toEqual([dm, dm, dm, note("channel", "unknown")]);
+        // Flair's search leaves out a memory that another one replaced.
+        const all = await found(owner);
+        expect(all.search).toEqual([alike, next, open]);
+        expect(all.get).toEqual(ids);
+        expect(all.list).toEqual(expect.arrayContaining([alike, next, open]));
+        expect(await found(channel)).toEqual({ search: [open], list: [open], get: [open] });
+      },
+      async () => {
+        for (const id of ids) await client.deleteMemory(id, bounds);
+      },
+    );
+  },
+  60_000,
 );

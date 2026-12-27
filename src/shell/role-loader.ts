@@ -22,7 +22,8 @@ export interface RoleTemplate {
     allowResidentWeb?: boolean;
   };
   // bob#600: true when flair_write saves a memory privately unless the call
-  // shares it. bob.yaml's `flair.private_memories` may turn it on for one agent,
+  // shares it, and the memory tools show the agent's own memories by the turn
+  // that asks (bob#609). bob.yaml's `flair.private_memories` may turn it on for one agent,
   // never off against the role (capability-loader.ts). Validated at load.
   privateMemories?: boolean;
   default_provider?: string;

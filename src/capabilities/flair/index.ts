@@ -55,7 +55,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
     pi: pi as unknown as Parameters<typeof wireFlairCapability>[0]["pi"],
     client,
     ...(config.private_memories === true
-      ? { privateMemories: true, readOrigin: originReader(pi) }
+      ? { privateMemories: true, agentId: config.agentId, readOrigin: originReader(pi) }
       : {}),
   });
 }

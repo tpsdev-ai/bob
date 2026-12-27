@@ -64,10 +64,15 @@ const chunk = (delta: object, finish: string | null) =>
   `data: ${JSON.stringify({ id: "c", object: "chat.completion.chunk", created: 0, model: "m", choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`;
 
 /** An agent of `role` whose model asks for flair_write once per turn, with `office.args`; with
- *  the capability `presence` it also writes a summary of each turn. `own` is added to its flair block. */
-async function open(role: string, capabilities = ["flair"], own = "") {
+ *  the capability `presence` it also writes a summary of each turn. `own` is added to its flair
+ *  block, `fallbacks` to its provider block. */
+async function open(role: string, capabilities = ["flair"], own = "", fallbacks = "") {
   const office = {
     args: {} as Record<string, unknown>,
+    /** True: the primary provider refuses, and the fallback answers. */
+    refuse: false,
+    /** The provider that answered each question to a model. */
+    providers: [] as string[],
     /** How many user messages each question to the model had. */
     heard: [] as number[],
     /** The bodies of the memory writes Flair received. */
@@ -86,13 +91,21 @@ async function open(role: string, capabilities = ["flair"], own = "") {
     req.on("end", () => {
       const body = text === "" ? {} : JSON.parse(text);
       if (req.method === "PUT") office.writes.push(body);
-      if (!req.url?.startsWith("/v1/")) {
+      const [, provider] = /^\/(v[12])\//.exec(req.url ?? "") ?? [];
+      if (provider === undefined) {
         // Flair refuses a `supersedes` that names no row; the agent has one, "old".
         const missing = body.supersedes !== undefined && body.supersedes !== "old";
         res.writeHead(missing ? 409 : 200, { "content-type": "application/json" });
         res.end(JSON.stringify({ context: "" }));
         return;
       }
+      if (office.refuse && provider === "v1") {
+        const type = "usage_limit_reached";
+        res.writeHead(429, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: { type, message: "limit", resets_in_seconds: 9_999 } }));
+        return;
+      }
+      office.providers.push(provider);
       office.parameters = Object.keys(body.tools[0].function.parameters.properties);
       const last = body.messages.at(-1);
       const call = { name: "flair_write", arguments: JSON.stringify(office.args) };
@@ -122,16 +135,21 @@ async function open(role: string, capabilities = ["flair"], own = "") {
     join(root, "providers.yaml"),
     `version: 1
 providers:
-  - id: model-a
+${["a/v1", "b/v2"]
+  .map((pair) => pair.split("/"))
+  .map(
+    ([id, path]) => `  - id: model-${id}
     aliases: []
-    runtime: model-a-runtime
+    runtime: model-${id}-runtime
     auth: bob/none
-    endpoint: ${base}/v1
+    endpoint: ${base}/${path}
     api: openai-completions
     override: {}
     request: { idleTimeoutMs: 5000, totalTimeoutMs: 0, maxRetries: 0 }
     budget: { maxOutputTokens: 4096, reasoning: off }
 `,
+  )
+  .join("")}`,
   );
   // With this interval no beat of the beacon is due within a test run.
   const beacon = "  beaconIntervalMs: 2000000000\n";
@@ -145,7 +163,7 @@ provider:
   model: m
   context_window: 65536
   base_url: ${base}/v1
-tools:
+${fallbacks.replace("BASE", base)}tools:
   allow:
     - ${capabilities.includes("flair") ? "flair_write" : "read"}
 capabilities: [${capabilities.join(", ")}]
@@ -340,6 +358,31 @@ describe("the source of a memory (#604)", () => {
     expect(facts.map((body) => body.source)).toEqual(sources);
     expect(facts.map((body) => body.supersedes)).toEqual(ROWS.map(() => "old"));
     expect(summaries.map((body) => body.source)).toEqual(sources);
+  }, 60_000);
+
+  it("a memory that flair_write stores while a fallback provider answers has the source that it has on the primary", async () => {
+    const model = "model: m\n      context_window: 65536\n      base_url: BASE/v2";
+    const fallbacks = `  fallbacks:\n    - name: model-b\n      ${model}\n`;
+    const office = await open("jarvis", ["flair"], "", fallbacks);
+    handle = await startPersistent({
+      name: AGENT,
+      agentsRoot: root,
+      hostRoot: join(root, "host"),
+      registry: office.registry,
+      log: () => {},
+    });
+    office.args = { content: "a fact" };
+    const sources = [];
+    for (const provider of ["v1", "v2"]) {
+      office.refuse = provider === "v2";
+      office.providers = [];
+      office.writes = [];
+      for (const [, origin] of ROWS) await handle.admitTurn(origin, "remember this");
+      expect(new Set(office.providers)).toEqual(new Set([provider]));
+      sources.push(office.writes.map((body) => body.source));
+    }
+    const expected = ROWS.map(([, , source]) => source);
+    expect(sources).toEqual([expected, expected]);
   }, 60_000);
 
   const JOB = '{"v":1,"via":"job","author":"self","label":"office"}';

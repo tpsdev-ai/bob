@@ -1,5 +1,6 @@
 // bob#609: which Discord messages are the owner's, from the gateway packet to the memory that
-// Flair receives; bob#612: which direct messages get a turn and an answer. Real: the persistent
+// Flair receives, and which memories the memory tools then show in which turn; bob#612: which
+// direct messages get a turn and an answer. Real: the persistent
 // runtime, the built extensions, discord.js, its REST manager, pi's tool loop and the turn
 // admission. Fake: the gateway login, Discord's REST answers and, on 127.0.0.1, the model and
 // Flair.
@@ -73,7 +74,7 @@ const files = (dir: string): string[] =>
     .filter((entry) => entry.isFile())
     .map((entry) => join(entry.parentPath, entry.name));
 
-/** The runtime of an agent on duty. Its model calls flair_write once in each turn. `own` is
+/** The runtime of an agent on duty. Its model calls `seen.calls` once in each turn. `own` is
  *  added to the discord block of its bob.yaml. The role jarvis has `private_memories` on. */
 async function onDuty(own: string, role = "jarvis", dispatchAll = true) {
   const seen = {
@@ -82,6 +83,12 @@ async function onDuty(own: string, role = "jarvis", dispatchAll = true) {
     /** The memories that Flair received: flair_write's, and the summaries of presence. */
     facts: [] as Array<Record<string, string>>,
     summaries: [] as Array<Record<string, string>>,
+    /** The memories in Flair, newest first, and the tools that the model calls. */
+    rows: [] as Array<Record<string, unknown>>,
+    calls: [["flair_write", { content: "a fact" }]] as Array<[string, object]>,
+    /** Of each turn: the last model request body and its tool answers. */
+    results: [] as string[][],
+    asked: [] as string[],
     /** The bodies of the presence beats. */
     beats: [] as string[],
     /** Of the first request of each turn: its last user text, and all of its user texts. */
@@ -110,8 +117,20 @@ async function onDuty(own: string, role = "jarvis", dispatchAll = true) {
         const summary = String(body.content).startsWith('{"kind":"turn-summary"');
         if (req.method === "PUT") (summary ? seen.summaries : seen.facts).push(body);
         else if (req.url?.includes("Presence")) seen.beats.push(text);
-        res.writeHead(200, { "content-type": "application/json" });
-        res.end(JSON.stringify({ context: "" }));
+        const [, id = ""] = /^\/Memory\/([^?]*)/.exec(req.url ?? "") ?? [];
+        const own = seen.rows.filter(({ agentId }) => agentId === AGENT);
+        // This non-admin agent cannot read another agent's private memory.
+        const readable = seen.rows.filter(
+          (row) => own.includes(row) || row.visibility === "shared",
+        );
+        let answer: unknown = { context: "" };
+        if (req.url === "/SemanticSearch") {
+          const hits = readable.slice(0, body.limit);
+          answer = { results: hits.map((row) => ({ ...row, _score: 0.5 })) };
+        }
+        if (req.method === "GET") answer = id === "" ? own : readable.find((row) => row.id === id);
+        res.writeHead(answer === undefined ? 404 : 200, { "content-type": "application/json" });
+        res.end(JSON.stringify(answer ?? {}));
         return;
       }
       const last = body.messages.at(-1);
@@ -123,9 +142,15 @@ async function onDuty(own: string, role = "jarvis", dispatchAll = true) {
         seen.conversations.push(words);
       }
       await seen.model;
-      const args = JSON.stringify({ content: "a fact" });
-      const call = { index: 0, id: "t1", type: "function" };
-      const calls = [{ ...call, function: { name: "flair_write", arguments: args } }];
+      const calls = seen.calls.map(([name, args], index) => {
+        const call = { index, id: `t${index}`, type: "function" };
+        return { ...call, function: { name, arguments: JSON.stringify(args) } };
+      });
+      if (done) {
+        const answers = body.messages.slice(-calls.length);
+        seen.results.push(answers.map(({ content }: typeof last) => content[0]?.text ?? content));
+        seen.asked.push(text);
+      }
       const delta = done ? { content: "done" } : { tool_calls: calls };
       res.writeHead(200, { "content-type": "text/event-stream" });
       res.end(
@@ -221,6 +246,9 @@ provider:
 tools:
   allow:
     - flair_write
+    - flair_search
+    - flair_list
+    - flair_get
 capabilities: [flair, presence, discord]
 flair:
 ${flair}presence:
@@ -698,5 +726,134 @@ describe("whose message it was (#609)", () => {
     expect(await say({ ...inDm, channel_id: DM_2 })).toBe("dm unknown");
     expect(seen.checks).toEqual([]);
     expect(seen.logs.join("\n")).not.toContain("direct message");
+  }, 60_000);
+});
+
+describe("which memories the memory tools show (#609)", () => {
+  it("the same memories, asked with flair_search, flair_list and flair_get: by the owner in a direct message, by the owner and by another person in a channel, and by a job", async () => {
+    const { seen, deliver, say } = await onDuty(OWNED);
+    seen.answers.push(channelAs());
+    const job = () => handle?.admitTurn({ kind: "cron", job: "brief" }, "go on");
+    // Three turns write a memory and a summary each.
+    const write = (content: string) => {
+      seen.calls = [["flair_write", { content }]];
+    };
+    write("said in a channel");
+    expect(await say()).toBe("channel owner");
+    write("told in confidence");
+    expect(await say(inDm)).toBe("dm owner");
+    write("done in a job");
+    await job();
+    await until(() => seen.summaries.length > 2);
+    // What turns of other kinds wrote, and two memories of another agent.
+    const note = (via: string, author: string, label = "office") =>
+      JSON.stringify({ v: 1, via, author, label });
+    const row = (id: string, content: string, source?: string, over: object = {}) => ({
+      ...{ id, agentId: AGENT, visibility: "private", content, source, ...over },
+    });
+    const theirs = { agentId: "agent-b", visibility: "shared" };
+    seen.rows = [
+      ...[...seen.facts, ...seen.summaries],
+      row("id-mail", "came by mail", note("mail", "unknown")),
+      row("id-room", "heard in the room", note("voice", "unknown", "private")),
+      row("id-person", "told by another person", note("dm", "unknown")),
+      row("id-unmarked", "old and private"),
+      row("id-shared", "old and shared", undefined, { visibility: "shared" }),
+      row("id-theirs", "of another agent", note("dm", "owner"), theirs),
+      row("id-theirs-private", "private to another agent", undefined, { agentId: "agent-b" }),
+    ].map((one, i) => ({ ...one, createdAt: new Date(1_800_000_000_000 - i).toISOString() }));
+
+    const ids = [...seen.rows.map(({ id }) => String(id)), "id-of-nothing"];
+    // flair_list cuts a text after 200 code points.
+    const short = (text: unknown) => String(text).slice(0, 150);
+    type Memory = [id: string, from: string | undefined, text: string];
+    /** One turn, in which the model calls the tools: the last model request body and its tool
+     *  answers. */
+    const ask = async (turn: () => unknown, calls: Array<[string, object]>) => {
+      seen.calls = calls;
+      const { length } = seen.results;
+      const ended = seen.summaries.length + 1;
+      await turn();
+      await until(() => seen.summaries.length >= ended);
+      const lengths = [seen.results.length, seen.asked.length, seen.summaries.length];
+      expect(lengths).toEqual([length + 1, length + 1, ended]);
+      return { answers: seen.results[length] ?? [], request: seen.asked[length] ?? "" };
+    };
+    const found = (lines: string[], shape: RegExp): Memory[] =>
+      lines.map((line) => {
+        const [, id = line, from, text] = shape.exec(line) ?? [];
+        return [id, from, short(text)];
+      });
+    /** The memories in the answers of flair_search and flair_list. */
+    const both = ([search = "", list = ""]: string[]) => {
+      expect(list).toEndWith("\nmore: false");
+      const lines = list.split("\n").slice(0, -1);
+      return [
+        found(search.split("\n"), /^\[0\.500\] \S+ (\S+?)(?: \(from: (.*?)\))?: (.*)$/),
+        found(lines, /^(\S+) \S+ \S+(?: \(from: (.*?)\))? (.*)$/),
+      ];
+    };
+
+    const [channelTurn, ownerTurn, jobTurn] = seen.summaries.map(({ content }) => short(content));
+    const byOwner = "the owner, in a direct message";
+    /** Per id: where from and what, and in which turns it is shown. */
+    const expected: Array<[string | undefined, string, "every" | "owner's" | "none"]> = [
+      ["a channel", "said in a channel", "every"],
+      [byOwner, "told in confidence", "owner's"],
+      ["a job", "done in a job", "every"],
+      ["a channel", channelTurn ?? "", "every"],
+      [byOwner, ownerTurn ?? "", "owner's"],
+      ["a job", jobTurn ?? "", "every"],
+      ["a mail", "came by mail", "owner's"],
+      ["the microphone", "heard in the room", "owner's"],
+      [undefined, "told by another person", "none"],
+      [undefined, "old and private", "owner's"],
+      [undefined, "old and shared", "every"],
+      [undefined, "of another agent", "every"],
+      [undefined, "private to another agent", "none"],
+      [undefined, "", "none"],
+    ];
+    const shownIn = (turns: string[]) =>
+      expected.map(([from, text, where], i): Memory | undefined =>
+        turns.includes(where) ? [ids[i] ?? "", from, text] : undefined,
+      );
+    const search: [string, object] = ["flair_search", { query: "what do you know", limit: 10 }];
+    const list: [string, object] = ["flair_list", { limit: 50 }];
+    const gets = ids.map((id): [string, object] => ["flair_get", { id }]);
+    const check = (answers: string[], memories: Array<Memory | undefined>) => {
+      const shown = memories.filter((one) => one !== undefined);
+      const own = shown.filter(([id]) => id !== "id-theirs");
+      expect(both(answers)).toEqual([shown.slice(0, 10), own]);
+    };
+
+    const office: Array<() => unknown> = [
+      () => deliver(),
+      () => deliver(person({ id: OTHER })),
+      job,
+    ];
+    // First without flair_get, whose calls name the ids.
+    const memories = shownIn(["every"]);
+    for (const turn of office) {
+      const { answers, request } = await ask(turn, [search, list]);
+      check(answers, memories);
+      for (const [i, id] of ids.entries())
+        if (memories[i] === undefined) expect(request).not.toContain(id);
+      for (const text of ["told in confidence", "came by mail", "another person", DM])
+        expect(request).not.toContain(text);
+    }
+    for (const [turn, all] of [
+      [() => deliver(inDm), shownIn(["every", "owner's"])] as const,
+      ...office.map((turn) => [turn, memories] as const),
+    ]) {
+      const { answers } = await ask(turn, [search, list, ...gets]);
+      check(answers, all);
+      const records = answers.slice(2).map((record, i) => {
+        if (record === "(not found)") return undefined;
+        const { id, from, content } = JSON.parse(record);
+        expect(id).toBe(ids[i]);
+        return [id, from, short(content)];
+      });
+      expect(records).toEqual(all);
+    }
   }, 60_000);
 });
