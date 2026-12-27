@@ -94,6 +94,7 @@ import { offeredReadTools } from "./google-broker/private-reads.js";
 import type { BobRole } from "./index.js";
 import { SUBSCRIPTION_PROVIDERS, subscriptionCredentialCheck } from "./login.js";
 import { readTpsMailIdentity, type TpsMailIdentity, tpsMailStatsPath } from "./mail-consumer.js";
+import { loadOverrides } from "./overrides.js";
 import { sharedNames } from "./private-answers.js";
 import { nextProvider, readProviderEpisode } from "./provider-episode.js";
 import { type ProviderRegistry, providerRecord } from "./provider-registry.js";
@@ -617,15 +618,16 @@ export function runDoctor(opts: DoctorOptions): DoctorReport {
   // names, and the fetch path itself — all without network I/O.
   checks.push(...webChecks(yamlText));
 
-  // bob#600: a flair.private_memories value that a session with the flair capability refuses.
-  checks.push(...privateMemoriesChecks(yamlText));
-
   const hostRoot = opts.hostRoot ?? join(home, ".bob", "host");
   const { positionsRoot } = opts;
+  const roots = { hostRoot, ...(positionsRoot !== undefined ? { positionsRoot } : {}) };
+
+  // bob#600: a flair.private_memories value that a session with the flair capability refuses.
+  checks.push(...privateMemoriesChecks({ name: opts.name, agentDir, yamlText, ...roots }));
+
   checks.push(
     ...privateAnswersChecks({
-      ...{ name: opts.name, agentDir, yamlText, hostRoot, flairKeysDir },
-      ...(positionsRoot !== undefined ? { positionsRoot } : {}),
+      ...{ name: opts.name, agentDir, yamlText, flairKeysDir, ...roots },
     }),
   );
 
@@ -764,7 +766,14 @@ export function webChecks(yamlText: string | undefined): DoctorCheck[] {
 // bob#600: flair.private_memories, judged by the function a session's config
 // resolution uses. Only a refusal is a finding. A role that cannot be loaded is
 // the tool allowlist check's finding.
-function privateMemoriesChecks(yamlText: string | undefined): DoctorCheck[] {
+function privateMemoriesChecks(o: {
+  name: string;
+  agentDir: string;
+  yamlText: string | undefined;
+  hostRoot: string;
+  positionsRoot?: string;
+}): DoctorCheck[] {
+  const { yamlText } = o;
   if (yamlText === undefined || !readCapabilities(yamlText).includes("flair")) return [];
   let block: Record<string, unknown>;
   let role: RoleTemplate;
@@ -778,6 +787,16 @@ function privateMemoriesChecks(yamlText: string | undefined): DoctorCheck[] {
     projectPrivateMemories(block, yamlText, role);
     return [];
   } catch (err) {
+    try {
+      // An adopted agent's overrides can switch flair off: no session reads the value then.
+      if (!effectiveCapabilities({ ...o, yamlText }).names.includes("flair")) return [];
+    } catch {
+      // The agent cannot start, for this value or for another reason. Its overrides still
+      // say whether flair is off. If they cannot be read, the finding stays.
+      try {
+        if (loadOverrides(o.agentDir)?.disable.capabilities.includes("flair")) return [];
+      } catch {}
+    }
     return [
       {
         name: "private memories",

@@ -12,6 +12,7 @@ import { projectPrivateMemories } from "../../../src/shell/capability-loader.js"
 import { runDoctor } from "../../../src/shell/doctor.js";
 import { initAgent } from "../../../src/shell/init.js";
 import { applyModelScaffold } from "../../../src/shell/models.js";
+import { overridesDir } from "../../../src/shell/overrides.js";
 import { type PersistentHandle, startPersistent } from "../../../src/shell/persistent.js";
 import { adoptAgent } from "../../../src/shell/position-runtime.js";
 import { loadProviderRegistry } from "../../../src/shell/provider-registry.js";
@@ -338,7 +339,7 @@ ${own === undefined ? "" : `  private_memories: ${own}\n`}`,
     expect(projectPrivateMemories(block, "", role)).toEqual(block);
   });
 
-  it("an agent that adopted a position of the jarvis role gets the setting too", () => {
+  it("an agent that adopted a position of the jarvis role gets the setting too, unless flair is switched off", () => {
     const position = join(root, "positions", "office");
     mkdirSync(position, { recursive: true });
     const manifest = {
@@ -363,5 +364,33 @@ ${own === undefined ? "" : `  private_memories: ${own}\n`}`,
     });
     adoptAgent({ name: AGENT, positionName: "office", agentsRoot: root, ...hosts() });
     expect(JSON.parse(flairEnv() ?? "{}").private_memories).toBe(true);
+
+    const file = join(root, AGENT, "bob.yaml");
+    const text = readFileSync(file, "utf8");
+    writeFileSync(file, text.replace(/^flair:\n/m, "flair:\n  private_memories: false\n"));
+    expect(flairEnv).toThrow(/flair.private_memories is false/);
+    expect(doctor()?.status).toBe("fail");
+    // Switched off in the agent's overrides, flair is not started and the value is not read.
+    const off = { disable: { tools: ["flair_write"], capabilities: ["flair"] }, files: [] };
+    mkdirSync(overridesDir(join(root, AGENT)), { recursive: true });
+    writeFileSync(join(overridesDir(join(root, AGENT)), "overrides.json"), JSON.stringify(off));
+    expect(flairEnv()).toBeUndefined();
+    expect(doctor()).toBeUndefined();
+    // Nor does doctor name it when the agent cannot start for another reason.
+    writeFileSync(join(position, "soul.md"), "changed soul\n");
+    expect(flairEnv).toThrow();
+    expect(flairEnv).not.toThrow(/private_memories/);
+    expect(doctor()).toBeUndefined();
+    // Overrides that cannot be read do not say whether flair is off: the finding stays, but
+    // only for an agent that declares flair.
+    writeFileSync(join(overridesDir(join(root, AGENT)), "overrides.json"), "{");
+    const finding = doctor();
+    expect(finding?.status).toBe("fail");
+    expect(finding?.detail).toContain("flair.private_memories is false");
+    const current = readFileSync(file, "utf8");
+    const undeclared = current.replace(/^capabilities:\n {2}- flair$/m, "capabilities: []");
+    expect(undeclared).not.toBe(current);
+    writeFileSync(file, undeclared);
+    expect(doctor()).toBeUndefined();
   });
 });

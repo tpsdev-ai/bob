@@ -319,7 +319,7 @@ export function wireFlairCapability(opts: WireOptions): void {
         Type.String({
           description: `Id of an existing memory this one replaces.${
             privateMemories
-              ? " If that one is shared, it stays shared: the other agents can still list it and read it by its id."
+              ? " If that one is shared, it stays shared: the other agents may still be able to list it and read it by its id."
               : ""
           }`,
         }),

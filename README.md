@@ -54,7 +54,7 @@ turn (a direct message, a mail, the microphone, an interactive session), and wit
 
 A memory that replaces a shared one (`supersedes`) is private unless the call has
 `share: true`. This does not take the old one back: it stays shared, and the other
-agents can still list it and read it by its id.
+agents may still be able to list it and read it by its id.
 
 The role turns this on with `"privateMemories": true` in its `role.json`. For an
 agent of another role, set `private_memories: true` in the `flair:` block of its

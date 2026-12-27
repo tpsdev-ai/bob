@@ -1620,7 +1620,7 @@ describe("flair_write with private_memories (#600)", () => {
     );
     const parameters = JSON.stringify(pi.tools.get("flair_write")?.parameters);
     expect(parameters).toContain(
-      "If that one is shared, it stays shared: the other agents can still list it and read it by its id.",
+      "If that one is shared, it stays shared: the other agents may still be able to list it and read it by its id.",
     );
     expect(parameters).toContain(
       "Refused with durability ephemeral, and in a turn that came from a direct message",
