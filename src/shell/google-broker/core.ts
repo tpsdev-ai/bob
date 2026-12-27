@@ -1,8 +1,8 @@
 // bob#478: the read broker's core. `admittedDispatch(admission, grant, operation)`
 // is the caller-facing path to a Google read. It takes no origin from its
 // caller: the origin is the admission's bound one, it must be a `discord-dm`
-// turn of the grant's principal in the grant's DM, and the admission token must
-// be live. Before transport, each request and retry re-reads the policy and
+// turn of the grant's principal in the grant's DM or a question in `bob talk`, and
+// the admission token must be live. Before transport, each request and retry re-reads the policy and
 // re-checks the bound origin, the live token, the grant, expiry, the operation,
 // its parameters and the budgets, and does so again after the intent receipt.
 // After transport and before content is published it re-checks the origin, the
@@ -15,6 +15,7 @@ import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type { AdmissionToken, TurnAdmission } from "../turn-admission.js";
+import type { TurnOrigin } from "../turn-origin.js";
 import { clearCachedTokens } from "./credentials.js";
 import { DecodeRefusal, decodeMessagePayload } from "./decoder.js";
 import {
@@ -455,13 +456,17 @@ async function reconcile(state: GrantState): Promise<{ remaining: number }> {
   }
 }
 
+type PrivateOrigin = Extract<TurnOrigin, { kind: "discord-dm" | "talk" }>;
+const isPrivate = (origin: TurnOrigin | undefined): origin is PrivateOrigin =>
+  origin?.kind === "discord-dm" || origin?.kind === "talk";
+
 type Check = { ok: true; policy: GooglePolicy } | { ok: false; code: BrokerDenial };
 
 // The bound origin, the live token, then the policy as it is on disk now.
 function recheck(state: GrantState, admission: Admission, token: AdmissionToken): Check {
   if (state.closed) return { ok: false, code: "NO_GRANT" };
   const origin = admission.readAdmittedOrigin();
-  if (origin?.kind !== "discord-dm") return { ok: false, code: "ORIGIN_NOT_ADMITTED" };
+  if (!isPrivate(origin)) return { ok: false, code: "ORIGIN_NOT_ADMITTED" };
   if (admission.activeAdmission() !== token) return { ok: false, code: "NO_LIVE_ADMISSION" };
   let policy: GooglePolicy | undefined;
   try {
@@ -479,8 +484,10 @@ function recheck(state: GrantState, admission: Admission, token: AdmissionToken)
   if (!(Date.parse(policy.expiresAt) > state.now().getTime())) {
     return { ok: false, code: "GRANT_EXPIRED" };
   }
-  if (origin.principalId !== policy.principalId) return { ok: false, code: "WRONG_PRINCIPAL" };
-  if (origin.channelId !== policy.dmChannelId) return { ok: false, code: "WRONG_CHANNEL" };
+  if (origin.kind === "discord-dm") {
+    if (origin.principalId !== policy.principalId) return { ok: false, code: "WRONG_PRINCIPAL" };
+    if (origin.channelId !== policy.dmChannelId) return { ok: false, code: "WRONG_CHANNEL" };
+  }
   if (state.turn !== undefined) {
     if (token !== state.turn.token) return { ok: false, code: "NO_LIVE_ADMISSION" };
     if (!isDeepStrictEqual(policy, state.turn.policy)) return { ok: false, code: "GRANT_STALE" };
@@ -981,7 +988,7 @@ async function dispatchAdmitted(
 ): Promise<BrokerResult> {
   const denied = (code: BrokerDenial): BrokerResult => ({ status: "denied", code });
   const origin = admission.readAdmittedOrigin();
-  if (origin?.kind !== "discord-dm") return denied("ORIGIN_NOT_ADMITTED");
+  if (!isPrivate(origin)) return denied("ORIGIN_NOT_ADMITTED");
   const token = admission.activeAdmission();
   if (token === undefined) return denied("NO_LIVE_ADMISSION");
   const first = recheck(state, admission, token);

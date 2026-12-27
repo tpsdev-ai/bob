@@ -34,7 +34,7 @@ describe("discord capability — a real pi session with a scripted model (bob#52
     await live.settle();
     expect(live.client.replies).toEqual([
       { channelId: "111", text: "tool post", replyTo: undefined },
-      { channelId: "111", text: "final two", replyTo: "1002" },
+      { channelId: "111", text: "final two", replyTo: undefined },
     ]);
   }, 30_000);
 

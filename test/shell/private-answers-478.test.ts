@@ -11,7 +11,9 @@ import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { ChannelType, Events, Status } from "discord.js";
 import { DiscordJsClient } from "../../src/capabilities/discord/discord-js-client.js";
 import { isOwnServerModel } from "../../src/shell/bob-yaml.js";
+import { GoogleKeychainError } from "../../src/shell/google-broker/keychain.js";
 import { pinnedDm, writeGooglePolicy } from "../../src/shell/google-broker/policy.js";
+import { GoogleAuthError } from "../../src/shell/google-broker/transport.js";
 import { startPersistent } from "../../src/shell/persistent.js";
 import {
   eventWhen,
@@ -252,7 +254,7 @@ describe("private answers (bob#478)", () => {
     expect(told).not.toMatch(/mail|key words/);
     const fixed = { reasoning_effort: "none", temperature: 0, max_tokens: 900 };
     const tools = ["calendar_events", "calendar_event"].map((name) => ({ function: { name } }));
-    expect(h.requests[0]).toMatchObject({ model: "local-a", ...fixed, tools });
+    expect(h.requests[0]).toMatchObject({ model: "local-a:local", ...fixed, tools });
     const when = "Wed Dec 23, 9:00 AM - 9:30 AM";
     const row = { title: "dentist", calendar: "personal", when, handle: expect.any(String) };
     const list = { calendars_read: ["personal"], events: [row] };
@@ -892,6 +894,36 @@ describe("private answers (bob#478)", () => {
     expect(await h.ask("hi")).toBe(NO_ANSWER_LINE);
     expect(h.requests).toHaveLength(1);
     expect(h.logs.at(-1)).toContain("no answer (reads unavailable)");
+  });
+
+  it("no-token: when the token is missing, refused or cannot be read, one attempt is made, and the model is not asked again", async () => {
+    for (const reply of [
+      // The entry is missing, or Google refuses what it holds.
+      () => Promise.reject(new GoogleAuthError("GOOGLE_REAUTH_REQUIRED")),
+      () => Promise.reject(new GoogleKeychainError("a keychain read failed")),
+      // Google refuses the access token of a grant that was withdrawn there.
+      () => ({ status: 401 }),
+    ]) {
+      const h = await harness([{ calls: [LOOKUP] }, { text: "Nothing is on." }], { reply });
+      expect(await h.ask("hi")).toBe(NO_ANSWER_LINE);
+      expect(h.google).toHaveLength(1);
+      expect(h.requests).toHaveLength(1);
+      expect(h.logs.at(-1)).toContain("no answer (reads unavailable)");
+    }
+  });
+
+  it("own-server: the model is asked for with :local, which a name that ends with it does not get twice", async () => {
+    for (const [name, asked] of [
+      ["local-model:8b", "local-model:8b:local"],
+      ["host.example:5000/ns/Own", "host.example:5000/ns/Own:local"],
+      ["local-model:8b:local", "local-model:8b:local"],
+      ["local-a:LOCAL", "local-a:LOCAL"],
+    ] as const) {
+      const block = BLOCK.replace("local-a", name);
+      const h = await harness([{ calls: [LOOKUP] }, { text: "Dentist." }], { block });
+      await h.ask("hi");
+      expect(h.requests.map(({ model }) => model)).toEqual([asked, asked]);
+    }
   });
 
   /** The human's reply in the DM, through the real client. */

@@ -87,7 +87,7 @@ import { WORK_ROOT_MAX_CHILD_DIRECTORIES, workTreeCandidates } from "./edit-evid
 import {
   canHoldGooglePolicy,
   GooglePolicyError,
-  pinnedDm,
+  grantIsCurrent,
   readGooglePolicy,
 } from "./google-broker/policy.js";
 import { offeredReadTools } from "./google-broker/private-reads.js";
@@ -836,7 +836,7 @@ function privateAnswersChecks(o: {
       return say("skip", "off: bob.yaml has no private_answers block; add one to turn them on");
     }
     sharedNames(policy, settings);
-    if (!pinnedDm(o.hostRoot, policy).isCurrent()) {
+    if (!grantIsCurrent(o.hostRoot, policy)) {
       const { status, expiresAt } = policy;
       const expired = `expired at ${new Date(expiresAt).toISOString()}`;
       // Setup refuses while a grant is active or half revoked.

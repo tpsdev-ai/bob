@@ -1,4 +1,5 @@
-// bob#478 stage 3: answers the owner's Discord DM from their calendars and the agent's mailbox.
+// bob#478 stage 3: answers the owner's Discord DM, or their question in `bob talk` (talk.ts),
+// from their calendars and the agent's mailbox.
 
 import { randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -11,7 +12,7 @@ import { parseInstant } from "./google-broker/operations.js";
 import {
   effectiveTaskLimits,
   type GooglePolicy,
-  pinnedDm,
+  grantIsCurrent,
   readGooglePolicy,
 } from "./google-broker/policy.js";
 import {
@@ -442,8 +443,11 @@ async function deliver(reply: PrivateDmLink, text: string, resendMs: number): Pr
 /** A runtime in memory that holds the local row's model, guarded as a private session's. */
 async function openPrivateModel(
   registry: Pick<ProviderRegistry, "find">,
-  { model: id, contextWindow }: PrivateAnswersBlock,
+  { model: name, contextWindow }: PrivateAnswersBlock,
 ) {
+  // bob#613: a name in Ollama can stand for a model on another host. Asked for with `:local`,
+  // Ollama serves the model itself or refuses.
+  const id = /:local$/i.test(name) ? name : `${name}:local`;
   const row = registry.find(PROVIDER);
   if (row?.endpoint === undefined) throw new NoAnswer("no local model row");
   // The guard takes a loopback address, not a name that has to be resolved.
@@ -507,7 +511,7 @@ export function createPrivateAnswers(options: PrivateAnswersOptions): ServePriva
   }
   if (settings === undefined) return off("bob.yaml has no private_answers block");
   const shared = sharedNames(policy, settings, options.flair?.agentId);
-  if (!pinnedDm(google.hostRoot, policy).isCurrent()) return off("the Google grant is not active");
+  if (!grantIsCurrent(google.hostRoot, policy)) return off("the Google grant is not active");
   const { timeZone, receiptsIdentity, contextWindow, calendars: calendarNames } = settings;
   // One day less than the grant's window: a day can have 25 hours.
   const window = effectiveTaskLimits(policy).windowDays - 1;
