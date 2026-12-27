@@ -568,6 +568,27 @@ describe("what a job posted into a channel (#234)", () => {
     expect(only(askedWith("again")).talk).not.toContain("daily");
   }, 30_000);
 
+  it("names the channel that the post went to and the time of the post, not those of the next turn", async () => {
+    await start();
+    reply = ({ last }) =>
+      last === "user"
+        ? { call: "discord_reply", args: { channelId: OTHER_CHANNEL, text: "the-brief" } }
+        : "fine";
+    const before = Date.now();
+    await fire("job-a", "write it");
+    const after = Date.now();
+    expect(posts).toEqual([{ channelId: OTHER_CHANNEL, text: "the-brief" }]);
+    reply = () => "fine";
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    await say(CHANNEL, "what was that?");
+    const { talk } = only(askedWith("what was that?"));
+    const [, channelId, at] = talk.match(/ in Discord channel (\d+) at (\S+Z)/) ?? [];
+    expect(channelId).toBe(OTHER_CHANNEL);
+    const time = Date.parse(at ?? "");
+    expect(time).toBeGreaterThanOrEqual(before);
+    expect(time).toBeLessThanOrEqual(after);
+  }, 30_000);
+
   it("adds nothing for a job that posts nothing, only reacts, or whose post failed, nor for a channel turn's own post", async () => {
     await start();
     await fire("job-a", "quiet");
