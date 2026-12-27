@@ -2,23 +2,35 @@
 // authenticated agent. Flair's Memory owner guard refuses a body whose agentId
 // is another agent (a non-admin signer); the HTTP double models that guard, and
 // the real FlairHttpClient talks to it. bob#356 V2a: the double's session
-// bootstrap models Flair's MemoryBootstrap identity check the same way.
-import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+// bootstrap models Flair's MemoryBootstrap identity check the same way. bob#604: the
+// source of the records that the extension sends to it; the stub sidecar supplies events.
+import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
+import { spawn } from "node:child_process";
 import { generateKeyPairSync } from "node:crypto";
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { FlairHttpClient, tpsEd25519AuthHeader } from "../../../src/capabilities/flair/client.js";
-import { flairMemoryWriter, flairOrgEventStore } from "../../../src/capabilities/reachy/client.js";
+import * as reachyCapability from "../../../src/capabilities/reachy/capability.js";
+import {
+  flairMemoryWriter,
+  flairOrgEventStore,
+  UnixSocketReachyClient,
+} from "../../../src/capabilities/reachy/client.js";
+import reachyExtension from "../../../src/capabilities/reachy/index.js";
+import { createTurnAdmission, runtimeEventBus } from "../../../src/shell/turn-admission.js";
+import { jobsOn } from "../../shell/job-session.js";
 import { type FlairDouble, startFlairDouble } from "./flair-double.js";
 
 let dir: string;
+let keyFile: string;
+let privateKey: ReturnType<typeof generateKeyPairSync>["privateKey"];
 let flair: FlairDouble;
 let client: FlairHttpClient;
 beforeAll(async () => {
   dir = mkdtempSync(join(tmpdir(), "rv-owner-"));
-  const { privateKey } = generateKeyPairSync("ed25519");
-  const keyFile = join(dir, "voicebot.key");
+  privateKey = generateKeyPairSync("ed25519").privateKey;
+  keyFile = join(dir, "voicebot.key");
   writeFileSync(keyFile, privateKey.export({ type: "pkcs8", format: "pem" }));
   chmodSync(keyFile, 0o600);
   flair = await startFlairDouble({ voicebot: privateKey });
@@ -64,6 +76,167 @@ describe("bob#356 round 2 — reachy's Flair writes are owned by the signing age
       "owner jarvis is not the signing agent voicebot",
     );
   });
+});
+
+describe("the source of reachy's records (#604)", () => {
+  const FIXTURE = join(import.meta.dir, "../../fixtures/reachy-stub");
+  const FIELDS = ["id", "agentId", "content", "durability", "createdAt", "visibility", "metadata"];
+  const ENV = ["BOB_CAP_REACHY", "BOB_CAP_FLAIR"] as const;
+
+  /** Starts the stub sidecar's replay, waits until the transcript's memory was refused, then
+   *  calls `reachy_say` in a job's turn; the rest of the replay may come later. Gives the
+   *  bodies of the records that the extension tried to write. The double refuses each one for
+   *  its object `metadata` (#497), so the transcript is not sent and no speech command goes out. */
+  async function replay(name: string, setting: object): Promise<Array<Record<string, unknown>>> {
+    const own = await startFlairDouble({ voicebot: privateKey }, { refuseObjectMetadata: true });
+    const send = spyOn(UnixSocketReachyClient.prototype, "send");
+    const attempted = (text: string) => own.memories.some((m) => String(m.content).includes(text));
+    const until = async (what: string, done: () => boolean) => {
+      const deadline = Date.now() + 10_000;
+      while (!done()) {
+        if (Date.now() > deadline) throw new Error(`never happened: ${what}`);
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+    };
+    const saved = ENV.map((variable) => process.env[variable]);
+    const quiet = spyOn(console, "error").mockImplementation(() => {});
+    const socket = join(dir, `${name}.sock`);
+    const events = join(FIXTURE, "events.jsonl");
+    const sidecar = spawn(
+      "python3",
+      [join(FIXTURE, "sidecar.py"), socket, events, "stub-1", "hold"],
+      {
+        stdio: "ignore",
+      },
+    );
+    let shutdown = () => {};
+    try {
+      await until("the sidecar listens", () => existsSync(socket));
+      process.env.BOB_CAP_REACHY = JSON.stringify({
+        ...{ socket, sidecarVersion: "stub-1", profile: "reachy", wakeName: "jarvis" },
+        ...{ enrolledSpeakers: { "spk-1": "member-1" }, roomSpeechOrigins: ["cron:brief"] },
+      });
+      process.env.BOB_CAP_FLAIR = JSON.stringify({
+        ...{ url: own.url, agentId: "voicebot", keyFile },
+        ...setting,
+      });
+      type Tool = { name: string; execute(id: string, args: object): Promise<unknown> };
+      const tools = new Map<string, Tool>();
+      const admission = createTurnAdmission({ log: () => {}, jobSession: jobsOn(() => session) });
+      await reachyExtension({
+        events: runtimeEventBus({ admission }),
+        registerTool: (tool: Tool) => tools.set(tool.name, tool),
+        on: (event: string, handler: () => void) => {
+          if (event === "session_shutdown") shutdown = handler;
+        },
+      } as never);
+      await until("the refusal of the transcript's memory", () => attempted("refused memory"));
+      expect(attempted("the fire drill is on Tuesday")).toBe(false);
+      expect(attempted('"kind":"reachy.say"')).toBe(false);
+      let end: ((event: object) => void) | undefined;
+      const session = {
+        subscribe(next: (event: object) => void) {
+          end = next;
+          return () => {};
+        },
+        async waitForIdle() {},
+        async prompt() {
+          await tools.get("reachy_say")?.execute("t1", { text: "the brief is ready" });
+          const content = [{ type: "text", text: "done" }];
+          end?.({ type: "agent_end", messages: [{ role: "assistant", content }] });
+        },
+        dispose() {},
+      } as never;
+      admission.bind(session);
+      await admission.admitTurn({ kind: "cron", job: "brief" }, "say it");
+      expect(attempted('"kind":"reachy.say"')).toBe(true);
+      const commands = send.mock.calls.map(([command]) => command);
+      expect([commands.includes("configure"), commands.includes("say")]).toEqual([true, false]);
+      return own.memories;
+    } finally {
+      shutdown();
+      sidecar.kill();
+      own.close();
+      send.mockRestore();
+      quiet.mockRestore();
+      for (const [i, variable] of ENV.entries()) {
+        if (saved[i] === undefined) delete process.env[variable];
+        else process.env[variable] = saved[i];
+      }
+    }
+  }
+
+  it("with private_memories each attempted record is `voice` and `private`, also in a job's turn", async () => {
+    const bodies = await replay("on", { private_memories: true });
+    const source = '{"v":1,"via":"voice","author":"unknown","label":"private"}';
+    expect(bodies.length).toBeGreaterThan(2);
+    for (const body of bodies) {
+      expect(Object.keys(body)).toEqual([...FIELDS, "source"]);
+      expect(body.source).toBe(source);
+    }
+  }, 30_000);
+
+  // The writer that the extension builds for a transcript, called directly: in `replay` the
+  // refused audit ends the exchange before it. The double refuses the object metadata.
+  async function checkTranscript(setting: object, fields: readonly string[]) {
+    const own = await startFlairDouble({ voicebot: privateKey }, { refuseObjectMetadata: true });
+    const wire = spyOn(reachyCapability, "wireReachyCapability");
+    const quiet = spyOn(console, "error").mockImplementation(() => {});
+    const saved = ENV.map((variable) => process.env[variable]);
+    try {
+      process.env.BOB_CAP_REACHY = JSON.stringify({
+        ...{ socket: join(dir, "none.sock"), sidecarVersion: "stub-1", profile: "reachy" },
+        ...{ wakeName: "jarvis", mute: true }, // no connection to a sidecar
+      });
+      process.env.BOB_CAP_FLAIR = JSON.stringify({
+        ...{ url: own.url, agentId: "voicebot", keyFile, ...setting },
+      });
+      const admission = createTurnAdmission({ log: () => {} });
+      const pi = { events: runtimeEventBus({ admission }), registerTool() {}, on() {} };
+      await reachyExtension(pi as never);
+      expect(wire).toHaveBeenCalledTimes(1);
+      const write = wire.mock.calls[0]?.[0].memory.writePrivate({
+        content: "the fire drill is on Tuesday",
+        visibility: "private",
+        authorId: "jarvis",
+        metadata: { speakerId: "spk-1", correlationId: "c", orgEventId: "o" },
+      });
+      await expect(write).rejects.toThrow("400");
+      expect(own.refusals.map((refusal) => refusal.status)).toEqual([400]);
+      expect(own.memories).toHaveLength(1);
+      expect(own.memories[0]).toMatchObject({ agentId: "voicebot", visibility: "private" });
+      expect(Object.keys(own.memories[0] ?? {})).toEqual([...fields]);
+      return own.memories[0]?.source;
+    } finally {
+      wire.mockRestore();
+      quiet.mockRestore();
+      own.close();
+      for (const [i, variable] of ENV.entries()) {
+        if (saved[i] === undefined) delete process.env[variable];
+        else process.env[variable] = saved[i];
+      }
+    }
+  }
+
+  it("with private_memories the extension's writer for a transcript sends the source `voice`", async () => {
+    expect(await checkTranscript({ private_memories: true }, [...FIELDS, "source"])).toBe(
+      '{"v":1,"via":"voice","author":"unknown","label":"private"}',
+    );
+  });
+
+  it.each([
+    ["absent", {}],
+    ["false", { private_memories: false }],
+  ])(
+    "private_memories %s: no attempted record has a source",
+    async (name, setting) => {
+      await checkTranscript(setting, FIELDS);
+      const bodies = await replay(name, setting);
+      expect(bodies.length).toBeGreaterThan(2);
+      for (const body of bodies) expect(Object.keys(body)).toEqual(FIELDS);
+    },
+    30_000,
+  );
 });
 
 describe("bob#356 V2a — the double models Flair's non-admin bootstrap guard", () => {

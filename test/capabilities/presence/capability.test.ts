@@ -24,7 +24,7 @@ import { jobsOn } from "../../shell/job-session.js";
 // hold (defer resolution) beats so the in-flight-cap path is deterministic.
 class FakePresenceClient implements PresenceFlairClient {
   beats: Array<{ activity?: string; currentTask?: string | null | undefined }> = [];
-  writes: Array<{ content: string; opts?: { durability?: string } }> = [];
+  writes: Array<{ content: string; opts?: { durability?: string; source?: string } }> = [];
   beatReject = "flair 500: beat boom";
   writeReject = "flair 500: write boom";
   failBeats = false;
@@ -52,7 +52,7 @@ class FakePresenceClient implements PresenceFlairClient {
 
   async write(
     content: string,
-    opts?: { durability?: string; supersedes?: string },
+    opts?: { durability?: string; supersedes?: string; source?: string },
   ): Promise<{ id: string }> {
     this.writes.push({ content, opts });
     if (this.failWrites) throw new Error(this.writeReject);
@@ -622,6 +622,55 @@ describe("wirePresence — turn summary (agent_end)", () => {
     const drops = logs.filter((l) => l.includes("turn summary write failed"));
     expect(drops).toHaveLength(1);
     expect(drops[0]).toContain(`${SUMMARY_MAX_RETRIES + 1} attempts`);
+  });
+
+  // #604
+  function withSource(memorySource?: () => string) {
+    const pi = new FakePresencePi();
+    const flair = new FakePresenceClient();
+    let retry = () => {};
+    wirePresence({
+      pi,
+      admission: pi.admission,
+      ...(memorySource ? { memorySource } : {}),
+      flair,
+      config: baseConfig(),
+      log: () => {},
+      now: () => 1,
+      scheduleBeacon: makeFakeScheduler().scheduler,
+      sleep: () => new Promise<void>((resolve) => (retry = resolve)),
+    });
+    return { pi, flair, retry: () => retry() };
+  }
+
+  it("a retry keeps the source of its own turn when the next turn has started", async () => {
+    let source = "outside";
+    const { pi, flair, retry } = withSource(() => source);
+    source = "first turn";
+    await pi.fireBeforeAgentStart("x");
+    flair.failWrites = true;
+    pi.fireAgentEnd(secretMessages());
+    await settle();
+    source = "second turn";
+    await pi.fireBeforeAgentStart("y");
+    flair.failWrites = false;
+    retry();
+    await settle();
+    pi.fireAgentEnd(secretMessages());
+    await settle();
+    expect(flair.writes.map((w) => w.opts)).toEqual([
+      { durability: "standard", source: "first turn" },
+      { durability: "standard", source: "first turn" },
+      { durability: "standard", source: "second turn" },
+    ]);
+  });
+
+  it("without memorySource the serialized options have no source", async () => {
+    const { pi, flair } = withSource();
+    await pi.fireBeforeAgentStart("x");
+    pi.fireAgentEnd(secretMessages());
+    await settle();
+    expect(JSON.stringify(flair.writes.map((w) => w.opts))).toBe('[{"durability":"standard"}]');
   });
 });
 

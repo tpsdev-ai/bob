@@ -346,7 +346,8 @@ describe("wireFlairCapability", () => {
         createdAt: "2026-12-01T00:00:00.000Z",
         durability: "standard",
         agentId: "pulse",
-      },
+        source: "a note",
+      } as FlairMemory,
       ...Array.from({ length: 4 }, (_, i) => ({
         id: `short-${i}`,
         content: `short${i}`.padEnd(100, "s"),
@@ -364,7 +365,7 @@ describe("wireFlairCapability", () => {
     const id = marker.split("flair_get ")[1]!.split(" ")[0]!;
     expect(id).toBe("feed-1");
     const getText = toolText(await callThroughPi(pi, "flair_get", { id }));
-    expect((JSON.parse(getText) as FlairMemory).content).toBe(long);
+    expect(JSON.parse(getText)).toMatchObject({ content: long, source: "a note" });
   });
 
   function wiredWithServer(rows: FlairMemory[]) {
@@ -1648,16 +1649,17 @@ describe("flair_write with private_memories (#600)", () => {
   );
 
   it.each([
-    ["a server channel", GUILD_TURN],
-    ["a scheduled job", CRON_TURN],
-    ["a run", { kind: "run" }],
-  ])("share: true in %s stores a shared memory", async (_name, origin) => {
+    ["a server channel", GUILD_TURN, '"via":"channel","author":"unknown"'],
+    ["a scheduled job", CRON_TURN, '"via":"job","author":"self"'],
+    ["a run", { kind: "run" }, '"via":"run","author":"self"'],
+  ])("share: true in %s stores a shared memory", async (_name, origin, source) => {
     for (const durability of [undefined, "standard", "persistent", "permanent"]) {
       for (const supersedes of [undefined, "old"]) {
         const { pi, requests } = on(origin);
         const args = {
           content: "a fact",
           share: true,
+          source: "a claim",
           ...(durability !== undefined ? { durability } : {}),
           ...(supersedes !== undefined ? { supersedes } : {}),
         };
@@ -1668,6 +1670,7 @@ describe("flair_write with private_memories (#600)", () => {
         const body = JSON.parse(requests[0]?.body ?? "");
         expect([body.content, body.visibility]).toEqual(["a fact", "shared"]);
         expect([body.durability, body.supersedes]).toEqual([durability ?? "standard", supersedes]);
+        expect(body.source).toBe(`{"v":1,${source},"label":"office"}`);
       }
     }
   });

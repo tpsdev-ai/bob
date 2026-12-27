@@ -97,7 +97,11 @@ import {
   type ProvenanceBinding,
   ProvenanceTag,
 } from "./provenance-guard.js";
-import { piConfigValueEnvVarNames, piCredentialEnvNames } from "./provider-custody.js";
+import {
+  BOB_CAPABILITY_ENV_PREFIX,
+  piConfigValueEnvVarNames,
+  piCredentialEnvNames,
+} from "./provider-custody.js";
 import {
   evidenceFetch,
   isRefusedRedirect,
@@ -1079,6 +1083,7 @@ export function isolatedLoaderOptions(
     contractBlock?: string;
     turnAdmission?: RunSessionConfig["turnAdmission"];
     sessionOrigin?: RunSessionConfig["sessionOrigin"];
+    mailTurn?: RunSessionConfig["mailTurn"];
     voiceSpeech?: RunSessionConfig["voiceSpeech"];
     providerNotice?: RunSessionConfig["providerNotice"];
     jobRun?: RunSessionConfig["jobRun"];
@@ -1108,10 +1113,12 @@ export function isolatedLoaderOptions(
     // nothing else.
     additionalExtensionPaths: [...config.extensionSources],
     // bob#356: the runtime services a capability may read at load — the turn
-    // admission (persistent) and the declared session origin (one-shot run) —
+    // admission (persistent), the declared session origin (one-shot run) and
+    // whether the session is a mail turn (bob#604) —
     // and the protected channels (bob#478).
     ...(config.turnAdmission ||
     config.sessionOrigin ||
+    config.mailTurn ||
     config.voiceSpeech ||
     config.providerNotice ||
     extra?.protectedChannels
@@ -1119,6 +1126,7 @@ export function isolatedLoaderOptions(
           eventBus: runtimeEventBus({
             ...(config.turnAdmission ? { admission: config.turnAdmission } : {}),
             ...(config.sessionOrigin ? { sessionOrigin: config.sessionOrigin } : {}),
+            mailTurn: config.mailTurn,
             ...(config.voiceSpeech ? { voiceSpeech: config.voiceSpeech } : {}),
             ...(config.providerNotice ? { providerNotice: config.providerNotice } : {}),
             ...(config.jobRun ? { jobRun: config.jobRun } : {}),
@@ -1767,7 +1775,12 @@ export function createBobRuntimeFactory(input: BobFactoryInput): CreateAgentSess
         : undefined;
 
     // Capability config env, then the runtime-mode signal — read by the
-    // extensions at load time below. Config only; never a secret.
+    // extensions at load time below. Config only; never a secret. Leftover keys are
+    // removed first: one that this session does not set is not part of its configuration,
+    // but left by an earlier session in this process or by the parent process.
+    for (const key of Object.keys(process.env)) {
+      if (key.startsWith(BOB_CAPABILITY_ENV_PREFIX)) delete process.env[key];
+    }
     for (const [key, value] of Object.entries(config.capabilityEnv)) {
       process.env[key] = value;
     }

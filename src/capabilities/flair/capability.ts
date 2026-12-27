@@ -12,7 +12,7 @@
 // driven by the agent, so the capability does not "serve" a gateway.
 
 import { type TSchema, Type } from "typebox";
-import type { TurnOrigin } from "../../shell/turn-origin.js";
+import { type MemoryPath, memorySourceField } from "../../shell/memory-source.js";
 import type { Durability, FlairClient, FlairMemory, FlairSearchHit } from "./client.js";
 
 // The minimal slice of pi's ExtensionAPI this core needs — declared structurally
@@ -37,11 +37,12 @@ export interface WireOptions {
   pi: PiLike;
   client: FlairClient;
   // bob#600: the resolved `private_memories` setting. Off: flair_write sends no
-  // visibility and has no `share` parameter.
+  // visibility and no source, and has no `share` parameter.
   privateMemories?: boolean;
-  // The origin the running call is bound to (shell/turn-admission.ts
-  // `boundOrigin`). Read for `share: true`; undefined refuses it.
-  readOrigin?: () => TurnOrigin | undefined;
+  // Where the running call comes from: the origin it is bound to
+  // (shell/turn-admission.ts `boundOrigin`), or `mail` in a one-shot mail turn.
+  // Undefined refuses `share: true` and gives the memory the label `private`.
+  readOrigin?: () => MemoryPath | undefined;
   // Logger seam — defaults to console.error. NOTHING here ever logs the key
   // (it lives only inside the client).
   log?: (msg: string) => void;
@@ -164,7 +165,7 @@ function assertListArguments(args: {
 // bob#600: why the running turn may not share a memory, or undefined when it may.
 // Only the kinds named here may share; everything else, an unknown origin
 // included, may not.
-function shareRefusal(origin: TurnOrigin | undefined): string | undefined {
+function shareRefusal(origin: MemoryPath | undefined): string | undefined {
   switch (origin?.kind) {
     case "run":
     case "cron":
@@ -197,7 +198,7 @@ function assertShareArgument(args: unknown): Record<string, unknown> {
 }
 
 // Throws before anything is written.
-function assertMayShare(origin: TurnOrigin | undefined, durability: Durability | undefined): void {
+function assertMayShare(origin: MemoryPath | undefined, durability: Durability | undefined): void {
   const refusal = shareRefusal(origin);
   if (refusal !== undefined)
     throw new Error(
@@ -345,9 +346,12 @@ export function wireFlairCapability(opts: WireOptions): void {
         return ok(`stored memory ${id}`);
       }
       const share = params.share === true;
-      if (share) assertMayShare(opts.readOrigin?.(), durability);
+      const origin = opts.readOrigin?.();
+      if (share) assertMayShare(origin, durability);
       const visibility = share ? "shared" : "private";
-      const { id } = await client.write(content, { durability, supersedes, visibility });
+      // bob#604: of this turn, also when the memory replaces another one.
+      const source = memorySourceField(origin);
+      const { id } = await client.write(content, { durability, supersedes, visibility, source });
       return ok(`stored memory ${id} (${share ? "shared with the office" : "private"})`);
     },
   });

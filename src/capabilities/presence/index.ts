@@ -19,8 +19,13 @@
 // stays outbound-only — same gate as discord's gateway (see discord/index.ts).
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { memorySourceField } from "../../shell/memory-source.js";
 import { borrowed, getJobRun, getTurnAdmission } from "../../shell/turn-admission.js";
 import { FlairHttpClient } from "../flair/client.js";
+import {
+  CONFIG_ENV_VAR as FLAIR_ENV,
+  loadConfigFromEnv as loadFlairConfig,
+} from "../flair/config.js";
 import { type PresenceHandle, type PresencePiLike, wirePresence } from "./capability.js";
 import { loadConfigFromEnv } from "./config.js";
 
@@ -42,7 +47,12 @@ export default async function (pi: ExtensionAPI): Promise<void> {
     keyFile: config.keyFile,
   });
 
+  // bob#604: `private_memories` is a setting of the flair capability. An agent without
+  // that capability does not have it.
+  const privateMemories =
+    Boolean(process.env[FLAIR_ENV]) && loadFlairConfig().private_memories === true;
   const admission = getTurnAdmission(pi);
+
   // The real ExtensionAPI satisfies the structural PresencePiLike the core
   // needs. wirePresence wires the turn subscriptions + the beacon.
   const presence = wirePresence({
@@ -50,6 +60,9 @@ export default async function (pi: ExtensionAPI): Promise<void> {
     flair,
     config,
     admission,
+    ...(privateMemories
+      ? { memorySource: () => memorySourceField(admission?.readAdmittedOrigin()) }
+      : {}),
   });
   admission?.lend("presence", presence.watch);
   pi.on("session_shutdown", () => {

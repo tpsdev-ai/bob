@@ -64,7 +64,9 @@ export const CONFIG_SCHEMA = Type.Object(
     // bob#600 — flair_write saves a memory privately unless the call shares it.
     // The shell sets it for a role with `privateMemories` (role.json); bob.yaml
     // may turn it on for one agent, never off against the role
-    // (shell/capability-loader.ts). Absent or false: no visibility is sent.
+    // (shell/capability-loader.ts). bob#604: it also makes bob note in which kind of
+    // turn it wrote a memory of the agent (shell/memory-source.ts). Absent or false:
+    // flair_write sends no visibility, and bob sends no source.
     private_memories: Type.Optional(
       Type.Boolean({
         description:

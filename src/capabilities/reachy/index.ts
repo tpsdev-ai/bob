@@ -16,6 +16,7 @@
 // with a bounded backoff — each retry is a fresh handshake.
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { memorySourceField } from "../../shell/memory-source.js";
 import {
   borrowTools,
   boundOrigin,
@@ -107,9 +108,14 @@ export default async function (pi: ExtensionAPI): Promise<void> {
     getById: async () => null,
   };
   try {
-    const client = new FlairHttpClient(loadFlairConfig());
-    memory = flairMemoryWriter(client);
-    store = flairOrgEventStore(client);
+    const flair = loadFlairConfig();
+    const client = new FlairHttpClient(flair);
+    // bob#604: every record of this capability is about the room, also the audit of a
+    // `reachy_say` that a job or a channel turn called.
+    const source =
+      flair.private_memories === true ? memorySourceField({ kind: "voice" }) : undefined;
+    memory = flairMemoryWriter(client, source);
+    store = flairOrgEventStore(client, source);
   } catch (err) {
     console.error(
       `reachy capability: no flair config — memory writes and audit disabled (${err instanceof Error ? err.message : err})`,

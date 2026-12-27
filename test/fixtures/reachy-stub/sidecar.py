@@ -16,10 +16,11 @@ Protocol (bob#356 V1):
      the current value, so a fixture can carry a valid status line (or, with a
      literal value, a deliberately mismatched one);
   4. it ends with the explicit end-of-replay marker (a health line with
-     "replayEnd": true) and closes.
+     "replayEnd": true) and closes. With `hold` it first waits until bob hangs up,
+     for a test that goes on after the replay.
 It answers `state` with its current health line; action commands get no reply.
 
-Usage: sidecar.py SOCKET [EVENTS] [VERSION]
+Usage: sidecar.py SOCKET [EVENTS] [VERSION] [hold]
 """
 import json
 import os
@@ -39,6 +40,7 @@ def main() -> int:
     sock_path = sys.argv[1] if len(sys.argv) > 1 else "/tmp/reachy-stub.sock"
     events_path = sys.argv[2] if len(sys.argv) > 2 else os.path.join(os.path.dirname(__file__), "events.jsonl")
     version = sys.argv[3] if len(sys.argv) > 3 else "reachy-stub-1"
+    hold = sys.argv[4:5] == ["hold"]
     if os.path.exists(sock_path):
         os.unlink(sock_path)
     server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -126,7 +128,8 @@ def main() -> int:
                 elif name == "state" and configured.is_set():
                     send(health())
 
-    threading.Thread(target=pump_commands, daemon=True).start()
+    pump = threading.Thread(target=pump_commands, daemon=True)
+    pump.start()
     if not configured.wait(timeout=8):
         conn.close()
         server.close()
@@ -154,7 +157,10 @@ def main() -> int:
     # An EXPLICIT end-of-replay marker, so a consumer can tell a complete replay
     # from a truncated one without counting the fixture's own lines (round 4).
     send(health({"replayEnd": True}))
-    time.sleep(0.05)
+    if hold:
+        pump.join()  # ends when bob hangs up; the watchdog bounds it
+    else:
+        time.sleep(0.05)
     conn.close()
     server.close()
     if os.path.exists(sock_path):

@@ -16,6 +16,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { FlairHttpClient, type FlairMemory } from "../capabilities/flair/client.js";
 import type { PrRef } from "../capabilities/work/task-binding.js";
 import { isVerifiedEdit } from "./edit-evidence.js";
+import { memorySourceField } from "./memory-source.js";
 
 // ─── Identity ───────────────────────────────────────────────────────────────
 
@@ -669,6 +670,8 @@ export interface PrMemoryTarget {
   url: string;
   agentId: string;
   keyFile: string;
+  // bob#604: the agent's `flair.private_memories`. On: a round's record carries a source.
+  privateMemories?: boolean;
 }
 
 export interface PrMemorySeams {
@@ -896,6 +899,10 @@ export async function writePrMemoryRound(opts: {
       visibility: "private",
       tags: [PR_MEMORY_TAG],
       subject: key,
+      // The harness writes the record at the end of a run, whoever started it.
+      ...(opts.target.privateMemories === true
+        ? { source: memorySourceField({ kind: "run" }) }
+        : {}),
       timeoutMs: PR_MEMORY_END_TIMEOUT_MS,
       maxResponseBytes: PR_MEMORY_MAX_RESPONSE_BYTES,
     }));
