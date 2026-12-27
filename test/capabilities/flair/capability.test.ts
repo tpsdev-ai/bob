@@ -1734,12 +1734,17 @@ describe("what the reading tools show with private_memories (#609)", () => {
       }
   });
 
-  it("an own shared memory whose source bob does not recognize is left out in a channel, one without a source is not; the owner's direct message shows both", async () => {
+  it("an own shared memory whose source bob does not recognize is left out in a channel, one with no source or a null one is not; the owner's direct message shows all four", async () => {
     const shared = { visibility: "shared" };
-    const rows = [row("seeded", "seed", shared), row("plain", undefined, shared)];
+    const rows = [
+      row("seeded", "seed", shared),
+      row("plain", undefined, shared),
+      row("null", undefined, { ...shared, source: null }),
+      row("empty", "", shared),
+    ];
     for (const [origin, ids] of [
-      [CHANNEL_TURN, ["plain"]],
-      [OWNER_DM, ["seeded", "plain"]],
+      [CHANNEL_TURN, ["plain", "null"]],
+      [OWNER_DM, ["seeded", "plain", "null", "empty"]],
     ] as const) {
       const { pi } = flair(rows, origin);
       const hits = ids.map((id) => `[0.500] 2026-12-26 ${id}: text of ${id}`);
@@ -1749,7 +1754,7 @@ describe("what the reading tools show with private_memories (#609)", () => {
         expect(await answer(pi, "flair_list", args)).toEqual(
           complete(`${lines.join("")}more: false`),
         );
-      for (const id of ["seeded", "plain"] as const) {
+      for (const id of ["seeded", "plain", "null", "empty"] as const) {
         const record = JSON.stringify(row(id, undefined, shared));
         const shown = (ids as readonly string[]).includes(id);
         const got = await answer(pi, "flair_get", { id });
