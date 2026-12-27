@@ -36,6 +36,10 @@ export interface DiscordMessage {
   // has no guild, so this is also how a consumer tells the two surfaces apart
   // (see DiscordTurn.isDM). Optional so a fake/test can omit it.
   guildId?: string;
+  // bob#609: there when the owner's account wrote the message: true in a server channel. In a
+  // direct message Discord is asked first whether bob may count it as the owner's; that never
+  // rejects.
+  fromOwner?: true | (() => Promise<boolean>);
 }
 
 export interface DiscordClient {

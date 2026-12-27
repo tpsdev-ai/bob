@@ -123,7 +123,7 @@ const DEFAULT_CONNECT_TIMEOUT_MS = 15_000;
 // Race a promise against a timeout, rejecting with `message` on timeout. The
 // caller (index.ts) catches the rejection + continues, so a stuck gateway no
 // longer blocks startup — the outbound tools + session still come up.
-async function withTimeout<T>(p: Promise<T>, ms: number, message: string): Promise<T> {
+export async function withTimeout<T>(p: Promise<T>, ms: number, message: string): Promise<T> {
   // If `p` settles (rejects) AFTER we've already timed out, nobody is awaiting
   // it — swallow that late rejection so it isn't an unhandled rejection.
   p.catch(() => {});
@@ -500,11 +500,15 @@ export function wireDiscordCapability(opts: WireOptions): WiredCapability {
       let replied = (): void => {};
       try {
         if (!opts.admitTurn) throw new Error("bob turn admission is unavailable");
+        // bob#609: no await for a server channel, where a later message would overtake this one.
+        const owner =
+          typeof msg.fromOwner === "function" ? await msg.fromOwner() : msg.fromOwner === true;
         const messages = await opts.admitTurn(
           {
             kind: "discord",
             channelId: turn.channelId,
             ...(turn.guildId !== undefined ? { guildId: turn.guildId } : {}),
+            ...(owner ? { owner } : {}),
           },
           cleaned,
           {

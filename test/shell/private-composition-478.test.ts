@@ -391,7 +391,7 @@ describe("bob#478 — production sessions of an agent with a Google policy", () 
   /** A jarvis with web, or an office one with explicit web false. */
   function jarvis(
     kind: "web" | "office",
-    { name = AGENT, tools = JARVIS_TOOLS, channelIds = [GUILD] } = {},
+    { name = AGENT, tools = JARVIS_TOOLS, channelIds = [GUILD], ownerUserId = "" } = {},
   ) {
     if (kind === "web") {
       return residentAs("jarvis", ["tools:", "  allow: [web_fetch]", "capabilities: [web]"], name);
@@ -416,6 +416,7 @@ describe("bob#478 — production sessions of an agent with a Google policy", () 
       `  tokenFile: ${tokenFile}`,
       "  channelIds:",
       ...channelIds.map((id) => `    - "${id}"`),
+      ...(ownerUserId === "" ? [] : [`  ownerUserId: "${ownerUserId}"`]),
     ];
     return residentAs("jarvis", body, name);
   }
@@ -567,6 +568,22 @@ describe("bob#478 — production sessions of an agent with a Google policy", () 
     writeFileSync(path, undeclared);
     const resolved = resolveRunConfig({ name: AGENT, agentsRoot, hostRoot });
     expect(await BUILDERS.createPiRunSession(resolved)).toEqual([]);
+  });
+
+  it("same-owner (#609): discord.ownerUserId starts with the policy's own human or without a policy; another one stops startup, and the line names the settings, not the ids", async () => {
+    const refusal =
+      "bob: discord.ownerUserId in bob.yaml and principalId in the agent's Google policy name different people; correct or remove discord.ownerUserId.";
+    for (const [builder, start] of Object.entries(BUILDERS)) {
+      writeGooglePolicy(hostRoot, basePolicy());
+      expect(await start(jarvis("office", { ownerUserId: HUMAN })), builder).toContain(
+        "discord_reply",
+      );
+      const other = jarvis("office", { ownerUserId: GUILD });
+      const said = await start(other).catch((err: Error) => err.message);
+      expect(said, builder).toBe(refusal);
+      rmSync(googlePolicyPath(hostRoot, AGENT));
+      expect(await start(other), builder).toContain("discord_reply");
+    }
   });
 
   it("dm-stays-private: an active, revoking, revoked or expired policy in the default host root protects its DM; the guild channel works", async () => {

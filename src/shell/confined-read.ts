@@ -104,6 +104,7 @@ export const CONFIG_FIELD_CLASSES: Readonly<
     tokenFile: "credential",
     "channelIds/[]": "not-a-credential",
     botUserId: "not-a-credential",
+    ownerUserId: "not-a-credential",
     model: "not-a-credential",
   },
   presence: {

@@ -8,6 +8,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { serializeMailTurnInput } from "../../src/capabilities/tps-mail/prompt.js";
+import { runAlign } from "../../src/shell/align.js";
 import { startPersistent } from "../../src/shell/persistent.js";
 import {
   type RunSession,
@@ -107,6 +108,31 @@ describe("bob#356 — the runtime-declared session origin", () => {
     expect(code).toBe(0);
     expect(c.seen[0]).toBeDefined();
     expect(c.seen[0]?.sessionOrigin).toBeUndefined();
+  });
+
+  it("only an INTERACTIVE `bob launch` is declared a launch, and it has no origin either (#609)", async () => {
+    const opened: RunSessionConfig[] = [];
+    const interactive = async ({ config }: { config: RunSessionConfig }) => {
+      opened.push(config);
+      return 0;
+    };
+    expect(await runLaunch({ name: "testbot", agentsRoot, interactive })).toBe(0);
+    expect(opened.map((c) => [c.launch, c.sessionOrigin])).toEqual([[true, undefined]]);
+
+    // `bob align` opens its setup session in the same TUI.
+    const sessionRunner = async ({ config }: { config: RunSessionConfig }) => {
+      opened.push(config);
+      return 0;
+    };
+    writeFileSync(join(agentsRoot, "testbot", "soul.md"), "You are Testbot.");
+    await runAlign({ name: "testbot", agentDir: join(agentsRoot, "testbot"), sessionRunner });
+    const c = capture();
+    const options = { name: "testbot", prompt: "hi", agentsRoot, sessionFactory: c.factory };
+    await runLaunch(options);
+    await runAgent({ ...options, sessionOrigin: { kind: "run" } });
+    const others = [...opened.slice(1), ...c.seen];
+    expect(others).toHaveLength(3);
+    expect(others.map((config) => config.launch)).toEqual([undefined, undefined, undefined]);
   });
 
   it("the `bob run` CLI entry is the one caller that passes the `run` origin", () => {
