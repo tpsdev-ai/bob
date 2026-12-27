@@ -1554,6 +1554,340 @@ describe("FlairHttpClient — record ids are unique per write (bob#180 round 4)"
   });
 });
 
+describe("what the reading tools show with private_memories (#609)", () => {
+  const OWNER_DM: TurnOrigin = { kind: "discord", channelId: "111", owner: true };
+  const CHANNEL_TURN: TurnOrigin = { kind: "discord", channelId: "222", guildId: "333" };
+  const OFFICE = '{"v":1,"via":"channel","author":"unknown","label":"office"}';
+  const IN_DM = '{"v":1,"via":"dm","author":"owner","label":"office"}';
+  const BY_MAIL = '{"v":1,"via":"mail","author":"unknown","label":"office"}';
+  const row = (id: string, source?: string, over: object = {}) => ({
+    ...{ id, agentId: "agent-a", content: `text of ${id}`, durability: "standard" },
+    ...{ visibility: "private", createdAt: "2026-12-26T10:00:00.000Z", source, ...over },
+  });
+
+  // The real client over a fetch that answers from `rows` and keeps each request. Search preserves
+  // input order, assigns a numeric score and skips fixture rows with a defined `validTo`. Lists are
+  // newest first.
+  function flair(rows: Array<Record<string, unknown>>, origin: unknown, options: object = {}) {
+    const time = (one: Record<string, unknown>) => `${one.createdAt} ${one.id}`;
+    const hits = rows
+      .filter((one) => one.validTo === undefined)
+      .map((one) => ({ _score: 0.5, ...one }));
+    const newest = [...rows].sort((a, b) => (time(a) < time(b) ? 1 : -1));
+    const pi = new FakePi();
+    const requests: string[] = [];
+    const { privateKey } = generateKeyPairSync("ed25519");
+    const pem = privateKey.export({ format: "pem", type: "pkcs8" }).toString();
+    const client = new FlairHttpClient({
+      ...{ url: "http://127.0.0.1:9926", agentId: "agent-a", keyFile: "/unused" },
+      readFile: () => Buffer.from(pem),
+      fetchImpl: async (url, init) => {
+        const { pathname, search } = new URL(url);
+        requests.push(`${init.method} ${pathname}${search} ${init.body ?? ""}`.trim());
+        const [, from = "0", to] = /limit\((?:(\d+),)?(\d+)\)/.exec(search) ?? [];
+        const id = pathname.replace("/Memory/", "");
+        const answer =
+          pathname === "/SemanticSearch"
+            ? { results: hits.slice(0, JSON.parse(String(init.body)).limit) }
+            : id === ""
+              ? newest.slice(Number(from), Number(to))
+              : rows.find((one) => one.id === id);
+        const status = answer === undefined ? 404 : 200;
+        return { ok: status === 200, status, text: async () => JSON.stringify(answer ?? {}) };
+      },
+    });
+    const wiring = { privateMemories: true, agentId: "agent-a", readOrigin: () => origin };
+    wireFlairCapability({ pi, client, log: () => {}, ...(wiring as object), ...options });
+    return { pi, requests };
+  }
+
+  it("flair_search asks for 25 whatever the limit, leaves rows out, then cuts to the limit", async () => {
+    const hidden = Array.from({ length: 22 }, (_, i) => row(`secret-${i}`, IN_DM));
+    const old = row("old", undefined, { visibility: "shared" });
+    const rows = [...hidden, row("a", OFFICE), row("b", OFFICE), old, row("c", OFFICE)];
+    const { pi, requests } = flair(rows, CHANNEL_TURN);
+    expect(await pi.call("flair_search", { query: "q", limit: 2 })).toBe(
+      "[0.500] 2026-12-26 a (from: a channel): text of a\n[0.500] 2026-12-26 b (from: a channel): text of b",
+    );
+    // The 26th row, c, is past what bob asks for.
+    const all = await pi.call("flair_search", { query: "q", limit: 10 });
+    expect(all.split("\n").map((line) => line.split(" ")[2])).toEqual(["a", "b", "old:"]);
+    expect(await pi.call("flair_search", { query: "q" })).toBe(all);
+    const asked = 'POST /SemanticSearch {"agentId":"agent-a","q":"q","limit":25}';
+    expect(requests).toEqual([asked, asked, asked]);
+  });
+
+  it.each([
+    ["on", {}, 25, 10],
+    ["absent", { privateMemories: undefined }, 5, 25],
+    ["false", { privateMemories: false }, 5, 25],
+  ])(
+    "flair_search through pi, setting %s: the first five, or the number that the model asks for, from one on",
+    async (_name, options, asked, most) => {
+      const rows = Array.from({ length: 30 }, (_, i) => row(`m${i}`, OFFICE));
+      const { pi, requests } = flair(rows, CHANNEL_TURN, options);
+      const search = async (limit: object) => {
+        const { result, isError } = await callThroughPi(pi, "flair_search", {
+          query: "q",
+          ...limit,
+        });
+        const [{ text } = { text: "" }] = result.content as Array<{ text: string }>;
+        return isError ? "refused" : text.split("\n").map((line) => /m\d+/.exec(line)?.[0]);
+      };
+      expect(await search({})).toEqual(["m0", "m1", "m2", "m3", "m4"]);
+      expect(requests).toEqual([
+        `POST /SemanticSearch {"agentId":"agent-a","q":"q","limit":${asked}}`,
+      ]);
+      expect(await search({ limit: 1 })).toEqual(["m0"]);
+      expect(await search({ limit: most })).toHaveLength(most);
+      for (const limit of [-1, 0, most + 1]) expect(await search({ limit })).toBe("refused");
+      expect(requests).toHaveLength(3);
+    },
+  );
+
+  it("flair_search gives at most 10: with 15 of 25 left out it is as full as with none", async () => {
+    for (const hidden of [0, 15, 16]) {
+      const rows = Array.from({ length: 25 }, (_, i) => row(`m${i}`, i < hidden ? IN_DM : OFFICE));
+      const { pi } = flair(rows, CHANNEL_TURN);
+      for (const limit of [10, 11, 25]) {
+        const lines = (await pi.call("flair_search", { query: "q", limit })).split("\n");
+        expect(lines).toHaveLength(hidden === 16 ? 9 : 10);
+      }
+    }
+  });
+
+  it("flair_search: hits that do not fit are counted without those left out", async () => {
+    const long = Array.from({ length: 10 }, (_, i) =>
+      row(`${"x".repeat(400)}-${i}`, i < 9 ? OFFICE : IN_DM, { content: "y".repeat(500) }),
+    );
+    const { pi } = flair(long, CHANNEL_TURN);
+    expect(await pi.call("flair_search", { query: "q", limit: 10 })).toStartWith(
+      "flair_search: 9 results do not fit",
+    );
+  });
+
+  it("flair_search: a hit that is cut stays within 6000 characters with where it came from; flair_get has the full content", async () => {
+    const content = "y".repeat(9_000);
+    const { pi } = flair([row("secret-1", IN_DM), row("a", OFFICE, { content })], CHANNEL_TURN);
+    const text = await pi.call("flair_search", { query: "q" });
+    const [, header, shown = "", marker] = /^(.*?: a channel\): )(y+)(.*)$/.exec(text) ?? [];
+    expect(header).toBe("[0.500] 2026-12-26 a (from: a channel): ");
+    expect(marker).toBe(
+      `… [cut: showing ${shown.length} of 9000 characters; flair_get a reads the whole record]`,
+    );
+    expect(text).toHaveLength(6_000);
+    expect(JSON.parse(await pi.call("flair_get", { id: "a" }))).toMatchObject({ content });
+  });
+
+  it("flair_list pages as Flair does and leaves rows out inside the page: one can be empty while more is true", async () => {
+    const at = (minute: number) => ({ createdAt: `2026-12-26T10:0${minute}:00.000Z` });
+    const rows = [
+      row("a", OFFICE, { ...at(5), subject: "s", durability: "permanent" }),
+      ...[row("secret-1", BY_MAIL, at(4)), row("secret-2", IN_DM, at(3))],
+      row("secret-3", IN_DM, at(2)),
+      row("b", undefined, { ...at(1), visibility: "shared" }),
+    ];
+    const { pi, requests } = flair(rows, CHANNEL_TURN);
+    const page = (offset: number, source?: string) =>
+      pi.call("flair_list", { limit: 2, offset, ...(source ? { source } : {}) });
+    const first =
+      "a 2026-12-26T10:05:00.000Z permanent (from: a channel) subject=s text of a\nmore: true";
+    expect(await page(0)).toBe(first);
+    expect(await page(0, "agent-a")).toBe(first);
+    expect(await page(2)).toBe("more: true");
+    expect(await page(2, "agent-a")).toBe("more: true");
+    expect(await page(4)).toBe("b 2026-12-26T10:01:00.000Z standard text of b\nmore: false");
+    expect(requests.map((request) => request.split("&").at(-1))).toEqual([
+      ...["limit(3)", "limit(3)", "limit(2,5)", "limit(2,5)", "limit(4,7)"],
+    ]);
+  });
+
+  // The complete result of a call through pi.
+  const answer = async (pi: FakePi, name: string, args: Record<string, unknown>) => {
+    const { result, isError } = await callThroughPi(pi, name, args);
+    return { result, isError };
+  };
+  const complete = (text: string) => ({
+    result: { content: [{ type: "text", text }], details: {} },
+    isError: false,
+  });
+
+  it("the complete results: flair_get's for a memory that it leaves out and for an id that no memory has, flair_search's and flair_list's with and without memories to leave out", async () => {
+    const hidden = [row("secret-1", IN_DM), row("secret-2", BY_MAIL)];
+    const { pi } = flair(hidden, CHANNEL_TURN);
+    for (const id of ["secret-1", "secret-2", "nobody"])
+      expect(await answer(pi, "flair_get", { id })).toEqual(complete("(not found)"));
+    const seen = row("a", OFFICE);
+    const line = "2026-12-26T10:00:00.000Z standard (from: a channel) text of a\n";
+    for (const [rows, found, listed] of [
+      [[], "(no memories found)", ""],
+      [[seen], "[0.500] 2026-12-26 a (from: a channel): text of a", `a ${line}`],
+    ] as const)
+      for (const others of [[], hidden]) {
+        const { pi } = flair([...others, ...rows], CHANNEL_TURN);
+        const search = await answer(pi, "flair_search", { query: "q" });
+        expect(search).toEqual(complete(found));
+        for (const args of [{}, { source: "agent-a" }]) {
+          const list = await answer(pi, "flair_list", args);
+          expect(list).toEqual(complete(`${listed}more: false`));
+        }
+      }
+  });
+
+  it("an own shared memory whose source bob does not recognize is left out in a channel, one with no source or a null one is not; the owner's direct message shows all four", async () => {
+    const shared = { visibility: "shared" };
+    const rows = [
+      row("seeded", "seed", shared),
+      row("plain", undefined, shared),
+      row("null", undefined, { ...shared, source: null }),
+      row("empty", "", shared),
+    ];
+    for (const [origin, ids] of [
+      [CHANNEL_TURN, ["plain", "null"]],
+      [OWNER_DM, ["seeded", "plain", "null", "empty"]],
+    ] as const) {
+      const { pi } = flair(rows, origin);
+      const hits = ids.map((id) => `[0.500] 2026-12-26 ${id}: text of ${id}`);
+      expect(await answer(pi, "flair_search", { query: "q" })).toEqual(complete(hits.join("\n")));
+      const lines = ids.map((id) => `${id} 2026-12-26T10:00:00.000Z standard text of ${id}\n`);
+      for (const args of [{}, { source: "agent-a" }])
+        expect(await answer(pi, "flair_list", args)).toEqual(
+          complete(`${lines.join("")}more: false`),
+        );
+      for (const id of ["seeded", "plain", "null", "empty"] as const) {
+        const record = JSON.stringify(row(id, undefined, shared));
+        const shown = (ids as readonly string[]).includes(id);
+        const got = await answer(pi, "flair_get", { id });
+        expect(got).toEqual(complete(shown ? record : "(not found)"));
+      }
+    }
+  });
+
+  const LONG = {
+    ...{ contentHash: "h", embedding: [1], supersedes: "secret-1", derivedFrom: ["secret-2"] },
+    ...{ parentId: "secret-3", metadata: "{}", provenance: "{}", instanceToken: "t" },
+    ...{ updatedAt: "2026-12-27T10:00:00.000Z", validTo: "2026-12-27T10:00:00.000Z" },
+    ...{ retrievalCount: 3, sessionId: "s", newField: "n" },
+  };
+
+  it("flair_get shows the fields it names, and where the memory came from in words", async () => {
+    const shown = {
+      ...{ id: "a", agentId: "agent-a", content: "text of a", subject: "s", summary: "short" },
+      ...{ trigger: "when", type: "note", tags: ["t"], durability: "standard" },
+      ...{ visibility: "private", createdAt: "2026-12-26T10:00:00.000Z" },
+      ...{ expiresAt: "2027-01-01T00:00:00.000Z", _safetyFlags: ["f"] },
+    };
+    const get = async (origin: TurnOrigin, source: string) => {
+      // The predecessor is hidden from the channel and visible to the owner.
+      const rows = [{ ...LONG, ...shown, source }, row("secret-1", IN_DM)];
+      const { pi } = flair(rows, origin);
+      return answer(pi, "flair_get", { id: "a" });
+    };
+    const shows = (from: object) => complete(JSON.stringify({ ...shown, ...from }));
+    expect(await get(CHANNEL_TURN, OFFICE)).toEqual(shows({ from: "a channel" }));
+    const byOwner = { from: "the owner, in a direct message" };
+    expect(await get(OWNER_DM, IN_DM)).toEqual(shows(byOwner));
+    expect(await get(OWNER_DM, "seed")).toEqual(shows({}));
+  });
+
+  it("another agent's memory is shown in a channel too, without where it came from", async () => {
+    const theirs = row("t", IN_DM, { agentId: "agent-b", visibility: "shared" });
+    const { pi } = flair([theirs], CHANNEL_TURN);
+    expect(await pi.call("flair_search", { query: "q" })).toBe("[0.500] 2026-12-26 t: text of t");
+    expect(await pi.call("flair_list", { source: "agent-b" })).toBe(
+      "t 2026-12-26T10:00:00.000Z standard text of t\nmore: false",
+    );
+    const { source: _source, ...shown } = theirs;
+    expect(await pi.call("flair_get", { id: "t" })).toBe(JSON.stringify(shown));
+  });
+
+  it("without an origin reader, with one that throws, or without the agent's id, no tool shows a channel turn a memory from a direct message", async () => {
+    const calls = [
+      ["flair_search", { query: "q" }, "(no memories found)"],
+      ["flair_list", {}, "more: false"],
+      ["flair_get", { id: "secret-1" }, "(not found)"],
+    ] as const;
+    const broken = () => {
+      throw new Error("no origin");
+    };
+    for (const [tool, args, answer] of calls) {
+      for (const missing of [{ readOrigin: undefined }, { agentId: undefined }]) {
+        const { pi } = flair([row("secret-1", IN_DM)], CHANNEL_TURN, missing);
+        expect(await pi.call(tool, args)).toBe(answer);
+      }
+      const failing = flair([row("secret-1", IN_DM)], undefined, { readOrigin: broken });
+      await expect(failing.pi.call(tool, args)).rejects.toThrow("no origin");
+    }
+  });
+
+  it.each([
+    ["absent", { privateMemories: undefined }],
+    ["false", { privateMemories: false }],
+  ])(
+    "setting %s: no additional turn-based filtering, and the descriptions name no turn",
+    async (_name, off) => {
+      const rows = [
+        row("d", IN_DM, { ...LONG, createdAt: "2026-12-26T09:00:00.000Z" }),
+        row("a", IN_DM, { createdAt: "2026-12-26T12:00:00.000Z" }),
+        row("b", BY_MAIL, { createdAt: "2026-12-26T11:00:00.000Z" }),
+        row("c"),
+      ];
+      const { pi, requests } = flair(rows, CHANNEL_TURN, off);
+      expect(await pi.call("flair_search", { query: "q", limit: 2 })).toBe(
+        "[0.500] 2026-12-26 a: text of a\n[0.500] 2026-12-26 b: text of b",
+      );
+      expect(await pi.call("flair_list", { limit: 2 })).toBe(
+        "a 2026-12-26T12:00:00.000Z standard text of a\nb 2026-12-26T11:00:00.000Z standard text of b\nmore: true",
+      );
+      expect(await pi.call("flair_get", { id: "d" })).toBe(JSON.stringify(rows[0]));
+      expect(requests).toEqual([
+        'POST /SemanticSearch {"agentId":"agent-a","q":"q","limit":2}',
+        "GET /Memory/?agentId=agent-a&sort(-createdAt,-id)&limit(3)",
+        "GET /Memory/d",
+      ]);
+      expect(told(pi)).toEqual({
+        flair_search: SEARCH,
+        flair_get: GET,
+        flair_list: LIST,
+        limit: { maximum: 25, description: "How many memories to return (1-25, default 5)." },
+      });
+    },
+  );
+
+  const SEARCH =
+    "Semantic search over your own long-term memory. Use it to recall facts, decisions, and context from past sessions before answering. A hit stays whole when it fits its share; each hit's share is computed after reserving room for its cut marker, so some of the 6000-code-point result budget can go unused. A cut hit names flair_get <id> for the whole record; when the full rendering exceeds the budget and the headers, newlines and markers alone do not fit, the tool returns an error asking for a smaller limit.";
+  const GET = "Fetch a single memory by its id (e.g. one returned by flair_search).";
+  const LIST =
+    "List memories, sorted by stored createdAt and then id, both descending; one line per memory, then `more`. Without `source`, or with your own id, flair_list lists your own memories, private ones included; with another agent's id it lists that agent's shared memories. Use flair_search for topic recall.";
+  const told = (pi: FakePi) => {
+    const search = pi.tools.get("flair_search") as unknown as {
+      parameters: { properties: { limit: { maximum: number; description: string } } };
+    };
+    const { maximum, description } = search.parameters.properties.limit;
+    const names = ["flair_search", "flair_get", "flair_list"];
+    const texts = names.map((name) => [name, pi.tools.get(name)?.description]);
+    return { ...Object.fromEntries(texts), limit: { maximum, description } };
+  };
+
+  it("the descriptions say what is left out where", () => {
+    const leftOut =
+      " In a channel or a job, your own memories marked as from direct messages or mail are left out.";
+    const search = SEARCH.replace(
+      "your own long-term memory",
+      "your own memories and other agents' memories that Flair returns",
+    )
+      .replace("the whole record", "the full content")
+      .replace("the tool returns an error asking", "the tool returns a message asking");
+    const list = LIST.replace("shared memories", "memories that are not private");
+    expect(told(flair([], CHANNEL_TURN).pi)).toEqual({
+      flair_search: search + leftOut,
+      flair_get: GET + leftOut,
+      flair_list: `${list + leftOut} So a page can be short or empty while \`more\` is true.`,
+      limit: { maximum: 10, description: "How many memories to return (1-10, default 5)." },
+    });
+  });
+});
+
 describe("flair_write with private_memories (#600)", () => {
   const CONFIG = { url: "http://127.0.0.1:9926", agentId: "agent-a", keyFile: "/unused" };
   const GUILD_TURN: TurnOrigin = { kind: "discord", channelId: "111", guildId: "222" };

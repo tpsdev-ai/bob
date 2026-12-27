@@ -9,13 +9,9 @@
 
 import type { TurnOrigin } from "./turn-origin.js";
 
-const VIAS = ["channel", "dm", "mail", "job", "run", "voice"] as const;
-const AUTHORS = ["owner", "self", "unknown"] as const;
-const LABELS = ["office", "private"] as const;
-
-export type MemoryVia = (typeof VIAS)[number];
-export type MemoryAuthor = (typeof AUTHORS)[number];
-export type MemoryLabel = (typeof LABELS)[number];
+export type MemoryVia = "channel" | "dm" | "mail" | "job" | "run" | "voice";
+export type MemoryAuthor = "owner" | "self" | "unknown";
+export type MemoryLabel = "office" | "private";
 
 export interface MemorySource {
   readonly v: 1;
@@ -70,29 +66,82 @@ export function encodeMemorySource({ v, via, author, label }: MemorySource): str
   return JSON.stringify({ v, via, author, label });
 }
 
-/** The longest text `decodeMemorySource` parses. */
-export const MEMORY_SOURCE_MAX_CHARS = 128;
+// One path of each kind that `memorySource` tells apart.
+const PATHS: readonly (MemoryPath | undefined)[] = [
+  { kind: "run" },
+  { kind: "cron", job: "" },
+  { kind: "discord", channelId: "", guildId: "" },
+  { kind: "discord", channelId: "", guildId: "", owner: true },
+  { kind: "discord", channelId: "" },
+  { kind: "discord", channelId: "", owner: true },
+  { kind: "discord-dm", channelId: "", principalId: "" },
+  { kind: "mail" },
+  { kind: "voice" },
+  undefined,
+];
+const WRITTEN = new Map(
+  PATHS.map((path) => [memorySourceField(path), memorySource(path)] as const),
+);
+
+/** Reads a `source` field back. Undefined for everything but what `memorySourceField` gives. */
+export function decodeMemorySource(field: unknown): MemorySource | undefined {
+  return typeof field === "string" ? WRITTEN.get(field) : undefined;
+}
+
+/** The fields of a memory, as Flair returns them, that say which turn may see it. */
+export interface MemoryRow {
+  readonly agentId?: unknown;
+  readonly visibility?: unknown;
+  readonly source?: unknown;
+}
+
+// Another agent's only when both ids are there and differ.
+const isOwn = (agentId: string | undefined, row: MemoryRow): boolean =>
+  agentId === undefined || typeof row.agentId !== "string" || row.agentId === agentId;
 
 /**
- * Reads a `source` field back. Undefined for everything but a text that
- * `encodeMemorySource` writes: another version, an unknown value, a missing or an extra key,
- * other spacing, a longer text, no JSON. A source without `via` counts only with the label
- * `private`.
+ * bob#609: whether the memory tools of `agentId` may show `row` in a turn of `origin`. The
+ * owner's own direct message sees more than every other turn. A row of another agent always
+ * passes: Flair returned it.
  */
-export function decodeMemorySource(field: unknown): MemorySource | undefined {
-  if (typeof field !== "string" || field.length > MEMORY_SOURCE_MAX_CHARS) return undefined;
-  let parsed: Record<string, unknown> | null;
-  try {
-    parsed = JSON.parse(field);
-  } catch {
-    return undefined;
+export function mayShowMemory(
+  origin: MemoryPath | undefined,
+  agentId: string | undefined,
+  row: MemoryRow,
+): boolean {
+  if (!isOwn(agentId, row)) return true;
+  const { via, author } = memorySource(origin);
+  const ownerAsks = via === "dm" && author === "owner";
+  if (row.source === undefined || row.source === null)
+    return ownerAsks || row.visibility === "shared";
+  const source = decodeMemorySource(row.source);
+  switch (source?.via) {
+    case "channel":
+    case "job":
+    case "run":
+      return true;
+    case "dm":
+      return ownerAsks && source.author === "owner";
+    default: // a mail, the room, and what bob cannot tell
+      return ownerAsks;
   }
-  const via = VIAS.find((value) => value === parsed?.via);
-  const author = AUTHORS.find((value) => value === parsed?.author);
-  const label = LABELS.find((value) => value === parsed?.label);
-  if (author === undefined || label === undefined) return undefined;
-  if (via === undefined && label !== "private") return undefined;
-  const source: MemorySource = { v: 1, via, author, label };
-  // The comparison refuses what the lookups above do not see.
-  return encodeMemorySource(source) === field ? source : undefined;
+}
+
+/** Where a memory of `agentId` came from, in words for the model; undefined when the note does
+ *  not say. */
+export function memoryFrom(agentId: string | undefined, row: MemoryRow): string | undefined {
+  const source = isOwn(agentId, row) ? decodeMemorySource(row.source) : undefined;
+  switch (source?.via) {
+    case "dm":
+      return source.author === "owner" ? "the owner, in a direct message" : undefined;
+    case "channel":
+    case "mail":
+    case "job":
+    case "run":
+      return `a ${source.via}`;
+    case "voice":
+      return "the microphone";
+    default:
+      return undefined;
+  }
 }

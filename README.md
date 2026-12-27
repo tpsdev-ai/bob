@@ -63,9 +63,19 @@ against a role that turns it on is refused at launch. For a scheduled job whose
 memories other agents read, tell the model in the `cron:` prompt to pass `share: true`
 to `flair_write`.
 
-This does not separate what the agent can look up. Where their tools allow it, a channel
-turn and a scheduled job can read the agent's private memories, those from a direct message
-or a mail turn included.
+With the same setting, `flair_search`, `flair_list` and `flair_get` leave out some of the agent's own
+memories, depending on the turn that asks. Of those that Flair returns, the owner's own direct
+message lets through all, except one noted (see below) as from a direct message that bob did not know
+to be the owner's. Every other turn lets through one noted as from a channel, a job or a run, and a
+shared one with an absent or null `source`. Other agents' memories are not filtered by turn. Only with
+`ownerUserId` and without a Google policy does a direct message with these tools count as the
+owner's; otherwise the agent's own memories noted as from a direct message or a mail are shown in no
+turn. The start-up context, which Flair chooses, can still contain a memory that the tools leave out.
+
+`flair_get` answers `(not found)` for a memory it leaves out, and shows a fixed set of fields of the
+others. `flair_search` and `flair_list` give neither its text nor its id. That one is missing can
+show: a page of `flair_list` can be shorter than `limit` while `more` is true, and a search, which
+returns at most 10, can return fewer than asked for.
 
 With the same setting, bob notes in which kind of turn it wrote a memory of the agent, in
 Flair's `source` field: `{"v":1,"via":"channel","author":"unknown","label":"office"}`. `via` is
@@ -98,9 +108,9 @@ that channel must not be in `channelIds`.
   `via` and the label is `private`.
 
 Except for `reachy`, the value describes the turn that wrote the memory, not where the text first
-came from. It also does not say who can read the memory; that is its visibility. bob does not act
-on it yet. `flair_get` returns the whole record, so the agent can see it there. It is not proof:
-whoever can write as the agent can put any text there.
+came from. Flair controls which other agents can read a memory. When the value names the kind of
+turn, the three tools show that in words with the agent's own memories, such as `from: a channel`.
+It is not proof: whoever can write as the agent can put any text there.
 
 ### Flair identity, and where the soul lives
 
@@ -156,7 +166,7 @@ A running agent keeps at most sixteen conversations. When a turn needs one more,
 
 A server channel's or thread's session on the primary provider has a file under `.pi-agent/sessions` once a message is recorded in it, and bob does not delete these files. For an ordinary direct message, and for a channel's session on a fallback provider, bob keeps the history in memory and writes no session file.
 
-This separates conversations, not what the agent can look up or repeat: where its tools allow it, a channel turn can still find a memory that was saved in a direct message.
+This separates conversations, not what the agent can look up or repeat: without [`private_memories`](#private-memories), where its tools allow it, a channel turn can still find a memory that was saved in a direct message.
 
 ### Scheduled jobs
 
@@ -164,7 +174,7 @@ Each run of a `cron:` entry gets a conversation of its own: a new session for ea
 
 After a job's `discord_reply` succeeds, bob keeps the text as sent, the job's name, the channel and the time. Before a turn's first prompt to a session of that channel's conversation, bob offers it the posts to this channel that it was not offered yet, as quoted notes and without a model call: each time the latest ten at most, and a count of the older ones. No other channel's conversation gets them. A note that cannot be added is skipped, and a restart drops what is waiting.
 
-This separates conversations, not what the agent can read: where its tools allow it, a job can still read a channel with `discord_fetch`, and a channel turn can still find a memory that was saved in a direct message.
+This separates conversations, not what the agent can read: where its tools allow it, a job can still read a channel with `discord_fetch`, and without [`private_memories`](#private-memories) it can still find a memory that was saved in a direct message.
 
 A job runs on the model of the running agent: bob.yaml's, or X when `bob run <name>` was started with `--model X` (`bob install-service <name> --model X` writes that flag into the service unit). On a fallback provider it runs on that entry's model. `--model X` on a `bob run <name> <prompt>` call is a one-shot override for that single task. No flag picks a model per `cron:` entry.
 

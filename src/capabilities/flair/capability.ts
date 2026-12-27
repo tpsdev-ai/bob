@@ -12,7 +12,13 @@
 // driven by the agent, so the capability does not "serve" a gateway.
 
 import { type TSchema, Type } from "typebox";
-import { type MemoryPath, memorySourceField } from "../../shell/memory-source.js";
+import {
+  type MemoryPath,
+  type MemoryRow,
+  mayShowMemory,
+  memoryFrom,
+  memorySourceField,
+} from "../../shell/memory-source.js";
 import type { Durability, FlairClient, FlairMemory, FlairSearchHit } from "./client.js";
 
 // The minimal slice of pi's ExtensionAPI this core needs — declared structurally
@@ -37,11 +43,15 @@ export interface WireOptions {
   pi: PiLike;
   client: FlairClient;
   // bob#600: the resolved `private_memories` setting. Off: flair_write sends no
-  // visibility and no source, and has no `share` parameter.
+  // visibility and no source, and has no `share` parameter; the other tools leave nothing
+  // out by turn.
   privateMemories?: boolean;
+  // bob#609: the agent's own id. Without it every memory is judged as the agent's own.
+  agentId?: string;
   // Where the running call comes from: the origin it is bound to
   // (shell/turn-admission.ts `boundOrigin`), or `mail` in a one-shot mail turn.
-  // Undefined refuses `share: true` and gives the memory the label `private`.
+  // Undefined refuses `share: true`, gives the memory the label `private`, and does not
+  // count as the owner's direct message.
   readOrigin?: () => MemoryPath | undefined;
   // Logger seam — defaults to console.error. NOTHING here ever logs the key
   // (it lives only inside the client).
@@ -53,11 +63,38 @@ export interface WireOptions {
 const MAX_RESULT_CHARS = 6000;
 const DEFAULT_SEARCH_LIMIT = 5;
 const MAX_SEARCH_LIMIT = 25;
+// bob#609: with `private_memories` the model gets at most this many of the MAX_SEARCH_LIMIT hits
+// that bob asks for. If Flair returns 25 hits and at most 15 are filtered out, at least 10
+// remain before rendering.
+const MAX_SHOWN_HITS = 10;
 const DEFAULT_LIST_LIMIT = 20;
 const MAX_LIST_LIMIT = 50;
 const LIST_CONTENT_CHARS = 200;
 
 const DURABILITY_VALUES: Durability[] = ["ephemeral", "standard", "persistent", "permanent"];
+
+// bob#609: in the descriptions of the three reading tools, with `private_memories`.
+const LEFT_OUT =
+  " In a channel or a job, your own memories marked as from direct messages or mail are left out.";
+
+// bob#609: the fields of a memory that flair_get shows with `private_memories`. Not among them:
+// ids of other memories, and `updatedAt` and `validTo`, which Flair sets when another memory
+// replaces this one.
+const SHOWN_FIELDS = [
+  "id",
+  "agentId",
+  "content",
+  "subject",
+  "summary",
+  "trigger",
+  "type",
+  "tags",
+  "durability",
+  "visibility",
+  "createdAt",
+  "expiresAt",
+  "_safetyFlags",
+];
 
 // The same agent-id rule bob uses for agent names: lowercase letters, digits
 // and hyphens.
@@ -90,14 +127,19 @@ function truncateContent(content: string): string {
   return `${points.slice(0, LIST_CONTENT_CHARS).join("")}…`;
 }
 
-// One memory on one line: id, createdAt, durability, nonempty subject, then
-// the content shortened as above.
-function renderListRow(m: FlairMemory): string {
+// Where a memory came from, if known; it stands before the subject and the content.
+const fromPart = (from: string | undefined): string[] =>
+  from === undefined ? [] : [`(from: ${from})`];
+
+// One memory on one line: id, createdAt, durability, where it came from if known, nonempty subject,
+// then the content shortened as above.
+function renderListRow(m: FlairMemory, from?: string): string {
   const text = truncateContent(oneLine(m.content ?? ""));
   const parts = [
     oneLine(String(m.id)),
     oneLine(String(m.createdAt ?? "?")),
     oneLine(String(m.durability ?? "?")),
+    ...fromPart(from),
   ];
   if (typeof m.subject === "string" && m.subject.length > 0)
     parts.push(`subject=${oneLine(m.subject)}`);
@@ -211,10 +253,10 @@ function assertMayShare(origin: MemoryPath | undefined, durability: Durability |
     );
 }
 
-function searchHitHeader(hit: FlairSearchHit): string {
+function searchHitHeader(hit: FlairSearchHit, from?: string): string {
   const score = typeof hit.score === "number" ? hit.score.toFixed(3) : "?";
   const date = hit.createdAt?.slice(0, 10) ?? "?";
-  return `[${score}] ${date} ${hit.id}: `;
+  return `${[`[${score}]`, date, hit.id, ...fromPart(from)].join(" ")}: `;
 }
 
 function cutMarker(shown: number, total: number, id: string): string {
@@ -227,8 +269,11 @@ function cutMarker(shown: number, total: number, id: string): string {
 // carries the marker. When the full rendering exceeds the budget and the
 // headers, newlines and reserved markers alone do not fit, the result is a fixed
 // error asking for fewer hits.
-function renderSearchResult(hits: FlairSearchHit[]): string {
-  const headers = hits.map(searchHitHeader);
+function renderSearchResult(
+  hits: FlairSearchHit[],
+  from: (hit: FlairSearchHit) => string | undefined,
+): string {
+  const headers = hits.map((hit) => searchHitHeader(hit, from(hit)));
   const contents = hits.map((h) => Array.from(h.content));
   const full = hits.map((h, i) => headers[i] + h.content).join("\n");
   if (Array.from(full).length <= MAX_RESULT_CHARS) return full;
@@ -267,32 +312,46 @@ export function wireFlairCapability(opts: WireOptions): void {
   const { pi, client } = opts;
   const log = opts.log ?? ((m: string) => console.error(m));
   const privateMemories = opts.privateMemories === true;
+  // bob#609: gives, for the turn that runs now, the rows it may see.
+  const forThisTurn = () => {
+    if (!privateMemories) return <Row extends MemoryRow>(rows: Row[]) => rows;
+    const origin = opts.readOrigin?.();
+    return <Row extends MemoryRow>(rows: Row[]) =>
+      rows.filter((row) => mayShowMemory(origin, opts.agentId, row));
+  };
+  const from = (row: MemoryRow) => (privateMemories ? memoryFrom(opts.agentId, row) : undefined);
+  const leftOut = privateMemories ? LEFT_OUT : "";
+  const maxHits = privateMemories ? MAX_SHOWN_HITS : MAX_SEARCH_LIMIT;
 
   // --- flair_search ------------------------------------------------------
   pi.registerTool({
     name: "flair_search",
     label: "Flair Memory Search",
-    description:
-      "Semantic search over your own long-term memory. Use it to recall facts, decisions, and context from past sessions before answering. A hit stays whole when it fits its share; each hit's share is computed after reserving room for its cut marker, so some of the 6000-code-point result budget can go unused. A cut hit names flair_get <id> for the whole record; when the full rendering exceeds the budget and the headers, newlines and markers alone do not fit, the tool returns an error asking for a smaller limit.",
+    description: `Semantic search over ${
+      privateMemories
+        ? "your own memories and other agents' memories that Flair returns"
+        : "your own long-term memory"
+    }. Use it to recall facts, decisions, and context from past sessions before answering. A hit stays whole when it fits its share; each hit's share is computed after reserving room for its cut marker, so some of the 6000-code-point result budget can go unused. A cut hit names flair_get <id> for the ${privateMemories ? "full content" : "whole record"}; when the full rendering exceeds the budget and the headers, newlines and markers alone do not fit, the tool returns ${privateMemories ? "a message" : "an error"} asking for a smaller limit.${leftOut}`,
     parameters: Type.Object({
       query: Type.String({ minLength: 1, description: "What you want to recall." }),
       limit: Type.Optional(
         Type.Integer({
           minimum: 1,
-          maximum: MAX_SEARCH_LIMIT,
-          description: `How many memories to return (1-${MAX_SEARCH_LIMIT}, default ${DEFAULT_SEARCH_LIMIT}).`,
+          maximum: maxHits,
+          description: `How many memories to return (1-${maxHits}, default ${DEFAULT_SEARCH_LIMIT}).`,
         }),
       ),
     }),
     async execute(_id, params) {
       const query = params.query as string;
-      const limit = Math.min(
-        (params.limit as number | undefined) ?? DEFAULT_SEARCH_LIMIT,
-        MAX_SEARCH_LIMIT,
-      );
-      const hits = await client.search(query, limit);
+      const limit = Math.min((params.limit as number | undefined) ?? DEFAULT_SEARCH_LIMIT, maxHits);
+      const visible = forThisTurn();
+      // Leave out first, then cut: within the 25 hits, one left out takes no other's place.
+      const hits = privateMemories
+        ? visible(await client.search(query, MAX_SEARCH_LIMIT)).slice(0, limit)
+        : await client.search(query, limit);
       if (hits.length === 0) return ok("(no memories found)");
-      return ok(renderSearchResult(hits));
+      return ok(renderSearchResult(hits, from));
     },
   });
 
@@ -360,15 +419,18 @@ export function wireFlairCapability(opts: WireOptions): void {
   pi.registerTool({
     name: "flair_get",
     label: "Flair Memory Get",
-    description: "Fetch a single memory by its id (e.g. one returned by flair_search).",
+    description: `Fetch a single memory by its id (e.g. one returned by flair_search).${leftOut}`,
     parameters: Type.Object({
       id: Type.String({ minLength: 1, description: "The memory id." }),
     }),
     async execute(_id, params) {
       const id = params.id as string;
+      const visible = forThisTurn();
       const mem = await client.get(id);
-      if (!mem) return ok("(not found)");
-      return ok(JSON.stringify(mem));
+      if (!mem || visible([mem]).length === 0) return ok("(not found)");
+      if (!privateMemories) return ok(JSON.stringify(mem));
+      const shown = SHOWN_FIELDS.map((field) => [field, mem[field]]);
+      return ok(JSON.stringify({ ...Object.fromEntries(shown), from: from(mem) }));
     },
   });
 
@@ -376,8 +438,7 @@ export function wireFlairCapability(opts: WireOptions): void {
   pi.registerTool({
     name: "flair_list",
     label: "Flair Memory List",
-    description:
-      "List memories, sorted by stored createdAt and then id, both descending; one line per memory, then `more`. Without `source`, or with your own id, flair_list lists your own memories, private ones included; with another agent's id it lists that agent's shared memories. Use flair_search for topic recall.",
+    description: `List memories, sorted by stored createdAt and then id, both descending; one line per memory, then \`more\`. Without \`source\`, or with your own id, flair_list lists your own memories, private ones included; with another agent's id it lists that agent's ${privateMemories ? "memories that are not private" : "shared memories"}. Use flair_search for topic recall.${privateMemories ? `${leftOut} So a page can be short or empty while \`more\` is true.` : ""}`,
     parameters: Type.Object({
       since: Type.Optional(
         Type.String({
@@ -427,9 +488,12 @@ export function wireFlairCapability(opts: WireOptions): void {
         limit,
         offset,
       };
+      const visible = forThisTurn();
+      const render = (rows: FlairMemory[]) =>
+        visible(rows).map((row) => renderListRow(row, from(row)));
       if (source !== undefined) {
         const listing = await client.listBySource(source, pageOptions);
-        const lines = listing.rows.map(renderListRow);
+        const lines = render(listing.rows);
         lines.push(`more: ${listing.more}`);
         if (listing.dropped !== undefined && listing.dropped > 0)
           lines.push(`dropped: ${listing.dropped}`);
@@ -437,7 +501,7 @@ export function wireFlairCapability(opts: WireOptions): void {
       }
       // `more` is the fetched server page's continuation signal.
       const listing = await client.listOwnPage(pageOptions);
-      const lines = listing.rows.map(renderListRow);
+      const lines = render(listing.rows);
       lines.push(`more: ${listing.more}`);
       return ok(lines.join("\n"));
     },

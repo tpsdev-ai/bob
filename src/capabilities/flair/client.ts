@@ -23,6 +23,7 @@ import { createPrivateKey, type KeyObject, sign as signEd25519, webcrypto } from
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { normalizeEd25519PrivateKey } from "../../lib/ed25519-key.js";
+import type { MemoryRow } from "../../shell/memory-source.js";
 
 // Thrown (as a plain Error) by signedFetch when a response exceeds the size
 // bound a caller passed; bootstrap maps it to a typed FlairBootstrapError so no
@@ -82,14 +83,14 @@ async function readBodyTextBounded(
   return new TextDecoder().decode(joined);
 }
 
-export interface FlairSearchHit {
+export interface FlairSearchHit extends MemoryRow {
   id: string;
   content: string;
   createdAt?: string;
   score?: number;
 }
 
-export interface FlairMemory {
+export interface FlairMemory extends MemoryRow {
   id: string;
   content?: string;
   createdAt?: string;
@@ -531,6 +532,9 @@ export class FlairHttpClient implements FlairClient {
       content: typeof x.content === "string" ? x.content : "",
       createdAt: typeof x.createdAt === "string" ? x.createdAt : undefined,
       score: typeof x._score === "number" ? x._score : undefined,
+      agentId: x.agentId,
+      visibility: x.visibility,
+      source: x.source,
     }));
   }
 
