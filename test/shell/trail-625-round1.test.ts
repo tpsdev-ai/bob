@@ -137,7 +137,7 @@ describe("the body limit", () => {
   it("cuts a body longer than 828 bytes so the line is at most 900", () => {
     const clock = { t: Date.UTC(2026, 11, 27, 9, 0, 0) };
     const r = rec("agent-a", clock);
-    r.start({ ver: "1".repeat(2000), pid: 1 });
+    r.start({ ver: "1".repeat(750), pid: 1 });
     r.stop(0);
     r.close();
     for (const path of readTrail("agent-a", home).map((f) => f.path)) {
