@@ -568,9 +568,9 @@ beginning, or a history that was written anew. The report ends by naming what
 is not recorded yet: arrivals, model calls, requests, programs, memory and
 files, the lookups of a talk; and that the agent's own account writes the file.
 
-Two exceptions to "no contents" will be named here when their slices land: the
-host of a connection that was really started, and the names in `bob.yaml`. Trail
-files older than 13 months are deleted at the next start.
+Two exceptions to "no contents": the host of a connection that was really
+started, and the names in `bob.yaml` (a cron job's name is recorded in a turn's
+`job` field). Month folders older than 13 months are deleted at the next start.
 
 ## `run` logs and retention
 

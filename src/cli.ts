@@ -824,6 +824,10 @@ async function main(): Promise<number> {
         for (const key of Object.keys(args.flags)) {
           if (!allowed.has(key)) throw new UsageError(`bob audit: unknown flag --${key}`);
         }
+        for (const key of ["turn", "from", "to"]) {
+          if (key in args.flags && stringFlag(args.flags, key) === undefined)
+            throw new UsageError(`bob audit: --${key} needs a value`);
+        }
         const turnRaw = stringFlag(args.flags, "turn");
         const turn = turnRaw === undefined ? undefined : Number(turnRaw);
         if (turn !== undefined && (!Number.isInteger(turn) || turn < 1)) {
