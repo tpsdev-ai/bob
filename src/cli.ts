@@ -47,6 +47,7 @@ import {
   runMailTurnLaunch,
   runOnboard,
   runPersistent,
+  runTalk,
   secondsFlagToMs,
   servicePath,
   stringFlag,
@@ -123,6 +124,9 @@ Commands:
                       Flags: --agents-root <dir>
   logout <name>       Start pi and type '/logout' (an interactive selector over
                       any stored credential — takes no provider).
+                      Flags: --agents-root <dir>
+  talk <agent>        Ask about mail and calendars in this terminal, on macOS. The
+                      agent needs a Google grant and need not run.
                       Flags: --agents-root <dir>
   hire <name>         Hire a NEW agent from a packaged position.
                       Flags: --as <position> --context-window <tokens> (required)
@@ -614,6 +618,7 @@ async function main(): Promise<number> {
       "launch",
       "doctor",
       "hire",
+      "talk",
     ].includes(args.command)
       ? loadProviderRegistry()
       : DEFAULT_PROVIDER_REGISTRY;
@@ -792,6 +797,16 @@ async function main(): Promise<number> {
           console.error(err instanceof Error ? err.message : String(err));
           return 1;
         }
+      }
+      case "talk": {
+        const [name, ...extra] = args.positional;
+        const { "agents-root": _, ...others } = args.flags;
+        if (name === undefined || extra.length > 0 || Object.keys(others).length > 0) {
+          throw new UsageError(
+            "talk takes the agent's name; the questions are typed in the talk (usage: bob talk <agent>)",
+          );
+        }
+        return await runTalk({ name, agentsRoot: stringFlag(args.flags, "agents-root"), registry });
       }
       case "hire": {
         if (args.flags.flair !== undefined) {

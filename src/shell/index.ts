@@ -331,6 +331,7 @@ export {
   SETUP_TOOL_POLICY,
   type SessionDeps,
 } from "./session.js";
+export { runTalk, type TalkOptions } from "./talk.js";
 export {
   applyMailTurnPolicy,
   auditToolNames,

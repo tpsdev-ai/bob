@@ -150,16 +150,22 @@ export interface WiredCapability {
 // destination (channel + message), the author and the surface kind. It is
 // captured once, at dispatch, and the final reply is addressed to THIS identity
 // — never to a shared "latest message" slot a later message could overwrite.
-// `authorId` and `isDM` are #227 groundwork; nothing consumes them
-// today. `guildId` is absent for a DM and goes into the turn's origin (bob#600);
-// `isDM` is the explicit projection of that.
+// `authorId` is #227 groundwork; nothing consumes it today. `guildId` is absent
+// for a DM and goes into the turn's origin (bob#600); `isDM` is the explicit
+// projection of that, and bob#622 uses it to leave the quote off a DM answer.
 export interface DiscordTurn {
   readonly id: string;
   readonly channelId: string;
   readonly messageId: string;
   readonly authorId: string; // #227 groundwork (unconsumed today)
   readonly guildId?: string;
-  readonly isDM: boolean; // #227 groundwork (unconsumed today)
+  readonly isDM: boolean; // bob#622: a DM answer does not quote
+}
+
+// bob#622: a direct message's answer names no message to quote; a server
+// channel's answer still quotes the turn's message.
+function replyTarget(turn: DiscordTurn): { replyTo: string } | undefined {
+  return turn.isDM ? undefined : { replyTo: turn.messageId };
 }
 
 // Build the immutable turn identity from the inbound message. `id` is a stable
@@ -544,7 +550,7 @@ export function wireDiscordCapability(opts: WireOptions): WiredCapability {
           text.length <= DISCORD_MAX_REPLY_CHARS
             ? text
             : `${text.slice(0, DISCORD_MAX_REPLY_CHARS)}…`;
-        await client.reply(turn.channelId, trimmed, { replyTo: turn.messageId });
+        await client.reply(turn.channelId, trimmed, replyTarget(turn));
       } catch (err) {
         // bob#579: a refused turn gets ONE fixed reply in the channel it came
         // from. A turn that already posted through discord_reply gets none;
@@ -562,7 +568,7 @@ export function wireDiscordCapability(opts: WireOptions): WiredCapability {
                 err instanceof SessionNotBuiltError
                   ? NOT_STARTED
                   : providerRefusalReply(refused ? err : NO_ANSWER);
-              await client.reply(turn.channelId, fixed, { replyTo: turn.messageId });
+              await client.reply(turn.channelId, fixed, replyTarget(turn));
             } catch (replyErr) {
               const replyReason = replyErr instanceof Error ? replyErr.message : "reply failed";
               log(

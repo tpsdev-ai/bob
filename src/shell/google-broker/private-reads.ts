@@ -215,7 +215,7 @@ export function calendarTable(
   return { byName, byAlias };
 }
 
-/** The broker denials that mean the turn's authority is gone, not a refusal to recover from. */
+/** The broker denials after which the turn reads nothing more: no authority or no usable token. */
 const AUTHORITY_GONE: ReadonlySet<BrokerDenial> = new Set<BrokerDenial>([
   "NO_GRANT",
   "ORIGIN_NOT_ADMITTED",
@@ -228,6 +228,7 @@ const AUTHORITY_GONE: ReadonlySet<BrokerDenial> = new Set<BrokerDenial>([
   "POLICY_INVALID",
   "RECEIPT_UNAVAILABLE",
   "RECONCILIATION_PENDING",
+  "SERVICE_UNAVAILABLE",
 ]);
 
 type OwnDenial = "UNKNOWN_CALENDAR_ALIAS" | "NO_TOOL";

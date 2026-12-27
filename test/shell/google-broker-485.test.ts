@@ -228,7 +228,9 @@ describe("bob#485 refusal replay", () => {
       });
       // The close released the lock and no temp file was left; a reopen reads both entries.
       closeGoogleGrant(t.grant);
-      expect(readdirSync(journalDir())).toEqual(["state.json"]);
+      expect(readdirSync(journalDir()).filter((name) => name !== "writer.lock")).toEqual([
+        "state.json",
+      ]);
       const reopened = GrantJournal.open(journalDir());
       expect(receiptIds(reopened.refusals)).toEqual(queued);
       reopened.close();
@@ -549,7 +551,10 @@ describe("bob#485 daily limits per UTC date", () => {
 });
 
 describe("bob#485 lock release", () => {
-  it("a journal whose lock release fails refuses writes and still holds the lock", () => {
+  // On macOS the lock is the kernel's, and closing the file releases it.
+  const notOnMac = it.skipIf(process.platform === "darwin");
+
+  notOnMac("a journal whose lock release fails refuses writes and still holds the lock", () => {
     const dir = join(hostRoot, "journal");
     const journal = GrantJournal.open(dir);
     const lock = join(dir, "writer.lock");
@@ -565,28 +570,31 @@ describe("bob#485 lock release", () => {
     journal.close();
   });
 
-  it("a lock release that fails is retried by closing the grant again; the grant takes no read in between", async () => {
-    const t = setup();
-    const lock = join(journalDir(), "writer.lock");
-    const owner = readFileSync(lock, "utf8");
-    // A directory in the lock file's place fails its release.
-    rmSync(lock);
-    mkdirSync(lock);
-    expect(() => closeGoogleGrant(t.grant)).toThrow();
-    expect(await admittedDispatch(t.admission, t.grant, inbox())).toEqual({
-      status: "denied",
-      code: "NO_GRANT",
-    });
-    expect(() => open()).toThrow(/another writer holds the Google journal/);
-    // The lock file is back; closing the grant again releases it.
-    rmSync(lock, { recursive: true });
-    writeFileSync(lock, owner, { mode: 0o600 });
-    closeGoogleGrant(t.grant);
-    const replacement = open();
-    expect((await admittedDispatch(replacement.admission, replacement.grant, inbox())).status).toBe(
-      "ok",
-    );
-  });
+  notOnMac(
+    "a lock release that fails is retried by closing the grant again; the grant takes no read in between",
+    async () => {
+      const t = setup();
+      const lock = join(journalDir(), "writer.lock");
+      const owner = readFileSync(lock, "utf8");
+      // A directory in the lock file's place fails its release.
+      rmSync(lock);
+      mkdirSync(lock);
+      expect(() => closeGoogleGrant(t.grant)).toThrow();
+      expect(await admittedDispatch(t.admission, t.grant, inbox())).toEqual({
+        status: "denied",
+        code: "NO_GRANT",
+      });
+      expect(() => open()).toThrow(/another writer holds the Google journal/);
+      // The lock file is back; closing the grant again releases it.
+      rmSync(lock, { recursive: true });
+      writeFileSync(lock, owner, { mode: 0o600 });
+      closeGoogleGrant(t.grant);
+      const replacement = open();
+      expect(
+        (await admittedDispatch(replacement.admission, replacement.grant, inbox())).status,
+      ).toBe("ok");
+    },
+  );
 });
 
 describe("bob#485 held-content deletion order", () => {

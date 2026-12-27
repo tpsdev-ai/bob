@@ -237,6 +237,9 @@ describe("the places that write a memory: simple receivers and the literal route
       "shell/private-answers.ts tag", // a provenance tag
       "shell/provenance-guard.ts this",
       "shell/session.ts tag",
+      "shell/talk.ts output", // the terminal
+      "shell/talk.ts output",
+      "shell/talk.ts output",
       "shell/write-soul.ts fs",
     ]);
   });
