@@ -32,6 +32,7 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve, sep } from "node:path";
+import { AGENT_NAME } from "./agent-name.js";
 import { providerBaseUrlRefusal } from "./bob-yaml.js";
 import { lookupCapability } from "./capability-catalog.js";
 import { type FlairPairResult, flairPair } from "./flair-pair.js";
@@ -56,7 +57,6 @@ import {
   type PublishedEntry,
   pendingEntry,
 } from "./publication-ledger.js";
-import { AGENT_NAME } from "./agent-name.js";
 import { loadRole } from "./role-loader.js";
 import { assertNoReservedProviderEntries } from "./session.js";
 import { PI_BUILTIN_TOOLS } from "./tool-allowlist.js";

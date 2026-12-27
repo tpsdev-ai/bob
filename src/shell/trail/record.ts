@@ -5,7 +5,8 @@
 // when its line cannot be written; the next successful line is preceded by a
 // `gap` line. Nothing here holds a message, an answer, a path, an argument or
 // any other text: each kind of line has a fixed table of fields with a fixed
-// type, and a value that does not fit its type becomes `other`.
+// type, and a value that does not fit its type becomes `other` (`unlisted` for
+// a name, `unknown` for a parent).
 
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomBytes } from "node:crypto";
@@ -229,7 +230,7 @@ export class TrailRecorder {
   private readonly startedAt: number;
   private readonly turnContext = new AsyncLocalStorage<{ turn: number }>();
   private readonly tools = new Set<string>();
-  private readonly jobs: ReadonlySet<string>;
+  private jobs: ReadonlySet<string>;
   private n = 0;
   private prev = "";
   private month: string | undefined;
@@ -258,6 +259,11 @@ export class TrailRecorder {
   setRegisteredTools(names: readonly string[]): void {
     this.tools.clear();
     for (const name of names) this.tools.add(name);
+  }
+
+  /** The jobs this agent's bob.yaml declares; a job not here is `unlisted`. */
+  setJobs(names: readonly string[]): void {
+    this.jobs = new Set(names);
   }
 
   /** Milliseconds since the recorder started, from the monotonic clock. */

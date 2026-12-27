@@ -1080,6 +1080,7 @@ export async function runAgent(opts: RunOptions): Promise<RunResult> {
   // bob#625: one recorder per process. Its start line is written before the
   // session exists, so a crash anywhere after this point leaves the start line.
   const recorder = opts.trail ?? new TrailRecorder({ agent: opts.name });
+  recorder.setJobs(resolved.cron.map((entry) => entry.name));
   resolved.config.trail = recorder;
   const parent = trailParentValue(homedir());
   recorder.start({
@@ -1105,7 +1106,7 @@ export async function runAgent(opts: RunOptions): Promise<RunResult> {
 function trailParentValue(home: string): string | undefined {
   const raw = process.env.BOB_TRAIL_PARENT;
   if (raw === undefined) return undefined;
-  if (!/^[0-9a-f]{16}:[0-9]+$/.test(raw)) return "unknown";
+  if (!/^[0-9a-f]{16}:[0-9]{1,12}$/.test(raw)) return "unknown";
   const boot = raw.slice(0, 16);
   try {
     const root = join(home, ".bob", "trail");
@@ -2508,7 +2509,7 @@ export async function runLaunch(opts: LaunchOptions): Promise<number> {
     return result.exitCode;
   }
 
-  const { config, policy, flairBootstrapTarget } = resolveRunConfig({
+  const { config, policy, flairBootstrapTarget, cron } = resolveRunConfig({
     name: opts.name,
     agentsRoot: opts.agentsRoot ?? join(homedir(), "agents"),
     model: opts.model,
@@ -2531,6 +2532,7 @@ export async function runLaunch(opts: LaunchOptions): Promise<number> {
   // the session; pi's turn_start/turn_end give it one turn per prompt.
   const trail = opts.trail ?? new TrailRecorder({ agent: opts.name });
   config.trail = trail;
+  trail.setJobs(cron.map((entry) => entry.name));
   trail.start({ ver: readBuildInfo().version, pid: process.pid });
   let code: number;
   try {

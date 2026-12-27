@@ -5,6 +5,7 @@ import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { AGENT_NAME } from "../agent-name.js";
 
 export interface TrailLine {
   v?: unknown;
@@ -154,7 +155,10 @@ function chainOf(file: TrailFile): Finding[] {
     const rawText = typeof line.raw === "string" ? line.raw : JSON.stringify(line);
     const tail = HASH_TAIL.exec(rawText);
     if (tail === null || typeof line.h !== "string") {
-      findings.push({ file: file.path, n, kind, message: "changed line (no hash)" });
+      // A torn row at the end of a short write is explained by the gap after
+      // it: only the hole is reported.
+      if (file.lines[index + 1]?.k !== "gap")
+        findings.push({ file: file.path, n, kind, message: "changed line (no hash)" });
       prev = typeof line.h === "string" ? line.h : "";
       return;
     }
@@ -203,6 +207,14 @@ export function auditTrail(agent: string, home?: string): AuditRead {
     for (let i = 1; i < entry.files.length; i++) {
       const before = entry.files[i - 1];
       const after = entry.files[i];
+      // The oldest month may be missing; a month BETWEEN two files of one boot
+      // may not be.
+      if (monthDistance(before.month, after.month) > 1) {
+        findings.push({
+          file: after.path,
+          message: `month folder missing between ${before.month} and ${after.month}`,
+        });
+      }
       const last = lastNumber(before);
       const first = firstNumber(after);
       if (last === undefined || first === undefined) continue;
@@ -265,6 +277,14 @@ function bootGroups(files: TrailFile[]): Map<string, { files: TrailFile[] }> {
     boots.set(file.boot, entry);
   }
   return boots;
+}
+
+function monthDistance(a: string, b: string): number {
+  const ya = Number(a.slice(0, 4));
+  const ma = Number(a.slice(5, 7));
+  const yb = Number(b.slice(0, 4));
+  const mb = Number(b.slice(5, 7));
+  return (yb - ya) * 12 + (mb - ma);
 }
 
 function firstNumber(file: TrailFile): number | undefined {
@@ -438,6 +458,10 @@ export function formatReport(read: AuditRead, opts: Partial<AuditOptions> = {}):
 /** Run `bob audit`; returns the process exit code. */
 export function runAudit(opts: AuditOptions): number {
   const write = opts.write ?? ((text: string) => process.stdout.write(`${text}\n`));
+  if (!AGENT_NAME.test(opts.agent)) {
+    write(`bob audit: '${opts.agent}' is not a valid agent name`);
+    return 2;
+  }
   const from = opts.from === undefined ? undefined : parseTimeBound(opts.from, opts.now);
   const to = opts.to === undefined ? undefined : parseTimeBound(opts.to, opts.now);
   if (opts.from !== undefined && from === undefined) {

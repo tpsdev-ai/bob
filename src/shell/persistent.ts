@@ -226,6 +226,7 @@ async function startPersistentInner(
   config.persistent = true;
   // bob#625: the resident process's recorder is created by startPersistent.
   config.trail = trail;
+  trail.setJobs(cron.map((entry) => entry.name));
   // bob#579 slice 3: `resolveRunConfig` returns `provider.fallbacks`; take every
   // listed provider's key into the runtime's ONE custody map BEFORE the first
   // session is built — that session's cleanup removes pi's own credential
