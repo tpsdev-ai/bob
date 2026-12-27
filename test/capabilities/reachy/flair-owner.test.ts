@@ -83,9 +83,10 @@ describe("the source of reachy's records (#604)", () => {
   const FIELDS = ["id", "agentId", "content", "durability", "createdAt", "visibility", "metadata"];
   const ENV = ["BOB_CAP_REACHY", "BOB_CAP_FLAIR"] as const;
 
-  /** The extension with the stub sidecar's replay, then `reachy_say` in a job's turn; gives
-   *  the bodies of the records that it tried to write. The double refuses each one for its
-   *  object `metadata` (#497), so the transcript is not sent and no speech command goes out. */
+  /** Starts the stub sidecar's replay, waits until the transcript's memory was refused, then
+   *  calls `reachy_say` in a job's turn; the rest of the replay may come later. Gives the
+   *  bodies of the records that the extension tried to write. The double refuses each one for
+   *  its object `metadata` (#497), so the transcript is not sent and no speech command goes out. */
   async function replay(name: string, setting: object): Promise<Array<Record<string, unknown>>> {
     const own = await startFlairDouble({ voicebot: privateKey }, { refuseObjectMetadata: true });
     const send = spyOn(UnixSocketReachyClient.prototype, "send");
