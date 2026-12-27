@@ -26,6 +26,12 @@ describe("role-loader", () => {
     expect(t.tools.allow).toContain("flair_search");
   });
 
+  it("jarvis is the only shipped role that sets privateMemories (#600)", () => {
+    const roles = ["ea", "writer", "reviewer", "coder", "qa", "builder-local", "custom"] as const;
+    expect(loadRole("jarvis").privateMemories).toBe(true);
+    for (const role of roles) expect(loadRole(role).privateMemories).toBeUndefined();
+  });
+
   it.each(["writer", "reviewer", "coder", "qa", "builder-local", "custom"] as const)(
     "loads the %s role template",
     (role) => {
@@ -113,7 +119,7 @@ describe("role-loader", () => {
 // bob#365: role.json `final_markers` is validated when the role loads. A
 // fixture role in a temporary roles directory goes through loadRole's own
 // parse and validation (loadRoleFrom is loadRole over the given roots).
-describe("role.json final_markers validation (#365)", () => {
+describe("role.json value validation (#365, #600)", () => {
   let rolesRoot: string;
 
   beforeEach(() => {
@@ -170,6 +176,20 @@ describe("role.json final_markers validation (#365)", () => {
           `Invalid marker: ${shownMarker(invalidMarker)}.`,
         );
       }
+    }
+  });
+
+  it.each(["true", 1, null])("refuses privateMemories %j, naming the file and the key", (value) => {
+    const configPath = writeRole({ privateMemories: value });
+    expect(() => loadRoleFrom([rolesRoot], "custom")).toThrow(
+      `${configPath}: "privateMemories" must be true or false.`,
+    );
+  });
+
+  it("loads privateMemories true and false as declared", () => {
+    for (const value of [true, false]) {
+      writeRole({ privateMemories: value });
+      expect(loadRoleFrom([rolesRoot], "custom").privateMemories).toBe(value);
     }
   });
 

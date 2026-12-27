@@ -247,7 +247,7 @@ export function resolveEffectiveConfig(input: EffectiveConfigInputs): EffectiveC
     persistent: input.persistent,
   });
 
-  const resolution = resolveCapabilities({ yamlText, only: enabledCaps });
+  const resolution = resolveCapabilities({ yamlText, only: enabledCaps, role: () => role });
 
   // (5) Resolve packaged files against the allow-listed override layer.
   const resolvedFiles = resolvePositionFiles(position, agentDir);

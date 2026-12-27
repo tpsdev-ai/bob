@@ -16,6 +16,9 @@ describe("originLabel", () => {
     expect(originLabel({ kind: "mail", from: "flint" })).toBe("mail from flint");
     expect(originLabel({ kind: "cron", job: "daily-brief" })).toBe("cron daily-brief");
     expect(originLabel({ kind: "discord", channelId: "123456789" })).toBe("discord 123456789");
+    expect(originLabel({ kind: "discord", channelId: "123456789", guildId: "222" })).toBe(
+      "discord 123456789",
+    );
   });
 
   it("caps a long label at 120 chars with a trailing ellipsis", () => {

@@ -42,6 +42,31 @@ its own defaults rather than the template's, and its `ollama` configuration
 points to Ollama Cloud. A local Ollama endpoint requires operator configuration
 in the agent's `.pi-agent/models.json`.
 
+#### Private memories
+
+A jarvis agent's `flair_write` stores a memory with visibility `private`: Flair
+shows it to the agent itself and to a Flair admin, not to the other agents, and
+does not sync it to a paired hub. A call with `share: true` stores it as `shared`,
+readable by every agent of the same Flair instance, in a turn from a server
+channel, a scheduled job or a one-shot `bob run <name> "<task>"`. In any other
+turn (a direct message, a mail, the microphone, an interactive session), and with
+`durability: ephemeral`, bob refuses `share: true` and stores nothing.
+
+A memory that replaces a shared one (`supersedes`) is private unless the call has
+`share: true`. This does not take the old one back: it stays shared, and the other
+agents can still list it and read it by its id.
+
+The role turns this on with `"privateMemories": true` in its `role.json`. For an
+agent of another role, set `private_memories: true` in the `flair:` block of its
+`bob.yaml`. While the agent has the flair capability, `private_memories: false`
+against a role that turns it on is refused at launch. For a scheduled job whose
+memories other agents read, tell the model in the `cron:` prompt to pass `share: true`
+to `flair_write`.
+
+This does not stop the agent from sharing, in a channel turn or a scheduled job,
+what it learned in an ordinary direct message: they share one conversation (bob#234).
+Such a turn can also read the agent's private memories, those from a mail turn included.
+
 ### Flair identity, and where the soul lives
 
 Registering an Agent record writes to Flair's admin-only `Agent` table, so onboarding needs an **admin credential** for the target instance. Registration reads `FLAIR_ADMIN_PASS` or the `0600` `~/.flair/admin-pass` file `flair init` writes. bob takes `FLAIR_ADMIN_PASS` out of its environment at startup and hands the value only to registration. Soul writes by `bob onboard` and `bob align` use operator Basic auth and read **only that file**, at each push; an environment password alone cannot authorize the Soul step. `--admin-pass-file <path>` overrides the file path and `--admin-user <user>` overrides the default `admin` username for these setup commands. Never pass the password value as a command-line flag, since argv is world-readable and lands in shell history. A missing file stops the Soul push with a path and remedy. `--no-flair` scaffolds an agent with no Flair identity at all; `--flair-url` points onboard at a hub instead of the local spoke. For `bob align`, pass `--flair-url <url>` again: align compares this operator-selected URL with the agent-writable `bob.yaml` URL and refuses a mismatch before sending Basic auth. Operator Basic auth is sent only over HTTPS or numeric loopback HTTP.

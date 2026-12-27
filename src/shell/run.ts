@@ -2843,7 +2843,10 @@ export function resolveRunConfig(opts: ResolveRunConfigOptions): ResolvedRunConf
     // unknown / unbuilt / misconfigured capability — better than running an
     // under-equipped agent. Produces the pi extension sources the session loads
     // plus the per-capability config env each extension reads (no secrets).
-    const resolution = resolveCapabilities({ yamlText });
+    const resolution = resolveCapabilities({
+      yamlText,
+      role: () => loadRole(readAgentRole(yamlText) as BobRole),
+    });
     // Resolve the role's tool allowlist: role.json is the ceiling and bob.yaml
     // may only narrow it; a missing allowlist is a load error; every name must be
     // one pi or a loaded capability can enable (pi drops an unknown name

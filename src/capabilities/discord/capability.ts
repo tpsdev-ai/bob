@@ -150,16 +150,16 @@ export interface WiredCapability {
 // destination (channel + message), the author and the surface kind. It is
 // captured once, at dispatch, and the final reply is addressed to THIS identity
 // — never to a shared "latest message" slot a later message could overwrite.
-// `authorId`, `guildId` and `isDM` are #227 groundwork: captured here so a later
-// per-channel-history change can key on the surface; only `channelId` and
-// `messageId` are consumed today. `guildId` is absent for a DM; `isDM` is the
-// explicit projection of that.
+// `authorId` and `isDM` are #227 groundwork: captured here so a later
+// per-channel-history change can key on the surface; nothing consumes them
+// today. `guildId` is absent for a DM and goes into the turn's origin (bob#600);
+// `isDM` is the explicit projection of that.
 export interface DiscordTurn {
   readonly id: string;
   readonly channelId: string;
   readonly messageId: string;
   readonly authorId: string; // #227 groundwork (unconsumed today)
-  readonly guildId?: string; // #227 groundwork (unconsumed today)
+  readonly guildId?: string;
   readonly isDM: boolean; // #227 groundwork (unconsumed today)
 }
 
@@ -491,7 +491,11 @@ export function wireDiscordCapability(opts: WireOptions): WiredCapability {
       try {
         if (!opts.admitTurn) throw new Error("bob turn admission is unavailable");
         const messages = await opts.admitTurn(
-          { kind: "discord", channelId: turn.channelId },
+          {
+            kind: "discord",
+            channelId: turn.channelId,
+            ...(turn.guildId !== undefined ? { guildId: turn.guildId } : {}),
+          },
           cleaned,
           {
             beforeStart: (token) => {

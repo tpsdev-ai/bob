@@ -82,7 +82,7 @@ import {
   type ToolsBlock,
 } from "./bob-yaml.js";
 import { lookupCapability } from "./capability-catalog.js";
-import { conditionalToolRefusals } from "./capability-loader.js";
+import { conditionalToolRefusals, projectPrivateMemories } from "./capability-loader.js";
 import { WORK_ROOT_MAX_CHILD_DIRECTORIES, workTreeCandidates } from "./edit-evidence.js";
 import {
   canHoldGooglePolicy,
@@ -91,11 +91,13 @@ import {
   readGooglePolicy,
 } from "./google-broker/policy.js";
 import { offeredReadTools } from "./google-broker/private-reads.js";
+import type { BobRole } from "./index.js";
 import { SUBSCRIPTION_PROVIDERS, subscriptionCredentialCheck } from "./login.js";
 import { readTpsMailIdentity, type TpsMailIdentity, tpsMailStatsPath } from "./mail-consumer.js";
 import { sharedNames } from "./private-answers.js";
 import { nextProvider, readProviderEpisode } from "./provider-episode.js";
 import { type ProviderRegistry, providerRecord } from "./provider-registry.js";
+import { loadRole, type RoleTemplate } from "./role-loader.js";
 import {
   declaredProviderModel,
   declaredProviderName,
@@ -615,6 +617,9 @@ export function runDoctor(opts: DoctorOptions): DoctorReport {
   // names, and the fetch path itself — all without network I/O.
   checks.push(...webChecks(yamlText));
 
+  // bob#600: a flair.private_memories value that a session with the flair capability refuses.
+  checks.push(...privateMemoriesChecks(yamlText));
+
   const hostRoot = opts.hostRoot ?? join(home, ".bob", "host");
   const { positionsRoot } = opts;
   checks.push(
@@ -754,6 +759,34 @@ export function webChecks(yamlText: string | undefined): DoctorCheck[] {
   // address rule and admits a public URL, without dispatching a request.
   checks.push(webFetchHealth());
   return checks;
+}
+
+// bob#600: flair.private_memories, judged by the function a session's config
+// resolution uses. Only a refusal is a finding. A role that cannot be loaded is
+// the tool allowlist check's finding.
+function privateMemoriesChecks(yamlText: string | undefined): DoctorCheck[] {
+  if (yamlText === undefined || !readCapabilities(yamlText).includes("flair")) return [];
+  let block: Record<string, unknown>;
+  let role: RoleTemplate;
+  try {
+    block = readBlock(yamlText, "flair") ?? {};
+    role = loadRole(readAgentRole(yamlText) as BobRole);
+  } catch {
+    return [];
+  }
+  try {
+    projectPrivateMemories(block, yamlText, role);
+    return [];
+  } catch (err) {
+    return [
+      {
+        name: "private memories",
+        status: "fail",
+        detail: err instanceof Error ? err.message : String(err),
+        fix: "set flair.private_memories: true in bob.yaml, or remove the line",
+      },
+    ];
+  }
 }
 
 // bob#478: the answers to the owner's DM, from local files. The settings, the policy and
