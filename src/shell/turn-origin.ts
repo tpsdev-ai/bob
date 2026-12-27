@@ -9,7 +9,8 @@ export type TurnOrigin =
   | { kind: "cron"; job: string }
   // bob#600: `guildId` is the server the message itself names. A direct message
   // has none, so an origin without one never counts as a server channel.
-  // bob#609: `owner` is there when the agent's owner wrote the message, and only as true.
+  // bob#609: `owner` is there when bob knows that the agent's owner wrote the message, and
+  // only as true.
   // The Discord client compares the ids; no user id goes into the origin.
   | { kind: "discord"; channelId: string; guildId?: string; owner?: true }
   // bob#356: speech heard in the room (both reachy profiles use this one kind).

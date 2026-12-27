@@ -167,7 +167,8 @@ export interface DiscordJsClientOptions {
   // mention of one is not looked up, in the cache or over REST.
   protectedChannels?: ReadonlySet<string>;
   privateDm?: PrivateDmIngress;
-  /** bob#609: the owner's user id. `fromOwner` marks a message that counts as the owner's. */
+  /** bob#609: the owner's user id. `fromOwner` of their new message or reply is true in a
+   *  server, and in a direct message a function that asks Discord whether the DM is theirs. */
   ownerUserId?: string;
   /** The time in milliseconds since the epoch, for the private DM (default: Date.now). */
   now?: () => number;

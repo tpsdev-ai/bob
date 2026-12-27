@@ -8,6 +8,7 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSyn
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { formatWithOptions } from "node:util";
 import { ChannelType, Client, MessageReferenceType, MessageType } from "discord.js";
 import { applyModelScaffold } from "../../../src/shell/models.js";
 import { type PersistentHandle, startPersistent } from "../../../src/shell/persistent.js";
@@ -124,7 +125,7 @@ async function onDuty(own: string, role = "jarvis") {
     globalThis.fetch = realFetch;
   });
   globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
-    const { hostname, pathname } = new URL(url instanceof Request ? url.url : String(url));
+    const { hostname, pathname, search } = new URL(url instanceof Request ? url.url : String(url));
     if (hostname !== "discord.com") return realFetch(url, init);
     // As the real one: an aborted signal sends nothing, and ends a request that waits.
     const aborted = Promise.withResolvers<never>();
@@ -133,7 +134,7 @@ async function onDuty(own: string, role = "jarvis") {
     init?.signal?.addEventListener("abort", () => aborted.reject(init.signal?.reason));
     const request = `${init?.method} ${pathname}`;
     const headers = JSON.stringify([...new Headers(init?.headers)]);
-    seen.requests.push(`${request} ${headers} ${init?.body ?? ""}`);
+    seen.requests.push(`${request}${search} ${headers} ${init?.body ?? ""}`);
     if (init?.method === "GET") {
       seen.checks.push(request);
       const answer = seen.answers.shift();
@@ -147,7 +148,7 @@ async function onDuty(own: string, role = "jarvis") {
 
   for (const level of ["log", "info", "warn", "error", "debug"] as const) {
     const spy = spyOn(console, level).mockImplementation((...args: unknown[]) => {
-      seen.logs.push(args.map(String).join(" "));
+      seen.logs.push(formatWithOptions({ depth: null }, ...args));
     });
     cleanups.push(() => spy.mockRestore());
   }
@@ -441,11 +442,11 @@ describe("whose message it was (#609)", () => {
     expect(new Set(busy(DM)).size).toBe(1);
   }, 60_000);
 
-  it("an ownerUserId that is not an id refuses the start, naming the field", async () => {
+  it("an ownerUserId with another character than a digit refuses the start, naming the field", async () => {
     await expect(onDuty('  ownerUserId: "77x77"\n')).rejects.toThrow("/ownerUserId");
   }, 60_000);
 
-  it("without ownerUserId nobody is the owner, and bob does not ask Discord", async () => {
+  it("without ownerUserId the author of an ordinary Discord turn is unknown, and bob does not ask Discord", async () => {
     const { seen, say } = await onDuty("");
     expect(await say()).toBe("channel unknown");
     expect(await say({ channel_id: THREAD })).toBe("channel unknown");

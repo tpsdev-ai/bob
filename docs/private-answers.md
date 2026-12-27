@@ -69,7 +69,7 @@ private_answers:
 }
 ```
 
-- `principalId` and `dmChannelId` are the Discord ids of the person and of their DM with the agent's bot. If `bob.yaml` sets `discord.ownerUserId`, it must be the same id as `principalId`, or bob does not start.
+- `principalId` and `dmChannelId` are the Discord ids of the person and of their DM with the agent's bot. When the `discord` capability is on and `bob.yaml` sets `discord.ownerUserId`, it must be the same id as `principalId`, or bob does not start.
 - For calendars, `operations` needs `events.list`, and `events.get` for the details of one event.
   `fields` are what the model sees of an event.
 - A calendar of the agent's own account has the role `own`.
