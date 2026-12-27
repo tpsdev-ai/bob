@@ -54,7 +54,8 @@ function topLevelBlocks(text: string): string[] {
   return keys;
 }
 
-// Every string a reader returned that still carries a comment.
+// The text ` #` in a value a reader returned from the README examples: a
+// comment the reader left in place.
 function commentValues(value: unknown, path: string): string[] {
   if (typeof value === "string") return value.includes(" #") ? [path] : [];
   if (Array.isArray(value)) {

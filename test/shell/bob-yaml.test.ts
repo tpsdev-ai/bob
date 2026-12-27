@@ -53,6 +53,23 @@ describe("readCapabilities", () => {
     expect(readCapabilities("capabilities: []")).toEqual([]);
   });
 
+  it("keeps an unquoted number in an inline list as text", () => {
+    expect(readCapabilities("capabilities: [001, 123456789012345678]")).toEqual([
+      "001",
+      "123456789012345678",
+    ]);
+  });
+
+  it("keeps every digit of a quoted number in an inline list", () => {
+    expect(readCapabilities('capabilities: ["123456789012345678"]')).toEqual([
+      "123456789012345678",
+    ]);
+  });
+
+  it("takes a comment off a block item after a bracket in the value", () => {
+    expect(readCapabilities("capabilities:\n  - prefix['x # a note\n")).toEqual(["prefix['x"]);
+  });
+
   it("stops at the next top-level key", () => {
     const yaml = [
       "capabilities:",
@@ -419,6 +436,21 @@ describe("readBlock — YAML comments (#619)", () => {
     ],
     ["behind an inline list", ["b:", "  key: [a, b] # a note", ""].join("\n"), { key: ["a", "b"] }],
     [
+      "behind a value with a tab before the hash",
+      ["b:", "  key: value\t# a note", ""].join("\n"),
+      { key: "value" },
+    ],
+    [
+      "after an apostrophe in a bracket in the middle of a value",
+      ["b:", "  key: prefix['x # a note", ""].join("\n"),
+      { key: "prefix['x" },
+    ],
+    [
+      "after a double quote in a bracket in the middle of a value",
+      ["b:", '  key: prefix["x # a note', ""].join("\n"),
+      { key: 'prefix["x' },
+    ],
+    [
       "behind a name that opens a list",
       ["b:", "  key: # a note", "    - one", ""].join("\n"),
       { key: ["one"] },
@@ -449,6 +481,29 @@ describe("readBlock — YAML comments (#619)", () => {
   it("keeps a quoted value and a comma in an inline list as text", () => {
     const yaml = ["b:", "  key: [\"123456789012345678\", 'a, b'] # a note", ""].join("\n");
     expect(readBlock(yaml, "b")).toEqual({ key: ["123456789012345678", "a, b"] });
+  });
+
+  it("keeps a quoted text with a hash in an inline list", () => {
+    const yaml = ["b:", "  key: [\"one # two\", 'three # four'] # note", ""].join("\n");
+    expect(readBlock(yaml, "b")).toEqual({ key: ["one # two", "three # four"] });
+  });
+
+  it("keeps a quoted list item that holds a hash", () => {
+    const yaml = ["b:", "  key:", '    - "a # b" # a note', ""].join("\n");
+    expect(readBlock(yaml, "b")).toEqual({ key: ["a # b"] });
+  });
+
+  it("keeps every digit of a quoted number in a mapping item", () => {
+    const yaml = [
+      "b:",
+      "  rows:",
+      "    - name: a",
+      '      ids: ["123456789012345678"] # a note',
+      "",
+    ].join("\n");
+    expect(readBlock(yaml, "b")).toEqual({
+      rows: [{ name: "a", ids: ["123456789012345678"] }],
+    });
   });
 });
 

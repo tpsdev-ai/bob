@@ -37,7 +37,9 @@ export function readCapabilities(yamlText: string): string[] {
     // Inline-flow form: capabilities: [a, b, c] (also handles `[]`).
     if (inline.startsWith("[")) {
       const inner = inline.replace(/^\[/, "").replace(/\]\s*$/, "");
-      return splitList(inner).map((item) => String(coerceScalar(item)));
+      // Capability names stay TEXT: an unquoted `001` or a long number is a
+      // name, not a number (as on main). Other lists still coerce scalars.
+      return splitList(inner).map((item) => stripQuotes(item));
     }
     // Inline scalar after the colon is unusual for a list; ignore it and read
     // the following block-sequence items.
@@ -1308,15 +1310,16 @@ function addCronKv(obj: Record<string, string>, kv: string): void {
 
 // Remove a YAML comment from one line. A `#` starts a comment at the start of
 // the line or after a space or tab, and never inside a quoted text. A quote
-// opens quoted text only where a value begins: after `- `, after `name: `, and
-// inside an inline list after `[` or `,`. Anywhere else an apostrophe is part
-// of an unquoted value (`it's # note`).
+// opens quoted text, and a `[` opens an inline list, only where a value begins:
+// after `- `, after `name: `, or inside a list that is already open. Anywhere
+// else a quote or a `[` is part of an unquoted value (`it's # note`, `a['x`).
 function stripYamlComment(line: string): string {
   let inSingle = false;
   let inDouble = false;
   // The next non-blank character starts a value, so a quote there is a quote.
   let valueStart = true;
-  // Inside an inline-flow list (`[...]`), where `,` starts the next item.
+  // Inside an inline-flow list opened at a value start, where `,` starts the
+  // next item and its value.
   let listDepth = 0;
   for (let i = 0; i < line.length; i++) {
     const ch = line[i];
@@ -1341,6 +1344,7 @@ function stripYamlComment(line: string): string {
       return line.slice(0, i);
     }
     if (ch === " " || ch === "\t") continue;
+    const atValueStart = valueStart;
     if (valueStart) {
       valueStart = false;
       if (ch === '"') {
@@ -1357,7 +1361,7 @@ function stripYamlComment(line: string): string {
         continue;
       }
     }
-    if (ch === "[") {
+    if (ch === "[" && atValueStart) {
       listDepth++;
       valueStart = true;
       continue;
