@@ -21,6 +21,10 @@ export interface RoleTemplate {
     // cover them.
     allowResidentWeb?: boolean;
   };
+  // bob#600: true when flair_write saves a memory privately unless the call
+  // shares it. bob.yaml's `flair.private_memories` may turn it on for one agent,
+  // never off against the role (capability-loader.ts). Validated at load.
+  privateMemories?: boolean;
   default_provider?: string;
   default_model?: string;
   exploration_budget?: number;
@@ -113,6 +117,9 @@ export function loadRoleFrom(roots: readonly string[], role: BobRole): RoleTempl
         throw new Error(`${configPath}: "require_edit_or_blocked" must be true or false.`);
       }
       requireEditOrBlocked = config.require_edit_or_blocked;
+    }
+    if (config.privateMemories !== undefined && typeof config.privateMemories !== "boolean") {
+      throw new Error(`${configPath}: "privateMemories" must be true or false.`);
     }
     let finalMarkers: string[] | undefined;
     if (config.final_markers !== undefined) {

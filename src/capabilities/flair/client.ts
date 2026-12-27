@@ -9,7 +9,7 @@
 //   signature = Ed25519( "<agentId>:<tsMs>:<nonce>:<METHOD>:<path>" )
 //   - tsMs is Date.now() in MILLISECONDS (NOT seconds — a 1000x error → 401).
 //   search: POST /SemanticSearch {agentId, q, limit} -> { results:[{id,content,createdAt,_score}] }
-//   write : PUT  /Memory/<id> {id, agentId, content, durability, createdAt, supersedes?}
+//   write : PUT  /Memory/<id> {id, agentId, content, durability, createdAt, supersedes?, visibility?}
 //   get   : GET  /Memory/<id>
 //   soul  : PUT  /Soul/<agentId:key> {id, agentId, key, value, durability, createdAt}
 //           GET  /Soul/<agentId:key>

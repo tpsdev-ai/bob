@@ -11,6 +11,7 @@ const valid: TurnOrigin[] = [
   { kind: "mail", from: "a".repeat(64) },
   { kind: "cron", job: "a".repeat(64) },
   { kind: "discord", channelId: "1".repeat(20) },
+  { kind: "discord", channelId: "123456789", guildId: "2".repeat(20) },
 ];
 const invalid: TurnOrigin[] = [
   { kind: "mail", from: "a".repeat(300) },
@@ -25,6 +26,10 @@ const invalid: TurnOrigin[] = [
   { kind: "discord", channelId: "12-34" },
   { kind: "mail", from: "" },
   { kind: "discord", channelId: "" },
+  { kind: "discord", channelId: "123456789", guildId: "" },
+  { kind: "discord", channelId: "123456789", guildId: "12abc" },
+  { kind: "discord", channelId: "123456789", guildId: "2".repeat(21) },
+  { kind: "discord", channelId: "123456789", guildId: null as never },
   { kind: "mail", from: "a".repeat(65) },
   { kind: "cron", job: "" },
 ];

@@ -26,6 +26,7 @@ import type { BobCapabilityManifest, CatalogEntry } from "./capability.js";
 import { lookupCapability as defaultLookup } from "./capability-catalog.js";
 import { resolveExtensionSource as defaultResolveSource } from "./capability-resolve.js";
 import { assertWebComposition, capabilityListView } from "./data-class.js";
+import type { RoleTemplate } from "./role-loader.js";
 
 // One resolved, validated capability.
 export interface ResolvedCapability {
@@ -49,6 +50,8 @@ export interface CapabilityResolution {
   extensionSources: string[];
 }
 
+type PrivateMemoriesRole = Pick<RoleTemplate, "role" | "privateMemories">;
+
 export interface ResolveCapabilitiesOptions {
   // The bob.yaml contents (already read by the caller).
   yamlText: string;
@@ -62,6 +65,10 @@ export interface ResolveCapabilitiesOptions {
   // the skipped names against the grant/position, so this is how a capability
   // disabled by the local override layer is not loaded.
   only?: readonly string[];
+  // bob#600: loads the agent's packaged role, whose `privateMemories` goes into
+  // the `flair` config. Read for a declared `flair` only. A session's config
+  // resolution passes it; without it the block's own value stands.
+  role?: () => PrivateMemoriesRole;
 }
 
 // Resolve + validate an agent's declared capabilities. Throws a single,
@@ -113,7 +120,12 @@ export function resolveCapabilities(opts: ResolveCapabilitiesOptions): Capabilit
       );
     }
 
-    const config = projectAgentSettings(name, readBlock(opts.yamlText, name) ?? {}, opts.yamlText);
+    const config = projectAgentSettings(
+      name,
+      readBlock(opts.yamlText, name) ?? {},
+      opts.yamlText,
+      opts.role,
+    );
     if (!Value.Check(entry.manifest.configSchema, config)) {
       const first = [...Value.Errors(entry.manifest.configSchema, config)][0];
       const where = first?.instancePath ? ` (at ${first.instancePath})` : "";
@@ -227,15 +239,41 @@ export function readVoiceCapture(yamlText: string): false {
   return false;
 }
 
+/** bob#600: the `flair` block with the role's `privateMemories` applied. The role
+ *  can turn the setting on and bob.yaml may turn it on for one agent; a `false`
+ *  against the role widens who can read the agent's memories and is refused. */
+export function projectPrivateMemories(
+  block: Record<string, unknown>,
+  yamlText: string,
+  role: PrivateMemoriesRole | undefined,
+): Record<string, unknown> {
+  const own = block.private_memories;
+  const line = () => lineOf(yamlText, /^\s+private_memories\s*:/);
+  if (own !== undefined && typeof own !== "boolean") {
+    throw new BobYamlError("flair", line(), '"private_memories" must be true or false.');
+  }
+  if (role?.privateMemories !== true) return block;
+  if (own === false) {
+    throw new BobYamlError(
+      "flair",
+      line(),
+      `bob.yaml widens who can read this agent's memories beyond the "${role.role}" role: flair.private_memories is false, but the role saves memories privately. bob.yaml may turn the setting on, never off against the role (roles/${role.role}/role.json).`,
+    );
+  }
+  return { ...block, private_memories: true };
+}
+
 /** Apply the agent-level settings bob projects into a capability's config
- *  block. `reachy` receives the wake name from `voice.wakeName` and capture
+ *  block. `flair` receives the role's `privateMemories`. `reachy` receives the wake name from `voice.wakeName` and capture
  *  from `voice.capture`; its own block may set neither (two sources of truth
  *  is how a device goes silently deaf). */
 function projectAgentSettings(
   name: string,
   block: Record<string, unknown>,
   yamlText: string,
+  role: ResolveCapabilitiesOptions["role"],
 ): Record<string, unknown> {
+  if (name === "flair") return projectPrivateMemories(block, yamlText, role?.());
   if (name !== "reachy") return block;
   assertV1SpeechOrigins(block);
   if (Object.hasOwn(block, "wakeName")) {

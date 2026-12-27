@@ -17,6 +17,7 @@ import {
   shouldProcessMessage,
 } from "../../../src/capabilities/discord/discord-js-client.js";
 import type { DiscordMessage } from "../../../src/shell/discord-types.js";
+import type { TurnOrigin } from "../../../src/shell/turn-origin.js";
 import { DM, HUMAN } from "../../shell/google-fake-478.js";
 
 // Covers construction/interface, the REST-path mapping (the client's `rest`
@@ -483,24 +484,30 @@ describe("shouldProcessMessage", () => {
 describe("real DiscordJsClient → wireDiscordCapability admission", () => {
   const BOT = "999";
 
-  function wireRealClient(): { client: DiscordJsClient; admitted: string[] } {
+  function wireRealClient(channelIds = [CHANNEL]): {
+    client: DiscordJsClient;
+    admitted: string[];
+    origins: TurnOrigin[];
+  } {
     const client = new DiscordJsClient({ token: "fake", botUserId: BOT });
     // No gateway login and no REST: outbound calls resolve locally.
     internals(client).rest.post = async () => undefined;
     const admitted: string[] = [];
+    const origins: TurnOrigin[] = [];
     const pi: PiLike = { registerTool: () => {}, on: () => {} };
     wireDiscordCapability({
       pi,
       client,
-      config: { tokenFile: "/secrets/bot.token", channelIds: [CHANNEL] },
-      admitTurn: (_origin, content) => {
+      config: { tokenFile: "/secrets/bot.token", channelIds },
+      admitTurn: (origin, content) => {
+        origins.push(origin);
         admitted.push(content);
         return Promise.resolve([]);
       },
       log: () => {},
     });
     seedGuild(client);
-    return { client, admitted };
+    return { client, admitted, origins };
   }
 
   function message(id: string, content: string, mentions: Array<{ id: string; username: string }>) {
@@ -542,6 +549,21 @@ describe("real DiscordJsClient → wireDiscordCapability admission", () => {
     dispatch(client, message("100000000000000072", "<@999>", [{ id: BOT, username: "Rocky" }]));
     await Promise.resolve();
     expect(admitted).toEqual([]);
+  });
+
+  it("(iv) the turn's origin names the server of a server message, and none for a DM (#600)", async () => {
+    const { client, origins } = wireRealClient([CHANNEL, DM_CHANNEL]);
+    const mentions = [{ id: BOT, username: "Rocky" }];
+    const guild = message("100000000000000073", "<@999> hello", mentions);
+    dispatch(client, guild);
+    // Discord's payload for a DM has no guild_id.
+    const { guild_id: _none, ...dm } = guild;
+    dispatch(client, { ...dm, id: "100000000000000074", channel_id: DM_CHANNEL });
+    await Promise.resolve();
+    expect(origins).toEqual([
+      { kind: "discord", channelId: CHANNEL, guildId: GUILD },
+      { kind: "discord", channelId: DM_CHANNEL },
+    ]);
   });
 });
 

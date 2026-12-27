@@ -13,6 +13,7 @@ import {
   type PiLike,
   wireFlairCapability,
 } from "../../../src/capabilities/flair/index.js";
+import type { TurnOrigin } from "../../../src/shell/turn-origin.js";
 
 const { subtle } = webcrypto;
 
@@ -1549,5 +1550,206 @@ describe("FlairHttpClient — record ids are unique per write (bob#180 round 4)"
     expect((await a.get(wa.id))?.content).toBe("A's memory"); // both remain readable
     expect((await b.get(wb.id))?.content).toBe("B's memory");
     expect(store.size).toBe(2);
+  });
+});
+
+describe("flair_write with private_memories (#600)", () => {
+  const CONFIG = { url: "http://127.0.0.1:9926", agentId: "agent-a", keyFile: "/unused" };
+  const GUILD_TURN: TurnOrigin = { kind: "discord", channelId: "111", guildId: "222" };
+  const CRON_TURN: TurnOrigin = { kind: "cron", job: "brief" };
+
+  type WithProperties = { parameters: { properties: Record<string, { description?: string }> } };
+
+  // The real client, signing over a fake fetch that records every request.
+  function wired(options: {
+    privateMemories?: boolean;
+    readOrigin?: () => unknown;
+    status?: number;
+  }) {
+    const pi = new FakePi();
+    const requests: Array<{ method: string; body: string }> = [];
+    const { status = 200, ...wiring } = options;
+    const { privateKey } = generateKeyPairSync("ed25519");
+    const pem = privateKey.export({ format: "pem", type: "pkcs8" }).toString();
+    const client = new FlairHttpClient({
+      ...CONFIG,
+      now: () => 1_700_000_000_000,
+      uuid: () => "u1",
+      readFile: () => Buffer.from(pem),
+      fetchImpl: async (_url, init) => {
+        requests.push({ method: init.method, body: String(init.body) });
+        return { ok: status === 200, status, text: async () => "{}" };
+      },
+    });
+    wireFlairCapability({ pi, client, log: () => {}, ...(wiring as object) });
+    return { pi, requests };
+  }
+  const on = (origin: unknown) => wired({ privateMemories: true, readOrigin: () => origin });
+  const keys = (pi: FakePi) =>
+    Object.keys((pi.tools.get("flair_write") as WithProperties).parameters.properties);
+
+  it.each([
+    ["absent", {}],
+    ["false", { privateMemories: false, readOrigin: () => GUILD_TURN }],
+  ])("setting %s: the tool, the request body and the answer have no visibility", async (_n, o) => {
+    const { pi, requests } = wired(o);
+    const tool = pi.tools.get("flair_write");
+    expect(tool?.description).toBe(
+      "Store a durable memory worth remembering across sessions. Prefer persistent/permanent for stable facts; standard for working notes.",
+    );
+    expect(keys(pi)).toEqual(["content", "durability", "supersedes"]);
+    expect((tool as WithProperties).parameters.properties.supersedes?.description).toBe(
+      "Id of an existing memory this one replaces.",
+    );
+    expect(tool?.prepareArguments).toBeUndefined();
+    const args = { content: "a fact", durability: "persistent", supersedes: "old" };
+    expect(await pi.call("flair_write", { ...args, share: true })).toBe("stored memory agent-a-u1");
+    expect(requests).toEqual([
+      {
+        method: "PUT",
+        body: '{"id":"agent-a-u1","agentId":"agent-a","content":"a fact","durability":"persistent","createdAt":"2023-11-14T22:13:20.000Z","supersedes":"old"}',
+      },
+    ]);
+  });
+
+  it("setting on: the tool has a share parameter and says what private and shared mean", () => {
+    const { pi } = on(GUILD_TURN);
+    expect(keys(pi)).toEqual(["content", "durability", "supersedes", "share"]);
+    expect(pi.tools.get("flair_write")?.description).toContain(
+      "A memory is private by default: only you and a Flair admin can read it. Every agent of the office can read one stored with share: true.",
+    );
+    const parameters = JSON.stringify(pi.tools.get("flair_write")?.parameters);
+    expect(parameters).toContain(
+      "If that one is shared, it stays shared: the other agents may still be able to list it and read it by its id.",
+    );
+    expect(parameters).toContain(
+      "Refused with durability ephemeral, and in a turn that came from a direct message",
+    );
+  });
+
+  it.each([undefined, "permanent", "persistent", "standard", "ephemeral"])(
+    "stores a memory of durability %p privately by default, also in a direct message",
+    async (durability) => {
+      for (const origin of [GUILD_TURN, { kind: "discord-dm" }, undefined]) {
+        for (const share of [undefined, false]) {
+          const { pi, requests } = on(origin);
+          const args = { content: "a fact", durability, share, supersedes: "old" };
+          expect(await pi.call("flair_write", args)).toBe("stored memory agent-a-u1 (private)");
+          expect(requests).toHaveLength(1);
+          expect(JSON.parse(requests[0]?.body ?? "")).toMatchObject({
+            content: "a fact",
+            visibility: "private",
+            durability: durability ?? "standard",
+            supersedes: "old",
+          });
+        }
+      }
+    },
+  );
+
+  it.each([
+    ["a server channel", GUILD_TURN],
+    ["a scheduled job", CRON_TURN],
+    ["a run", { kind: "run" }],
+  ])("share: true in %s stores a shared memory", async (_name, origin) => {
+    for (const durability of [undefined, "standard", "persistent", "permanent"]) {
+      for (const supersedes of [undefined, "old"]) {
+        const { pi, requests } = on(origin);
+        const args = {
+          content: "a fact",
+          share: true,
+          ...(durability !== undefined ? { durability } : {}),
+          ...(supersedes !== undefined ? { supersedes } : {}),
+        };
+        const outcome = await callThroughPi(pi, "flair_write", args);
+        expect(outcome.isError).toBe(false);
+        expect(toolText(outcome)).toBe("stored memory agent-a-u1 (shared with the office)");
+        expect(requests.map((r) => r.method)).toEqual(["PUT"]);
+        const body = JSON.parse(requests[0]?.body ?? "");
+        expect([body.content, body.visibility]).toEqual(["a fact", "shared"]);
+        expect([body.durability, body.supersedes]).toEqual([durability ?? "standard", supersedes]);
+      }
+    }
+  });
+
+  it("a share that is not a boolean is refused before pi converts it, and null counts as left out", async () => {
+    for (const share of [1, 0, "1", "true", "TRUE", "false", [true], {}]) {
+      const { pi, requests } = on(GUILD_TURN);
+      const outcome = await callThroughPi(pi, "flair_write", { content: "a fact", share });
+      expect(outcome.isError).toBe(true);
+      expect(toolText(outcome)).toContain("share must be true or false");
+      expect(requests).toEqual([]);
+    }
+    const { pi, requests } = on(GUILD_TURN);
+    const outcome = await callThroughPi(pi, "flair_write", { content: "a fact", share: null });
+    expect(toolText(outcome)).toBe("stored memory agent-a-u1 (private)");
+    expect(requests.map((r) => JSON.parse(r.body).visibility)).toEqual(["private"]);
+  });
+
+  it.each([400, 403, 409])(
+    "Flair refuses the write with %s: an error, and no second request",
+    async (status) => {
+      for (const share of [true, false]) {
+        const { pi, requests } = wired({
+          privateMemories: true,
+          readOrigin: () => GUILD_TURN,
+          status,
+        });
+        const args = { content: "a fact", share, supersedes: "old" };
+        const outcome = await callThroughPi(pi, "flair_write", args);
+        expect(outcome.isError).toBe(true);
+        expect(toolText(outcome)).toContain(String(status));
+        expect(toolText(outcome)).not.toContain("stored memory");
+        expect(requests.map((r) => JSON.parse(r.body).visibility)).toEqual([
+          share ? "shared" : "private",
+        ]);
+      }
+    },
+  );
+
+  it.each([
+    ["a DM that arrives as discord", { kind: "discord", channelId: "111" }, "a direct message"],
+    ["the pinned DM", { kind: "discord-dm" }, "a direct message"],
+    ["a mail", { kind: "mail", from: "agent-b" }, "a mail"],
+    ["the microphone", { kind: "voice" }, "the microphone"],
+    ["an unbound turn", undefined, "cannot tell where this turn came from"],
+    ["a kind it does not know", { kind: "sms" }, "cannot tell where this turn came from"],
+  ])("share: true from %s is refused and stores nothing", async (_name, origin, reason) => {
+    const { pi, requests } = on(origin);
+    const outcome = await callThroughPi(pi, "flair_write", { content: "a fact", share: true });
+    expect(outcome.isError).toBe(true);
+    expect(toolText(outcome)).toContain(reason);
+    expect(toolText(outcome)).toContain("Nothing was stored");
+    expect(requests).toEqual([]);
+  });
+
+  it("share: true without an origin reader, or with one that throws, stores nothing", async () => {
+    const broken = () => {
+      throw new Error("no origin");
+    };
+    for (const readOrigin of [undefined, broken]) {
+      const { pi, requests } = wired({ privateMemories: true, readOrigin });
+      await expect(pi.call("flair_write", { content: "a fact", share: true })).rejects.toThrow();
+      expect(requests).toEqual([]);
+    }
+  });
+
+  it("share: true with durability ephemeral is refused with the ways out", async () => {
+    const { pi, requests } = on(CRON_TURN);
+    const args = { content: "a fact", share: true, durability: "ephemeral" };
+    await expect(pi.call("flair_write", args)).rejects.toThrow(
+      /an ephemeral memory is always private.*standard, persistent or permanent/,
+    );
+    expect(requests).toEqual([]);
+  });
+
+  it("the config block takes private_memories as true or false only", () => {
+    const load = (value: unknown) =>
+      loadConfigFromEnv({
+        [CONFIG_ENV_VAR]: JSON.stringify({ ...CONFIG, private_memories: value }),
+      } as NodeJS.ProcessEnv);
+    expect(load(true).private_memories).toBe(true);
+    expect(load(false).private_memories).toBe(false);
+    expect(() => load("yes")).toThrow("config is invalid");
   });
 });
