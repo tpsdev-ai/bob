@@ -20,11 +20,9 @@ function fakeWarmSession(): {
   session: RunSession;
   prompts: string[];
   disposed: () => boolean;
-  idleWaits: () => number;
 } {
   const prompts: string[] = [];
   let disposed = false;
-  let idleWaits = 0;
   const session: RunSession = {
     subscribe() {
       return () => {};
@@ -32,11 +30,6 @@ function fakeWarmSession(): {
     async prompt(text: string) {
       if (disposed) throw new Error("prompt() after dispose() — session was torn down");
       prompts.push(text);
-    },
-    async waitForIdle() {
-      // The persistent runtime awaits this before disposing so a SIGTERM
-      // doesn't cut off an in-flight turn.
-      idleWaits += 1;
     },
     dispose() {
       disposed = true;
@@ -46,7 +39,6 @@ function fakeWarmSession(): {
     session,
     prompts,
     disposed: () => disposed,
-    idleWaits: () => idleWaits,
   };
 }
 
@@ -89,9 +81,13 @@ describe("runPersistent / startPersistent", () => {
     rmSync(root, { recursive: true, force: true });
   });
 
-  it("builds ONE warm session that stays usable across multiple prompts", async () => {
-    const fake = fakeWarmSession();
-    const factory: RunSessionFactory = async () => fake.session;
+  it("keeps ONE session for a channel across its turns, and never prompts the resident one", async () => {
+    const [resident, fake] = [fakeWarmSession(), fakeWarmSession()];
+    const builds: Array<string | undefined> = [];
+    const factory: RunSessionFactory = async (config) => {
+      builds.push(config.borrower);
+      return config.borrower === undefined ? resident.session : fake.session;
+    };
 
     const handle = await startPersistent({
       name: "pulse",
@@ -100,16 +96,16 @@ describe("runPersistent / startPersistent", () => {
       log: () => {},
     });
 
-    // The session is reused — multiple sendUserMessage-equivalent prompts over
-    // its lifetime, no re-creation, no dispose between them.
-    await handle.session.prompt("first");
-    await handle.session.prompt("second");
-    await handle.session.prompt("third");
+    // No re-creation and no dispose between the turns.
+    for (const text of ["first", "second", "third"])
+      await handle.admitTurn({ kind: "discord", channelId: "100", guildId: "900" }, text);
     expect(fake.prompts).toEqual(["first", "second", "third"]);
-    expect(fake.disposed()).toBe(false);
+    expect(builds).toEqual([undefined, "primary"]);
+    expect([fake.disposed(), resident.disposed()]).toEqual([false, false]);
 
     await handle.shutdown();
-    expect(fake.disposed()).toBe(true);
+    expect([fake.disposed(), resident.disposed()]).toEqual([true, true]);
+    expect(resident.prompts).toEqual([]);
   });
 
   it("passes the resolved provider/model through", async () => {
@@ -145,18 +141,37 @@ describe("runPersistent / startPersistent", () => {
     await handle.shutdown();
   });
 
-  it("shutdown() awaits in-flight work (waitForIdle) before disposing", async () => {
-    const fake = fakeWarmSession();
-    const factory: RunSessionFactory = async () => fake.session;
+  it("shutdown() awaits the turn that runs before disposing", async () => {
+    const [resident, fake] = [fakeWarmSession(), fakeWarmSession()];
+    let release = () => {};
+    const running = new Promise<void>((resolve) => {
+      const { prompt } = fake.session;
+      fake.session.prompt = async (text) => {
+        await prompt(text);
+        const held = new Promise<void>((done) => {
+          release = done;
+        });
+        resolve();
+        await held;
+      };
+    });
+    const factory: RunSessionFactory = async (config) =>
+      config.borrower === undefined ? resident.session : fake.session;
     const handle = await startPersistent({
       name: "pulse",
       agentsRoot: root,
       sessionFactory: factory,
       log: () => {},
     });
-    await handle.shutdown();
-    expect(fake.idleWaits()).toBe(1); // awaited idle exactly once
-    expect(fake.disposed()).toBe(true);
+    const turn = handle.admitTurn({ kind: "discord", channelId: "100" }, "hi");
+    await running;
+    const shutdown = handle.shutdown();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect([fake.disposed(), resident.disposed()]).toEqual([false, false]);
+    release();
+    await turn;
+    await shutdown;
+    expect([fake.disposed(), resident.disposed()]).toEqual([true, true]);
   });
 
   it("shutdown() is idempotent (a second SIGTERM doesn't double-dispose)", async () => {

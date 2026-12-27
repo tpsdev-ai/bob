@@ -35,8 +35,9 @@ import {
   createToolAdmissionExtension,
   VOICE_GRANT_REFUSAL,
 } from "../../src/shell/tool-admission.js";
-import { createTurnAdmission, runtimeEventBus } from "../../src/shell/turn-admission.js";
+import { runtimeEventBus } from "../../src/shell/turn-admission.js";
 import type { TurnOrigin } from "../../src/shell/turn-origin.js";
+import { createBoundAdmission as createTurnAdmission } from "./bound-admission.js";
 
 const STUB_PROVIDER = "bob-voice-gate-356";
 const STUB_API = "bob-voice-gate-356-api";

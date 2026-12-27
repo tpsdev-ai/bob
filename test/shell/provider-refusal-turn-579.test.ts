@@ -42,7 +42,7 @@ import { ReasoningOnlyExhaustedError } from "../../src/shell/reasoning-retry.js"
 import type { RunSession, RunSessionFactory } from "../../src/shell/run.js";
 import { createBobRuntimeFactory } from "../../src/shell/session.js";
 import { ToolLoopError } from "../../src/shell/tool-loop.js";
-import { createTurnAdmission } from "../../src/shell/turn-admission.js";
+import { createBoundAdmission as createTurnAdmission } from "./bound-admission.js";
 
 const STUB_PROVIDER = "bob-refusal-stub-579";
 const STUB_API = "bob-refusal-stub-579-api";

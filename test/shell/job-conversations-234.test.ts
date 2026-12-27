@@ -1,4 +1,5 @@
-// bob#234 — a scheduled job's run has a conversation of its own.
+// bob#234 — each admitted Discord channel, thread and ordinary direct message has a
+// conversation of its own, and so has a scheduled job's run.
 //
 // Real: the persistent runtime from the BUILD (so the runtime and the capabilities pi
 // loads share bob's modules, as in production), its own session factory, pi's sessions,
@@ -23,6 +24,7 @@ import {
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { AgentSession } from "@earendil-works/pi-coding-agent";
 import { DiscordJsClient } from "../../dist/capabilities/discord/discord-js-client.js";
 import { FlairHttpClient } from "../../dist/capabilities/flair/client.js";
 import { startCronScheduler } from "../../dist/shell/cron.js";
@@ -45,12 +47,14 @@ import { basePolicy } from "./google-fake-478.js";
 const CHANNEL = "111";
 const OTHER_CHANNEL = "222";
 const DM = "333";
+// A thread is a channel of its own in Discord, with a channel id and the server's id.
+const THREAD = "444";
 const GUILD = "77777777777777777";
 const NOTICES = "44444444444444444";
 const PRIVATE_DM = "55555555555555555";
 const NOTE = "BOB WHAT REMAINS";
-// A runtime's beacon goes on after its shutdown, and a beat then logs into a later test.
-// With this interval none is due within a test run.
+const NOT_STARTED = "I can't answer right now. Something went wrong on my side.";
+// With this interval no beat of the beacon is due within a test run.
 const BEACON_MS = 2_000_000_000;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -67,11 +71,14 @@ interface Ask {
   user: string;
   last: string;
   summary: boolean;
+  /** The word of the place whose turn the test started last; "" for a turn without one. */
+  word: string;
 }
 type Answer =
   | string
   | number
   | "silent"
+  | "empty" // no text and no output tokens: bob asks again
   | { call: string; args: object; tokens?: number }
   | { text: string; tokens: number };
 
@@ -90,6 +97,14 @@ let posts: Array<{ channelId: string; text: string }>;
 let used: Array<[boolean, string]>;
 let connected: object | undefined;
 let postFails: boolean;
+/** While set, a post waits for it. */
+let sending: Promise<void> | undefined;
+/** The admitted origin of each call of a session's stream function. */
+let origins: string[];
+/** The place's word of the turn that the test started last (`sayIn`). */
+let expected: string;
+/** The requests with the word of another place, checked in afterEach. */
+let foreign: string[];
 let inbound: (message: DiscordMessage) => void;
 let clients: number;
 let connects: number;
@@ -138,8 +153,11 @@ async function provider(from: From): Promise<string> {
         user: textOf(talk.filter(({ role }) => role === "user").at(-1)?.content),
         last: talk.at(-1)?.role ?? "",
         summary: body.includes("You are a context summarization assistant"),
+        word: expected,
       };
       asks.push(ask);
+      const others = wordsIn(body).filter((word) => word !== expected);
+      if (others.length > 0) foreign.push(`${others.join()} in a turn of ${expected || "none"}`);
       events.push(`ask ${from}`);
       // A run without an end stops here, and afterEach fails its test.
       if (asks.length > 60) runaway = true;
@@ -151,6 +169,10 @@ async function provider(from: From): Promise<string> {
         return;
       }
       res.writeHead(200, { "content-type": "text/event-stream" });
+      if (answer === "empty") {
+        res.end(`${chunk({}, "stop")}data: [DONE]\n\n`);
+        return;
+      }
       if (typeof answer === "object" && "call" in answer) {
         const call = { name: answer.call, arguments: JSON.stringify(answer.args) };
         const tool_calls = [{ index: 0, id: `t${asks.length}`, type: "function", function: call }];
@@ -176,6 +198,8 @@ interface Setup {
   model?: string;
   /** Gives the tps-mail consumer one mail, and this for the key of its sender. */
   mailKey?: () => Promise<null>;
+  /** How many conversations are kept, instead of sixteen. */
+  limit?: number;
 }
 
 async function start(setup: Setup = {}): Promise<PersistentHandle> {
@@ -253,7 +277,7 @@ ${(setup.capabilities ?? ["discord", "presence"]).map((name) => `  - ${name}\n`)
 discord:
   tokenFile: ${join(root, "bot.token")}
   channelIds:
-${[CHANNEL, OTHER_CHANNEL, DM, NOTICES].map((id) => `    - "${id}"\n`).join("")}presence:
+${[CHANNEL, OTHER_CHANNEL, DM, THREAD, NOTICES].map((id) => `    - "${id}"\n`).join("")}presence:
   url: http://127.0.0.1:9
   agentId: agent-a
   keyFile: ${join(root, "none.key")}
@@ -280,9 +304,13 @@ ${mail}`,
     log: (line: string) => logs.push(line),
     providerNow: () => new Date(nowMs),
     mailHome: root,
+    ...(setup.limit === undefined ? {} : { maxConversations: setup.limit }),
     ...(setup.mailKey === undefined ? {} : { mailConsumer: { resolveKey: setup.mailKey } }),
     cronSchedulerFactory: ((deps: Parameters<typeof startCronScheduler>[0]) => {
-      fire = (name, prompt) => deps.fire({ name, schedule: "0 6 * * *", prompt });
+      fire = (name, prompt) => {
+        expected = "";
+        return deps.fire({ name, schedule: "0 6 * * *", prompt });
+      };
       const setTimer = (run: () => void) => {
         tick = run;
         return 0 as never;
@@ -291,18 +319,21 @@ ${mail}`,
     }) as unknown as RunPersistentOptions["cronSchedulerFactory"],
     sessionFactory: async (config: RunSessionConfig) => {
       if (config.persistent === true) {
-        // No role allows this mix; the job sessions are built from the same config.
+        // No role allows this mix; the other sessions are built from the same config.
         config.tools = setup.tools ?? ["read", "discord_reply", "discord_react"];
         config.excludeTools = [];
       }
       onBuild(config);
       const session: RunSession = await real(config);
-      const kind =
-        config.persistent === true
-          ? "resident"
-          : { primary: "primary", fallback: "fallback run", none: "fallback" }[
-              config.jobRun ?? "none"
-            ];
+      const { agent } = session as unknown as {
+        agent: { streamFunction(...args: unknown[]): unknown };
+      };
+      const [send, own] = [agent.streamFunction, origins];
+      agent.streamFunction = (...args) => {
+        own.push(config.turnAdmission?.readAdmittedOrigin()?.kind ?? "none");
+        return send(...args);
+      };
+      const kind = config.borrower ?? "resident";
       events.push(`build ${kind}`);
       const dispose = session.dispose.bind(session);
       session.dispose = () => {
@@ -326,9 +357,10 @@ async function until(condition: () => boolean, what: string): Promise<void> {
 }
 
 /** Somebody writes to the bot, in a server channel or a DM; resolves with the bot's answer
- *  there. */
-async function say(channelId: string, text: string): Promise<string> {
+ *  there. `word` is what `sayIn` expects in the turn's requests. */
+async function say(channelId: string, text: string, word = ""): Promise<string> {
   const before = posts.length;
+  expected = word;
   const answer = () => posts.slice(before).find((post) => post.channelId === channelId);
   inbound({
     id: String(1000 + before),
@@ -358,13 +390,26 @@ const only = <T>(list: T[]): T => {
 };
 /** After a tool result the model ends the turn; POST:<text> posts, else `text` answers. */
 const posting =
-  (text = "fine") =>
+  (text = "fine", channelId = CHANNEL) =>
   ({ user, last }: Ask): Answer => {
     const [, wanted] = user.split("POST:");
     return wanted !== undefined && last === "user"
-      ? { call: "discord_reply", args: { channelId: CHANNEL, text: wanted } }
+      ? { call: "discord_reply", args: { channelId, text: wanted } }
       : text;
   };
+const inServer = (channelId: string) => ({ kind: "discord", channelId, guildId: GUILD }) as const;
+
+// What somebody says in a place, and what the model answers there, has the place's word.
+const WORDS: Record<string, string> = {
+  [CHANNEL]: "word-one",
+  [OTHER_CHANNEL]: "word-two",
+  [DM]: "word-dm",
+  [THREAD]: "word-thread",
+};
+const PLACES = [CHANNEL, DM, THREAD, OTHER_CHANNEL];
+const wordsIn = (text: string) => Object.values(WORDS).filter((word) => text.includes(word));
+const echo = ({ user }: Ask) => `answered ${wordsIn(user).join()}`;
+const sayIn = (place: string, text: string) => say(place, `${WORDS[place]} ${text}`, WORDS[place]);
 
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), "bob-jobs-234-"));
@@ -375,6 +420,8 @@ beforeEach(() => {
   [asks, posts, beats, summaries, events] = [[], [], [], [], []];
   [logs, used, connected] = [[], [], undefined];
   [clients, connects, postFails, runaway] = [0, 0, false, false];
+  [sending, origins] = [undefined, []];
+  [expected, foreign] = ["", []];
   beating = undefined;
   reply = () => "fine";
   onBuild = () => {};
@@ -398,6 +445,7 @@ beforeEach(() => {
   replace(discord, "reply", async function (this: object, channelId: string, text: string) {
     used.push([this === connected, text]);
     if (postFails) throw new Error("rest failed");
+    await sending;
     posts.push({ channelId, text });
     return { messageId: `m${posts.length}` };
   });
@@ -428,6 +476,320 @@ afterEach(async () => {
   else process.env.TMPDIR = savedTmp;
   rmSync(root, { recursive: true, force: true });
   expect(runaway).toBe(false);
+  expect(origins.filter((kind) => kind !== "discord" && kind !== "cron")).toEqual([]);
+  expect(foreign).toEqual([]);
+});
+
+describe("what a channel, a thread and a DM are sent (#234)", () => {
+  it.each([
+    ["on the primary", "a"],
+    ["on a fallback provider", "b"],
+  ])(
+    "their own words and answers, and nothing that was said in another place, %s",
+    async (_where, from) => {
+      await start({ fallbacks: 1 });
+      reply = (ask) => (ask.from === from ? echo(ask) : 429);
+      if (from === "b") {
+        await say(CHANNEL, "warm-up"); // the primary refuses here, and gets none of the turns below
+        asks.length = 0;
+      }
+      for (const round of ["first", "second"])
+        for (const place of PLACES)
+          expect(await sayIn(place, round)).toBe(`answered ${WORDS[place]}`);
+      expect(asks.map((ask) => ask.from)).toEqual(Array(8).fill(from));
+      for (const [n, { body, talk }] of asks.entries()) {
+        const word = WORDS[PLACES[n % 4] as string] as string;
+        expect(wordsIn(body)).toEqual([word]);
+        expect(count(talk, word)).toBe(n < 4 ? 1 : 3);
+      }
+    },
+    30_000,
+  );
+
+  it("the same while the primary goes and comes back, with refused questions, a refused probe and an empty answer", async () => {
+    await start({ fallbacks: 1 });
+    let [down, blank] = [false, false];
+    reply = (ask) => {
+      if (ask.from === "a" && down) return 429;
+      if (!blank) return echo(ask);
+      blank = false;
+      return "empty";
+    };
+    const round = async (text: string, places: string[]) => {
+      for (const place of places) await sayIn(place, text);
+      return asks.splice(0).map((ask) => {
+        // Each request, the refused, the repeated and the moved one, has its own place's word.
+        expect(wordsIn(ask.user)).toEqual([ask.word]);
+        expect(wordsIn(ask.body)).toEqual([ask.word]);
+        return ask;
+      });
+    };
+    const three = [CHANNEL, OTHER_CHANNEL, DM];
+    blank = true;
+    expect(await round("first", three)).toHaveLength(4);
+    down = true;
+    const second = await round("second", three);
+    expect(second.map(({ from }) => from)).toEqual(["a", "b", "b", "b"]);
+    nowMs += 2 * DAY_MS;
+    const third = await round("third", [OTHER_CHANNEL, CHANNEL]);
+    expect(third.map(({ from }) => from)).toEqual(["a", "b", "b"]);
+    for (const { from, talk } of third) expect(talk.includes("second")).toBe(from === "b");
+    // One session on the fallback for each place, and the primary's answer closes them all.
+    expect(count(events.join(), "build fallback")).toBe(3);
+    expect(events).not.toContain("dispose fallback");
+    down = false;
+    nowMs += 4 * DAY_MS;
+    const fourth = await round("fourth", three);
+    expect(fourth.map(({ from }) => from)).toEqual(["a", "a", "a"]);
+    expect(count(events.join(), "dispose fallback")).toBe(3);
+    // Each refused question was taken back in its own session, and the first round is there.
+    for (const { talk } of fourth) {
+      expect(talk).toContain("first");
+      for (const text of ["second", "third"]) expect(talk).not.toContain(text);
+    }
+  }, 30_000);
+
+  it("a session that cannot be built on the primary fails that turn, and counts against no provider", async () => {
+    const lines = spyOn(console, "error");
+    spies.push(lines);
+    await start({ fallbacks: 1 });
+    onBuild = () => {
+      throw new Error("bob: no such file");
+    };
+    expect(await say(CHANNEL, "first")).toBe(NOT_STARTED);
+    const reason = "the session for this conversation could not be built: no such file";
+    const logged = () => lines.mock.calls.flat().map(String);
+    await until(() => logged().some((line) => line.includes(reason)), "the reason in the log");
+    expect(asks).toEqual([]);
+    onBuild = () => {};
+    expect(await say(CHANNEL, "second")).toBe("fine");
+    expect(asks.map(({ from }) => from)).toEqual(["a"]);
+    // The DM's conversation goes on with the fallback, until the primary is due again and its
+    // session cannot be built: bob.yaml does not parse.
+    reply = ({ from }) => (from === "a" ? 429 : "from the fallback");
+    await say(CHANNEL, "third");
+    expect(await say(DM, "fourth")).toBe("from the fallback");
+    const refusals = () => logs.filter((line) => line.includes("provider refused")).length;
+    const [asked, refused] = [asks.length, refusals()];
+    nowMs += 2 * DAY_MS;
+    writeFileSync(join(root, "agent-a", "bob.yaml"), "provider: [");
+    expect(await say(DM, "fifth")).toBe(NOT_STARTED);
+    expect([asks.length, refusals()]).toEqual([asked, refused]);
+  }, 30_000);
+
+  it("the words of the channel that was admitted: its id is read once, and one that changes after that opens no other conversation", async () => {
+    const handle = await start();
+    reply = echo;
+    await sayIn(CHANNEL, "first");
+    let reads = 0;
+    const origin = {
+      kind: "discord" as const,
+      guildId: GUILD,
+      get channelId() {
+        reads += 1;
+        return reads === 1 ? OTHER_CHANNEL : CHANNEL;
+      },
+    };
+    expected = WORDS[OTHER_CHANNEL] as string;
+    await handle.admitTurn(origin, `${expected} second`);
+    expect(only(askedWith("second")).talk).not.toContain("first");
+    await sayIn(CHANNEL, "third");
+    const { talk } = only(askedWith("third"));
+    expect(talk).toContain("first");
+    expect(talk).not.toContain("second");
+    expect(reads).toBe(1);
+  }, 30_000);
+});
+
+describe("which conversations are kept (#234)", () => {
+  const built = () => count(events.join(), "build primary");
+  const closed = () => count(events.join(), "dispose primary");
+
+  it("sixteen; with no turn waiting the one idle longest goes, and starts without its history when somebody writes there again", async () => {
+    const handle = await start();
+    reply = ({ user }) => `REPLY-TO ${user}`;
+    const turn = (n: number, text: string) => handle.admitTurn(inServer(String(9000 + n)), text);
+    for (let n = 0; n < 16; n += 1) await turn(n, `first-${n}.`);
+    await turn(0, "second-0.");
+    expect([built(), closed()]).toEqual([16, 0]);
+    await turn(16, "first-16.");
+    expect([built(), closed()]).toEqual([17, 1]);
+    await turn(0, "third-0.");
+    expect(only(askedWith("third-0.")).talk).toContain("first-0.");
+    expect(closed()).toBe(1);
+    await turn(1, "second-1.");
+    expect(only(askedWith("second-1.")).talk).not.toContain("first-1.");
+    expect([built(), closed()]).toEqual([18, 2]);
+  }, 30_000);
+
+  /** Two conversations are kept, of CHANNEL and of OTHER_CHANNEL, and a turn runs in the
+   *  second one until `go`. */
+  const twoKept = async () => {
+    const handle = await start({ limit: 2 });
+    const answer = Promise.withResolvers<Answer>();
+    reply = ({ user }) => (user.includes("slow") ? answer.promise : "fine");
+    await handle.admitTurn(inServer(CHANNEL), "first-one");
+    await handle.admitTurn(inServer(OTHER_CHANNEL), "first-two");
+    const slow = handle.admitTurn(inServer(OTHER_CHANNEL), "slow");
+    await until(() => asks.length === 3, "the slow turn");
+    return { handle, slow, go: () => answer.resolve("fine") };
+  };
+
+  it("not the one that a queued turn is for, while another is idle", async () => {
+    const { handle, slow, go } = await twoKept();
+    // CHANNEL's is idle longest when the thread's turn comes, and has one more turn to run.
+    const turns = [
+      slow,
+      handle.admitTurn(inServer(CHANNEL), "between-one"),
+      handle.admitTurn(inServer(OTHER_CHANNEL), "between-two"),
+      handle.admitTurn(inServer(THREAD), "thread"),
+      handle.admitTurn(inServer(CHANNEL), "second-one"),
+    ];
+    go();
+    await Promise.all(turns);
+    expect(only(askedWith("second-one")).talk).toContain("first-one");
+    expect(closed()).toBe(1);
+    await handle.admitTurn(inServer(OTHER_CHANNEL), "second-two");
+    expect(only(askedWith("second-two")).talk).not.toContain("first-two");
+  }, 30_000);
+
+  it("when queued turns are for all of them, the one idle longest goes, no turn is stuck, and the order stays", async () => {
+    const { handle, slow, go } = await twoKept();
+    const turns = [
+      slow,
+      handle.admitTurn(inServer(THREAD), "thread"),
+      handle.admitTurn(inServer(CHANNEL), "second-one"),
+      handle.admitTurn(inServer(OTHER_CHANNEL), "second-two"),
+    ];
+    go();
+    await Promise.all(turns);
+    expect(asks.slice(3).map(({ user }) => user)).toEqual(["thread", "second-one", "second-two"]);
+    expect(only(askedWith("second-one")).talk).not.toContain("first-one");
+    expect(only(askedWith("second-two")).talk).toContain("first-two");
+    expect(built() - closed()).toBe(2);
+  }, 30_000);
+
+  it("not one whose reply is still going out: the next turn waits for it, and those after that turn wait too", async () => {
+    await start({ limit: 1 });
+    const held = Promise.withResolvers<void>();
+    sending = held.promise;
+    const first = say(CHANNEL, "first");
+    await until(() => used.length === 1, "the reply");
+    sending = undefined;
+    // A later reply of the same conversation goes out before it.
+    await say(CHANNEL, "second");
+    const later = [say(OTHER_CHANNEL, "third"), say(DM, "fourth")];
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect([asks.length, closed()]).toEqual([2, 0]);
+    held.resolve();
+    await Promise.all([first, ...later]);
+    const order = asks.map(({ user }) => user.split(" ").at(-1));
+    expect(order).toEqual(["first", "second", "third", "fourth"]);
+    expect(events.slice(1)).toEqual([
+      ...["build primary", "ask a", "ask a", "dispose primary"],
+      ...["build primary", "ask a", "dispose primary"],
+      ...["build primary", "ask a"],
+    ]);
+  }, 30_000);
+
+  it("goes with its session on a fallback provider", async () => {
+    await start({ fallbacks: 1, limit: 1 });
+    reply = ({ from }) => (from === "a" ? 429 : "fine");
+    await say(CHANNEL, "first");
+    await say(DM, "second");
+    expect(events.filter((event) => !event.startsWith("ask")).slice(1)).toEqual([
+      "build primary",
+      "build fallback",
+      "dispose primary",
+      "dispose fallback",
+      "build fallback",
+    ]);
+  }, 30_000);
+
+  it("not one whose stopped prompt still runs", async () => {
+    const handle = await start({ limit: 1 });
+    const held = Promise.withResolvers<void>();
+    reply = ({ user }) =>
+      user.includes("first") ? { call: "read", args: { path: "bob.yaml" } } : "fine";
+    onBuilt = (session) => {
+      const prompt = session.prompt.bind(session);
+      session.prompt = (text, options) => prompt(text, options).finally(() => held.promise);
+    };
+    await expect(handle.admitTurn(inServer(CHANNEL), "first")).rejects.toThrow("tool call");
+    onBuilt = () => {};
+    const next = handle.admitTurn(inServer(OTHER_CHANNEL), "second");
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect([askedWith("second"), closed()]).toEqual([[], 0]);
+    held.resolve();
+    await next;
+    expect(events.slice(-3)).toEqual(["dispose primary", "build primary", "ask a"]);
+  }, 30_000);
+
+  it("a shutdown lets the running turn end and its reply go out, refuses the turn that waits for room, and closes the resident session last", async () => {
+    const handle = await start({ limit: 1 });
+    const held = Promise.withResolvers<void>();
+    sending = held.promise;
+    const first = say(CHANNEL, "first");
+    await until(() => used.length === 1, "the reply");
+    const refused = [OTHER_CHANNEL, DM].map((channelId) =>
+      handle.admitTurn(inServer(channelId), "next").catch((err: Error) => err.message),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const shutdown = handle.shutdown().then(() => events.push("shut down"));
+    expect(await Promise.all(refused)).toEqual(Array(2).fill("bob: turn admission is closed"));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(events.slice(1)).toEqual(["build primary", "ask a"]);
+    held.resolve();
+    expect(await first).toBe("fine");
+    await shutdown;
+    expect(events.slice(3)).toEqual(["dispose primary", "dispose resident", "shut down"]);
+  }, 30_000);
+
+  it("a shutdown waits for the reply of a refused turn too", async () => {
+    const handle = await start();
+    reply = () => 429;
+    const held = Promise.withResolvers<void>();
+    sending = held.promise;
+    const refused = say(CHANNEL, "a question");
+    await until(() => used.length === 1, "the reply");
+    const shutdown = handle.shutdown().then(() => events.push("shut down"));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(events.slice(1)).toEqual(["build primary", "ask a"]);
+    held.resolve();
+    await shutdown;
+    expect(posts).toHaveLength(1);
+    expect(await refused).toContain("I can't answer right now");
+    expect(events.slice(3)).toEqual(["dispose primary", "dispose resident", "shut down"]);
+  }, 30_000);
+
+  it("a server channel's in one file each, a DM's in none; after a restart the files are still there, and no conversation has its history", async () => {
+    await start({ fallbacks: 1 });
+    let down = false;
+    reply = (ask) => (ask.from === "a" && down ? 429 : echo(ask));
+    for (const place of PLACES) await sayIn(place, "first");
+    for (const place of PLACES) await sayIn(place, "second");
+    down = true;
+    for (const place of PLACES) await sayIn(place, "third");
+    const before = sessionFiles();
+    expect(before.map(wordsIn).sort()).toEqual([["word-one"], ["word-thread"], ["word-two"]]);
+    await handles.pop()?.shutdown();
+    // Four on the primary and four on the fallback, then the resident one.
+    expect(events.slice(-9).sort()).toEqual([
+      ...Array(4).fill("dispose fallback"),
+      ...Array(4).fill("dispose primary"),
+      "dispose resident",
+    ]);
+    expect(events.at(-1)).toBe("dispose resident");
+    down = false;
+    nowMs += 2 * DAY_MS;
+    asks.length = 0;
+    await start();
+    for (const place of PLACES) await sayIn(place, "later");
+    for (const { talk } of asks)
+      for (const text of ["first", "second", "third"]) expect(talk).not.toContain(text);
+    for (const file of before) expect(sessionFiles()).toContain(file);
+    expect(sessionFiles()).toHaveLength(6);
+  }, 30_000);
 });
 
 describe("what a scheduled job is sent (#234)", () => {
@@ -451,10 +813,9 @@ describe("what a scheduled job is sent (#234)", () => {
       await fire("job-a", "prompt-one");
       const { talk } = only(askedWith("prompt-one"));
       for (const text of ["channel-text", "dm-text", "REPLY-TO"]) expect(talk).not.toContain(text);
-      // The channels and DMs go on sharing one conversation, without the job.
-      await say(OTHER_CHANNEL, "later-text");
+      await say(CHANNEL, "later-text");
       const later = only(askedWith("later-text")).talk;
-      for (const text of ["channel-text", "dm-text"]) expect(later).toContain(text);
+      expect(later).toContain("channel-text");
       expect(later).not.toContain("prompt-one");
       expect(asks.map((ask) => ask.from)).toEqual([from, from, from, from]);
     }, 30_000);
@@ -532,12 +893,12 @@ describe("what a scheduled job is sent (#234)", () => {
     expect(events.filter((event) => !event.startsWith("ask"))).toEqual([
       "build resident",
       "build primary",
-      "build fallback run", // job-a's
+      "build fallback", // job-a's
       "dispose primary",
-      "dispose fallback run",
+      "dispose fallback",
       "build fallback", // the channel's, which is kept
-      "build fallback run", // job-b's
-      "dispose fallback run",
+      "build fallback", // job-b's
+      "dispose fallback",
     ]);
   }, 30_000);
 });
@@ -545,7 +906,7 @@ describe("what a scheduled job is sent (#234)", () => {
 describe("what a job posted into a channel (#234)", () => {
   const heading = "Posted by your scheduled job job-a in Discord channel 111 at ";
 
-  it("reaches the shared conversation once, as a quoted note with the job's name, without a model call", async () => {
+  it("reaches that channel's conversation once, as a quoted note with the job's name, without a model call", async () => {
     await start();
     reply = posting();
     await say(CHANNEL, "before-text");
@@ -561,32 +922,100 @@ describe("what a job posted into a channel (#234)", () => {
     expect(note).not.toContain("\n");
     expect(count(question, "POST:")).toBe(0);
     // It stays one note in the conversation.
-    await say(DM, "and now?");
+    await say(CHANNEL, "and now?");
     expect(count(only(askedWith("and now?")).talk, heading)).toBe(1);
     // The next run of the job does not see it.
     await fire("job-a", "again");
     expect(only(askedWith("again")).talk).not.toContain("daily");
   }, 30_000);
 
-  it("names the channel that the post went to and the time of the post, not those of the next turn", async () => {
+  it("names the channel that the post went to, and the time of the post, not of the next turn", async () => {
     await start();
     reply = ({ last }) =>
       last === "user"
         ? { call: "discord_reply", args: { channelId: OTHER_CHANNEL, text: "the-brief" } }
         : "fine";
-    const before = Date.now();
-    await fire("job-a", "write it");
+    // The post is held on its way out, so that the job's start is before `sent`.
+    const held = Promise.withResolvers<void>();
+    sending = held.promise;
+    const run = fire("job-a", "write it");
+    await until(() => used.some(([, text]) => text === "the-brief"), "the post");
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    const sent = Date.now();
+    held.resolve();
+    await run;
     const after = Date.now();
     expect(posts).toEqual([{ channelId: OTHER_CHANNEL, text: "the-brief" }]);
     reply = () => "fine";
     await new Promise((resolve) => setTimeout(resolve, 5));
-    await say(CHANNEL, "what was that?");
+    await say(OTHER_CHANNEL, "what was that?");
     const { talk } = only(askedWith("what was that?"));
     const [, channelId, at] = talk.match(/ in Discord channel (\d+) at (\S+Z)/) ?? [];
     expect(channelId).toBe(OTHER_CHANNEL);
     const time = Date.parse(at ?? "");
-    expect(time).toBeGreaterThanOrEqual(before);
+    expect(time).toBeGreaterThanOrEqual(sent);
     expect(time).toBeLessThanOrEqual(after);
+  }, 30_000);
+
+  it.each([
+    ["on the primary", "a"],
+    ["on a fallback provider", "b"],
+  ])(
+    "is in no request of another channel, a thread or a DM, %s: a summary and a repeated question included",
+    async (_where, from) => {
+      await start({ fallbacks: 1 });
+      reply = (ask) => (ask.from === from ? posting()(ask) : 429);
+      await say(OTHER_CHANNEL, "before-text");
+      await fire("job-a", "POST:brief");
+      asks.length = 0;
+      let blank = true;
+      reply = (ask) => {
+        if (ask.from !== from) return 429;
+        if (ask.summary) return "## Goal\nthe work so far";
+        if (ask.user.includes("again") && blank) {
+          blank = false;
+          return "empty";
+        }
+        const reads = count(ask.talk, "BIG");
+        return ask.user.includes("compact-me") && reads < 3
+          ? {
+              call: "read",
+              args: { path: `big${reads + 1}.txt` },
+              tokens: reads === 2 ? 40_000 : 9,
+            }
+          : "fine";
+      };
+      await say(OTHER_CHANNEL, "again");
+      await say(DM, "compact-me");
+      await say(THREAD, "a question");
+      for (const { body } of asks)
+        for (const text of ["brief", "Posted by your scheduled job"])
+          expect(body).not.toContain(text);
+      expect(asks.some(({ summary }) => summary)).toBe(true);
+      expect(askedWith("again")).toHaveLength(2);
+      expect(asks.every((ask) => ask.from === from)).toBe(true);
+      // This conversation is opened after the post, and has it.
+      await say(CHANNEL, "what was it?");
+      expect(count(only(askedWith("what was it?")).talk, heading)).toBe(1);
+    },
+    30_000,
+  );
+
+  it("into a DM is in that DM alone, and is there again when the conversation starts anew", async () => {
+    await start({ limit: 1 });
+    reply = posting("fine", DM);
+    await fire("job-a", "POST:brief");
+    for (const [place, notes] of [
+      [CHANNEL, 0],
+      [DM, 1],
+      [CHANNEL, 0],
+      [DM, 1],
+    ] as const) {
+      asks.length = 0;
+      await say(place, "a question");
+      expect(count(only(asks).body, "in Discord channel 333 at")).toBe(notes);
+      expect(count(only(asks).talk, "a question")).toBe(1);
+    }
   }, 30_000);
 
   it("adds nothing for a job that posts nothing, only reacts, or whose post failed, nor for a channel turn's own post", async () => {
@@ -635,11 +1064,12 @@ describe("what a job posted into a channel (#234)", () => {
     const slow = say(CHANNEL, "slow");
     await until(() => asks.length === 1, "the channel's turn");
     const job = fire("job-a", "POST:brief");
-    const question = say(DM, "a question");
+    const question = say(CHANNEL, "a question");
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(asks).toHaveLength(1);
     answer.resolve("fine");
     await Promise.all([slow, job, question]);
+    await until(() => asks.length === 4, "the question");
     const { talk } = only(askedWith("a question"));
     expect(count(talk, heading)).toBe(1);
     expect(talk.indexOf(heading)).toBeLessThan(talk.indexOf("a question"));
@@ -651,7 +1081,7 @@ describe("what a job posted into a channel (#234)", () => {
     ]);
   }, 30_000);
 
-  it("reaches each conversation that answers: the fallback's during an outage, the primary's after it", async () => {
+  it("reaches each session of the channel that answers: the fallback's during an outage, the primary's after it", async () => {
     await start({ fallbacks: 1 });
     let down = true;
     reply = (ask) => (ask.from === "a" && down ? 429 : posting()(ask));
@@ -683,7 +1113,7 @@ describe("what a job posted into a channel (#234)", () => {
     expect(sixth.talk).not.toContain("fifth");
   }, 30_000);
 
-  it("can be the first thing in the shared conversation: a question that the primary refuses still moves", async () => {
+  it("can be the first thing in a conversation: a question that the primary refuses still moves", async () => {
     await start({ fallbacks: 1 });
     let down = false;
     reply = (ask) => (ask.from === "a" && down ? 429 : posting()(ask));
@@ -728,10 +1158,10 @@ describe("what a job posted into a channel (#234)", () => {
 });
 
 describe("a run that ends badly (#234)", () => {
-  it("a session that cannot be built fails that run, and nothing runs in the shared conversation", async () => {
+  it("a session that cannot be built fails that run, and nothing runs in a channel's conversation", async () => {
     await start({ fallbacks: 1 });
     onBuild = (config) => {
-      if (config.jobRun !== undefined) throw new TypeError("http://user:hidden@models.example");
+      if (config.borrower !== undefined) throw new TypeError("http://user:hidden@models.example");
     };
     const failed = await fire("job-a", "prompt-one").catch((err: Error) => err.message);
     expect(failed).toBe("bob: the session for this run of the job could not be built: TypeError");
@@ -759,8 +1189,7 @@ describe("a run that ends badly (#234)", () => {
       if (requests === 0) await say(CHANNEL, "warm-up");
       asks.length = 0;
       const attempts: string[] = [];
-      onBuild = ({ jobRun, model }) => {
-        if (jobRun === undefined) return;
+      onBuild = ({ model }) => {
         attempts.push(model);
         if (model === "model-b") throw new Error("bob: no such file");
       };
@@ -775,6 +1204,7 @@ describe("a run that ends badly (#234)", () => {
       expect(count(events.join(), "dispose primary")).toBe(requests);
       expect(logs.filter((line) => line.includes("refused: agent-b"))).toEqual([]);
       asks.length = 0;
+      onBuild = () => {};
       expect(await say(CHANNEL, "channel-text")).toBe("fine");
       expect(asks.map(({ from }) => from)).toEqual(["b"]);
     },
@@ -833,7 +1263,7 @@ describe("the order of turns (#234)", () => {
     ]);
   }, 30_000);
 
-  it("a shutdown during a job lets the run end, closes its session and then the shared one", async () => {
+  it("a shutdown during a job lets the run end, closes its session and then the resident one", async () => {
     const handle = await start();
     const answer = Promise.withResolvers<Answer>();
     reply = () => answer.promise;
@@ -887,7 +1317,7 @@ describe("the order of turns (#234)", () => {
       };
     };
     await expect(fire("job-a", "prompt-one")).rejects.toThrow("tool call");
-    reply = () => "fine";
+    [reply, onBuilt] = [() => "fine", () => {}];
     expect(await say(CHANNEL, "channel-text")).toBe("fine");
     expect(events).not.toContain("dispose primary");
     const shutdown = handle.shutdown().then(() => events.push("shut down"));
@@ -895,7 +1325,12 @@ describe("the order of turns (#234)", () => {
     expect(events.at(-1)).toBe("ask a");
     held.resolve();
     await shutdown;
-    expect(events.slice(-3)).toEqual(["dispose primary", "dispose resident", "shut down"]);
+    expect(events.slice(-4)).toEqual([
+      "dispose primary",
+      "dispose primary",
+      "dispose resident",
+      "shut down",
+    ]);
   }, 30_000);
 });
 
@@ -1104,13 +1539,100 @@ describe("a compaction (#234)", () => {
     30_000,
   );
 
-  it("in the shared conversation: as before, and a later job does not see its note", async () => {
+  it("in one conversation: neither its summary nor its note has another one's words, nor does another one get them", async () => {
+    await start();
+    const answers = compacting("mid");
+    reply = (ask) => (ask.talk.includes("compact-me") ? answers(ask) : echo(ask));
+    for (const place of PLACES) await sayIn(place, "first");
+    for (const place of PLACES) {
+      asks.length = 0;
+      await sayIn(place, "compact-me");
+      expect(asks.some(({ summary }) => summary)).toBe(true);
+      expect(asks.at(-1)?.talk).toContain(NOTE);
+      for (const { body } of asks) expect(wordsIn(body)).toEqual([WORDS[place] as string]);
+      const next = PLACES[PLACES.indexOf(place) + 1];
+      if (next === undefined) continue;
+      await sayIn(next, "between");
+      for (const text of [NOTE, "the work so far"]) expect(asks.at(-1)?.body).not.toContain(text);
+      expect(wordsIn(asks.at(-1)?.body ?? "")).toEqual([WORDS[next] as string]);
+    }
+  }, 30_000);
+
+  // Steering queues the note and starts no request. The test injects the delay before it is
+  // queued (`queueing`). In the same channel turn two starts once the note is in the queue,
+  // and drops it; a note that is still on its way at that moment is not covered.
+  it.each([
+    ["in the same channel, that starts after it is queued", CHANNEL],
+    ["in another channel, for which the first conversation goes", OTHER_CHANNEL],
+  ])(
+    "at the end of a channel turn: a note that is queued late starts no request, and a turn %s, does not have it",
+    async (_where, next) => {
+      const handle = await start({ limit: 1 });
+      const notes = queueing(100);
+      reply = compacting("end");
+      await expect(handle.admitTurn(inServer(CHANNEL), "compact-me")).rejects.toThrow(
+        "empty response",
+      );
+      if (next === CHANNEL) await notes.ended();
+      else await handle.admitTurn(inServer(next), "turn-two");
+      await notes.ended();
+      expect(events).toContain("note queued");
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(asks.slice(0, 4).map(({ summary }) => summary)).toEqual([false, false, false, true]);
+      if (next === CHANNEL) {
+        expect(asks).toHaveLength(4);
+        reply = () => "fine";
+        await handle.admitTurn(inServer(next), "turn-two");
+      }
+      expect(asks).toHaveLength(5);
+      expect(only(askedWith("turn-two")).body).not.toContain(NOTE);
+      await handle.admitTurn(inServer(next), "turn-three");
+      expect(asks).toHaveLength(6);
+      expect(asks.at(-1)?.body).not.toContain(NOTE);
+    },
+    30_000,
+  );
+
+  it("in a channel turn after one that got only empty answers: its note is sent", async () => {
+    const handle = await start();
+    reply = () => "empty";
+    await expect(handle.admitTurn(inServer(CHANNEL), "first")).rejects.toThrow("empty response");
+    reply = compacting("mid");
+    await handle.admitTurn(inServer(CHANNEL), "compact-me");
+    expect(asks.at(-1)?.talk).toContain(NOTE);
+  }, 30_000);
+
+  it("in a channel turn: its note is in that prompt, and in no later job", async () => {
     await start();
     reply = compacting("mid");
     await say(CHANNEL, "compact-me");
     expect(asks.at(-1)?.talk).toContain(NOTE);
     await fire("job-a", "prompt-one");
     expect(only(askedWith("prompt-one")).talk).not.toContain(NOTE);
+  }, 30_000);
+});
+
+describe("pi's cache refresh (#234)", () => {
+  // This reads the setting. It waits for no refresh, and builds no voice session.
+  it('has pi\'s mode "streaming" in the resident session and in those of conversations and jobs', async () => {
+    const built: Array<[string, AgentSession]> = [];
+    onBuilt = (session) => {
+      built.push([events.at(-1) ?? "", session as unknown as AgentSession]);
+    };
+    await start({ fallbacks: 1 });
+    await say(CHANNEL, "channel-text");
+    await say(DM, "dm-text");
+    await fire("job-a", "prompt-one");
+    reply = ({ from }) => (from === "a" ? 429 : "fine");
+    await say(CHANNEL, "second");
+    await fire("job-a", "prompt-two");
+    const mode = ({ settingsManager }: AgentSession) => settingsManager.getCacheWarmingMode();
+    expect(built.map(([kind, session]) => [kind, mode(session)])).toEqual(
+      ["resident", ...Array(3).fill("primary"), ...Array(2).fill("fallback")].map((kind) => [
+        `build ${kind}`,
+        "streaming",
+      ]),
+    );
   }, 30_000);
 });
 
@@ -1139,7 +1661,82 @@ describe("what one runtime has once (#234)", () => {
     ]);
   }, 30_000);
 
-  it("a job's beats wait for the shared conversation's beat that is still being sent", async () => {
+  it("the same for channels, a thread and a DM, whose turns on the primary each write one summary", async () => {
+    const [intervals, cleared] = [
+      spyOn(globalThis, "setInterval"),
+      spyOn(globalThis, "clearInterval"),
+    ];
+    spies.push(intervals, cleared);
+    const handle = await start({ fallbacks: 1 });
+    let down = false;
+    reply = ({ from }) => (from === "a" && down ? 429 : "fine");
+    for (const place of [...PLACES, CHANNEL]) await say(place, "a question");
+    await until(() => beats.length >= 10, "the idle beats");
+    const origin = (channelId: string) =>
+      channelId === DM ? { kind: "discord", channelId } : inServer(channelId);
+    expect(summaries.map((summary) => summary.origin)).toEqual([...PLACES, CHANNEL].map(origin));
+    expect(beats.map(({ activity }) => activity)).toEqual(Array(5).fill(["coding", "idle"]).flat());
+    // On a fallback nothing is reported: this turn's refused prompt was the primary's.
+    down = true;
+    await say(CHANNEL, "a question");
+    const reported = summaries.length;
+    await say(DM, "a question");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(summaries).toHaveLength(reported);
+    const beacon = intervals.mock.calls.findIndex(([, ms]) => ms === BEACON_MS);
+    expect(intervals.mock.calls.filter(([, ms]) => ms === BEACON_MS)).toHaveLength(1);
+    expect([clients, connects]).toEqual([1, 1]);
+    const timer = intervals.mock.results[beacon]?.value;
+    expect(cleared.mock.calls.flat()).not.toContain(timer);
+    await handle.shutdown();
+    expect(cleared.mock.calls.flat()).toContain(timer);
+  }, 30_000);
+
+  /** A job that the loop breaker stopped, and whose prompt goes on past the grace time
+   *  until `end` is called. */
+  const stoppedJob = async () => {
+    const held = Promise.withResolvers<void>();
+    // pi's own run ends when its last listener has.
+    onBuilt = (session) =>
+      (session as unknown as AgentSession).agent.subscribe(async (event) => {
+        if (event.type === "agent_end") await held.promise;
+      });
+    reply = () => ({ call: "read", args: { path: "bob.yaml" } });
+    await expect(fire("job-a", "prompt-one")).rejects.toThrow("tool call");
+    [reply, onBuilt] = [() => "fine", () => {}];
+    return { end: held.resolve };
+  };
+
+  it("the agent is idle once none of the primary's sessions for channels, DMs and jobs is at work: not while a stopped job still runs", async () => {
+    await start();
+    const { end } = await stoppedJob();
+    await say(CHANNEL, "channel-text");
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(beats.map(({ activity }) => activity)).toEqual(["coding", "coding"]);
+    end();
+    await until(() => beats.length === 3, "the idle beat");
+    expect(beats.at(-1)).toEqual({ activity: "idle", currentTask: null });
+  }, 30_000);
+
+  it("the agent stays busy to the end of a channel turn during which a stopped job's prompt ends", async () => {
+    await start();
+    const { end } = await stoppedJob();
+    const answer = Promise.withResolvers<Answer>();
+    reply = () => answer.promise;
+    const turn = say(CHANNEL, "channel-text");
+    await until(() => askedWith("channel-text").length === 1, "the channel's request");
+    expect(events).not.toContain("dispose primary");
+    end();
+    await until(() => events.includes("dispose primary"), "the end of the job's prompt");
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(beats.map(({ activity }) => activity)).toEqual(["coding", "coding"]);
+    answer.resolve("fine");
+    expect(await turn).toBe("fine");
+    await until(() => beats.length === 3, "the idle beat");
+    expect(beats.at(-1)).toEqual({ activity: "idle", currentTask: null });
+  }, 30_000);
+
+  it("a job's beats wait for a channel turn's beat that is still being sent", async () => {
     await start();
     const [held, answer] = [Promise.withResolvers<void>(), Promise.withResolvers<Answer>()];
     beating = held.promise;
@@ -1199,31 +1796,79 @@ describe("what one runtime has once (#234)", () => {
     expect(used.filter(([, text]) => text === "brief")).toEqual([[true, "brief"]]);
   }, 30_000);
 
-  it.each([
+  const POLICY_CHANGES: Array<[string, string | undefined, string | undefined]> = [
     ["none, then one", undefined, NOTICES],
     ["one, then another", PRIVATE_DM, NOTICES],
     ["one, then none: the policy file is gone", PRIVATE_DM, undefined],
-  ])(
+  ];
+  /** Starts with the first protected channel; the returned function changes it to `later`. */
+  const startProtected = async (dmChannelId: string | undefined, later: string | undefined) => {
+    const protect = (channel: string) =>
+      writeGooglePolicy(join(root, "host"), basePolicy({ agent: "agent-a", dmChannelId: channel }));
+    if (dmChannelId !== undefined) protect(dmChannelId);
+    await start({ fallbacks: 1, tools: ["discord_reply", "discord_fetch"] });
+    return () => {
+      if (dmChannelId !== undefined) rmSync(googlePolicyPath(join(root, "host"), "agent-a"));
+      if (later !== undefined) protect(later);
+    };
+  };
+  const RESTART =
+    "could not be built: the agent's Google policy does not protect the same Discord channel as when the agent started; restart the agent";
+
+  it.each(POLICY_CHANGES)(
+    "a protected channel that is not the one of the start fails a new conversation, in a server channel and in a DM, before any model request (%s)",
+    async (_name, dmChannelId, later) => {
+      const lines = spyOn(console, "error");
+      spies.push(lines);
+      const change = await startProtected(dmChannelId, later);
+      expect(await say(OTHER_CHANNEL, "a question")).toBe("fine");
+      [asks.length, used.length] = [0, 0];
+      change();
+      for (const place of [CHANNEL, DM]) {
+        expect(await say(place, "a question")).toBe(NOT_STARTED);
+        const logged = lines.mock.calls.flat().map(String);
+        const failed = logged.filter((line) => line.includes(`turn/reply failed for ${place}:`));
+        expect(only(failed)).toContain(`the session for this conversation ${RESTART}`);
+      }
+      // No provider was asked. The recorded Discord calls were the two fixed replies, with no
+      // history fetch.
+      expect(asks).toEqual([]);
+      expect(used).toEqual(Array(2).fill([true, NOT_STARTED]));
+      expect(logs.filter((line) => line.includes("provider refused"))).toEqual([]);
+    },
+    30_000,
+  );
+
+  it("a protected channel that is not the one of the start fails a new conversation that begins on a fallback, before any model request", async () => {
+    const change = await startProtected(undefined, PRIVATE_DM);
+    reply = ({ from }) => (from === "a" ? 429 : "from the fallback");
+    expect(await say(OTHER_CHANNEL, "a question")).toBe("from the fallback");
+    await until(() => posts.length === 2, "the notice about the primary");
+    [asks.length, used.length, posts.length, logs.length] = [0, 0, 0, 0];
+    change();
+    const answer = await say(DM, "a question");
+    expect(asks).toEqual([]);
+    expect(logs).toContain(`[bob] the session for provider agent-b-runtime/model-b ${RESTART}`);
+    // On a fallback, a session that cannot be built counts as an outage of that provider.
+    expect(answer).toBe("I can't answer right now: my model provider is not answering.");
+    expect(only(logs.filter((line) => line.includes("provider refused")))).toContain("agent-b");
+    await until(() => posts.length === 2, "the notice about the fallback");
+    expect(posts.map(({ channelId }) => channelId).sort()).toEqual([DM, NOTICES]);
+    expect(used).toHaveLength(2); // these two posts, and no tool call
+  }, 30_000);
+
+  it.each(POLICY_CHANGES)(
     "a protected channel that is not the one of the start fails the job before any Discord call (%s)",
     async (_name, dmChannelId, later) => {
-      const protect = (channel: string) =>
-        writeGooglePolicy(
-          join(root, "host"),
-          basePolicy({ agent: "agent-a", dmChannelId: channel }),
-        );
-      if (dmChannelId !== undefined) protect(dmChannelId);
-      await start({ fallbacks: 1, tools: ["discord_reply", "discord_fetch"] });
+      const change = await startProtected(dmChannelId, later);
       reply = ({ last }) =>
         last === "user" ? { call: "discord_fetch", args: { channelId: NOTICES } } : "fine";
       await fire("job-a", "prompt-one");
       expect(asks.at(-1)?.talk).toContain("read-text");
       [asks.length, used.length] = [0, 0];
-      if (dmChannelId !== undefined) rmSync(googlePolicyPath(join(root, "host"), "agent-a"));
-      if (later !== undefined) protect(later);
+      change();
       const failed = await fire("job-a", "prompt-two").catch((err: Error) => err.message);
-      expect(failed).toBe(
-        "bob: the session for this run of the job could not be built: the agent's Google policy does not protect the same Discord channel as when the agent started; restart the agent",
-      );
+      expect(failed).toBe(`bob: the session for this run of the job ${RESTART}`);
       expect([asks, used]).toEqual([[], []]);
       expect(logs.filter((line) => line.includes("provider refused"))).toEqual([]);
     },
@@ -1251,7 +1896,7 @@ describe("what one runtime has once (#234)", () => {
     expect(listeners).toBe(0);
   }, 30_000);
 
-  it("the provider notices still go out once, by the shared session's client", async () => {
+  it("the provider notices still go out once, by the resident session's client", async () => {
     await start({ fallbacks: 1 });
     let down = false;
     reply = ({ from }) => (from === "a" && down ? 429 : "fine");
@@ -1263,7 +1908,7 @@ describe("what one runtime has once (#234)", () => {
     expect(clients).toBe(1);
   }, 30_000);
 
-  it("a session file for each provider that a run asked, next to the shared conversation's, and none for a kept fallback session", async () => {
+  it("a session file for each provider that a run asked, next to the channel's, and none for a channel's fallback session", async () => {
     await start({ fallbacks: 1 });
     await say(CHANNEL, "channel-text");
     await fire("job-a", "prompt-one");

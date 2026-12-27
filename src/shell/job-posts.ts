@@ -1,5 +1,5 @@
 // bob#234 — what scheduled jobs sent with a successful `discord_reply`, as notes for
-// the shared sessions.
+// the conversation of the channel they posted to.
 import { encodeJsonLineString } from "./json-line.js";
 import type { RunSession } from "./run.js";
 
@@ -17,10 +17,10 @@ export interface JobPost {
 
 export interface JobPosts {
   add(post: JobPost): void;
-  // Offer the session the posts it was not offered yet, without a model call. A post
-  // that cannot be added is not offered again; the log line does not say why, because
-  // an error can repeat the post.
-  tell(session: RunSession): Promise<void>;
+  // Offer the session the posts to its channel that it was not offered yet, without a
+  // model call. A post that cannot be added is not offered again; the log line does not
+  // say why, because an error can repeat the post.
+  tell(session: RunSession, channelId: string): Promise<void>;
 }
 
 function noteFor({ job, at, channelId, text }: JobPost): string {
@@ -29,22 +29,24 @@ function noteFor({ job, at, channelId, text }: JobPost): string {
 }
 
 export function createJobPosts(log: (message: string) => void): JobPosts {
-  // The latest posts, numbered from 1 in the order in which bob recorded them.
-  let count = 0;
-  let latest: Array<{ number: number; note: string }> = [];
+  // By channel: the latest posts, numbered from 1 in the order in which bob recorded them.
+  const channels = new Map<string, Array<{ number: number; note: string }>>();
   // The number of the last post each session was offered.
   const offered = new WeakMap<RunSession, number>();
   return {
     add(post): void {
-      count += 1;
-      latest = [...latest, { number: count, note: noteFor(post) }].slice(-MAX_JOB_POSTS);
+      const latest = channels.get(post.channelId) ?? [];
+      const number = (latest.at(-1)?.number ?? 0) + 1;
+      latest.push({ number, note: noteFor(post) });
+      channels.set(post.channelId, latest.slice(-MAX_JOB_POSTS));
     },
-    async tell(session): Promise<void> {
+    async tell(session, channelId): Promise<void> {
+      const latest = channels.get(channelId) ?? [];
       const last = offered.get(session) ?? 0;
       const due = latest.filter(({ number }) => number > last);
       const [first] = due;
       if (first === undefined) return;
-      offered.set(session, count);
+      offered.set(session, first.number + due.length - 1);
       const left = first.number - last - 1;
       const notes = due.map(({ note }) => note);
       if (left > 0)

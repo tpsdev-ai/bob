@@ -1942,6 +1942,35 @@ describe("changelog fragments — the migration (bob#236)", () => {
       ],
       dropped: [],
     },
+    {
+      fragment: "fixed-bob227-discord-outbound-tools-bound-to-turn-channel.md",
+      was: "- **The discord outbound tools are bound to the r",
+      why: "Each channel has a conversation of its own (#234), in the same release; the tools refuse the protected channels first (#478).",
+      edits: [
+        [
+          "outside an admitted turn (a one-shot `bob run`) the channel allow-list is the only boundary.",
+          "outside an admitted turn (a one-shot `bob run`) the channel allow-list is the only boundary, after the protected channels (bob#478), which each tool refuses first.",
+        ],
+        [
+          "the conversation context is still shared across channels and DMs, so channel isolation is NOT provided until per-channel history lands (tracked in #234).",
+          "the conversation of each channel is separate too (#234, its own entry).",
+        ],
+      ],
+      dropped: [
+        "across",
+        "context",
+        "dms",
+        "history",
+        "isolation",
+        "lands",
+        "per-channel",
+        "provided",
+        "shared",
+        "still",
+        "tracked",
+        "until",
+      ],
+    },
   ];
 
   it("render carries every pre-migration list entry unchanged (trailing whitespace aside), except the named repairs, each once", () => {

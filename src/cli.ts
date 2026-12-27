@@ -97,9 +97,10 @@ Commands:
                              --flair-url <u> (required for Flair sync)
                              --admin-pass-file <path> --admin-user <user>
                              --no-flair
-  run <name>          Run the agent PERSISTENTLY (on-duty) — one warm pi session
-                      that stays up, loading bob.yaml capabilities (discord
-                      gateway, cron). This is what the service unit runs.
+  run <name>          Run the agent PERSISTENTLY (on-duty) — one process that
+                      stays up, loading bob.yaml capabilities (discord
+                      gateway) and running its cron: jobs. This is what the
+                      service unit runs.
   run <name> <prompt> Run ONE short-lived task (claude -p style) — minimal +
                       ephemeral, no gateway. Prints the response, exits. A bound
                       ends a stalled run with a non-zero exit instead of
@@ -468,11 +469,13 @@ async function run(
   // Lifespan is the only knob (`serve` is retired): a task prompt = a MINIMAL
   // one-shot; NO prompt = the agent runs PERSISTENTLY (on-duty).
   if (prompt === undefined) {
-    // PERSISTENT: one warm pi session that stays up, loading the agent's
-    // bob.yaml capabilities (discord's inbound gateway, cron, …) and posting
-    // back via them. This is what the service unit invokes. Blocks until
-    // SIGTERM/SIGINT — runPersistent disposes the session gracefully (await
-    // in-flight turn → dispose → exit 0); KeepAlive/Restart relaunches it.
+    // PERSISTENT: one process that stays up. Its resident session loads the agent's
+    // bob.yaml capabilities (discord's inbound gateway, …), which post back; the
+    // process itself starts the cron: scheduler, next to that session. This is what the
+    // service unit invokes. Blocks until
+    // SIGTERM/SIGINT — runPersistent waits for the turn queue, disposes the sessions
+    // (`shutdown` in persistent.ts says what it waits for) and exits 0;
+    // KeepAlive/Restart relaunches it.
     await runPersistent({ name, model, registry });
     return 0;
   }

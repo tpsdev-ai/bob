@@ -604,6 +604,11 @@ export interface RunSession {
   // bob#234: append a text to the history without a model call. Called only while
   // nothing runs on the session.
   addNote?(text: string): void | Promise<void>;
+  // bob#234: called before each turn on a session of a conversation or of a scheduled job,
+  // for its compaction observer. A message that the turn before left queued is dropped.
+  beginTurn?(): void;
+  // pi's own: drop what is queued.
+  clearQueue?(): unknown;
   dispose(): void;
 }
 
@@ -664,8 +669,9 @@ export interface RunSessionConfig {
   // bob#234: whether the persistent runtime's session writes its history to a file
   // under .pi-agent/sessions. Absent: in memory only.
   sessionFile?: boolean;
-  // bob#234: set on a scheduled job's session; capabilities read it with `getJobRun`.
-  jobRun?: import("./turn-admission.js").JobRun;
+  // bob#234: set on a conversation's session and on a scheduled job's; capabilities read
+  // it with `getBorrower`.
+  borrower?: import("./turn-admission.js").Borrower;
   // Owned by startPersistent; capabilities obtain it from the loader service.
   turnAdmission?: TurnAdmission;
   // bob#579 slice 2: the Discord hand-over for provider notices (persistent only).

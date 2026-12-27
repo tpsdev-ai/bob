@@ -39,7 +39,8 @@ import {
   SETUP_TOOL_POLICY,
 } from "../../src/shell/session.js";
 import { MAIL_TURN_ALLOWED_TOOLS, type ToolPolicy } from "../../src/shell/tool-allowlist.js";
-import { createTurnAdmission, getPrivateDm } from "../../src/shell/turn-admission.js";
+import { getPrivateDm } from "../../src/shell/turn-admission.js";
+import { createBoundAdmission as createTurnAdmission } from "./bound-admission.js";
 import { AGENT, basePolicy, DM, HUMAN } from "./google-fake-478.js";
 
 let root: string;

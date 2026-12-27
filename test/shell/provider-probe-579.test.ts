@@ -7,12 +7,24 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type PersistentHandle, startPersistent } from "../../src/shell/persistent.js";
+import {
+  defaultPersistentFactory,
+  type PersistentHandle,
+  startPersistent,
+} from "../../src/shell/persistent.js";
 import type { RunSession } from "../../src/shell/run.js";
 
 const MODEL = "gpt-x";
 
 type Mode = "fail" | "ok";
+// The parts of pi's session that the test reads.
+type PiSession = RunSession & {
+  agent: { streamFunction: unknown };
+  settingsManager: {
+    applyOverrides(overrides: object): void;
+    getProviderRetrySettings(): { maxRetries?: number; timeoutMs?: number };
+  };
+};
 
 const servers: Server[] = [];
 const handles: PersistentHandle[] = [];
@@ -32,7 +44,7 @@ function answerStream(): string {
 
 async function start(mode: {
   current: () => Mode;
-}): Promise<{ handle: PersistentHandle; seen: number[] }> {
+}): Promise<{ handle: PersistentHandle; seen: number[]; conversation: () => PiSession }> {
   const seen: number[] = [];
   const server = createServer((req, res) => {
     req.on("data", () => {});
@@ -86,9 +98,30 @@ async function start(mode: {
     JSON.stringify({ openai: { type: "api_key", key: "sk-fixture" } }),
     { mode: 0o600 },
   );
-  const handle = await startPersistent({ name: "agent-a", agentsRoot: root, log: () => {} });
+  const real = defaultPersistentFactory();
+  let conversation: PiSession | undefined;
+  const handle = await startPersistent({
+    name: "agent-a",
+    agentsRoot: root,
+    log: () => {},
+    sessionFactory: async (config) => {
+      const session = await real(config);
+      if (config.borrower !== undefined) {
+        const own = session as unknown as PiSession;
+        conversation = own;
+        const prompt = own.prompt.bind(own);
+        // pi waits 2, 4 and 8 seconds between its own retries; the test only counts
+        // them, so it takes the waiting out.
+        own.prompt = (text, options) => {
+          own.settingsManager.applyOverrides({ retry: { baseDelayMs: 5 } });
+          return prompt(text, options);
+        };
+      }
+      return session;
+    },
+  });
   handles.push(handle);
-  return { handle, seen };
+  return { handle, seen, conversation: () => conversation as PiSession };
 }
 
 beforeEach(() => {
@@ -107,24 +140,11 @@ afterEach(async () => {
 describe("the session's retry setting after a probe (#579 slice 4)", () => {
   it("the same number of requests reaches a 500 server before and after a probe", async () => {
     const mode = { current: (): Mode => "fail" };
-    const { handle, seen } = await start(mode);
+    const { handle, seen, conversation } = await start(mode);
     const attempt = async (): Promise<number> => {
       const before = seen.length;
-      // pi waits 2, 4 and 8 seconds between its own retries; the test only counts
-      // them, so it takes the waiting out.
-      (
-        handle.session as unknown as {
-          settingsManager: { applyOverrides(overrides: object): void };
-        }
-      ).settingsManager.applyOverrides({ retry: { baseDelayMs: 5 } });
       await handle.admitTurn({ kind: "discord", channelId: "100" }, "go").catch(() => undefined);
-      const retry = (
-        handle.session as unknown as {
-          settingsManager: {
-            getProviderRetrySettings(): { maxRetries?: number; timeoutMs?: number };
-          };
-        }
-      ).settingsManager.getProviderRetrySettings();
+      const retry = conversation().settingsManager.getProviderRetrySettings();
       // No probe has left a value in the settings.
       expect(retry.maxRetries).toBeUndefined();
       expect(retry.timeoutMs).toBeUndefined();
@@ -133,24 +153,18 @@ describe("the session's retry setting after a probe (#579 slice 4)", () => {
     const probe = async (probeMode: Mode): Promise<number> => {
       mode.current = () => probeMode;
       const before = seen.length;
-      const session = handle.session as RunSession;
-      const { agent } = handle.session as unknown as { agent: { streamFunction: unknown } };
+      const session = conversation();
+      const { agent } = session;
       const own = agent.streamFunction;
       const restore = session.beginProbe?.(2_000);
       if (restore === undefined) throw new Error("the session has no probe control");
       try {
-        await handle.session.prompt("probe");
+        await session.prompt("probe");
       } finally {
         restore();
       }
       expect(agent.streamFunction).toBe(own);
-      const retry = (
-        handle.session as unknown as {
-          settingsManager: {
-            getProviderRetrySettings(): { maxRetries?: number; timeoutMs?: number };
-          };
-        }
-      ).settingsManager.getProviderRetrySettings();
+      const retry = conversation().settingsManager.getProviderRetrySettings();
       // The probe's values were in the stream options, not the settings: the
       // session's own retry state is exactly as it was.
       expect(retry.maxRetries).toBeUndefined();

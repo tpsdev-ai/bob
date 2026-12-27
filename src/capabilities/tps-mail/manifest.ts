@@ -5,8 +5,8 @@
 //
 // tps-mail registers NO tools. It "serves": the persistent runtime (`bob run
 // <name>`) runs its inbox consumer, and each accepted mail is answered by ONE
-// turn in a FRESH session through the agent's launcher — never in the warm
-// session (bob#200 §1).
+// turn in a FRESH session through the agent's launcher — never in a
+// channel's conversation (bob#200 §1).
 
 import type { BobCapabilityManifest } from "../../shell/capability.js";
 import { CONFIG_SCHEMA, TPS_MAIL_CAPABILITY } from "./config.js";

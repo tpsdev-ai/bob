@@ -36,7 +36,8 @@ import { loadConfigFromEnv, readToken } from "./config.js";
 import { DiscordJsClient } from "./discord-js-client.js";
 
 export default async function (pi: ExtensionAPI): Promise<void> {
-  // bob#234: a job's run gets the resident session's tools, and a 429 hook of its own.
+  // bob#234: a conversation and a job's run get the resident session's tools, and a 429
+  // hook of their own.
   if (borrowTools(pi, "discord")) return logProviderRateLimits(pi as unknown as PiLike);
   const config = loadConfigFromEnv();
   // bob#478: the runtime supplies the protected channels; the config must not
@@ -64,7 +65,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
   // there is no admission and the tools keep today's behaviour.
   const admission = getTurnAdmission(pi);
   // bob#234: the channels that the tools lent below refuse. The session factory
-  // compares them with a job's.
+  // compares them with the borrowing session's.
   if (process.env.BOB_PERSISTENT === "1") admission?.lend(LENT_PROTECTED, protectedChannels);
   // bob#579 slice 2: the runtime's provider-notice hand-over, when it named a
   // notice_channel. Absent: notices go nowhere, the file and the log still work.

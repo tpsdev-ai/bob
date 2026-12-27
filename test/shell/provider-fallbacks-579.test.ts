@@ -1364,7 +1364,7 @@ describe("the real factory builds a session per entry (#579)", () => {
     expect((err as Error).message).toContain("bob/none requires");
   });
 
-  it("the entry's session is not persistent, writes no session file and stays resident", async () => {
+  it("the entry's session is not persistent, writes no session file by default and stays resident", async () => {
     process.env[deriveOperatorVariable(PRIMARY)] = KEY_A;
     writeAgent(PRIMARY, {});
     const reg = registry();
@@ -1376,7 +1376,6 @@ describe("the real factory builds a session per entry (#579)", () => {
       persistent: true,
     });
     config.persistent = true;
-    config.sessionFile = true;
     const sessions = join(config.piAgentDir, "sessions");
     expect(existsSync(sessions)).toBe(false);
     const factory = defaultPersistentFactory(reg);
@@ -1387,6 +1386,7 @@ describe("the real factory builds a session per entry (#579)", () => {
     const fallback = await factory(own);
     fallback.dispose();
     expect(existsSync(sessions)).toBe(false);
+    config.sessionFile = true;
     await factory(config);
     expect(existsSync(sessions)).toBe(true);
   });

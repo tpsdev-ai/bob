@@ -31,7 +31,7 @@ import {
   labelAliases,
   writeGooglePolicy,
 } from "../../src/shell/google-broker/policy.js";
-import { createTurnAdmission } from "../../src/shell/turn-admission.js";
+import { createBoundAdmission as createTurnAdmission } from "./bound-admission.js";
 import {
   ACCOUNT,
   AGENT,

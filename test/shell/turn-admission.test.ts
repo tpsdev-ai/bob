@@ -14,13 +14,13 @@ import {
 import { startPersistent } from "../../src/shell/persistent.js";
 import { isolatedLoaderOptions } from "../../src/shell/session.js";
 import {
-  createTurnAdmission,
   getPrivateDm,
   getTurnAdmission,
   runtimeEventBus,
   type TurnAdmission,
 } from "../../src/shell/turn-admission.js";
 import type { TurnOrigin } from "../../src/shell/turn-origin.js";
+import { createBoundAdmission as createTurnAdmission } from "./bound-admission.js";
 import { DM, dmOrigin, HUMAN } from "./google-fake-478.js";
 
 type ProbeEvent = { type: string; prompt?: string; messages?: unknown[] };
@@ -163,9 +163,9 @@ async function harness(clientFor?: (admission: TurnAdmission) => DiscordClient) 
       return { stop() {} };
     },
     sessionFactory: async (config) => {
-      // The run of a job: the same fake, wired once and kept after the run. Its build
-      // can be held up as the wait for the resident session can.
-      if (config.jobRun !== undefined) {
+      // A conversation's session or the run of a job: the same fake, wired once and kept.
+      // Its build can be held up.
+      if (config.borrower !== undefined) {
         await idle();
         return { ...session, dispose() {} };
       }
@@ -379,7 +379,10 @@ describe("round 5 interleavings", () => {
 
   it("(c) back-to-back admissions run strictly in FIFO order without interleaving", async () => {
     const h = await harness();
-    const first = h.handle.admitTurn({ kind: "mail", from: "flint" }, "first");
+    const first = h.handle.admitTurn(
+      { kind: "discord", channelId: "123", guildId: "900" },
+      "first",
+    );
     const second = h.handle.admitTurn({ kind: "cron", job: "second" }, "second");
     await h.turn("first").started.promise;
     h.turn("first").before.resolve();

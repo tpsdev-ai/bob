@@ -42,7 +42,7 @@ describe("pi transcripts use the agent's session store", () => {
     expect(existsSync(join(home, ".pi", "agent", "sessions"))).toBe(false);
   }
 
-  it("persists a warm session under the agent and continues its transcript", () => {
+  it("persists a server channel's session under the agent, where pi can continue it", () => {
     runCase("persistent");
   }, 20_000);
 

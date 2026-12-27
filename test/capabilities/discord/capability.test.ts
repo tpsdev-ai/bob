@@ -23,8 +23,9 @@ import type {
 } from "../../../src/shell/discord-types.js";
 import { ProviderRefusedError } from "../../../src/shell/provider-refusal.js";
 import { ReasoningOnlyExhaustedError } from "../../../src/shell/reasoning-retry.js";
-import { createTurnAdmission, runtimeEventBus } from "../../../src/shell/turn-admission.js";
+import { runtimeEventBus } from "../../../src/shell/turn-admission.js";
 import type { TurnOrigin } from "../../../src/shell/turn-origin.js";
+import { createBoundAdmission as createTurnAdmission } from "../../shell/bound-admission.js";
 
 // --- Fakes (no live gateway, no real token, no LLM) -------------------------
 

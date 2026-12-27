@@ -20,7 +20,6 @@ import { REASONING_CONTINUE_TURN } from "../../src/shell/compaction-contract.js"
 import { ToolLoopError } from "../../src/shell/tool-loop.js";
 import {
   boundOrigin,
-  createTurnAdmission,
   getSessionOrigin,
   getTurnAdmission,
   getVoiceSpeech,
@@ -32,6 +31,7 @@ import {
   originLabel,
   type TurnOrigin,
 } from "../../src/shell/turn-origin.js";
+import { createBoundAdmission as createTurnAdmission } from "./bound-admission.js";
 
 const voice = (over: Record<string, unknown> = {}) =>
   ({
@@ -91,7 +91,7 @@ describe("bob#356 — the voice turn origin", () => {
     await admission.admitTurn(voice(), "jarvis, read my mail");
     expect(prompts).toEqual(["jarvis, read my mail"]);
     expect(origins).toEqual([voice()]);
-    await admission.admitTurn({ kind: "run" }, "next");
+    await admission.admitTurn({ kind: "discord", channelId: "100" }, "next");
     expect(prompts).toEqual(["jarvis, read my mail"]);
     expect(residentPrompts).toEqual(["next"]);
   });
@@ -113,7 +113,7 @@ describe("bob#356 V2a — an admission with no voice session refuses a voice tur
     );
     expect(residentPrompts).toEqual([]);
     // CONTROL: the same resident session serves a non-voice turn.
-    await admission.admitTurn({ kind: "run" }, "next");
+    await admission.admitTurn({ kind: "discord", channelId: "100" }, "next");
     expect(residentPrompts).toEqual(["next"]);
   });
 });
@@ -390,7 +390,7 @@ describe("bob#356 V2a — the fresh voice session is disposed when its startup f
     expect(voiceSide.calls.disposals).toBe(1);
   });
 
-  it("a subscribe, a beforeStart or an onTurnStart that throws disposes the session", async () => {
+  it("a subscribe or a beforeStart that throws disposes the session", async () => {
     // subscribe throws
     const a = scriptedSession(async () => {});
     a.session.subscribe = () => {
@@ -412,19 +412,7 @@ describe("bob#356 V2a — the fresh voice session is disposed when its startup f
       }),
     ).rejects.toThrow("beforeStart failed");
     expect(b.calls.disposals).toBe(1);
-    // onTurnStart throws
-    const c = scriptedSession(async () => {});
-    const admissionC = createTurnAdmission({
-      log: () => {},
-      voiceSession: async () => c.session,
-      onTurnStart: () => {
-        throw new Error("onTurnStart failed");
-      },
-    });
-    admissionC.bind(scriptedSession(async () => {}).session);
-    await expect(admissionC.admitTurn(voice(), "jarvis, hi")).rejects.toThrow("onTurnStart failed");
-    expect(c.calls.disposals).toBe(1);
-    expect([a, b, c].map((side) => side.calls.prompts.length)).toEqual([0, 0, 0]);
+    expect([a, b].map((side) => side.calls.prompts.length)).toEqual([0, 0]);
   });
 
   it("a beforeStart that closes the admission stops the turn before its prompt", async () => {

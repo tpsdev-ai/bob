@@ -19,7 +19,8 @@
 //                             currentTask: originLabel(origin) }. This stamps the
 //                             server's lastHeartbeatAt so the 10-min offline TTL
 //                             starts from the turn, and marks the agent busy.
-//   3. agent_settled       — BEAT idle: { activity: "idle", currentTask: null }.
+//   3. agent_settled       — BEAT idle: { activity: "idle", currentTask: null },
+//                             unless another watched session is at work (bob#234).
 //                             Settled (not agent_end) because settled means no
 //                             retry/compaction/queued continuation will run — so
 //                             idle does not flap busy→idle→busy between queued
@@ -145,8 +146,8 @@ export interface WirePresenceOptions {
 // What wirePresence returns so a caller (or a test) can stop the beacon.
 export interface PresenceHandle {
   stop(): void;
-  // bob#234: report the turns of one more session (a job's run) through the same lane,
-  // without a second beacon.
+  // bob#234: report the turns of one more session (a conversation's, a job's run) through
+  // the same lane, without a second beacon.
   watch(pi: PresencePiLike): void;
 }
 
@@ -421,6 +422,9 @@ export function wirePresence(opts: WirePresenceOptions): PresenceHandle {
     sendNow(o);
   };
 
+  // bob#234: the watched sessions between agent_start and agent_settled. A stopped prompt
+  // can go on in one of them while another session has the next turn.
+  const working = new Set<PresencePiLike>();
   const watch = (pi: PresencePiLike): void => {
     // ── Turn state (set in before_agent_start, consumed in agent_end) ──
     // `currentOrigin` is the admission's origin of the run in flight, for the
@@ -440,6 +444,7 @@ export function wirePresence(opts: WirePresenceOptions): PresenceHandle {
     // the origin (capped at currentTaskMax). An accepted beat also refreshes the
     // server's lastHeartbeatAt.
     pi.on("agent_start", () => {
+      working.add(pi);
       beatState({
         activity: busyActivity,
         currentTask: originLabel(currentOrigin, currentTaskMax),
@@ -447,10 +452,11 @@ export function wirePresence(opts: WirePresenceOptions): PresenceHandle {
     });
 
     // ── agent_settled: idle beat ────────────────────────────────────────
-    // Mark the agent idle. Uses agent_settled, not agent_end: pi can still retry
-    // or compact and continue after an agent_end.
+    // Mark the agent idle, once no watched session is at work. Uses agent_settled, not
+    // agent_end: pi can still retry or compact and continue after an agent_end.
     pi.on("agent_settled", () => {
-      beatState({ activity: "idle", currentTask: null });
+      working.delete(pi);
+      if (working.size === 0) beatState({ activity: "idle", currentTask: null });
     });
 
     // ── agent_end: turn summary (fire-and-forget) ────────────────────────

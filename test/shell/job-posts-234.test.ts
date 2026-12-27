@@ -5,9 +5,9 @@ import { describe, expect, it } from "bun:test";
 import { createJobPosts } from "../../src/shell/job-posts.js";
 import type { RunSession } from "../../src/shell/run.js";
 import { ToolLoopError } from "../../src/shell/tool-loop.js";
-import { createTurnAdmission } from "../../src/shell/turn-admission.js";
+import { createTurnAdmission as createAdmission } from "../../src/shell/turn-admission.js";
 import type { TurnOrigin } from "../../src/shell/turn-origin.js";
-import { jobsOn } from "./job-session.js";
+import { createBoundAdmission as createTurnAdmission } from "./bound-admission.js";
 
 const CHANNEL: TurnOrigin = { kind: "discord", channelId: "111" };
 const JOB: TurnOrigin = { kind: "cron", job: "job-a" };
@@ -34,19 +34,27 @@ function taking(...addNote: Array<(text: string) => void>): RunSession & { notes
 }
 
 describe("the notes about a job's posts (#234)", () => {
-  it("give each session each post once, as one line", async () => {
+  it("give each session each post to its channel once, as one line", async () => {
     const posts = createJobPosts(() => {});
-    const [first, second] = [taking(), taking()];
-    await posts.tell(first);
+    const [first, second, other] = [taking(), taking(), taking()];
+    await posts.tell(first, "111");
     posts.add({ job: "job-a", at, channelId: "111", text: 'a "b"\nc\u2028d' });
-    await posts.tell(first);
-    await posts.tell(first);
-    posts.add({ job: "job-b", at, channelId: "222", text: "later" });
-    await posts.tell(first);
-    await posts.tell(second);
+    posts.add({ job: "job-a", at, channelId: "222", text: "elsewhere" });
+    await posts.tell(first, "111");
+    await posts.tell(first, "111");
+    posts.add({ job: "job-b", at, channelId: "111", text: "later" });
+    await posts.tell(first, "111");
+    await posts.tell(second, "111");
+    await posts.tell(other, "333");
+    expect(other.notes).toEqual([]);
+    await posts.tell(other, "222");
+    expect(other.notes).toHaveLength(1);
+    expect(other.notes[0]).toContain(
+      'in Discord channel 222 at 2030-01-02T03:04:05.000Z. The text as sent, quoted: "elsewhere"',
+    );
     const notes = [
       '[bob] Posted by your scheduled job job-a in Discord channel 111 at 2030-01-02T03:04:05.000Z. The text as sent, quoted: "a \\"b\\"\\nc\\u2028d"',
-      '[bob] Posted by your scheduled job job-b in Discord channel 222 at 2030-01-02T03:04:05.000Z. The text as sent, quoted: "later"',
+      '[bob] Posted by your scheduled job job-b in Discord channel 111 at 2030-01-02T03:04:05.000Z. The text as sent, quoted: "later"',
     ];
     expect(first.notes).toEqual(notes);
     expect(second.notes).toEqual(notes);
@@ -60,17 +68,19 @@ describe("the notes about a job's posts (#234)", () => {
       notes.map((note) => note.split("quoted: ").at(-1));
     for (const n of [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]) {
       add(`post-${n}`);
-      if (n === 1) await posts.tell(early);
+      // Another channel's posts neither take a place nor count.
+      posts.add({ job: "job-a", at, channelId: "222", text: "elsewhere" });
+      if (n === 1) await posts.tell(early, "111");
     }
-    await posts.tell(late);
+    await posts.tell(late, "111");
     const ten = [3, 4, 5, 6, 7, 8, 9, 10, 11, 12].map((n) => `"post-${n}"`);
     const left = (n: number) => `[bob] Earlier posts by scheduled jobs, not quoted here: ${n}.`;
     expect(quoted(late)).toEqual([left(2), ...ten]);
-    await posts.tell(early);
+    await posts.tell(early, "111");
     expect(quoted(early)).toEqual(['"post-1"', left(1), ...ten]);
     add("x".repeat(2_000));
     add("y".repeat(2_001));
-    await posts.tell(late);
+    await posts.tell(late, "111");
     expect(quoted(late).slice(11)).toEqual([`"${"x".repeat(2_000)}"`, `"${"y".repeat(2_000)}…"`]);
   });
 
@@ -90,8 +100,8 @@ describe("the notes about a job's posts (#234)", () => {
       });
       for (const n of [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11])
         posts.add({ job: "job-a", at, channelId: "111", text: `post-${n}` });
-      await posts.tell(session);
-      await posts.tell(session);
+      await posts.tell(session, "111");
+      await posts.tell(session, "111");
       expect(offered).toHaveLength(11);
       expect(new Set(offered).size).toBe(11);
       expect(session.notes).toHaveLength(10);
@@ -106,42 +116,38 @@ describe("the notes about a job's posts (#234)", () => {
     const posts = createJobPosts((line) => logs.push(line));
     const { addNote: _none, ...without } = taking();
     posts.add({ job: "job-a", at, channelId: "111", text: "the text" });
-    await posts.tell(without);
-    await posts.tell(without);
+    await posts.tell(without, "111");
+    await posts.tell(without, "111");
     expect(logs).toHaveLength(1);
   });
 });
 
 describe("a job's turn in the admission (#234)", () => {
-  it("is refused when the runtime gives it no session; the shared one gets no prompt", async () => {
-    const admission = createTurnAdmission({ log: () => {} });
-    const prompts: string[] = [];
-    admission.bind({ ...taking(), prompt: async (text) => void prompts.push(text) });
-    await expect(admission.admitTurn(JOB, "job")).rejects.toThrow("needs a session of its own");
-    await admission.admitTurn(CHANNEL, "question");
-    expect(prompts).toEqual(["question"]);
+  it("is refused, as a channel's is, when the runtime builds no sessions", async () => {
+    const admission = createAdmission({ log: () => {} });
+    admission.start();
+    for (const origin of [JOB, CHANNEL])
+      await expect(admission.admitTurn(origin, "text")).rejects.toThrow(
+        "needs a session of its own",
+      );
   });
 
-  it("does not start a turn for the shared conversation's compaction observer, nor wait for that session", async () => {
-    let started = 0;
+  it("starts a turn on its own session, not on a conversation's, nor does it wait for that one", async () => {
+    const seen: string[] = [];
+    const listed = (name: string) => ({
+      ...taking(),
+      beginTurn: () => void seen.push(`${name} begins`),
+      waitForIdle: async () => void seen.push(`${name} waited for`),
+    });
     const admission = createTurnAdmission({
       log: () => {},
-      onTurnStart: () => {
-        started += 1;
-      },
-      jobSession: jobsOn(taking),
+      jobSession: async () => ({ session: listed("job"), close: () => {} }),
     });
-    let idle = 0;
-    admission.bind({
-      ...taking(),
-      waitForIdle: async () => {
-        idle += 1;
-      },
-    });
+    admission.bind(listed("channel"));
     await admission.admitTurn(JOB, "job");
-    expect([started, idle]).toEqual([0, 0]);
+    expect(seen.splice(0)).toEqual(["job begins"]);
     await admission.admitTurn(CHANNEL, "question");
-    expect([started, idle]).toEqual([1, 1]);
+    expect(seen).toEqual(["channel waited for", "channel begins"]);
   });
 
   it("keeps only posts made in a job's turn", async () => {

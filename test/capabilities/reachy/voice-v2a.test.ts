@@ -54,13 +54,9 @@ import {
   createToolAdmissionExtension,
   VOICE_GRANT_REFUSAL,
 } from "../../../src/shell/tool-admission.js";
-import {
-  boundOrigin,
-  createTurnAdmission,
-  runtimeEventBus,
-} from "../../../src/shell/turn-admission.js";
+import { boundOrigin, runtimeEventBus } from "../../../src/shell/turn-admission.js";
 import type { TurnOrigin } from "../../../src/shell/turn-origin.js";
-import { jobsOn } from "../../shell/job-session.js";
+import { createBoundAdmission as createTurnAdmission } from "../../shell/bound-admission.js";
 import { healthLine, must, TEST_SIDECAR_VERSION } from "./handshake.js";
 
 const REPO = join(import.meta.dirname, "..", "..", "..");
@@ -892,7 +888,7 @@ describe("bob#356 V2a — a stub grant tool is not executed on a voice-origin tu
     const admission = createTurnAdmission({
       log: () => {},
       voiceSession: async () => own(),
-      jobSession: jobsOn(own),
+      ownSession: async () => ({ session: own(), close: () => {} }),
     });
     const handlers = new Map<string, Array<(event: unknown) => unknown>>();
     const pi = {
@@ -1604,7 +1600,7 @@ describe("bob#356 V2a — a voice turn sees no resident history", () => {
     );
     admission.bind(resident);
     // The resident session has seen the private value.
-    await admission.admitTurn({ kind: "run" }, "PRIVATE-42 is your context");
+    await admission.admitTurn({ kind: "discord", channelId: "100" }, "PRIVATE-42 is your context");
     expect(residentHistory.join("\n")).toContain("PRIVATE-42");
 
     const summary = await wired.handleLine({

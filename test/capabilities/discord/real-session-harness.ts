@@ -18,7 +18,7 @@ import { CONFIG_ENV_VAR } from "../../../src/capabilities/discord/config.js";
 import type { DiscordClient, DiscordMessage } from "../../../src/shell/discord-types.js";
 import type { RunSessionConfig } from "../../../src/shell/run.js";
 import { createBobRuntimeFactory } from "../../../src/shell/session.js";
-import { createTurnAdmission } from "../../../src/shell/turn-admission.js";
+import { createBoundAdmission as createTurnAdmission } from "../../shell/bound-admission.js";
 
 // Harness for real-session.test.ts and the production-extension fixture.
 // A REAL pi session (bob's session factory, pi's agent loop, parameter
