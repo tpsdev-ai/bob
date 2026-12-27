@@ -384,7 +384,8 @@ export class DiscordJsClient implements DiscordClient {
       const mentionsBot = this.resolvedBotUserId
         ? m.mentions.users.has(this.resolvedBotUserId)
         : false;
-      const owner = this.ownerUserId;
+      // A group is nobody's own DM. Its messages go on at once, so they keep their order.
+      const owner = m.channel?.type === ChannelType.GroupDM ? undefined : this.ownerUserId;
       this.messageHandler({
         id: m.id,
         channelId: m.channelId,

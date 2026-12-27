@@ -21,6 +21,7 @@ const BOT = "999999999999999999";
 const GUILD = "100000000000000001";
 const CHANNEL = "100000000000000010";
 const DM = "100000000000000030";
+const GROUP = "100000000000000033";
 const DM_2 = "100000000000000031";
 const UNKNOWN_DM = "100000000000000032";
 const THREAD = "100000000000000050";
@@ -203,6 +204,7 @@ discord:
     - "${DM}"
     - "${DM_2}"
     - "${UNKNOWN_DM}"
+    - "${GROUP}"
     - "${THREAD}"
   dispatchAll: true
 ${own}`,
@@ -224,6 +226,7 @@ ${own}`,
   const places = { channels: [channel], threads: [thread] };
   discord.guilds._add({ id: GUILD, name: "Guild One", ...places, roles: [] });
   for (const dm of [DM, DM_2]) discord.channels._add({ id: dm, type: ChannelType.DM });
+  discord.channels._add({ id: GROUP, type: ChannelType.GroupDM, name: "group" });
 
   let id = 200000000000000000n;
   /** Delivers one message as the gateway does; the turn it starts goes on. */
@@ -333,6 +336,19 @@ describe("whose message it was (#609)", () => {
     expect(await say()).toBe("channel owner");
     expect(seen.prompts).not.toContain("lost");
     expect(seen.checks).toHaveLength(6);
+  }, 60_000);
+
+  it("in a group, bob does not ask Discord: the author is unknown, and the messages of its people stay in their order", async () => {
+    const { seen, deliver, answered } = await onDuty(OWNED);
+    seen.answers.push(() => new Promise<Response>(() => {}));
+    const inGroup = { ...inDm, channel_id: GROUP };
+    deliver({ ...inGroup, content: "first" });
+    deliver({ ...inGroup, ...person({ id: OTHER }), content: "second" });
+    await answered(2);
+    expect(seen.prompts).toEqual(["first", "second"]);
+    expect(seen.checks).toEqual([]);
+    const authors = seen.facts.map((body) => JSON.parse(body.source as string).author);
+    expect(authors).toEqual(["unknown", "unknown"]);
   }, 60_000);
 
   it("while the owner's direct message waits for its check, the turn of a server channel reaches the model", async () => {

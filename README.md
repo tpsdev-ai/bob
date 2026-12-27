@@ -75,7 +75,7 @@ in a channel, a thread or a direct message, it is `owner` when bob knows that th
 owner's, else `unknown`.
 
 bob knows its owner by `ownerUserId` in the `discord:` block of `bob.yaml`: the owner's Discord
-user id, in quotes. It counts a new message or a reply that this account wrote in a server
+user id, in quotes. It counts a new message or a reply that the owner's account wrote in a server
 channel or thread. A message of a bot or a webhook and a forward do not count. An ordinary
 direct message counts only after Discord confirms that the owner and the bot are its only
 participants. Without a Google policy, discord.js drops messages from DM channels it has not
