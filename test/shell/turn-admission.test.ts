@@ -459,6 +459,21 @@ describe("round 5 interleavings", () => {
     });
   }
 
+  it("answers-private-dm (bob#601): true with a callback, the flag that it answers, a current grant and an open admission, and false without one of them", () => {
+    const grant = { current: true };
+    const dm = { channelId: DM, principalId: HUMAN, isCurrent: () => grant.current };
+    const privateDm = async () => {};
+    const both = createTurnAdmission({ privateDm, privateDmAnswers: true });
+    expect(both.answersPrivateDm(dm)).toBe(true);
+    expect(createTurnAdmission({ privateDmAnswers: true }).answersPrivateDm(dm)).toBe(false);
+    expect(createTurnAdmission({ privateDm }).answersPrivateDm(dm)).toBe(false);
+    grant.current = false;
+    expect(both.answersPrivateDm(dm)).toBe(false);
+    grant.current = true;
+    both.close();
+    expect(both.answersPrivateDm(dm)).toBe(false);
+  });
+
   it("private-silence (bob#478): an accepted and a refused DM make no call, prompt or log; a guild message is answered before and after", async () => {
     const realFetch = globalThis.fetch;
     const log = spyOn(console, "error").mockImplementation(() => {});

@@ -136,7 +136,10 @@ run it once more to finish.
   So a greeting reads the calendars too, and counts towards the grant's daily limits.
 - One UTC day: the `limits.daily` of the grant. Lookups past it are refused until the next day.
 - Each message is answered by itself: the model does not see earlier ones.
-- Text only. A reply, a forward and a message without text get no answer.
+- New messages with text only. The model gets nothing of a reply, a forward, an edit, a message without
+  text or one of another type. With private answers on and the grant current, bob tries to send one
+  fixed line that says so, at most one attempt a minute for each client. For each attempt, the
+  log says that a message was refused for its form and whether the send succeeded, without text, id or name.
 - A long answer is cut after 1,800 characters, and says so.
 - When bob could not get an answer and the grant is still current, it sends
   `I couldn't check that. Please try again.`
