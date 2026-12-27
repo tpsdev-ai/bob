@@ -103,8 +103,8 @@ describe("decodeMemorySource (#604)", () => {
     ["no author", OFFICE.replace('"author":"owner",', "")],
     ["an unknown label", OFFICE.replace("office", "public")],
     ["no label", OFFICE.replace(',"label":"office"', "")],
-    ["an extra key", OFFICE.replace("}", ',"ref":"1"}')],
-    ["a key twice", OFFICE.replace("}", ',"label":"office"}')],
+    ["an extra key", `${OFFICE.slice(0, -1)},"ref":"1"}`],
+    ["a key twice", `${OFFICE.slice(0, -1)},"label":"office"}`],
     ["other spacing", `${OFFICE} `],
   ])("%s is undefined", (_name, field) => {
     expect(decodeMemorySource(field)).toBeUndefined();
