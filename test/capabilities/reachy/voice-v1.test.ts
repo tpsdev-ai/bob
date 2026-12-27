@@ -715,7 +715,7 @@ describe("bob#356 V1 — the say caller split (Kern 5)", () => {
 
   it("the REAL turn admission binds: outside an admitted turn nothing (refused); inside, that turn's origin", async () => {
     const admission = createTurnAdmission({ log: () => {} });
-    const h = harness({ roomSpeechOrigins: ["run", "cron:standup"] });
+    const h = harness({ roomSpeechOrigins: ["run", "discord:100"] });
     h.setOrigin(undefined);
     const read = () => boundOrigin({ admission });
     // a persistent prompt outside every admission is NOT `run`
@@ -730,7 +730,7 @@ describe("bob#356 V1 — the say caller split (Kern 5)", () => {
         outcomes.push(await h.pi.call("reachy_say", { text: "Standup now." }));
       },
     });
-    await admission.admitTurn({ kind: "cron", job: "standup" }, "speak");
+    await admission.admitTurn({ kind: "discord", channelId: "100" }, "speak");
     expect(outcomes).toEqual(["say: Standup now."]);
     // after the turn settled, the binding is gone again
     expect(read()).toBeUndefined();

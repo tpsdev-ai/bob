@@ -22,7 +22,7 @@
 // allows a reachy tool yet, and a voice session uses a tool the agent's
 // own policy allows.
 //
-// The resident session first serves a cron turn: its request carries the Flair
+// The resident session first serves a channel turn: its request carries the Flair
 // bootstrap, the prior-round memory and the turn itself (the control). Then the
 // sidecar sends one addressed transcript. The voice turn's model requests must
 // not carry those markers, must offer `reachy_say` alone and use the
@@ -79,6 +79,8 @@ const RESIDENT_PROMPT = "RESIDENT-HISTORY-5521: the standup moved to Thursday";
 const RESIDENT_REPLY = "RESIDENT-REPLY-7730: noted for the standup";
 const TRANSCRIPT = "jarvis, what time is it";
 const SPOKEN = "It is noon.";
+const JOB_PROMPT = "JOB-PROMPT-6640: announce the standup";
+const JOB_SPOKEN = "Standup now.";
 
 // The process environment this file changes, restored after each test.
 const ENV_KEYS = [VARIABLE, "BOB_PERSISTENT", "BOB_CAP_REACHY", "BOB_CAP_FLAIR"] as const;
@@ -151,6 +153,9 @@ function answer(request: ModelRequest): string {
   if (messages[messages.length - 1]?.role === "tool") return sseText("done");
   if (JSON.stringify(messages).includes(TRANSCRIPT)) {
     return sseToolCall("reachy_say", { text: SPOKEN });
+  }
+  if (JSON.stringify(messages).includes(JOB_PROMPT)) {
+    return sseToolCall("reachy_say", { text: JOB_SPOKEN });
   }
   return sseText(RESIDENT_REPLY);
 }
@@ -245,7 +250,8 @@ function agentOnDisk(registry: unknown, flairUrl: string, keyFile: string, socke
       "reachy:",
       `  socket: ${socket}`,
       `  sidecarVersion: ${TEST_SIDECAR_VERSION}`,
-      "  roomSpeechOrigins: []",
+      "  roomSpeechOrigins:",
+      '    - "cron:standup"',
       "",
     ].join("\n"),
   );
@@ -337,9 +343,10 @@ describe("bob#356 V2a — a voice turn on the production path (startPersistent, 
       await waitFor(() => room.out().includes("READY"), "the reachy-voice/1 handshake");
       expect(process.env[VARIABLE]).toBeUndefined(); // the warm session took the key
 
-      // ── the CONTROL: a resident cron turn carries the bootstrap, the
+      // ── the CONTROL: a resident channel turn carries the bootstrap, the
       // prior-round memory and the turn ──
-      await handle.admitTurn({ kind: "cron", job: "standup" }, RESIDENT_PROMPT);
+      const channel = { kind: "discord", channelId: "100", guildId: "900" } as const;
+      await handle.admitTurn(channel, RESIDENT_PROMPT);
       const resident = must(requests[0], "the resident request");
       expect(resident.text).toContain(BOOTSTRAP);
       expect(resident.text).toContain(PR_MEMORY);
@@ -362,7 +369,7 @@ describe("bob#356 V2a — a voice turn on the production path (startPersistent, 
       expect(room.commands("say")[0]?.args?.text).toBe(SPOKEN);
       // A second admitted turn queues behind the voice turn, so once it returns
       // the voice turn has settled.
-      await handle.admitTurn({ kind: "cron", job: "after" }, "after the voice turn");
+      await handle.admitTurn(channel, "after the voice turn");
       expect(voiceDisposals).toBe(1); // the fresh voice session lived one turn
 
       const voice = requests.filter((r) => r.text.includes(TRANSCRIPT));
@@ -417,6 +424,20 @@ describe("bob#356 V2a — a voice turn on the production path (startPersistent, 
       expect(voiceBuild.loaded).toContain("<inline:bob-tool-admission>");
       expect("flairBootstrap" in voiceBuild.config).toBe(false);
       expect("prMemory" in voiceBuild.config).toBe(false);
+
+      // ── a scheduled job (bob#234): its own session speaks as the job, through the one
+      // sidecar link, which the resident capability holds ──
+      await handle.admitTurn({ kind: "cron", job: "standup" }, JOB_PROMPT);
+      await waitFor(() => room.commands("say").length === 2, "the job's say on the sidecar");
+      expect(room.commands("say").map((say) => say.args?.text)).toEqual([SPOKEN, JOB_SPOKEN]);
+      const job = requests.filter((r) => r.text.includes(JOB_PROMPT));
+      expect(job).toHaveLength(2);
+      for (const { text } of job) {
+        expect(text).toContain(BOOTSTRAP);
+        expect(text).not.toContain(RESIDENT_PROMPT);
+        expect(text).not.toContain(TRANSCRIPT);
+      }
+      expect(sessionFiles(agentDir)).toHaveLength(filesBefore.length + 1);
     } finally {
       await handle.shutdown();
     }

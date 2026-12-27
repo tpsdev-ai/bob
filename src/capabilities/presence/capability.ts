@@ -142,6 +142,9 @@ export interface WirePresenceOptions {
 // What wirePresence returns so a caller (or a test) can stop the beacon.
 export interface PresenceHandle {
   stop(): void;
+  // bob#234: report the turns of one more session (a job's run) through the same lane,
+  // without a second beacon.
+  watch(pi: PresencePiLike): void;
 }
 
 // ─── Constants ─────────────────────────────────────────────────────────────
@@ -328,7 +331,7 @@ function defaultBeaconScheduler(intervalMs: number, fire: () => void): BeaconHan
 }
 
 export function wirePresence(opts: WirePresenceOptions): PresenceHandle {
-  const { pi, flair, config } = opts;
+  const { flair, config } = opts;
   const log = opts.log ?? ((m: string) => console.error(m));
   const now = opts.now ?? (() => Date.now());
   const sleep = opts.sleep ?? ((ms: number) => new Promise((r) => setTimeout(r, ms)));
@@ -342,14 +345,6 @@ export function wirePresence(opts: WirePresenceOptions): PresenceHandle {
   const summaryEnabled = !(config.summary && config.summary.enabled === false);
   const summaryDurability: Durability = config.summary?.durability ?? DEFAULT_SUMMARY_DURABILITY;
   const summaryMaxChars = config.summary?.maxChars ?? DEFAULT_SUMMARY_MAX_CHARS;
-
-  // ── Turn state (set in before_agent_start, consumed in agent_end) ──
-  // `currentOrigin` is the origin of the turn currently in flight. It is the
-  // single source of truth for the busy-beat label AND the turn summary's
-  // origin field, so a turn that was driven by mail/cron/discord is reported
-  // as such in BOTH places.
-  let currentOrigin: TurnOrigin = { kind: "run" };
-  let turnStartedAt = now();
 
   // ── Beat in-flight cap + state-never-dropped (item 4) ─────────────
   // At most ONE presence beat is in flight at a time. Beacon (liveness-only)
@@ -423,83 +418,90 @@ export function wirePresence(opts: WirePresenceOptions): PresenceHandle {
     sendNow(o);
   };
 
-  // ── before_agent_start: parse origin + stamp turn start ─────────────
-  // The origin is the single source of truth for the busy-beat label and
-  // the turn summary's origin field. `turnStartedAt` feeds durationMs.
-  pi.on("before_agent_start", () => {
-    currentOrigin = opts.admission?.readOrigin() ?? { kind: "run" };
-    turnStartedAt = now();
-  });
+  const watch = (pi: PresencePiLike): void => {
+    // ── Turn state (set in before_agent_start, consumed in agent_end) ──
+    // `currentOrigin` is the admission's origin of the run in flight, for the
+    // busy-beat label and the turn summary's origin field.
+    let currentOrigin: TurnOrigin = { kind: "run" };
+    let turnStartedAt = now();
 
-  // ── agent_start: busy beat ──────────────────────────────────────────
-  // Mark the agent busy + report a runtime-authored currentTask derived from
-  // the origin (capped at currentTaskMax). This also stamps the server's
-  // lastHeartbeatAt so the 10-min offline TTL starts from the turn.
-  pi.on("agent_start", () => {
-    beatState({
-      activity: busyActivity,
-      currentTask: originLabel(currentOrigin, currentTaskMax),
+    // ── before_agent_start: read origin + stamp turn start ──────────────
+    // `turnStartedAt` feeds durationMs.
+    pi.on("before_agent_start", () => {
+      currentOrigin = opts.admission?.readOrigin() ?? { kind: "run" };
+      turnStartedAt = now();
     });
-  });
 
-  // ── agent_settled: idle beat ────────────────────────────────────────
-  // Mark the agent idle. Uses agent_settled (not agent_end) because settled
-  // means no retry/compaction/queued continuation will run — so idle does not
-  // flap busy→idle→busy between queued mails.
-  pi.on("agent_settled", () => {
-    beatState({ activity: "idle", currentTask: null });
-  });
+    // ── agent_start: busy beat ──────────────────────────────────────────
+    // Mark the agent busy + report a runtime-authored currentTask derived from
+    // the origin (capped at currentTaskMax). This also stamps the server's
+    // lastHeartbeatAt so the 10-min offline TTL starts from the turn.
+    pi.on("agent_start", () => {
+      beatState({
+        activity: busyActivity,
+        currentTask: originLabel(currentOrigin, currentTaskMax),
+      });
+    });
 
-  // ── agent_end: turn summary (fire-and-forget) ────────────────────────
-  // Build + write a metadata-only turn summary. Bounded retry ×2 then drop +
-  // log once. Never blocks the turn, never throws into pi.
-  pi.on("agent_end", (e) => {
-    if (!summaryEnabled) return;
-    const messages = e.messages;
-    // Item 2: the registered tool set; a model-supplied toolCall whose name is
-    // not in this set is bucketed under "other" so a crafted name cannot surface.
-    const registeredTools = new Set(pi.getAllTools().map((t) => t.name));
-    void (async (): Promise<void> => {
-      let content: string;
-      try {
-        content = buildTurnSummary({
-          agent: config.agentId,
-          origin: currentOrigin,
-          startedAt: turnStartedAt,
-          endedAt: now(),
-          messages,
-          maxChars: summaryMaxChars,
-          registeredTools,
-        });
-      } catch (err) {
-        const reason = err instanceof Error ? err.message : "build failed";
-        log(`presence: turn summary build failed (dropped): ${reason}`);
-        return;
-      }
-      for (let attempt = 0; attempt <= SUMMARY_MAX_RETRIES; attempt++) {
+    // ── agent_settled: idle beat ────────────────────────────────────────
+    // Mark the agent idle. Uses agent_settled, not agent_end: pi can still retry
+    // or compact and continue after an agent_end.
+    pi.on("agent_settled", () => {
+      beatState({ activity: "idle", currentTask: null });
+    });
+
+    // ── agent_end: turn summary (fire-and-forget) ────────────────────────
+    // Build + write a metadata-only turn summary. Bounded retry ×2 then drop +
+    // log once. Never blocks the turn, never throws into pi.
+    pi.on("agent_end", (e) => {
+      if (!summaryEnabled) return;
+      const messages = e.messages;
+      void (async (): Promise<void> => {
+        let content: string;
         try {
-          await flair.write(content, { durability: summaryDurability });
-          return;
+          // Item 2: the registered tool set; a model-supplied toolCall whose name is
+          // not in this set is bucketed under "other" so a crafted name cannot surface.
+          const registeredTools = new Set(pi.getAllTools().map((t) => t.name));
+          content = buildTurnSummary({
+            agent: config.agentId,
+            origin: currentOrigin,
+            startedAt: turnStartedAt,
+            endedAt: now(),
+            messages,
+            maxChars: summaryMaxChars,
+            registeredTools,
+          });
         } catch (err) {
-          if (attempt < SUMMARY_MAX_RETRIES) {
-            await sleep(SUMMARY_RETRY_DELAY_MS);
-            continue;
-          }
-          const reason = err instanceof Error ? err.message : "write failed";
-          log(
-            `presence: turn summary write failed after ${SUMMARY_MAX_RETRIES + 1} attempts (dropped): ${reason}`,
-          );
+          const reason = err instanceof Error ? err.message : "build failed";
+          log(`presence: turn summary build failed (dropped): ${reason}`);
           return;
         }
-      }
-    })().catch((err: unknown) => {
-      // Last-resort guard: the inner async IIFE already catches its own
-      // errors, so this only catches an unexpected throw from the IIFE
-      // itself (e.g. a synchronous throw in the try block).
-      const reason = err instanceof Error ? err.message : "unknown";
-      log(`presence: turn summary failed: ${reason}`);
+        for (let attempt = 0; attempt <= SUMMARY_MAX_RETRIES; attempt++) {
+          try {
+            await flair.write(content, { durability: summaryDurability });
+            return;
+          } catch (err) {
+            if (attempt < SUMMARY_MAX_RETRIES) {
+              await sleep(SUMMARY_RETRY_DELAY_MS);
+              continue;
+            }
+            const reason = err instanceof Error ? err.message : "write failed";
+            log(
+              `presence: turn summary write failed after ${SUMMARY_MAX_RETRIES + 1} attempts (dropped): ${reason}`,
+            );
+            return;
+          }
+        }
+      })().catch((err: unknown) => {
+        // Last-resort guard: the inner async IIFE already catches its own
+        // errors, so this only catches an unexpected throw from the IIFE
+        // itself (e.g. a synchronous throw in the try block).
+        const reason = err instanceof Error ? err.message : "unknown";
+        log(`presence: turn summary failed: ${reason}`);
+      });
     });
-  });
+  };
+  watch(opts.pi);
 
   // ── Beacon: liveness-only beat on an interval ─────────────────────────
   // Fires presenceBeat({}) — an empty body — so the server PRESERVES the
@@ -512,6 +514,7 @@ export function wirePresence(opts: WirePresenceOptions): PresenceHandle {
   });
 
   return {
+    watch,
     stop(): void {
       if (stopped) return;
       stopped = true;

@@ -533,12 +533,12 @@ describe("bob#356 V2a — each turn's reasoning-only check reads its own ending"
     );
     // The next turn starts while the voice prompt is still running, and its
     // prompt records a reasoning-only ending.
-    const cronTurn = admission.admitTurn({ kind: "cron", job: "digest" }, "digest");
+    const nextTurn = admission.admitTurn({ kind: "discord", channelId: "100" }, "digest");
     while (resident.calls.prompts.length === 0) await tick();
     releaseVoice(); // the voice continuation reads its own (empty) ending
     while (voiceSide.calls.disposals === 0) await tick();
     releaseResident();
-    await cronTurn;
+    await nextTurn;
     expect(voiceSide.calls.prompts).toEqual(["jarvis, again"]);
     expect(resident.calls.prompts).toEqual(["digest", REASONING_CONTINUE_TURN]);
   });
@@ -601,8 +601,8 @@ describe("bob#356 round 1 — the origin a tool call is BOUND to, never defaulte
     });
     expect(admission.readAdmittedOrigin()).toBeUndefined();
     expect(admission.readOrigin()).toEqual({ kind: "run" }); // the defaulting reader, unchanged
-    await admission.admitTurn({ kind: "cron", job: "standup" }, "go");
-    expect(seen).toEqual([{ kind: "cron", job: "standup" }]);
+    await admission.admitTurn({ kind: "discord", channelId: "100" }, "go");
+    expect(seen).toEqual([{ kind: "discord", channelId: "100" }]);
     expect(admission.readAdmittedOrigin()).toBeUndefined();
     await new Promise((r) => setTimeout(r, 60));
     expect(late).toEqual([undefined]); // the settled turn binds nothing any more

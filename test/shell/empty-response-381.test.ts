@@ -810,9 +810,10 @@ describe("an exhausted turn stays failed through automatic compaction (#381)", (
     const seen: SeenRequest[] = [];
     const live = await seededLiveFactory(
       (agentCall) =>
-        agentCall === 1
+        // The resident session and the job's own are both seeded.
+        agentCall <= 2
           ? { kind: "text", text: "PRIOR: done.", inputTokens: 1_000 }
-          : agentCall <= DEFAULT_MAX_EMPTY_RESPONSE_RETRIES + 2
+          : agentCall <= DEFAULT_MAX_EMPTY_RESPONSE_RETRIES + 3
             ? { kind: "empty", inputTokens: 60_000 }
             : { kind: "text", text: "DONE: answered after compaction.", inputTokens: 1_000 },
       seen,
@@ -845,7 +846,7 @@ describe("an exhausted turn stays failed through automatic compaction (#381)", (
       const agentRequests = seen.filter((r) => !r.summarization);
       expect(fireLogs.some((l) => l.includes("fire error"))).toBe(true);
       expect(fireLogs.some((l) => l.includes("empty response"))).toBe(true);
-      expect(agentRequests).toHaveLength(DEFAULT_MAX_EMPTY_RESPONSE_RETRIES + 2);
+      expect(agentRequests).toHaveLength(DEFAULT_MAX_EMPTY_RESPONSE_RETRIES + 3);
       expect(live.compactions).toHaveLength(1);
       expect(agentRequests.some((r) => r.messagesJson.includes("[BOB WHAT REMAINS"))).toBe(false);
     } finally {

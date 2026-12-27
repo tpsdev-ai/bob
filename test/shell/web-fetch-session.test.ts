@@ -24,6 +24,7 @@ import type { FetchResult } from "../../src/capabilities/web/fetch.js";
 import type { RunSessionConfig } from "../../src/shell/run.js";
 import { createBobRuntimeFactory } from "../../src/shell/session.js";
 import { createTurnAdmission, getTurnAdmission } from "../../src/shell/turn-admission.js";
+import { jobsOn } from "./job-session.js";
 
 const STUB_PROVIDER = "bob-web-stub";
 const STUB_MODEL = "stub-1";
@@ -113,7 +114,11 @@ async function webSession(
   );
   const fetched: string[] = [];
   const calls: Step[] = [];
-  const admission = createTurnAdmission({ log: () => {} });
+  let runtime: AgentSessionRuntime;
+  const admission = createTurnAdmission({
+    log: () => {},
+    jobSession: jobsOn(() => runtime.session as never),
+  });
   const hook = globalThis as unknown as Record<string, unknown>;
   hook[WIRE_HOOK] = (pi: unknown) => {
     const service = getTurnAdmission(pi as { events: { emit: unknown } });
@@ -181,7 +186,6 @@ async function webSession(
     deps: { log: () => {}, exit: () => {} },
     modelRuntime,
   });
-  let runtime: AgentSessionRuntime;
   try {
     runtime = await createAgentSessionRuntime(factory, {
       cwd,

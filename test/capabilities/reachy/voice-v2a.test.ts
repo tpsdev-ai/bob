@@ -60,6 +60,7 @@ import {
   runtimeEventBus,
 } from "../../../src/shell/turn-admission.js";
 import type { TurnOrigin } from "../../../src/shell/turn-origin.js";
+import { jobsOn } from "../../shell/job-session.js";
 import { healthLine, must, TEST_SIDECAR_VERSION } from "./handshake.js";
 
 const REPO = join(import.meta.dirname, "..", "..", "..");
@@ -878,18 +879,20 @@ describe("bob#356 V2a — a stub grant tool is not executed on a voice-origin tu
   });
 
   it("the REAL extension blocks a stub grant tool inside a voice turn, and allows it on a cron turn", async () => {
-    // The voice prompt runs in a FRESH session; the CONTROL cron turn runs in
-    // the resident one. Both exercise the same real tool_call handler.
+    // The voice prompt and the CONTROL cron turn each run in a session of their own.
+    // Both exercise the same real tool_call handler.
     let runCalls: () => Promise<void> = async () => {};
+    const own = () => ({
+      subscribe: () => () => {},
+      dispose() {},
+      async prompt() {
+        await runCalls();
+      },
+    });
     const admission = createTurnAdmission({
       log: () => {},
-      voiceSession: async () => ({
-        subscribe: () => () => {},
-        dispose() {},
-        async prompt() {
-          await runCalls();
-        },
-      }),
+      voiceSession: async () => own(),
+      jobSession: jobsOn(own),
     });
     const handlers = new Map<string, Array<(event: unknown) => unknown>>();
     const pi = {
@@ -1313,7 +1316,7 @@ describe("bob#356 V2a — mute or disconnect while a voice turn is queued", () =
     await world.wired.connected();
     await world.wired.handleLine(healthLine(world.wired, world.state));
     expect(world.wired.link().phase).toBe("ready");
-    const holding = world.admission.admitTurn({ kind: "cron", job: "hold" }, "hold");
+    const holding = world.admission.admitTurn({ kind: "discord", channelId: "100" }, "hold");
     const queued = world.wired.handleLine({
       type: "transcript",
       text: "jarvis, what time is it",
@@ -1334,7 +1337,7 @@ describe("bob#356 V2a — mute or disconnect while a voice turn is queued", () =
     const world = queuedWorld();
     await world.wired.connected();
     await world.wired.handleLine(healthLine(world.wired, world.state));
-    const holding = world.admission.admitTurn({ kind: "cron", job: "hold" }, "hold");
+    const holding = world.admission.admitTurn({ kind: "discord", channelId: "100" }, "hold");
     const queued = world.wired.handleLine({
       type: "transcript",
       text: "jarvis, what time is it",
@@ -1359,7 +1362,7 @@ describe("bob#356 V2a — mute or disconnect while a voice turn is queued", () =
     const world = queuedWorld();
     await world.wired.connected();
     await world.wired.handleLine(healthLine(world.wired, world.state));
-    const holding = world.admission.admitTurn({ kind: "cron", job: "hold" }, "hold");
+    const holding = world.admission.admitTurn({ kind: "discord", channelId: "100" }, "hold");
     const queued = world.wired.handleLine({
       type: "transcript",
       text: "jarvis, what time is it",
@@ -1500,15 +1503,15 @@ describe("bob#356 V2a — mute or disconnect while a voice turn is queued", () =
         if (text === "hold") await held;
       },
     });
-    const holding = admission.admitTurn({ kind: "cron", job: "hold" }, "hold");
+    const holding = admission.admitTurn({ kind: "discord", channelId: "100" }, "hold");
     let checks = 0;
-    const refused = admission.admitTurn({ kind: "cron", job: "digest" }, "digest", {
+    const refused = admission.admitTurn({ kind: "discord", channelId: "100" }, "digest", {
       beforeStart: () => {
         checks += 1;
         return "the digest is no longer due";
       },
     });
-    const allowed = admission.admitTurn({ kind: "cron", job: "later" }, "later", {
+    const allowed = admission.admitTurn({ kind: "discord", channelId: "100" }, "later", {
       beforeStart: () => null,
     });
     await wait(20);

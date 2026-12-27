@@ -205,12 +205,14 @@ function firstDifference(actual: string, expected: string): string {
 }
 
 // The notes bob itself injects into a running session, one reviewed row each.
-export type BobInjection = "compaction-note";
+export type BobInjection = "compaction-note" | "job-post-note";
 
 export const BOB_INJECTION_DATA_CLASS: Readonly<Record<BobInjection, DataClass>> = Object.freeze({
   // #145's "what remains" note after a compaction: the last assistant text,
   // the workspace's `git status --short` and the recent tool names.
   "compaction-note": "private",
+  // bob#234's note about what a scheduled job posted into a Discord channel.
+  "job-post-note": "private",
 });
 
 // ── the composition view ───────────────────────────────────────────────────

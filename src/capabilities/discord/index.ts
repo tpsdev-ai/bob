@@ -18,16 +18,26 @@
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import {
+  borrowTools,
   getPrivateDm,
   getProtectedChannels,
   getProviderNotice,
   getTurnAdmission,
+  LENT_PROTECTED,
+  lendTools,
 } from "../../shell/turn-admission.js";
-import { isProtectedChannel, wireDiscordCapability } from "./capability.js";
+import {
+  isProtectedChannel,
+  logProviderRateLimits,
+  type PiLike,
+  wireDiscordCapability,
+} from "./capability.js";
 import { loadConfigFromEnv, readToken } from "./config.js";
 import { DiscordJsClient } from "./discord-js-client.js";
 
 export default async function (pi: ExtensionAPI): Promise<void> {
+  // bob#234: a job's run gets the resident session's tools, and a 429 hook of its own.
+  if (borrowTools(pi, "discord")) return logProviderRateLimits(pi as unknown as PiLike);
   const config = loadConfigFromEnv();
   // bob#478: the runtime supplies the protected channels; the config must not
   // also list one as an ordinary channel. Refused before a client exists.
@@ -53,6 +63,9 @@ export default async function (pi: ExtensionAPI): Promise<void> {
   // inside that turn's channel. Both are absent in a one-shot `bob run`, where
   // there is no admission and the tools keep today's behaviour.
   const admission = getTurnAdmission(pi);
+  // bob#234: the channels that the tools lent below refuse. The session factory
+  // compares them with a job's.
+  if (process.env.BOB_PERSISTENT === "1") admission?.lend(LENT_PROTECTED, protectedChannels);
   // bob#579 slice 2: the runtime's provider-notice hand-over, when it named a
   // notice_channel. Absent: notices go nowhere, the file and the log still work.
   const notice = getProviderNotice(pi);
@@ -62,7 +75,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
   // returning, so the outbound tools surface even if the gateway is briefly
   // unreachable.
   const wired = wireDiscordCapability({
-    pi: pi as unknown as Parameters<typeof wireDiscordCapability>[0]["pi"],
+    pi: lendTools(pi, "discord") as unknown as PiLike,
     client,
     config,
     admitTurn: admission?.admitTurn,
@@ -70,6 +83,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
     activeAdmission: admission?.activeAdmission,
     markReplied: admission?.markReplied,
     hasReplied: admission?.hasReplied,
+    jobPosted: admission?.jobPosted,
     protectedChannels,
     ...(notice !== undefined ? { notice } : {}),
   });

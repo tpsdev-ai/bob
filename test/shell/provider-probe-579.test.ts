@@ -117,7 +117,7 @@ describe("the session's retry setting after a probe (#579 slice 4)", () => {
           settingsManager: { applyOverrides(overrides: object): void };
         }
       ).settingsManager.applyOverrides({ retry: { baseDelayMs: 5 } });
-      await handle.admitTurn({ kind: "cron", job: "a" }, "go").catch(() => undefined);
+      await handle.admitTurn({ kind: "discord", channelId: "100" }, "go").catch(() => undefined);
       const retry = (
         handle.session as unknown as {
           settingsManager: {

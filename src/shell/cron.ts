@@ -1,13 +1,10 @@
 // Scheduled work for the PERSISTENT runtime — `cron:` in bob.yaml.
 //
-// Bob's persistent session (`bob run <name>`) can run prompts on a schedule: each
-// bob.yaml `cron:` entry { name, schedule (cron expr), prompt } fires its prompt
-// INTO the live session on its cadence. This is how an agent does proactive work
-// (e.g. Pulse's daily intel brief) without a second process — and crucially
-// without a second Discord gateway connection (a `bob run` per tick would open a
-// duplicate login for the same bot token and fight the persistent session). The
-// scheduled prompt drives the same warm session that handles inbound, so the
-// agent can use its capabilities (discord_reply, flair_*) to act on the tick.
+// Bob's persistent runtime (`bob run <name>`) can run prompts on a schedule: the
+// bob.yaml `cron:` entries { name, schedule (cron expr), prompt }. Each run gets a new
+// session for each provider that it asks (bob#234, persistent.ts `jobSession`). This is
+// how an agent does proactive work (e.g. Pulse's daily intel brief) without a second
+// process.
 //
 // CONCURRENCY: the scheduler serializes its callbacks. The persistent runtime's
 // admission additionally serializes cron with every other inbound turn source.

@@ -1,4 +1,4 @@
-import { describe, expect, it } from "bun:test";
+import { describe, expect, it, spyOn } from "bun:test";
 import type { PresenceCapabilityConfig } from "../../../src/capabilities/presence/config.js";
 import {
   type BeaconScheduler,
@@ -13,8 +13,10 @@ import {
   SUMMARY_MAX_RETRIES,
   wirePresence,
 } from "../../../src/capabilities/presence/index.js";
+import type { RunSession } from "../../../src/shell/run.js";
 import { createTurnAdmission } from "../../../src/shell/turn-admission.js";
 import type { TurnOrigin } from "../../../src/shell/turn-origin.js";
+import { jobsOn } from "../../shell/job-session.js";
 
 // ── Fakes (no live Flair, no real key, no network, fake clock) ──────────────
 
@@ -78,20 +80,21 @@ class FakePresencePi implements PresencePiLike {
     this.handlers[event] = handler;
   }
 
-  readonly admission = createTurnAdmission();
+  private readonly session: RunSession = {
+    subscribe: () => () => {},
+    dispose: () => {},
+    prompt: async (prompt) => {
+      if (this.rejectNext) {
+        this.rejectNext = false;
+        throw new Error("prompt rejected");
+      }
+      this.handlers.before_agent_start?.({ prompt });
+    },
+  };
+  readonly admission = createTurnAdmission({ jobSession: jobsOn(() => this.session) });
   rejectNext = false;
   constructor() {
-    this.admission.bind({
-      subscribe: () => () => {},
-      dispose: () => {},
-      prompt: async (prompt) => {
-        if (this.rejectNext) {
-          this.rejectNext = false;
-          throw new Error("prompt rejected");
-        }
-        this.handlers.before_agent_start?.({ prompt });
-      },
-    });
+    this.admission.bind(this.session);
   }
   async fireBeforeAgentStart(prompt: string, origin: TurnOrigin = { kind: "run" }): Promise<void> {
     await this.admission.admitTurn(origin, prompt);
@@ -563,6 +566,33 @@ describe("wirePresence — turn summary (agent_end)", () => {
     pi.fireAgentEnd(secretMessages());
     await settle();
     expect(flair.writes).toHaveLength(0);
+  });
+
+  it("drops the summary and logs once when pi's tool lookup throws; the next turn has one", async () => {
+    const flair = new FakePresenceClient();
+    const pi = new FakePresencePi();
+    const logs: string[] = [];
+    wirePresence({
+      pi,
+      flair,
+      config: baseConfig(),
+      admission: pi.admission,
+      scheduleBeacon: makeFakeScheduler().scheduler,
+      log: (m) => logs.push(m),
+    });
+    const lookup = spyOn(pi, "getAllTools").mockImplementation(() => {
+      throw new Error("no tools");
+    });
+    await pi.fireBeforeAgentStart("one");
+    expect(() => pi.fireAgentEnd([])).not.toThrow();
+    await settle();
+    expect(flair.writes).toHaveLength(0);
+    expect(logs).toEqual(["presence: turn summary build failed (dropped): no tools"]);
+    lookup.mockRestore();
+    await pi.fireBeforeAgentStart("two");
+    pi.fireAgentEnd([]);
+    await settle();
+    expect(flair.writes).toHaveLength(1);
   });
 
   it("retries the summary write a bounded number of times (×2) then drops + logs", async () => {
