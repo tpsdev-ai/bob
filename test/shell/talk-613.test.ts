@@ -715,7 +715,8 @@ describe("bob talk: the terminal (bob#613)", () => {
     "one-terminal: a pipe, a file and a second terminal are refused before a question is read",
     async () => {
       const t = setUp();
-      const other = terminal(["sh", "-c", "tty; exec sleep 60"], {}, t.root);
+      // Ubuntu 26.04's `tty` prints the name without a line break; `echo` adds one.
+      const other = terminal(["sh", "-c", 'echo "$(tty)"; exec sleep 60'], {}, t.root);
       await other.shows("\n");
       const run = `"${HARNESS}"`;
       for (const command of [
