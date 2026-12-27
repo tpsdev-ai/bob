@@ -179,21 +179,34 @@ async function converse(
     // bob#625: one `talk` turn per question. The broker's own lookups stay
     // outside the trail, as the audit report says.
     const turn = trail?.record("turn", { org: "talk" });
+    let answerReason: string | undefined;
     try {
       if (turn !== undefined) {
         await (trail as TrailRecorder).runInTurn(turn, () => serve(admission, question, reply));
       } else {
         await serve(admission, question, reply);
       }
-      trail?.record("turn.end", { org: "talk", res: "ok" }, turn !== undefined ? { turn } : {});
+      answerReason = why();
+      trail?.record(
+        "turn.end",
+        {
+          org: "talk",
+          res:
+            answerReason === undefined
+              ? "ok"
+              : answerReason === "time limit"
+                ? "timeout"
+                : "failed",
+        },
+        turn !== undefined ? { turn } : {},
+      );
     } catch (err) {
       trail?.record("turn.end", { org: "talk", res: "failed" }, turn !== undefined ? { turn } : {});
       throw err;
     } finally {
       token = undefined;
     }
-    const reason = why();
-    if (reason !== undefined) say(reason);
+    if (answerReason !== undefined) say(answerReason);
   };
   const questions = async (): Promise<number> => {
     let idle: ReturnType<typeof setTimeout> | undefined;

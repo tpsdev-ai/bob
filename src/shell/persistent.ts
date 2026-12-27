@@ -160,6 +160,27 @@ function neverResolves(): Promise<void> {
 // to keep the process up. Factored out so tests can build the handle, exercise
 // multiple prompts, and shut down without keeping a process alive.
 export async function startPersistent(opts: RunPersistentOptions): Promise<PersistentHandle> {
+  // bob#625: one recorder for this resident process. Its start line is written
+  // before the first session exists, and a start-up that fails after it still
+  // gets a stop line.
+  const trail = opts.trail ?? new TrailRecorder({ agent: opts.name });
+  const startN = trail.start({ ver: readBuildInfo().version, pid: process.pid });
+  // a bob this process starts itself (a mail turn through its launcher) learns
+  // its parent as `<boot>:<start line>`.
+  process.env.BOB_TRAIL_PARENT = `${trail.boot}:${startN ?? 1}`;
+  try {
+    return await startPersistentInner(opts, trail);
+  } catch (err) {
+    trail.stop(1);
+    trail.close();
+    throw err;
+  }
+}
+
+async function startPersistentInner(
+  opts: RunPersistentOptions,
+  trail: TrailRecorder,
+): Promise<PersistentHandle> {
   const log = opts.log ?? ((m: string) => console.error(m));
   const root = opts.agentsRoot ?? join(homedir(), "agents");
   const {
@@ -203,14 +224,8 @@ export async function startPersistent(opts: RunPersistentOptions): Promise<Persi
   // BOB_PERSISTENT before loading extensions. A one-shot `bob run` leaves it
   // falsy and stays outbound-only.
   config.persistent = true;
-  // bob#625: one recorder for this resident process. Its start line is written
-  // before the first session exists; stop is written on orderly shutdown.
-  const trail = opts.trail ?? new TrailRecorder({ agent: opts.name });
+  // bob#625: the resident process's recorder is created by startPersistent.
   config.trail = trail;
-  const startN = trail.start({ ver: readBuildInfo().version, pid: process.pid });
-  // bob#625: a bob this process starts itself (a mail turn through its launcher)
-  // learns its parent as `<boot>:<start line>`.
-  process.env.BOB_TRAIL_PARENT = `${trail.boot}:${startN ?? 1}`;
   // bob#579 slice 3: `resolveRunConfig` returns `provider.fallbacks`; take every
   // listed provider's key into the runtime's ONE custody map BEFORE the first
   // session is built — that session's cleanup removes pi's own credential

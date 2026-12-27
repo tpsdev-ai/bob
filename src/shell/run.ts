@@ -1091,6 +1091,10 @@ export async function runAgent(opts: RunOptions): Promise<RunResult> {
     const result = await runBoundedSession(opts, opts.prompt, taskContract, resolved, bounds);
     recorder.stop(result.exitCode);
     return result;
+  } catch (err) {
+    // A start-up or a turn that fails after `start` still gets a stop line.
+    recorder.stop(1);
+    throw err;
   } finally {
     bounds.stop();
     recorder.close();
@@ -1676,6 +1680,12 @@ async function runBoundedSession(
   let reason: SilenceReason | undefined;
   let failed = false;
   let aborted: TerminationReason | undefined;
+  // bob#625: the run's one logical turn. Its line is written before the first
+  // prompt, and its end after the judge and every continue turn.
+  const trail = config.trail;
+  const trailOrg = config.mailTurn === true ? "mail" : (config.sessionOrigin?.kind ?? "run");
+  let trailTurn: number | undefined;
+  let trailTurnStarted = false;
 
   // The observer also owns the final-message boundary the judge reads.
   const observer = createCompactionObserver({
@@ -1801,19 +1811,14 @@ async function runBoundedSession(
     observer.startTurn();
     // bob#625: one logical turn line per admitted run turn, and the ambient
     // turn number the tool extension reads for its own lines.
-    const trail = config.trail;
-    const org = config.mailTurn === true ? "mail" : (config.sessionOrigin?.kind ?? "run");
-    const turnN = trail?.record("turn", { org });
+    const turnN = trail?.record("turn", { org: trailOrg });
+    trailTurn = turnN;
+    trailTurnStarted = true;
+    const inTurn = <T>(work: () => Promise<T>): Promise<T> =>
+      turnN !== undefined ? (trail as TrailRecorder).runInTurn(turnN, work) : work();
     const sendTurn = () => raceLoop(boundedPrompt(session, prompt, bounds, loopController.signal));
-    try {
-      if (turnN !== undefined) await (trail as TrailRecorder).runInTurn(turnN, sendTurn);
-      else await sendTurn();
-    } catch (err) {
-      trail?.record("turn.end", { org, res: "failed" }, turnN !== undefined ? { turn: turnN } : {});
-      throw err;
-    }
-    trail?.record("turn.end", { org, res: "ok" }, turnN !== undefined ? { turn: turnN } : {});
-    await raceLoop(bounds.guard(drainNonFinal()));
+    await inTurn(sendTurn);
+    await inTurn(() => raceLoop(bounds.guard(drainNonFinal())));
 
     // #145: the completion contract. Before this, a run settled `exitCode 0`
     // whenever the prompt promise resolved — including after a compaction that
@@ -1853,8 +1858,8 @@ async function runBoundedSession(
         // Through the one non-interactive prompt entry point, so template and
         // command expansion stay off by construction (not because of the text).
         const text = compactionError === undefined ? CONTINUE_TURN : REASONING_CONTINUE_TURN;
-        await raceLoop(boundedPrompt(session, text, bounds, loopController.signal));
-        await raceLoop(bounds.guard(drainNonFinal())); // shared re-prompt budgets
+        await inTurn(() => raceLoop(boundedPrompt(session, text, bounds, loopController.signal)));
+        await inTurn(() => raceLoop(bounds.guard(drainNonFinal()))); // shared budgets
       } catch (err) {
         // Every turn-level stop must fail the whole run.
         if (
@@ -2097,6 +2102,15 @@ async function runBoundedSession(
   // that ended since the last compaction (or the session-state fallback for a
   // transport that ended no message at all).
   const finalStdout = finalTextNow();
+
+  if (trailTurnStarted) {
+    const res = exitCode === 0 ? "ok" : aborted !== undefined ? "timeout" : "failed";
+    trail?.record(
+      "turn.end",
+      { org: trailOrg, res },
+      trailTurn !== undefined ? { turn: trailTurn } : {},
+    );
+  }
 
   session.dispose();
 
@@ -2413,6 +2427,9 @@ export interface LaunchOptions {
     deps?: SessionDeps;
   }) => Promise<number>;
   deps?: SessionDeps;
+  // bob#625: inject the process's trail recorder (tests). The interactive path
+  // records start, one turn per pi prompt, and stop.
+  trail?: TrailRecorder;
 }
 
 // A refused `bob launch` argument. Thrown by parseLaunchArgs; the CLI turns it
@@ -2510,12 +2527,27 @@ export async function runLaunch(opts: LaunchOptions): Promise<number> {
     process.stderr.write(`bob launch ${opts.name}: ${m}\n`),
   );
   const interactive = opts.interactive ?? ((i) => runInteractiveSession({ ...i, deps: opts.deps }));
-  return interactive({
-    config,
-    policy,
-    deps: opts.deps,
-    ...(opts.registry !== undefined ? { registry: opts.registry } : {}),
-  });
+  // bob#625: the terminal launch is a process of its own. start and stop wrap
+  // the session; pi's turn_start/turn_end give it one turn per prompt.
+  const trail = opts.trail ?? new TrailRecorder({ agent: opts.name });
+  config.trail = trail;
+  trail.start({ ver: readBuildInfo().version, pid: process.pid });
+  let code: number;
+  try {
+    code = await interactive({
+      config,
+      policy,
+      deps: opts.deps,
+      ...(opts.registry !== undefined ? { registry: opts.registry } : {}),
+    });
+  } catch (err) {
+    trail.stop(1);
+    trail.close();
+    throw err;
+  }
+  trail.stop(code);
+  trail.close();
+  return code;
 }
 
 // ─── `bob launch` in mail-turn mode (bob#200) ────────────────────────────────

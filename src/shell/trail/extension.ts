@@ -2,10 +2,18 @@
 // audit trail. It is registered AFTER every other extension, so a gate that
 // refuses a call before this listener runs leaves no `tool` line; its
 // `tool_execution_end` then becomes a `tool.no` with the gate's reason.
+//
+// A call that reached this listener is remembered even when its `tool` line
+// could not be written, so its end is always a `tool.end` (with `step` only
+// when the line has a number). A tool that ran is never a `tool.no`.
+//
+// In `piTurns` mode the extension also records one turn for each of pi's own
+// `turn_start`/`turn_end` events; that is how an interactive `bob launch`
+// session gets its turn lines.
 
 import type { InlineExtension } from "@earendil-works/pi-coding-agent";
 import type { TrailRecorder } from "./record.js";
-import { takeToolRefusal } from "./refusals.js";
+import { toolRefusalsFor } from "./refusals.js";
 
 interface TrailPiEvent {
   toolCallId?: string;
@@ -13,11 +21,41 @@ interface TrailPiEvent {
   isError?: boolean;
   durationMs?: number;
   result?: unknown;
+  message?: unknown;
 }
 
 interface TrailPi {
   on(event: "tool_call", handler: (event: TrailPiEvent) => unknown): void;
   on(event: "tool_execution_end", handler: (event: TrailPiEvent) => unknown): void;
+  on(event: "turn_start", handler: (event: TrailPiEvent) => unknown): void;
+  on(event: "turn_end", handler: (event: TrailPiEvent) => unknown): void;
+  getActiveTools?(): string[];
+}
+
+/** The result's text, never its shape. */
+export function resultText(result: unknown): string {
+  try {
+    if (typeof result === "string") return result;
+    if (result !== null && typeof result === "object") {
+      const content = (result as { content?: unknown }).content;
+      if (Array.isArray(content)) {
+        let text = "";
+        for (const part of content) {
+          if (
+            part !== null &&
+            typeof part === "object" &&
+            typeof (part as { text?: unknown }).text === "string"
+          ) {
+            text += (part as { text: string }).text;
+          }
+        }
+        if (text.length > 0) return text;
+      }
+    }
+    return JSON.stringify(result ?? "");
+  } catch {
+    return "";
+  }
 }
 
 /** The result's size in UTF-8 bytes, never its text. */
@@ -47,52 +85,75 @@ export function resultBytes(result: unknown): number {
 }
 
 /** A reason label from the fixed list; the text itself is never stored. */
-function refusedWhy(event: TrailPiEvent): string {
-  if (event.toolCallId !== undefined) {
-    const noted = takeToolRefusal(event.toolCallId);
-    if (noted !== undefined) return noted;
-  }
-  const text = (() => {
-    try {
-      return JSON.stringify(event.result ?? "").toLowerCase();
-    } catch {
-      return "";
-    }
-  })();
-  if (text.includes("unknown tool") || text.includes("not found")) return "unknown-tool";
-  if (text.includes("argument") || text.includes("invalid") || text.includes("validation"))
+function refusedWhy(event: TrailPiEvent, noted: string | undefined): string {
+  if (noted !== undefined) return noted;
+  const text = resultText(event.result);
+  // pi's own messages, compared by their fixed beginnings (or their fixed
+  // whole shape when the tool's name sits in the middle).
+  if (
+    text.startsWith("Unknown tool name: ") ||
+    /^Tool "[^"]*" not found$/.test(text) ||
+    /^Tool \S+ not found$/.test(text)
+  )
+    return "unknown-tool";
+  if (
+    text.startsWith('Invalid arguments for tool "') ||
+    text.startsWith('Validation failed for tool "')
+  )
     return "bad-arguments";
-  if (text.includes("cut off") || text.includes("aborted")) return "cut-off";
+  if (text === "aborted" || text === "Operation aborted" || text === "Request was aborted")
+    return "cut-off";
   return "other";
 }
 
-export function createTrailExtension(recorder: TrailRecorder): InlineExtension {
+/** The result of pi's own turn, for a turn line's `res`. */
+function turnResult(message: unknown): string {
+  const stop = (message as { stopReason?: unknown } | undefined)?.stopReason;
+  if (stop === "error") return "failed";
+  if (stop === "aborted") return "cut-off";
+  return "ok";
+}
+
+export function createTrailExtension(
+  recorder: TrailRecorder,
+  opts: { piTurns?: boolean } = {},
+): InlineExtension {
   return {
     name: "bob-trail",
     hidden: true,
     factory: ((pi: TrailPi) => {
-      const open = new Map<string, number>();
+      const refusals = toolRefusalsFor(pi);
+      const open = new Map<string, number | undefined>();
+      /** pi's turns, when the extension records them itself. */
+      let piTurn: number | undefined;
+      const rememberTools = (): void => {
+        const names = pi.getActiveTools?.();
+        if (names !== undefined) recorder.setRegisteredTools(names);
+      };
+      const turnOf = (): number | undefined => recorder.currentTurn() ?? piTurn;
       pi.on("tool_call", (event) => {
-        const turn = recorder.currentTurn();
+        rememberTools();
+        const turn = turnOf();
         const n = recorder.record(
           "tool",
           { name: event.toolName },
           turn !== undefined ? { turn } : {},
         );
-        if (event.toolCallId !== undefined) {
-          if (n !== undefined) open.set(event.toolCallId, n);
-        }
+        if (event.toolCallId !== undefined) open.set(event.toolCallId, n);
         return undefined;
       });
       pi.on("tool_execution_end", (event) => {
+        rememberTools();
         const id = event.toolCallId;
-        const n = id === undefined ? undefined : open.get(id);
+        const seen = id === undefined ? false : open.has(id);
+        const step = id === undefined ? undefined : open.get(id);
         if (id !== undefined) open.delete(id);
-        const turn = recorder.currentTurn();
-        if (n === undefined) {
+        const turn = turnOf();
+        if (!seen) {
+          const noted = id === undefined ? undefined : refusals.take(id);
           recorder.record(
             "tool.no",
-            { name: event.toolName, why: refusedWhy(event) },
+            { name: event.toolName, why: refusedWhy(event, noted) },
             turn !== undefined ? { turn } : {},
           );
           return;
@@ -105,9 +166,26 @@ export function createTrailExtension(recorder: TrailRecorder): InlineExtension {
             res: event.isError === true ? "failed" : "ok",
             ...(typeof event.durationMs === "number" ? { ms: event.durationMs } : {}),
           },
-          { ...(turn !== undefined ? { turn } : {}), step: n },
+          { ...(turn !== undefined ? { turn } : {}), ...(step !== undefined ? { step } : {}) },
         );
       });
+      if (opts.piTurns === true) {
+        pi.on("turn_start", () => {
+          rememberTools();
+          piTurn = recorder.record("turn", { org: "run" });
+          return undefined;
+        });
+        pi.on("turn_end", (event) => {
+          const turn = piTurn;
+          piTurn = undefined;
+          recorder.record(
+            "turn.end",
+            { org: "run", res: turnResult(event.message) },
+            turn !== undefined ? { turn } : {},
+          );
+          return undefined;
+        });
+      }
     }) as (pi: unknown) => void,
   };
 }

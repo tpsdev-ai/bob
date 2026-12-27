@@ -53,6 +53,8 @@ export const BOOLEAN_FLAGS: ReadonlySet<string> = new Set([
   "no-flair",
   "flair",
   "interactive",
+  "json",
+  "check",
 ]);
 
 function boolValue(name: string, value: string): boolean {

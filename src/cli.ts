@@ -820,6 +820,10 @@ async function main(): Promise<number> {
           );
           return 2;
         }
+        const allowed = new Set(["from", "to", "turn", "json", "check"]);
+        for (const key of Object.keys(args.flags)) {
+          if (!allowed.has(key)) throw new UsageError(`bob audit: unknown flag --${key}`);
+        }
         const turnRaw = stringFlag(args.flags, "turn");
         const turn = turnRaw === undefined ? undefined : Number(turnRaw);
         if (turn !== undefined && (!Number.isInteger(turn) || turn < 1)) {

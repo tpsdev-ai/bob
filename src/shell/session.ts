@@ -1656,7 +1656,10 @@ export function createBobRuntimeFactory(input: BobFactoryInput): CreateAgentSess
     config.turnAdmission !== undefined ? createToolAdmissionExtension() : undefined;
   // bob#625: registered AFTER every other extension, so a gate that refuses a
   // call before this listener runs is recorded as `tool.no` by its end event.
-  const trailExt = config.trail !== undefined ? createTrailExtension(config.trail) : undefined;
+  const trailExt =
+    config.trail !== undefined
+      ? createTrailExtension(config.trail, { piTurns: config.launch === true })
+      : undefined;
   // The active-tool check mirrors run.ts's assertAllowedToolsActive; kept as a
   // parameter so this module does not depend on run.ts at runtime.
   // (round 8, item 4) pi calls this factory AGAIN for `/new`, `/resume`, `/fork`,
@@ -2361,18 +2364,14 @@ export async function runInteractiveSession(input: InteractiveRunInput): Promise
       await mode.run();
     }
   } catch (err) {
-    trail?.record(
-      "turn.end",
-      { org: "setup", res: "failed" },
-      setupTurn !== undefined ? { turn: setupTurn } : {},
-    );
+    if (setupTurn !== undefined) {
+      trail?.record("turn.end", { org: "setup", res: "failed" }, { turn: setupTurn });
+    }
     throw err;
   }
-  trail?.record(
-    "turn.end",
-    { org: "setup", res: "ok" },
-    setupTurn !== undefined ? { turn: setupTurn } : {},
-  );
+  if (setupTurn !== undefined) {
+    trail?.record("turn.end", { org: "setup", res: "ok" }, { turn: setupTurn });
+  }
   return 0;
 }
 

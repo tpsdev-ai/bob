@@ -383,9 +383,9 @@ export function createTurnAdmission(
       // The reachy capability's speech gate
       // accepts a voice-origin `say` with this turn's own current addressed
       // utterance (policy.ts), so no later caller inherits the room's speech.
-      const run = async (): Promise<unknown[]> => {
-        await bound;
-        if (closed) throw new Error("bob: turn admission is closed");
+      // bob#625: the result of the admitted turn, set by the path that ends it.
+      let res = "failed";
+      const runInner = async (): Promise<unknown[]> => {
         // A conversation's session, and a job's, is taken below, once its provider is chosen.
         let voiceTarget: RunSession | undefined;
         let conversation: Conversation | undefined;
@@ -578,14 +578,14 @@ export function createTurnAdmission(
           if (lastAssistant === undefined) return { kind: "none" };
           return { kind: "answer" };
         };
-        // bob#625: one turn line per admitted logical turn, and the ambient turn
-        // number the tool extension reads.
+        // bob#625: one turn line per admitted logical turn (written by `run`
+        // below), and the result its outcome gives.
         const resultFor = (outcome: AttemptOutcome): string => {
           switch (outcome.kind) {
             case "answer":
               return "ok";
             case "refused":
-              return "refused";
+              return outcome.refusal.class === "limit" ? "limit" : "refused";
             case "overflow":
               return "limit";
             case "aborted":
@@ -594,37 +594,8 @@ export function createTurnAdmission(
               return "failed";
           }
         };
-        const runAttempt = async (attemptTarget: RunSession): Promise<AttemptOutcome> => {
-          const trail = opts.trail;
-          const org = approved.kind;
-          const refs = {
-            ...(approved.kind === "cron" ? { job: approved.job } : {}),
-            ...(key !== undefined ? { conv: convNumber(key) } : {}),
-            ...(approved.kind === "discord" && approved.owner === true ? { owner: true } : {}),
-          };
-          const turnN = trail?.record("turn", { org, ...refs });
-          try {
-            const outcome =
-              turnN !== undefined
-                ? await (trail as TrailRecorder).runInTurn(turnN, () =>
-                    runAttemptInner(attemptTarget),
-                  )
-                : await runAttemptInner(attemptTarget);
-            trail?.record(
-              "turn.end",
-              { org, res: resultFor(outcome), ...refs },
-              turnN !== undefined ? { turn: turnN } : {},
-            );
-            return outcome;
-          } catch (err) {
-            trail?.record(
-              "turn.end",
-              { org, res: "failed", ...refs },
-              turnN !== undefined ? { turn: turnN } : {},
-            );
-            throw err;
-          }
-        };
+        const runAttempt = (attemptTarget: RunSession): Promise<AttemptOutcome> =>
+          runAttemptInner(attemptTarget);
         try {
           const service = opts.providers;
           const call = (fn: () => void): void => {
@@ -654,6 +625,7 @@ export function createTurnAdmission(
             const outcome = await runAttempt(only);
             if (outcome.kind === "answer") {
               answered(0);
+              res = resultFor(outcome);
               return turn.messages;
             }
             if (outcome.kind === "refused") {
@@ -662,6 +634,7 @@ export function createTurnAdmission(
               else call(() => opts.onProviderRefused?.(outcome.refusal));
               throw outcome.refusal;
             }
+            res = resultFor(outcome);
             return turn.messages;
           }
           let lastRefusal: ProviderRefusedError | undefined;
@@ -772,9 +745,13 @@ export function createTurnAdmission(
             }
             if (outcome.kind === "answer") {
               answered(index);
+              res = resultFor(outcome);
               return turn.messages;
             }
-            if (outcome.kind !== "refused") return turn.messages;
+            if (outcome.kind !== "refused") {
+              res = resultFor(outcome);
+              return turn.messages;
+            }
             const refusal = outcome.refusal;
             lastRefusal = refusal;
             log(providerRefusalLogLine(refusal));
@@ -850,6 +827,42 @@ export function createTurnAdmission(
           }
           if (conversation !== undefined)
             conversations.ended(conversation, Promise.allSettled([ended, preflight?.replied]));
+        }
+      };
+      // bob#625: turn and turn.end wrap the WHOLE admitted turn, from admission
+      // to its end, whatever provider (or none) takes it. Its tools run inside
+      // the same ambient turn.
+      const run = async (): Promise<unknown[]> => {
+        await bound;
+        if (closed) throw new Error("bob: turn admission is closed");
+        const trail = opts.trail;
+        const org = approved.kind;
+        const refs = {
+          ...(approved.kind === "cron" ? { job: approved.job } : {}),
+          ...(key !== undefined ? { conv: convNumber(key) } : {}),
+          ...(approved.kind === "discord" && approved.owner === true ? { owner: true } : {}),
+        };
+        const turnN = trail?.record("turn", { org, ...refs });
+        try {
+          const out =
+            turnN !== undefined
+              ? await (trail as TrailRecorder).runInTurn(turnN, runInner)
+              : await runInner();
+          return out;
+        } catch (err) {
+          res =
+            err instanceof ProviderRefusedError
+              ? err.class === "limit"
+                ? "limit"
+                : "refused"
+              : "failed";
+          throw err;
+        } finally {
+          trail?.record(
+            "turn.end",
+            { org, res, ...refs },
+            turnN !== undefined ? { turn: turnN } : {},
+          );
         }
       };
       if (closed) return Promise.reject(new Error("bob: turn admission is closed"));

@@ -20,6 +20,7 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { AGENT_NAME } from "../agent-name.js";
 
 export type TrailFieldType = "number" | "boolean" | "version" | "enum" | "name" | "parent";
 
@@ -101,7 +102,9 @@ export const TRAIL_KINDS: Record<string, TrailKindSpec> = {
 
 const NAME_RE = /^[A-Za-z0-9._:/-]{1,64}$/;
 const VERSION_RE = /^[0-9]+(?:\.[0-9]+){0,3}$/;
-const PARENT_RE = /^[0-9a-f]{16}:[0-9]+$/;
+const PARENT_RE = /^[0-9a-f]{16}:[0-9]{1,12}$/;
+/** A line's body, before the 71 bytes its hash adds and its line end. */
+const MAX_BODY_BYTES = 828;
 
 /** A version the kind table accepts; anything else becomes `other`. */
 function cleanVersion(value: unknown): string {
@@ -130,10 +133,16 @@ function cleanField(spec: TrailFieldSpec, value: unknown): unknown {
   }
 }
 
-/** Keep only the table's fields, each with a value of the table's type. */
+/** Keep only the table's fields, each with a value of the table's type. Tool
+ *  names come only from the tools registered in this session, and a job only
+ *  from this agent's bob.yaml; anything else is `unlisted`. */
 export function cleanFields(
   kind: string,
   fields: Record<string, unknown>,
+  known: { tools: ReadonlySet<string>; jobs: ReadonlySet<string> } = {
+    tools: new Set(),
+    jobs: new Set(),
+  },
 ): Record<string, unknown> {
   const spec = TRAIL_KINDS[kind];
   if (spec === undefined) return {};
@@ -142,6 +151,21 @@ export function cleanFields(
     if (!Object.hasOwn(fields, key)) continue;
     const value = fields[key];
     if (value === undefined) continue;
+    if (fieldSpec.type === "name") {
+      const allowed =
+        kind === "tool" || kind === "tool.end" || kind === "tool.no"
+          ? known.tools
+          : key === "job"
+            ? known.jobs
+            : undefined;
+      out[key] =
+        allowed === undefined
+          ? cleanName(value)
+          : typeof value === "string" && allowed.has(value)
+            ? cleanName(value)
+            : "unlisted";
+      continue;
+    }
     out[key] = cleanField(fieldSpec, value);
   }
   return out;
@@ -160,8 +184,11 @@ export interface RecorderOptions {
   now?: () => Date;
   /** Monotonic milliseconds. Defaults to performance.now(). */
   mono?: () => number;
-  /** The write seam (tests inject a refusing write here). */
-  write?: (fd: number, data: Buffer) => void;
+  /** The write seam (tests inject a refusing or short write here). A number
+   *  is the count of bytes the sink wrote. */
+  write?: (fd: number, data: Buffer) => number | void;
+  /** The jobs this agent's bob.yaml declares; a job not here is `unlisted`. */
+  jobs?: readonly string[];
 }
 
 interface RefNumbers {
@@ -198,25 +225,39 @@ export class TrailRecorder {
   private readonly trailRoot: string;
   private readonly now: () => Date;
   private readonly mono: () => number;
-  private readonly sink: (fd: number, data: Buffer) => void;
+  private readonly sink: (fd: number, data: Buffer) => number | void;
   private readonly startedAt: number;
   private readonly turnContext = new AsyncLocalStorage<{ turn: number }>();
+  private readonly tools = new Set<string>();
+  private readonly jobs: ReadonlySet<string>;
   private n = 0;
   private prev = "";
   private month: string | undefined;
   private fd: number | undefined;
   private failedFrom: number | undefined;
   private failureWhy = "other";
+  /** A short write left a row without its line end; the next line starts anew. */
+  private torn = false;
   private pendingStart: { n: number; fields: Record<string, unknown> } | undefined;
 
   constructor(opts: RecorderOptions) {
+    if (!AGENT_NAME.test(opts.agent)) {
+      throw new Error(`trail: "${opts.agent}" is not a valid agent name`);
+    }
     this.agent = opts.agent;
     this.boot = opts.boot ?? newBoot();
     this.trailRoot = join(opts.home ?? homedir(), ".bob", "trail", opts.agent);
     this.now = opts.now ?? (() => new Date());
     this.mono = opts.mono ?? (() => performance.now());
-    this.sink = opts.write ?? ((fd, data) => void writeSync(fd, data));
+    this.sink = opts.write ?? ((fd, data) => writeSync(fd, data));
+    this.jobs = new Set(opts.jobs ?? []);
     this.startedAt = this.mono();
+  }
+
+  /** The names of the tools registered in this session, as pi declares them. */
+  setRegisteredTools(names: readonly string[]): void {
+    this.tools.clear();
+    for (const name of names) this.tools.add(name);
   }
 
   /** Milliseconds since the recorder started, from the monotonic clock. */
@@ -302,15 +343,19 @@ export class TrailRecorder {
         return false;
       }
       this.pendingStart = undefined;
+      // The kept start is written: its own number is no longer a hole, so a
+      // gap can only begin at the next step.
+      if (this.failedFrom !== undefined && this.failedFrom <= pending.n)
+        this.failedFrom = pending.n + 1;
     }
     const from = this.failedFrom;
     if (from === undefined) return true;
-    const gapN = this.n + 1;
-    if (from > gapN - 1) {
+    if (from > this.n) {
       this.failedFrom = undefined;
       return true;
     }
-    if (!this.tryWrite(gapN, "gap", { from, to: gapN - 1, why: this.failureWhy }, {})) {
+    const gapN = this.n + 1;
+    if (!this.tryWrite(gapN, "gap", { from, to: this.n, why: this.failureWhy }, {})) {
       this.failedFrom = Math.min(this.failedFrom ?? from, from);
       return false;
     }
@@ -320,26 +365,24 @@ export class TrailRecorder {
   }
 
   private ensureOpen(): boolean {
-    const month = monthKey(this.now());
-    if (this.fd !== undefined && this.month !== undefined) {
-      // The month only moves forward within one process: a clock that goes
-      // back keeps writing the file that is already open.
-      if (month <= this.month) return true;
-    }
+    const current = monthKey(this.now());
+    // The month that is open is remembered even when the next month's file
+    // cannot be opened: a clock that goes back never opens an earlier month.
+    const month = this.month !== undefined && current < this.month ? this.month : current;
+    if (this.fd !== undefined && this.month === month) return true;
+    if (this.fd !== undefined) this.close();
+    this.month = month;
     try {
-      if (this.fd !== undefined) this.close();
       const dir = join(this.trailRoot, month);
       mkdirSync(dir, { recursive: true, mode: 0o700 });
       const flags =
         fsConstants.O_APPEND | fsConstants.O_CREAT | fsConstants.O_NOFOLLOW | fsConstants.O_WRONLY;
       this.fd = openSync(join(dir, `${this.boot}.jsonl`), flags, 0o600);
-      this.month = month;
       this.prev = "";
       return true;
     } catch (err) {
       this.failureWhy = classifyWriteError(err);
       this.fd = undefined;
-      this.month = undefined;
       return false;
     }
   }
@@ -361,16 +404,16 @@ export class TrailRecorder {
     if (refs.turn !== undefined) base.turn = refs.turn;
     if (refs.step !== undefined) base.step = refs.step;
     base.k = kind;
-    Object.assign(base, cleanFields(kind, fields));
+    Object.assign(base, cleanFields(kind, fields, { tools: this.tools, jobs: this.jobs }));
     let body = JSON.stringify(base);
-    if (Buffer.byteLength(body) > 880) {
-      // Extra safety: the table's fields are small, so this only drops an
-      // oversized optional value rather than refusing the step.
+    if (Buffer.byteLength(body) > MAX_BODY_BYTES) {
+      // The table's fields are small, so this only drops an oversized optional
+      // value rather than refusing the step.
       for (const key of Object.keys(base)) {
         if (["v", "agent", "boot", "n", "t", "mt", "k"].includes(key)) continue;
         delete base[key];
         body = JSON.stringify(base);
-        if (Buffer.byteLength(body) <= 880) break;
+        if (Buffer.byteLength(body) <= MAX_BODY_BYTES) break;
       }
     }
     const hash = createHash("sha256").update(this.prev).update(body).digest("hex");
@@ -385,8 +428,17 @@ export class TrailRecorder {
   ): boolean {
     if (!this.ensureOpen()) return false;
     const { line, hash } = this.build(n, kind, fields, refs);
+    // A short write is a failed write; the next line must start on a new row.
+    const text = this.torn ? `\n${line}\n` : `${line}\n`;
+    const data = Buffer.from(text, "utf8");
     try {
-      this.sink(this.fd as number, Buffer.from(`${line}\n`, "utf8"));
+      const wrote = this.sink(this.fd as number, data);
+      if (typeof wrote === "number" && wrote < data.length) {
+        this.torn = true;
+        this.failureWhy = "disk-full";
+        return false;
+      }
+      this.torn = false;
       this.prev = hash;
       return true;
     } catch (err) {

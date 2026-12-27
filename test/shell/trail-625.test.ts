@@ -16,7 +16,7 @@ import { join } from "node:path";
 import { auditTrail, formatReport, readTrail, runAudit } from "../../src/shell/trail/audit.js";
 import { createTrailExtension } from "../../src/shell/trail/extension.js";
 import { TrailRecorder } from "../../src/shell/trail/record.js";
-import { noteToolRefusal } from "../../src/shell/trail/refusals.js";
+import { toolRefusalsFor } from "../../src/shell/trail/refusals.js";
 
 let home: string;
 
@@ -57,6 +57,7 @@ describe("the trail after a process that did not stop", () => {
   it("keeps the open tool line and every earlier line", () => {
     const clock = { t: Date.UTC(2026, 11, 27, 9, 0, 0) };
     const rec = recorder("agent-a", clock);
+    rec.setRegisteredTools(["bash"]);
     rec.start({ ver: "1.0.0", pid: 999999 });
     const turn = rec.record("turn", { org: "run" });
     rec.runInTurn(turn as number, () => rec.record("tool", { name: "bash" }));
@@ -80,6 +81,7 @@ describe("a process killed inside a tool", () => {
       [
         `import { TrailRecorder } from ${JSON.stringify(recordModule)};`,
         `const rec = new TrailRecorder({ agent: "agent-a", home: ${JSON.stringify(home)} });`,
+        `rec.setRegisteredTools(["bash"]);`,
         `rec.start({ ver: "1.0.0", pid: process.pid });`,
         `const turn = rec.record("turn", { org: "run" });`,
         `rec.runInTurn(turn, () => rec.record("tool", { name: "bash" }));`,
@@ -239,11 +241,13 @@ describe("the tool extension", () => {
     const turn = rec.record("turn", { org: "run" }) as number;
     const handlers: Record<string, (event: Record<string, unknown>) => unknown> = {};
     const ext = createTrailExtension(rec);
-    (ext.factory as (pi: unknown) => void)({
+    const pi = {
       on: (name: string, handler: (event: Record<string, unknown>) => unknown) => {
         handlers[name] = handler;
       },
-    });
+      getActiveTools: () => ["read", "bash", "mail_send"],
+    };
+    (ext.factory as (pi: unknown) => void)(pi);
     rec.runInTurn(turn, () => {
       handlers.tool_call({ toolCallId: "a", toolName: "read" });
       handlers.tool_execution_end({
@@ -256,13 +260,13 @@ describe("the tool extension", () => {
       handlers.tool_execution_end({
         toolCallId: "b",
         toolName: "read",
-        result: { content: [{ text: "invalid arguments" }] },
+        result: { content: [{ text: 'Invalid arguments for tool "read": bad' }] },
         isError: true,
       });
       handlers.tool_execution_end({
         toolCallId: "c",
         toolName: "nope",
-        result: { content: [{ text: "unknown tool" }] },
+        result: { content: [{ text: "Unknown tool name: nope" }] },
         isError: true,
       });
       handlers.tool_execution_end({
@@ -271,7 +275,7 @@ describe("the tool extension", () => {
         result: { content: [{ text: "aborted" }] },
         isError: true,
       });
-      noteToolRefusal("e", "role");
+      toolRefusalsFor(pi).note("e", "role");
       handlers.tool_execution_end({
         toolCallId: "e",
         toolName: "mail_send",

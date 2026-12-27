@@ -23,7 +23,7 @@
 // this gate unchanged, under its own turn's policy.
 
 import type { InlineExtension } from "@earendil-works/pi-coding-agent";
-import { noteToolRefusal } from "./trail/refusals.js";
+import { toolRefusalsFor } from "./trail/refusals.js";
 import { boundOrigin, getSessionOrigin, getTurnAdmission } from "./turn-admission.js";
 import type { TurnOrigin } from "./turn-origin.js";
 
@@ -100,6 +100,7 @@ export function createToolAdmissionExtension(
     hidden: true,
     factory: ((pi: ToolAdmissionPi) => {
       const admission = getTurnAdmission(pi);
+      const refusals = toolRefusalsFor(pi);
       const sessionOrigin = getSessionOrigin(pi);
       // The gate is installed for a session a turn admission serves (see
       // createBobRuntimeFactory). A missing admission therefore means the runtime
@@ -119,7 +120,7 @@ export function createToolAdmissionExtension(
         });
         const decision = admitToolCall(event.toolName, origin);
         if (decision.allow) return undefined;
-        if (event.toolCallId !== undefined) noteToolRefusal(event.toolCallId, "role");
+        if (event.toolCallId !== undefined) refusals.note(event.toolCallId, "role");
         log(
           `bob: tool admission refused ${event.toolName} on a voice-origin turn: ${decision.reason}`,
         );

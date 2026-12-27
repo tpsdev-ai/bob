@@ -56,6 +56,7 @@ import {
   type PublishedEntry,
   pendingEntry,
 } from "./publication-ledger.js";
+import { AGENT_NAME } from "./agent-name.js";
 import { loadRole } from "./role-loader.js";
 import { assertNoReservedProviderEntries } from "./session.js";
 import { PI_BUILTIN_TOOLS } from "./tool-allowlist.js";
@@ -64,7 +65,6 @@ export type { PublishedEntry } from "./publication-ledger.js";
 
 // Same character class loadRole uses — agent names are filesystem paths,
 // keep them strict-safe.
-const AGENT_NAME = /^[a-z0-9-]+$/;
 
 // The flair capability's name in bob.yaml's `capabilities:` list. Named so the
 // `--no-flair` opt-out (skipFlair) can drop this entry.
