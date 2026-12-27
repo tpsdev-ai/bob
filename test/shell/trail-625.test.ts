@@ -1,6 +1,7 @@
 // bob#625 step A: the recorder, its chain, and `bob audit`.
 
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { spawnSync } from "node:child_process";
 import {
   mkdirSync,
   mkdtempSync,
@@ -68,6 +69,31 @@ describe("the trail after a process that did not stop", () => {
     expect(text).toContain("ended without a stop line");
     expect(text).toContain("bash");
   });
+});
+
+describe("a process killed inside a tool", () => {
+  it("keeps the open tool and every earlier line, and bob audit says so", () => {
+    const recordModule = join(import.meta.dir, "../../src/shell/trail/record.ts");
+    const script = join(home, "child.ts");
+    writeFileSync(
+      script,
+      [
+        `import { TrailRecorder } from ${JSON.stringify(recordModule)};`,
+        `const rec = new TrailRecorder({ agent: "agent-a", home: ${JSON.stringify(home)} });`,
+        `rec.start({ ver: "1.0.0", pid: process.pid });`,
+        `const turn = rec.record("turn", { org: "run" });`,
+        `rec.runInTurn(turn, () => rec.record("tool", { name: "bash" }));`,
+        `process.kill(process.pid, "SIGKILL");`,
+      ].join("\n"),
+    );
+    const child = spawnSync(process.execPath, [script], { timeout: 20_000 });
+    expect(child.signal).toBe("SIGKILL");
+    const read = auditTrail("agent-a", home);
+    expect(read.files.flatMap((f) => f.lines.map((l) => l.k))).toEqual(["start", "turn", "tool"]);
+    const text = formatReport(read).join("\n");
+    expect(text).toContain("open tool bash");
+    expect(text).toContain("ended without a stop line");
+  }, 25_000);
 });
 
 describe("no contents", () => {
