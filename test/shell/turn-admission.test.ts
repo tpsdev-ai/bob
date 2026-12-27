@@ -327,7 +327,7 @@ describe("round 5 interleavings", () => {
       { text: "cron-secret", origin: { kind: "cron", job: "brief" } },
     ]);
     expect(h.replies).toEqual([
-      { channel: "123", text: "discord-secret-model-secret", replyTo: "msg" },
+      { channel: "123", text: "discord-secret-model-secret", replyTo: undefined },
     ]);
     const telemetry = JSON.stringify([h.beats, h.summaries]);
     for (const secret of [

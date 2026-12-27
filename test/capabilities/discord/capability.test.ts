@@ -153,7 +153,18 @@ class FakeDiscordClient implements DiscordClient {
     if (this.typingThrows) throw new Error("simulated discord typing failure");
     this.typings.push(channelId);
   }
+  // `fire` models a message in a server channel; `fireDm` models a direct
+  // message, which bob#622 leaves unquoted.
   fire(msg: Partial<DiscordMessage> & Pick<DiscordMessage, "channelId" | "content">): void {
+    this.deliver(msg, msg.guildId ?? "2".repeat(20));
+  }
+  fireDm(msg: Partial<DiscordMessage> & Pick<DiscordMessage, "channelId" | "content">): void {
+    this.deliver(msg, undefined);
+  }
+  private deliver(
+    msg: Partial<DiscordMessage> & Pick<DiscordMessage, "channelId" | "content">,
+    guildId: string | undefined,
+  ): void {
     const id = msg.id ?? "m1";
     this.messageChannels.set(id, msg.channelId);
     let mentions: DiscordMentions = msg.mentions ?? {
@@ -176,6 +187,7 @@ class FakeDiscordClient implements DiscordClient {
       content: msg.content,
       mentionsBot: msg.mentionsBot ?? false,
       mentions,
+      ...(guildId !== undefined ? { guildId } : {}),
     });
   }
 }
@@ -759,6 +771,27 @@ describe("wireDiscordCapability — reply routing (inbound → originating chann
     expect(client.replies).toEqual([{ channelId: "channel-C", text: "pong", replyTo: "mC" }]);
   });
 
+  it("a direct message's answer does not quote the message (bob#622)", async () => {
+    const { pi, client } = setup();
+    client.fireDm({ id: "m7", channelId: "channel-A", content: "<@1> ping", mentionsBot: true });
+    await pi.finishTurn("pong");
+    expect(client.replies).toEqual([{ channelId: "channel-A", text: "pong", replyTo: undefined }]);
+  });
+
+  it("a server channel's answer still names the message (bob#622)", async () => {
+    const { pi, client } = setup();
+    client.fire({ id: "m7", channelId: "channel-A", content: "<@1> ping", mentionsBot: true });
+    await pi.finishTurn("pong");
+    expect(client.replies).toEqual([{ channelId: "channel-A", text: "pong", replyTo: "m7" }]);
+  });
+
+  it("discord_reply with replyTo in a direct message still quotes (bob#622)", async () => {
+    const { pi, client } = setup();
+    client.fireDm({ id: "m7", channelId: "channel-A", content: "<@1> hi", mentionsBot: true });
+    await pi.call("discord_reply", { channelId: "channel-A", text: "hi", replyTo: "m7" });
+    expect(client.replies).toEqual([{ channelId: "channel-A", text: "hi", replyTo: "m7" }]);
+  });
+
   it("does NOT post when agent_end has no originating Discord message (heartbeat/cron turn)", async () => {
     const { pi, client } = setup();
     // No inbound message fired — a self-directed turn finishes.
@@ -996,14 +1029,28 @@ describe("wireDiscordCapability — a real queued turn keeps its own origin (iss
 
     // 1. A arrives; its turn starts with channel 111's origin and parks on the
     //    latch before any tool call.
-    h.client.fire({ id: "mA", channelId: "111", content: "<@1> A?", mentionsBot: true });
+    h.client.fire({
+      id: "mA",
+      channelId: "111",
+      content: "<@1> A?",
+      mentionsBot: true,
+      guildId: "2".repeat(20),
+    });
     await h.flush();
     expect(h.started).toEqual(["A?"]);
-    expect(h.originAtStart).toEqual([{ kind: "discord", channelId: "111" }]);
+    expect(h.originAtStart).toEqual([
+      { kind: "discord", channelId: "111", guildId: "2".repeat(20) },
+    ]);
 
     // 2. B arrives on the other channel WHILE A is active: it QUEUES — its
     //    prompt has NOT started.
-    h.client.fire({ id: "mB", channelId: "222", content: "<@1> B?", mentionsBot: true });
+    h.client.fire({
+      id: "mB",
+      channelId: "222",
+      content: "<@1> B?",
+      mentionsBot: true,
+      guildId: "2".repeat(20),
+    });
     await h.flush();
     expect(h.started, "B is queued while A runs; it must not start").toEqual(["A?"]);
 
@@ -1011,7 +1058,7 @@ describe("wireDiscordCapability — a real queued turn keeps its own origin (iss
     //    and every outbound tool aimed at B's channel is refused.
     resumeA.resolve();
     const report = await aReport.promise;
-    expect(report.origin).toEqual({ kind: "discord", channelId: "111" });
+    expect(report.origin).toEqual({ kind: "discord", channelId: "111", guildId: "2".repeat(20) });
     const refusal = expect.stringMatching(/bound to channel 111.*refusing to use channel 222/);
     expect(report.crossChannel).toEqual([
       { tool: "discord_reply", outcome: refusal },
@@ -1029,7 +1076,11 @@ describe("wireDiscordCapability — a real queued turn keeps its own origin (iss
     h.release("A?");
     await h.flush();
     expect(h.started).toEqual(["A?", "B?"]);
-    expect(h.originAtStart[1]).toEqual({ kind: "discord", channelId: "222" });
+    expect(h.originAtStart[1]).toEqual({
+      kind: "discord",
+      channelId: "222",
+      guildId: "2".repeat(20),
+    });
 
     // Release B: it finishes. Each reply is a regression pin — routing to each
     // message's own channel/message was ALREADY correct on main (each message's
@@ -1063,7 +1114,13 @@ describe("wireDiscordCapability — a real queued turn keeps its own origin (iss
       }
       report.resolve(after);
     });
-    h.client.fire({ id: "mA", channelId: "111", content: "<@1> A?", mentionsBot: true });
+    h.client.fire({
+      id: "mA",
+      channelId: "111",
+      content: "<@1> A?",
+      mentionsBot: true,
+      guildId: "2".repeat(20),
+    });
     await h.flush();
     const after = await report.promise;
     const refusal = expect.stringMatching(/bound to channel 111.*refusing to use channel 222/);
@@ -1103,12 +1160,18 @@ describe("wireDiscordCapability — a loop break keeps the turn's origin binding
         ownChannel: await attempt(h.pi, "discord_reply", { channelId: "111", text: "ok on A" }),
       });
     });
-    h.client.fire({ id: "mA", channelId: "111", content: "<@1> A?", mentionsBot: true });
+    h.client.fire({
+      id: "mA",
+      channelId: "111",
+      content: "<@1> A?",
+      mentionsBot: true,
+      guildId: "2".repeat(20),
+    });
     await h.flush();
     const r = await report.promise;
     // The origin is still this turn's, so the turn-channel binding still holds:
     // the other channel is refused and nothing reached it.
-    expect(r.origin).toEqual({ kind: "discord", channelId: "111" });
+    expect(r.origin).toEqual({ kind: "discord", channelId: "111", guildId: "2".repeat(20) });
     expect(r.crossChannel).toMatch(/bound to channel 111.*refusing to use channel 222/);
     expect(r.ownChannel).toBe("ok");
     expect(h.client.replies).toEqual([{ channelId: "111", text: "ok on A", replyTo: undefined }]);
@@ -1138,10 +1201,16 @@ describe("wireDiscordCapability — a loop break keeps the turn's origin binding
         crossChannel: await attempt(h.pi, "discord_reply", { channelId: "222", text: "sneak" }),
       });
     });
-    h.client.fire({ id: "mA", channelId: "111", content: "<@1> A?", mentionsBot: true });
+    h.client.fire({
+      id: "mA",
+      channelId: "111",
+      content: "<@1> A?",
+      mentionsBot: true,
+      guildId: "2".repeat(20),
+    });
     await h.flush();
     const r = await report.promise;
-    expect(r.origin).toEqual({ kind: "discord", channelId: "111" });
+    expect(r.origin).toEqual({ kind: "discord", channelId: "111", guildId: "2".repeat(20) });
     expect(r.crossChannel).toMatch(/bound to channel 111.*refusing to use channel 222/);
     expect(h.logs.some((m) => m.includes("did not settle within 20ms"))).toBe(true);
     // Let the fake prompt finish so the harness leaves nothing parked.
@@ -1174,18 +1243,34 @@ describe("wireDiscordCapability — a loop break keeps the turn's origin binding
         ownChannel: await attempt(h.pi, "discord_reply", { channelId: "111", text: "ok on A" }),
       });
     });
-    h.client.fire({ id: "mA", channelId: "111", content: "<@1> A?", mentionsBot: true });
-    h.client.fire({ id: "mB", channelId: "222", content: "<@1> B?", mentionsBot: true });
+    h.client.fire({
+      id: "mA",
+      channelId: "111",
+      content: "<@1> A?",
+      mentionsBot: true,
+      guildId: "2".repeat(20),
+    });
+    h.client.fire({
+      id: "mB",
+      channelId: "222",
+      content: "<@1> B?",
+      mentionsBot: true,
+      guildId: "2".repeat(20),
+    });
     await h.flush();
     const startedWhileAdmitted = [...h.started];
     const r = await report.promise;
     // A's delayed tool still has A's origin, after B started with its own.
-    expect(r.origin).toEqual({ kind: "discord", channelId: "111" });
+    expect(r.origin).toEqual({ kind: "discord", channelId: "111", guildId: "2".repeat(20) });
     expect(r.crossChannel).toMatch(/bound to channel 111.*refusing to use channel 222/);
     expect(r.ownChannel).toBe("ok");
     expect(startedWhileAdmitted, "B is queued while A's admission runs").toEqual(["A?"]);
     expect(h.started).toEqual(["A?", "B?"]);
-    expect(h.originAtStart[1]).toEqual({ kind: "discord", channelId: "222" });
+    expect(h.originAtStart[1]).toEqual({
+      kind: "discord",
+      channelId: "222",
+      guildId: "2".repeat(20),
+    });
     expect(h.client.replies).toEqual([{ channelId: "111", text: "ok on A", replyTo: undefined }]);
     expect(h.aborts()).toBe(1);
     expect(
@@ -1227,10 +1312,16 @@ describe("wireDiscordCapability — a loop break keeps the turn's origin binding
         ownChannel: await attempt(h.pi, "discord_reply", { channelId: "111", text: "ok on A" }),
       });
     });
-    h.client.fire({ id: "mA", channelId: "111", content: "<@1> A?", mentionsBot: true });
+    h.client.fire({
+      id: "mA",
+      channelId: "111",
+      content: "<@1> A?",
+      mentionsBot: true,
+      guildId: "2".repeat(20),
+    });
     await h.flush();
     const r = await report.promise;
-    expect(r.origin).toEqual({ kind: "discord", channelId: "111" });
+    expect(r.origin).toEqual({ kind: "discord", channelId: "111", guildId: "2".repeat(20) });
     expect(r.crossChannel).toMatch(/bound to channel 111.*refusing to use channel 222/);
     expect(r.ownChannel).toBe("ok");
     expect(h.client.replies).toEqual([{ channelId: "111", text: "ok on A", replyTo: undefined }]);
