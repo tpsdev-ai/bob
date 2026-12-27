@@ -1239,6 +1239,11 @@ export class MailConsumer {
       if (pidAlive(claimant.pid)) {
         return { kind: "busy", blocked: { kind: "live-claim", claim, claimant: claimant.pid } };
       }
+      // The claimant may have ended its takeover and exited since its claim was read.
+      const now = readPidFile(claim, this.name);
+      if (now.kind !== "pid" || now.pid !== claimant.pid) {
+        return { kind: "busy", blocked: { kind: "settling" } };
+      }
       throw new Error(
         `tps-mail: a takeover of the consumer lock ${this.lockFile} (dead pid ${dead}) by pid ${claimant.pid} was interrupted, leaving ${claim}. Remove that file (and the lock, if no consumer for ${this.name} is running) to continue.`,
       );

@@ -168,7 +168,7 @@ export interface DiscordJsClientOptions {
   protectedChannels?: ReadonlySet<string>;
   privateDm?: PrivateDmIngress;
   /** bob#609: the owner's user id. `fromOwner` of their new message or reply is true in a
-   *  server, and in a direct message a function that asks Discord whether the DM is theirs. */
+   *  server, and in a direct message once Discord has confirmed that the DM is theirs. */
   ownerUserId?: string;
   /** The time in milliseconds since the epoch, for the private DM (default: Date.now). */
   now?: () => number;
@@ -305,7 +305,7 @@ export class DiscordJsClient implements DiscordClient {
   private dmFailureLogged = false;
   private readonly now: () => number;
   private lastFormNotice?: number; // bob#601: when the last one was tried
-  private readonly ownerUserId?: string;
+  private directDropLogged = false; // bob#612
   // bob#609: the checks of the owner's direct messages, by channel id; a failed one is removed.
   private readonly ownerDms = new Map<string, Promise<boolean>>();
   private newestEdit = 0; // bob#601: an edit of a private message counts when it is later
@@ -314,8 +314,10 @@ export class DiscordJsClient implements DiscordClient {
     this.token = opts.token;
     this.protectedChannels = opts.protectedChannels ?? new Set();
     this.now = opts.now ?? Date.now;
-    this.ownerUserId = opts.ownerUserId;
+    const owner = opts.ownerUserId;
     const dm = opts.privateDm;
+    // bob#612: whether bob takes messages of a direct message channel that is not cached.
+    const direct = dm !== undefined || owner !== undefined;
     this.resolvedBotUserId = opts.botUserId;
     this.client = new Client({
       intents: [
@@ -328,11 +330,11 @@ export class DiscordJsClient implements DiscordClient {
       // h2-tagged response (see makeDiscordRestRequest). Without this, the
       // capability cannot make ANY REST call under Node.
       rest: { makeRequest: makeDiscordRestRequest as unknown as RESTOptions["makeRequest"] },
-      // bob#478: deliver a typed DM whose channel is not cached; set the one-to-one DM message cache's limit to zero.
-      partials: dm !== undefined ? [Partials.Channel] : [],
+      // bob#478: deliver a typed DM whose channel is not cached; keep no message of a DM or a group.
+      partials: direct ? [Partials.Channel] : [],
       makeCache: Options.cacheWithLimits({
         ...Options.DefaultMakeCacheSettings,
-        ...(dm !== undefined ? { DMMessageManager: 0 } : {}),
+        ...(direct ? { DMMessageManager: 0, PartialGroupDMMessageManager: 0 } : {}),
       }),
     });
     // Enable the REST manager WITHOUT logging in — outbound works in a one-shot
@@ -373,32 +375,47 @@ export class DiscordJsClient implements DiscordClient {
           }
           return;
         }
-        // Partials.Channel also delivers messages of other uncached channels, which
-        // the ordinary path never got. Such a channel has no name; nor has a one-to-one DM.
-        if ((m.channel as { name?: unknown }).name === undefined) return;
       }
+      const inServer = m.guildId !== null;
+      // bob#612: with a pinned DM nothing else outside a server goes on.
+      if (dm !== undefined && !inServer) return;
+      // Partials.Channel also delivers messages of uncached server channels, which the
+      // ordinary path never got. Such a channel has no name.
+      if (direct && inServer && (m.channel as { name?: unknown }).name === undefined) return;
       if (!this.messageHandler) return;
       // Skip ONLY our own messages (self-loop guard) — NOT all bots. See
       // shouldProcessMessage: other agents must be able to reach the EA.
       if (!shouldProcessMessage(m.author.id, this.resolvedBotUserId)) return;
-      const mentionsBot = this.resolvedBotUserId
-        ? m.mentions.users.has(this.resolvedBotUserId)
-        : false;
-      // A group is nobody's own DM. Its messages go on at once, so they keep their order.
-      const owner = m.channel?.type === ChannelType.GroupDM ? undefined : this.ownerUserId;
-      this.messageHandler({
-        id: m.id,
-        channelId: m.channelId,
-        authorId: m.author.id,
-        authorName: m.member?.displayName ?? m.author.globalName ?? m.author.username,
-        content: m.content,
-        mentionsBot,
-        mentions: messageMentions(m, this.resolvedBotUserId),
-        ...(m.guildId !== null ? { guildId: m.guildId } : {}),
-        ...(owner !== undefined && isOwnersMessage(m, owner)
-          ? { fromOwner: m.guildId !== null || (() => this.isOwnerDm(m.channelId, owner)) }
-          : {}),
-      });
+      const fromOwner = owner !== undefined && isOwnersMessage(m, owner);
+      if (owner === undefined || inServer) this.deliver(m, fromOwner ? { fromOwner } : {});
+      // A group is nobody's own DM: its messages end here, without a question to Discord.
+      else if (fromOwner && m.channel?.type !== ChannelType.GroupDM)
+        void this.isOwnerDm(m.channelId, owner).then((confirmed) => {
+          if (confirmed) this.deliver(m, { fromOwner, ownerDm: true });
+        });
+      else if (!this.directDropLogged) {
+        this.directDropLogged = true;
+        console.error(
+          "discord: dropped a direct message; bob takes only its owner's own new messages and replies in their one-to-one DM. Further ones of this kind are dropped without a line.",
+        );
+      }
+    });
+  }
+
+  private deliver(m: Message, author: Pick<DiscordMessage, "fromOwner" | "ownerDm">): void {
+    const mentionsBot = this.resolvedBotUserId
+      ? m.mentions.users.has(this.resolvedBotUserId)
+      : false;
+    this.messageHandler?.({
+      id: m.id,
+      channelId: m.channelId,
+      authorId: m.author.id,
+      authorName: m.member?.displayName ?? m.author.globalName ?? m.author.username,
+      content: m.content,
+      mentionsBot,
+      mentions: messageMentions(m, this.resolvedBotUserId),
+      ...(m.guildId !== null ? { guildId: m.guildId } : {}),
+      ...author,
     });
   }
 
@@ -417,7 +434,7 @@ export class DiscordJsClient implements DiscordClient {
 
   // bob#609: whether the channel is the owner's own DM with this bot. A DM's two users do not
   // change, so a success is kept. After a failure, which includes no answer in time, the next
-  // message asks again.
+  // call asks again.
   private isOwnerDm(channelId: string, owner: string): Promise<boolean> {
     const known = this.ownerDms.get(channelId);
     if (known !== undefined) return known;
@@ -427,6 +444,9 @@ export class DiscordJsClient implements DiscordClient {
       () => true,
       () => {
         this.ownerDms.delete(channelId);
+        console.error(
+          "discord: a direct message could not be confirmed as the owner's and was dropped.",
+        );
         return false;
       },
     );

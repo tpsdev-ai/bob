@@ -1,7 +1,8 @@
 // bob#609: which Discord messages are the owner's, from the gateway packet to the memory that
-// Flair receives. Real: the persistent runtime, the built extensions, discord.js, its REST
-// manager, pi's tool loop and the turn admission. Fake: the gateway login, Discord's REST
-// answers and, on 127.0.0.1, the model and Flair.
+// Flair receives; bob#612: which direct messages get a turn and an answer. Real: the persistent
+// runtime, the built extensions, discord.js, its REST manager, pi's tool loop and the turn
+// admission. Fake: the gateway login, Discord's REST answers and, on 127.0.0.1, the model and
+// Flair.
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { generateKeyPairSync } from "node:crypto";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -9,7 +10,7 @@ import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { formatWithOptions } from "node:util";
-import { ChannelType, Client, MessageReferenceType, MessageType } from "discord.js";
+import { ChannelType, Client, Events, MessageReferenceType, MessageType } from "discord.js";
 import { applyModelScaffold } from "../../../src/shell/models.js";
 import { type PersistentHandle, startPersistent } from "../../../src/shell/persistent.js";
 import { loadProviderRegistry } from "../../../src/shell/provider-registry.js";
@@ -21,15 +22,27 @@ const BOT = "999999999999999999";
 const GUILD = "100000000000000001";
 const CHANNEL = "100000000000000010";
 const DM = "100000000000000030";
-const GROUP = "100000000000000033";
 const DM_2 = "100000000000000031";
-const UNKNOWN_DM = "100000000000000032";
+const UNLISTED_DM = "100000000000000032";
+const GROUP = "100000000000000040";
+const GROUP_2 = "100000000000000041";
 const THREAD = "100000000000000050";
-const CHECK = `GET /api/v10/channels/${DM}`;
+const WEBHOOK = "600000000000000000";
+const API = "/api/v10/channels";
+const CHECK = `GET ${API}/${DM}`;
+const NAME = "a-name-of-somebody";
+const DROPPED =
+  "discord: dropped a direct message; bob takes only its owner's own new messages and replies in their one-to-one DM. Further ones of this kind are dropped without a line.";
+const UNCONFIRMED =
+  "discord: a direct message could not be confirmed as the owner's and was dropped.";
+/** What bob asks Discord for in a turn: the typing notice and the answer. */
+const answerIn = (id: string) => [`POST ${API}/${id}/typing`, `POST ${API}/${id}/messages`];
 
 let root: string;
 let handle: PersistentHandle | undefined;
 const cleanups: Array<() => unknown> = [];
+/** Requests to Discord that no test names. */
+const unexpected: string[] = [];
 
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), "bob-609-"));
@@ -46,6 +59,7 @@ afterEach(async () => {
   await handle?.shutdown();
   handle = undefined;
   for (const cleanup of cleanups.splice(0).reverse()) cleanup();
+  expect(unexpected.splice(0)).toEqual([]);
 });
 
 const until = async (done: () => boolean, ms = 10_000) => {
@@ -61,7 +75,7 @@ const files = (dir: string): string[] =>
 
 /** The runtime of an agent on duty. Its model calls flair_write once in each turn. `own` is
  *  added to the discord block of its bob.yaml. The role jarvis has `private_memories` on. */
-async function onDuty(own: string, role = "jarvis") {
+async function onDuty(own: string, role = "jarvis", dispatchAll = true) {
   const seen = {
     /** Every request that bob made, address, headers and body. */
     requests: [] as string[],
@@ -73,10 +87,15 @@ async function onDuty(own: string, role = "jarvis") {
     /** Of the first request of each turn: its last user text, and all of its user texts. */
     prompts: [] as string[],
     conversations: [] as string[][],
-    /** The requests for a channel, in order, and what Discord answers the next ones. */
+    /** What the model waits for before it answers. */
+    model: undefined as Promise<void> | undefined,
+    /** All requests to Discord, in order. */
+    discord: [] as string[],
+    /** The requests for a channel among them, and what Discord answers the next ones. */
     checks: [] as string[],
     answers: [] as Array<() => Response | Promise<Response>>,
-    replies: 0,
+    /** The messages that bob posted. */
+    posts: [] as object[],
     logs: [] as string[],
   };
   const server: Server = createServer((req, res) => {
@@ -84,7 +103,7 @@ async function onDuty(own: string, role = "jarvis") {
     req.on("data", (part) => {
       text += part;
     });
-    req.on("end", () => {
+    req.on("end", async () => {
       seen.requests.push(`${req.method} ${req.url} ${JSON.stringify(req.headers)} ${text}`);
       const body = text === "" ? {} : JSON.parse(text);
       if (!req.url?.startsWith("/v1/")) {
@@ -103,6 +122,7 @@ async function onDuty(own: string, role = "jarvis") {
         seen.prompts.push(words.at(-1));
         seen.conversations.push(words);
       }
+      await seen.model;
       const args = JSON.stringify({ content: "a fact" });
       const call = { index: 0, id: "t1", type: "function" };
       const calls = [{ ...call, function: { name: "flair_write", arguments: args } }];
@@ -133,18 +153,26 @@ async function onDuty(own: string, role = "jarvis") {
     aborted.promise.catch(() => {});
     init?.signal?.throwIfAborted();
     init?.signal?.addEventListener("abort", () => aborted.reject(init.signal?.reason));
-    const request = `${init?.method} ${pathname}`;
+    const request = `${init?.method} ${pathname}${search}`;
     const headers = JSON.stringify([...new Headers(init?.headers)]);
-    seen.requests.push(`${request}${search} ${headers} ${init?.body ?? ""}`);
-    if (init?.method === "GET") {
+    seen.requests.push(`${request} ${headers} ${init?.body ?? ""}`);
+    seen.discord.push(request);
+    if (/^GET \/api\/v10\/channels\/\d+$/.test(request)) {
       seen.checks.push(request);
       const answer = seen.answers.shift();
-      if (answer === undefined) return Response.json({}, { status: 500 });
-      return Promise.race([answer(), aborted.promise]);
+      if (answer !== undefined) return Promise.race([answer(), aborted.promise]);
     }
-    if (pathname.endsWith("/typing")) return new Response(null, { status: 204 });
-    seen.replies += 1;
-    return Response.json({ id: `${900 + seen.replies}` });
+    if (/^POST \/api\/v10\/channels\/\d+\/typing$/.test(request))
+      return new Response(null, { status: 204 });
+    if (/^POST \/api\/v10\/channels\/\d+\/messages$/.test(request)) {
+      const body = JSON.parse(String(init?.body));
+      const id = `${900 + seen.posts.push(body)}`;
+      const author = { id: BOT, username: "bot", bot: true };
+      const message = { id, channel_id: pathname.split("/")[4], type: 0, author };
+      return Response.json({ ...message, content: body.content });
+    }
+    unexpected.push(request);
+    return Response.json({ message: "synthetic", code: 0 }, { status: 404 });
   }) as unknown as typeof fetch;
 
   for (const level of ["log", "info", "warn", "error", "debug"] as const) {
@@ -203,10 +231,10 @@ discord:
     - "${CHANNEL}"
     - "${DM}"
     - "${DM_2}"
-    - "${UNKNOWN_DM}"
     - "${GROUP}"
+    - "${GROUP_2}"
     - "${THREAD}"
-  dispatchAll: true
+  dispatchAll: ${dispatchAll}
 ${own}`,
   );
   const registry = loadProviderRegistry({ path: join(root, "providers.yaml") });
@@ -225,13 +253,12 @@ ${own}`,
   const thread = { ...channel, id: THREAD, type: ChannelType.PublicThread, parent_id: CHANNEL };
   const places = { channels: [channel], threads: [thread] };
   discord.guilds._add({ id: GUILD, name: "Guild One", ...places, roles: [] });
-  for (const dm of [DM, DM_2]) discord.channels._add({ id: dm, type: ChannelType.DM });
-  discord.channels._add({ id: GROUP, type: ChannelType.GroupDM, name: "group" });
+  discord.emit(Events.ClientReady, discord);
 
   let id = 200000000000000000n;
   /** Delivers one message as the gateway does; the turn it starts goes on. */
   const deliver = (over: object = {}) => {
-    const author = { id: OWNER, username: "person", bot: false };
+    const author = { id: OWNER, username: NAME, bot: false };
     const plain = { type: MessageType.Default, content: "remember this", author };
     const place = { channel_id: CHANNEL, guild_id: GUILD };
     // As on the wire: an undefined field is absent.
@@ -240,29 +267,44 @@ ${own}`,
   };
   /** Until `count` turns have answered in Discord and both of their memories are stored. */
   const answered = async (count: number) => {
-    await until(() => Math.min(seen.replies, seen.facts.length, seen.summaries.length) >= count);
-    expect([seen.replies, seen.facts.length, seen.summaries.length]).toEqual([count, count, count]);
+    await until(
+      () => Math.min(seen.posts.length, seen.facts.length, seen.summaries.length) >= count,
+    );
+    expect([seen.posts.length, seen.facts.length, seen.summaries.length]).toEqual([
+      count,
+      count,
+      count,
+    ]);
   };
   /** One message and its turn: the path and the author's class in the sources it stored. */
   const say = async (over: object = {}) => {
     deliver(over);
-    await answered(seen.replies + 1);
+    await answered(seen.posts.length + 1);
     const [fact, summary] = [seen.facts, seen.summaries].map((rows) => rows.at(-1)?.source);
     expect(summary).toBe(fact as string);
     const { via, author, label } = JSON.parse(fact as string);
     expect(label).toBe("office");
     return `${via} ${author}`;
   };
-  return { seen, deliver, answered, say };
+  return { seen, discord, deliver, answered, say };
 }
 
 const OWNED = `  ownerUserId: "${OWNER}"\n`;
-const inDm = { channel_id: DM, guild_id: undefined };
-const person = (over: object) => ({ author: { id: OWNER, username: "person", ...over } });
+const inDm = { channel_id: DM, guild_id: undefined, channel_type: ChannelType.DM };
+const person = (over: object) => ({ author: { id: OWNER, username: NAME, ...over } });
 const channelAs = (over: object = {}) => {
-  const recipients = [{ id: OWNER, username: "person" }];
+  const recipients = [{ id: OWNER, username: NAME }];
   return () => Response.json({ id: DM, type: ChannelType.DM, recipients, ...over });
 };
+const REPLY = { type: MessageType.Reply, message_reference: { channel_id: DM, message_id: "5" } };
+const FORMS = [{}, REPLY];
+/** The ids of people and direct message channels, and how the ids of messages begin. */
+const IDS = [OWNER, OTHER, WEBHOOK, DM, DM_2, UNLISTED_DM, GROUP, GROUP_2, "2000000000000000"];
+/** No log line has a name, the text of a dropped message or one of these ids. */
+const expectNoTrace = (logs: string[]) => {
+  for (const trace of [NAME, "a secret", ...IDS]) expect(logs.join("\n")).not.toContain(trace);
+};
+const inGroup = { ...inDm, channel_id: GROUP, channel_type: ChannelType.GroupDM };
 const reference = { channel_id: CHANNEL, guild_id: GUILD, message_id: "5" };
 
 describe("whose message it was (#609)", () => {
@@ -272,7 +314,7 @@ describe("whose message it was (#609)", () => {
     expect(await say({ channel_id: THREAD })).toBe("channel owner");
     expect(await say(person({ id: OTHER }))).toBe("channel unknown");
     expect(await say(person({ bot: true }))).toBe("channel unknown");
-    expect(await say({ webhook_id: "6" })).toBe("channel unknown");
+    expect(await say({ webhook_id: WEBHOOK })).toBe("channel unknown");
     const forward = { ...reference, type: MessageReferenceType.Forward };
     expect(await say({ message_reference: forward })).toBe("channel unknown");
     expect(await say({ type: MessageType.ThreadStarterMessage })).toBe("channel unknown");
@@ -285,6 +327,7 @@ describe("whose message it was (#609)", () => {
       message_reference: { ...reference, type: MessageReferenceType.Default },
       referenced_message: { ...quoted, author: { id: OTHER, username: "another" } },
     };
+    expect(await say({ ...reply, channel_id: THREAD })).toBe("channel owner");
     expect(await say(reply)).toBe("channel owner");
     expect(seen.prompts.at(-1)).toBe("yes, do that");
     expect(seen.requests.join("\n")).not.toContain("words of another");
@@ -304,58 +347,136 @@ describe("whose message it was (#609)", () => {
     expect(authors).toEqual(["owner", "unknown", "owner"]);
   }, 60_000);
 
-  it("in a direct message: the owner's once Discord says that it is the owner's DM with the bot; a refusal or a failure is asked again with the next message", async () => {
+  it.each([
+    ["new message", true, {}],
+    ["new message", false, {}],
+    ["reply", true, REPLY],
+    ["reply", false, REPLY],
+  ])(
+    "the owner's %s without a mention in a direct message channel that discord.js has not cached, dispatchAll %p: typing and an answer, once Discord says that only the owner and the bot are in it (#612)",
+    async (_name, dispatchAll, form) => {
+      const { seen, discord, deliver, say } = await onDuty(OWNED, "jarvis", dispatchAll);
+      expect(discord.channels.cache.has(DM)).toBe(false);
+      seen.answers.push(channelAs());
+      const id = "300000000000000001";
+      expect(await say({ ...inDm, ...form, id })).toBe("dm owner");
+      expect(seen.discord).toEqual([CHECK, ...answerIn(DM)]);
+      expect(seen.posts).toMatchObject([
+        { content: "done", message_reference: { message_id: id } },
+      ]);
+      // Without text there is no turn. The channel is not checked again.
+      deliver({ ...inDm, ...form, content: "", attachments: [{ id: "1" }] });
+      expect(await say({ ...inDm, ...form })).toBe("dm owner");
+      expect(seen.discord).toEqual([CHECK, ...answerIn(DM), ...answerIn(DM)]);
+    },
+    60_000,
+  );
+
+  it("all other direct messages: no turn, no typing, no answer; the log lines about them have no name, id or text (#612)", async () => {
     const { seen, deliver, say } = await onDuty(OWNED);
-    expect(await say({ ...inDm, ...person({ id: OTHER }) })).toBe("dm unknown");
-    expect(seen.checks).toEqual([]);
+    const started = seen.logs.length;
+    // The bot's own messages come back through the gateway: no line about them.
+    deliver({ ...inDm, ...person({ id: BOT, bot: true }), content: "a secret" });
+    expect(seen.logs.slice(started)).toEqual([]);
+    const others = [
+      person({ id: OTHER }),
+      { ...person({ id: OTHER }), ...REPLY },
+      person({ bot: true }),
+      { webhook_id: WEBHOOK },
+      { message_reference: { ...reference, type: MessageReferenceType.Forward } },
+      { type: MessageType.ChannelPinnedMessage },
+    ];
+    for (const over of others) deliver({ ...inDm, ...over, content: "a secret" });
+    expect(seen.logs.slice(started)).toEqual([DROPPED]);
+    // A request that one of them started would be out by then.
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(seen.discord).toEqual([]);
+
+    // Discord names a group, another channel or other people, or refuses: a line each time, and a
+    // new question. The packet of each message says that it is a one-to-one DM.
     const failed = () => Response.json({ message: "synthetic", code: 0 }, { status: 403 });
+    const asked: string[] = [];
     for (const answer of [
       channelAs({ type: ChannelType.GroupDM }),
+      channelAs({ id: DM_2 }),
       channelAs({ recipients: [{ id: OTHER }] }),
       channelAs({ recipients: [{ id: OWNER }, { id: OTHER }] }),
       failed,
-    ]) {
-      seen.answers.push(answer);
-      expect(await say(inDm)).toBe("dm unknown");
-    }
-    expect(seen.checks).toEqual([CHECK, CHECK, CHECK, CHECK]);
-    seen.answers.push(channelAs());
+    ])
+      for (const form of FORMS) {
+        const before = seen.logs.length;
+        seen.answers.push(answer);
+        deliver({ ...inDm, ...form, content: "a secret" });
+        await until(() => seen.logs.length > before);
+        expect(seen.logs.slice(before)).toEqual([UNCONFIRMED]);
+        asked.push(CHECK);
+      }
+    seen.answers.push(channelAs({ recipients: [{ id: OWNER }, { id: BOT }] }));
     expect(await say(inDm)).toBe("dm owner");
-    expect(await say(inDm)).toBe("dm owner");
-    expect(await say({ ...inDm, ...person({ id: OTHER }) })).toBe("dm unknown");
-    expect(await say({ ...inDm, webhook_id: "6" })).toBe("dm unknown");
-    expect(seen.checks).toHaveLength(5);
-    // A confirmed channel says nothing about another one.
+    asked.push(CHECK, ...answerIn(DM));
+    expect(seen.discord).toEqual(asked);
+
+    // A confirmed channel says nothing about another author or another channel.
+    for (const over of others) deliver({ ...inDm, ...over, content: "a secret" });
     seen.answers.push(failed);
-    expect(await say({ ...inDm, channel_id: DM_2 })).toBe("dm unknown");
-    expect(seen.checks.slice(5)).toEqual([`GET /api/v10/channels/${DM_2}`]);
-
-    // discord.js drops a message of a direct message channel that it does not know.
-    const unknown = { channel_id: UNKNOWN_DM, channel_type: ChannelType.DM };
-    deliver({ ...inDm, ...unknown, content: "lost" });
+    deliver({ ...inDm, channel_id: DM_2, content: "a secret" });
+    await until(() => seen.logs.filter((line) => line === UNCONFIRMED).length > 10);
     expect(await say()).toBe("channel owner");
-    expect(seen.prompts).not.toContain("lost");
-    expect(seen.checks).toHaveLength(6);
+    expect(seen.discord).toEqual([...asked, `GET ${API}/${DM_2}`, ...answerIn(CHANNEL)]);
+    expect(seen.prompts).toEqual(["remember this", "remember this"]);
+    await handle?.shutdown();
+    const lines = seen.logs.filter((line) => line.includes("direct message"));
+    expect(lines).toEqual([DROPPED, ...Array(11).fill(UNCONFIRMED)]);
+    expectNoTrace(seen.logs);
   }, 60_000);
 
-  it("in a group, bob does not ask Discord: the author is unknown, and the messages of its people stay in their order", async () => {
-    const { seen, deliver, answered } = await onDuty(OWNED);
-    seen.answers.push(() => new Promise<Response>(() => {}));
-    const inGroup = { ...inDm, channel_id: GROUP };
-    deliver({ ...inGroup, content: "first" });
-    deliver({ ...inGroup, ...person({ id: OTHER }), content: "second" });
-    await answered(2);
-    expect(seen.prompts).toEqual(["first", "second"]);
-    expect(seen.checks).toEqual([]);
-    const authors = seen.facts.map((body) => JSON.parse(body.source as string).author);
-    expect(authors).toEqual(["unknown", "unknown"]);
+  it("in a group with ownerUserId: no turn, no typing and no answer, whoever wrote it, and bob does not ask Discord (#612)", async () => {
+    const { seen, discord, deliver, say } = await onDuty(OWNED);
+    // discord.js has cached one group and not the other.
+    discord.channels._add({ id: GROUP, type: ChannelType.GroupDM, name: "group" });
+    expect(discord.channels.cache.has(GROUP_2)).toBe(false);
+    for (const channel_id of [GROUP, GROUP_2])
+      for (const author of [{}, person({ id: OTHER })])
+        for (const form of FORMS)
+          deliver({ ...inGroup, channel_id, ...author, ...form, content: "a secret" });
+    expect(await say()).toBe("channel owner");
+    expect(seen.prompts).toEqual(["remember this"]);
+    expect(seen.discord).toEqual(answerIn(CHANNEL));
+    expect(seen.logs.filter((line) => line.includes("direct message"))).toEqual([DROPPED]);
+    expectNoTrace(seen.logs);
   }, 60_000);
 
-  it("while the owner's direct message waits for its check, the turn of a server channel reaches the model", async () => {
+  it.each([
+    ["with a name", "group"],
+    ["without a name", null],
+  ])(
+    "in a group %s without ownerUserId, bob does not ask Discord: the author is unknown, and new messages and replies stay in their order",
+    async (_label, name) => {
+      const { seen, discord, deliver, answered } = await onDuty("");
+      discord.channels._add({ id: GROUP, type: ChannelType.GroupDM, name });
+      const reply = { ...REPLY, message_reference: { channel_id: GROUP, message_id: "5" } };
+      const other = person({ id: OTHER });
+      deliver({ ...inGroup, content: "first" });
+      deliver({ ...inGroup, ...other, content: "second" });
+      deliver({ ...inGroup, ...reply, content: "third" });
+      deliver({ ...inGroup, ...other, ...reply, content: "fourth" });
+      await answered(4);
+      expect(seen.prompts).toEqual(["first", "second", "third", "fourth"]);
+      expect(seen.checks).toEqual([]);
+      expect(seen.discord.toSorted()).toEqual(Array(4).fill(answerIn(GROUP)).flat().toSorted());
+      const authors = seen.facts.map((body) => JSON.parse(body.source as string).author);
+      expect(authors).toEqual(Array(4).fill("unknown"));
+    },
+    60_000,
+  );
+
+  it("while the owner's direct message waits for its check, the turn of a server channel reaches the model, and a forward does not overtake it", async () => {
     const { seen, deliver, answered } = await onDuty(OWNED);
     const check = Promise.withResolvers<Response>();
     seen.answers.push(() => check.promise);
     deliver({ ...inDm, content: "first" });
+    const forward = { ...reference, type: MessageReferenceType.Forward };
+    deliver({ ...inDm, message_reference: forward, content: "a forward" });
     await until(() => seen.checks.length > 0);
     deliver({ content: "second" });
     await until(() => seen.prompts.length > 0);
@@ -371,17 +492,65 @@ describe("whose message it was (#609)", () => {
     ]);
   }, 60_000);
 
-  it("without private_memories: the owner's direct message is checked too, and Flair gets no source", async () => {
+  it("without private_memories: the owner's direct message is checked too, a refused one gets nothing, a confirmed one a turn and an answer; Flair gets no source", async () => {
     const { seen, deliver, answered } = await onDuty(OWNED, "ea");
-    seen.answers.push(channelAs());
-    deliver(inDm);
+    seen.answers.push(channelAs({ recipients: [{ id: OTHER }] }), channelAs());
+    deliver({ ...inDm, content: "refused" });
+    await until(() => seen.logs.includes(UNCONFIRMED));
+    deliver({ ...inDm, content: "confirmed" });
     await answered(1);
     deliver();
     await answered(2);
-    expect(seen.checks).toEqual([CHECK]);
+    expect(seen.discord).toEqual([CHECK, CHECK, ...answerIn(DM), ...answerIn(CHANNEL)]);
+    expect(seen.prompts).toEqual(["confirmed", "remember this"]);
     for (const body of [...seen.facts, ...seen.summaries])
       expect(body).not.toHaveProperty("source");
   }, 60_000);
+
+  it("the owner and another person share the history of a channel; the owner's direct messages have one of their own, which is in no file (#234)", async () => {
+    const { seen, say } = await onDuty(OWNED);
+    seen.answers.push(channelAs());
+    const said = [];
+    for (const over of [
+      { content: "public one" },
+      { ...inDm, content: "secret one" },
+      { ...person({ id: OTHER }), content: "public two" },
+      { content: "public three" },
+      { ...inDm, content: "secret two" },
+    ])
+      said.push(await say(over));
+    const [owner, dm] = ["channel owner", "dm owner"];
+    expect(said).toEqual([owner, dm, "channel unknown", owner, dm]);
+    expect(seen.conversations).toEqual([
+      ["public one"],
+      ["secret one"],
+      ["public one", "public two"],
+      ["public one", "public two", "public three"],
+      ["secret one", "secret two"],
+    ]);
+    await handle?.shutdown();
+    // Every file of the agent and its host.
+    const kept = files(root).map((file) => readFileSync(file, "utf8"));
+    expect(kept.filter((text) => text.includes("public three"))).toHaveLength(1);
+    expect(kept.filter((text) => /secret (one|two)/.test(text))).toEqual([]);
+  }, 60_000);
+
+  it.each([true, false])(
+    "dispatchAll %p: the owner's confirmed direct message in a channel that channelIds does not list gets no turn, no typing and no answer; without dispatchAll neither does a server message without a mention (#612)",
+    async (dispatchAll) => {
+      const { seen, deliver, say } = await onDuty(OWNED, "jarvis", dispatchAll);
+      seen.answers.push(channelAs({ id: UNLISTED_DM }), channelAs());
+      if (!dispatchAll) deliver({ content: "hello, channel" });
+      for (const form of FORMS)
+        deliver({ ...inDm, ...form, channel_id: UNLISTED_DM, content: "a secret" });
+      await until(() => seen.checks.length > 0);
+      expect(await say({ ...inDm, content: "hello" })).toBe("dm owner");
+      expect(seen.prompts).toEqual(["hello"]);
+      expect(seen.discord).toEqual([`GET ${API}/${UNLISTED_DM}`, CHECK, ...answerIn(DM)]);
+      expectNoTrace(seen.logs);
+    },
+    60_000,
+  );
 
   // discord.js waits out a rate limit by itself, and no signal ends that wait.
   const limit = { status: 429, headers: { "retry-after": "3" } };
@@ -389,45 +558,100 @@ describe("whose message it was (#609)", () => {
     ["does not answer", () => new Promise<never>(() => {})],
     ["limits the rate for three seconds", () => Response.json({ retry_after: 3 }, limit)],
   ])(
-    "Discord %s: the turns wait two seconds together, stay in order and run with an unknown author; a later message asks again",
+    "Discord %s: the direct messages that wait are dropped after about two seconds, with one line; the next ones ask again and keep their order (#612)",
     async (_name, answer) => {
       const { seen, deliver, answered, say } = await onDuty(OWNED);
       seen.answers.push(answer);
       const started = Date.now();
-      deliver({ ...inDm, content: "first" });
-      deliver({ ...inDm, content: "second" });
-      await until(() => seen.prompts.length > 0);
+      deliver({ ...inDm, content: "a secret" });
+      deliver({ ...inDm, ...REPLY, content: "a secret" });
+      // A server channel does not wait for it.
+      expect(await say()).toBe("channel owner");
+      expect(Date.now() - started).toBeLessThan(1_500);
+      const about = () => seen.logs.filter((line) => line.includes("direct message"));
+      await until(() => about().length > 0);
       const waited = Date.now() - started;
       expect(waited).toBeGreaterThan(1_900);
       expect(waited).toBeLessThan(2_900);
-      await answered(2);
-      expect(seen.prompts).toEqual(["first", "second"]);
-      expect(seen.checks).toEqual([CHECK]);
-      const unknown = '{"v":1,"via":"dm","author":"unknown","label":"office"}';
-      expect(seen.facts.map((body) => body.source)).toEqual([unknown, unknown]);
       await until(() => Date.now() - started > 3_300);
+      expect(seen.discord).toEqual([CHECK, ...answerIn(CHANNEL)]);
       seen.answers.push(channelAs());
-      expect(await say(inDm)).toBe("dm owner");
+      deliver({ ...inDm, ...REPLY, content: "third" });
+      deliver({ ...inDm, content: "fourth" });
+      await answered(3);
+      expect(seen.prompts).toEqual(["remember this", "third", "fourth"]);
+      expect(about()).toEqual([UNCONFIRMED]);
+      expectNoTrace(seen.logs);
+      expect(seen.checks).toEqual([CHECK, CHECK]);
+      const owner = '{"v":1,"via":"dm","author":"owner","label":"office"}';
+      expect(seen.facts.slice(1).map((body) => body.source)).toEqual([owner, owner]);
+    },
+    60_000,
+  );
+
+  it.each([
+    ["begun", true],
+    ["begun", false],
+    ["ended", true],
+    ["ended", false],
+  ])(
+    "a new direct message and a reply whose check ends after a shutdown has %s, dispatchAll %p: no turn, no typing, no answer, no unhandled rejection; the log lines have no name, id or text (#612)",
+    async (when, dispatchAll) => {
+      const unhandled: unknown[] = [];
+      const note = (reason: unknown) => unhandled.push(reason);
+      process.on("unhandledRejection", note);
+      cleanups.push(() => process.off("unhandledRejection", note));
+      const check = Promise.withResolvers<Response>();
+      const model = Promise.withResolvers<void>();
+      const { seen, deliver } = await onDuty(OWNED, "jarvis", dispatchAll);
+      seen.answers.push(() => check.promise);
+      seen.model = model.promise;
+      for (const form of FORMS) deliver({ ...inDm, ...form, content: "a secret" });
+      // The shutdown waits for the end of this turn.
+      deliver({ content: "in a channel", mentions: [{ id: BOT, username: "bot" }] });
+      await until(() => seen.checks.length > 0 && seen.prompts.length > 0);
+      let ended = false;
+      const shutdown = handle?.shutdown().then(() => {
+        ended = true;
+      });
+      if (when === "ended") {
+        model.resolve();
+        await shutdown;
+      }
+      check.resolve(channelAs()());
+      const over = "discord: a direct message was not answered: bob is shutting down.";
+      await until(() => seen.logs.filter((line) => line.includes(over)).length > 1);
+      expect(ended).toBe(when === "ended");
+      model.resolve();
+      await shutdown;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(seen.discord.filter((request) => request.includes(DM))).toEqual([CHECK]);
+      expect(seen.prompts).toEqual(["in a channel"]);
+      expect(seen.logs.filter((line) => line.includes("direct message"))).toEqual([over, over]);
+      expectNoTrace(seen.logs);
+      expect(unhandled).toEqual([]);
     },
     60_000,
   );
 
   it("no person's id is in a request, log line, memory or session file, however the check ends; the owner's mark is in the source alone, not in the summary's JSON content or the presence beat's label", async () => {
-    const { seen, say } = await onDuty(OWNED);
+    const { seen, deliver, say } = await onDuty(OWNED);
     seen.answers.push(
       channelAs({ type: ChannelType.GroupDM }),
       () => Response.json({ message: "synthetic", code: 0 }, { status: 403 }),
       () => new Promise<never>(() => {}),
       channelAs(),
     );
+    deliver({ ...inDm, ...person({ id: OTHER }) });
+    for (let i = 1; i <= 3; i++) {
+      deliver(inDm);
+      await until(() => seen.logs.filter((line) => line === UNCONFIRMED).length === i);
+    }
     const said = [];
-    for (const place of [{}, inDm])
-      for (const turn of [person({ id: OTHER }), {}]) said.push(await say({ ...place, ...turn }));
-    for (let i = 0; i < 3; i++) said.push(await say(inDm));
+    for (const turn of [{}, person({ id: OTHER }), inDm]) said.push(await say(turn));
+    expect(said).toEqual(["channel owner", "channel unknown", "dm owner"]);
     expect(seen.checks).toEqual([CHECK, CHECK, CHECK, CHECK]);
-    const inChannel = ["channel unknown", "channel owner"];
-    expect(said).toEqual([...inChannel, ...Array(4).fill("dm unknown"), "dm owner"]);
-    await until(() => seen.beats.length >= 14);
+    await until(() => seen.beats.length >= 6);
     await handle?.shutdown();
 
     // One file: both people's conversation in the channel. A direct message leaves none.
@@ -451,7 +675,7 @@ describe("whose message it was (#609)", () => {
     const origins = seen.summaries.map(({ content }) => /"origin":(\{.*?\})/.exec(content)?.[1]);
     const guild = `{"kind":"discord","channelId":"${CHANNEL}","guildId":"${GUILD}"}`;
     const dm = `{"kind":"discord","channelId":"${DM}"}`;
-    expect(origins).toEqual([guild, guild, ...Array(5).fill(dm)]);
+    expect(origins).toEqual([guild, guild, dm]);
     const busy = (id: string) =>
       seen.beats.filter((beat) => beat.includes(`"currentTask":"discord ${id}"`));
     expect(new Set(busy(CHANNEL)).size).toBe(1);
@@ -462,11 +686,17 @@ describe("whose message it was (#609)", () => {
     await expect(onDuty('  ownerUserId: "77x77"\n')).rejects.toThrow("/ownerUserId");
   }, 60_000);
 
-  it("without ownerUserId the author of an ordinary Discord turn is unknown, and bob does not ask Discord", async () => {
-    const { seen, say } = await onDuty("");
+  it("without ownerUserId the author of an ordinary Discord turn is unknown; a message of a direct message channel that discord.js has not cached does not arrive, and bob neither asks Discord nor says so", async () => {
+    const { seen, discord, deliver, say } = await onDuty("");
+    deliver({ ...inDm, content: "lost" });
     expect(await say()).toBe("channel unknown");
     expect(await say({ channel_id: THREAD })).toBe("channel unknown");
-    expect(await say(inDm)).toBe("dm unknown");
+    expect(seen.prompts).toEqual(["remember this", "remember this"]);
+    expect(seen.requests.join("\n")).not.toContain(DM);
+    // One that it has cached arrives.
+    discord.channels._add({ id: DM_2, type: ChannelType.DM });
+    expect(await say({ ...inDm, channel_id: DM_2 })).toBe("dm unknown");
     expect(seen.checks).toEqual([]);
+    expect(seen.logs.join("\n")).not.toContain("direct message");
   }, 60_000);
 });
