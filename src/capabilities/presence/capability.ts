@@ -256,13 +256,33 @@ export interface BuildTurnSummaryArgs {
   registeredTools: Set<string>;
 }
 
+// bob#609: the origin as a summary shows it, field by field: a field that an origin gets for
+// another use, such as `owner`, does not get into a summary.
+function summaryOrigin(origin: TurnOrigin): Record<string, unknown> {
+  switch (origin.kind) {
+    case "mail":
+      return { kind: "mail", from: origin.from };
+    case "cron":
+      return { kind: "cron", job: origin.job };
+    case "discord":
+      return { kind: "discord", channelId: origin.channelId, guildId: origin.guildId };
+    case "voice": {
+      const { speakerVerified, utteranceId, correlationId } = origin;
+      return { kind: "voice", speakerVerified, utteranceId, correlationId };
+    }
+    default:
+      return { kind: origin.kind };
+  }
+}
+
 // Build the turn summary JSON string. The output is guaranteed to be at most
 // `maxChars` characters: when the full record exceeds the cap, a compact
 // "truncated" variant (kind + v + truncated + agent + origin) is emitted so
 // the record is still self-identifying and parseable, then hard-sliced to
 // maxChars as a final safety net.
 export function buildTurnSummary(args: BuildTurnSummaryArgs): string {
-  const { agent, origin, startedAt, endedAt, messages, maxChars, registeredTools } = args;
+  const { agent, startedAt, endedAt, messages, maxChars, registeredTools } = args;
+  const origin = summaryOrigin(args.origin);
   const final = finalAssistantText(messages);
   const turns = countAssistantMessages(messages);
   const toolCalls = countToolCallsByTool(messages, registeredTools);
@@ -295,7 +315,7 @@ export function buildTurnSummary(args: BuildTurnSummaryArgs): string {
 // each a complete valid JSON object (never a sliced fragment), until one fits.
 // Fields are dropped widest-first: `origin` (unbounded — a long agent/channel
 // id), then `agent`, then the bare {kind,v,truncated}. Never a .slice().
-function truncateSummary(agent: string, origin: TurnOrigin, maxChars: number): string {
+function truncateSummary(agent: string, origin: Record<string, unknown>, maxChars: number): string {
   const tiers: Array<Record<string, unknown>> = [
     { kind: "turn-summary", v: 1, truncated: true, agent, origin },
     { kind: "turn-summary", v: 1, truncated: true, agent },

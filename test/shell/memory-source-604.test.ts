@@ -39,6 +39,26 @@ describe("which source a path gives (#604)", () => {
       '"via":"dm","author":"unknown","label":"office"',
     ],
     [
+      "the owner in a server channel (#609)",
+      { kind: "discord", channelId: CHANNEL, guildId: "2", owner: true },
+      '"via":"channel","author":"owner","label":"office"',
+    ],
+    [
+      "the owner in a direct message (#609)",
+      { kind: "discord", channelId: CHANNEL, owner: true },
+      '"via":"dm","author":"owner","label":"office"',
+    ],
+    [
+      "an owner field that is not true (#609)",
+      { kind: "discord", channelId: CHANNEL, owner: "yes" } as never,
+      '"via":"dm","author":"unknown","label":"office"',
+    ],
+    [
+      "an interactive launch (#609)",
+      { kind: "launch" },
+      '"via":"run","author":"self","label":"office"',
+    ],
+    [
       "a mail with its sender",
       { kind: "mail", from: "agent-b" },
       '"via":"mail","author":"unknown","label":"office"',

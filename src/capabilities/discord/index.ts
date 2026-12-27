@@ -56,6 +56,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
     botUserId: config.botUserId,
     protectedChannels,
     privateDm,
+    ownerUserId: config.ownerUserId,
   });
 
   // The runtime-owned turn admission (one per persistent runtime), read from

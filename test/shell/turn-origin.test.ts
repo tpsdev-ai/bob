@@ -8,7 +8,27 @@
 
 import { describe, expect, it } from "bun:test";
 import type { TurnOrigin } from "../../src/shell/turn-origin.js";
-import { originLabel } from "../../src/shell/turn-origin.js";
+import { approvedOrigin, originLabel, originValidationError } from "../../src/shell/turn-origin.js";
+
+describe("the owner class of a Discord origin (#609)", () => {
+  const place = { kind: "discord", channelId: "111", guildId: "222" } as const;
+
+  it("is kept as true, and left out when it is left out", () => {
+    expect(JSON.stringify(approvedOrigin({ ...place, owner: true }))).toBe(
+      '{"kind":"discord","channelId":"111","guildId":"222","owner":true}',
+    );
+    for (const without of [place, { ...place, owner: undefined }])
+      expect(Object.keys(approvedOrigin(without))).toEqual(["kind", "channelId", "guildId"]);
+    expect(originLabel({ ...place, owner: true })).toBe(originLabel(place));
+  });
+
+  it.each([false, null, 1, "true", "333333", {}])("%p is refused, without its value", (owner) => {
+    const origin = { ...place, owner } as never;
+    const reason = "discord.owner must be true or left out";
+    expect(originValidationError(origin)).toBe(reason);
+    expect(() => approvedOrigin(origin)).toThrow(`bob: invalid turn origin: ${reason}`);
+  });
+});
 
 describe("originLabel", () => {
   it("renders each origin kind as its human label", () => {

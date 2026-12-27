@@ -53,6 +53,7 @@ import {
   SessionManager,
   SettingsManager,
 } from "@earendil-works/pi-coding-agent";
+import { assertPinnedOwner } from "../capabilities/discord/config.js";
 import { TASK_BINDING_ENV } from "../capabilities/work/task-binding.js";
 import { installBaseUrlTransport } from "./base-url-transport.js";
 import { bobEditCustomTools } from "./bob-edit-tools.js";
@@ -1087,6 +1088,7 @@ export function isolatedLoaderOptions(
     turnAdmission?: RunSessionConfig["turnAdmission"];
     sessionOrigin?: RunSessionConfig["sessionOrigin"];
     mailTurn?: RunSessionConfig["mailTurn"];
+    launch?: RunSessionConfig["launch"];
     voiceSpeech?: RunSessionConfig["voiceSpeech"];
     providerNotice?: RunSessionConfig["providerNotice"];
     borrower?: RunSessionConfig["borrower"];
@@ -1117,11 +1119,12 @@ export function isolatedLoaderOptions(
     additionalExtensionPaths: [...config.extensionSources],
     // bob#356: the runtime services a capability may read at load — the turn
     // admission (persistent), the declared session origin (one-shot run) and
-    // whether the session is a mail turn (bob#604) —
+    // whether the session is a mail turn (bob#604) or an interactive launch (bob#609) —
     // and the protected channels (bob#478).
     ...(config.turnAdmission ||
     config.sessionOrigin ||
     config.mailTurn ||
+    config.launch ||
     config.voiceSpeech ||
     config.providerNotice ||
     extra?.protectedChannels
@@ -1130,6 +1133,7 @@ export function isolatedLoaderOptions(
             ...(config.turnAdmission ? { admission: config.turnAdmission } : {}),
             ...(config.sessionOrigin ? { sessionOrigin: config.sessionOrigin } : {}),
             mailTurn: config.mailTurn,
+            launch: config.launch,
             ...(config.voiceSpeech ? { voiceSpeech: config.voiceSpeech } : {}),
             ...(config.providerNotice ? { providerNotice: config.providerNotice } : {}),
             ...(config.borrower ? { borrower: config.borrower } : {}),
@@ -1682,6 +1686,7 @@ export function createBobRuntimeFactory(input: BobFactoryInput): CreateAgentSess
         ? readGooglePolicy(setPoints.google.hostRoot, setPoints.google.agent)
         : undefined;
     const policy = granted !== undefined ? dropUnclassifiedTools(input.policy) : input.policy;
+    if (granted !== undefined) assertPinnedOwner(config.capabilityEnv, granted.principalId);
     // bob#234: a conversation and a job's run get the resident session's Discord tools.
     // They refuse the channel that was protected when the agent started.
     const lent = (config.borrower && config.turnAdmission?.lent(LENT_PROTECTED)) as

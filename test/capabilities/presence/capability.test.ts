@@ -706,6 +706,25 @@ describe("buildTurnSummary — pure metadata", () => {
     expect(s.truncated).toBe(false);
   });
 
+  it.each([
+    '{"kind":"run"}',
+    '{"kind":"mail","from":"agent-b"}',
+    '{"kind":"cron","job":"brief"}',
+    '{"kind":"discord","channelId":"111"}',
+    '{"kind":"discord","channelId":"111","guildId":"222"}',
+    '{"kind":"voice","speakerVerified":true,"utteranceId":"u","correlationId":"c"}',
+    '{"kind":"discord-dm"}',
+  ])("shows the origin %s with these fields, and with no other one it carries (#609)", (shown) => {
+    const hidden = { channelId: "444", principalId: "333", owner: true, later: "x" };
+    const origin = { ...hidden, ...JSON.parse(shown) };
+    const whole = buildTurnSummary(args({ origin }));
+    expect(whole).toContain(`"agent":"pulse","origin":${shown},"startedAt":`);
+    const short = buildTurnSummary(args({ origin, maxChars: 200 }));
+    expect(short).toBe(
+      `{"kind":"turn-summary","v":1,"truncated":true,"agent":"pulse","origin":${shown}}`,
+    );
+  });
+
   it("contains no prompt/model/tool-output text (secrets property)", () => {
     const s = buildTurnSummary(args({ origin: { kind: "mail", from: "flint" } }));
     expect(s.includes("SECRET")).toBe(false);

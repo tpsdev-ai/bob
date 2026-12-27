@@ -25,28 +25,30 @@ export interface MemorySource {
   readonly label: MemoryLabel;
 }
 
-/** A turn's origin, or the kind alone: `mail` for a one-shot mail turn, which has no origin, and
- *  `voice` for every record of reachy, also one written inside another turn. */
-export type MemoryPath = TurnOrigin | { readonly kind: "mail" | "voice" };
+/** A turn's origin, or the kind alone: `mail` for a one-shot mail turn and `launch` for an
+ *  interactive `bob launch`, which have no origin, and `voice` for every record of reachy, also
+ *  one written inside another turn. */
+export type MemoryPath = TurnOrigin | { readonly kind: "mail" | "launch" | "voice" };
 
 /**
  * The source of a memory written on `path`. A kind without a case here, and no path at all,
  * get the label `private`.
  *
- * `author` is `self` for a job and a run. Of the people bob only knows the one whose direct
- * message the Google policy pins (no agent memory is written there today); the author of an
- * ordinary Discord message, a mail's sender and a speaker are `unknown`.
+ * `author` is `self` for a job and a run. Of the people bob only knows the owner: the one whose
+ * direct message the Google policy pins (no agent memory is written there today), and the one
+ * `discord.ownerUserId` names (bob#609). Everybody else is `unknown`.
  */
 export function memorySource(path: MemoryPath | undefined): MemorySource {
   switch (path?.kind) {
     case "run":
+    case "launch": // bob#609
       return { v: 1, via: "run", author: "self", label: "office" };
     case "cron":
       return { v: 1, via: "job", author: "self", label: "office" };
     case "discord": {
       // Without a server id the message is a direct one (turn-origin.ts).
       const via = path.guildId !== undefined ? "channel" : "dm";
-      return { v: 1, via, author: "unknown", label: "office" };
+      return { v: 1, via, author: path.owner === true ? "owner" : "unknown", label: "office" };
     }
     case "mail":
       return { v: 1, via: "mail", author: "unknown", label: "office" };

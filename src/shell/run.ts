@@ -688,6 +688,8 @@ export interface RunSessionConfig {
   // bob#604: this one-shot session answers one mail (RunOptions.mailTurn). Read for the
   // source of its memories and for the reason that a refused share names, not as an origin.
   mailTurn?: boolean;
+  // bob#609: an interactive `bob launch`. Read for the source of its memories alone.
+  launch?: boolean;
   // The tool policy resolved from bob.yaml's `tools:` block + top-level
   // `resident:` flag, with role.json as the ceiling (see tool-allowlist.ts).
   // `tools` is pi's STRICT allowlist and is REQUIRED: the type says so, and
@@ -2448,6 +2450,8 @@ export async function runLaunch(opts: LaunchOptions): Promise<number> {
     ...(opts.positionsRoot !== undefined ? { positionsRoot: opts.positionsRoot } : {}),
     ...(opts.taskBinding !== undefined ? { taskBinding: opts.taskBinding } : {}),
   });
+  // bob#609: only here, so a setup session, which bob also opens in the TUI, does not get it.
+  config.launch = true;
   // bob#254 — the interactive path builds a real system prompt too, so it loads
   // the bootstrap before the session is opened. bob#185 item 5 — same for the
   // prior-round memory block.

@@ -70,15 +70,25 @@ or a mail turn included.
 With the same setting, bob notes in which kind of turn it wrote a memory of the agent, in
 Flair's `source` field: `{"v":1,"via":"channel","author":"unknown","label":"office"}`. `via` is
 `channel`, `dm`, `mail`, `job`, `run` or `voice`; `label` is `office` or `private`. `author` is
-`self` for a job and a run, and `unknown` for a channel, an ordinary direct message, a mail and
-the room, where bob does not know whether it was the owner.
+`self` for a job and a run, and `unknown` for a mail and the room. For an ordinary Discord turn,
+in a channel, a thread or a direct message, it is `owner` when bob knows that the message is its
+owner's, else `unknown`.
+
+bob knows its owner by `ownerUserId` in the `discord:` block of `bob.yaml`: the owner's Discord
+user id, in quotes. It counts a new message or a reply that the owner's account wrote in a server
+channel or thread. A message of a bot or a webhook and a forward do not count. An ordinary
+direct message counts only after Discord confirms that the owner and the bot are its only
+participants. Without a Google policy, discord.js drops messages from DM channels it has not
+cached. When the `discord` capability is on and the agent has a Google policy, `ownerUserId`
+must be the same id as its `principalId`, or bob does not start.
 
 - `flair_write` and the turn summaries of `presence` take the value from the turn, not from what
   the model passes. A memory that replaces another one gets the source of the turn that writes it.
 - When `bob run` writes the record of a pull request, it is `run`.
 - `reachy` sends its records with `voice`, also that of a `reachy_say` from a job or a channel.
-- When bob does not know the kind of turn, as in an interactive session, the value has no `via`
-  and the label is `private`.
+- An interactive `bob launch` is noted as `run`.
+- When bob does not know the kind of turn, as in a `bob launch` with a prompt, the value has no
+  `via` and the label is `private`.
 
 Except for `reachy`, the value describes the turn that wrote the memory, not where the text first
 came from. It also does not say who can read the memory; that is its visibility. bob does not act

@@ -9,7 +9,10 @@ export type TurnOrigin =
   | { kind: "cron"; job: string }
   // bob#600: `guildId` is the server the message itself names. A direct message
   // has none, so an origin without one never counts as a server channel.
-  | { kind: "discord"; channelId: string; guildId?: string }
+  // bob#609: `owner` is there when bob knows that the agent's owner wrote the message, and
+  // only as true.
+  // The Discord client compares the ids; no user id goes into the origin.
+  | { kind: "discord"; channelId: string; guildId?: string; owner?: true }
   // bob#356: speech heard in the room (both reachy profiles use this one kind).
   // V2's producer will compute every field at admission: `speakerVerified` from
   // bob's own enrolment, the utterance and correlation ids issued by bob. V1
@@ -89,7 +92,10 @@ export function originValidationError(o: TurnOrigin): string | undefined {
         check(o.channelId, "discord.channelId", ORIGIN_FIELD_LIMITS.discordChannelId, /^[0-9]+$/) ??
         (o.guildId === undefined
           ? undefined
-          : check(o.guildId, "discord.guildId", ORIGIN_FIELD_LIMITS.discordGuildId, /^[0-9]+$/))
+          : check(o.guildId, "discord.guildId", ORIGIN_FIELD_LIMITS.discordGuildId, /^[0-9]+$/)) ??
+        (o.owner === undefined || o.owner === true
+          ? undefined
+          : "discord.owner must be true or left out")
       );
     case "voice":
       if (typeof o.speakerVerified !== "boolean") return "voice.speakerVerified must be a boolean";
@@ -142,8 +148,13 @@ export function approvedOrigin(o: TurnOrigin): TurnOrigin {
       approved = { kind: "cron", job: o.job };
       break;
     case "discord": {
-      const { channelId, guildId } = o;
-      approved = { kind: "discord", channelId, ...(guildId !== undefined ? { guildId } : {}) };
+      const { channelId, guildId, owner } = o;
+      approved = {
+        kind: "discord",
+        channelId,
+        ...(guildId !== undefined ? { guildId } : {}),
+        ...(owner !== undefined ? { owner } : {}), // anything but true is refused below
+      };
       break;
     }
     case "voice":

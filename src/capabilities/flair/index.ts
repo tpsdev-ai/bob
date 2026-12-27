@@ -17,6 +17,7 @@ import {
   boundOrigin,
   getSessionOrigin,
   getTurnAdmission,
+  isLaunch,
   isMailTurn,
 } from "../../shell/turn-admission.js";
 import { wireFlairCapability } from "./capability.js";
@@ -25,12 +26,14 @@ import { loadConfigFromEnv } from "./config.js";
 
 // bob#600: the origin a tool call is bound to: the admitted turn it runs inside, or
 // the origin the runtime declared for a one-shot session. In a persistent session a
-// call outside every admitted turn gets undefined, not `run`. A one-shot mail turn has
-// no declared origin; it gets the kind alone (bob#604).
+// call outside every admitted turn gets undefined, not `run`. A one-shot mail turn and an
+// interactive `bob launch` have no declared origin; each gets its kind alone (bob#604, bob#609).
 function originReader(pi: ExtensionAPI): () => MemoryPath | undefined {
   const admission = getTurnAdmission(pi);
   const sessionOrigin = getSessionOrigin(pi);
-  const unbound = isMailTurn(pi) ? ({ kind: "mail" } as const) : undefined;
+  let unbound: MemoryPath | undefined;
+  if (isLaunch(pi)) unbound = { kind: "launch" };
+  if (isMailTurn(pi)) unbound = { kind: "mail" };
   return () =>
     boundOrigin({
       ...(admission ? { admission } : {}),

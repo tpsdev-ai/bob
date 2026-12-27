@@ -48,6 +48,19 @@ describe("loadConfigFromEnv", () => {
     expect(() => loadConfigFromEnv(env)).toThrow(/config is invalid/);
   });
 
+  it("takes the owner's user id as digits, at most 20 of them, and does not repeat a wrong one (#609)", () => {
+    const load = (ownerUserId: unknown) =>
+      loadConfigFromEnv({ [CONFIG_ENV_VAR]: JSON.stringify({ ...valid, ownerUserId }) });
+    expect(load("1").ownerUserId).toBe("1");
+    expect(load("1".repeat(20)).ownerUserId).toBe("1".repeat(20));
+    expect(load(undefined)).toEqual(valid);
+    for (const wrong of ["1".repeat(21), "", "77x77", " 777", 777777, null]) {
+      const refused = () => load(wrong);
+      expect(refused).toThrow("discord capability: config is invalid (at /ownerUserId): ");
+      if (wrong) expect(refused).not.toThrow(String(wrong));
+    }
+  });
+
   it("rejects an inlined token field (additionalProperties: false)", () => {
     // A token MUST NOT be carried in config; the schema is closed so a stray
     // `token` field is a hard validation failure rather than a silent leak.

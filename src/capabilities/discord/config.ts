@@ -54,6 +54,14 @@ export const CONFIG_SCHEMA = Type.Object(
     botUserId: Type.Optional(
       Type.String({ pattern: "^[0-9]+$", description: "The bot's own user ID." }),
     ),
+    // bob#609: the owner's user ID. Absent: no author of an ordinary Discord turn is the owner.
+    ownerUserId: Type.Optional(
+      Type.String({
+        pattern: "^[0-9]+$",
+        maxLength: ORIGIN_FIELD_LIMITS.principalId,
+        description: "The Discord user ID of the agent's owner.",
+      }),
+    ),
     // Dispatch ALL messages on allow-listed channels, not just bot-mentions.
     // Still bounded by channelIds — dispatchAll never widens the channel set.
     dispatchAll: Type.Optional(Type.Boolean({ default: false })),
@@ -93,6 +101,17 @@ export function loadConfigFromEnv(env: NodeJS.ProcessEnv = process.env): Discord
   }
   // Value.Check is a type guard — `parsed` is now known to satisfy the schema.
   return parsed as DiscordCapabilityConfig;
+}
+
+/** bob#609: throws when `ownerUserId` is set and is not the human that the agent's Google
+ *  policy pins. `env` is the capabilities' config, as the session gets it. */
+export function assertPinnedOwner(env: Record<string, string>, principalId: string): void {
+  if (env[CONFIG_ENV_VAR] === undefined) return;
+  const { ownerUserId } = loadConfigFromEnv(env);
+  if (ownerUserId !== undefined && ownerUserId !== principalId)
+    throw new Error(
+      "bob: discord.ownerUserId in bob.yaml and principalId in the agent's Google policy name different people; correct or remove discord.ownerUserId.",
+    );
 }
 
 // Read the bot token from the configured file. The token is returned to the

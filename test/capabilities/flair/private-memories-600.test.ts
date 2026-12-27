@@ -18,7 +18,14 @@ import { overridesDir } from "../../../src/shell/overrides.js";
 import { type PersistentHandle, startPersistent } from "../../../src/shell/persistent.js";
 import { adoptAgent } from "../../../src/shell/position-runtime.js";
 import { loadProviderRegistry } from "../../../src/shell/provider-registry.js";
-import { resolveRunConfig, runAgent, runMailTurnLaunch } from "../../../src/shell/run.js";
+import {
+  type RunSessionConfig,
+  resolveRunConfig,
+  runAgent,
+  runLaunch,
+  runMailTurnLaunch,
+} from "../../../src/shell/run.js";
+import { runInteractiveSession } from "../../../src/shell/session.js";
 import { runtimeEventBus } from "../../../src/shell/turn-admission.js";
 import type { TurnOrigin } from "../../../src/shell/turn-origin.js";
 import { createBoundAdmission as createTurnAdmission } from "../../shell/bound-admission.js";
@@ -542,6 +549,39 @@ describe("the source of a memory (#604)", () => {
       '{"v":1,"via":"run","author":"self","label":"office"}',
       '{"v":1,"via":"mail","author":"unknown","label":"office"}',
       '{"v":1,"author":"unknown","label":"private"}',
+    ]);
+  }, 60_000);
+
+  it("an interactive `bob launch` notes its memories like a run and may not share one; the same session without that declaration, as a setup session, has no path (#609)", async () => {
+    const office = await open("jarvis");
+    const options = {
+      name: AGENT,
+      agentsRoot: root,
+      hostRoot: join(root, "host"),
+      registry: office.registry,
+    };
+    /** The real interactive session; the person types one line, then leaves. */
+    const typed = (over: Partial<RunSessionConfig>) => (input: { config: RunSessionConfig }) =>
+      runInteractiveSession({
+        ...(input as Parameters<typeof runInteractiveSession>[0]),
+        config: { ...input.config, ...over },
+        modeFactory: (runtime) => ({
+          run: async () => {
+            await runtime.session.prompt("remember this");
+            await runtime.dispose();
+          },
+        }),
+      });
+    office.args = { content: "a fact" };
+    expect(await runLaunch({ ...options, interactive: typed({}) })).toBe(0);
+    office.args = { content: "a fact", share: true };
+    expect(await runLaunch({ ...options, interactive: typed({}) })).toBe(0);
+    expect(office.answers.at(-1)).toContain("cannot tell where this turn came from");
+    office.args = { content: "a fact" };
+    expect(await runLaunch({ ...options, interactive: typed({ launch: undefined }) })).toBe(0);
+    expect(office.writes.map((body) => [body.visibility, body.source])).toEqual([
+      ["private", '{"v":1,"via":"run","author":"self","label":"office"}'],
+      ["private", '{"v":1,"author":"unknown","label":"private"}'],
     ]);
   }, 60_000);
 
