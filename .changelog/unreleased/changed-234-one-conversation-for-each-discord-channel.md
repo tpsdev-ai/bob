@@ -11,8 +11,9 @@
   whose session on the primary cannot be built is answered with "I can't answer right now.
   Something went wrong on my side."
 
-  After a compaction at the end of a channel turn, bob's note about what remains starts no
-  further request. With `presence`, the agent is reported idle once none of the primary's
+  bob's note about what remains, sent after a compaction, starts no further request when it
+  is queued after the prompt of a channel turn has ended. While that prompt runs, pi can
+  still use the note. With `presence`, the agent is reported idle once none of the primary's
   sessions for channels, ordinary direct messages and jobs is at work; before, a turn that
   ended while a stopped job was still running reported it idle too early. pi's prompt-cache
   refresh repeats no request after the end of a turn.

@@ -472,9 +472,11 @@ export async function startPersistent(opts: RunPersistentOptions): Promise<Persi
       // An in-flight mail turn is killed and its mail stays in new/, so the
       // next runtime re-delivers it (post-before-ack); the lock is released.
       await mailConsumer?.stop();
-      // bob#234: this waits for admitted work and for reply attempts under way, then closes
-      // the conversations. The resident session, which has the gateway, is the last one. A
-      // turn that has not reached the model yet can end without an answer.
+      // bob#234: this waits for the turn queue, for stopped jobs, and for the unfinished
+      // prompts and reply attempts of the conversations, then closes the conversations. The
+      // resident session, which has the gateway, comes after them. A turn that has not
+      // reached the model yet can end without an answer. The prompt of a voice turn that the
+      // loop breaker stopped is not waited for: it can end after this.
       await admission.drain();
       // pi's `session_shutdown` is not emitted here, so the beacon is stopped here.
       (admission.lent("presence") as { stop(): void } | undefined)?.stop();

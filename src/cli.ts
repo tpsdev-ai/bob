@@ -473,8 +473,9 @@ async function run(
     // bob.yaml capabilities (discord's inbound gateway, …), which post back; the
     // process itself starts the cron: scheduler, next to that session. This is what the
     // service unit invokes. Blocks until
-    // SIGTERM/SIGINT — runPersistent disposes the sessions gracefully (await
-    // in-flight turn → dispose → exit 0); KeepAlive/Restart relaunches it.
+    // SIGTERM/SIGINT — runPersistent waits for the turn queue, disposes the sessions
+    // (`shutdown` in persistent.ts says what it waits for) and exits 0;
+    // KeepAlive/Restart relaunches it.
     await runPersistent({ name, model, registry });
     return 0;
   }

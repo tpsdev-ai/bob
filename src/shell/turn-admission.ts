@@ -892,7 +892,8 @@ export function createTurnAdmission(
       ready(); // also releases startup admissions if session creation failed
       conversations.stop();
     },
-    // Waits for admitted work and for reply attempts under way, then closes the conversations.
+    // Waits for the queue, for stopped jobs, and for the unfinished prompts and reply attempts
+    // of the conversations, then closes them. Not for a stopped voice prompt that still runs.
     async drain(): Promise<void> {
       await tail;
       await stoppedJobs;

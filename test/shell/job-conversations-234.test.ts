@@ -1014,7 +1014,7 @@ describe("what a job posted into a channel (#234)", () => {
       asks.length = 0;
       await say(place, "a question");
       expect(count(only(asks).body, "in Discord channel 333 at")).toBe(notes);
-      expect(only(asks).talk).not.toContain('a question"},{');
+      expect(count(only(asks).talk, "a question")).toBe(1);
     }
   }, 30_000);
 
