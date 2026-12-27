@@ -1,5 +1,13 @@
 import { afterEach, describe, expect, it, mock, spyOn } from "bun:test";
-import { ChannelType, type DMChannel, Events, GatewayIntentBits, MessageType } from "discord.js";
+import { EventEmitter } from "node:events";
+import {
+  ChannelType,
+  type DMChannel,
+  Events,
+  GatewayIntentBits,
+  MessageType,
+  Status,
+} from "discord.js";
 import {
   type PiLike,
   wireDiscordCapability,
@@ -547,6 +555,7 @@ describe("the pinned private DM (bob#478)", () => {
   const BOT = "999999999999999999";
   const OTHER = "555555555555555555";
   const UNAVAILABLE = "discord: private DM unavailable. Check the configured DM and reconnect.";
+  const NOW = Date.parse("2026-01-01T00:00:00Z");
   const human = { id: HUMAN, username: "human", bot: false };
   const typed = { channel_type: ChannelType.DM };
   const channelOf = (ids: string[], over: object = {}) => {
@@ -556,16 +565,38 @@ describe("the pinned private DM (bob#478)", () => {
 
   function open(answer: () => Response | Promise<Response> = found) {
     const requests: string[] = [];
+    // bob#601: Discord answers a posted message with that message, or with an error.
+    const posted: Array<Record<string, unknown>> = [];
+    const discord = { status: 200, messages: 0 };
+    const created = ({ content, nonce, flags }: Record<string, unknown>) => ({
+      ...{ id: `${900 + ++discord.messages}`, channel_id: DM, type: 0, content, nonce, flags },
+      ...{ author: { id: BOT, username: "bot", bot: true }, timestamp: "2026-01-01T00:00:00Z" },
+      ...{ edited_timestamp: null, tts: false, mention_everyone: false, pinned: false },
+      ...{ mentions: [], mention_roles: [], attachments: [], embeds: [], components: [] },
+    });
     globalThis.fetch = (async (url: unknown, init?: RequestInit) => {
       requests.push(`${init?.method} ${new URL(String(url)).pathname}`);
-      return answer();
+      if (init?.method !== "POST") return answer();
+      const body = JSON.parse(String(init.body));
+      posted.push(body);
+      const { status } = discord;
+      if (status !== 200) return Response.json({ message: "synthetic", code: 0 }, { status });
+      return Response.json(created(body));
     }) as unknown as typeof fetch;
     const served: string[] = [];
     const ordinary: string[] = [];
     const admit = async (text: string) => void served.push(text);
-    const privateDm = { channelId: DM, principalId: HUMAN, admit };
+    // bob#601: whether the grant is current, how often that was asked, and the clock.
+    const grant = { current: (): boolean => false, asked: 0 };
+    const answersNow = () => {
+      grant.asked += 1;
+      return grant.current();
+    };
+    const clock = { now: NOW };
+    const now = () => clock.now;
+    const privateDm = { channelId: DM, principalId: HUMAN, admit, answersNow };
     // The configured bot id is not the authenticated one.
-    const client = new DiscordJsClient({ token: "fake", botUserId: AUTHOR, privateDm });
+    const client = new DiscordJsClient({ token: "fake", botUserId: AUTHOR, privateDm, now });
     client.on("message", (m) => ordinary.push(m.content));
     // biome-ignore lint/suspicious/noExplicitAny: the wrapped discord.js client
     const inner = (client as any).client;
@@ -584,7 +615,8 @@ describe("the pinned private DM (bob#478)", () => {
       const packet = JSON.parse(JSON.stringify({ ...raw, ...over }));
       return inner.actions.MessageCreate.handle(packet).message;
     };
-    return { client, inner, channels: inner.channels, requests, served, ordinary, on, send };
+    const seen = { requests, posted, discord, served, ordinary, grant, clock };
+    return { client, inner, channels: inner.channels, ...seen, on, send };
   }
 
   it("verify-once: drops messages until a check succeeds, starts one check at a time, and none after a success", async () => {
@@ -713,37 +745,46 @@ describe("the pinned private DM (bob#478)", () => {
   };
   const reference = { type: 1, channel_id: OTHER };
   const attachments = [{ id: "1" }];
-  const rows: Array<[string, boolean, object, ((dm: DMChannel) => void)?]> = [
-    ["exact-human: the human and this bot", true, {}, recipients([HUMAN, BOT])],
-    ["exact-human: this bot and the human", true, {}, recipients([BOT, HUMAN])],
-    ["exact-human: a duplicate", false, {}, recipients([HUMAN, HUMAN])],
-    ["exact-human: another second id", false, {}, recipients([HUMAN, OTHER])],
-    ["exact-human: a third id", false, {}, recipients([HUMAN, BOT, OTHER])],
-    ["exact-human: no recipients", false, {}, recipients()],
-    ["exact-human: a group", false, {}, asGroup],
-    ["exact-human: another author, the channel's own id", false, { author: { ...human, id: DM } }],
-    ["exact-human: no author", false, { author: undefined }],
-    ["exact-human: a bot author", false, { author: { ...human, bot: true } }],
-    ["exact-human: a webhook", false, { webhook_id: OTHER }],
-    ["exact-human: a guild", false, { guild_id: GUILD }],
-    ["exact-human: another DM", false, { ...typed, channel_id: OTHER }],
-    ["original-only: unchanged text", true, { content: `> quoted\n <@${OTHER}> **a**\n` }],
-    ["original-only: text with an attachment", true, { attachments }],
-    ["original-only: an attachment alone", false, { content: "", attachments }],
-    ["original-only: whitespace", false, { content: " \n" }],
-    ["original-only: no content", false, { content: undefined }],
-    ["original-only: an edit time", false, { edited_timestamp: "2026-01-01T00:00:00Z" }],
-    ["original-only: a reply", false, { type: MessageType.Reply }],
-    ["original-only: a forward", false, { message_reference: reference }],
+  type Verdict = "admit" | "form" | "nothing";
+  const rows: Array<[string, Verdict, object, ((dm: DMChannel) => void)?]> = [
+    ["exact-human: the human and this bot", "admit", {}, recipients([HUMAN, BOT])],
+    ["exact-human: this bot and the human", "admit", {}, recipients([BOT, HUMAN])],
+    ["exact-human: a duplicate", "nothing", {}, recipients([HUMAN, HUMAN])],
+    ["exact-human: another second id", "nothing", {}, recipients([HUMAN, OTHER])],
+    ["exact-human: a third id", "nothing", {}, recipients([HUMAN, BOT, OTHER])],
+    ["exact-human: no recipients", "nothing", {}, recipients()],
+    ["exact-human: a group", "nothing", {}, asGroup],
+    [
+      "exact-human: another author, the channel's own id",
+      "nothing",
+      { author: { ...human, id: DM } },
+    ],
+    ["exact-human: no author", "nothing", { author: undefined }],
+    ["exact-human: a bot author", "nothing", { author: { ...human, bot: true } }],
+    ["exact-human: a webhook", "nothing", { webhook_id: OTHER }],
+    ["exact-human: a guild", "nothing", { guild_id: GUILD }],
+    ["exact-human: another DM", "nothing", { ...typed, channel_id: OTHER }],
+    ["original-only: unchanged text", "admit", { content: `> quoted\n <@${OTHER}> **a**\n` }],
+    ["original-only: text with an attachment", "admit", { attachments }],
+    ["original-only: an attachment alone", "form", { content: "", attachments }],
+    ["original-only: whitespace", "form", { content: " \n" }],
+    ["original-only: no content", "nothing", { content: undefined }],
+    ["original-only: an edit time", "form", { edited_timestamp: "2026-01-01T00:00:00Z" }],
+    ["original-only: a reply", "form", { type: MessageType.Reply }],
+    ["original-only: a forward", "form", { message_reference: reference }],
+    ["original-only: another type", "form", { type: MessageType.ChannelPinnedMessage }],
+    ["original-only: no type", "nothing", { type: undefined }],
   ];
-  for (const [name, admitted, over, arrange] of rows) {
-    it(`${name} is ${admitted ? "admitted" : "refused"}`, async () => {
+  // bob#601: a form is refused, and the client asks once whether it may say so.
+  for (const [name, verdict, over, arrange] of rows) {
+    it(`${name}: ${verdict}`, async () => {
       const t = open();
       await t.on(Events.ShardReady);
       arrange?.(t.channels.cache.get(DM));
       const { content } = { content: "hi", ...over };
       t.send(content, over);
-      expect(t.served).toEqual(admitted ? [content as string] : []);
+      expect(t.served).toEqual(verdict === "admit" ? [content as string] : []);
+      expect(t.grant.asked).toBe(verdict === "form" ? 1 : 0);
       expect(t.ordinary).toEqual([]);
     });
   }
@@ -757,5 +798,348 @@ describe("the pinned private DM (bob#478)", () => {
     expect([before.content, message.content]).toEqual(["first", "changed"]);
     await t.on(Events.MessageUpdate, before, message);
     expect(t.served).toEqual(["first"]);
+  });
+
+  // bob#601: The create and update objects in this group go through discord.js's gateway
+  // dispatch. Shard readiness and the null packet are emitted directly.
+  describe("a message that is refused for its form gets one fixed line (bob#601)", () => {
+    const LINE = {
+      content:
+        "I only read new messages with text here, not replies, forwards or edits. Please send your question as a new message.",
+      nonce: expect.stringMatching(/^[0-9a-f]{25}$/),
+      enforce_nonce: true,
+      allowed_mentions: { parse: [], users: [], roles: [], replied_user: false },
+      flags: 4,
+    };
+    const REFUSED = "discord: a message in the private DM was refused for its form;";
+    const SENT = [`${REFUSED} the line that says so was sent.`];
+    const FAILED = [`${REFUSED} sending the line that says so failed.`];
+    const CHECK = `GET /api/v10/channels/${DM}`;
+    const POST = `POST /api/v10/channels/${DM}/messages`;
+    const MINUTE = 60_000;
+    const of = (type: number) => ({ type, channel_id: DM, message_id: "7" });
+    const reply = { type: MessageType.Reply, message_reference: of(0) };
+    const forward = { content: "", message_reference: of(1) };
+    const at = (ms: number) => ({ edited_timestamp: new Date(NOW + ms).toISOString() });
+    const sticker = { id: "2", name: "synthetic-sticker", format_type: 1 };
+    const forms: Array<[string, object]> = [
+      ["a reply", reply],
+      ["a forward", { ...forward, message_snapshots: [{ message: { content: "synthetic" } }] }],
+      ["an edited text", at(1)],
+      ["an attachment alone", { content: "", attachments: [{ id: "1", filename: "a.png" }] }],
+      ["a sticker alone", { content: "", sticker_items: [sticker] }],
+      ["another type", { type: MessageType.ChannelPinnedMessage, content: "" }],
+    ];
+
+    async function live(answer?: () => Response | Promise<Response>) {
+      const t = open(answer);
+      const log = spyOn(console, "error").mockImplementation(() => {});
+      t.grant.current = () => true;
+      const gateway = new EventEmitter();
+      Object.assign(t.inner.ws, { _ws: gateway, status: Status.Ready });
+      t.inner.ws.attachEvents();
+      const shard = { status: Status.Ready };
+      t.inner.ws.shards.set(0, shard);
+      await t.on(Events.ShardReady);
+      const event = (type: string, over: object) => {
+        const raw = { id: "1", channel_id: DM, type: 0, author: human, content: "synthetic words" };
+        const d = JSON.parse(JSON.stringify({ ...raw, ...typed, ...over }));
+        gateway.emit("dispatch", { data: { op: 0, s: 1, t: type, d }, shardId: 0 });
+      };
+      const create = (over: object = {}) => event("MESSAGE_CREATE", over);
+      const update = (over: object = {}) => event("MESSAGE_UPDATE", over);
+      // What was posted and logged since the last call. The tests that expect a line and
+      // the tests that expect none wait equally long.
+      const outcome = async () => {
+        for (let turn = 0; turn < 50; turn += 1) await new Promise((next) => setImmediate(next));
+        return [t.posted.splice(0), log.mock.calls.splice(0)];
+      };
+      return { ...t, log, shard, create, update, outcome };
+    }
+
+    for (const [name, over] of forms) {
+      it(`${name} from the human: one line, not admitted, and a good message right after it is`, async () => {
+        const t = await live();
+        t.create(over);
+        t.create({ content: "a good one" });
+        expect(await t.outcome()).toEqual([[LINE], [SENT]]);
+        expect(t.requests).toEqual([CHECK, POST]);
+        expect([t.served, t.ordinary]).toEqual([["a good one"], []]);
+      });
+    }
+
+    it("the same forms from anyone else, a bot, a webhook or a guild: nothing", async () => {
+      const t = await live();
+      for (const [name, over] of forms) {
+        for (const who of [
+          { author: { ...human, id: OTHER } },
+          { author: { ...human, bot: true } },
+          { author: { ...human, id: BOT, bot: true } },
+          { webhook_id: OTHER },
+          { guild_id: GUILD },
+          { channel_id: OTHER },
+        ]) {
+          t.create({ ...over, ...who });
+          expect(await t.outcome(), `${name} ${JSON.stringify(who)}`).toEqual([[], []]);
+        }
+      }
+      t.create(reply);
+      expect(await t.outcome()).toEqual([[LINE], [SENT]]);
+      expect([t.served, t.ordinary]).toEqual([[], []]);
+    });
+
+    it("the same forms in a DM that is not verified, or that holds a third person: nothing", async () => {
+      const unverified = await live(() => Response.json(channelOf([HUMAN, OTHER])));
+      expect(await unverified.outcome()).toEqual([[], [[UNAVAILABLE]]]);
+      const third = await live();
+      for (const [name, over] of forms) {
+        unverified.create(over);
+        expect(await unverified.outcome(), name).toEqual([[], []]);
+        for (const ids of [[HUMAN, OTHER], [HUMAN, BOT, OTHER], [OTHER]]) {
+          third.channels.cache.get(DM).recipientIds = ids;
+          third.create(over);
+          expect(await third.outcome(), `${name} ${ids}`).toEqual([[], []]);
+        }
+      }
+      third.create(reply);
+      expect(await third.outcome()).toEqual([[LINE], [SENT]]);
+    });
+
+    it("the same forms while the grant is not current, or cannot be read: nothing", async () => {
+      const t = await live();
+      const unreadable = () => {
+        throw new Error("synthetic detail");
+      };
+      for (const current of [() => false, unreadable]) {
+        t.grant.current = current;
+        for (const [name, over] of forms) {
+          t.create(over);
+          expect(await t.outcome(), name).toEqual([[], []]);
+        }
+      }
+      t.grant.current = () => true;
+      t.create(reply);
+      expect(await t.outcome()).toEqual([[LINE], [SENT]]);
+    });
+
+    it("at most one line in a minute, counted from the last one that was tried", async () => {
+      const t = await live();
+      t.create(reply);
+      t.create(forward);
+      expect(await t.outcome()).toEqual([[LINE], [SENT]]);
+      t.clock.now += MINUTE - 1;
+      t.create(reply);
+      expect(await t.outcome()).toEqual([[], []]);
+      t.clock.now += 1;
+      t.create(reply);
+      expect(await t.outcome()).toEqual([[LINE], [SENT]]);
+      t.clock.now += MINUTE - 1;
+      t.create(reply);
+      expect(await t.outcome()).toEqual([[], []]);
+    });
+
+    it("a send that fails, or an attempt without a connection, is logged, not repeated and not thrown, and counts for the minute", async () => {
+      const t = await live();
+      t.discord.status = 500;
+      t.create(reply);
+      t.create({ content: "a good one" });
+      expect(await t.outcome()).toEqual([[LINE], [FAILED]]);
+      expect(t.served).toEqual(["a good one"]);
+      t.discord.status = 200;
+      t.create(reply);
+      expect(await t.outcome()).toEqual([[], []]);
+      t.clock.now += MINUTE;
+      // Without a connection the private link posts nothing.
+      t.shard.status = Status.Connecting;
+      t.create(reply);
+      expect(await t.outcome()).toEqual([[], [FAILED]]);
+      t.shard.status = Status.Ready;
+      t.clock.now += MINUTE - 1;
+      t.create(reply);
+      expect(await t.outcome()).toEqual([[], []]);
+      t.clock.now += 1;
+      t.create(reply);
+      expect(await t.outcome()).toEqual([[LINE], [SENT]]);
+    });
+
+    it("a message and an edit share the minute", async () => {
+      const t = await live();
+      t.create(reply);
+      t.update(at(1));
+      expect(await t.outcome()).toEqual([[LINE], [SENT]]);
+      t.clock.now += MINUTE;
+      t.update(at(2));
+      t.create(reply);
+      expect(await t.outcome()).toEqual([[LINE], [SENT]]);
+    });
+
+    it("nothing of the refused message is in the line or in any log", async () => {
+      const t = await live();
+      const others = (["log", "warn", "info", "debug"] as const).map((level) =>
+        spyOn(console, level).mockImplementation(() => {}),
+      );
+      const author = { ...human, username: "synthetic-name", global_name: "Synthetic Name" };
+      // With `enforce_nonce`, a recent nonce of the same author returns the earlier message.
+      const nonces = new Set<unknown>();
+      const edit: [string, object] = ["an edit", at(2)];
+      for (const [name, over] of [...forms, edit]) {
+        const event = name === "an edit" ? t.update : t.create;
+        event({ id: "424242424242", author, ...over });
+        const [posted, logged] = await t.outcome();
+        nonces.add((posted?.[0] as { nonce?: unknown } | undefined)?.nonce);
+        const said = JSON.stringify([posted, logged]);
+        expect(said).toContain(REFUSED);
+        for (const part of ["424242424242", HUMAN, DM, "ynthetic", "a.png"])
+          expect(said).not.toContain(part);
+        t.clock.now += MINUTE;
+      }
+      expect(nonces.size).toBe(forms.length + 1);
+      expect(others.map((spy) => spy.mock.calls)).toEqual([[], [], [], []]);
+    });
+
+    it("an edit by the human: a new edit time gets the line, at most one a minute, and is never admitted", async () => {
+      const t = await live();
+      const updates: unknown[] = [];
+      t.inner.on(Events.MessageUpdate, (m: unknown) => updates.push(m));
+      t.create({ content: "https://example.com" });
+      const silent = async (over: object, why: string) => {
+        t.update(over);
+        expect(await t.outcome(), why).toEqual([[], []]);
+      };
+      await silent({ embeds: [{ type: "link" }] }, "a link preview");
+      await silent({ edited_timestamp: null, ...reply }, "a link preview in a reply");
+      await silent({ ...at(-1), pinned: true }, "a pin of a message edited before the check");
+      await silent(at(0), "an edit at the time of the check");
+      t.update(at(5));
+      expect(await t.outcome()).toEqual([[LINE], [SENT]]);
+      await silent(at(10), "a second edit in the same minute");
+      t.clock.now += MINUTE;
+      await silent({ ...at(10), embeds: [{ type: "link" }] }, "a link preview after an edit");
+      await silent({ ...at(5), pinned: true }, "a pin after an edit");
+      t.update(at(MINUTE));
+      expect(await t.outcome()).toEqual([[LINE], [SENT]]);
+      expect([t.served, t.ordinary]).toEqual([["https://example.com"], []]);
+      expect(updates).toEqual([]); // discord.js itself reports none of them
+    });
+
+    it("an edit by anyone else, elsewhere or without a verified DM: nothing, and it moves no edit time; without a current grant it counts, silently", async () => {
+      const unverified = await live(() => Response.json(channelOf([HUMAN, OTHER])));
+      expect(await unverified.outcome()).toEqual([[], [[UNAVAILABLE]]]);
+      unverified.update(at(1));
+      expect(await unverified.outcome()).toEqual([[], []]);
+      const t = await live();
+      t.channels._add(channelOf([HUMAN], { id: OTHER }));
+      for (const who of [
+        { author: { ...human, id: OTHER } },
+        { author: { ...human, bot: true } },
+        { webhook_id: OTHER },
+        { guild_id: GUILD },
+        { channel_id: OTHER },
+      ]) {
+        t.update({ ...at(10), ...who });
+        expect(await t.outcome(), JSON.stringify(who)).toEqual([[], []]);
+      }
+      t.grant.current = () => false;
+      t.update(at(3));
+      expect(await t.outcome()).toEqual([[], []]);
+      t.grant.current = () => true;
+      t.update({ ...at(3), pinned: true });
+      expect(await t.outcome()).toEqual([[], []]);
+      t.update(at(4));
+      expect(await t.outcome()).toEqual([[LINE], [SENT]]);
+    });
+
+    it("an edited message that arrives as a new one counts its edit time, also inside the minute", async () => {
+      const once = await live();
+      once.create(at(5));
+      expect(await once.outcome()).toEqual([[LINE], [SENT]]);
+      once.clock.now += MINUTE;
+      once.update({ ...at(5), pinned: true });
+      expect(await once.outcome()).toEqual([[], []]);
+      once.update(at(6));
+      expect(await once.outcome()).toEqual([[LINE], [SENT]]);
+      const t = await live();
+      const silent = async (over: object) => {
+        t.clock.now += MINUTE;
+        t.update({ ...over, embeds: [{ type: "link" }] });
+        t.update({ ...over, pinned: true });
+        expect(await t.outcome()).toEqual([[], []]);
+      };
+      t.create(at(5));
+      expect(await t.outcome()).toEqual([[LINE], [SENT]]);
+      t.create(at(6));
+      expect(await t.outcome()).toEqual([[], []]);
+      await silent(at(5));
+      await silent(at(6));
+      t.update(at(7));
+      expect(await t.outcome()).toEqual([[LINE], [SENT]]);
+    });
+
+    it("an update without a usable author, type, text or edit time: nothing, no exception, and a valid edit after it counts", async () => {
+      const t = await live();
+      const malformed: object[] = [
+        { author: undefined },
+        { author: null },
+        { author: "x" },
+        { author: { ...human, id: undefined } },
+        { author: { ...human, bot: null } },
+        { author: { ...human, bot: "false" } },
+        { type: undefined },
+        { type: "0" },
+        { content: undefined },
+        { content: null },
+        { content: 7 },
+        { edited_timestamp: undefined },
+        { edited_timestamp: { toString: null } },
+        { edited_timestamp: [at(MINUTE).edited_timestamp] },
+        { edited_timestamp: NOW + MINUTE },
+        { edited_timestamp: "synthetic" },
+      ];
+      expect(() => t.inner.ws.emit("MESSAGE_UPDATE", null, 0)).not.toThrow();
+      for (const [n, over] of malformed.entries()) {
+        const why = `${n} ${JSON.stringify(over)}`;
+        expect(() => t.update({ ...at(n + 1), ...over }), why).not.toThrow();
+        expect(await t.outcome(), why).toEqual([[], []]);
+        t.update(at(n + 1));
+        expect(await t.outcome(), why).toEqual([[LINE], [SENT]]);
+        t.clock.now += MINUTE;
+      }
+    });
+
+    it("an edit is judged from the packet: it changes no cache of discord.js and needs none", async () => {
+      const t = await live();
+      seedGuild(t.client);
+      const guild = { channel_id: CHANNEL, guild_id: GUILD, channel_type: 0 };
+      t.create({ ...guild, id: "77", content: "newer text" });
+      const cached = () => t.channels.cache.get(CHANNEL).messages.cache.get("77")?.content;
+      const recipients = () => t.channels.cache.get(DM).recipientIds;
+      expect(cached()).toBe("newer text");
+      // The human edits a reply to a forward of that guild message, as it was before.
+      const message_reference = { type: 1, channel_id: CHANNEL, guild_id: GUILD, message_id: "77" };
+      const message_snapshots = [{ message: { type: 0, content: "older text" } }];
+      const forwarded = { id: "7", channel_id: DM, type: 0, author: human, content: "" };
+      const referenced_message = { ...forwarded, message_reference, message_snapshots };
+      t.update({ ...at(1), ...reply, referenced_message });
+      expect(await t.outcome()).toEqual([[LINE], [SENT]]);
+      expect([cached(), recipients()]).toEqual(["newer text", [HUMAN]]);
+      t.clock.now += MINUTE;
+      t.update({ ...at(2), embeds: null, author: { ...human, bot: true } });
+      expect(await t.outcome()).toEqual([[], []]);
+      expect([t.inner.users.cache.get(HUMAN).bot, recipients()]).toEqual([false, [HUMAN]]);
+      const author = { id: HUMAN, username: "human" }; // Discord may leave out a false `bot`
+      t.create({ content: "a good one", author });
+      expect(t.served).toEqual(["a good one"]);
+      t.channels.cache.delete(DM);
+      expect(() => t.update({ ...at(2), embeds: null, author })).not.toThrow();
+      expect(await t.outcome()).toEqual([[LINE], [SENT]]);
+    });
+
+    it("without a private DM the client listens to no update", () => {
+      const listeners = (client: DiscordJsClient) =>
+        // biome-ignore lint/suspicious/noExplicitAny: the wrapped discord.js client
+        (client as any).client.ws.listenerCount("MESSAGE_UPDATE");
+      expect(listeners(new DiscordJsClient({ token: "fake" }))).toBe(0);
+      expect(listeners(open().client)).toBe(1);
+    });
   });
 });

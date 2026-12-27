@@ -99,6 +99,20 @@ function streamed({ text = "", calls, finish, status }: Said): Response {
   return new Response(`data: ${chunk}\n\ndata: [DONE]\n\n`, { headers });
 }
 
+/** The fields of a message that a bot has posted to the DM; its id comes from the caller. */
+const posted = (content: unknown) => ({
+  ...{
+    channel_id: DM,
+    type: 0,
+    content,
+    timestamp: "2026-12-22T18:00:00Z",
+    edited_timestamp: null,
+  },
+  ...{ author: { id: "999999999999999999", username: "bot", bot: true }, tts: false },
+  ...{ mention_everyone: false, mentions: [], mention_roles: [], pinned: false },
+  ...{ attachments: [], embeds: [], components: [] },
+});
+
 interface Setup extends Partial<PrivateAnswersOptions> {
   block?: string;
   /** Further lines of bob.yaml's `provider:` block. */
@@ -134,6 +148,7 @@ async function harness(steps: Step[], setup: Setup = {}) {
   const requests: Body[] = [];
   const sent: Array<Record<string, unknown>> = [];
   const urls: string[] = [];
+  let messages = 900;
   const answer = async (url: string, init: { body: string; signal: AbortSignal }) => {
     urls.push(url);
     if (url === MODEL) {
@@ -150,8 +165,15 @@ async function harness(steps: Step[], setup: Setup = {}) {
         init.signal.addEventListener("abort", () => body.error(init.signal.reason));
       return new Response(new ReadableStream({ start }), JSON_BODY);
     }
-    const channel = { id: DM, type: ChannelType.DM, recipients: [{ id: HUMAN }] };
-    return Response.json(channel, { status: (url === POST && (await statuses.shift())) || 200 });
+    // Discord answers a posted message with that message or an error, and typing with no body.
+    if (url === TYPING) return new Response(null, { status: 204 });
+    if (url === POST) {
+      const message = { ...posted(JSON.parse(init.body).content), id: `${++messages}` };
+      const status = (await statuses.shift()) ?? 200;
+      if (status === 200) return Response.json(message);
+      return Response.json({ message: "synthetic", code: 0 }, { status });
+    }
+    return Response.json({ id: DM, type: ChannelType.DM, recipients: [{ id: HUMAN }] });
   };
   const spy = spyOn(globalThis, "fetch").mockImplementation(answer as never);
   cleanups.push(() => spy.mockRestore());
@@ -867,6 +889,77 @@ describe("private answers (bob#478)", () => {
     expect(await h.ask("hi")).toBe(NO_ANSWER_LINE);
     expect(h.requests).toHaveLength(1);
     expect(h.logs.at(-1)).toContain("no answer (reads unavailable)");
+  });
+
+  /** The human's reply in the DM, through the real client. */
+  const replyInDm = (h: Harness) =>
+    // biome-ignore lint/suspicious/noExplicitAny: the wrapped discord.js client
+    (h.discord.client as any).client.actions.MessageCreate.handle({
+      ...{ id: "2", channel_id: DM, type: 19, content: "tomorrow?" },
+      author: { id: HUMAN, username: "human", bot: false },
+      message_reference: { type: 0, channel_id: DM, message_id: "1" },
+    });
+  const NOTICE =
+    "I only read new messages with text here, not replies, forwards or edits. Please send your question as a new message.";
+
+  /** The human's edit in the DM, as the gateway manager hands it out. */
+  const editInDm = (h: Harness) =>
+    // biome-ignore lint/suspicious/noExplicitAny: the wrapped discord.js client
+    (h.discord.client as any).client.ws.emit("MESSAGE_UPDATE", {
+      ...{ id: "3", channel_id: DM, type: 0, content: "tomorrow?", author: { id: HUMAN } },
+      edited_timestamp: new Date(Date.now() + 1_000).toISOString(),
+    });
+
+  for (const first of ["the notice", "the notice of an edit", "the answer"]) {
+    it(`own-queue (bob#601): while ${first} is still being sent, the other one goes out at once`, async () => {
+      const log = spyOn(console, "error").mockImplementation(() => {});
+      cleanups.push(() => log.mockRestore());
+      const held = Promise.withResolvers<number>();
+      const steps = [{ calls: [LOOKUP] }, { text: "Dentist." }];
+      const h = await harness(steps, { statuses: [held.promise] });
+      cleanups.push(() => held.resolve(200)); // runs before the harness shuts down
+      const reached = async (count: number) => {
+        for (let n = 0; n < 400 && h.sent.length < count; n += 1) await Bun.sleep(5);
+        return h.sent.map((body) => body.content);
+      };
+      const asked: Array<Promise<unknown>> = [];
+      const refused = first === "the notice of an edit" ? editInDm : replyInDm;
+      const send = [() => refused(h), () => asked.push(h.ask("tomorrow?"))];
+      const contents = [NOTICE, "Dentist."];
+      if (first === "the answer") for (const list of [send, contents]) list.reverse();
+      send[0]?.();
+      expect(await reached(1)).toEqual(contents.slice(0, 1));
+      send[1]?.();
+      expect(await reached(2)).toEqual(contents);
+      held.resolve(200);
+      await Promise.all(asked);
+      expect(h.sent).toHaveLength(2);
+      expect(h.logs.at(-1)).toContain("private turn ended: answered;");
+    }, 10_000);
+  }
+
+  it("refused-form (bob#601): a reply gets one fixed line and no model call; nothing without a current grant, without answers or at shutdown", async () => {
+    const log = spyOn(console, "error").mockImplementation(() => {});
+    cleanups.push(() => log.mockRestore());
+    const replyTo = async (h: Harness) => {
+      replyInDm(h);
+      for (let turn = 0; turn < 50; turn += 1) await new Promise((next) => setImmediate(next));
+      return h.sent.splice(0).map((body) => body.content);
+    };
+    const h = await harness([{ calls: [LOOKUP] }, { text: "Dentist." }]);
+    writeGooglePolicy(h.hostRoot, fake.basePolicy({ ...GRANT, status: "revoked" }));
+    expect(await replyTo(h)).toEqual([]);
+    writeGooglePolicy(h.hostRoot, fake.basePolicy(GRANT));
+    expect(await replyTo(h)).toEqual([NOTICE]);
+    expect([h.requests, h.google, h.prompted]).toEqual([[], [], []]);
+    expect(await h.ask("tomorrow?")).toBe("Dentist.");
+    expect(await replyTo(await harness([], { block: "" }))).toEqual([]);
+    const closing = await harness([]);
+    await closing.handle.shutdown();
+    expect(await replyTo(closing)).toEqual([]);
+    const line =
+      "discord: a message in the private DM was refused for its form; the line that says so was sent.";
+    expect(log.mock.calls).toEqual([[line]]);
   });
 
   it("resend: a failed send is repeated twice at most, with one nonce and one turn", async () => {

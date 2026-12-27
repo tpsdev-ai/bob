@@ -393,6 +393,7 @@ export async function startPersistent(opts: RunPersistentOptions): Promise<Persi
     voiceSession,
     // bob#478: without it, an admitted private DM's turn ends here, unanswered.
     privateDm: privateDm ?? (async () => {}),
+    privateDmAnswers: privateDm !== undefined,
     // bob#579 slices 3-4: only an agent that lists fallbacks switches. Without
     // them the two slice-2 callbacks are the whole story, unchanged.
     ...(fallbackEntries.length > 0

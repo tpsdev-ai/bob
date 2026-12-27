@@ -63,6 +63,9 @@ export interface TurnAdmission {
   // bob#478: the one path that admits a `discord-dm` turn: the same FIFO, serving
   // `opts.privateDm`. A false `isCurrent`, on entry or off the queue, rejects.
   admitPrivateDm(dm: PinnedDm, text: string, link: PrivateDmLink): Promise<void>;
+  // bob#601: whether private answers are on and admission is open now. A turn that is queued
+  // checks the grant again before it is served.
+  answersPrivateDm(dm: PinnedDm): boolean;
   // bob#579 slice 4: ONE "already replied" set for every session this runtime
   // prompts, so a fallback session's discord_reply and the resident inbound
   // handler cannot both answer the channel.
@@ -80,6 +83,9 @@ export interface PinnedDm {
 }
 export interface PrivateDmIngress extends Omit<PinnedDm, "isCurrent"> {
   admit(text: string, link: PrivateDmLink): Promise<void>;
+  /** bob#601: whether private answers are on and admission is open now. A turn that is queued
+   *  checks the grant again before it is served. Can throw. */
+  answersNow(): boolean;
 }
 
 // bob#478: the way back to the pinned DM, from the client that received the text. For
@@ -169,6 +175,8 @@ export function createTurnAdmission(
     voiceSession?: () => Promise<RunSession>;
     // bob#478: what serves an admitted private DM. Absent: it is refused.
     privateDm?: ServePrivateDm;
+    // bob#601: true when `privateDm` answers. A runtime whose callback does nothing says no.
+    privateDmAnswers?: boolean;
     // bob#579 slice 2: the two places the episode table names. Both are called
     // synchronously inside a try/catch, so neither can change the turn's result.
     // A one-shot `bob run` supplies neither.
@@ -219,6 +227,8 @@ export function createTurnAdmission(
   const replied = new WeakSet<AdmissionToken>();
   const targetSubscriptions = new Map<RunSession, () => void>();
   let closed = false;
+  // bob#478: the check of a private DM's admission, on entry and off the queue.
+  const privateDmOpen = (dm: PinnedDm): boolean => !closed && dm.isCurrent();
   let tail: Promise<unknown> = Promise.resolve();
   let ready!: () => void;
   const bound = new Promise<void>((resolve) => {
@@ -710,7 +720,7 @@ export function createTurnAdmission(
       const { channelId, principalId } = dm;
       const origin = approvedOrigin({ kind: "discord-dm", channelId, principalId });
       const requireCurrent = (): void => {
-        if (closed || !dm.isCurrent())
+        if (!privateDmOpen(dm))
           throw new Error("bob: private DM not admitted: closing, or the policy is not current");
       };
       requireCurrent();
@@ -745,6 +755,9 @@ export function createTurnAdmission(
       });
       tail = result.catch(() => {});
       return result;
+    },
+    answersPrivateDm(dm: PinnedDm): boolean {
+      return opts.privateDm !== undefined && opts.privateDmAnswers === true && privateDmOpen(dm);
     },
     readOrigin(): TurnOrigin {
       // Keyed on the caller's own turn, not on `active`: a loop-broken prompt
@@ -908,8 +921,9 @@ export function runtimeEventBus(services: {
   if (admission && privateDm) {
     const admit = (text: string, link: PrivateDmLink) =>
       admission.admitPrivateDm(privateDm, text, link);
+    const answersNow = () => admission.answersPrivateDm(privateDm);
     bus.on(PRIVATE_DM_SERVICE, (receive) => {
-      (receive as (value: PrivateDmIngress) => void)({ ...privateDm, admit });
+      (receive as (value: PrivateDmIngress) => void)({ ...privateDm, admit, answersNow });
     });
   }
   if (providerNotice) {
