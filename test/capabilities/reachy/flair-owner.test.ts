@@ -101,9 +101,13 @@ describe("the source of reachy's records (#604)", () => {
     const quiet = spyOn(console, "error").mockImplementation(() => {});
     const socket = join(dir, `${name}.sock`);
     const events = join(FIXTURE, "events.jsonl");
-    const sidecar = spawn("python3", [join(FIXTURE, "sidecar.py"), socket, events, "stub-1"], {
-      stdio: "ignore",
-    });
+    const sidecar = spawn(
+      "python3",
+      [join(FIXTURE, "sidecar.py"), socket, events, "stub-1", "hold"],
+      {
+        stdio: "ignore",
+      },
+    );
     let shutdown = () => {};
     try {
       await until("the sidecar listens", () => existsSync(socket));
