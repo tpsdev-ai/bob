@@ -434,8 +434,8 @@ export function wirePresence(opts: WirePresenceOptions): PresenceHandle {
 
     // ── agent_start: busy beat ──────────────────────────────────────────
     // Mark the agent busy + report a runtime-authored currentTask derived from
-    // the origin (capped at currentTaskMax). This also stamps the server's
-    // lastHeartbeatAt so the 10-min offline TTL starts from the turn.
+    // the origin (capped at currentTaskMax). An accepted beat also refreshes the
+    // server's lastHeartbeatAt.
     pi.on("agent_start", () => {
       beatState({
         activity: busyActivity,
