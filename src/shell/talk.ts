@@ -128,7 +128,7 @@ async function converse(
   };
   // Ctrl-C, Ctrl-D on an empty line, or a terminal that is gone.
   lines.on("close", () => end(0));
-  // Ctrl-Z. Without a listener, readline would stop reading for good.
+  // Ignore Ctrl-Z so readline stays in raw mode.
   lines.on("SIGTSTP", () => {});
   lines.on("line", (line) => {
     if (line.trim() === "exit") end(0);
