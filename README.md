@@ -77,10 +77,10 @@ owner's, else `unknown`.
 bob knows its owner by `ownerUserId` in the `discord:` block of `bob.yaml`: the owner's Discord
 user id, in quotes. It counts a new message or a reply that this account wrote in a server
 channel or thread. A message of a bot or a webhook and a forward do not count. An ordinary
-direct message would count only after Discord has confirmed that only the owner and the bot are
-in it, but today such a message does not reach bob. When the `discord` capability is on and the
-agent has a Google policy, `ownerUserId` must be the same id as its `principalId`, or bob does
-not start.
+direct message counts only after Discord confirms that the owner and the bot are its only
+participants. Without a Google policy, discord.js drops messages from DM channels it has not
+cached. When the `discord` capability is on and the agent has a Google policy, `ownerUserId`
+must be the same id as its `principalId`, or bob does not start.
 
 - `flair_write` and the turn summaries of `presence` take the value from the turn, not from what
   the model passes. A memory that replaces another one gets the source of the turn that writes it.
