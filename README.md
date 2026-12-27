@@ -142,6 +142,7 @@ The divergence read remains signed with the agent's key. Only local onboarding a
 | `bob doctor <name>`        | Health check (agent layout, tool allowlist, identity keys, pi-agent config, mail inbox, the `tps-mail` capability)                                          |
 | `bob login <name> [provider]` | Start pi from the agent's own directory (its config dir set); type `/login [provider]` at the prompt to sign in. Run it in a terminal |
 | `bob logout <name>` | Start pi and type `/logout` (an interactive selector over any stored credential — takes no provider) |
+| `bob talk <name>` | Ask about mail and calendars in this terminal, on macOS. The agent needs a Google grant and need not run: [docs/private-answers.md](docs/private-answers.md#ask-in-a-terminal) |
 | `bob hire <name> --as <position> --context-window <tokens>` | Hire a NEW agent from a packaged position: scaffold it, ratify the host grant, store the diff baseline and initialize the override repository. Without `--context-window` it refuses before writing anything |
 | `bob position adopt <name> --as <position>` | Bind an EXISTING agent to a position without changing its config or soul |
 | `bob position diff <name>` | Show the host-ratified baseline against the current effective configuration |

@@ -3,6 +3,7 @@
 A direct message on Discord from the person the Google grant names is answered from the calendars the
 grant holds, and from the agent's own mailbox when the grant allows it, by a model on the agent's own
 machine. The persistent `bob run <name>` of an agent with the `discord` capability serves it.
+`bob talk <name>` answers the same questions [in a terminal](#ask-in-a-terminal).
 
 ## Settings
 
@@ -21,8 +22,9 @@ private_answers:
 
 - `model`: a model id on the local Ollama (the `ollama` provider row, whose endpoint must be a
   loopback address). The name of an Ollama cloud model, such as `name:cloud` or `name:31b-cloud`, is
-  refused, because Ollama would pass the text on to ollama.com. bob does not notice a cloud model
-  that was copied to another name.
+  refused, because Ollama would pass the text on to ollama.com. Another name can also stand for a
+  model on another host. bob asks for `<model>:local`, and Ollama refuses such a name then. This
+  needs Ollama 0.18.0 or later.
 - `context_window`: the model's context window in tokens, 8192 or more.
 - `time_zone`: an IANA name. The model is given the date and the event times in it.
 - `calendars`: a short lower-case name for each calendar id. Each calendar the grant shares needs
@@ -103,6 +105,32 @@ For mail, add to the grant request:
 7. Run `bob doctor agent-a`. Its `private answers` line reads local files only. The start checks the
    rest of the configuration, for example that `discord.channelIds` does not list the DM.
 
+## Ask in a terminal
+
+On macOS, with the grant and the settings from above. The agent need not run.
+
+```
+$ bob talk agent-a
+Private talk with agent-a (bob 0.2.0). bob saves no question and no answer. A question does not know the one before. "exit" ends the talk.
+> what is on tomorrow?
+  Tomorrow at 15:00: dentist.
+> exit
+```
+
+- Over SSH, first unlock the login keychain: `security login-keychain` shows its path, and
+  `security unlock-keychain <path>` unlocks it.
+- `(reads unavailable)` after a question means that bob could not finish reading what it needed.
+- A pipe, a file or a second terminal for the answers is refused, and so is a question on the command line.
+- The talk ends with `exit`, Ctrl-C, Ctrl-D on an empty line or a lost connection, and after ten minutes
+  of waiting for a question. An answer on its way is dropped.
+- bob checks the grant before each question, before each read and before an answer is shown. Without a
+  valid one at a check there is no answer.
+- One talk with an agent can be open at a time. While Discord gets a private answer, a question here can
+  fail.
+- bob removes control and ignorable characters from an answer and starts each line with two spaces. So
+  that a terminal makes no link of most addresses, it adds a space after a colon between a letter and a
+  character that is not a space, and after a dot before two letters.
+
 ## What the log says
 
 When one half is missing or the grant is not active, the start logs why:
@@ -119,14 +147,12 @@ DM did not match the grant or could not be checked.
 
 A message that is served ends with a line such as
 `[bob] private turn ended: no answer (model error); 0.4 s, model calls 1`. `model error` can mean
-that Ollama is not running or does not have the model. `reads unavailable` can mean that the
-keychain or Flair did not answer, or that a bob process was killed during an answer and left its
-lock on the journal behind.
+that Ollama is not running, is older than 0.18.0 or does not have the model itself. `reads
+unavailable` can mean that bob has no usable Google token, that Flair did not answer, or that another
+bob process is using the grant's journal.
 
-A lock that stays behind stops every answer until it is gone. It is the file
-`~/.bob/host/google/agent-a/journal/writer.lock`. Remove it only when no bob process for this agent is
-running, then start the agent again. A revoke that says `epoch bump pending` waits for the same file:
-run it once more to finish.
+When the file `~/.bob/host/google/agent-a/journal/writer.lock` has something in it, end every bob of
+this agent, then remove the file.
 
 ## Limits
 
@@ -160,10 +186,10 @@ to it.
 
 ## What to know
 
-- Questions and answers go through Discord.
+- Questions and answers in the DM go through Discord.
 - An answer can be wrong. Check the calendar or the mail when it matters.
 - Text that others wrote into an event or a mail can influence the wording of an answer, not where it goes:
-  answers go to the DM the grant names.
+  answers go to the DM the grant names, or to the terminal that asked.
 - The model runs on the same machine as the agent, and that machine is trusted with the text of
   events and mail.
 

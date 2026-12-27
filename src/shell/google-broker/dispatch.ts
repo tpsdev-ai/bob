@@ -176,10 +176,15 @@ export async function authorizeAndDispatch(
   try {
     response = await build().request({ method: "GET", url, redirect: "error" });
   } catch (err) {
+    const code = (err as { code?: unknown } | null)?.code;
+    // End this question without retrying these credential failures.
+    if (code === "GOOGLE_KEYCHAIN_UNAVAILABLE" || code === "GOOGLE_REAUTH_REQUIRED") {
+      return { kind: "denied", code: "SERVICE_UNAVAILABLE" };
+    }
     // The production transport reports a redirect as GOOGLE_REDIRECT_REFUSED
     // (fetch with redirect "error" rejects on 301, 302, 303, 307 or 308):
     // refused, never retried.
-    if ((err as { code?: unknown } | null)?.code === "GOOGLE_REDIRECT_REFUSED") {
+    if (code === "GOOGLE_REDIRECT_REFUSED") {
       return { kind: "denied", code: "REDIRECT_REFUSED" };
     }
     return { kind: "failed", status: 0, retryable: true };
@@ -188,6 +193,8 @@ export async function authorizeAndDispatch(
   if (response.status >= 300 && response.status < 400) {
     return { kind: "denied", code: "REDIRECT_REFUSED" };
   }
+  // Google refuses the token itself, for example after access was withdrawn there.
+  if (response.status === 401) return { kind: "denied", code: "SERVICE_UNAVAILABLE" };
   if (response.status < 200 || response.status >= 300) {
     return {
       kind: "failed",

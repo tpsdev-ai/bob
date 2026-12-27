@@ -4,10 +4,12 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import {
   chmodSync,
+  constants,
   existsSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readdirSync,
   readFileSync,
   renameSync,
@@ -18,7 +20,11 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { GrantJournal, MAX_DAILY_DATES } from "../../src/shell/google-broker/journal.js";
+import {
+  GrantJournal,
+  MAX_DAILY_DATES,
+  openLocked,
+} from "../../src/shell/google-broker/journal.js";
 import {
   effectiveTaskLimits,
   googlePolicyPath,
@@ -35,6 +41,13 @@ import { AGENT, basePolicy, SHARED_CALENDAR } from "./google-fake-478.js";
 const RID = `r${"A".repeat(22)}`;
 const HID = `h${"B".repeat(22)}`;
 const CID = `c${"C".repeat(22)}`;
+
+// On macOS the journal's lock is the kernel's, elsewhere it is a file.
+const onMac = it.skipIf(process.platform !== "darwin");
+const notOnMac = it.skipIf(process.platform === "darwin");
+
+/** The files of a journal, without the one of its lock, which stays on macOS. */
+const journalFiles = (dir: string) => readdirSync(dir).filter((name) => name !== "writer.lock");
 
 let hostRoot: string;
 
@@ -244,7 +257,6 @@ describe("bob#478 journal", () => {
     symlinkSync(real, state);
     expect(() => GrantJournal.open(dir)).toThrow(/not a regular file; refusing/);
     expect(lstatSync(state).isSymbolicLink()).toBe(true);
-    expect(existsSync(join(dir, "writer.lock"))).toBe(false);
     expect(() => GrantJournal.open(dir)).toThrow(/not a regular file; refusing/);
   });
 
@@ -255,7 +267,7 @@ describe("bob#478 journal", () => {
     rmSync(state, { force: true });
     symlinkSync(join(dir, "missing-target.json"), state);
     expect(() => GrantJournal.open(dir, { noFollow: 0 })).toThrow(/not a regular file; refusing/);
-    expect(existsSync(join(dir, "writer.lock"))).toBe(false);
+    expect(() => GrantJournal.open(dir)).toThrow(/not a regular file; refusing/);
   });
 
   it("a journal whose state.json is a directory refuses to open, leaving no lock", () => {
@@ -263,7 +275,6 @@ describe("bob#478 journal", () => {
     GrantJournal.open(dir).close();
     mkdirSync(join(dir, "state.json"));
     expect(() => GrantJournal.open(dir)).toThrow(/not a regular file; refusing/);
-    expect(existsSync(join(dir, "writer.lock"))).toBe(false);
     expect(() => GrantJournal.open(dir)).toThrow(/not a regular file; refusing/);
   });
 
@@ -301,18 +312,21 @@ describe("bob#478 journal", () => {
     second.close();
   });
 
-  it("an open that cannot write its lock owner removes that lock, so a later open succeeds", () => {
-    const dir = join(hostRoot, "journal");
-    expect(() =>
-      GrantJournal.open(dir, {
-        writeLockOwner: () => {
-          throw new Error("simulated write failure");
-        },
-      }),
-    ).toThrow(/simulated write failure/);
-    expect(readdirSync(dir)).toEqual([]);
-    GrantJournal.open(dir).close();
-  });
+  notOnMac(
+    "an open that cannot write its lock owner removes that lock, so a later open succeeds",
+    () => {
+      const dir = join(hostRoot, "journal");
+      expect(() =>
+        GrantJournal.open(dir, {
+          writeLockOwner: () => {
+            throw new Error("simulated write failure");
+          },
+        }),
+      ).toThrow(/simulated write failure/);
+      expect(readdirSync(dir)).toEqual([]);
+      GrantJournal.open(dir).close();
+    },
+  );
 
   it("a state write that fails after it may have replaced the file blocks later writes, and a reopen reads the file", () => {
     const dir = join(hostRoot, "journal");
@@ -435,12 +449,63 @@ describe("bob#478 journal", () => {
     GrantJournal.open(dir).close();
   });
 
+  onMac("while a bob process has the lock, the refusal says to end that process", () => {
+    const dir = join(hostRoot, "journal");
+    const first = GrantJournal.open(dir);
+    expect(() => GrantJournal.open(dir)).toThrow(
+      `bob: another writer holds the Google journal (${join(dir, "writer.lock")}): end the other bob process of this agent`,
+    );
+    first.close();
+  });
+
+  onMac("a link in the place of a lock is refused, and what it names is not opened", () => {
+    const dir = join(hostRoot, "journal");
+    GrantJournal.open(dir).close();
+    const lock = join(dir, "writer.lock");
+    rmSync(lock);
+    symlinkSync(join(hostRoot, "elsewhere"), lock);
+    expect(() => GrantJournal.open(dir)).toThrow("ELOOP");
+    expect(() => openLocked(lock)).toThrow("ELOOP"); // the talk's lock is opened with this
+    expect(existsSync(join(hostRoot, "elsewhere"))).toBe(false);
+  });
+
+  onMac(
+    "the lock of an older bob, a file with a process id, is refused with the remedy and stays",
+    () => {
+      const dir = join(hostRoot, "journal");
+      GrantJournal.open(dir).close();
+      const lock = join(dir, "writer.lock");
+      writeFileSync(lock, "99999\n");
+      expect(() => GrantJournal.open(dir)).toThrow(
+        `bob: the lock file of the Google journal is not empty (${lock}), as an older bob leaves it; end every bob process of this agent, then remove that file`,
+      );
+      expect(readFileSync(lock, "utf8")).toBe("99999\n");
+    },
+  );
+
+  onMac("the file of the lock stays, so an older bob sees it as taken", () => {
+    const dir = join(hostRoot, "journal");
+    GrantJournal.open(dir).close();
+    const { O_CREAT, O_EXCL, O_WRONLY } = constants;
+    expect(() => openSync(join(dir, "writer.lock"), O_CREAT | O_EXCL | O_WRONLY)).toThrow("EEXIST");
+  });
+
+  onMac("a child process that was started while the lock was held does not keep it", async () => {
+    const dir = join(hostRoot, "journal");
+    const journal = GrantJournal.open(dir);
+    const child = Bun.spawn(["sleep", "60"], { stdio: ["ignore", "ignore", "ignore"] });
+    journal.close();
+    GrantJournal.open(dir).close();
+    child.kill("SIGKILL");
+    await child.exited;
+  });
+
   it("a malformed journal state refuses to open (and leaves no lock behind)", () => {
     const dir = join(hostRoot, "journal");
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     writeFileSync(join(dir, "state.json"), JSON.stringify({ version: 1, epoch: "1" }));
     expect(() => GrantJournal.open(dir)).toThrow(/malformed; refusing/);
-    expect(readdirSync(dir)).toEqual(["state.json"]);
+    expect(() => GrantJournal.open(dir)).toThrow(/malformed; refusing/);
   });
 
   // bob#485: daily counts per UTC date, at most MAX_DAILY_DATES of them.
@@ -608,7 +673,7 @@ describe("bob#478 journal", () => {
       expect(() => GrantJournal.open(dir)).toThrow(
         /malformed; refusing \(its version 1 counts are not zero but have no date \(""\)\)/,
       );
-      expect(readdirSync(dir)).toEqual(["state.json"]);
+      expect(journalFiles(dir)).toEqual(["state.json"]);
     }
   });
 
@@ -653,7 +718,7 @@ describe("bob#478 journal", () => {
       ] as const) {
         writeFileSync(join(dir, "state.json"), state);
         expect(() => GrantJournal.open(dir)).toThrow(refusedBy(reason));
-        expect(readdirSync(dir)).toEqual(["state.json"]);
+        expect(journalFiles(dir)).toEqual(["state.json"]);
       }
     }
     // Leap dates load from either version, beside the empty floor.
