@@ -1,0 +1,1 @@
+- **Before it reports an interrupted takeover, a mail consumer reads the claim again when the process named in it is gone.** When several started at once over the lock of a dead one, a start could be told to remove a claim that was no longer there.

@@ -9,7 +9,7 @@
 //   (a6) a tool-only turn sends no reply
 //   (a7) a turn past the timeout is killed and stays in new/
 //   (a8) the lock is not taken from a live pid
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { type ChildProcess, spawn } from "node:child_process";
 import {
   chmodSync,
@@ -817,6 +817,79 @@ describe("blocker 3 — a dead lock is taken over by EXACTLY one of racing resta
     );
     expect(readFileSync(lockFile, "utf8")).toBe(String(dead));
   });
+
+  // bob#615: a takeover that ends after its claim was read and before its process is looked for,
+  // simulated by changing the files during that look.
+  for (const [then, next, expected] of [
+    ["is gone", undefined, "already running"],
+    ["is another process's", "live", "has held the takeover claim"],
+  ] as const) {
+    it(`(l6) a dead claimant whose claim ${then} by now did not leave it behind`, async () => {
+      mkdirSync(join(root, "lock"), { recursive: true });
+      const dead = await deadPid();
+      const claimant = await deadPid();
+      const claim = `${lockFile}.takeover-${dead}`;
+      const other = spawn("sleep", ["30"]);
+      children.push(other);
+      writeFileSync(lockFile, String(dead));
+      writeFileSync(claim, String(claimant));
+      const kill = process.kill.bind(process);
+      const looked = spyOn(process, "kill").mockImplementation((pid, signal) => {
+        if (pid === claimant) {
+          if (next === undefined) {
+            unlinkSync(claim);
+            writeFileSync(lockFile, String(other.pid));
+          } else writeFileSync(claim, String(other.pid));
+        }
+        return kill(pid, signal);
+      });
+      let said = "";
+      try {
+        harness({ lockWaitMs: 200 }).consumer.start();
+      } catch (err) {
+        said = (err as Error).message;
+      } finally {
+        looked.mockRestore();
+      }
+      expect(said).toContain(expected);
+      expect(said).toContain(`pid ${other.pid}`);
+      expect(said).not.toContain("was interrupted");
+    });
+  }
+
+  for (const again of ["changing", "vanishing"]) {
+    it(`(l6) a claim that keeps ${again} is waited on until the deadline`, async () => {
+      mkdirSync(join(root, "lock"), { recursive: true });
+      const dead = await deadPid();
+      const claimants = [await deadPid(), await deadPid()];
+      const claim = `${lockFile}.takeover-${dead}`;
+      writeFileSync(lockFile, String(dead));
+      const kill = process.kill.bind(process);
+      let looks = 0;
+      const looked = spyOn(process, "kill").mockImplementation((pid, signal) => {
+        if (pid === dead) writeFileSync(claim, String(claimants[0]));
+        if (pid === claimants[0]) {
+          looks += 1;
+          if (again === "changing") writeFileSync(claim, String(claimants[1]));
+          else unlinkSync(claim);
+          // Ends a start that neither waits nor looks at the deadline.
+          if (looks > 50) writeFileSync(lockFile, String(process.pid));
+        }
+        return kill(pid, signal);
+      });
+      const began = Date.now();
+      try {
+        expect(() => harness({ lockWaitMs: 200 }).consumer.start()).toThrow(
+          "did not settle within 200ms",
+        );
+      } finally {
+        looked.mockRestore();
+      }
+      expect(Date.now() - began).toBeGreaterThanOrEqual(200);
+      expect(looks).toBeGreaterThan(1);
+      expect(looks).toBeLessThan(15); // it waits between two looks
+    });
+  }
 });
 
 // ─── Gauge round 5 ──────────────────────────────────────────────────────────
