@@ -6,6 +6,7 @@ import {
   Events,
   GatewayIntentBits,
   MessageType,
+  Options,
   Status,
 } from "discord.js";
 import {
@@ -570,12 +571,18 @@ describe("real DiscordJsClient → wireDiscordCapability admission", () => {
 // The check runs through the real REST manager, over a fake `fetch`.
 describe("the pinned private DM (bob#478)", () => {
   const realFetch = globalThis.fetch;
+  // Requests that no test names.
+  const unexpected: string[] = [];
   afterEach(() => {
     globalThis.fetch = realFetch;
     mock.restore();
+    expect(unexpected.splice(0)).toEqual([]);
   });
   const BOT = "999999999999999999";
   const OTHER = "555555555555555555";
+  const GROUP = "100000000000000040";
+  const API = "/api/v10/channels";
+  const REACTION = `${API}/${DM}/messages/5/reactions/${encodeURIComponent("✅")}/@me`;
   const UNAVAILABLE = "discord: private DM unavailable. Check the configured DM and reconnect.";
   const NOW = Date.parse("2026-01-01T00:00:00Z");
   const human = { id: HUMAN, username: "human", bot: false };
@@ -584,8 +591,12 @@ describe("the pinned private DM (bob#478)", () => {
     return { id: DM, type: ChannelType.DM, recipients: ids.map((id) => ({ id })), ...over };
   };
   const found = () => Response.json(channelOf([HUMAN]));
+  const until = async (done: () => boolean) => {
+    const deadline = Date.now() + 5_000;
+    while (!done() && Date.now() < deadline) await new Promise((next) => setImmediate(next));
+  };
 
-  function open(answer: () => Response | Promise<Response> = found) {
+  function open(answer: () => Response | Promise<Response> = found, over: object = {}) {
     const requests: string[] = [];
     // bob#601: Discord answers a posted message with that message, or with an error.
     const posted: Array<Record<string, unknown>> = [];
@@ -597,8 +608,14 @@ describe("the pinned private DM (bob#478)", () => {
       ...{ mentions: [], mention_roles: [], attachments: [], embeds: [], components: [] },
     });
     globalThis.fetch = (async (url: unknown, init?: RequestInit) => {
-      requests.push(`${init?.method} ${new URL(String(url)).pathname}`);
-      if (init?.method !== "POST") return answer();
+      const request = `${init?.method} ${new URL(String(url)).pathname}`;
+      requests.push(request);
+      if (request === `GET ${API}/${DM}`) return answer();
+      if (request === `PUT ${REACTION}`) return new Response(null, { status: 204 });
+      if (request !== `POST ${API}/${DM}/messages`) {
+        unexpected.push(request);
+        return Response.json({ message: "synthetic", code: 0 }, { status: 404 });
+      }
       const body = JSON.parse(String(init.body));
       posted.push(body);
       const { status } = discord;
@@ -617,9 +634,10 @@ describe("the pinned private DM (bob#478)", () => {
     const clock = { now: NOW };
     const now = () => clock.now;
     const privateDm = { channelId: DM, principalId: HUMAN, admit, answersNow };
-    // The configured bot id is not the authenticated one.
-    const client = new DiscordJsClient({ token: "fake", botUserId: AUTHOR, privateDm, now });
-    client.on("message", (m) => ordinary.push(m.content));
+    // Unless `over` says otherwise, the configured bot id is not the authenticated one.
+    const options = { token: "fake", botUserId: AUTHOR, privateDm, now, ...over };
+    const client = new DiscordJsClient(options);
+    client.on("message", (m) => ordinary.push(m.fromOwner ? `owner: ${m.content}` : m.content));
     // biome-ignore lint/suspicious/noExplicitAny: the wrapped discord.js client
     const inner = (client as any).client;
     inner.user = { id: BOT };
@@ -744,18 +762,108 @@ describe("the pinned private DM (bob#478)", () => {
     expect(t.ordinary).toEqual(["guild"]);
   });
 
-  it("no-policy: without a private DM the client keeps discord.js's partials and DM message cache", () => {
+  // bob#612: `ownerUserId` without a Google policy, and with one.
+  const OWNED = { privateDm: undefined, ownerUserId: HUMAN, botUserId: BOT };
+  const inGroup = { channel_id: GROUP, channel_type: ChannelType.GroupDM };
+  const asReply = { type: MessageType.Reply, message_reference: { message_id: "5" } };
+
+  it("owner-dm: with ownerUserId, the owner's DM arrives from a channel that is not cached; messages of uncached server channels do not", async () => {
+    const log = spyOn(console, "error").mockImplementation(() => {});
+    const t = open(found, OWNED);
+    seedGuild(t.client);
+    t.send("uncached", { channel_id: OTHER, guild_id: GUILD, channel_type: ChannelType.GuildText });
+    const thread = { channel_id: `${OTHER}1`, channel_type: ChannelType.PublicThread };
+    t.send("uncached thread", { ...thread, guild_id: GUILD });
+    t.send("guild", { channel_id: CHANNEL, guild_id: GUILD });
+    // Without channel_type, discord.js does not deliver it.
+    t.send("mine, typeless");
+    expect(t.channels.cache.has(DM)).toBe(false);
+    t.send("mine", typed);
+    await until(() => t.ordinary.length > 1);
+    expect(t.ordinary).toEqual(["owner: guild", "owner: mine"]);
+    expect(t.requests).toEqual([`GET ${API}/${DM}`]);
+    // The bot's own messages come back through the gateway: no line about them.
+    t.send("own answer", { ...typed, author: { ...human, id: BOT, bot: true } });
+    expect(log.mock.calls).toEqual([]);
+    // bob listens to the same events as without the setting.
+    const plain = new DiscordJsClient({ token: "fake" });
+    expect(t.inner.eventNames()).toEqual(internals(plain).eventNames());
+  });
+
+  it.each([
+    ["ownerUserId", OWNED, 1],
+    ["a private DM", {}, 0],
+    ["both", { ownerUserId: HUMAN }, 0],
+  ])(
+    "owner-dm: with %s discord.js keeps no message of a DM or a group",
+    async (_name, over, lines) => {
+      const log = spyOn(console, "error").mockImplementation(() => {});
+      const t = open(found, over);
+      for (const author of [human, { ...human, id: OTHER }])
+        for (const place of [typed, inGroup]) t.send("hi", { ...place, author });
+      const kept = [DM, GROUP].map((id) => t.channels.cache.get(id).messages.cache.size);
+      expect(kept).toEqual([0, 0]);
+      // With ownerUserId alone, the first message that is dropped has a line.
+      expect(log.mock.calls).toHaveLength(lines);
+    },
+  );
+
+  it.each([
+    ["alone", {}, "guild"],
+    ["and ownerUserId", { ownerUserId: HUMAN }, "owner: guild"],
+  ])(
+    "owner-dm: with a private DM %s that one keeps its path, checked once; of the rest only a server channel's messages go on",
+    async (_name, over, guild) => {
+      const t = open(found, over);
+      seedGuild(t.client);
+      await t.on(Events.ShardReady);
+      t.send("private");
+      const cached = [
+        { id: `${OTHER}1`, type: ChannelType.DM },
+        { id: `${OTHER}2`, type: ChannelType.GroupDM, name: "group" },
+        { id: `${OTHER}3`, type: ChannelType.GroupDM, name: null },
+      ];
+      for (const channel of cached) t.channels._add(channel);
+      const places = cached.map(({ id }) => ({ channel_id: id }));
+      for (const place of [...places, { ...typed, channel_id: OTHER }, inGroup])
+        for (const author of [human, { ...human, id: OTHER }])
+          for (const form of [{}, asReply]) t.send("no", { ...place, ...form, author });
+      const inGuild = { channel_id: CHANNEL, guild_id: GUILD };
+      t.send("guild", inGuild);
+      t.send("another person", { ...inGuild, id: "2", author: { ...human, id: OTHER } });
+      await t.on(Events.ShardResume);
+      expect(t.served).toEqual(["private"]);
+      expect(t.ordinary).toEqual([guild, "another person"]);
+      expect(t.requests).toEqual([`GET ${API}/${DM}`]);
+    },
+  );
+
+  it("owner-dm: a reply and a reaction go to a DM that was never cached", async () => {
+    const t = open(found, OWNED);
+    expect(await t.client.reply(DM, "yes", { replyTo: "5" })).toEqual({ messageId: "901" });
+    await t.client.react(DM, "5", "✅");
+    expect(t.requests).toEqual([`POST ${API}/${DM}/messages`, `PUT ${REACTION}`]);
+    expect(t.posted).toMatchObject([{ content: "yes", message_reference: { message_id: "5" } }]);
+    expect(t.channels.cache.size).toBe(0);
+  });
+
+  it("no-policy: with neither, the client keeps discord.js's partials and its cache of the messages of DMs and groups", () => {
     const t = new DiscordJsClient({ token: "fake" });
     const received: string[] = [];
     t.on("message", (m) => received.push(m.content));
     seedGuild(t);
+    const { channels } = internals(t);
+    channels._add({ id: GROUP, type: ChannelType.GroupDM, name: "group" });
     const raw = { id: "1", type: 0, author: human, content: "ordinary" };
     dispatch(t, { ...raw, channel_id: DM_CHANNEL });
+    dispatch(t, { ...raw, channel_id: GROUP });
     dispatch(t, { ...raw, channel_id: DM, ...typed });
-    expect(received).toEqual(["ordinary"]);
+    expect(received).toEqual(["ordinary", "ordinary"]);
     expect(t).toMatchObject({ client: { options: { partials: [] } } });
-    const { cache } = internals(t).channels as unknown as { cache: Map<string, DMChannel> };
-    expect(cache.get(DM_CHANNEL)?.messages.cache.size).toBe(1);
+    const maxSize = Options.DefaultMakeCacheSettings.MessageManager;
+    const { cache } = channels as unknown as { cache: Map<string, DMChannel> };
+    for (const id of [DM_CHANNEL, GROUP])
+      expect(cache.get(id)?.messages.cache).toMatchObject({ size: 1, maxSize });
   });
 
   const recipients = (ids?: string[]) => (dm: DMChannel) => {

@@ -86,6 +86,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
     markReplied: admission?.markReplied,
     hasReplied: admission?.hasReplied,
     jobPosted: admission?.jobPosted,
+    isClosed: admission?.isClosed,
     protectedChannels,
     ...(notice !== undefined ? { notice } : {}),
   });

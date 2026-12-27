@@ -85,6 +85,8 @@ export interface TurnAdmission {
   // conversations and of job runs (its tools, its presence lane), by capability name.
   lend(capability: string, value: unknown): void;
   lent(capability: string): unknown;
+  // bob#612: whether the runtime is shutting down; from then on every admission rejects.
+  isClosed(): boolean;
 }
 
 export interface TurnPreflight {
@@ -886,6 +888,7 @@ export function createTurnAdmission(
     lent(capability: string): unknown {
       return loans.get(capability);
     },
+    isClosed: () => closed,
     close(): void {
       closed = true;
       // An already started prompt keeps its metadata through agent_end.

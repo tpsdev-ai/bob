@@ -207,6 +207,7 @@ export interface WireOptions {
   hasReplied?: TurnAdmission["hasReplied"];
   // bob#234: told of each successful discord_reply.
   jobPosted?: TurnAdmission["jobPosted"];
+  isClosed?: TurnAdmission["isClosed"]; // bob#612
   // bob#579 slice 2: the runtime's provider-notice hand-over. When present,
   // this session becomes its one sender; a rebuilt session replaces it.
   notice?: ProviderNoticeService;
@@ -478,13 +479,19 @@ export function wireDiscordCapability(opts: WireOptions): WiredCapability {
     // bob#478: a protected DM never becomes an ordinary turn.
     if (isProtected(msg.channelId)) return;
     if (!allowed.has(msg.channelId)) return;
-    if (!config.dispatchAll && !msg.mentionsBot) return;
+    // bob#612: in the owner's confirmed DM nobody else can be meant.
+    if (!config.dispatchAll && !msg.mentionsBot && !msg.ownerDm) return;
     const cleaned = cleanContent(msg.content, msg.mentions);
     if (cleaned.length === 0) return;
     // The destination is captured HERE, at dispatch. The reply below is
     // addressed to THIS turn's channel/message, so a later inbound message on
     // another channel can never move where this turn's answer lands.
     const turn = createDiscordTurn(msg);
+    // bob#612: the check of an owner's direct message can outlast the runtime.
+    if (msg.ownerDm && opts.isClosed?.()) {
+      log("discord: a direct message was not answered: bob is shutting down.");
+      return;
+    }
     const typing = createTypingHeartbeat({
       client,
       intervalMs: opts.typingIntervalMs,
@@ -500,15 +507,12 @@ export function wireDiscordCapability(opts: WireOptions): WiredCapability {
       let replied = (): void => {};
       try {
         if (!opts.admitTurn) throw new Error("bob turn admission is unavailable");
-        // bob#609: no await for a server channel, where a later message would overtake this one.
-        const owner =
-          typeof msg.fromOwner === "function" ? await msg.fromOwner() : msg.fromOwner === true;
         const messages = await opts.admitTurn(
           {
             kind: "discord",
             channelId: turn.channelId,
             ...(turn.guildId !== undefined ? { guildId: turn.guildId } : {}),
-            ...(owner ? { owner } : {}),
+            ...(msg.fromOwner ? { owner: msg.fromOwner } : {}), // bob#609
           },
           cleaned,
           {

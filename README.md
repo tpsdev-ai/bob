@@ -78,9 +78,16 @@ bob knows its owner by `ownerUserId` in the `discord:` block of `bob.yaml`: the 
 user id, in quotes. It counts a new message or a reply that the owner's account wrote in a server
 channel or thread. A message of a bot or a webhook and a forward do not count. An ordinary
 direct message counts only after Discord confirms that the owner and the bot are its only
-participants. Without a Google policy, discord.js drops messages from DM channels it has not
-cached. When the `discord` capability is on and the agent has a Google policy, `ownerUserId`
-must be the same id as its `principalId`, or bob does not start.
+participants. When the `discord` capability is on and the agent has a Google policy, `ownerUserId`,
+if set, must be the same id as its `principalId`, or bob does not start.
+
+With `ownerUserId` set, an agent without a Google policy also gets the owner's direct messages; one
+with text in it can start a turn. The id of the direct message channel must be in `channelIds`; the
+message needs no mention of the bot, even without `dispatchAll`. All other direct messages get no
+answer; that includes messages in a group and one that Discord could not confirm. Without
+`ownerUserId` and without a Google policy, discord.js drops messages from DM channels it has not
+cached. With a Google policy, bob takes direct messages only in the channel that the policy pins;
+that channel must not be in `channelIds`.
 
 - `flair_write` and the turn summaries of `presence` take the value from the turn, not from what
   the model passes. A memory that replaces another one gets the source of the turn that writes it.
