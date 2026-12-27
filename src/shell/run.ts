@@ -1806,7 +1806,7 @@ async function runBoundedSession(
     const turnN = trail?.record("turn", { org });
     const sendTurn = () => raceLoop(boundedPrompt(session, prompt, bounds, loopController.signal));
     try {
-      if (trail !== undefined && turnN !== undefined) await trail.runInTurn(turnN, sendTurn);
+      if (turnN !== undefined) await (trail as TrailRecorder).runInTurn(turnN, sendTurn);
       else await sendTurn();
     } catch (err) {
       trail?.record("turn.end", { org, res: "failed" }, turnN !== undefined ? { turn: turnN } : {});

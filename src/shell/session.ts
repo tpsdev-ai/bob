@@ -2355,8 +2355,8 @@ export async function runInteractiveSession(input: InteractiveRunInput): Promise
       ? trail.record("turn", { org: "setup" })
       : undefined;
   try {
-    if (trail !== undefined && setupTurn !== undefined) {
-      await trail.runInTurn(setupTurn, () => mode.run());
+    if (setupTurn !== undefined) {
+      await (trail as NonNullable<typeof trail>).runInTurn(setupTurn, () => mode.run());
     } else {
       await mode.run();
     }

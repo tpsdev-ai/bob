@@ -126,7 +126,7 @@ async function converse(
   serve: ServePrivateDm,
   why: () => string | undefined,
   isCurrent: () => boolean,
-  trail?: TrailRecorder,
+  trail: TrailRecorder | undefined = undefined,
 ): Promise<number> {
   const { stdin: input, stdout: output } = process;
   const lines = createInterface({ input, output, prompt: "> ", historySize: 0 });
@@ -180,8 +180,8 @@ async function converse(
     // outside the trail, as the audit report says.
     const turn = trail?.record("turn", { org: "talk" });
     try {
-      if (trail !== undefined && turn !== undefined) {
-        await trail.runInTurn(turn, () => serve(admission, question, reply));
+      if (turn !== undefined) {
+        await (trail as TrailRecorder).runInTurn(turn, () => serve(admission, question, reply));
       } else {
         await serve(admission, question, reply);
       }

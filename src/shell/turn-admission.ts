@@ -605,8 +605,10 @@ export function createTurnAdmission(
           const turnN = trail?.record("turn", { org, ...refs });
           try {
             const outcome =
-              trail !== undefined && turnN !== undefined
-                ? await trail.runInTurn(turnN, () => runAttemptInner(attemptTarget))
+              turnN !== undefined
+                ? await (trail as TrailRecorder).runInTurn(turnN, () =>
+                    runAttemptInner(attemptTarget),
+                  )
                 : await runAttemptInner(attemptTarget);
             trail?.record(
               "turn.end",
