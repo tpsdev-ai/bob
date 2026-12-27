@@ -200,7 +200,8 @@ const isOwnMessage = (evidence: PrivateEvidence, human: string): boolean =>
   typeof evidence.content === "string";
 
 // bob#609: whether the owner's account wrote the message: that id, no bot, no webhook, and a new
-// message or a reply. A forward is a plain message with a reference; its text is another one's.
+// message or a reply. A forward is a plain message with a reference; who wrote its text is not
+// known.
 const isOwnersMessage = (m: Message, owner: string): boolean =>
   m.author.id === owner &&
   m.author.bot === false &&

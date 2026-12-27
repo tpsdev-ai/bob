@@ -51,6 +51,7 @@ describe("loadConfigFromEnv", () => {
   it("takes the owner's user id as digits, at most 20 of them, and does not repeat a wrong one (#609)", () => {
     const load = (ownerUserId: unknown) =>
       loadConfigFromEnv({ [CONFIG_ENV_VAR]: JSON.stringify({ ...valid, ownerUserId }) });
+    expect(load("1").ownerUserId).toBe("1");
     expect(load("1".repeat(20)).ownerUserId).toBe("1".repeat(20));
     expect(load(undefined)).toEqual(valid);
     for (const wrong of ["1".repeat(21), "", "77x77", " 777", 777777, null]) {
