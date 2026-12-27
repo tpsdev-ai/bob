@@ -3,7 +3,8 @@
 // It holds what must survive a restart: the grant epoch, the daily
 // counters per UTC date, result receipts awaiting reconciliation and refusal
 // receipts queued while the receipt store was down. One process holds
-// `writer.lock` (created exclusively); each state change is written to
+// `writer.lock` (on macOS the kernel's lock on it, which ends with the process;
+// elsewhere the file, created exclusively); each state change is written to
 // `state.json` (a temp file renamed over it) before the journal uses it.
 
 import {
@@ -238,6 +239,18 @@ function isReceipt(value: unknown, kind: "result" | "refusal"): boolean {
   );
 }
 
+const KERNEL_LOCK = process.platform === "darwin";
+
+/**
+ * macOS: opens the file with the kernel's exclusive lock; EAGAIN while another open has it. The
+ * lock ends when this descriptor closes, at the latest with the process; no child inherits it.
+ */
+export function openLocked(path: string): number {
+  const { O_CREAT, O_RDWR, O_NOFOLLOW, O_NONBLOCK } = fsConstants;
+  const O_EXLOCK = 0x20;
+  return openSync(path, O_CREAT | O_RDWR | O_NOFOLLOW | O_NONBLOCK | O_EXLOCK, 0o600);
+}
+
 export class GrantJournal {
   readonly #dir: string;
   #state: JournalState;
@@ -249,11 +262,18 @@ export class GrantJournal {
   // which, so the state on disk is uncertain: every further write is refused
   // until a reopen reads it.
   #failed = false;
+  readonly #release: () => void;
   readonly #writeState: (path: string, data: string) => void;
 
-  private constructor(dir: string, state: JournalState, writeState = writeFileDurable) {
+  private constructor(
+    dir: string,
+    state: JournalState,
+    release: () => void,
+    writeState = writeFileDurable,
+  ) {
     this.#dir = dir;
     this.#state = state;
+    this.#release = release;
     this.#writeState = writeState;
   }
 
@@ -269,30 +289,42 @@ export class GrantJournal {
   ): GrantJournal {
     ensurePrivateDir(dir);
     const lock = join(dir, "writer.lock");
+    const { O_CREAT, O_EXCL, O_WRONLY, O_NOFOLLOW } = fsConstants;
+    const held = `bob: another writer holds the Google journal (${lock})`;
+    const taken = new GoogleStoreError(
+      `${held}; if no bob process for this agent is running, remove that file`,
+    );
     let fd: number;
     try {
-      fd = openSync(
-        lock,
-        fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_WRONLY | fsConstants.O_NOFOLLOW,
-        0o600,
-      );
+      fd = KERNEL_LOCK
+        ? openLocked(lock)
+        : openSync(lock, O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW, 0o600);
     } catch (err) {
-      if ((err as NodeJS.ErrnoException)?.code === "EEXIST") {
-        throw new GoogleStoreError(
-          `bob: another writer holds the Google journal (${lock}); if no bob process for this agent is running, remove that file`,
-        );
+      const code = (err as NodeJS.ErrnoException)?.code;
+      // The kernel's lock: its process is alive, and without the file a second one would get in.
+      if (code === "EAGAIN") {
+        throw new GoogleStoreError(`${held}: end the other bob process of this agent`);
       }
-      throw err;
+      throw code === "EEXIST" ? taken : err;
     }
     try {
-      (io.writeLockOwner ?? ((d: number) => writeFileSync(d, `${process.pid}\n`)))(fd);
+      // An older bob wrote its process id into the file, and there the file was the lock.
+      if (KERNEL_LOCK && fstatSync(fd).size > 0) {
+        throw new GoogleStoreError(
+          `bob: the lock file of the Google journal is not empty (${lock}), as an older bob leaves it; end every bob process of this agent, then remove that file`,
+        );
+      }
+      if (!KERNEL_LOCK) {
+        (io.writeLockOwner ?? ((d: number) => writeFileSync(d, `${process.pid}\n`)))(fd);
+      }
     } catch (err) {
       // A lock this open could not initialise is removed, so a later open can proceed.
       closeSync(fd);
-      unlinkSync(lock);
+      if (!KERNEL_LOCK) unlinkSync(lock);
       throw err;
     }
-    closeSync(fd);
+    if (!KERNEL_LOCK) closeSync(fd);
+    const release = () => (KERNEL_LOCK ? closeSync(fd) : unlinkSync(lock));
     let state: JournalState;
     try {
       state = GrantJournal.#load(
@@ -300,10 +332,10 @@ export class GrantJournal {
         io.noFollow ?? fsConstants.O_NOFOLLOW ?? 0,
       );
     } catch (err) {
-      unlinkSync(lock);
+      release();
       throw err;
     }
-    return new GrantJournal(dir, state, io.writeState);
+    return new GrantJournal(dir, state, release, io.writeState);
   }
 
   static #load(path: string, noFollow: number): JournalState {
@@ -470,7 +502,7 @@ export class GrantJournal {
     this.#writable = false;
     if (this.#lockReleased) return;
     try {
-      unlinkSync(join(this.#dir, "writer.lock"));
+      this.#release();
     } catch (err) {
       if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") throw err;
     }

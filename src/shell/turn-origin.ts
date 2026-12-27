@@ -21,7 +21,10 @@ export type TurnOrigin =
   | { kind: "voice"; speakerVerified: boolean; utteranceId: string; correlationId: string }
   // bob#478: a turn from the configured human's one-to-one Discord DM. Only
   // admitPrivateDm admits one (turn-admission.ts). The label is the kind only.
-  | { kind: "discord-dm"; channelId: string; principalId: string };
+  | { kind: "discord-dm"; channelId: string; principalId: string }
+  // bob#613: a question in `bob talk` (talk.ts), a program without a resident session.
+  // approvedOrigin refuses the kind, so no turn of a resident agent has it.
+  | { kind: "talk" };
 
 const DEFAULT_MAX_LABEL_CHARS = 120;
 
@@ -49,8 +52,9 @@ export function originLabel(
       label = origin.speakerVerified ? "voice (verified speaker)" : "voice (unverified speaker)";
       break;
     case "discord-dm":
+    case "talk":
       // The kind only: neither the channel nor the person.
-      label = "discord-dm";
+      label = origin.kind;
       break;
     default:
       label = "run";
@@ -171,6 +175,8 @@ export function approvedOrigin(o: TurnOrigin): TurnOrigin {
     case "run":
       approved = { kind: "run" };
       break;
+    case "talk":
+      throw new Error("bob: turn refused: only bob talk serves a talk turn, in its own process");
     default:
       throw new Error("bob: invalid turn origin: kind is unknown");
   }
