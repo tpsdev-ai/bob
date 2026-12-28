@@ -1,13 +1,23 @@
-// model-call.ts — a `model` line before each request to a model, a `model.end` line after it
-// (bob#625). They name the provider and the model, count the tokens the server reported and
-// say how the call ended; the prompt, the answer and an error's text are in neither. A
-// process that is killed in between leaves a `model` line without its end.
+// model-call.ts — a `model` line before each call of pi's stream function, a `model.end` line
+// after it (bob#625). They name the provider and the model, count the tokens the server
+// reported and say how the call ended; the prompt, the answer and an error's text are in
+// neither. What the provider's client repeats inside one call is one call here. A process
+// that is killed in between leaves a `model` line without its end.
 
 import type { AssistantMessage, AssistantMessageEventStream } from "@earendil-works/pi-ai";
+import { OUTPUT_CAP_MARK } from "../model-budget.js";
 import { providerRefusalOf } from "../provider-refusal.js";
 import type { TrailRecorder } from "./record.js";
 
-const RESULTS: Record<string, string> = { length: "capped", aborted: "cut-off", error: "failed" };
+/** What a message's `stopReason` says; any other one is `failed`. */
+const RESULTS = new Map([
+  ["stop", "ok"],
+  ["toolUse", "ok"],
+  ["length", "capped"],
+  ["aborted", "cut-off"],
+]);
+/** pi starts each count at zero, so a zero is no report. */
+const count = (value = 0): number | undefined => (value > 0 ? value : undefined);
 
 type Named = { provider: string; id: string };
 type Stream = AssistantMessageEventStream;
@@ -22,20 +32,22 @@ export function recordModelStream<M extends Named, C, O>(
   return async (model, context, options) => {
     const names = { prov: model.provider, model: model.id, summary: summary() || undefined };
     const start = trail.ms();
+    const turn = trail.openTurn;
     const step = trail.record("model", names);
     const end = (answer?: AssistantMessage): void => {
       const refusal = providerRefusalOf(answer)?.class ?? "other";
-      const how = answer ? (RESULTS[answer.stopReason] ?? "ok") : "failed";
+      const how = RESULTS.get(answer?.stopReason ?? "") ?? "failed";
       const res = refusal === "other" ? how : refusal;
-      // pi starts each count at zero, so a zero is no report.
-      const { input, cacheRead, output, reasoning } = answer?.usage ?? {};
+      // An answer that bob itself cut off has no count from the server.
+      const reported = answer && !(OUTPUT_CAP_MARK in answer) ? answer.usage : undefined;
       const tokens = {
-        in: input || undefined,
-        cached: cacheRead || undefined,
-        out: output || undefined,
-        think: reasoning || undefined,
+        in: count(reported?.input),
+        cached: count(reported?.cacheRead),
+        out: count(reported?.output),
+        think: count(reported?.reasoning),
       };
-      trail.record("model.end", { ...names, ...tokens, ms: trail.ms() - start, res }, { step });
+      const fields = { ...names, ...tokens, ms: trail.ms() - start, res };
+      trail.record("model.end", fields, { step, turn: turn?.n });
     };
     try {
       const stream = await inner(model, context, options);

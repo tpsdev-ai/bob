@@ -1650,7 +1650,6 @@ async function runBoundedSession(
   // bob#625: the run is one turn, from here until after the judge and every continue turn.
   const trailOrg = config.mailTurn === true ? "mail" : "run";
   const trailTurn: TrailTurn = { n: trail.record("turn", { org: trailOrg }) };
-  const inTurn = <T>(work: () => Promise<T>): Promise<T> => trail.runInTurn(trailTurn, work);
 
   // The observer also owns the final-message boundary the judge reads.
   const observer = createCompactionObserver({
@@ -1773,10 +1772,14 @@ async function runBoundedSession(
       narrationReprompts += spent.reprompts;
     };
 
+    /** A prompt and its re-prompts, whose budgets are shared; all of it is the run's turn. */
+    const sendInTurn = (text: string): Promise<void> =>
+      trail.runInTurn(trailTurn, async () => {
+        await raceLoop(boundedPrompt(session, text, bounds, loopController.signal));
+        await raceLoop(bounds.guard(drainNonFinal()));
+      });
     observer.startTurn();
-    const sendTurn = () => raceLoop(boundedPrompt(session, prompt, bounds, loopController.signal));
-    await inTurn(sendTurn);
-    await inTurn(() => raceLoop(bounds.guard(drainNonFinal())));
+    await sendInTurn(prompt);
 
     // #145: the completion contract. Before this, a run settled `exitCode 0`
     // whenever the prompt promise resolved — including after a compaction that
@@ -1816,8 +1819,7 @@ async function runBoundedSession(
         // Through the one non-interactive prompt entry point, so template and
         // command expansion stay off by construction (not because of the text).
         const text = compactionError === undefined ? CONTINUE_TURN : REASONING_CONTINUE_TURN;
-        await inTurn(() => raceLoop(boundedPrompt(session, text, bounds, loopController.signal)));
-        await inTurn(() => raceLoop(bounds.guard(drainNonFinal()))); // shared budgets
+        await sendInTurn(text);
       } catch (err) {
         // Every turn-level stop must fail the whole run.
         if (
