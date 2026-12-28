@@ -41,7 +41,7 @@ export interface AuditRead {
  *  row can move the cursor of a terminal. */
 const ROW = /^[ -[\]-~]+,"h":"([0-9a-f]{64})"\}$/;
 
-/** A path as JSON, with every character escaped that changes how a terminal shows a line. */
+/** A path as JSON, with control, format, line- and paragraph-separator characters escaped. */
 const escaped = (path: string): string =>
   JSON.stringify(path).replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, (char) =>
     char.replace(/[\s\S]/g, (unit) => `\\u${unit.charCodeAt(0).toString(16).padStart(4, "0")}`),
@@ -405,7 +405,8 @@ function turnText(file: TrailFile, turn: TrailLine): string {
   return `turn ${String(turn.org)}${job}: ${res}${bits.length > 0 ? ` — ${bits.join(", ")}` : ""}`;
 }
 
-/** One `set` line with the names that carry its step. */
+/** One `set` line with the names that carry its step. As in `modelText`, a space tells the
+ *  provider from the model. */
 function settingsText(file: TrailFile, line: TrailLine): string {
   const list = (kind: string): string[] =>
     file.lines
@@ -413,7 +414,7 @@ function settingsText(file: TrailFile, line: TrailLine): string {
       .map((entry) => String(entry.name));
   const parts: string[] = [];
   if (typeof line.role === "string") parts.push(`role ${line.role}`);
-  parts.push(`${String(line.prov)}/${String(line.model)}`);
+  parts.push(`${String(line.prov)} ${String(line.model)}`);
   if (typeof line.think === "string") parts.push(`thinking ${line.think}`);
   const caps = list("set.cap");
   if (caps.length > 0) parts.push(`capabilities ${caps.join(", ")}`);

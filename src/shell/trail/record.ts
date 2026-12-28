@@ -5,8 +5,9 @@
 // is counted even when its line cannot be written; a `gap` line then comes before
 // the next line that can be. No line holds a message, an answer, an argument or an error's
 // text: each kind has a fixed table of fields, and each field a value of its type or the
-// word that stands for one that does not fit: `unlisted` for a tool or a job, `unknown` for a
-// parent, `another name` for the owner of a memory, else `other`. The recorder deletes no file and no folder.
+// word that stands for one that does not fit: `unlisted` for the tool of a call or a job,
+// `unknown` for a parent, `another name` for the owner of a memory, else `other`. The recorder
+// deletes no file and no folder.
 
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomBytes } from "node:crypto";
