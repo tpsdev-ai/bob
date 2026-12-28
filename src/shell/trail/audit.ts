@@ -405,7 +405,8 @@ function turnText(file: TrailFile, turn: TrailLine): string {
   return `turn ${String(turn.org)}${job}: ${res}${bits.length > 0 ? ` — ${bits.join(", ")}` : ""}`;
 }
 
-/** One `set` line with the names that carry its step. */
+/** One `set` line with the names that carry its step. As in `modelText`, a space tells the
+ *  provider from the model. */
 function settingsText(file: TrailFile, line: TrailLine): string {
   const list = (kind: string): string[] =>
     file.lines
@@ -413,7 +414,7 @@ function settingsText(file: TrailFile, line: TrailLine): string {
       .map((entry) => String(entry.name));
   const parts: string[] = [];
   if (typeof line.role === "string") parts.push(`role ${line.role}`);
-  parts.push(`${String(line.prov)}/${String(line.model)}`);
+  parts.push(`${String(line.prov)} ${String(line.model)}`);
   if (typeof line.think === "string") parts.push(`thinking ${line.think}`);
   const caps = list("set.cap");
   if (caps.length > 0) parts.push(`capabilities ${caps.join(", ")}`);

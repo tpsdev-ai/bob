@@ -556,9 +556,8 @@ before bob let it through), `in.no` (an arrival that became no turn), `mem`, `me
 milliseconds since the process opened its trail and a SHA-256 over the hash of the line
 before and its own text without that hash. Lines hold no message, answer, argument or
 error text: each kind has a fixed table of fields, and a value that does not fit is
-replaced: by `unlisted` when it should name a tool of the session or a job of
-`bob.yaml`, by `unknown` for a `parent`, by `another name` for the owner of a memory,
-else by `other`.
+replaced: by `unlisted` for the tool of a call and for a job of `bob.yaml`, by `unknown`
+for a `parent`, by `another name` for the owner of a memory, else by `other`.
 
 A `tool` line means that bob let the call through; pi runs it after that. When the turn
 is cancelled in between, the tool did not run; its end then says `failed`. `stop` is
