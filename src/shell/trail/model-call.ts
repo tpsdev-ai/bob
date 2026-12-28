@@ -41,7 +41,8 @@ export function recordModelStream<M extends Named, C, O>(
       // An answer that bob itself cut off has no count from the server.
       const reported = answer && !(OUTPUT_CAP_MARK in answer) ? answer.usage : undefined;
       const tokens = {
-        in: count(reported?.input),
+        // pi counts what a provider has put into its cache just now by itself.
+        in: count((reported?.input ?? 0) + (reported?.cacheWrite ?? 0)),
         cached: count(reported?.cacheRead),
         out: count(reported?.output),
         think: count(reported?.reasoning),

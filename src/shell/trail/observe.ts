@@ -22,7 +22,6 @@ interface Begun {
   turn: TrailTurn | undefined;
   start: number;
   sent?: boolean;
-  st?: number;
 }
 
 let trail: TrailRecorder;
@@ -96,26 +95,26 @@ function endRequest(request: object, fields: Record<string, unknown>): void {
   const begun = requests.get(request);
   if (begun === undefined) return;
   requests.delete(request);
-  const { turn, start, st } = begun;
-  trail.record("req", { st, ...fields, ms: trail.ms() - start }, { turn: turn?.n });
+  const { turn, start } = begun;
+  trail.record("req", { ...fields, ms: trail.ms() - start }, { turn: turn?.n });
 }
 
-/** An end of a node:http request. It names its host only when it reached one. */
+/** An answer to a node:http request, or its failure. It names its host only when it reached one. */
 function endHttp(request: ClientRequest, fields: Record<string, unknown>): void {
   const port = reached.get(request.socket as Socket);
   const host = port === undefined ? undefined : request.host;
   endRequest(request, { m: request.method, host, port, ...fields });
 }
 
-/** An end of a request by fetch or undici. It names its host only when it was sent. */
-function endUndici(request: Undici, err?: unknown): void {
+/** An answer to a request by fetch or undici, or its failure. It names its host only when it was sent. */
+function endUndici(request: Undici, answer: Record<string, unknown>): void {
   const place: { host?: string; port?: number } = {};
   if (requests.get(request)?.sent === true) {
     const url = new URL(request.origin);
     place.host = url.hostname.replace(/^\[|\]$/g, "");
     place.port = Number(url.port) || (url.protocol === "https:" ? 443 : 80);
   }
-  endRequest(request, { m: request.method, ...place, err });
+  endRequest(request, { m: request.method, ...place, ...answer });
 }
 
 function endProgram(prog: string, begun: Begun, { status, signal }: Ended, step?: number): void {
@@ -194,6 +193,7 @@ export function observe(recorder: TrailRecorder): void {
       endHttp(request, { m: "WS", st: response.statusCode });
     request.once("upgrade", quiet(upgraded));
   });
+  // In spite of its name this comes with the head of the answer, not with its end.
   hear<Http>("http.client.response.finish", ({ request, response }) =>
     endHttp(request, { st: response.statusCode }),
   );
@@ -202,16 +202,18 @@ export function observe(recorder: TrailRecorder): void {
   );
 
   type Fetch = { request: Undici; response: { statusCode: number }; error: Failure };
-  const note = (request: Undici, news: Partial<Begun>): void => {
-    Object.assign(requests.get(request) ?? {}, news);
-  };
   hear<Fetch>("undici:request:create", ({ request }) => requests.set(request, begin()));
-  hear<Fetch>("undici:client:sendHeaders", ({ request }) => note(request, { sent: true }));
-  hear<Fetch>("undici:request:headers", ({ request, response }) =>
-    note(request, { st: response.statusCode }),
+  hear<Fetch>("undici:client:sendHeaders", ({ request }) => {
+    const begun = requests.get(request);
+    if (begun !== undefined) begun.sent = true;
+  });
+  hear<Fetch>("undici:request:headers", ({ request, response }) => {
+    // Below 200 it is not the answer yet.
+    if (response.statusCode >= 200) endUndici(request, { st: response.statusCode });
+  });
+  hear<Fetch>("undici:request:error", ({ request, error }) =>
+    endUndici(request, { err: codeOf(error) }),
   );
-  hear<Fetch>("undici:request:trailers", ({ request }) => endUndici(request));
-  hear<Fetch>("undici:request:error", ({ request, error }) => endUndici(request, codeOf(error)));
 
   for (const name of ["spawnSync", "execFileSync", "execSync"] as const) watchWaiting(name);
   syncBuiltinESMExports();

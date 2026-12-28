@@ -296,8 +296,9 @@ function wordFor({ type }: TrailFieldSpec): string {
 
 function cleanField(spec: TrailFieldSpec, value: unknown, names: TrailNames): unknown {
   const { type } = spec;
-  const known = (type !== "tool" && type !== "job") || names[type].has(String(value));
-  return known && hasType(spec, value) ? value : wordFor(spec);
+  const listed = type === "tool" || type === "job" ? names[type] : undefined;
+  const fits = hasType(spec, value) && listed?.has(value as string) !== false;
+  return fits ? value : wordFor(spec);
 }
 
 /** Whether a line of this kind can hold this field with this value. */
@@ -438,8 +439,8 @@ export class TrailRecorder {
   /** The last line. Whatever is recorded after it is dropped. A trail that was removed
    *  meanwhile is not made again for it; one that could not be made until now is. */
   stop(rc: number): number | undefined {
-    if (this.made && !existsSync(this.path)) return undefined;
-    const n = this.record("stop", { rc });
+    const removed = this.made && !existsSync(this.path);
+    const n = removed ? undefined : this.record("stop", { rc });
     this.stopped = true;
     return n;
   }

@@ -77,7 +77,9 @@ describe("recordModelStream", () => {
     rec.start({ ver: "1.0.0", pid: 1 });
     const inner = (() =>
       streamOf(
-        Promise.resolve(message({ usage: { ...usage(10, 4), cacheRead: 3, reasoning: 2 } })),
+        Promise.resolve(
+          message({ usage: { ...usage(6, 4), cacheRead: 3, cacheWrite: 4, reasoning: 2 } }),
+        ),
       )) as never;
     const wrapped = recordModelStream(inner, rec);
     const out = await wrapped(model, context);
@@ -395,7 +397,8 @@ describe("bob audit's model text", () => {
     rec.record("model.end", { prov: "prov-a", model: "model-a", in: 5, res: "ok" }, { step: 99 });
     rec.record(
       "model.end",
-      { prov: "prov-a", model: "model-a", in: 1200, out: 80, res: "ok" },
+      // A count that is no number stands as `other` and adds nothing.
+      { prov: "prov-a", model: "model-a", in: 1200, cached: "many", out: 80, res: "ok" },
       { step: n },
     );
     rec.stop(0);
