@@ -416,7 +416,7 @@ export class TrailRecorder {
   private owed: { from: number; why: string } | undefined;
   private stopped = false;
   private made = false;
-  /** The settings whose lines were all written last; the same ones write nothing again. */
+  /** The settings of the session before, when all their lines were written. */
   private lastSettings: string | undefined;
 
   constructor(opts: RecorderOptions) {
@@ -442,8 +442,8 @@ export class TrailRecorder {
     this.names.tool = new Set(names);
   }
 
-  /** Write what this session is made of, a line for each name, unless this process wrote the
-   *  same last. */
+  /** Write what this session is made of, a line for each name, unless the session before it in
+   *  this process had the same settings and all their lines were written. */
   recordSettings({ caps, tools, ...set }: TrailSettings): void {
     const rows = (kind: string, names: readonly string[]) =>
       names

@@ -515,18 +515,18 @@ describe("the settings a real session reports", () => {
       ["set.tool", "read"],
     ]);
 
-    await buildLiveSession({ trail, role: "builder", think: "low" });
+    await buildLiveSession({ trail, think: "low" });
     expect(lines().map((line) => [line.k, line.name])).toEqual([
       ["set", undefined],
       ["set.tool", "read"],
       ["set", undefined],
       ["set.tool", "read"],
     ]);
-    expect(
-      lines()
-        .filter((line) => line.k === "set")
-        .map((line) => line.think),
-    ).toEqual(["high", "low"]);
+    const sets = lines().filter((line) => line.k === "set");
+    expect(sets.map((line) => [line.think, Object.hasOwn(line, "role")])).toEqual([
+      ["high", true],
+      ["low", false],
+    ]);
 
     // Its settings are not the ones written last, so a write at a reload would show.
     await (high.runtime.session as unknown as { reload(): Promise<void> }).reload();

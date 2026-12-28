@@ -587,10 +587,10 @@ program reads or writes that a tool starts is not recorded, and neither are the 
 `set` says what a session is made of, once its checks have passed: its role when
 bob.yaml names one, the provider and model, and the thinking level when one is
 configured; a `set.cap` line follows for each capability and a `set.tool` line for each
-active tool, each with that `set` line in `step`. A process writes a set of settings
-again only when it differs from the last one it wrote, or when a line of that one was
-lost. The text of the soul and of the instructions is not recorded, and `bob talk` has
-no session, so it writes no settings line.
+active tool, each with that `set` line in `step`. A process writes these lines again
+only when a session's settings differ from those of the session before it, or when a
+line of that one was lost. The text of the soul and of the instructions is not recorded,
+and `bob talk` has no session, so it writes no settings line.
 
 A `model` line comes before each call that a session or a talk makes to a model, with
 the names that pi has for the provider and the model, and `summary` while pi shortens

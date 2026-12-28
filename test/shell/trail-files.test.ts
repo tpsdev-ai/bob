@@ -896,10 +896,12 @@ describe("the recorder", () => {
       r.recordSettings({ prov: `p${i}`, model: "m", caps: [name], tools: [name] });
       r.recordSettings({ role: name, prov: name, model: name, think: name, caps: [], tools: [] });
     }
+    r.recordSettings({ prov: "p", model: "m", think: "no-level", caps: [], tools: [] });
     const lines = auditTrail("agent-forms", home).files.flatMap((file) => file.lines);
     const shown = lines.map(({ k, name, role, prov, model, think }) =>
       k === "set" ? [role, prov, model, think] : name,
     );
+    expect(shown.pop()).toEqual([undefined, "p", "m", "other"]);
     expect(shown).toEqual(
       bad.flatMap((_, i) => [
         [undefined, `p${i}`, "m", undefined],
