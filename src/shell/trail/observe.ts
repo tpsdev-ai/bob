@@ -12,13 +12,14 @@ import type { ClientRequest, IncomingMessage } from "node:http";
 import { syncBuiltinESMExports } from "node:module";
 import type { Socket } from "node:net";
 import { basename } from "node:path";
-import type { TrailRecorder, TrailTurn } from "./record.js";
+import type { TrailRecorder } from "./record.js";
 
 type Failure = { code?: unknown; name?: unknown } | null | undefined;
 type Ended = { status?: number | null; signal?: string | null };
 type Undici = { method: string; origin: string };
 interface Begun {
-  turn: TrailTurn | undefined;
+  /** The number that the open turn had then; a turn can be open before it has one. */
+  turn: number | undefined;
   start: number;
   sent?: boolean;
 }
@@ -42,7 +43,7 @@ const quiet =
 const hear = <T>(channel: string, listener: (message: T) => void): void =>
   subscribe(channel, quiet(listener as (message: unknown) => void));
 
-const begin = (): Begun => ({ turn: trail.openTurn, start: trail.ms() });
+const begin = (): Begun => ({ turn: trail.openTurn?.n, start: trail.ms() });
 
 /** A signal that gave up has a number as its code. */
 const codeOf = (error: Failure): unknown =>
@@ -58,7 +59,7 @@ function watchSocket(socket: Socket): void {
   let connected = false;
   // Without a place nothing was tried: the socket was given up first.
   const conn = (): void => {
-    if (place !== undefined) step = trail.record("conn", { ...place, err }, { turn: turn?.n });
+    if (place !== undefined) step = trail.record("conn", { ...place, err }, { turn });
   };
   const lookup = (_err: Error, _address: string, _family: unknown, name: string): void => {
     place = { host: name };
@@ -83,7 +84,7 @@ function watchSocket(socket: Socket): void {
   const close = (): void => {
     if (!connected) return;
     const fields = { in: socket.bytesRead, out: socket.bytesWritten, ms: trail.ms() - start, err };
-    trail.record("conn.end", fields, { step, turn: turn?.n });
+    trail.record("conn.end", fields, { step, turn });
   };
   socket.once("close", quiet(close));
 }
@@ -93,7 +94,7 @@ function endRequest(request: object, fields: Record<string, unknown>): void {
   if (begun === undefined) return;
   requests.delete(request);
   const { turn, start } = begun;
-  trail.record("req", { ...fields, ms: trail.ms() - start }, { turn: turn?.n });
+  trail.record("req", { ...fields, ms: trail.ms() - start }, { turn });
 }
 
 /** An answer to a node:http request, or its failure. It names its host only when it reached one. */
@@ -117,7 +118,7 @@ function endUndici(request: Undici, answer: Record<string, unknown>): void {
 function endProgram(prog: string, begun: Begun, { status, signal }: Ended, step?: number): void {
   const res = signal ? "cut-off" : status === 0 ? "ok" : "failed";
   const fields = { prog, rc: status ?? undefined, res, ms: trail.ms() - begun.start };
-  trail.record("proc.end", fields, { step, turn: begun.turn?.n });
+  trail.record("proc.end", fields, { step, turn: begun.turn });
 }
 
 function watchProgram(child: ChildProcess): void {
@@ -125,7 +126,7 @@ function watchProgram(child: ChildProcess): void {
   let step: number | undefined;
   const prog = () => basename(child.spawnfile);
   const spawned = (): void => {
-    step = trail.record("proc", { prog: prog(), cpid: child.pid }, { turn: begun.turn?.n });
+    step = trail.record("proc", { prog: prog(), cpid: child.pid }, { turn: begun.turn });
   };
   child.once("spawn", quiet(spawned));
   const exit = (status: number | null, signal: string | null): void =>
