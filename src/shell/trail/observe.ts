@@ -1,222 +1,185 @@
-// observe.ts — record client sockets, HTTP requests and child processes (bob#625).
-// Uses `errorMonitor` and attaches `upgrade` only when the caller already listens.
+// observe.ts — connections, HTTP requests and started programs in the trail (bob#625).
+// Node announces them itself; the lines are written side by side, no request is matched to
+// a connection. Each one belongs to the turn that began it. The watched program notices
+// nothing: `errorMonitor` handles no error, and `upgrade` gets a listener only when the
+// program has one, because Node treats such a request differently.
 
 import { AsyncLocalStorage } from "node:async_hooks";
-import type { ChildProcess } from "node:child_process";
+import childProcess, { type ChildProcess } from "node:child_process";
 import { subscribe } from "node:diagnostics_channel";
-import { type EventEmitter as Em, errorMonitor } from "node:events";
-import type { ClientRequest } from "node:http";
-import { createRequire, syncBuiltinESMExports } from "node:module";
+import { errorMonitor } from "node:events";
+import type { ClientRequest, IncomingMessage } from "node:http";
+import { syncBuiltinESMExports } from "node:module";
 import type { Socket } from "node:net";
 import { basename } from "node:path";
 import type { TrailRecorder } from "./record.js";
 
-type Listener = (...a: unknown[]) => void;
-type SyncFn = (...a: unknown[]) => unknown;
-interface ReqState {
-  trail: TrailRecorder;
+type Coded = { code?: unknown };
+type Ended = { status?: number | null; signal?: string | null };
+type Undici = { method: string; origin: string };
+interface Begun {
   here: ReturnType<typeof AsyncLocalStorage.snapshot>;
   start: number;
   sent?: boolean;
   st?: number;
 }
 
-let current: TrailRecorder | undefined;
-let installed = false;
-const reqs = new WeakMap<object, ReqState>();
+let trail: TrailRecorder;
+let watching = false;
+const requests = new WeakMap<object, Begun>();
+/** The port that a socket reached; Node forgets it when the socket is destroyed. */
+const reached = new WeakMap<object, number>();
 
-function quiet<T>(fn: () => T): T | undefined {
-  try {
-    return fn();
-  } catch {
-    return undefined;
-  }
-}
-const safe =
-  (fn: Listener) =>
-  (...a: unknown[]) =>
-    quiet(() => fn(...a));
-const on = (t: unknown, e: string | symbol, f: Listener) => (t as Em).on(e, safe(f));
-const once = (t: unknown, e: string | symbol, f: Listener) => (t as Em).once(e, safe(f));
-const str = (v: unknown) => (typeof v === "string" && v !== "" ? v : undefined);
-const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : undefined);
-const stOf = (r: unknown) => num((r as { statusCode?: unknown } | undefined)?.statusCode);
-const progOf = (f: unknown) => (typeof f === "string" && f !== "" ? basename(f) : "other");
-const elapsed = (t: TrailRecorder, start: number) => Math.max(0, t.ms() - start);
-const reqOf = (r: unknown) => (r !== null && typeof r === "object" ? reqs.get(r) : undefined);
-const errCode = (e: unknown): string => {
-  const c = (e as { code?: unknown } | undefined)?.code;
-  return c === 20 || c === 23 ? "ABORT_ERR" : (str(c) ?? "other");
-};
-
-function hostPort(raw: unknown): { host?: string; port?: number } {
-  const text = str(raw);
-  if (text === undefined) return {};
-  const m = /^\[([^\]]+)\](?::([0-9]+))?$|^([^:]+)(?::([0-9]+))?$/.exec(text);
-  if (m === null) return { host: text };
-  const p = Number(m[2] ?? m[4]);
-  return { host: m[1] ?? m[3], port: p >= 1 && p <= 65535 ? p : undefined };
-}
-function finishReq(req: unknown, fields: Record<string, unknown>): void {
-  const s = reqOf(req);
-  if (s === undefined) return;
-  reqs.delete(req as object);
-  const m = str(fields.m)?.toUpperCase() ?? "other";
-  s.here(() => s.trail.record("req", { st: s.st, ...fields, m, ms: elapsed(s.trail, s.start) }));
-}
-function onCh(name: string, fn: (msg: Record<string, unknown>) => void): void {
-  subscribe(
-    name,
-    safe((m) => {
-      if (m !== null && typeof m === "object") fn(m as Record<string, unknown>);
-    }),
-  );
+/** Node ends the process when a listener of a channel throws. */
+function hear<T>(channel: string, listener: (message: T) => void): void {
+  subscribe(channel, (message) => {
+    try {
+      listener(message as T);
+    } catch {}
+  });
 }
 
-function watchSocket({ socket }: Record<string, unknown>): void {
-  const trail = current;
-  const sock = socket as Socket | undefined;
-  if (trail === undefined || sock === undefined) return;
-  const here = AsyncLocalStorage.snapshot();
-  const start = trail.ms();
-  let lookupHost: string | undefined;
+const begin = (): Begun => ({ here: AsyncLocalStorage.snapshot(), start: trail.ms() });
+
+/** A `DOMException` (a signal that gave up) has a number. */
+const codeOf = ({ code }: Coded) => (typeof code === "number" ? "ABORT_ERR" : (code ?? "other"));
+
+function watchSocket(socket: Socket): void {
+  const { here, start } = begin();
+  let place: { host?: string; port?: number; unix?: true } | undefined;
   let step: number | undefined;
+  let err: unknown;
   let connected = false;
-  let wrote = false;
-  let lastErr: string | undefined;
-  const emitConn = (err?: unknown): void => {
-    if (wrote) return;
-    wrote = true;
-    const e = err as { address?: unknown; port?: unknown } | undefined;
-    const host = lookupHost ?? str(sock.remoteAddress) ?? str(e?.address);
-    const port = num(sock.remotePort) ?? num(e?.port);
-    const unix = err === undefined && !host && port === undefined ? true : undefined;
-    step = here(() => trail.record("conn", { host, port, unix, err: lastErr }));
+  // Without a place nothing was tried: the socket was given up first.
+  const conn = (): void => {
+    if (place !== undefined) step = here(() => trail.record("conn", { ...place, err }));
   };
-  on(sock, "lookup", (_e, _a, _f, h) => {
-    lookupHost = str(h) ?? lookupHost;
+  socket.on("lookup", (_err, _address, _family, name) => {
+    place = { host: name };
   });
-  once(sock, "connect", () => {
+  socket.on("connectionAttempt", (address, port) => {
+    // For a local socket the address is a path, which no line may hold.
+    place = port === undefined ? { unix: true } : { host: place?.host ?? address, port };
+  });
+  socket.once("connect", () => {
     connected = true;
-    emitConn();
+    if (place?.port !== undefined) reached.set(socket, place.port);
+    conn();
   });
-  on(sock, errorMonitor, (err) => {
-    lastErr = errCode(err);
-    emitConn(err);
+  socket.on(errorMonitor, (error) => {
+    err = codeOf(error);
+    if (!connected) conn();
   });
-  once(sock, "close", () => {
+  socket.once("close", () => {
     if (!connected) return;
-    const ms = elapsed(trail, start);
-    const fields = { in: sock.bytesRead, out: sock.bytesWritten, ms, err: lastErr };
+    const fields = { in: socket.bytesRead, out: socket.bytesWritten, ms: trail.ms() - start, err };
     here(() => trail.record("conn.end", fields, { step }));
   });
 }
 
-function watchChild({ process: proc }: Record<string, unknown>): void {
-  const trail = current;
-  const child = proc as ChildProcess | undefined;
-  if (trail === undefined || child === undefined) return;
-  const here = AsyncLocalStorage.snapshot();
-  const start = trail.ms();
+function endRequest(request: object, fields: Record<string, unknown>): void {
+  const begun = requests.get(request);
+  if (begun === undefined) return;
+  requests.delete(request);
+  const { here, start, st } = begun;
+  here(() => trail.record("req", { st, ...fields, ms: trail.ms() - start }));
+}
+
+/** An end of a node:http request. It names its host only when it reached one. */
+function endHttp(request: ClientRequest, fields: Record<string, unknown>): void {
+  const port = reached.get(request.socket ?? request);
+  const host = port === undefined ? undefined : request.host;
+  endRequest(request, { m: request.method, host, port, ...fields });
+}
+
+/** An end of a request by fetch or undici. It names its host only when it was sent. */
+function endUndici(request: Undici, err?: unknown): void {
+  const url = new URL(request.origin);
+  const port = Number(url.port) || (url.protocol === "https:" ? 443 : 80);
+  const place = { host: url.hostname.replace(/^\[|\]$/g, ""), port };
+  const sent = requests.get(request)?.sent === true;
+  endRequest(request, { m: request.method, ...(sent ? place : {}), err });
+}
+
+function endProgram(prog: string, start: number, { status, signal }: Ended, step?: number): void {
+  const res = signal ? "cut-off" : status === 0 ? "ok" : "failed";
+  trail.record(
+    "proc.end",
+    { prog, rc: status ?? undefined, res, ms: trail.ms() - start },
+    { step },
+  );
+}
+
+function watchProgram(child: ChildProcess): void {
+  const { here, start } = begin();
   let step: number | undefined;
-  let spawned = false;
-  let ended = false;
-  const end = (res: string, rc?: number): void => {
-    if (ended) return;
-    ended = true;
-    const prog = progOf(child.spawnfile);
-    here(() => trail.record("proc.end", { prog, rc, res, ms: elapsed(trail, start) }, { step }));
-  };
-  once(child, "spawn", () => {
-    spawned = true;
-    step = here(() => trail.record("proc", { prog: progOf(child.spawnfile), cpid: child.pid }));
+  const prog = () => basename(child.spawnfile);
+  child.once("spawn", () => {
+    step = here(() => trail.record("proc", { prog: prog(), cpid: child.pid }));
   });
-  once(child, "exit", (code, signal) => {
-    const sig = str(signal) !== undefined;
-    end(sig ? "cut-off" : code === 0 ? "ok" : "failed", sig ? undefined : num(code));
+  child.once("exit", (status, signal) => {
+    here(() => endProgram(prog(), start, { status, signal }, step));
   });
-  on(child, errorMonitor, () => {
-    if (!spawned) end("failed");
+  child.on(errorMonitor, () => {
+    if (child.pid === undefined) here(() => endProgram(prog(), start, {}));
   });
 }
 
-function endUndici(req: unknown, err?: string): void {
-  const r = req as { method?: unknown; origin?: unknown } | undefined;
-  const host = reqOf(r)?.sent ? hostPort(quiet(() => new URL(str(r?.origin) ?? "").host)) : {};
-  finishReq(r, { m: r?.method, ...host, err });
-}
-
-function wrapSync(orig: SyncFn, shell: boolean, isSpawn: boolean) {
-  return function (this: unknown, ...args: unknown[]): unknown {
-    const trail = current;
-    if (trail === undefined) return orig.apply(this, args);
-    const prog = shell ? "sh" : progOf(args[0]);
-    const start = quiet(() => trail.ms()) ?? 0;
-    const step = quiet(() => trail.record("proc", { prog }));
-    let out: { status?: unknown; signal?: unknown; error?: unknown } | undefined;
+/** Node announces no program that it waits for, so these three are wrapped. */
+function watchWaiting(name: "spawnSync" | "execFileSync" | "execSync"): void {
+  const table = childProcess as unknown as Record<string, (...args: unknown[]) => unknown>;
+  const original = table[name];
+  table[name] = (...args) => {
+    const prog = name === "execSync" ? "sh" : basename(String(args[0]));
+    const start = trail.ms();
+    const step = trail.record("proc", { prog });
+    let ended: Ended = { status: 0 };
     try {
-      const res = orig.apply(this, args);
-      out = isSpawn ? ((res ?? {}) as typeof out) : { status: 0 };
-      return res;
-    } catch (err) {
-      out = (err ?? {}) as typeof out;
-      throw err;
+      const result = original(...args);
+      if (name === "spawnSync") ended = result as Ended;
+      return result;
+    } catch (error) {
+      ended = error as Ended;
+      throw error;
     } finally {
-      quiet(() => {
-        const sig = str(out?.signal) !== undefined;
-        const rc = !sig && !out?.error ? num(out?.status) : undefined;
-        const res = sig ? "cut-off" : rc === 0 ? "ok" : "failed";
-        trail.record("proc.end", { prog, rc, res, ms: elapsed(trail, start) }, { step });
-      });
+      endProgram(prog, start, ended, step);
     }
   };
 }
 
-/** Observe network connections, HTTP requests and child processes for `trail`. */
-export function observe(trail: TrailRecorder): void {
-  current = trail;
-  if (installed) return;
-  installed = true;
-  const save = ({ request }: Record<string, unknown>): void => {
-    const t = current;
-    if (t !== undefined && request !== null && typeof request === "object") {
-      reqs.set(request, { trail: t, here: AsyncLocalStorage.snapshot(), start: t.ms() });
-    }
+/** Write what this process connects to, requests and starts into `recorder`. */
+export function observe(recorder: TrailRecorder): void {
+  trail = recorder;
+  if (watching) return;
+  watching = true;
+  hear<{ socket: Socket }>("net.client.socket", ({ socket }) => watchSocket(socket));
+  hear<{ process: ChildProcess }>("child_process", ({ process }) => watchProgram(process));
+
+  type Http = { request: ClientRequest; response: IncomingMessage; error: Coded };
+  hear<Http>("http.client.request.created", ({ request }) => requests.set(request, begin()));
+  hear<Http>("http.client.request.start", ({ request }) => {
+    if (request.listenerCount("upgrade") === 0) return;
+    request.once("upgrade", (response) => endHttp(request, { m: "WS", st: response.statusCode }));
+  });
+  hear<Http>("http.client.response.finish", ({ request, response }) =>
+    endHttp(request, { st: response.statusCode }),
+  );
+  hear<Http>("http.client.request.error", ({ request, error }) =>
+    endHttp(request, { err: codeOf(error) }),
+  );
+
+  type Fetch = { request: Undici; response: { statusCode: number }; error: Coded };
+  const note = (request: Undici, news: Partial<Begun>): void => {
+    Object.assign(requests.get(request) ?? {}, news);
   };
-  const onReq = (ch: string, fn: (s: ReqState, m: Record<string, unknown>) => void) =>
-    onCh(ch, (m) => {
-      const s = reqOf(m.request);
-      if (s !== undefined) fn(s, m);
-    });
-  onCh("net.client.socket", watchSocket);
-  onCh("child_process", watchChild);
-  onCh("undici:request:create", save);
-  onReq("undici:client:sendHeaders", (s) => Object.assign(s, { sent: true }));
-  onReq("undici:request:headers", (s, { response }) => Object.assign(s, { st: stOf(response) }));
-  onCh("undici:request:trailers", ({ request }) => endUndici(request));
-  onCh("undici:request:error", ({ request, error }) => endUndici(request, errCode(error)));
-  onCh("http.client.request.created", save);
-  onReq("http.client.request.start", (_s, { request }) => {
-    const req = request as ClientRequest;
-    if (req.listenerCount("upgrade") === 0) return;
-    once(req, "upgrade", (res) =>
-      finishReq(req, { m: "WS", ...hostPort(req.getHeader("host")), st: stOf(res) }),
-    );
-  });
-  onCh("http.client.response.finish", ({ request, response }) => {
-    const req = request as ClientRequest | undefined;
-    finishReq(req, { m: req?.method, ...hostPort(req?.getHeader("host")), st: stOf(response) });
-  });
-  onCh("http.client.request.error", ({ request, error }) => {
-    const req = request as ClientRequest | undefined;
-    const host = str(req?.socket?.remoteAddress) ? hostPort(req?.getHeader("host")) : {};
-    finishReq(req, { m: req?.method, ...host, err: errCode(error) });
-  });
-  quiet(() => {
-    const cp = createRequire(import.meta.url)("node:child_process") as Record<string, SyncFn>;
-    cp.spawnSync = wrapSync(cp.spawnSync, false, true);
-    cp.execFileSync = wrapSync(cp.execFileSync, false, false);
-    cp.execSync = wrapSync(cp.execSync, true, false);
-    syncBuiltinESMExports();
-  });
+  hear<Fetch>("undici:request:create", ({ request }) => requests.set(request, begin()));
+  hear<Fetch>("undici:client:sendHeaders", ({ request }) => note(request, { sent: true }));
+  hear<Fetch>("undici:request:headers", ({ request, response }) =>
+    note(request, { st: response.statusCode }),
+  );
+  hear<Fetch>("undici:request:trailers", ({ request }) => endUndici(request));
+  hear<Fetch>("undici:request:error", ({ request, error }) => endUndici(request, codeOf(error)));
+
+  for (const name of ["spawnSync", "execFileSync", "execSync"] as const) watchWaiting(name);
+  syncBuiltinESMExports();
 }

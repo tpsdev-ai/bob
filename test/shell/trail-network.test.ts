@@ -254,4 +254,49 @@ describe("network, request and program observation", () => {
       true,
     );
   }, 25_000);
+
+  it("i: tells how a request ended once, also an encrypted one and one that was given up", () => {
+    const { data, lines } = runSubject("i");
+    const port = data.port as number;
+    const body = lines.filter((l) => l.k !== "start" && l.k !== "stop");
+    const req = { k: "req", m: "GET", host: "127.0.0.1", port };
+    expect(stripLines(body.filter((l) => l.k === "req"))).toEqual([
+      { ...req, err: "EPROTO" },
+      { ...req, err: "other" },
+      { ...req, st: 200 },
+      { ...req, err: "ABORT_ERR" },
+    ]);
+    // undici may connect once more after a request that was given up.
+    const conns = body.filter((l) => l.k === "conn").slice(0, 4);
+    expect(stripLines(conns)).toEqual(
+      [1, 2, 3, 4].map(() => ({ k: "conn", host: "127.0.0.1", port })),
+    );
+    const ends = body.filter((l) => l.k === "conn.end").slice(0, 4);
+    expect(ends.map((l) => [l.step, l.err])).toEqual([
+      [conns[0].n, "EPROTO"],
+      [conns[1].n, "other"],
+      [conns[2].n, "other"],
+      [conns[3].n, "other"], // undici closes it with a code of its own
+    ]);
+  }, 25_000);
+
+  it("j: a local socket that is not there, a connection never tried, a program stopped by a signal", () => {
+    const { lines } = runSubject("j");
+    const body = lines.filter((l) => l.k !== "start" && l.k !== "stop");
+    expect(stripLines(body)).toEqual([
+      { k: "conn", unix: true, err: "ENOENT" },
+      { k: "proc", prog: "node" },
+      { k: "proc.end", step: body[1].n, prog: "node", res: "cut-off" },
+    ]);
+  }, 25_000);
+
+  it("k: names the usual ports, and survives a message of another shape", () => {
+    const { lines } = runSubject("k");
+    const body = lines.filter((l) => l.k !== "start" && l.k !== "stop");
+    expect(stripLines(body)).toEqual([
+      { k: "req", m: "GET", host: "one.example", port: 443, st: 200 },
+      { k: "req", m: "GET", host: "two.example", port: 80, st: 200 },
+      { k: "req", m: "GET", host: "::1", port: 8080, st: 200 },
+    ]);
+  }, 25_000);
 });

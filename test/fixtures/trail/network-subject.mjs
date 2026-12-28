@@ -1,7 +1,9 @@
 import { execFileSync, execSync, spawn, spawnSync } from "node:child_process";
+import { channel } from "node:diagnostics_channel";
 import { once } from "node:events";
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
+import https from "node:https";
 import net from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -376,6 +378,80 @@ async function scenarioH() {
   }
 }
 
+const settle = () => new Promise((resolve) => setTimeout(resolve, 30));
+
+async function scenarioI() {
+  openTrail({ agent: "agent-a" });
+  const { port, close } = await startHttpServer((req, res) => {
+    if (req.url !== "/wait") res.write("first part");
+  });
+  const base = `http://127.0.0.1:${port}`;
+  const failed = (req) => new Promise((resolve) => req.on("error", (err) => resolve(err.code)));
+  try {
+    // An encrypted connection to a server that does not encrypt.
+    await failed(https.get(`https://127.0.0.1:${port}/`, { agent: false }));
+    await settle();
+    // Given up with an error of the program's own, before and after the answer.
+    const waiting = http.get(`${base}/wait`, { agent: false });
+    waiting.on("socket", (socket) =>
+      socket.on("connect", () => waiting.destroy(new Error("no code"))),
+    );
+    await failed(waiting);
+    await settle();
+    const answered = http.get(`${base}/part`, { agent: false });
+    const [response] = await once(answered, "response");
+    response.on("error", () => {});
+    answered.on("error", () => {});
+    answered.destroy(new Error("no code"));
+    await settle();
+    await fetch(`${base}/wait`, { signal: AbortSignal.timeout(200) }).catch(() => {});
+    await settle();
+    console.log(JSON.stringify({ port }));
+  } finally {
+    await close();
+  }
+}
+
+async function scenarioJ() {
+  openTrail({ agent: "agent-a" });
+  const dir = mkdtempSync(join(tmpdir(), "bob-no-socket-"));
+  await new Promise((resolve) => net.connect(join(dir, "s.sock")).on("error", resolve));
+  net
+    .connect(1, "127.0.0.1")
+    .on("error", () => {})
+    .destroy(new Error("given up first"));
+  await settle();
+  rmSync(dir, { recursive: true, force: true });
+
+  const stop = new AbortController();
+  const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
+    signal: stop.signal,
+  });
+  child.on("error", () => {});
+  await once(child, "spawn");
+  stop.abort();
+  await once(child, "exit");
+  console.log(JSON.stringify({}));
+}
+
+async function scenarioK() {
+  openTrail({ agent: "agent-a" });
+  const tell = (name, message) => channel(name).publish(message);
+  for (const origin of ["https://one.example", "http://two.example", "http://[::1]:8080"]) {
+    const request = { method: "GET", origin };
+    tell("undici:request:create", { request });
+    tell("undici:client:sendHeaders", { request });
+    tell("undici:request:headers", { request, response: { statusCode: 200 } });
+    tell("undici:request:trailers", { request });
+    tell("undici:request:error", { request, error: new Error("too late") });
+  }
+  // A message of another shape ends nothing.
+  for (const name of ["undici:request:trailers", "net.client.socket", "child_process"])
+    tell(name, {});
+  await settle();
+  console.log(JSON.stringify({}));
+}
+
 const scenarios = {
   a: scenarioA,
   b: scenarioB,
@@ -385,6 +461,9 @@ const scenarios = {
   f: scenarioF,
   g: scenarioG,
   h: scenarioH,
+  i: scenarioI,
+  j: scenarioJ,
+  k: scenarioK,
 };
 
 const run = scenarios[process.argv[2]];
