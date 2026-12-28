@@ -1456,6 +1456,109 @@ describe("private answers (bob#478)", () => {
     expect(auditTrail(AGENT, home).findings).toEqual([]);
   });
 
+  it("records a mail lookup with how many messages were read and how many the model got (bob#625)", async () => {
+    const home = mkdtempSync(join(tmpdir(), "bob-478-trail-"));
+    cleanups.push(() => rmSync(home, { recursive: true, force: true }));
+    const boot = "0123456789abcdef";
+    const clock = Date.UTC(2026, 11, 22, 18, 0, 0);
+    let monoMs = 0;
+    const trail = new TrailRecorder({
+      agent: AGENT,
+      home,
+      boot,
+      now: () => new Date(clock),
+      mono: () => monoMs,
+    });
+    const line = (fields: Record<string, unknown>) => ({
+      v: 1,
+      agent: AGENT,
+      boot,
+      t: "2026-12-22T18:00:00.000Z",
+      h: expect.any(String),
+      ...fields,
+    });
+
+    const mails = Array.from({ length: 5 }, (_, i) => ({
+      id: `m${i + 1}${"a".repeat(87)}`,
+      subject: '"'.repeat(200),
+      text: "x".repeat(300),
+    }));
+    let searches = 0;
+    const inbox = withMail(mails);
+    const reply: Setup["reply"] = (req) => {
+      if (req.url.pathname.endsWith("/messages")) monoMs += ++searches === 1 ? 5 : 8;
+      return inbox(req);
+    };
+    const h = harness(
+      [
+        {
+          calls: [
+            ["mail_search", { query: "plan", limit: 4 }],
+            ["mail_search", { query: "budget", limit: 5 }],
+          ],
+        },
+        { text: "ok" },
+      ],
+      { trail, block: BLOCK.replace("16384", "8192"), policy: WITH_MAIL, reply },
+    );
+    const turn = trail.record("turn", { org: "talk" });
+    expect(await trail.runInTurn({ n: turn }, () => h.ask("any mail?"))).toBe("ok");
+    trail.record("turn.end", { org: "talk", res: "ok" }, { turn });
+
+    const [sent1 = "", sent2 = ""] = (h.requests[1]?.messages ?? [])
+      .filter((m) => m.role === "tool")
+      .map((m) => m.content);
+    expect(JSON.parse(sent1).messages).toHaveLength(4);
+    expect(JSON.parse(sent2).messages).toHaveLength(2);
+
+    const lines = auditTrail(AGENT, home).files[0]?.lines ?? [];
+    expect(lines.map((l) => l.k)).toEqual([
+      "turn",
+      "model",
+      "model.end",
+      "tool",
+      "tool.end",
+      "tool",
+      "tool.end",
+      "model",
+      "model.end",
+      "turn.end",
+    ]);
+    const partial = lines[6];
+    expect(partial?.rows as number).toBeLessThan(partial?.got as number);
+    expect(lines.slice(3, 7)).toEqual([
+      line({ n: 4, mt: 0, turn, k: "tool", name: "mail_search" }),
+      line({
+        n: 5,
+        mt: 5,
+        turn,
+        step: 4,
+        k: "tool.end",
+        name: "mail_search",
+        bytes: Buffer.byteLength(sent1),
+        got: 4,
+        rows: 4,
+        res: "ok",
+        ms: 5,
+      }),
+      line({ n: 6, mt: 5, turn, k: "tool", name: "mail_search" }),
+      line({
+        n: 7,
+        mt: 13,
+        turn,
+        step: 6,
+        k: "tool.end",
+        name: "mail_search",
+        bytes: Buffer.byteLength(sent2),
+        got: 5,
+        rows: 2,
+        res: "ok",
+        ms: 8,
+      }),
+    ]);
+    expect(auditTrail(AGENT, home).findings).toEqual([]);
+  });
+
   it("records tool.no for unknown tool, repeated lookup and lookup limit with no tool line (bob#625)", async () => {
     const home = mkdtempSync(join(tmpdir(), "bob-478-trail-"));
     cleanups.push(() => rmSync(home, { recursive: true, force: true }));
