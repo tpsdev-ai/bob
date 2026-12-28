@@ -1611,7 +1611,7 @@ describe("the reader", () => {
     ]);
   });
 
-  it("a program or a model call that ends after the time range is open in it", () => {
+  it("a program or a model call that begins in the time range and ends after it is open in it", () => {
     const clock = { t: Date.UTC(2026, 11, 27, 9, 0, 0) };
     const r = rec("agent-a", clock);
     const proc = r.record("proc", { prog: "git" });
