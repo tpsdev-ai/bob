@@ -12,7 +12,6 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomBytes } from "node:crypto";
 import {
   closeSync,
-  existsSync,
   constants as fsConstants,
   fstatSync,
   ftruncateSync,
@@ -225,6 +224,8 @@ export class TrailRecorder {
   private owed: { from: number; why: string } | undefined;
   private stopped = false;
   private made = false;
+  /** Whether a folder or file that is not there is made. */
+  private create = true;
 
   constructor(opts: RecorderOptions) {
     if (!AGENT_NAME.test(opts.agent)) {
@@ -265,8 +266,8 @@ export class TrailRecorder {
   /** The last line. Whatever is recorded after it is dropped. A trail that was removed
    *  meanwhile is not made again for it; one that could not be made until now is. */
   stop(rc: number): number | undefined {
-    const removed = this.made && !existsSync(this.path);
-    const n = removed ? undefined : this.record("stop", { rc });
+    this.create = !this.made;
+    const n = this.record("stop", { rc });
     this.stopped = true;
     return n;
   }
@@ -295,10 +296,10 @@ export class TrailRecorder {
     return undefined;
   }
 
-  /** Make the folders from the trail down if they are missing, and refuse one that is a link. */
+  /** Go through the folders from the trail down, and refuse one that is a link. */
   private checkFolders(): void {
     for (const folder of this.folders) {
-      mkdirSync(folder, { recursive: true, mode: 0o700 });
+      if (this.create) mkdirSync(folder, { recursive: true, mode: 0o700 });
       if (!lstatSync(folder).isDirectory())
         throw Object.assign(new Error("not a folder"), { code: "ENOTDIR" });
     }
@@ -316,8 +317,8 @@ export class TrailRecorder {
       const data = Buffer.from(`${line}\n`, "utf8");
       this.checkFolders();
       const { O_APPEND, O_CREAT, O_NOFOLLOW, O_NONBLOCK, O_WRONLY } = fsConstants;
-      const flags = O_APPEND | O_CREAT | O_NOFOLLOW | O_NONBLOCK | O_WRONLY;
-      const fd = openSync(this.path, flags, 0o600);
+      const flags = O_APPEND | O_NOFOLLOW | O_NONBLOCK | O_WRONLY;
+      const fd = openSync(this.path, this.create ? flags | O_CREAT : flags, 0o600);
       this.made = true;
       try {
         const { size } = fstatSync(fd);
