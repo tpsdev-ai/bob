@@ -111,7 +111,6 @@ export const TRAIL_METHODS = [
   "DELETE",
   "OPTIONS",
   "CONNECT",
-  "WS",
   "other",
 ] as const;
 export const TRAIL_NET_ERRORS = [
@@ -222,6 +221,7 @@ export const TRAIL_KINDS: Record<string, TrailKindSpec> = {
     m: enumField(TRAIL_METHODS),
     host: { type: "host" },
     port: { type: "number" },
+    unix: { type: "boolean" },
     st: { type: "number" },
     err: enumField(TRAIL_NET_ERRORS),
     ms: { type: "number" },

@@ -2,7 +2,7 @@ import { execFileSync, execSync, spawn, spawnSync } from "node:child_process";
 import { createSocket } from "node:dgram";
 import { channel } from "node:diagnostics_channel";
 import { Resolver } from "node:dns/promises";
-import { EventEmitter, once } from "node:events";
+import { once } from "node:events";
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import http2 from "node:http2";
@@ -11,18 +11,29 @@ import net from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Worker } from "node:worker_threads";
-import { request as undiciRequest } from "undici";
+import { Agent, request as undiciRequest } from "undici";
 import { WebSocket, WebSocketServer } from "ws";
 
 const { openTrail } = await import(process.env.TRAIL_MODULE);
 
+const settle = (ms = 30) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** Unlike `once` it does not fail when an error comes first. */
+const closed = (emitter) => new Promise((resolve) => emitter.once("close", resolve));
+
 async function startHttpServer(onRequest) {
   const server = http.createServer(onRequest);
+  // What the program read and wrote on each connection, as the server has it.
+  const carried = [];
+  server.on("connection", (socket) =>
+    socket.on("close", () => carried.push([socket.bytesWritten, socket.bytesRead])),
+  );
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   const { port } = server.address();
   return {
     server,
     port,
+    carried,
     close: async () => {
       server.closeIdleConnections();
       server.closeAllConnections();
@@ -115,35 +126,74 @@ async function runProgramSuite() {
     runSyncCatch(() => execSync("no-such-program-bob-625", { stdio: "pipe" })),
   ];
 
-  return { asyncResults, syncResults, execFileResults, execResults };
-}
-
-async function probe101(port) {
-  return await new Promise((resolve) => {
-    const events = [];
-    let status = null;
-    let code = null;
-    const req = http.get(`http://127.0.0.1:${port}/upgrade`, { agent: false });
-    req.on("response", (res) => {
-      status = res.statusCode ?? null;
-      events.push("response");
-      res.resume();
-    });
-    req.on("error", (err) => {
-      code = err?.code ?? null;
-      events.push("error");
-    });
-    // Node ends the connection itself; with an `upgrade` listener it would leave it open.
-    const late = setTimeout(() => {
-      req.destroy();
-      resolve({ events, status, code });
-    }, 1_000);
-    req.on("close", () => {
-      clearTimeout(late);
-      events.push("close");
-      resolve({ events, status, code });
+  // An option with code behind it is read as often as before, and what it throws comes out.
+  let reads = 0;
+  const counting = {
+    get shell() {
+      reads += 1;
+      return false;
+    },
+  };
+  const readResults = [
+    spawnSync(process.execPath, ["-e", ""], counting).status,
+    runSyncCatch(() => execFileSync(process.execPath, ["-e", ""], counting)).ok,
+    runSyncCatch(() => execSync("exit 0", counting)).ok,
+    reads,
+  ];
+  const thrown = [null, 5, new Error("own")].map((value) => {
+    const options = {
+      get cwd() {
+        throw value;
+      },
+    };
+    return [
+      () => spawnSync(process.execPath, ["-e", ""], options),
+      () => execFileSync(process.execPath, ["-e", ""], options),
+      () => execSync("exit 0", options),
+    ].map((start) => {
+      try {
+        start();
+        return "nothing thrown";
+      } catch (error) {
+        return error === value;
+      }
     });
   });
+  return { asyncResults, syncResults, execFileResults, execResults, readResults, thrown };
+}
+
+/** What a program sees of a 101 answer, with its `upgrade` handler there or not. */
+async function probe101(port, handler) {
+  const events = [];
+  let kept = null;
+  const upgraded = (_response, socket) => {
+    events.push("upgrade");
+    kept = socket;
+  };
+  const req = http.get(`http://127.0.0.1:${port}/upgrade`, { agent: false });
+  req.on("socket", (socket) => socket.on("close", () => events.push("socket closed")));
+  if (handler === "there" || handler === "removed") req.on("upgrade", upgraded);
+  req.on("finish", () => {
+    if (handler === "removed") req.off("upgrade", upgraded);
+    if (handler === "late") req.on("upgrade", upgraded);
+  });
+  req.on("response", (res) => events.push(`response ${res.statusCode}`));
+  req.on("error", (err) => events.push(`error ${err?.code}`));
+  // Node ends the connection itself when no handler is there; with one it stays open.
+  await Promise.race([closed(req), settle(1_000)]);
+  await settle();
+  const open = kept?.destroyed === false;
+  kept?.destroy();
+  return { handler, events, open };
+}
+
+const HANDLERS = ["none", "there", "removed", "late"];
+
+async function probeAll101(port) {
+  const seen = [];
+  for (const handler of HANDLERS) seen.push(await probe101(port, handler));
+  await settle();
+  return seen;
 }
 
 async function scenarioA() {
@@ -158,7 +208,7 @@ async function scenarioA() {
   });
   const wss = new WebSocketServer({ server });
   wss.on("connection", (ws) => {
-    counted.push({ m: "WS", st: 101 });
+    counted.push({ m: "GET", st: 101 });
     ws.on("message", (data) => ws.send(data));
   });
   try {
@@ -270,7 +320,7 @@ async function scenarioC() {
 
 async function scenarioD() {
   const trail = openTrail({ agent: "agent-a" });
-  const { port, close } = await startHttpServer((_req, res) => {
+  const { port, carried, close } = await startHttpServer((_req, res) => {
     res.end("ok");
   });
   const agent = new http.Agent({ keepAlive: true, maxSockets: 1 });
@@ -288,7 +338,7 @@ async function scenarioD() {
     await get();
     agent.destroy();
     await new Promise((resolve) => setTimeout(resolve, 20));
-    console.log(JSON.stringify({ port }));
+    console.log(JSON.stringify({ port, carried }));
   } finally {
     agent.destroy();
     await close();
@@ -376,9 +426,9 @@ async function scenarioH() {
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   const { port } = server.address();
   try {
-    const before101 = await probe101(port);
+    const before101 = await probeAll101(port);
     openTrail({ agent: "agent-a" });
-    const after101 = await probe101(port);
+    const after101 = await probeAll101(port);
     const uncaughtCode = await new Promise((resolve) => {
       process.once("uncaughtException", (err) => resolve(err?.code ?? null));
       spawn("no-such-program-bob-625");
@@ -389,8 +439,6 @@ async function scenarioH() {
     await new Promise((resolve) => server.close(resolve));
   }
 }
-
-const settle = () => new Promise((resolve) => setTimeout(resolve, 30));
 
 async function scenarioI() {
   openTrail({ agent: "agent-a" });
@@ -455,27 +503,11 @@ async function scenarioK() {
   const port = await unusedPort();
   await new Promise((resolve) => net.connect(port, "127.0.0.1").on("error", resolve));
   const tell = (name, message) => channel(name).publish(message);
-  for (const origin of ["https://one.example", "http://two.example", "http://[::1]:8080"]) {
-    const request = { method: "GET", origin };
-    tell("undici:request:create", { request });
-    tell("undici:client:sendHeaders", { request });
-    tell("undici:request:headers", { request, response: { statusCode: 200 } });
-    tell("undici:request:trailers", { request });
-    tell("undici:request:error", { request, error: new Error("too late") });
-  }
-  // A request from before the trail was opened has no line, and its answer still arrives.
-  const early = new EventEmitter();
-  let answered = false;
-  early.on("upgrade", () => {
-    answered = true;
-  });
-  tell("http.client.request.start", { request: early });
-  early.emit("upgrade", { statusCode: 101 });
   // A message of another shape ends nothing.
-  for (const name of ["undici:request:trailers", "net.client.socket", "child_process"])
+  for (const name of ["undici:request:headers", "net.client.socket", "child_process"])
     tell(name, {});
   await settle();
-  console.log(JSON.stringify({ answered, port }));
+  console.log(JSON.stringify({ port }));
 }
 
 async function scenarioL() {
@@ -542,6 +574,7 @@ async function scenarioL() {
 }
 
 async function scenarioM() {
+  const copy = spawnSync;
   const trail = openTrail({ agent: "agent-a" });
   const kinds = (text) =>
     text
@@ -563,6 +596,11 @@ async function scenarioM() {
   spawnSync("echo a", { shell: true });
   execFileSync("echo a", { shell: true });
   spawnSync("echo a", { shell: "/bin/bash" });
+  spawnSync("echo a", { shell: true }, undefined);
+  spawnSync("echo a", { shell: true }, {});
+  spawnSync("echo a", undefined, { shell: true });
+  execSync("echo a", { shell: false, stdio: "pipe" });
+  spawnSync(process.execPath, Object.create({ shell: true }));
   const missing = spawnSync("no-such-program-bob-625");
   let thrownCode = null;
   try {
@@ -571,7 +609,15 @@ async function scenarioM() {
     thrownCode = err?.code ?? null;
   }
   const missingCode = missing.error?.code ?? null;
-  console.log(JSON.stringify({ waited, running, missingCode, thrownCode }));
+
+  // No line: a copy from before the trail, and a start that throws.
+  const { status } = copy(process.execPath, ["-e", "process.exit(4)"]);
+  const { code } = runSyncCatch(() => spawn(process.execPath, ["-e", "", "x".repeat(4e6)]));
+  // No end: it runs on when this process is over.
+  const lasting = spawn("sleep", ["2"], { stdio: "ignore", detached: true });
+  await once(lasting, "spawn");
+  lasting.unref();
+  console.log(JSON.stringify({ waited, running, missingCode, thrownCode, copied: status, code }));
 }
 
 async function scenarioN() {
@@ -581,41 +627,44 @@ async function scenarioN() {
   const server = https.createServer({ ...psk, pskCallback: () => key }, (_q, a) => a.end("hello"));
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   const { port } = server.address();
-  try {
-    let sockClosed = Promise.resolve();
-    const answer = await new Promise((resolve, reject) => {
-      const req = https.get(
-        {
-          host: "127.0.0.1",
-          port,
-          agent: false,
-          ...psk,
-          pskCallback: () => ({ psk: key, identity: "x" }),
-          checkServerIdentity: () => undefined,
-        },
-        (res) => {
-          const chunks = [];
-          res.on("data", (chunk) => chunks.push(chunk));
-          res.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
-        },
-      );
-      const watchClose = (sock) => {
-        sockClosed = new Promise((done) => {
-          if (sock.closed) done();
-          else sock.once("close", done);
-        });
-      };
-      if (req.socket) watchClose(req.socket);
-      else req.once("socket", watchClose);
+  const proxy = await startHttpServer(() => {});
+  const tunnel = [];
+  proxy.server.on("connect", (_req, near) => {
+    const far = net.connect(port, "127.0.0.1", () => {
+      near.write("HTTP/1.1 200 OK\r\n\r\n");
+      near.pipe(far).pipe(near);
+    });
+    for (const end of [near, far]) end.on("error", () => {});
+    tunnel.push(near, far);
+  });
+  const client = {
+    ...psk,
+    pskCallback: () => ({ psk: key, identity: "x" }),
+    checkServerIdentity: () => undefined,
+  };
+  const ask = (options) =>
+    new Promise((resolve, reject) => {
+      const req = https.get({ host: "127.0.0.1", port, ...options }, async (res) => {
+        const over = closed(req.socket);
+        let text = "";
+        for await (const piece of res) text += piece;
+        await over;
+        resolve(text);
+      });
       req.on("error", reject);
     });
-    await sockClosed;
+  try {
+    const answers = [await ask({ ...client, agent: false })];
+    const proxyEnv = { HTTPS_PROXY: `http://127.0.0.1:${proxy.port}` };
+    answers.push(await ask({ ...client, agent: new https.Agent({ ...client, proxyEnv }) }));
     await settle();
-    console.log(JSON.stringify({ port, answer }));
+    console.log(JSON.stringify({ port, proxy: proxy.port, answers }));
   } finally {
+    for (const end of tunnel) end.destroy();
     server.closeIdleConnections();
     server.closeAllConnections();
     await new Promise((resolve) => server.close(resolve));
+    await proxy.close();
   }
 }
 
@@ -738,7 +787,7 @@ async function scenarioQ() {
   }
 }
 
-/** What has a connection's lines only, and then what has none. */
+/** What has a connection's lines only, then what has none, then the same with a request's line. */
 async function scenarioR() {
   openTrail({ agent: "agent-a" });
   const second = http2.createServer((_req, res) => res.end("second"));
@@ -785,13 +834,255 @@ async function scenarioR() {
     const url = `http://127.0.0.1:${port}/worker`;
     const code = `fetch(${JSON.stringify(url)}).then((answer) => answer.text());`;
     await once(new Worker(code, { eval: true }), "exit");
-    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    const address = `http://127.0.0.1:${second.address().port}/second`;
+    const dispatcher = new Agent({ useH2c: true });
+    const answer = await undiciRequest(address, { dispatcher });
+    seen.push(await answer.body.text());
+    await dispatcher.close();
+    server.removeAllListeners("upgrade");
+    server.on("upgrade", (_req, socket) => socket.end("HTTP/1.1 403 Forbidden\r\n\r\n"));
+    const refused = new globalThis.WebSocket(`ws://127.0.0.1:${port}/refused`);
+    await once(refused, "error");
+    seen.push("refused");
+    await settle();
     console.log(JSON.stringify({ second: second.address().port, port, seen }));
   } finally {
     udp.close();
     wss.close();
     second.close();
     await close();
+  }
+}
+
+/** Elapsed time, by a clock that only the scenario moves. */
+async function scenarioS() {
+  let now = 0;
+  openTrail({ agent: "agent-a", mono: () => now });
+  let answer;
+  let arrived = () => {};
+  const { port, close } = await startHttpServer((_req, res) => {
+    answer = res;
+    arrived();
+  });
+  try {
+    now = 100;
+    const sock = net.connect(port, "127.0.0.1");
+    await once(sock, "connect");
+    now = 107;
+    sock.destroy();
+    await once(sock, "close");
+
+    now = 200;
+    const seen = new Promise((resolve) => {
+      arrived = resolve;
+    });
+    const req = http.get(`http://127.0.0.1:${port}/`, { agent: false });
+    await seen;
+    now = 211;
+    answer.writeHead(200, { connection: "close" });
+    answer.write("a");
+    const [response] = await once(req, "response");
+    now = 219;
+    answer.end();
+    response.resume();
+    await once(req, "close");
+    await settle();
+
+    now = 300;
+    const child = spawn(process.execPath, ["-e", "process.stdin.resume()"]);
+    await once(child, "spawn");
+    now = 323;
+    child.stdin.end();
+    await once(child, "exit");
+
+    now = 400;
+    const moving = {
+      get cwd() {
+        now = 429;
+        return tmpdir();
+      },
+    };
+    spawnSync(process.execPath, ["-e", ""], moving);
+    console.log(JSON.stringify({ port }));
+  } finally {
+    await close();
+  }
+}
+
+/** A `Host` header with a name in it, on a connection to an address. */
+async function scenarioT() {
+  openTrail({ agent: "agent-a" });
+  const marker = "header-marker.example";
+  const headers = { host: marker };
+  const hosts = [];
+  const { port, close } = await startHttpServer((req, res) => {
+    hosts.push(req.headers.host);
+    res.end("ok");
+  });
+  const refused = await unusedPort();
+  const dispatcher = new Agent();
+  try {
+    const answer = await undiciRequest(`http://127.0.0.1:${port}/`, { dispatcher, headers });
+    await answer.body.dump();
+    await undiciRequest(`http://127.0.0.1:${refused}/`, { dispatcher, headers }).catch(() => {});
+    await new Promise((resolve) =>
+      http.get({ host: "127.0.0.1", port, headers, agent: false }, (res) => {
+        res.resume();
+        res.on("close", resolve);
+      }),
+    );
+    // A name that was asked for stays one, also when it leads to the address of the last one.
+    await new Promise((resolve) =>
+      http.get(`http://localhost:${port}/`, { agent: false }, (res) => {
+        res.resume();
+        res.on("close", resolve);
+      }),
+    );
+    const named = await undiciRequest(`http://localhost:${port}/`, { dispatcher });
+    await named.body.dump();
+    await dispatcher.close();
+    await settle();
+    console.log(JSON.stringify({ port, refused, marker, hosts }));
+  } finally {
+    await close();
+  }
+}
+
+/** One socket that is told to connect again, and one that is given up while it connects. */
+async function scenarioU() {
+  const trail = openTrail({ agent: "agent-a" });
+  const { port, close } = await startHttpServer(() => {});
+  const refused = [await unusedPort(), await unusedPort()];
+  try {
+    const socket = new net.Socket();
+    socket.on("error", () => {});
+    const attempt = async (n, to, then) =>
+      await trail.runInTurn({ n }, async () => {
+        const over = closed(socket);
+        socket.connect(to, "127.0.0.1");
+        if (then !== undefined) {
+          await once(socket, "connect");
+          then();
+        }
+        await over;
+      });
+    await attempt(3, refused[0]);
+    await attempt(4, refused[1]);
+    await attempt(5, port, () => socket.destroy());
+    await attempt(6, port, () => socket.destroy(new Error("no code")));
+    await attempt(7, refused[0]);
+
+    // Told again before anybody has heard of the end.
+    const hasty = net.connect(port, "127.0.0.1");
+    await once(hasty, "connect");
+    hasty.on("error", () => {});
+    hasty.destroy(new Error("no code"));
+    await new Promise((resolve) => hasty.connect(port, "127.0.0.1", resolve));
+    hasty.destroy();
+    await settle();
+
+    const early = net.connect(port, "127.0.0.1");
+    early.once("connectionAttempt", () => process.nextTick(() => early.destroy()));
+    await once(early, "close");
+
+    // Still open when the process ends.
+    await once(net.connect(port, "127.0.0.1"), "connect");
+    process.stdout.write(JSON.stringify({ port, refused }), () => process.exit(0));
+    await settle(5_000);
+  } finally {
+    await close();
+  }
+}
+
+/** Requests that end without an answer that Node announces. */
+async function scenarioV() {
+  const told = async (req) => {
+    const events = [];
+    for (const name of ["connect", "response", "abort", "error", "close"])
+      req.on(name, (value) => {
+        events.push(name === "error" ? `error ${value.code}` : name);
+        if (name === "connect") value.socket.destroy();
+      });
+    req.end();
+    await Promise.race([closed(req), settle(1_000)]);
+    await settle();
+    return events;
+  };
+  const { server, port, close } = await startHttpServer((_req, res) => res.end());
+  let status = "200 OK";
+  server.on("connect", (_req, socket) => socket.end(`HTTP/1.1 ${status}\r\n\r\n`));
+  const run = async () => {
+    status = "200 OK";
+    const local = { host: "127.0.0.1", port, agent: false };
+    const seen = [await told(http.request({ ...local, method: "CONNECT", path: "a.example:443" }))];
+    const given = http.request(local);
+    given.abort();
+    seen.push(await told(given));
+    status = "407 Proxy Authentication Required";
+    const agent = new https.Agent({ proxyEnv: { HTTPS_PROXY: `http://127.0.0.1:${port}` } });
+    seen.push(await told(https.request("https://b.example/", { agent })));
+    agent.destroy();
+    return seen;
+  };
+  try {
+    const before = await run();
+    openTrail({ agent: "agent-a" });
+    const after = await run();
+    console.log(JSON.stringify({ port, before, after }));
+  } finally {
+    await close();
+  }
+}
+
+/** The place of a request is the one that its connection reached. */
+async function scenarioW() {
+  const dir = mkdtempSync(join(tmpdir(), "bob-place-"));
+  const socketPath = join(dir, "s.sock");
+  const { port, close } = await startHttpServer((req, res) => {
+    res.statusCode = req.url.startsWith("http:") ? 407 : 200;
+    req.resume();
+    res.end("ok");
+  });
+  const local = http.createServer((_req, res) => res.end("ok"));
+  await new Promise((resolve) => local.listen(socketPath, resolve));
+  const get = (...args) =>
+    new Promise((resolve, reject) => {
+      const req = http.get(...args, (res) => {
+        res.resume();
+        res.on("end", () => setImmediate(resolve));
+      });
+      req.on("error", reject);
+    });
+  const early = new http.Agent({ keepAlive: true });
+  const proxied = new http.Agent({ proxyEnv: { HTTP_PROXY: `http://127.0.0.1:${port}` } });
+  const dispatcher = new Agent({ connect: { socketPath } });
+  try {
+    await get(`http://127.0.0.1:${port}/`, { agent: early });
+    openTrail({ agent: "agent-a" });
+    await get(`http://127.0.0.1:${port}/`, { agent: early });
+    await get("http://example.test:4567/", { agent: proxied });
+    await get({ socketPath, path: "/", agent: false });
+    const answer = await undiciRequest("http://name.test/", { dispatcher });
+    await answer.body.dump();
+    // It fails before its first piece.
+    const nothing = {
+      async *[Symbol.asyncIterator]() {
+        await settle();
+        yield Promise.reject(new Error("no upload"));
+      },
+    };
+    const upload = { method: "POST", body: nothing };
+    const error = await undiciRequest(`http://127.0.0.1:${port}/`, upload).catch((err) => err);
+    await dispatcher.close();
+    await settle();
+    console.log(JSON.stringify({ port, socketPath, error: error.message }));
+  } finally {
+    early.destroy();
+    proxied.destroy();
+    await close();
+    await new Promise((resolve) => local.close(resolve));
+    rmSync(dir, { recursive: true, force: true });
   }
 }
 
@@ -814,6 +1105,11 @@ const scenarios = {
   p: scenarioP,
   q: scenarioQ,
   r: scenarioR,
+  s: scenarioS,
+  t: scenarioT,
+  u: scenarioU,
+  v: scenarioV,
+  w: scenarioW,
 };
 
 const run = scenarios[process.argv[2]];

@@ -467,8 +467,8 @@ describe("the recorder", () => {
       ],
       [
         "req",
-        { m: "WS", host: "host-a", port: 8080, st: 101, err: "ABORT_ERR", ms: 3 },
-        { m: "WS", host: "host-a", port: 8080, st: 101, err: "ABORT_ERR", ms: 3 },
+        { m: "HEAD", host: "host-a", port: 8080, st: 101, err: "ABORT_ERR", ms: 3 },
+        { m: "HEAD", host: "host-a", port: 8080, st: 101, err: "ABORT_ERR", ms: 3 },
       ],
       [
         "req",
