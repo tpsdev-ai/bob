@@ -466,3 +466,52 @@ describe("route lines when a provider has no session", () => {
     expect(all.filter((line) => line.k === "turn")).toHaveLength(1);
   });
 });
+
+describe("the order of the route lines", () => {
+  it("keeps one line per change, in the order the turn tried them", async () => {
+    const first = sessionFor(() => refusalMessage("prov-a", "model-a"));
+    const second = sessionFor(() => {
+      const m = message({ provider: "prov-b", model: "model-b", stopReason: "error" });
+      (m as unknown as Record<string, unknown>).bobProviderRefusal = {
+        class: "payment",
+        provider: "prov-b",
+        model: "model-b",
+      };
+      return m;
+    });
+    const third = sessionFor(() => message({ provider: "prov-c", model: "model-c" }));
+    const service = {
+      names: ["prov-a/model-a", "prov-b/model-b", "prov-c/model-c"],
+      choose: (tried?: ReadonlySet<number>) =>
+        tried === undefined
+          ? { index: 0, probe: false }
+          : tried.has(1)
+            ? { index: 2, probe: false }
+            : { index: 1, probe: false },
+      earliestTry: () => undefined,
+      turnRefused: () => {},
+      turnAnswered: () => {},
+      probeEnded: () => {},
+    } as unknown as ProviderService;
+    const rec = new TrailRecorder({ agent: "agent-a", home });
+    rec.setProviders(["prov-a/model-a", "prov-b/model-b", "prov-c/model-c"]);
+    const admissionService = createTurnAdmission({
+      trail: rec,
+      providers: service,
+      ownSession: async (_origin, index) => ({
+        session: [first, second, third][index] as RunSession,
+        close: () => {},
+      }),
+    });
+    admissionService.start();
+    await admissionService.admitTurn({ kind: "discord", channelId: "100" }, "first");
+    const all = readTrail("agent-a", home).flatMap((file) => file.lines as never[]);
+    expect(all.filter((line) => line.k === "turn")).toHaveLength(1);
+    const routes = all.filter((line) => line.k === "route");
+    expect(routes.map((line) => [line.ask, line.used, line.why])).toEqual([
+      [0, "prov-b/model-b", "limit"],
+      [1, "prov-c/model-c", "payment"],
+    ]);
+    expect(all.filter((line) => line.k === "turn.end")).toHaveLength(1);
+  });
+});
