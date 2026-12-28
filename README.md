@@ -549,7 +549,8 @@ session, a talk, an interactive launch) writes one file,
 `~/.bob/trail/<agent>/<YYYY-MM>/<boot>.jsonl`, or `<BOB_STATE_DIR>/trail/…` when that
 variable holds an absolute path. The month is the one of its start, in UTC. New folders
 are `0700` and new files `0600`. One line per step: `start`, `stop`, `turn`, `turn.end`,
-`tool`, `tool.end`, `tool.no` (a call that bob or pi did not run), `model`, `model.end`,
+`tool`, `tool.end`, `tool.no` (a call that bob or pi did not run), `in.no` (an arrival that
+became no turn), `model`, `model.end`,
 `conn`, `conn.end`, `req`, `proc`, `proc.end` and `gap` (steps whose lines could not be
 written). Each line has a number, the time, the milliseconds since the file was begun and
 a SHA-256 over itself and the hash of the line before. Lines hold no message, answer, path, argument, error text or secret: each kind
@@ -568,6 +569,10 @@ the provider and the model, and `summary` when the request shortens the session.
 `not-included`, `down` or `failed`) and has the tokens that the server reported: `in`
 without those it had cached, `cached`, `out`, and `think`, which is part of `out`. A
 second try after an empty answer is a request of its own.
+
+A message that arrived and became no turn has an `in.no` line of its own, with where it
+came from, the job when one names it, and why. The line holds no name, id, address or
+text of anybody.
 
 A `conn` line is a connection that this process made or could not make, with the host as
 it was asked for, or `unix` for a local socket; its `conn.end` has the bytes read and
@@ -589,7 +594,7 @@ cannot be read. The exit code is then 1, without `--check` too; with `--check` i
 1 when there is no trail. A last line without its end is named as well, and is a fault
 only after a stop: a process may be writing it. bob does not notice lines removed from
 the end of a file, a file that is gone, or a file that was written anew. The report ends
-by naming what is not recorded yet (arrivals, memory, files, the lookups of a talk), and
+by naming what is not recorded yet (memory, files, the lookups of a talk), and
 that the agent's own account writes the files.
 
 ## `run` logs and retention

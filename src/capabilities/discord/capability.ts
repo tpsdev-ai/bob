@@ -36,6 +36,7 @@ import { encodeJsonLineString } from "../../shell/json-line.js";
 import type { ProviderNoticeService } from "../../shell/provider-episode.js";
 import { ProviderRefusedError, providerRefusalReply } from "../../shell/provider-refusal.js";
 import { ReasoningOnlyExhaustedError } from "../../shell/reasoning-retry.js";
+import { notTaken } from "../../shell/trail/tell.js";
 import {
   type AdmissionToken,
   SessionNotBuiltError,
@@ -456,13 +457,17 @@ export function wireDiscordCapability(opts: WireOptions): WiredCapability {
     // bob#612: in the owner's confirmed DM nobody else can be meant.
     if (!config.dispatchAll && !msg.mentionsBot && !msg.ownerDm) return;
     const cleaned = cleanContent(msg.content, msg.mentions);
-    if (cleaned.length === 0) return;
+    if (cleaned.length === 0) {
+      notTaken(msg.guildId === undefined ? "discord-dm" : "discord", "no-text");
+      return;
+    }
     // The destination is captured HERE, at dispatch. The reply below is
     // addressed to THIS turn's channel/message, so a later inbound message on
     // another channel can never move where this turn's answer lands.
     const turn = createDiscordTurn(msg);
     // bob#612: the check of an owner's direct message can outlast the runtime.
     if (msg.ownerDm && opts.isClosed?.()) {
+      notTaken("discord-dm", "stopping");
       log("discord: a direct message was not answered: bob is shutting down.");
       return;
     }

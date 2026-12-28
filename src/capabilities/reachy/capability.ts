@@ -26,6 +26,7 @@
 
 import { createHash, randomUUID } from "node:crypto";
 import { type TSchema, Type } from "typebox";
+import { notTaken } from "../../shell/trail/tell.js";
 import type { TurnOrigin } from "../../shell/turn-origin.js";
 import { PROFILE_TOOLS } from "./config.js";
 import { EchoGuard } from "./echo.js";
@@ -620,6 +621,7 @@ export function wireReachyCapability(opts: WireOptions): WiredReachy {
    *  await; the drops and refusals below carry fixed codes. */
   async function admitVoiceTranscript(transcript: Transcript): Promise<DecisionSummary> {
     if (opts.admitVoiceTurn === undefined) {
+      notTaken("voice", "not-allowed");
       log("reachy: an addressed transcript has no voice admission in this core; not admitted");
       return { kind: "none" };
     }
@@ -628,6 +630,7 @@ export function wireReachyCapability(opts: WireOptions): WiredReachy {
     const reserved = voiceBounds.reserve();
     if (typeof reserved === "string") {
       lastTranscript = null;
+      notTaken("voice", "busy");
       log(`reachy: dropped an addressed transcript (${reserved}); not admitted`);
       return { kind: "drop" };
     }

@@ -31,7 +31,7 @@ import {
   ToolLoopDetector,
   ToolLoopError,
 } from "./tool-loop.js";
-import type { TrailRecorder, TrailTurn } from "./trail/record.js";
+import type { TRAIL_IN_NO_WHY, TrailRecorder, TrailTurn } from "./trail/record.js";
 import { approvedOrigin, type TurnOrigin } from "./turn-origin.js";
 import { rejectUnrecoveredEmptyResponse } from "./unrecovered-empty-response.js";
 
@@ -348,6 +348,19 @@ export function createTurnAdmission(
       const trailTurn: TrailTurn = {};
       let admitted = false;
       let res = "failed";
+      // Why the turn was never admitted, when the admission itself said no. One variable,
+      // set by `refuse` and written once, by the `run`'s finally.
+      let notTakenWhy: (typeof TRAIL_IN_NO_WHY)[number] | undefined;
+      const refuse = (why: (typeof TRAIL_IN_NO_WHY)[number], message: string): Error => {
+        notTakenWhy = why;
+        return new Error(message);
+      };
+      const writeNotTaken = (): void => {
+        if (admitted || notTakenWhy === undefined) return;
+        const why = notTakenWhy;
+        notTakenWhy = undefined;
+        opts.trail?.record("in.no", { ...trailFields, why });
+      };
       const runInner = async (): Promise<unknown[]> => {
         // A conversation's session, and a job's, is taken below, once its provider is chosen.
         let voiceTarget: RunSession | undefined;
@@ -395,18 +408,18 @@ export function createTurnAdmission(
         }
         if (closed) {
           discardVoice();
-          throw new Error("bob: turn admission is closed");
+          throw refuse("stopping", "bob: turn admission is closed");
         }
         const token: AdmissionToken = {};
         const refusal = beforePrompt(() => preflight?.beforeStart?.(token) ?? null);
         if (refusal !== null) {
           discardVoice();
-          throw new Error(`bob: ${isVoice ? "voice turn" : "turn"} not admitted: ${refusal}`);
+          throw refuse("busy", `bob: ${isVoice ? "voice turn" : "turn"} not admitted: ${refusal}`);
         }
         // beforeStart may have closed the admission.
         if (closed) {
           discardVoice();
-          throw new Error("bob: turn admission is closed");
+          throw refuse("stopping", "bob: turn admission is closed");
         }
         // bob#625: from here on the turn is admitted, whatever provider (or none) takes it.
         trailTurn.n = opts.trail?.record("turn", trailFields);
@@ -785,9 +798,9 @@ export function createTurnAdmission(
       };
       const run = async (): Promise<unknown[]> => {
         await bound;
-        if (closed) throw new Error("bob: turn admission is closed");
         const trail = opts.trail;
         try {
+          if (closed) throw refuse("stopping", "bob: turn admission is closed");
           return await (trail === undefined ? runInner() : trail.runInTurn(trailTurn, runInner));
         } catch (err) {
           const refused = err instanceof ProviderRefusedError;
@@ -795,9 +808,14 @@ export function createTurnAdmission(
           throw err;
         } finally {
           if (admitted) trail?.record("turn.end", { ...trailFields, res }, { turn: trailTurn.n });
+          else writeNotTaken();
         }
       };
-      if (closed) return Promise.reject(new Error("bob: turn admission is closed"));
+      if (closed) {
+        const error = refuse("stopping", "bob: turn admission is closed");
+        writeNotTaken();
+        return Promise.reject(error);
+      }
       if (key !== undefined) conversations.queue(key);
       const result = tail.then(run);
       tail = result.catch(() => {});

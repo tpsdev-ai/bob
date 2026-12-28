@@ -33,6 +33,7 @@ import {
   Routes,
 } from "discord.js";
 import type { DiscordClient, DiscordMentions, DiscordMessage } from "../../shell/discord-types.js";
+import { notTaken } from "../../shell/trail/tell.js";
 import { withTimeout } from "./capability.js";
 
 // The REST request function this binding hands to discord.js, replacing
@@ -301,12 +302,16 @@ export class DiscordJsClient implements DiscordClient {
       else if (fromOwner && m.channel?.type !== ChannelType.GroupDM)
         void this.isOwnerDm(m.channelId, owner).then((confirmed) => {
           if (confirmed) this.deliver(m, { fromOwner, ownerDm: true });
+          else notTaken("discord-dm", "not-allowed");
         });
-      else if (!this.directDropLogged) {
-        this.directDropLogged = true;
-        console.error(
-          "discord: dropped a direct message; bob takes only its owner's own new messages and replies in their one-to-one DM. Further ones of this kind are dropped without a line.",
-        );
+      else {
+        notTaken("discord-dm", "not-allowed");
+        if (!this.directDropLogged) {
+          this.directDropLogged = true;
+          console.error(
+            "discord: dropped a direct message; bob takes only its owner's own new messages and replies in their one-to-one DM. Further ones of this kind are dropped without a line.",
+          );
+        }
       }
     });
   }

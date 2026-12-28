@@ -93,6 +93,7 @@ import {
 import { readBlock } from "./bob-yaml.js";
 import { ORIGIN_FIELD_LIMITS } from "./origin-limits.js";
 import { type GroupOps, NODE_GROUP_OPS } from "./process-group.js";
+import { notTaken } from "./trail/tell.js";
 
 // A maildir record as TPS writes it. Every field is an unsigned claim; the
 // consumer trusts only the verified inner envelope (envelope.ts).
@@ -878,6 +879,7 @@ export class MailConsumer {
         else this.stats.noReply += 1;
       } else {
         this.stats.duplicates += 1;
+        notTaken("mail", "duplicate");
       }
       this.log(`tps-mail: ${messageId} from ${sender} already answered (replied/ marker); acked`);
       return;
@@ -997,6 +999,7 @@ export class MailConsumer {
       return;
     }
     this.stats.held[reason] += 1;
+    notTaken("mail", "malformed");
     this.log(`tps-mail: HELD ${file} for manual inspection (${reason}: ${detail})`);
   }
 
@@ -1114,6 +1117,14 @@ export class MailConsumer {
   }
 
   private refuse(file: string, reason: RefusalReason, detail: string): void {
+    notTaken(
+      "mail",
+      reason === "malformed"
+        ? "malformed"
+        : reason === "id-collision"
+          ? "duplicate"
+          : "not-allowed",
+    );
     this.stats.refused[reason] += 1;
     const refusedDir = join(this.inboxRoot, "refused");
     try {

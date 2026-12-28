@@ -13,6 +13,7 @@ import { syncBuiltinESMExports } from "node:module";
 import type { Socket } from "node:net";
 import { basename } from "node:path";
 import type { TrailRecorder } from "./record.js";
+import { trailChannel } from "./tell.js";
 
 type Coded = { code?: unknown };
 type Ended = { status?: number | null; signal?: string | null };
@@ -26,6 +27,8 @@ interface Begun {
 
 let trail: TrailRecorder;
 let watching = false;
+/** The kinds bob's own modules tell (tell.ts); a later kind is added here by name. */
+const TOLD = ["in.no"] as const;
 const requests = new WeakMap<object, Begun>();
 /** The port that a socket reached; Node forgets it when the socket is destroyed. */
 const reached = new WeakMap<object, number | undefined>();
@@ -154,6 +157,14 @@ export function observe(recorder: TrailRecorder): void {
   watching = true;
   hear<{ socket: Socket }>("net.client.socket", ({ socket }) => watchSocket(socket));
   hear<{ process: ChildProcess }>("child_process", ({ process }) => watchProgram(process));
+  // bob's own modules publish on their channel; only a listed kind is a line, so nothing
+  // told can write `stop`, `turn` or `tool`.
+  trailChannel().subscribe((message) => {
+    try {
+      const told = message as { kind: string; fields: Record<string, unknown> };
+      if ((TOLD as readonly string[]).includes(told.kind)) trail.record(told.kind, told.fields);
+    } catch {}
+  });
 
   type Http = { request: ClientRequest; response: IncomingMessage; error: Coded };
   hear<Http>("http.client.request.created", ({ request }) => requests.set(request, begin()));

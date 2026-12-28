@@ -326,7 +326,7 @@ describe("an admitted turn's trail", () => {
           beforeStart: () => "muted",
         }),
       ).rejects.toThrow("muted");
-      expect(linesOf("agent-a")).toEqual([]);
+      expect(linesOf("agent-a").filter((line) => line.k !== "in.no")).toEqual([]);
       await admission.admitTurn({ kind: "discord", channelId: "1", guildId: "2" }, "go");
     } finally {
       admission.close();

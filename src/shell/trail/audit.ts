@@ -207,6 +207,12 @@ function modelText(calls: readonly TrailLine[], lines: readonly TrailLine[]): st
   return `${calls.length} model calls (${names}; ${read} tokens in, ${sum("out")} out)`;
 }
 
+/** One `in.no` line: what arrived and became no turn, and why. */
+function notTakenText(line: TrailLine): string {
+  const job = typeof line.job === "string" ? ` ${line.job}` : "";
+  return `not taken: ${String(line.org)}${job}, ${String(line.why)}`;
+}
+
 /** A step that belongs to no turn. */
 function loneText(line: TrailLine, lines: readonly TrailLine[]): string | undefined {
   const place = [line.host, line.port].filter((part) => part !== undefined).join(":");
@@ -292,6 +298,9 @@ export function formatReport(read: AuditRead, from = -Infinity, to = Infinity): 
       } else if (line.k === "gap") {
         const steps = `${String(line.from)} to ${String(line.to)}`;
         out.push(`${clockOf(line)} hole: steps ${steps} have no line (${String(line.why)})`);
+      } else if (line.k === "in.no") {
+        // A line of its own, also when it falls inside a turn's time.
+        out.push(`${clockOf(line)} ${notTakenText(line)}`);
       } else if (line.turn === undefined) {
         const text = loneText(line, file.lines);
         if (text !== undefined) out.push(`${clockOf(line)} ${text}`);
@@ -308,7 +317,7 @@ export function formatReport(read: AuditRead, from = -Infinity, to = Infinity): 
       ? "The files are whole."
       : `The files have ${faults} fault(s); --check lists them.`,
   );
-  out.push("Not recorded yet: arrivals, memory, files; the lookups of a talk.");
+  out.push("Not recorded yet: memory, files; the lookups of a talk.");
   out.push("The agent's own account writes these files.");
   return out;
 }

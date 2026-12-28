@@ -1,0 +1,1 @@
+- **A line for each arrival that became no turn.** An `in.no` line names where something arrived (`discord`, `discord-dm`, `voice`, `cron` or `mail`), the job when one names it, and why it became no turn; `bob audit` prints it as a line of its own. The line holds no name, id, address or text of anybody.

@@ -17,6 +17,7 @@ import { Cron } from "croner";
 import type { CronEntry } from "./index.js";
 import { ProviderRefusedError } from "./provider-refusal.js";
 import { MAX_TIMER_MS } from "./run-bounds.js";
+import { notTaken } from "./trail/tell.js";
 
 export type TimerHandle = ReturnType<typeof setTimeout>;
 
@@ -124,6 +125,7 @@ export function startCronScheduler(deps: CronSchedulerDeps): CronSchedulerHandle
       cron = new Cron(entry.schedule);
     } catch (err) {
       const reason = err instanceof Error ? err.message : "invalid cron expression";
+      notTaken("cron", "malformed", entry.name);
       log(`cron: skipping ${entry.name} — bad schedule "${entry.schedule}": ${reason}`);
       continue;
     }

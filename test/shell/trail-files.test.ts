@@ -979,7 +979,7 @@ describe("the reader", () => {
     // Process 1 is there on every computer, and belongs to someone else.
     wanted.push(`${time()} last line; no stop line; a process 1 is running`);
     const footer = [
-      "Not recorded yet: arrivals, memory, files; the lookups of a talk.",
+      "Not recorded yet: memory, files; the lookups of a talk.",
       "The agent's own account writes these files.",
     ];
     const report = (agent: string, bounds: { from?: string; to?: string } = {}): string[] => {
