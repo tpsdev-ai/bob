@@ -347,25 +347,57 @@ describe("a session's stream function on a recorded runtime", () => {
     ]);
   });
 
-  it("calls an answer that bob itself ends at the output limit capped, with the server's own counts", async () => {
+  /** An answer of six pieces, of which bob takes three; `ended` says how the request ends then. */
+  async function tooLong(
+    ended: (
+      stream: AssistantMessageEventStream,
+      signal: AbortSignal,
+    ) => Pick<AssistantMessageEventStream, "result">,
+  ) {
     const ask = inSession((_model, _context, options) => {
-      const { signal } = options as { signal: AbortSignal };
       const stream = createAssistantMessageEventStream();
       const partial = message({ content: [{ type: "text", text: "" }] });
       stream.push({ type: "start", partial });
       stream.push({ type: "text_start", contentIndex: 0, partial });
       for (const delta of "abcdef")
         stream.push({ type: "text_delta", contentIndex: 0, delta, partial });
-      // As a real client does: the count of what was read had come first, and the abort ends it.
+      return ended(stream, (options as { signal: AbortSignal }).signal);
+    });
+    const answer = await ask({ maxTokens: 3 });
+    expect([answer.stopReason, answer.usage.input, answer.usage.output]).toEqual(["length", 0, 3]);
+    return brief();
+  }
+
+  it("calls a request that bob breaks off at the output limit capped, with the server's own counts", async () => {
+    const seen = await tooLong((stream, signal) => {
       signal.addEventListener("abort", () => {
         const error = message({ stopReason: "aborted", usage: usage(5, 0) });
         stream.push({ type: "error", reason: "aborted", error });
       });
       return stream;
     });
-    const answer = await ask({ maxTokens: 3 });
-    expect([answer.stopReason, answer.usage.input, answer.usage.output]).toEqual(["length", 0, 3]);
-    expect(brief()).toEqual([start, { ...start, k: "model.end", step: 1, read: 5, res: "capped" }]);
+    expect(seen).toEqual([start, { ...start, k: "model.end", step: 1, read: 5, res: "capped" }]);
+  });
+
+  it("calls it capped too when the request then fails without an answer", async () => {
+    const seen = await tooLong((stream, signal) => {
+      const failed = new Promise<never>((_resolve, reject) =>
+        signal.addEventListener("abort", () => reject(new Error("closed"))),
+      );
+      return Object.assign(stream, { result: () => failed });
+    });
+    expect(seen).toEqual([start, { ...start, k: "model.end", step: 1, res: "capped" }]);
+  });
+
+  it("calls it ok when the server had ended the answer before bob stopped reading", async () => {
+    const seen = await tooLong((stream) => {
+      stream.push({ type: "done", reason: "stop", message: message({ usage: usage(5, 6) }) });
+      return stream;
+    });
+    expect(seen).toEqual([
+      start,
+      { ...start, k: "model.end", step: 1, read: 5, out: 6, res: "ok" },
+    ]);
   });
 });
 
