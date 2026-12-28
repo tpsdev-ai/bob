@@ -27,7 +27,7 @@ interface Begun {
 let trail: TrailRecorder;
 let watching = false;
 /** The kinds that bob's own modules tell (tell.ts), and no other: `stop` is not one. */
-const TOLD: ReadonlySet<string> = new Set(["in.no", "mem", "mem.row", "mem.held"]);
+const TOLD: ReadonlySet<string> = new Set(["in.no", "mem", "mem.held"]);
 const requests = new WeakMap<object, Begun>();
 /** The port that a socket reached; Node forgets it when the socket is destroyed. */
 const reached = new WeakMap<object, number | undefined>();

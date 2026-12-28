@@ -12,7 +12,7 @@ export const trailChannel = channel("bob:trail");
 export interface Told {
   kind: string;
   fields: Record<string, unknown>;
-  /** A `mem` message carries the rows it brought back; observe.ts names its number in each. */
+  /** The rows of a `mem` message; observe.ts gives each the number of the `mem` line. */
   rows?: readonly Record<string, unknown>[];
 }
 
@@ -27,7 +27,7 @@ export function notTaken(
   tell({ kind: "in.no", fields: { org, why, job } });
 }
 
-/** One request to Flair's memory and the rows it brought back, written as one step. */
+/** One call to Flair's memory and its rows: a `mem` line, and a `mem.row` for each row. */
 export function memoryTold(
   fields: Record<string, unknown>,
   rows: readonly Record<string, unknown>[],
@@ -35,7 +35,7 @@ export function memoryTold(
   tell({ kind: "mem", fields, rows });
 }
 
-/** Rows that Flair returned and the turn that runs does not show. */
+/** How many rows that Flair sent are kept from the turn that runs. */
 export function heldBack(rows: number): void {
   tell({ kind: "mem.held", fields: { rows } });
 }

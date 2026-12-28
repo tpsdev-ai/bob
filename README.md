@@ -583,18 +583,17 @@ of this kind, or none from this sender), `busy`, `duplicate`, `malformed`, `stop
 `no-text`. The line holds no name, id, address or text of anybody. A message on a
 Discord server, or words in the room, that do not address bob have none.
 
-A `mem` line is one request that bob's Flair client made for memories or the soul, for
-example for the memory tools, the context at a session's start, the reviews' memory or
-the receipts of private reads. It has the op (`search`, `get`, `list`, `write`,
-`delete`, `soul`, `start` for the context at the start, or `other`), how it ended (`ok`,
-`not-found`, `refused` for 401 or 403, or `failed`), the HTTP status when there was one,
-how many rows it returned, wrote or deleted, and its milliseconds. `start` has no
-`rows`: Flair answers it with one text. A `mem.row` line follows for each row, with its
-`id`, its owner in `of` when the row names one, and `vis`: `private`, `shared` or
-`unknown`. An id of bob's own form (a name, a hyphen and a UUID) is kept; any other is
-`other`, because it can be words that somebody chose. `mem.held` says how many rows bob
-kept from a turn that may not see them. The soul that the setup writes with the
-administrator's password has no `mem` line.
+A `mem` line is one use of Flair by bob's own client: a memory `search`, `get`, `list`,
+`write` or `delete`, a `soul` entry read or written, or the `start` context of a
+session. It says how that ended for bob (`ok`, `not-found`, `refused` for 401 or 403, or
+`failed`), its milliseconds and, unless it failed, in `rows` how many rows bob got,
+wrote or deleted; `start` has none, because Flair answers it with one text. A `mem.row`
+line follows for each of these rows, with its `id`, its owner in `of` when the row names
+one, and `vis`: `private`, `shared` or `unknown`. An id of bob's own form (a name, a
+hyphen and a UUID) is kept; any other is `other`, because it can be words that somebody
+chose. `mem.held` says how many rows that Flair sent bob kept from the turn: memories of
+a private conversation, or another agent's private ones. The soul that the setup writes
+with the administrator's password has no `mem` line.
 
 A `conn` line is a connection that this process made or could not make, with the host as
 it was asked for and the port when it got that far, or `unix` for a local socket; a
