@@ -621,7 +621,7 @@ describe("an interactive launch records one turn per agent run", () => {
     ]);
   }, 30_000);
 
-  it("ends a turn as failed when pi cannot save the session, whatever came before", async () => {
+  it("ends a turn that is not cancelled as failed when pi cannot save the session", async () => {
     const read = { calls: [{ id: "t1", name: "read", args: { path: "note.txt" } }] };
     for (const [name, first, wanted] of [
       ["after-ok", [{ text: "DONE" }], ["ok", "failed"]],
@@ -653,6 +653,40 @@ describe("an interactive launch records one turn per agent run", () => {
       const turns = lines.filter((l) => l.k === "turn");
       expect(ends.map((l) => l.turn)).toEqual(turns.map((l) => l.n));
     }
+  }, 30_000);
+
+  it("ends a cancelled turn as cut-off, also when pi cannot save the session", async () => {
+    const trail = new TrailRecorder({ agent: "testbot", home: root });
+    const sessions = SessionManager.create(join(root, "testbot", "work"), join(root, "saved"));
+    const open = Promise.withResolvers<void>();
+    const { runtime } = await buildLiveSession({
+      trail,
+      launch: true,
+      sessions,
+      steps: [{ text: "DONE" }, { untilAborted: () => open.resolve() }],
+    });
+    const session = runtime.session as unknown as {
+      prompt(text: string): Promise<void>;
+      abort(): Promise<void>;
+    };
+    await session.prompt("One.");
+    const second = session.prompt("Two.").then(
+      () => "saved",
+      (err: Error) => err.message,
+    );
+    await open.promise;
+    const file = sessions.getSessionFile() as string;
+    rmSync(file);
+    mkdirSync(file);
+    await session.abort().catch(() => {});
+    expect(await second).toMatch(/EISDIR/);
+    const lines = auditTrail("testbot", root).files.flatMap((f) => f.lines);
+    const turns = lines.filter((l) => l.k === "turn").map((l) => l.n);
+    const ends = lines.filter((l) => l.k === "turn.end").map((l) => [l.turn, l.res]);
+    expect(ends).toEqual([
+      [turns[0], "ok"],
+      [turns[1], "cut-off"],
+    ]);
   }, 30_000);
 
   it("writes turn.end once as cut-off when disposed while its model request is open", async () => {
