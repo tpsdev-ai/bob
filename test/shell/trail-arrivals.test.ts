@@ -188,7 +188,7 @@ describe("the Discord capability's drops", () => {
       channelId: "100000000000000019",
       guildId: "100000000000000002",
       content: MARK,
-      mentionsBot: false,
+      mentionsBot: true,
     });
     client.fire({ guildId: "100000000000000002", content: MARK, mentionsBot: false });
     expect(lines()).toEqual([line(2, { org: "discord", why: "no-text" })]);
@@ -738,7 +738,7 @@ describe("the turn admission", () => {
 });
 
 describe("the channel itself", () => {
-  it("reaches the trail from a capability's own copy of the module", async () => {
+  it("reaches the trail from a second copy of the module, and writes nothing without fields", async () => {
     const trail = opened();
     const tell = new URL("../../src/shell/trail/tell.ts", import.meta.url).pathname;
     const copy = (await import(`${tell}?capability=1`)) as { notTaken: typeof notTaken };
@@ -746,6 +746,7 @@ describe("the channel itself", () => {
     copy.notTaken("voice", "not-allowed");
     expect(lines()).toEqual([line(2, { org: "voice", why: "not-allowed" })]);
     const bus = channel("bob:trail");
+    for (const fields of [null, undefined]) bus.publish({ kind: "in.no", fields });
     bus.publish({ kind: "in.no", fields: { org: MARK, why: "other" } });
     bus.publish({ kind: "in.no", fields: { org: "voice", why: MARK } });
     bus.publish({ kind: "in.no", fields: { org: "cron", why: "other", job: MARK } });
