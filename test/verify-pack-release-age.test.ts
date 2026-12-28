@@ -240,11 +240,12 @@ test("an inherited exclusion is refused before npm runs", () => {
   ).toThrow(/npm_config_min_release_age_exclude/);
 });
 
-test("verify-pack builds its install environment and installs through the verified helper", () => {
+test("verify-pack builds its install environment, installs through the verified helper and compares the tree with bun.lock", () => {
   const source = readFileSync(VERIFY_PACK, "utf8");
   expect(source).toContain("createPackEnv(");
   expect(source).toContain("installVerifiedTarball(");
   expect(source).toContain("release-age cutoff:");
+  expect(source).toMatch(/^ {4}const \{ compared, problems \} = lockVersionProblems\(\{$/m);
 });
 
 test.each([
