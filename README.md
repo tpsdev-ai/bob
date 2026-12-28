@@ -587,13 +587,14 @@ neither are the files of `apply_patch`.
 A `model` line comes before each request that a session or a talk makes of a chat model
 through pi's model runtime, with the names that pi has for the provider and the model. An
 extension that calls a provider object itself goes past it. A virtual model has no line of
-its own, only the model that it chose. `use` tells what a request is for by its options:
-`summary` has those with which pi asks for a summary of the session or of a part of it, and
-`refresh` those with which it repeats a request to keep the provider's cache. A request of
-an extension with the same options has the same word. When bob refuses a request because
-the model is not allowed in a private session, it is not sent and has no line; one that is
-refused only while pi prepares it, because the session has just become private, has both
-lines and says `failed`.
+its own, only the model that it chose. `use` tells what a request is for by one option that
+pi gives to those that it makes for itself: `summary` (`cacheRetention` is `none`) for a
+summary of the session or of a part of it, and `refresh` (`disableContinuation` is set)
+for a request repeated to keep the provider's cache. A request of an extension with that
+option has the same word. When bob refuses a request because the model is not allowed in a
+private session, it is not sent and has no line; one that is refused only while pi
+prepares it, because the session has just become private, has both lines and says
+`failed`.
 
 `model.end` says how the request ended: `ok`, `capped`, `cut-off` or `failed`.
 `capped` is pi's `length`, the end at the output limit or at the model's context window,

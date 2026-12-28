@@ -354,16 +354,20 @@ export function withProviderRefusalEvidence(
 
 /**
  * pi refreshes a provider's cache by repeating the agent's last request with the options of that
- * one, while it may still be open. Give each refresh evidence of its own, so that its refusal is
- * not taken for the agent's.
+ * one, while it may still be open, and marks the repeated one with `disableContinuation`. Give it
+ * evidence of its own, so that its refusal is not taken for the agent's. The first request with
+ * the same evidence is the agent's, whatever its options are.
  */
 export function separateRefreshEvidence(runtime: Pick<ModelRuntime, "streamSimple">): void {
   const inner = runtime.streamSimple.bind(runtime);
+  const sent = new WeakSet<ProviderEvidenceSink>();
   runtime.streamSimple = (model, context, options) => {
     const evidence = (options as { [PROVIDER_EVIDENCE]?: ProviderEvidenceSink } | undefined)?.[
       PROVIDER_EVIDENCE
     ];
-    const refresh = options?.disableContinuation === true && evidence?.renew?.(options);
-    return inner(model, context, refresh || options);
+    if (options === undefined || evidence === undefined) return inner(model, context, options);
+    const refresh = sent.has(evidence) && options.disableContinuation === true;
+    sent.add(evidence);
+    return inner(model, context, (refresh && evidence.renew?.(options)) || options);
   };
 }
