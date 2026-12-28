@@ -589,8 +589,10 @@ bob.yaml names one, the provider and model, and the thinking level when one is
 configured; a `set.cap` line follows for each capability and a `set.tool` line for each
 active tool, each with that `set` line in `step`. A process writes these lines again
 only when a session's settings differ from those of the session before it, or when a
-line of that one was lost. The text of the soul and of the instructions is not recorded,
-and `bob talk` has no session, so it writes no settings line.
+line of that one was lost. The model or the thinking level that a person chooses later
+in the terminal is not in them; the `model` lines name the model of each request. The
+text of the soul and of the instructions is not recorded, and `bob talk` has no session,
+so it writes no settings line.
 
 A `model` line comes before each request that a session or a talk sends to a chat model
 through pi, with the names that pi has for the provider and the model. `use` marks two
