@@ -35,7 +35,7 @@ export function memoryTold(
   tell({ kind: "mem", fields, rows });
 }
 
-/** How many rows that Flair sent are kept from the turn that runs. */
+/** How many rows that Flair sent bob did not hand on. */
 export function heldBack(rows: number): void {
   tell({ kind: "mem.held", fields: { rows } });
 }
