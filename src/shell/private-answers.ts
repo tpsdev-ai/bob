@@ -2,7 +2,13 @@
 // calendars and the agent's mailbox.
 
 import { setTimeout as sleep } from "node:timers/promises";
-import { InMemoryCredentialStore, type Message, type ToolCall } from "@earendil-works/pi-ai";
+import {
+  type AssistantMessage,
+  type AssistantMessageEventStream,
+  InMemoryCredentialStore,
+  type Message,
+  type ToolCall,
+} from "@earendil-works/pi-ai";
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { BASE_URL_PLACEHOLDER, installBaseUrlTransport } from "./base-url-transport.js";
 import type { PrivateAnswersBlock } from "./bob-yaml.js";
@@ -20,9 +26,12 @@ import {
   type PrivateReadServices,
 } from "./google-broker/read-services.js";
 import { DEFAULT_FLAIR_URL } from "./init.js";
+import type { StreamFunction } from "./model-budget.js";
 import { assertPrivateSessionTools } from "./private-composition.js";
 import { assertPrivateModel, installProvenanceGuard, ProvenanceTag } from "./provenance-guard.js";
 import { DEFAULT_PROVIDER_REGISTRY, type ProviderRegistry } from "./provider-registry.js";
+import { recordModelStream } from "./trail/model-call.js";
+import type { TrailRecorder } from "./trail/record.js";
 import type { TurnAdmission } from "./turn-admission.js";
 
 export const NO_ANSWER_LINE = "I couldn't check that. Please try again.";
@@ -46,6 +55,8 @@ export interface PrivateAnswersOptions {
   /** Called when a read finds that the grant has changed or ended. */
   readonly grantLost?: () => void;
   readonly registry?: Pick<ProviderRegistry, "find">;
+  /** The talk's recorder, when this process keeps a trail. */
+  readonly trail?: TrailRecorder;
   // Test seams.
   readonly openServices?: () => Promise<PrivateReadServices>;
   readonly now?: () => Date;
@@ -468,6 +479,7 @@ export function sharedNames(policy: GooglePolicy, settings: PrivateAnswersBlock,
 /** What answers the questions of a talk. Throws when the settings do not fit or the grant is not current. */
 export function createPrivateAnswers(options: PrivateAnswersOptions): AnswerQuestion {
   const { google, granted, settings } = options;
+  const trail = options.trail;
   const off = (why: string) => new Error(`bob: private answers are off: ${why}`);
   if (settings === undefined) throw off("bob.yaml has no private_answers block");
   const shared = sharedNames(granted, settings, options.flair?.agentId);
@@ -582,7 +594,22 @@ export function createPrivateAnswers(options: PrivateAnswersOptions): AnswerQues
         const offered = reads.tools.filter(({ name }) => !paused.has(name) && !often(name));
         paused.clear();
         const context = { systemPrompt, messages, tools: offered };
-        const said = await within(runtime.completeSimple(model, context, request), signal);
+        let said: AssistantMessage;
+        if (trail === undefined) {
+          said = await within(runtime.completeSimple(model, context, request), signal);
+        } else {
+          // pi's completeSimple is exactly streamSimple(...).result(), so one wrapper
+          // records both a talk's calls and a session's.
+          const recorded = recordModelStream(
+            runtime.streamSimple.bind(runtime) as unknown as StreamFunction,
+            trail,
+          );
+          const stream = (await within(
+            Promise.resolve(recorded(model as never, context as never, request as never)),
+            signal,
+          )) as AssistantMessageEventStream;
+          said = await within(stream.result(), signal);
+        }
         if (said.stopReason === "length") throw new NoAnswer("output limit");
         if (!["stop", "toolUse"].includes(said.stopReason)) throw new NoAnswer("model error");
         let content = said.content.filter((part) => part.type !== "thinking");

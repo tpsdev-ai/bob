@@ -444,9 +444,18 @@ describe("an interactive launch records one turn per agent run", () => {
       "Read note.txt.",
     );
     const lines = auditTrail("testbot", root).files.flatMap((file) => file.lines);
-    expect(lines.map((l) => l.k)).toEqual(["turn", "tool", "tool.end", "turn.end"]);
-    expect(lines.slice(1).map((l) => l.turn)).toEqual([1, 1, 1]);
-    expect(lines[3].res).toBe("ok");
+    expect(lines.map((l) => l.k)).toEqual([
+      "turn",
+      "model",
+      "model.end",
+      "tool",
+      "tool.end",
+      "model",
+      "model.end",
+      "turn.end",
+    ]);
+    expect(lines.slice(1).map((l) => l.turn)).toEqual([1, 1, 1, 1, 1, 1, 1]);
+    expect(lines.at(-1)?.res).toBe("ok");
   }, 30_000);
 
   it("ends a turn as failed when its last model request failed, and the next one as ok", async () => {
@@ -460,7 +469,16 @@ describe("an interactive launch records one turn per agent run", () => {
     await session.prompt("One.");
     await session.prompt("Two.");
     const lines = auditTrail("testbot", root).files.flatMap((file) => file.lines);
-    expect(lines.map((l) => l.res ?? l.k)).toEqual(["turn", "failed", "turn", "ok"]);
+    expect(lines.map((l) => l.res ?? l.k)).toEqual([
+      "turn",
+      "model",
+      "failed",
+      "failed",
+      "turn",
+      "model",
+      "ok",
+      "ok",
+    ]);
   }, 30_000);
 
   it("writes turn.end once as cut-off when disposed while its model request is open", async () => {
@@ -548,6 +566,10 @@ describe("runAgent keeps one turn across its own re-prompts", () => {
     const lines = auditTrail("testbot", root).files.flatMap((file) => file.lines);
     expect(lines.map((l) => [l.k, l.org, l.res])).toEqual([
       ["turn", "run", undefined],
+      // The wall clock ended the turn before this request settled; the recorder
+      // knew no turn by then, so the call stands on its own.
+      ["model", undefined, undefined],
+      ["model.end", undefined, "cut-off"],
       ["turn.end", "run", "timeout"],
     ]);
   }, 30_000);

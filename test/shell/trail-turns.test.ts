@@ -325,7 +325,7 @@ describe("an admitted turn's trail", () => {
     expect(turns.map((line) => line.conv)).toEqual([undefined, 1, 2, 3]);
   }, 20_000);
 
-  it("leaves no turn or turn.end when preflight refuses, then records the next turn", async () => {
+  it("leaves no turn but one in.no when preflight refuses, then records the next turn", async () => {
     const trail = new TrailRecorder({ agent: "agent-a", home });
     const session = treeSession([], false);
     const admission = createBoundAdmission({ trail, log: () => {} });
@@ -336,7 +336,21 @@ describe("an admitted turn's trail", () => {
           beforeStart: () => "muted",
         }),
       ).rejects.toThrow("muted");
-      expect(linesOf("agent-a")).toEqual([]);
+      expect(linesOf("agent-a")).toEqual([
+        {
+          v: 1,
+          agent: "agent-a",
+          boot: trail.boot,
+          n: 1,
+          t: expect.any(String),
+          mt: expect.any(Number),
+          k: "in.no",
+          org: "discord",
+          conv: 1,
+          why: "busy",
+          h: expect.any(String),
+        },
+      ]);
       await admission.admitTurn({ kind: "discord", channelId: "1", guildId: "2" }, "go");
     } finally {
       admission.close();
@@ -345,6 +359,7 @@ describe("an admitted turn's trail", () => {
     const lines = linesOf("agent-a");
     expect(lines.filter((line) => line.k === "turn")).toHaveLength(1);
     expect(lines.filter((line) => line.k === "turn.end")).toHaveLength(1);
+    expect(lines.filter((line) => line.k === "in.no")).toHaveLength(1);
   }, 20_000);
 
   it("numbers conversations across turns without putting channel ids in the file", async () => {

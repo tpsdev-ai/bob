@@ -133,6 +133,8 @@ export interface WireOptions {
     text: string,
     opts?: { beforeStart?: () => string | null },
   ) => Promise<unknown[]>;
+  /** bob#625 step B: a transcript that became no turn. Absent in a one-shot run. */
+  notTaken?: (origin: TurnOrigin, why: "not-allowed" | "busy") => void;
   /** Echo-guard seams (tests): the say-match window and the playback estimate. */
   echoWindowMs?: number;
   playbackMs?: (text: string) => number;
@@ -621,6 +623,10 @@ export function wireReachyCapability(opts: WireOptions): WiredReachy {
   async function admitVoiceTranscript(transcript: Transcript): Promise<DecisionSummary> {
     if (opts.admitVoiceTurn === undefined) {
       log("reachy: an addressed transcript has no voice admission in this core; not admitted");
+      opts.notTaken?.(
+        { kind: "voice", speakerVerified: false, utteranceId: "none", correlationId: "none" },
+        "not-allowed",
+      );
       return { kind: "none" };
     }
     // Synchronous, before any await: a transcript over the bounds is dropped
@@ -629,6 +635,10 @@ export function wireReachyCapability(opts: WireOptions): WiredReachy {
     if (typeof reserved === "string") {
       lastTranscript = null;
       log(`reachy: dropped an addressed transcript (${reserved}); not admitted`);
+      opts.notTaken?.(
+        { kind: "voice", speakerVerified: false, utteranceId: "none", correlationId: "none" },
+        "busy",
+      );
       return { kind: "drop" };
     }
     const reservation: VoiceReservation = reserved;

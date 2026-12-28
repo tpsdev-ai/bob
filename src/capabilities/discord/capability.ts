@@ -200,6 +200,8 @@ export interface WireOptions {
   // bob#234: told of each successful discord_reply.
   jobPosted?: TurnAdmission["jobPosted"];
   isClosed?: TurnAdmission["isClosed"]; // bob#612
+  // bob#625 step B: a message dropped before admission became no turn.
+  notTaken?: TurnAdmission["notTaken"];
   // bob#579 slice 2: the runtime's provider-notice hand-over. When present,
   // this session becomes its one sender; a rebuilt session replaces it.
   notice?: ProviderNoticeService;
@@ -453,10 +455,19 @@ export function wireDiscordCapability(opts: WireOptions): WiredCapability {
   const typings = new Set<ReturnType<typeof createTypingHeartbeat>>();
   client.on("message", (msg: DiscordMessage) => {
     if (!allowed.has(msg.channelId)) return;
+    const origin = {
+      kind: "discord" as const,
+      channelId: msg.channelId,
+      ...(msg.guildId !== undefined ? { guildId: msg.guildId } : {}),
+      ...(msg.fromOwner ? { owner: true as const } : {}),
+    };
     // bob#612: in the owner's confirmed DM nobody else can be meant.
     if (!config.dispatchAll && !msg.mentionsBot && !msg.ownerDm) return;
     const cleaned = cleanContent(msg.content, msg.mentions);
-    if (cleaned.length === 0) return;
+    if (cleaned.length === 0) {
+      opts.notTaken?.(origin, "no-text");
+      return;
+    }
     // The destination is captured HERE, at dispatch. The reply below is
     // addressed to THIS turn's channel/message, so a later inbound message on
     // another channel can never move where this turn's answer lands.
@@ -464,6 +475,7 @@ export function wireDiscordCapability(opts: WireOptions): WiredCapability {
     // bob#612: the check of an owner's direct message can outlast the runtime.
     if (msg.ownerDm && opts.isClosed?.()) {
       log("discord: a direct message was not answered: bob is shutting down.");
+      opts.notTaken?.(origin, "stopping");
       return;
     }
     const typing = createTypingHeartbeat({

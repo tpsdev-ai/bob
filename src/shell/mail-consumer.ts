@@ -361,6 +361,8 @@ export interface MailConsumerOptions {
   retryMaxMs?: number;
   now?: () => number;
   log?: (msg: string) => void;
+  // bob#625 step B: a mail that became no turn (this process has no admission).
+  notTaken?: (why: "malformed" | "duplicate" | "not-allowed") => void;
   // Seam (tests): how a replied/ marker is written. Defaults to durableWrite
   // over markerIo.
   writeMarkerFile?: (path: string, content: string) => void;
@@ -417,6 +419,13 @@ export interface MailConsumerStats {
 // Why a mail is held for manual inspection.
 export const HOLD_REASONS = ["marker-malformed"] as const;
 export type HoldReason = (typeof HOLD_REASONS)[number];
+
+/** A refusal's fixed reason, as the trail's `why`. */
+function notTakenWhy(reason: RefusalReason): "malformed" | "duplicate" | "not-allowed" {
+  if (reason === "malformed" || reason === "wrong-recipient") return "malformed";
+  if (reason === "id-collision") return "duplicate";
+  return "not-allowed";
+}
 
 const AGENT_NAME = /^[a-z0-9-]+$/;
 const DEFAULT_TURN_TIMEOUT_MS = 10 * 60_000;
@@ -626,6 +635,7 @@ export class MailConsumer {
   private readonly retryMaxMs: number;
   private readonly now: () => number;
   private readonly log: (msg: string) => void;
+  private readonly notTaken: ((why: "malformed" | "duplicate" | "not-allowed") => void) | undefined;
 
   // Per-file retry state for mail left in new/ (no hot loop on a failure).
   private readonly retry = new Map<string, { attempts: number; nextAt: number }>();
@@ -710,6 +720,7 @@ export class MailConsumer {
     this.retryMaxMs = opts.retryMaxMs ?? 30 * 60_000;
     this.now = opts.now ?? Date.now;
     this.log = opts.log ?? ((m: string) => console.error(m));
+    this.notTaken = opts.notTaken;
     this.markerIo = opts.markerIo ?? NODE_IO;
     this.writeMarkerFile =
       opts.writeMarkerFile ?? ((path, content) => durableWrite(path, content, this.markerIo));
@@ -878,6 +889,7 @@ export class MailConsumer {
         else this.stats.noReply += 1;
       } else {
         this.stats.duplicates += 1;
+        this.notTaken?.("duplicate");
       }
       this.log(`tps-mail: ${messageId} from ${sender} already answered (replied/ marker); acked`);
       return;
@@ -981,6 +993,7 @@ export class MailConsumer {
   // in new/ for a retry.
   private hold(file: string, reason: HoldReason, detail: string): void {
     const heldDir = join(this.inboxRoot, "held");
+    this.notTaken?.("malformed");
     try {
       mkdirSync(heldDir, { recursive: true });
       writeFileSync(
@@ -1115,6 +1128,7 @@ export class MailConsumer {
 
   private refuse(file: string, reason: RefusalReason, detail: string): void {
     this.stats.refused[reason] += 1;
+    this.notTaken?.(notTakenWhy(reason));
     const refusedDir = join(this.inboxRoot, "refused");
     try {
       mkdirSync(refusedDir, { recursive: true });
@@ -1344,6 +1358,8 @@ export interface TpsMailRuntimeOptions {
   config: unknown;
   home?: string;
   log?: (msg: string) => void;
+  // bob#625 step B: a mail that became no turn.
+  notTaken?: (why: "malformed" | "duplicate" | "not-allowed") => void;
   // Test seams.
   overrides?: Partial<MailConsumerOptions>;
 }
@@ -1368,6 +1384,7 @@ export function createTpsMailConsumer(opts: TpsMailRuntimeOptions): MailConsumer
       keyFile: expandHome(identity.keyFile, home),
     }),
     ...(opts.log ? { log: opts.log } : {}),
+    ...(opts.notTaken !== undefined ? { notTaken: opts.notTaken } : {}),
     ...opts.overrides,
   });
 }

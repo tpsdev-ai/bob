@@ -249,6 +249,7 @@ export async function startPersistent(opts: RunPersistentOptions): Promise<Persi
       agentDir,
       config: mailCapability.config,
       log,
+      notTaken: (why) => trail.record("in.no", { org: "mail", why }),
       ...(opts.mailHome ? { home: opts.mailHome } : {}),
       ...(opts.mailConsumer ? { overrides: opts.mailConsumer } : {}),
     });
@@ -441,6 +442,7 @@ export async function startPersistent(opts: RunPersistentOptions): Promise<Persi
       fire: async (entry) => {
         await admission.admitTurn({ kind: "cron", job: entry.name }, entry.prompt);
       },
+      notTaken: (entry, why) => admission.notTaken({ kind: "cron", job: entry.name }, why),
       log,
     });
   }

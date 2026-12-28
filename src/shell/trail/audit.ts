@@ -197,6 +197,49 @@ function countNames(lines: readonly TrailLine[]): string {
   return [...counts].map(([name, count]) => `${name} ${count}`).join(", ");
 }
 
+const countOf = (line: TrailLine, key: string): number => {
+  const value = line[key];
+  return typeof value === "number" && value > 0 ? value : 0;
+};
+
+/** The model calls of a turn, grouped by pair in the order of the first call. */
+function modelText(models: readonly TrailLine[], ends: readonly TrailLine[]): string {
+  const order: string[] = [];
+  const groups = new Map<
+    string,
+    { calls: number; res: string; open: boolean; in: number; out: number }
+  >();
+  for (const line of models) {
+    const key = `${String(line.prov)}/${String(line.model)}`;
+    let group = groups.get(key);
+    if (group === undefined) {
+      group = { calls: 0, res: "ok", open: false, in: 0, out: 0 };
+      groups.set(key, group);
+      order.push(key);
+    }
+    group.calls += 1;
+    const end = ends.find((candidate) => candidate.step === line.n);
+    if (end === undefined) group.open = true;
+    else {
+      group.res = String(end.res);
+      group.in += countOf(end, "in");
+      group.out += countOf(end, "out");
+    }
+  }
+  return order
+    .map((key) => {
+      const group = groups.get(key) as NonNullable<ReturnType<typeof groups.get>>;
+      const tokens: string[] = [];
+      if (group.in > 0) tokens.push(`${group.in} in`);
+      if (group.out > 0) tokens.push(`${group.out} out`);
+      const res = group.open ? "without an end" : group.res;
+      return `${key}: ${res}${group.calls > 1 ? ` ${group.calls}` : ""}${
+        tokens.length > 0 ? ` (${tokens.join(", ")})` : ""
+      }`;
+    })
+    .join("; ");
+}
+
 /** One turn with everything that names it, wherever it stands in the process's file. */
 function turnText(file: TrailFile, turn: TrailLine): string {
   const own = file.lines.filter((line) => line.turn === turn.n);
@@ -205,10 +248,13 @@ function turnText(file: TrailFile, turn: TrailLine): string {
   const steps = new Set(ended.map((line) => line.step));
   const open = kind("tool").filter((line) => !steps.has(line.n));
   const refused = kind("tool.no");
+  const models = kind("model");
+  const modelEnds = kind("model.end");
   const bits: string[] = [];
   if (ended.length > 0) bits.push(`${ended.length} tools (${countNames(ended)})`);
   if (refused.length > 0) bits.push(`${refused.length} not run (${countNames(refused)})`);
   if (open.length > 0) bits.push(`${open.length} without an end (${countNames(open)})`);
+  if (models.length > 0) bits.push(`model ${modelText(models, modelEnds)}`);
   const job = typeof turn.job === "string" ? ` ${turn.job}` : "";
   const res = String(kind("turn.end")[0]?.res ?? "open");
   return `turn ${String(turn.org)}${job}: ${res}${bits.length > 0 ? ` — ${bits.join(", ")}` : ""}`;
@@ -243,6 +289,11 @@ export function formatReport(read: AuditRead, from = -Infinity, to = Infinity): 
       } else if (line.k === "gap") {
         const steps = `${String(line.from)} to ${String(line.to)}`;
         out.push(`${clockOf(line)} hole: steps ${steps} have no line (${String(line.why)})`);
+      } else if (line.k === "model" && line.turn === undefined) {
+        const end = file.lines.find((other) => other.k === "model.end" && other.step === line.n);
+        out.push(`${clockOf(line)} model ${modelText([line], end === undefined ? [] : [end])}`);
+      } else if (line.k === "in.no") {
+        out.push(`${clockOf(line)} not taken: ${String(line.org)}, ${String(line.why)}`);
       }
     }
     const last = file.lines.at(-1);
@@ -256,9 +307,7 @@ export function formatReport(read: AuditRead, from = -Infinity, to = Infinity): 
       ? "The files are whole."
       : `The files have ${faults} fault(s); --check lists them.`,
   );
-  out.push(
-    "Not recorded yet: arrivals, model calls, requests, programs, memory, files; the lookups of a talk.",
-  );
+  out.push("Not recorded yet: requests, programs, memory, files; the lookups of a talk.");
   out.push("The agent's own account writes these files.");
   return out;
 }

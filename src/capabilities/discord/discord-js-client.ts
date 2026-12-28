@@ -151,6 +151,8 @@ export interface DiscordJsClientOptions {
   /** bob#609: the owner's user id. `fromOwner` of their new message or reply is true in a
    *  server, and in a direct message once Discord has confirmed that the DM is theirs. */
   ownerUserId?: string;
+  /** bob#625 step B: a message dropped here became no turn. Absent in a one-shot run. */
+  notTaken?: (origin: { kind: "discord"; channelId: string }, why: "not-allowed") => void;
 }
 
 // Whether `ids` is the human alone, or the human and this bot in either order. The bot itself
@@ -251,9 +253,13 @@ export class DiscordJsClient implements DiscordClient {
   private directDropLogged = false; // bob#612
   // bob#609: the checks of the owner's direct messages, by channel id; a failed one is removed.
   private readonly ownerDms = new Map<string, Promise<boolean>>();
+  private readonly notTaken:
+    | ((origin: { kind: "discord"; channelId: string }, why: "not-allowed") => void)
+    | undefined;
 
   constructor(opts: DiscordJsClientOptions) {
     this.token = opts.token;
+    this.notTaken = opts.notTaken;
     const owner = opts.ownerUserId;
     // bob#612: whether bob takes messages of a direct message channel that is not cached.
     const direct = owner !== undefined;
@@ -300,13 +306,20 @@ export class DiscordJsClient implements DiscordClient {
       // A group is nobody's own DM: its messages end here, without a question to Discord.
       else if (fromOwner && m.channel?.type !== ChannelType.GroupDM)
         void this.isOwnerDm(m.channelId, owner).then((confirmed) => {
-          if (confirmed) this.deliver(m, { fromOwner, ownerDm: true });
+          if (confirmed) {
+            this.deliver(m, { fromOwner, ownerDm: true });
+            return;
+          }
+          this.notTaken?.({ kind: "discord", channelId: m.channelId }, "not-allowed");
         });
-      else if (!this.directDropLogged) {
-        this.directDropLogged = true;
-        console.error(
-          "discord: dropped a direct message; bob takes only its owner's own new messages and replies in their one-to-one DM. Further ones of this kind are dropped without a line.",
-        );
+      else {
+        this.notTaken?.({ kind: "discord", channelId: m.channelId }, "not-allowed");
+        if (!this.directDropLogged) {
+          this.directDropLogged = true;
+          console.error(
+            "discord: dropped a direct message; bob takes only its owner's own new messages and replies in their one-to-one DM. Further ones of this kind are dropped without a line.",
+          );
+        }
       }
     });
   }

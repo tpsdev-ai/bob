@@ -26,6 +26,8 @@ export interface CronSchedulerDeps {
   // What to do when an entry fires. Production calls bob's admitTurn with the
   // job's origin and prompt. Serialized here — never concurrent with itself.
   fire: (entry: CronEntry) => Promise<void>;
+  // bob#625 step B: an entry whose schedule cannot be read became no turn.
+  notTaken?: (entry: CronEntry, why: "malformed") => void;
   // Logger seam. Defaults to console.error.
   log?: (msg: string) => void;
   // Clock seam (ms since epoch). Defaults to Date.now.
@@ -125,6 +127,7 @@ export function startCronScheduler(deps: CronSchedulerDeps): CronSchedulerHandle
     } catch (err) {
       const reason = err instanceof Error ? err.message : "invalid cron expression";
       log(`cron: skipping ${entry.name} — bad schedule "${entry.schedule}": ${reason}`);
+      deps.notTaken?.(entry, "malformed");
       continue;
     }
     scheduleNext(entry, cron);

@@ -16,7 +16,7 @@
 // terminal sessions (`bob launch` and the setup sessions) get their turn lines.
 
 import type { InlineExtension } from "@earendil-works/pi-coding-agent";
-import type { TrailRecorder, TrailTurn } from "./record.js";
+import type { TrailRecorder } from "./record.js";
 import type { ToolRefusals } from "./refusals.js";
 
 interface ToolEvent {
@@ -64,48 +64,38 @@ export function createTrailExtension(
       /** The steps of the calls that were let through and have not ended, by call id. A model
        *  can give two calls one id, so each id has a queue. */
       const open = new Map<string, (number | undefined)[]>();
-      /** The turn of a terminal session, and how pi's last message in it ended. */
-      let piTurn: TrailTurn | undefined;
+      /** Why pi's last message in a terminal session ended. */
       let stopReason: string | undefined;
       pi.on("tool_call", ({ toolCallId: id, toolName: name }) => {
         recorder.setRegisteredTools(pi.getActiveTools());
-        open.set(id, [
-          ...(open.get(id) ?? []),
-          recorder.record("tool", { name }, { turn: piTurn?.n }),
-        ]);
+        open.set(id, [...(open.get(id) ?? []), recorder.record("tool", { name })]);
       });
       pi.on("tool_execution_end", ({ toolCallId: id, toolName: name, ...event }) => {
         recorder.setRegisteredTools(pi.getActiveTools());
         const text = (event.result?.content ?? []).map((part) => part.text).join("");
-        // Without a turn here the recorder takes the one that is open around this call.
-        const turn = piTurn?.n;
         const steps = open.get(id) ?? [];
         if (steps.length === 0) {
-          recorder.record(
-            "tool.no",
-            { name, why: refusals.take(id) ?? refusedWhy(text) },
-            { turn },
-          );
+          recorder.record("tool.no", { name, why: refusals.take(id) ?? refusedWhy(text) });
           return;
         }
         const step = steps.shift();
         const res = event.isError === true ? "failed" : "ok";
         const bytes = Buffer.byteLength(text);
-        recorder.record("tool.end", { name, bytes, res, ms: event.durationMs }, { turn, step });
+        recorder.record("tool.end", { name, bytes, res, ms: event.durationMs }, { step });
       });
       if (piTurns === undefined) return;
       // pi's `turn_start` comes once per MODEL REQUEST, so a prompt that needs two requests
       // would be two turns. A turn here is an agent run.
       pi.on("agent_start", () => {
-        piTurn ??= { n: recorder.record("turn", { org: piTurns }) };
+        recorder.sessionTurn ??= { n: recorder.record("turn", { org: piTurns }) };
       });
       pi.on("turn_end", (event) => {
         stopReason = event.message?.stopReason;
       });
       pi.on("agent_settled", (event) => {
         const res = event.aborted === true ? "cut-off" : stopReason === "error" ? "failed" : "ok";
-        recorder.record("turn.end", { org: piTurns, res }, { turn: piTurn?.n });
-        piTurn = undefined;
+        recorder.record("turn.end", { org: piTurns, res });
+        recorder.sessionTurn = undefined;
       });
     }) as (pi: unknown) => void,
   };

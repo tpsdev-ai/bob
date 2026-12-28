@@ -76,9 +76,10 @@ function wireExtension(
   recorder: TrailRecorder,
   tools: readonly string[],
   refusals: ToolRefusals = createToolRefusals(),
+  piTurns?: "run" | "setup",
 ): Record<string, PiHandler> {
   const handlers: Record<string, PiHandler> = {};
-  const ext = createTrailExtension(recorder, refusals);
+  const ext = createTrailExtension(recorder, refusals, piTurns);
   const pi = {
     on: (name: string, handler: PiHandler) => {
       handlers[name] = handler;
@@ -339,11 +340,12 @@ describe("the recorder", () => {
         r.record("tool.end", { name: mark, bytes: mark, res: mark, ms: mark, extra: mark }),
       ).toBe(5);
       expect(r.record("tool.no", { name: mark, why: mark, extra: mark })).toBe(6);
-      expect(r.record("gap", { from: mark, to: mark, why: mark, extra: mark })).toBe(7);
-      expect(r.stop(mark as unknown as number)).toBe(8);
+      expect(r.record("in.no", { org: mark, conv: mark, job: mark, why: mark })).toBe(7);
+      expect(r.record("gap", { from: mark, to: mark, why: mark, extra: mark })).toBe(8);
+      expect(r.stop(mark as unknown as number)).toBe(9);
 
       const raw = readFileSync(r.path, "utf8");
-      expect(raw.split("\n").filter(Boolean)).toHaveLength(8);
+      expect(raw.split("\n").filter(Boolean)).toHaveLength(9);
       expect(raw).not.toContain(mark);
     }
 
@@ -383,6 +385,52 @@ describe("the recorder", () => {
       ["tool", { name: "read", why: "role" }, { name: "read" }],
       ["tool", { name: "t".repeat(65) }, { name: "unlisted" }],
       ["tool", { name: "nightly" }, { name: "unlisted" }],
+      [
+        "model",
+        { prov: "prov-a", model: "model-a", summary: true },
+        { prov: "prov-a", model: "model-a", summary: true },
+      ],
+      [
+        "model",
+        { prov: "a b", model: 5, summary: "yes" },
+        { prov: "other", model: "other", summary: "other" },
+      ],
+      [
+        "model.end",
+        {
+          prov: "p",
+          model: "m",
+          summary: false,
+          in: 3,
+          out: 0,
+          cached: 2,
+          think: 1,
+          ms: 5,
+          res: "capped",
+        },
+        {
+          prov: "p",
+          model: "m",
+          summary: false,
+          in: 3,
+          out: 0,
+          cached: 2,
+          think: 1,
+          ms: 5,
+          res: "capped",
+        },
+      ],
+      ["model.end", { res: "refused" }, { res: "other" }],
+      [
+        "in.no",
+        { org: "discord-dm", conv: 2, why: "busy" },
+        { org: "discord-dm", conv: 2, why: "busy" },
+      ],
+      [
+        "in.no",
+        { org: "x", job: "read", why: "y" },
+        { org: "other", job: "unlisted", why: "other" },
+      ],
       ["no such kind", { name: "read" }, {}],
     ];
     for (const [kind, fields, wanted] of cases)
@@ -884,10 +932,19 @@ describe("the reader", () => {
     r.record("tool.end", { name: "read", res: "ok" }, { turn, step: 7 });
     r.record("tool.end", { name: "read", res: "ok" }, { turn, step: 8 });
     wanted.push(`${time()} turn run: open — 2 tools (read 2), 1 without an end (bash 1)`);
+    const call = r.record("model", { prov: "prov-a", model: "model-a" });
+    r.record(
+      "model.end",
+      { prov: "prov-a", model: "model-a", in: 1200, out: 80, res: "ok" },
+      { step: call },
+    );
+    wanted.push(`${time()} model prov-a/model-a: ok (1200 in, 80 out)`);
+    r.record("in.no", { org: "discord-dm", why: "not-allowed" });
+    wanted.push(`${time()} not taken: discord-dm, not-allowed`);
     // Process 1 is there on every computer, and belongs to someone else.
     wanted.push(`${time()} last line; no stop line; a process 1 is running`);
     const footer = [
-      "Not recorded yet: arrivals, model calls, requests, programs, memory, files; the lookups of a talk.",
+      "Not recorded yet: requests, programs, memory, files; the lookups of a talk.",
       "The agent's own account writes these files.",
     ];
     const report = (agent: string, bounds: { from?: string; to?: string } = {}): string[] => {
@@ -906,6 +963,8 @@ describe("the reader", () => {
     expect(report("agent-a", { from: "2026-12-27T09:02:02Z" })).toEqual([
       wanted[2],
       wanted[3],
+      wanted[4],
+      wanted[5],
       faults,
       ...footer,
     ]);
@@ -1093,6 +1152,34 @@ describe("the reader", () => {
 });
 
 describe("the tool extension", () => {
+  it("records a terminal session's tools under the turn the extension opened", () => {
+    const clock = { t: Date.UTC(2026, 11, 27, 9, 0, 0) };
+    const r = rec("agent-a", clock);
+    r.start({ ver: "1.0.0", pid: 999994 });
+    const handlers = wireExtension(r, ["read"], createToolRefusals(), "setup");
+    handlers.agent_start?.({});
+    handlers.tool_call?.({ toolCallId: "a", toolName: "read" });
+    handlers.tool_execution_end?.({
+      toolCallId: "a",
+      toolName: "read",
+      result: { content: [{ text: "abc" }] },
+      isError: false,
+      durationMs: 4,
+    });
+    handlers.agent_settled?.({});
+    const all = auditTrail("agent-a", home).files[0].lines;
+    expect(all.map(({ k, turn }) => [k, turn])).toEqual([
+      ["start", undefined],
+      ["turn", undefined],
+      ["tool", 2],
+      ["tool.end", 2],
+      ["turn.end", 2],
+    ]);
+    expect(
+      all.filter((line) => line.k === "tool" || line.k === "tool.end").map((l) => l.turn),
+    ).toEqual([2, 2]);
+  });
+
   it("records tool and tool.end for allowed calls and tool.no for refused ones", () => {
     const clock = { t: Date.UTC(2026, 11, 27, 9, 0, 0) };
     const r = rec("agent-a", clock);

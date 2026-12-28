@@ -31,7 +31,7 @@ import {
   ToolLoopDetector,
   ToolLoopError,
 } from "./tool-loop.js";
-import type { TrailRecorder, TrailTurn } from "./trail/record.js";
+import type { TRAIL_IN_NO_WHY, TrailRecorder, TrailTurn } from "./trail/record.js";
 import { approvedOrigin, type TurnOrigin } from "./turn-origin.js";
 import { rejectUnrecoveredEmptyResponse } from "./unrecovered-empty-response.js";
 
@@ -82,6 +82,9 @@ export interface TurnAdmission {
   lent(capability: string): unknown;
   // bob#612: whether the runtime is shutting down; from then on every admission rejects.
   isClosed(): boolean;
+  // bob#625 step B: a message that became no turn. The org, conversation and job
+  // are the ones its turn line would have had.
+  notTaken(origin: TurnOrigin, why: (typeof TRAIL_IN_NO_WHY)[number]): void;
 }
 
 export interface TurnPreflight {
@@ -198,6 +201,21 @@ export function createTurnAdmission(
     nextConv += 1;
     convNumbers.set(conversation, nextConv);
     return nextConv;
+  };
+  /** The org, conversation and job a turn line for this origin carries. */
+  const trailFieldsOf = (
+    approved: TurnOrigin,
+    key: string | undefined,
+  ): { org: string; job?: string; conv?: number; owner?: boolean } => {
+    const direct = approved.kind === "discord" && approved.guildId === undefined;
+    return {
+      org: direct ? "discord-dm" : approved.kind,
+      ...(approved.kind === "cron" ? { job: approved.job } : {}),
+      ...(key === undefined ? {} : { conv: convNumber(key) }),
+      ...(approved.kind === "discord" && approved.owner !== undefined
+        ? { owner: approved.owner }
+        : {}),
+    };
   };
   type Turn = {
     origin: TurnOrigin;
@@ -338,15 +356,11 @@ export function createTurnAdmission(
       // utterance (policy.ts), so no later caller inherits the room's speech.
       // bob#625: the turn's place in the trail. It has a line once it is admitted; `res` is
       // set by the path that ends it. A Discord message without a guild is a direct one.
-      const direct = approved.kind === "discord" && approved.guildId === undefined;
-      const trailFields = {
-        org: direct ? "discord-dm" : approved.kind,
-        job: approved.kind === "cron" ? approved.job : undefined,
-        conv: key === undefined ? undefined : convNumber(key),
-        owner: approved.kind === "discord" ? approved.owner : undefined,
-      };
+      const trailFields = trailFieldsOf(approved, key);
       const trailTurn: TrailTurn = {};
       let admitted = false;
+      // Why the turn was never admitted, when the admission itself said no.
+      let notTakenWhy: (typeof TRAIL_IN_NO_WHY)[number] | undefined;
       let res = "failed";
       const runInner = async (): Promise<unknown[]> => {
         // A conversation's session, and a job's, is taken below, once its provider is chosen.
@@ -394,17 +408,20 @@ export function createTurnAdmission(
           if (key !== undefined) conversation = await conversations.take(key);
         }
         if (closed) {
+          notTakenWhy = "stopping";
           discardVoice();
           throw new Error("bob: turn admission is closed");
         }
         const token: AdmissionToken = {};
         const refusal = beforePrompt(() => preflight?.beforeStart?.(token) ?? null);
         if (refusal !== null) {
+          notTakenWhy = "busy";
           discardVoice();
           throw new Error(`bob: ${isVoice ? "voice turn" : "turn"} not admitted: ${refusal}`);
         }
         // beforeStart may have closed the admission.
         if (closed) {
+          notTakenWhy = "stopping";
           discardVoice();
           throw new Error("bob: turn admission is closed");
         }
@@ -581,7 +598,10 @@ export function createTurnAdmission(
             const only = voiceTarget ?? (await openSession(0));
             if (approved.kind === "discord") await posts.tell(only, approved.channelId);
             // bob#234: a stop during the build or the note sends no prompt.
-            if (closed) throw new Error("bob: turn admission is closed");
+            if (closed) {
+              notTakenWhy = "stopping";
+              throw new Error("bob: turn admission is closed");
+            }
             const outcome = await runAttempt(only);
             if (outcome.kind === "answer") {
               answered(0);
@@ -785,7 +805,10 @@ export function createTurnAdmission(
       };
       const run = async (): Promise<unknown[]> => {
         await bound;
-        if (closed) throw new Error("bob: turn admission is closed");
+        if (closed) {
+          notTakenWhy = "stopping";
+          throw new Error("bob: turn admission is closed");
+        }
         const trail = opts.trail;
         try {
           return await (trail === undefined ? runInner() : trail.runInTurn(trailTurn, runInner));
@@ -795,9 +818,14 @@ export function createTurnAdmission(
           throw err;
         } finally {
           if (admitted) trail?.record("turn.end", { ...trailFields, res }, { turn: trailTurn.n });
+          else if (notTakenWhy !== undefined)
+            trail?.record("in.no", { ...trailFields, why: notTakenWhy });
         }
       };
-      if (closed) return Promise.reject(new Error("bob: turn admission is closed"));
+      if (closed) {
+        opts.trail?.record("in.no", { ...trailFields, why: "stopping" });
+        return Promise.reject(new Error("bob: turn admission is closed"));
+      }
       if (key !== undefined) conversations.queue(key);
       const result = tail.then(run);
       tail = result.catch(() => {});
@@ -850,6 +878,18 @@ export function createTurnAdmission(
       return loans.get(capability);
     },
     isClosed: () => closed,
+    notTaken(origin: TurnOrigin, why: (typeof TRAIL_IN_NO_WHY)[number]): void {
+      if (opts.trail === undefined) return;
+      let approved: TurnOrigin;
+      let key: string | undefined;
+      try {
+        approved = approvedOrigin(origin);
+        if (approved.kind !== "voice" && approved.kind !== "cron") key = conversationKey(approved);
+      } catch {
+        return;
+      }
+      opts.trail.record("in.no", { ...trailFieldsOf(approved, key), why });
+    },
     close(): void {
       closed = true;
       // An already started prompt keeps its metadata through agent_end.

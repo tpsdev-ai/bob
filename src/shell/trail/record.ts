@@ -26,8 +26,17 @@ import { isAbsolute, join } from "node:path";
 import { AGENT_NAME } from "../agent-name.js";
 import { readBuildInfo } from "../build-info.js";
 
-/** `tool` and `job` are names that must be known: a tool of the session, a job of bob.yaml. */
-export type TrailFieldType = "number" | "boolean" | "version" | "enum" | "tool" | "job" | "parent";
+/** `tool` and `job` are names that must be known: a tool of the session, a job of
+ *  bob.yaml. `name` is any text that fits NAME_RE; anything else is `other`. */
+export type TrailFieldType =
+  | "number"
+  | "boolean"
+  | "version"
+  | "enum"
+  | "tool"
+  | "job"
+  | "name"
+  | "parent";
 
 export interface TrailFieldSpec {
   type: TrailFieldType;
@@ -65,6 +74,26 @@ export const TRAIL_TOOL_WHY = [
   "other",
 ] as const;
 export const TRAIL_GAP_WHY = ["disk-full", "no-folder", "not-allowed", "other"] as const;
+export const TRAIL_IN_NO_WHY = [
+  "not-allowed",
+  "busy",
+  "duplicate",
+  "malformed",
+  "stopping",
+  "no-text",
+  "other",
+] as const;
+/** Why a model call ended. `failed` is an error this table does not name. */
+export const TRAIL_MODEL_RESULTS = [
+  "ok",
+  "capped",
+  "cut-off",
+  "limit",
+  "payment",
+  "not-included",
+  "down",
+  "failed",
+] as const;
 
 const enumField = (values: readonly string[]): TrailFieldSpec => ({ type: "enum", values });
 
@@ -98,6 +127,28 @@ export const TRAIL_KINDS: Record<string, TrailKindSpec> = {
     ms: { type: "number" },
   },
   "tool.no": { name: { type: "tool" }, why: enumField(TRAIL_TOOL_WHY) },
+  model: {
+    prov: { type: "name" },
+    model: { type: "name" },
+    summary: { type: "boolean" },
+  },
+  "model.end": {
+    prov: { type: "name" },
+    model: { type: "name" },
+    summary: { type: "boolean" },
+    in: { type: "number" },
+    out: { type: "number" },
+    cached: { type: "number" },
+    think: { type: "number" },
+    ms: { type: "number" },
+    res: enumField(TRAIL_MODEL_RESULTS),
+  },
+  "in.no": {
+    org: enumField(TRAIL_ORGS),
+    conv: { type: "number" },
+    job: { type: "job" },
+    why: enumField(TRAIL_IN_NO_WHY),
+  },
   gap: {
     from: { type: "number" },
     to: { type: "number" },
@@ -125,6 +176,8 @@ function cleanField(spec: TrailFieldSpec, value: unknown, names: TrailNames): un
     case "tool":
     case "job":
       return names[spec.type].has(text) && NAME_RE.test(text) ? text : "unlisted";
+    case "name":
+      return NAME_RE.test(text) ? text : "other";
     case "parent":
       return BOOT_RE.test(text) ? text : "unknown";
   }
@@ -208,6 +261,8 @@ export class TrailRecorder {
   private readonly startedAt: number;
   private readonly turnContext = new AsyncLocalStorage<TrailTurn>();
   private readonly names: TrailNames;
+  /** The turn of a terminal session, which no admission opens; set by extension.ts. */
+  sessionTurn?: TrailTurn;
   private n = 0;
   private prev = "";
   /** The first step without a line, and why; the next `gap` line names it. */
@@ -274,7 +329,7 @@ export class TrailRecorder {
     this.n += 1;
     const why = this.append(this.n, kind, fields, {
       step: refs.step,
-      turn: refs.turn ?? this.turnContext.getStore()?.n,
+      turn: refs.turn ?? this.turnContext.getStore()?.n ?? this.sessionTurn?.n,
     });
     if (why === undefined) return this.n;
     this.owed = { from: this.n, why };
