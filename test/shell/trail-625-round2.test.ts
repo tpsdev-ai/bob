@@ -146,28 +146,59 @@ function fakeSession(): RunSession {
 }
 
 describe("a talk records how each question ended", () => {
-  it("writes ok, failed, timeout and ok, and failed when the grant is lost before the answer is shown", async () => {
+  it("writes ok for an answer, timeout for the time limit, and failed for the rest", async () => {
     const trail = new TrailRecorder({ agent: "agent-a", home });
     trail.start({ ver: "1.0.0", pid: process.pid });
     let current = true;
     const answer: AnswerQuestion = async (_admission, text, show) => {
-      current = text !== "five";
+      current = text !== "six"; // the grant is lost before the answer is shown
       trail.record("tool.no", { name: "read", why: "other" }); // a line from inside the question
       const reason = text === "two" ? "model error" : text === "three" ? "time limit" : undefined;
-      show(reason === undefined ? "answered" : "no answer");
+      show(text === "five" ? " " : reason === undefined ? "answered" : "no answer");
       return reason;
     };
     const input = new PassThrough();
     const output = new PassThrough();
     const done = converse("agent-a", answer, () => current, trail, { input, output });
-    input.write("one\ntwo\nthree\nfour\nfive\n");
+    input.write("one\ntwo\nthree\nfour\nfive\nsix\n");
     expect(await done).toBe(1); // the talk ends with the grant
     const ends = linesOf("agent-a").filter((line) => line.k === "turn.end");
-    expect(ends.map((line) => line.res)).toEqual(["ok", "failed", "timeout", "ok", "failed"]);
+    const wanted = ["ok", "failed", "timeout", "ok", "failed", "failed"];
+    expect(ends.map((line) => line.res)).toEqual(wanted);
     const turns = linesOf("agent-a").filter((line) => line.k === "turn");
     const inside = linesOf("agent-a").filter((line) => line.k === "tool.no");
     for (const lines of [ends, inside])
       expect(lines.map((line) => line.turn)).toEqual(turns.map((line) => line.n));
+  }, 20_000);
+
+  it("writes cut-off before the stop when the talk ends during a question, and nothing after it", async () => {
+    const trail = new TrailRecorder({ agent: "agent-a", home });
+    trail.start({ ver: "1.0.0", pid: process.pid });
+    let settle = (): void => {};
+    const asked = Promise.withResolvers<void>();
+    const answer: AnswerQuestion = (_admission, _text, show) => {
+      asked.resolve();
+      return new Promise((resolve) => {
+        settle = () => {
+          show("answered");
+          resolve(undefined);
+        };
+      });
+    };
+    const input = new PassThrough();
+    const output = new PassThrough();
+    const done = converse("agent-a", answer, () => true, trail, { input, output });
+    input.write("one\n");
+    await asked.promise;
+    input.write("exit\n");
+    expect(await done).toBe(0);
+    trail.stop(0);
+    trail.close();
+    settle();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    const lines = linesOf("agent-a");
+    expect(lines.map((line) => line.k)).toEqual(["start", "turn", "turn.end", "stop"]);
+    expect(lines[2].res).toBe("cut-off");
   }, 20_000);
 });
 
