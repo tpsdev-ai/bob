@@ -23,10 +23,11 @@ describe("the conversations that are kept (#234)", () => {
     const session = {
       waitForIdle: () => Promise.reject(new Error("stale")),
     } as unknown as RunSession;
-    const first = await conversations.take("first");
+    const none = () => new Error("closed");
+    const first = await conversations.take("first", none);
     first.sessions.set(0, { session, close: () => void closed.push("first") });
     conversations.ended(first, Promise.resolve());
-    expect((await conversations.take("second")).sessions.size).toBe(0);
+    expect((await conversations.take("second", none)).sessions.size).toBe(0);
     expect(closed).toEqual(["first"]);
   });
 });
