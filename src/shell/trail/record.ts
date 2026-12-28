@@ -138,7 +138,7 @@ export const TRAIL_NET_ERRORS = [
 ] as const;
 /** What a call to Flair did with memories; `start` is the context at a session's start. */
 export const TRAIL_MEM_OPS = ["search", "get", "list", "write", "delete", "start", "soul"] as const;
-/** How it ended for its caller; `refused` is 401 or 403. */
+/** How it ended for its caller; `refused` is Flair's answer 401 or 403. */
 export const TRAIL_MEM_RESULTS = ["ok", "not-found", "refused", "failed"] as const;
 export const TRAIL_MEM_VIS = ["private", "shared", "unknown"] as const;
 export const TRAIL_PROGS = [
@@ -277,8 +277,8 @@ export const TRAIL_KINDS: Record<string, TrailKindSpec> = {
 const NAME_RE = /^[A-Za-z0-9._:/-]{1,64}$/;
 const HOST_RE = /^[A-Za-z0-9.:-]{1,253}$/;
 const AGENT_RE = /^[a-z0-9-]{1,64}$/;
-/** An id of bob's own making: an agent's name, a hyphen and a random UUID. */
-const MEMID_RE = /^[a-z0-9][a-z0-9-]{0,63}-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+/** The form of the ids that bob makes: an agent's name, a hyphen and a UUID. */
+const MEMID_RE = /^[a-z0-9-]{1,64}-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const VERSION_RE = /^[0-9]{1,9}(?:\.[0-9]{1,9}){0,3}$/;
 const BOOT_RE = /^[0-9a-f]{16}$/;
 /** The names of tools and of jobs that a line may hold; any other one, and one without the
