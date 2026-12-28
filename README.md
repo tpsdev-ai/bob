@@ -554,10 +554,10 @@ are `0700` and new files `0600`. One line per step: `start`, `stop`, `turn`, `tu
 `model.end`, `conn`, `conn.end`, `req`, `proc`, `proc.end` and `gap` (steps whose lines
 could not be written). Each line has a number, the time, the milliseconds since the
 process opened its trail and a SHA-256 over the hash of the line before and its own text
-without that hash. Lines hold no message, answer, argument, error text or file's path:
-each kind has a fixed table of fields, and a value that does not fit is replaced: by
-`unlisted` when it should name a tool of the session or a job of `bob.yaml`, by
-`unknown` for a `parent`, else by `other`.
+without that hash. Lines hold no message, answer, argument or error text: each kind has
+a fixed table of fields, and a value that does not fit is replaced: by `unlisted` when
+it should name a tool of the session or a job of `bob.yaml`, by `unknown` for a
+`parent`, else by `other`.
 
 A `tool` line means that bob let the call through; pi runs it after that. When the turn
 is cancelled in between, the tool did not run; its end then says `failed`. `stop` is
@@ -584,22 +584,25 @@ program reads or writes that a tool starts is not recorded, and neither are the 
 `apply_patch`.
 
 A `model` line comes before each request that a session or a talk sends to a chat model
-through pi, with the names that pi has for the provider and the model. `use` stands on
-two kinds that pi sends for itself: `summary`, when it shortens the session or sums up a
-branch of it, and `refresh`, when it repeats a request to keep the provider's cache. A
-request that bob refuses because the model is not allowed in a private session is not
-sent and has no line. `model.end` says how the request ended: `ok`, `capped` (the
-answer was too long: pi's `length`, or bob ended it), `cut-off` or `failed`. In a turn
-of the resident runtime a refusal has its reason where the provider's answer tells it:
-`limit`, `payment`, `not-included` or `down`. The line has the tokens that the server
-had reported by then: `in` without those it had cached, `cached`, `out`, and `think`,
-which is part of `out`. Only counts above zero are there, so a count that is missing was
-zero or not reported. A second try after an empty answer is a request of its own; what
-the provider's client repeats by itself is not.
+through pi, with the names that pi has for the provider and the model. `use` marks two
+kinds that pi sends for itself: `summary`, a summary of the session or of a part of it,
+and `refresh`, a request repeated to keep the provider's cache. A request that bob
+refuses because the model is not allowed in a private session is not sent and has no
+line. `model.end` says how the request ended: `ok`, `capped`, `cut-off` or `failed`.
+`capped` is pi's `length`, the end at the output limit or at the model's context window,
+and also stands for an answer that bob itself ended at the output limit. In a turn of
+the resident runtime `limit`, `payment`, `not-included` and `down` name the reason of a
+failure when bob could tell it; `down` includes a provider that did not answer.
 
-The two names come from the agent's own configuration. bob does not check what they
-say: one with 1 to 64 ASCII letters, digits and `. _ : / -` stands in the line as it is,
-any other is `other`. So put no secret into a model's name.
+The line has the tokens that the server had reported by then: `in` without those it had
+cached, `cached`, `out`, and `think`, which is part of `out`. Only numbers above zero
+are there, so a count that is missing does not say whether the server reported one. A
+second try after an empty answer is a request of its own; what the provider's client
+repeats by itself is not.
+
+The two names come from the agent's own configuration. bob does not check what they say:
+one with 1 to 64 ASCII letters, digits and `. _ : / -` stands in the line as it is, any
+other is `other`. So put no secret and no private path into a model's name.
 
 A direct message, a server message that bob was to answer, a job, a mail or a transcript
 that became no turn has an `in.no` line, with where it arrived, the job when one names
