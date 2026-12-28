@@ -256,6 +256,8 @@ const writtenAs = (id: string, visibility: string) => ({
 
 describe("the memory steps", () => {
   it("each op is written once, with the rows that it returned, wrote or deleted", async () => {
+    // As Flair writes it: the soul, then the memories.
+    const context = "## Identity\n**role:** r\n\n## Recent Context\n📝 content-word (2026-12-28)";
     await withFlair(
       (asked) => {
         if (asked.path === "/SemanticSearch")
@@ -264,7 +266,7 @@ describe("the memory steps", () => {
         if (asked.path === "/BootstrapMemories")
           return {
             body: {
-              context: "ctx",
+              context,
               agentId: A,
               soul: { role: "r" },
               skills: [],
@@ -311,7 +313,7 @@ describe("the memory steps", () => {
         await client.write("body", { id: `${A}-${ONE}` });
         await client.deleteMemory(`${A}-${TWO}`);
         expect(await client.bootstrap({ maxTokens: 4000 })).toEqual({
-          context: "ctx",
+          context,
           tokenEstimate: 321,
         });
         await expect(client.soulSet("note", "v")).rejects.toThrow("-> 403");
@@ -894,8 +896,8 @@ describe("what a turn holds back", () => {
   it("listBySource writes one `mem` line for a page, and nothing about the row that it reads ahead", async () => {
     const older = new Date(CLOCK - 60_000).toISOString();
     const page = (agentId: string, visibility: string) => [
-      { id: `${agentId}-${ONE}`, agentId, visibility, createdAt: STAMP },
-      { id: `${agentId}-${TWO}`, agentId, visibility: "shared", createdAt: older },
+      { id: `${agentId}-${ONE}`, agentId, content: "c", visibility, createdAt: STAMP },
+      { id: `${agentId}-${TWO}`, agentId, content: "c", visibility: "shared", createdAt: older },
     ];
     let first = "shared";
     await withFlair(
@@ -1353,7 +1355,15 @@ describe("the report's memory clause", () => {
         if (asked.path === `/Memory/${A}-${TWO}` && asked.method === "GET")
           return { status: 403, body: {} };
         if (asked.path === `/Memory/${A}-${THREE}` && asked.method === "GET")
-          return { body: { id: `${A}-${THREE}`, agentId: A, visibility: "private" } };
+          return {
+            body: {
+              id: `${A}-${THREE}`,
+              agentId: A,
+              content: "get-content-word",
+              createdAt: STAMP,
+              visibility: "private",
+            },
+          };
         if (asked.path.startsWith("/Memory/?")) {
           return {
             body: [
@@ -1379,6 +1389,7 @@ describe("the report's memory clause", () => {
         trail.record("turn.end", { org: "run", res: "ok", ms: 1 }, { turn: quiet });
         await client.listBySource(B, { limit: 2 });
         trail.stop(0);
+        expect(readFileSync(trail.path, "utf8")).not.toContain("get-content-word");
 
         const ver = readBuildInfo().version;
         const startVer = /^[0-9]{1,9}(?:\.[0-9]{1,9}){0,3}$/.test(ver) ? ver : "other";
