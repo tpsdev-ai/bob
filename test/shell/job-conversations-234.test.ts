@@ -19,6 +19,7 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { createServer, type Server } from "node:http";
@@ -769,6 +770,7 @@ describe("which conversations are kept (#234)", () => {
     for (const place of PLACES) await sayIn(place, "third");
     const before = sessionFiles();
     expect(before.map(wordsIn).sort()).toEqual([["word-one"], ["word-thread"], ["word-two"]]);
+    expect(statSync(join(root, "agent-a", ".pi-agent", "sessions")).mode & 0o777).toBe(0o700);
     await handles.pop()?.shutdown();
     // Four on the primary and four on the fallback, then the resident one.
     expect(events.slice(-9).sort()).toEqual([

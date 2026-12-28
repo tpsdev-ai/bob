@@ -3,7 +3,7 @@
 // extensions, pi's tool loop and the turn admission. Fake, on 127.0.0.1: the model and Flair.
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { generateKeyPairSync } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -617,6 +617,7 @@ describe("the source of a memory (#604)", () => {
       });
     office.args = { content: "a fact" };
     expect(await runLaunch({ ...options, interactive: typed({}) })).toBe(0);
+    expect(statSync(join(root, AGENT, ".pi-agent", "sessions")).mode & 0o777).toBe(0o700);
     office.args = { content: "a fact", share: true };
     expect(await runLaunch({ ...options, interactive: typed({}) })).toBe(0);
     expect(office.answers.at(-1)).toContain("cannot tell where this turn came from");
