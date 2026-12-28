@@ -6,12 +6,7 @@ import {
   type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import { createAssistantEndingTracker } from "./compaction-contract.js";
-import {
-  AdmissionClosed,
-  type Conversation,
-  conversationKey,
-  createConversations,
-} from "./conversations.js";
+import { type Conversation, conversationKey, createConversations } from "./conversations.js";
 import {
   EmptyResponseExhaustedError,
   type EmptyResponseExhaustion,
@@ -355,6 +350,11 @@ export function createTurnAdmission(
       let res = "failed";
       /** Why there is no turn, in the `in.no` line of an arrival that was not admitted. */
       let why: (typeof TRAIL_IN_NO_WHY)[number] = "failed";
+      /** The error of a turn that comes too late. */
+      const tooLate = (): Error => {
+        why = "stopping";
+        return new Error("bob: turn admission is closed");
+      };
       const notAdmitted = (): void => {
         opts.trail?.record("in.no", { ...trailFields, why }, { turn: undefined });
       };
@@ -401,11 +401,11 @@ export function createTurnAdmission(
             throw new Error(
               `bob: ${isJob ? "a scheduled job" : "a conversation"} needs a session of its own, and this runtime configured none`,
             );
-          if (key !== undefined) conversation = await conversations.take(key);
+          if (key !== undefined) conversation = await conversations.take(key, tooLate);
         }
         if (closed) {
           discardVoice();
-          throw new AdmissionClosed();
+          throw tooLate();
         }
         const token: AdmissionToken = {};
         const refusal = beforePrompt(() => preflight?.beforeStart?.(token) ?? null);
@@ -417,7 +417,7 @@ export function createTurnAdmission(
         // beforeStart may have closed the admission.
         if (closed) {
           discardVoice();
-          throw new AdmissionClosed();
+          throw tooLate();
         }
         // bob#625: from here on the turn is admitted, whatever provider (or none) takes it.
         trailTurn.n = opts.trail?.record("turn", trailFields);
@@ -592,7 +592,7 @@ export function createTurnAdmission(
             const only = voiceTarget ?? (await openSession(0));
             if (approved.kind === "discord") await posts.tell(only, approved.channelId);
             // bob#234: a stop during the build or the note sends no prompt.
-            if (closed) throw new AdmissionClosed();
+            if (closed) throw tooLate();
             const outcome = await runAttempt(only);
             if (outcome.kind === "answer") {
               answered(0);
@@ -798,10 +798,9 @@ export function createTurnAdmission(
         await bound;
         const trail = opts.trail;
         try {
-          if (closed) throw new AdmissionClosed();
+          if (closed) throw tooLate();
           return await (trail === undefined ? runInner() : trail.runInTurn(trailTurn, runInner));
         } catch (err) {
-          if (err instanceof AdmissionClosed) why = "stopping";
           const refused = err instanceof ProviderRefusedError;
           res = !refused ? "failed" : err.class === "limit" ? "limit" : "refused";
           throw err;
@@ -811,9 +810,9 @@ export function createTurnAdmission(
         }
       };
       if (closed) {
-        why = "stopping";
+        const error = tooLate();
         notAdmitted();
-        return Promise.reject(new AdmissionClosed());
+        return Promise.reject(error);
       }
       if (key !== undefined) conversations.queue(key);
       const result = tail.then(run);

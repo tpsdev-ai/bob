@@ -115,7 +115,8 @@ export type TurnFailure = "timeout" | "stopped" | "launcher-missing" | "exit" | 
 export type TurnOutcome =
   | { kind: "final"; text: string }
   | { kind: "silent" }
-  | { kind: "failed"; reason: TurnFailure; detail: string };
+  /** `unstarted`: no program ran for the turn. */
+  | { kind: "failed"; reason: TurnFailure; detail: string; unstarted?: true };
 
 // Runs one mail turn. MUST stop its work when `signal` aborts (the consumer
 // also stops waiting for it then, so a runner that ignores the signal cannot
@@ -312,6 +313,7 @@ export function launcherTurnRunner(opts: LauncherTurnRunnerOptions): TurnRunner 
           kind: "failed",
           reason: err.code === "ENOENT" ? "launcher-missing" : "exit",
           detail: `${opts.launcherPath}: ${err.message}`,
+          ...(pgid === undefined ? { unstarted: true } : {}),
         });
       });
       child.on("close", (code, sig) => {
@@ -640,7 +642,7 @@ export class MailConsumer {
   // A settled turn (replied or silent) whose marker could not be written: a
   // retry in this run writes the marker only — no new turn, no new send.
   private readonly awaitingMarker = new Map<string, MarkerRecord>();
-  /** The files in new/ for which this run has started a turn. */
+  /** The files in new/ for which this run has started a turn's program. */
   private readonly hadTurn = new Set<string>();
   private readonly writeMarkerFile: (path: string, content: string) => void;
   private readonly markerIo: DurableIo;
@@ -909,8 +911,8 @@ export class MailConsumer {
     let replyText = pending?.text;
     if (replyText === undefined) {
       this.log(`tps-mail: ${messageId} from ${sender}: running one fresh-session turn`);
-      this.hadTurn.add(file);
       const outcome = await this.runBoundedTurn({ sender, messageId, body });
+      if (outcome.kind !== "failed" || !outcome.unstarted) this.hadTurn.add(file);
       // A stopped consumer never acks, marks or replies for a cut turn: the
       // mail stays in new/ and the next runtime re-delivers it.
       if (this.stopped) return;
@@ -1103,6 +1105,7 @@ export class MailConsumer {
             kind: "failed",
             reason: "exit",
             detail: err instanceof Error ? err.message : String(err),
+            unstarted: true,
           }),
         ),
         aborted,
@@ -1126,7 +1129,7 @@ export class MailConsumer {
     try {
       mkdirSync(refusedDir, { recursive: true });
       renameSync(join(this.inboxRoot, "new", file), join(refusedDir, file));
-      // Only now: a mail that could not be moved comes again, and is refused again.
+      // Only now: a mail that could not be moved stays in new/ and is looked at again.
       const why = reason === "id-collision" ? "duplicate" : "not-allowed";
       this.left(file, reason === "malformed" ? reason : why);
       writeFileSync(
@@ -1145,7 +1148,7 @@ export class MailConsumer {
     return join(this.inboxRoot, "replied", messageId);
   }
 
-  /** A mail has left new/. When it had no turn, the trail is told why (bob#625). */
+  /** A mail has left new/. When no turn's program ran for it, the trail is told why (bob#625). */
   private left(file: string, why: (typeof TRAIL_IN_NO_WHY)[number]): void {
     if (!this.hadTurn.delete(file)) notTaken("mail", why);
   }

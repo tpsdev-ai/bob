@@ -20,13 +20,6 @@ export function conversationKey(origin: TurnOrigin): string {
   return JSON.stringify(["discord", place, origin.channelId]);
 }
 
-/** What a turn that comes too late is refused with. */
-export class AdmissionClosed extends Error {
-  constructor() {
-    super("bob: turn admission is closed");
-  }
-}
-
 async function closeWhenIdle({ session, close }: OwnSession): Promise<void> {
   // A stopped prompt can still run on it. A failed wait still closes.
   await session.waitForIdle?.().catch(() => {});
@@ -51,8 +44,9 @@ export function createConversations(limit = MAX_CONVERSATIONS) {
     },
     /** That turn is at the head of the queue: its conversation, a new one if none is kept.
      *  At the limit another one goes first: the one idle longest that no queued turn waits
-     *  for, else the one idle longest. While none is idle, the turn waits. */
-    async take(key: string): Promise<Conversation> {
+     *  for, else the one idle longest. While none is idle, the turn waits; `closed` is the
+     *  error when there is still none as the admission closes. */
+    async take(key: string, closed: () => Error): Promise<Conversation> {
       const left = (queued.get(key) ?? 1) - 1;
       if (left > 0) queued.set(key, left);
       else queued.delete(key);
@@ -66,7 +60,7 @@ export function createConversations(limit = MAX_CONVERSATIONS) {
           });
         const [oldest] = idle();
         const going = idle().find((conversation) => !queued.has(conversation.key)) ?? oldest;
-        if (going === undefined) throw new AdmissionClosed();
+        if (going === undefined) throw closed();
         kept.delete(going.key);
         await Promise.all([...going.sessions.values()].map(closeWhenIdle));
       }
