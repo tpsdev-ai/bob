@@ -191,10 +191,36 @@ function clockOf(line: TrailLine): string {
 }
 
 /** "bash 2, read 1" */
-function countNames(lines: readonly TrailLine[]): string {
+function countNames(
+  lines: readonly TrailLine[],
+  nameOf: (line: TrailLine) => string = (line) => String(line.name),
+): string {
   const counts = new Map<string, number>();
-  for (const line of lines) counts.set(String(line.name), (counts.get(String(line.name)) ?? 0) + 1);
+  for (const line of lines) {
+    const key = nameOf(line);
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
   return [...counts].map(([name, count]) => `${name} ${count}`).join(", ");
+}
+
+function hasEnd(line: TrailLine, ends: readonly TrailLine[]): boolean {
+  return ends.some((end) => end.k === `${line.k}.end` && end.step === line.n);
+}
+
+/** A connection, request or program that belongs to no turn. */
+function loneText(file: TrailFile, line: TrailLine): string | undefined {
+  const place = [line.host, line.port].filter((part) => part !== undefined).join(":");
+  if (line.k === "conn") {
+    const why = line.err === undefined ? "" : ` failed (${String(line.err)})`;
+    return `connection to ${place === "" ? "a local socket" : place}${why}`;
+  }
+  if (line.k === "req") {
+    const answer = String(line.err ?? line.st);
+    return `request ${String(line.m)}${place === "" ? "" : ` ${place}`}: ${answer}`;
+  }
+  if (line.k === "proc.end") return `program ${String(line.prog)}: ${String(line.res)}`;
+  if (line.k === "proc" && !hasEnd(line, file.lines)) return `program ${String(line.prog)}: open`;
+  return undefined;
 }
 
 /** One turn with everything that names it, wherever it stands in the process's file. */
@@ -209,6 +235,22 @@ function turnText(file: TrailFile, turn: TrailLine): string {
   if (ended.length > 0) bits.push(`${ended.length} tools (${countNames(ended)})`);
   if (refused.length > 0) bits.push(`${refused.length} not run (${countNames(refused)})`);
   if (open.length > 0) bits.push(`${open.length} without an end (${countNames(open)})`);
+  const requests = kind("req");
+  if (requests.length > 0) {
+    const names = countNames(requests, (line) => String(line.host ?? line.err));
+    bits.push(`${requests.length} requests (${names})`);
+  }
+  const failed = kind("conn").filter((line) => line.err !== undefined);
+  if (failed.length > 0) {
+    const names = countNames(failed, (line) => String(line.host ?? "local socket"));
+    bits.push(`${failed.length} connections failed (${names})`);
+  }
+  const done = kind("proc.end");
+  const programs = [...done, ...kind("proc").filter((line) => !hasEnd(line, done))];
+  if (programs.length > 0) {
+    const names = countNames(programs, (line) => String(line.prog));
+    bits.push(`${programs.length} programs (${names})`);
+  }
   const job = typeof turn.job === "string" ? ` ${turn.job}` : "";
   const res = String(kind("turn.end")[0]?.res ?? "open");
   return `turn ${String(turn.org)}${job}: ${res}${bits.length > 0 ? ` — ${bits.join(", ")}` : ""}`;
@@ -243,6 +285,9 @@ export function formatReport(read: AuditRead, from = -Infinity, to = Infinity): 
       } else if (line.k === "gap") {
         const steps = `${String(line.from)} to ${String(line.to)}`;
         out.push(`${clockOf(line)} hole: steps ${steps} have no line (${String(line.why)})`);
+      } else if (line.turn === undefined) {
+        const text = loneText(file, line);
+        if (text !== undefined) out.push(`${clockOf(line)} ${text}`);
       }
     }
     const last = file.lines.at(-1);
@@ -256,9 +301,7 @@ export function formatReport(read: AuditRead, from = -Infinity, to = Infinity): 
       ? "The files are whole."
       : `The files have ${faults} fault(s); --check lists them.`,
   );
-  out.push(
-    "Not recorded yet: arrivals, model calls, requests, programs, memory, files; the lookups of a talk.",
-  );
+  out.push("Not recorded yet: arrivals, model calls, memory, files; the lookups of a talk.");
   out.push("The agent's own account writes these files.");
   return out;
 }

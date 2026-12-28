@@ -25,9 +25,18 @@ import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { AGENT_NAME } from "../agent-name.js";
 import { readBuildInfo } from "../build-info.js";
+import { observe } from "./observe.js";
 
 /** `tool` and `job` are names that must be known: a tool of the session, a job of bob.yaml. */
-export type TrailFieldType = "number" | "boolean" | "version" | "enum" | "tool" | "job" | "parent";
+export type TrailFieldType =
+  | "number"
+  | "boolean"
+  | "version"
+  | "enum"
+  | "host"
+  | "tool"
+  | "job"
+  | "parent";
 
 export interface TrailFieldSpec {
   type: TrailFieldType;
@@ -65,6 +74,53 @@ export const TRAIL_TOOL_WHY = [
   "other",
 ] as const;
 export const TRAIL_GAP_WHY = ["disk-full", "no-folder", "not-allowed", "other"] as const;
+export const TRAIL_METHODS = [
+  "GET",
+  "HEAD",
+  "POST",
+  "PUT",
+  "PATCH",
+  "DELETE",
+  "OPTIONS",
+  "CONNECT",
+  "WS",
+  "other",
+] as const;
+export const TRAIL_NET_ERRORS = [
+  "ECONNREFUSED",
+  "ECONNRESET",
+  "ENOTFOUND",
+  "EAI_AGAIN",
+  "ETIMEDOUT",
+  "EPIPE",
+  "EHOSTUNREACH",
+  "ENETUNREACH",
+  "UND_ERR_CONNECT_TIMEOUT",
+  "UND_ERR_HEADERS_TIMEOUT",
+  "UND_ERR_BODY_TIMEOUT",
+  "UND_ERR_SOCKET",
+  "UND_ERR_ABORTED",
+  "ABORT_ERR",
+  "other",
+] as const;
+export const TRAIL_PROGS = [
+  "bash",
+  "bun",
+  "curl",
+  "gh",
+  "git",
+  "launchctl",
+  "node",
+  "npm",
+  "ps",
+  "python3",
+  "security",
+  "sh",
+  "systemctl",
+  "tps",
+  "zsh",
+  "other",
+] as const;
 
 const enumField = (values: readonly string[]): TrailFieldSpec => ({ type: "enum", values });
 
@@ -98,6 +154,36 @@ export const TRAIL_KINDS: Record<string, TrailKindSpec> = {
     ms: { type: "number" },
   },
   "tool.no": { name: { type: "tool" }, why: enumField(TRAIL_TOOL_WHY) },
+  conn: {
+    host: { type: "host" },
+    port: { type: "number" },
+    unix: { type: "boolean" },
+    err: enumField(TRAIL_NET_ERRORS),
+  },
+  "conn.end": {
+    in: { type: "number" },
+    out: { type: "number" },
+    ms: { type: "number" },
+    err: enumField(TRAIL_NET_ERRORS),
+  },
+  req: {
+    m: enumField(TRAIL_METHODS),
+    host: { type: "host" },
+    port: { type: "number" },
+    st: { type: "number" },
+    err: enumField(TRAIL_NET_ERRORS),
+    ms: { type: "number" },
+  },
+  proc: {
+    prog: enumField(TRAIL_PROGS),
+    cpid: { type: "number" },
+  },
+  "proc.end": {
+    prog: enumField(TRAIL_PROGS),
+    rc: { type: "number" },
+    res: enumField(TRAIL_RESULTS),
+    ms: { type: "number" },
+  },
   gap: {
     from: { type: "number" },
     to: { type: "number" },
@@ -106,6 +192,7 @@ export const TRAIL_KINDS: Record<string, TrailKindSpec> = {
 };
 
 const NAME_RE = /^[A-Za-z0-9._:/-]{1,64}$/;
+const HOST_RE = /^[A-Za-z0-9.:-]{1,253}$/;
 const VERSION_RE = /^[0-9]+(?:\.[0-9]+){0,3}$/;
 const BOOT_RE = /^[0-9a-f]{16}$/;
 /** The names that a line may hold; any other one is written as `unlisted`. */
@@ -122,6 +209,8 @@ function cleanField(spec: TrailFieldSpec, value: unknown, names: TrailNames): un
       return VERSION_RE.test(text) ? text : "other";
     case "enum":
       return spec.values?.includes(text) ? text : "other";
+    case "host":
+      return HOST_RE.test(text) ? text : "other";
     case "tool":
     case "job":
       return names[spec.type].has(text) && NAME_RE.test(text) ? text : "unlisted";
@@ -365,6 +454,7 @@ export function openTrail(opts: RecorderOptions): TrailRecorder {
   const trail = new TrailRecorder(opts);
   const { version: ver } = readBuildInfo();
   trail.start({ ver, pid: process.pid, parent: process.env.BOB_TRAIL_PARENT });
+  observe(trail);
   process.env.BOB_TRAIL_PARENT = trail.boot;
   running.push(trail);
   return trail;

@@ -1,0 +1,391 @@
+import { execFileSync, execSync, spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import http from "node:http";
+import net from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { request as undiciRequest } from "undici";
+import { WebSocket, WebSocketServer } from "ws";
+import { openTrail } from "../../../dist/shell/trail/record.js";
+
+async function startHttpServer(onRequest) {
+  const server = http.createServer(onRequest);
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address();
+  return {
+    server,
+    port,
+    close: async () => {
+      server.closeIdleConnections();
+      server.closeAllConnections();
+      await new Promise((resolve) => server.close(resolve));
+    },
+  };
+}
+
+async function unusedPort() {
+  const srv = net.createServer();
+  await new Promise((resolve) => srv.listen(0, "127.0.0.1", resolve));
+  const { port } = srv.address();
+  await new Promise((resolve) => srv.close(resolve));
+  return port;
+}
+
+async function httpGetErr(url) {
+  return await new Promise((resolve) => {
+    const req = http.get(url);
+    req.on("error", (err) => resolve(err.code));
+  });
+}
+
+async function fetchErr(url) {
+  try {
+    await fetch(url);
+    return undefined;
+  } catch (err) {
+    return err?.cause?.code ?? err?.code;
+  }
+}
+
+function runSyncCatch(fn) {
+  try {
+    return { ok: true, out: fn() };
+  } catch (err) {
+    return {
+      ok: false,
+      code: err?.code ?? null,
+      status: err?.status ?? null,
+      signal: err?.signal ?? null,
+    };
+  }
+}
+
+async function runProgramSuite() {
+  const asyncResults = [];
+  for (const args of [
+    ["-e", "process.exit(0)"],
+    ["-e", "process.exit(3)"],
+    ["-e", "process.kill(process.pid, 'SIGTERM')"],
+  ]) {
+    const child = spawn(process.execPath, args);
+    const [code, signal] = await once(child, "exit");
+    asyncResults.push({ code, signal });
+  }
+  const missingAsync = await new Promise((resolve) => {
+    const child = spawn("no-such-program-bob-625");
+    child.on("error", (err) => resolve({ code: err?.code ?? null }));
+  });
+  asyncResults.push(missingAsync);
+
+  const syncResults = [
+    spawnSync(process.execPath, ["-e", "process.exit(0)"]),
+    spawnSync(process.execPath, ["-e", "process.exit(3)"]),
+    spawnSync(process.execPath, ["-e", "process.kill(process.pid, 'SIGTERM')"]),
+    spawnSync("no-such-program-bob-625"),
+  ].map((r) => ({
+    status: r.status ?? null,
+    signal: r.signal ?? null,
+    code: r.error?.code ?? null,
+  }));
+
+  const execFileResults = [
+    runSyncCatch(() =>
+      execFileSync(process.execPath, ["-e", "process.stdout.write('ok')"], { encoding: "utf8" }),
+    ),
+    runSyncCatch(() => execFileSync(process.execPath, ["-e", "process.exit(3)"])),
+    runSyncCatch(() =>
+      execFileSync(process.execPath, ["-e", "process.kill(process.pid, 'SIGTERM')"]),
+    ),
+    runSyncCatch(() => execFileSync("no-such-program-bob-625")),
+  ];
+
+  const sigCmd = `exec ${JSON.stringify(process.execPath)} -e "process.kill(process.pid, 'SIGTERM')"`;
+  const execResults = [
+    runSyncCatch(() => execSync("printf ok", { encoding: "utf8" })),
+    runSyncCatch(() => execSync("exit 3")),
+    runSyncCatch(() => execSync(sigCmd)),
+    runSyncCatch(() => execSync("no-such-program-bob-625", { stdio: "pipe" })),
+  ];
+
+  return { asyncResults, syncResults, execFileResults, execResults };
+}
+
+async function probe101(port) {
+  return await new Promise((resolve) => {
+    const events = [];
+    let status = null;
+    let code = null;
+    const req = http.get(`http://127.0.0.1:${port}/upgrade`, { agent: false });
+    req.on("response", (res) => {
+      status = res.statusCode ?? null;
+      events.push("response");
+      res.resume();
+    });
+    req.on("error", (err) => {
+      code = err?.code ?? null;
+      events.push("error");
+    });
+    req.on("close", () => {
+      events.push("close");
+      resolve({ events, status, code });
+    });
+  });
+}
+
+async function scenarioA() {
+  openTrail({ agent: "agent-a" });
+  const counted = [];
+  const { server, port, close } = await startHttpServer((req, res) => {
+    const st = req.method === "POST" ? 201 : req.method === "DELETE" ? 204 : 200;
+    counted.push({ m: req.method, st });
+    req.resume();
+    res.writeHead(st);
+    res.end("ok");
+  });
+  const wss = new WebSocketServer({ server });
+  wss.on("connection", (ws) => {
+    counted.push({ m: "WS", st: 101 });
+    ws.on("message", (data) => ws.send(data));
+  });
+  try {
+    const base = `http://127.0.0.1:${port}`;
+    const r1 = await fetch(`${base}/fetch`);
+    await r1.text();
+
+    const r2 = await undiciRequest(`${base}/undici`, { method: "POST", body: "hi" });
+    await r2.body.dump();
+
+    await new Promise((resolve, reject) => {
+      const r3 = http.request(`${base}/http`, { method: "DELETE", agent: false }, (res) => {
+        res.resume();
+        res.on("end", resolve);
+      });
+      r3.on("error", reject);
+      r3.end();
+    });
+
+    const ws = new WebSocket(`ws://127.0.0.1:${port}/ws`);
+    await once(ws, "open");
+    ws.send("ping");
+    await once(ws, "message");
+    ws.close();
+    await once(ws, "close");
+
+    await new Promise((resolve) => setImmediate(resolve));
+    console.log(JSON.stringify({ port, counted }));
+  } finally {
+    wss.close();
+    await close();
+  }
+}
+
+async function scenarioB() {
+  openTrail({ agent: "agent-a" });
+  const port = await unusedPort();
+  const httpRefused = await httpGetErr(`http://127.0.0.1:${port}/one`);
+  const httpDns = await httpGetErr("http://no-such-host.invalid/two");
+  const fetchRefused = await fetchErr(`http://127.0.0.1:${port}/three`);
+  const fetchDns = await fetchErr("http://no-such-host.invalid/four");
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  console.log(JSON.stringify({ port, httpRefused, httpDns, fetchRefused, fetchDns }));
+}
+
+async function scenarioC() {
+  openTrail({ agent: "agent-a" });
+  let sawWait = () => {};
+  let sawFetchWait = () => {};
+  const waited = new Promise((resolve) => {
+    sawWait = resolve;
+  });
+  const fetchWaited = new Promise((resolve) => {
+    sawFetchWait = resolve;
+  });
+  const pending = [];
+  const { port, close } = await startHttpServer((req, res) => {
+    if (req.url === "/wait") {
+      pending.push(res);
+      sawWait();
+      return;
+    }
+    if (req.url === "/wait-fetch") {
+      pending.push(res);
+      sawFetchWait();
+      return;
+    }
+    res.end("ok");
+  });
+  try {
+    const pre = new AbortController();
+    pre.abort();
+    await new Promise((resolve) => {
+      const req = http.get("http://secret-word.invalid/secret", { signal: pre.signal });
+      req.on("error", resolve);
+    });
+
+    const agent = new http.Agent({ keepAlive: false });
+    await new Promise((resolve, reject) => {
+      const req = http.get(`http://127.0.0.1:${port}/ok`, { agent }, (res) => {
+        res.resume();
+        res.on("end", resolve);
+      });
+      req.on("error", reject);
+    });
+
+    const acHttp = new AbortController();
+    const waitReq = http.get(`http://127.0.0.1:${port}/wait`, { agent, signal: acHttp.signal });
+    const httpErr = new Promise((resolve) => waitReq.on("error", resolve));
+    await waited;
+    acHttp.abort();
+    await httpErr;
+
+    const acFetch = new AbortController();
+    const fetchErrPromise = fetch(`http://127.0.0.1:${port}/wait-fetch`, {
+      signal: acFetch.signal,
+    }).catch((err) => err?.code);
+    await fetchWaited;
+    acFetch.abort();
+    await fetchErrPromise;
+
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    console.log(JSON.stringify({ port }));
+  } finally {
+    for (const res of pending) res.destroy();
+    await close();
+  }
+}
+
+async function scenarioD() {
+  const trail = openTrail({ agent: "agent-a" });
+  const { port, close } = await startHttpServer((_req, res) => {
+    res.end("ok");
+  });
+  const agent = new http.Agent({ keepAlive: true, maxSockets: 1 });
+  const get = () =>
+    new Promise((resolve, reject) => {
+      const req = http.get(`http://127.0.0.1:${port}/ka`, { agent }, (res) => {
+        res.resume();
+        res.on("end", () => setImmediate(resolve));
+      });
+      req.on("error", reject);
+    });
+  try {
+    await trail.runInTurn({ n: 7 }, get);
+    await trail.runInTurn({ n: 8 }, get);
+    await get();
+    agent.destroy();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    console.log(JSON.stringify({ port }));
+  } finally {
+    agent.destroy();
+    await close();
+  }
+}
+
+async function scenarioE() {
+  openTrail({ agent: "agent-a" });
+  const dir = mkdtempSync(join(tmpdir(), "bob-unix-"));
+  const sockPath = join(dir, "s.sock");
+  const server = net.createServer((sock) => {
+    sock.end("hi");
+  });
+  await new Promise((resolve) => server.listen(sockPath, resolve));
+  try {
+    const client = net.createConnection(sockPath);
+    client.resume();
+    await once(client, "close");
+    await new Promise((resolve) => setImmediate(resolve));
+    console.log(JSON.stringify({ sockPath }));
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+async function scenarioF() {
+  openTrail({ agent: "agent-a" });
+  const marker = "marker-word-918";
+  const { port, close } = await startHttpServer((req, res) => {
+    req.resume();
+    req.on("end", () => res.end("ok"));
+  });
+  const dir = mkdtempSync(join(tmpdir(), `dir-${marker}-`));
+  const prog = join(dir, `prog-${marker}.sh`);
+  writeFileSync(prog, "#!/bin/sh\nexit 0\n");
+  chmodSync(prog, 0o755);
+  try {
+    await new Promise((resolve, reject) => {
+      const req = http.request(
+        `http://${marker}:pass-${marker}@127.0.0.1:${port}/${marker}/p?q=${marker}`,
+        { method: "POST", headers: { "x-marker": marker }, agent: false },
+        (res) => {
+          res.resume();
+          res.on("end", resolve);
+        },
+      );
+      req.on("error", reject);
+      req.end(`body-${marker}`);
+    });
+    const res = await fetch(`http://127.0.0.1:${port}/${marker}?k=${marker}`, {
+      method: "POST",
+      headers: { "x-marker": marker },
+      body: `body-${marker}`,
+    });
+    await res.text();
+
+    const child = spawn(prog, [`arg-${marker}`], { cwd: dir });
+    await once(child, "exit");
+    spawnSync(prog, [`arg-${marker}`], { cwd: dir });
+    await new Promise((resolve) => setImmediate(resolve));
+    console.log(JSON.stringify({ port, marker }));
+  } finally {
+    await close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+async function scenarioG() {
+  const before = await runProgramSuite();
+  openTrail({ agent: "agent-a" });
+  const after = await runProgramSuite();
+  await new Promise((resolve) => setImmediate(resolve));
+  console.log(JSON.stringify({ before, after }));
+}
+
+async function scenarioH() {
+  const server = net.createServer((sock) => {
+    sock.once("data", () => {
+      sock.end("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: test\r\n\r\n");
+    });
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address();
+  try {
+    const before101 = await probe101(port);
+    openTrail({ agent: "agent-a" });
+    const after101 = await probe101(port);
+    const uncaughtCode = await new Promise((resolve) => {
+      process.once("uncaughtException", (err) => resolve(err?.code ?? null));
+      spawn("no-such-program-bob-625");
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+    console.log(JSON.stringify({ port, before101, after101, uncaughtCode }));
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+}
+
+const scenarios = {
+  a: scenarioA,
+  b: scenarioB,
+  c: scenarioC,
+  d: scenarioD,
+  e: scenarioE,
+  f: scenarioF,
+  g: scenarioG,
+  h: scenarioH,
+};
+
+const run = scenarios[process.argv[2]];
+if (run === undefined) process.exit(2);
+await run();

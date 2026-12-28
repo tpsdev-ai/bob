@@ -1,0 +1,238 @@
+// bob#625: tests for network connections, HTTP requests and child processes in the trail.
+
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { auditTrail, type TrailLine } from "../../src/shell/trail/audit.js";
+
+const subjectPath = join(import.meta.dir, "../fixtures/trail/network-subject.mjs");
+const ENVELOPE = new Set(["v", "agent", "boot", "n", "t", "mt", "h"]);
+const MEASURED = new Set(["ms", "cpid", "in", "out"]);
+
+let home: string;
+
+beforeEach(() => {
+  home = mkdtempSync(join(tmpdir(), "bob-trail-net-"));
+});
+
+afterEach(() => {
+  rmSync(home, { recursive: true, force: true });
+});
+
+function runSubject(scenario: string): {
+  data: Record<string, unknown>;
+  lines: TrailLine[];
+  raw: string;
+} {
+  const env = { ...process.env, HOME: home, BOB_STATE_DIR: join(home, ".bob") };
+  delete env.BOB_TRAIL_PARENT;
+  const res = spawnSync("node", [subjectPath, scenario], {
+    env,
+    encoding: "utf8",
+    timeout: 20_000,
+  });
+  expect(res.stderr).toBe("");
+  expect(res.status).toBe(0);
+  const read = auditTrail("agent-a", home);
+  expect(read.findings).toEqual([]);
+  expect(read.files).toHaveLength(1);
+  return {
+    data: JSON.parse(res.stdout.trim()) as Record<string, unknown>,
+    lines: read.files[0].lines,
+    raw: readFileSync(read.files[0].path, "utf8"),
+  };
+}
+
+function stripLines(lines: readonly TrailLine[], dropStep = false): TrailLine[] {
+  return lines.map((line) => {
+    const out: TrailLine = {};
+    for (const [key, value] of Object.entries(line)) {
+      if (ENVELOPE.has(key)) continue;
+      if (MEASURED.has(key)) {
+        expect(typeof value).toBe("number");
+        expect(Number.isFinite(value)).toBe(true);
+        continue;
+      }
+      if (dropStep && key === "step") continue;
+      out[key] = value;
+    }
+    return out;
+  });
+}
+
+describe("network, request and program observation", () => {
+  it("a: records fetch, undici, node:http and ws WebSocket with conn.end bytes both ways", () => {
+    const { data, lines } = runSubject("a");
+    const port = data.port as number;
+    const counted = data.counted as Array<{ m: string; st: number }>;
+    const body = lines.filter((l) => l.k !== "start" && l.k !== "stop");
+    const conns = body.filter((l) => l.k === "conn");
+    const connEnds = body.filter((l) => l.k === "conn.end");
+    const reqs = body.filter((l) => l.k === "req");
+
+    expect(stripLines(reqs)).toEqual([
+      { k: "req", m: "GET", host: "127.0.0.1", port, st: 200 },
+      { k: "req", m: "POST", host: "127.0.0.1", port, st: 201 },
+      { k: "req", m: "DELETE", host: "127.0.0.1", port, st: 204 },
+      { k: "req", m: "WS", host: "127.0.0.1", port, st: 101 },
+    ]);
+    expect(stripLines(reqs).map((r) => ({ m: r.m, st: r.st }))).toEqual(counted);
+    expect(stripLines(conns)).toEqual(conns.map(() => ({ k: "conn", host: "127.0.0.1", port })));
+    expect(connEnds.length).toBeGreaterThanOrEqual(1);
+    expect(stripLines(connEnds, true)).toEqual(connEnds.map(() => ({ k: "conn.end" })));
+    const connNumbers = new Set(conns.map((l) => l.n));
+    for (const end of connEnds) {
+      expect(connNumbers.has(end.step)).toBe(true);
+      expect(end.in as number).toBeGreaterThan(0);
+      expect(end.out as number).toBeGreaterThan(0);
+    }
+  }, 25_000);
+
+  it("b: records refused port and unknown host with conn host/err and req without host", () => {
+    const { data, lines } = runSubject("b");
+    const port = data.port as number;
+    const httpDns = data.httpDns as string;
+    const fetchDns = data.fetchDns as string;
+    expect(["ENOTFOUND", "EAI_AGAIN"]).toContain(httpDns);
+    expect(["ENOTFOUND", "EAI_AGAIN"]).toContain(fetchDns);
+
+    const body = lines.filter((l) => l.k !== "start" && l.k !== "stop");
+    expect(stripLines(body)).toEqual([
+      { k: "conn", host: "127.0.0.1", port, err: "ECONNREFUSED" },
+      { k: "req", m: "GET", err: "ECONNREFUSED" },
+      { k: "conn", host: "no-such-host.invalid", err: httpDns },
+      { k: "req", m: "GET", err: httpDns },
+      { k: "conn", host: "127.0.0.1", port, err: "ECONNREFUSED" },
+      { k: "req", m: "GET", err: "ECONNREFUSED" },
+      { k: "conn", host: "no-such-host.invalid", err: fetchDns },
+      { k: "req", m: "GET", err: fetchDns },
+    ]);
+  }, 25_000);
+
+  it("c: names a host in a request line only when the request was sent", () => {
+    const { data, lines } = runSubject("c");
+    const port = data.port as number;
+
+    const body = lines.filter((l) => l.k !== "start" && l.k !== "stop");
+    expect(stripLines(body.filter((l) => l.k === "req"))).toEqual([
+      { k: "req", m: "GET", err: "ABORT_ERR" },
+      { k: "req", m: "GET", host: "127.0.0.1", port, st: 200 },
+      { k: "req", m: "GET", host: "127.0.0.1", port, err: "ABORT_ERR" },
+      { k: "req", m: "GET", host: "127.0.0.1", port, err: "ABORT_ERR" },
+    ]);
+    // Newer versions of Node look the name of the given-up request up all the same: that
+    // lookup is a connection line.
+    const [tried, reached] = [true, false].map((secret) =>
+      stripLines(body.filter((l) => l.k === "conn" && (l.host !== "127.0.0.1") === secret)),
+    );
+    expect(tried.map((line) => line.host)).toEqual(tried.map(() => "secret-word.invalid"));
+    // undici may connect once more after a request that was given up.
+    expect(reached.length).toBeGreaterThanOrEqual(3);
+    expect(reached).toEqual(reached.map(() => ({ k: "conn", host: "127.0.0.1", port })));
+  }, 25_000);
+
+  it("d: binds kept-alive conn to opening turn and each req to its own turn", () => {
+    const { data, lines } = runSubject("d");
+    const port = data.port as number;
+    const body = lines.filter((l) => l.k !== "start" && l.k !== "stop");
+    expect(stripLines(body)).toEqual([
+      { k: "conn", turn: 7, host: "127.0.0.1", port },
+      { k: "req", turn: 7, m: "GET", host: "127.0.0.1", port, st: 200 },
+      { k: "req", turn: 8, m: "GET", host: "127.0.0.1", port, st: 200 },
+      { k: "req", m: "GET", host: "127.0.0.1", port, st: 200 },
+      { k: "conn.end", turn: 7, step: body[0].n },
+    ]);
+  }, 25_000);
+
+  it("e: records a unix socket with unix true and no host or port", () => {
+    const { data, lines, raw } = runSubject("e");
+    expect(raw).not.toContain(String(data.sockPath));
+    const body = lines.filter((l) => l.k !== "start" && l.k !== "stop");
+    expect(stripLines(body)).toEqual([
+      { k: "conn", unix: true },
+      { k: "conn.end", step: body[0].n },
+    ]);
+  }, 25_000);
+
+  it("f: keeps marker words in path, query, header, URL user, body, arg, folder and prog out", () => {
+    const { data, lines, raw } = runSubject("f");
+    const port = data.port as number;
+    const marker = data.marker as string;
+    expect(raw).not.toContain(marker);
+
+    const body = lines.filter((l) => l.k !== "start" && l.k !== "stop");
+    expect(stripLines(body.filter((l) => l.k === "req"))).toEqual([
+      { k: "req", m: "POST", host: "127.0.0.1", port, st: 200 },
+      { k: "req", m: "POST", host: "127.0.0.1", port, st: 200 },
+    ]);
+    const procs = body.filter((l) => l.k === "proc");
+    const ends = body.filter((l) => l.k === "proc.end");
+    expect(stripLines(procs)).toEqual([
+      { k: "proc", prog: "other" },
+      { k: "proc", prog: "other" },
+    ]);
+    expect(Object.hasOwn(procs[0], "cpid")).toBe(true);
+    expect(Object.hasOwn(procs[1], "cpid")).toBe(false);
+    expect(stripLines(ends)).toEqual([
+      { k: "proc.end", step: procs[0].n, prog: "other", rc: 0, res: "ok" },
+      { k: "proc.end", step: procs[1].n, prog: "other", rc: 0, res: "ok" },
+    ]);
+  }, 25_000);
+
+  it("g: records spawn, spawnSync, execFileSync and execSync without changing results", () => {
+    const { data, lines } = runSubject("g");
+    expect(data.after).toEqual(data.before);
+
+    const body = lines.filter((l) => l.k !== "start" && l.k !== "stop");
+    const procs = body.filter((l) => l.k === "proc");
+    expect(procs).toHaveLength(15);
+    for (const [index, proc] of procs.entries()) {
+      expect(Object.hasOwn(proc, "cpid")).toBe(index < 3);
+    }
+    expect(stripLines(body, true)).toEqual([
+      { k: "proc", prog: "node" },
+      { k: "proc.end", prog: "node", rc: 0, res: "ok" },
+      { k: "proc", prog: "node" },
+      { k: "proc.end", prog: "node", rc: 3, res: "failed" },
+      { k: "proc", prog: "node" },
+      { k: "proc.end", prog: "node", res: "cut-off" },
+      { k: "proc.end", prog: "other", res: "failed" },
+      { k: "proc", prog: "node" },
+      { k: "proc.end", prog: "node", rc: 0, res: "ok" },
+      { k: "proc", prog: "node" },
+      { k: "proc.end", prog: "node", rc: 3, res: "failed" },
+      { k: "proc", prog: "node" },
+      { k: "proc.end", prog: "node", res: "cut-off" },
+      { k: "proc", prog: "other" },
+      { k: "proc.end", prog: "other", res: "failed" },
+      { k: "proc", prog: "node" },
+      { k: "proc.end", prog: "node", rc: 0, res: "ok" },
+      { k: "proc", prog: "node" },
+      { k: "proc.end", prog: "node", rc: 3, res: "failed" },
+      { k: "proc", prog: "node" },
+      { k: "proc.end", prog: "node", res: "cut-off" },
+      { k: "proc", prog: "other" },
+      { k: "proc.end", prog: "other", res: "failed" },
+      { k: "proc", prog: "sh" },
+      { k: "proc.end", prog: "sh", rc: 0, res: "ok" },
+      { k: "proc", prog: "sh" },
+      { k: "proc.end", prog: "sh", rc: 3, res: "failed" },
+      { k: "proc", prog: "sh" },
+      { k: "proc.end", prog: "sh", res: "cut-off" },
+      { k: "proc", prog: "sh" },
+      { k: "proc.end", prog: "sh", rc: 127, res: "failed" },
+    ]);
+  }, 25_000);
+
+  it("h: preserves uncaught ENOENT errors and 101 handling without an upgrade listener", () => {
+    const { data, lines } = runSubject("h");
+    expect(data.after101).toEqual(data.before101);
+    expect(data.uncaughtCode).toBe("ENOENT");
+    const body = lines.filter((l) => l.k !== "start" && l.k !== "stop");
+    expect(body.some((l) => l.k === "proc.end" && l.prog === "other" && l.res === "failed")).toBe(
+      true,
+    );
+  }, 25_000);
+});

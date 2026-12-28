@@ -549,17 +549,21 @@ session, a talk, an interactive launch) writes one file,
 `~/.bob/trail/<agent>/<YYYY-MM>/<boot>.jsonl`, or `<BOB_STATE_DIR>/trail/…` when that
 variable is set. The month is the one of its start, in UTC. New folders are `0700` and
 new files `0600`. One line per step: `start`, `stop`, `turn`, `turn.end`, `tool`,
-`tool.end`, `tool.no` (a call that bob or pi did not run) and `gap` (steps whose lines
-could not be written). Each line has a number, the time, the milliseconds since the
-process began and a SHA-256 over itself and the hash of the line before. Lines hold no
-message, answer, path, argument, error text or secret: each kind has a fixed table of
-fields, a wrong value becomes `other`, and a name that is not one of the session's tools
-or of the jobs in `bob.yaml` becomes `unlisted`.
+`tool.end`, `tool.no` (a call that bob or pi did not run), `conn`, `conn.end`, `req`,
+`proc`, `proc.end` and `gap` (steps whose lines could not be written). Each line has a
+number, the time, the milliseconds since the process began and a SHA-256 over itself and
+the hash of the line before. Lines hold no message, answer, path, argument, error text or
+secret: each kind has a fixed table of fields, a wrong value becomes `other`, and a name
+that is not one of the session's tools or of the jobs in `bob.yaml` becomes `unlisted`.
 
 A `tool` line means that bob let the call through, directly before pi runs it. When the
 turn is cancelled in that moment, the tool may not have run; its end then says `failed`.
-`stop` is written when the process exits, with its exit code; a process that was killed
-has none. bob deletes no trail file.
+Client sockets (`conn`, `conn.end`), HTTP requests and `ws` WebSockets (`req`), and
+started programs (`proc`, `proc.end`) are recorded side by side without matching sockets
+to requests. They record only what this process opens or starts itself, not what a
+started program does on its own; HTTP/2 and Node's own `WebSocket` appear as a
+connection only. `stop` is written when the process exits, with its exit code; a process
+that was killed has none. bob deletes no trail file.
 
 `bob audit <agent> [--from <time>] [--to <time>] [--json] [--check]` prints the starts
 and stops, the turns with their tools and refusals, and the processes that have no stop
@@ -569,8 +573,8 @@ files: a changed line, one that was removed or added between two others, a hole,
 file or folder that cannot be read. The exit code is then 1, without `--check` too. bob
 does not notice lines removed from the end of a file, a file that is gone, or a file that
 was written anew. The report ends by naming what is not recorded yet (arrivals, model
-calls, requests, programs, memory, files, the lookups of a talk), and that the agent's
-own account writes the files.
+calls, memory, files, the lookups of a talk), and that the agent's own account writes
+the files.
 
 ## `run` logs and retention
 

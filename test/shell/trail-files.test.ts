@@ -383,6 +383,51 @@ describe("the recorder", () => {
       ["tool", { name: "read", why: "role" }, { name: "read" }],
       ["tool", { name: "t".repeat(65) }, { name: "unlisted" }],
       ["tool", { name: "nightly" }, { name: "unlisted" }],
+      [
+        "conn",
+        { host: "host-a", port: 443, err: "ENOTFOUND", extra: 1 },
+        { host: "host-a", port: 443, err: "ENOTFOUND" },
+      ],
+      ["conn", { unix: true }, { unix: true }],
+      [
+        "conn",
+        { host: "bad host", port: "443", unix: "yes", err: "EFOO" },
+        { host: "other", port: "other", unix: "other", err: "other" },
+      ],
+      ["conn", { host: "h".repeat(254) }, { host: "other" }],
+      [
+        "conn.end",
+        { in: 10, out: 20, ms: 5, err: "UND_ERR_SOCKET" },
+        { in: 10, out: 20, ms: 5, err: "UND_ERR_SOCKET" },
+      ],
+      [
+        "conn.end",
+        { in: Number.POSITIVE_INFINITY, out: "2", ms: Number.NaN, err: "nope" },
+        { in: "other", out: "other", ms: "other", err: "other" },
+      ],
+      [
+        "req",
+        { m: "WS", host: "host-a", port: 8080, st: 101, err: "ABORT_ERR", ms: 3 },
+        { m: "WS", host: "host-a", port: 8080, st: 101, err: "ABORT_ERR", ms: 3 },
+      ],
+      [
+        "req",
+        { m: "PURGE", host: "a/b", st: "200", err: 20 },
+        { m: "other", host: "other", st: "other", err: "other" },
+      ],
+      ["proc", { prog: "git", cpid: 42 }, { prog: "git", cpid: 42 }],
+      ["proc", { prog: "custom-tool", cpid: "42" }, { prog: "other", cpid: "other" }],
+      [
+        "proc.end",
+        { prog: "tps", rc: 0, res: "ok", ms: 12 },
+        { prog: "tps", rc: 0, res: "ok", ms: 12 },
+      ],
+      [
+        "proc.end",
+        { prog: "x", rc: Number.NaN, res: "cut-off", ms: 1 },
+        { prog: "other", rc: "other", res: "cut-off", ms: 1 },
+      ],
+      ["proc.end", { prog: "sh", res: "bogus" }, { prog: "sh", res: "other" }],
       ["no such kind", { name: "read" }, {}],
     ];
     for (const [kind, fields, wanted] of cases)
@@ -887,7 +932,7 @@ describe("the reader", () => {
     // Process 1 is there on every computer, and belongs to someone else.
     wanted.push(`${time()} last line; no stop line; a process 1 is running`);
     const footer = [
-      "Not recorded yet: arrivals, model calls, requests, programs, memory, files; the lookups of a talk.",
+      "Not recorded yet: arrivals, model calls, memory, files; the lookups of a talk.",
       "The agent's own account writes these files.",
     ];
     const report = (agent: string, bounds: { from?: string; to?: string } = {}): string[] => {
@@ -917,6 +962,44 @@ describe("the reader", () => {
     expect(report("agent-b")).toEqual([
       `${time()} start, version 1.0.0, process 999104`,
       `${time()} stop, exit code 3`,
+      "The files are whole.",
+      ...footer,
+    ]);
+
+    clock.t = Date.UTC(2026, 11, 29, 9, 0, 0);
+    const netRec = rec("agent-c", clock);
+    netRec.start({ ver: "1.0.0", pid: 999105 });
+    const cTurn = netRec.record("turn", { org: "run" });
+    netRec.record("req", { m: "GET", host: "host-a", st: 200, ms: 2 }, { turn: cTurn });
+    netRec.record("req", { m: "POST", host: "host-a", st: 201, ms: 3 }, { turn: cTurn });
+    netRec.record("req", { m: "GET", err: "ECONNREFUSED", ms: 1 }, { turn: cTurn });
+    netRec.record("conn", { host: "host-c", port: 443, err: "ENOTFOUND" }, { turn: cTurn });
+    const gitStep = netRec.record("proc", { prog: "git", cpid: 10 }, { turn: cTurn });
+    netRec.record(
+      "proc.end",
+      { prog: "git", rc: 0, res: "ok", ms: 4 },
+      { turn: cTurn, step: gitStep },
+    );
+    netRec.record("proc.end", { prog: "other", res: "failed", ms: 1 }, { turn: cTurn });
+    netRec.record("turn.end", { org: "run", res: "ok" }, { turn: cTurn });
+    netRec.record("conn", { host: "host-a", port: 443 });
+    netRec.record("conn", { host: "host-a", port: 443, err: "ENOTFOUND" });
+    netRec.record("conn", { unix: true });
+    netRec.record("req", { m: "GET", host: "host-a", st: 200, ms: 1 });
+    const freeProc = netRec.record("proc", { prog: "git", cpid: 11 });
+    netRec.record("proc.end", { prog: "git", rc: 0, res: "ok", ms: 2 }, { step: freeProc });
+    netRec.record("proc.end", { prog: "other", res: "failed", ms: 1 });
+    netRec.stop(0);
+    expect(report("agent-c")).toEqual([
+      `${time()} start, version 1.0.0, process 999105`,
+      `${time()} turn run: ok — 3 requests (host-a 2, ECONNREFUSED 1), 1 connections failed (host-c 1), 2 programs (git 1, other 1)`,
+      `${time()} connection to host-a:443`,
+      `${time()} connection to host-a:443 failed (ENOTFOUND)`,
+      `${time()} connection to a local socket`,
+      `${time()} request GET host-a: 200`,
+      `${time()} program git: ok`,
+      `${time()} program other: failed`,
+      `${time()} stop, exit code 0`,
       "The files are whole.",
       ...footer,
     ]);
