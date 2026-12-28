@@ -300,7 +300,7 @@ describe("the memory steps", () => {
           mem(17, { op: "soul", res: "ok", rows: 1, ms: expect.any(Number) }),
           row(18, 17, { id: "other", of: A, vis: "unknown" }),
         ]);
-        const [file] = auditTrail(A).files;
+        const [file] = auditTrail(A, home).files;
         expect(readFileSync(file.path, "utf8")).not.toContain("subject-word");
       },
     );
