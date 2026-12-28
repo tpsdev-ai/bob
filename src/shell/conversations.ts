@@ -50,9 +50,9 @@ export function createConversations(limit = MAX_CONVERSATIONS) {
       queued.set(key, (queued.get(key) ?? 0) + 1);
     },
     /** That turn is at the head of the queue: its conversation, a new one if none is kept.
-     *  At the limit another one goes first: the one idle longest that no queued turn waits
-     *  for, else the one idle longest. While none is idle, the turn waits; `closed` is the
-     *  error when there is still none as the admission closes. */
+     *  At the limit another one goes first: one without a session, else the one idle longest
+     *  that no queued turn waits for, else the one idle longest. While none is idle, the turn
+     *  waits; `closed` is the error when there is still none as the admission closes. */
     async take(key: string, closed: () => Error): Promise<Conversation> {
       leave(key);
       const known = kept.get(key);
@@ -64,7 +64,10 @@ export function createConversations(limit = MAX_CONVERSATIONS) {
             freed = resolve;
           });
         const [oldest] = idle();
-        const going = idle().find((conversation) => !queued.has(conversation.key)) ?? oldest;
+        const going =
+          idle().find(({ sessions }) => sessions.size === 0) ??
+          idle().find((conversation) => !queued.has(conversation.key)) ??
+          oldest;
         if (going === undefined) throw closed();
         kept.delete(going.key);
         await Promise.all([...going.sessions.values()].map(closeWhenIdle));
@@ -82,9 +85,8 @@ export function createConversations(limit = MAX_CONVERSATIONS) {
       const idle = (): void => {
         conversation.busy -= 1;
         if (conversation.busy > 0) return;
-        // A turn that built no session leaves nothing to keep.
         kept.delete(key);
-        if (conversation.sessions.size > 0) kept.set(key, conversation);
+        kept.set(key, conversation);
         freed();
       };
       track(rest.then(idle, idle));

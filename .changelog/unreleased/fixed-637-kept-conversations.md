@@ -1,1 +1,1 @@
-- **A turn that no model provider can take leaves the kept conversations as they were (#637).** Before, it could close the conversation that was idle longest. A conversation whose session cannot be built is not kept either.
+- **A turn that no model provider can take leaves the kept conversations as they were (#637).** Before, it could close the conversation that was idle longest. A conversation whose session could not be built is the first to go.

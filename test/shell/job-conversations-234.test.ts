@@ -688,7 +688,7 @@ describe("which conversations are kept (#234)", () => {
     30_000,
   );
 
-  it("a session that cannot be built leaves no entry: the next new place then pushes nobody out", async () => {
+  it("a conversation whose session could not be built goes first: the next new place then pushes nobody else out", async () => {
     const handle = await start({ limit: 2 });
     await handle.admitTurn(inServer(CHANNEL), "first-one");
     onBuild = () => {
@@ -702,6 +702,49 @@ describe("which conversations are kept (#234)", () => {
     expect(closed()).toBe(0);
     await handle.admitTurn(inServer(CHANNEL), "second-one");
     expect(only(askedWith("second-one")).talk).toContain("first-one");
+  }, 30_000);
+
+  it("a turn that no provider can take leaves no place waiting for it, so the one kept longest is the one that goes", async () => {
+    await start({ fallbacks: 1, limit: 2 });
+    await say(CHANNEL, "AMBER remember this");
+    await say(OTHER_CHANNEL, "BRICK remember this");
+    // Both providers refuse and are marked; a job run takes no place of its own.
+    reply = () => 429;
+    await fire("job-a", "job-refused").catch(() => {});
+    // A turn for the first place is not sent, and waits nowhere after that.
+    const notSent = await say(CHANNEL, "now limited");
+    expect(notSent).toContain("I can't answer right now");
+    expect(askedWith("now limited")).toEqual([]);
+    // Both providers' next try comes.
+    nowMs += 40 * DAY_MS;
+    reply = () => "fine";
+    await say(THREAD, "hello from a thread");
+    await say(OTHER_CHANNEL, "what did I say (other)");
+    const other = askedWith("what did I say (other)")[0]?.talk ?? "";
+    await say(CHANNEL, "what did I say (first)");
+    const first = askedWith("what did I say (first)")[0]?.talk ?? "";
+    expect([other.includes("BRICK"), first.includes("AMBER")]).toEqual([true, false]);
+  }, 30_000);
+
+  it("a message whose session could not be built is the place that goes while its reply is still going out, so the turn that waits gets its place", async () => {
+    const handle = await start({ limit: 1 });
+    const held = Promise.withResolvers<void>();
+    sending = held.promise;
+    onBuild = () => {
+      throw new Error("no");
+    };
+    const failed = say(CHANNEL, "first-one");
+    await until(() => used.length === 1, "the reply that says the session could not be built");
+    // The place has no session to keep, and its reply still holds the one place.
+    onBuild = () => {};
+    sending = undefined;
+    const waiting = handle.admitTurn(inServer(OTHER_CHANNEL), "later");
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(askedWith("later")).toEqual([]);
+    held.resolve();
+    expect(await failed).toContain("Something went wrong on my side");
+    await waiting;
+    expect(only(askedWith("later")).talk).toContain("later");
   }, 30_000);
 
   it("with the limit reached and all busy, a waiting turn still gets its place after a turn that was not sent", async () => {
