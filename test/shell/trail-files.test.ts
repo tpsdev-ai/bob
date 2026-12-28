@@ -343,7 +343,7 @@ describe("the recorder", () => {
     expect(existsSync(removed.path)).toBe(false);
   });
 
-  it("drops marker words from every field that takes no name of the configuration, and distinguishes registered tools", () => {
+  it("drops marker words from every field except a provider's and a model's name, and distinguishes registered tools", () => {
     const clock = { t: Date.UTC(2026, 11, 27, 9, 0, 0) };
     const markers = ["sk-live-marker123", "/var/tmp/secret/path", "alice@example.com"];
     for (const [index, mark] of markers.entries()) {
@@ -370,8 +370,8 @@ describe("the recorder", () => {
         r.record("tool.end", { name: mark, bytes: mark, res: mark, ms: mark, extra: mark }),
       ).toBe(5);
       expect(r.record("tool.no", { name: mark, why: mark, extra: mark })).toBe(6);
-      // A provider's and a model's name come from the agent's own configuration and stand as
-      // they are when they have the form of a name, so here none has.
+      // The names that pi has for a request's provider and model stand as they are when they
+      // have the form of a name. The space takes that form from the marker.
       const name = `${mark} x`;
       expect(r.record("model", { prov: name, model: name, use: mark, extra: mark })).toBe(7);
       const counts = { in: mark, cached: mark, out: mark, think: mark, ms: mark };
@@ -519,6 +519,23 @@ describe("the recorder", () => {
     ];
     for (const [kind, fields, wanted] of cases)
       expect(cleanFields(kind, fields, names)).toEqual(wanted);
+  });
+
+  it("reads a file that bob wrote before it knew the lines of a model", () => {
+    const folder = join(home, ".bob", "trail", "agent-a", "2026-12");
+    mkdirSync(folder, { recursive: true });
+    const text = readFileSync(join(import.meta.dir, "../fixtures/trail/first-kinds.jsonl"));
+    writeFileSync(join(folder, "0123456789abcdef.jsonl"), text);
+    const read = auditTrail("agent-a", home);
+    expect(read.findings).toEqual([]);
+    expect(read.files[0].lines.map((l) => [l.n, l.k, l.job ?? l.name])).toEqual([
+      [1, "start", undefined],
+      [2, "turn", "-nightly"],
+      [3, "tool", ":look"],
+      [4, "tool.end", ":look"],
+      [5, "turn.end", "-nightly"],
+      [6, "stop", undefined],
+    ]);
   });
 
   it("names the reason of a hole by the error's code", () => {
@@ -1769,7 +1786,7 @@ describe("the reader", () => {
       { step: call },
     );
     wanted.push(
-      `${time()} outside a turn: 1 model calls (prov-a/model-a ok 1; 1200 tokens in, 80 out)`,
+      `${time()} outside a turn: 1 model calls (prov-a model-a ok 1; 1200 tokens in, 80 out)`,
     );
     // Process 1 stands for a process that is running and belongs to someone else.
     wanted.push(`${time()} last line; no stop line; a process 1 is running`);

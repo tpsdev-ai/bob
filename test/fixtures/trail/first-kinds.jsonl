@@ -1,0 +1,6 @@
+{"v":1,"agent":"agent-a","boot":"0123456789abcdef","n":1,"t":"2026-12-28T09:00:00.000Z","mt":0,"k":"start","ver":"0.0.1","pid":4242,"h":"f921a28c679cc9b2e7f4ac9f4c2c60ea9439d552219f9bbf8c2f9ebf12b40574"}
+{"v":1,"agent":"agent-a","boot":"0123456789abcdef","n":2,"t":"2026-12-28T09:00:00.005Z","mt":5,"k":"turn","org":"cron","job":"-nightly","h":"6a5f7fb117c24f8ce79c5b18456829957e6a6ec5b6826fa71a8beb77d8e57806"}
+{"v":1,"agent":"agent-a","boot":"0123456789abcdef","n":3,"t":"2026-12-28T09:00:00.010Z","mt":10,"turn":2,"k":"tool","name":":look","bytes":2,"h":"2697c07b5aaf328cf575559ddc37bcfaa618cfb3918331482c5e16f8aaedf090"}
+{"v":1,"agent":"agent-a","boot":"0123456789abcdef","n":4,"t":"2026-12-28T09:00:00.015Z","mt":15,"turn":2,"step":3,"k":"tool.end","name":":look","bytes":40,"res":"ok","ms":5,"h":"a9547126f6981def44ad32a243eb4ca3e4aa07e69d675015a60ae8566c3bd991"}
+{"v":1,"agent":"agent-a","boot":"0123456789abcdef","n":5,"t":"2026-12-28T09:00:00.020Z","mt":20,"turn":2,"k":"turn.end","org":"cron","job":"-nightly","res":"ok","ms":15,"h":"ab34370249c0b54175983b19fa56af4efa7dc1fa25c6558389a2e53857b1c569"}
+{"v":1,"agent":"agent-a","boot":"0123456789abcdef","n":6,"t":"2026-12-28T09:00:00.025Z","mt":25,"k":"stop","rc":0,"h":"6431c360082ff95055cc52e0855b89650311cbd0ec82bee459a5e1acbed8f5b6"}
