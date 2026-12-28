@@ -401,19 +401,20 @@ describe("bob audit's model text", () => {
     const rec = recorder();
     rec.start({ ver: "1.0.0", pid: 1 });
     const turn = rec.record("turn", { org: "run" });
-    const ask = (letter: string, end: object) => {
+    const ask = (letter: string, end?: object) => {
       const names = { prov: `prov-${letter}`, model: `model-${letter}` };
       const step = rec.record("model", names, { turn });
-      rec.record("model.end", { ...names, ...end }, { step, turn });
+      if (end) rec.record("model.end", { ...names, ...end }, { step, turn });
     };
     ask("a", { res: "limit" });
+    ask("c");
     ask("b", { in: 600, cached: 200, out: 40, res: "ok" });
     ask("b", { in: 600, out: 40, res: "ok" });
     rec.stop(0);
     const report = formatReport(auditTrail("agent-a", home));
     expect(report.filter((line) => line.includes("model calls"))).toHaveLength(1);
     expect(report.join("\n")).toContain(
-      "turn run: open — 3 model calls (prov-a/model-a limit 1, prov-b/model-b ok 2; 1400 tokens in, 80 out)",
+      "turn run: open — 4 model calls (prov-a/model-a limit 1, prov-b/model-b ok 2, prov-c/model-c without an end 1; 1400 tokens in, 80 out)",
     );
   });
 
