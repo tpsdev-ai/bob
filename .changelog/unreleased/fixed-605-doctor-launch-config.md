@@ -1,0 +1,1 @@
+- **`bob doctor` reports when `bob run` would refuse the configuration (#605).** A new check, `launch config`, resolves `bob.yaml` and the adopted position with the function that `bob run` uses, and shows its message when it refuses. Before, doctor passed an agent whose position had changed on disk since the adoption.
