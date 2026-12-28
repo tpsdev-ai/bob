@@ -534,7 +534,9 @@ describe("the settings a real session reports", () => {
       ["low", false],
     ]);
 
-    // Its settings are not the ones written last, so a write at a reload would show.
+    // Neither another level chosen in the session nor a reload writes a line. Its settings are
+    // not the ones written last, so a write would show.
+    high.runtime.session.setThinkingLevel("low");
     await (high.runtime.session as unknown as { reload(): Promise<void> }).reload();
     expect(lines().map((line) => [line.k, line.name])).toEqual([
       ["set", undefined],
