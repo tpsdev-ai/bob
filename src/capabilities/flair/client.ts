@@ -371,8 +371,8 @@ const refusals = new WeakSet<object>();
 
 /**
  * Make one call to Flair and tell the audit trail how it ended for its caller. `rowsOf` names
- * the rows that the call returned, wrote or deleted: `null` when there was no such row, nothing
- * for the start context. The caller gets the call's own result or error.
+ * the rows that the call returned, wrote or deleted: `null` when the one asked for is not
+ * there, `undefined` for the start context. The caller gets the call's own result or error.
  */
 async function recorded<T>(
   op: string,

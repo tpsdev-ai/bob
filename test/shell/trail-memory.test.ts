@@ -267,9 +267,23 @@ describe("the memory steps", () => {
               context: "ctx",
               agentId: A,
               soul: { role: "r" },
-              memories: [{ id: `${A}-${ONE}`, agentId: A, visibility: "private" }],
+              skills: [],
+              memories: [
+                {
+                  id: `${A}-${ONE}`,
+                  content: "content-word",
+                  durability: "standard",
+                  createdAt: STAMP,
+                  updatedAt: STAMP,
+                  agentId: A,
+                  subject: null,
+                  section: "recent",
+                },
+              ],
               predicted: [],
-              teammateFindings: [{ id: `${B}-${TWO}`, agentId: B, visibility: "shared" }],
+              teammateFindings: [],
+              events: [],
+              tokenEstimate: 321,
             },
           };
         if (asked.path === `/Memory/${A}-${ONE}` && asked.method === "GET")
@@ -296,7 +310,10 @@ describe("the memory steps", () => {
         await client.listOwnBySubject("subject-word", { limit: 1 });
         await client.write("body", { id: `${A}-${ONE}` });
         await client.deleteMemory(`${A}-${TWO}`);
-        await client.bootstrap({ maxTokens: 10 });
+        expect(await client.bootstrap({ maxTokens: 4000 })).toEqual({
+          context: "ctx",
+          tokenEstimate: 321,
+        });
         await expect(client.soulSet("note", "v")).rejects.toThrow("-> 403");
         await client.soulGet("note");
         expect(told()).toEqual([
@@ -317,8 +334,34 @@ describe("the memory steps", () => {
           mem(16, { op: "soul", res: "ok", rows: 1, ms: 0 }),
           row(17, 16, { id: "other", of: A, vis: "unknown" }),
         ]);
-        const [file] = auditTrail(A, home).files;
-        expect(readFileSync(file.path, "utf8")).not.toContain("subject-word");
+        const text = readFileSync(auditTrail(A, home).files[0].path, "utf8");
+        for (const word of ["subject-word", "content-word"]) expect(text).not.toContain(word);
+      },
+    );
+  });
+
+  it("a write that leaves the visibility to Flair has unknown, for a standard and a persistent memory", async () => {
+    // Flair shares a new persistent memory when nothing else is asked for.
+    const answers = [
+      { body: writtenAs(`${A}-${ONE}`, "private") },
+      { body: writtenAs(`${A}-${TWO}`, "shared") },
+    ];
+    await withFlair(
+      () => answers.shift() ?? { status: 500 },
+      async (flair, client) => {
+        await client.write("one body", { id: `${A}-${ONE}` });
+        await client.write("another body", { id: `${A}-${TWO}`, durability: "persistent" });
+        const sent = flair.asked.map(({ body }) => JSON.parse(body));
+        expect(sent.map(({ durability, visibility }) => [durability, visibility])).toEqual([
+          ["standard", undefined],
+          ["persistent", undefined],
+        ]);
+        expect(told()).toEqual([
+          mem(2, { op: "write", res: "ok", rows: 1, ms: 0 }),
+          row(3, 2, { id: `${A}-${ONE}`, of: A, vis: "unknown" }),
+          mem(4, { op: "write", res: "ok", rows: 1, ms: 0 }),
+          row(5, 4, { id: `${A}-${TWO}`, of: A, vis: "unknown" }),
+        ]);
       },
     );
   });
@@ -360,6 +403,7 @@ describe("the memory steps", () => {
   });
 
   it("a written row says what bob asked for, whatever Flair answers, and a refused one has no row", async () => {
+    // The first four name visibilities that do not fit to each other or to what bob asked for.
     const answers: Reply[] = [
       { body: writtenAs(`${A}-${ONE}`, "private") },
       { body: writtenAs(`${A}-${ONE}`, "shared") },
@@ -738,6 +782,7 @@ describe("the memory steps", () => {
 
   it("an id that is a short name and a UUID in small letters stays, any other text becomes other", async () => {
     const CAPITALS = "ABCDEF00-2222-4333-8444-55555555555A";
+    // More rows than asked for, one of them private and another agent's: Flair would not answer so.
     await withFlair(
       () => ({
         body: {
@@ -847,9 +892,10 @@ describe("what a turn holds back", () => {
   });
 
   it("listBySource writes one `mem` line for a page, and nothing about the row that it reads ahead", async () => {
+    const older = new Date(CLOCK - 60_000).toISOString();
     const page = (agentId: string, visibility: string) => [
       { id: `${agentId}-${ONE}`, agentId, visibility, createdAt: STAMP },
-      { id: `${agentId}-${TWO}`, agentId, visibility: "private", createdAt: STAMP },
+      { id: `${agentId}-${TWO}`, agentId, visibility: "shared", createdAt: older },
     ];
     let first = "shared";
     await withFlair(
@@ -1306,6 +1352,8 @@ describe("the report's memory clause", () => {
         if (asked.path === `/Memory/${A}-${ONE}` && asked.method === "PUT") return { body: {} };
         if (asked.path === `/Memory/${A}-${TWO}` && asked.method === "GET")
           return { status: 403, body: {} };
+        if (asked.path === `/Memory/${A}-${THREE}` && asked.method === "GET")
+          return { body: { id: `${A}-${THREE}`, agentId: A, visibility: "private" } };
         if (asked.path.startsWith("/Memory/?")) {
           return {
             body: [
@@ -1323,6 +1371,7 @@ describe("the report's memory clause", () => {
           await tools.get("flair_search")?.execute("c1", { query: "one", limit: 5 });
           await tools.get("flair_search")?.execute("c2", { query: "two", limit: 5 });
           await client.write("body", { id: `${A}-${ONE}` });
+          await client.get(`${A}-${THREE}`);
           await expect(client.get(`${A}-${TWO}`)).rejects.toThrow();
           trail.record("turn.end", { org: "discord-dm", res: "ok", ms: 3 });
         });
@@ -1335,8 +1384,8 @@ describe("the report's memory clause", () => {
         const startVer = /^[0-9]{1,9}(?:\.[0-9]{1,9}){0,3}$/.test(ver) ? ver : "other";
         expect(formatReport(auditTrail(A, home))).toEqual([
           `${clock} start, version ${startVer}, process ${process.pid}${startParent}`,
-          `${clock} turn discord-dm: ok — memory: search 2, write 1, get refused 1, ` +
-            "5 read (its own 3, agent-b 1, no owner 1), 2 held back",
+          `${clock} turn discord-dm: ok — memory: search 2, write 1, get 1, get refused 1, ` +
+            "6 read (its own 4, agent-b 1, no owner 1), 2 held back",
           `${clock} turn run: ok`,
           `${clock} memory: list 1, 1 read (agent-b 1)`,
           `${clock} memory: 1 held back`,

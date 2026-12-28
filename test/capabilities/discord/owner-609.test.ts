@@ -570,7 +570,7 @@ describe("whose message it was (#609)", () => {
       await expectNext("discord-dm stopping");
     }, 60_000);
 
-  it("in the trail a summary that Flair stores after its turn belongs to that turn (#625)", async () => {
+  it("in the trail a summary whose write Flair confirms after its turn belongs to that turn (#625)", async () => {
     const { seen, deliver, answered } = await onDuty(OWNED);
     const lines = () => auditTrail(AGENT).files.flatMap((file) => file.lines);
     const turns = () => lines().filter(({ k }) => k === "turn");
