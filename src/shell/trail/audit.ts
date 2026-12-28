@@ -448,8 +448,8 @@ export function formatReport(read: AuditRead, from = -Infinity, to = Infinity): 
     const within = file.lines.filter((line) => !(lineTime(line) < from || lineTime(line) > to));
     // Outside a turn, one that begins in the time range and ends after it is told as open.
     const open = new Set(["model", "proc"].flatMap((kind) => openOf(within, kind)));
-    // What came outside a turn since the last line of another kind: a repeat is counted where it
-    // was first told.
+    // The lines of what came outside a turn, since the last start, stop, turn, hole, arrival or
+    // session line: an equal one is counted where the first was told.
     const lone = new Map<string, { at: number; first: string; count: number }>();
     for (const line of within) {
       if (line.turn === undefined) {
