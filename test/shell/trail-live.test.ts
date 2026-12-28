@@ -724,6 +724,31 @@ describe("an interactive launch records one turn per agent run", () => {
     ]);
   }, 30_000);
 
+  it("marks the request that sums up a branch of the session", async () => {
+    const trail = new TrailRecorder({ agent: "testbot", home: root });
+    const { runtime } = await buildLiveSession({
+      trail,
+      launch: true,
+      steps: [{ text: "one" }, { text: "two" }, { text: "a summary" }],
+    });
+    const { session } = runtime;
+    await session.prompt("One.");
+    const back = session.sessionManager.getLeafId() as string;
+    await session.prompt("Two.");
+    await session.navigateTree(back, { summarize: true });
+    const calls = auditTrail("testbot", root)
+      .files.flatMap((file) => file.lines)
+      .filter((l) => l.k === "model" || l.k === "model.end");
+    expect(calls.map((l) => [l.k, l.summary, l.turn === undefined])).toEqual([
+      ["model", undefined, false],
+      ["model.end", undefined, false],
+      ["model", undefined, false],
+      ["model.end", undefined, false],
+      ["model", true, true],
+      ["model.end", true, true],
+    ]);
+  }, 30_000);
+
   it("records failed on a non-cancelled settlement after a session save failure, including during a second request", async () => {
     const read = { calls: [{ id: "t1", name: "read", args: { path: "note.txt" } }] };
     for (const [name, first, wanted] of [
