@@ -11,6 +11,7 @@ import { TrailRecorder } from "../../src/shell/trail/record.js";
 const subjectPath = join(import.meta.dir, "../fixtures/trail/network-subject.mjs");
 const ENVELOPE = new Set(["v", "agent", "boot", "n", "t", "mt", "h"]);
 const MEASURED = new Set(["ms", "cpid", "in", "out"]);
+const TIMED = new Set<unknown>(["conn.end", "req", "proc.end"]);
 
 let home: string;
 let built: string;
@@ -68,6 +69,7 @@ function runSubject(scenario: string): {
 function stripLines(lines: readonly TrailLine[], dropStep = false): TrailLine[] {
   return lines.map((line) => {
     const out: TrailLine = {};
+    expect(line.ms !== undefined).toBe(TIMED.has(line.k));
     for (const [key, value] of Object.entries(line)) {
       if (ENVELOPE.has(key)) continue;
       if (MEASURED.has(key)) {
