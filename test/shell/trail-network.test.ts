@@ -211,10 +211,12 @@ describe("network, request and program observation", () => {
     const { data, lines } = runSubject("g");
     expect(data.after).toEqual(data.before);
 
-    // Read once for each call, as before the trail; what an option throws comes out as it is.
+    // A getter is read once for each call; what a caller throws comes out and is not looked at.
     expect(data.after).toMatchObject({
-      readResults: [0, true, true, 3],
-      thrown: [null, 5, "own"].map(() => [true, true, true]),
+      readResults: [1, 2].map(() => [0, true, true]),
+      lookedAt: [3, expect.any(Number)],
+      thrown: Array.from({ length: 6 }, () => [true, true, true]),
+      looks: 0,
     });
 
     const all = lines.filter((l) => l.k !== "start" && l.k !== "stop");
@@ -257,14 +259,14 @@ describe("network, request and program observation", () => {
       { k: "proc", prog: "sh" },
       { k: "proc.end", prog: "sh", rc: 127, res: "failed" },
     ]);
-    // The shell of the next three is behind code, so nothing says which program they start.
-    const ends = [1, 2, 3].map(() => ({ rc: 0, res: "ok" }));
-    const threw = [0, 1, 2].flatMap(() => ["node", "node", "sh"]);
+    // Two rounds that end well, then six in which the caller throws.
+    const three = ["node", "node", "sh"];
+    const ends = [1, 2].flatMap(() => three.map((prog) => ({ prog, end: { rc: 0, res: "ok" } })));
+    const threw = Array.from({ length: 6 }, () =>
+      three.map((prog) => ({ prog, end: { res: "failed" } })),
+    );
     expect(stripLines(all.slice(31), true)).toEqual(
-      [
-        ...ends.map((end) => ({ prog: "other", end })),
-        ...threw.map((prog) => ({ prog, end: { res: "failed" } })),
-      ].flatMap(({ prog, end }) => [
+      [...ends, ...threw.flat()].flatMap(({ prog, end }) => [
         { k: "proc", prog },
         { k: "proc.end", prog, ...end },
       ]),
@@ -332,11 +334,15 @@ describe("network, request and program observation", () => {
     ]);
   }, 25_000);
 
-  it("k: has one line for a connection after a second trail, and survives a message of another shape", () => {
+  it("k: writes no line twice after a second trail, and survives a message of another shape", () => {
     const { data, lines } = runSubject("k");
     const body = lines.filter((l) => l.k !== "start" && l.k !== "stop");
     expect(stripLines(body)).toEqual([
       { k: "conn", host: "127.0.0.1", port: data.port, err: "ECONNREFUSED" },
+      ...[1, 3].flatMap((at) => [
+        { k: "proc", prog: "node" },
+        { k: "proc.end", step: body[at].n, prog: "node", rc: 0, res: "ok" },
+      ]),
     ]);
   }, 25_000);
 
@@ -388,13 +394,14 @@ describe("network, request and program observation", () => {
     expect(body).toHaveLength(16);
   }, 25_000);
 
-  it("m: has a program's line while it runs, and names one in a shell as that shell", () => {
+  it("m: has a program's line while it runs, with the name that the call gives", () => {
     const { data, lines } = runSubject("m");
     expect(data).toEqual({
       waited: ["start", "proc"],
       running: ["proc.end", "proc"],
       missingCode: "ENOENT",
       thrownCode: "ERR_INVALID_ARG_TYPE",
+      errors: ["ENOENT", "ERR_IPC_DISCONNECTED"],
       copied: [4, "5", "6"],
       code: "E2BIG",
     });
@@ -407,21 +414,12 @@ describe("network, request and program observation", () => {
     ]);
     const body = all.slice(4);
     expect(stripLines(body)).toEqual([
-      { k: "proc", prog: "sh" },
-      { k: "proc.end", step: body[0].n, prog: "sh", rc: 0, res: "ok" },
-      { k: "proc", prog: "sh" },
-      { k: "proc.end", step: body[2].n, prog: "sh", rc: 0, res: "ok" },
-      { k: "proc", prog: "bash" },
-      { k: "proc.end", step: body[4].n, prog: "bash", rc: 0, res: "ok" },
-      // The options as the second and as the third argument; `execSync` always has a shell.
-      ...[6, 8, 10, 12].flatMap((at) => [
-        { k: "proc", prog: "sh" },
-        { k: "proc.end", step: body[at].n, prog: "sh", rc: 0, res: "ok" },
+      ...["other", "other", "sh"].flatMap((prog, index) => [
+        { k: "proc", prog },
+        { k: "proc.end", step: body[2 * index].n, prog, rc: 0, res: "ok" },
       ]),
-      // Its shell is not an option of its own, so nothing says whether it has one.
-      { k: "proc", prog: "other" },
-      { k: "proc.end", step: body[14].n, prog: "other", rc: 0, res: "ok" },
-      ...[16, 18].flatMap((at) => [
+      { k: "proc.end", prog: "other", res: "failed" },
+      ...[7, 9].flatMap((at) => [
         { k: "proc", prog: "other" },
         { k: "proc.end", step: body[at].n, prog: "other", res: "failed" },
       ]),
@@ -459,7 +457,7 @@ describe("network, request and program observation", () => {
 
   it("p: records req error codes for odd abort reasons and normal AbortError", () => {
     const { data, lines } = runSubject("p");
-    expect(data.rejected).toEqual([true, true, true, true]);
+    expect(data.rejected).toEqual([true, true, true, true, true]);
     const port = data.port as number;
     const body = lines.filter((l) => l.k !== "start" && l.k !== "stop");
     const req = { k: "req", m: "GET", host: "127.0.0.1", port };
@@ -468,6 +466,7 @@ describe("network, request and program observation", () => {
       { ...req, err: "other" },
       { ...req, err: "other" },
       { ...req, err: "ABORT_ERR" },
+      { k: "req", m: "GET", err: "other" },
     ]);
   }, 25_000);
 
@@ -532,6 +531,8 @@ describe("network, request and program observation", () => {
         { k: "conn", host: "localhost", port },
         { k: "req", m: "GET", host: "localhost", port, st: 200 },
       ]),
+      { k: "conn", host, port },
+      { k: "conn", host, port, err: "other" },
     ]);
   }, 25_000);
 
@@ -554,6 +555,11 @@ describe("network, request and program observation", () => {
       ...stood(7, {}),
       ...stood(9, {}),
       { k: "conn", host, port, err: "other" },
+      ...[12, 15].flatMap((at) => [
+        { k: "conn", host, port },
+        { k: "req", m: "GET", host, port, st: 200 },
+        { k: "conn.end", step: body[at].n },
+      ]),
       { k: "conn", host, port }, // still open when the process ended
     ]);
     const report = formatReport(auditTrail("agent-a", home)).join("\n");
