@@ -675,8 +675,8 @@ starting a program, for a program that the process has started just before it en
 a call through a copy of one of the three from before the trail. What a program does is not
 recorded.
 
-These lines hold no path, no query, no header and no argument. Each has the number of the
-turn that was open when the connection, request or program began. They are the process's own
+These lines hold no path, no query, no header and no argument. When a turn with a number was
+open as the connection, request or program began, the line has that number. They are the process's own
 account of what it does: code that runs in it can keep something out of them.
 
 `bob audit <agent> [--from <time>] [--to <time>] [--json] [--check]` prints the starts
