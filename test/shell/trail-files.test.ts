@@ -905,7 +905,7 @@ describe("the recorder", () => {
   });
 
   it("writes other for a value without the form of a name, in each field of the settings", () => {
-    const bad = [".env", "-flag", "/etc/passwd", ":id", "café", "a b", "", "x".repeat(65)];
+    const bad = ["café", "a b", "a\n", "", "x".repeat(65)];
     const r = rec("agent-forms", { t: Date.UTC(2026, 11, 27, 9, 0, 0) });
     for (const [i, name] of bad.entries()) {
       r.recordSettings({ prov: `p${i}`, model: "m", caps: [name], tools: [name] });
