@@ -388,7 +388,7 @@ describe("the recorder", () => {
     ]);
   });
 
-  it("writes each field only with a value of its type", () => {
+  it("writes each field with a value of its type, or the word for one that does not fit", () => {
     const names = { tool: new Set(["read", "t".repeat(65)]), job: new Set(["nightly", "a b"]) };
     const cases: [string, Record<string, unknown>, Record<string, unknown>][] = [
       ["start", { ver: "1.2.3", pid: 5 }, { ver: "1.2.3", pid: 5 }],
@@ -518,7 +518,7 @@ describe("the recorder", () => {
     expect(() => new TrailRecorder({ agent: "../etc", home })).toThrow(/not a valid agent name/);
   });
 
-  it("keeps every line at most 900 bytes with the longest names and numbers", () => {
+  it("keeps a line of every kind but `gap` at most 900 bytes, with long names and large numbers", () => {
     const agent = "a".repeat(255);
     const tool = "t".repeat(64);
     const job = "j".repeat(64);
@@ -679,7 +679,7 @@ describe("the trail of a process", () => {
     expect(read0.files[0].lines[1].rc).toBe(0);
   }, 25_000);
 
-  it("does not make a trail again that was removed while the process ran", () => {
+  it("does not make a removed trail again only for the stop line", () => {
     const res = runScript("removed.ts", [
       `import { rmSync } from "node:fs";`,
       `import { openTrail } from ${JSON.stringify(recordModule)};`,
@@ -979,6 +979,15 @@ describe("the reader", () => {
           row.mt = "0";
         },
       },
+      ...["1", "2026-02-31T00:00:00.000Z", "MARKER 12/27/2026", "2026-12-27T09:00:00Z"].map(
+        (t) => ({
+          name: `the time ${t}`,
+          rowIndex: 3,
+          mutate: (row: Record<string, unknown>) => {
+            row.t = t;
+          },
+        }),
+      ),
       {
         name: "k oops",
         rowIndex: 3,
@@ -1076,6 +1085,16 @@ describe("the reader", () => {
         .map((row) => JSON.parse(row) as Record<string, unknown>);
       expect(parsed, c.name).toEqual(expected);
     }
+
+    // Two fields of one name: JSON takes the last, and the hash is right.
+    const last = JSON.parse(baseRows[4]) as { h: string };
+    const body = stripHash(baseRows[5]).replace('"k":"stop"', '"k":"MARKER","k":"stop"');
+    const hash = createHash("sha256").update(last.h).update(body).digest("hex");
+    const twice = [...baseRows.slice(0, 5), `${body.slice(0, -1)},"h":"${hash}"}`];
+    writeFileSync(r.path, `${twice.join("\n")}\n`);
+    expect(
+      auditTrail("agent-shape", home).findings.map(({ row, message }) => [row, message]),
+    ).toEqual([[6, "a damaged line"]]);
 
     const words = rec("agent-words", clock, { jobs: ["nightly"] });
     words.setRegisteredTools(["read"]);
@@ -1268,7 +1287,7 @@ describe("the reader", () => {
     r.setRegisteredTools(["read", "bash"]);
     const wanted: string[] = [];
     r.start({ ver: "1.0.0", pid: 1, parent: "0123456789abcdef" });
-    wanted.push(`${time()} start, version 1.0.0, process 1, started by 0123456789abcdef`);
+    wanted.push(`${time()} start, version 1.0.0, process 1, parent 0123456789abcdef`);
     clock.t += 60_000;
     const quiet = r.record("turn", { org: "mail" });
     r.record("turn.end", { org: "mail", res: "ok" }, { turn: quiet });
@@ -1498,6 +1517,32 @@ describe("the reader", () => {
     expect(out.join("\n")).toContain(`no stop line; a process ${process.pid} is running`);
   });
 
+  it("says how a process stands whose start names none or has no line, and nothing of an empty file", () => {
+    const clock = { t: Date.UTC(2026, 11, 27, 9, 0, 0) };
+    const out: string[] = [];
+    const said = (agent: string): string[] => {
+      out.length = 0;
+      expect(runAudit({ agent, home, write: (line) => out.push(line) })).toBe(0);
+      return out.slice(0, -3).map((line) => line.replace(/^\S+ \S+ /, ""));
+    };
+    rec("agent-a", clock).start({ ver: "1.0.0", pid: "x" });
+    const start = "start, version 1.0.0, process other";
+    expect(said("agent-a")).toEqual([
+      start,
+      "last line; no stop line, and its start names no process",
+    ]);
+    const late = rec("agent-b", clock);
+    const turn = late.record("turn", { org: "run" });
+    late.record("turn.end", { org: "run", res: "ok" }, { turn });
+    expect(said("agent-b")).toEqual([
+      "turn run: ok",
+      "last line; no stop line, and its start has no line",
+    ]);
+    writeFileSync(late.path, "");
+    expect(said("agent-b")).toEqual([]);
+    expect(runAudit({ agent: "agent-b", home, check: true, write: () => {} })).toBe(0);
+  });
+
   it("validates flags and arguments in the bob audit CLI command", () => {
     const clock = { t: Date.UTC(2026, 11, 27, 9, 0, 0) };
     const r = rec("agent-a", clock);
@@ -1550,9 +1595,27 @@ describe("the reader", () => {
     expect(JSON.parse(res.stdout).map((line: { n: number }) => line.n)).toEqual([2]);
     const whole = run("--check");
     expect([whole.status, whole.stdout]).toEqual([0, ""]);
+    const both = [
+      ["--json", "--check"],
+      ["--check", "--json"],
+    ];
+    const seen = () =>
+      both.map((flags) => {
+        const { status, stdout } = run(...flags);
+        return [status, JSON.parse(stdout).map((line: { n: number }) => line.n)];
+      });
+    const good = [0, [1, 2, 3]];
+    expect(seen()).toEqual([good, good]);
     writeFileSync(r.path, "no line\n", { flag: "a" });
     const damaged = run("--check");
     expect([damaged.status, damaged.stdout]).toEqual([1, `${r.path}:4: a damaged line\n`]);
+    const bad = [1, [1, 2, 3]];
+    expect(seen()).toEqual([bad, bad]);
+    rmSync(join(home, ".bob"), { recursive: true });
+    expect(seen()).toEqual([
+      [1, []],
+      [1, []],
+    ]);
   }, 25_000);
 
   it("writes 10,000 tool lines through a pipe under node with --json", async () => {
@@ -1601,6 +1664,30 @@ describe("the reader", () => {
     expect(parsed).toHaveLength(10_000);
     expect(parsed[parsed.length - 1]).toEqual(JSON.parse(rawLines[rawLines.length - 1]));
   }, 25_000);
+
+  it("gives a slow reader the whole report and list of faults, and fails when the reader leaves", () => {
+    const r = rec("agent-long", { t: Date.UTC(2026, 11, 27, 9, 0, 0) });
+    for (let i = 0; i < 2_000; i += 1) r.record("turn", { org: "run" });
+    r.stop(0);
+    const piped = (reader: string, ...args: string[]): [number | null, string[]] => {
+      const script = `node "$0" audit agent-long "$@" | (${reader}); exit \${PIPESTATUS[0]}`;
+      const { status, stdout } = spawnSync("bash", ["-c", script, builtCli, ...args], {
+        env: { ...process.env, HOME: home, BOB_STATE_DIR: join(home, ".bob") },
+        encoding: "utf8",
+        timeout: 20_000,
+      });
+      return [status, stdout.trimEnd().split("\n")];
+    };
+    const slow = "sleep 0.7; cat";
+    const [code, report] = piped(slow);
+    expect([code, report.length]).toEqual([0, 2_004]);
+    expect(report.at(-1)).toBe("The agent's own account writes these files.");
+    expect(piped("head -c 9", "--json")).toEqual([1, ['[{"v":1,"']]);
+    writeFileSync(r.path, "no line\n".repeat(2_000), { flag: "a" });
+    const [failed, faults] = piped(slow, "--check");
+    expect([failed, faults.length]).toEqual([1, 4_000]);
+    expect(faults.at(-1)).toBe(`${r.path}:4001: a damaged line`);
+  }, 30_000);
 });
 
 describe("the tool extension", () => {

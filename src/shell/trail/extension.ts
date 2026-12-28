@@ -7,13 +7,13 @@
 // that call's, whatever its id: it becomes `tool.no`. All others are calls that bob let
 // through, and their end is a `tool.end`, with `step` when the `tool` line has a number.
 //
-// `tool` says that bob let the call through, directly before pi runs it. pi can still
-// drop a call in that moment, when the turn is cancelled: its `tool.end` is then
-// `failed`, as for a tool that was cut off while it ran.
+// `tool` says that bob let the call through; pi runs it after that. pi can still drop
+// the call, when the turn is cancelled before it runs: its `tool.end` is then `failed`,
+// as for a tool that was cut off while it ran.
 //
 // In `piTurns` mode the extension also records one turn for each agent run, from
-// `agent_start` to `agent_settled`, which pi awaits before it shuts down. That is how the
-// terminal sessions (`bob launch` and the setup sessions) get their turn lines.
+// `agent_start` to `agent_settled`. That is how the terminal sessions (`bob launch` and the
+// setup sessions) get their turn lines.
 
 import type { InlineExtension } from "@earendil-works/pi-coding-agent";
 import type { TrailRecorder } from "./record.js";
@@ -97,16 +97,18 @@ export function createTrailExtension(
         recorder.record("tool.end", { name, bytes, res, ms: event.durationMs }, { step });
       });
       if (piTurns === undefined) return;
-      // pi's `turn_start` comes once for each round of its loop, so a prompt with a tool call
-      // would be two turns. A turn here is an agent run.
+      // pi's `turn_start` comes once for each round of its loop, and one prompt can have
+      // several. A turn here is an agent run.
       pi.on("agent_start", () => {
+        stopReason = undefined;
         recorder.sessionTurn ??= { n: recorder.record("turn", { org: piTurns }) };
       });
       pi.on("turn_end", (event) => {
         stopReason = event.message?.stopReason;
       });
       pi.on("agent_settled", (event) => {
-        const res = event.aborted === true ? "cut-off" : stopReason === "error" ? "failed" : "ok";
+        const cut = event.aborted === true || stopReason === "aborted";
+        const res = cut ? "cut-off" : stopReason === "error" ? "failed" : "ok";
         recorder.record("turn.end", { org: piTurns, res });
         recorder.sessionTurn = undefined;
       });
