@@ -28,7 +28,7 @@ let trail: TrailRecorder;
 let watching = false;
 const requests = new WeakMap<object, Begun>();
 /** The port that a socket reached; Node forgets it when the socket is destroyed. */
-const reached = new WeakMap<object, number>();
+const reached = new WeakMap<object, number | undefined>();
 
 /** Node ends the process when a listener of a channel throws. */
 function hear<T>(channel: string, listener: (message: T) => void): void {
@@ -63,7 +63,7 @@ function watchSocket(socket: Socket): void {
   });
   socket.once("connect", () => {
     connected = true;
-    if (place?.port !== undefined) reached.set(socket, place.port);
+    reached.set(socket, place?.port);
     conn();
   });
   socket.on(errorMonitor, (error) => {
@@ -87,7 +87,7 @@ function endRequest(request: object, fields: Record<string, unknown>): void {
 
 /** An end of a node:http request. It names its host only when it reached one. */
 function endHttp(request: ClientRequest, fields: Record<string, unknown>): void {
-  const port = reached.get(request.socket ?? request);
+  const port = reached.get(request.socket as Socket);
   const host = port === undefined ? undefined : request.host;
   endRequest(request, { m: request.method, host, port, ...fields });
 }

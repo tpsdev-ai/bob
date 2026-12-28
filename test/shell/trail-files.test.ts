@@ -976,22 +976,32 @@ describe("the reader", () => {
       { turn: cTurn, step: gitStep },
     );
     netRec.record("proc.end", { prog: "other", res: "failed", ms: 1 }, { turn: cTurn });
+    netRec.record("conn", { unix: true, err: "ENOENT" }, { turn: cTurn });
+    // A program without its end, although another kind of line has its step.
+    const openStep = netRec.record("proc", { prog: "bash", cpid: 12 }, { turn: cTurn });
+    netRec.record("tool.end", { name: "read", res: "ok" }, { turn: cTurn, step: openStep });
     netRec.record("turn.end", { org: "run", res: "ok" }, { turn: cTurn });
     netRec.record("conn", { host: "host-a", port: 443 });
     netRec.record("conn", { host: "host-a", port: 443, err: "ENOTFOUND" });
     netRec.record("conn", { unix: true });
-    netRec.record("req", { m: "GET", host: "host-a", st: 200, ms: 1 });
+    netRec.record("req", { m: "GET", host: "host-a", port: 443, st: 200, ms: 1 });
+    netRec.record("req", { m: "GET", host: "host-a", st: 200, err: "ABORT_ERR", ms: 1 });
+    netRec.record("req", { m: "GET", err: "ENOTFOUND", ms: 1 });
+    netRec.record("proc", { prog: "bash", cpid: 13 });
     const freeProc = netRec.record("proc", { prog: "git", cpid: 11 });
     netRec.record("proc.end", { prog: "git", rc: 0, res: "ok", ms: 2 }, { step: freeProc });
     netRec.record("proc.end", { prog: "other", res: "failed", ms: 1 });
     netRec.stop(0);
     expect(report("agent-c")).toEqual([
       `${time()} start, version 1.0.0, process 999105`,
-      `${time()} turn run: ok — 3 requests (host-a 2, ECONNREFUSED 1), 1 connections failed (host-c 1), 2 programs (git 1, other 1)`,
+      `${time()} turn run: ok — 1 tools (unlisted 1), 3 requests (host-a 2, ECONNREFUSED 1), 2 connections failed (host-c 1, local socket 1), 3 programs (git 1, other 1, bash 1)`,
       `${time()} connection to host-a:443`,
       `${time()} connection to host-a:443 failed (ENOTFOUND)`,
       `${time()} connection to a local socket`,
-      `${time()} request GET host-a: 200`,
+      `${time()} request GET: host-a:443 200`,
+      `${time()} request GET: host-a 200 ABORT_ERR`,
+      `${time()} request GET: ENOTFOUND`,
+      `${time()} program bash: open`,
       `${time()} program git: ok`,
       `${time()} program other: failed`,
       `${time()} stop, exit code 0`,

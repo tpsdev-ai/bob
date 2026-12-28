@@ -1,6 +1,6 @@
 import { execFileSync, execSync, spawn, spawnSync } from "node:child_process";
 import { channel } from "node:diagnostics_channel";
-import { once } from "node:events";
+import { EventEmitter, once } from "node:events";
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import https from "node:https";
@@ -129,7 +129,13 @@ async function probe101(port) {
       code = err?.code ?? null;
       events.push("error");
     });
+    // Node ends the connection itself; with an `upgrade` listener it would leave it open.
+    const late = setTimeout(() => {
+      req.destroy();
+      resolve({ events, status, code });
+    }, 1_000);
     req.on("close", () => {
+      clearTimeout(late);
       events.push("close");
       resolve({ events, status, code });
     });
@@ -358,7 +364,9 @@ async function scenarioG() {
 async function scenarioH() {
   const server = net.createServer((sock) => {
     sock.once("data", () => {
-      sock.end("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: test\r\n\r\n");
+      sock.write(
+        "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: test\r\n\r\n",
+      );
     });
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -416,6 +424,8 @@ async function scenarioJ() {
   openTrail({ agent: "agent-a" });
   const dir = mkdtempSync(join(tmpdir(), "bob-no-socket-"));
   await new Promise((resolve) => net.connect(join(dir, "s.sock")).on("error", resolve));
+  const port = await unusedPort();
+  await new Promise((resolve) => net.connect(port, "localhost").on("error", resolve));
   net
     .connect(1, "127.0.0.1")
     .on("error", () => {})
@@ -431,10 +441,12 @@ async function scenarioJ() {
   await once(child, "spawn");
   stop.abort();
   await once(child, "exit");
-  console.log(JSON.stringify({}));
+  console.log(JSON.stringify({ port }));
 }
 
 async function scenarioK() {
+  // A second trail in one process takes over from the first.
+  openTrail({ agent: "agent-b" });
   openTrail({ agent: "agent-a" });
   const tell = (name, message) => channel(name).publish(message);
   for (const origin of ["https://one.example", "http://two.example", "http://[::1]:8080"]) {
@@ -445,11 +457,19 @@ async function scenarioK() {
     tell("undici:request:trailers", { request });
     tell("undici:request:error", { request, error: new Error("too late") });
   }
+  // A request from before the trail was opened has no line, and its answer still arrives.
+  const early = new EventEmitter();
+  let answered = false;
+  early.on("upgrade", () => {
+    answered = true;
+  });
+  tell("http.client.request.start", { request: early });
+  early.emit("upgrade", { statusCode: 101 });
   // A message of another shape ends nothing.
   for (const name of ["undici:request:trailers", "net.client.socket", "child_process"])
     tell(name, {});
   await settle();
-  console.log(JSON.stringify({}));
+  console.log(JSON.stringify({ answered }));
 }
 
 const scenarios = {

@@ -280,18 +280,20 @@ describe("network, request and program observation", () => {
     ]);
   }, 25_000);
 
-  it("j: a local socket that is not there, a connection never tried, a program stopped by a signal", () => {
-    const { lines } = runSubject("j");
+  it("j: names a refused place as it was asked for, and a program stopped by a signal", () => {
+    const { data, lines } = runSubject("j");
     const body = lines.filter((l) => l.k !== "start" && l.k !== "stop");
     expect(stripLines(body)).toEqual([
       { k: "conn", unix: true, err: "ENOENT" },
+      { k: "conn", host: "localhost", port: data.port, err: "ECONNREFUSED" },
       { k: "proc", prog: "node" },
-      { k: "proc.end", step: body[1].n, prog: "node", res: "cut-off" },
+      { k: "proc.end", step: body[2].n, prog: "node", res: "cut-off" },
     ]);
   }, 25_000);
 
   it("k: names the usual ports, and survives a message of another shape", () => {
-    const { lines } = runSubject("k");
+    const { data, lines } = runSubject("k");
+    expect(data.answered).toBe(true);
     const body = lines.filter((l) => l.k !== "start" && l.k !== "stop");
     expect(stripLines(body)).toEqual([
       { k: "req", m: "GET", host: "one.example", port: 443, st: 200 },

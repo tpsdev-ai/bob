@@ -207,8 +207,8 @@ function loneText(file: TrailFile, line: TrailLine): string | undefined {
     return `connection to ${place === "" ? "a local socket" : place}${why}`;
   }
   if (line.k === "req") {
-    const answer = String(line.err ?? line.st);
-    return `request ${String(line.m)}${place === "" ? "" : ` ${place}`}: ${answer}`;
+    const words = [place, line.st, line.err].filter((part) => part !== undefined && part !== "");
+    return `request ${String(line.m)}: ${words.join(" ")}`;
   }
   if (line.k === "proc.end") return `program ${String(line.prog)}: ${String(line.res)}`;
   if (line.k === "proc" && !hasEnd(line, file.lines)) return `program ${String(line.prog)}: open`;
