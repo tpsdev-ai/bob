@@ -353,9 +353,10 @@ export function withProviderRefusalEvidence(
 }
 
 /**
- * pi refreshes a provider's cache by repeating the agent's last request with the options of that
- * one, while it may still be open, and marks the repeated one with `disableContinuation`. Give it
- * evidence of its own, so that its refusal is not taken for the agent's. The first request with
+ * pi refreshes a provider's cache by repeating the agent's last request, while it may still be
+ * open. It copies the options of that one, with bob's evidence in them, and sets some of its own,
+ * among them `disableContinuation`. Give the repeated request evidence of its own, so that its
+ * refusal is not taken for the agent's. The first request with
  * the same evidence is the agent's, whatever its options are.
  */
 export function separateRefreshEvidence(runtime: Pick<ModelRuntime, "streamSimple">): void {
