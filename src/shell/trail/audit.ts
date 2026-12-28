@@ -307,7 +307,7 @@ function loneText(
   return undefined;
 }
 
-/** "2 tools (read 2)", or with rows: "2 tools (calendar_events 2: 7 read, 5 given)". */
+/** "2 tools (read 2)", or with rows: "2 tools (calendar_events 2: 7 found, 5 for the model)". */
 function toolText(ended: readonly TrailLine[]): string {
   const counts = new Map<string, { n: number; got: number; rows: number; has: boolean }>();
   const num = (value: unknown): number => (typeof value === "number" ? value : 0);
@@ -324,7 +324,7 @@ function toolText(ended: readonly TrailLine[]): string {
   }
   const sep = [...counts.values()].some((t) => t.has) ? "; " : ", ";
   const text = [...counts].map(([name, t]) =>
-    t.has ? `${name} ${t.n}: ${t.got} read, ${t.rows} given` : `${name} ${t.n}`,
+    t.has ? `${name} ${t.n}: ${t.got} found, ${t.rows} for the model` : `${name} ${t.n}`,
   );
   return `${ended.length} tools (${text.join(sep)})`;
 }
