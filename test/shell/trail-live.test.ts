@@ -1056,7 +1056,7 @@ describe("an interactive launch records one turn per agent run", () => {
 
   for (const full of [false, true])
     it(`leaves what a turn's work asks for later out of the turn, ${full ? "also when its end could not be written" : "once it has ended"}`, async () => {
-      const write = (fd: number, data: string): number => {
+      const write = (fd: number, data: Buffer): number => {
         if (full && data.includes('"k":"turn.end"'))
           throw Object.assign(new Error("no space"), { code: "ENOSPC" });
         return writeSync(fd, data);
@@ -1100,6 +1100,39 @@ describe("an interactive launch records one turn per agent run", () => {
       expect(report).toContain(`turn voice: ${res} — ${one} 10 tokens in, 0 out)`);
       expect(report).toContain(`outside a turn: ${one} 20 tokens in, 0 out)`);
     }, 30_000);
+
+  it("counts a request whose first line could not be written, in a turn and outside", async () => {
+    const write = (fd: number, data: Buffer): number => {
+      if (data.includes('"k":"model"'))
+        throw Object.assign(new Error("no space"), { code: "ENOSPC" });
+      return writeSync(fd, data);
+    };
+    const trail = new TrailRecorder({ agent: "testbot", home: root, write });
+    const steps = [
+      { text: "one", input: 10 },
+      { text: "two", input: 20 },
+    ];
+    const { runtime } = await buildLiveSession({ trail, launch: true, steps });
+    await (runtime.session as unknown as { prompt(text: string): Promise<void> }).prompt("One.");
+    const { modelRuntime, model } = runtime.session;
+    await modelRuntime.streamSimple(model as never, { messages: [] }).result();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const read = auditTrail("testbot", root);
+    const lines = read.files.flatMap((file) => file.lines);
+    const own = lines.find((l) => l.k === "turn")?.n;
+    const kinds = ["gap", "model", "model.end"];
+    const seen = lines.filter((l) => kinds.includes(String(l.k)));
+    expect(seen.map((l) => [l.k, l.turn, l.step, l.in ?? l.why])).toEqual([
+      ["gap", undefined, undefined, "disk-full"],
+      ["model.end", own, undefined, 10],
+      ["gap", undefined, undefined, "disk-full"],
+      ["model.end", undefined, undefined, 20],
+    ]);
+    const report = formatReport(read).join("\n");
+    const one = `1 model calls (${STUB_PROVIDER} claude-sonnet-4-6 ok 1;`;
+    expect(report).toContain(`turn run: ok — ${one} 10 tokens in, 0 out)`);
+    expect(report).toContain(`outside a turn: ${one} 20 tokens in, 0 out)`);
+  }, 30_000);
 
   for (const org of ["run", "setup"])
     it(`counts a late request of a terminal session to the turn that is open then (${org})`, async () => {
@@ -1147,15 +1180,22 @@ describe("an interactive launch records one turn per agent run", () => {
     const faux = fauxProvider({ provider: "faux", deferred: {} });
     faux.setResponses([fauxAssistantMessage("at once"), fauxAssistantMessage("later")]);
     const asked: string[] = [];
-    const answer = (what: string) => async () => {
+    const output = [{ type: "image" as const, data: "AAAA", mimeType: "image/png" }];
+    const answers = { ready: { type: "bool" as const, probability: 0.9 } };
+    const given = <T extends object>(
+      what: string,
+      model: { provider: string; id: string },
+      own: T,
+    ) => {
       asked.push(what);
-      return { stopReason: "stop" };
+      const names = { api: "faux", provider: model.provider, model: model.id };
+      return { ...names, ...own, stopReason: "stop" as const, timestamp: 1 };
     };
     modelRuntime.registerNativeProvider({
       ...faux.provider,
-      generateImages: answer("picture"),
-      classify: answer("class"),
-    } as never);
+      generateImages: async (model) => given("picture", model, { output }),
+      classify: async (model) => given("class", model, { answers }),
+    });
     const chat = faux.getModel();
     const nothing = { messages: [] };
     const now = await modelRuntime.streamSimple(chat, nothing).result();
@@ -1165,10 +1205,18 @@ describe("an interactive launch records one turn per agent run", () => {
     const plain = modelRuntime.streamSimple(model as never, nothing, { deferred: true });
     const other = (type: string) => ({ ...chat, type }) as never;
     const picture = await modelRuntime.generateImages(other("image"), { input: [] });
-    const question = { state: {}, questions: {} };
-    const judged = await modelRuntime.classify(other("classifier"), question);
-    const answers = [now, handle, later, await plain.result(), picture, judged];
-    expect(answers.map((given) => given.stopReason)).toEqual([
+    const ready = {
+      type: "bool" as const,
+      instructions: "Ready?",
+      criteria: { true: "y", false: "n" },
+    };
+    const judged = await modelRuntime.classify(other("classifier"), {
+      state: {},
+      questions: { ready },
+    });
+    expect([picture.output, judged.answers]).toEqual([output, answers]);
+    const all = [now, handle, later, await plain.result(), picture, judged];
+    expect(all.map((one) => one.stopReason)).toEqual([
       "stop",
       "deferred",
       "stop",
@@ -1250,7 +1298,7 @@ describe("an interactive launch records one turn per agent run", () => {
     const models = runtime.session.modelRuntime;
     const chosen = models.getModel(STUB_PROVIDER, "claude-sonnet-4-6");
     const routes = [
-      () => ({ model: chosen as never }),
+      () => ({ model: chosen as never, thinkingLevel: "off" as const }),
       () => {
         throw new Error("no choice");
       },
@@ -1471,13 +1519,23 @@ describe("runAgent keeps one turn across its own re-prompts", () => {
 
   it("ends as timeout when the run reaches its time limit", async () => {
     const trail = new TrailRecorder({ agent: "testbot", home: root });
+    // The limit is reached when the request is open.
+    let reached = (): void => {};
+    const timer = {
+      setTimeout: (callback: () => void, ms: number) => {
+        if (ms === 12_345) reached = callback;
+        return setTimeout(() => {}, 0);
+      },
+      clearTimeout,
+    };
     const res = await runAgent({
       name: "testbot",
       agentsRoot: root,
       prompt: "Read note.txt.",
-      sessionFactory: await liveFactory(trail, [{ untilAborted: () => {} }]),
+      sessionFactory: await liveFactory(trail, [{ untilAborted: () => reached() }]),
       trail,
-      wallClockMs: 300,
+      wallClockMs: 12_345,
+      timer,
     });
     expect(res.exitCode).toBe(1);
     const lines = withoutSettings(auditTrail("testbot", root).files.flatMap((file) => file.lines));
