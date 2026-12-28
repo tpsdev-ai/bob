@@ -1,8 +1,9 @@
 // observe.ts — connections, HTTP requests and started programs in the trail (bob#625).
-// Node and undici announce them on diagnostics channels, but no program that is started by one
-// of the three calls that wait for it (watchWaiting). The lines are written side by side: no request is matched to the
-// line of its connection. Each one belongs to the turn that was open when it began. An error
-// in here stays in here, and no listener is added that Node counts to decide what to do:
+// Node and undici announce them on diagnostics channels, but no program that is started
+// by one of the three calls that wait for it (watchWaiting). The lines are written side
+// by side: no request is matched to the line of its connection. Each one keeps the
+// number of the turn that was open when it began, if there was one. An error in here
+// stays in here, and no listener is added that Node counts to decide what to do:
 // `errorMonitor` handles no error, and `upgrade` gets none.
 
 import childProcess, { type ChildProcess } from "node:child_process";
@@ -119,8 +120,8 @@ function watchSocket(socket: Socket): void {
     // An answer at once does not come from a name server. undici gives one of its own when it
     // connects to an address, with the name in the request's `Host` header.
     if (at.atOnce && address) return;
-    // One that comes when the attempt is over is of a lookup that was given up.
-    if (at.stage !== undefined) return;
+    // One that comes when the socket is not connecting is of a lookup that was given up.
+    if (!socket.connecting) return;
     at.name = name;
     at.place = { host: name };
   });
@@ -203,8 +204,8 @@ function programOf(name: string, file: unknown): string {
   return typeof file === "string" && !/\s/.test(file) ? basename(file) : "other";
 }
 
-/** What a call has thrown tells how the program ended, unless it is the caller's own: no code
- *  of it is run. A program that has ended well makes no call throw. */
+/** How the program ended, from what the call has thrown. That can be a value of the caller, so
+ *  only own fields without code behind them are read. A call that throws is never `ok`. */
 function thrown(error: unknown): Ended {
   if (types.isProxy(error)) return {};
   const own = (key: string) => Object.getOwnPropertyDescriptor(Object(error), key)?.value;
@@ -268,7 +269,7 @@ export function observe(recorder: TrailRecorder): void {
     if (begun !== undefined) begun.socket = socket;
   });
   hear<Fetch>("undici:request:headers", ({ request, response }) => {
-    // Below 200 it is not the answer yet.
+    // One below 200 has no line, `101` included.
     if (response.statusCode >= 200) endFetch(request, { st: response.statusCode });
   });
   hear<Fetch>("undici:request:error", ({ request, error }) =>
