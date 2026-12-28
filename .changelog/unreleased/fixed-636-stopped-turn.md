@@ -1,1 +1,1 @@
-- **A turn that ends because the agent stops is told as that (#636).** When the agent stops before the prompt is sent and no provider has refused the turn, bob no longer tells the person that a model provider failed.
+- **A message that comes as the agent stops gets no reply about a model provider that was never asked (#636).** Before, with fallbacks listed, a stop while the session was built could end the turn as a refusal of such a provider.

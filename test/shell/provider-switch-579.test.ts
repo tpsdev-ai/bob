@@ -1252,6 +1252,24 @@ describe("a stop during the switch (#579 slice 4)", () => {
     20_000,
   );
 
+  it("during the first session build, before any refusal: the turn ends as closed, not as a refusal", async () => {
+    const own = residentStub(); // It keeps no session tree, which would end the turn as not sent.
+    const admission = createTurnAdmission({
+      log: () => {},
+      providers: switchService(async () => residentStub()),
+      ownSession: async () => {
+        admission.close();
+        return { session: own, close: () => {} };
+      },
+    });
+    admission.bind(residentStub());
+    await expect(admission.admitTurn(CHANNEL, "do the thing")).rejects.toThrow(
+      "turn admission is closed",
+    );
+    await admission.drain();
+    expect(own.prompts).toBe(0);
+  }, 20_000);
+
   it("during the move back: the next provider gets no prompt", async () => {
     const log: string[] = [];
     let release!: () => void;

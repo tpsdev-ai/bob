@@ -476,6 +476,10 @@ export function createTurnAdmission(
           else jobs.push(own);
           return own.session;
         };
+        /** What the last provider that was asked in this turn refused. */
+        let lastRefusal: ProviderRefusedError | undefined;
+        /** The error of a turn that ends because the agent stops. */
+        const stopped = (): Error => lastRefusal ?? tooLate();
         // The same for the primary, and for a job on any provider. A failed build fails the
         // turn: as an outage a job's would take that provider from the other turns.
         // For a message that begins with "bob: ", the log line has the rest of its first
@@ -486,12 +490,14 @@ export function createTurnAdmission(
           try {
             own = await ownSession(index);
           } catch (err) {
+            if (closed) throw stopped();
             throw new SessionNotBuiltError(
               `bob: the session for this ${isJob ? "run of the job" : "conversation"} could not be built${ownReason(err) || `: ${errorId(err)}`}`,
             );
           }
           // A stopped prompt of an earlier turn can still run on it.
           if (!isJob) await own.waitForIdle?.();
+          if (closed) throw stopped();
           return own;
         };
         const runAttemptInner = async (attemptTarget: RunSession): Promise<AttemptOutcome> => {
@@ -600,8 +606,8 @@ export function createTurnAdmission(
           if (service === undefined || isVoice) {
             const only = voiceTarget ?? (await openSession(0));
             if (approved.kind === "discord") await posts.tell(only, approved.channelId);
-            // bob#234: a stop during the build or the note sends no prompt.
-            if (closed) throw tooLate();
+            // bob#234: a stop during the note sends no prompt.
+            if (closed) throw stopped();
             const outcome = await runAttempt(only);
             if (outcome.kind === "answer") {
               answered(0);
@@ -615,7 +621,6 @@ export function createTurnAdmission(
             }
             return turn.messages;
           }
-          let lastRefusal: ProviderRefusedError | undefined;
           const nameOf = (index: number): string => service.names[index] ?? "";
           const unsent = (index: number, cls: ProviderRefusalClass): ProviderRefusedError => {
             const [provider = "", ...model] = nameOf(index).split("/");
@@ -671,7 +676,7 @@ export function createTurnAdmission(
                   `[bob] the session for provider ${nameOf(index)} still runs a stopped prompt after ${FALLBACK_IDLE_MS}ms`,
                 );
               // bob#579 slice 4: a stop during the build or the wait sends no prompt.
-              if (closed) throw lastRefusal ?? tooLate();
+              if (closed) throw stopped();
             }
             if (attemptTarget === undefined) {
               // It counts as an outage of that provider: the next one takes the
@@ -694,7 +699,7 @@ export function createTurnAdmission(
             // bob#234: before the leaf is remembered, so a refused prompt that is moved
             // back leaves the note where it is.
             if (approved.kind === "discord") await posts.tell(attemptTarget, approved.channelId);
-            if (closed) throw lastRefusal ?? tooLate();
+            if (closed) throw stopped();
             const remembered = tree.leafId();
             let restoreProbe: (() => void) | undefined;
             if (probe) {

@@ -30,6 +30,7 @@ import { FlairHttpClient } from "../../dist/capabilities/flair/client.js";
 import { startCronScheduler } from "../../dist/shell/cron.js";
 import { applyModelScaffold } from "../../dist/shell/models.js";
 import { defaultPersistentFactory, startPersistent } from "../../dist/shell/persistent.js";
+import { ProviderRefusedError } from "../../dist/shell/provider-refusal.js";
 import { loadProviderRegistry } from "../../dist/shell/provider-registry.js";
 import type { DiscordMessage } from "../../src/shell/discord-types.js";
 import type { PersistentHandle, RunPersistentOptions } from "../../src/shell/persistent.js";
@@ -1409,13 +1410,19 @@ describe("the order of turns (#234)", () => {
     30_000,
   );
 
-  it.each([0, 1])(
-    "a message whose session is built while the agent stops asks no provider, so nothing about one is reported (fallbacks listed: %p)",
-    async (fallbacks) => {
+  it.each([
+    [0, "works"],
+    [1, "works"],
+    [0, "fails"],
+    [1, "fails"],
+  ])(
+    "a message whose session is built while the agent stops asks no provider and gets no reply (fallbacks listed: %p, the build %s)",
+    async (fallbacks, build) => {
       const handle = await start({ fallbacks });
       let shutdown: Promise<void> | undefined;
       onBuild = () => {
         shutdown = handle.shutdown();
+        if (build === "fails") throw new Error("no");
       };
       inbound({
         id: "5000",
@@ -1433,6 +1440,22 @@ describe("the order of turns (#234)", () => {
     },
     30_000,
   );
+
+  it("a job that the first provider refused, and whose next session cannot be built as the agent stops, ends with that refusal", async () => {
+    const handle = await start({ fallbacks: 1 });
+    reply = () => 429;
+    let [builds, shutdown] = [0, undefined as Promise<void> | undefined];
+    onBuild = () => {
+      builds += 1;
+      if (builds < 2) return;
+      shutdown = handle.shutdown();
+      throw new Error("no");
+    };
+    const ended = await fire("job-a", "prompt-one").catch((err: unknown) => err);
+    await shutdown;
+    expect(builds).toBe(2);
+    expect(ended).toBeInstanceOf(ProviderRefusedError);
+  }, 30_000);
 
   it("a stopped run that goes on after the grace time does not hold the queue; a shutdown waits for it and closes its session", async () => {
     const handle = await start();

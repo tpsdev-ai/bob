@@ -50,7 +50,7 @@ export function createConversations(limit = MAX_CONVERSATIONS) {
       queued.set(key, (queued.get(key) ?? 0) + 1);
     },
     /** That turn is at the head of the queue: its conversation, a new one if none is kept.
-     *  At the limit another one goes first: one without a session, else the one idle longest
+     *  At the limit an idle one goes first: one without a session, else the one idle longest
      *  that no queued turn waits for, else the one idle longest. While none is idle, the turn
      *  waits; `closed` is the error when there is still none as the admission closes. */
     async take(key: string, closed: () => Error): Promise<Conversation> {
