@@ -311,7 +311,7 @@ function loneText(line: TrailLine, lines: readonly TrailLine[]): string | undefi
   return undefined;
 }
 
-/** "2 tools (read 2)", or with rows: "2 tools (calendar_events 1: 7 read, 5 given)". */
+/** "2 tools (read 2)", or with rows: "2 tools (calendar_events 2: 7 read, 5 given)". */
 function toolText(ended: readonly TrailLine[]): string {
   const counts = new Map<string, { n: number; got: number; rows: number; has: boolean }>();
   const num = (value: unknown): number => (typeof value === "number" ? value : 0);

@@ -1419,11 +1419,23 @@ describe("the reader", () => {
       { name: "mail_search", bytes: 20, got: 0, rows: 0, res: "refused", ms: 1 },
       { turn: tTurn, step: s2 },
     );
+    const s3 = talkRec.record("tool", { name: "calendar_events" }, { turn: tTurn });
+    talkRec.record(
+      "tool.end",
+      { name: "calendar_events", bytes: 250, got: 4, rows: 3, res: "ok", ms: 3 },
+      { turn: tTurn, step: s3 },
+    );
+    const s4 = talkRec.record("tool", { name: "calendar_events" }, { turn: tTurn });
+    talkRec.record(
+      "tool.end",
+      { name: "calendar_events", res: "failed", ms: 1 },
+      { turn: tTurn, step: s4 },
+    );
     talkRec.record("turn.end", { org: "talk", res: "ok" }, { turn: tTurn });
     talkRec.stop(0);
     expect(report("agent-talk")).toEqual([
       `${time()} start, version 1.0.0, process 999106`,
-      `${time()} turn talk: ok — 2 tools (calendar_events 1: 7 read, 5 given; mail_search 1: 0 read, 0 given)`,
+      `${time()} turn talk: ok — 4 tools (calendar_events 3: 11 read, 8 given; mail_search 1: 0 read, 0 given)`,
       `${time()} stop, exit code 0`,
       "No faults found in the files.",
       ...footer,

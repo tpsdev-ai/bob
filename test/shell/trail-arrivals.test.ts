@@ -225,6 +225,7 @@ describe("the Discord capability's drops", () => {
     client.fire({ content: "", ownerDm: true, mentionsBot: false });
     expect(lines()).toEqual([line(2, { org: "discord-dm", why: "no-text" })]);
     expect(turns).toBe(0);
+    expect(turns).toBe(0);
   });
 
   it("writes stopping for the owner's direct message while bob shuts down", () => {
