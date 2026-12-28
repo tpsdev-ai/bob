@@ -1375,6 +1375,39 @@ describe("the reader", () => {
     ]);
   });
 
+  it("prints not-taken lines in the report, including inside a turn's time", () => {
+    const clock = { t: Date.UTC(2026, 11, 27, 9, 0, 0) };
+    const time = (): string => new Date(clock.t).toLocaleString("sv-SE");
+    const r = rec("agent-a", clock, { jobs: ["nightly"] });
+    const wanted: string[] = [];
+    r.start({ ver: "1.0.0", pid: 999106 });
+    wanted.push(`${time()} start, version 1.0.0, process 999106`);
+    clock.t += 60_000;
+    r.record("in.no", { org: "discord-dm", why: "not-allowed" });
+    wanted.push(`${time()} not taken: discord-dm, not-allowed`);
+    clock.t += 60_000;
+    r.record("in.no", { org: "cron", job: "nightly", why: "malformed" });
+    wanted.push(`${time()} not taken: cron nightly, malformed`);
+    clock.t += 60_000;
+    const turn = r.record("turn", { org: "run" });
+    wanted.push(`${time()} turn run: ok`);
+    clock.t += 60_000;
+    r.record("in.no", { org: "voice", why: "busy" });
+    wanted.push(`${time()} not taken: voice, busy`);
+    clock.t += 60_000;
+    r.record("turn.end", { org: "run", res: "ok" }, { turn });
+    clock.t += 60_000;
+    r.stop(0);
+    wanted.push(`${time()} stop, exit code 0`);
+
+    expect(formatReport(auditTrail("agent-a", home))).toEqual([
+      ...wanted,
+      "No faults found in the files.",
+      "Not recorded yet: memory, files; the lookups of a talk.",
+      "The agent's own account writes these files.",
+    ]);
+  });
+
   it("--json keeps to the time range, both ends included", () => {
     const clock = { t: Date.UTC(2026, 11, 27, 9, 0, 0) };
     const r = rec("agent-a", clock);

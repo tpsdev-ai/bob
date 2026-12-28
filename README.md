@@ -576,11 +576,14 @@ configuration and are not checked against a list: they stand in the line when th
 at most 64 letters, digits and `. _ : / -` and begin with a letter, a digit or `_`; any
 other name is `other`.
 
-A message, a job or a transcript that arrived and became no turn has an `in.no` line,
-with where it arrived, the job when one names it, and why: `not-allowed` (bob takes none
-of this kind, or none from this sender), `busy`, `duplicate`, `malformed`, `stopping` or
-`no-text`. The line holds no name, id, address or text of anybody. A message on a
-Discord server, or words in the room, that do not address bob have none.
+A direct message, a server message that addresses bob, a job, a mail or a transcript
+that became no turn has an `in.no` line, with where it arrived, the job when one names
+it, and why: `not-allowed` (bob takes none of this kind, or none from this sender or
+place), `busy`, `duplicate`, `malformed`, `stopping`, `no-text` or `failed` (no session
+could be opened for it). The line holds no name, id, address or text of anybody. A
+server message that does not address bob or is in a channel that bob does not serve has
+none. Of what the robot hears, only an addressed transcript that the voice admission did
+not take has one.
 
 A `conn` line is a connection that this process made or could not make, with the host as
 it was asked for and the port when it got that far, or `unix` for a local socket; a

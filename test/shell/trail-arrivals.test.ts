@@ -1,6 +1,6 @@
 // bob#625 step D: what arrived and became no turn (in.no), one case per caller.
-// Each caller is driven through its real code; the trail is the recorder that listens
-// on the diagnostics channel, with a home of its own.
+// Each caller is driven through its real code; capabilities, cron and mail tell the trail
+// on the diagnostics channel, and the turn admission writes directly to it.
 
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { channel } from "node:diagnostics_channel";
@@ -54,10 +54,12 @@ function opened(jobs: readonly string[] = []): TrailRecorder {
   });
 }
 
+function allLines(): Record<string, unknown>[] {
+  return auditTrail("agent-a", home).files.flatMap((file) => file.lines);
+}
+
 function lines(): Record<string, unknown>[] {
-  return auditTrail("agent-a", home)
-    .files.flatMap((file) => file.lines)
-    .filter((line) => line.k === "in.no");
+  return allLines().filter((line) => line.k === "in.no");
 }
 
 const line = (n: number, extra: Record<string, unknown>) => ({
@@ -158,23 +160,71 @@ class FakeClient implements DiscordClient {
 }
 
 describe("the Discord capability's drops", () => {
-  const wire = (client: FakeClient, opts: { isClosed?: () => boolean } = {}) =>
+  const wire = (
+    client: FakeClient,
+    opts: { isClosed?: () => boolean; admitTurn?: () => Promise<unknown[]> } = {},
+  ) =>
     wireDiscordCapability({
       pi: { registerTool() {}, on() {} } as never,
       client,
       config: { tokenFile: "x", channelIds: ["100000000000000010"], dispatchAll: false },
       isClosed: opts.isClosed,
+      admitTurn: opts.admitTurn,
       log: () => {},
     });
 
   it("writes no-text for a message to bob without text, and nothing for a message that does not address bob", () => {
     const trail = opened();
     const client = new FakeClient();
-    wire(client);
+    let turns = 0;
+    wire(client, {
+      admitTurn: async () => {
+        turns += 1;
+        return [];
+      },
+    });
     client.fire({ content: "<@123>", guildId: "100000000000000002" });
-    client.fire({ channelId: "100000000000000019", content: MARK, mentionsBot: false });
+    client.fire({
+      channelId: "100000000000000019",
+      guildId: "100000000000000002",
+      content: MARK,
+      mentionsBot: false,
+    });
+    client.fire({ guildId: "100000000000000002", content: MARK, mentionsBot: false });
     expect(lines()).toEqual([line(2, { org: "discord", why: "no-text" })]);
+    expect(turns).toBe(0);
     expect(fileText(trail)).not.toContain(MARK);
+  });
+
+  it("writes not-allowed for a direct message in a channel that is not on the list", () => {
+    const trail = opened();
+    const client = new FakeClient();
+    let turns = 0;
+    wire(client, {
+      admitTurn: async () => {
+        turns += 1;
+        return [];
+      },
+    });
+    client.fire({ channelId: "100000000000000019", content: MARK });
+    expect(lines()).toEqual([line(2, { org: "discord-dm", why: "not-allowed" })]);
+    expect(turns).toBe(0);
+    expect(fileText(trail)).not.toContain(MARK);
+  });
+
+  it("writes no-text for an owner's direct message with empty content", () => {
+    const trail = opened();
+    const client = new FakeClient();
+    let turns = 0;
+    wire(client, {
+      admitTurn: async () => {
+        turns += 1;
+        return [];
+      },
+    });
+    client.fire({ content: "", ownerDm: true, mentionsBot: false });
+    expect(lines()).toEqual([line(2, { org: "discord-dm", why: "no-text" })]);
+    expect(turns).toBe(0);
   });
 
   it("writes stopping for the owner's direct message while bob shuts down", () => {
@@ -260,6 +310,20 @@ describe("the reachy capability's drops", () => {
     expect(lines()).toEqual([line(2, { org: "voice", why: "busy" })]);
     expect(fileText(trail)).not.toContain(MARK);
   }, 10_000);
+
+  it("writes nothing for a transcript that does not address bob", async () => {
+    const trail = opened();
+    let turns = 0;
+    const wired = await reachy(async () => {
+      turns += 1;
+      return [];
+    });
+    const heard = transcript(`what time is it, ${MARK}`);
+    expect(await wired.handleLine(heard)).toEqual({ kind: "none" });
+    expect(turns).toBe(0);
+    expect(lines()).toEqual([]);
+    expect(fileText(trail)).not.toContain(MARK);
+  }, 10_000);
 });
 
 describe("cron and mail", () => {
@@ -275,25 +339,33 @@ describe("cron and mail", () => {
     expect(fileText(trail)).not.toContain(MARK);
   });
 
+  function mailConsumer(
+    inbox: string,
+    keys: Record<string, TestKey>,
+    opts: { now?: () => number; retryBaseMs?: number } = {},
+  ) {
+    return new MailConsumer({
+      name: "agent-a",
+      identity: "agent-a",
+      inboxRoot: inbox,
+      senders: ["flint"],
+      resolveKey: keyResolver(keys),
+      lockFile: join(home, "agent-a.lock"),
+      statsFile: join(home, "stats.json"),
+      now: () => CLOCK,
+      log: () => {},
+      runTurn: async () => ({ kind: "final", text: "ok" }),
+      sendReply: async () => ({ ok: true }),
+      ...opts,
+    });
+  }
+
   it("writes not-allowed for a refused mail, malformed for a held one and duplicate for a re-delivery", async () => {
     const trail = opened();
     const inbox = join(home, "inbox");
     const flint: TestKey = testKey();
     const mallory: TestKey = testKey();
-    const clock = () => CLOCK;
-    const consumer = new MailConsumer({
-      name: "agent-a",
-      identity: "agent-a",
-      inboxRoot: inbox,
-      senders: ["flint"],
-      resolveKey: keyResolver({ flint, mallory }),
-      lockFile: join(home, "agent-a.lock"),
-      statsFile: join(home, "stats.json"),
-      now: clock,
-      log: () => {},
-      runTurn: async () => ({ kind: "final", text: "ok" }),
-      sendReply: async () => ({ ok: true }),
-    });
+    const consumer = mailConsumer(inbox, { flint, mallory });
 
     // 1. Refused: a sender outside the allow-list.
     const env = signTestEnvelope(
@@ -335,6 +407,70 @@ describe("cron and mail", () => {
     expect(text).not.toContain(MARK);
     expect(text).not.toContain("id-once");
     expect(text).not.toContain("mallory");
+  }, 15_000);
+
+  it("writes malformed for non-json mail and duplicate for an id collision", async () => {
+    const trail = opened();
+    const inbox = join(home, "inbox");
+    const flint = testKey();
+    const consumer = mailConsumer(inbox, { flint });
+    const first = signTestEnvelope(
+      { from: "flint", to: "agent-a", body: "first", messageId: "id-collide" },
+      flint,
+    );
+    const second = signTestEnvelope(
+      { from: "flint", to: "agent-a", body: `second ${MARK}`, messageId: "id-collide" },
+      flint,
+    );
+    writeRecord(inbox, "1.json", mailRecord(first));
+    writeRecord(inbox, "2.json", mailRecord(second));
+    writeFileSync(join(inbox, "new", "3.json"), "not json{");
+
+    consumer.start();
+    await consumer.poll();
+    await consumer.stop();
+
+    expect(consumer.stats.refused["id-collision"]).toBe(1);
+    expect(consumer.stats.refused.malformed).toBe(1);
+    expect(lines()).toEqual([
+      line(2, { org: "mail", why: "duplicate" }),
+      line(3, { org: "mail", why: "malformed" }),
+    ]);
+    const text = fileText(trail);
+    expect(text).not.toContain(MARK);
+    expect(text).not.toContain("id-collide");
+  }, 15_000);
+
+  it("writes no line while refused/ is blocked by a file, then one once it is free", async () => {
+    const trail = opened();
+    const inbox = join(home, "inbox");
+    const flint = testKey();
+    const mallory = testKey();
+    let now = CLOCK;
+    const consumer = mailConsumer(inbox, { flint, mallory }, { now: () => now, retryBaseMs: 1000 });
+    const env = signTestEnvelope(
+      { from: "mallory", to: "agent-a", body: MARK, messageId: "id-blocked" },
+      mallory,
+    );
+    consumer.start();
+    rmSync(join(inbox, "refused"), { recursive: true });
+    writeFileSync(join(inbox, "refused"), "not a folder");
+    writeRecord(inbox, "1.json", mailRecord(env));
+
+    await consumer.poll();
+    expect(lines()).toEqual([]);
+
+    now += 1000;
+    await consumer.poll();
+    expect(lines()).toEqual([]);
+
+    rmSync(join(inbox, "refused"));
+    now += 2000;
+    await consumer.poll();
+    await consumer.stop();
+
+    expect(lines()).toEqual([line(2, { org: "mail", why: "not-allowed" })]);
+    expect(fileText(trail)).not.toContain(MARK);
   }, 15_000);
 });
 
@@ -396,6 +532,155 @@ describe("the turn admission", () => {
     await a.drain();
     expect(lines()).toEqual([line(4, { org: "discord", conv: 2, why: "stopping" })]);
   }, 10_000);
+
+  it("writes stopping for a turn that waits for a free conversation when the admission closes", async () => {
+    const trail = opened();
+    const session = { subscribe: () => () => {}, prompt: async () => {}, dispose: () => {} };
+    const a = createBoundAdmission({
+      trail,
+      log: () => {},
+      maxConversations: 1,
+      ownSession: async () => ({ session, close: () => {} }),
+    });
+    a.start();
+    let sent = (): void => {};
+    const replied = new Promise<void>((resolve) => {
+      sent = resolve;
+    });
+    // The reply of the first turn is still on its way, so its conversation is not free.
+    await a.admitTurn({ kind: "discord", channelId: "1", guildId: "2" }, "hi", {
+      beforeStart: () => null,
+      replied,
+    });
+    // Not `expect(…).rejects`: Bun waits in it, and the admission would never close.
+    const waiting = a.admitTurn({ kind: "discord", channelId: "3", guildId: "2" }, "hi").then(
+      () => "admitted",
+      (err: Error) => err.message,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    a.close();
+    expect(await waiting).toBe("bob: turn admission is closed");
+    sent();
+    await a.drain();
+    expect(lines()).toEqual([line(4, { org: "discord", conv: 2, why: "stopping" })]);
+    expect(allLines().map((l) => l.k)).toEqual(["start", "turn", "turn.end", "in.no"]);
+  }, 10_000);
+
+  it("writes stopping when admission closes inside voiceSession", async () => {
+    const trail = opened();
+    const a = createBoundAdmission({
+      trail,
+      log: () => {},
+      voiceSession: async () => {
+        a.close();
+        return { subscribe: () => () => {}, prompt: async () => {}, dispose: () => {} };
+      },
+    });
+    a.start();
+    await expect(
+      a.admitTurn(
+        { kind: "voice", speakerVerified: false, utteranceId: "u1", correlationId: "c1" },
+        "hi",
+      ),
+    ).rejects.toThrow(/^bob: turn admission is closed$/);
+    await a.drain();
+    expect(lines()).toEqual([line(2, { org: "voice", why: "stopping" })]);
+    expect(allLines().filter((l) => l.k === "turn" || l.k === "turn.end")).toEqual([]);
+  }, 10_000);
+
+  it("writes stopping when admission closes inside preflight.beforeStart", async () => {
+    const trail = opened();
+    const a = admission(trail);
+    await expect(
+      a.admitTurn({ kind: "discord", channelId: "1", guildId: "2" }, "hi", {
+        beforeStart: () => {
+          a.close();
+          return null;
+        },
+      }),
+    ).rejects.toThrow(/^bob: turn admission is closed$/);
+    await a.drain();
+    expect(lines()).toEqual([line(2, { org: "discord", conv: 1, why: "stopping" })]);
+    expect(allLines().filter((l) => l.k === "turn" || l.k === "turn.end")).toEqual([]);
+  }, 10_000);
+
+  it("writes failed and rethrows the same error when voiceSession throws", async () => {
+    const trail = opened();
+    const boom = new Error("session failed");
+    const a = createBoundAdmission({
+      trail,
+      log: () => {},
+      voiceSession: async () => {
+        throw boom;
+      },
+    });
+    a.start();
+    let caught: unknown;
+    try {
+      await a.admitTurn(
+        { kind: "voice", speakerVerified: false, utteranceId: "u1", correlationId: "c1" },
+        "hi",
+      );
+    } catch (err) {
+      caught = err;
+    } finally {
+      a.close();
+      await a.drain();
+    }
+    expect(caught).toBe(boom);
+    expect(lines()).toEqual([line(2, { org: "voice", why: "failed" })]);
+    expect(allLines().filter((l) => l.k === "turn" || l.k === "turn.end")).toEqual([]);
+  }, 10_000);
+
+  it("writes failed when no ownSession is configured", async () => {
+    const trail = opened();
+    const a = createBoundAdmission({ trail, log: () => {}, ownSession: undefined });
+    a.start();
+    try {
+      await expect(
+        a.admitTurn({ kind: "discord", channelId: "1", guildId: "2" }, "hi"),
+      ).rejects.toThrow(
+        "bob: a conversation needs a session of its own, and this runtime configured none",
+      );
+    } finally {
+      a.close();
+      await a.drain();
+    }
+    expect(lines()).toEqual([line(2, { org: "discord", conv: 1, why: "failed" })]);
+    expect(allLines().filter((l) => l.k === "turn" || l.k === "turn.end")).toEqual([]);
+  }, 10_000);
+
+  it("writes turn and turn.end with no in.no for an admitted turn", async () => {
+    const trail = opened();
+    let emit: ((event: never) => void) | undefined;
+    const a = createBoundAdmission({ trail, log: () => {} });
+    a.bind({
+      subscribe: (listener) => {
+        emit = listener as (event: never) => void;
+        return () => {
+          emit = undefined;
+        };
+      },
+      prompt: async () => {
+        emit?.({
+          type: "agent_end",
+          messages: [{ role: "assistant", content: [{ type: "text", text: "ok" }] }],
+        } as never);
+      },
+      dispose: () => {},
+    });
+    try {
+      await a.admitTurn({ kind: "discord", channelId: "1", guildId: "2" }, "hi");
+    } finally {
+      a.close();
+      await a.drain();
+    }
+    expect(lines()).toEqual([]);
+    expect(allLines().slice(1)).toEqual([
+      line(2, { k: "turn", org: "discord", conv: 1 }),
+      line(3, { k: "turn.end", turn: 2, org: "discord", conv: 1, res: "ok" }),
+    ]);
+  }, 10_000);
 });
 
 describe("the channel itself", () => {
@@ -406,6 +691,20 @@ describe("the channel itself", () => {
     expect(copy.notTaken).not.toBe(notTaken);
     copy.notTaken("voice", "not-allowed");
     expect(lines()).toEqual([line(2, { org: "voice", why: "not-allowed" })]);
+    const bus = channel("bob:trail");
+    bus.publish({ kind: "in.no", fields: { org: MARK, why: "other" } });
+    bus.publish({ kind: "in.no", fields: { org: "voice", why: MARK } });
+    bus.publish({ kind: "in.no", fields: { org: "cron", why: "other", job: MARK } });
+    bus.publish({ kind: "in.no", fields: { org: "discord", why: "other", conv: MARK } });
+    bus.publish({ kind: "in.no", fields: { org: "voice", why: "other", extra: MARK } });
+    expect(lines()).toEqual([
+      line(2, { org: "voice", why: "not-allowed" }),
+      line(3, { org: "other", why: "other" }),
+      line(4, { org: "voice", why: "other" }),
+      line(5, { org: "cron", job: "unlisted", why: "other" }),
+      line(6, { org: "discord", conv: "other", why: "other" }),
+      line(7, { org: "voice", why: "other" }),
+    ]);
     expect(fileText(trail)).not.toContain(MARK);
   });
 

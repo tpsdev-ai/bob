@@ -84,6 +84,7 @@ export const TRAIL_IN_NO_WHY = [
   "malformed",
   "stopping",
   "no-text",
+  "failed",
   "other",
 ] as const;
 /** How a model call ended; `failed` is an error that no other word names. */

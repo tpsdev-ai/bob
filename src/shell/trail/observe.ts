@@ -177,7 +177,8 @@ export function observe(recorder: TrailRecorder): void {
   hear<{ socket: Socket }>("net.client.socket", ({ socket }) => watchSocket(socket));
   hear<{ process: ChildProcess }>("child_process", ({ process }) => watchProgram(process));
   const told = ({ kind, fields }: Told): void => {
-    if (TOLD.has(kind)) trail.record(kind, fields);
+    // An arrival is no step of a turn that happens to be open.
+    if (TOLD.has(kind)) trail.record(kind, fields, { turn: undefined });
   };
   trailChannel.subscribe(quiet(told as (message: unknown) => void));
 
