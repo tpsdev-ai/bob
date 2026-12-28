@@ -586,15 +586,15 @@ agent's own configuration and are not checked against a list: they stand in the 
 they have at most 64 letters, digits and `. _ : / -` and begin with a letter, a digit or
 `_`; any other name is `other`.
 
-A direct message, a server message that addresses bob, a job, a mail or a transcript
+A direct message, a server message that bob was to answer, a job, a mail or a transcript
 that became no turn has an `in.no` line, with where it arrived, the job when one names
 it, and why: `not-allowed` (bob takes none of this kind, or did not accept its sender,
 place or signature), `busy`, `duplicate`, `malformed`, `stopping`, `no-text` or `failed`
 (an error came before the turn began). The line holds no name, id, address or text of
-anybody. A server message that does not address bob or is in a channel that bob does not
-serve has none, and a direct message may have none when `bob.yaml` names no owner. Of
-what the robot hears, only an addressed transcript that the voice admission did not take
-has one.
+anybody. A server message has none when it does not address bob and `dispatchAll` is off,
+when bob does not serve its channel, and when bob's Discord client does not know that
+channel yet. A direct message may have none when `bob.yaml` names no owner. Of what the
+robot hears, only an addressed transcript that the voice admission did not take has one.
 
 A `mem` line is one use of Flair by bob's own client: a memory `search`, `get`, `list`,
 `write` or `delete`, a `soul` entry read or written, or the `start` context of a
