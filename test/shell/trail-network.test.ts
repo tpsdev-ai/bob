@@ -49,7 +49,9 @@ function runSubject(scenario: string): {
     TRAIL_MODULE: join(built, "record.js"),
   };
   delete env.BOB_TRAIL_PARENT;
-  const res = spawnSync("node", [subjectPath, scenario], {
+  // Node warns below a folder whose package.json names no type; any other warning is a failure.
+  const quiet = "--disable-warning=MODULE_TYPELESS_PACKAGE_JSON";
+  const res = spawnSync("node", [quiet, subjectPath, scenario], {
     env,
     encoding: "utf8",
     timeout: 20_000,
