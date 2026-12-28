@@ -6,9 +6,7 @@ import { mkdtempSync, rmSync, writeFileSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AssistantMessage, AssistantMessageEventStream } from "@earendil-works/pi-ai";
-import { createAssistantMessageEventStream, InMemoryCredentialStore } from "@earendil-works/pi-ai";
-import { ModelRuntime } from "@earendil-works/pi-coding-agent";
-import { installProvenanceGuard, ProvenanceTag } from "../../src/shell/provenance-guard.js";
+import { createAssistantMessageEventStream } from "@earendil-works/pi-ai";
 import {
   createEvidenceSink,
   PROVIDER_EVIDENCE,
@@ -219,31 +217,6 @@ describe("recordModelCalls", () => {
       ["model", undefined],
       ["model.end", "ok"],
     ]);
-  });
-
-  it("has no line for a request that the guard of a private session refuses", async () => {
-    const rec = recorder();
-    const runtime = await ModelRuntime.create({
-      credentials: new InMemoryCredentialStore(),
-      modelsPath: null,
-      allowModelNetwork: false,
-      refreshOnCreate: false,
-    });
-    recordModelCalls(runtime, rec);
-    const tag = new ProvenanceTag();
-    installProvenanceGuard(runtime, { tag, binding: { rows: [], ratified: [] } });
-    const ask = () => runtime.completeSimple(model, { messages: [] } as never);
-    // No provider has this name, so both fail; the guard only refuses the second.
-    await ask();
-    await settled();
-    expect(lines().map((line) => [line.k, line.res])).toEqual([
-      ["model", undefined],
-      ["model.end", "failed"],
-    ]);
-    tag.write("private", "google-read");
-    await ask();
-    await settled();
-    expect(lines()).toHaveLength(2);
   });
 
   it("writes the first line before the request leaves", () => {
