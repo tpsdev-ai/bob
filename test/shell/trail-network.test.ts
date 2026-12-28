@@ -306,7 +306,7 @@ describe("network, request and program observation", () => {
     ]);
   }, 25_000);
 
-  it("l: binds steps to the opening runInTurn or sessionTurn when they end later", () => {
+  it("l: binds steps to the number that the open turn had when they began, also when they end later", () => {
     const { data, lines } = runSubject("l");
     const port = data.port as number;
     const body = lines.filter((l) => l.k !== "start" && l.k !== "stop");
