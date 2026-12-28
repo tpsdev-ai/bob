@@ -5,7 +5,8 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { auditTrail, type TrailLine } from "../../src/shell/trail/audit.js";
+import { auditTrail, formatReport, type TrailLine } from "../../src/shell/trail/audit.js";
+import { TrailRecorder } from "../../src/shell/trail/record.js";
 
 const subjectPath = join(import.meta.dir, "../fixtures/trail/network-subject.mjs");
 const ENVELOPE = new Set(["v", "agent", "boot", "n", "t", "mt", "h"]);
@@ -302,4 +303,138 @@ describe("network, request and program observation", () => {
       { k: "req", m: "GET", host: "::1", port: 8080, st: 200 },
     ]);
   }, 25_000);
+
+  it("l: binds steps to the opening runInTurn or sessionTurn when they end later", () => {
+    const { data, lines } = runSubject("l");
+    const port = data.port as number;
+    const body = lines.filter((l) => l.k !== "start" && l.k !== "stop");
+    expect(body.some((l) => l.turn === 8 || l.turn === 10)).toBe(false);
+
+    const conns = body.filter((l) => l.k === "conn");
+    const connEnds = body.filter((l) => l.k === "conn.end");
+    const reqs = body.filter((l) => l.k === "req");
+    const procs = body.filter((l) => l.k === "proc");
+    const procEnds = body.filter((l) => l.k === "proc.end");
+
+    expect(stripLines(conns)).toEqual([
+      { k: "conn", turn: 7, host: "127.0.0.1", port },
+      { k: "conn", turn: 7, host: "127.0.0.1", port },
+      { k: "conn", turn: 9, host: "127.0.0.1", port },
+      { k: "conn", turn: 9, host: "127.0.0.1", port },
+    ]);
+    expect(stripLines(connEnds, true)).toEqual([
+      { k: "conn.end", turn: 7, err: "other" },
+      { k: "conn.end", turn: 7 },
+      { k: "conn.end", turn: 9, err: "other" },
+      { k: "conn.end", turn: 9 },
+    ]);
+    expect(new Set(connEnds.slice(0, 2).map((l) => l.step))).toEqual(
+      new Set(conns.slice(0, 2).map((l) => l.n)),
+    );
+    expect(new Set(connEnds.slice(2, 4).map((l) => l.step))).toEqual(
+      new Set(conns.slice(2, 4).map((l) => l.n)),
+    );
+    expect(stripLines(reqs)).toEqual([
+      { k: "req", turn: 7, m: "GET", host: "127.0.0.1", port, st: 200 },
+      { k: "req", turn: 9, m: "GET", host: "127.0.0.1", port, st: 200 },
+    ]);
+    expect(procs).toHaveLength(3);
+    expect(stripLines(procs)).toEqual([
+      { k: "proc", turn: 7, prog: "node" },
+      { k: "proc", turn: 9, prog: "node" },
+      { k: "proc", turn: 7, prog: "node" },
+    ]);
+    expect(stripLines(procEnds)).toEqual([
+      { k: "proc.end", turn: 7, step: procs[0].n, prog: "node", rc: 0, res: "ok" },
+      { k: "proc.end", turn: 9, step: procs[1].n, prog: "node", rc: 0, res: "ok" },
+      { k: "proc.end", turn: 7, step: procs[2].n, prog: "node", rc: 0, res: "ok" },
+    ]);
+    expect(body).toHaveLength(16);
+  }, 25_000);
+
+  it("m: records shell invocations as sh and throwing or missing sync calls as other", () => {
+    const { data, lines } = runSubject("m");
+    expect(data).toEqual({ missingCode: "ENOENT", thrownCode: "ERR_INVALID_ARG_TYPE" });
+    const body = lines.filter((l) => l.k !== "start" && l.k !== "stop");
+    expect(body).toHaveLength(10);
+    expect(stripLines(body)).toEqual([
+      { k: "proc", prog: "sh" },
+      { k: "proc.end", step: body[0].n, prog: "sh", rc: 0, res: "ok" },
+      { k: "proc", prog: "sh" },
+      { k: "proc.end", step: body[2].n, prog: "sh", rc: 0, res: "ok" },
+      { k: "proc", prog: "sh" },
+      { k: "proc.end", step: body[4].n, prog: "sh", rc: 0, res: "ok" },
+      { k: "proc", prog: "other" },
+      { k: "proc.end", step: body[6].n, prog: "other", res: "failed" },
+      { k: "proc", prog: "other" },
+      { k: "proc.end", step: body[8].n, prog: "other", res: "failed" },
+    ]);
+  }, 25_000);
+
+  it("n: records an encrypted PSK request and conn.end with bytes both ways", () => {
+    const { data, lines } = runSubject("n");
+    expect(data.answer).toBe("hello");
+    const port = data.port as number;
+    const body = lines.filter((l) => l.k !== "start" && l.k !== "stop");
+    expect(body).toHaveLength(3);
+    const conns = body.filter((l) => l.k === "conn");
+    const reqs = body.filter((l) => l.k === "req");
+    const connEnds = body.filter((l) => l.k === "conn.end");
+    expect(stripLines(conns)).toEqual([{ k: "conn", host: "127.0.0.1", port }]);
+    expect(stripLines(reqs)).toEqual([{ k: "req", m: "GET", host: "127.0.0.1", port, st: 200 }]);
+    expect(stripLines(connEnds)).toEqual([{ k: "conn.end", step: conns[0].n }]);
+    expect(connEnds[0].in as number).toBeGreaterThan(0);
+    expect(connEnds[0].out as number).toBeGreaterThan(0);
+  }, 25_000);
+
+  it("o: isolates errors in trail listeners and preserves uncaught socket errors", () => {
+    const { data, lines } = runSubject("o");
+    expect(data.uncaught).toEqual(["ECONNREFUSED"]);
+    const body = lines.filter((l) => l.k !== "start" && l.k !== "stop");
+    expect(stripLines(body)).toEqual([
+      { k: "conn", host: "127.0.0.1", port: data.netPort },
+      { k: "conn", host: "127.0.0.1", port: data.refusedPort, err: "ECONNREFUSED" },
+    ]);
+  }, 25_000);
+
+  it("p: records req error codes for odd abort reasons and normal AbortError", () => {
+    const { data, lines } = runSubject("p");
+    expect(data.rejected).toEqual([true, true, true, true]);
+    const port = data.port as number;
+    const body = lines.filter((l) => l.k !== "start" && l.k !== "stop");
+    const req = { k: "req", m: "GET", host: "127.0.0.1", port };
+    expect(stripLines(body.filter((l) => l.k === "req"))).toEqual([
+      { ...req, err: "ABORT_ERR" },
+      { ...req, err: "other" },
+      { ...req, err: "other" },
+      { ...req, err: "ABORT_ERR" },
+    ]);
+  }, 25_000);
+
+  it("prints a request that reached no host, and a local socket", () => {
+    const r = new TrailRecorder({
+      agent: "agent-a",
+      home,
+      now: () => new Date(Date.UTC(2026, 11, 27, 9, 0, 0)),
+      mono: () => 0,
+    });
+    r.start({ ver: "1.0.0", pid: 999001 });
+    r.record("req", { m: "GET", ms: 1 });
+    r.record("req", { m: "GET", err: "ENOTFOUND", ms: 1 });
+    r.record("conn", { unix: true });
+    const turn = r.record("turn", { org: "run" });
+    r.runInTurn({ n: turn }, () => {
+      r.record("req", { m: "GET", ms: 1 });
+    });
+    r.record("turn.end", { org: "run", res: "ok" }, { turn });
+    r.stop(0);
+
+    const read = auditTrail("agent-a", home);
+    expect(read.findings).toEqual([]);
+    const report = formatReport(read);
+    expect(report.join("\n")).not.toContain("undefined");
+    expect(report.find((line) => line.includes("turn run:"))).toContain(
+      "1 requests (local socket 1)",
+    );
+  });
 });
