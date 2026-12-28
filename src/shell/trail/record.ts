@@ -3,8 +3,8 @@
 // One process writes one file, <trail>/<agent>/<YYYY-MM>/<boot>.jsonl, where the
 // month is that of its start. One JSON line per step, chained by SHA-256. A step
 // is counted even when its line cannot be written; a `gap` line then comes before
-// the next line that can be. No line holds a message, an answer, an argument or a file's
-// path: each kind has a fixed table of fields, and each field a value of its type or the
+// the next line that can be. No line holds a message, an answer, an argument or an error's
+// text: each kind has a fixed table of fields, and each field a value of its type or the
 // word that stands for one that does not fit: `unlisted` for a tool or a job, `unknown` for a
 // parent, else `other`. The recorder deletes no file and no folder.
 
@@ -86,9 +86,9 @@ export const TRAIL_IN_NO_WHY = [
   "failed",
   "other",
 ] as const;
-/** What a request is for that pi makes for itself. */
+/** What a request is for that pi sends for itself. */
 export const TRAIL_MODEL_USES = ["summary", "refresh"] as const;
-/** How a request to a model ended; `failed` is an error that no other word names. */
+/** How a request to a model ended; `failed` is every other end. */
 export const TRAIL_MODEL_RESULTS = [
   "ok",
   "capped",
