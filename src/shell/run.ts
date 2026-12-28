@@ -2005,32 +2005,35 @@ async function runBoundedSession(
     // known and before the terminal log record and disposal. A failed read or
     // write is reported; the round's exit status is unchanged.
     const prMemoryBinding = config.taskBinding;
-    await finalizePrMemory(
-      config,
-      flairBootstrapTarget,
-      {
-        runId: prMemoryRunId,
-        ...(prMemoryBinding !== undefined
-          ? {
-              taskId: prMemoryBinding.task_id,
-              publicationId: prMemoryBinding.publication_id,
-              baseOid: prMemoryBinding.base_oid,
-            }
-          : {}),
-        endedAt: now().toISOString(),
-        outcome: roundOutcomeFromRun({
-          exitCode,
-          ...(failed ? { failed: true } : {}),
-          ...(noEditNoBlocked ? { noEditNoBlocked: true } : {}),
-          ...(aborted !== undefined ? { aborted } : {}),
-        }),
-        filesTouched: prMemoryCollector.filesTouched(),
-        omitted: prMemoryCollector.omitted(),
-        testEvidence: [],
-        incomplete: [],
-      },
-      opts.prMemorySeams,
-      (m) => process.stderr.write(`bob run ${opts.name}: ${m}\n`),
+    // The run's turn is still open in the trail, and this is its last use of memory.
+    await trail.runInTurn(trailTurn, () =>
+      finalizePrMemory(
+        config,
+        flairBootstrapTarget,
+        {
+          runId: prMemoryRunId,
+          ...(prMemoryBinding !== undefined
+            ? {
+                taskId: prMemoryBinding.task_id,
+                publicationId: prMemoryBinding.publication_id,
+                baseOid: prMemoryBinding.base_oid,
+              }
+            : {}),
+          endedAt: now().toISOString(),
+          outcome: roundOutcomeFromRun({
+            exitCode,
+            ...(failed ? { failed: true } : {}),
+            ...(noEditNoBlocked ? { noEditNoBlocked: true } : {}),
+            ...(aborted !== undefined ? { aborted } : {}),
+          }),
+          filesTouched: prMemoryCollector.filesTouched(),
+          omitted: prMemoryCollector.omitted(),
+          testEvidence: [],
+          incomplete: [],
+        },
+        opts.prMemorySeams,
+        (m) => process.stderr.write(`bob run ${opts.name}: ${m}\n`),
+      ),
     );
 
     // Final record, so a reader can tell a clean completion from a truncated log.
