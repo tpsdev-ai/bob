@@ -1117,14 +1117,8 @@ export class MailConsumer {
   }
 
   private refuse(file: string, reason: RefusalReason, detail: string): void {
-    notTaken(
-      "mail",
-      reason === "malformed"
-        ? "malformed"
-        : reason === "id-collision"
-          ? "duplicate"
-          : "not-allowed",
-    );
+    const why = reason === "id-collision" ? "duplicate" : "not-allowed";
+    notTaken("mail", reason === "malformed" ? reason : why);
     this.stats.refused[reason] += 1;
     const refusedDir = join(this.inboxRoot, "refused");
     try {

@@ -97,7 +97,7 @@ export function createTrailExtension(
         recorder.record("tool.end", { name, bytes, res, ms: event.durationMs }, { step });
       });
       if (piTurns === undefined) return;
-      // pi's `turn_start` comes once per MODEL REQUEST, so a prompt that needs two requests
+      // pi's `turn_start` comes once for each round of its loop, so a prompt with a tool call
       // would be two turns. A turn here is an agent run.
       pi.on("agent_start", () => {
         recorder.sessionTurn ??= { n: recorder.record("turn", { org: piTurns }) };

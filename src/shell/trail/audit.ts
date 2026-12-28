@@ -8,7 +8,7 @@ import { createHash } from "node:crypto";
 import { lstatSync, readdirSync, readFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { AGENT_NAME } from "../agent-name.js";
-import { trailBase } from "./record.js";
+import { canHold, TRAIL_KINDS, trailBase } from "./record.js";
 
 export type TrailLine = Record<string, unknown>;
 
@@ -41,6 +41,8 @@ const ROW = /^[ -[\]-~]+,"h":"([0-9a-f]{64})"\}$/;
 const isCount = (value: unknown): value is number =>
   Number.isSafeInteger(value) && Number(value) > 0;
 
+const ENVELOPE = new Set(["v", "agent", "boot", "n", "t", "mt", "turn", "step", "k", "h"]);
+
 /** One row as a trail line of this process, with its hash, or undefined when it is none. */
 function parseRow(
   text: string,
@@ -57,6 +59,11 @@ function parseRow(
   if (line?.v !== 1 || line.agent !== agent || line.boot !== boot) return undefined;
   if (hash === undefined || !isCount(line.n) || typeof line.k !== "string") return undefined;
   if (typeof line.t !== "string" || Number.isNaN(Date.parse(line.t))) return undefined;
+  if (!Number.isSafeInteger(line.mt) || !Object.hasOwn(TRAIL_KINDS, line.k)) return undefined;
+  for (const [key, value] of Object.entries(line)) {
+    if ((key === "turn" || key === "step") && !isCount(value)) return undefined;
+    if (!ENVELOPE.has(key) && !canHold(line.k, key, value)) return undefined;
+  }
   if (line.k === "gap") {
     const { from, to } = line;
     if (!isCount(from) || to !== line.n - 1 || from > to) return undefined;
@@ -106,13 +113,13 @@ function readFile(path: string, agent: string): TrailFile {
   return { path, lines, findings };
 }
 
-/** Read and check every trail file of one agent, oldest process first. */
+/** Read and check every trail file of one agent, in the order of their first whole lines. */
 export function auditTrail(agent: string, home?: string): AuditRead {
   const files: TrailFile[] = [];
   const findings: Finding[] = [];
   const entries = (folder: string): string[] => {
     try {
-      // A link is not followed: the recorder writes through none.
+      // A folder that is a link is refused, as the recorder refuses one.
       if (!lstatSync(folder).isDirectory()) throw new Error("not a folder");
       return readdirSync(folder);
     } catch (err) {
@@ -202,7 +209,7 @@ function modelText(calls: readonly TrailLine[], lines: readonly TrailLine[]): st
     return `${String(call.prov)}/${String(call.model)} ${String(res)}`;
   });
   const sum = (key: string): number =>
-    calls.reduce((total, call) => total + Number(endOf(call, lines)?.[key] ?? 0), 0);
+    calls.reduce((total, call) => total + (Number(endOf(call, lines)?.[key]) || 0), 0);
   const read = sum("in") + sum("cached");
   return `${calls.length} model calls (${names}; ${read} tokens in, ${sum("out")} out)`;
 }
@@ -224,7 +231,8 @@ function loneText(line: TrailLine, lines: readonly TrailLine[]): string | undefi
       return `connection to ${place === "" ? "a local socket" : place}${why}`;
     }
     case "req": {
-      const words = [place, line.st, line.err].filter((word) => word !== undefined && word !== "");
+      const to = place === "" && line.err === undefined ? "local socket" : place;
+      const words = [to, line.st, line.err].filter((word) => word !== undefined && word !== "");
       return `request ${String(line.m)}: ${words.join(" ")}`;
     }
     case "proc":
@@ -251,7 +259,7 @@ function turnText(file: TrailFile, turn: TrailLine): string {
   if (calls.length > 0) bits.push(modelText(calls, own));
   const requests = kind("req");
   if (requests.length > 0) {
-    const names = countNames(requests, (line) => String(line.host ?? line.err));
+    const names = countNames(requests, (line) => String(line.host ?? line.err ?? "local socket"));
     bits.push(`${requests.length} requests (${names})`);
   }
   const failed = kind("conn").filter((line) => line.err !== undefined);
@@ -314,7 +322,7 @@ export function formatReport(read: AuditRead, from = -Infinity, to = Infinity): 
   const faults = read.findings.filter((finding) => finding.fatal).length;
   out.push(
     faults === 0
-      ? "The files are whole."
+      ? "No faults found in the files."
       : `The files have ${faults} fault(s); --check lists them.`,
   );
   out.push("Not recorded yet: memory, files; the lookups of a talk.");
