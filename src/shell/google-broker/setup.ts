@@ -68,6 +68,7 @@ import { PROBE_OPERATIONS, type ProbeOperationName } from "./operations.js";
 import {
   calendarEntryProblem,
   describeGooglePolicyOnDisk,
+  GOOGLE_POLICY_VERSION,
   type GoogleCalendarEntry,
   type GoogleLabel,
   type GooglePolicy,
@@ -297,8 +298,6 @@ class SetupRefusal extends Error {}
 interface GrantRequest {
   readonly issuer: string;
   readonly account: string;
-  readonly principalId: string;
-  readonly dmChannelId: string;
   readonly operations: GooglePolicy["operations"];
   readonly calendars: readonly { readonly id: string; readonly role: "own" | "share" }[];
   readonly labels: readonly string[];
@@ -312,8 +311,6 @@ const GRANT_KEYS = [
   "issuer",
   "agent",
   "account",
-  "principalId",
-  "dmChannelId",
   "operations",
   "calendars",
   "labels",
@@ -363,7 +360,7 @@ function readGrantRequest(path: string, agent: string, now: Date): GrantRequest 
   // Every other field is checked by the policy's own shape check, on a candidate
   // with placeholder label IDs and the access each calendar role needs.
   const candidate = {
-    version: 2,
+    version: GOOGLE_POLICY_VERSION,
     status: "active",
     ...parsed,
     calendars: cals.map((c) => ({
@@ -610,13 +607,11 @@ async function steps(opts: SetupOptions, attempt: Attempt): Promise<void> {
     ["calendar", calendar.refresh],
   ];
   const policy: GooglePolicy = {
-    version: 2,
+    version: GOOGLE_POLICY_VERSION,
     status: "active",
     issuer: grant.issuer,
     agent: opts.agent,
     account: grant.account,
-    principalId: grant.principalId,
-    dmChannelId: grant.dmChannelId,
     operations: grant.operations,
     calendars,
     labels,

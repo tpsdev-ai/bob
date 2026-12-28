@@ -1,5 +1,5 @@
 - **Each run of a scheduled job has a conversation of its own (#234).** Until now a `cron:`
-  job ran in the conversation that server channels and ordinary direct messages shared. Now
+  job ran in the conversation that server channels and direct messages shared. Now
   each run gets a new session for each provider that it asks. A job keeps the agent's
   instructions, its configured tools, the start-up context, the model limits and the order
   of the providers.

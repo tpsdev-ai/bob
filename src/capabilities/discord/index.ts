@@ -19,19 +19,11 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import {
   borrowTools,
-  getPrivateDm,
-  getProtectedChannels,
   getProviderNotice,
   getTurnAdmission,
-  LENT_PROTECTED,
   lendTools,
 } from "../../shell/turn-admission.js";
-import {
-  isProtectedChannel,
-  logProviderRateLimits,
-  type PiLike,
-  wireDiscordCapability,
-} from "./capability.js";
+import { logProviderRateLimits, type PiLike, wireDiscordCapability } from "./capability.js";
 import { loadConfigFromEnv, readToken } from "./config.js";
 import { DiscordJsClient } from "./discord-js-client.js";
 
@@ -40,22 +32,11 @@ export default async function (pi: ExtensionAPI): Promise<void> {
   // hook of their own.
   if (borrowTools(pi, "discord")) return logProviderRateLimits(pi as unknown as PiLike);
   const config = loadConfigFromEnv();
-  // bob#478: the runtime supplies the protected channels; the config must not
-  // also list one as an ordinary channel. Refused before a client exists.
-  const protectedChannels = getProtectedChannels(pi);
-  if (config.channelIds.some((id) => isProtectedChannel(protectedChannels, id))) {
-    throw new Error(
-      "discord: protected DM cannot appear in channelIds; remove it from the discord block's channelIds.",
-    );
-  }
   const token = readToken(config.tokenFile);
 
-  const privateDm = getPrivateDm(pi);
   const client = new DiscordJsClient({
     token,
     botUserId: config.botUserId,
-    protectedChannels,
-    privateDm,
     ownerUserId: config.ownerUserId,
   });
 
@@ -65,9 +46,6 @@ export default async function (pi: ExtensionAPI): Promise<void> {
   // inside that turn's channel. Both are absent in a one-shot `bob run`, where
   // there is no admission and the tools keep today's behaviour.
   const admission = getTurnAdmission(pi);
-  // bob#234: the channels that the tools lent below refuse. The session factory
-  // compares them with the borrowing session's.
-  if (process.env.BOB_PERSISTENT === "1") admission?.lend(LENT_PROTECTED, protectedChannels);
   // bob#579 slice 2: the runtime's provider-notice hand-over, when it named a
   // notice_channel. Absent: notices go nowhere, the file and the log still work.
   const notice = getProviderNotice(pi);
@@ -87,7 +65,6 @@ export default async function (pi: ExtensionAPI): Promise<void> {
     hasReplied: admission?.hasReplied,
     jobPosted: admission?.jobPosted,
     isClosed: admission?.isClosed,
-    protectedChannels,
     ...(notice !== undefined ? { notice } : {}),
   });
 

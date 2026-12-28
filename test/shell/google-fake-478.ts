@@ -8,8 +8,6 @@ import type { GooglePolicy } from "../../src/shell/google-broker/policy.js";
 import type { TurnOrigin } from "../../src/shell/turn-origin.js";
 
 export const AGENT = "agent-a";
-export const HUMAN = "111111111111111111";
-export const DM = "222222222222222222";
 export const ACCOUNT = "agent-a@example.com";
 export const USER_LABEL_ID = "Label_4242";
 export const OWN_CALENDAR = "agent-a@example.com";
@@ -17,13 +15,11 @@ export const SHARED_CALENDAR = "team-share@group.calendar.google.com";
 
 export function basePolicy(over: Partial<Record<keyof GooglePolicy, unknown>> = {}): GooglePolicy {
   return {
-    version: 2,
+    version: 3,
     status: "active",
     issuer: "operator-a",
     agent: AGENT,
     account: ACCOUNT,
-    principalId: HUMAN,
-    dmChannelId: DM,
     operations: [
       "messages.list",
       "threads.list",
@@ -121,8 +117,7 @@ export function admissionDouble(origin: TurnOrigin | undefined, token: object | 
   };
 }
 
-export const dmOrigin = (over: Partial<{ channelId: string; principalId: string }> = {}) =>
-  ({ kind: "discord-dm", channelId: DM, principalId: HUMAN, ...over }) as TurnOrigin;
+export const talkOrigin = (): TurnOrigin => ({ kind: "talk" });
 
 export const b64url = (text: string | Buffer) =>
   (typeof text === "string" ? Buffer.from(text, "utf8") : text).toString("base64url");

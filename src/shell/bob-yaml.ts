@@ -563,7 +563,7 @@ export function readProviderLimits(
   return out;
 }
 
-/** bob#478: the `private_answers:` block, which turns on answers to the owner's DM. */
+/** bob#478: the `private_answers:` block, which `bob talk` needs. */
 export interface PrivateAnswersBlock {
   model: string;
   contextWindow: number;

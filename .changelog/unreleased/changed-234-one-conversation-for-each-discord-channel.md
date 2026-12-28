@@ -1,4 +1,4 @@
-- **Each Discord channel, thread and ordinary direct message that bob answers has a conversation of its own (#234).**
+- **Each Discord channel, thread and direct message that bob answers has a conversation of its own (#234).**
   Until now they shared one. Now what somebody tells the agent in one of them is not in the
   prompt of a turn from another one, on the primary or on a fallback provider.
 
@@ -7,14 +7,14 @@
   conversation that went starts without its chat history when somebody writes there again;
   the posts of scheduled jobs that bob still keeps for its channel are offered to it again. A
   server channel's session on the primary provider has a file under `.pi-agent/sessions` once
-  a message is recorded in it; for an ordinary direct message bob writes none. A channel turn
+  a message is recorded in it; for a direct message bob writes none. A channel turn
   whose session on the primary cannot be built is answered with "I can't answer right now.
   Something went wrong on my side."
 
   bob's note about what remains, sent after a compaction, starts no further request when it
   is queued after the prompt of a channel turn has ended. While that prompt runs, pi can
   still use the note. With `presence`, the agent is reported idle once none of the primary's
-  sessions for channels, ordinary direct messages and jobs is at work; before, a turn that
+  sessions for channels, direct messages and jobs is at work; before, a turn that
   ended while a stopped job was still running reported it idle too early. pi's prompt-cache
   refresh repeats no request after the end of a turn.
 

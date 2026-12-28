@@ -4,7 +4,7 @@
 // never starts a consent, and the bearer header is added inside the transport.
 
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { chmodSync, mkdtempSync, rmSync } from "node:fs";
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { type AddressInfo, createServer as createNetServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
@@ -34,7 +34,7 @@ import {
   Secret,
 } from "../../src/shell/google-broker/keychain.js";
 import { exchangeCode } from "../../src/shell/google-broker/oauth.js";
-import { writeGooglePolicy } from "../../src/shell/google-broker/policy.js";
+import { googlePolicyPath, writeGooglePolicy } from "../../src/shell/google-broker/policy.js";
 import { revokeGoogleGrant } from "../../src/shell/google-broker/revoke.js";
 import {
   AUTH_RESPONSE_LIMIT_BYTES,
@@ -51,7 +51,6 @@ import {
   basePolicy,
   CLIENT_ID,
   CLIENT_SECRET,
-  dmOrigin,
   type FakeReply,
   FETCH_REDIRECT_STATUSES,
   fakeEgress,
@@ -60,6 +59,7 @@ import {
   memoryReceipts,
   type SeenFetch,
   TOKEN_URL,
+  talkOrigin,
   writeOAuthClient,
 } from "./google-fake-478.js";
 
@@ -110,7 +110,7 @@ function context(
   const k = memoryKeychain();
   k.entries.set(`bob/${AGENT}/gmail`, new Secret(REFRESH));
   const g = fakeEgress(reply, env);
-  const ctx = { hostRoot, agent: AGENT, keychain: k.store, egress: g.egress, now };
+  const ctx = { hostRoot, granted: basePolicy(), keychain: k.store, egress: g.egress, now };
   return { k, g, ctx };
 }
 
@@ -324,6 +324,15 @@ describe("bob#478 stage 2 — the token refresh", () => {
     expect(g.seen).toEqual([]);
   });
 
+  it("a grant that ends while an absent entry is read is GRANT_STALE", async () => {
+    const { ctx, k } = context(tokenReply);
+    k.store.read = async () => {
+      writeGooglePolicy(hostRoot, basePolicy({ status: "revoking" }));
+      return undefined;
+    };
+    await expect(accessTokenFor(ctx, "calendar")).rejects.toThrow("GRANT_STALE");
+  });
+
   it("a 3xx from the token endpoint refuses; a 500, a token-less reply, an oversized reply, unreadable JSON or a malformed access token is GOOGLE_TOKEN_FAILED with the full message", async () => {
     const cases: Array<[FakeReply, string]> = [
       [{ status: 302, json: {} }, "GOOGLE_REDIRECT_REFUSED"],
@@ -352,14 +361,67 @@ describe("bob#478 stage 2 — the token refresh", () => {
     }
   });
 
-  it("the holder serves a cached token at the same active revision, refreshes at a new one, and bumpGrantEpoch clears it", async () => {
+  it("the holder serves a cached token while the grant on disk is the one it is for; any other policy, or its expiry, clears it and refuses, also when only the keychain read or the token request saw it", async () => {
+    const other: Array<[string, () => void]> = [
+      ["revoked", () => writeGooglePolicy(hostRoot, basePolicy({ status: "revoking" }))],
+      ["replaced", () => writeGooglePolicy(hostRoot, basePolicy({ revision: 2 }))],
+      [
+        "same revision, less",
+        () => writeGooglePolicy(hostRoot, basePolicy({ operations: ["messages.list"] })),
+      ],
+      ["missing", () => rmSync(googlePolicyPath(hostRoot, AGENT))],
+      ["unreadable", () => writeFileSync(googlePolicyPath(hostRoot, AGENT), "not json")],
+    ];
+    const back = () => writeGooglePolicy(hostRoot, basePolicy());
+    for (const [name, change] of other) {
+      const { g, k, ctx } = context(tokenReply);
+      const first = await accessTokenFor(ctx, "gmail");
+      expect((await accessTokenFor(ctx, "gmail")).reveal(), name).toBe(first.reveal());
+      change();
+      expect(await rejection(accessTokenFor(ctx, "gmail")), name).toStartWith("GRANT_STALE");
+      expect([cachedTokenCount(AGENT), g.seen.length], name).toEqual([0, 1]);
+      back();
+      // Changed while the keychain is read, and put back when the request has failed.
+      const read: RefreshTokenStore["read"] = async (...entry) => {
+        change();
+        return k.store.read(...entry);
+      };
+      const during = accessTokenFor({ ...ctx, keychain: { ...k.store, read } }, "gmail");
+      expect(await rejection(during.finally(back)), name).toStartWith("GRANT_STALE");
+      expect([cachedTokenCount(AGENT), g.seen.length], name).toEqual([0, 1]);
+      // Changed while Google answers.
+      const late = fakeEgress((req) => {
+        change();
+        return tokenReply(req);
+      });
+      const after = accessTokenFor({ ...ctx, egress: late.egress }, "gmail");
+      expect(await rejection(after.finally(back)), name).toStartWith("GRANT_STALE");
+      expect([cachedTokenCount(AGENT), late.seen.length], name).toEqual([0, 1]);
+    }
     const { g, ctx } = context(tokenReply);
-    const first = await accessTokenFor(ctx, "gmail");
-    expect((await accessTokenFor(ctx, "gmail")).reveal()).toBe(first.reveal());
-    expect(g.seen.length).toBe(1);
-    writeGooglePolicy(hostRoot, basePolicy({ revision: 2 }));
-    expect((await accessTokenFor(ctx, "gmail")).reveal()).not.toBe(first.reveal());
-    expect(g.seen.length).toBe(2);
+    const until = Date.parse(basePolicy().expiresAt);
+    let at = until - 1;
+    const clocked = { ...ctx, now: () => new Date(at) };
+    await accessTokenFor(clocked, "gmail");
+    at = until;
+    expect(await rejection(accessTokenFor(clocked, "gmail"))).toStartWith("GRANT_STALE");
+    expect([cachedTokenCount(AGENT), g.seen.length]).toEqual([0, 1]);
+  });
+
+  it("a lost grant clears the tokens of both services, whichever is asked for", async () => {
+    const { g, k, ctx } = context(tokenReply);
+    await k.store.write(AGENT, "calendar", new Secret("1//calendar-refresh"));
+    await accessTokenFor(ctx, "gmail");
+    await accessTokenFor(ctx, "calendar");
+    expect([cachedTokenCount(AGENT), g.seen.length]).toEqual([2, 2]);
+    writeGooglePolicy(hostRoot, basePolicy({ status: "revoking" }));
+    expect(await rejection(accessTokenFor(ctx, "gmail"))).toStartWith("GRANT_STALE");
+    expect([cachedTokenCount(AGENT), g.seen.length]).toEqual([0, 2]);
+  });
+
+  it("bumpGrantEpoch clears the cached token", async () => {
+    const { ctx } = context(tokenReply);
+    await accessTokenFor(ctx, "gmail");
     const grant = openGoogleGrant({
       hostRoot,
       agent: AGENT,
@@ -397,7 +459,7 @@ describe("bob#478 stage 2 — the production transport under the broker", () => 
       now,
     });
     opened.push(grant);
-    const { admission } = admissionDouble(dmOrigin());
+    const { admission } = admissionDouble(talkOrigin());
     expect((await admittedDispatch(admission, grant, inbox())).status).toBe("ok");
     const [token, read] = g.seen;
     expect(token?.headers.authorization).toBeUndefined();
@@ -445,6 +507,98 @@ describe("bob#478 stage 2 — the production transport under the broker", () => 
   });
 });
 
+describe("a read without a usable token (bob#613)", () => {
+  /** Reads the inbox `times` times, and says what the broker answered and what was requested. */
+  async function reads(
+    reply: (req: SeenFetch) => FakeReply,
+    times = 1,
+    spoil: (k: ReturnType<typeof memoryKeychain>) => void = () => {},
+  ) {
+    clearCachedTokens(AGENT);
+    const { k, g, ctx } = context(reply);
+    spoil(k);
+    const receipts = memoryReceipts().store;
+    const services = googleBrokerServices(ctx);
+    const grant = openGoogleGrant({ hostRoot, agent: AGENT, services, receipts, now });
+    opened.push(grant);
+    const { admission } = admissionDouble(talkOrigin());
+    const results: string[] = [];
+    for (let n = 0; n < times; n += 1) {
+      const result = await admittedDispatch(admission, grant, inbox());
+      results.push(result.status === "denied" ? result.code : result.status);
+    }
+    closeGoogleGrant(grant);
+    return { results, asked: g.seen.map(({ url }) => (url === TOKEN_URL ? "token" : "mail")) };
+  }
+
+  it("one-attempt: a token request that fails in any way is not repeated, and no mail is asked for", async () => {
+    for (const reply of [
+      { status: 400, json: { error: "invalid_grant" } },
+      { status: 401, json: { error: "invalid_client" } },
+      { status: 429 },
+      { status: 500 },
+      { status: 302 },
+      { json: { token_type: "Bearer" } },
+      new Error("connection reset"),
+    ]) {
+      const answer = () => {
+        if (reply instanceof Error) throw reply;
+        return reply;
+      };
+      expect(await reads(answer)).toEqual({ results: ["SERVICE_UNAVAILABLE"], asked: ["token"] });
+    }
+    const cases: Array<[(k: ReturnType<typeof memoryKeychain>) => void, number]> = [
+      [() => rmSync(googleClientPath(hostRoot)), 0],
+      [({ entries }) => entries.clear(), 1],
+      [({ state }) => Object.assign(state, { unavailable: true }), 1],
+    ];
+    for (const [spoil, expectedReads] of cases) {
+      let keychainReads = 0;
+      const count = (k: ReturnType<typeof memoryKeychain>) => {
+        const read = k.store.read;
+        k.store.read = (...entry) => {
+          keychainReads += 1;
+          return read(...entry);
+        };
+        spoil(k);
+      };
+      expect(await reads(tokenReply, 1, count)).toEqual({
+        results: ["SERVICE_UNAVAILABLE"],
+        asked: [],
+      });
+      expect(keychainReads).toBe(expectedReads);
+    }
+  });
+
+  it("request-fails: a mail request that fails once is still repeated, with the token that is there", async () => {
+    let failed = false;
+    const reply = (req: SeenFetch) => {
+      if (req.url === TOKEN_URL || failed) return tokenReply(req);
+      failed = true;
+      throw new Error("connection reset");
+    };
+    expect(await reads(reply)).toEqual({ results: ["ok"], asked: ["token", "mail", "mail"] });
+  });
+
+  it("dropped-token: after a 401 for a mail request the next read asks for a new token; after another status it does not", async () => {
+    for (const [status, code, more] of [
+      [401, "SERVICE_UNAVAILABLE", ["token", "mail"]],
+      [403, "UPSTREAM_FAILED", ["mail"]],
+    ] as const) {
+      let refused = false;
+      const reply = (req: SeenFetch) => {
+        if (req.url === TOKEN_URL || refused) return tokenReply(req);
+        refused = true;
+        return { status };
+      };
+      expect(await reads(reply, 2)).toEqual({
+        results: [code, "ok"],
+        asked: ["token", "mail", ...more],
+      });
+    }
+  });
+});
+
 describe("bob#478 stage 2 round 2 — the recheck before the token POST", () => {
   it("(2) a refresh parked on its keychain read while revoke disables the grant posts nothing and refuses", async () => {
     writeOAuthClient(hostRoot);
@@ -466,7 +620,7 @@ describe("bob#478 stage 2 round 2 — the recheck before the token POST", () => 
     };
     const g = fakeEgress(() => ({ json: { access_token: "ya29.after-revoke", expires_in: 3599 } }));
     const pending = accessTokenFor(
-      { hostRoot, agent: AGENT, keychain: parking, egress: g.egress, now },
+      { hostRoot, granted: basePolicy(), keychain: parking, egress: g.egress, now },
       "gmail",
     );
     pending.catch(() => {});
@@ -478,7 +632,7 @@ describe("bob#478 stage 2 round 2 — the recheck before the token POST", () => 
     } finally {
       release();
     }
-    await expect(pending).rejects.toThrow("GRANT_REVOKED");
+    await expect(pending).rejects.toThrow("GRANT_STALE");
     expect(g.seen).toEqual([]);
     expect(cachedTokenCount(AGENT)).toBe(0);
   });
@@ -525,7 +679,7 @@ describe("bob#478 stage 2 round 2 — a 3xx through the real fetch", () => {
     try {
       await expect(
         accessTokenFor(
-          { hostRoot, agent: AGENT, keychain: k.store, egress: google.egress, now },
+          { hostRoot, granted: basePolicy(), keychain: k.store, egress: google.egress, now },
           "gmail",
         ),
       ).rejects.toThrow("GOOGLE_REDIRECT_REFUSED");
@@ -587,7 +741,13 @@ describe("bob#478 stage 2 round 2 — a 3xx through the real fetch", () => {
         : { status: 302 },
     );
     try {
-      const ctx = { hostRoot, agent: AGENT, keychain: k.store, egress: google.egress, now };
+      const ctx = {
+        hostRoot,
+        granted: basePolicy(),
+        keychain: k.store,
+        egress: google.egress,
+        now,
+      };
       const grant = openGoogleGrant({
         hostRoot,
         agent: AGENT,
@@ -597,7 +757,7 @@ describe("bob#478 stage 2 round 2 — a 3xx through the real fetch", () => {
       });
       opened.push(grant);
       const result = await admittedDispatch(
-        admissionDouble(dmOrigin()).admission,
+        admissionDouble(talkOrigin()).admission,
         grant,
         listOp({ labelIds: ["INBOX"] }),
       );
@@ -668,7 +828,7 @@ describe("bob#478 stage 2 round 14 — redirect parity, the auth response bound 
     clearCachedTokens(AGENT);
     const k = memoryKeychain();
     k.entries.set(`bob/${AGENT}/gmail`, new Secret("1//refresh-gmail"));
-    const ctx = { hostRoot, agent: AGENT, keychain: k.store, egress, now };
+    const ctx = { hostRoot, granted: basePolicy(), keychain: k.store, egress, now };
     const grant = openGoogleGrant({
       hostRoot,
       agent: AGENT,
@@ -678,7 +838,7 @@ describe("bob#478 stage 2 round 14 — redirect parity, the auth response bound 
     });
     try {
       return await admittedDispatch(
-        admissionDouble(dmOrigin()).admission,
+        admissionDouble(talkOrigin()).admission,
         grant,
         listOp({ labelIds: ["INBOX"] }),
       );

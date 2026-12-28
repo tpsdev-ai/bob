@@ -46,6 +46,7 @@ export type DispatchOutcome =
       readonly kind: "denied";
       readonly code:
         | "INVALID_REQUEST"
+        | "GRANT_STALE"
         | "SERVICE_UNAVAILABLE"
         | "REDIRECT_REFUSED"
         | "RESPONSE_TOO_LARGE"
@@ -177,10 +178,9 @@ export async function authorizeAndDispatch(
     response = await build().request({ method: "GET", url, redirect: "error" });
   } catch (err) {
     const code = (err as { code?: unknown } | null)?.code;
-    // End this question without retrying these credential failures.
-    if (code === "GOOGLE_KEYCHAIN_UNAVAILABLE" || code === "GOOGLE_REAUTH_REQUIRED") {
-      return { kind: "denied", code: "SERVICE_UNAVAILABLE" };
-    }
+    // bearerTransport's codes for a request without a token: refused, never retried.
+    if (code === "GRANT_STALE") return { kind: "denied", code };
+    if (code === "GOOGLE_TOKEN_FAILED") return { kind: "denied", code: "SERVICE_UNAVAILABLE" };
     // The production transport reports a redirect as GOOGLE_REDIRECT_REFUSED
     // (fetch with redirect "error" rejects on 301, 302, 303, 307 or 308):
     // refused, never retried.

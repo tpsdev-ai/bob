@@ -713,7 +713,6 @@ describe("buildTurnSummary — pure metadata", () => {
     '{"kind":"discord","channelId":"111"}',
     '{"kind":"discord","channelId":"111","guildId":"222"}',
     '{"kind":"voice","speakerVerified":true,"utteranceId":"u","correlationId":"c"}',
-    '{"kind":"discord-dm"}',
   ])("shows the origin %s with these fields, and with no other one it carries (#609)", (shown) => {
     const hidden = { channelId: "444", principalId: "333", owner: true, later: "x" };
     const origin = { ...hidden, ...JSON.parse(shown) };

@@ -1,1 +1,1 @@
-- **`bob doctor` has a `private answers` line for an agent with a `private_answers` block or a Google policy (#478).** It checks the block, the grant, the `discord` capability and the receipts key, and docs/private-answers.md has the settings and the steps.
+- **`bob doctor` has a `private answers` line for an agent with a `private_answers` block or a Google policy (#478).** It needs a `bob.yaml` that can be read, and checks the block, the grant and the receipts key. docs/private-answers.md has the settings and the steps.

@@ -25,7 +25,6 @@ import {
   attached,
   basePolicy,
   MAIL_DATE as DATE,
-  dmOrigin,
   type FakeReply,
   fakeGoogle,
   getOp,
@@ -36,6 +35,7 @@ import {
   memoryReceipts,
   type SeenRequest,
   SHARED_CALENDAR,
+  talkOrigin,
 } from "./google-fake-478.js";
 
 let hostRoot: string;
@@ -79,10 +79,11 @@ async function open(options: OpenOptions = {}) {
   const granted = (over: object = {}) => basePolicy({ limits, ...policy, ...over });
   writeGooglePolicy(root, granted());
   const google = fakeGoogle(reply);
-  const double = admissionDouble(dmOrigin());
+  const double = admissionDouble(talkOrigin());
   const reads = await openPrivateReads({
     hostRoot: root,
     agent: AGENT,
+    granted: granted(),
     admission: double.admission,
     token: double.live.token as object,
     services: google.services,
@@ -497,7 +498,7 @@ describe("bob#478 stage 3b — the broker's thread handle", () => {
   it("thread-handle: only a message this grant has read, under its own token, has one", async () => {
     writeGooglePolicy(hostRoot, basePolicy());
     const { services } = fakeGoogle(mailbox([{ id: "m1" }]));
-    const { admission, live } = admissionDouble(dmOrigin());
+    const { admission, live } = admissionDouble(talkOrigin());
     const token = live.token as object;
     const receipts = memoryReceipts().store;
     const now = () => NOON;

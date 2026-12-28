@@ -30,7 +30,7 @@ import { type PresenceHandle, type PresencePiLike, wirePresence } from "./capabi
 import { loadConfigFromEnv } from "./config.js";
 
 export default async function (pi: ExtensionAPI): Promise<void> {
-  // bob#234: the primary's sessions for channels, ordinary direct messages and jobs report
+  // bob#234: the primary's sessions for channels, direct messages and jobs report
   // through the resident session's presence, which has the one beacon: idle once none of
   // them is at work. A voice turn and a turn on a fallback report nothing.
   if (getBorrower(pi) === "primary")
