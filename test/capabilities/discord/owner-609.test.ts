@@ -132,6 +132,8 @@ async function onDuty(
     /** Of the first request of each turn: its last user text, and all of its user texts. */
     prompts: [] as string[],
     conversations: [] as string[][],
+    /** What Flair waits for before it answers the write of a presence summary. */
+    store: undefined as Promise<void> | undefined,
     /** What the model waits for before it answers. */
     model: undefined as Promise<void> | undefined,
     /** All requests to Discord, in order. */
@@ -154,6 +156,7 @@ async function onDuty(
       if (!req.url?.startsWith("/v1/")) {
         const summary = String(body.content).startsWith('{"kind":"turn-summary"');
         if (req.method === "PUT") (summary ? seen.summaries : seen.facts).push(body);
+        if (summary) await seen.store;
         else if (req.url?.includes("Presence")) seen.beats.push(text);
         const [, id = ""] = /^\/Memory\/([^?]*)/.exec(req.url ?? "") ?? [];
         const own = seen.rows.filter(({ agentId }) => agentId === AGENT);
@@ -566,6 +569,32 @@ describe("whose message it was (#609)", () => {
       await down;
       await expectNext("discord-dm stopping");
     }, 60_000);
+
+  it("in the trail a summary that Flair stores after its turn belongs to that turn (#625)", async () => {
+    const { seen, deliver, answered } = await onDuty(OWNED);
+    const lines = () => auditTrail(AGENT).files.flatMap((file) => file.lines);
+    const turns = () => lines().filter(({ k }) => k === "turn");
+    const ends = () => lines().filter(({ k }) => k === "turn.end");
+    const store = Promise.withResolvers<void>();
+    seen.store = store.promise;
+    try {
+      deliver();
+      await answered(1);
+      await until(() => ends().length === 1);
+      deliver();
+      await until(() => turns().length === 2);
+    } finally {
+      store.resolve();
+    }
+    await answered(2);
+    const { id } = seen.summaries[0];
+    const row = () => lines().find((line) => line.k === "mem.row" && line.id === id);
+    await until(() => row() !== undefined);
+    const [first, second] = turns();
+    const use = lines().find(({ n }) => n === row()?.step);
+    expect([use?.op, use?.res, use?.turn, row()?.turn]).toEqual(["write", "ok", first.n, first.n]);
+    expect(use?.n).toBeGreaterThan(second.n as number);
+  }, 60_000);
 
   it("in a group with ownerUserId: no turn, no typing and no answer, whoever wrote it, and bob does not ask Discord (#612)", async () => {
     const { seen, discord, deliver, say } = await onDuty(OWNED);

@@ -557,7 +557,7 @@ process opened its trail and a SHA-256 over the hash of the line before and its 
 without that hash. Lines hold no message, answer, argument or error text: each kind has
 a fixed table of fields, and a value that does not fit is replaced: by `unlisted` when
 it should name a tool of the session or a job of `bob.yaml`, by `unknown` for a
-`parent`, else by `other`.
+`parent`, by `another name` for the owner of a memory, else by `other`.
 
 A `tool` line means that bob let the call through; pi runs it after that. When the turn
 is cancelled in between, the tool did not run; its end then says `failed`. `stop` is
@@ -620,19 +620,20 @@ it is muted or has no link has none.
 A `mem` line is one use of Flair by bob's own client: a memory `search`, `get`, `list`,
 `write` or `delete`, a `soul` entry read or written, or the `start` context of a
 session. It says how that ended for bob (`ok`, `not-found`, `refused` for an answer 401
-or 403, or `failed`, also for an answer over the size limit and for a call that bob's
-client did not send), its milliseconds and, when it ended `ok` or `not-found`, in `rows`
-how many rows the client returned, wrote or deleted; `start` has none, because bob takes
-one text from Flair's answer. A `mem.row` line follows for each of these rows, with its
-`id`, its owner in `of` when the row names one, and `vis`: `private`, `shared` or
-`unknown`; for a write these are what bob asked for. An id of the form that bob gives (a
-name, a hyphen and a UUID) is kept; any other is `other`, because it can be words that
-somebody chose, and so is an owner that is not of the form of a bob agent's name.
-`mem.held` says how many rows a filter took out: memories that the conversation may not
-see, or, when bob lists the memories of another agent, private ones and those of anyone
-else; what only a limit cuts off is not counted. These lines have the number of the turn
-in which the use began. The `mem` line is written when the use has ended for bob: one
-that a kill cuts off has none, and a write that `failed` can still be in Flair.
+or 403 that the client could read, or `failed`, also for an answer over the size limit
+and for a call that bob's client did not send), its milliseconds and, when it ended `ok`
+or `not-found`, in `rows` how many rows the client returned, wrote or deleted; `start`
+has none, because bob takes one text from Flair's answer. A `mem.row` line follows for
+each of these rows, with its `id`, its owner in `of` when the row names one, and `vis`:
+`private`, `shared` or `unknown`; for a write these are what bob asked for. An id of the
+form that bob gives (a name of `a-z`, `0-9` and `-` with at most 64 characters, a hyphen
+and a UUID) is kept; any other is `other`, because it can be words that somebody chose.
+An owner without a name of that form is `another name`. `mem.held` says how many rows a
+filter took out: memories that the conversation may not see, or, when bob lists the
+memories of another agent, private ones and those of anyone else; what only a limit cuts
+off is not counted. When a turn with a number was open as the use began, these lines
+have that number. The `mem` line is written when the use has ended for bob: one that a
+kill cuts off has none, and a write that `failed` can still be in Flair.
 
 From the `start` line to the `stop` line, bob writes down the outbound connections and
 requests that Node and undici announce of this process, and the programs that it starts. A

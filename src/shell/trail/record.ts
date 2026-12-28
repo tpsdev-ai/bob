@@ -290,6 +290,8 @@ function hasType(spec: TrailFieldSpec, value: unknown): boolean {
 /** The word in a line for a value that does not fit. */
 function wordFor({ type }: TrailFieldSpec): string {
   if (type === "tool" || type === "job") return "unlisted";
+  // With a space, which no agent's name has: an agent can be named `other`.
+  if (type === "agent") return "another name";
   return type === "parent" ? "unknown" : "other";
 }
 
