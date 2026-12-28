@@ -325,7 +325,7 @@ describe("the recorder", () => {
     expect(existsSync(removed.path)).toBe(false);
   });
 
-  it("drops marker words from every field except a host and a provider's and a model's name, and distinguishes registered tools", () => {
+  it("drops marker words from the lines of a turn, its tools and its model calls, except a provider's and a model's name, and distinguishes registered tools", () => {
     const clock = { t: Date.UTC(2026, 11, 27, 9, 0, 0) };
     const markers = ["sk-live-marker123", "/var/tmp/secret/path", "alice@example.com"];
     for (const [index, mark] of markers.entries()) {

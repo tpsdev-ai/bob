@@ -93,6 +93,7 @@ import {
 import { readBlock } from "./bob-yaml.js";
 import { ORIGIN_FIELD_LIMITS } from "./origin-limits.js";
 import { type GroupOps, NODE_GROUP_OPS } from "./process-group.js";
+import type { TRAIL_IN_NO_WHY } from "./trail/record.js";
 import { notTaken } from "./trail/tell.js";
 
 // A maildir record as TPS writes it. Every field is an unsigned claim; the
@@ -639,6 +640,8 @@ export class MailConsumer {
   // A settled turn (replied or silent) whose marker could not be written: a
   // retry in this run writes the marker only — no new turn, no new send.
   private readonly awaitingMarker = new Map<string, MarkerRecord>();
+  /** The files in new/ for which this run has started a turn. */
+  private readonly hadTurn = new Set<string>();
   private readonly writeMarkerFile: (path: string, content: string) => void;
   private readonly markerIo: DurableIo;
   private readonly readMarkerFile: (path: string) => string;
@@ -780,6 +783,7 @@ export class MailConsumer {
     }
     const present = new Set(files);
     for (const file of this.retry.keys()) if (!present.has(file)) this.retry.delete(file);
+    for (const file of this.hadTurn) if (!present.has(file)) this.hadTurn.delete(file);
     for (const file of files) {
       if (this.stopped) return;
       const retry = this.retry.get(file);
@@ -879,7 +883,6 @@ export class MailConsumer {
         else this.stats.noReply += 1;
       } else {
         this.stats.duplicates += 1;
-        notTaken("mail", "duplicate");
       }
       this.log(`tps-mail: ${messageId} from ${sender} already answered (replied/ marker); acked`);
       return;
@@ -906,6 +909,7 @@ export class MailConsumer {
     let replyText = pending?.text;
     if (replyText === undefined) {
       this.log(`tps-mail: ${messageId} from ${sender}: running one fresh-session turn`);
+      this.hadTurn.add(file);
       const outcome = await this.runBoundedTurn({ sender, messageId, body });
       // A stopped consumer never acks, marks or replies for a cut turn: the
       // mail stays in new/ and the next runtime re-delivers it.
@@ -999,7 +1003,7 @@ export class MailConsumer {
       return;
     }
     this.stats.held[reason] += 1;
-    notTaken("mail", "malformed");
+    this.left(file, "malformed");
     this.log(`tps-mail: HELD ${file} for manual inspection (${reason}: ${detail})`);
   }
 
@@ -1124,7 +1128,7 @@ export class MailConsumer {
       renameSync(join(this.inboxRoot, "new", file), join(refusedDir, file));
       // Only now: a mail that could not be moved comes again, and is refused again.
       const why = reason === "id-collision" ? "duplicate" : "not-allowed";
-      notTaken("mail", reason === "malformed" ? reason : why);
+      this.left(file, reason === "malformed" ? reason : why);
       writeFileSync(
         join(refusedDir, `${file}.reason`),
         `reason: ${reason}\n${detail}\nrefused at ${new Date(this.now()).toISOString()}\n`,
@@ -1141,10 +1145,16 @@ export class MailConsumer {
     return join(this.inboxRoot, "replied", messageId);
   }
 
+  /** A mail has left new/. When it had no turn, the trail is told why (bob#625). */
+  private left(file: string, why: (typeof TRAIL_IN_NO_WHY)[number]): void {
+    if (!this.hadTurn.delete(file)) notTaken("mail", why);
+  }
+
   private ack(file: string): boolean {
     try {
       mkdirSync(join(this.inboxRoot, "cur"), { recursive: true });
       renameSync(join(this.inboxRoot, "new", file), join(this.inboxRoot, "cur", file));
+      this.left(file, "duplicate");
       return true;
     } catch (err) {
       this.log(`tps-mail: could not ack ${file} (move to cur/): ${(err as Error).message}`);
