@@ -273,6 +273,7 @@ describe("the memory steps", () => {
         await client.search("q", 5);
         await client.get(`${A}-${ONE}`);
         await client.listOwn({ limit: 1 });
+        await client.listOwnBySubject("subject-word", { limit: 1 });
         await client.write("body", { id: `${A}-${ONE}` });
         await client.deleteMemory(`${A}-${TWO}`);
         await client.bootstrap({ maxTokens: 10 });
@@ -287,16 +288,20 @@ describe("the memory steps", () => {
           row(5, 4, { id: `${A}-${ONE}`, of: A, vis: "private" }),
           mem(6, { op: "list", res: "ok", rows: 1, ms: expect.any(Number) }),
           row(7, 6, { id: `${A}-${THREE}`, of: A, vis: "shared" }),
-          mem(8, { op: "write", res: "ok", rows: 1, ms: expect.any(Number) }),
-          row(9, 8, { id: `${A}-${ONE}`, of: A, vis: "unknown" }),
-          mem(10, { op: "delete", res: "ok", rows: 1, ms: expect.any(Number) }),
-          row(11, 10, { id: `${A}-${TWO}`, vis: "unknown" }),
-          mem(12, { op: "start", res: "ok", ms: expect.any(Number) }),
-          mem(13, { op: "soul", res: "ok", rows: 1, ms: expect.any(Number) }),
-          row(14, 13, { id: "other", of: A, vis: "unknown" }),
+          mem(8, { op: "list", res: "ok", rows: 1, ms: expect.any(Number) }),
+          row(9, 8, { id: `${A}-${THREE}`, of: A, vis: "shared" }),
+          mem(10, { op: "write", res: "ok", rows: 1, ms: expect.any(Number) }),
+          row(11, 10, { id: `${A}-${ONE}`, of: A, vis: "unknown" }),
+          mem(12, { op: "delete", res: "ok", rows: 1, ms: expect.any(Number) }),
+          row(13, 12, { id: `${A}-${TWO}`, vis: "unknown" }),
+          mem(14, { op: "start", res: "ok", ms: expect.any(Number) }),
           mem(15, { op: "soul", res: "ok", rows: 1, ms: expect.any(Number) }),
           row(16, 15, { id: "other", of: A, vis: "unknown" }),
+          mem(17, { op: "soul", res: "ok", rows: 1, ms: expect.any(Number) }),
+          row(18, 17, { id: "other", of: A, vis: "unknown" }),
         ]);
+        const [file] = auditTrail(A).files;
+        expect(readFileSync(file.path, "utf8")).not.toContain("subject-word");
       },
     );
   });
@@ -554,6 +559,19 @@ describe("the memory steps", () => {
           bootGate.resolve();
           for (const done of wake) done();
         }
+      },
+    );
+  });
+
+  it("a row that names no id has the id other", async () => {
+    await withFlair(
+      () => ({ body: { agentId: A, visibility: "private" } }),
+      async (_flair, client) => {
+        await client.get(`${A}-${ONE}`);
+        expect(told()).toEqual([
+          mem(2, { op: "get", res: "ok", rows: 1, ms: expect.any(Number) }),
+          row(3, 2, { id: "other", of: A, vis: "private" }),
+        ]);
       },
     );
   });
@@ -879,9 +897,7 @@ describe("the report's memory clause", () => {
     const parent = process.env.BOB_TRAIL_PARENT;
     const clock = new Date(CLOCK).toLocaleString("sv-SE");
     const startParent =
-      parent === undefined
-        ? ""
-        : `, started by ${/^[0-9a-f]{16}$/.test(parent) ? parent : "unknown"}`;
+      parent === undefined ? "" : `, parent ${/^[0-9a-f]{16}$/.test(parent) ? parent : "unknown"}`;
     await withFlair(
       (asked) => {
         if (asked.path === "/SemanticSearch") {
