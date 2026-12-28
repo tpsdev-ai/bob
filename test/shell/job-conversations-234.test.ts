@@ -726,7 +726,7 @@ describe("which conversations are kept (#234)", () => {
     expect([other.includes("BRICK"), first.includes("AMBER")]).toEqual([true, false]);
   }, 30_000);
 
-  it("a message whose session could not be built is the place that goes while its reply is still going out, so the turn that waits gets its place", async () => {
+  it("a turn that waits gets the place of one whose session could not be built, once that one's reply is out", async () => {
     const handle = await start({ limit: 1 });
     const held = Promise.withResolvers<void>();
     sending = held.promise;

@@ -1194,50 +1194,63 @@ describe("a stop during the switch (#579 slice 4)", () => {
     };
   }
 
-  it("during a session build: the built session gets no prompt", async () => {
-    const resident = treeSession(
-      [{ id: "u1", type: "message", message: { role: "user" } }],
-      true,
-      [],
-    );
-    const fallback = residentStub();
-    fallback.sessionTree = {
-      leafId: () => null,
-      branch: () => [],
-      async navigate() {
-        return { cancelled: false };
-      },
-    };
-    let release!: () => void;
-    const gate = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    const built: string[] = [];
-    const admission = createTurnAdmission({
-      log: () => {},
-      providers: switchService(async () => {
-        built.push("build");
-        await gate;
-        return fallback;
-      }),
-    });
-    admission.bind(resident);
-    try {
-      const turn = admission.admitTurn(CHANNEL, "do the thing").catch((reason: unknown) => reason);
-      // Let the refused primary settle and the build start.
-      for (let i = 0; i < 50 && built.length === 0; i += 1)
-        await new Promise((r) => setTimeout(r, 2));
-      expect(built).toEqual(["build"]);
-      admission.close();
-      release();
-      const err = await turn;
-      expect(err).toBeInstanceOf(ProviderRefusedError);
-    } finally {
-      admission.close();
-      await admission.drain();
-    }
-    expect(fallback.prompts).toBe(0);
-  }, 20_000);
+  it.each(["during a session build", "between a session build and the prompt"])(
+    "%s, after a refusal: no prompt, and the refusal is the reason",
+    async (when) => {
+      const resident = treeSession(
+        [{ id: "u1", type: "message", message: { role: "user" } }],
+        true,
+        [],
+      );
+      const fallback = residentStub();
+      const tree = {
+        leafId: () => null,
+        branch: () => [],
+        async navigate() {
+          return { cancelled: false };
+        },
+      };
+      // The turn reads the tree when the build has ended and before it sends the prompt.
+      Object.defineProperty(fallback, "sessionTree", {
+        get: () => {
+          admission.close();
+          return tree;
+        },
+      });
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const built: string[] = [];
+      const admission = createTurnAdmission({
+        log: () => {},
+        providers: switchService(async () => {
+          built.push("build");
+          await gate;
+          return fallback;
+        }),
+      });
+      admission.bind(resident);
+      try {
+        const turn = admission
+          .admitTurn(CHANNEL, "do the thing")
+          .catch((reason: unknown) => reason);
+        // Let the refused primary settle and the build start.
+        for (let i = 0; i < 50 && built.length === 0; i += 1)
+          await new Promise((r) => setTimeout(r, 2));
+        expect(built).toEqual(["build"]);
+        if (when === "during a session build") admission.close();
+        release();
+        const err = await turn;
+        expect(err).toBeInstanceOf(ProviderRefusedError);
+      } finally {
+        admission.close();
+        await admission.drain();
+      }
+      expect(fallback.prompts).toBe(0);
+    },
+    20_000,
+  );
 
   it("during the move back: the next provider gets no prompt", async () => {
     const log: string[] = [];

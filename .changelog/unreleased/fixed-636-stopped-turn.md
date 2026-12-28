@@ -1,1 +1,1 @@
-- **A turn that ends because the agent stops is no provider's refusal (#636).** A stop that closes the admission while a provider's session is being built now ends the turn as a closed admission, unless a provider had refused it before, instead of as a refusal by a provider that was never asked, so the person is not told that their model provider failed.
+- **A turn that ends because the agent stops is told as that (#636).** When the agent stops before the prompt is sent and no provider has refused the turn, bob no longer tells the person that a model provider failed.
