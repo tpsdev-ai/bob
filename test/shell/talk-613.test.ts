@@ -255,21 +255,22 @@ describe("bob talk: questions and answers (bob#613)", () => {
       const places = all.filter((l) => l.k === "conn").map((l) => l.host);
       expect(new Set(places)).toEqual(new Set(["127.0.0.1"]));
       expect(path.startsWith(`${join(home, ".bob", "trail", AGENT)}${sep}`)).toBe(true);
-      // The model is asked twice for each question.
+      // The model is asked twice for each question, with one lookup between.
       const call = ["model", "req", "model.end"];
-      const calls = [...call, ...call];
+      const calls = [...call, "tool", "tool.end", ...call];
       const question = ["turn", ...calls, "turn.end"];
       expect(lines.map((l) => l.k)).toEqual(["start", ...question, ...question, "stop"]);
-      for (const turn of [lines[1], lines[9]]) {
+      for (const turn of [lines[1], lines[11]]) {
         const own = lines.filter((l) => l.turn === turn.n);
         expect([turn.org, ...own.map((l) => l.k)]).toEqual(["talk", ...calls, "turn.end"]);
         expect(own.filter((l) => l.res !== undefined).map((l) => l.res)).toEqual([
           "ok",
           "ok",
           "ok",
+          "ok",
         ]);
       }
-      expect(lines[17].rc).toBe(0);
+      expect(lines[21].rc).toBe(0);
       const raw = readFileSync(path, "utf8");
       expect(raw).not.toContain(one);
       expect(raw).not.toContain(two);
@@ -319,6 +320,25 @@ describe("bob talk: questions and answers (bob#613)", () => {
         const held = readFileSync(file, "utf8");
         for (const mark of marks) expect(held.includes(mark), `${mark} in ${file}`).toBe(false);
       }
+    },
+    LIMIT,
+  );
+
+  it(
+    "no-trail: when the trail folder cannot be written, no lookup is made and no answer is given",
+    async () => {
+      const t = setUp();
+      mkdirSync(join(t.root, "home", ".bob"), { recursive: true });
+      writeFileSync(join(t.root, "home", ".bob", "trail"), "not a folder");
+      const talk = t.open();
+      talk.type("what is on tomorrow?\r");
+      await talk.shows(
+        `${SHOW}  ${NO_ANSWER_LINE}\r\n\u001B[?7h${SHOW}  (no audit trail)\r\n${SHOWN}`,
+      );
+      talk.type("exit\r");
+      expect(await talk.ends()).toBe(0);
+      expect(t.requests).toHaveLength(1);
+      expect(seenBy(t).asked).toEqual([]);
     },
     LIMIT,
   );

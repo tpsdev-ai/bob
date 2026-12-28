@@ -176,7 +176,7 @@ export async function converse(
       shown = clean(text) !== "";
       say(shown ? text : `${NO_ANSWER_LINE}\n(empty answer)`);
     };
-    // bob#625: one `talk` turn per question. The lookups inside are not in the trail yet.
+    // bob#625: one `talk` turn per question; model calls and lookups run inside it.
     const turn: TrailTurn = { n: trail.record("turn", { org: "talk" }) };
     endTurn = (res) => {
       endTurn = () => {};

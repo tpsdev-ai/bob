@@ -71,6 +71,8 @@ export const TRAIL_TOOL_WHY = [
   "role",
   "bad-arguments",
   "unknown-tool",
+  "repeated",
+  "limit",
   "cut-off",
   "given-up",
   "other",
@@ -176,6 +178,8 @@ export const TRAIL_KINDS: Record<string, TrailKindSpec> = {
   "tool.end": {
     name: { type: "tool" },
     bytes: { type: "number" },
+    got: { type: "number" },
+    rows: { type: "number" },
     res: enumField(TRAIL_RESULTS),
     ms: { type: "number" },
   },

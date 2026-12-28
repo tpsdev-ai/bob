@@ -563,6 +563,13 @@ turn is cancelled in that moment, the tool may not have run; its end then says `
 `stop` is written when the process exits, with its exit code. A process that is ended by
 `kill -9`, or whose last line cannot be written, has none. bob deletes no trail file.
 
+In a talk, a lookup in the calendar or the mail has a `tool` line before it is made. Its
+`tool.end` says how it ended and, when it was answered or refused, how many entries were
+read (`got`) and how many of them the model got (`rows`). A call that bob does not carry
+out has a `tool.no`: `unknown-tool`, `repeated` or `limit`. The lines hold no question,
+no search word and nothing from an entry. When the `tool` line cannot be written, the
+lookup is not made, and the talk says that it has no answer.
+
 A `model` line comes before each call that a session or a talk makes to a model, with
 the names that pi has for the provider and the model, and `summary` while pi shortens
 the session or sums up a branch of it. Its `model.end` says how it ended: `ok`, `capped`
@@ -603,8 +610,8 @@ calls, requests, failed connections and programs, the model calls, connections, 
 and programs outside a turn and, without `--from` and `--to`, how each process stands
 that has no stop line. A time is `HH:MM` (today), `YYYY-MM-DD` or `YYYY-MM-DDTHH:MM`, on
 this computer's clock. The report ends by naming what is not recorded yet (memory,
-files, the lookups of a talk), and that the agent's own account writes the files.
-`--json` prints the whole lines themselves, with or without `--check`.
+files), and that the agent's own account writes the files. `--json` prints the whole
+lines themselves, with or without `--check`.
 
 `--check` alone prints what is wrong with the files instead of the report: a line that
 is not whole or was changed, one that was removed or added between two others, a hole, a

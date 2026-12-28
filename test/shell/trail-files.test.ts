@@ -1295,7 +1295,7 @@ describe("the reader", () => {
     // Process 1 stands for a process that is running and belongs to someone else.
     wanted.push(`${time()} last line; no stop line; a process 1 is running`);
     const footer = [
-      "Not recorded yet: memory, files; the lookups of a talk.",
+      "Not recorded yet: memory, files.",
       "The agent's own account writes these files.",
     ];
     const report = (agent: string, bounds: { from?: string; to?: string } = {}): string[] => {
@@ -1369,6 +1369,32 @@ describe("the reader", () => {
       `${time()} program bash: open`,
       `${time()} program git: ok`,
       `${time()} program other: failed`,
+      `${time()} stop, exit code 0`,
+      "No faults found in the files.",
+      ...footer,
+    ]);
+
+    const talkRec = rec("agent-talk", clock);
+    talkRec.setRegisteredTools(["calendar_events", "mail_search"]);
+    talkRec.start({ ver: "1.0.0", pid: 999106 });
+    const tTurn = talkRec.record("turn", { org: "talk" });
+    const s1 = talkRec.record("tool", { name: "calendar_events" }, { turn: tTurn });
+    talkRec.record(
+      "tool.end",
+      { name: "calendar_events", bytes: 400, got: 7, rows: 5, res: "ok", ms: 2 },
+      { turn: tTurn, step: s1 },
+    );
+    const s2 = talkRec.record("tool", { name: "mail_search" }, { turn: tTurn });
+    talkRec.record(
+      "tool.end",
+      { name: "mail_search", bytes: 20, got: 0, rows: 0, res: "refused", ms: 1 },
+      { turn: tTurn, step: s2 },
+    );
+    talkRec.record("turn.end", { org: "talk", res: "ok" }, { turn: tTurn });
+    talkRec.stop(0);
+    expect(report("agent-talk")).toEqual([
+      `${time()} start, version 1.0.0, process 999106`,
+      `${time()} turn talk: ok — 2 tools (calendar_events 1: 7 read, 5 given; mail_search 1: 0 read, 0 given)`,
       `${time()} stop, exit code 0`,
       "No faults found in the files.",
       ...footer,

@@ -244,6 +244,28 @@ function loneText(line: TrailLine, lines: readonly TrailLine[]): string | undefi
   return undefined;
 }
 
+/** "2 tools (read 2)", or with rows: "2 tools (calendar_events 1: 7 read, 5 given)". */
+function toolText(ended: readonly TrailLine[]): string {
+  const counts = new Map<string, { n: number; got: number; rows: number; has: boolean }>();
+  const num = (value: unknown): number => (typeof value === "number" ? value : 0);
+  for (const line of ended) {
+    const name = String(line.name);
+    const cur = counts.get(name) ?? { n: 0, got: 0, rows: 0, has: false };
+    const has = typeof line.got === "number" || typeof line.rows === "number";
+    counts.set(name, {
+      n: cur.n + 1,
+      got: cur.got + num(line.got),
+      rows: cur.rows + num(line.rows),
+      has: cur.has || has,
+    });
+  }
+  const sep = [...counts.values()].some((t) => t.has) ? "; " : ", ";
+  const text = [...counts].map(([name, t]) =>
+    t.has ? `${name} ${t.n}: ${t.got} read, ${t.rows} given` : `${name} ${t.n}`,
+  );
+  return `${ended.length} tools (${text.join(sep)})`;
+}
+
 /** One turn with everything that names it, wherever it stands in the process's file. */
 function turnText(file: TrailFile, turn: TrailLine): string {
   const own = file.lines.filter((line) => line.turn === turn.n);
@@ -253,7 +275,7 @@ function turnText(file: TrailFile, turn: TrailLine): string {
   const open = kind("tool").filter((line) => !steps.has(line.n));
   const refused = kind("tool.no");
   const bits: string[] = [];
-  if (ended.length > 0) bits.push(`${ended.length} tools (${countNames(ended)})`);
+  if (ended.length > 0) bits.push(toolText(ended));
   if (refused.length > 0) bits.push(`${refused.length} not run (${countNames(refused)})`);
   if (open.length > 0) bits.push(`${open.length} without an end (${countNames(open)})`);
   const calls = kind("model");
@@ -326,7 +348,7 @@ export function formatReport(read: AuditRead, from = -Infinity, to = Infinity): 
       ? "No faults found in the files."
       : `The files have ${faults} fault(s); --check lists them.`,
   );
-  out.push("Not recorded yet: memory, files; the lookups of a talk.");
+  out.push("Not recorded yet: memory, files.");
   out.push("The agent's own account writes these files.");
   return out;
 }

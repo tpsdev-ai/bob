@@ -368,16 +368,17 @@ function resultText(
     const found = outcome.found && REFUSALS[outcome.code] === undefined ? MAIL_FOUND : undefined;
     const said = outcome.code === "INVALID_ARGUMENT" ? rules[tool] : found;
     const error = said ?? REFUSALS[outcome.code] ?? "This could not be read just now.";
-    return JSON.stringify({ error });
+    return { text: JSON.stringify({ error }), rows: 0 };
   }
   if (tool.startsWith("mail_")) {
     const messages = mailRows(outcome.items, timeZone, room);
     const more = outcome.more === true || messages.length < outcome.items.length;
-    return JSON.stringify({
+    const text = JSON.stringify({
       messages,
       ...(more ? { more: "There are more messages than these." } : {}),
       ...(outcome.stopped !== undefined ? { stopped: SEARCH_STOPPED[outcome.stopped] } : {}),
     });
+    return { text, rows: messages.length };
   }
   const when = ({ start, end }: ReadItem["fields"]) => {
     const said = eventWhen(start, end, timeZone);
@@ -404,7 +405,7 @@ function resultText(
   const listed = tool === UPCOMING;
   const unread = [...(outcome.missing ?? []), ...(outcome.limited ?? [])];
   const read = asked.filter((name) => !unread.includes(name));
-  return JSON.stringify({
+  const text = JSON.stringify({
     note,
     ...(listed ? { calendars_read: read } : {}),
     events,
@@ -412,6 +413,7 @@ function resultText(
     ...(outcome.missing !== undefined ? { could_not_be_read: outcome.missing } : {}),
     ...(outcome.limited !== undefined ? { left_out_by_the_limit: outcome.limited } : {}),
   });
+  return { text, rows: events.length };
 }
 
 /** A runtime in memory that holds the local row's model, guarded as a private session's. */
@@ -518,10 +520,18 @@ export function createPrivateAnswers(options: PrivateAnswersOptions): AnswerQues
     let lookup: Promise<PrivateReadOutcome> | undefined;
 
     const lookUp = async (reads: PrivateReads, call: ToolCall): Promise<string> => {
+      const trail = options.trail;
       const tool = reads.tools.find(({ name }) => name === call.name)?.name;
-      if (lookups.length === LOOKUPS) throw new NoAnswer("lookup limit");
+      const no = (why: string) => trail?.record("tool.no", { name: call.name, why });
+      if (lookups.length === LOOKUPS) {
+        no("limit");
+        throw new NoAnswer("lookup limit");
+      }
       lookups.push(tool ?? "unknown");
-      if (tool === undefined) return JSON.stringify({ error: "There is no such tool." });
+      if (tool === undefined) {
+        no("unknown-tool");
+        return JSON.stringify({ error: "There is no such tool." });
+      }
       // Arguments that were not a JSON object arrive as {}, which the read refuses.
       let input: Record<string, unknown> = { ...call.arguments };
       if (tool === UPCOMING) input = inZone(input);
@@ -535,24 +545,38 @@ export function createPrivateAnswers(options: PrivateAnswersOptions): AnswerQues
       if (answered.has(key())) {
         paused.add(tool);
         repeats.push(tool);
+        no("repeated");
         return JSON.stringify({ error: ASKED_BEFORE });
       }
-      lookup = reads.execute(tool, input);
-      const result = await within(lookup, signal);
-      if (reads.failed()) throw new NoAnswer("reads unavailable");
-      // A calendar that could not be read may be there on a second try. The text of a message
-      // may too, but some texts never can be read: that lookup has one more try.
-      if (result.status === "ok" && result.missing === undefined) {
-        const lacking = result.stopped === "unreadable" || result.items.some(isUnreadable);
-        (lacking && !unreadable.has(key()) ? unreadable : answered).add(key());
+      const start = trail?.ms() ?? 0;
+      const step = trail?.record("tool", { name: tool });
+      if (trail !== undefined && step === undefined) throw new NoAnswer("no audit trail");
+      let end: Record<string, unknown> = { name: tool, res: "failed" };
+      try {
+        lookup = reads.execute(tool, input);
+        const result = await within(lookup, signal);
+        if (reads.failed()) throw new NoAnswer("reads unavailable");
+        // A calendar that could not be read may be there on a second try. The text of a message
+        // may too, but some texts never can be read: that lookup has one more try.
+        if (result.status === "ok" && result.missing === undefined) {
+          const lacking = result.stopped === "unreadable" || result.items.some(isUnreadable);
+          (lacking && !unreadable.has(key()) ? unreadable : answered).add(key());
+        }
+        const asked = typeof input.calendar === "string" ? [input.calendar] : names;
+        // The results of a turn share the room, so that together they stay within the context window.
+        const half = Math.floor(room / 2);
+        const about = { asked, rules, note: wider ? COMING_NOTE : undefined };
+        const { text: said, rows } = resultText(tool, result, about, timeZone, half, today);
+        room = Math.max(0, room - said.length);
+        const got = result.status === "ok" ? result.items.length : 0;
+        end = { name: tool, bytes: Buffer.byteLength(said), got, rows, res: result.status };
+        return said;
+      } catch (err) {
+        if (err instanceof NoAnswer && err.message === "time limit") end.res = "timeout";
+        throw err;
+      } finally {
+        trail?.record("tool.end", { ...end, ms: trail.ms() - start }, { step });
       }
-      const asked = typeof input.calendar === "string" ? [input.calendar] : names;
-      // The results of a turn share the room, so that together they stay within the context window.
-      const half = Math.floor(room / 2);
-      const about = { asked, rules, note: wider ? COMING_NOTE : undefined };
-      const said = resultText(tool, result, about, timeZone, half, today);
-      room = Math.max(0, room - said.length);
-      return said;
     };
 
     /** Ask the model, run the lookups it wants, and return its text. */
@@ -571,6 +595,7 @@ export function createPrivateAnswers(options: PrivateAnswersOptions): AnswerQues
       const tools = reads.tools.map((tool) => tool.name);
       if (tools.length === 0) throw new NoAnswer("no read tool in the grant");
       assertPrivateSessionTools("google-read", tools);
+      options.trail?.setRegisteredTools(tools);
       const mail = tools.some((name) => name.startsWith("mail_"));
       const systemPrompt = privateSystemText(today, timeZone, shared, mail, own);
       const messages: Message[] = [{ role: "user", content: question, timestamp: Date.now() }];
