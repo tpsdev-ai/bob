@@ -13,7 +13,7 @@
 
 import type { InlineExtension } from "@earendil-works/pi-coding-agent";
 import type { TrailRecorder } from "./record.js";
-import { toolRefusalsFor } from "./refusals.js";
+import { createToolRefusals, type ToolRefusals } from "./refusals.js";
 
 interface TrailPiEvent {
   toolCallId?: string;
@@ -22,13 +22,16 @@ interface TrailPiEvent {
   durationMs?: number;
   result?: unknown;
   message?: unknown;
+  aborted?: boolean;
 }
 
 interface TrailPi {
   on(event: "tool_call", handler: (event: TrailPiEvent) => unknown): void;
   on(event: "tool_execution_end", handler: (event: TrailPiEvent) => unknown): void;
-  on(event: "turn_start", handler: (event: TrailPiEvent) => unknown): void;
   on(event: "turn_end", handler: (event: TrailPiEvent) => unknown): void;
+  on(event: "agent_start", handler: (event: TrailPiEvent) => unknown): void;
+  on(event: "agent_settled", handler: (event: TrailPiEvent) => unknown): void;
+  on(event: "session_shutdown", handler: (event: TrailPiEvent) => unknown): void;
   getActiveTools?(): string[];
 }
 
@@ -116,13 +119,18 @@ function turnResult(message: unknown): string {
 
 export function createTrailExtension(
   recorder: TrailRecorder,
-  opts: { piTurns?: boolean } = {},
+  opts: { piTurns?: boolean; refusals?: ToolRefusals } = {},
 ): InlineExtension {
   return {
     name: "bob-trail",
     hidden: true,
     factory: ((pi: TrailPi) => {
-      const refusals = toolRefusalsFor(pi);
+      // A recorder that cannot write is not a session that can be recorded:
+      // pi catches this, and the factory refuses the session on the load error.
+      if (typeof recorder?.record !== "function") {
+        throw new Error("bob: the audit-trail extension has no recorder");
+      }
+      const refusals = opts.refusals ?? createToolRefusals();
       const open = new Map<string, number | undefined>();
       /** pi's turns, when the extension records them itself. */
       let piTurn: number | undefined;
@@ -170,19 +178,33 @@ export function createTrailExtension(
         );
       });
       if (opts.piTurns === true) {
-        pi.on("turn_start", () => {
-          rememberTools();
-          piTurn = recorder.record("turn", { org: "run" });
+        // pi's `turn_start` comes once per MODEL REQUEST, so a prompt that
+        // needs two requests would be two turns. A turn here is an agent run:
+        // it opens at the first `agent_start` and closes at `agent_settled`.
+        let lastMessage: unknown;
+        const close = (res: string): void => {
+          const turn = piTurn;
+          if (turn === undefined) return;
+          piTurn = undefined;
+          recorder.record("turn.end", { org: "run", res }, { turn });
+        };
+        pi.on("turn_end", (event) => {
+          lastMessage = event.message;
           return undefined;
         });
-        pi.on("turn_end", (event) => {
-          const turn = piTurn;
-          piTurn = undefined;
-          recorder.record(
-            "turn.end",
-            { org: "run", res: turnResult(event.message) },
-            turn !== undefined ? { turn } : {},
-          );
+        pi.on("agent_start", () => {
+          rememberTools();
+          if (piTurn === undefined) piTurn = recorder.record("turn", { org: "run" });
+          lastMessage = undefined;
+          return undefined;
+        });
+        pi.on("agent_settled", (event) => {
+          close(event.aborted === true ? "cut-off" : turnResult(lastMessage));
+          return undefined;
+        });
+        // A session that ends with a turn still open closes it here.
+        pi.on("session_shutdown", () => {
+          close("cut-off");
           return undefined;
         });
       }

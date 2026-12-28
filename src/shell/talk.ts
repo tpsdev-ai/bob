@@ -21,6 +21,42 @@ import type { ServePrivateDm } from "./turn-admission.js";
 /** How long a talk waits for a question. */
 const IDLE_MS = 10 * 60_000;
 
+/** What the answer broker last said, as the reason a question got no answer. */
+export interface TalkAnswerLog {
+  /** Remember the broker's last log line for the question being asked. */
+  note(line: string): void;
+  /** Start a question: no reason from an earlier one carries over. */
+  reset(): void;
+  /** The reason from the last line, with the parentheses the broker wrote. */
+  why(): string | undefined;
+  /** The whole last line, for an error that names why there is no broker. */
+  last(): string;
+}
+
+export function createTalkAnswerLog(): TalkAnswerLog {
+  let logged = "";
+  return {
+    note(line) {
+      logged = line;
+    },
+    reset() {
+      logged = "";
+    },
+    why() {
+      return /: no answer (\([^)]*\))/.exec(logged)?.[1];
+    },
+    last() {
+      return logged;
+    },
+  };
+}
+
+/** Where a talk reads the questions and writes the answers. */
+export interface TalkStreams {
+  readonly input: NodeJS.ReadableStream;
+  readonly output: NodeJS.WritableStream & { readonly columns?: number };
+}
+
 export interface TalkOptions {
   readonly name: string;
   readonly agentsRoot?: string;
@@ -92,25 +128,22 @@ export async function runTalk(options: TalkOptions): Promise<number> {
     return current;
   };
   (options.lock ?? lockTalk)(join(googlePolicyDir(google.hostRoot, name), "talk.lock"));
-  let logged = "";
+  const log = createTalkAnswerLog();
   const serve = (options.answers ?? createPrivateAnswers)({
     google,
     settings: run.privateAnswers,
     flair: run.flairBootstrapTarget,
     registry,
-    log: (line) => {
-      logged = line;
-    },
+    log: log.note,
   });
-  if (serve === undefined) throw new Error(logged.replace("[bob]", "bob:"));
-  const why = () => /: no answer (\([^)]*\))/.exec(logged)?.[1];
+  if (serve === undefined) throw new Error(log.last().replace("[bob]", "bob:"));
   // bob#625: a talk is a process of its own; start and stop are recorded even
   // though its session's questions are answered by the private-answers broker.
   const trail = new TrailRecorder({ agent: name });
   trail.start({ ver: readBuildInfo().version, pid: process.pid });
   let code: number;
   try {
-    code = await converse(name, serve, why, isCurrent, trail);
+    code = await converse(name, serve, log, isCurrent, trail);
   } catch (err) {
     trail.stop(1);
     trail.close();
@@ -121,14 +154,16 @@ export async function runTalk(options: TalkOptions): Promise<number> {
   return code;
 }
 
-async function converse(
+/** The questions-and-answers loop. Exported so a test drives it without a terminal. */
+export async function converse(
   name: string,
   serve: ServePrivateDm,
-  why: () => string | undefined,
+  log: TalkAnswerLog,
   isCurrent: () => boolean,
   trail: TrailRecorder | undefined = undefined,
+  streams: TalkStreams = { input: process.stdin, output: process.stdout },
 ): Promise<number> {
-  const { stdin: input, stdout: output } = process;
+  const { input, output } = streams;
   const lines = createInterface({ input, output, prompt: "> ", historySize: 0 });
   let over = false;
   /** Whether the typed line is on the screen: a text takes its place until the next prompt. */
@@ -161,6 +196,8 @@ async function converse(
     Object.assign(lines, { prevRows: 0 });
   };
   const ask = async (question: string): Promise<void> => {
+    // bob#625: a reason from an earlier question does not carry over to this one.
+    log.reset();
     // One question is one admission: its token is live until the answer has settled.
     let token: object | undefined = {};
     const admission = {
@@ -186,7 +223,7 @@ async function converse(
       } else {
         await serve(admission, question, reply);
       }
-      answerReason = why();
+      answerReason = log.why();
       trail?.record(
         "turn.end",
         {
@@ -194,7 +231,7 @@ async function converse(
           res:
             answerReason === undefined
               ? "ok"
-              : answerReason === "time limit"
+              : answerReason === "(time limit)"
                 ? "timeout"
                 : "failed",
         },

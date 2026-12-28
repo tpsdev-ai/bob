@@ -1103,7 +1103,7 @@ export async function runAgent(opts: RunOptions): Promise<RunResult> {
 }
 
 /** The BOB_TRAIL_PARENT value, accepted only when a trail file of that boot exists. */
-function trailParentValue(home: string): string | undefined {
+export function trailParentValue(home: string): string | undefined {
   const raw = process.env.BOB_TRAIL_PARENT;
   if (raw === undefined) return undefined;
   if (!/^[0-9a-f]{16}:[0-9]{1,12}$/.test(raw)) return "unknown";

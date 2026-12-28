@@ -16,7 +16,7 @@ import { join } from "node:path";
 import { auditTrail, formatReport, readTrail, runAudit } from "../../src/shell/trail/audit.js";
 import { createTrailExtension } from "../../src/shell/trail/extension.js";
 import { TrailRecorder } from "../../src/shell/trail/record.js";
-import { toolRefusalsFor } from "../../src/shell/trail/refusals.js";
+import { createToolRefusals } from "../../src/shell/trail/refusals.js";
 
 let home: string;
 
@@ -240,7 +240,8 @@ describe("the tool extension", () => {
     rec.start({ ver: "1.0.0", pid: 999995 });
     const turn = rec.record("turn", { org: "run" }) as number;
     const handlers: Record<string, (event: Record<string, unknown>) => unknown> = {};
-    const ext = createTrailExtension(rec);
+    const refusals = createToolRefusals();
+    const ext = createTrailExtension(rec, { refusals });
     const pi = {
       on: (name: string, handler: (event: Record<string, unknown>) => unknown) => {
         handlers[name] = handler;
@@ -275,7 +276,7 @@ describe("the tool extension", () => {
         result: { content: [{ text: "aborted" }] },
         isError: true,
       });
-      toolRefusalsFor(pi).note("e", "role");
+      refusals.note("e", "role");
       handlers.tool_execution_end({
         toolCallId: "e",
         toolName: "mail_send",

@@ -552,25 +552,25 @@ A one-shot run, the resident runtime, a setup session, a talk and an
 interactive launch write a trail of the steps they see to
 `~/.bob/trail/<agent>/<YYYY-MM>/<boot>.jsonl` (month in UTC; folders `0700`,
 files `0600`). One line per step: `start`, `stop`, `turn`, `turn.end`, `tool`,
-`tool.end`, `tool.no` and `gap` (a step whose line could not be written). Each
-line carries a number, a monotonic time and a SHA-256 chain over the previous
-line. Lines hold no message, answer, path, argument, error text or secret:
-each kind has a fixed field table; a wrong value becomes `other`, a name
-`unlisted` and a parent `unknown`. A `gap` names a range of steps.
+`tool.end`, `tool.no` and `gap` (a range of steps whose lines could not be
+written). Each line carries a number, a monotonic time and a SHA-256 chain over
+the previous line. Lines hold no message, answer, path, argument, error text or
+secret: each kind has a fixed field table; a wrong value becomes `other`, a name
+`unlisted` and a parent `unknown`.
 
 `bob audit <agent> [--from <time>] [--to <time>] [--turn <n>] [--json] [--check]`
 prints the turns with their tools and refusals, the starts and stops, and a
 process that ended without a stop line. `--check` prints only the findings and
 exits 1 for a broken chain, a changed line, one that was removed or added
 between two others, a hole, or a file or folder it cannot read. It does not
-find lines cut off at the end of a file, a whole file deleted at the end or the
-beginning, or a history that was written anew. The report ends by naming what
+find whole lines removed from the end of a file, a whole file deleted at the end
+or the beginning, or a history that was written anew. The report ends by naming what
 is not recorded yet: arrivals, model calls, requests, programs, memory and
 files, the lookups of a talk; and that the agent's own account writes the file.
 
-Two exceptions to "no contents": the host of a connection that was really
-started, and the names in `bob.yaml` (a cron job's name is recorded in a turn's
-`job` field). Month folders older than 13 months are deleted at the next start.
+One exception to "no contents": the names in `bob.yaml` (a cron job's name is
+recorded in a turn's `job` field). Month folders older than 13 months are deleted
+at the next start.
 
 ## `run` logs and retention
 

@@ -129,6 +129,7 @@ import {
 import { createToolAdmissionExtension } from "./tool-admission.js";
 import { PI_BUILTIN_TOOLS, type ToolPolicy } from "./tool-allowlist.js";
 import { createTrailExtension } from "./trail/extension.js";
+import { createToolRefusals } from "./trail/refusals.js";
 import { LENT_PROTECTED, type PinnedDm, runtimeEventBus } from "./turn-admission.js";
 import { createWriteSoulExtension } from "./write-soul.js";
 
@@ -1652,13 +1653,16 @@ export function createBobRuntimeFactory(input: BobFactoryInput): CreateAgentSess
   // voice-origin call to anything but reachy_say, before the executor runs.
   // A one-shot run, a mail turn and the setup sessions carry no admission and
   // load no gate (nothing there can bind a voice origin).
+  // bob#625: the gate and the trail must share ONE refusal map. pi gives each
+  // extension its own API object, so a map keyed on `pi` would never meet.
+  const refusals = createToolRefusals();
   const toolAdmissionExt =
-    config.turnAdmission !== undefined ? createToolAdmissionExtension() : undefined;
+    config.turnAdmission !== undefined ? createToolAdmissionExtension({ refusals }) : undefined;
   // bob#625: registered AFTER every other extension, so a gate that refuses a
   // call before this listener runs is recorded as `tool.no` by its end event.
   const trailExt =
     config.trail !== undefined
-      ? createTrailExtension(config.trail, { piTurns: config.launch === true })
+      ? createTrailExtension(config.trail, { piTurns: config.launch === true, refusals })
       : undefined;
   // The active-tool check mirrors run.ts's assertAllowedToolsActive; kept as a
   // parameter so this module does not depend on run.ts at runtime.
@@ -2351,10 +2355,11 @@ export async function runInteractiveSession(input: InteractiveRunInput): Promise
           : {}),
         ...(input.initialMessage ? { initialMessage: input.initialMessage } : {}),
       });
-  // bob#625: a setup session (onboard/align) is one logical `setup` turn.
+  // bob#625: a setup session (onboard/align) is one logical `setup` turn when
+  // it is opened WITH a prompt; a session that nobody prompts records none.
   const trail = config.trail;
   const setupTurn =
-    trail !== undefined && config.setupSoulPath !== undefined
+    trail !== undefined && config.setupSoulPath !== undefined && input.initialMessage !== undefined
       ? trail.record("turn", { org: "setup" })
       : undefined;
   try {

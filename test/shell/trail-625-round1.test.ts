@@ -13,7 +13,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { auditTrail, readTrail, runAudit } from "../../src/shell/trail/audit.js";
+import { auditTrail, readTrail } from "../../src/shell/trail/audit.js";
 import { createTrailExtension } from "../../src/shell/trail/extension.js";
 import { TrailRecorder } from "../../src/shell/trail/record.js";
 
@@ -39,10 +39,6 @@ function rec(
     mono: () => clock.t,
     ...(write !== undefined ? { write } : {}),
   });
-}
-
-function lines(agent: string): string[] {
-  return readTrail(agent, home).flatMap((f) => f.lines.map((l) => JSON.stringify(l)));
 }
 
 describe("a call that reached the listener", () => {

@@ -166,15 +166,35 @@ export async function startPersistent(opts: RunPersistentOptions): Promise<Persi
   const trail = opts.trail ?? new TrailRecorder({ agent: opts.name });
   const startN = trail.start({ ver: readBuildInfo().version, pid: process.pid });
   // a bob this process starts itself (a mail turn through its launcher) learns
-  // its parent as `<boot>:<start line>`.
+  // its parent as `<boot>:<start line>`. The value this process found is put
+  // back when it stops, so a test (or a later runtime in the same process)
+  // does not inherit it.
+  const previousParent = process.env.BOB_TRAIL_PARENT;
+  const restoreParent = (): void => {
+    if (previousParent === undefined) delete process.env.BOB_TRAIL_PARENT;
+    else process.env.BOB_TRAIL_PARENT = previousParent;
+  };
   process.env.BOB_TRAIL_PARENT = `${trail.boot}:${startN ?? 1}`;
+  let handle: PersistentHandle;
   try {
-    return await startPersistentInner(opts, trail);
+    handle = await startPersistentInner(opts, trail);
   } catch (err) {
+    restoreParent();
     trail.stop(1);
     trail.close();
     throw err;
   }
+  const shutdown = handle.shutdown;
+  return {
+    ...handle,
+    shutdown: async () => {
+      try {
+        await shutdown();
+      } finally {
+        restoreParent();
+      }
+    },
+  };
 }
 
 async function startPersistentInner(

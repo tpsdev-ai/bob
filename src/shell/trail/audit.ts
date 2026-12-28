@@ -156,10 +156,14 @@ function chainOf(file: TrailFile): Finding[] {
     const tail = HASH_TAIL.exec(rawText);
     if (tail === null || typeof line.h !== "string") {
       // A torn row at the end of a short write is explained by the gap after
-      // it: only the hole is reported.
-      if (file.lines[index + 1]?.k !== "gap")
+      // it: only the hole is reported. The recorder chained the gap to the
+      // last whole line, so `prev` stays as it is. Our recorder only writes a
+      // row that starts with `{"v":1,`; anything else is a changed line.
+      const explained = file.lines[index + 1]?.k === "gap" && rawText.startsWith('{"v":1,');
+      if (!explained) {
         findings.push({ file: file.path, n, kind, message: "changed line (no hash)" });
-      prev = typeof line.h === "string" ? line.h : "";
+        prev = typeof line.h === "string" ? line.h : "";
+      }
       return;
     }
     const stored = tail[1];
@@ -207,14 +211,6 @@ export function auditTrail(agent: string, home?: string): AuditRead {
     for (let i = 1; i < entry.files.length; i++) {
       const before = entry.files[i - 1];
       const after = entry.files[i];
-      // The oldest month may be missing; a month BETWEEN two files of one boot
-      // may not be.
-      if (monthDistance(before.month, after.month) > 1) {
-        findings.push({
-          file: after.path,
-          message: `month folder missing between ${before.month} and ${after.month}`,
-        });
-      }
       const last = lastNumber(before);
       const first = firstNumber(after);
       if (last === undefined || first === undefined) continue;
@@ -277,14 +273,6 @@ function bootGroups(files: TrailFile[]): Map<string, { files: TrailFile[] }> {
     boots.set(file.boot, entry);
   }
   return boots;
-}
-
-function monthDistance(a: string, b: string): number {
-  const ya = Number(a.slice(0, 4));
-  const ma = Number(a.slice(5, 7));
-  const yb = Number(b.slice(0, 4));
-  const mb = Number(b.slice(5, 7));
-  return (yb - ya) * 12 + (mb - ma);
 }
 
 function firstNumber(file: TrailFile): number | undefined {
@@ -388,7 +376,9 @@ export function formatReport(read: AuditRead, opts: Partial<AuditOptions> = {}):
   const boots = bootGroups(read.files);
   for (const entry of boots.values()) {
     const bootLines = entry.files.flatMap((file) => file.lines);
-    const turns = bootLines.filter((line) => line.k === "turn");
+    const turns = bootLines.filter(
+      (line) => line.k === "turn" && selected(line, from, to, opts.turn),
+    );
     for (const turn of turns) {
       const n = typeof turn.n === "number" ? turn.n : undefined;
       const end = bootLines.find((line) => line.k === "turn.end" && line.turn === n);
@@ -431,8 +421,11 @@ export function formatReport(read: AuditRead, opts: Partial<AuditOptions> = {}):
   }
 
   // One line per boot that is gone without a stop line. The start and its pid
-  // may be in another file of the same boot (the month changed).
-  for (const entry of boots.values()) {
+  // may be in another file of the same boot (the month changed). A filtered
+  // report says nothing about a boot beyond the lines it selected.
+  for (const entry of from === undefined && to === undefined && opts.turn === undefined
+    ? boots.values()
+    : []) {
     const bootLines = entry.files.flatMap((file) => file.lines);
     if (bootLines.some((line) => line.k === "stop")) continue;
     if (!bootGone(entry.files)) continue;
@@ -442,7 +435,7 @@ export function formatReport(read: AuditRead, opts: Partial<AuditOptions> = {}):
     );
   }
 
-  out.push(`${read.lineCount} lines.`);
+  out.push(`${read.lineCount} lines in the files.`);
   out.push(
     read.findings.some((f) => f.fatal !== false)
       ? `chain broken: ${read.findings.filter((f) => f.fatal !== false).length} finding(s).`

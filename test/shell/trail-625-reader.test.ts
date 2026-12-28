@@ -2,7 +2,7 @@
 
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "../../src/shell/argv.js";
@@ -109,21 +109,20 @@ describe("a file that cannot be read", () => {
   });
 });
 
-describe("months between two files", () => {
-  it("a missing middle month is a finding; the oldest may be missing", () => {
+describe("numbers across a missing month folder", () => {
+  it("continue between the files, so a month with no file is not a finding", () => {
     const clock = { t: Date.UTC(2026, 0, 31, 23, 0, 0) };
     const r = rec("agent-a", clock);
     r.start({ ver: "1.0.0", pid: 999105 });
     r.record("turn", { org: "run" });
+    // The next line lands in March: the February folder was never written.
     clock.t = Date.UTC(2026, 2, 1, 0, 1, 0);
     r.record("turn.end", { org: "run", res: "ok" });
     r.stop(0);
     r.close();
     const out: string[] = [];
-    expect(runAudit({ agent: "agent-a", home, check: true, write: (t) => out.push(t) })).toBe(1);
-    expect(
-      out.some((line) => line.includes("month folder missing between 2026-01 and 2026-03")),
-    ).toBe(true);
+    expect(runAudit({ agent: "agent-a", home, check: true, write: (t) => out.push(t) })).toBe(0);
+    expect(out).toEqual([]);
   });
 });
 

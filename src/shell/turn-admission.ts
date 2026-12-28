@@ -836,7 +836,12 @@ export function createTurnAdmission(
         await bound;
         if (closed) throw new Error("bob: turn admission is closed");
         const trail = opts.trail;
-        const org = approved.kind;
+        // A Discord message with no `guildId` is a direct message (bob#600);
+        // the trail names the two cases apart.
+        const org =
+          approved.kind === "discord" && approved.guildId === undefined
+            ? "discord-dm"
+            : approved.kind;
         const refs = {
           ...(approved.kind === "cron" ? { job: approved.job } : {}),
           ...(key !== undefined ? { conv: convNumber(key) } : {}),
