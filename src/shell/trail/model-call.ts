@@ -1,13 +1,24 @@
-// model-call.ts — a `model` line before each call of pi's stream function, a `model.end` line
-// after it (bob#625). They name the provider and the model, count the tokens the server
-// reported and say how the call ended; the prompt, the answer and an error's text are in
-// neither. What the provider's client repeats inside one call is one call here. A process
-// that is killed in between leaves a `model` line without its end.
+// model-call.ts — a `model` line before each request that pi's model runtime streams from a chat
+// model, and a `model.end` line after it (bob#625). The agent's requests, pi's summaries, its
+// refreshes of a provider's cache and those of a talk all go through the runtime, so this is the
+// one place that records them. The lines name the provider and the model, count the tokens the
+// server reported and say how the request ended; the prompt, the answer and an error's text are
+// in neither. What the provider's client repeats inside one request is one request here. A
+// process that is killed in between leaves a `model` line without its end.
 
-import type { AssistantMessage, AssistantMessageEventStream } from "@earendil-works/pi-ai";
-import { OUTPUT_CAP_MARK } from "../model-budget.js";
-import { providerRefusalOf } from "../provider-refusal.js";
+import type { AssistantMessage } from "@earendil-works/pi-ai";
+import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
+import { OutputBackstopError } from "../model-budget.js";
+import {
+  PROVIDER_EVIDENCE,
+  type ProviderEvidenceSink,
+  providerRefusalMarkOf,
+} from "../provider-evidence.js";
 import type { TrailRecorder } from "./record.js";
+
+type StreamSimple = ModelRuntime["streamSimple"];
+type Model = Parameters<StreamSimple>[0];
+type Options = Parameters<StreamSimple>[2] & { [PROVIDER_EVIDENCE]?: ProviderEvidenceSink };
 
 /** What a message's `stopReason` says; any other one is `failed`. */
 const RESULTS = new Map([
@@ -16,48 +27,67 @@ const RESULTS = new Map([
   ["length", "capped"],
   ["aborted", "cut-off"],
 ]);
-/** pi starts each count at zero, so a zero is no report. */
-const count = (value = 0): number | undefined => (value > 0 ? value : undefined);
 
-type Named = { provider: string; id: string };
-type Stream = AssistantMessageEventStream;
-type Ask<M, C, O> = (model: M, context: C, options?: O) => Stream | Promise<Stream>;
+/** What a request of pi's own is for: only its refreshes and its summaries have these options. */
+function useOf(options: Options | undefined): string | undefined {
+  if (options?.disableContinuation === true) return "refresh";
+  return options?.cacheRetention === "none" ? "summary" : undefined;
+}
 
-/** `summary` says whether a request that starts now is one that sums up a session or a
- *  branch of it. */
-export function recordModelStream<M extends Named, C, O>(
-  inner: Ask<M, C, O>,
+function resultOf(model: Model, options: Options | undefined, answer?: AssistantMessage): string {
+  const why = answer?.stopReason;
+  if (why === "aborted" && options?.signal?.reason instanceof OutputBackstopError) return "capped";
+  const evidence = options?.[PROVIDER_EVIDENCE];
+  const refusal =
+    why === "error" && evidence ? providerRefusalMarkOf(answer as never, model, evidence) : why;
+  const known = typeof refusal === "object" && refusal.class !== "other";
+  return known ? refusal.class : (RESULTS.get(why ?? "") ?? "failed");
+}
+
+/** The sum of the counts that are numbers above zero. pi starts each count at zero and hands on
+ *  what the server sent, whatever it is. */
+function count(...values: unknown[]): number | undefined {
+  const good = values.filter((value) => Number.isFinite(value) && (value as number) > 0);
+  return (good as number[]).reduce((sum, value) => sum + value, 0) || undefined;
+}
+
+/** Record each request that `runtime` streams from now on. */
+export function recordModelCalls(
+  runtime: Pick<ModelRuntime, "stream" | "streamSimple">,
   trail: TrailRecorder,
-  summary: () => boolean = () => false,
-): (model: M, context: C, options?: O) => Promise<Stream> {
-  return async (model, context, options) => {
-    const names = { prov: model.provider, model: model.id, summary: summary() || undefined };
-    const start = trail.ms();
-    const turn = trail.openTurn;
-    const step = trail.record("model", names);
-    const end = (answer?: AssistantMessage): void => {
-      const refusal = providerRefusalOf(answer)?.class ?? "other";
-      const how = RESULTS.get(answer?.stopReason ?? "") ?? "failed";
-      const res = refusal === "other" ? how : refusal;
-      // An answer that bob itself cut off at the output limit has no count from the server.
-      const reported = answer && !(OUTPUT_CAP_MARK in answer) ? answer.usage : undefined;
-      const tokens = {
-        // pi counts what a provider has put into its cache just now by itself.
-        in: count((reported?.input ?? 0) + (reported?.cacheWrite ?? 0)),
-        cached: count(reported?.cacheRead),
-        out: count(reported?.output),
-        think: count(reported?.reasoning),
+): void {
+  const recorded = (inner: StreamSimple): StreamSimple => {
+    return (model, context, options) => {
+      const names = { prov: model.provider, model: model.id, use: useOf(options) };
+      const start = trail.ms();
+      const turn = trail.openTurn;
+      const step = trail.record("model", names);
+      const end = (answer?: AssistantMessage): void => {
+        const usage = answer?.usage;
+        const tokens = {
+          // pi counts what a provider has put into its cache just now by itself.
+          in: count(usage?.input, usage?.cacheWrite),
+          cached: count(usage?.cacheRead),
+          out: count(usage?.output),
+          think: count(usage?.reasoning),
+        };
+        const res = resultOf(model, options, answer);
+        const fields = { ...names, ...tokens, ms: trail.ms() - start, res };
+        trail.record("model.end", fields, { step, turn: turn?.n });
       };
-      const fields = { ...names, ...tokens, ms: trail.ms() - start, res };
-      trail.record("model.end", fields, { step, turn: turn?.n });
+      try {
+        const stream = inner(model, context, options);
+        void stream
+          .result()
+          .then(end)
+          .catch(() => end());
+        return stream;
+      } catch (error) {
+        end();
+        throw error;
+      }
     };
-    try {
-      const stream = await inner(model, context, options);
-      void stream.result().then(end, () => end());
-      return stream;
-    } catch (error) {
-      end();
-      throw error;
-    }
   };
+  runtime.streamSimple = recorded(runtime.streamSimple.bind(runtime));
+  runtime.stream = recorded(runtime.stream.bind(runtime) as StreamSimple) as ModelRuntime["stream"];
 }

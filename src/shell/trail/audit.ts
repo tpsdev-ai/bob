@@ -216,17 +216,22 @@ function countNames(
   return [...counts].map(([name, count]) => `${name} ${count}`).join(", ");
 }
 
-const sumOf = (lines: readonly TrailLine[], key: string): number =>
-  lines.reduce((sum, line) => sum + (Number(line[key]) || 0), 0);
+/** The steps of this kind that have no end among these lines. */
+function openOf(lines: readonly TrailLine[], kind: string): TrailLine[] {
+  const ended = new Set(lines.filter((line) => line.k === `${kind}.end`).map((line) => line.step));
+  return lines.filter((line) => line.k === kind && !ended.has(line.n));
+}
 
-/** How many calls each model had, by how they ended, and their tokens. */
-function modelText(calls: readonly TrailLine[], ends: readonly TrailLine[]): string {
+/** How many calls each model had, by how they ended, and their tokens. A call is its
+ *  `model.end` line, or its `model` line while it has no end. */
+function modelText(calls: readonly TrailLine[]): string {
   const names = countNames(calls, (call) => {
-    const end = ends.find((line) => line.step === call.n);
-    return `${String(call.prov)}/${String(call.model)} ${String(end?.res ?? "without an end")}`;
+    return `${String(call.prov)}/${String(call.model)} ${String(call.res ?? "without an end")}`;
   });
-  const read = sumOf(ends, "in") + sumOf(ends, "cached");
-  return `${calls.length} model calls (${names}; ${read} tokens in, ${sumOf(ends, "out")} out)`;
+  const sum = (key: string): number =>
+    calls.reduce((total, call) => total + (Number(call[key]) || 0), 0);
+  const read = sum("in") + sum("cached");
+  return `${calls.length} model calls (${names}; ${read} tokens in, ${sum("out")} out)`;
 }
 
 /** One turn with everything that names it, wherever it stands in the process's file. */
@@ -234,15 +239,14 @@ function turnText(file: TrailFile, turn: TrailLine): string {
   const own = file.turns.get(turn.n as number) ?? [];
   const kind = (k: string): TrailLine[] => own.filter((line) => line.k === k);
   const ended = kind("tool.end");
-  const steps = new Set(ended.map((line) => line.step));
-  const open = kind("tool").filter((line) => !steps.has(line.n));
+  const open = openOf(own, "tool");
   const refused = kind("tool.no");
   const bits: string[] = [];
   if (ended.length > 0) bits.push(`${ended.length} tools (${countNames(ended)})`);
   if (refused.length > 0) bits.push(`${refused.length} not run (${countNames(refused)})`);
   if (open.length > 0) bits.push(`${open.length} without an end (${countNames(open)})`);
-  const calls = kind("model");
-  if (calls.length > 0) bits.push(modelText(calls, kind("model.end")));
+  const calls = [...kind("model.end"), ...openOf(own, "model")];
+  if (calls.length > 0) bits.push(modelText(calls));
   const job = typeof turn.job === "string" ? ` ${turn.job}` : "";
   const res = String(kind("turn.end")[0]?.res ?? "open");
   return `turn ${String(turn.org)}${job}: ${res}${bits.length > 0 ? ` — ${bits.join(", ")}` : ""}`;
@@ -267,6 +271,7 @@ function endText(file: TrailFile): string {
 export function formatReport(read: AuditRead, from = -Infinity, to = Infinity): string[] {
   const out: string[] = [];
   for (const file of read.files) {
+    const open = new Set(openOf(file.lines, "model"));
     for (const line of file.lines) {
       if (lineTime(line) < from || lineTime(line) > to) continue;
       if (line.k === "start") {
@@ -280,9 +285,8 @@ export function formatReport(read: AuditRead, from = -Infinity, to = Infinity): 
       } else if (line.k === "gap") {
         const steps = `${String(line.from)} to ${String(line.to)}`;
         out.push(`${clockOf(line)} hole: steps ${steps} have no line (${String(line.why)})`);
-      } else if (line.k === "model" && line.turn === undefined) {
-        const ends = file.lines.filter((end) => end.k === "model.end" && end.step === line.n);
-        out.push(`${clockOf(line)} outside a turn: ${modelText([line], ends)}`);
+      } else if (line.turn === undefined && (line.k === "model.end" || open.has(line))) {
+        out.push(`${clockOf(line)} outside a turn: ${modelText([line])}`);
       }
     }
     const last = file.lines.at(-1);
