@@ -239,6 +239,26 @@ describe("F1 — the guard-install predicate and a supplied provenance tag", () 
     b.dispose();
     expect([b.guardVerbs.length, calls.n]).toEqual([GUARD_VERB_COUNT, 1]);
   });
+
+  it("bob#625: a provider that is called directly goes past the trail and not past the guard", async () => {
+    agent("anthropic");
+    const { runtime, calls } = await stubRuntime("anthropic", "claude-sonnet-4-6");
+    const tag = new ProvenanceTag();
+    const trail = new TrailRecorder({ agent: AGENT, home: root });
+    const b = await buildKept({ provenance: tag, modelRuntime: runtime }, [], trail);
+    const provider = b.runtime.getProvider("anthropic") as unknown as ModelRuntime;
+    const direct = {
+      getModel: b.runtime.getModel.bind(b.runtime),
+      streamSimple: provider.streamSimple,
+    };
+    const ask = () => oneRequest(direct as never, "anthropic", "claude-sonnet-4-6");
+    expect([await ask(), calls.n]).toEqual(["stub transport reached", 1]);
+    tag.write("private", "broker-result");
+    expect([(await ask()).includes(PRIVATE_MODEL_UNAVAILABLE), calls.n]).toEqual([true, 1]);
+    b.dispose();
+    const kinds = auditTrail(AGENT, root).files.flatMap((file) => file.lines.map((l) => l.k));
+    expect(kinds.filter((kind) => String(kind).startsWith("model"))).toEqual([]);
+  });
 });
 
 // ── F2: a scripted session whose active tools the test controls ─────────────

@@ -180,7 +180,7 @@ export async function converse(
     const turn: TrailTurn = { n: trail.record("turn", { org: "talk" }) };
     endTurn = (res) => {
       endTurn = () => {};
-      trail.record("turn.end", { org: "talk", res }, { turn: turn.n });
+      trail.endTurn(turn, { org: "talk", res });
     };
     let res = "failed";
     let reason: string | undefined;
