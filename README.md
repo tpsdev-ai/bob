@@ -612,33 +612,38 @@ From the `start` line until the process ends, bob writes down the connections an
 that Node and undici announce of this process, and the programs that it starts. A `conn`
 line is a connection that was made or that failed, with the host as it was asked for and
 the port when it got that far, or `unix` for a local socket. When code answers the lookup
-of a name itself, at once, the line has the address instead of the name. A connection that
-is given up before its name was looked up or an address was tried has no line. One that
-stood has a `conn.end` when it closes, with the bytes read and written; one that is still
-open when the process ends has none.
+of a name itself, at once, the line has the address that was tried instead of the name. A
+connection that ends before Node has told of a lookup or has tried an address has no line.
+One that stood has a `conn.end` when it closes, with the bytes read and written; one that
+is still open when the process ends has none.
 
 A `req` line is an HTTP request by `fetch`, `undici`, `node:http` or `node:https`, with
 its method and the answer's status, written when the answer begins, or the error's code
-when it fails before. The place in it is the one that its connection had reached: behind
-an HTTP proxy that is the proxy, and there is none when bob did not see that connection
-being made, as inside a proxy's tunnel. `GET` with `101` is a request whose server agreed
-to change the protocol, as for a WebSocket. Connections and requests stand side by side: no
+when it fails before; a method or a code that is not in a fixed list is `other`. With
+`node:http` and `node:https`, an answer that gives the connection over to the program
+(`101`, or any to `CONNECT`) is written when the request closes, and not at all when the
+process ends before. The place in the line is the one that its connection had reached:
+behind an HTTP proxy that is the proxy, and there is none when bob does not know the
+connection, as inside a proxy's tunnel. Connections and requests stand side by side: no
 request says which connection it used. A request by which `fetch` or `undici` changes the
-protocol, which includes a WebSocket of Node's own that opens, and one by `node:http2`
-have only the connection's lines. UDP, the questions to a name server and what a worker
+protocol, as for a WebSocket of Node's own, may have only the connection's lines, and one
+by `node:http2` has only those. UDP, the questions to a name server and what a worker
 thread does have no line.
 
-A `proc` line is a program that this process has started or, when it waits for the
-program (`spawnSync`, `execFileSync`, `execSync`), is about to start, by name when it is
-one of a fixed list. It is `other` when not, and when one of these three calls has a
-`shell` option that is inherited or behind a getter. Its `proc.end` says how it ended, and
-`failed` also stands for one that could not be started; a program that outlives the
-process has none. A call that throws instead of starting a program that bob does not wait
-for has no line, nor does one that code makes through a copy of one of the three from
-before the trail. What a program does is not recorded.
+A `proc` line is a program that this process has started or, with `spawnSync`,
+`execFileSync` and `execSync`, is about to start, by name when it is one of a fixed list,
+else `other`. For these three it is the name that the call gives, whatever its options say;
+`execSync` gets a command line and has `sh`. The `proc.end` says how the program ended, and
+`failed` also stands for one that could not be started and for a call of `execFileSync` or
+`execSync` that throws, unless a signal ended the program (`cut-off`); a program that
+outlives the process has none. There is no line for any other call that throws instead of
+starting a program, for a program that the process has started just before it ends, and for
+a call through a copy of one of the three from before the trail. What a program does is not
+recorded.
 
-These lines hold no path, no query, no header and no argument. Each belongs to the turn
-that was open when the connection, request or program began.
+These lines hold no path, no query, no header and no argument. Each has the number of the
+turn that was open when the connection, request or program began. They are the process's own
+account of what it does: code that runs in it can keep something out of them.
 
 `bob audit <agent> [--from <time>] [--to <time>] [--json] [--check]` prints the starts
 and stops, the arrivals that became no turn, the turns with their tools, refusals, model

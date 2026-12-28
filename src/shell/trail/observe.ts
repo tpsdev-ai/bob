@@ -1,6 +1,6 @@
 // observe.ts — connections, HTTP requests and started programs in the trail (bob#625).
-// Node and undici announce them on diagnostics channels, but no program that the process waits
-// for (watchWaiting). The lines are written side by side: no request is matched to the
+// Node and undici announce them on diagnostics channels, but no program that is started by one
+// of the three calls that wait for it (watchWaiting). The lines are written side by side: no request is matched to the
 // line of its connection. Each one belongs to the turn that was open when it began. An error
 // in here stays in here, and no listener is added that Node counts to decide what to do:
 // `errorMonitor` handles no error, and `upgrade` gets none.
@@ -12,6 +12,7 @@ import type { ClientRequest, IncomingMessage } from "node:http";
 import { syncBuiltinESMExports } from "node:module";
 import type { Socket } from "node:net";
 import { basename } from "node:path";
+import { types } from "node:util";
 import type { TrailRecorder } from "./record.js";
 import { type Told, trailChannel } from "./tell.js";
 
@@ -22,14 +23,21 @@ interface Begun {
   turn: number | undefined;
   start: number;
 }
+/** How a program has ended; both are empty when it was not started. */
+interface Ended {
+  status?: number | null;
+  signal?: string | null;
+}
 interface Request extends Begun {
   /** The connection that undici gave it. */
   socket?: object;
 }
 /** One attempt of a socket to connect, and the connection that comes of it. */
 interface Attempt extends Begun {
-  /** Node is still inside the call that began it. */
-  atOnce?: boolean;
+  /** True until the first microtask after Node has announced it. */
+  atOnce: boolean;
+  /** The name that was looked up for it. */
+  name?: string;
   place?: { host?: string; port?: number; unix?: true };
   stage?: "failed" | "connected" | "ended";
   step?: number | undefined;
@@ -64,17 +72,18 @@ const hear = <T>(channel: string, listener: (message: T) => void): void =>
 
 const begin = (): Begun => ({ turn: trail.openTurn?.n, start: trail.ms() });
 
-/** What gave up at a signal has one code here; it can also come with a number or without one. */
+/** `AbortError` and `TimeoutError` have one code here: they come with a number or without any. */
 const codeOf = (error: Failure): unknown =>
-  error?.name === "AbortError" || error?.name === "TimeoutError"
-    ? "ABORT_ERR"
-    : (error?.code ?? "other");
+  quietly(() =>
+    error?.name === "AbortError" || error?.name === "TimeoutError" ? "ABORT_ERR" : error?.code,
+  ) ?? "other";
 
-/** The line of an attempt that made no connection. It has none without a place, when it was
- *  given up before Node had looked the name up or had tried an address. */
+/** The line of an attempt that made no connection. It has none without a place, when it ended
+ *  before Node had told of a lookup or had tried an address. */
 function failAttempt(at: Attempt): void {
-  if (at.stage !== undefined || at.place === undefined) return;
+  if (at.stage !== undefined) return;
   at.stage = "failed";
+  if (at.place === undefined) return;
   trail.record("conn", { ...at.place, err: at.err ?? "other" }, { turn: at.turn });
 }
 
@@ -109,17 +118,21 @@ function watchSocket(socket: Socket): void {
   on("lookup", (at, _err: unknown, address: string, _family: unknown, name: string) => {
     // An answer at once does not come from a name server. undici gives one of its own when it
     // connects to an address, with the name in the request's `Host` header.
-    at.place = { host: at.atOnce && address ? address : name };
+    if (at.atOnce && address) return;
+    // One that comes when the attempt is over is of a lookup that was given up.
+    if (at.stage !== undefined) return;
+    at.name = name;
+    at.place = { host: name };
   });
   on("connectionAttempt", (at, address: string, port?: number) => {
     // For a local socket the address is a path, which no line may hold.
-    at.place = port === undefined ? { unix: true } : { host: at.place?.host ?? address, port };
+    at.place = port === undefined ? { unix: true } : { host: at.name ?? address, port };
   });
   on("connect", (at) => {
     at.stage = "connected";
     at.step = trail.record("conn", { ...at.place }, { turn: at.turn });
   });
-  // While it connects, an error or an end is news of the attempt before this one.
+  // An error or an end that is heard while it connects is left to the attempt before this one.
   on(errorMonitor, (at, error: Failure) => {
     if (socket.connecting) return;
     at.err = codeOf(error);
@@ -150,8 +163,8 @@ function watchRequest(request: ClientRequest): void {
   const fail = (error: Failure): void =>
     endRequest(request, request.socket, { err: codeOf(error) });
   request.on(errorMonitor, quiet(fail));
-  // Node announces no answer that gives the connection over (101, or any to CONNECT), and
-  // no error for a request that was given up without one.
+  // Node announces no answer that gives the connection over (101, or any to CONNECT) and not
+  // every request that is given up.
   const close = (): void => {
     const { res } = request as { res?: IncomingMessage };
     const answer = res ? { st: res.statusCode } : { err: request.aborted ? "ABORT_ERR" : "other" };
@@ -160,8 +173,7 @@ function watchRequest(request: ClientRequest): void {
   request.once("close", quiet(close));
 }
 
-function endProgram(prog: string, begun: Begun, ended: unknown, step?: number): void {
-  const { status, signal } = Object(ended) as { status?: number | null; signal?: string | null };
+function endProgram(prog: string, begun: Begun, { status, signal }: Ended, step?: number): void {
   const res = signal ? "cut-off" : status === 0 ? "ok" : "failed";
   const fields = { prog, rc: status ?? undefined, res, ms: trail.ms() - begun.start };
   trail.record("proc.end", fields, { step, turn: begun.turn });
@@ -181,40 +193,43 @@ function watchProgram(child: ChildProcess): void {
   const fail = (): void => {
     if (child.pid === undefined) endProgram(prog(), begun, {});
   };
-  child.on(errorMonitor, quiet(fail));
+  child.once(errorMonitor, quiet(fail));
 }
 
-/** The program that a call of one of the three below starts. A `shell` that is inherited or
- *  behind a getter is not read, so nothing says which program it is. */
-function programOf(name: string, [file, second, third]: unknown[]): string {
-  const isSecond = name === "execSync" || (second != null && !Array.isArray(second));
-  const options = Object(isSecond ? second : third) as object;
-  const own = Object.getOwnPropertyDescriptor(options, "shell");
-  if (own === undefined ? "shell" in options : own.get !== undefined) return "other";
-  const shell = own?.value || name === "execSync";
-  const program = typeof shell === "string" ? shell : shell ? "sh" : file;
-  return typeof program === "string" ? basename(program) : "other";
+/** The program as one of the three below names it; `execSync` gets a command line. The options
+ *  are the caller's, and nothing of them is read here. */
+function programOf(name: string, file: unknown): string {
+  if (name === "execSync") return "sh";
+  return typeof file === "string" && !/\s/.test(file) ? basename(file) : "other";
 }
 
-/** Node announces no program that the process waits for, so these three are wrapped. */
+/** What a call has thrown tells how the program ended, unless it is the caller's own: no code
+ *  of it is run. A program that has ended well makes no call throw. */
+function thrown(error: unknown): Ended {
+  if (types.isProxy(error)) return {};
+  const own = (key: string) => Object.getOwnPropertyDescriptor(Object(error), key)?.value;
+  return { status: own("status") || null, signal: own("signal") };
+}
+
+/** Node announces no program that these three start, so they are wrapped. */
 function watchWaiting(name: "spawnSync" | "execFileSync" | "execSync"): void {
   const table = childProcess as unknown as Record<string, (...args: unknown[]) => unknown>;
   const original = table[name];
-  const start = (args: unknown[]) => {
-    const prog = quietly(() => programOf(name, args)) ?? "other";
+  const start = (file: unknown) => {
+    const prog = programOf(name, file);
     const begun = begin();
     const step = trail.record("proc", { prog });
-    return (ended: unknown) => endProgram(prog, begun, ended, step);
+    return (ended: Ended) => endProgram(prog, begun, ended, step);
   };
   table[name] = (...args) => {
-    const end = quietly(() => start(args));
-    let ended: unknown = { status: 0 };
+    const end = quietly(() => start(args[0]));
+    let ended: Ended = {};
     try {
       const result = original(...args);
-      if (name === "spawnSync") ended = result;
+      ended = name === "spawnSync" ? (result as Ended) : { status: 0 };
       return result;
     } catch (error) {
-      ended = error;
+      ended = quietly(() => thrown(error)) ?? {};
       throw error;
     } finally {
       quietly(() => end?.(ended));

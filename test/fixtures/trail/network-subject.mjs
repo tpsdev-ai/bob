@@ -126,7 +126,7 @@ async function runProgramSuite() {
     runSyncCatch(() => execSync("no-such-program-bob-625", { stdio: "pipe" })),
   ];
 
-  // An option with code behind it is read as often as before, and what it throws comes out.
+  // What a caller gives is looked at as often as before, and what it throws comes out.
   let reads = 0;
   const counting = {
     get shell() {
@@ -134,13 +134,31 @@ async function runProgramSuite() {
       return false;
     },
   };
-  const readResults = [
-    spawnSync(process.execPath, ["-e", ""], counting).status,
-    runSyncCatch(() => execFileSync(process.execPath, ["-e", ""], counting)).ok,
-    runSyncCatch(() => execSync("exit 0", counting)).ok,
-    reads,
-  ];
-  const thrown = [null, 5, new Error("own")].map((value) => {
+  let looks = 0;
+  const look =
+    (trap) =>
+    (...args) => {
+      looks += 1;
+      return Reflect[trap](...args);
+    };
+  const traps = Object.fromEntries(
+    ["get", "has", "ownKeys", "getOwnPropertyDescriptor", "getPrototypeOf"].map((trap) => [
+      trap,
+      look(trap),
+    ]),
+  );
+  const watched = new Proxy({}, traps);
+  const readResults = [counting, watched].map((options) => [
+    spawnSync(process.execPath, ["-e", ""], options).status,
+    runSyncCatch(() => execFileSync(process.execPath, ["-e", ""], options)).ok,
+    runSyncCatch(() => execSync("exit 0", options)).ok,
+  ]);
+  const lookedAt = [reads, looks];
+  looks = 0;
+  const status = { get: () => look("get")({ status: 0 }, "status") };
+  const values = [null, 5, new Error("own"), { status: 0 }];
+  values.push(Object.defineProperty({}, "status", status), new Proxy({}, traps));
+  const thrown = values.map((value) => {
     const options = {
       get cwd() {
         throw value;
@@ -159,7 +177,8 @@ async function runProgramSuite() {
       }
     });
   });
-  return { asyncResults, syncResults, execFileResults, execResults, readResults, thrown };
+  const programs = { asyncResults, syncResults, execFileResults, execResults };
+  return { ...programs, readResults, lookedAt, thrown, looks };
 }
 
 /** What a program sees of a 101 answer, with its `upgrade` handler there or not. */
@@ -506,6 +525,8 @@ async function scenarioK() {
   // A message of another shape ends nothing.
   for (const name of ["undici:request:headers", "net.client.socket", "child_process"])
     tell(name, {});
+  spawnSync(process.execPath, ["-e", ""]);
+  await once(spawn(process.execPath, ["-e", ""]), "exit");
   await settle();
   console.log(JSON.stringify({ port }));
 }
@@ -529,6 +550,8 @@ async function scenarioL() {
       const sock = net.connect(port, "127.0.0.1");
       cleanup.child = child;
       cleanup.sock = sock;
+      // The steps keep the number that the turn had when they began.
+      trail.openTurn.n += 1;
       await Promise.all([seen, once(child, "spawn"), once(sock, "connect")]);
       return { fetchPromise, child, sock };
     };
@@ -547,10 +570,7 @@ async function scenarioL() {
       cleanup.sock = null;
     };
 
-    const turn = { n: 7 };
-    const first = await trail.runInTurn(turn, startThree);
-    // The steps keep the number that the turn had when they began.
-    turn.n = 8;
+    const first = await trail.runInTurn({ n: 7 }, startThree);
     await trail.runInTurn({ n: 8 }, () => endThree(first));
     await settle();
 
@@ -593,14 +613,19 @@ async function scenarioM() {
   child.stdin.end();
   await once(child, "exit");
   trail.sessionTurn = undefined;
-  spawnSync("echo a", { shell: true });
-  execFileSync("echo a", { shell: true });
-  spawnSync("echo a", { shell: "/bin/bash" });
-  spawnSync("echo a", { shell: true }, undefined);
-  spawnSync("echo a", { shell: true }, {});
-  spawnSync("echo a", undefined, { shell: true });
-  execSync("echo a", { shell: false, stdio: "pipe" });
-  spawnSync(process.execPath, Object.create({ shell: true }));
+  // A command line names no program, also when its last word is one of the list.
+  spawnSync("echo /bin/git", { shell: true });
+  execFileSync("echo /bin/git", { shell: true });
+  execSync("echo /bin/git", { stdio: "pipe" });
+  // It fails once, whatever else goes wrong with it later.
+  const lost = spawn("no-such-program-bob-625", [], {
+    stdio: ["ignore", "ignore", "ignore", "ipc"],
+  });
+  const errors = [];
+  lost.on("error", (error) => errors.push(error.code));
+  await settle();
+  lost.disconnect();
+  await settle();
   const missing = spawnSync("no-such-program-bob-625");
   let thrownCode = null;
   try {
@@ -621,7 +646,8 @@ async function scenarioM() {
   const lasting = spawn("sleep", ["2"], { stdio: "ignore", detached: true });
   await once(lasting, "spawn");
   lasting.unref();
-  console.log(JSON.stringify({ waited, running, missingCode, thrownCode, copied, code }));
+  const codes = { missingCode, thrownCode, errors, code };
+  console.log(JSON.stringify({ waited, running, copied, ...codes }));
 }
 
 async function scenarioN() {
@@ -753,6 +779,16 @@ async function scenarioP() {
       rejected.push(didReject);
       await settle();
     }
+    // An error that fails when it is asked for its name still ends its request.
+    const name = {
+      get() {
+        throw new Error("no name");
+      },
+    };
+    const odd = Object.defineProperty(new Error("odd"), "name", name);
+    const dispatcher = new Agent({ connect: (_to, done) => done(odd) });
+    const failed = undiciRequest(`http://127.0.0.1:${port}/`, { dispatcher });
+    rejected.push(await failed.catch((error) => error === odd));
     console.log(JSON.stringify({ port, rejected }));
   } finally {
     for (const res of pending) res.destroy();
@@ -876,6 +912,7 @@ async function scenarioS() {
   try {
     now = 100;
     const sock = net.connect(port, "127.0.0.1");
+    now = 103;
     await once(sock, "connect");
     now = 107;
     sock.destroy();
@@ -899,6 +936,7 @@ async function scenarioS() {
 
     now = 300;
     const child = spawn(process.execPath, ["-e", "process.stdin.resume()"]);
+    now = 305;
     await once(child, "spawn");
     now = 323;
     child.stdin.end();
@@ -956,6 +994,15 @@ async function scenarioT() {
     const named = await undiciRequest(`http://localhost:${port}/`, { dispatcher });
     await named.body.dump();
     await dispatcher.close();
+    // Two addresses at once: the line has the one that was tried, also when it is not allowed.
+    const answers = [1, 2].map((last) => ({ address: `127.0.0.${last}`, family: 4 }));
+    const both = net.connect({ host: marker, port, lookup: (_n, _o, done) => done(null, answers) });
+    await once(both, "connect");
+    both.destroy();
+    const blockList = new net.BlockList();
+    blockList.addAddress("127.0.0.1");
+    const lookup = (_name, _options, done) => done(null, [answers[0]]);
+    await closed(net.connect({ host: marker, port, lookup, blockList }).on("error", () => {}));
     await settle();
     console.log(JSON.stringify({ port, refused, marker, hosts }));
   } finally {
@@ -966,7 +1013,7 @@ async function scenarioT() {
 /** One socket that is told to connect again, and one that is given up while it connects. */
 async function scenarioU() {
   const trail = openTrail({ agent: "agent-a" });
-  const { port, close } = await startHttpServer(() => {});
+  const { port, close } = await startHttpServer((_req, res) => res.end("ok"));
   const refused = [await unusedPort(), await unusedPort()];
   try {
     const socket = new net.Socket();
@@ -1000,9 +1047,33 @@ async function scenarioU() {
     early.once("connectionAttempt", () => process.nextTick(() => early.destroy()));
     await once(early, "close");
 
+    // The answer to a lookup that was given up comes late: before the next attempt, or when
+    // that one stands.
+    for (const before of [true, false]) {
+      let answer;
+      const again = new net.Socket();
+      const lookup = (_name, _options, done) => {
+        answer = () => done(null, [{ address: "127.0.0.2", family: 4 }]);
+      };
+      again.connect({ host: "first.test", port, lookup });
+      again.destroy();
+      await closed(again);
+      if (before) answer();
+      await new Promise((resolve) => again.connect(port, "127.0.0.1", resolve));
+      if (!before) answer();
+      const over = closed(again);
+      http.get({ createConnection: () => again, port }, (res) => res.resume());
+      await over;
+      await settle();
+    }
+
     // Still open when the process ends.
     await once(net.connect(port, "127.0.0.1"), "connect");
-    process.stdout.write(JSON.stringify({ port, refused }), () => process.exit(0));
+    // No line: the process ends before Node has told that this one runs.
+    process.stdout.write(JSON.stringify({ port, refused }), () => {
+      spawn(process.execPath, ["-e", ""]);
+      process.exit(0);
+    });
     await settle(5_000);
   } finally {
     await close();
