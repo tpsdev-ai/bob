@@ -565,19 +565,25 @@ process and bob does not handle it (always for `kill -9`), when the line cannot 
 written, or when the file was removed and is still gone at the exit; a later step can
 make a removed file again, without the lines before it. bob deletes no trail file.
 
-A `model` line comes before each request that a session or a talk sends to a chat model
-through pi, with the names that pi has for the provider and the model. `use` marks two
-kinds that pi sends for itself: `summary`, a summary of the session or of a part of it,
-and `refresh`, a request repeated to keep the provider's cache. A request that bob
-refuses because the model is not allowed in a private session is not sent and has no
-line. `model.end` says how the request ended: `ok`, `capped`, `cut-off` or `failed`.
+A `model` line comes before each request that a session or a talk makes of a chat model
+through pi's model runtime, with the names that pi has for the provider and the model. An
+extension that calls a provider object itself goes past it. A virtual model has no line of
+its own, only the model that it chose. `use` tells what a request is for by its options:
+`summary` has those with which pi asks for a summary of the session or of a part of it, and
+`refresh` those with which it repeats a request to keep the provider's cache. A request of
+an extension with the same options has the same word. When bob refuses a request because
+the model is not allowed in a private session, it is not sent and has no line; one that is
+refused only while pi prepares it, because the session has just become private, has both
+lines and says `failed`.
+
+`model.end` says how the request ended: `ok`, `capped`, `cut-off` or `failed`.
 `capped` is pi's `length`, the end at the output limit or at the model's context window,
 and also stands for a request that bob itself broke off at the output limit. In a turn
 of the resident runtime `limit`, `payment`, `not-included` and `down` name the reason of
 a failure when bob could tell it; `down` includes a provider that did not answer.
 
 The line has the tokens that the server had reported by then: `in` without those it had
-cached, `cached`, `out`, and `think`, which is part of `out`. Only numbers above zero
+cached, `cached`, `out`, and `think`, which is part of `out`. Only whole numbers above zero
 are there, so a count that is missing does not say whether the server reported one. A
 second try after an empty answer is a request of its own; what the provider's client
 repeats by itself is not.
@@ -618,8 +624,6 @@ exit code 1, in every form of the command; with `--check` it is also 1 when no t
 file was found. `--check` alone also names a last line without its end. That is a fault
 only after a stop, because a process may be writing it. bob does not notice lines
 removed from the end of a file, a file that is gone, or a file that was written anew.
-A bob older than the one that wrote a file calls the kinds of line that it does not know
-damaged.
 
 ## `run` logs and retention
 

@@ -133,12 +133,19 @@ async function buildKept(
 }
 
 /** One streamSimple request on the session's runtime: what came back. */
-async function oneRequest(runtime: ModelRuntime, provider: string, modelId: string) {
+async function oneRequest(
+  runtime: ModelRuntime,
+  provider: string,
+  modelId: string,
+  options: object = {},
+) {
   const model = runtime.getModel(provider, modelId);
   try {
     const stream = (
       runtime as unknown as Record<string, (...a: unknown[]) => unknown>
-    ).streamSimple(model, { messages: [] }, {}) as { result(): Promise<{ errorMessage?: string }> };
+    ).streamSimple(model, { messages: [] }, options) as {
+      result(): Promise<{ errorMessage?: string }>;
+    };
     const message = (await stream.result()) ?? {};
     return message.errorMessage ?? "sent";
   } catch (err) {
@@ -206,21 +213,29 @@ describe("F1 — the guard-install predicate and a supplied provenance tag", () 
     expect(shape).toEqual({ guardVerbs: GUARD_VERB_COUNT, refused: true, transport: 0 });
   });
 
-  it("bob#625: the trail has a request that was sent, and none that the guard refused", async () => {
+  it("bob#625: the trail has a request that was sent, none that the guard refused at once, and a failed one that it refused later", async () => {
     agent("anthropic");
     const { runtime, calls } = await stubRuntime("anthropic", "claude-sonnet-4-6");
     const tag = new ProvenanceTag();
     const trail = new TrailRecorder({ agent: AGENT, home: root });
     const b = await buildKept({ provenance: tag, modelRuntime: runtime }, [], trail);
-    const seen = async () => {
-      await oneRequest(b.runtime, "anthropic", "claude-sonnet-4-6");
+    const seen = async (options = {}) => {
+      await oneRequest(b.runtime, "anthropic", "claude-sonnet-4-6", options);
       await new Promise((resolve) => setTimeout(resolve, 0));
       const lines = auditTrail(AGENT, root).files.flatMap((file) => file.lines);
-      return lines.filter((line) => String(line.k).startsWith("model")).map((line) => line.k);
+      return lines
+        .filter((line) => String(line.k).startsWith("model"))
+        .map((line) => line.res ?? line.k);
     };
-    expect(await seen()).toEqual(["model", "model.end"]);
-    tag.write("private", "broker-result");
-    expect(await seen()).toEqual(["model", "model.end"]);
+    expect([await seen(), calls.n]).toEqual([["model", "failed"], 1]);
+    // The session becomes private while pi prepares the request.
+    const transformHeaders = async (headers: object) => {
+      tag.write("private", "broker-result");
+      return headers;
+    };
+    const late = ["model", "failed", "model", "failed"];
+    expect([await seen({ transformHeaders }), calls.n]).toEqual([late, 1]);
+    expect([await seen(), calls.n]).toEqual([late, 1]);
     b.dispose();
     expect([b.guardVerbs.length, calls.n]).toEqual([GUARD_VERB_COUNT, 1]);
   });

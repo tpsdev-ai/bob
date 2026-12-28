@@ -17,6 +17,7 @@ import {
   createAssistantMessageEventStream,
   isContextOverflow,
 } from "@earendil-works/pi-ai";
+import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import type { StreamFunction } from "./model-budget.js";
 import {
   classifyProviderRefusal,
@@ -57,6 +58,8 @@ export interface ProviderEvidenceSink {
   last: ProviderEvidenceAttempt | undefined;
   /** Put a NEW empty object in `last` and return it. */
   startAttempt(): ProviderEvidenceAttempt;
+  /** The options of a request that repeats this one, with evidence of its own. */
+  renew?(options: object): object;
 }
 
 /** A sink whose attempts are never shared with an earlier one. */
@@ -266,7 +269,6 @@ export function withProviderRefusalEvidence(
     options?: Parameters<StreamFunction>[2],
   ): Promise<AssistantMessageEventStream> => {
     if (!deps.isAdmitted()) return inner(model, context, options);
-    const sink = createEvidenceSink();
     const supplied = (options ?? {}) as Record<string, unknown> & {
       onResponse?: (response: unknown, m: unknown) => unknown;
       onProviderStreamEvent?: (data: unknown, m: unknown) => unknown;
@@ -275,27 +277,33 @@ export function withProviderRefusalEvidence(
     const callerResponse = supplied.onResponse;
     const callerEvent = supplied.onProviderStreamEvent;
     const suppliedFetch = typeof supplied.fetch === "function" ? supplied.fetch : globalThis.fetch;
-    const nextOptions = {
-      ...supplied,
-      // The adapter's own timer would end a probe without evidence: see `probeFetch`.
-      ...(probeIdleTimeoutOf(options) === undefined ? {} : { timeoutMs: 2_147_483_647 }),
-      [PROVIDER_EVIDENCE]: sink,
-      fetch: evidenceFetch(probeFetch(suppliedFetch, options, model.provider, sink), sink),
-      onResponse: async (response: unknown, m: unknown) => {
-        const status = (response as { status?: unknown }).status;
-        // A 2xx status is not evidence.
-        if (typeof status === "number" && (status < 200 || status >= 300)) {
-          const attempt = sink.last ?? sink.startAttempt();
-          attempt.status = status;
-        }
-        await callerResponse?.(response, m);
-      },
-      onProviderStreamEvent: async (data: unknown, m: unknown) => {
-        observeProviderStreamEvent(sink, data);
-        await callerEvent?.(data, m);
-      },
-    } as never;
-    const source = await inner(model, context, nextOptions);
+    const observed = (current: object) => {
+      const sink = createEvidenceSink();
+      sink.renew = observed;
+      return {
+        ...current,
+        // The adapter's own timer would end a probe without evidence: see `probeFetch`.
+        ...(probeIdleTimeoutOf(options) === undefined ? {} : { timeoutMs: 2_147_483_647 }),
+        [PROVIDER_EVIDENCE]: sink,
+        fetch: evidenceFetch(probeFetch(suppliedFetch, options, model.provider, sink), sink),
+        onResponse: async (response: unknown, m: unknown) => {
+          const status = (response as { status?: unknown }).status;
+          // A 2xx status is not evidence.
+          if (typeof status === "number" && (status < 200 || status >= 300)) {
+            const attempt = sink.last ?? sink.startAttempt();
+            attempt.status = status;
+          }
+          await callerResponse?.(response, m);
+        },
+        onProviderStreamEvent: async (data: unknown, m: unknown) => {
+          observeProviderStreamEvent(sink, data);
+          await callerEvent?.(data, m);
+        },
+      };
+    };
+    const nextOptions = observed(supplied);
+    const sink = nextOptions[PROVIDER_EVIDENCE];
+    const source = await inner(model, context, nextOptions as never);
     const out = createAssistantMessageEventStream();
     void (async () => {
       let terminal: AssistantMessage | undefined;
@@ -342,4 +350,20 @@ export function withProviderRefusalEvidence(
     return out;
   };
   return wrapped as StreamFunction;
+}
+
+/**
+ * pi refreshes a provider's cache by repeating the agent's last request with the options of that
+ * one, while it may still be open. Give each refresh evidence of its own, so that its refusal is
+ * not taken for the agent's.
+ */
+export function separateRefreshEvidence(runtime: Pick<ModelRuntime, "streamSimple">): void {
+  const inner = runtime.streamSimple.bind(runtime);
+  runtime.streamSimple = (model, context, options) => {
+    const evidence = (options as { [PROVIDER_EVIDENCE]?: ProviderEvidenceSink } | undefined)?.[
+      PROVIDER_EVIDENCE
+    ];
+    const refresh = options?.disableContinuation === true && evidence?.renew?.(options);
+    return inner(model, context, refresh || options);
+  };
 }
