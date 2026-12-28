@@ -100,7 +100,6 @@ export function createTrailExtension(
       // pi's `turn_start` comes once for each round of its loop, and one prompt can have
       // several. A turn here is an agent run.
       pi.on("agent_start", () => {
-        stopReason = undefined;
         recorder.sessionTurn ??= { n: recorder.record("turn", { org: piTurns }) };
       });
       pi.on("turn_end", (event) => {
