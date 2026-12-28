@@ -1388,7 +1388,7 @@ describe("round 6, blocker 3 — group cleanup starts when the leader EXITS", ()
         // The timer-expiry hook creates lateResultFile and releaseFile. The
         // descendant copies that complete result to its inherited stdout, then
         // records whether the write succeeded while the reader was still held.
-        `sh -c 'trap "" TERM; while [ ! -e "${releaseFile}" ]; do sleep 0.01; done; cat "${lateResultFile}"; status=$?; printf "%s\\n" "$status" > "${writeStatusFile}"; exec sleep 60' &`,
+        `sh -c 'trap "" TERM; while [ ! -e "${releaseFile}" ]; do sleep 0.01; done; cat "${lateResultFile}"; status=$?; printf "%s\\n" "$status" > "${writeStatusFile}.part"; mv "${writeStatusFile}.part" "${writeStatusFile}"; exec sleep 60' &`,
         `echo $! > ${pidFile}`,
         "exit 0",
         "",
