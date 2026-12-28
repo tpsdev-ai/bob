@@ -26,6 +26,8 @@ import {
   wrongWeekdays,
 } from "../../src/shell/private-answers.js";
 import { DEFAULT_PROVIDER_REGISTRY } from "../../src/shell/provider-registry.js";
+import { auditTrail } from "../../src/shell/trail/audit.js";
+import { TrailRecorder } from "../../src/shell/trail/record.js";
 import * as fake from "./google-fake-478.js";
 
 const { AGENT, OWN_CALENDAR: OWN, SHARED_CALENDAR: FAMILY } = fake;
@@ -174,6 +176,23 @@ describe("private answers (bob#478)", () => {
     const list = { calendars_read: ["personal"], events: [row] };
     expect(results(h.requests[2])).toEqual([list, { events: [row] }]);
     expect(h.urls).toEqual(Array(3).fill(MODEL));
+  });
+
+  it("records each request to the model, and nothing of the question or the answer (bob#625)", async () => {
+    const home = mkdtempSync(join(tmpdir(), "bob-478-trail-"));
+    cleanups.push(() => rmSync(home, { recursive: true, force: true }));
+    const trail = new TrailRecorder({ agent: AGENT, home });
+    const h = harness([{ calls: [LOOKUP] }, { text: "dentist", finish: "length" }], { trail });
+    await trail.runInTurn({ n: 7 }, () => h.ask("question-1"));
+    const [file] = auditTrail(AGENT, home).files;
+    const names = { turn: 7, prov: expect.any(String), model: "local-a:local" };
+    expect(file?.lines).toMatchObject([
+      { n: 1, k: "model", ...names },
+      { n: 2, k: "model.end", ...names, step: 1, res: "ok" },
+      { n: 3, k: "model", ...names },
+      { n: 4, k: "model.end", ...names, step: 3, res: "capped" },
+    ]);
+    expect(JSON.stringify(file)).not.toMatch(/dentist|question-1/);
   });
 
   it("fresh-each-time: each question has a runtime of its own, and the model gets nothing of an earlier one", async () => {

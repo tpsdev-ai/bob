@@ -183,10 +183,26 @@ function clockOf(line: TrailLine): string {
 }
 
 /** "bash 2, read 1" */
-function countNames(lines: readonly TrailLine[]): string {
+function countNames(
+  lines: readonly TrailLine[],
+  nameOf = (line: TrailLine): string => String(line.name),
+): string {
   const counts = new Map<string, number>();
-  for (const line of lines) counts.set(String(line.name), (counts.get(String(line.name)) ?? 0) + 1);
+  for (const line of lines) counts.set(nameOf(line), (counts.get(nameOf(line)) ?? 0) + 1);
   return [...counts].map(([name, count]) => `${name} ${count}`).join(", ");
+}
+
+const sumOf = (lines: readonly TrailLine[], key: string): number =>
+  lines.reduce((sum, line) => sum + Number(line[key] ?? 0), 0);
+
+/** How many calls each model had, by how they ended, and their tokens. */
+function modelText(calls: readonly TrailLine[], ends: readonly TrailLine[]): string {
+  const names = countNames(calls, (call) => {
+    const end = ends.find((line) => line.step === call.n);
+    return `${String(call.prov)}/${String(call.model)} ${String(end?.res ?? "without an end")}`;
+  });
+  const read = sumOf(ends, "in") + sumOf(ends, "cached");
+  return `${calls.length} model calls (${names}; ${read} tokens in, ${sumOf(ends, "out")} out)`;
 }
 
 /** One turn with everything that names it, wherever it stands in the process's file. */
@@ -201,6 +217,8 @@ function turnText(file: TrailFile, turn: TrailLine): string {
   if (ended.length > 0) bits.push(`${ended.length} tools (${countNames(ended)})`);
   if (refused.length > 0) bits.push(`${refused.length} not run (${countNames(refused)})`);
   if (open.length > 0) bits.push(`${open.length} without an end (${countNames(open)})`);
+  const calls = kind("model");
+  if (calls.length > 0) bits.push(modelText(calls, kind("model.end")));
   const job = typeof turn.job === "string" ? ` ${turn.job}` : "";
   const res = String(kind("turn.end")[0]?.res ?? "open");
   return `turn ${String(turn.org)}${job}: ${res}${bits.length > 0 ? ` — ${bits.join(", ")}` : ""}`;
@@ -235,6 +253,9 @@ export function formatReport(read: AuditRead, from = -Infinity, to = Infinity): 
       } else if (line.k === "gap") {
         const steps = `${String(line.from)} to ${String(line.to)}`;
         out.push(`${clockOf(line)} hole: steps ${steps} have no line (${String(line.why)})`);
+      } else if (line.k === "model" && line.turn === undefined) {
+        const ends = file.lines.filter((end) => end.k === "model.end" && end.step === line.n);
+        out.push(`${clockOf(line)} outside a turn: ${modelText([line], ends)}`);
       }
     }
     const last = file.lines.at(-1);
@@ -248,9 +269,7 @@ export function formatReport(read: AuditRead, from = -Infinity, to = Infinity): 
       ? "The files are whole."
       : `The files have ${faults} fault(s); --check lists them.`,
   );
-  out.push(
-    "Not recorded yet: arrivals, model calls, requests, programs, memory, files; the lookups of a talk.",
-  );
+  out.push("Not recorded yet: arrivals, requests, programs, memory, files; the lookups of a talk.");
   out.push("The agent's own account writes these files.");
   return out;
 }

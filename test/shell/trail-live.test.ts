@@ -420,16 +420,29 @@ describe("a voice-origin turn through the real session factory", () => {
     const trail = new TrailRecorder({ agent: "testbot", home: root });
     const names = ["reachy_say", "mail_send", "sk-marker123", "mail_send", "reachy_say"];
     const lines = await voiceTurn(names, trail);
-    expect(lines.map((l) => [l.n, l.k, l.name, l.why ?? l.res, l.step])).toEqual([
-      [1, "turn", undefined, undefined, undefined],
-      [2, "tool", "reachy_say", undefined, undefined],
-      [3, "tool.no", "mail_send", "role", undefined],
-      [4, "tool.no", "unlisted", "unknown-tool", undefined],
+    const calls = lines.filter((l) => String(l.k).startsWith("tool"));
+    expect(calls.map((l) => [l.n, l.k, l.name, l.why ?? l.res, l.step])).toEqual([
+      [4, "tool", "reachy_say", undefined, undefined],
       [5, "tool.no", "mail_send", "role", undefined],
-      [6, "tool", "reachy_say", undefined, undefined],
-      [7, "tool.end", "reachy_say", "ok", 2],
-      [8, "tool.end", "reachy_say", "ok", 6],
-      [9, "turn.end", undefined, "ok", undefined],
+      [6, "tool.no", "unlisted", "unknown-tool", undefined],
+      [7, "tool.no", "mail_send", "role", undefined],
+      [8, "tool", "reachy_say", undefined, undefined],
+      [9, "tool.end", "reachy_say", "ok", 4],
+      [10, "tool.end", "reachy_say", "ok", 8],
+    ]);
+    // One request asked for the calls and one, after them, gave the answer.
+    expect(lines.map((l) => l.k).filter((kind) => kind !== "tool")).toEqual([
+      "turn",
+      "model",
+      "model.end",
+      "tool.no",
+      "tool.no",
+      "tool.no",
+      "tool.end",
+      "tool.end",
+      "model",
+      "model.end",
+      "turn.end",
     ]);
   }, 30_000);
 
@@ -465,9 +478,18 @@ describe("an interactive launch records one turn per agent run", () => {
       "Read note.txt.",
     );
     const lines = auditTrail("testbot", root).files.flatMap((file) => file.lines);
-    expect(lines.map((l) => l.k)).toEqual(["turn", "tool", "tool.end", "turn.end"]);
-    expect(lines.slice(1).map((l) => l.turn)).toEqual([1, 1, 1]);
-    expect(lines[3].res).toBe("ok");
+    expect(lines.map((l) => l.k)).toEqual([
+      "turn",
+      "model",
+      "model.end",
+      "tool",
+      "tool.end",
+      "model",
+      "model.end",
+      "turn.end",
+    ]);
+    expect(lines.slice(1).map((l) => l.turn)).toEqual([1, 1, 1, 1, 1, 1, 1]);
+    expect(lines.at(-1)?.res).toBe("ok");
   }, 30_000);
 
   it("ends a turn as failed when its last model request failed, and the next one as ok", async () => {
@@ -481,7 +503,16 @@ describe("an interactive launch records one turn per agent run", () => {
     await session.prompt("One.");
     await session.prompt("Two.");
     const lines = auditTrail("testbot", root).files.flatMap((file) => file.lines);
-    expect(lines.map((l) => l.res ?? l.k)).toEqual(["turn", "failed", "turn", "ok"]);
+    expect(lines.map((l) => l.res ?? l.k)).toEqual([
+      "turn",
+      "model",
+      "failed",
+      "failed",
+      "turn",
+      "model",
+      "ok",
+      "ok",
+    ]);
   }, 30_000);
 
   it("writes turn.end once as cut-off when disposed while its model request is open", async () => {
@@ -567,9 +598,11 @@ describe("runAgent keeps one turn across its own re-prompts", () => {
     });
     expect(res.exitCode).toBe(1);
     const lines = auditTrail("testbot", root).files.flatMap((file) => file.lines);
-    expect(lines.map((l) => [l.k, l.org, l.res])).toEqual([
-      ["turn", "run", undefined],
-      ["turn.end", "run", "timeout"],
+    expect(lines.map((l) => [l.k, l.turn, l.res])).toEqual([
+      ["turn", undefined, undefined],
+      ["model", 1, undefined],
+      ["model.end", 1, "cut-off"],
+      ["turn.end", 1, "timeout"],
     ]);
   }, 30_000);
 

@@ -18,6 +18,7 @@ import {
 } from "../../src/shell/provider-refusal.js";
 import { loadProviderRegistry, type ProviderRegistry } from "../../src/shell/provider-registry.js";
 import type { RunSession } from "../../src/shell/run.js";
+import { auditTrail } from "../../src/shell/trail/audit.js";
 import { createBoundAdmission as createTurnAdmission } from "./bound-admission.js";
 
 const PRIMARY = "agent-a";
@@ -270,6 +271,14 @@ describe("a refused turn runs on the next listed provider (#579 slice 4)", () =>
           ),
         ),
       ).toBe(true);
+      // The trail has both requests in the one turn.
+      const lines = auditTrail("agent-a").files.at(-1)?.lines ?? [];
+      const turn = lines.filter((line) => line.k === "turn").at(-1)?.n;
+      const ends = lines.filter((line) => line.k === "model.end" && line.turn === turn);
+      expect(ends.map((line) => [line.prov, line.model, line.res])).toEqual([
+        ["agent-a-runtime", "model-a", "limit"],
+        ["agent-b-runtime", "model-b", "ok"],
+      ]);
 
       // After the reset, exactly one request reaches the primary; the refused
       // prompt and its error are gone, the earlier exchange remains.
