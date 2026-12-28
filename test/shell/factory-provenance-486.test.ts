@@ -34,6 +34,8 @@ import {
 } from "../../src/shell/provenance-guard.js";
 import { resolveRunConfig } from "../../src/shell/run.js";
 import { type BobFactoryInput, createBobRuntimeFactory } from "../../src/shell/session.js";
+import { auditTrail } from "../../src/shell/trail/audit.js";
+import { TrailRecorder } from "../../src/shell/trail/record.js";
 import { AGENT, basePolicy } from "./google-fake-478.js";
 
 /** The verbs the guard puts in place: the wrapped and the refused ones. */
@@ -99,11 +101,15 @@ async function stubRuntime(provider: string, modelId: string) {
 }
 
 /** Build a real session through bob's ONE factory and keep it. */
-async function buildKept(extra: Partial<BobFactoryInput>, tools: string[] = []) {
+async function buildKept(
+  extra: Partial<BobFactoryInput>,
+  tools: string[] = [],
+  trail?: TrailRecorder,
+) {
   const { config } = resolveRunConfig({ name: AGENT, agentsRoot });
   const policy = { tools, excludeTools: [], resident: false, allowResidentShell: false };
   const factory = createBobRuntimeFactory({
-    config: { ...config, extensionSources: [], capabilityBySource: {} },
+    config: { ...config, extensionSources: [], capabilityBySource: {}, ...(trail && { trail }) },
     policy,
     deps: { log: () => {}, exit: () => {} },
     buildSession: createAgentSessionFromServices as never,
@@ -198,6 +204,25 @@ describe("F1 — the guard-install predicate and a supplied provenance tag", () 
     };
     b.dispose();
     expect(shape).toEqual({ guardVerbs: GUARD_VERB_COUNT, refused: true, transport: 0 });
+  });
+
+  it("bob#625: the trail has a request that was sent, and none that the guard refused", async () => {
+    agent("anthropic");
+    const { runtime, calls } = await stubRuntime("anthropic", "claude-sonnet-4-6");
+    const tag = new ProvenanceTag();
+    const trail = new TrailRecorder({ agent: AGENT, home: root });
+    const b = await buildKept({ provenance: tag, modelRuntime: runtime }, [], trail);
+    const seen = async () => {
+      await oneRequest(b.runtime, "anthropic", "claude-sonnet-4-6");
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      const lines = auditTrail(AGENT, root).files.flatMap((file) => file.lines);
+      return lines.filter((line) => String(line.k).startsWith("model")).map((line) => line.k);
+    };
+    expect(await seen()).toEqual(["model", "model.end"]);
+    tag.write("private", "broker-result");
+    expect(await seen()).toEqual(["model", "model.end"]);
+    b.dispose();
+    expect([b.guardVerbs.length, calls.n]).toEqual([GUARD_VERB_COUNT, 1]);
   });
 });
 
