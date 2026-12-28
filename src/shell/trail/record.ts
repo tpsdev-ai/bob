@@ -417,8 +417,7 @@ export class TrailRecorder {
   private made = false;
   /** The settings of the session before, when all their lines were written. */
   private lastSettings: string | undefined;
-  /** Whether a folder or file that is not there is made. */
-  private create = true;
+  private stopping = false;
 
   constructor(opts: RecorderOptions) {
     if (!AGENT_NAME.test(opts.agent)) {
@@ -483,7 +482,7 @@ export class TrailRecorder {
   /** The last line. Whatever is recorded after it is dropped. A trail that was removed
    *  meanwhile is not made again for it; one that could not be made until now is. */
   stop(rc: number): number | undefined {
-    this.create = !this.made;
+    this.stopping = true;
     const n = this.record("stop", { rc });
     this.stopped = true;
     return n;
@@ -523,6 +522,11 @@ export class TrailRecorder {
     if (this.writeLine(this.filesPath, JSON.stringify([n, path])) !== undefined) return undefined;
     this.files.set(path, n);
     return n;
+  }
+
+  /** Whether a folder or file that is not there is made. */
+  private get create(): boolean {
+    return !this.stopping || !this.made;
   }
 
   /** Go through the folders from the trail down, and refuse one that is a link. */
