@@ -1673,6 +1673,39 @@ describe("private answers (bob#478)", () => {
     ]);
   });
 
+  it("records tool.no for each call that is left when the question ends before bob comes to it (bob#625)", async () => {
+    const day = (n: number): [string, unknown] => {
+      const [start, end] = [n, n + 1].map((d) => `2026-12-${10 + d}T00:00:00-06:00`);
+      return ["calendar_events", { start, end, calendar: "personal" }];
+    };
+    const days = Array.from({ length: 13 }, (_, i) => day(i));
+    const refused = () => ({ status: 401, json: {} });
+    const cases: Array<[Said, string, Setup, unknown[]]> = [
+      // The model's answer was cut off: none of its calls is made.
+      [{ calls: [day(0), day(1)], finish: "length" }, "output limit", {}, []],
+      // The thirteenth lookup is one too many, and the call after it is left.
+      [{ calls: [...days, ["mail_search", {}]] }, "lookup limit", {}, ["limit"]],
+      // The first lookup finds that the grant is gone.
+      [{ calls: [day(0), ["web_fetch", {}]] }, "reads unavailable", { reply: refused }, []],
+    ];
+    const left = [["calendar_events", "calendar_events"], ["unlisted"], ["unlisted"]];
+    for (const [i, [step, reason, setup, before]] of cases.entries()) {
+      const home = mkdtempSync(join(tmpdir(), "bob-478-trail-"));
+      cleanups.push(() => rmSync(home, { recursive: true, force: true }));
+      const trail = new TrailRecorder({ agent: AGENT, home });
+      const h = harness([step], { trail, ...setup });
+      const turn = trail.record("turn", { org: "talk" });
+      expect(await trail.runInTurn({ n: turn }, () => h.ask("what is on?"))).toBe(NO_ANSWER_LINE);
+      expect(h.reasons).toEqual([reason]);
+      const lines = auditTrail(AGENT, home).files[0]?.lines ?? [];
+      const no = lines.filter((l) => l.k === "tool.no");
+      expect(no.map((l) => l.why)).toEqual([...before, ...left[i].map(() => "given-up")]);
+      expect(no.slice(before.length).map((l) => [l.name, l.turn])).toEqual(
+        left[i].map((name) => [name, turn]),
+      );
+    }
+  }, 15_000);
+
   it("makes no lookup and answers with no audit trail when the trail folder cannot be written (bob#625)", async () => {
     const home = mkdtempSync(join(tmpdir(), "bob-478-trail-"));
     cleanups.push(() => rmSync(home, { recursive: true, force: true }));

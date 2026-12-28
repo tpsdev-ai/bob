@@ -569,9 +569,10 @@ make a removed file again, without the lines before it. bob deletes no trail fil
 In a talk, a lookup in the calendar or the mail has a `tool` line before it is made. Its
 `tool.end` says how it ended and, when it was answered or refused, how many entries were
 read (`got`) and how many of them the model got (`rows`). A call that bob does not carry
-out has a `tool.no`: `unknown-tool`, `repeated` or `limit`. The lines hold no question,
-no search word and nothing from an entry. When the `tool` line cannot be written, the
-lookup is not made, and the talk says that it has no answer.
+out has a `tool.no`: `unknown-tool`, `repeated`, `limit`, or `given-up` when the
+question ended before bob came to it. The lines hold no question, no search word and
+nothing from an entry. When the `tool` line cannot be written, the lookup is not made,
+and the talk says that it has no answer.
 
 A `model` line comes before each request that a session or a talk sends to a chat model
 through pi, with the names that pi has for the provider and the model. `use` marks two
