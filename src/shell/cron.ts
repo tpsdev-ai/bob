@@ -62,8 +62,8 @@ export function startCronScheduler(deps: CronSchedulerDeps): CronSchedulerHandle
   // Single promise chain — serializes all fires so two entries (or a re-entrant
   // tick) never run concurrently.
   let chain: Promise<void> = Promise.resolve();
-  /** The entries that are due and wait for the one that runs. */
-  const waiting = new Set<CronEntry>();
+  /** The jobs that are due and wait for the one that runs. */
+  const waiting = new Set<{ name: string }>();
 
   // Arm one timer for `target` (ms since epoch). A timer longer than
   // MAX_TIMER_MS would overflow and fire at once, so wait the ceiling out and
@@ -87,9 +87,10 @@ export function startCronScheduler(deps: CronSchedulerDeps): CronSchedulerHandle
         timers.delete(handle);
         if (stopped) return;
         // Enqueue the fire on the serial chain, then reschedule the NEXT run.
-        waiting.add(entry);
+        const due = { name: entry.name };
+        waiting.add(due);
         chain = chain
-          .then(() => (waiting.delete(entry) ? fireOne(entry) : undefined))
+          .then(() => (waiting.delete(due) ? fireOne(entry) : undefined))
           .catch((err) => {
             // bob#579: the admission logged the one line for a refused turn.
             if (err instanceof ProviderRefusedError) return;
