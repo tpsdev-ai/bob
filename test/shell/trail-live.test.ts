@@ -851,7 +851,7 @@ describe("an interactive launch records one turn per agent run", () => {
     ]);
   }, 30_000);
 
-  it("ends a turn that is not cancelled as failed when pi cannot save the session", async () => {
+  it("records failed on a non-cancelled settlement after a session save failure, including during a second request", async () => {
     const read = { calls: [{ id: "t1", name: "read", args: { path: "note.txt" } }] };
     for (const [name, first, wanted] of [
       ["after-ok", [{ text: "DONE" }], ["ok", "failed"]],
@@ -885,7 +885,7 @@ describe("an interactive launch records one turn per agent run", () => {
     }
   }, 30_000);
 
-  it("ends a cancelled turn as cut-off, also when pi cannot save the session", async () => {
+  it("records cut-off on a cancelled settlement after a session save failure", async () => {
     const trail = new TrailRecorder({ agent: "testbot", home: root });
     const sessions = SessionManager.create(join(root, "testbot", "work"), join(root, "saved"));
     const open = Promise.withResolvers<void>();
