@@ -1656,9 +1656,7 @@ export function createBobRuntimeFactory(input: BobFactoryInput): CreateAgentSess
   // bob#625: registered after every extension that can refuse a tool call, so a call
   // that a gate refuses before this listener runs is recorded as `tool.no` by its end event.
   const trailExt =
-    config.trail !== undefined
-      ? createTrailExtension(config.trail, { ...(piTurns ? { piTurns } : {}), refusals })
-      : undefined;
+    config.trail !== undefined ? createTrailExtension(config.trail, refusals, piTurns) : undefined;
   // The active-tool check mirrors run.ts's assertAllowedToolsActive; kept as a
   // parameter so this module does not depend on run.ts at runtime.
   // (round 8, item 4) pi calls this factory AGAIN for `/new`, `/resume`, `/fork`,
@@ -1961,17 +1959,9 @@ export function createBobRuntimeFactory(input: BobFactoryInput): CreateAgentSess
           { ...config, ...(contractBlock !== undefined ? { contractBlock } : {}) },
           {
             ...(guard !== undefined ? { guard } : {}),
-            ...(writeSoulExt !== undefined ||
-            toolAdmissionExt !== undefined ||
-            trailExt !== undefined
-              ? {
-                  toolExtensions: [
-                    ...(writeSoulExt !== undefined ? [writeSoulExt] : []),
-                    ...(toolAdmissionExt !== undefined ? [toolAdmissionExt] : []),
-                    ...(trailExt !== undefined ? [trailExt] : []),
-                  ],
-                }
-              : {}),
+            toolExtensions: [writeSoulExt, toolAdmissionExt, trailExt].filter(
+              (ext) => ext !== undefined,
+            ),
             ...(webSession ? { webSession: true } : {}),
           },
         ),
@@ -1986,7 +1976,6 @@ export function createBobRuntimeFactory(input: BobFactoryInput): CreateAgentSess
     // leave every request unchecked while the session looked healthy.
     assertContractGuardLoaded(services.resourceLoader, guard);
     assertToolAdmissionGateLoaded(services.resourceLoader, toolAdmissionExt);
-    assertTrailExtensionLoaded(services.resourceLoader, trailExt);
     if (keyedProvider !== undefined && keyedRow !== undefined) {
       await assertKeyedRuntimeUnchanged(modelRuntime as ModelRuntime, {
         row: keyedRow,
@@ -2344,13 +2333,10 @@ export function assertTrailExtensionLoaded(
   loader: GateLoadSource,
   trail: InlineExtension | undefined,
 ): void {
-  if (trail === undefined) return;
-  const { errors, extensions } = loader.getExtensions();
-  const failures = (errors ?? []).filter((e) => e.path.startsWith("<inline:"));
-  const present =
-    Array.isArray(extensions) && extensions.some((e) => e.path === `<inline:${trail.name}>`);
-  if (failures.length === 0 && present) return;
+  const path = `<inline:${trail?.name}>`;
+  if (trail === undefined || loader.getExtensions().extensions?.some((e) => e.path === path))
+    return;
   throw new Error(
-    `bob: the audit-trail extension ${`<inline:${trail.name}>`} did not load; the session is refused rather than run unrecorded.`,
+    `bob: the audit-trail extension ${path} did not load; the session is refused rather than run unrecorded.`,
   );
 }

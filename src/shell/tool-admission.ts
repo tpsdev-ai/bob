@@ -80,7 +80,7 @@ export function admitToolCall(
 export interface ToolAdmissionPi {
   on(
     event: "tool_call",
-    handler: (event: { toolName: string; toolCallId?: string }) => unknown,
+    handler: (event: { toolName: string; toolCallId: string }) => unknown,
   ): void;
   events: Parameters<typeof getTurnAdmission>[0]["events"];
 }
@@ -121,7 +121,7 @@ export function createToolAdmissionExtension(opts: {
         });
         const decision = admitToolCall(event.toolName, origin);
         if (decision.allow) return undefined;
-        if (event.toolCallId !== undefined) refusals.note(event.toolCallId, "role");
+        refusals.note(event.toolCallId, "role");
         log(
           `bob: tool admission refused ${event.toolName} on a voice-origin turn: ${decision.reason}`,
         );

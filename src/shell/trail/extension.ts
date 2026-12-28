@@ -11,99 +11,46 @@
 // drop a call in that moment, when the turn is cancelled: its `tool.end` is then
 // `failed`, as for a tool that was cut off while it ran.
 //
-// In `piTurns` mode the extension also records one turn for each agent run,
-// from `agent_start` to `agent_settled` (or to `session_shutdown`, if it is
-// still open then); that is how the terminal sessions (`bob launch` and the setup
-// sessions) get their turn lines.
+// In `piTurns` mode the extension also records one turn for each agent run, from
+// `agent_start` to `agent_settled`, which pi awaits before it shuts down. That is how the
+// terminal sessions (`bob launch` and the setup sessions) get their turn lines.
 
 import type { InlineExtension } from "@earendil-works/pi-coding-agent";
-import type { TrailRecorder } from "./record.js";
-import { createToolRefusals, type ToolRefusals } from "./refusals.js";
+import type { TrailRecorder, TrailTurn } from "./record.js";
+import type { ToolRefusals } from "./refusals.js";
 
-interface TrailPiEvent {
-  toolCallId?: string;
-  toolName?: string;
+interface ToolEvent {
+  toolCallId: string;
+  toolName: string;
+}
+
+interface ToolEndEvent extends ToolEvent {
   isError?: boolean;
   durationMs?: number;
-  result?: unknown;
-  message?: unknown;
-  aborted?: boolean;
+  result?: { content?: { text?: string }[] };
 }
 
+/** The part of pi's extension interface that this file uses. */
 interface TrailPi {
-  on(event: "tool_call", handler: (event: TrailPiEvent) => unknown): void;
-  on(event: "tool_execution_end", handler: (event: TrailPiEvent) => unknown): void;
-  on(event: "turn_end", handler: (event: TrailPiEvent) => unknown): void;
-  on(event: "agent_start", handler: (event: TrailPiEvent) => unknown): void;
-  on(event: "agent_settled", handler: (event: TrailPiEvent) => unknown): void;
-  on(event: "session_shutdown", handler: (event: TrailPiEvent) => unknown): void;
-  getActiveTools?(): string[];
+  on(event: "tool_call", handler: (event: ToolEvent) => void): void;
+  on(event: "tool_execution_end", handler: (event: ToolEndEvent) => void): void;
+  on(event: "turn_end", handler: (event: { message?: { stopReason?: string } }) => void): void;
+  on(event: "agent_start", handler: () => void): void;
+  on(event: "agent_settled", handler: (event: { aborted?: boolean }) => void): void;
+  getActiveTools(): string[];
 }
 
-/** The result's text parts, or its JSON form when it has none. */
-export function resultText(result: unknown): string {
-  try {
-    if (typeof result === "string") return result;
-    if (result !== null && typeof result === "object") {
-      const content = (result as { content?: unknown }).content;
-      if (Array.isArray(content)) {
-        let text = "";
-        for (const part of content) {
-          if (
-            part !== null &&
-            typeof part === "object" &&
-            typeof (part as { text?: unknown }).text === "string"
-          ) {
-            text += (part as { text: string }).text;
-          }
-        }
-        if (text.length > 0) return text;
-      }
-    }
-    return JSON.stringify(result ?? "");
-  } catch {
-    return "";
-  }
-}
-
-/** The size of `resultText` in UTF-8 bytes. */
-export function resultBytes(result: unknown): number {
-  return Buffer.byteLength(resultText(result));
-}
-
-/** A reason label from the fixed list; the text itself is never stored. */
-function refusedWhy(event: TrailPiEvent, noted: string | undefined): string {
-  if (noted !== undefined) return noted;
-  const text = resultText(event.result);
-  // pi's own messages, compared by their fixed beginnings (or their fixed
-  // whole shape when the tool's name sits in the middle).
-  if (
-    text.startsWith("Unknown tool name: ") ||
-    /^Tool "[^"]*" not found$/.test(text) ||
-    /^Tool \S+ not found$/.test(text)
-  )
-    return "unknown-tool";
-  if (
-    text.startsWith('Invalid arguments for tool "') ||
-    text.startsWith('Validation failed for tool "')
-  )
-    return "bad-arguments";
-  if (text === "aborted" || text === "Operation aborted" || text === "Request was aborted")
-    return "cut-off";
-  return "other";
-}
-
-/** The result of pi's own turn, for a turn line's `res`. */
-function turnResult(message: unknown): string {
-  const stop = (message as { stopReason?: unknown } | undefined)?.stopReason;
-  if (stop === "error") return "failed";
-  if (stop === "aborted") return "cut-off";
-  return "ok";
+/** Why pi did not run a call, by pi's own fixed words. The text itself is never stored. */
+function refusedWhy(text: string): string {
+  if (/^Tool .+ not found$/.test(text)) return "unknown-tool";
+  if (/^(Invalid arguments|Validation failed) for tool "/.test(text)) return "bad-arguments";
+  return text === "Operation aborted" ? "cut-off" : "other";
 }
 
 export function createTrailExtension(
   recorder: TrailRecorder,
-  opts: { piTurns?: "run" | "setup"; refusals?: ToolRefusals } = {},
+  refusals: ToolRefusals,
+  piTurns?: "run" | "setup",
 ): InlineExtension {
   return {
     name: "bob-trail",
@@ -114,83 +61,52 @@ export function createTrailExtension(
       if (typeof recorder?.record !== "function") {
         throw new Error("bob: the audit-trail extension has no recorder");
       }
-      const refusals = opts.refusals ?? createToolRefusals();
       /** The steps of the calls that were let through and have not ended, by call id. A model
        *  can give two calls one id, so each id has a queue. */
       const open = new Map<string, (number | undefined)[]>();
-      /** pi's turns, when the extension records them itself. */
-      let piTurn: number | undefined;
-      const rememberTools = (): void => {
-        const names = pi.getActiveTools?.();
-        if (names !== undefined) recorder.setRegisteredTools(names);
-      };
-      const turnOf = (): number | undefined => recorder.currentTurn() ?? piTurn;
-      pi.on("tool_call", (event) => {
-        rememberTools();
-        const n = recorder.record("tool", { name: event.toolName }, { turn: turnOf() });
-        const id = event.toolCallId;
-        if (id !== undefined) open.set(id, [...(open.get(id) ?? []), n]);
-        return undefined;
+      /** The turn of a terminal session, and how pi's last message in it ended. */
+      let piTurn: TrailTurn | undefined;
+      let stopReason: string | undefined;
+      pi.on("tool_call", ({ toolCallId: id, toolName: name }) => {
+        recorder.setRegisteredTools(pi.getActiveTools());
+        open.set(id, [
+          ...(open.get(id) ?? []),
+          recorder.record("tool", { name }, { turn: piTurn?.n }),
+        ]);
       });
-      pi.on("tool_execution_end", (event) => {
-        rememberTools();
-        const id = event.toolCallId;
-        const [step, ...later] = (id === undefined ? undefined : open.get(id)) ?? [];
-        const seen = id !== undefined && open.delete(id);
-        if (seen && later.length > 0) open.set(id, later);
-        const turn = turnOf();
-        if (!seen) {
-          const noted = id === undefined ? undefined : refusals.take(id);
+      pi.on("tool_execution_end", ({ toolCallId: id, toolName: name, ...event }) => {
+        recorder.setRegisteredTools(pi.getActiveTools());
+        const text = (event.result?.content ?? []).map((part) => part.text).join("");
+        // Without a turn here the recorder takes the one that is open around this call.
+        const turn = piTurn?.n;
+        const steps = open.get(id) ?? [];
+        if (steps.length === 0) {
           recorder.record(
             "tool.no",
-            { name: event.toolName, why: refusedWhy(event, noted) },
+            { name, why: refusals.take(id) ?? refusedWhy(text) },
             { turn },
           );
           return;
         }
-        recorder.record(
-          "tool.end",
-          {
-            name: event.toolName,
-            bytes: resultBytes(event.result),
-            res: event.isError === true ? "failed" : "ok",
-            ...(typeof event.durationMs === "number" ? { ms: event.durationMs } : {}),
-          },
-          { turn, step },
-        );
+        const step = steps.shift();
+        const res = event.isError === true ? "failed" : "ok";
+        const bytes = Buffer.byteLength(text);
+        recorder.record("tool.end", { name, bytes, res, ms: event.durationMs }, { turn, step });
       });
-      const org = opts.piTurns;
-      if (org !== undefined) {
-        // pi's `turn_start` comes once per MODEL REQUEST, so a prompt that
-        // needs two requests would be two turns. A turn here is an agent run:
-        // it opens at the first `agent_start` and closes at `agent_settled`.
-        let lastMessage: unknown;
-        const close = (res: string): void => {
-          const turn = piTurn;
-          if (turn === undefined) return;
-          piTurn = undefined;
-          recorder.record("turn.end", { org, res }, { turn });
-        };
-        pi.on("turn_end", (event) => {
-          lastMessage = event.message;
-          return undefined;
-        });
-        pi.on("agent_start", () => {
-          rememberTools();
-          if (piTurn === undefined) piTurn = recorder.record("turn", { org });
-          lastMessage = undefined;
-          return undefined;
-        });
-        pi.on("agent_settled", (event) => {
-          close(event.aborted === true ? "cut-off" : turnResult(lastMessage));
-          return undefined;
-        });
-        // A session that ends with a turn still open closes it here.
-        pi.on("session_shutdown", () => {
-          close("cut-off");
-          return undefined;
-        });
-      }
+      if (piTurns === undefined) return;
+      // pi's `turn_start` comes once per MODEL REQUEST, so a prompt that needs two requests
+      // would be two turns. A turn here is an agent run.
+      pi.on("agent_start", () => {
+        piTurn ??= { n: recorder.record("turn", { org: piTurns }) };
+      });
+      pi.on("turn_end", (event) => {
+        stopReason = event.message?.stopReason;
+      });
+      pi.on("agent_settled", (event) => {
+        const res = event.aborted === true ? "cut-off" : stopReason === "error" ? "failed" : "ok";
+        recorder.record("turn.end", { org: piTurns, res }, { turn: piTurn?.n });
+        piTurn = undefined;
+      });
     }) as (pi: unknown) => void,
   };
 }

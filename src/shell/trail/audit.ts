@@ -34,29 +34,34 @@ export interface AuditRead {
   findings: Finding[];
 }
 
-const HASH_TAIL = /,"h":"([0-9a-f]{64})"\}$/;
+/** The recorder writes printable ASCII without a backslash, so no value that is printed from a
+ *  row can move the cursor of a terminal. */
+const ROW = /^[ -[\]-~]+,"h":"([0-9a-f]{64})"\}$/;
 
 const isCount = (value: unknown): value is number =>
   Number.isSafeInteger(value) && Number(value) > 0;
 
-/** One row as a trail line of this process, or undefined when it is none. */
-function parseRow(text: string, agent: string, boot: string): TrailLine | undefined {
-  let value: unknown;
+/** One row as a trail line of this process, with its hash, or undefined when it is none. */
+function parseRow(
+  text: string,
+  agent: string,
+  boot: string,
+): { line: TrailLine; hash: string } | undefined {
+  const hash = ROW.exec(text)?.[1];
+  let line: TrailLine | null;
   try {
-    value = JSON.parse(text);
+    line = JSON.parse(text);
   } catch {
     return undefined;
   }
-  if (value === null || typeof value !== "object" || Array.isArray(value)) return undefined;
-  const line = value as TrailLine;
-  if (line.v !== 1 || line.agent !== agent || line.boot !== boot) return undefined;
-  if (!isCount(line.n) || typeof line.k !== "string" || !HASH_TAIL.test(text)) return undefined;
+  if (line?.v !== 1 || line.agent !== agent || line.boot !== boot) return undefined;
+  if (hash === undefined || !isCount(line.n) || typeof line.k !== "string") return undefined;
   if (typeof line.t !== "string" || Number.isNaN(Date.parse(line.t))) return undefined;
   if (line.k === "gap") {
     const { from, to } = line;
-    if (!isCount(from) || !isCount(to) || from > to || to !== line.n - 1) return undefined;
+    if (!isCount(from) || to !== line.n - 1 || from > to) return undefined;
   }
-  return line;
+  return { line, hash };
 }
 
 function readFile(path: string, agent: string): TrailFile {
@@ -66,9 +71,9 @@ function readFile(path: string, agent: string): TrailFile {
   const note = (row: number, message: string, fatal = true): void => {
     findings.push({ file: path, row, message, fatal });
   };
-  const rows = readFileSync(path, "utf8").split("\n");
   // The recorder ends each line, so what follows the last line end is not one.
-  const rest = rows.pop() ?? "";
+  const rows = readFileSync(path, "utf8").split("\n");
+  const rest = rows.pop();
   /** The hash of the line before, or undefined when that row was damaged. */
   let prev: string | undefined = "";
   let last = 0;
@@ -76,15 +81,15 @@ function readFile(path: string, agent: string): TrailFile {
   rows.forEach((text, index) => {
     const row = index + 1;
     if (stopped) note(row, "a line after the stop");
-    const line = parseRow(text, agent, boot);
-    if (line === undefined) {
+    const parsed = parseRow(text, agent, boot);
+    if (parsed === undefined) {
       note(row, "a damaged line");
       prev = undefined;
       last += 1;
       return;
     }
+    const { line, hash } = parsed;
     lines.push(line);
-    const hash = HASH_TAIL.exec(text)?.[1] ?? "";
     const body = `${text.slice(0, -(hash.length + ',"h":""}'.length))}}`;
     if (prev !== undefined && createHash("sha256").update(prev).update(body).digest("hex") !== hash)
       note(row, "changed, or a line before it was changed, added or removed");
@@ -163,9 +168,9 @@ export function parseTimeBound(text: string, now: Date = new Date()): number | u
   const [year, month, day, hour, minute, second] = parts
     .slice(1, 7)
     .map((part) => Number(part ?? 0));
-  // Date takes February 31 as March 3, so the day is compared.
+  // Date takes February 31 as March 3: a day that is not there moves the month.
   const utc = new Date(Date.UTC(year, month - 1, day, hour, minute, second));
-  if (utc.getUTCMonth() !== month - 1 || utc.getUTCDate() !== day) return undefined;
+  if (utc.getUTCMonth() !== month - 1) return undefined;
   return parts[7] === "Z"
     ? utc.getTime()
     : new Date(year, month - 1, day, hour, minute, second).getTime();
@@ -222,12 +227,11 @@ function endText(file: TrailFile): string {
 }
 
 /** The report for a person. Without a time range it also says how each process stands. */
-export function formatReport(read: AuditRead, from?: number, to?: number): string[] {
+export function formatReport(read: AuditRead, from = -Infinity, to = Infinity): string[] {
   const out: string[] = [];
   for (const file of read.files) {
     for (const line of file.lines) {
-      const time = lineTime(line);
-      if (time < (from ?? time) || time > (to ?? time)) continue;
+      if (lineTime(line) < from || lineTime(line) > to) continue;
       if (line.k === "start") {
         const parent = typeof line.parent === "string" ? `, started by ${line.parent}` : "";
         const text = `start, version ${String(line.ver)}, process ${String(line.pid)}${parent}`;
@@ -242,8 +246,8 @@ export function formatReport(read: AuditRead, from?: number, to?: number): strin
       }
     }
     const last = file.lines.at(-1);
-    if (from !== undefined || to !== undefined || last === undefined) continue;
-    if (!file.lines.some((line) => line.k === "stop"))
+    const stopped = file.lines.some((line) => line.k === "stop");
+    if (last !== undefined && !stopped && from === -Infinity && to === Infinity)
       out.push(`${clockOf(last)} last line; ${endText(file)}`);
   }
   const faults = read.findings.filter((finding) => finding.fatal).length;
@@ -266,27 +270,26 @@ export function runAudit(opts: AuditOptions): number {
     write(`bob audit: '${opts.agent}' is not a valid agent name`);
     return 2;
   }
-  const bounds: (number | undefined)[] = [];
+  const bounds = { from: -Infinity, to: Infinity };
   for (const flag of ["from", "to"] as const) {
     const text = opts[flag];
-    const bound = text === undefined ? undefined : parseTimeBound(text, opts.now);
-    if (text !== undefined && bound === undefined) {
+    if (text === undefined) continue;
+    const bound = parseTimeBound(text, opts.now);
+    if (bound === undefined) {
       write(
         `bob audit: --${flag} '${text}' is not a time I can read (HH:MM or YYYY-MM-DD[THH:MM])`,
       );
       return 2;
     }
-    bounds.push(bound);
+    bounds[flag] = bound;
   }
-  const [from, to] = bounds;
+  const { from, to } = bounds;
   const read = auditTrail(opts.agent, opts.home);
   const code = read.findings.some((finding) => finding.fatal) ? 1 : 0;
   if (opts.json === true) {
     const lines = read.files
       .flatMap((file) => file.lines)
-      .filter(
-        (line) => lineTime(line) >= (from ?? -Infinity) && lineTime(line) <= (to ?? Infinity),
-      );
+      .filter((line) => lineTime(line) >= from && lineTime(line) <= to);
     write(JSON.stringify(lines));
     return code;
   }

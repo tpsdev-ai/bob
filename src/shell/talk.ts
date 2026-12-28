@@ -118,7 +118,7 @@ export async function converse(
   name: string,
   answer: AnswerQuestion,
   isCurrent: () => boolean,
-  trail: TrailRecorder | undefined = undefined,
+  trail: TrailRecorder,
   streams: TalkStreams = { input: process.stdin, output: process.stdout },
 ): Promise<number> {
   const { input, output } = streams;
@@ -171,26 +171,24 @@ export async function converse(
     let shown = false;
     const show = (text: string): void => {
       clearInterval(dots);
-      if (over || !isCurrent()) return;
+      if (!isCurrent()) return;
       shown = clean(text) !== "";
       say(shown ? text : `${NO_ANSWER_LINE}\n(empty answer)`);
     };
     // bob#625: one `talk` turn per question. The lookups inside are not in the trail yet.
-    const turn: TrailTurn = { n: trail?.record("turn", { org: "talk" }) };
+    const turn: TrailTurn = { n: trail.record("turn", { org: "talk" }) };
     endTurn = (res) => {
       endTurn = () => {};
-      trail?.record("turn.end", { org: "talk", res }, { turn: turn.n });
+      trail.record("turn.end", { org: "talk", res }, { turn: turn.n });
     };
-    const asked = () => answer(admission, question, show);
     let res = "failed";
     let reason: string | undefined;
     try {
-      reason = await (trail === undefined ? asked() : trail.runInTurn(turn, asked));
+      reason = await trail.runInTurn(turn, () => answer(admission, question, show));
       if (reason === "time limit") res = "timeout";
       else if (reason === undefined && shown) res = "ok";
     } finally {
       token = undefined;
-      clearInterval(dots);
       endTurn(res);
     }
     if (reason !== undefined && isCurrent()) say(`(${reason})`);

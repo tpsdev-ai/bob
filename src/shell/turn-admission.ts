@@ -341,9 +341,9 @@ export function createTurnAdmission(
       const direct = approved.kind === "discord" && approved.guildId === undefined;
       const trailFields = {
         org: direct ? "discord-dm" : approved.kind,
-        ...(approved.kind === "cron" ? { job: approved.job } : {}),
-        ...(key !== undefined ? { conv: convNumber(key) } : {}),
-        ...(approved.kind === "discord" && approved.owner === true ? { owner: true } : {}),
+        job: approved.kind === "cron" ? approved.job : undefined,
+        conv: key === undefined ? undefined : convNumber(key),
+        owner: approved.kind === "discord" ? approved.owner : undefined,
       };
       const trailTurn: TrailTurn = {};
       let admitted = false;
@@ -544,24 +544,18 @@ export function createTurnAdmission(
           if (lastAssistant === undefined) return { kind: "none" };
           return { kind: "answer" };
         };
-        // bob#625: one turn line per admitted logical turn (written by `run`
-        // below), and the result its outcome gives.
-        const resultFor = (outcome: AttemptOutcome): string => {
-          switch (outcome.kind) {
-            case "answer":
-              return "ok";
-            case "refused":
-              return outcome.refusal.class === "limit" ? "limit" : "refused";
-            case "overflow":
-              return "limit";
-            case "aborted":
-              return "cut-off";
-            default:
-              return "failed";
-          }
+        // bob#625: the turn has the result of its last attempt; one that throws is in `run`.
+        const runAttempt = async (attemptTarget: RunSession): Promise<AttemptOutcome> => {
+          const outcome = await runAttemptInner(attemptTarget);
+          res = {
+            answer: "ok",
+            aborted: "cut-off",
+            overflow: "limit",
+            none: "failed",
+            refused: "refused",
+          }[outcome.kind];
+          return outcome;
         };
-        const runAttempt = (attemptTarget: RunSession): Promise<AttemptOutcome> =>
-          runAttemptInner(attemptTarget);
         try {
           const service = opts.providers;
           const call = (fn: () => void): void => {
@@ -591,7 +585,6 @@ export function createTurnAdmission(
             const outcome = await runAttempt(only);
             if (outcome.kind === "answer") {
               answered(0);
-              res = resultFor(outcome);
               return turn.messages;
             }
             if (outcome.kind === "refused") {
@@ -600,7 +593,6 @@ export function createTurnAdmission(
               else call(() => opts.onProviderRefused?.(outcome.refusal));
               throw outcome.refusal;
             }
-            res = resultFor(outcome);
             return turn.messages;
           }
           let lastRefusal: ProviderRefusedError | undefined;
@@ -711,13 +703,9 @@ export function createTurnAdmission(
             }
             if (outcome.kind === "answer") {
               answered(index);
-              res = resultFor(outcome);
               return turn.messages;
             }
-            if (outcome.kind !== "refused") {
-              res = resultFor(outcome);
-              return turn.messages;
-            }
+            if (outcome.kind !== "refused") return turn.messages;
             const refusal = outcome.refusal;
             lastRefusal = refusal;
             log(providerRefusalLogLine(refusal));

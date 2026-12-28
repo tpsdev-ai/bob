@@ -62,7 +62,7 @@ import {
   type RunSessionFactory,
   resolveRunConfig,
 } from "./run.js";
-import { openTrail, type TrailRecorder } from "./trail/record.js";
+import { openTrail } from "./trail/record.js";
 import {
   createTurnAdmission,
   getRegisteredVoiceSpeech,
@@ -112,8 +112,6 @@ export interface RunPersistentOptions {
   providerProbeMs?: number;
   // bob#234 test seam: how many conversations are kept.
   maxConversations?: number;
-  // bob#625: inject the process's trail recorder (tests).
-  trail?: TrailRecorder;
 }
 
 // A handle the caller (or a test) can use to drive a clean shutdown without a
@@ -157,9 +155,6 @@ function neverResolves(): Promise<void> {
 // to keep the process up. Factored out so tests can build the handle, exercise
 // multiple prompts, and shut down without keeping a process alive.
 export async function startPersistent(opts: RunPersistentOptions): Promise<PersistentHandle> {
-  // bob#625: the trail of this process, opened before the first session exists. A caller
-  // that passes its own (a test) opens and stops it.
-  const trail = opts.trail ?? openTrail({ agent: opts.name });
   const log = opts.log ?? ((m: string) => console.error(m));
   const root = opts.agentsRoot ?? join(homedir(), "agents");
   const {
@@ -192,9 +187,9 @@ export async function startPersistent(opts: RunPersistentOptions): Promise<Persi
   // BOB_PERSISTENT before loading extensions. A one-shot `bob run` leaves it
   // falsy and stays outbound-only.
   config.persistent = true;
-  // bob#625: the resident process's recorder is created by startPersistent.
+  // bob#625: the trail of this process, opened before the first session exists.
+  const trail = openTrail({ agent: opts.name, jobs: cron.map((entry) => entry.name) });
   config.trail = trail;
-  trail.setJobs(cron.map((entry) => entry.name));
   // bob#579 slice 3: `resolveRunConfig` returns `provider.fallbacks`; take every
   // listed provider's key into the runtime's ONE custody map BEFORE the first
   // session is built — that session's cleanup removes pi's own credential

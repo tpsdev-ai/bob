@@ -815,10 +815,9 @@ async function main(): Promise<number> {
       case "audit": {
         const agent = args.positional[0];
         if (agent === undefined || args.positional.length > 1) {
-          console.error(
-            "bob audit: usage: bob audit <agent> [--from <time>] [--to <time>] [--json] [--check]",
+          throw new UsageError(
+            "audit takes the agent's name (usage: bob audit <agent> [--from <time>] [--to <time>] [--json] [--check])",
           );
-          return 2;
         }
         const allowed = new Set(["from", "to", "json", "check"]);
         for (const key of Object.keys(args.flags)) {
@@ -830,12 +829,8 @@ async function main(): Promise<number> {
         }
         return runAudit({
           agent,
-          ...(stringFlag(args.flags, "from") !== undefined
-            ? { from: stringFlag(args.flags, "from") }
-            : {}),
-          ...(stringFlag(args.flags, "to") !== undefined
-            ? { to: stringFlag(args.flags, "to") }
-            : {}),
+          from: stringFlag(args.flags, "from"),
+          to: stringFlag(args.flags, "to"),
           json: boolFlag(args.flags, "json"),
           check: boolFlag(args.flags, "check"),
         });

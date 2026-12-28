@@ -2,6 +2,7 @@
 
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
   chmodSync,
   existsSync,
@@ -19,19 +20,23 @@ import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import { auditTrail, formatReport, parseTimeBound, runAudit } from "../../src/shell/trail/audit.js";
 import { createTrailExtension } from "../../src/shell/trail/extension.js";
-import { TrailRecorder } from "../../src/shell/trail/record.js";
+import { cleanFields, TrailRecorder } from "../../src/shell/trail/record.js";
 import { createToolRefusals, type ToolRefusals } from "../../src/shell/trail/refusals.js";
 
 const recordModule = join(import.meta.dir, "../../src/shell/trail/record.ts");
 const cliModule = join(import.meta.dir, "../../src/cli.ts");
 
 let home: string;
+const zone = process.env.TZ;
 
 beforeEach(() => {
+  // A zone that is not UTC, which is what `bun test` runs in.
+  process.env.TZ = "America/Los_Angeles";
   home = mkdtempSync(join(tmpdir(), "bob-trail-files-"));
 });
 
 afterEach(() => {
+  process.env.TZ = zone ?? "Etc/UTC";
   rmSync(home, { recursive: true, force: true });
 });
 
@@ -70,10 +75,10 @@ type PiHandler = (event: Record<string, unknown>) => unknown;
 function wireExtension(
   recorder: TrailRecorder,
   tools: readonly string[],
-  refusals?: ToolRefusals,
+  refusals: ToolRefusals = createToolRefusals(),
 ): Record<string, PiHandler> {
   const handlers: Record<string, PiHandler> = {};
-  const ext = createTrailExtension(recorder, refusals === undefined ? {} : { refusals });
+  const ext = createTrailExtension(recorder, refusals);
   const pi = {
     on: (name: string, handler: PiHandler) => {
       handlers[name] = handler;
@@ -288,6 +293,13 @@ describe("the recorder", () => {
     expect(out.join("\n")).toContain("no stop line, and its start has no line");
   });
 
+  it("leaves no file open", () => {
+    const r = rec("agent-a", { t: Date.UTC(2026, 11, 27, 9, 0, 0) });
+    const before = readdirSync("/dev/fd").length;
+    for (let i = 0; i < 50; i += 1) r.record("turn");
+    expect(readdirSync("/dev/fd")).toHaveLength(before);
+  });
+
   it("writes nothing after stop", () => {
     const clock = { t: Date.UTC(2026, 11, 27, 9, 0, 0) };
     const r = rec("agent-a", clock);
@@ -356,8 +368,57 @@ describe("the recorder", () => {
     ]);
   });
 
-  it("keeps every line at most 900 bytes with 64-char names and MAX_SAFE_INTEGER numbers", () => {
-    const agent = "a".repeat(64);
+  it("writes each field only with a value of its type", () => {
+    const names = { tool: new Set(["read", "t".repeat(65)]), job: new Set(["nightly", "a b"]) };
+    const cases: [string, Record<string, unknown>, Record<string, unknown>][] = [
+      ["start", { ver: "1.2.3", pid: 5 }, { ver: "1.2.3", pid: 5 }],
+      ["start", { ver: 1, pid: "5", parent: 1 }, { ver: "other", pid: "other", parent: "unknown" }],
+      ["start", { ver: "1.2.3-x", pid: Number.NaN }, { ver: "other", pid: "other" }],
+      ["start", { parent: "0123456789abcdef" }, { parent: "0123456789abcdef" }],
+      ["turn", { org: "run", owner: false, conv: undefined }, { org: "run", owner: false }],
+      ["turn", { org: ["run"], owner: "true" }, { org: "other", owner: "other" }],
+      ["turn", { job: "nightly" }, { job: "nightly" }],
+      ["turn", { job: "a b" }, { job: "unlisted" }],
+      ["turn", { job: "read" }, { job: "unlisted" }],
+      ["tool", { name: "read", why: "role" }, { name: "read" }],
+      ["tool", { name: "t".repeat(65) }, { name: "unlisted" }],
+      ["tool", { name: "nightly" }, { name: "unlisted" }],
+      ["no such kind", { name: "read" }, {}],
+    ];
+    for (const [kind, fields, wanted] of cases)
+      expect(cleanFields(kind, fields, names)).toEqual(wanted);
+  });
+
+  it("names the reason of a hole by the error's code", () => {
+    const clock = { t: Date.UTC(2026, 11, 27, 9, 0, 0) };
+    for (const [code, why] of [
+      ["ENOSPC", "disk-full"],
+      ["ENOENT", "no-folder"],
+      ["ENOTDIR", "no-folder"],
+      ["EACCES", "not-allowed"],
+      ["EPERM", "not-allowed"],
+      ["EIO", "other"],
+    ] as const) {
+      let failed = false;
+      const r = rec(`agent-${code.toLowerCase()}`, clock, {
+        write: (fd, data) => {
+          if (failed) return writeSync(fd, data);
+          failed = true;
+          throw Object.assign(new Error("refused"), { code });
+        },
+      });
+      r.start({ ver: "1.0.0" });
+      r.stop(0);
+      expect(auditTrail(r.agent, home).files[0]?.lines[0]?.why).toBe(why);
+    }
+  });
+
+  it("refuses an agent name that is not one", () => {
+    expect(() => new TrailRecorder({ agent: "../etc", home })).toThrow(/not a valid agent name/);
+  });
+
+  it("keeps every line at most 900 bytes with the longest names and numbers", () => {
+    const agent = "a".repeat(255);
     const tool = "t".repeat(64);
     const job = "j".repeat(64);
     const big = Number.MAX_SAFE_INTEGER - 1;
@@ -446,6 +507,17 @@ describe("the trail of a process", () => {
     expect(read0.files[0].lines[1].rc).toBe(0);
   }, 25_000);
 
+  it("does not make a trail again that was removed while the process ran", () => {
+    const res = runScript("removed.ts", [
+      `import { rmSync } from "node:fs";`,
+      `import { openTrail } from ${JSON.stringify(recordModule)};`,
+      `openTrail({ agent: "agent-a" });`,
+      `rmSync(process.env.BOB_STATE_DIR, { recursive: true });`,
+    ]);
+    expect(res.status).toBe(0);
+    expect(existsSync(join(home, ".bob"))).toBe(false);
+  }, 25_000);
+
   it("keeps earlier lines on SIGKILL without a stop line and reports it", () => {
     const res = runScript("sigkill.ts", [
       `import { openTrail } from ${JSON.stringify(recordModule)};`,
@@ -501,7 +573,7 @@ describe("the trail of a process", () => {
 });
 
 describe("the reader", () => {
-  it("--check exits 1 and names the row for all corruption cases", () => {
+  it("--check exits 1 and names exactly the damaged rows", () => {
     const cleanPath = writeCleanTrail("agent-clean");
     const cleanRows = readFileSync(cleanPath, "utf8").split("\n").filter(Boolean);
 
@@ -534,40 +606,41 @@ describe("the reader", () => {
           rows[2].replace('"res":"ok"', '"res":"failed"'),
           rows[3],
         ],
-        row: 3,
-        part: "changed, or a line before it was changed, added or removed",
+        wanted: ["3: changed, or a line before it was changed, added or removed"],
       },
       {
         agent: "agent-clean",
         path: cleanPath,
         base: cleanRows,
         edit: (rows: string[]) => [rows[0], rows[2], rows[3]],
-        row: 2,
-        part: "the numbers do not go on: 3 after 1",
+        wanted: [
+          "2: changed, or a line before it was changed, added or removed",
+          "2: the numbers do not go on: 3 after 1",
+        ],
       },
       {
         agent: "agent-clean",
         path: cleanPath,
         base: cleanRows,
         edit: (rows: string[]) => [rows[0], rows[1], rows[1], rows[2], rows[3]],
-        row: 3,
-        part: "changed, or a line before it was changed, added or removed",
+        wanted: [
+          "3: changed, or a line before it was changed, added or removed",
+          "3: the numbers do not go on: 2 after 2",
+        ],
       },
       {
         agent: "agent-clean",
         path: cleanPath,
         base: cleanRows,
         edit: (rows: string[]) => [rows[0], rows[1], "", rows[2], rows[3]],
-        row: 3,
-        part: "a damaged line",
+        wanted: ["3: a damaged line", "4: the numbers do not go on: 3 after 3"],
       },
       {
         agent: "agent-clean",
         path: cleanPath,
         base: cleanRows,
         edit: (rows: string[]) => [rows[0], "not json{", rows[2], rows[3]],
-        row: 2,
-        part: "a damaged line",
+        wanted: ["2: a damaged line"],
       },
       {
         agent: "agent-clean",
@@ -579,16 +652,18 @@ describe("the reader", () => {
           rows[2],
           rows[3],
         ],
-        row: 2,
-        part: "the numbers do not go on: 9007199254740991 after 1",
+        wanted: [
+          "2: changed, or a line before it was changed, added or removed",
+          "2: the numbers do not go on: 9007199254740991 after 1",
+          "3: the numbers do not go on: 3 after 9007199254740991",
+        ],
       },
       {
         agent: "agent-gap",
         path: gapRec.path,
         base: gapRows,
         edit: (rows: string[]) => [rows[0], rows[1].replace('"to":3', '"to":2'), rows[2], rows[3]],
-        row: 2,
-        part: "a damaged line",
+        wanted: ["2: a damaged line", "3: the numbers do not go on: 5 after 2"],
       },
     ];
 
@@ -598,8 +673,52 @@ describe("the reader", () => {
       expect(runAudit({ agent: c.agent, home, check: true, write: (line) => out.push(line) })).toBe(
         1,
       );
-      expect(out).toContain(`${c.path}:${c.row}: ${c.part}`);
+      expect(out).toEqual(c.wanted.map((text) => `${c.path}:${text}`));
     }
+  });
+
+  it("calls a row damaged when a field is wrong, also with the right hash", () => {
+    const path = writeCleanTrail("agent-a");
+    const first = readFileSync(path, "utf8").split("\n")[0] ?? "";
+    const good = {
+      v: 1,
+      agent: "agent-a",
+      boot: JSON.parse(first).boot,
+      n: 2,
+      t: "2026-12-27T09:00:00.000Z",
+      mt: 0,
+      k: "turn",
+    };
+    const findingsFor = (fields: object | null): string[] => {
+      const body = JSON.stringify(fields);
+      const hash = createHash("sha256").update(JSON.parse(first).h).update(body).digest("hex");
+      writeFileSync(path, `${first}\n${body.slice(0, -1)},"h":"${hash}"}\n`);
+      return auditTrail("agent-a", home).findings.map((finding) => finding.message);
+    };
+    expect(findingsFor(good)).toEqual([]);
+    const gap = { ...good, k: "gap", why: "other" };
+    for (const wrong of [
+      { ...good, v: 2 },
+      { ...good, agent: "agent-b" },
+      { ...good, boot: "0123456789abcdef" },
+      { ...good, n: 0 },
+      { ...good, n: 1.5 },
+      { ...good, n: "2" },
+      { ...good, k: undefined },
+      { ...good, job: "\u001B[2J" },
+      { ...good, job: "\u009B2J" },
+      { ...good, t: "yesterday" },
+      { ...good, t: 5 },
+      { ...gap, n: 3, from: 0, to: 2 },
+      { ...gap, n: 3, from: "2", to: 2 },
+      { ...gap, n: 3, from: 2, to: 1 },
+      { ...gap, n: 3, from: 3, to: 2 },
+      [good],
+      null,
+    ])
+      expect(findingsFor(wrong)).toEqual(["a damaged line"]);
+    writeFileSync(path, `${first}\n${JSON.stringify(good)}\n`);
+    expect(auditTrail("agent-a", home).findings.map((f) => f.message)).toEqual(["a damaged line"]);
   });
 
   it("handles trailing partial rows before or after stop and lines after stop", () => {
@@ -656,7 +775,8 @@ describe("the reader", () => {
 
   it("keeps each process turn's tools separate even with matching line numbers", () => {
     const clockA = { t: Date.UTC(2026, 11, 27, 9, 0, 0) };
-    const a = rec("agent-a", clockA);
+    // The names sort the other way round than the times do.
+    const a = rec("agent-a", clockA, { boot: "f".repeat(16) });
     a.setRegisteredTools(["read"]);
     expect(a.start({ ver: "1.0.0", pid: 999101 })).toBe(1);
     const turnA = a.record("turn", { org: "run" });
@@ -667,7 +787,7 @@ describe("the reader", () => {
     expect(a.stop(0)).toBe(6);
 
     const clockB = { t: Date.UTC(2026, 11, 27, 10, 0, 0) };
-    const b = rec("agent-a", clockB);
+    const b = rec("agent-a", clockB, { boot: "0".repeat(16) });
     b.setRegisteredTools(["bash"]);
     expect(b.start({ ver: "1.0.0", pid: 999102 })).toBe(1);
     const turnB = b.record("turn", { org: "run" });
@@ -676,6 +796,8 @@ describe("the reader", () => {
     expect(b.record("tool.end", { name: "bash", res: "ok" }, { turn: turnB, step: 3 })).toBe(4);
     expect(b.record("turn.end", { org: "run", res: "ok" }, { turn: turnB })).toBe(5);
     expect(b.stop(0)).toBe(6);
+    // A file without a line says nothing and disturbs nothing.
+    writeFileSync(join(dirname(b.path), "empty.jsonl"), "");
 
     const turns = formatReport(auditTrail("agent-a", home)).filter((line) =>
       line.includes("turn run:"),
@@ -734,6 +856,86 @@ describe("the reader", () => {
     expect(text).not.toContain("stop,");
   });
 
+  it("prints one line for each start, stop, turn and hole, and how the process stands", () => {
+    const clock = { t: Date.UTC(2026, 11, 27, 9, 0, 0) };
+    const time = (): string => new Date(clock.t).toLocaleString("sv-SE");
+    let full = false;
+    const r = rec("agent-a", clock, {
+      write: (fd, data) => {
+        if (full) throw Object.assign(new Error("no space"), { code: "ENOSPC" });
+        return writeSync(fd, data);
+      },
+    });
+    r.setRegisteredTools(["read", "bash"]);
+    const wanted: string[] = [];
+    r.start({ ver: "1.0.0", pid: 1, parent: "0123456789abcdef" });
+    wanted.push(`${time()} start, version 1.0.0, process 1, started by 0123456789abcdef`);
+    clock.t += 61_000;
+    const quiet = r.record("turn", { org: "mail" });
+    r.record("turn.end", { org: "mail", res: "ok" }, { turn: quiet });
+    wanted.push(`${time()} turn mail: ok`);
+    clock.t += 61_000;
+    full = true;
+    r.record("tool", { name: "read" });
+    full = false;
+    wanted.push(`${time()} hole: steps 4 to 4 have no line (disk-full)`);
+    const turn = r.record("turn", { org: "run" });
+    for (const name of ["read", "read", "bash"]) r.record("tool", { name }, { turn });
+    r.record("tool.end", { name: "read", res: "ok" }, { turn, step: 7 });
+    r.record("tool.end", { name: "read", res: "ok" }, { turn, step: 8 });
+    wanted.push(`${time()} turn run: open — 2 tools (read 2), 1 without an end (bash 1)`);
+    // Process 1 is there on every computer, and belongs to someone else.
+    wanted.push(`${time()} last line; no stop line; a process 1 is running`);
+    const footer = [
+      "Not recorded yet: arrivals, model calls, requests, programs, memory, files; the lookups of a talk.",
+      "The agent's own account writes these files.",
+    ];
+    const report = (agent: string, bounds: { from?: string; to?: string } = {}): string[] => {
+      const out: string[] = [];
+      runAudit({ agent, home, ...bounds, write: (line) => out.push(line) });
+      return out;
+    };
+    const faults = "The files have 1 fault(s); --check lists them.";
+    expect(report("agent-a")).toEqual([...wanted, faults, ...footer]);
+    // With a time range the report does not say how a process stands.
+    expect(report("agent-a", { to: "2026-12-27T09:00:00Z" })).toEqual([
+      wanted[0],
+      faults,
+      ...footer,
+    ]);
+    expect(report("agent-a", { from: "2026-12-27T09:02:02Z" })).toEqual([
+      wanted[2],
+      wanted[3],
+      faults,
+      ...footer,
+    ]);
+
+    clock.t = Date.UTC(2026, 11, 28, 9, 0, 0);
+    const done = rec("agent-b", clock);
+    done.start({ ver: "1.0.0", pid: 999104 });
+    done.stop(3);
+    expect(report("agent-b")).toEqual([
+      `${time()} start, version 1.0.0, process 999104`,
+      `${time()} stop, exit code 3`,
+      "The files are whole.",
+      ...footer,
+    ]);
+  });
+
+  it("--json keeps to the time range, both ends included", () => {
+    const clock = { t: Date.UTC(2026, 11, 27, 9, 0, 0) };
+    const r = rec("agent-a", clock);
+    for (const kind of ["start", "turn", "turn.end", "tool.no", "stop"]) {
+      r.record(kind);
+      clock.t += 1_000;
+    }
+    const out: string[] = [];
+    const [from, to] = ["2026-12-27T09:00:01Z", "2026-12-27T09:00:03Z"];
+    runAudit({ agent: "agent-a", home, json: true, from, to, write: (line) => out.push(line) });
+    const kinds = JSON.parse(out.join("")).map((line: { k: string }) => line.k);
+    expect(kinds).toEqual(["turn", "turn.end", "tool.no"]);
+  });
+
   it("parses valid time bounds and rejects invalid ones", () => {
     const now = new Date(2026, 11, 27, 15, 45, 12, 345);
     const valid: [string, number][] = [
@@ -762,7 +964,7 @@ describe("the reader", () => {
     }
   });
 
-  it("flags a symlink month folder, an x.jsonl folder, and an unreadable file", () => {
+  it("flags a link in the place of a folder or a file, a folder x.jsonl, and an unreadable file", () => {
     const linkRoot = join(home, "link-home");
     const linkAgent = join(linkRoot, ".bob", "trail", "agent-a");
     const linkTarget = join(home, "month-target");
@@ -774,6 +976,23 @@ describe("the reader", () => {
       runAudit({ agent: "agent-a", home: linkRoot, check: true, write: (l) => out1.push(l) }),
     ).toBe(1);
     expect(out1).toEqual([`${join(linkAgent, "2026-12")}: cannot be read as a folder`]);
+
+    const baseRoot = join(home, "base-home");
+    mkdirSync(join(baseRoot, ".bob"), { recursive: true });
+    const trailLink = join(baseRoot, ".bob", "trail");
+    symlinkSync(join(home, ".bob", "trail"), trailLink);
+    writeCleanTrail("agent-a");
+    expect(auditTrail("agent-a", baseRoot)).toEqual({
+      files: [],
+      findings: [{ file: trailLink, message: "cannot be read as a folder", fatal: true }],
+    });
+
+    const real = writeCleanTrail("agent-b");
+    const fileLink = join(dirname(real), "0123456789abcdef.jsonl");
+    symlinkSync(real, fileLink);
+    const linked = auditTrail("agent-b", home);
+    expect(linked.files.map((file) => file.path)).toEqual([real]);
+    expect(linked.findings.map((finding) => finding.file)).toEqual([fileLink]);
 
     const dirRoot = join(home, "dir-home");
     const dirFile = join(dirRoot, ".bob", "trail", "agent-a", "2026-12", "x.jsonl");
@@ -822,7 +1041,16 @@ describe("the reader", () => {
   });
 
   it("validates flags and arguments in the bob audit CLI command", () => {
+    const clock = { t: Date.UTC(2026, 11, 27, 9, 0, 0) };
+    const r = rec("agent-a", clock);
+    for (const step of [0, 120_000, 120_000]) {
+      clock.t += step;
+      r.record("turn", { org: "run" });
+    }
+    const usage = "bob: audit takes the agent's name (usage: bob audit <agent> [--from <time>]";
     const cases = [
+      { args: ["audit"], stream: "stderr" as const, text: usage },
+      { args: ["audit", "agent-a", "agent-b"], stream: "stderr" as const, text: usage },
       {
         args: ["audit", "agent-a", "--turn=1"],
         stream: "stderr" as const,
@@ -850,9 +1078,17 @@ describe("the reader", () => {
         encoding: "utf8",
         timeout: 20_000,
       });
-      expect(res.status).toBe(2);
+      expect([res.status, res.stderr === ""]).toEqual([2, c.stream === "stdout"]);
       expect(res[c.stream]).toContain(c.text);
     }
+    // 09:00, 09:02 and 09:04 UTC, asked for in the local time.
+    const args = ["audit", "agent-a", "--json", "--from=2026-12-27T01:01", "--to=2026-12-27T01:03"];
+    const res = spawnSync(process.execPath, [cliModule, ...args], {
+      env: { ...process.env, HOME: home, BOB_STATE_DIR: join(home, ".bob") },
+      encoding: "utf8",
+      timeout: 20_000,
+    });
+    expect(JSON.parse(res.stdout).map((line: { n: number }) => line.n)).toEqual([2]);
   }, 25_000);
 });
 
@@ -891,13 +1127,13 @@ describe("the tool extension", () => {
       handlers.tool_execution_end({
         toolCallId: "c",
         toolName: "nope",
-        result: { content: [{ text: "Unknown tool name: nope" }] },
+        result: { content: [{ text: "Tool nope not found" }] },
         isError: true,
       });
       handlers.tool_execution_end({
         toolCallId: "d",
         toolName: "bash",
-        result: { content: [{ text: "aborted" }] },
+        result: { content: [{ text: "Operation aborted" }] },
         isError: true,
       });
       refusals.note("e", "role");
@@ -905,6 +1141,13 @@ describe("the tool extension", () => {
         toolCallId: "e",
         toolName: "mail_send",
         result: { content: [] },
+        isError: true,
+      });
+      // The same id again, now stopped by something that left no reason.
+      handlers.tool_execution_end({
+        toolCallId: "e",
+        toolName: "mail_send",
+        result: { content: [{ text: "not today" }] },
         isError: true,
       });
     });
@@ -917,15 +1160,20 @@ describe("the tool extension", () => {
     const ends = lines.filter((l) => l.k === "tool.end");
     const nos = lines.filter((l) => l.k === "tool.no");
 
-    expect(tools).toHaveLength(2);
+    expect(tools.map((l) => l.name)).toEqual(["read", "bash"]);
     expect(tools.map((l) => l.turn)).toEqual([turn, turn]);
     expect(ends).toHaveLength(2);
     expect(ends.map((l) => l.step)).toEqual(tools.map((l) => l.n));
     expect(ends.map((l) => l.turn)).toEqual([turn, turn]);
     expect(ends.map((l) => l.res)).toEqual(["ok", "failed"]);
-    expect(nos).toHaveLength(4);
-    expect(nos.map((l) => l.why)).toEqual(["bad-arguments", "unknown-tool", "cut-off", "role"]);
-    expect(nos.map((l) => l.turn)).toEqual([turn, turn, turn, turn]);
+    expect(nos.map((l) => l.why)).toEqual([
+      "bad-arguments",
+      "unknown-tool",
+      "cut-off",
+      "role",
+      "other",
+    ]);
+    expect(nos.map((l) => l.turn)).toEqual([turn, turn, turn, turn, turn]);
   });
 
   it("pairs overlapping calls with the same toolCallId in FIFO order", () => {

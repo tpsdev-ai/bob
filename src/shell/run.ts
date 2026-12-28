@@ -1080,10 +1080,9 @@ export async function runAgent(opts: RunOptions): Promise<RunResult> {
   // bob#625: one trail per process, opened before the session exists. A caller that
   // passes its own (a test) opens and stops it.
   const trail = opts.trail ?? openTrail({ agent: opts.name });
-  trail.setJobs(resolved.cron.map((entry) => entry.name));
   resolved.config.trail = trail;
   try {
-    return await runBoundedSession(opts, opts.prompt, taskContract, resolved, bounds);
+    return await runBoundedSession(opts, opts.prompt, taskContract, resolved, bounds, trail);
   } finally {
     bounds.stop();
   }
@@ -1097,6 +1096,7 @@ async function runBoundedSession(
   taskContract: string,
   resolved: ResolvedRunConfig,
   bounds: RunBounds,
+  trail: TrailRecorder,
 ): Promise<RunResult> {
   const { agentDir, provider, model, config, flairBootstrapTarget } = resolved;
   const limits = bounds.limits;
@@ -1647,11 +1647,10 @@ async function runBoundedSession(
   let reason: SilenceReason | undefined;
   let failed = false;
   let aborted: TerminationReason | undefined;
-  // bob#625: the run's one logical turn. Its line is written before the first
-  // prompt, and its end after the judge and every continue turn.
-  const trail = config.trail;
-  const trailOrg = config.mailTurn === true ? "mail" : (config.sessionOrigin?.kind ?? "run");
-  let trailTurn: TrailTurn | undefined;
+  // bob#625: the run is one turn, from here until after the judge and every continue turn.
+  const trailOrg = config.mailTurn === true ? "mail" : "run";
+  const trailTurn: TrailTurn = { n: trail.record("turn", { org: trailOrg }) };
+  const inTurn = <T>(work: () => Promise<T>): Promise<T> => trail.runInTurn(trailTurn, work);
 
   // The observer also owns the final-message boundary the judge reads.
   const observer = createCompactionObserver({
@@ -1775,11 +1774,6 @@ async function runBoundedSession(
     };
 
     observer.startTurn();
-    // bob#625: one turn for this run, which the lines of its tools name.
-    const turn: TrailTurn = { n: trail?.record("turn", { org: trailOrg }) };
-    trailTurn = turn;
-    const inTurn = <T>(work: () => Promise<T>): Promise<T> =>
-      trail === undefined ? work() : trail.runInTurn(turn, work);
     const sendTurn = () => raceLoop(boundedPrompt(session, prompt, bounds, loopController.signal));
     await inTurn(sendTurn);
     await inTurn(() => raceLoop(bounds.guard(drainNonFinal())));
@@ -2067,12 +2061,10 @@ async function runBoundedSession(
   // transport that ended no message at all).
   const finalStdout = finalTextNow();
 
-  if (trailTurn !== undefined) {
-    // A mail turn may settle with nothing to say; runMailTurn fails only a `failed` one.
-    const ok = config.mailTurn === true ? !failed : exitCode === 0;
-    const res = ok ? "ok" : aborted !== undefined ? "timeout" : "failed";
-    trail?.record("turn.end", { org: trailOrg, res }, { turn: trailTurn.n });
-  }
+  // A mail turn may settle with nothing to say; runMailTurn fails only a `failed` one.
+  const settled = config.mailTurn === true ? !failed : exitCode === 0;
+  const trailRes = settled ? "ok" : aborted !== undefined ? "timeout" : "failed";
+  trail.record("turn.end", { org: trailOrg, res: trailRes }, { turn: trailTurn.n });
 
   session.dispose();
 
@@ -2389,9 +2381,6 @@ export interface LaunchOptions {
     deps?: SessionDeps;
   }) => Promise<number>;
   deps?: SessionDeps;
-  // bob#625: inject the process's trail recorder (tests). The interactive path
-  // records start, one turn per agent run, and stop.
-  trail?: TrailRecorder;
 }
 
 // A refused `bob launch` argument. Thrown by parseLaunchArgs; the CLI turns it
@@ -2470,7 +2459,7 @@ export async function runLaunch(opts: LaunchOptions): Promise<number> {
     return result.exitCode;
   }
 
-  const { config, policy, flairBootstrapTarget, cron } = resolveRunConfig({
+  const { config, policy, flairBootstrapTarget } = resolveRunConfig({
     name: opts.name,
     agentsRoot: opts.agentsRoot ?? join(homedir(), "agents"),
     model: opts.model,
@@ -2492,8 +2481,7 @@ export async function runLaunch(opts: LaunchOptions): Promise<number> {
   // bob#625: the trail of this process. pi's agent_start and agent_settled give it one
   // turn per agent run. pi ends the process when the person leaves, so nothing here
   // can come after the session (openTrail).
-  config.trail = opts.trail ?? openTrail({ agent: opts.name });
-  config.trail.setJobs(cron.map((entry) => entry.name));
+  config.trail = openTrail({ agent: opts.name });
   return await interactive({
     config,
     policy,

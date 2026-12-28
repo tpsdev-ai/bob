@@ -26,7 +26,8 @@ import { isAbsolute, join } from "node:path";
 import { AGENT_NAME } from "../agent-name.js";
 import { readBuildInfo } from "../build-info.js";
 
-export type TrailFieldType = "number" | "boolean" | "version" | "enum" | "name" | "parent";
+/** `tool` and `job` are names that must be known: a tool of the session, a job of bob.yaml. */
+export type TrailFieldType = "number" | "boolean" | "version" | "enum" | "tool" | "job" | "parent";
 
 export interface TrailFieldSpec {
   type: TrailFieldType;
@@ -78,25 +79,25 @@ export const TRAIL_KINDS: Record<string, TrailKindSpec> = {
   turn: {
     org: enumField(TRAIL_ORGS),
     owner: { type: "boolean" },
-    job: { type: "name" },
+    job: { type: "job" },
     conv: { type: "number" },
   },
   "turn.end": {
     org: enumField(TRAIL_ORGS),
     owner: { type: "boolean" },
-    job: { type: "name" },
+    job: { type: "job" },
     conv: { type: "number" },
     res: enumField(TRAIL_RESULTS),
     ms: { type: "number" },
   },
-  tool: { name: { type: "name" }, bytes: { type: "number" } },
+  tool: { name: { type: "tool" }, bytes: { type: "number" } },
   "tool.end": {
-    name: { type: "name" },
+    name: { type: "tool" },
     bytes: { type: "number" },
     res: enumField(TRAIL_RESULTS),
     ms: { type: "number" },
   },
-  "tool.no": { name: { type: "name" }, why: enumField(TRAIL_TOOL_WHY) },
+  "tool.no": { name: { type: "tool" }, why: enumField(TRAIL_TOOL_WHY) },
   gap: {
     from: { type: "number" },
     to: { type: "number" },
@@ -107,70 +108,37 @@ export const TRAIL_KINDS: Record<string, TrailKindSpec> = {
 const NAME_RE = /^[A-Za-z0-9._:/-]{1,64}$/;
 const VERSION_RE = /^[0-9]+(?:\.[0-9]+){0,3}$/;
 const BOOT_RE = /^[0-9a-f]{16}$/;
-/** A line's body, before the 71 bytes its hash adds and its line end. */
-const MAX_BODY_BYTES = 828;
+/** The names that a line may hold; any other one is written as `unlisted`. */
+export type TrailNames = Record<"tool" | "job", ReadonlySet<string>>;
 
-/** A version the kind table accepts; anything else becomes `other`. */
-function cleanVersion(value: unknown): string {
-  return typeof value === "string" && VERSION_RE.test(value) ? value : "other";
-}
-
-/** A NAME (agent, job, provider, model); anything else becomes `unlisted`. */
-export function cleanName(value: unknown): string {
-  return typeof value === "string" && NAME_RE.test(value) ? value : "unlisted";
-}
-
-function cleanField(spec: TrailFieldSpec, value: unknown): unknown {
+function cleanField(spec: TrailFieldSpec, value: unknown, names: TrailNames): unknown {
+  const text = typeof value === "string" ? value : "";
   switch (spec.type) {
     case "number":
-      return typeof value === "number" && Number.isFinite(value) ? value : "other";
+      return Number.isFinite(value) ? value : "other";
     case "boolean":
       return typeof value === "boolean" ? value : "other";
     case "version":
-      return cleanVersion(value);
+      return VERSION_RE.test(text) ? text : "other";
     case "enum":
-      return typeof value === "string" && spec.values?.includes(value) === true ? value : "other";
-    case "name":
-      return cleanName(value);
+      return spec.values?.includes(text) ? text : "other";
+    case "tool":
+    case "job":
+      return names[spec.type].has(text) && NAME_RE.test(text) ? text : "unlisted";
     case "parent":
-      return typeof value === "string" && BOOT_RE.test(value) ? value : "unknown";
+      return BOOT_RE.test(text) ? text : "unknown";
   }
 }
 
-/** Keep only the table's fields, each with a value of the table's type. Tool
- *  names come only from the tools registered in this session, and a job only
- *  from this agent's bob.yaml; anything else is `unlisted`. */
+/** Only the fields of the kind's table, each with a value of the table's type. */
 export function cleanFields(
   kind: string,
   fields: Record<string, unknown>,
-  known: { tools: ReadonlySet<string>; jobs: ReadonlySet<string> } = {
-    tools: new Set(),
-    jobs: new Set(),
-  },
+  names: TrailNames,
 ): Record<string, unknown> {
-  const spec = TRAIL_KINDS[kind];
-  if (spec === undefined) return {};
   const out: Record<string, unknown> = {};
-  for (const [key, fieldSpec] of Object.entries(spec)) {
-    if (!Object.hasOwn(fields, key)) continue;
-    const value = fields[key];
-    if (value === undefined) continue;
-    if (fieldSpec.type === "name") {
-      const allowed =
-        kind === "tool" || kind === "tool.end" || kind === "tool.no"
-          ? known.tools
-          : key === "job"
-            ? known.jobs
-            : undefined;
-      out[key] =
-        allowed === undefined
-          ? cleanName(value)
-          : typeof value === "string" && allowed.has(value)
-            ? cleanName(value)
-            : "unlisted";
-      continue;
-    }
-    out[key] = cleanField(fieldSpec, value);
+  for (const [key, spec] of Object.entries(TRAIL_KINDS[kind] ?? {})) {
+    if (fields[key] !== undefined) out[key] = cleanField(spec, fields[key], names);
   }
   return out;
 }
@@ -239,8 +207,7 @@ export class TrailRecorder {
   private readonly sink: (fd: number, data: Buffer) => number;
   private readonly startedAt: number;
   private readonly turnContext = new AsyncLocalStorage<TrailTurn>();
-  private readonly tools = new Set<string>();
-  private jobs: ReadonlySet<string>;
+  private readonly names: TrailNames;
   private n = 0;
   private prev = "";
   /** The first step without a line, and why; the next `gap` line names it. */
@@ -256,7 +223,7 @@ export class TrailRecorder {
     this.now = opts.now ?? (() => new Date());
     this.mono = opts.mono ?? (() => performance.now());
     this.sink = opts.write ?? ((fd, data) => writeSync(fd, data));
-    this.jobs = new Set(opts.jobs ?? []);
+    this.names = { tool: new Set(), job: new Set(opts.jobs) };
     this.startedAt = this.mono();
     const base = trailBase(opts.home);
     const month = join(base, opts.agent, monthKey(this.now()));
@@ -266,22 +233,12 @@ export class TrailRecorder {
 
   /** The names of the tools registered in this session, as pi declares them. */
   setRegisteredTools(names: readonly string[]): void {
-    this.tools.clear();
-    for (const name of names) this.tools.add(name);
-  }
-
-  /** The jobs this agent's bob.yaml declares; a job not here is `unlisted`. */
-  setJobs(names: readonly string[]): void {
-    this.jobs = new Set(names);
+    this.names.tool = new Set(names);
   }
 
   /** Milliseconds since the recorder was made, from the monotonic clock. */
   ms(): number {
     return Math.max(0, Math.round(this.mono() - this.startedAt));
-  }
-
-  currentTurn(): number | undefined {
-    return this.turnContext.getStore()?.n;
   }
 
   /** Run work whose lines name this turn. */
@@ -307,7 +264,6 @@ export class TrailRecorder {
     refs: RefNumbers = {},
   ): number | undefined {
     if (this.stopped) return undefined;
-    const turn = refs.turn ?? (kind === "turn" ? undefined : this.currentTurn());
     if (this.owed !== undefined) {
       const gap = { from: this.owed.from, to: this.n, why: this.owed.why };
       this.n += 1;
@@ -316,7 +272,10 @@ export class TrailRecorder {
       this.owed = undefined;
     }
     this.n += 1;
-    const why = this.append(this.n, kind, fields, { ...refs, turn });
+    const why = this.append(this.n, kind, fields, {
+      step: refs.step,
+      turn: refs.turn ?? this.turnContext.getStore()?.n,
+    });
     if (why === undefined) return this.n;
     this.owed = { from: this.n, why };
     return undefined;
@@ -338,38 +297,28 @@ export class TrailRecorder {
     fields: Record<string, unknown>,
     refs: RefNumbers,
   ): string | undefined {
-    let fd: number | undefined;
     try {
       const { line, hash } = this.build(n, kind, fields, refs);
       const data = Buffer.from(`${line}\n`, "utf8");
       this.checkFolders();
       const { O_APPEND, O_CREAT, O_NOFOLLOW, O_NONBLOCK, O_WRONLY } = fsConstants;
-      fd = openSync(this.path, O_APPEND | O_CREAT | O_NOFOLLOW | O_NONBLOCK | O_WRONLY, 0o600);
-      const before = fstatSync(fd);
-      if (!before.isFile()) return "not-allowed";
-      let why: string;
+      const flags = O_APPEND | O_CREAT | O_NOFOLLOW | O_NONBLOCK | O_WRONLY;
+      const fd = openSync(this.path, flags, 0o600);
       try {
-        if (this.sink(fd, data) === data.length) {
-          this.prev = hash;
-          return undefined;
+        const { size } = fstatSync(fd);
+        const wrote = this.sink(fd, data);
+        if (wrote !== data.length) {
+          // Take the part back: the next line needs a row of its own.
+          ftruncateSync(fd, size);
+          return "disk-full";
         }
-        why = "disk-full";
-      } catch (err) {
-        why = classifyWriteError(err);
+      } finally {
+        closeSync(fd);
       }
-      // Part of the line can be there. Take it back: the next line needs a row of its own.
-      ftruncateSync(fd, before.size);
-      return why;
+      this.prev = hash;
+      return undefined;
     } catch (err) {
       return classifyWriteError(err);
-    } finally {
-      if (fd !== undefined) {
-        try {
-          closeSync(fd);
-        } catch {
-          // the line is written or taken back by now
-        }
-      }
     }
   }
 
@@ -379,45 +328,32 @@ export class TrailRecorder {
     fields: Record<string, unknown>,
     refs: RefNumbers,
   ): { line: string; hash: string } {
-    const base: Record<string, unknown> = {
+    const body = JSON.stringify({
       v: 1,
       agent: this.agent,
       boot: this.boot,
       n,
       t: this.now().toISOString(),
       mt: this.ms(),
-    };
-    if (refs.turn !== undefined) base.turn = refs.turn;
-    if (refs.step !== undefined) base.step = refs.step;
-    base.k = kind;
-    Object.assign(base, cleanFields(kind, fields, { tools: this.tools, jobs: this.jobs }));
-    let body = JSON.stringify(base);
-    if (Buffer.byteLength(body) > MAX_BODY_BYTES) {
-      // The table's fields are small, so this only drops an oversized optional
-      // value rather than refusing the step.
-      for (const key of Object.keys(base)) {
-        if (["v", "agent", "boot", "n", "t", "mt", "k"].includes(key)) continue;
-        delete base[key];
-        body = JSON.stringify(base);
-        if (Buffer.byteLength(body) <= MAX_BODY_BYTES) break;
-      }
-    }
+      turn: refs.turn,
+      step: refs.step,
+      k: kind,
+      ...cleanFields(kind, fields, this.names),
+    });
     const hash = createHash("sha256").update(this.prev).update(body).digest("hex");
     return { line: `${body.slice(0, -1)},"h":"${hash}"}`, hash };
   }
 }
 
-/** The recorders of this process that have no `stop` line yet. */
-const running = new Set<TrailRecorder>();
+/** The trails that `openTrail` opened: one in a process, more only in tests. */
+const running: TrailRecorder[] = [];
 
-/** Exported for the tests; the process calls it once, with its exit code. */
-export function stopTrails(code: number): void {
+process.once("exit", (code) => {
   for (const trail of running) {
     // A trail that was removed meanwhile is not made again for its last line.
     if (existsSync(trail.path)) trail.stop(code);
   }
-  running.clear();
-}
+});
 
 /**
  * Open the trail of this process: `start` now, and `stop` with the exit code when the
@@ -427,14 +363,9 @@ export function stopTrails(code: number): void {
  */
 export function openTrail(opts: RecorderOptions): TrailRecorder {
   const trail = new TrailRecorder(opts);
-  const parent = process.env.BOB_TRAIL_PARENT;
-  trail.start({
-    ver: readBuildInfo().version,
-    pid: process.pid,
-    ...(parent !== undefined ? { parent } : {}),
-  });
+  const { version: ver } = readBuildInfo();
+  trail.start({ ver, pid: process.pid, parent: process.env.BOB_TRAIL_PARENT });
   process.env.BOB_TRAIL_PARENT = trail.boot;
-  if (running.size === 0) process.once("exit", stopTrails);
-  running.add(trail);
+  running.push(trail);
   return trail;
 }
