@@ -28,7 +28,7 @@ import {
   runMailTurnLaunch,
 } from "../../src/shell/run.js";
 import { assertTrailExtensionLoaded, createBobRuntimeFactory } from "../../src/shell/session.js";
-import { auditTrail } from "../../src/shell/trail/audit.js";
+import { auditTrail, formatReport } from "../../src/shell/trail/audit.js";
 import { createTrailExtension } from "../../src/shell/trail/extension.js";
 import { TrailRecorder } from "../../src/shell/trail/record.js";
 import { createTurnAdmission } from "../../src/shell/turn-admission.js";
@@ -256,9 +256,87 @@ describe("a real pi session with a recorder", () => {
     expect(lines.filter((l) => l.k === "start")).toHaveLength(0);
     expect(lines.filter((l) => l.k === "stop")).toHaveLength(0);
     for (const line of [...toolLines, ...ends]) expect(line.turn).toBe(turns[0].n);
-    // The two calls run side by side, so either can end first.
-    expect(new Set(ends.map((line) => line.step))).toEqual(new Set(toolLines.map((l) => l.n)));
+    // The two calls run side by side, so either can end first; in DEFAULT_STEPS, the second fails.
+    expect(
+      [...ends]
+        .sort((a, b) => Number(a.step) - Number(b.step))
+        .map((line) => [line.step, line.res]),
+    ).toEqual([
+      [toolLines[0].n, "ok"],
+      [toolLines[1].n, "failed"],
+    ]);
     expect(readFileSync(read.files[0].path, "utf8")).not.toContain("sk-live-marker123");
+    expect(read.findings).toHaveLength(0);
+  }, 30_000);
+
+  it("keeps two calls of one tool under two ids apart when the second ends first", async () => {
+    const trail = new TrailRecorder({ agent: "testbot", home: root });
+    const firstCanEnd = Promise.withResolvers<void>();
+    const gateKey = `__bobPairGate_${root}`;
+    (globalThis as Record<string, unknown>)[gateKey] = firstCanEnd.promise;
+    cleanups.push(() => {
+      delete (globalThis as Record<string, unknown>)[gateKey];
+    });
+    const fixture = join(root, "ordered-pair-fixture.ts");
+    writeFileSync(
+      fixture,
+      [
+        "export default function (pi) {",
+        "  pi.registerTool({",
+        '    name: "pair_tool",',
+        '    label: "pair_tool",',
+        '    description: "pair_tool",',
+        "    parameters: {",
+        '      type: "object",',
+        '      properties: { which: { type: "string" } },',
+        "      additionalProperties: false,",
+        "    },",
+        "    async execute(_id, params) {",
+        '      if (params.which === "first") {',
+        `        await globalThis[${JSON.stringify(gateKey)}];`,
+        '        const content = [{ type: "text", text: "first-fail" }];',
+        "        return { content, isError: true, details: {} };",
+        "      }",
+        '      return { content: [{ type: "text", text: "second" }], details: {} };',
+        "    },",
+        "  });",
+        "}",
+      ].join("\n"),
+    );
+    const { runtime } = await buildLiveSession({
+      trail,
+      launch: true,
+      extraSources: { [fixture]: "ordered-pair-fixture" },
+      tools: ["pair_tool"],
+      steps: [
+        {
+          calls: [
+            { id: "c1", name: "pair_tool", args: { which: "first" } },
+            { id: "c2", name: "pair_tool", args: { which: "second" } },
+          ],
+        },
+        { text: "DONE" },
+      ],
+    });
+    runtime.session.subscribe((event) => {
+      if (event.type === "tool_execution_end" && event.toolCallId === "c2") {
+        firstCanEnd.resolve();
+      }
+    });
+    await runtime.session.prompt("Run both.");
+    const read = auditTrail("testbot", root);
+    const lines = read.files.flatMap((file) => file.lines);
+    const toolLines = lines.filter((l) => l.k === "tool");
+    const ends = lines.filter((l) => l.k === "tool.end");
+    const turns = lines.filter((l) => l.k === "turn");
+    expect(turns).toHaveLength(1);
+    expect(toolLines).toHaveLength(2);
+    expect(ends).toHaveLength(2);
+    for (const line of [...toolLines, ...ends]) expect(line.turn).toBe(turns[0].n);
+    expect(ends.map((l) => [l.step, l.res, l.bytes])).toEqual([
+      [toolLines[1].n, "ok", 6],
+      [toolLines[0].n, "failed", 10],
+    ]);
     expect(read.findings).toHaveLength(0);
   }, 30_000);
 });
@@ -534,6 +612,43 @@ describe("an interactive launch records one turn per agent run", () => {
     expect(ends).toHaveLength(1);
     expect(ends[0].res).toBe("cut-off");
   }, 30_000);
+
+  it("records failed, tool.no cut-off, and turn cut-off when aborted before run", async () => {
+    const trail = new TrailRecorder({ agent: "testbot", home: root });
+    const { runtime } = await buildLiveSession({
+      trail,
+      launch: true,
+      steps: [
+        {
+          calls: [
+            { id: "c1", name: "read", args: { path: "note.txt" } },
+            { id: "c2", name: "read", args: { path: "note.txt" } },
+          ],
+        },
+        { text: "DONE" },
+      ],
+    });
+    let aborting: Promise<void> | undefined;
+    runtime.session.subscribe((event) => {
+      if (event.type === "tool_execution_start" && event.toolCallId === "c2") {
+        aborting = runtime.session.abort();
+      }
+    });
+    await runtime.session.prompt("Read note.txt twice.");
+    expect(aborting).toBeDefined();
+    await aborting;
+    const read = auditTrail("testbot", root);
+    const lines = read.files.flatMap((file) => file.lines);
+    expect(lines.map((l) => [l.n, l.k, l.name, l.why ?? l.res, l.step])).toEqual([
+      [1, "turn", undefined, undefined, undefined],
+      [2, "tool", "read", undefined, undefined],
+      [3, "tool.no", "read", "cut-off", undefined],
+      [4, "tool.end", "read", "failed", 2],
+      [5, "turn.end", undefined, "cut-off", undefined],
+    ]);
+    for (const line of lines.slice(1)) expect(line.turn).toBe(1);
+    expect(read.findings).toHaveLength(0);
+  }, 30_000);
 });
 
 describe("a setup session records one setup turn per prompt", () => {
@@ -568,6 +683,7 @@ describe("runAgent keeps one turn across its own re-prompts", () => {
     const trail = new TrailRecorder({ agent: "testbot", home: root });
     const factory = await liveFactory(trail, [
       { thinking: "the note is short" },
+      { calls: [{ id: "t1", name: "read", args: { path: "note.txt" } }] },
       { text: "DONE: read the note." },
     ]);
     const res = await runAgent({
@@ -579,11 +695,27 @@ describe("runAgent keeps one turn across its own re-prompts", () => {
       trail,
     });
     expect(res.exitCode).toBe(0);
-    const lines = auditTrail("testbot", root).files.flatMap((file) => file.lines);
-    expect(lines.filter((l) => l.k === "turn")).toHaveLength(1);
+    const read = auditTrail("testbot", root);
+    const lines = read.files.flatMap((file) => file.lines);
+    const turns = lines.filter((l) => l.k === "turn");
+    expect(turns).toHaveLength(1);
     const ends = lines.filter((l) => l.k === "turn.end");
     expect(ends).toHaveLength(1);
     expect(ends[0].res).toBe("ok");
+    const toolLines = lines.filter((l) => l.k === "tool");
+    const toolEnds = lines.filter((l) => l.k === "tool.end");
+    expect(toolLines).toHaveLength(1);
+    expect(toolEnds).toHaveLength(1);
+    expect(toolLines[0].turn).toBe(turns[0].n);
+    expect(toolEnds[0].turn).toBe(turns[0].n);
+    expect(toolEnds[0].step).toBe(toolLines[0].n);
+    expect(toolEnds[0].res).toBe("ok");
+    const reportTurns = formatReport(read).filter((line) =>
+      /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} turn /.test(line),
+    );
+    expect(reportTurns).toHaveLength(1);
+    expect(reportTurns[0]).toContain("read 1");
+    expect(read.findings).toHaveLength(0);
   }, 30_000);
 
   it("ends as timeout when the run reaches its time limit", async () => {
