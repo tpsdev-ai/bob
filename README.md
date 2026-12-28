@@ -616,42 +616,43 @@ Discord client does not know that channel yet. A direct message may have none wh
 `bob.yaml` names no owner. What the robot hears while it is muted or has no link has
 none.
 
-From the `start` line to the `stop` line, bob writes down the connections and requests
-that Node and undici announce of this process, and the programs that it starts. A `conn`
-line is a connection that was made or that failed, with the host as it was asked for and
-the port when it got that far, or `unix` for a local socket. When code answers the lookup
-of a name itself, at once, the line has the address instead of the name. A connection that
-ends before Node has told of a lookup or has tried an address has no line. One that stood
-has a `conn.end` when it closes, with the bytes read and written; one that is still open
-when the process ends has none.
+From the `start` line to the `stop` line, bob writes down the outbound connections and
+requests that Node and undici announce of this process, and the programs that it starts. A
+`conn` line is a connection that was made or that failed, with the host as it was asked
+for and the port when it got that far, or `unix` for a local socket. When code answers the
+lookup of a name itself, at once, the line has the address instead of the name: the last
+one it gave, until one is tried. A connection that ends before Node has told of a lookup
+or has tried an address has no line. One that stood has a `conn.end` when it closes, with
+the bytes read and written; one that is still open when the process ends has none.
 
 A `req` line is an HTTP request by `fetch`, `undici`, `node:http` or `node:https`, with
 the method that its client names and the answer's status, written when the answer begins,
 or the error's code when it fails before. That code is `ABORT_ERR` for an `AbortError` or
-a `TimeoutError`, and for a request by `node:http` that was given up without an error; a
-method or any other code that is not in a fixed list is `other`. With `node:http` and
-`node:https`, an answer that gives the connection over to the program (`101`, or any to
-`CONNECT`) is written when the request closes, with the status that it has then, and not
-at all when the process ends before. The place in the line is the one that its connection
-had reached: behind an HTTP proxy that is the proxy, and there is none when bob does not
-know the connection, as inside a proxy's tunnel. Connections and requests stand side by
-side: no request says which connection it used. A request by which `fetch` or `undici`
-changes the protocol, as for a WebSocket of Node's own, may have only the connection's
-lines, and one by `node:http2` has only those. UDP, the questions to a name server and
-what a worker thread does have no line.
+a `TimeoutError`, and for a request by `node:http` or `node:https` that closes after
+`abort()` with neither an answer nor an error; a method or any other code that is not in a
+fixed list is `other`. With `node:http` and `node:https`, an answer that gives the
+connection over to the program (`101`, or any to `CONNECT`) is written when the request
+closes, with the status that it has then, and not at all when the process ends before. The
+place in the line is the one that its connection had reached: behind an HTTP proxy that
+can be the proxy, and there is none when bob does not know the connection, as inside a
+proxy's tunnel. Connections and requests stand side by side: no request says which
+connection it used. A request by which `fetch` or `undici` changes the protocol, as for a
+WebSocket of Node's own, may have only the connection's lines, and one by `node:http2` has
+only those. UDP, the questions to a name server and what a worker thread does have no
+line.
 
 A `proc` line is a program that this process has started or, with `spawnSync`,
 `execFileSync` and `execSync`, is about to start, by name when it is one of a fixed list,
 else `other`. For `spawnSync` and `execFileSync` it is the last part of the path that the
-call gives, whatever its options say, and `other` for a path with a space in it;
+call gives, whatever its options say, and `other` for a path with white space in it;
 `execSync` gets a command line and has `sh`. The `proc.end` says how the program ended,
 with its exit code when it has one. `failed` also stands for one that could not be started
-and for a call of `execFileSync` or `execSync` that throws, unless a signal ended the
-program (`cut-off`); an exit code 0 is then left out. A program that outlives the process
-has no `proc.end`. There is no line for any other call that throws instead of starting a
-program, for a program that the process has started just before it ends, and for a call
-through a copy of one of the three from before the trail. What a program does is not
-recorded.
+and for a call of one of these three that throws, unless a signal ended the program
+(`cut-off`); an exit code 0 is then left out. One that could not be started can have only
+the `proc.end`. A program that outlives the process has no `proc.end`. There is no line
+for any other call that throws instead of starting a program, for a program that the
+process has started just before it ends, and for a call through a copy of one of the three
+from before the trail. What a program does is not recorded.
 
 These lines hold no path, no query, no header and no argument. When a turn with a number
 was open as the connection, request or program began, the line has that number. They are

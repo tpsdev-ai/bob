@@ -500,7 +500,7 @@ describe("network, request and program observation", () => {
     expect(lines.filter((l) => l.k === "req")).toHaveLength(2);
   }, 25_000);
 
-  it("s: measures from the beginning of a connection, a request and a program to its end", () => {
+  it("s: measures from the beginning of a connection or a program to its end, and of a request to its answer", () => {
     const { lines } = runSubject("s");
     expect(lines.filter((l) => l.ms !== undefined).map((l) => [l.k, l.ms])).toEqual([
       ["conn.end", 7],
@@ -537,9 +537,13 @@ describe("network, request and program observation", () => {
       { k: "conn", host, port },
       { k: "conn", host, port, err: "other" },
       { k: "conn", host: "127.0.0.2", err: "other" },
+      { k: "conn", host, err: "EACCES" },
+      { k: "conn", host: "asked.example", err: "EACCES" },
+      { k: "conn", host: "other", err: "other" },
     ]);
     const report = formatReport(auditTrail("agent-a", home)).join("\n");
-    expect(report.match(/failed \(other\)/g)).toHaveLength(2);
+    expect(report.match(/failed \(other\)/g)).toHaveLength(3);
+    expect(report.match(/failed \(EACCES\)/g)).toHaveLength(2);
   }, 25_000);
 
   it("u: has one line for each attempt of a socket that connects again, in its own turn", () => {
