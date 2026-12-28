@@ -28,7 +28,7 @@ interface Begun {
 let trail: TrailRecorder;
 let watching = false;
 /** The kinds that bob's own modules tell (tell.ts), and no other: `stop` is not one. */
-const TOLD: ReadonlySet<string> = new Set(["in.no"]);
+const TOLD: ReadonlySet<string> = new Set(["in.no", "mem", "mem.row", "mem.held"]);
 const requests = new WeakMap<object, Begun>();
 /** The port that a socket reached; Node forgets it when the socket is destroyed. */
 const reached = new WeakMap<object, number | undefined>();
@@ -177,8 +177,12 @@ export function observe(recorder: TrailRecorder): void {
   watching = true;
   hear<{ socket: Socket }>("net.client.socket", ({ socket }) => watchSocket(socket));
   hear<{ process: ChildProcess }>("child_process", ({ process }) => watchProgram(process));
-  const told = ({ kind, fields }: Told): void => {
-    if (TOLD.has(kind)) trail.record(kind, fields);
+  const told = ({ kind, fields, rows }: Told): void => {
+    if (!TOLD.has(kind)) return;
+    const n = trail.record(kind, fields);
+    // The rows of one request follow it, each naming its line, so no number travels back.
+    if (kind !== "mem" || n === undefined) return;
+    for (const row of rows ?? []) trail.record("mem.row", row, { step: n });
   };
   trailChannel.subscribe(quiet(told as (message: unknown) => void));
 

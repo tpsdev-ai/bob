@@ -19,6 +19,7 @@ import {
   memoryFrom,
   memorySourceField,
 } from "../../shell/memory-source.js";
+import { heldBack } from "../../shell/trail/tell.js";
 import type { Durability, FlairClient, FlairMemory, FlairSearchHit } from "./client.js";
 
 // The minimal slice of pi's ExtensionAPI this core needs — declared structurally
@@ -314,8 +315,11 @@ export function wireFlairCapability(opts: WireOptions): void {
   const forThisTurn = () => {
     if (!privateMemories) return <Row extends MemoryRow>(rows: Row[]) => rows;
     const origin = opts.readOrigin?.();
-    return <Row extends MemoryRow>(rows: Row[]) =>
-      rows.filter((row) => mayShowMemory(origin, opts.agentId, row));
+    return <Row extends MemoryRow>(rows: Row[]) => {
+      const shown = rows.filter((row) => mayShowMemory(origin, opts.agentId, row));
+      if (shown.length < rows.length) heldBack(rows.length - shown.length);
+      return shown;
+    };
   };
   const from = (row: MemoryRow) => (privateMemories ? memoryFrom(opts.agentId, row) : undefined);
   const leftOut = privateMemories ? LEFT_OUT : "";

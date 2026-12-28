@@ -36,6 +36,7 @@ export type TrailFieldType =
   | "enum"
   | "host"
   | "name"
+  | "memid"
   | "tool"
   | "job"
   | "parent";
@@ -129,6 +130,20 @@ export const TRAIL_NET_ERRORS = [
   "ABORT_ERR",
   "other",
 ] as const;
+/** What a request to Flair's memory asked for. */
+export const TRAIL_MEM_OPS = [
+  "search",
+  "get",
+  "list",
+  "write",
+  "delete",
+  "start",
+  "soul",
+  "other",
+] as const;
+/** How it ended; `refused` is 401 or 403. */
+export const TRAIL_MEM_RESULTS = ["ok", "not-found", "refused", "failed"] as const;
+export const TRAIL_MEM_VIS = ["private", "shared", "unknown"] as const;
 export const TRAIL_PROGS = [
   "bash",
   "bun",
@@ -237,10 +252,25 @@ export const TRAIL_KINDS: Record<string, TrailKindSpec> = {
     job: { type: "job" },
     why: enumField(TRAIL_IN_NO_WHY),
   },
+  mem: {
+    op: enumField(TRAIL_MEM_OPS),
+    res: enumField(TRAIL_MEM_RESULTS),
+    st: { type: "number" },
+    rows: { type: "number" },
+    ms: { type: "number" },
+  },
+  "mem.row": {
+    id: { type: "memid" },
+    of: { type: "name" },
+    vis: enumField(TRAIL_MEM_VIS),
+  },
+  "mem.held": { rows: { type: "number" } },
 };
 
 const NAME_RE = /^[A-Za-z0-9_][A-Za-z0-9._:/-]{0,63}$/;
 const HOST_RE = /^[A-Za-z0-9.:-]{1,253}$/;
+/** An id of bob's own making: an agent's name, a hyphen and a random UUID. */
+const MEMID_RE = /^[a-z0-9][a-z0-9-]{0,63}-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const VERSION_RE = /^[0-9]{1,9}(?:\.[0-9]{1,9}){0,3}$/;
 const BOOT_RE = /^[0-9a-f]{16}$/;
 /** The names that a line may hold; any other one is written as `unlisted`. */
@@ -251,7 +281,10 @@ function hasType(spec: TrailFieldSpec, value: unknown): boolean {
   if (spec.type === "boolean") return typeof value === "boolean";
   if (typeof value !== "string") return false;
   if (spec.type === "enum") return spec.values?.includes(value) === true;
-  const forms = { version: VERSION_RE, parent: BOOT_RE, host: HOST_RE } as Record<string, RegExp>;
+  const forms = { version: VERSION_RE, parent: BOOT_RE, host: HOST_RE, memid: MEMID_RE } as Record<
+    string,
+    RegExp
+  >;
   return (forms[spec.type] ?? NAME_RE).test(value);
 }
 

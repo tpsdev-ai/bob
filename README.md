@@ -550,8 +550,9 @@ session, a talk, an interactive launch) writes one file,
 variable holds an absolute path. The month is the one of its start, in UTC. New folders
 are `0700` and new files `0600`. One line per step: `start`, `stop`, `turn`, `turn.end`,
 `tool`, `tool.end`, `tool.no` (a call that was stopped before bob let it through),
-`in.no` (an arrival that became no turn), `model`, `model.end`, `conn`, `conn.end`,
-`req`, `proc`, `proc.end` and `gap` (steps whose lines could not be written). Each line
+`in.no` (an arrival that became no turn), `mem`, `mem.row`, `mem.held`, `model`,
+`model.end`, `conn`, `conn.end`, `req`, `proc`, `proc.end` and `gap` (steps whose lines
+could not be written). Each line
 has a number, the time, the milliseconds since the process opened its trail and a
 SHA-256 over itself and the hash of the line before. Lines hold no message, answer,
 path, argument, error text or secret: each kind has a fixed table of fields, and a value
@@ -577,6 +578,20 @@ A message that arrived and became no turn has an `in.no` line of its own, with w
 came from, the job when one names it, and why. The line holds no name, id, address or
 text of anybody.
 
+A `mem` line is one request to Flair, except a presence beat, whoever made it: the
+memory tools, the context at a session's start, the reviews' memory and the receipts of
+private reads. It names the op (`search`, `get`, `list`, `write`, `delete`, `start` for
+the session's start, `soul`, or `other` for a request that is none of these), how it ended
+(`ok`, `not-found`, `refused` for 401 or 403, or `failed`), the HTTP status when there was
+one, how many rows it returned, wrote or deleted, and the milliseconds it took. `start`
+has no `rows`, because Flair answers it with one text and does not say which memories are
+in it. Each request's rows follow it as `mem.row` lines: `id`, `of` for the owner the row
+names and `vis` — `private`, `shared` or `unknown` when the row does not say. An id of
+bob's own form (an agent's name, a hyphen and a UUID) is kept; any other id is `other`,
+because it can be words that somebody chose. A presence beat is not memory and has no
+line. When the turn that runs may see only some of the rows Flair returned, a `mem.held`
+line says how many it left out.
+
 A `conn` line is a connection that this process made or could not make, with the host as
 it was asked for and its port, or `unix` for a local socket; its `conn.end` has the
 bytes read and written. A `req` line is an HTTP request by `fetch`, `undici`,
@@ -595,9 +610,9 @@ program began.
 and stops, the turns with their tools, refusals and model calls, the model calls,
 connections, requests and programs outside a turn and, without `--from` and `--to`, how
 each process stands that has no stop line. A time is `HH:MM` (today), `YYYY-MM-DD` or
-`YYYY-MM-DDTHH:MM`, on this computer's clock. The report ends by naming what is not
-recorded yet (memory, files, the lookups of a talk), and that the agent's own account
-writes the files. `--json` prints the whole lines themselves, with or without `--check`.
+`YYYY-MM-DDTHH:MM`, on this computer's clock. A turn names its memory use in one clause.
+The report ends by naming what is not recorded yet (files, the lookups of a talk), and
+that the agent's own account writes the files. `--json` prints the whole lines themselves, with or without `--check`.
 
 `--check` alone prints what is wrong with the files instead of the report: a line that
 is not whole or was changed, one that was removed or added between two others, a hole, a

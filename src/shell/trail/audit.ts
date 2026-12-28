@@ -220,12 +220,52 @@ function notTakenText(line: TrailLine): string {
   return `not taken: ${String(line.org)}${job}, ${String(line.why)}`;
 }
 
+/** One turn's memory requests, the memories they returned, and the rows it kept out. */
+function memoryText(
+  agent: unknown,
+  mems: readonly TrailLine[],
+  lines: readonly TrailLine[],
+  held: number,
+): string | undefined {
+  if (mems.length === 0) return undefined;
+  const done = mems.filter((line) => line.res === "ok" || line.res === "not-found");
+  const failed = mems.filter((line) => line.res !== "ok" && line.res !== "not-found");
+  const reads = done.filter(
+    (line) => line.op === "search" || line.op === "get" || line.op === "list",
+  );
+  const steps = new Set(reads.map((line) => line.n));
+  const rows = lines.filter((line) => line.k === "mem.row" && steps.has(line.step));
+  const parts: string[] = [];
+  if (reads.length > 0) {
+    const own = rows.filter((row) => row.of === agent).length;
+    const others = new Map<string, number>();
+    for (const row of rows)
+      if (typeof row.of === "string" && row.of !== agent)
+        others.set(row.of, (others.get(row.of) ?? 0) + 1);
+    const who: string[] = [];
+    if (own > 0) who.push(`${own} own`);
+    for (const [name, count] of others) who.push(`${count} of ${name}`);
+    const unnamed = rows.length - own - [...others.values()].reduce((n, v) => n + v, 0);
+    if (unnamed > 0) who.push(`${unnamed} without an owner`);
+    const text = countNames(reads, (line) => String(line.op));
+    const seen = `${rows.length} memories${who.length > 0 ? `: ${who.join(", ")}` : ""}`;
+    parts.push(rows.length > 0 ? `${text} (${seen})` : text);
+  }
+  const asked = done.filter((line) => !steps.has(line.n));
+  if (asked.length > 0) parts.push(countNames(asked, (line) => String(line.op)));
+  if (failed.length > 0) parts.push(countNames(failed, (line) => `${String(line.op)} failed`));
+  if (held > 0) parts.push(`held back ${held}`);
+  return parts.length > 0 ? `memory: ${parts.join(", ")}` : undefined;
+}
+
 /** A step that belongs to no turn. */
 function loneText(line: TrailLine, lines: readonly TrailLine[]): string | undefined {
   const place = [line.host, line.port].filter((part) => part !== undefined).join(":");
   switch (line.k) {
     case "model":
       return `outside a turn: ${modelText([line], lines)}`;
+    case "mem":
+      return memoryText(line.agent, [line], lines, 0);
     case "conn": {
       const why = line.err === undefined ? "" : ` failed (${String(line.err)})`;
       return `connection to ${place === "" ? "a local socket" : place}${why}`;
@@ -273,6 +313,12 @@ function turnText(file: TrailFile, turn: TrailLine): string {
     bits.push(`${programs.length} programs (${names})`);
   }
   const job = typeof turn.job === "string" ? ` ${turn.job}` : "";
+  const held = kind("mem.held").reduce(
+    (n, line) => n + (typeof line.rows === "number" ? line.rows : 0),
+    0,
+  );
+  const memory = memoryText(turn.agent, kind("mem"), own, held);
+  if (memory !== undefined) bits.unshift(memory);
   const res = String(kind("turn.end")[0]?.res ?? "open");
   return `turn ${String(turn.org)}${job}: ${res}${bits.length > 0 ? ` — ${bits.join(", ")}` : ""}`;
 }
@@ -325,7 +371,7 @@ export function formatReport(read: AuditRead, from = -Infinity, to = Infinity): 
       ? "No faults found in the files."
       : `The files have ${faults} fault(s); --check lists them.`,
   );
-  out.push("Not recorded yet: memory, files; the lookups of a talk.");
+  out.push("Not recorded yet: files; the lookups of a talk.");
   out.push("The agent's own account writes these files.");
   return out;
 }

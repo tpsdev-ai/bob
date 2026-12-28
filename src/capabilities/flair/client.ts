@@ -24,6 +24,7 @@ import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { normalizeEd25519PrivateKey } from "../../lib/ed25519-key.js";
 import type { MemoryRow } from "../../shell/memory-source.js";
+import { memoryTold } from "../../shell/trail/tell.js";
 
 // Thrown (as a plain Error) by signedFetch when a response exceeds the size
 // bound a caller passed; bootstrap maps it to a typed FlairBootstrapError so no
@@ -357,6 +358,59 @@ function listRows(r: unknown, limit: number): FlairMemory[] {
   return r as FlairMemory[];
 }
 
+/** The memory op of a request, by the path bob made; none for a presence beat. */
+function memoryOp(method: string, path: string): string | undefined {
+  if (path === "/Presence") return undefined;
+  if (path === "/SemanticSearch") return "search";
+  if (path === "/BootstrapMemories") return "start";
+  if (path === "/Memory/" || path.startsWith("/Memory/?")) return "list";
+  if (path.startsWith("/Memory/"))
+    return method === "GET"
+      ? "get"
+      : method === "PUT"
+        ? "write"
+        : method === "DELETE"
+          ? "delete"
+          : "other";
+  if (path.startsWith("/Soul/")) return "soul";
+  return "other";
+}
+
+/** The rows a request brought back, wrote or deleted, as a `mem.row` line names each. */
+function memoryRows(
+  op: string | undefined,
+  path: string,
+  method: string,
+  body: unknown,
+  answer: unknown,
+): Record<string, unknown>[] {
+  const one = (row: unknown): Record<string, unknown> => {
+    const { id, agentId, visibility } = Object(row) as MemoryRow & { id?: unknown };
+    return {
+      id,
+      ...(typeof agentId === "string" ? { of: agentId } : {}),
+      vis: visibility === "private" || visibility === "shared" ? visibility : "unknown",
+    };
+  };
+  const list = (value: unknown): Record<string, unknown>[] =>
+    Array.isArray(value) ? value.map(one) : [];
+  switch (op) {
+    case "search":
+      return list((Object(answer) as { results?: unknown }).results);
+    case "list":
+      return list(answer);
+    case "get":
+      return answer === null || answer === undefined ? [] : [one(answer)];
+    case "write":
+      return [one(body)];
+    case "delete":
+      return answer === true ? [one({ id: decodeURIComponent(path.replace("/Memory/", "")) })] : [];
+    case "soul":
+      return method === "GET" ? (answer === null ? [] : [one(answer)]) : [one(body)];
+  }
+  return [];
+}
+
 export class FlairHttpClient implements FlairClient {
   private readonly url: string;
   private readonly agentId: string;
@@ -415,6 +469,16 @@ export class FlairHttpClient implements FlairClient {
     extra?: { signal?: AbortSignal; maxResponseBytes?: number },
     strictBody = false,
   ): Promise<unknown> {
+    const op = memoryOp(method, path);
+    const began = performance.now();
+    let told = false;
+    // One `mem` step for this request: when its answer is there, or when it failed.
+    const note = (res: string, st: number | undefined, rows: Record<string, unknown>[]): void => {
+      if (op === undefined || told) return;
+      told = true;
+      const fields = { op, res, st, rows: op === "start" ? undefined : rows.length };
+      memoryTold({ ...fields, ms: Math.round(performance.now() - began) }, rows);
+    };
     const headers: Record<string, string> = {
       Authorization: tpsEd25519AuthHeader({
         agentId: this.agentId,
@@ -426,34 +490,52 @@ export class FlairHttpClient implements FlairClient {
       }),
     };
     if (body !== undefined) headers["Content-Type"] = "application/json";
-    const res = await this.fetchImpl(`${this.url}${path}`, {
-      method,
-      headers,
-      body: body !== undefined ? JSON.stringify(body) : undefined,
-      ...(extra?.signal !== undefined ? { signal: extra.signal } : {}),
-    });
-    const text =
-      extra?.maxResponseBytes !== undefined
-        ? await readBodyTextBounded(res, extra.maxResponseBytes)
-        : await res.text();
-    if (!res.ok) {
-      if (nullOnStatus?.includes(res.status)) return null;
-      // The error names the method, path and status only; the response body is
-      // not copied into it.
-      throw new Error(`flair ${method} ${path} -> ${res.status}`);
-    }
-    if (text.trim() === "") {
-      if (strictBody) throw new Error("flair read returned an empty body");
-      return undefined;
-    }
-    let parsed: unknown;
+    let res: Awaited<ReturnType<FetchLike>>;
     try {
-      parsed = JSON.parse(text);
-    } catch {
-      return text;
+      res = await this.fetchImpl(`${this.url}${path}`, {
+        method,
+        headers,
+        body: body !== undefined ? JSON.stringify(body) : undefined,
+        ...(extra?.signal !== undefined ? { signal: extra.signal } : {}),
+      });
+    } catch (err) {
+      note("failed", undefined, []);
+      throw err;
     }
-    if (parsed === null && strictBody) throw new Error("flair read returned null");
-    return parsed;
+    try {
+      const text =
+        extra?.maxResponseBytes !== undefined
+          ? await readBodyTextBounded(res, extra.maxResponseBytes)
+          : await res.text();
+      if (!res.ok) {
+        if (nullOnStatus?.includes(res.status)) {
+          note("not-found", res.status, []);
+          return null;
+        }
+        // The error names the method, path and status only; the response body is
+        // not copied into it.
+        note(res.status === 401 || res.status === 403 ? "refused" : "failed", res.status, []);
+        throw new Error(`flair ${method} ${path} -> ${res.status}`);
+      }
+      if (text.trim() === "") {
+        if (strictBody) throw new Error("flair read returned an empty body");
+        note("ok", res.status, memoryRows(op, path, method, body, undefined));
+        return undefined;
+      }
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(text);
+      } catch {
+        note("ok", res.status, []);
+        return text;
+      }
+      if (parsed === null && strictBody) throw new Error("flair read returned null");
+      note("ok", res.status, memoryRows(op, path, method, body, parsed));
+      return parsed;
+    } catch (err) {
+      note("failed", res.status, []);
+      throw err;
+    }
   }
 
   // bob#185 item 5 — a signed request under optional bounds: an abort + a
