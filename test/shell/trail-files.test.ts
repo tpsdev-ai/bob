@@ -888,19 +888,24 @@ describe("the recorder", () => {
     second.recordSettings({ ...base, model: "glm-6", tools: ["bash", "write"] });
     second.recordSettings({ ...base, model: "glm-6", tools: ["bash", "write"], caps: ["discord"] });
     second.recordSettings(base);
+    // A slash in a name: two providers, not the same settings.
+    second.recordSettings({ ...base, prov: "a/b", model: "c" });
+    second.recordSettings({ ...base, prov: "a", model: "b/c" });
     second.stop(0);
     const read = auditTrail("agent-report", home);
     const sets = read.files.flatMap((file) => file.lines).filter((line) => line.k === "set");
-    expect(sets).toHaveLength(6);
+    expect(sets).toHaveLength(8);
     const report = formatReport(read);
     const sessions = report
       .filter((text) => text.includes(" session: "))
       .map((text) => text.slice(text.indexOf("session:")));
     expect(sessions).toEqual([
-      "session: role builder, ollama/glm-5.3, thinking high, capabilities discord, flair, tools bash, read",
-      "session: role builder, ollama/glm-6, thinking high, capabilities discord, flair, tools bash, read",
-      "session: role builder, ollama/glm-6, thinking high, capabilities discord, flair, tools bash, write",
-      "session: role builder, ollama/glm-6, thinking high, capabilities discord, tools bash, write",
+      "session: role builder, ollama glm-5.3, thinking high, capabilities discord, flair, tools bash, read",
+      "session: role builder, ollama glm-6, thinking high, capabilities discord, flair, tools bash, read",
+      "session: role builder, ollama glm-6, thinking high, capabilities discord, flair, tools bash, write",
+      "session: role builder, ollama glm-6, thinking high, capabilities discord, tools bash, write",
+      "session: role builder, a/b c, thinking high, capabilities discord, flair, tools bash, read",
+      "session: role builder, a b/c, thinking high, capabilities discord, flair, tools bash, read",
     ]);
     expect(report.join("\n")).toContain("tools " + "bash");
   });
@@ -2769,6 +2774,7 @@ describe("the file list", () => {
       "/tmp/csi-\u009b.txt",
       "/tmp/rlo-\u202e.txt",
       "/tmp/lsep-\u2028.txt",
+      "/tmp/psep-\u2029.txt",
       "/tmp/tag-\u{e0001}.txt",
       "/tmp/Frühstück.txt",
     ];
@@ -2784,6 +2790,7 @@ describe("the file list", () => {
       '"/tmp/csi-\\u009b.txt"',
       '"/tmp/rlo-\\u202e.txt"',
       '"/tmp/lsep-\\u2028.txt"',
+      '"/tmp/psep-\\u2029.txt"',
       '"/tmp/tag-\\udb40\\udc01.txt"',
       '"/tmp/Frühstück.txt"',
     ].join(", ");
@@ -2791,7 +2798,7 @@ describe("the file list", () => {
     expect(read.findings).toEqual([]);
     expect(formatReport(read)).toEqual([
       `${time()} start, version 1.0.0, process 1014`,
-      `${time()} turn run: ok — 6 tools (read 6); files: ${shown}`,
+      `${time()} turn run: ok — 7 tools (read 7); files: ${shown}`,
       `${time()} stop, exit code 0`,
       "No faults found in the files.",
       "What a program does that a tool starts is not recorded.",
