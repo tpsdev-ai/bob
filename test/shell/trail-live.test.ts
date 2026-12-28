@@ -516,15 +516,16 @@ describe("the settings a real session reports", () => {
 
   it("writes settings once per distinct configuration and not on reload", async () => {
     const trail = new TrailRecorder({ agent: "testbot", home: root });
-    const high = await buildLiveSession({ trail, role: "builder", think: "high" });
-    await buildLiveSession({ trail, role: "builder", think: "high" });
+    const model = { reasoning: true };
+    const high = await buildLiveSession({ trail, role: "builder", think: "high", model });
+    await buildLiveSession({ trail, role: "builder", think: "high", model });
     const lines = () => auditTrail("testbot", root).files.flatMap((file) => file.lines);
     expect(lines().map((line) => [line.k, line.name])).toEqual([
       ["set", undefined],
       ["set.tool", "read"],
     ]);
 
-    await buildLiveSession({ trail, think: "low" });
+    await buildLiveSession({ trail, think: "low", model });
     expect(lines().map((line) => [line.k, line.name])).toEqual([
       ["set", undefined],
       ["set.tool", "read"],
@@ -539,7 +540,9 @@ describe("the settings a real session reports", () => {
 
     // Neither another level chosen in the session nor a reload writes a line. Its settings are
     // not the ones written last, so a write would show.
+    expect(high.runtime.session.thinkingLevel).toBe("high");
     high.runtime.session.setThinkingLevel("low");
+    expect(high.runtime.session.thinkingLevel).toBe("low");
     await (high.runtime.session as unknown as { reload(): Promise<void> }).reload();
     expect(lines().map((line) => [line.k, line.name])).toEqual([
       ["set", undefined],
