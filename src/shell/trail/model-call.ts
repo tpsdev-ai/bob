@@ -36,17 +36,15 @@ function useOf(options: Options | undefined): string | undefined {
 }
 
 function resultOf(model: Model, options: Options | undefined, answer?: AssistantMessage): string {
-  const why = answer?.stopReason;
-  if (why === "aborted" && options?.signal?.reason instanceof OutputBackstopError) return "capped";
+  const how = RESULTS.get(answer?.stopReason ?? "") ?? "failed";
+  if (options?.signal?.reason instanceof OutputBackstopError) return "capped";
   const evidence = options?.[PROVIDER_EVIDENCE];
-  const refusal =
-    why === "error" && evidence ? providerRefusalMarkOf(answer as never, model, evidence) : why;
-  const known = typeof refusal === "object" && refusal.class !== "other";
-  return known ? refusal.class : (RESULTS.get(why ?? "") ?? "failed");
+  if (answer?.stopReason !== "error" || evidence === undefined) return how;
+  const refusal = providerRefusalMarkOf(answer, model, evidence)?.class ?? "other";
+  return refusal === "other" ? how : refusal;
 }
 
-/** The sum of the counts that are numbers above zero. pi puts zero for a count that the server
- *  did not send, and can hand on one that is no number. */
+/** The sum of the counts that are numbers above zero; pi can hand on one that is no number. */
 function count(...values: unknown[]): number | undefined {
   const good = values.filter((value) => Number.isFinite(value) && (value as number) > 0);
   return (good as number[]).reduce((sum, value) => sum + value, 0) || undefined;
