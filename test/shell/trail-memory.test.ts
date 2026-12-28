@@ -846,7 +846,7 @@ describe("what a turn holds back", () => {
     );
   });
 
-  it("listBySource writes one line for a page, and nothing about the row that it reads ahead", async () => {
+  it("listBySource writes one `mem` line for a page, and nothing about the row that it reads ahead", async () => {
     const page = (agentId: string, visibility: string) => [
       { id: `${agentId}-${ONE}`, agentId, visibility, createdAt: STAMP },
       { id: `${agentId}-${TWO}`, agentId, visibility: "private", createdAt: STAMP },
