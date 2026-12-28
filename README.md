@@ -715,15 +715,14 @@ stops, what each session is made of, the arrivals that became no turn, the turns
 their tools, files, refusals, model calls, requests, failed connections, programs and
 memory use, the model calls, memory use, connections, requests and programs outside a turn
 and, without `--from` and `--to`, how each process stands whose file has a whole line and
-no stop line. Equal lines of what a process did outside a turn are told once, where the
-first one was, with their number and the last one's time; the next start, stop, turn,
-hole, arrival that became no turn or session line begins the count anew. A time is `HH:MM`
-(today), `YYYY-MM-DD` or `YYYY-MM-DDTHH:MM`, on this computer's clock. The report ends by
-saying that what a program does that a tool starts is not recorded, and that the agent's
-own account writes the files. `--json` prints the whole lines themselves, with or without
-`--check`; with a time range only those within it, both ends included, so the end of a
-turn can be missing there. The report takes the turns that began in the range and sums up
-what is listed above from the whole file, also what came after `--to`.
+no stop line. Where a process's report has only connections and requests in a row, equal
+ones take one line, where the first one was, with their number and the last one's time. A
+time is `HH:MM` (today), `YYYY-MM-DD` or `YYYY-MM-DDTHH:MM`, on this computer's clock. The
+report ends by saying that what a program does that a tool starts is not recorded, and
+that the agent's own account writes the files. `--json` prints the whole lines themselves,
+with or without `--check`; with a time range only those within it, both ends included, so
+the end of a turn can be missing there. The report takes the turns that began in the range
+and sums up what is listed above from the whole file, also what came after `--to`.
 
 `--check` alone prints what is wrong with the files instead of the report: a line that
 is not whole or was changed, one that was removed or added between two others, a hole, a

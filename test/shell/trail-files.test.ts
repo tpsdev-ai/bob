@@ -1945,37 +1945,34 @@ describe("the reader", () => {
     ]);
   });
 
-  it("tells equal lines outside a turn once, where the first one was", () => {
+  it("folds equal connections and equal requests of a run into its first one", () => {
     const clock = { t: Date.UTC(2026, 11, 27, 9, 0, 0) };
     const r = rec("agent-a", clock);
     const time = (): string => new Date(clock.t).toLocaleString("sv-SE");
     const to = { host: "flair.test", port: 443 };
-    const beat = () => {
+    const beat = (st: number) => {
       const at = time();
-      r.record("conn", to);
-      r.record("req", { ...to, m: "POST", st: 200 });
+      const conn = r.record("conn", to);
+      r.record("req", { ...to, m: "POST", st });
+      // No line of the report, so it ends no run.
+      r.record("conn.end", {}, { step: conn });
       clock.t += 60_000;
       return at;
     };
-    const first = beat();
-    beat();
-    r.record("req", { ...to, m: "POST", st: 500 });
-    const refused = time();
-    // The begin of a program that has an end is no line of the report.
-    const proc = r.record("proc", { prog: "git" });
-    r.record("proc.end", { prog: "git", res: "ok", rc: 0 }, { step: proc });
-    const third = beat();
+    const first = beat(200);
+    const refused = beat(500);
+    const last = beat(200);
 
     const read = auditTrail("agent-a", home);
     expect(formatReport(read, undefined, clock.t).slice(0, -3)).toEqual([
-      `${first} connection to flair.test:443, 3 times until ${third}`,
-      `${first} request POST: flair.test:443 200, 3 times until ${third}`,
+      `${first} connection to flair.test:443, 3 times until ${last}`,
+      `${first} request POST: flair.test:443 200, 2 times until ${last}`,
       `${refused} request POST: flair.test:443 500`,
-      `${refused} program git: ok`,
     ]);
     const out: string[] = [];
     runAudit({ agent: "agent-a", home, json: true, write: (line) => out.push(line) });
     expect(JSON.parse(out.join(""))).toHaveLength(9);
+    expect(JSON.parse(out.join(""))).toEqual(read.files.flatMap((file) => file.lines));
   });
 
   it.each([
@@ -1985,7 +1982,8 @@ describe("the reader", () => {
     ["in.no", { org: "voice", why: "busy" }, "not taken: voice, busy"],
     ["gap", {}, "hole: steps 3 to 3 have no line (disk-full)"],
     ["set", { prov: "prov-a", model: "model-a" }, "session: prov-a/model-a, no tools"],
-  ])("counts equal lines anew after a line of the kind %s", (kind, fields, text) => {
+    ["proc", { prog: "git" }, "program git: open"],
+  ])("ends a run at a line of the kind %s", (kind, fields, text) => {
     const clock = { t: Date.UTC(2026, 11, 27, 9, 0, 0) };
     let full = false;
     const write = (fd: number, data: Buffer) => (full ? 0 : writeSync(fd, data));
@@ -2005,14 +2003,16 @@ describe("the reader", () => {
     expect(said).toEqual([twice, `${time} ${text}`, twice]);
   });
 
-  it("counts the equal lines of each process on their own", () => {
+  it("folds nothing but connections and requests, and nothing across two processes", () => {
     const clock = { t: Date.UTC(2026, 11, 27, 9, 0, 0) };
-    for (const r of [rec("agent-a", clock), rec("agent-a", clock)])
-      for (let i = 0; i < 2; i++) r.record("conn", { host: "flair.test", port: 443 });
+    for (const r of [rec("agent-a", clock), rec("agent-a", clock)]) {
+      r.record("conn", { host: "flair.test", port: 443 });
+      for (let i = 0; i < 2; i++) r.record("in.no", { org: "voice", why: "busy" });
+    }
     const said = formatReport(auditTrail("agent-a", home), undefined, clock.t).slice(0, -3);
     const time = new Date(clock.t).toLocaleString("sv-SE");
-    const twice = `${time} connection to flair.test:443, 2 times until ${time}`;
-    expect(said).toEqual([twice, twice]);
+    const [conn, no] = [`${time} connection to flair.test:443`, `${time} not taken: voice, busy`];
+    expect(said).toEqual([conn, no, no, conn, no, no]);
   });
 
   it("outside a turn, a program or a model call that begins in the time range and ends after it is told as open", () => {

@@ -439,6 +439,40 @@ function endText(file: TrailFile): string {
   return `no stop line; a process ${pid} is running`;
 }
 
+/** What the report says of a line, or undefined when it has no line of its own there. */
+function lineText(
+  line: TrailLine,
+  file: TrailFile,
+  open: ReadonlySet<TrailLine>,
+  settings: Set<string>,
+): string | undefined {
+  switch (line.k) {
+    case "start": {
+      const parent = typeof line.parent === "string" ? `, parent ${line.parent}` : "";
+      return `start, version ${String(line.ver)}, process ${String(line.pid)}${parent}`;
+    }
+    case "stop":
+      return `stop, exit code ${String(line.rc)}`;
+    case "turn":
+      return turnText(file, line);
+    case "gap": {
+      const steps = `${String(line.from)} to ${String(line.to)}`;
+      return `hole: steps ${steps} have no line (${String(line.why)})`;
+    }
+    case "in.no":
+      // A line of its own, also when it falls inside a turn's time.
+      return notTakenText(line);
+    case "set": {
+      // Once for each set of settings this report prints, whichever process wrote it.
+      const text = settingsText(file, line);
+      if (settings.has(text)) return undefined;
+      settings.add(text);
+      return text;
+    }
+  }
+  return line.turn === undefined ? loneText(line, file.lines, open) : undefined;
+}
+
 /** The report for a person. Without a time range it also says how each process stands whose
  *  file has a whole line and no stop line. */
 export function formatReport(read: AuditRead, from = -Infinity, to = Infinity): string[] {
@@ -448,49 +482,23 @@ export function formatReport(read: AuditRead, from = -Infinity, to = Infinity): 
     const within = file.lines.filter((line) => !(lineTime(line) < from || lineTime(line) > to));
     // Outside a turn, one that begins in the time range and ends after it is told as open.
     const open = new Set(["model", "proc"].flatMap((kind) => openOf(within, kind)));
-    // The lines of what came outside a turn, since the last start, stop, turn, hole, arrival or
-    // session line: an equal one is counted where the first was told.
-    const lone = new Map<string, { at: number; first: string; count: number }>();
+    // The run of connections and requests that the report is in: an equal one is counted where
+    // the first was told.
+    const run = new Map<string, { at: number; said: string; count: number }>();
     for (const line of within) {
-      if (line.turn === undefined) {
-        const text = loneText(line, file.lines, open);
-        if (text !== undefined) {
-          const before = lone.get(text);
-          if (before === undefined) {
-            lone.set(text, { at: out.length, first: clockOf(line), count: 1 });
-            out.push(`${clockOf(line)} ${text}`);
-          } else {
-            before.count += 1;
-            out[before.at] =
-              `${before.first} ${text}, ${before.count} times until ${clockOf(line)}`;
-          }
-          continue;
-        }
+      const text = lineText(line, file, open, settings);
+      if (text === undefined) continue;
+      const folds = line.k === "conn" || line.k === "req";
+      if (!folds) run.clear();
+      const first = run.get(text);
+      if (first !== undefined) {
+        first.count += 1;
+        out[first.at] = `${first.said}, ${first.count} times until ${clockOf(line)}`;
+        continue;
       }
-      const told = out.length;
-      if (line.k === "start") {
-        const parent = typeof line.parent === "string" ? `, parent ${line.parent}` : "";
-        const text = `start, version ${String(line.ver)}, process ${String(line.pid)}${parent}`;
-        out.push(`${clockOf(line)} ${text}`);
-      } else if (line.k === "stop") {
-        out.push(`${clockOf(line)} stop, exit code ${String(line.rc)}`);
-      } else if (line.k === "turn") {
-        out.push(`${clockOf(line)} ${turnText(file, line)}`);
-      } else if (line.k === "gap") {
-        const steps = `${String(line.from)} to ${String(line.to)}`;
-        out.push(`${clockOf(line)} hole: steps ${steps} have no line (${String(line.why)})`);
-      } else if (line.k === "in.no") {
-        // A line of its own, also when it falls inside a turn's time.
-        out.push(`${clockOf(line)} ${notTakenText(line)}`);
-      } else if (line.k === "set") {
-        // Once for each set of settings this report prints, whichever process wrote it.
-        const text = settingsText(file, line);
-        if (!settings.has(text)) {
-          settings.add(text);
-          out.push(`${clockOf(line)} ${text}`);
-        }
-      }
-      if (out.length > told) lone.clear();
+      const said = `${clockOf(line)} ${text}`;
+      if (folds) run.set(text, { at: out.length, said, count: 1 });
+      out.push(said);
     }
     const last = file.lines.at(-1);
     const stopped = file.lines.some((line) => line.k === "stop");

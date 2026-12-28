@@ -1,1 +1,1 @@
-- **`bob audit` counts what an agent repeats outside a turn.** Equal connections, requests and other such lines between two turns take one line, with their number and the time of the last one.
+- **`bob audit` folds equal connections and requests in a row into one line of its report**, with their number and the time of the last one.
