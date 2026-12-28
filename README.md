@@ -662,6 +662,8 @@ file was found. `--check` alone also names a last line without its end. That is 
 only after a stop, because a process may be writing it. bob does not notice lines
 removed from the end of a file, a file that is gone, or a file that was written anew;
 a copy of the trail on a second machine does (below).
+A bob older than the one that wrote a file calls the kinds of line that it does not know
+damaged.
 
 `bob audit <agent> --copy <folder>` is for a second machine. There, `<folder>` holds the
 agent's trail as it was fetched just now, and `~/.bob/trail/<agent>` the copy from the
