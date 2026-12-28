@@ -24,6 +24,7 @@ import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { normalizeEd25519PrivateKey } from "../../lib/ed25519-key.js";
 import type { MemoryRow } from "../../shell/memory-source.js";
+import { heldBack, memoryTold } from "../../shell/trail/tell.js";
 
 // Thrown (as a plain Error) by signedFetch when a response exceeds the size
 // bound a caller passed; bootstrap maps it to a typed FlairBootstrapError so no
@@ -357,6 +358,43 @@ function listRows(r: unknown, limit: number): FlairMemory[] {
   return r as FlairMemory[];
 }
 
+/** A row in the audit trail: which memory and whose, and no word of it. */
+function rowInTrail(row: unknown): Record<string, unknown> {
+  const { id, agentId, visibility } = Object(row) as MemoryRow & { id?: unknown };
+  const vis = visibility === "private" || visibility === "shared" ? visibility : "unknown";
+  return { id, of: agentId === null ? undefined : agentId, vis };
+}
+
+/**
+ * Make one call to Flair and tell the audit trail how it ended for its caller. `rowsOf` names
+ * the rows that the call returned, wrote or deleted: `null` when there was no such row, none
+ * for an answer without rows. The call's result and its error stay as they are.
+ */
+async function recorded<T>(
+  op: string,
+  call: () => Promise<T>,
+  rowsOf: (answer: T) => readonly unknown[] | null | undefined,
+): Promise<T> {
+  const began = performance.now();
+  let res = "failed";
+  let rows: readonly unknown[] | undefined;
+  try {
+    const answer = await call();
+    const got = rowsOf(answer);
+    res = got === null ? "not-found" : "ok";
+    rows = got ?? (got === null ? [] : undefined);
+    return answer;
+  } catch (err) {
+    const { status, message } = Object(err) as { status?: number; message?: string };
+    if (/^40[13]$/.test(String(status ?? / -> (\d{3})$/.exec(String(message))?.[1])))
+      res = "refused";
+    throw err;
+  } finally {
+    const ms = Math.round(performance.now() - began);
+    memoryTold({ op, res, rows: rows?.length, ms }, (rows ?? []).map(rowInTrail));
+  }
+}
+
 export class FlairHttpClient implements FlairClient {
   private readonly url: string;
   private readonly agentId: string;
@@ -521,6 +559,14 @@ export class FlairHttpClient implements FlairClient {
   }
 
   async search(query: string, limit = 5): Promise<FlairSearchHit[]> {
+    return recorded(
+      "search",
+      () => this.findMemories(query, limit),
+      (hits) => hits,
+    );
+  }
+
+  private async findMemories(query: string, limit: number): Promise<FlairSearchHit[]> {
     const r = (await this.signedFetch("POST", "/SemanticSearch", {
       agentId: this.agentId,
       q: query,
@@ -564,11 +610,24 @@ export class FlairHttpClient implements FlairClient {
     if (opts.tags && opts.tags.length > 0) body.tags = opts.tags;
     if (opts.subject) body.subject = opts.subject;
     if (opts.source) body.source = opts.source;
-    await this.signedFetchWithBounds("PUT", `/Memory/${encodeURIComponent(id)}`, body, opts);
+    const path = `/Memory/${encodeURIComponent(id)}`;
+    await recorded(
+      "write",
+      () => this.signedFetchWithBounds("PUT", path, body, opts),
+      () => [body],
+    );
     return { id, createdAt };
   }
 
   async get(id: string, opts: FlairReadOptions = {}): Promise<FlairMemory | null> {
+    return recorded(
+      "get",
+      () => this.oneMemory(id, opts),
+      (row) => row && [row],
+    );
+  }
+
+  private async oneMemory(id: string, opts: FlairReadOptions): Promise<FlairMemory | null> {
     // A 404 within the response bound is absent history.
     const r = (await this.signedFetchWithBounds(
       "GET",
@@ -597,8 +656,12 @@ export class FlairHttpClient implements FlairClient {
     const path =
       `/Memory/?agentId=${encodeURIComponent(this.agentId)}` +
       `&subject=${encodeURIComponent(subject)}&sort(-createdAt,-id)&${page}`;
-    const r = await this.signedFetchWithBounds("GET", path, undefined, opts, undefined, true);
-    return listRows(r, opts.limit);
+    const ask = () => this.signedFetchWithBounds("GET", path, undefined, opts, undefined, true);
+    return recorded(
+      "list",
+      async () => listRows(await ask(), opts.limit),
+      (rows) => rows,
+    );
   }
 
   // bob#534 — request this agent's Memory rows with sort(-createdAt,-id).
@@ -612,6 +675,14 @@ export class FlairHttpClient implements FlairClient {
   // own; a row with a missing or nonmatching agentId means the server answered
   // wrongly, and the page is refused.
   async listOwnPage(opts: FlairOwnListOptions): Promise<FlairListPage> {
+    return recorded(
+      "list",
+      () => this.ownPage(opts),
+      (page) => page.rows,
+    );
+  }
+
+  private async ownPage(opts: FlairOwnListOptions): Promise<FlairListPage> {
     const limit = opts.limit;
     if (!Number.isSafeInteger(limit) || limit < 1)
       throw new Error("flair list limit must be a positive integer");
@@ -643,6 +714,16 @@ export class FlairHttpClient implements FlairClient {
     if (typeof source !== "string" || !AGENT_ID.test(source))
       throw new Error(`flair_list: source is not a valid agent id (must match ${AGENT_ID})`);
     if (source === this.agentId) return this.listOwnPage(opts);
+    const list = await recorded(
+      "list",
+      () => this.sourcePage(source, opts),
+      (page) => page.rows,
+    );
+    if (list.dropped > 0) heldBack(list.dropped);
+    return list;
+  }
+
+  private async sourcePage(source: string, opts: FlairOwnListOptions) {
     const limit = opts.limit;
     if (!Number.isSafeInteger(limit) || limit < 1)
       throw new Error("flair list limit must be a positive integer");
@@ -685,6 +766,14 @@ export class FlairHttpClient implements FlairClient {
   // bob#318 — delete one Memory row. Flair answers `true` when it deleted the
   // row and `false` when no such row exists.
   async deleteMemory(id: string, opts: FlairReadOptions = {}): Promise<boolean> {
+    return recorded(
+      "delete",
+      () => this.removeMemory(id, opts),
+      (gone) => (gone ? [{ id }] : null),
+    );
+  }
+
+  private async removeMemory(id: string, opts: FlairReadOptions): Promise<boolean> {
     const r = await this.signedFetchWithBounds(
       "DELETE",
       `/Memory/${encodeURIComponent(id)}`,
@@ -705,6 +794,14 @@ export class FlairHttpClient implements FlairClient {
   // `context` that is present but BLANK is a successful empty response; the
   // caller decides what to do with it (it appends nothing).
   async bootstrap(opts: FlairBootstrapOptions = {}): Promise<FlairBootstrap> {
+    return recorded(
+      "start",
+      () => this.startContext(opts),
+      () => undefined,
+    );
+  }
+
+  private async startContext(opts: FlairBootstrapOptions): Promise<FlairBootstrap> {
     const body: Record<string, unknown> = { agentId: this.agentId };
     if (opts.maxTokens !== undefined) body.maxTokens = opts.maxTokens;
     if (opts.channel !== undefined) body.channel = opts.channel;
@@ -811,18 +908,31 @@ export class FlairHttpClient implements FlairClient {
 
   async soulSet(key: string, value: string): Promise<{ id: string }> {
     const id = this.soulEntryId(key);
-    await this.signedFetch("PUT", `/Soul/${encodeURIComponent(id)}`, {
+    const entry = {
       id,
       agentId: this.agentId,
       key,
       value,
       durability: "permanent",
       createdAt: new Date(this.now()).toISOString(),
-    });
+    };
+    await recorded(
+      "soul",
+      () => this.signedFetch("PUT", `/Soul/${encodeURIComponent(id)}`, entry),
+      () => [entry],
+    );
     return { id };
   }
 
   async soulGet(key: string): Promise<FlairSoulEntry | null> {
+    return recorded(
+      "soul",
+      () => this.soulEntry(key),
+      (entry) => entry && [entry],
+    );
+  }
+
+  private async soulEntry(key: string): Promise<FlairSoulEntry | null> {
     const id = this.soulEntryId(key);
     const r = (await this.signedFetch(
       "GET",

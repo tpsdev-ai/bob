@@ -348,10 +348,15 @@ export function createTurnAdmission(
       const trailTurn: TrailTurn = {};
       let admitted = false;
       let res = "failed";
-      /** The admission says no: the arrival has its line, and the caller an error. */
-      const refuse = (why: (typeof TRAIL_IN_NO_WHY)[number], message: string): Error => {
-        opts.trail?.record("in.no", { ...trailFields, why });
+      /** Why there is no turn, in the `in.no` line of an arrival that was not admitted. */
+      let why: (typeof TRAIL_IN_NO_WHY)[number] | undefined;
+      const refuse = (reason: typeof why, message: string): Error => {
+        why = reason;
         return new Error(message);
+      };
+      const notAdmitted = (): void => {
+        why ??= closed ? "stopping" : "failed";
+        opts.trail?.record("in.no", { ...trailFields, why }, { turn: undefined });
       };
       const runInner = async (): Promise<unknown[]> => {
         // A conversation's session, and a job's, is taken below, once its provider is chosen.
@@ -790,9 +795,9 @@ export function createTurnAdmission(
       };
       const run = async (): Promise<unknown[]> => {
         await bound;
-        if (closed) throw refuse("stopping", "bob: turn admission is closed");
         const trail = opts.trail;
         try {
+          if (closed) throw refuse("stopping", "bob: turn admission is closed");
           return await (trail === undefined ? runInner() : trail.runInTurn(trailTurn, runInner));
         } catch (err) {
           const refused = err instanceof ProviderRefusedError;
@@ -800,9 +805,14 @@ export function createTurnAdmission(
           throw err;
         } finally {
           if (admitted) trail?.record("turn.end", { ...trailFields, res }, { turn: trailTurn.n });
+          else notAdmitted();
         }
       };
-      if (closed) return Promise.reject(refuse("stopping", "bob: turn admission is closed"));
+      if (closed) {
+        const err = refuse("stopping", "bob: turn admission is closed");
+        notAdmitted();
+        return Promise.reject(err);
+      }
       if (key !== undefined) conversations.queue(key);
       const result = tail.then(run);
       tail = result.catch(() => {});

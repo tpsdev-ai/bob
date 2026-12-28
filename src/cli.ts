@@ -836,8 +836,8 @@ async function main(): Promise<number> {
         });
         // A pipe can take the text later than the write: an exit before that cuts it off.
         return await new Promise<number>((resolve) => {
-          process.stdout.once("error", () => resolve(1));
-          process.stdout.write("", () => resolve(code));
+          process.stdout.on("error", () => resolve(1));
+          process.stdout.write("", (err) => resolve(err ? 1 : code));
         });
       }
       case "hire": {

@@ -12,6 +12,8 @@ export const trailChannel = channel("bob:trail");
 export interface Told {
   kind: string;
   fields: Record<string, unknown>;
+  /** The rows of a `mem` message; observe.ts gives each the number of the `mem` line. */
+  rows?: readonly Record<string, unknown>[];
 }
 
 const tell = (told: Told): void => trailChannel.publish(told);
@@ -23,4 +25,17 @@ export function notTaken(
   job?: string,
 ): void {
   tell({ kind: "in.no", fields: { org, why, job } });
+}
+
+/** One call to Flair's memory and its rows: a `mem` line, and a `mem.row` for each row. */
+export function memoryTold(
+  fields: Record<string, unknown>,
+  rows: readonly Record<string, unknown>[],
+): void {
+  tell({ kind: "mem", fields, rows });
+}
+
+/** How many rows that Flair sent are kept from the turn that runs. */
+export function heldBack(rows: number): void {
+  tell({ kind: "mem.held", fields: { rows } });
 }
