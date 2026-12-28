@@ -152,7 +152,7 @@ describe("recordModelCalls", () => {
     ]);
   });
 
-  it("says what pi's own requests are for, by the options that pi gives them", async () => {
+  it("says what a request is for by the option that pi gives to its summaries and refreshes", async () => {
     const rec = recorder();
     const ask = recorded(() => streamOf(Promise.resolve(message())), rec);
     const cases: Array<[object | undefined, string | undefined]> = [
@@ -319,7 +319,7 @@ describe("recordModelCalls", () => {
     ]);
   });
 
-  it("leaves out a sum that is no whole number or too large to be exact", async () => {
+  it("leaves out a count that is no whole number and a sum too large to be exact", async () => {
     const rec = recorder();
     for (const [input, cacheWrite] of [
       [1e308, 1e308],
@@ -333,7 +333,7 @@ describe("recordModelCalls", () => {
     }
     await settled();
     const ends = lines().filter((line) => line.k === "model.end");
-    expect(ends.map((line) => line.in)).toEqual([undefined, undefined, undefined, 3]);
+    expect(ends.map((line) => line.in)).toEqual([undefined, undefined, 1, undefined]);
   });
 
   it("names a terminal session's turn without a ref", async () => {
@@ -468,6 +468,20 @@ describe("bob audit's model text", () => {
     expect(report.join("\n")).toContain(
       "turn run: open — 4 model calls (prov-a model-a limit 1, prov-b model-b ok 2, prov-c model-c without an end 1; 1400 tokens in, 80 out)",
     );
+  });
+
+  it("adds up counts of any size, and none that is no count", () => {
+    const rec = recorder();
+    rec.start({ ver: "1.0.0", pid: 1 });
+    const turn = rec.record("turn", { org: "run" });
+    const names = { prov: "prov-a", model: "model-a", res: "ok" };
+    const most = Number.MAX_SAFE_INTEGER;
+    for (const count of [most, 2, 1e308, 1e308, -5, 0.5])
+      rec.record("model.end", { ...names, in: count, cached: count, out: count }, { turn });
+    rec.stop(0);
+    const report = formatReport(auditTrail("agent-a", home)).join("\n");
+    const once = BigInt(most) + 2n;
+    expect(report).toContain(`ok 6; ${once * 2n} tokens in, ${once} out)`);
   });
 
   it("tells two models apart whose names differ only in where a slash stands", () => {

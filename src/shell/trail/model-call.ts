@@ -31,8 +31,9 @@ const RESULTS = new Map([
 /** `api` of a model that stands for a choice between others. */
 const VIRTUAL_MODEL_API = "pi-virtual";
 
-/** What a request is for, as far as its options tell. pi gives these to its refreshes and its
- *  summaries and to none of its other requests; an extension can give them to one of its own. */
+/** What a request is for, as far as one option tells. pi gives the first to its refreshes, the
+ *  second to its summaries and neither to its other requests; an extension can give them to one
+ *  of its own. */
 function useOf(options: Options | undefined): string | undefined {
   if (options?.disableContinuation === true) return "refresh";
   return options?.cacheRetention === "none" ? "summary" : undefined;
@@ -47,10 +48,9 @@ function resultOf(model: Model, options: Options | undefined, answer?: Assistant
   return refusal === "other" ? how : refusal;
 }
 
-/** The sum of the counts that are numbers above zero, where it is a whole number that a file
- *  can hold exactly; pi hands on what a server sent. */
+/** The sum of the counts that are whole numbers above zero; pi hands on what a server sent. */
 function count(...values: unknown[]): number | undefined {
-  const good = values.filter((value) => Number.isFinite(value) && (value as number) > 0);
+  const good = values.filter((value) => Number.isSafeInteger(value) && (value as number) > 0);
   const sum = (good as number[]).reduce((total, value) => total + value, 0);
   return Number.isSafeInteger(sum) && sum > 0 ? sum : undefined;
 }
