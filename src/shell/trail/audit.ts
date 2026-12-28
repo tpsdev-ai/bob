@@ -249,6 +249,25 @@ export function auditTrail(agent: string, home?: string): AuditRead {
       });
     }
   }
+  // bob#625 step B: a model call that was still open when its process ended.
+  for (const entry of boots.values()) {
+    const bootLines = entry.files.flatMap((file) => file.lines);
+    if (bootLines.some((line) => line.k === "stop")) continue;
+    if (!bootGone(entry.files)) continue;
+    const ended = new Set(
+      bootLines.filter((line) => line.k === "model.end").map((line) => line.step),
+    );
+    for (const line of bootLines) {
+      if (line.k !== "model" || ended.has(line.n)) continue;
+      findings.push({
+        file: entry.files[0]?.path ?? "",
+        ...(typeof line.n === "number" ? { n: line.n } : {}),
+        kind: "model",
+        message: "open model call (no model.end)",
+        fatal: false,
+      });
+    }
+  }
   for (const file of files) {
     for (const line of file.lines) {
       if (line.k !== "gap") continue;
@@ -394,8 +413,34 @@ export function formatReport(read: AuditRead, opts: Partial<AuditOptions> = {}):
       for (const tool of tools) counts.set(nameOf(tool), (counts.get(nameOf(tool)) ?? 0) + 1);
       const toolText = [...counts].map(([name, count]) => `${name} ${count}`).join(", ");
       const refusedNames = refused.map(nameOf);
+      // bob#625 step B: the models, tokens and routes this turn used.
+      const models = bootLines.filter((line) => line.k === "model" && line.turn === n);
+      const ends = bootLines.filter((line) => line.k === "model.end" && line.turn === n);
+      const endedModels = new Set(ends.map((line) => line.step));
+      const openModels = models.filter((line) => !endedModels.has(line.n));
+      const routes = bootLines.filter((line) => line.k === "route" && line.turn === n);
       const parts = [`${clock(turn)} ${org}`];
       parts.push(res === "ok" ? "ok" : res);
+      if (models.length > 0) {
+        const first = models[0];
+        const prov = `${String(first.prov)}/${String(first.model)}`;
+        let tin = 0;
+        let tout = 0;
+        let ttft: number | undefined;
+        for (const end of ends) {
+          if (typeof end.in === "number") tin += end.in;
+          if (typeof end.out === "number") tout += end.out;
+          if (ttft === undefined && typeof end.ttft === "number") ttft = end.ttft;
+        }
+        const bits = [`${models.length} model calls (${prov})`, `${tin} in, ${tout} out`];
+        if (ttft !== undefined) bits.push(`first token ${ttft}ms`);
+        if (openModels.length > 0) bits.push(`open model ${openModels.length}`);
+        parts.push(`— ${bits.join(", ")}`);
+      }
+      if (routes.length > 0) {
+        const changes = routes.map((line) => `${String(line.used)} (${String(line.why)})`);
+        parts.push(`— route ${changes.join(", ")}`);
+      }
       if (tools.length > 0 || refused.length > 0 || openTools.length > 0) {
         const bits: string[] = [];
         if (toolText.length > 0) bits.push(`${tools.length} tools (${toolText})`);
@@ -433,17 +478,34 @@ export function formatReport(read: AuditRead, opts: Partial<AuditOptions> = {}):
     out.push(
       `${start ? clock(start) : "????"} boot ${entry.files[0]?.boot ?? "?"} ended without a stop line`,
     );
+    const endedModels = new Set(
+      bootLines.filter((line) => line.k === "model.end").map((line) => line.step),
+    );
+    const openModels = bootLines.filter((line) => line.k === "model" && !endedModels.has(line.n));
+    if (openModels.length > 0)
+      out.push(`${openModels.length} model call(s) were still open when the process ended.`);
   }
 
   out.push(`${read.lineCount} lines in the files.`);
+  // bob#625 step B: what arrived and was not taken, grouped by origin and reason.
+  const notTaken = lines.filter((line) => line.k === "in" && line.state !== "taken");
+  if (notTaken.length === 0) {
+    out.push("every arrival was taken.");
+  } else {
+    const groups = new Map<string, number>();
+    for (const line of notTaken) {
+      const key = `${String(line.org)} ${String(line.why)}`;
+      groups.set(key, (groups.get(key) ?? 0) + 1);
+    }
+    const text = [...groups].map(([key, count]) => `${key} ${count}`).join(", ");
+    out.push(`${notTaken.length} arrival(s) not taken: ${text}.`);
+  }
   out.push(
     read.findings.some((f) => f.fatal !== false)
       ? `chain broken: ${read.findings.filter((f) => f.fatal !== false).length} finding(s).`
       : "chain whole.",
   );
-  out.push(
-    "Not recorded yet: arrivals, model calls, requests, programs, memory, files; the lookups of a talk.",
-  );
+  out.push("Still missing: requests, programs, memory, files; the lookups of a talk.");
   out.push("The agent's own account writes this file.");
   return out;
 }

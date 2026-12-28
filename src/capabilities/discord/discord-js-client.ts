@@ -151,6 +151,9 @@ export interface DiscordJsClientOptions {
   /** bob#609: the owner's user id. `fromOwner` of their new message or reply is true in a
    *  server, and in a direct message once Discord has confirmed that the DM is theirs. */
   ownerUserId?: string;
+  // bob#625 step B: where a message that is dropped here is recorded. Absent in
+  // a one-shot run; bob's own messages write nothing.
+  recordArrival?: import("../../shell/trail/arrivals.js").ArrivalRecorder;
 }
 
 // Whether `ids` is the human alone, or the human and this bot in either order. The bot itself
@@ -251,9 +254,14 @@ export class DiscordJsClient implements DiscordClient {
   private directDropLogged = false; // bob#612
   // bob#609: the checks of the owner's direct messages, by channel id; a failed one is removed.
   private readonly ownerDms = new Map<string, Promise<boolean>>();
+  // bob#625 step B: drops that happen in the gateway listener.
+  private readonly recordArrival:
+    | import("../../shell/trail/arrivals.js").ArrivalRecorder
+    | undefined;
 
   constructor(opts: DiscordJsClientOptions) {
     this.token = opts.token;
+    this.recordArrival = opts.recordArrival;
     const owner = opts.ownerUserId;
     // bob#612: whether bob takes messages of a direct message channel that is not cached.
     const direct = owner !== undefined;
@@ -304,8 +312,16 @@ export class DiscordJsClient implements DiscordClient {
         });
       else if (!this.directDropLogged) {
         this.directDropLogged = true;
+        // A group DM, or a DM of somebody who is not the owner: this agent does
+        // not take it. One line each time, under the DM's conversation.
+        this.recordArrival?.({
+          org: "discord-dm",
+          state: "dropped",
+          why: "not-allowed",
+          origin: { kind: "discord", channelId: m.channelId },
+        });
         console.error(
-          "discord: dropped a direct message; bob takes only its owner's own new messages and replies in their one-to-one DM. Further ones of this kind are dropped without a line.",
+          "discord: dropped a direct message; bob takes only its owner's own new messages and replies in their one-to-one DM.",
         );
       }
     });
@@ -351,6 +367,12 @@ export class DiscordJsClient implements DiscordClient {
       () => true,
       () => {
         this.ownerDms.delete(channelId);
+        this.recordArrival?.({
+          org: "discord-dm",
+          state: "dropped",
+          why: "not-allowed",
+          origin: { kind: "discord", channelId },
+        });
         console.error(
           "discord: a direct message could not be confirmed as the owner's and was dropped.",
         );

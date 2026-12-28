@@ -36,6 +36,7 @@ import { encodeJsonLineString } from "../../shell/json-line.js";
 import type { ProviderNoticeService } from "../../shell/provider-episode.js";
 import { ProviderRefusedError, providerRefusalReply } from "../../shell/provider-refusal.js";
 import { ReasoningOnlyExhaustedError } from "../../shell/reasoning-retry.js";
+import type { ArrivalRecorder } from "../../shell/trail/arrivals.js";
 import {
   type AdmissionToken,
   SessionNotBuiltError,
@@ -200,6 +201,8 @@ export interface WireOptions {
   // bob#234: told of each successful discord_reply.
   jobPosted?: TurnAdmission["jobPosted"];
   isClosed?: TurnAdmission["isClosed"]; // bob#612
+  // bob#625 step B: where an arrival is recorded; absent in a one-shot run.
+  recordArrival?: ArrivalRecorder;
   // bob#579 slice 2: the runtime's provider-notice hand-over. When present,
   // this session becomes its one sender; a rebuilt session replaces it.
   notice?: ProviderNoticeService;
@@ -453,10 +456,23 @@ export function wireDiscordCapability(opts: WireOptions): WiredCapability {
   const typings = new Set<ReturnType<typeof createTypingHeartbeat>>();
   client.on("message", (msg: DiscordMessage) => {
     if (!allowed.has(msg.channelId)) return;
+    const origin = {
+      kind: "discord" as const,
+      channelId: msg.channelId,
+      ...(msg.guildId !== undefined ? { guildId: msg.guildId } : {}),
+      ...(msg.fromOwner ? { owner: true as const } : {}),
+    };
+    const org = msg.guildId === undefined ? ("discord-dm" as const) : ("discord" as const);
     // bob#612: in the owner's confirmed DM nobody else can be meant.
-    if (!config.dispatchAll && !msg.mentionsBot && !msg.ownerDm) return;
+    if (!config.dispatchAll && !msg.mentionsBot && !msg.ownerDm) {
+      opts.recordArrival?.({ org, state: "dropped", why: "not-addressed", origin });
+      return;
+    }
     const cleaned = cleanContent(msg.content, msg.mentions);
-    if (cleaned.length === 0) return;
+    if (cleaned.length === 0) {
+      opts.recordArrival?.({ org, state: "dropped", why: "no-text", origin });
+      return;
+    }
     // The destination is captured HERE, at dispatch. The reply below is
     // addressed to THIS turn's channel/message, so a later inbound message on
     // another channel can never move where this turn's answer lands.
@@ -464,8 +480,10 @@ export function wireDiscordCapability(opts: WireOptions): WiredCapability {
     // bob#612: the check of an owner's direct message can outlast the runtime.
     if (msg.ownerDm && opts.isClosed?.()) {
       log("discord: a direct message was not answered: bob is shutting down.");
+      opts.recordArrival?.({ org, state: "dropped", why: "stopping", origin });
       return;
     }
+    const arrival = opts.recordArrival?.({ org, state: "taken", origin });
     const typing = createTypingHeartbeat({
       client,
       intervalMs: opts.typingIntervalMs,
@@ -494,6 +512,7 @@ export function wireDiscordCapability(opts: WireOptions): WiredCapability {
               turnToken = token;
               return null;
             },
+            ...(arrival !== undefined ? { arrival } : {}),
             // bob#234: settled below, once the reply went out or none will.
             replied: new Promise<void>((resolve) => {
               replied = resolve;

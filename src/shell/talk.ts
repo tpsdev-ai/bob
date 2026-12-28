@@ -98,18 +98,19 @@ export async function runTalk(options: TalkOptions): Promise<number> {
     return current;
   };
   (options.lock ?? lockTalk)(join(googlePolicyDir(google.hostRoot, name), "talk.lock"));
+  // bob#625: a talk is a process of its own, with a start, a stop and one turn for each question.
+  const trail = new TrailRecorder({ agent: name });
   const answer = (options.answers ?? createPrivateAnswers)({
     google,
     granted,
     settings: run.privateAnswers,
     flair: run.flairBootstrapTarget,
     registry,
+    trail,
     grantLost: () => {
       current = false;
     },
   });
-  // bob#625: a talk is a process of its own, with a start, a stop and one turn for each question.
-  const trail = new TrailRecorder({ agent: name });
   trail.start({ ver: readBuildInfo().version, pid: process.pid });
   let code = 1;
   try {
@@ -180,8 +181,15 @@ export async function converse(
       shown = true;
       say(clean(text) === "" ? `${NO_ANSWER_LINE}\n(empty answer)` : text);
     };
-    // bob#625: one `talk` turn per question. The lookups inside are not in the trail yet.
-    const turn = trail?.record("turn", { org: "talk" });
+    // bob#625: one `talk` turn per question. Step B: the question is an
+    // arrival, and the turn carries its number. The lookups inside are not in
+    // the trail yet.
+    const arrival = trail?.record("in", { org: "talk", state: "taken" });
+    const turn = trail?.record(
+      "turn",
+      { org: "talk" },
+      arrival !== undefined ? { step: arrival } : {},
+    );
     const asked = () => answer(admission, question, show);
     let res = "failed";
     let reason: string | undefined;

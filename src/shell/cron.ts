@@ -17,6 +17,7 @@ import { Cron } from "croner";
 import type { CronEntry } from "./index.js";
 import { ProviderRefusedError } from "./provider-refusal.js";
 import { MAX_TIMER_MS } from "./run-bounds.js";
+import type { ArrivalRecorder } from "./trail/arrivals.js";
 
 export type TimerHandle = ReturnType<typeof setTimeout>;
 
@@ -25,7 +26,8 @@ export interface CronSchedulerDeps {
   entries: CronEntry[];
   // What to do when an entry fires. Production calls bob's admitTurn with the
   // job's origin and prompt. Serialized here — never concurrent with itself.
-  fire: (entry: CronEntry) => Promise<void>;
+  // The second argument is the `in` line's number, when the runtime records one.
+  fire: (entry: CronEntry, arrival?: number) => Promise<void>;
   // Logger seam. Defaults to console.error.
   log?: (msg: string) => void;
   // Clock seam (ms since epoch). Defaults to Date.now.
@@ -34,6 +36,8 @@ export interface CronSchedulerDeps {
   // ticks deterministically.
   setTimer?: (cb: () => void, ms: number) => TimerHandle;
   clearTimer?: (h: TimerHandle) => void;
+  // bob#625 step B: where an arrival is recorded (absent in a one-shot run).
+  recordArrival?: ArrivalRecorder;
 }
 
 export interface CronSchedulerHandle {
@@ -115,7 +119,14 @@ export function startCronScheduler(deps: CronSchedulerDeps): CronSchedulerHandle
     const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
     const local = firedAt.toLocaleString(undefined, { timeZoneName: "short" });
     const firedLine = `Scheduled job ${entry.name}, fired ${firedAt.toISOString()} (${local}, ${zone}).`;
-    await deps.fire({ ...entry, prompt: `${firedLine}\n\n${entry.prompt}` });
+    const arrival = deps.recordArrival?.({
+      org: "cron",
+      state: "taken",
+      origin: { kind: "cron", job: entry.name },
+    });
+    await (arrival !== undefined
+      ? deps.fire({ ...entry, prompt: `${firedLine}\n\n${entry.prompt}` }, arrival)
+      : deps.fire({ ...entry, prompt: `${firedLine}\n\n${entry.prompt}` }));
   };
 
   for (const entry of deps.entries) {
@@ -125,6 +136,12 @@ export function startCronScheduler(deps: CronSchedulerDeps): CronSchedulerHandle
     } catch (err) {
       const reason = err instanceof Error ? err.message : "invalid cron expression";
       log(`cron: skipping ${entry.name} — bad schedule "${entry.schedule}": ${reason}`);
+      deps.recordArrival?.({
+        org: "cron",
+        state: "dropped",
+        why: "malformed",
+        origin: { kind: "cron", job: entry.name },
+      });
       continue;
     }
     scheduleNext(entry, cron);

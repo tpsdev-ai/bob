@@ -128,6 +128,7 @@ import {
 import { createToolAdmissionExtension } from "./tool-admission.js";
 import { PI_BUILTIN_TOOLS, type ToolPolicy } from "./tool-allowlist.js";
 import { createTrailExtension } from "./trail/extension.js";
+import { type ModelUse, recordModelStream } from "./trail/model-call.js";
 import { createToolRefusals } from "./trail/refusals.js";
 import { runtimeEventBus } from "./turn-admission.js";
 import { createWriteSoulExtension } from "./write-soul.js";
@@ -1035,6 +1036,10 @@ export function installSessionBudget(
     // bob#579: true only while an admitted turn's prompt runs; a request pi
     // sends while idle leaves no evidence behind.
     isAdmittedTurn?: () => boolean;
+    // bob#625 step B: the recorder that receives one `model` line and one
+    // `model.end` line for each request, and what these calls are for.
+    trail?: import("./trail/record.js").TrailRecorder;
+    modelUse?: ModelUse;
   },
 ): void {
   const s = session as Partial<MidRunCompactionSession> & {
@@ -1051,8 +1056,17 @@ export function installSessionBudget(
       "bob: refusing a session that does not expose pi's agent stream function, compaction settings, steer() and subscribe() — bob installs the output-cap backstop and the between-calls compaction check on those (bob#214)",
     );
   }
+  const capped = capOutputStream(s.agent.streamFunction, deps);
+  // bob#625 step B: each request is one call of its own, including every retry
+  // after an empty answer; a compaction summary is `summary`, a turn is `turn`.
+  const recorded =
+    deps?.trail === undefined
+      ? capped
+      : recordModelStream(capped, deps.trail, () =>
+          s.isCompacting === true ? "summary" : (deps?.modelUse ?? "turn"),
+        );
   const stream = withEmptyResponseRetry(
-    withProviderRefusalEvidence(capOutputStream(s.agent.streamFunction, deps), {
+    withProviderRefusalEvidence(recorded, {
       isAdmitted: deps?.isAdmittedTurn ?? (() => false),
     }),
     deps,
@@ -2185,6 +2199,7 @@ export function createBobRuntimeFactory(input: BobFactoryInput): CreateAgentSess
         ...(config.onDroppedAttempt !== undefined
           ? { onDroppedAttempt: config.onDroppedAttempt }
           : {}),
+        ...(config.trail !== undefined ? { trail: config.trail } : {}),
         isAdmittedTurn: () => config.turnAdmission?.activeAdmission() !== undefined,
       });
     } catch (err) {

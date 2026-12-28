@@ -31,6 +31,7 @@ import {
   ToolLoopDetector,
   ToolLoopError,
 } from "./tool-loop.js";
+import { type ArrivalRecorder, createArrivalRecorder } from "./trail/arrivals.js";
 import type { TrailRecorder } from "./trail/record.js";
 import { approvedOrigin, type TurnOrigin } from "./turn-origin.js";
 import { rejectUnrecoveredEmptyResponse } from "./unrecovered-empty-response.js";
@@ -82,11 +83,16 @@ export interface TurnAdmission {
   lent(capability: string): unknown;
   // bob#612: whether the runtime is shutting down; from then on every admission rejects.
   isClosed(): boolean;
+  // bob#625 step B: where an arrival is recorded, by the capability that saw it.
+  recordArrival: ArrivalRecorder;
 }
 
 export interface TurnPreflight {
   beforeStart?: (token: AdmissionToken) => string | null;
   replied?: Promise<unknown>;
+  // bob#625 step B: the `in` line of the arrival this turn serves; the turn
+  // line carries its number as `step`.
+  arrival?: number;
 }
 
 // bob#234: a NEW session for one conversation, or for one run of a scheduled job. `close`
@@ -338,6 +344,8 @@ export function createTurnAdmission(
       // utterance (policy.ts), so no later caller inherits the room's speech.
       // bob#625: the result of the admitted turn, set by the path that ends it.
       let res = "failed";
+      // bob#625 step B: the `in` line this turn serves, when its source wrote one.
+      const arrival = preflight?.arrival;
       const runInner = async (): Promise<unknown[]> => {
         // A conversation's session, and a job's, is taken below, once its provider is chosen.
         let voiceTarget: RunSession | undefined;
@@ -566,12 +574,22 @@ export function createTurnAdmission(
           };
           const switchable = (cls: ProviderRefusalClass): boolean =>
             cls === "limit" || cls === "payment" || cls === "down";
+          // bob#625 step B: one route line for what the turn did with a provider.
+          const route = (ask: number, used: string, why: string): void => {
+            opts.trail?.record("route", { ask, used, why });
+          };
           // bob#579 slice 4: a voice turn runs once, on its own fresh session
           // (README and the issue: voice never switches). It asks neither
           // `choose()` nor a session tree, and its refusal or answer is
           // reported as provider 0.
           if (service === undefined || isVoice) {
-            const only = voiceTarget ?? (await openSession(0));
+            let only: RunSession;
+            try {
+              only = voiceTarget ?? (await openSession(0));
+            } catch (err) {
+              if (voiceTarget === undefined) route(0, "none", "no-session");
+              throw err;
+            }
             if (approved.kind === "discord") await posts.tell(only, approved.channelId);
             // bob#234: a stop during the build or the note sends no prompt.
             if (closed) throw new Error("bob: turn admission is closed");
@@ -603,6 +621,7 @@ export function createTurnAdmission(
           const chosen = service.choose();
           if (chosen === undefined) {
             const earliest = service.earliestTry();
+            route(0, "none", "all-refused");
             log(
               `[bob] turn not sent: no model provider can take it; next try ${earliest?.nextTry.toISOString()}`,
             );
@@ -621,6 +640,7 @@ export function createTurnAdmission(
             const { index, probe } = current;
             if (left <= 0) {
               log("[bob] turn not sent: as many attempts as providers in this turn");
+              route(index, "none", "all-refused");
               // Without a refusal, every attempt so far was a session that could not be used.
               throw lastRefusal ?? unsent(index, "down");
             }
@@ -656,6 +676,7 @@ export function createTurnAdmission(
               log(providerRefusalLogLine(down));
               call(() => service.turnRefused(index, down));
               const next = service.choose(tried);
+              route(index, next === undefined ? "none" : nameOf(next.index), "no-session");
               if (next === undefined) throw lastRefusal ?? down;
               log(`[bob] turn runs on ${nameOf(next.index)} (${nameOf(index)} refused: down)`);
               current = next;
@@ -675,8 +696,10 @@ export function createTurnAdmission(
             if (probe) {
               if (attemptTarget.beginProbe === undefined) {
                 log(`[bob] turn not sent: the session for ${nameOf(index)} cannot be probed`);
+                route(index, "none", "probe");
                 throw notSent(index);
               }
+              route(index, nameOf(index), "probe");
               restoreProbe = attemptTarget.beginProbe(service.probeTimeoutMs?.(index) ?? 120_000);
             }
             let outcome: AttemptOutcome;
@@ -716,18 +739,30 @@ export function createTurnAdmission(
               log(
                 `[bob] turn not sent: ${turn.toolsStarted.join(", ")} already started in this turn; not starting over`,
               );
+              route(index, "none", refusal.class);
               throw refusal;
             }
-            if (!switchable(refusal.class)) throw refusal;
+            if (!switchable(refusal.class)) {
+              route(index, "none", refusal.class);
+              throw refusal;
+            }
             const next = service.choose(tried);
-            if (next === undefined) throw refusal;
+            if (next === undefined) {
+              route(index, "none", refusal.class);
+              throw refusal;
+            }
             const reason = await moveBack(attemptTarget, tree, remembered);
             if (reason !== undefined) {
               log(`[bob] turn not sent: could not move the refused prompt back: ${reason}`);
+              route(index, "none", refusal.class);
               throw refusal;
             }
             // bob#579 slice 4: a stop during the move back sends no prompt.
-            if (closed) throw refusal;
+            if (closed) {
+              route(index, "none", refusal.class);
+              throw refusal;
+            }
+            route(index, nameOf(next.index), refusal.class);
             log(
               `[bob] turn runs on ${nameOf(next.index)} (${nameOf(index)} refused: ${refusal.class})`,
             );
@@ -800,7 +835,11 @@ export function createTurnAdmission(
           ...(key !== undefined ? { conv: convNumber(key) } : {}),
           ...(approved.kind === "discord" && approved.owner === true ? { owner: true } : {}),
         };
-        const turnN = trail?.record("turn", { org, ...refs });
+        const turnN = trail?.record(
+          "turn",
+          { org, ...refs },
+          arrival !== undefined ? { step: arrival } : {},
+        );
         try {
           const out =
             turnN !== undefined
@@ -876,6 +915,13 @@ export function createTurnAdmission(
       return loans.get(capability);
     },
     isClosed: () => closed,
+    // bob#625 step B: the capability's one way to record an arrival.
+    recordArrival:
+      opts.trail === undefined
+        ? () => undefined
+        : createArrivalRecorder(opts.trail, (origin) =>
+            origin.kind === "discord" ? convNumber(conversationKey(origin)) : 0,
+          ),
     close(): void {
       closed = true;
       // An already started prompt keeps its metadata through agent_end.

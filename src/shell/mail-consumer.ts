@@ -93,6 +93,7 @@ import {
 import { readBlock } from "./bob-yaml.js";
 import { ORIGIN_FIELD_LIMITS } from "./origin-limits.js";
 import { type GroupOps, NODE_GROUP_OPS } from "./process-group.js";
+import type { ArrivalRecorder } from "./trail/arrivals.js";
 
 // A maildir record as TPS writes it. Every field is an unsigned claim; the
 // consumer trusts only the verified inner envelope (envelope.ts).
@@ -361,6 +362,8 @@ export interface MailConsumerOptions {
   retryMaxMs?: number;
   now?: () => number;
   log?: (msg: string) => void;
+  // bob#625 step B: where a refused, held or re-delivered mail is recorded.
+  recordArrival?: ArrivalRecorder;
   // Seam (tests): how a replied/ marker is written. Defaults to durableWrite
   // over markerIo.
   writeMarkerFile?: (path: string, content: string) => void;
@@ -421,6 +424,13 @@ export type HoldReason = (typeof HOLD_REASONS)[number];
 const AGENT_NAME = /^[a-z0-9-]+$/;
 const DEFAULT_TURN_TIMEOUT_MS = 10 * 60_000;
 const DEFAULT_MAX_REPLY_CHARS = 4000;
+
+/** A refusal's fixed reason, as the trail's `why`. */
+function refusalWhy(reason: RefusalReason): "not-allowed" | "malformed" | "duplicate" {
+  if (reason === "malformed") return "malformed";
+  if (reason === "id-collision") return "duplicate";
+  return "not-allowed";
+}
 
 function emptyStats(): MailConsumerStats {
   return {
@@ -626,6 +636,7 @@ export class MailConsumer {
   private readonly retryMaxMs: number;
   private readonly now: () => number;
   private readonly log: (msg: string) => void;
+  private readonly recordArrival: ArrivalRecorder | undefined;
 
   // Per-file retry state for mail left in new/ (no hot loop on a failure).
   private readonly retry = new Map<string, { attempts: number; nextAt: number }>();
@@ -710,6 +721,7 @@ export class MailConsumer {
     this.retryMaxMs = opts.retryMaxMs ?? 30 * 60_000;
     this.now = opts.now ?? Date.now;
     this.log = opts.log ?? ((m: string) => console.error(m));
+    this.recordArrival = opts.recordArrival;
     this.markerIo = opts.markerIo ?? NODE_IO;
     this.writeMarkerFile =
       opts.writeMarkerFile ?? ((path, content) => durableWrite(path, content, this.markerIo));
@@ -878,6 +890,12 @@ export class MailConsumer {
         else this.stats.noReply += 1;
       } else {
         this.stats.duplicates += 1;
+        this.recordArrival?.({
+          org: "mail",
+          state: "late",
+          why: "duplicate",
+          origin: { kind: "mail", from: sender },
+        });
       }
       this.log(`tps-mail: ${messageId} from ${sender} already answered (replied/ marker); acked`);
       return;
@@ -981,6 +999,7 @@ export class MailConsumer {
   // in new/ for a retry.
   private hold(file: string, reason: HoldReason, detail: string): void {
     const heldDir = join(this.inboxRoot, "held");
+    this.recordArrival?.({ org: "mail", state: "dropped", why: "malformed" });
     try {
       mkdirSync(heldDir, { recursive: true });
       writeFileSync(
@@ -1115,6 +1134,7 @@ export class MailConsumer {
 
   private refuse(file: string, reason: RefusalReason, detail: string): void {
     this.stats.refused[reason] += 1;
+    this.recordArrival?.({ org: "mail", state: "refused", why: refusalWhy(reason) });
     const refusedDir = join(this.inboxRoot, "refused");
     try {
       mkdirSync(refusedDir, { recursive: true });
@@ -1344,6 +1364,8 @@ export interface TpsMailRuntimeOptions {
   config: unknown;
   home?: string;
   log?: (msg: string) => void;
+  // bob#625 step B: where a refused, held or re-delivered mail is recorded.
+  recordArrival?: ArrivalRecorder;
   // Test seams.
   overrides?: Partial<MailConsumerOptions>;
 }
@@ -1368,6 +1390,7 @@ export function createTpsMailConsumer(opts: TpsMailRuntimeOptions): MailConsumer
       keyFile: expandHome(identity.keyFile, home),
     }),
     ...(opts.log ? { log: opts.log } : {}),
+    ...(opts.recordArrival !== undefined ? { recordArrival: opts.recordArrival } : {}),
     ...opts.overrides,
   });
 }

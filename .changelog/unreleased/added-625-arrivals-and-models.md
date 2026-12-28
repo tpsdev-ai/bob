@@ -1,0 +1,1 @@
+- **The record also shows arrivals, provider changes and model calls.** `bob audit <agent>` groups the arrivals that were not taken by origin and reason, names each turn's provider and any change with its reason, and counts the turn's model calls with the tokens in and out and the time to the first token. `bob audit --check` names an open model call whose process is gone.

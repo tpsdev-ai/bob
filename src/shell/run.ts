@@ -1811,8 +1811,14 @@ async function runBoundedSession(
 
     observer.startTurn();
     // bob#625: one logical turn line per admitted run turn, and the ambient
-    // turn number the tool extension reads for its own lines.
-    const turnN = trail?.record("turn", { org: trailOrg });
+    // turn number the tool extension reads for its own lines. Step B: the run
+    // itself is the arrival, when it serves mail or a command.
+    const arrival = trail?.record("in", { org: trailOrg, state: "taken" });
+    const turnN = trail?.record(
+      "turn",
+      { org: trailOrg },
+      arrival !== undefined ? { step: arrival } : {},
+    );
     trailTurn = turnN;
     trailTurnStarted = true;
     const inTurn = <T>(work: () => Promise<T>): Promise<T> =>

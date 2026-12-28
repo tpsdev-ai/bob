@@ -161,6 +161,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
         ...(sessionOrigin ? { sessionOrigin } : {}),
       }),
     ...(admission ? { admitVoiceTurn: admission.admitTurn } : {}),
+    ...(admission ? { recordArrival: admission.recordArrival } : {}),
   });
 
   // The resident instance owns the sidecar link and hands its speech path to the

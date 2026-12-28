@@ -547,22 +547,27 @@ change one, the named test is what tells you.
 A one-shot run, the resident runtime, a setup session, a talk and an
 interactive launch write a trail of the steps they see to
 `~/.bob/trail/<agent>/<YYYY-MM>/<boot>.jsonl` (month in UTC; folders `0700`,
-files `0600`). One line per step: `start`, `stop`, `turn`, `turn.end`, `tool`,
-`tool.end`, `tool.no` and `gap` (a range of steps whose lines could not be
+files `0600`). One line per step: `start`, `stop`, `turn`, `turn.end`, `in`
+(something arrived, and whether it was taken), `route` (a change of provider),
+`model` and `model.end` (one request, and what it cost in tokens and time),
+`tool`, `tool.end`, `tool.no` and `gap` (a range of steps whose lines could not be
 written). Each line carries a number, a monotonic time and a SHA-256 chain over
 the previous line. Lines hold no message, answer, path, argument, error text or
 secret: each kind has a fixed field table; a wrong value becomes `other`, a name
 `unlisted` and a parent `unknown`.
 
 `bob audit <agent> [--from <time>] [--to <time>] [--turn <n>] [--json] [--check]`
-prints the turns with their tools and refusals, the starts and stops, and a
-process that ended without a stop line. `--check` prints only the findings and
-exits 1 for a broken chain, a changed line, one that was removed or added
-between two others, a hole, or a file or folder it cannot read. It does not
-find whole lines removed from the end of a file, a whole file deleted at the end
-or the beginning, or a history that was written anew. The report ends by naming what
-is not recorded yet: arrivals, model calls, requests, programs, memory and
-files, the lookups of a talk; and that the agent's own account writes the file.
+prints the turns with their tools and refusals, the arrivals that were not
+taken (grouped by origin and reason), each turn's provider, provider changes,
+model calls, tokens in and out and time to the first token, the starts and
+stops, and a process that ended without a stop line. `--check` prints only the
+findings and exits 1 for a broken chain, a changed line, one that was removed or
+added between two others, a hole, or a file or folder it cannot read. It also
+names an open model call whose process is gone. It does not find whole lines removed from the end
+of a file, a whole file deleted at the end or the beginning, or a history that
+was written anew. The report ends by naming what is not recorded yet: requests,
+programs, memory and files, the lookups of a talk; and that the agent's own
+account writes the file.
 
 One exception to "no contents": the names in `bob.yaml` (a cron job's name is
 recorded in a turn's `job` field). Month folders older than 13 months are deleted

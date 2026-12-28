@@ -26,6 +26,7 @@
 
 import { createHash, randomUUID } from "node:crypto";
 import { type TSchema, Type } from "typebox";
+import type { ArrivalRecorder } from "../../shell/trail/arrivals.js";
 import type { TurnOrigin } from "../../shell/turn-origin.js";
 import { PROFILE_TOOLS } from "./config.js";
 import { EchoGuard } from "./echo.js";
@@ -131,8 +132,10 @@ export interface WireOptions {
   admitVoiceTurn?: (
     origin: TurnOrigin,
     text: string,
-    opts?: { beforeStart?: () => string | null },
+    opts?: { beforeStart?: () => string | null; arrival?: number },
   ) => Promise<unknown[]>;
+  /** bob#625 step B: where an arrival is recorded; absent in a one-shot run. */
+  recordArrival?: ArrivalRecorder;
   /** Echo-guard seams (tests): the say-match window and the playback estimate. */
   echoWindowMs?: number;
   playbackMs?: (text: string) => number;
@@ -621,6 +624,7 @@ export function wireReachyCapability(opts: WireOptions): WiredReachy {
   async function admitVoiceTranscript(transcript: Transcript): Promise<DecisionSummary> {
     if (opts.admitVoiceTurn === undefined) {
       log("reachy: an addressed transcript has no voice admission in this core; not admitted");
+      opts.recordArrival?.({ org: "voice", state: "dropped", why: "not-allowed" });
       return { kind: "none" };
     }
     // Synchronous, before any await: a transcript over the bounds is dropped
@@ -629,12 +633,18 @@ export function wireReachyCapability(opts: WireOptions): WiredReachy {
     if (typeof reserved === "string") {
       lastTranscript = null;
       log(`reachy: dropped an addressed transcript (${reserved}); not admitted`);
+      opts.recordArrival?.({ org: "voice", state: "dropped", why: "busy" });
       return { kind: "drop" };
     }
     const reservation: VoiceReservation = reserved;
     const utteranceId = `utt_${uuid()}`;
     const correlationId = `corr_${uuid()}`;
     voiceUtterances.set(correlationId, { addressed: true });
+    const arrival = opts.recordArrival?.({
+      org: "voice",
+      state: "taken",
+      origin: { kind: "voice", speakerVerified: false, utteranceId, correlationId },
+    });
     // The link state at acceptance. The admission is queued behind a running
     // turn, so it checks this again immediately before the prompt starts: a
     // mute or a reconnect while it waited means the transcript belongs to a
@@ -657,6 +667,7 @@ export function wireReachyCapability(opts: WireOptions): WiredReachy {
               startRefusal = "VOICE_LINK_STALE";
             return startRefusal ?? null;
           },
+          ...(arrival !== undefined ? { arrival } : {}),
         },
       );
       return { kind: "admitted", action: "voice" };
@@ -773,6 +784,7 @@ export function wireReachyCapability(opts: WireOptions): WiredReachy {
           log(
             `reachy: dropped an un-addressed transcript (bob recomputed addressed=false; wakeHeard=${decoded.transcript.wakeHeard} alone is not addressing)`,
           );
+          opts.recordArrival?.({ org: "voice", state: "dropped", why: "not-addressed" });
           return { kind: "none" };
         }
         return await admitVoiceTranscript(decoded.transcript);

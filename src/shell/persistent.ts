@@ -63,6 +63,7 @@ import {
   type RunSessionFactory,
   resolveRunConfig,
 } from "./run.js";
+import { createArrivalRecorder } from "./trail/arrivals.js";
 import { TrailRecorder } from "./trail/record.js";
 import {
   createTurnAdmission,
@@ -293,6 +294,7 @@ async function startPersistentInner(
       agentDir,
       config: mailCapability.config,
       log,
+      recordArrival: createArrivalRecorder(trail),
       ...(opts.mailHome ? { home: opts.mailHome } : {}),
       ...(opts.mailConsumer ? { overrides: opts.mailConsumer } : {}),
     });
@@ -309,6 +311,7 @@ async function startPersistentInner(
       (entry) => `${resolveRuntimeProviderName(entry.name, opts.registry)}/${entry.model}`,
     ),
   ];
+  trail.setProviders(providerNames);
   // Build a session beside the resident one. The factory sets BOB_PERSISTENT from the
   // config it builds (false here) and the resident session's extensions read it again:
   // restore it.
@@ -482,8 +485,13 @@ async function startPersistentInner(
     log(`[bob] scheduling ${cron.length} cron job(s) for ${opts.name}`);
     cronScheduler = (opts.cronSchedulerFactory ?? startCronScheduler)({
       entries: cron,
-      fire: async (entry) => {
-        await admission.admitTurn({ kind: "cron", job: entry.name }, entry.prompt);
+      recordArrival: admission.recordArrival,
+      fire: async (entry, arrival) => {
+        await admission.admitTurn(
+          { kind: "cron", job: entry.name },
+          entry.prompt,
+          arrival !== undefined ? { arrival } : undefined,
+        );
       },
       log,
     });

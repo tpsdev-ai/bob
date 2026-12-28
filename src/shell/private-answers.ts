@@ -23,6 +23,8 @@ import { DEFAULT_FLAIR_URL } from "./init.js";
 import { assertPrivateSessionTools } from "./private-composition.js";
 import { assertPrivateModel, installProvenanceGuard, ProvenanceTag } from "./provenance-guard.js";
 import { DEFAULT_PROVIDER_REGISTRY, type ProviderRegistry } from "./provider-registry.js";
+import { recordModelCall } from "./trail/model-call.js";
+import type { TrailRecorder } from "./trail/record.js";
 import type { TurnAdmission } from "./turn-admission.js";
 
 export const NO_ANSWER_LINE = "I couldn't check that. Please try again.";
@@ -50,6 +52,8 @@ export interface PrivateAnswersOptions {
   readonly openServices?: () => Promise<PrivateReadServices>;
   readonly now?: () => Date;
   readonly turnMs?: number;
+  // bob#625 step B: the talk's recorder, for one `model` line per call.
+  readonly trail?: TrailRecorder;
 }
 
 /**
@@ -582,7 +586,13 @@ export function createPrivateAnswers(options: PrivateAnswersOptions): AnswerQues
         const offered = reads.tools.filter(({ name }) => !paused.has(name) && !often(name));
         paused.clear();
         const context = { systemPrompt, messages, tools: offered };
-        const said = await within(runtime.completeSimple(model, context, request), signal);
+        const call = () => runtime.completeSimple(model, context, request);
+        const said = await within(
+          options.trail === undefined
+            ? call()
+            : recordModelCall(options.trail, model, "talk", call),
+          signal,
+        );
         if (said.stopReason === "length") throw new NoAnswer("output limit");
         if (!["stop", "toolUse"].includes(said.stopReason)) throw new NoAnswer("model error");
         let content = said.content.filter((part) => part.type !== "thinking");

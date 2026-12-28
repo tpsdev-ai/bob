@@ -61,6 +61,27 @@ export const TRAIL_TOOL_WHY = [
   "other",
 ] as const;
 export const TRAIL_GAP_WHY = ["disk-full", "no-folder", "not-allowed", "other"] as const;
+export const TRAIL_ARRIVAL_STATES = ["taken", "dropped", "refused", "late"] as const;
+export const TRAIL_ARRIVAL_WHY = [
+  "not-allowed",
+  "not-addressed",
+  "too-old",
+  "busy",
+  "duplicate",
+  "malformed",
+  "stopping",
+  "no-text",
+] as const;
+export const TRAIL_ROUTE_WHY = [
+  "limit",
+  "payment",
+  "down",
+  "probe",
+  "no-session",
+  "all-refused",
+] as const;
+export const TRAIL_MODEL_LOC = ["local", "remote"] as const;
+export const TRAIL_MODEL_USE = ["turn", "summary", "talk"] as const;
 
 const enumField = (values: readonly string[]): TrailFieldSpec => ({ type: "enum", values });
 
@@ -77,6 +98,38 @@ export const TRAIL_KINDS: Record<string, TrailKindSpec> = {
     owner: { type: "boolean" },
     job: { type: "name" },
     conv: { type: "number" },
+  },
+  in: {
+    org: enumField(TRAIL_ORGS),
+    conv: { type: "number" },
+    job: { type: "name" },
+    state: enumField(TRAIL_ARRIVAL_STATES),
+    why: enumField(TRAIL_ARRIVAL_WHY),
+  },
+  route: {
+    ask: { type: "number" },
+    used: { type: "name" },
+    why: enumField(TRAIL_ROUTE_WHY),
+  },
+  model: {
+    prov: { type: "name" },
+    model: { type: "name" },
+    loc: enumField(TRAIL_MODEL_LOC),
+    use: enumField(TRAIL_MODEL_USE),
+  },
+  "model.end": {
+    prov: { type: "name" },
+    model: { type: "name" },
+    loc: enumField(TRAIL_MODEL_LOC),
+    use: enumField(TRAIL_MODEL_USE),
+    in: { type: "number" },
+    out: { type: "number" },
+    cached: { type: "number" },
+    think: { type: "number" },
+    ttft: { type: "number" },
+    capped: { type: "boolean" },
+    ms: { type: "number" },
+    res: enumField(TRAIL_RESULTS),
   },
   "turn.end": {
     org: enumField(TRAIL_ORGS),
@@ -140,9 +193,14 @@ function cleanField(spec: TrailFieldSpec, value: unknown): unknown {
 export function cleanFields(
   kind: string,
   fields: Record<string, unknown>,
-  known: { tools: ReadonlySet<string>; jobs: ReadonlySet<string> } = {
+  known: {
+    tools: ReadonlySet<string>;
+    jobs: ReadonlySet<string>;
+    providers: ReadonlySet<string>;
+  } = {
     tools: new Set(),
     jobs: new Set(),
+    providers: new Set(),
   },
 ): Record<string, unknown> {
   const spec = TRAIL_KINDS[kind];
@@ -158,7 +216,13 @@ export function cleanFields(
           ? known.tools
           : key === "job"
             ? known.jobs
-            : undefined;
+            : kind === "route" && key === "used"
+              ? known.providers
+              : undefined;
+      if (key === "used" && value === "none") {
+        out[key] = "none";
+        continue;
+      }
       out[key] =
         allowed === undefined
           ? cleanName(value)
@@ -231,6 +295,7 @@ export class TrailRecorder {
   private readonly turnContext = new AsyncLocalStorage<{ turn: number }>();
   private readonly tools = new Set<string>();
   private jobs: ReadonlySet<string>;
+  private providers: ReadonlySet<string> = new Set();
   private n = 0;
   private prev = "";
   private month: string | undefined;
@@ -264,6 +329,12 @@ export class TrailRecorder {
   /** The jobs this agent's bob.yaml declares; a job not here is `unlisted`. */
   setJobs(names: readonly string[]): void {
     this.jobs = new Set(names);
+  }
+
+  /** The provider rows this agent's bob.yaml lists, as `provider/model`; a
+   *  route's `used` value not here is `unlisted` (`none` stays). */
+  setProviders(names: readonly string[]): void {
+    this.providers = new Set(names);
   }
 
   /** Milliseconds since the recorder started, from the monotonic clock. */
@@ -410,7 +481,14 @@ export class TrailRecorder {
     if (refs.turn !== undefined) base.turn = refs.turn;
     if (refs.step !== undefined) base.step = refs.step;
     base.k = kind;
-    Object.assign(base, cleanFields(kind, fields, { tools: this.tools, jobs: this.jobs }));
+    Object.assign(
+      base,
+      cleanFields(kind, fields, {
+        tools: this.tools,
+        jobs: this.jobs,
+        providers: this.providers,
+      }),
+    );
     let body = JSON.stringify(base);
     if (Buffer.byteLength(body) > MAX_BODY_BYTES) {
       // The table's fields are small, so this only drops an oversized optional
