@@ -26,7 +26,7 @@ export interface TrailFile {
   /** The rows that are whole trail lines, in the file's order. */
   lines: TrailLine[];
   /** The lines that name a turn, by its number. */
-  turns: Map<unknown, TrailLine[]>;
+  turns: Map<number, TrailLine[]>;
   findings: Finding[];
 }
 
@@ -119,11 +119,12 @@ function readFile(path: string, agent: string): TrailFile {
     if (line.k === "stop") stopped = true;
   });
   if (rest !== "") note(rows.length + 1, "a last line without its end", stopped);
-  const turns = new Map<unknown, TrailLine[]>();
+  const turns = new Map<number, TrailLine[]>();
   for (const line of lines) {
-    const own = turns.get(line.turn);
-    if (own === undefined) turns.set(line.turn, [line]);
-    else own.push(line);
+    if (!isCount(line.turn)) continue;
+    const own = turns.get(line.turn) ?? [];
+    own.push(line);
+    turns.set(line.turn, own);
   }
   return { path, lines, turns, findings };
 }
@@ -259,7 +260,7 @@ function loneText(line: TrailLine, lines: readonly TrailLine[]): string | undefi
 
 /** One turn with everything that names it, wherever it stands in the process's file. */
 function turnText(file: TrailFile, turn: TrailLine): string {
-  const own = file.turns.get(turn.n) ?? [];
+  const own = file.turns.get(turn.n as number) ?? [];
   const kind = (k: string): TrailLine[] => own.filter((line) => line.k === k);
   const ended = kind("tool.end");
   const steps = new Set(ended.map((line) => line.step));
