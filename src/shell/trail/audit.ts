@@ -154,7 +154,8 @@ export function auditTrail(agent: string, home?: string): AuditRead {
         if (!lstatSync(path).isFile()) throw new Error("not a file");
         const file = readFile(path, agent);
         files.push(file);
-        findings.push(...file.findings);
+        // One by one: a call takes only so many arguments.
+        for (const finding of file.findings) findings.push(finding);
       } catch {
         findings.push({ file: path, message: "cannot be read as a file", fatal: true });
       }
