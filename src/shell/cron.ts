@@ -17,6 +17,7 @@ import { Cron } from "croner";
 import type { CronEntry } from "./index.js";
 import { ProviderRefusedError } from "./provider-refusal.js";
 import { MAX_TIMER_MS } from "./run-bounds.js";
+import { notTaken } from "./trail/tell.js";
 
 export type TimerHandle = ReturnType<typeof setTimeout>;
 
@@ -61,6 +62,8 @@ export function startCronScheduler(deps: CronSchedulerDeps): CronSchedulerHandle
   // Single promise chain — serializes all fires so two entries (or a re-entrant
   // tick) never run concurrently.
   let chain: Promise<void> = Promise.resolve();
+  /** The jobs that are due and wait for the one that runs. */
+  const waiting = new Set<{ name: string }>();
 
   // Arm one timer for `target` (ms since epoch). A timer longer than
   // MAX_TIMER_MS would overflow and fire at once, so wait the ceiling out and
@@ -84,8 +87,10 @@ export function startCronScheduler(deps: CronSchedulerDeps): CronSchedulerHandle
         timers.delete(handle);
         if (stopped) return;
         // Enqueue the fire on the serial chain, then reschedule the NEXT run.
+        const due = { name: entry.name };
+        waiting.add(due);
         chain = chain
-          .then(() => (stopped ? undefined : fireOne(entry)))
+          .then(() => (waiting.delete(due) ? fireOne(entry) : undefined))
           .catch((err) => {
             // bob#579: the admission logged the one line for a refused turn.
             if (err instanceof ProviderRefusedError) return;
@@ -124,6 +129,7 @@ export function startCronScheduler(deps: CronSchedulerDeps): CronSchedulerHandle
       cron = new Cron(entry.schedule);
     } catch (err) {
       const reason = err instanceof Error ? err.message : "invalid cron expression";
+      notTaken("cron", "malformed", entry.name);
       log(`cron: skipping ${entry.name} — bad schedule "${entry.schedule}": ${reason}`);
       continue;
     }
@@ -135,6 +141,9 @@ export function startCronScheduler(deps: CronSchedulerDeps): CronSchedulerHandle
       stopped = true;
       for (const h of timers) clearTimer(h);
       timers.clear();
+      // Told now: the process can end before the one that runs does.
+      for (const { name } of waiting) notTaken("cron", "stopping", name);
+      waiting.clear();
     },
   };
 }

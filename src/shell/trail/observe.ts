@@ -15,6 +15,7 @@ import { isIP, type Socket } from "node:net";
 import { basename } from "node:path";
 import { types } from "node:util";
 import type { TrailRecorder } from "./record.js";
+import { type Told, trailChannel } from "./tell.js";
 
 type Failure = { code?: unknown; name?: unknown } | null | undefined;
 type Answer = { st: number | undefined } | { err: unknown };
@@ -46,6 +47,8 @@ interface Attempt extends Begun {
 
 let trail: TrailRecorder;
 let watching = false;
+/** The kinds that bob's own modules tell (tell.ts), and no other: `stop` is not one. */
+const TOLD: ReadonlySet<string> = new Set(["in.no"]);
 const requests = new WeakMap<object, Request>();
 /** The last attempt of each socket. */
 const attempts = new WeakMap<object, Attempt>();
@@ -244,6 +247,12 @@ export function observe(recorder: TrailRecorder): void {
   watching = true;
   hear<{ socket: Socket }>("net.client.socket", ({ socket }) => watchSocket(socket));
   hear<{ process: ChildProcess }>("child_process", ({ process }) => watchProgram(process));
+  const told = ({ kind, fields }: Told): void => {
+    // An arrival is no step of a turn that happens to be open. The copy is made
+    // before the line has its number, so that one which cannot be read leaves no hole.
+    if (TOLD.has(kind) && fields) trail.record(kind, { ...fields }, { turn: undefined });
+  };
+  trailChannel.subscribe(quiet(told as (message: unknown) => void));
 
   type Http = { request: ClientRequest; response: IncomingMessage };
   hear<Http>("http.client.request.created", ({ request }) => watchRequest(request));

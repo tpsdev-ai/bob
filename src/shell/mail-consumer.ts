@@ -93,6 +93,8 @@ import {
 import { readBlock } from "./bob-yaml.js";
 import { ORIGIN_FIELD_LIMITS } from "./origin-limits.js";
 import { type GroupOps, NODE_GROUP_OPS } from "./process-group.js";
+import type { TRAIL_IN_NO_WHY } from "./trail/record.js";
+import { notTaken } from "./trail/tell.js";
 
 // A maildir record as TPS writes it. Every field is an unsigned claim; the
 // consumer trusts only the verified inner envelope (envelope.ts).
@@ -114,6 +116,14 @@ export type TurnOutcome =
   | { kind: "final"; text: string }
   | { kind: "silent" }
   | { kind: "failed"; reason: TurnFailure; detail: string };
+
+/** The outcomes of turns for which no program ran, kept beside them: what a caller gets says
+ *  no more than its reason and its detail. */
+const noProgram = new WeakSet<TurnOutcome>();
+const withoutProgram = (outcome: TurnOutcome): TurnOutcome => {
+  noProgram.add(outcome);
+  return outcome;
+};
 
 // Runs one mail turn. MUST stop its work when `signal` aborts (the consumer
 // also stops waiting for it then, so a runner that ignores the signal cannot
@@ -306,11 +316,12 @@ export function launcherTurnRunner(opts: LauncherTurnRunnerOptions): TurnRunner 
         stderr = (stderr + chunk.toString("utf8")).slice(-4096);
       });
       child.on("error", (err: NodeJS.ErrnoException) => {
-        finish({
+        const failed: TurnOutcome = {
           kind: "failed",
           reason: err.code === "ENOENT" ? "launcher-missing" : "exit",
           detail: `${opts.launcherPath}: ${err.message}`,
-        });
+        };
+        finish(pgid === undefined ? withoutProgram(failed) : failed);
       });
       child.on("close", (code, sig) => {
         // Normal result collection. If the reap exhausted first, this shares
@@ -638,6 +649,8 @@ export class MailConsumer {
   // A settled turn (replied or silent) whose marker could not be written: a
   // retry in this run writes the marker only — no new turn, no new send.
   private readonly awaitingMarker = new Map<string, MarkerRecord>();
+  /** The files in new/ for which this run has started a turn's program. */
+  private readonly hadTurn = new Set<string>();
   private readonly writeMarkerFile: (path: string, content: string) => void;
   private readonly markerIo: DurableIo;
   private readonly readMarkerFile: (path: string) => string;
@@ -779,6 +792,7 @@ export class MailConsumer {
     }
     const present = new Set(files);
     for (const file of this.retry.keys()) if (!present.has(file)) this.retry.delete(file);
+    for (const file of this.hadTurn) if (!present.has(file)) this.hadTurn.delete(file);
     for (const file of files) {
       if (this.stopped) return;
       const retry = this.retry.get(file);
@@ -905,6 +919,7 @@ export class MailConsumer {
     if (replyText === undefined) {
       this.log(`tps-mail: ${messageId} from ${sender}: running one fresh-session turn`);
       const outcome = await this.runBoundedTurn({ sender, messageId, body });
+      if (!noProgram.has(outcome)) this.hadTurn.add(file);
       // A stopped consumer never acks, marks or replies for a cut turn: the
       // mail stays in new/ and the next runtime re-delivers it.
       if (this.stopped) return;
@@ -997,6 +1012,7 @@ export class MailConsumer {
       return;
     }
     this.stats.held[reason] += 1;
+    this.left(file, "malformed");
     this.log(`tps-mail: HELD ${file} for manual inspection (${reason}: ${detail})`);
   }
 
@@ -1091,8 +1107,8 @@ export class MailConsumer {
     });
     try {
       return await Promise.race([
-        this.runTurn(input, controller.signal).catch(
-          (err): TurnOutcome => ({
+        this.runTurn(input, controller.signal).catch((err) =>
+          withoutProgram({
             kind: "failed",
             reason: "exit",
             detail: err instanceof Error ? err.message : String(err),
@@ -1119,6 +1135,9 @@ export class MailConsumer {
     try {
       mkdirSync(refusedDir, { recursive: true });
       renameSync(join(this.inboxRoot, "new", file), join(refusedDir, file));
+      // Only now: a mail that could not be moved stays in new/ and is looked at again.
+      const why = reason === "id-collision" ? "duplicate" : "not-allowed";
+      this.left(file, reason === "malformed" ? reason : why);
       writeFileSync(
         join(refusedDir, `${file}.reason`),
         `reason: ${reason}\n${detail}\nrefused at ${new Date(this.now()).toISOString()}\n`,
@@ -1135,10 +1154,16 @@ export class MailConsumer {
     return join(this.inboxRoot, "replied", messageId);
   }
 
+  /** A mail has left new/. When no turn's program ran for it, the trail is told why (bob#625). */
+  private left(file: string, why: (typeof TRAIL_IN_NO_WHY)[number]): void {
+    if (!this.hadTurn.delete(file)) notTaken("mail", why);
+  }
+
   private ack(file: string): boolean {
     try {
       mkdirSync(join(this.inboxRoot, "cur"), { recursive: true });
       renameSync(join(this.inboxRoot, "new", file), join(this.inboxRoot, "cur", file));
+      this.left(file, "duplicate");
       return true;
     } catch (err) {
       this.log(`tps-mail: could not ack ${file} (move to cur/): ${(err as Error).message}`);

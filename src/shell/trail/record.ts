@@ -75,6 +75,17 @@ export const TRAIL_TOOL_WHY = [
   "other",
 ] as const;
 export const TRAIL_GAP_WHY = ["disk-full", "no-folder", "not-allowed", "other"] as const;
+/** Why a message that arrived became no turn. */
+export const TRAIL_IN_NO_WHY = [
+  "not-allowed",
+  "busy",
+  "duplicate",
+  "malformed",
+  "stopping",
+  "no-text",
+  "failed",
+  "other",
+] as const;
 /** What a request is for, by an option that pi gives to those that it makes for itself. An
  *  extension can give it to its own. */
 export const TRAIL_MODEL_USES = ["summary", "refresh"] as const;
@@ -222,6 +233,12 @@ export const TRAIL_KINDS: Record<string, TrailKindSpec> = {
     from: { type: "number" },
     to: { type: "number" },
     why: enumField(TRAIL_GAP_WHY),
+  },
+  "in.no": {
+    org: enumField(TRAIL_ORGS),
+    conv: { type: "number" },
+    job: { type: "job" },
+    why: enumField(TRAIL_IN_NO_WHY),
   },
 };
 
