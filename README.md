@@ -557,13 +557,14 @@ process opened its trail and a SHA-256 over the hash of the line before and its 
 without that hash. Lines hold no message, answer, path, argument, error text or secret:
 each kind has a fixed table of fields, and a value that does not fit is replaced by
 `other`, `unknown` (a `parent`) or `unlisted` (a name that is not one of the session's
-tools or of the jobs in `bob.yaml`).
+tools or of the jobs in `bob.yaml`, or that does not have the form of a name).
 
 A `tool` line means that bob let the call through; pi runs it after that. When the turn
 is cancelled in between, the tool did not run; its end then says `failed`. `stop` is
 written when the process exits, with its exit code. There is none when a signal ends the
 process and bob does not handle it (always for `kill -9`), when the line cannot be
-written, or when the file was removed. bob deletes no trail file.
+written, or when the file was removed and is still gone at the exit; a later step makes
+a removed file again, without the lines before it. bob deletes no trail file.
 
 In a talk, a lookup in the calendar or the mail has a `tool` line before it is made. Its
 `tool.end` says how it ended and, when it was answered or refused, how many entries were

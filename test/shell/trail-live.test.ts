@@ -225,7 +225,7 @@ async function liveFactory(
 }
 
 describe("a real pi session with a recorder", () => {
-  it("records one line for each call, names an unknown tool unlisted, and one turn", async () => {
+  it("records a tool or tool.no for each prepared call, an end for each one let through, and one turn", async () => {
     const trail = new TrailRecorder({ agent: "testbot", home: root });
     const factory = await liveFactory(trail);
     const res = await runAgent({
@@ -443,7 +443,7 @@ describe("a real pi session with a recorder", () => {
   }, 30_000);
 });
 
-describe("a start-up that fails after start", () => {
+describe("a session that cannot be made before a turn opens", () => {
   it("writes no line at all with an injected recorder, because no turn was opened", async () => {
     const trail = new TrailRecorder({ agent: "testbot", home: root });
     await expect(
