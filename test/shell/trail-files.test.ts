@@ -1945,6 +1945,53 @@ describe("the reader", () => {
     ]);
   });
 
+  it("tells equal lines outside a turn once, with their number and the last one's time", () => {
+    const clock = { t: Date.UTC(2026, 11, 27, 9, 0, 0) };
+    const r = rec("agent-a", clock);
+    const other = rec("agent-a", clock);
+    const time = (): string => new Date(clock.t).toLocaleString("sv-SE");
+    const to = { host: "flair.test", port: 443 };
+    const beat = () => {
+      const at = time();
+      r.record("conn", to);
+      r.record("req", { ...to, m: "POST", st: 200 });
+      clock.t += 60_000;
+      return at;
+    };
+    const conn = "connection to flair.test:443";
+    const req = "request POST: flair.test:443 200";
+    const first = beat();
+    beat();
+    r.record("req", { ...to, m: "POST", st: 500 });
+    const refused = time();
+    // The begin of a program that has an end is no line of the report.
+    const proc = r.record("proc", { prog: "git" });
+    r.record("proc.end", { prog: "git", res: "ok", rc: 0 }, { step: proc });
+    const third = beat();
+    // A line of another process does not come between.
+    other.record("conn", to);
+    const elsewhere = time();
+    const turn = r.record("turn", { org: "run" });
+    const began = time();
+    r.record("turn.end", { org: "run", res: "ok" }, { turn });
+    const after = beat();
+    const last = beat();
+
+    const said = formatReport(auditTrail("agent-a", home), undefined, clock.t).slice(0, -3);
+    expect(said.sort()).toEqual(
+      [
+        `${first} ${conn}, 3 times until ${third}`,
+        `${first} ${req}, 3 times until ${third}`,
+        `${refused} request POST: flair.test:443 500`,
+        `${refused} program git: ok`,
+        `${began} turn run: ok`,
+        `${after} ${conn}, 2 times until ${last}`,
+        `${after} ${req}, 2 times until ${last}`,
+        `${elsewhere} ${conn}`,
+      ].sort(),
+    );
+  });
+
   it("outside a turn, a program or a model call that begins in the time range and ends after it is told as open", () => {
     const clock = { t: Date.UTC(2026, 11, 27, 9, 0, 0) };
     const r = rec("agent-a", clock);

@@ -1,0 +1,1 @@
+- **`bob audit` tells equal lines outside a turn once**, with their number and the time of the last one, so an agent that reports its status every minute no longer fills the report.

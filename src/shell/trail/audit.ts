@@ -448,7 +448,26 @@ export function formatReport(read: AuditRead, from = -Infinity, to = Infinity): 
     const within = file.lines.filter((line) => !(lineTime(line) < from || lineTime(line) > to));
     // Outside a turn, one that begins in the time range and ends after it is told as open.
     const open = new Set(["model", "proc"].flatMap((kind) => openOf(within, kind)));
+    // What came outside a turn since the last line of another kind: a repeat is counted where it
+    // was first told.
+    const lone = new Map<string, { at: number; first: string; count: number }>();
     for (const line of within) {
+      if (line.turn === undefined) {
+        const text = loneText(line, file.lines, open);
+        if (text !== undefined) {
+          const before = lone.get(text);
+          if (before === undefined) {
+            lone.set(text, { at: out.length, first: clockOf(line), count: 1 });
+            out.push(`${clockOf(line)} ${text}`);
+          } else {
+            before.count += 1;
+            out[before.at] =
+              `${before.first} ${text}, ${before.count} times until ${clockOf(line)}`;
+          }
+          continue;
+        }
+      }
+      const told = out.length;
       if (line.k === "start") {
         const parent = typeof line.parent === "string" ? `, parent ${line.parent}` : "";
         const text = `start, version ${String(line.ver)}, process ${String(line.pid)}${parent}`;
@@ -470,10 +489,8 @@ export function formatReport(read: AuditRead, from = -Infinity, to = Infinity): 
           settings.add(text);
           out.push(`${clockOf(line)} ${text}`);
         }
-      } else if (line.turn === undefined) {
-        const text = loneText(line, file.lines, open);
-        if (text !== undefined) out.push(`${clockOf(line)} ${text}`);
       }
+      if (out.length > told) lone.clear();
     }
     const last = file.lines.at(-1);
     const stopped = file.lines.some((line) => line.k === "stop");
