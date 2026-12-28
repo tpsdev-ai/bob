@@ -128,8 +128,7 @@ import {
 import { createToolAdmissionExtension } from "./tool-admission.js";
 import { PI_BUILTIN_TOOLS, type ToolPolicy } from "./tool-allowlist.js";
 import { createTrailExtension, type ToolRefusal } from "./trail/extension.js";
-import { recordModelStream } from "./trail/model-call.js";
-import type { TrailRecorder } from "./trail/record.js";
+import { recordModelCalls } from "./trail/model-call.js";
 import { runtimeEventBus } from "./turn-admission.js";
 import { createWriteSoulExtension } from "./write-soul.js";
 
@@ -1036,8 +1035,6 @@ export function installSessionBudget(
     // bob#579: true only while an admitted turn's prompt runs; a request pi
     // sends while idle leaves no evidence behind.
     isAdmittedTurn?: () => boolean;
-    // bob#625: where each request to a model gets its lines.
-    trail?: TrailRecorder;
   },
 ): void {
   const s = session as Partial<MidRunCompactionSession> & {
@@ -1054,16 +1051,12 @@ export function installSessionBudget(
       "bob: refusing a session that does not expose pi's agent stream function, compaction settings, steer() and subscribe() — bob installs the output-cap backstop and the between-calls compaction check on those (bob#214)",
     );
   }
-  const evidence = withProviderRefusalEvidence(capOutputStream(s.agent.streamFunction, deps), {
-    isAdmitted: deps?.isAdmittedTurn ?? (() => false),
-  });
-  // bob#625: outside the evidence, which puts a refusal's class on the answer, and inside
-  // the retry after an empty answer, so that a retry is a call of its own.
-  const recorded =
-    deps?.trail === undefined
-      ? evidence
-      : recordModelStream(evidence, deps.trail, () => s.isCompacting === true);
-  const stream = withEmptyResponseRetry(recorded, deps);
+  const stream = withEmptyResponseRetry(
+    withProviderRefusalEvidence(capOutputStream(s.agent.streamFunction, deps), {
+      isAdmitted: deps?.isAdmittedTurn ?? (() => false),
+    }),
+    deps,
+  );
   s.agent.streamFunction = withSummaryText(stream, () => s.isCompacting === true);
   installMidRunCompaction(s as MidRunCompactionSession, deps);
 }
@@ -1928,6 +1921,9 @@ export function createBobRuntimeFactory(input: BobFactoryInput): CreateAgentSess
         return refreshed;
       };
     }
+    // bob#625: the lines of each request to a model. The guard below then stands before
+    // them, so that a request it refuses, which reaches no provider, has none.
+    if (config.trail !== undefined) recordModelCalls(modelRuntime, config.trail);
     // bob#478: the provenance guard, over the request verbs (and pi's refused ones)
     // and the runtime's provider operations, after bob's own transport wrappers
     // above and before any extension loads below. The provider guard re-applies
@@ -2184,7 +2180,6 @@ export function createBobRuntimeFactory(input: BobFactoryInput): CreateAgentSess
           ? { onDroppedAttempt: config.onDroppedAttempt }
           : {}),
         isAdmittedTurn: () => config.turnAdmission?.activeAdmission() !== undefined,
-        ...(config.trail !== undefined ? { trail: config.trail } : {}),
       });
     } catch (err) {
       try {

@@ -2,16 +2,21 @@
 
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AssistantMessage, AssistantMessageEventStream } from "@earendil-works/pi-ai";
-import { createAssistantMessageEventStream } from "@earendil-works/pi-ai";
-import { withEmptyResponseRetry } from "../../src/shell/empty-response.js";
-import { markProviderRefusal } from "../../src/shell/provider-refusal.js";
+import { createAssistantMessageEventStream, InMemoryCredentialStore } from "@earendil-works/pi-ai";
+import { ModelRuntime } from "@earendil-works/pi-coding-agent";
+import { installProvenanceGuard, ProvenanceTag } from "../../src/shell/provenance-guard.js";
+import {
+  createEvidenceSink,
+  PROVIDER_EVIDENCE,
+  type ProviderEvidenceAttempt,
+} from "../../src/shell/provider-evidence.js";
 import { installSessionBudget } from "../../src/shell/session.js";
 import { auditTrail, formatReport } from "../../src/shell/trail/audit.js";
-import { recordModelStream } from "../../src/shell/trail/model-call.js";
+import { recordModelCalls } from "../../src/shell/trail/model-call.js";
 import { TRAIL_MODEL_RESULTS, TrailRecorder } from "../../src/shell/trail/record.js";
 
 let home: string;
@@ -67,24 +72,31 @@ function streamOf(result: Promise<AssistantMessage>): AssistantMessageEventStrea
 const model = { provider: "prov-a", id: "model-a" } as never;
 const context = {} as never;
 
+type Ask = (
+  model: never,
+  context: never,
+  options?: object,
+) => Pick<AssistantMessageEventStream, "result">;
+/** `inner` as the `streamSimple` of a runtime whose requests `rec` records. */
+function recorded(inner: Ask, rec: TrailRecorder): Ask {
+  const runtime = { stream: inner, streamSimple: inner };
+  recordModelCalls(runtime as never, rec);
+  return runtime.streamSimple;
+}
+const settled = () => new Promise((resolve) => setTimeout(resolve, 0));
+
 function lines() {
   return auditTrail("agent-a", home).files.flatMap((file) => file.lines);
 }
 
-describe("recordModelStream", () => {
+describe("recordModelCalls", () => {
   it("writes a model line and, after the answer, a model.end line with its step", async () => {
     const rec = recorder();
     rec.start({ ver: "1.0.0", pid: 1 });
-    const inner = (() =>
-      streamOf(
-        Promise.resolve(
-          message({ usage: { ...usage(6, 4), cacheRead: 3, cacheWrite: 4, reasoning: 2 } }),
-        ),
-      )) as never;
-    const wrapped = recordModelStream(inner, rec);
-    const out = await wrapped(model, context);
-    await out.result();
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    const counts = { ...usage(6, 4), cacheRead: 3, cacheWrite: 4, reasoning: 2 };
+    const inner = () => streamOf(Promise.resolve(message({ usage: counts })));
+    await recorded(inner, rec)(model, context).result();
+    await settled();
     rec.stop(0);
     const all = lines();
     const modelLine = all.find((line) => line.k === "model");
@@ -122,75 +134,142 @@ describe("recordModelStream", () => {
     });
   });
 
-  it("leaves out counts that are not above zero and writes summary only when true", async () => {
+  it("leaves out each count that is no number above zero", async () => {
     const rec = recorder();
-    rec.start({ ver: "1.0.0", pid: 1 });
-    const none = { ...usage(-1, 0), reasoning: 0 };
-    const inner = (() => streamOf(Promise.resolve(message({ usage: none })))) as never;
-    await (await recordModelStream(inner, rec, () => true)(model, context)).result();
-    await (await recordModelStream(inner, rec, () => false)(model, context)).result();
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    rec.stop(0);
-    const all = lines();
-    const models = all.filter((line) => line.k === "model");
-    const ends = all.filter((line) => line.k === "model.end");
-    expect(models[0]?.summary).toBe(true);
-    expect(Object.hasOwn(models[1] ?? {}, "summary")).toBe(false);
-    expect(ends[0]?.summary).toBe(true);
-    expect(Object.hasOwn(ends[1] ?? {}, "summary")).toBe(false);
-    for (const end of ends)
-      for (const key of ["in", "out", "cached", "think"])
-        expect(Object.hasOwn(end, key)).toBe(false);
-  });
-
-  it("says how a call ended, with each word that the list has", async () => {
-    const rec = recorder();
-    rec.start({ ver: "1.0.0", pid: 1 });
-    const refused = (why: "limit" | "payment" | "not-included" | "down" | "other") => {
-      const answer = message({ stopReason: "error", content: [] });
-      markProviderRefusal(answer, { class: why, provider: "prov-a", model: "model-a" });
-      return answer;
-    };
-    const cases: Array<[AssistantMessage, string]> = [
-      [message(), "ok"],
-      [message({ stopReason: "toolUse" }), "ok"],
-      [message({ stopReason: "length" }), "capped"],
-      [message({ stopReason: "aborted" }), "cut-off"],
-      [message({ stopReason: "pending" }), "failed"],
-      [refused("limit"), "limit"],
-      [refused("payment"), "payment"],
-      [refused("not-included"), "not-included"],
-      [refused("down"), "down"],
-      [refused("other"), "failed"],
-      [message({ stopReason: "error", content: [] }), "failed"],
-    ];
-    expect(new Set(cases.map(([, word]) => word))).toEqual(new Set(TRAIL_MODEL_RESULTS));
-    for (const [answer] of cases) {
-      const inner = (() => streamOf(Promise.resolve(answer))) as never;
-      await (await recordModelStream(inner, rec)(model, context)).result();
+    const odd = { toString: "no function" };
+    const bad = [0, -1, Number.NaN, Number.POSITIVE_INFINITY, "5", odd, null, undefined];
+    for (const value of bad) {
+      const every = { input: value, output: value, cacheRead: value, reasoning: value };
+      const counts = { ...usage(), ...every, cacheWrite: 7 } as never;
+      const inner = () => streamOf(Promise.resolve(message({ usage: counts })));
+      await recorded(inner, rec)(model, context).result();
     }
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    rec.stop(0);
-    expect(
-      lines()
-        .filter((line) => line.k === "model.end")
-        .map((line) => line.res),
-    ).toEqual(cases.map(([, res]) => res));
+    const none = () => streamOf(Promise.resolve(message({ usage: undefined })));
+    await recorded(none, rec)(model, context).result();
+    await settled();
+    const ends = lines().filter((line) => line.k === "model.end");
+    expect(ends.map((line) => [line.in, line.cached, line.out, line.think, line.res])).toEqual([
+      ...bad.map(() => [7, undefined, undefined, undefined, "ok"]),
+      [undefined, undefined, undefined, undefined, "ok"],
+    ]);
   });
 
-  it("ends a call that never got a stream, and one whose stream broke, as failed", async () => {
+  it("says what pi's own requests are for, by the options that only they have", async () => {
+    const rec = recorder();
+    const ask = recorded(() => streamOf(Promise.resolve(message())), rec);
+    const cases: Array<[object | undefined, string | undefined]> = [
+      [{ cacheRetention: "none" }, "summary"],
+      [{ maxTokens: 1, disableContinuation: true }, "refresh"],
+      [{ cacheRetention: "short", disableContinuation: false }, undefined],
+      [undefined, undefined],
+    ];
+    for (const [options] of cases) await ask(model, context, options).result();
+    await settled();
+    const seen = (k: string) =>
+      lines()
+        .filter((line) => line.k === k)
+        .map((line) => line.use);
+    expect(seen("model")).toEqual(cases.map(([, use]) => use));
+    expect(seen("model.end")).toEqual(cases.map(([, use]) => use));
+  });
+
+  it("says how a request ended, with each word that the list has", async () => {
+    const rec = recorder();
+    /** A refusal as a resident turn sees it, with what bob kept of the provider's answer. */
+    const refused = (attempt: ProviderEvidenceAttempt) => {
+      const sink = createEvidenceSink();
+      Object.assign(sink.startAttempt(), attempt);
+      return { [PROVIDER_EVIDENCE]: sink };
+    };
+    const error = message({ stopReason: "error", content: [] });
+    const cases: Array<[AssistantMessage, object | undefined, string]> = [
+      [message(), undefined, "ok"],
+      [message({ stopReason: "toolUse" }), refused({ status: 429 }), "ok"],
+      [message({ stopReason: "length" }), undefined, "capped"],
+      [message({ stopReason: "aborted" }), { signal: AbortSignal.abort() }, "cut-off"],
+      [message({ stopReason: "pending" }), undefined, "failed"],
+      [error, refused({ status: 429 }), "limit"],
+      [error, refused({ status: 402 }), "payment"],
+      [error, refused({ code: "usage_not_included" }), "not-included"],
+      [error, refused({ noResponse: true }), "down"],
+      [error, refused({ status: 400 }), "failed"],
+      [error, refused({}), "failed"],
+      [error, undefined, "failed"],
+    ];
+    expect(new Set(cases.map(([, , word]) => word))).toEqual(new Set(TRAIL_MODEL_RESULTS));
+    for (const [answer, options] of cases)
+      await recorded(() => streamOf(Promise.resolve(answer)), rec)(
+        model,
+        context,
+        options,
+      ).result();
+    await settled();
+    const ends = lines().filter((line) => line.k === "model.end");
+    expect(ends.map((line) => line.res)).toEqual(cases.map(([, , res]) => res));
+  });
+
+  it("records what goes through the runtime's `stream`", async () => {
+    const rec = recorder();
+    const inner = () => streamOf(Promise.resolve(message()));
+    const runtime = { stream: inner, streamSimple: inner } as unknown as { stream: Ask };
+    recordModelCalls(runtime as never, rec);
+    await runtime.stream(model, context).result();
+    await settled();
+    expect(lines().map((line) => [line.k, line.res])).toEqual([
+      ["model", undefined],
+      ["model.end", "ok"],
+    ]);
+  });
+
+  it("has no line for a request that the guard of a private session refuses", async () => {
+    const rec = recorder();
+    const runtime = await ModelRuntime.create({
+      credentials: new InMemoryCredentialStore(),
+      modelsPath: null,
+      allowModelNetwork: false,
+      refreshOnCreate: false,
+    });
+    recordModelCalls(runtime, rec);
+    const tag = new ProvenanceTag();
+    installProvenanceGuard(runtime, { tag, binding: { rows: [], ratified: [] } });
+    const ask = () => runtime.completeSimple(model, { messages: [] } as never);
+    // No provider has this name, so both fail; the guard only refuses the second.
+    await ask();
+    await settled();
+    expect(lines().map((line) => [line.k, line.res])).toEqual([
+      ["model", undefined],
+      ["model.end", "failed"],
+    ]);
+    tag.write("private", "google-read");
+    await ask();
+    await settled();
+    expect(lines()).toHaveLength(2);
+  });
+
+  it("writes the first line before the request leaves", () => {
+    const rec = recorder();
+    let there: unknown[] = [];
+    const inner = () => {
+      there = lines().map((line) => [line.k, line.model]);
+      return streamOf(Promise.resolve(message()));
+    };
+    recorded(inner, rec)(model, context);
+    expect(there).toEqual([["model", "model-a"]]);
+  });
+
+  it("ends a request that never got a stream, and one whose stream broke, as failed", async () => {
     const rec = recorder();
     rec.start({ ver: "1.0.0", pid: 1 });
-    const refuse = (() => {
+    const refuse = () => {
       throw new Error("no stream");
-    }) as never;
-    await expect(recordModelStream(refuse, rec)(model, context)).rejects.toThrow("no stream");
+    };
+    expect(() => recorded(refuse, rec)(model, context)).toThrow("no stream");
     const failure = Promise.reject(new Error("broken"));
     const broken = { result: () => failure };
-    const stream = await recordModelStream((() => broken) as never, rec)(model, context);
-    expect(stream).toBe(broken as never);
+    const stream = recorded(() => broken, rec)(model, context);
+    expect(stream).toBe(broken);
     await expect(stream.result()).rejects.toThrow("broken");
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await settled();
     rec.stop(0);
     const names = { prov: "prov-a", model: "model-a" };
     expect(lines().slice(1, -1)).toMatchObject([
@@ -201,45 +280,16 @@ describe("recordModelStream", () => {
     ]);
   });
 
-  it("records each retry after an empty answer as a call of its own", async () => {
-    const rec = recorder();
-    rec.start({ ver: "1.0.0", pid: 1 });
-    let calls = 0;
-    const inner = (() => {
-      calls += 1;
-      return streamOf(
-        Promise.resolve(
-          calls === 1
-            ? message({ content: [], usage: usage(0, 0) })
-            : message({ usage: usage(3, 2) }),
-        ),
-      );
-    }) as never;
-    const wrapped = withEmptyResponseRetry(recordModelStream(inner, rec), { maxRetries: 1 });
-    await (await wrapped(model, context)).result();
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    rec.stop(0);
-    const all = lines();
-    expect(all.filter((line) => line.k === "model")).toHaveLength(2);
-    expect(all.filter((line) => line.k === "model.end").map((line) => line.res)).toEqual([
-      "ok",
-      "ok",
-    ]);
-  });
-
   it("says how long the call took", async () => {
     let clockMs = 100;
     const rec = new TrailRecorder({ agent: "agent-a", home, mono: () => clockMs });
     const answer = Promise.withResolvers<AssistantMessage>();
     clockMs = 150;
-    const stream = await recordModelStream((() => streamOf(answer.promise)) as never, rec)(
-      model,
-      context,
-    );
+    const stream = recorded(() => streamOf(answer.promise), rec)(model, context);
     clockMs = 225;
     answer.resolve(message());
     await stream.result();
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await settled();
     expect(lines().map((line) => [line.k, line.mt, line.ms])).toEqual([
       ["model", 50, undefined],
       ["model.end", 125, 75],
@@ -250,8 +300,8 @@ describe("recordModelStream", () => {
     const rec = recorder();
     const answers = [0, 1, 2].map(() => Promise.withResolvers<AssistantMessage>());
     let index = 0;
-    const inner = (() => streamOf(answers[index++]?.promise as never)) as never;
-    const ask = async () => (await recordModelStream(inner, rec)(model, context)).result();
+    const inner = () => streamOf(answers[index++]?.promise as never);
+    const ask = async () => recorded(inner, rec)(model, context).result();
     const outside = ask();
     rec.sessionTurn = { n: rec.record("turn", { org: "launch" }) };
     const first = ask();
@@ -259,7 +309,7 @@ describe("recordModelStream", () => {
     const second = rec.runInTurn({ n: 9 }, ask);
     for (const { resolve } of answers) resolve(message());
     await Promise.all([outside, first, second]);
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await settled();
     const seen = lines().filter((line) => line.k === "model" || line.k === "model.end");
     const turns = (k: string) => seen.filter((line) => line.k === k).map((line) => line.turn);
     expect(turns("model")).toEqual([undefined, 2, 9]);
@@ -270,9 +320,8 @@ describe("recordModelStream", () => {
     const rec = recorder();
     rec.start({ ver: "1.0.0", pid: 1 });
     rec.sessionTurn = { n: rec.record("turn", { org: "setup" }) };
-    const inner = (() => streamOf(Promise.resolve(message()))) as never;
-    await (await recordModelStream(inner, rec)(model, context)).result();
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await recorded(() => streamOf(Promise.resolve(message())), rec)(model, context).result();
+    await settled();
     rec.sessionTurn = undefined;
     rec.stop(0);
     const all = lines();
@@ -282,104 +331,84 @@ describe("recordModelStream", () => {
   });
 });
 
-describe("a session's stream function", () => {
+describe("a session's stream function on a recorded runtime", () => {
   const withWindow = { ...(model as object), contextWindow: 100_000 };
-  /** The one that `installSessionBudget` makes of `inner`, on what it needs of a session. */
-  function inSession(inner: () => AssistantMessageEventStream, isCompacting = false) {
-    const rec = recorder();
+  /** What `installSessionBudget` makes of `inner`, on what it needs of a session. */
+  function inSession(inner: Ask) {
     const session = {
-      agent: { streamFunction: inner as never },
-      isCompacting,
+      agent: { streamFunction: recorded(inner, recorder()) as never },
       settingsManager: { getCompactionSettings: () => ({ enabled: false }) },
       steer: () => {},
       subscribe: () => () => {},
     };
-    installSessionBudget(session, { trail: rec, isAdmittedTurn: () => true, log: () => {} });
+    installSessionBudget(session, { isAdmittedTurn: () => true, log: () => {} });
     const stream = session.agent.streamFunction as unknown as (
       ...args: unknown[]
     ) => Promise<AssistantMessageEventStream>;
     return async (options: object = {}) => {
       const answer = await (await stream(withWindow, { messages: [] }, options)).result();
-      await new Promise((resolve) => setTimeout(resolve, 0));
+      await settled();
       return answer;
     };
   }
-  const answering = (answer: AssistantMessage) => () => {
-    const stream = createAssistantMessageEventStream();
-    stream.push({ type: "start", partial: answer });
-    stream.push({ type: "done", reason: "stop", message: answer });
-    return stream;
-  };
   const brief = () =>
-    lines().map(({ k, summary, step, out, res }) => ({ k, summary, step, out, res }));
-  const start = { k: "model", summary: undefined, step: undefined, out: undefined, res: undefined };
+    lines().map(({ k, step, in: read, out, res }) => ({ k, step, read, out, res }));
+  const start = { k: "model", step: undefined, read: undefined, out: undefined, res: undefined };
 
   it("gives the second try after an empty answer lines of its own", async () => {
     let calls = 0;
-    const empty = message({ content: [] });
-    const ask = inSession(() =>
-      answering(calls++ === 0 ? empty : message({ usage: usage(3, 2) }))(),
-    );
+    const ask = inSession(() => {
+      const answer = calls++ === 0 ? message({ content: [] }) : message({ usage: usage(3, 2) });
+      const stream = createAssistantMessageEventStream();
+      stream.push({ type: "start", partial: answer });
+      stream.push({ type: "done", reason: "stop", message: answer });
+      return stream;
+    });
     await ask();
     expect(calls).toBe(2);
     expect(brief()).toEqual([
       start,
       { ...start, k: "model.end", step: 1, res: "ok" },
       start,
-      { ...start, k: "model.end", step: 3, out: 2, res: "ok" },
+      { ...start, k: "model.end", step: 3, read: 3, out: 2, res: "ok" },
     ]);
   });
 
-  it("marks the request that shortens the session", async () => {
-    await inSession(answering(message({ usage: usage(3, 2) })), true)();
-    expect(brief()).toEqual([
-      { ...start, summary: true },
-      { ...start, k: "model.end", summary: true, step: 1, out: 2, res: "ok" },
-    ]);
-  });
-
-  it("has no count for an answer that bob itself cut off", async () => {
-    const ask = inSession(() => {
+  it("calls an answer that bob itself ends at the output limit capped, with the server's own counts", async () => {
+    const ask = inSession((_model, _context, options) => {
+      const { signal } = options as { signal: AbortSignal };
       const stream = createAssistantMessageEventStream();
       const partial = message({ content: [{ type: "text", text: "" }] });
       stream.push({ type: "start", partial });
       stream.push({ type: "text_start", contentIndex: 0, partial });
       for (const delta of "abcdef")
         stream.push({ type: "text_delta", contentIndex: 0, delta, partial });
-      stream.push({ type: "done", reason: "stop", message: message({ usage: usage(5, 6) }) });
+      // As a real client does: the count of what was read had come first, and the abort ends it.
+      signal.addEventListener("abort", () => {
+        const error = message({ stopReason: "aborted", usage: usage(5, 0) });
+        stream.push({ type: "error", reason: "aborted", error });
+      });
       return stream;
     });
     const answer = await ask({ maxTokens: 3 });
-    expect([answer.stopReason, answer.usage.output]).toEqual(["length", 3]);
-    expect(brief()).toEqual([start, { ...start, k: "model.end", step: 1, res: "capped" }]);
+    expect([answer.stopReason, answer.usage.input, answer.usage.output]).toEqual(["length", 0, 3]);
+    expect(brief()).toEqual([start, { ...start, k: "model.end", step: 1, read: 5, res: "capped" }]);
   });
 });
 
 describe("bob audit's model text", () => {
-  it("counts a turn's calls by model and how they ended, and adds up their tokens", async () => {
+  it("counts a turn's calls by model and how they ended, and adds up their tokens", () => {
     const rec = recorder();
     rec.start({ ver: "1.0.0", pid: 1 });
     const turn = rec.record("turn", { org: "run" });
-    const refused = message({ stopReason: "error", content: [] });
-    markProviderRefusal(refused, { class: "limit", provider: "prov-a", model: "model-a" });
-    const answers = [
-      refused,
-      message({ usage: { ...usage(600, 40), cacheRead: 200 } }),
-      message({ usage: usage(600, 40) }),
-    ];
-    const pairs = [
-      { provider: "prov-a", id: "model-a" },
-      { provider: "prov-b", id: "model-b" },
-      { provider: "prov-b", id: "model-b" },
-    ];
-    let index = 0;
-    const inner = (() => streamOf(Promise.resolve(answers[index++] as AssistantMessage))) as never;
-    const wrapped = recordModelStream(inner, rec);
-    for (let call = 0; call < answers.length; call += 1)
-      await rec
-        .runInTurn({ n: turn }, () => wrapped(pairs[call] as never, context))
-        .then((s) => (s as AssistantMessageEventStream).result());
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    const ask = (letter: string, end: object) => {
+      const names = { prov: `prov-${letter}`, model: `model-${letter}` };
+      const step = rec.record("model", names, { turn });
+      rec.record("model.end", { ...names, ...end }, { step, turn });
+    };
+    ask("a", { res: "limit" });
+    ask("b", { in: 600, cached: 200, out: 40, res: "ok" });
+    ask("b", { in: 600, out: 40, res: "ok" });
     rec.stop(0);
     const report = formatReport(auditTrail("agent-a", home));
     expect(report.filter((line) => line.includes("model calls"))).toHaveLength(1);
@@ -388,24 +417,51 @@ describe("bob audit's model text", () => {
     );
   });
 
-  it("gives a call outside a turn a line of its own", () => {
+  it("gives a call outside a turn a line of its own, at its end or while it has none", () => {
     const rec = recorder();
     rec.start({ ver: "1.0.0", pid: 1 });
-    const n = rec.record("model", { prov: "prov-a", model: "model-a" });
-    // Neither another line about this step nor another call's end belongs to it.
-    rec.record("tool.end", { name: "read", res: "failed" }, { step: n });
-    rec.record("model.end", { prov: "prov-a", model: "model-a", in: 5, res: "ok" }, { step: 99 });
-    rec.record(
-      "model.end",
-      // A count that is no number stands as `other` and adds nothing.
-      { prov: "prov-a", model: "model-a", in: 1200, cached: "many", out: 80, res: "ok" },
-      { step: n },
-    );
+    const names = { prov: "prov-a", model: "model-a" };
+    const first = rec.record("model", names);
+    // Another line about this step is not its end.
+    rec.record("tool.end", { name: "read", res: "failed" }, { step: first });
+    const second = rec.record("model", names);
+    // A count that is no number stands as `other` and adds nothing.
+    const counts = { in: 1200, cached: "many", out: 80 };
+    rec.record("model.end", { ...names, ...counts, res: "ok" }, { step: second });
     rec.stop(0);
-    const text = formatReport(auditTrail("agent-a", home)).join("\n");
-    expect(text).toContain(
+    const text = formatReport(auditTrail("agent-a", home));
+    expect(
+      text.filter((line) => line.includes("model calls")).map((line) => line.slice(20)),
+    ).toEqual([
+      "outside a turn: 1 model calls (prov-a/model-a without an end 1; 0 tokens in, 0 out)",
       "outside a turn: 1 model calls (prov-a/model-a ok 1; 1200 tokens in, 80 out)",
-    );
+    ]);
+  });
+
+  it("counts a call whose first line could not be written by its end", () => {
+    let full = false;
+    const rec = new TrailRecorder({
+      agent: "agent-a",
+      home,
+      write: (fd, data) => {
+        if (full) throw Object.assign(new Error("no space"), { code: "ENOSPC" });
+        return writeSync(fd, data);
+      },
+    });
+    const call = (letter: string, end: object, turn?: number) => {
+      const names = { prov: "p", model: letter };
+      full = letter === "A";
+      const step = rec.record("model", names, { turn });
+      full = false;
+      rec.record("model.end", { ...names, ...end, res: "ok" }, { step, turn });
+    };
+    const turn = rec.record("turn", { org: "run" });
+    call("A", { in: 100, out: 50 }, turn);
+    call("B", { in: 1, out: 3 }, turn);
+    call("A", { in: 20, out: 5 });
+    const text = formatReport(auditTrail("agent-a", home)).join("\n");
+    expect(text).toContain("open — 2 model calls (p/A ok 1, p/B ok 1; 101 tokens in, 53 out)");
+    expect(text).toContain("outside a turn: 1 model calls (p/A ok 1; 20 tokens in, 5 out)");
   });
 
   it("reports a model call whose process was killed as without an end", () => {
@@ -415,12 +471,14 @@ describe("bob audit's model text", () => {
       child,
       [
         `import { TrailRecorder } from "${src}/record.ts";`,
-        `import { recordModelStream } from "${src}/model-call.ts";`,
+        `import { recordModelCalls } from "${src}/model-call.ts";`,
         `const rec = new TrailRecorder({ agent: "agent-a", home: process.argv[2], boot: "fedcba9876543210", now: () => new Date(0) });`,
         `rec.start({ ver: "1.0.0", pid: process.pid });`,
-        `const never = new Promise(() => {});`,
-        `await recordModelStream((() => ({ push() {}, result: () => never })) as never, rec)({ provider: "prov-a", id: "model-a" } as never, {} as never);`,
-        `process.kill(process.pid, "SIGKILL");`,
+        // Killed while the request is being sent.
+        `const send = () => process.kill(process.pid, "SIGKILL");`,
+        `const runtime = { stream: send, streamSimple: send };`,
+        `recordModelCalls(runtime as never, rec);`,
+        `(runtime.streamSimple as any)({ provider: "prov-a", id: "model-a" }, {});`,
       ].join("\n"),
     );
     const run = spawnSync(process.execPath, [child, home], { encoding: "utf8", timeout: 20_000 });
