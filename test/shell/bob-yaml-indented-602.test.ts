@@ -35,7 +35,12 @@ describe("a bob.yaml that is indented as a whole (bob#602)", () => {
       flairKeysDir: join(root, ".flair", "keys"),
       skipFlair: true,
     });
-    const flair = ["flair:", "  url: http://127.0.0.1:19926", `  agentId: ${name}`, "  keyFile: k"];
+    const flair = [
+      "flair:",
+      "  url: http://127.0.0.1:19926",
+      "  agentId: flair-id-a",
+      "  keyFile: k",
+    ];
     const path = join(agentDir, "bob.yaml");
     writeFileSync(path, `${readFileSync(path, "utf8")}\n${flair.join("\n")}\n`);
   });
@@ -51,8 +56,10 @@ describe("a bob.yaml that is indented as a whole (bob#602)", () => {
         const inbox = join(root, "inbox");
         mkdirSync(inbox, { recursive: true });
         const config = { inbox, senders: ["agent-b"] };
-        createTpsMailConsumer({ name, agentDir, config, home: root });
-        return "accepted";
+        const consumer = createTpsMailConsumer({ name, agentDir, config, home: root });
+        const { identity } = consumer as unknown as { identity: string };
+        expect(identity).toBe("flair-id-a");
+        return identity;
       },
     ],
   ];
