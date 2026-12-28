@@ -563,8 +563,6 @@ describe("the recorder", () => {
           return `${"m".repeat(64)}-01234567-89ab-cdef-0123-456789abcdef`;
         case "agent":
           return "a".repeat(64);
-        case "host":
-          return "h".repeat(253);
         case "parent":
           return parent;
         case "boolean":
