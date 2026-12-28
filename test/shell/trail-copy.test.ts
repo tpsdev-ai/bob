@@ -3,12 +3,15 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { spawnSync } from "node:child_process";
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -281,6 +284,53 @@ it("does not wait at a named pipe in place of a file, and still copies the other
     [`${copyPath(`2026-12/${pipe}`)}: cannot be copied`, "copied 1 new line(s) from 1 file(s)", ""],
   ]);
 }, 15_000);
+
+it("names an unreadable month once, and not its files as gone", () => {
+  const r = rec({ t: Date.UTC(2026, 11, 27, 9, 0, 0) });
+  r.start({ ver: "1.0.0", pid: 999014 });
+  expect(copy().code).toBe(0);
+  const month = join(folder, "2026-12");
+  renameSync(month, join(root, "moved"));
+  symlinkSync(join(root, "moved"), month);
+  expect(copy()).toEqual({
+    code: 1,
+    lines: [`${copyPath("2026-12")}: cannot be read`, "copied 0 new line(s) from 0 file(s)"],
+  });
+});
+
+it("keeps the copy closed to other accounts", () => {
+  const r = rec({ t: Date.UTC(2026, 11, 27, 9, 0, 0) });
+  r.start({ ver: "1.0.0", pid: 999015 });
+  chmodSync(r.path, 0o644);
+  expect(copy().code).toBe(0);
+  const file = copyPath(`2026-12/${basename(r.path)}`);
+  const modes = [file, copyPath("2026-12"), copyPath("")].map(
+    (path) => statSync(path).mode & 0o777,
+  );
+  expect(modes).toEqual([0o600, 0o700, 0o700]);
+});
+
+it("leaves no part of a copy that broke off, and keeps the last one", () => {
+  const r = rec({ t: Date.UTC(2026, 11, 27, 9, 0, 0) });
+  r.start({ ver: "1.0.0", pid: 999016 });
+  expect(copy().code).toBe(0);
+  const file = copyPath(`2026-12/${basename(r.path)}`);
+  const before = readFileSync(file);
+  for (let i = 0; i < 40; i++) r.record("turn", { org: "run" });
+  expect(statSync(r.path).size).toBeGreaterThan(2048);
+  // No file of this process can grow past one block, so the write ends in the middle.
+  const command = 'ulimit -f 1; exec node "$0" audit agent-a --copy "$1"';
+  const res = spawnSync("sh", ["-c", command, builtCli, folder], {
+    env: { ...process.env, HOME: copyHome, BOB_STATE_DIR: join(copyHome, ".bob") },
+    encoding: "utf8",
+  });
+  expect([res.status, res.stdout.split("\n")]).toEqual([
+    1,
+    [`${file}: cannot be copied`, "copied 0 new line(s) from 0 file(s)", ""],
+  ]);
+  expect(readdirSync(copyPath("2026-12"))).toEqual([basename(r.path)]);
+  expect(readFileSync(file).equals(before)).toBe(true);
+});
 
 it("copies nothing from a file without a whole line", () => {
   const name = "dddddddddddddddd.jsonl";
