@@ -97,6 +97,22 @@ describe("runDoctor", () => {
     rmSync(home, { recursive: true, force: true });
   });
 
+  it("judges a bob.yaml that is indented as a whole like the same file without that indentation (bob#602)", () => {
+    const { agentDir } = makeHealthyAgent({ home, name: "testbot" });
+    const path = join(agentDir, "bob.yaml");
+    const plain = `${readFileSync(path, "utf8")}capabilities:\n  - web\n`;
+    const checks = (text: string) => {
+      writeFileSync(path, text);
+      const roots = { agentsRoot: join(home, "agents"), homeDir: home };
+      return runDoctor({ name: "testbot", ...roots, flairKeysDir: join(home, ".flair", "keys") })
+        .checks;
+    };
+    const wanted = checks(plain);
+    expect(wanted.find((c) => c.name === "tool allowlist")?.status).toBe("ok");
+    expect(wanted.some((c) => c.name.startsWith("web"))).toBe(true);
+    expect(checks(plain.replace(/^(?=.)/gm, "  "))).toEqual(wanted);
+  });
+
   it("all-green report for a healthy agent", () => {
     makeHealthyAgent({ home, name: "testbot" });
     const report = runDoctor({

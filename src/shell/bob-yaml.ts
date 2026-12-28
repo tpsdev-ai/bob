@@ -1,4 +1,4 @@
-import { statSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, resolve } from "node:path";
 import { isAlias, isMap, isSeq, type Node, parseDocument } from "yaml";
@@ -14,6 +14,22 @@ import {
   positiveTokens,
   type SessionBudget,
 } from "./session-budget.js";
+
+/** The text of the `bob.yaml` at `path` as a launch reads it: without an indentation that the
+ *  whole file has in common. */
+export function readBobYamlText(path: string): string {
+  const text = readFileSync(path, "utf8");
+  const lines = text.split(/\r?\n/);
+  const content = lines.filter((line) => line.trim() !== "" && !line.trimStart().startsWith("#"));
+  const indent = content.reduce(
+    (min, line) => Math.min(min, line.length - line.trimStart().length),
+    Infinity,
+  );
+  if (!Number.isFinite(indent) || indent === 0) return text;
+  return lines
+    .map((line) => (line.startsWith(" ".repeat(indent)) ? line.slice(indent) : line))
+    .join("\n");
+}
 
 // Read the top-level `capabilities:` block as a string list. Supports the
 // block-sequence form bob writes:

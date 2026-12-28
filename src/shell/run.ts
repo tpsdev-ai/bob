@@ -55,6 +55,7 @@ import {
   type ProviderLimitsBlock,
   readAgentRole,
   readBlock,
+  readBobYamlText,
   readCapabilities,
   readCron,
   readExplorationBudget,
@@ -3169,17 +3170,7 @@ function readBobYaml(agentDir: string, name: string): string {
       `bob run ${name}: config not found at ${yamlPath} (run 'bob onboard ${name}' first)`,
     );
   }
-  const text = readFileSync(yamlPath, "utf8");
-  const lines = text.split(/\r?\n/);
-  const content = lines.filter((line) => line.trim() !== "" && !line.trimStart().startsWith("#"));
-  const indent = content.reduce(
-    (min, line) => Math.min(min, line.length - line.trimStart().length),
-    Infinity,
-  );
-  if (!Number.isFinite(indent) || indent === 0) return text;
-  return lines
-    .map((line) => (line.startsWith(" ".repeat(indent)) ? line.slice(indent) : line))
-    .join("\n");
+  return readBobYamlText(yamlPath);
 }
 
 // Resolve provider + model from bob.yaml text. We parse only the `provider:`

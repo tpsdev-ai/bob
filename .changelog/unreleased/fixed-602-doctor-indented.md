@@ -1,0 +1,1 @@
+- **`bob doctor` reads a `bob.yaml` that is indented as a whole as a launch does (#602).** Before, it reported a missing `tools:` block for such a file.
