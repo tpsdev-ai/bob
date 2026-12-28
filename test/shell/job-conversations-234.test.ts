@@ -1441,21 +1441,25 @@ describe("the order of turns (#234)", () => {
     30_000,
   );
 
-  it("a job that the first provider refused, and whose next session cannot be built as the agent stops, ends with that refusal", async () => {
-    const handle = await start({ fallbacks: 1 });
-    reply = () => 429;
-    let [builds, shutdown] = [0, undefined as Promise<void> | undefined];
-    onBuild = () => {
-      builds += 1;
-      if (builds < 2) return;
-      shutdown = handle.shutdown();
-      throw new Error("no");
-    };
-    const ended = await fire("job-a", "prompt-one").catch((err: unknown) => err);
-    await shutdown;
-    expect(builds).toBe(2);
-    expect(ended).toBeInstanceOf(ProviderRefusedError);
-  }, 30_000);
+  it.each(["works", "fails"])(
+    "a job that the first provider refused, and whose next session is built as the agent stops, ends with that refusal (the build %s)",
+    async (build) => {
+      const handle = await start({ fallbacks: 1 });
+      reply = () => 429;
+      let [builds, shutdown] = [0, undefined as Promise<void> | undefined];
+      onBuild = () => {
+        builds += 1;
+        if (builds < 2) return;
+        shutdown = handle.shutdown();
+        if (build === "fails") throw new Error("no");
+      };
+      const ended = await fire("job-a", "prompt-one").catch((err: unknown) => err);
+      await shutdown;
+      expect(builds).toBe(2);
+      expect(ended).toBeInstanceOf(ProviderRefusedError);
+    },
+    30_000,
+  );
 
   it("a stopped run that goes on after the grace time does not hold the queue; a shutdown waits for it and closes its session", async () => {
     const handle = await start();
