@@ -595,31 +595,34 @@ bob does not check what the two names say: one with 1 to 64 ASCII letters, digit
 `. _ : / -` stands in the line as it is, any other is `other`. So put no secret and no
 private path into the name of a provider or a model.
 
-Node and undici announce the connections, requests and programs of this process, and bob
-writes down what they announce from the `start` line until the process ends. A `conn` line
-is a connection that was made or that failed, with the host as it was asked for and the
-port when it got that far, or `unix` for a local socket. A connection that stood has a
-`conn.end` when it closes, with the bytes read and written; one that is still open when
-the process ends has none.
+From the `start` line until the process ends, bob writes down the connections and requests
+that Node and undici announce of this process, and the programs that it starts. A `conn`
+line is a connection that was made or that failed, with the host as it was asked for and
+the port when it got that far, or `unix` for a local socket. When code answers the lookup
+of a name itself, at once, the line has the address instead of the name. A connection that
+is given up before its name was looked up or an address was tried has no line. One that
+stood has a `conn.end` when it closes, with the bytes read and written; one that is still
+open when the process ends has none.
 
 A `req` line is an HTTP request by `fetch`, `undici`, `node:http` or `node:https`, with
 its method and the answer's status, written when the answer begins, or the error's code
 when it fails before. The place in it is the one that its connection had reached: behind
 an HTTP proxy that is the proxy, and there is none when bob did not see that connection
-being made, as inside a proxy's tunnel. `GET` with `101` is a request that turned its
-connection into a WebSocket or into another protocol. Connections and requests stand side
-by side: no request says which connection it used. A request that `fetch` or `undici`
-turns into another protocol, which includes a WebSocket of Node's own that opens, and one
-by `node:http2` have only the connection's lines. UDP, the questions to a name server and
-what a worker thread does have no line.
+being made, as inside a proxy's tunnel. `GET` with `101` is a request whose server agreed
+to change the protocol, as for a WebSocket. Connections and requests stand side by side: no
+request says which connection it used. A request by which `fetch` or `undici` changes the
+protocol, which includes a WebSocket of Node's own that opens, and one by `node:http2`
+have only the connection's lines. UDP, the questions to a name server and what a worker
+thread does have no line.
 
 A `proc` line is a program that this process has started or, when it waits for the
 program (`spawnSync`, `execFileSync`, `execSync`), is about to start, by name when it is
-one of a fixed list and as `other` when not. Its `proc.end` says how it ended, and
+one of a fixed list. It is `other` when not, and when one of these three calls has a
+`shell` option that is inherited or behind a getter. Its `proc.end` says how it ended, and
 `failed` also stands for one that could not be started; a program that outlives the
 process has none. A call that throws instead of starting a program that bob does not wait
-for has no line, nor does one that code makes through a copy of `spawnSync` from before the
-trail. What a program does is not recorded.
+for has no line, nor does one that code makes through a copy of one of the three from
+before the trail. What a program does is not recorded.
 
 These lines hold no path, no query, no header and no argument. Each belongs to the turn
 that was open when the connection, request or program began.
