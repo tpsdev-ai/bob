@@ -451,8 +451,8 @@ describe("a real pi session with a recorder", () => {
     const fileRows = readFileSync(trail.path.replace(/\.jsonl$/, ".files"), "utf8").split("\n");
     expect(fileRows.at(-1)).toBe("");
     expect(fileRows.slice(0, -1).map((row) => JSON.parse(row))).toEqual([
-      [1, join(work, "note.txt")],
-      [2, join(work, "sk-live-marker123-note.txt")],
+      [1, "note.txt"],
+      [2, "sk-live-marker123-note.txt"],
       [3, absNote],
     ]);
     const trailRaw = readFileSync(trail.path, "utf8");
