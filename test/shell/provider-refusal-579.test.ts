@@ -309,11 +309,12 @@ describe("the request collector (#579)", () => {
       streamSimple: (_m: unknown, _c: unknown, options: unknown) => seen.push(options),
     };
     separateRefreshEvidence(runtime as never);
-    const options = { [PROVIDER_EVIDENCE]: evidence };
-    // pi asks its runtime again with the same options when it has chosen for a virtual model.
-    for (let i = 0; i < 2; i++) runtime.streamSimple({}, {}, options);
-    runtime.streamSimple({}, {}, undefined);
-    expect(seen).toEqual([options, options, undefined]);
+    // When pi has chosen for a virtual model, it asks its runtime again with new options for the
+    // chosen one, which hold the same evidence.
+    const options = { [PROVIDER_EVIDENCE]: evidence, maxTokens: 9_999 };
+    const chosen = { ...options, maxTokens: 4_096 };
+    for (const given of [options, chosen, undefined]) runtime.streamSimple({}, {}, given);
+    expect(seen).toEqual([options, chosen, undefined]);
   });
 
   it("runs the caller's own callbacks once each, with the same arguments", async () => {

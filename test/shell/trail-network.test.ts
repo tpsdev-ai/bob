@@ -532,6 +532,7 @@ describe("network, request and program observation", () => {
         { k: "req", m: "GET", host: "localhost", port, st: 200 },
       ]),
       { k: "conn", host, port },
+      { k: "conn", host, port },
       { k: "conn", host, port, err: "other" },
     ]);
   }, 25_000);
