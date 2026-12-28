@@ -868,6 +868,13 @@ describe("the reader", () => {
         },
       },
       {
+        name: "mt below zero",
+        rowIndex: 3,
+        mutate: (row) => {
+          row.mt = -1;
+        },
+      },
+      {
         name: "mt text",
         rowIndex: 3,
         mutate: (row) => {
@@ -980,6 +987,7 @@ describe("the reader", () => {
     words.record("turn", { org: "run", job: "bad-job" });
     words.record("tool", { name: "bad-tool" });
     words.record("tool", { name: "read", bytes: "bad-bytes" });
+    words.record("tool", { name: Object.create(null) });
     words.stop(0);
 
     const wordsRead = auditTrail("agent-words", home);
@@ -991,6 +999,27 @@ describe("the reader", () => {
     expect(wordLines[3].job).toBe("unlisted");
     expect(wordLines[4].name).toBe("unlisted");
     expect(wordLines[5].bytes).toBe("other");
+    expect(wordLines[6]).toMatchObject({ n: 7, k: "tool", name: "unlisted" });
+
+    // A hole without its reason is a damaged line too.
+    const holed = rec("agent-hole", clock);
+    holed.start({ ver: "1.0.0", pid: 1 });
+    const kept = readFileSync(holed.path, "utf8");
+    rmSync(holed.path);
+    mkdirSync(holed.path);
+    holed.record("turn", { org: "run" });
+    rmSync(holed.path, { recursive: true });
+    writeFileSync(holed.path, kept);
+    holed.stop(0);
+    const holedRows = readFileSync(holed.path, "utf8").split("\n").filter(Boolean);
+    expect((JSON.parse(holedRows[1]) as { k: string }).k).toBe("gap");
+    const unnamed = rechain(holedRows, 1, (row) => {
+      delete row.why;
+    });
+    writeFileSync(holed.path, `${unnamed.join("\n")}\n`);
+    expect(auditTrail("agent-hole", home).findings.map((f) => f.message)).toContain(
+      "a damaged line",
+    );
   });
 
   it("handles trailing partial rows before or after stop and lines after stop", () => {

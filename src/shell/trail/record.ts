@@ -128,8 +128,9 @@ function wordFor({ type }: TrailFieldSpec): string {
 
 function cleanField(spec: TrailFieldSpec, value: unknown, names: TrailNames): unknown {
   const { type } = spec;
-  const known = (type !== "tool" && type !== "job") || names[type].has(String(value));
-  return known && hasType(spec, value) ? value : wordFor(spec);
+  const listed = type === "tool" || type === "job" ? names[type] : undefined;
+  const fits = hasType(spec, value) && listed?.has(value as string) !== false;
+  return fits ? value : wordFor(spec);
 }
 
 /** Whether a line of this kind can hold this field with this value. */

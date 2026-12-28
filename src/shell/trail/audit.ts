@@ -59,14 +59,15 @@ function parseRow(
   if (line?.v !== 1 || line.agent !== agent || line.boot !== boot) return undefined;
   if (hash === undefined || !isCount(line.n) || typeof line.k !== "string") return undefined;
   if (typeof line.t !== "string" || Number.isNaN(Date.parse(line.t))) return undefined;
-  if (!Number.isSafeInteger(line.mt) || !Object.hasOwn(TRAIL_KINDS, line.k)) return undefined;
+  if (!Number.isSafeInteger(line.mt) || Number(line.mt) < 0) return undefined;
+  if (!Object.hasOwn(TRAIL_KINDS, line.k)) return undefined;
   for (const [key, value] of Object.entries(line)) {
     if ((key === "turn" || key === "step") && !isCount(value)) return undefined;
     if (!ENVELOPE.has(key) && !canHold(line.k, key, value)) return undefined;
   }
   if (line.k === "gap") {
-    const { from, to } = line;
-    if (!isCount(from) || to !== line.n - 1 || from > to) return undefined;
+    const { from, to, why } = line;
+    if (!isCount(from) || to !== line.n - 1 || from > to || why === undefined) return undefined;
   }
   return { line, hash };
 }
