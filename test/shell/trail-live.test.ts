@@ -93,7 +93,7 @@ interface ScriptStep {
   /** Called when the request is made; the answer waits for what it returns. */
   before?: (options?: SimpleStreamOptions) => void | Promise<unknown>;
   /** How many tokens were read, as the answer says. */
-  input?: number;
+  input?: number | ((context: TranscriptContext) => number);
   /** Told that the request is open; it then ends as a real one does, when it is aborted. */
   untilAborted?: () => void;
 }
@@ -145,7 +145,8 @@ function scriptedSteps(steps: ScriptStep[]) {
             ];
         const stop = step.calls ? "toolUse" : (step.stop ?? "stop");
         const message = toolMessage(model, content, stop);
-        message.usage.input = step.input ?? 0;
+        const { input = 0 } = step;
+        message.usage.input = typeof input === "number" ? input : input(context);
         if (stop === "error" || stop === "aborted")
           stream.push({ type: "error", reason: stop, error: message as never });
         else stream.push({ type: "done", reason: stop, message: message as never });
@@ -900,6 +901,8 @@ describe("an interactive launch records one turn per agent run", () => {
     const both = Promise.withResolvers<void>();
     const overlap: ScriptStep = {
       text: "an answer",
+      // Which of the two an answer belongs to: only the agent's request has this text.
+      input: ({ messages }) => (JSON.stringify(messages).includes("carry on") ? 7 : 9),
       before: () => {
         during.push(live.runtime.session.isCompacting);
         if (during.length === 2) both.resolve();
@@ -920,9 +923,12 @@ describe("an interactive launch records one turn per agent run", () => {
     await session.waitForIdle();
     expect(during).toEqual([true, true]);
     const lines = auditTrail("testbot", root).files.flatMap((file) => file.lines);
-    const uses = (k: string) => lines.filter((l) => l.k === k).map((l) => l.use);
-    expect(uses("model").slice(2).sort()).toEqual(["summary", undefined]);
-    expect(uses("model.end").slice(2).sort()).toEqual(["summary", undefined]);
+    const ends = lines.filter((l) => l.k === "model.end").slice(2);
+    const pairs = ends.map((end) => [end.in, end.use, lines.find((l) => l.n === end.step)?.use]);
+    expect(pairs.sort()).toEqual([
+      [7, undefined, undefined],
+      [9, "summary", "summary"],
+    ]);
   }, 30_000);
 
   it("records the request with which pi keeps the provider's cache while another one is open", async () => {
