@@ -108,6 +108,7 @@ import {
   PROVIDER_EVIDENCE,
   type ProviderEvidenceSink,
   probeFetch,
+  separateRefreshEvidence,
   withProviderRefusalEvidence,
 } from "./provider-evidence.js";
 import {
@@ -128,6 +129,7 @@ import {
 import { createToolAdmissionExtension } from "./tool-admission.js";
 import { PI_BUILTIN_TOOLS, type ToolPolicy } from "./tool-allowlist.js";
 import { createTrailExtension, type ToolRefusal } from "./trail/extension.js";
+import { recordModelCalls } from "./trail/model-call.js";
 import { runtimeEventBus } from "./turn-admission.js";
 import { createWriteSoulExtension } from "./write-soul.js";
 
@@ -1920,6 +1922,10 @@ export function createBobRuntimeFactory(input: BobFactoryInput): CreateAgentSess
         return refreshed;
       };
     }
+    // bob#625: the lines of each request to a model. The guard below then stands before
+    // them, so that a request it refuses there has none.
+    if (config.trail !== undefined) recordModelCalls(modelRuntime, config.trail);
+    separateRefreshEvidence(modelRuntime);
     // bob#478: the provenance guard, over the request verbs (and pi's refused ones)
     // and the runtime's provider operations, after bob's own transport wrappers
     // above and before any extension loads below. The provider guard re-applies

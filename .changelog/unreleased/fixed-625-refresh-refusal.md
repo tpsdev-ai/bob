@@ -1,0 +1,1 @@
+- **A refused cache refresh no longer changes why a turn was refused.** pi can repeat a request to keep a provider's cache while the turn's own request is open. When the provider refused both for different reasons, bob could take the reason of the repeated one for that of the turn. Each now keeps its own.

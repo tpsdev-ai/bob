@@ -416,6 +416,8 @@ export type StreamFunction = AgentSession["agent"]["streamFunction"];
 
 /** Marker bob sets on a message whose stream its backstop ended. */
 export const OUTPUT_CAP_MARK = "bobOutputCap";
+/** Why bob itself aborted a request: it went past its output cap. */
+export class OutputBackstopError extends Error {}
 
 /** A delta event that carries generated output: one streamed PIECE. */
 function isOutputDelta(
@@ -533,7 +535,9 @@ export function capOutputStream(
           if (pieces > cap) {
             // The piece that crossed the cap is neither applied nor forwarded.
             const message = accepted.cut(cap);
-            controller.abort(new Error(`bob: output backstop: more than ${cap} streamed pieces`));
+            controller.abort(
+              new OutputBackstopError(`bob: output backstop: more than ${cap} streamed pieces`),
+            );
             log(
               `bob: the provider streamed more than ${cap} pieces against the ${cap}-token output cap it was sent; bob ended the stream (stopReason "length")`,
             );

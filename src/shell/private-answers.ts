@@ -23,6 +23,8 @@ import { DEFAULT_FLAIR_URL } from "./init.js";
 import { assertPrivateSessionTools } from "./private-composition.js";
 import { assertPrivateModel, installProvenanceGuard, ProvenanceTag } from "./provenance-guard.js";
 import { DEFAULT_PROVIDER_REGISTRY, type ProviderRegistry } from "./provider-registry.js";
+import { recordModelCalls } from "./trail/model-call.js";
+import type { TrailRecorder } from "./trail/record.js";
 import type { TurnAdmission } from "./turn-admission.js";
 
 export const NO_ANSWER_LINE = "I couldn't check that. Please try again.";
@@ -46,6 +48,8 @@ export interface PrivateAnswersOptions {
   /** Called when a read finds that the grant has changed or ended. */
   readonly grantLost?: () => void;
   readonly registry?: Pick<ProviderRegistry, "find">;
+  /** The talk's recorder, when this process keeps a trail. */
+  readonly trail?: TrailRecorder | undefined;
   // Test seams.
   readonly openServices?: () => Promise<PrivateReadServices>;
   readonly now?: () => Date;
@@ -414,6 +418,7 @@ function resultText(
 async function openPrivateModel(
   registry: Pick<ProviderRegistry, "find">,
   { model: name, contextWindow }: PrivateAnswersBlock,
+  trail?: TrailRecorder,
 ) {
   // bob#613: a name in Ollama can stand for a model on another host. Asked for with `:local`,
   // Ollama serves the model itself or refuses.
@@ -441,6 +446,7 @@ async function openPrivateModel(
   const binding = { rows: [{ runtime: row.runtime, auth: row.auth, endpoint }], ratified: [] };
   const budget = { maxOutputTokens: OUTPUT_TOKENS, reasoning: "off" } as const;
   installBaseUrlTransport(runtime, PROVIDER, endpoint, row.request, budget);
+  if (trail !== undefined) recordModelCalls(runtime, trail);
   installProvenanceGuard(runtime, { tag, binding });
   const model = runtime.getModel(PROVIDER, id);
   assertPrivateModel(binding, model);
@@ -553,7 +559,8 @@ export function createPrivateAnswers(options: PrivateAnswersOptions): AnswerQues
 
     /** Ask the model, run the lookups it wants, and return its text. */
     const answer = async (): Promise<string> => {
-      const local = openPrivateModel(options.registry ?? DEFAULT_PROVIDER_REGISTRY, settings);
+      const registry = options.registry ?? DEFAULT_PROVIDER_REGISTRY;
+      const local = openPrivateModel(registry, settings, options.trail);
       const { runtime, model } = await within(local.catch(orElse("local model refused")), signal);
       const token = admission.activeAdmission();
       if (token === undefined) throw new NoAnswer("not admitted");

@@ -2,9 +2,10 @@
 
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
+import { PassThrough } from "node:stream";
 import {
   type AssistantMessageEventStream,
   createAssistantMessageEventStream,
@@ -13,6 +14,7 @@ import {
   type SimpleStreamOptions,
   type TranscriptContext,
 } from "@earendil-works/pi-ai";
+import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai/providers/faux";
 import {
   createAgentSessionFromServices,
   createAgentSessionRuntime,
@@ -28,6 +30,7 @@ import {
   runMailTurnLaunch,
 } from "../../src/shell/run.js";
 import { assertTrailExtensionLoaded, createBobRuntimeFactory } from "../../src/shell/session.js";
+import { converse } from "../../src/shell/talk.js";
 import { auditTrail, formatReport } from "../../src/shell/trail/audit.js";
 import { createTrailExtension } from "../../src/shell/trail/extension.js";
 import { TrailRecorder } from "../../src/shell/trail/record.js";
@@ -85,8 +88,10 @@ interface ScriptStep {
   text?: string;
   thinking?: string;
   stop?: string;
-  /** Called when the request is made. */
-  before?: () => void;
+  /** Called when the request is made; the answer waits for what it returns. */
+  before?: (options?: SimpleStreamOptions) => unknown;
+  /** How many tokens were read, as the answer says. */
+  input?: number | ((context: TranscriptContext) => number);
   /** Told that the request is open; it then ends as a real one does, when it is aborted. */
   untilAborted?: () => void;
 }
@@ -100,9 +105,10 @@ function scriptedSteps(steps: ScriptStep[]) {
   ): AssistantMessageEventStream => {
     const stream = createAssistantMessageEventStream();
     const step = steps[Math.min(++calls - 1, steps.length - 1)] ?? { text: "DONE" };
-    step.before?.();
+    const ready = step.before?.(options);
     queueMicrotask(async () => {
       try {
+        await ready;
         await options?.onPayload?.(
           {
             model: model.id,
@@ -137,6 +143,8 @@ function scriptedSteps(steps: ScriptStep[]) {
             ];
         const stop = step.calls ? "toolUse" : (step.stop ?? "stop");
         const message = toolMessage(model, content, stop);
+        const { input = 0 } = step;
+        message.usage.input = typeof input === "number" ? input : input(context);
         if (stop === "error" || stop === "aborted")
           stream.push({ type: "error", reason: stop, error: message as never });
         else stream.push({ type: "done", reason: stop, message: message as never });
@@ -155,7 +163,7 @@ function scriptedSteps(steps: ScriptStep[]) {
   };
 }
 
-async function stubRuntime(steps: ScriptStep[]): Promise<ModelRuntime> {
+async function stubRuntime(steps: ScriptStep[], fields: object = {}): Promise<ModelRuntime> {
   const modelRuntime = await ModelRuntime.create({
     authPath: join(root, "testbot", ".pi-agent", "auth.json"),
     modelsPath: null,
@@ -176,6 +184,7 @@ async function stubRuntime(steps: ScriptStep[]): Promise<ModelRuntime> {
         cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
         contextWindow: 200_000,
         maxTokens: 4096,
+        ...fields,
       },
     ],
   });
@@ -403,8 +412,10 @@ function toolFixture(): string {
 }
 
 interface LiveSessionOptions {
-  trail: TrailRecorder;
+  trail: TrailRecorder | undefined;
   steps?: ScriptStep[];
+  /** More of what the provider says of its model. */
+  model?: object;
   admission?: ReturnType<typeof createTurnAdmission>;
   launch?: boolean;
   setupSoulPath?: string;
@@ -417,7 +428,7 @@ interface LiveSessionOptions {
 
 /** A real pi session built by bob's factory, prompted by the caller. */
 async function buildLiveSession(opts: LiveSessionOptions) {
-  const modelRuntime = await stubRuntime(opts.steps ?? DEFAULT_STEPS);
+  const modelRuntime = await stubRuntime(opts.steps ?? DEFAULT_STEPS, opts.model);
   const agentDir = join(root, "testbot");
   const config: RunSessionConfig = {
     provider: STUB_PROVIDER,
@@ -430,7 +441,7 @@ async function buildLiveSession(opts: LiveSessionOptions) {
     capabilityEnv: {},
     tools: opts.tools ?? (opts.setupSoulPath !== undefined ? ["read", "write_soul"] : ["read"]),
     modelLimits: { provider: STUB_PROVIDER, model: "claude-sonnet-4-6", contextWindow: 200_000 },
-    trail: opts.trail,
+    ...(opts.trail && { trail: opts.trail }),
     ...(opts.admission !== undefined ? { turnAdmission: opts.admission } : {}),
     ...(opts.launch === true ? { launch: true } : {}),
     ...(opts.setupSoulPath !== undefined ? { setupSoulPath: opts.setupSoulPath } : {}),
@@ -502,16 +513,29 @@ describe("a voice-origin turn through the real session factory", () => {
     const trail = new TrailRecorder({ agent: "testbot", home: root });
     const names = ["reachy_say", "mail_send", "sk-marker123", "mail_send", "reachy_say"];
     const lines = await voiceTurn(names, trail);
-    expect(lines.map((l) => [l.n, l.k, l.name, l.why ?? l.res, l.step])).toEqual([
-      [1, "turn", undefined, undefined, undefined],
-      [2, "tool", "reachy_say", undefined, undefined],
-      [3, "tool.no", "mail_send", "role", undefined],
-      [4, "tool.no", "unlisted", "unknown-tool", undefined],
+    const calls = lines.filter((l) => String(l.k).startsWith("tool"));
+    expect(calls.map((l) => [l.n, l.k, l.name, l.why ?? l.res, l.step])).toEqual([
+      [4, "tool", "reachy_say", undefined, undefined],
       [5, "tool.no", "mail_send", "role", undefined],
-      [6, "tool", "reachy_say", undefined, undefined],
-      [7, "tool.end", "reachy_say", "ok", 2],
-      [8, "tool.end", "reachy_say", "ok", 6],
-      [9, "turn.end", undefined, "ok", undefined],
+      [6, "tool.no", "unlisted", "unknown-tool", undefined],
+      [7, "tool.no", "mail_send", "role", undefined],
+      [8, "tool", "reachy_say", undefined, undefined],
+      [9, "tool.end", "reachy_say", "ok", 4],
+      [10, "tool.end", "reachy_say", "ok", 8],
+    ]);
+    // One request asked for the calls and one, after them, gave the answer.
+    expect(lines.map((l) => l.k).filter((kind) => kind !== "tool")).toEqual([
+      "turn",
+      "model",
+      "model.end",
+      "tool.no",
+      "tool.no",
+      "tool.no",
+      "tool.end",
+      "tool.end",
+      "model",
+      "model.end",
+      "turn.end",
     ]);
   }, 30_000);
 
@@ -547,9 +571,18 @@ describe("an interactive launch records one turn per agent run", () => {
       "Read note.txt.",
     );
     const lines = auditTrail("testbot", root).files.flatMap((file) => file.lines);
-    expect(lines.map((l) => l.k)).toEqual(["turn", "tool", "tool.end", "turn.end"]);
-    expect(lines.slice(1).map((l) => l.turn)).toEqual([1, 1, 1]);
-    expect(lines[3].res).toBe("ok");
+    expect(lines.map((l) => l.k)).toEqual([
+      "turn",
+      "model",
+      "model.end",
+      "tool",
+      "tool.end",
+      "model",
+      "model.end",
+      "turn.end",
+    ]);
+    expect(lines.slice(1).map((l) => l.turn)).toEqual([1, 1, 1, 1, 1, 1, 1]);
+    expect(lines.at(-1)?.res).toBe("ok");
   }, 30_000);
 
   it("ends a turn as failed or cut off with its last model request, and the next one as ok", async () => {
@@ -569,7 +602,491 @@ describe("an interactive launch records one turn per agent run", () => {
     const lines = auditTrail("testbot", root).files.flatMap((file) => file.lines);
     const ends = lines.filter((l) => l.k === "turn.end").map((l) => l.res);
     expect(ends).toEqual(["failed", "ok", "cut-off", "ok"]);
-    expect(lines).toHaveLength(8);
+    const calls = lines.filter((l) => l.k === "model.end").map((l) => l.res);
+    expect(calls).toEqual(["failed", "ok", "cut-off", "ok"]);
+    expect(lines).toHaveLength(16);
+  }, 30_000);
+
+  it("marks only the request that a real compaction sends", async () => {
+    const trail = new TrailRecorder({ agent: "testbot", home: root });
+    const { runtime } = await buildLiveSession({
+      trail,
+      launch: true,
+      steps: [{ text: "one" }, { text: "two" }, { text: "a summary" }],
+    });
+    // pi keeps about the last 20,000 tokens, from one message on, and has the rest summed up.
+    const long = "word ".repeat(20_000);
+    await runtime.session.prompt(long);
+    await runtime.session.prompt(long);
+    await runtime.session.compact();
+    const calls = auditTrail("testbot", root)
+      .files.flatMap((file) => file.lines)
+      .filter((l) => l.k === "model" || l.k === "model.end");
+    expect(calls.map((l) => [l.k, l.use, l.res])).toEqual([
+      ["model", undefined, undefined],
+      ["model.end", undefined, "ok"],
+      ["model", undefined, undefined],
+      ["model.end", undefined, "ok"],
+      ["model", "summary", undefined],
+      ["model.end", "summary", "ok"],
+    ]);
+  }, 30_000);
+
+  it("marks the request that sums up a branch of the session", async () => {
+    const trail = new TrailRecorder({ agent: "testbot", home: root });
+    const { runtime } = await buildLiveSession({
+      trail,
+      launch: true,
+      steps: [{ text: "one" }, { text: "two" }, { text: "a summary" }],
+    });
+    const { session } = runtime;
+    await session.prompt("One.");
+    const back = session.sessionManager.getLeafId() as string;
+    await session.prompt("Two.");
+    await session.navigateTree(back, { summarize: true });
+    const calls = auditTrail("testbot", root)
+      .files.flatMap((file) => file.lines)
+      .filter((l) => l.k === "model" || l.k === "model.end");
+    expect(calls.map((l) => [l.k, l.use, l.turn === undefined])).toEqual([
+      ["model", undefined, false],
+      ["model.end", undefined, false],
+      ["model", undefined, false],
+      ["model.end", undefined, false],
+      ["model", "summary", true],
+      ["model.end", "summary", true],
+    ]);
+  }, 30_000);
+
+  it("does not mark an agent's request that runs while a branch is summed up", async () => {
+    const trail = new TrailRecorder({ agent: "testbot", home: root });
+    const starter = join(root, "starts-a-turn.ts");
+    writeFileSync(
+      starter,
+      `export default function (pi) {
+  pi.on("session_before_tree", () => {
+    const content = [{ type: "text", text: "carry on" }];
+    pi.sendMessage({ customType: "probe", content, display: false }, { triggerTurn: true });
+  });
+}
+`,
+    );
+    const during: boolean[] = [];
+    const both = Promise.withResolvers<void>();
+    const overlap: ScriptStep = {
+      text: "an answer",
+      // Which of the two an answer belongs to: only the agent's request has this text.
+      input: ({ messages }) => (JSON.stringify(messages).includes("carry on") ? 7 : 9),
+      before: () => {
+        during.push(live.runtime.session.isCompacting);
+        if (during.length === 2) both.resolve();
+        return both.promise;
+      },
+    };
+    const live = await buildLiveSession({
+      trail,
+      launch: true,
+      extraSources: { [starter]: "starts-a-turn" },
+      steps: [{ text: "one" }, { text: "two" }, overlap],
+    });
+    const { session } = live.runtime;
+    await session.prompt("One.");
+    const back = session.sessionManager.getLeafId() as string;
+    await session.prompt("Two.");
+    await session.navigateTree(back, { summarize: true });
+    await session.waitForIdle();
+    expect(during).toEqual([true, true]);
+    const lines = auditTrail("testbot", root).files.flatMap((file) => file.lines);
+    const ends = lines.filter((l) => l.k === "model.end").slice(2);
+    const pairs = ends.map((end) => [end.in, end.use, lines.find((l) => l.n === end.step)?.use]);
+    expect(pairs.sort()).toEqual([
+      [7, undefined, undefined],
+      [9, "summary", "summary"],
+    ]);
+  }, 30_000);
+
+  it("records the request with which pi keeps the provider's cache while another one is open", async () => {
+    const trail = new TrailRecorder({ agent: "testbot", home: root });
+    const refreshed = Promise.withResolvers<void>();
+    const limits: unknown[] = [];
+    const { runtime } = await buildLiveSession({
+      trail,
+      launch: true,
+      // pi asks again ten seconds before this cache ends, so after 50 ms.
+      model: {
+        promptCache: { short: 10.05 },
+        cost: { input: 10, output: 10, cacheRead: 1, cacheWrite: 0 },
+      },
+      steps: [
+        { text: "one", input: 100_000 },
+        { text: "two", before: () => refreshed.promise },
+        {
+          text: "k",
+          before: (options) => {
+            limits.push(options?.maxTokens);
+            refreshed.resolve();
+          },
+        },
+      ],
+    });
+    await runtime.session.prompt("One.");
+    await runtime.session.prompt("Two.");
+    expect(limits).toEqual([1]);
+    const lines = auditTrail("testbot", root).files.flatMap((file) => file.lines);
+    const second = lines.findLast((l) => l.k === "turn")?.n;
+    const calls = lines.filter((l) => l.turn === second && String(l.k).startsWith("model"));
+    const [own, refresh, ...ends] = calls;
+    expect([own?.k, own?.use, refresh?.k, refresh?.use]).toEqual([
+      "model",
+      undefined,
+      "model",
+      "refresh",
+    ]);
+    // Either answer can be there first.
+    const byStep = ends.sort((one, other) => Number(one.step) - Number(other.step));
+    expect(byStep.map((l) => [l.k, l.step, l.use, l.res])).toEqual([
+      ["model.end", own?.n, undefined, "ok"],
+      ["model.end", refresh?.n, "refresh", "ok"],
+    ]);
+  }, 30_000);
+
+  it("keeps the reason of a refused refresh apart from that of the turn's own request, with and without a trail", async () => {
+    const reason = { 402: "payment", 429: "limit" } as const;
+    for (const own of [402, 429] as const)
+      for (const recorded of [true, false]) {
+        const agent = `refused-${own}-${recorded}`;
+        const trail = recorded ? new TrailRecorder({ agent, home: root }) : undefined;
+        let session: RunSession | undefined;
+        const admission = createTurnAdmission({
+          log: () => {},
+          ...(trail && { trail }),
+          voiceSession: async () => session as RunSession,
+        });
+        const refreshed = Promise.withResolvers<void>();
+        const refused = async (options: SimpleStreamOptions | undefined, status: number) =>
+          options?.onResponse?.({ status, headers: {} }, {} as never);
+        const refresh = own === 402 ? 429 : 402;
+        const { runtime } = await buildLiveSession({
+          trail,
+          admission,
+          extraSources: { [toolFixture()]: "tools-fixture" },
+          tools: ["reachy_say"],
+          model: {
+            promptCache: { short: 10.05 },
+            cost: { input: 10, output: 10, cacheRead: 1, cacheWrite: 0 },
+          },
+          steps: [
+            { calls: [{ id: "t1", name: "reachy_say", args: {} }], input: 100_000 },
+            {
+              stop: "error",
+              // It is refused before the refresh and ends after it.
+              before: async (options) => {
+                await refused(options, own);
+                await refreshed.promise;
+                await new Promise((resolve) => setTimeout(resolve, 20));
+              },
+            },
+            {
+              stop: "error",
+              before: async (options) => {
+                await refused(options, refresh);
+                refreshed.resolve();
+              },
+            },
+          ],
+        });
+        session = runtime.session as unknown as RunSession;
+        admission.start();
+        const failure = await admission.admitTurn(VOICE, "Do it.").catch((error) => error);
+        expect([failure.name, failure.class]).toEqual(["ProviderRefusedError", reason[own]]);
+        const lines = auditTrail(agent, root).files.flatMap((file) => file.lines);
+        const ends = lines.filter((l) => l.k === "model.end").map((l) => [l.use, l.res]);
+        const all = [
+          [undefined, "ok"],
+          ["refresh", reason[refresh]],
+          [undefined, reason[own]],
+        ];
+        expect(ends).toEqual(recorded ? all : []);
+      }
+  }, 30_000);
+
+  /** A model that is asked once more, by work of the first request, when `gate` opens. */
+  const leaveBehind = (gate: Promise<void>, runtime: () => ModelRuntime, model: () => unknown) => {
+    const left: { late?: Promise<unknown> } = {};
+    const before = () => {
+      const ask = () =>
+        runtime()
+          .streamSimple(model() as never, { messages: [] })
+          .result();
+      left.late ??= gate.then(ask);
+    };
+    return { left, before };
+  };
+
+  for (const full of [false, true])
+    it(`leaves what a turn's work asks for later out of the turn, ${full ? "also when its end could not be written" : "once it has ended"}`, async () => {
+      const write = (fd: number, data: Buffer): number => {
+        if (full && data.includes('"k":"turn.end"'))
+          throw Object.assign(new Error("no space"), { code: "ENOSPC" });
+        return writeSync(fd, data);
+      };
+      const trail = new TrailRecorder({ agent: "testbot", home: root, write });
+      let session: RunSession | undefined;
+      const voiceSession = async () => session as RunSession;
+      const admission = createTurnAdmission({ log: () => {}, trail, voiceSession });
+      const over = Promise.withResolvers<void>();
+      const { left, before } = leaveBehind(
+        over.promise,
+        () => built.runtime.session.modelRuntime,
+        () => built.runtime.session.model,
+      );
+      const steps = [
+        { text: "one", input: 10, before },
+        { text: "two", input: 20 },
+      ];
+      const built = await buildLiveSession({ trail, admission, steps });
+      session = built.runtime.session as unknown as RunSession;
+      admission.start();
+      await admission.admitTurn(VOICE, "Do it.");
+      over.resolve();
+      await left.late;
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      const read = auditTrail("testbot", root);
+      const lines = read.files.flatMap((file) => file.lines);
+      const own = lines.find((l) => l.k === "turn")?.n;
+      const kinds = ["model", "model.end", "turn.end", "gap"];
+      const seen = lines.filter((l) => kinds.includes(String(l.k)));
+      expect(seen.map((l) => [l.k, l.turn, l.in ?? l.why])).toEqual([
+        ["model", own, undefined],
+        ["model.end", own, 10],
+        full ? ["gap", undefined, "disk-full"] : ["turn.end", own, undefined],
+        ["model", undefined, undefined],
+        ["model.end", undefined, 20],
+      ]);
+      const report = formatReport(read).join("\n");
+      const one = `1 model calls (${STUB_PROVIDER} claude-sonnet-4-6 ok 1;`;
+      const res = full ? "open" : "ok";
+      expect(report).toContain(`turn voice: ${res} — ${one} 10 tokens in, 0 out)`);
+      expect(report).toContain(`outside a turn: ${one} 20 tokens in, 0 out)`);
+    }, 30_000);
+
+  it("counts a request whose first line could not be written, in a turn and outside", async () => {
+    const write = (fd: number, data: Buffer): number => {
+      if (data.includes('"k":"model"'))
+        throw Object.assign(new Error("no space"), { code: "ENOSPC" });
+      return writeSync(fd, data);
+    };
+    const trail = new TrailRecorder({ agent: "testbot", home: root, write });
+    const steps = [
+      { text: "one", input: 10 },
+      { text: "two", input: 20 },
+    ];
+    const { runtime } = await buildLiveSession({ trail, launch: true, steps });
+    await (runtime.session as unknown as { prompt(text: string): Promise<void> }).prompt("One.");
+    const { modelRuntime, model } = runtime.session;
+    await modelRuntime.streamSimple(model as never, { messages: [] }).result();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const read = auditTrail("testbot", root);
+    const lines = read.files.flatMap((file) => file.lines);
+    const own = lines.find((l) => l.k === "turn")?.n;
+    const kinds = ["gap", "model", "model.end"];
+    const seen = lines.filter((l) => kinds.includes(String(l.k)));
+    expect(seen.map((l) => [l.k, l.turn, l.step, l.in ?? l.why])).toEqual([
+      ["gap", undefined, undefined, "disk-full"],
+      ["model.end", own, undefined, 10],
+      ["gap", undefined, undefined, "disk-full"],
+      ["model.end", undefined, undefined, 20],
+    ]);
+    const report = formatReport(read).join("\n");
+    const one = `1 model calls (${STUB_PROVIDER} claude-sonnet-4-6 ok 1;`;
+    expect(report).toContain(`turn run: ok — ${one} 10 tokens in, 0 out)`);
+    expect(report).toContain(`outside a turn: ${one} 20 tokens in, 0 out)`);
+  }, 30_000);
+
+  for (const org of ["run", "setup"])
+    it(`counts a late request of a terminal session to the turn that is open then (${org})`, async () => {
+      const trail = new TrailRecorder({ agent: "testbot", home: root });
+      const second = Promise.withResolvers<void>();
+      const { left, before } = leaveBehind(
+        second.promise,
+        () => built.runtime.session.modelRuntime,
+        () => built.runtime.session.model,
+      );
+      const during = async () => {
+        second.resolve();
+        await left.late;
+      };
+      const steps = [
+        { text: "one", input: 10, before },
+        { text: "two", input: 20, before: during },
+        { text: "late", input: 77 },
+      ];
+      const kind =
+        org === "run" ? { launch: true } : { setupSoulPath: join(root, "testbot", "soul.md") };
+      const built = await buildLiveSession({ trail, ...kind, steps });
+      const session = built.runtime.session as unknown as { prompt(text: string): Promise<void> };
+      for (const prompt of ["One.", "Two."]) await session.prompt(prompt);
+      const read = auditTrail("testbot", root);
+      const lines = read.files.flatMap((file) => file.lines);
+      const turns = lines.filter((l) => l.k === "turn").map((l) => l.n);
+      const ends = lines.filter((l) => l.k === "model.end").map((l) => [l.turn, l.in]);
+      expect(ends).toEqual([
+        [turns[0], 10],
+        [turns[1], 77],
+        [turns[1], 20],
+      ]);
+      const report = formatReport(read).filter((line) => line.includes(` turn ${org}: `));
+      expect(report.map((line) => line.replace(/.*; /, ""))).toEqual([
+        "10 tokens in, 0 out)",
+        "97 tokens in, 0 out)",
+      ]);
+    }, 30_000);
+
+  it("says failed for an answer that comes later, and has no line for fetching it, for a picture and for a class", async () => {
+    const trail = new TrailRecorder({ agent: "testbot", home: root });
+    const { runtime } = await buildLiveSession({ trail, launch: true, steps: [{ text: "one" }] });
+    const { modelRuntime, model } = runtime.session;
+    const faux = fauxProvider({ provider: "faux", deferred: {} });
+    faux.setResponses([fauxAssistantMessage("at once"), fauxAssistantMessage("later")]);
+    const asked: string[] = [];
+    const output = [{ type: "image" as const, data: "AAAA", mimeType: "image/png" }];
+    const answers = { ready: { type: "bool" as const, probability: 0.9 } };
+    const given = <T extends object>(
+      what: string,
+      model: { provider: string; id: string },
+      own: T,
+    ) => {
+      asked.push(what);
+      const names = { api: "faux", provider: model.provider, model: model.id };
+      return { ...names, ...own, stopReason: "stop" as const, timestamp: 1 };
+    };
+    modelRuntime.registerNativeProvider({
+      ...faux.provider,
+      generateImages: async (model) => given("picture", model, { output }),
+      classify: async (model) => given("class", model, { answers }),
+    });
+    const chat = faux.getModel();
+    const nothing = { messages: [] };
+    const now = await modelRuntime.streamSimple(chat, nothing).result();
+    const handle = await modelRuntime.streamSimple(chat, nothing, { deferred: true }).result();
+    const later = await modelRuntime.fetchDeferred(chat, handle.deferred as never);
+    // A provider that does not know the option answers at once.
+    const plain = modelRuntime.streamSimple(model as never, nothing, { deferred: true });
+    const other = (type: string) => ({ ...chat, type }) as never;
+    const picture = await modelRuntime.generateImages(other("image"), { input: [] });
+    const ready = {
+      type: "bool" as const,
+      instructions: "Ready?",
+      criteria: { true: "y", false: "n" },
+    };
+    const judged = await modelRuntime.classify(other("classifier"), {
+      state: {},
+      questions: { ready },
+    });
+    expect([picture.output, judged.answers]).toEqual([output, answers]);
+    const all = [now, handle, later, await plain.result(), picture, judged];
+    expect(all.map((one) => one.stopReason)).toEqual([
+      "stop",
+      "deferred",
+      "stop",
+      "stop",
+      "stop",
+      "stop",
+    ]);
+    expect(asked).toEqual(["picture", "class"]);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const lines = auditTrail("testbot", root).files.flatMap((file) => file.lines);
+    const calls = lines.filter((l) => String(l.k).startsWith("model"));
+    expect(calls.map((l) => [l.k, l.prov, l.res])).toEqual([
+      ["model", "faux", undefined],
+      ["model.end", "faux", "ok"],
+      ["model", "faux", undefined],
+      ["model.end", "faux", "failed"],
+      ["model", STUB_PROVIDER, undefined],
+      ["model.end", STUB_PROVIDER, "ok"],
+    ]);
+  }, 30_000);
+
+  it("has no open turn for what a one-shot run or a talk leaves behind", async () => {
+    for (const org of ["run", "talk"]) {
+      const trail = new TrailRecorder({ agent: org, home: root });
+      const over = Promise.withResolvers<void>();
+      const open: unknown[] = [];
+      let late: Promise<unknown> | undefined;
+      const look = () => {
+        open.push(trail.openTurn?.n);
+        late = over.promise.then(() => open.push(trail.openTurn?.n));
+      };
+      if (org === "run") {
+        const sessionFactory = await liveFactory(trail, [{ text: "DONE", before: look }]);
+        await runAgent({ name: "testbot", agentsRoot: root, prompt: "Go.", sessionFactory, trail });
+      } else {
+        const input = new PassThrough();
+        const answer = async () => {
+          look();
+          input.end();
+          return undefined;
+        };
+        input.write("A question?\n");
+        await converse(org, answer, () => true, trail, { input, output: new PassThrough() });
+      }
+      over.resolve();
+      await late;
+      const lines = auditTrail(org, root).files.flatMap((file) => file.lines);
+      const turn = lines.find((l) => l.k === "turn");
+      expect([turn?.org, lines.filter((l) => l.k === "turn.end").length]).toEqual([org, 1]);
+      expect(open).toEqual([turn?.n, undefined]);
+    }
+  }, 30_000);
+
+  it("says what a request is for by its option, on both ways to the model", async () => {
+    const trail = new TrailRecorder({ agent: "testbot", home: root });
+    const { runtime } = await buildLiveSession({ trail, launch: true, steps: [{ text: "one" }] });
+    const { modelRuntime, model } = runtime.session;
+    const cases: Array<[object, string | undefined]> = [
+      [{ disableContinuation: true }, "refresh"],
+      [{ cacheRetention: "none" }, "summary"],
+      [{ disableContinuation: true, cacheRetention: "none" }, "refresh"],
+      [{ disableContinuation: false }, undefined],
+    ];
+    for (const [options] of cases)
+      for (const way of ["streamSimple", "stream"] as const)
+        await modelRuntime[way](model as never, { messages: [] }, options).result();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const lines = auditTrail("testbot", root).files.flatMap((file) => file.lines);
+    const uses = (k: string) => lines.filter((l) => l.k === k).map((l) => l.use);
+    const wanted = cases.flatMap(([, use]) => [use, use]);
+    expect([uses("model"), uses("model.end")]).toEqual([wanted, wanted]);
+  }, 30_000);
+
+  it("records what pi sends for a virtual model once, with the model that was chosen", async () => {
+    const trail = new TrailRecorder({ agent: "testbot", home: root });
+    let sent = 0;
+    const step = { text: "one", input: 19, before: () => void sent++ };
+    const { runtime } = await buildLiveSession({ trail, launch: true, steps: [step] });
+    const models = runtime.session.modelRuntime;
+    const chosen = models.getModel(STUB_PROVIDER, "claude-sonnet-4-6");
+    const routes = [
+      () => ({ model: chosen as never, thinkingLevel: "off" as const }),
+      () => {
+        throw new Error("no choice");
+      },
+    ];
+    for (const [index, route] of routes.entries()) {
+      const names = { provider: "router", id: `choice-${index}` };
+      models.registerVirtualModel({ ...names, name: "Choice", route });
+      const virtual = models.getModel(names.provider, names.id);
+      await models.streamSimple(virtual as never, { messages: [] }).result();
+    }
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const lines = auditTrail("testbot", root).files.flatMap((file) => file.lines);
+    const calls = lines.filter((l) => String(l.k).startsWith("model"));
+    expect([sent, calls.map((l) => [l.k, l.prov, l.model, l.in, l.res])]).toEqual([
+      1,
+      [
+        ["model", STUB_PROVIDER, "claude-sonnet-4-6", undefined, undefined],
+        ["model.end", STUB_PROVIDER, "claude-sonnet-4-6", 19, "ok"],
+      ],
+    ]);
   }, 30_000);
 
   it("records failed on a non-cancelled settlement after a session save failure, including during a second request", async () => {
@@ -686,12 +1203,13 @@ describe("an interactive launch records one turn per agent run", () => {
     await aborting;
     const read = auditTrail("testbot", root);
     const lines = read.files.flatMap((file) => file.lines);
-    expect(lines.map((l) => [l.n, l.k, l.name, l.why ?? l.res, l.step])).toEqual([
+    const others = lines.filter((l) => l.k !== "model" && l.k !== "model.end");
+    expect(others.map((l) => [l.n, l.k, l.name, l.why ?? l.res, l.step])).toEqual([
       [1, "turn", undefined, undefined, undefined],
-      [2, "tool", "read", undefined, undefined],
-      [3, "tool.no", "read", "cut-off", undefined],
-      [4, "tool.end", "read", "failed", 2],
-      [5, "turn.end", undefined, "cut-off", undefined],
+      [4, "tool", "read", undefined, undefined],
+      [5, "tool.no", "read", "cut-off", undefined],
+      [6, "tool.end", "read", "failed", 4],
+      [9, "turn.end", undefined, "cut-off", undefined],
     ]);
     for (const line of lines.slice(1)) expect(line.turn).toBe(1);
     expect(read.findings).toHaveLength(0);
@@ -767,19 +1285,31 @@ describe("runAgent keeps one turn across its own re-prompts", () => {
 
   it("ends as timeout when the run reaches its time limit", async () => {
     const trail = new TrailRecorder({ agent: "testbot", home: root });
+    // The limit is reached when the request is open.
+    let reached = (): void => {};
+    const timer = {
+      setTimeout: (callback: () => void, ms: number) => {
+        if (ms === 12_345) reached = callback;
+        return setTimeout(() => {}, 0);
+      },
+      clearTimeout,
+    };
     const res = await runAgent({
       name: "testbot",
       agentsRoot: root,
       prompt: "Read note.txt.",
-      sessionFactory: await liveFactory(trail, [{ untilAborted: () => {} }]),
+      sessionFactory: await liveFactory(trail, [{ untilAborted: () => reached() }]),
       trail,
-      wallClockMs: 300,
+      wallClockMs: 12_345,
+      timer,
     });
     expect(res.exitCode).toBe(1);
     const lines = auditTrail("testbot", root).files.flatMap((file) => file.lines);
-    expect(lines.map((l) => [l.k, l.org, l.res])).toEqual([
-      ["turn", "run", undefined],
-      ["turn.end", "run", "timeout"],
+    expect(lines.map((l) => [l.k, l.turn, l.res])).toEqual([
+      ["turn", undefined, undefined],
+      ["model", 1, undefined],
+      ["model.end", 1, "cut-off"],
+      ["turn.end", 1, "timeout"],
     ]);
   }, 30_000);
 

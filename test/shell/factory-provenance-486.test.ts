@@ -34,6 +34,8 @@ import {
 } from "../../src/shell/provenance-guard.js";
 import { resolveRunConfig } from "../../src/shell/run.js";
 import { type BobFactoryInput, createBobRuntimeFactory } from "../../src/shell/session.js";
+import { auditTrail } from "../../src/shell/trail/audit.js";
+import { TrailRecorder } from "../../src/shell/trail/record.js";
 import { AGENT, basePolicy } from "./google-fake-478.js";
 
 /** The verbs the guard puts in place: the wrapped and the refused ones. */
@@ -99,11 +101,15 @@ async function stubRuntime(provider: string, modelId: string) {
 }
 
 /** Build a real session through bob's ONE factory and keep it. */
-async function buildKept(extra: Partial<BobFactoryInput>, tools: string[] = []) {
+async function buildKept(
+  extra: Partial<BobFactoryInput>,
+  tools: string[] = [],
+  trail?: TrailRecorder,
+) {
   const { config } = resolveRunConfig({ name: AGENT, agentsRoot });
   const policy = { tools, excludeTools: [], resident: false, allowResidentShell: false };
   const factory = createBobRuntimeFactory({
-    config: { ...config, extensionSources: [], capabilityBySource: {} },
+    config: { ...config, extensionSources: [], capabilityBySource: {}, ...(trail && { trail }) },
     policy,
     deps: { log: () => {}, exit: () => {} },
     buildSession: createAgentSessionFromServices as never,
@@ -127,12 +133,19 @@ async function buildKept(extra: Partial<BobFactoryInput>, tools: string[] = []) 
 }
 
 /** One streamSimple request on the session's runtime: what came back. */
-async function oneRequest(runtime: ModelRuntime, provider: string, modelId: string) {
+async function oneRequest(
+  runtime: ModelRuntime,
+  provider: string,
+  modelId: string,
+  options: object = {},
+) {
   const model = runtime.getModel(provider, modelId);
   try {
     const stream = (
       runtime as unknown as Record<string, (...a: unknown[]) => unknown>
-    ).streamSimple(model, { messages: [] }, {}) as { result(): Promise<{ errorMessage?: string }> };
+    ).streamSimple(model, { messages: [] }, options) as {
+      result(): Promise<{ errorMessage?: string }>;
+    };
     const message = (await stream.result()) ?? {};
     return message.errorMessage ?? "sent";
   } catch (err) {
@@ -198,6 +211,53 @@ describe("F1 — the guard-install predicate and a supplied provenance tag", () 
     };
     b.dispose();
     expect(shape).toEqual({ guardVerbs: GUARD_VERB_COUNT, refused: true, transport: 0 });
+  });
+
+  it("bob#625: the trail has a request that was sent, none that the guard refused at once, and a failed one that it refused later", async () => {
+    agent("anthropic");
+    const { runtime, calls } = await stubRuntime("anthropic", "claude-sonnet-4-6");
+    const tag = new ProvenanceTag();
+    const trail = new TrailRecorder({ agent: AGENT, home: root });
+    const b = await buildKept({ provenance: tag, modelRuntime: runtime }, [], trail);
+    const seen = async (options = {}) => {
+      const answer = await oneRequest(b.runtime, "anthropic", "claude-sonnet-4-6", options);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      const lines = auditTrail(AGENT, root).files.flatMap((file) => file.lines);
+      const calls = lines.filter((line) => String(line.k).startsWith("model"));
+      const refused = answer.includes(PRIVATE_MODEL_UNAVAILABLE);
+      return [refused, ...calls.map((line) => line.res ?? line.k)];
+    };
+    expect([await seen(), calls.n]).toEqual([[false, "model", "failed"], 1]);
+    // The session becomes private while pi prepares the request.
+    const transformHeaders = async (headers: object) => {
+      tag.write("private", "broker-result");
+      return headers;
+    };
+    const late = [true, "model", "failed", "model", "failed"];
+    expect([await seen({ transformHeaders }), calls.n]).toEqual([late, 1]);
+    expect([await seen(), calls.n]).toEqual([late, 1]);
+    b.dispose();
+    expect([b.guardVerbs.length, calls.n]).toEqual([GUARD_VERB_COUNT, 1]);
+  });
+
+  it("bob#625: a provider that is called directly goes past the trail and not past the guard", async () => {
+    agent("anthropic");
+    const { runtime, calls } = await stubRuntime("anthropic", "claude-sonnet-4-6");
+    const tag = new ProvenanceTag();
+    const trail = new TrailRecorder({ agent: AGENT, home: root });
+    const b = await buildKept({ provenance: tag, modelRuntime: runtime }, [], trail);
+    const provider = b.runtime.getProvider("anthropic") as unknown as ModelRuntime;
+    const direct = {
+      getModel: b.runtime.getModel.bind(b.runtime),
+      streamSimple: provider.streamSimple,
+    };
+    const ask = () => oneRequest(direct as never, "anthropic", "claude-sonnet-4-6");
+    expect([await ask(), calls.n]).toEqual(["stub transport reached", 1]);
+    tag.write("private", "broker-result");
+    expect([(await ask()).includes(PRIVATE_MODEL_UNAVAILABLE), calls.n]).toEqual([true, 1]);
+    b.dispose();
+    const kinds = auditTrail(AGENT, root).files.flatMap((file) => file.lines.map((l) => l.k));
+    expect(kinds.filter((kind) => String(kind).startsWith("model"))).toEqual([]);
   });
 });
 

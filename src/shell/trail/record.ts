@@ -3,10 +3,10 @@
 // One process writes one file, <trail>/<agent>/<YYYY-MM>/<boot>.jsonl, where the
 // month is that of its start. One JSON line per step, chained by SHA-256. A step
 // is counted even when its line cannot be written; a `gap` line then comes before
-// the next line that can be. No line holds a message, an answer, a path or an argument:
-// each kind has a fixed table of fields, and each field a value of its type or the word
-// that stands for one that does not fit: `other`, `unlisted` for a name, `unknown` for a
-// parent. The recorder deletes no file and no folder.
+// the next line that can be. No line holds a message, an answer, an argument or an error's
+// text: each kind has a fixed table of fields, and each field a value of its type or the
+// word that stands for one that does not fit: `unlisted` for a tool or a job, `unknown` for a
+// parent, else `other`. The recorder deletes no file and no folder.
 
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomBytes } from "node:crypto";
@@ -25,8 +25,17 @@ import { isAbsolute, join } from "node:path";
 import { AGENT_NAME } from "../agent-name.js";
 import { readBuildInfo } from "../build-info.js";
 
-/** `tool` and `job` are names that must be known: a tool of the session, a job of bob.yaml. */
-export type TrailFieldType = "number" | "boolean" | "version" | "enum" | "tool" | "job" | "parent";
+/** `tool` and `job` are names that must be known: a tool of the session, a job of
+ *  bob.yaml. `name` is any text that fits NAME_RE; anything else is `other`. */
+export type TrailFieldType =
+  | "number"
+  | "boolean"
+  | "version"
+  | "enum"
+  | "tool"
+  | "job"
+  | "name"
+  | "parent";
 
 export interface TrailFieldSpec {
   type: TrailFieldType;
@@ -64,6 +73,20 @@ export const TRAIL_TOOL_WHY = [
   "other",
 ] as const;
 export const TRAIL_GAP_WHY = ["disk-full", "no-folder", "not-allowed", "other"] as const;
+/** What a request is for, by an option that pi gives to those that it makes for itself. An
+ *  extension can give it to its own. */
+export const TRAIL_MODEL_USES = ["summary", "refresh"] as const;
+/** How a request to a model ended; `failed` is every other end. */
+export const TRAIL_MODEL_RESULTS = [
+  "ok",
+  "capped",
+  "cut-off",
+  "limit",
+  "payment",
+  "not-included",
+  "down",
+  "failed",
+] as const;
 
 const enumField = (values: readonly string[]): TrailFieldSpec => ({ type: "enum", values });
 
@@ -97,6 +120,22 @@ export const TRAIL_KINDS: Record<string, TrailKindSpec> = {
     ms: { type: "number" },
   },
   "tool.no": { name: { type: "tool" }, why: enumField(TRAIL_TOOL_WHY) },
+  model: {
+    prov: { type: "name" },
+    model: { type: "name" },
+    use: enumField(TRAIL_MODEL_USES),
+  },
+  "model.end": {
+    prov: { type: "name" },
+    model: { type: "name" },
+    use: enumField(TRAIL_MODEL_USES),
+    in: { type: "number" },
+    out: { type: "number" },
+    cached: { type: "number" },
+    think: { type: "number" },
+    ms: { type: "number" },
+    res: enumField(TRAIL_MODEL_RESULTS),
+  },
   gap: {
     from: { type: "number" },
     to: { type: "number" },
@@ -107,8 +146,8 @@ export const TRAIL_KINDS: Record<string, TrailKindSpec> = {
 const NAME_RE = /^[A-Za-z0-9._:/-]{1,64}$/;
 const VERSION_RE = /^[0-9]{1,9}(?:\.[0-9]{1,9}){0,3}$/;
 const BOOT_RE = /^[0-9a-f]{16}$/;
-/** The names that a line may hold; any other one, and one without the form of a name, is
- *  written as `unlisted`. */
+/** The names of tools and of jobs that a line may hold; any other one, and one without the
+ *  form of a name, is written as `unlisted`. */
 export type TrailNames = Record<"tool" | "job", ReadonlySet<string>>;
 
 function hasType(spec: TrailFieldSpec, value: unknown): boolean {
@@ -180,6 +219,8 @@ interface RefNumbers {
 /** The turn that some work belongs to. It has a number once its `turn` line is written. */
 export interface TrailTurn {
   n?: number | undefined;
+  /** The turn has ended, and `openTurn` does not return it any more. */
+  over?: true;
 }
 
 function monthKey(now: Date): string {
@@ -218,6 +259,8 @@ export class TrailRecorder {
   private readonly startedAt: number;
   private readonly turnContext = new AsyncLocalStorage<TrailTurn>();
   private readonly names: TrailNames;
+  /** The open turn of a terminal session; extension.ts sets it, no admission does. */
+  sessionTurn?: TrailTurn;
   private n = 0;
   private prev = "";
   /** The first step without a line, and why; the next `gap` line names it. */
@@ -258,6 +301,19 @@ export class TrailRecorder {
     return this.turnContext.run(turn, work);
   }
 
+  /** The end of a turn. The turn is over also when the line could not be written. */
+  endTurn(turn: TrailTurn, fields: Record<string, unknown>): void {
+    this.record("turn.end", fields, { turn: turn.n });
+    turn.over = true;
+  }
+
+  /** The turn that is open here. Work that can outlive it keeps its number and names that in
+   *  `refs`. */
+  get openTurn(): TrailTurn | undefined {
+    const turn = this.turnContext.getStore() ?? this.sessionTurn;
+    return turn?.over ? undefined : turn;
+  }
+
   start(fields: Record<string, unknown>): number | undefined {
     return this.record("start", fields);
   }
@@ -288,7 +344,7 @@ export class TrailRecorder {
     this.n += 1;
     const why = this.append(this.n, kind, fields, {
       step: refs.step,
-      turn: refs.turn ?? this.turnContext.getStore()?.n,
+      turn: "turn" in refs ? refs.turn : this.openTurn?.n,
     });
     if (why === undefined) return this.n;
     this.owed = { from: this.n, why };

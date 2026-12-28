@@ -549,14 +549,13 @@ session, a talk, an interactive launch) writes one file,
 `~/.bob/trail/<agent>/<YYYY-MM>/<boot>.jsonl`, or `<BOB_STATE_DIR>/trail/…` when that
 variable holds an absolute path. The month is the one of its start, in UTC. New folders
 are `0700` and new files `0600`. One line per step: `start`, `stop`, `turn`, `turn.end`,
-`tool`, `tool.end`, `tool.no` (a call that was stopped before bob let it through) and
-`gap` (steps whose lines could not be written). Each line has a number, the time, the
-milliseconds since the process opened its trail and a SHA-256 over the hash of the line
-before and its own text without that hash. Lines hold no message, answer, path,
-argument, error text or secret: each kind has a fixed table of fields, and a value that
-does not fit is replaced by `other`, `unknown` (a `parent`) or `unlisted` (a name that
-is not one of the session's tools or of the jobs in `bob.yaml`, or that does not have
-the form of a name).
+`tool`, `tool.end`, `tool.no` (a call that was stopped before bob let it through),
+`model`, `model.end` and `gap` (steps whose lines could not be written). Each line has a
+number, the time, the milliseconds since the process opened its trail and a SHA-256 over
+the hash of the line before and its own text without that hash. Lines hold no message,
+answer, argument or error text: each kind has a fixed table of fields, and a value that
+does not fit is replaced: by `unlisted` when it should name a tool of the session or a
+job of `bob.yaml`, by `unknown` for a `parent`, else by `other`.
 
 A `tool` line means that bob let the call through; pi runs it after that. When the turn
 is cancelled in between, the tool did not run; its end then says `failed`. `stop` is
@@ -565,14 +564,45 @@ process and bob does not handle it (always for `kill -9`), when the line cannot 
 written, or when the file was removed and is still gone at the exit; a later step can
 make a removed file again, without the lines before it. bob deletes no trail file.
 
+A `model` line comes before each request that a session or a talk makes of a chat model
+through pi's model runtime, with the names that pi has for the provider and the model. A
+request with which an extension calls a provider object directly has no line. A virtual
+model has none of its own, only the model that it chose. `use` tells what a request is
+for by one option that pi gives to those that it makes for itself: `refresh`
+(`disableContinuation` is `true`) for a request repeated to keep the provider's cache,
+else `summary` (`cacheRetention` is `none`) for a summary of the session or of a part of
+it. A request of an extension with such an option has the same word. When bob refuses a
+request because the model is not allowed in a private session, it is not sent and has no
+line; one that is refused only while pi prepares it, because the session has just become
+private, has both lines and says `failed`.
+
+`model.end` says how the request ended: `ok`, `capped`, `cut-off` or `failed`. `capped`
+is pi's `length`, the end at the output limit or at the model's context window, and also
+stands for a request that bob itself broke off at the output limit. In a turn of the
+resident runtime `limit`, `payment`, `not-included` and `down` name the reason why one
+of the agent's own requests or a refresh of one failed, when bob could tell it; `down`
+includes a provider that did not answer. When pi returns a handle for a later answer
+instead of an answer, it says `failed`; fetching that answer adds no line.
+
+The line has the tokens that the server had reported by then: `in` without those it had
+cached, `cached`, `out`, and `think`, which is part of `out`. Only whole numbers from 1
+to 2^53 − 1 are there, so a count that is missing does not say whether the server
+reported one. A second try after an empty answer is a request of its own; what the
+provider's client repeats by itself is not.
+
+bob does not check what the two names say: one with 1 to 64 ASCII letters, digits and
+`. _ : / -` stands in the line as it is, any other is `other`. So put no secret and no
+private path into the name of a provider or a model.
+
 `bob audit <agent> [--from <time>] [--to <time>] [--json] [--check]` prints the starts
-and stops, the turns with their tools and refusals and, without `--from` and `--to`, how
-each process stands whose file has a whole line and no stop line. A time is `HH:MM`
-(today), `YYYY-MM-DD` or `YYYY-MM-DDTHH:MM`, on this computer's clock. The report ends
-by naming what is not recorded yet (arrivals, model calls, requests, programs, memory,
-files, the lookups of a talk), and that the agent's own account writes the files.
-`--json` prints the whole lines themselves, with or without `--check`; with a time range
-only those within it, so the end of a turn can be missing there.
+and stops, the turns with their tools, refusals and model calls, the model calls outside
+a turn and, without `--from` and `--to`, how each process stands whose file has a whole
+line and no stop line. A time is `HH:MM` (today), `YYYY-MM-DD` or `YYYY-MM-DDTHH:MM`, on
+this computer's clock. The report ends by naming what is not recorded yet (arrivals,
+requests, programs, memory, files, the lookups of a talk), and that the agent's own
+account writes the files. `--json` prints the whole lines themselves, with or without
+`--check`; with a time range only those within it, so the end of a turn can be missing
+there.
 
 `--check` alone prints what is wrong with the files instead of the report: a line that
 is not whole or was changed, one that was removed or added between two others, a hole, a

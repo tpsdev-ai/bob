@@ -26,6 +26,8 @@ import {
   wrongWeekdays,
 } from "../../src/shell/private-answers.js";
 import { DEFAULT_PROVIDER_REGISTRY } from "../../src/shell/provider-registry.js";
+import { auditTrail } from "../../src/shell/trail/audit.js";
+import { TrailRecorder } from "../../src/shell/trail/record.js";
 import * as fake from "./google-fake-478.js";
 
 const { AGENT, OWN_CALENDAR: OWN, SHARED_CALENDAR: FAMILY } = fake;
@@ -58,7 +60,13 @@ const setVariable = (name: string, value: string) => {
 };
 
 type Body = { messages: Array<{ role: string; content: string }>; [key: string]: unknown };
-type Said = { text?: string; calls?: Array<[string, unknown]>; finish?: string; status?: number };
+type Said = {
+  text?: string;
+  calls?: Array<[string, unknown]>;
+  finish?: string;
+  status?: number;
+  usage?: object;
+};
 type Step = Said | ((body: Body) => Said | Promise<Said>);
 
 const share = (id: string) => ({ id, role: "share", accessRole: "reader", deleted: false });
@@ -85,7 +93,7 @@ const withMail = (mails: fake.Mail[]) => (req: fake.SeenRequest) =>
   req.url.pathname.startsWith("/gmail/") ? fake.mailbox(mails)(req) : calendars(req);
 
 /** The model's reply as one streamed chunk. */
-function streamed({ text = "", calls, finish, status }: Said): Response {
+function streamed({ text = "", calls, finish, status, usage }: Said): Response {
   if (status !== undefined) return Response.json({ error: { message: text } }, { status });
   const tool_calls = calls?.map(([name, args], index) => {
     const call = { name, arguments: JSON.stringify(args) };
@@ -94,7 +102,7 @@ function streamed({ text = "", calls, finish, status }: Said): Response {
   const finish_reason = finish ?? (calls ? "tool_calls" : "stop");
   const choice = { index: 0, delta: { content: text, tool_calls }, finish_reason };
   const headers = { "content-type": "text/event-stream" };
-  const chunk = JSON.stringify({ id: "1", choices: [choice] });
+  const chunk = JSON.stringify({ id: "1", choices: [choice], usage });
   return new Response(`data: ${chunk}\n\ndata: [DONE]\n\n`, { headers });
 }
 
@@ -174,6 +182,72 @@ describe("private answers (bob#478)", () => {
     const list = { calendars_read: ["personal"], events: [row] };
     expect(results(h.requests[2])).toEqual([list, { events: [row] }]);
     expect(h.urls).toEqual(Array(3).fill(MODEL));
+  });
+
+  it("records each request to the model, and nothing of the question or the answer (bob#625)", async () => {
+    const home = mkdtempSync(join(tmpdir(), "bob-478-trail-"));
+    cleanups.push(() => rmSync(home, { recursive: true, force: true }));
+    const trail = new TrailRecorder({ agent: AGENT, home });
+    // pi's own client reads these numbers: 100 tokens in, of them 30 from the cache and 20 put
+    // into it, and 12 out, of them 5 to think.
+    const usage = {
+      prompt_tokens: 100,
+      prompt_tokens_details: { cached_tokens: 30, cache_write_tokens: 20 },
+      completion_tokens: 12,
+      completion_tokens_details: { reasoning_tokens: 5 },
+    };
+    const first = { calls: [LOOKUP] as Said["calls"], usage };
+    const h = harness([first, { text: "dentist", finish: "length" }], { trail });
+    await trail.runInTurn({ n: 7 }, () => h.ask("question-1"));
+    const [file] = auditTrail(AGENT, home).files;
+    const names = { turn: 7, prov: "ollama", model: "local-a:local" };
+    expect(file?.lines).toMatchObject([
+      { n: 1, k: "model", ...names },
+      { n: 2, k: "model.end", ...names, step: 1, in: 70, cached: 30, out: 12, think: 5, res: "ok" },
+      { n: 3, k: "model", ...names },
+      { n: 4, k: "model.end", ...names, step: 3, res: "capped" },
+    ]);
+    expect(JSON.stringify(file)).not.toMatch(/dentist|question-1/);
+  });
+
+  it("leaves out a count that is no number, and the answer stays as it was (bob#625)", async () => {
+    const home = mkdtempSync(join(tmpdir(), "bob-478-trail-"));
+    cleanups.push(() => rmSync(home, { recursive: true, force: true }));
+    const trail = new TrailRecorder({ agent: AGENT, home });
+    const usage = (reasoning_tokens: unknown) => ({
+      prompt_tokens: 10,
+      completion_tokens: 2,
+      completion_tokens_details: { reasoning_tokens },
+    });
+    const first = { calls: [LOOKUP] as Said["calls"], usage: usage({ toString: "no function" }) };
+    const h = harness([first, { text: "Dentist, 9:00 AM.", usage: usage("5") }], { trail });
+    expect(await h.ask("question-1")).toBe("Dentist, 9:00 AM.");
+    const lines = auditTrail(AGENT, home).files.flatMap((file) => file.lines);
+    const ends = lines.filter((line) => line.k === "model.end");
+    expect(ends.map((line) => [line.in, line.think, line.res])).toEqual([
+      [10, undefined, "ok"],
+      [10, undefined, "ok"],
+    ]);
+  });
+
+  it("takes what the provider's client repeats by itself as one request (bob#625)", async () => {
+    const home = mkdtempSync(join(tmpdir(), "bob-478-trail-"));
+    cleanups.push(() => rmSync(home, { recursive: true, force: true }));
+    const trail = new TrailRecorder({ agent: AGENT, home });
+    const request = { idleTimeoutMs: 10_000, totalTimeoutMs: 0, maxRetries: 1 };
+    const row = { ...DEFAULT_PROVIDER_REGISTRY.find("ollama"), request };
+    const steps = [{ status: 500 }, { calls: [LOOKUP] }, { text: "Dentist, 9:00 AM." }];
+    const h = harness(steps, { trail, registry: { find: () => row as never } });
+    expect(await h.ask("question-1")).toBe("Dentist, 9:00 AM.");
+    expect(h.requests).toHaveLength(3);
+    const lines = auditTrail(AGENT, home).files.flatMap((file) => file.lines);
+    const calls = lines.filter((line) => String(line.k).startsWith("model"));
+    expect(calls.map((line) => [line.k, line.res])).toEqual([
+      ["model", undefined],
+      ["model.end", "ok"],
+      ["model", undefined],
+      ["model.end", "ok"],
+    ]);
   });
 
   it("fresh-each-time: each question has a runtime of its own, and the model gets nothing of an earlier one", async () => {

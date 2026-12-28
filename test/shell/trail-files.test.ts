@@ -81,9 +81,10 @@ function wireExtension(
   recorder: TrailRecorder,
   tools: readonly string[],
   refusal: ToolRefusal = {},
+  piTurns?: "run" | "setup",
 ): Record<string, PiHandler> {
   const handlers: Record<string, PiHandler> = {};
-  const ext = createTrailExtension(recorder, refusal);
+  const ext = createTrailExtension(recorder, refusal, piTurns);
   const pi = {
     on: (name: string, handler: PiHandler) => {
       handlers[name] = handler;
@@ -324,7 +325,7 @@ describe("the recorder", () => {
     expect(existsSync(removed.path)).toBe(false);
   });
 
-  it("drops marker words from every field and distinguishes registered tools", () => {
+  it("drops marker words from every field except a provider's and a model's name, and distinguishes registered tools", () => {
     const clock = { t: Date.UTC(2026, 11, 27, 9, 0, 0) };
     const markers = ["sk-live-marker123", "/var/tmp/secret/path", "alice@example.com"];
     for (const [index, mark] of markers.entries()) {
@@ -351,11 +352,18 @@ describe("the recorder", () => {
         r.record("tool.end", { name: mark, bytes: mark, res: mark, ms: mark, extra: mark }),
       ).toBe(5);
       expect(r.record("tool.no", { name: mark, why: mark, extra: mark })).toBe(6);
-      expect(r.record("gap", { from: mark, to: mark, why: mark, extra: mark })).toBe(7);
-      expect(r.stop(mark as unknown as number)).toBe(8);
+      // The names that pi has for a request's provider and model stand as they are when they
+      // have the form of a name. The space takes that form from the marker.
+      const name = `${mark} x`;
+      expect(r.record("model", { prov: name, model: name, use: mark, extra: mark })).toBe(7);
+      const counts = { in: mark, cached: mark, out: mark, think: mark, ms: mark };
+      const call = { prov: name, model: name, use: mark, res: mark, extra: mark };
+      expect(r.record("model.end", { ...call, ...counts })).toBe(8);
+      expect(r.record("gap", { from: mark, to: mark, why: mark, extra: mark })).toBe(9);
+      expect(r.stop(mark as unknown as number)).toBe(10);
 
       const raw = readFileSync(r.path, "utf8");
-      expect(raw.split("\n").filter(Boolean)).toHaveLength(8);
+      expect(raw.split("\n").filter(Boolean)).toHaveLength(10);
       expect(raw).not.toContain(mark);
     }
 
@@ -381,7 +389,10 @@ describe("the recorder", () => {
   });
 
   it("writes each field with a value of its type, or the word for one that does not fit", () => {
-    const names = { tool: new Set(["read", "t".repeat(65)]), job: new Set(["nightly", "a b"]) };
+    const names = {
+      tool: new Set(["read", "t".repeat(65)]),
+      job: new Set(["nightly", "-nightly", "a b"]),
+    };
     const cases: [string, Record<string, unknown>, Record<string, unknown>][] = [
       ["start", { ver: "1.2.3", pid: 5 }, { ver: "1.2.3", pid: 5 }],
       ["start", { ver: 1, pid: "5", parent: 1 }, { ver: "other", pid: "other", parent: "unknown" }],
@@ -390,15 +401,78 @@ describe("the recorder", () => {
       ["turn", { org: "run", owner: false, conv: undefined }, { org: "run", owner: false }],
       ["turn", { org: ["run"], owner: "true" }, { org: "other", owner: "other" }],
       ["turn", { job: "nightly" }, { job: "nightly" }],
+      ["turn", { job: "-nightly" }, { job: "-nightly" }],
       ["turn", { job: "a b" }, { job: "unlisted" }],
       ["turn", { job: "read" }, { job: "unlisted" }],
       ["tool", { name: "read", why: "role" }, { name: "read" }],
       ["tool", { name: "t".repeat(65) }, { name: "unlisted" }],
       ["tool", { name: "nightly" }, { name: "unlisted" }],
+      [
+        "model",
+        { prov: "prov-a", model: "model-a", use: "summary" },
+        { prov: "prov-a", model: "model-a", use: "summary" },
+      ],
+      [
+        "model",
+        { prov: "a b", model: 5, use: true },
+        { prov: "other", model: "other", use: "other" },
+      ],
+      [
+        "model.end",
+        {
+          prov: "p",
+          model: "m",
+          use: "refresh",
+          in: 3,
+          out: 0,
+          cached: 2,
+          think: 1,
+          ms: 5,
+          res: "capped",
+        },
+        {
+          prov: "p",
+          model: "m",
+          use: "refresh",
+          in: 3,
+          out: 0,
+          cached: 2,
+          think: 1,
+          ms: 5,
+          res: "capped",
+        },
+      ],
+      ["model.end", { res: "refused" }, { res: "other" }],
+      // 1 to 64 of the ASCII letters, the digits and . _ : / -, in any order.
+      ...["m".repeat(64), ".", "_a", ":a", "/a/b", "-a", "9"].map(
+        (name): (typeof cases)[number] => ["model", { model: name }, { model: name }],
+      ),
+      ...["", "m".repeat(65), "é", "a@b", "a\n", " a"].map((name): (typeof cases)[number] => [
+        "model",
+        { model: name },
+        { model: "other" },
+      ]),
       ["no such kind", { name: "read" }, {}],
     ];
     for (const [kind, fields, wanted] of cases)
       expect(cleanFields(kind, fields, names)).toEqual(wanted);
+  });
+
+  it("reads a file that bob wrote before it knew the lines of a model", () => {
+    const folder = join(home, ".bob", "trail", "agent-a", "2026-12");
+    mkdirSync(folder, { recursive: true });
+    const text = readFileSync(join(import.meta.dir, "../fixtures/trail/first-kinds.jsonl"));
+    writeFileSync(join(folder, "0123456789abcdef.jsonl"), text);
+    const read = auditTrail("agent-a", home);
+    expect(read.findings).toEqual([]);
+    expect(read.files[0].lines.map((l) => [l.n, l.k, l.job ?? l.name])).toEqual([
+      [1, "start", undefined],
+      [2, "turn", "-nightly"],
+      [3, "tool", ":look"],
+      [4, "tool.end", ":look"],
+      [5, "turn.end", "-nightly"],
+      [6, "stop", undefined],
+    ]);
   });
 
   it("names the reason of a hole by the error's code", () => {
@@ -453,6 +527,8 @@ describe("the recorder", () => {
           return tool;
         case "job":
           return job;
+        case "name":
+          return "m".repeat(64);
         case "parent":
           return parent;
         case "boolean":
@@ -1319,10 +1395,19 @@ describe("the reader", () => {
     r.record("tool.end", { name: "read", res: "ok" }, { turn, step: 7 });
     r.record("tool.end", { name: "read", res: "ok" }, { turn, step: 8 });
     wanted.push(`${time()} turn run: open — 2 tools (read 2), 1 without an end (bash 1)`);
+    const call = r.record("model", { prov: "prov-a", model: "model-a" });
+    r.record(
+      "model.end",
+      { prov: "prov-a", model: "model-a", in: 1200, out: 80, res: "ok" },
+      { step: call },
+    );
+    wanted.push(
+      `${time()} outside a turn: 1 model calls (prov-a model-a ok 1; 1200 tokens in, 80 out)`,
+    );
     // Process 1 stands for a process that is running and belongs to someone else.
     wanted.push(`${time()} last line; no stop line; a process 1 is running`);
     const footer = [
-      "Not recorded yet: arrivals, model calls, requests, programs, memory, files; the lookups of a talk.",
+      "Not recorded yet: arrivals, requests, programs, memory, files; the lookups of a talk.",
       "The agent's own account writes these files.",
     ];
     const report = (agent: string, bounds: { from?: string; to?: string } = {}): string[] => {
@@ -1337,6 +1422,7 @@ describe("the reader", () => {
     expect(report("agent-a", { from: "2026-12-27T01:02" })).toEqual([
       wanted[2],
       wanted[3],
+      wanted[4],
       faults,
       ...footer,
     ]);
@@ -1658,6 +1744,59 @@ describe("the reader", () => {
 });
 
 describe("the tool extension", () => {
+  it("records a terminal session's tools under the turn the extension opened", () => {
+    const clock = { t: Date.UTC(2026, 11, 27, 9, 0, 0) };
+    const r = rec("agent-a", clock);
+    r.start({ ver: "1.0.0", pid: 999994 });
+    const handlers = wireExtension(r, ["read"], {}, "setup");
+    handlers.agent_start?.({});
+    handlers.tool_call?.({ toolCallId: "a", toolName: "read" });
+    handlers.tool_execution_end?.({
+      toolCallId: "a",
+      toolName: "read",
+      result: { content: [{ text: "abc" }] },
+      isError: false,
+      durationMs: 4,
+    });
+    handlers.agent_settled?.({});
+    const all = auditTrail("agent-a", home).files[0].lines;
+    expect(all.map(({ k, turn }) => [k, turn])).toEqual([
+      ["start", undefined],
+      ["turn", undefined],
+      ["tool", 2],
+      ["tool.end", 2],
+      ["turn.end", 2],
+    ]);
+  });
+
+  it("keeps the turn of a tool that ends after its turn, and gives a later one none", () => {
+    const r = rec("agent-a", { t: Date.UTC(2026, 11, 27, 9, 0, 0) });
+    const turn = { n: r.record("turn", { org: "run" }) };
+    const handlers = wireExtension(r, ["read"], {});
+    const begin = (toolCallId: string) => {
+      handlers.tool_execution_start({});
+      handlers.tool_call({ toolCallId, toolName: "read" });
+    };
+    const end = (toolCallId: string) =>
+      handlers.tool_execution_end({ toolCallId, toolName: "read", isError: false, durationMs: 4 });
+    r.runInTurn(turn, () => {
+      begin("a");
+      r.endTurn(turn, { org: "run", res: "ok" });
+      end("a");
+      begin("b");
+      end("b");
+    });
+    const all = auditTrail("agent-a", home).files[0].lines;
+    expect(all.map(({ k, turn, step }) => [k, turn, step])).toEqual([
+      ["turn", undefined, undefined],
+      ["tool", 1, undefined],
+      ["turn.end", 1, undefined],
+      ["tool.end", 1, 2],
+      ["tool", undefined, undefined],
+      ["tool.end", undefined, 5],
+    ]);
+  });
+
   it("records tool and tool.end for allowed calls and tool.no for refused ones", () => {
     const clock = { t: Date.UTC(2026, 11, 27, 9, 0, 0) };
     const r = rec("agent-a", clock);

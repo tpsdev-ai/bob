@@ -98,18 +98,19 @@ export async function runTalk(options: TalkOptions): Promise<number> {
     return current;
   };
   (options.lock ?? lockTalk)(join(googlePolicyDir(google.hostRoot, name), "talk.lock"));
+  // bob#625: a talk is a process of its own, with one turn for each question.
+  const trail = openTrail({ agent: name });
   const answer = (options.answers ?? createPrivateAnswers)({
     google,
     granted,
     settings: run.privateAnswers,
     flair: run.flairBootstrapTarget,
     registry,
+    trail,
     grantLost: () => {
       current = false;
     },
   });
-  // bob#625: a talk is a process of its own, with one turn for each question.
-  const trail = openTrail({ agent: name });
   return await converse(name, answer, isCurrent, trail);
 }
 
@@ -179,7 +180,7 @@ export async function converse(
     const turn: TrailTurn = { n: trail.record("turn", { org: "talk" }) };
     endTurn = (res) => {
       endTurn = () => {};
-      trail.record("turn.end", { org: "talk", res }, { turn: turn.n });
+      trail.endTurn(turn, { org: "talk", res });
     };
     let res = "failed";
     let reason: string | undefined;

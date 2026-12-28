@@ -251,18 +251,20 @@ describe("bob talk: questions and answers (bob#613)", () => {
       expect(read.files).toHaveLength(1);
       const [{ path, lines }] = read.files;
       expect(path.startsWith(`${join(home, ".bob", "trail", AGENT)}${sep}`)).toBe(true);
-      expect(lines.map((l) => l.k)).toEqual([
-        "start",
-        "turn",
-        "turn.end",
-        "turn",
-        "turn.end",
-        "stop",
-      ]);
-      expect([lines[1].org, lines[3].org]).toEqual(["talk", "talk"]);
-      expect([lines[2].turn, lines[2].res]).toEqual([lines[1].n, "ok"]);
-      expect([lines[4].turn, lines[4].res]).toEqual([lines[3].n, "ok"]);
-      expect(lines[5].rc).toBe(0);
+      // The model is asked twice for each question.
+      const calls = ["model", "model.end", "model", "model.end"];
+      const question = ["turn", ...calls, "turn.end"];
+      expect(lines.map((l) => l.k)).toEqual(["start", ...question, ...question, "stop"]);
+      for (const turn of [lines[1], lines[7]]) {
+        const own = lines.filter((l) => l.turn === turn.n);
+        expect([turn.org, ...own.map((l) => l.k)]).toEqual(["talk", ...calls, "turn.end"]);
+        expect(own.filter((l) => l.res !== undefined).map((l) => l.res)).toEqual([
+          "ok",
+          "ok",
+          "ok",
+        ]);
+      }
+      expect(lines[13].rc).toBe(0);
       const raw = readFileSync(path, "utf8");
       expect(raw).not.toContain(one);
       expect(raw).not.toContain(two);

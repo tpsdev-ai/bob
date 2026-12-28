@@ -13,8 +13,10 @@ import { installBaseUrlTransport } from "../../src/shell/base-url-transport.js";
 import {
   createEvidenceSink,
   evidenceFetch,
+  PROVIDER_EVIDENCE,
   providerRefusalMarkOf,
   readErrorFields,
+  separateRefreshEvidence,
   withProviderRefusalEvidence,
 } from "../../src/shell/provider-evidence.js";
 import {
@@ -231,6 +233,88 @@ describe("the request collector (#579)", () => {
     const source = await wrapped(model, { messages: [] } as never, {} as never);
     const message = await source.result();
     expect(providerRefusalOf(message)).toBeUndefined();
+  });
+
+  it("gives a request that pi repeats evidence of its own, whichever way a refusal comes", async () => {
+    const model = {
+      id: "model-a",
+      provider: "provider-a",
+      api: "stub",
+      contextWindow: 1000,
+    } as Model<string>;
+    type Told = {
+      onResponse(response: object, model: unknown): Promise<void>;
+      onProviderStreamEvent(event: object, model: unknown): Promise<void>;
+      fetch(url: string): Promise<Response>;
+      [PROVIDER_EVIDENCE]: Parameters<typeof providerRefusalMarkOf>[2];
+    };
+    const [payment, limit] = ["insufficient_quota", "rate_limit_exceeded"];
+    const ways: Array<(told: Told, code: string) => Promise<unknown>> = [
+      (told, code) => told.onResponse({ status: code === payment ? 402 : 429 }, model),
+      (told, code) => told.onProviderStreamEvent({ type: "error", error: { code } }, model),
+      async (told, code) => (await told.fetch(`http://localhost/${code}`)).text(),
+    ];
+    // The options that mark a refresh, and whether they come with the first request already.
+    const mark = { maxTokens: 1, disableContinuation: true };
+    for (const [way, tell] of ways.entries())
+      for (const first of [{}, mark]) {
+        const seen: Array<string | undefined> = [];
+        const called: unknown[] = [];
+        const runtime = {
+          streamSimple(_model: unknown, _context: unknown, options: Told & { code: string }) {
+            const stream = createAssistantMessageEventStream();
+            void (async () => {
+              await tell(options, options.code);
+              // The other request is refused before this one ends.
+              await new Promise((resolve) => setTimeout(resolve, 5));
+              const message = terminalError();
+              seen.push(providerRefusalMarkOf(message, model, options[PROVIDER_EVIDENCE])?.class);
+              stream.push({ type: "error", reason: "error", error: message });
+              stream.end(message);
+            })();
+            return stream;
+          },
+        };
+        separateRefreshEvidence(runtime as never);
+        const both = (async (m: never, c: never, options: object) => {
+          const own = runtime.streamSimple(m, c, { ...options, code: payment } as never);
+          await runtime.streamSimple(m, c, { ...options, ...mark, code: limit } as never).result();
+          return own;
+        }) as never;
+        const supplied = {
+          ...first,
+          onResponse: () => void called.push("response"),
+          onProviderStreamEvent: () => void called.push("event"),
+          fetch: async (url: string) => {
+            called.push("fetch");
+            const code = url.split("/").at(-1);
+            return new Response(JSON.stringify({ error: { code } }), { status: 400 });
+          },
+        };
+        const wrapped = withProviderRefusalEvidence(both, { isAdmitted: () => true });
+        const stream = await wrapped(model, { messages: [] } as never, supplied as never);
+        const own = providerRefusalOf(await stream.result())?.class;
+        expect([way, own, seen]).toEqual([way, "payment", ["payment", "limit"]]);
+        // Each still reaches what the caller had set.
+        const name = ["response", "event", "fetch"][way];
+        expect(called).toEqual([name, name]);
+      }
+  });
+
+  it("leaves a second request with the same evidence alone when nothing marks it as a refresh", async () => {
+    const evidence = createEvidenceSink();
+    evidence.renew = () => ({ renewed: true });
+    const seen: unknown[] = [];
+    const runtime = {
+      streamSimple: (_m: unknown, _c: unknown, options: unknown) => seen.push(options),
+    };
+    separateRefreshEvidence(runtime as never);
+    // When pi has chosen for a virtual model, it asks its runtime again with new options for the
+    // chosen one, which hold the same evidence.
+    const options = { [PROVIDER_EVIDENCE]: evidence, maxTokens: 9_999 };
+    const chosen = { ...options, maxTokens: 4_096 };
+    for (const given of [options, chosen, undefined]) runtime.streamSimple({}, {}, given);
+    expect(seen).toEqual([options, chosen, undefined]);
   });
 
   it("runs the caller's own callbacks once each, with the same arguments", async () => {

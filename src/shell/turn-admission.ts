@@ -794,7 +794,7 @@ export function createTurnAdmission(
           res = !refused ? "failed" : err.class === "limit" ? "limit" : "refused";
           throw err;
         } finally {
-          if (admitted) trail?.record("turn.end", { ...trailFields, res }, { turn: trailTurn.n });
+          if (admitted) trail?.endTurn(trailTurn, { ...trailFields, res });
         }
       };
       if (closed) return Promise.reject(new Error("bob: turn admission is closed"));

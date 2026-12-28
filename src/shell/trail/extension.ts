@@ -16,7 +16,7 @@
 // setup sessions) get their turn lines.
 
 import type { InlineExtension } from "@earendil-works/pi-coding-agent";
-import type { TrailRecorder, TrailTurn } from "./record.js";
+import type { TrailRecorder } from "./record.js";
 
 /** Where bob's gate says why it refused the call that pi is preparing. */
 export interface ToolRefusal {
@@ -69,11 +69,11 @@ export function createTrailExtension(
       }
       /** Whether pi is preparing a call. */
       let preparing = false;
-      /** The steps of the calls that were let through and have not ended. A model can give two
-       *  calls one id; when they are of the same tool too, the first end takes the first step. */
-      const open: { id: string; name: string; step: number | undefined }[] = [];
-      /** The turn of a terminal session, and how the last round of pi's loop in it ended. */
-      let piTurn: TrailTurn | undefined;
+      /** The calls that were let through and have not ended, each with its step and its turn. A
+       *  model can give two calls one id; when they are of the same tool too, the first end takes
+       *  the first step. */
+      const open: { id: string; name: string; step?: number; turn?: number }[] = [];
+      /** How the last round of pi's loop in a terminal session ended. */
       let stopReason: string | undefined;
       pi.on("tool_execution_start", () => {
         preparing = true;
@@ -82,29 +82,28 @@ export function createTrailExtension(
       pi.on("tool_call", ({ toolCallId: id, toolName: name }) => {
         preparing = false;
         recorder.setRegisteredTools(pi.getActiveTools());
-        open.push({ id, name, step: recorder.record("tool", { name }, { turn: piTurn?.n }) });
+        const turn = recorder.openTurn?.n;
+        open.push({ id, name, turn, step: recorder.record("tool", { name }) });
       });
       pi.on("tool_execution_end", ({ toolCallId: id, toolName: name, ...event }) => {
         recorder.setRegisteredTools(pi.getActiveTools());
         const text = (event.result?.content ?? []).map((part) => part.text).join("");
-        // Without a turn here the recorder takes the one that is open around this call.
-        const turn = piTurn?.n;
         if (preparing) {
           preparing = false;
-          recorder.record("tool.no", { name, why: refusal.why ?? refusedWhy(text) }, { turn });
+          recorder.record("tool.no", { name, why: refusal.why ?? refusedWhy(text) });
           return;
         }
         const at = open.findIndex((call) => call.id === id && call.name === name);
-        const step = at === -1 ? undefined : open.splice(at, 1)[0].step;
+        const { step, turn } = at === -1 ? { turn: recorder.openTurn?.n } : open.splice(at, 1)[0];
         const res = event.isError === true ? "failed" : "ok";
         const bytes = Buffer.byteLength(text);
-        recorder.record("tool.end", { name, bytes, res, ms: event.durationMs }, { turn, step });
+        recorder.record("tool.end", { name, bytes, res, ms: event.durationMs }, { step, turn });
       });
       if (piTurns === undefined) return;
       // pi's `turn_start` comes once for each round of its loop, and one prompt can have
       // several. A turn here is an agent run.
       pi.on("agent_start", () => {
-        piTurn ??= { n: recorder.record("turn", { org: piTurns }) };
+        recorder.sessionTurn ??= { n: recorder.record("turn", { org: piTurns }) };
       });
       // Assume the current round failed until `turn_end` supplies its outcome.
       pi.on("turn_start", () => {
@@ -116,8 +115,8 @@ export function createTrailExtension(
       pi.on("agent_settled", (event) => {
         const cut = event.aborted === true || stopReason === "aborted";
         const res = cut ? "cut-off" : stopReason === "error" ? "failed" : "ok";
-        recorder.record("turn.end", { org: piTurns, res }, { turn: piTurn?.n });
-        piTurn = undefined;
+        recorder.endTurn(recorder.sessionTurn ?? {}, { org: piTurns, res });
+        recorder.sessionTurn = undefined;
       });
     }) as (pi: unknown) => void,
   };
