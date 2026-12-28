@@ -1599,11 +1599,23 @@ describe("the reader", () => {
       { name: "mail_search", bytes: 20, got: 0, rows: 0, res: "refused", ms: 1 },
       { turn: tTurn, step: s2 },
     );
+    const s3 = talkRec.record("tool", { name: "calendar_events" }, { turn: tTurn });
+    talkRec.record(
+      "tool.end",
+      { name: "calendar_events", bytes: 250, got: 4, rows: 3, res: "ok", ms: 3 },
+      { turn: tTurn, step: s3 },
+    );
+    const s4 = talkRec.record("tool", { name: "calendar_events" }, { turn: tTurn });
+    talkRec.record(
+      "tool.end",
+      { name: "calendar_events", res: "failed", ms: 1 },
+      { turn: tTurn, step: s4 },
+    );
     talkRec.record("turn.end", { org: "talk", res: "ok" }, { turn: tTurn });
     talkRec.stop(0);
     expect(report("agent-talk")).toEqual([
       `${time()} start, version 1.0.0, process 999106`,
-      `${time()} turn talk: ok — 2 tools (calendar_events 1: 7 read, 5 given; mail_search 1: 0 read, 0 given)`,
+      `${time()} turn talk: ok — 4 tools (calendar_events 3: 11 read, 8 given; mail_search 1: 0 read, 0 given)`,
       `${time()} stop, exit code 0`,
       "No faults found in the files.",
       ...footer,
@@ -2198,10 +2210,12 @@ describe("the file list", () => {
 
     expect(r.fileNumber("/tmp/blocked.ts")).toBeUndefined();
     const handlers = wireExtension(r, ["read"]);
-    handlers.tool_call?.(
-      { toolCallId: "1", toolName: "read", input: { path: "a.ts" } },
-      { cwd: "/w" },
-    );
+    expect(
+      handlers.tool_call?.(
+        { toolCallId: "1", toolName: "read", input: { path: "a.ts" } },
+        { cwd: "/w" },
+      ),
+    ).toBeUndefined();
     r.stop(0);
 
     const read = auditTrail("agent-folder", home);
@@ -2323,6 +2337,58 @@ describe("the file list", () => {
       `${time()} stop, exit code 0`,
       "No faults found in the files.",
       ...footer,
+    ]);
+
+    rmSync(filesPath);
+    expect(auditTrail("agent-damaged", home).findings).toEqual([]);
+    expect(formatReport(auditTrail("agent-damaged", home))).toEqual([
+      `${time()} start, version 1.0.0, process 1012`,
+      `${time()} turn run: ok — 3 tools (read 3); files: file 1, file 7`,
+      `${time()} stop, exit code 0`,
+      "No faults found in the files.",
+      ...footer,
+    ]);
+  });
+
+  it("escapes terminal-shaping chars and keeps normal non-ASCII text in turn files", () => {
+    const clock = { t: Date.UTC(2026, 11, 27, 9, 0, 0) };
+    const time = (): string => new Date(clock.t).toLocaleString("sv-SE");
+    const r = rec("agent-escape", clock);
+    r.setRegisteredTools(["read"]);
+    r.start({ ver: "1.0.0", pid: 1014 });
+    const turn = r.record("turn", { org: "run" });
+    const paths = [
+      "/tmp/del-\u007f.txt",
+      "/tmp/csi-\u009b.txt",
+      "/tmp/rlo-\u202e.txt",
+      "/tmp/lsep-\u2028.txt",
+      "/tmp/tag-\u{e0001}.txt",
+      "/tmp/Frühstück.txt",
+    ];
+    for (const path of paths) {
+      const step = r.record("tool", { name: "read", file: r.fileNumber(path) }, { turn });
+      r.record("tool.end", { name: "read", res: "ok" }, { turn, step });
+    }
+    r.record("turn.end", { org: "run", res: "ok" }, { turn });
+    r.stop(0);
+
+    const shown = [
+      '"/tmp/del-\\u007f.txt"',
+      '"/tmp/csi-\\u009b.txt"',
+      '"/tmp/rlo-\\u202e.txt"',
+      '"/tmp/lsep-\\u2028.txt"',
+      '"/tmp/tag-\\udb40\\udc01.txt"',
+      '"/tmp/Frühstück.txt"',
+    ].join(", ");
+    const read = auditTrail("agent-escape", home);
+    expect(read.findings).toEqual([]);
+    expect(formatReport(read)).toEqual([
+      `${time()} start, version 1.0.0, process 1014`,
+      `${time()} turn run: ok — 6 tools (read 6); files: ${shown}`,
+      `${time()} stop, exit code 0`,
+      "No faults found in the files.",
+      "What a program does that a tool starts is not recorded.",
+      "The agent's own account writes these files.",
     ]);
   });
 
