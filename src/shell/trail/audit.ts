@@ -26,6 +26,8 @@ export interface TrailFile {
   /** The rows that are whole trail lines, in the file's order. */
   lines: TrailLine[];
   files: ReadonlyMap<number, string>;
+  /** The lines that name a turn, by its number. */
+  turns: Map<unknown, TrailLine[]>;
   findings: Finding[];
 }
 
@@ -146,7 +148,13 @@ function readFile(path: string, agent: string): TrailFile {
   });
   if (rest !== "") note(rows.length + 1, "a last line without its end", stopped);
   const files = readFiles(join(dirname(path), `${boot}.files`));
-  return { path, lines, files, findings };
+  const turns = new Map<unknown, TrailLine[]>();
+  for (const line of lines) {
+    const own = turns.get(line.turn);
+    if (own === undefined) turns.set(line.turn, [line]);
+    else own.push(line);
+  }
+  return { path, lines, files, turns, findings };
 }
 
 /** Read and check every trail file of one agent, in the order of their first whole lines. */
@@ -196,19 +204,23 @@ export interface AuditOptions {
   write?: (text: string) => void;
 }
 
+/** A time on this computer's clock, as `YYYY-MM-DD HH:MM:SS`. */
+function localTime(d: Date): string {
+  const two = (value: number): string => String(value).padStart(2, "0");
+  return (
+    `${String(d.getFullYear()).padStart(4, "0")}-${two(d.getMonth() + 1)}-${two(d.getDate())} ` +
+    `${two(d.getHours())}:${two(d.getMinutes())}:${two(d.getSeconds())}`
+  );
+}
+
 /** HH:MM is today; YYYY-MM-DD is that day's start; YYYY-MM-DDTHH:MM is that time, all on
  *  this computer's clock. Anything else is undefined. */
 export function parseTimeBound(text: string, now: Date = new Date()): number | undefined {
-  const clock = /^([01][0-9]|2[0-3]):([0-5][0-9])$/.exec(text);
-  if (clock !== null) return new Date(now).setHours(Number(clock[1]), Number(clock[2]), 0, 0);
-  const parts = /^([0-9]{4})-([0-9]{2})-([0-9]{2})(?:T([01][0-9]|2[0-3]):([0-5][0-9]))?$/.exec(
-    text,
-  );
-  if (parts === null) return undefined;
-  const [year, month, day, hour, minute] = parts.slice(1).map((part) => Number(part ?? 0));
-  const time = new Date(year, month - 1, day, hour, minute);
-  // Date takes a day that is not there as one of another month.
-  return time.getMonth() === month - 1 ? time.getTime() : undefined;
+  const full = /^[0-9]{2}:[0-9]{2}$/.test(text) ? `${localTime(now).slice(0, 10)}T${text}` : text;
+  if (!/^[0-9]{4}-[0-9]{2}-[0-9]{2}(T[0-9]{2}:[0-9]{2})?$/.test(full)) return undefined;
+  const time = new Date(full.length === 10 ? `${full}T00:00` : full);
+  // Date moves a time that is not there: 31 February, or an hour that the clock skips.
+  return localTime(time).startsWith(full.replace("T", " ")) ? time.getTime() : undefined;
 }
 
 function lineTime(line: TrailLine): number {
@@ -217,12 +229,7 @@ function lineTime(line: TrailLine): number {
 
 /** The line's time on this computer's clock. */
 function clockOf(line: TrailLine): string {
-  const d = new Date(lineTime(line));
-  const two = (value: number): string => String(value).padStart(2, "0");
-  return (
-    `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ` +
-    `${two(d.getHours())}:${two(d.getMinutes())}:${two(d.getSeconds())}`
-  );
+  return localTime(new Date(lineTime(line)));
 }
 
 /** "bash 2, read 1" */
@@ -335,7 +342,7 @@ function toolText(ended: readonly TrailLine[]): string {
 
 /** One turn with everything that names it, wherever it stands in the process's file. */
 function turnText(file: TrailFile, turn: TrailLine): string {
-  const own = file.lines.filter((line) => line.turn === turn.n);
+  const own = file.turns.get(turn.n) ?? [];
   const kind = (k: string): TrailLine[] => own.filter((line) => line.k === k);
   const ended = kind("tool.end");
   const steps = new Set(ended.map((line) => line.step));

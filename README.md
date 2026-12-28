@@ -651,7 +651,8 @@ outside a turn and, without `--from` and `--to`, how each process stands whose f
 a whole line and no stop line. A time is `HH:MM` (today), `YYYY-MM-DD` or
 `YYYY-MM-DDTHH:MM`, on this computer's clock. The report ends by saying that what a
 program does that a tool starts is not recorded, and that the agent's own account writes
-the files. `--json` prints the whole lines themselves, with or without `--check`.
+the files. `--json` prints the whole lines themselves, with or without `--check`; with a
+time range only those within it, so the end of a turn can be missing there.
 
 `--check` alone prints what is wrong with the files instead of the report: a line that
 is not whole or was changed, one that was removed or added between two others, a hole, a
