@@ -827,12 +827,17 @@ async function main(): Promise<number> {
           if (key in args.flags && stringFlag(args.flags, key) === undefined)
             throw new UsageError(`bob audit: --${key} needs a value`);
         }
-        return runAudit({
+        const code = runAudit({
           agent,
           from: stringFlag(args.flags, "from"),
           to: stringFlag(args.flags, "to"),
           json: boolFlag(args.flags, "json"),
           check: boolFlag(args.flags, "check"),
+        });
+        // A pipe can take the text later than the write: an exit before that cuts it off.
+        return await new Promise<number>((resolve) => {
+          process.stdout.once("error", () => resolve(1));
+          process.stdout.write("", () => resolve(code));
         });
       }
       case "hire": {

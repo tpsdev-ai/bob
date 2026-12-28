@@ -1,7 +1,7 @@
 // bob#625: tests for the audit trail recorder, reader, and tool extension.
 
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   chmodSync,
@@ -20,10 +20,11 @@ import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import { auditTrail, formatReport, parseTimeBound, runAudit } from "../../src/shell/trail/audit.js";
 import { createTrailExtension, type ToolRefusal } from "../../src/shell/trail/extension.js";
-import { cleanFields, TrailRecorder } from "../../src/shell/trail/record.js";
+import { cleanFields, TRAIL_KINDS, TrailRecorder } from "../../src/shell/trail/record.js";
 
 const recordModule = join(import.meta.dir, "../../src/shell/trail/record.ts");
 const cliModule = join(import.meta.dir, "../../src/cli.ts");
+const builtCli = join(import.meta.dir, "../../dist/cli.js");
 
 let home: string;
 const zone = process.env.TZ;
@@ -57,13 +58,18 @@ function rec(
   });
 }
 
-function runScript(name: string, lines: readonly string[]) {
+function runScript(
+  name: string,
+  lines: readonly string[],
+  opts: { env?: NodeJS.ProcessEnv; cwd?: string } = {},
+) {
   const script = join(home, name);
   writeFileSync(script, lines.join("\n"));
-  const env = { ...process.env, BOB_STATE_DIR: join(home, ".bob") };
+  const env = opts.env ? { ...opts.env } : { ...process.env, BOB_STATE_DIR: join(home, ".bob") };
   delete env.BOB_TRAIL_PARENT;
   return spawnSync(process.execPath, [script], {
     env,
+    ...(opts.cwd !== undefined ? { cwd: opts.cwd } : {}),
     encoding: "utf8",
     timeout: 20_000,
   });
@@ -421,42 +427,74 @@ describe("the recorder", () => {
     const tool = "t".repeat(64);
     const job = "j".repeat(64);
     const big = Number.MAX_SAFE_INTEGER - 1;
+    const version = "999999999.999999999.999999999.999999999";
+    const parent = "fedcba9876543210";
     const clock = { t: Date.UTC(2026, 11, 27, 9, 0, 0), m: 0 };
     const r = rec(agent, clock, { jobs: [job], boot: "0123456789abcdef" });
     r.setRegisteredTools([tool]);
-    expect(r.start({ ver: "12345.12345.12345.12345", pid: big, parent: "fedcba9876543210" })).toBe(
-      1,
-    );
     clock.m = Number.MAX_SAFE_INTEGER;
-    expect(r.record("turn", { org: "discord-dm", owner: true, job, conv: big })).toBe(2);
-    expect(r.record("tool", { name: tool, bytes: big }, { turn: big, step: big })).toBe(3);
-    expect(
-      r.record(
-        "tool.end",
-        { name: tool, bytes: big, res: "given-up", ms: big },
-        { turn: big, step: big },
-      ),
-    ).toBe(4);
-    expect(
-      r.record(
-        "turn.end",
-        { org: "discord-dm", owner: true, job, conv: big, res: "given-up", ms: big },
-        { turn: big, step: big },
-      ),
-    ).toBe(5);
-    expect(r.stop(big)).toBe(6);
+
+    const longestFor = (spec: (typeof TRAIL_KINDS)[string][string]): unknown => {
+      switch (spec.type) {
+        case "number":
+          return big;
+        case "version":
+          return version;
+        case "enum":
+          return (spec.values ?? []).reduce((a, b) => (b.length > a.length ? b : a), "");
+        case "tool":
+          return tool;
+        case "job":
+          return job;
+        case "parent":
+          return parent;
+        case "boolean":
+          return false;
+      }
+    };
+
+    const written: { kind: string; fields: Record<string, unknown> }[] = [];
+    for (const [kind, spec] of Object.entries(TRAIL_KINDS)) {
+      if (kind === "gap" || kind === "stop") continue;
+      const fields: Record<string, unknown> = {};
+      for (const [key, fieldSpec] of Object.entries(spec)) {
+        fields[key] = longestFor(fieldSpec);
+      }
+      expect(r.record(kind, fields, { turn: big, step: big })).toBe(written.length + 1);
+      written.push({ kind, fields });
+    }
+    expect(r.stop(big)).toBe(written.length + 1);
+    written.push({ kind: "stop", fields: { rc: big } });
 
     const rawLines = readFileSync(r.path, "utf8").split("\n").filter(Boolean);
-    expect(rawLines).toHaveLength(6);
+    expect(rawLines).toHaveLength(written.length);
     for (const line of rawLines) {
       expect(Buffer.byteLength(`${line}\n`)).toBeLessThanOrEqual(900);
     }
 
     const read = auditTrail(agent, home);
     expect(read.findings).toEqual([]);
-    expect(read.files[0].lines[4].job).toBe(job);
-    expect(read.files[0].lines[4].ms).toBe(big);
-    expect(read.files[0].lines[4].mt).toBe(Number.MAX_SAFE_INTEGER);
+    const lines = read.files[0].lines;
+    expect(lines).toHaveLength(written.length);
+    for (const [index, entry] of written.entries()) {
+      const line = lines[index];
+      expect(line.k).toBe(entry.kind);
+      expect(line.agent).toBe(agent);
+      expect(line.mt).toBe(Number.MAX_SAFE_INTEGER);
+      if (entry.kind !== "stop") {
+        expect(line.turn).toBe(big);
+        expect(line.step).toBe(big);
+      }
+      for (const [key, value] of Object.entries(entry.fields)) {
+        expect(line[key]).toBe(value);
+      }
+    }
+
+    const longVer = rec("agent-long-ver", clock);
+    expect(longVer.start({ ver: "9".repeat(900), pid: 1 })).toBe(1);
+    const verRead = auditTrail("agent-long-ver", home);
+    expect(verRead.findings).toEqual([]);
+    expect(verRead.files[0].lines[0].ver).toBe("other");
   });
 
   it("writes under BOB_STATE_DIR/trail/<agent> when home is omitted", () => {
@@ -478,6 +516,43 @@ describe("the recorder", () => {
     expect(read.files).toHaveLength(1);
     expect(read.files[0].path).toBe(r.path);
   });
+
+  it("ignores relative BOB_STATE_DIR and writes under HOME/.bob/trail", () => {
+    for (const [label, stateDir] of [
+      ["unset", undefined],
+      ["relative", "state"],
+    ] as const) {
+      const childHome = join(home, label, "home");
+      const childCwd = join(home, label, "cwd");
+      mkdirSync(childHome, { recursive: true });
+      mkdirSync(childCwd, { recursive: true });
+
+      const env: NodeJS.ProcessEnv = { ...process.env, HOME: childHome };
+      if (stateDir === undefined) {
+        delete env.BOB_STATE_DIR;
+      } else {
+        env.BOB_STATE_DIR = stateDir;
+      }
+
+      const res = runScript(
+        `open-${label}.ts`,
+        [
+          `import { openTrail } from ${JSON.stringify(recordModule)};`,
+          `openTrail({ agent: "agent-a" });`,
+        ],
+        { env, cwd: childCwd },
+      );
+      expect(res.status, res.stderr).toBe(0);
+      expect(readdirSync(childCwd)).toEqual([]);
+
+      const read = auditTrail("agent-a", childHome);
+      expect(read.findings).toEqual([]);
+      expect(read.files).toHaveLength(1);
+      const expectedAgentDir = join(childHome, ".bob", "trail", "agent-a");
+      expect(dirname(dirname(read.files[0].path))).toBe(expectedAgentDir);
+      expect(read.files[0].lines.map((l) => l.k)).toEqual(["start", "stop"]);
+    }
+  }, 25_000);
 });
 
 describe("the trail of a process", () => {
@@ -515,6 +590,30 @@ describe("the trail of a process", () => {
     ]);
     expect(res.status).toBe(0);
     expect(existsSync(join(home, ".bob"))).toBe(false);
+  }, 25_000);
+
+  it("makes a late trail on exit when a blocking file at trail is removed", () => {
+    mkdirSync(join(home, ".bob"), { recursive: true });
+    writeFileSync(join(home, ".bob", "trail"), "not a folder");
+    const res = runScript("late.ts", [
+      `import { rmSync } from "node:fs";`,
+      `import { join } from "node:path";`,
+      `import { openTrail } from ${JSON.stringify(recordModule)};`,
+      `const r = openTrail({ agent: "agent-a" });`,
+      `if (r.record("turn", { org: "run" }) !== undefined) process.exit(2);`,
+      `rmSync(join(process.env.BOB_STATE_DIR ?? "", "trail"));`,
+    ]);
+    expect(res.status, res.stderr).toBe(0);
+
+    const read = auditTrail("agent-a", home);
+    expect(read.files).toHaveLength(1);
+    const lines = read.files[0].lines;
+    expect(lines.map((l) => l.k)).toEqual(["gap", "stop"]);
+    expect(lines[0].n).toBe(3);
+    expect(lines[0].from).toBe(1);
+    expect(lines[0].to).toBe(2);
+    expect(lines[1].n).toBe(4);
+    expect(lines[1].rc).toBe(0);
   }, 25_000);
 
   it("keeps earlier lines on SIGKILL without a stop line and reports it", () => {
@@ -720,6 +819,172 @@ describe("the reader", () => {
     expect(auditTrail("agent-a", home).findings.map((f) => f.message)).toEqual(["a damaged line"]);
   });
 
+  it("flags rows of another shape with a valid hash chain and accepts placeholder words", () => {
+    const clock = { t: Date.UTC(2026, 11, 27, 9, 0, 0) };
+    const r = rec("agent-shape", clock);
+    r.setRegisteredTools(["read"]);
+    r.start({ ver: "1.0.0", pid: 999005 });
+    const turn = r.record("turn", { org: "run" });
+    const step = r.record("tool", { name: "read", bytes: 10 }, { turn });
+    r.record("tool.end", { name: "read", bytes: 10, res: "ok", ms: 5 }, { turn, step });
+    r.record("turn.end", { org: "run", res: "ok", ms: 10 }, { turn });
+    r.stop(0);
+    const baseRows = readFileSync(r.path, "utf8").split("\n").filter(Boolean);
+
+    const stripHash = (row: string): string => `${row.slice(0, -(64 + ',"h":""}'.length))}}`;
+    const rechain = (
+      rows: readonly string[],
+      rowIndex: number,
+      mutate: (row: Record<string, unknown>) => void,
+    ): string[] => {
+      const out = [...rows];
+      let prev = (JSON.parse(rows[rowIndex - 1]) as { h: string }).h;
+      const target = JSON.parse(rows[rowIndex]) as Record<string, unknown>;
+      delete target.h;
+      mutate(target);
+      const body = JSON.stringify(target);
+      const hash = createHash("sha256").update(prev).update(body).digest("hex");
+      out[rowIndex] = `${body.slice(0, -1)},"h":"${hash}"}`;
+      prev = hash;
+      for (let i = rowIndex + 1; i < rows.length; i += 1) {
+        const nextBody = stripHash(rows[i]);
+        const nextHash = createHash("sha256").update(prev).update(nextBody).digest("hex");
+        out[i] = `${nextBody.slice(0, -1)},"h":"${nextHash}"}`;
+        prev = nextHash;
+      }
+      return out;
+    };
+
+    const cases: {
+      name: string;
+      rowIndex: number;
+      mutate: (row: Record<string, unknown>) => void;
+    }[] = [
+      {
+        name: "mt removed",
+        rowIndex: 3,
+        mutate: (row) => {
+          delete row.mt;
+        },
+      },
+      {
+        name: "mt text",
+        rowIndex: 3,
+        mutate: (row) => {
+          row.mt = "0";
+        },
+      },
+      {
+        name: "k oops",
+        rowIndex: 3,
+        mutate: (row) => {
+          row.k = "oops";
+        },
+      },
+      {
+        name: "k constructor",
+        rowIndex: 3,
+        mutate: (row) => {
+          row.k = "constructor";
+        },
+      },
+      {
+        name: "extra field",
+        rowIndex: 3,
+        mutate: (row) => {
+          row.note = "MARKER";
+        },
+      },
+      {
+        name: "field with a name that every object has",
+        rowIndex: 3,
+        mutate: (row) => {
+          row.constructor = "read";
+        },
+      },
+      {
+        name: "number field text",
+        rowIndex: 3,
+        mutate: (row) => {
+          row.bytes = "five";
+        },
+      },
+      {
+        name: "org boolean",
+        rowIndex: 1,
+        mutate: (row) => {
+          row.org = false;
+        },
+      },
+      {
+        name: "turn zero",
+        rowIndex: 3,
+        mutate: (row) => {
+          row.turn = 0;
+        },
+      },
+      {
+        name: "step text",
+        rowIndex: 3,
+        mutate: (row) => {
+          row.step = "1";
+        },
+      },
+      {
+        name: "tool name with space",
+        rowIndex: 3,
+        mutate: (row) => {
+          row.name = "bad tool";
+        },
+      },
+    ];
+
+    for (const c of cases) {
+      const edited = rechain(baseRows, c.rowIndex, c.mutate);
+      writeFileSync(r.path, `${edited.join("\n")}\n`);
+
+      const checkOut: string[] = [];
+      expect(
+        runAudit({ agent: "agent-shape", home, check: true, write: (l) => checkOut.push(l) }),
+        c.name,
+      ).toBe(1);
+      expect(checkOut, c.name).toEqual([`${r.path}:${c.rowIndex + 1}: a damaged line`]);
+
+      const jsonOut: string[] = [];
+      expect(
+        runAudit({ agent: "agent-shape", home, json: true, write: (l) => jsonOut.push(l) }),
+        c.name,
+      ).toBe(1);
+      expect(jsonOut, c.name).toHaveLength(1);
+      expect(jsonOut[0], c.name).not.toContain("MARKER");
+      const parsed = JSON.parse(jsonOut[0]) as Record<string, unknown>[];
+      const expected = edited
+        .filter((_, index) => index !== c.rowIndex)
+        .map((row) => JSON.parse(row) as Record<string, unknown>);
+      expect(parsed, c.name).toEqual(expected);
+    }
+
+    const words = rec("agent-words", clock, { jobs: ["nightly"] });
+    words.setRegisteredTools(["read"]);
+    words.start({ ver: "bad-ver", pid: 1 });
+    words.start({ ver: "1.0.0", pid: 1, parent: "bad-parent" });
+    words.record("turn", { org: "bad-org" });
+    words.record("turn", { org: "run", job: "bad-job" });
+    words.record("tool", { name: "bad-tool" });
+    words.record("tool", { name: "read", bytes: "bad-bytes" });
+    words.stop(0);
+
+    const wordsRead = auditTrail("agent-words", home);
+    expect(wordsRead.findings).toEqual([]);
+    const wordLines = wordsRead.files[0].lines;
+    expect(wordLines[0].ver).toBe("other");
+    expect(wordLines[1].parent).toBe("unknown");
+    expect(wordLines[2].org).toBe("other");
+    expect(wordLines[3].job).toBe("unlisted");
+    expect(wordLines[4].name).toBe("unlisted");
+    expect(wordLines[5].bytes).toBe("other");
+  });
+
   it("handles trailing partial rows before or after stop and lines after stop", () => {
     const r1 = rec("agent-before", { t: Date.UTC(2026, 11, 27, 9, 0, 0) });
     r1.start({ ver: "1.0.0", pid: 999002 });
@@ -883,7 +1148,7 @@ describe("the reader", () => {
     r.record("tool.end", { name: "read", res: "ok" }, { turn, step: 7 });
     r.record("tool.end", { name: "read", res: "ok" }, { turn, step: 8 });
     wanted.push(`${time()} turn run: open — 2 tools (read 2), 1 without an end (bash 1)`);
-    // Process 1 is there on every computer, and belongs to someone else.
+    // Process 1 stands for a process that is running and belongs to someone else.
     wanted.push(`${time()} last line; no stop line; a process 1 is running`);
     const footer = [
       "Not recorded yet: arrivals, model calls, requests, programs, memory, files; the lookups of a talk.",
@@ -912,7 +1177,7 @@ describe("the reader", () => {
     expect(report("agent-b")).toEqual([
       `${time()} start, version 1.0.0, process 999104`,
       `${time()} stop, exit code 3`,
-      "The files are whole.",
+      "No faults found in the files.",
       ...footer,
     ]);
   });
@@ -1093,6 +1358,53 @@ describe("the reader", () => {
     writeFileSync(r.path, "no line\n", { flag: "a" });
     const damaged = run("--check");
     expect([damaged.status, damaged.stdout]).toEqual([1, `${r.path}:4: a damaged line\n`]);
+  }, 25_000);
+
+  it("writes 10,000 tool lines through a pipe under node with --json", async () => {
+    const clock = { t: Date.UTC(2026, 11, 27, 9, 0, 0) };
+    const r = rec("agent-long", clock);
+    r.setRegisteredTools(["read"]);
+    for (let i = 0; i < 10_000; i += 1) {
+      r.record("tool", { name: "read", bytes: i });
+    }
+    const rawLines = readFileSync(r.path, "utf8").split("\n").filter(Boolean);
+    expect(rawLines).toHaveLength(10_000);
+
+    const res = await new Promise<{
+      code: number | null;
+      signal: NodeJS.Signals | null;
+      stdout: string;
+      stderr: string;
+    }>((resolve, reject) => {
+      const child = spawn("node", [builtCli, "audit", "agent-long", "--json"], {
+        env: { ...process.env, HOME: home, BOB_STATE_DIR: join(home, ".bob") },
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      const outChunks: Buffer[] = [];
+      const errChunks: Buffer[] = [];
+      child.stdout.on("data", (chunk: Buffer) => outChunks.push(chunk));
+      child.stderr.on("data", (chunk: Buffer) => errChunks.push(chunk));
+      const timer = setTimeout(() => child.kill("SIGKILL"), 20_000);
+      child.on("error", (err) => {
+        clearTimeout(timer);
+        reject(err);
+      });
+      child.on("close", (code, signal) => {
+        clearTimeout(timer);
+        resolve({
+          code,
+          signal,
+          stdout: Buffer.concat(outChunks).toString("utf8"),
+          stderr: Buffer.concat(errChunks).toString("utf8"),
+        });
+      });
+    });
+
+    expect(res.signal).toBeNull();
+    expect(res.code, res.stderr).toBe(0);
+    const parsed = JSON.parse(res.stdout) as Record<string, unknown>[];
+    expect(parsed).toHaveLength(10_000);
+    expect(parsed[parsed.length - 1]).toEqual(JSON.parse(rawLines[rawLines.length - 1]));
   }, 25_000);
 });
 

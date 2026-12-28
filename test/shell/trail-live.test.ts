@@ -441,7 +441,7 @@ describe("a voice-origin turn through the real session factory", () => {
     expect(no[0].why).toBe("unknown-tool");
   }, 30_000);
 
-  it("records a call aborted before it ran as cut-off", async () => {
+  it("records a call refused with pi's text for an aborted one as cut-off", async () => {
     const trail = new TrailRecorder({ agent: "testbot", home: root });
     const lines = await voiceTurn(["abort_me"], trail);
     const no = lines.filter((l) => l.k === "tool.no");
