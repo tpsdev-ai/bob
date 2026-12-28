@@ -339,6 +339,60 @@ describe("cron and mail", () => {
     expect(fileText(trail)).not.toContain(MARK);
   });
 
+  it("writes stopping for a job that waits behind another one when the scheduler stops", async () => {
+    opened(["nightly", "weekly"]);
+    const due: (() => void)[] = [];
+    let end = (): void => {};
+    const fired: string[] = [];
+    const scheduler = startCronScheduler({
+      entries: ["nightly", "weekly"].map((name) => ({ name, schedule: "* * * * *", prompt: MARK })),
+      fire: ({ name }) => {
+        fired.push(name);
+        return new Promise<void>((resolve) => {
+          end = resolve;
+        });
+      },
+      log: () => {},
+      setTimer: (run) => {
+        due.push(run);
+        return 0 as never;
+      },
+      clearTimer: () => {},
+    });
+    for (const run of due.slice()) run();
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    scheduler.stop();
+    end();
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    expect(fired).toEqual(["nightly"]);
+    expect(lines()).toEqual([line(2, { org: "cron", job: "weekly", why: "stopping" })]);
+  });
+
+  it("keeps an arrival out of the turn that is open when it comes", async () => {
+    const trail = opened();
+    const a = createBoundAdmission({
+      trail,
+      log: () => {},
+      ownSession: async () => ({
+        session: {
+          subscribe: () => () => {},
+          prompt: async () => {
+            trail.record("turn", { org: "run" });
+            notTaken("mail", "malformed");
+          },
+          dispose: () => {},
+        },
+        close: () => {},
+      }),
+    });
+    a.start();
+    await a.admitTurn({ kind: "discord", channelId: "1", guildId: "2" }, "hi");
+    const [first, inside] = allLines().filter((l) => l.k === "turn");
+    // A line of the turn's own work names it; the arrival does not.
+    expect(inside.turn).toBe(first.n);
+    expect(lines()).toEqual([line(4, { org: "mail", why: "malformed" })]);
+  });
+
   function mailConsumer(
     inbox: string,
     keys: Record<string, TestKey>,
