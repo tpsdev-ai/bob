@@ -701,6 +701,31 @@ describe("the trail of a process", () => {
     expect(existsSync(join(home, ".bob"))).toBe(false);
   });
 
+  for (const what of ["file", "folder"]) {
+    it(`does not make a late trail again whose ${what} is removed before its stop line`, () => {
+      const base = join(home, ".bob", "trail");
+      mkdirSync(dirname(base), { recursive: true });
+      writeFileSync(base, "in the way");
+      let during = (): void => {};
+      const now = (): Date => {
+        during();
+        return new Date(Date.UTC(2026, 11, 27, 9, 0, 0));
+      };
+      const r = new TrailRecorder({ agent: "agent-a", home, now });
+      expect(r.start({ ver: "1.0.0", pid: 1010 })).toBeUndefined();
+      rmSync(base);
+      const made: boolean[] = [];
+      during = () => {
+        made.push(existsSync(r.path));
+        if (existsSync(r.path)) rmSync(what === "file" ? r.path : base, { recursive: true });
+      };
+      expect(r.stop(7)).toBeUndefined();
+      // The line for the hole made the file, and the stop line found it gone.
+      expect(made).toEqual([false, true]);
+      expect(existsSync(r.path)).toBe(false);
+    });
+  }
+
   it("does not make a removed trail again only for the stop line", () => {
     const res = runScript("removed.ts", [
       `import { rmSync } from "node:fs";`,
@@ -1265,6 +1290,21 @@ describe("the reader", () => {
     const parsed = JSON.parse(out[0]) as Record<string, unknown>[];
     expect(parsed.map((l) => l.k)).toEqual(["start", "turn.end", "stop"]);
   });
+
+  it("names every row of a file with 150,000 damaged ones", () => {
+    const folder = join(home, ".bob", "trail", "agent-a", "2026-12");
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(join(folder, `${"a".repeat(16)}.jsonl`), "invalid\n".repeat(150_000));
+    // Node's limit for the arguments of a call is lower than Bun's: this needs the real command.
+    const res = spawnSync("node", [builtCli, "audit", "agent-a", "--check"], {
+      env: { ...process.env, HOME: home, BOB_STATE_DIR: join(home, ".bob") },
+      encoding: "utf8",
+      maxBuffer: 100_000_000,
+    });
+    const rows = res.stdout.trimEnd().split("\n");
+    expect([res.status, rows.length]).toEqual([1, 150_000]);
+    expect(rows.at(-1)).toEndWith(":150000: a damaged line");
+  }, 30_000);
 
   it("keeps each process turn's tools separate even with matching line numbers", () => {
     const clockA = { t: Date.UTC(2026, 11, 27, 9, 0, 0) };
