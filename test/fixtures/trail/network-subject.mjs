@@ -994,11 +994,15 @@ async function scenarioT() {
     const named = await undiciRequest(`http://localhost:${port}/`, { dispatcher });
     await named.body.dump();
     await dispatcher.close();
-    // Two addresses at once: the line has the one that was tried, also when it is not allowed.
+    // Two addresses at once: the line has the one that was tried last, also when that is the
+    // second or is not allowed.
     const answers = [1, 2].map((last) => ({ address: `127.0.0.${last}`, family: 4 }));
-    const both = net.connect({ host: marker, port, lookup: (_n, _o, done) => done(null, answers) });
-    await once(both, "connect");
-    both.destroy();
+    for (const given of [answers, [{ address: "::1", family: 6 }, answers[0]]]) {
+      const lookup = (_name, _options, done) => done(null, given);
+      const both = net.connect({ host: marker, port, lookup });
+      await once(both, "connect");
+      both.destroy();
+    }
     const blockList = new net.BlockList();
     blockList.addAddress("127.0.0.1");
     const lookup = (_name, _options, done) => done(null, [answers[0]]);
@@ -1053,9 +1057,9 @@ async function scenarioU() {
       let answer;
       const again = new net.Socket();
       const lookup = (_name, _options, done) => {
-        answer = () => done(null, [{ address: "127.0.0.2", family: 4 }]);
+        answer = () => done(null, "127.0.0.2", 4);
       };
-      again.connect({ host: "first.test", port, lookup });
+      again.connect({ host: "first.test", port, lookup, autoSelectFamily: false });
       again.destroy();
       await closed(again);
       if (before) answer();
