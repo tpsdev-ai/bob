@@ -2085,9 +2085,9 @@ export function createBobRuntimeFactory(input: BobFactoryInput): CreateAgentSess
       });
       // bob#625: the checks have passed, so what this session is made of is known.
       const { trail, role, provider: prov, model, thinking: think } = config;
-      const sources = config.extensionSources.flatMap((s) => config.capabilityBySource?.[s] ?? []);
+      const caps = config.extensionSources.flatMap((s) => config.capabilityBySource?.[s] ?? []);
       const tools = (result.session as unknown as AuditSession).getActiveToolNames();
-      trail?.recordSettings({ role, prov, model, think, caps: [...new Set(sources)], tools });
+      trail?.recordSettings({ role, prov, model, think, caps, tools });
     };
 
     // Creation: a throw is enough. The caller (run.ts/persistent.ts/the
