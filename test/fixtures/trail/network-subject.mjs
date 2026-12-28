@@ -11,7 +11,7 @@ import net from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Worker } from "node:worker_threads";
-import { Agent, request as undiciRequest } from "undici";
+import { Agent, buildConnector, request as undiciRequest } from "undici";
 import { WebSocket, WebSocketServer } from "ws";
 
 const { openTrail } = await import(process.env.TRAIL_MODULE);
@@ -574,7 +574,7 @@ async function scenarioL() {
 }
 
 async function scenarioM() {
-  const copy = spawnSync;
+  const copies = [spawnSync, execFileSync, execSync];
   const trail = openTrail({ agent: "agent-a" });
   const kinds = (text) =>
     text
@@ -611,13 +611,17 @@ async function scenarioM() {
   const missingCode = missing.error?.code ?? null;
 
   // No line: a copy from before the trail, and a start that throws.
-  const { status } = copy(process.execPath, ["-e", "process.exit(4)"]);
+  const copied = [
+    copies[0](process.execPath, ["-e", "process.exit(4)"]).status,
+    copies[1](process.execPath, ["-p", "5"], { encoding: "utf8" }).trim(),
+    copies[2]("echo 6", { encoding: "utf8" }).trim(),
+  ];
   const { code } = runSyncCatch(() => spawn(process.execPath, ["-e", "", "x".repeat(4e6)]));
   // No end: it runs on when this process is over.
   const lasting = spawn("sleep", ["2"], { stdio: "ignore", detached: true });
   await once(lasting, "spawn");
   lasting.unref();
-  console.log(JSON.stringify({ waited, running, missingCode, thrownCode, copied: status, code }));
+  console.log(JSON.stringify({ waited, running, missingCode, thrownCode, copied, code }));
 }
 
 async function scenarioN() {
@@ -707,6 +711,10 @@ async function scenarioO() {
     await new Promise((resolve) => {
       process.once("uncaughtException", resolve);
       net.connect(refusedPort, "127.0.0.1");
+    });
+    await new Promise((resolve) => {
+      process.once("uncaughtException", resolve);
+      http.get({ host: "127.0.0.1", port: refusedPort, agent: false });
     });
     await settle();
     console.log(JSON.stringify({ netPort, refusedPort, uncaught }));
@@ -926,6 +934,12 @@ async function scenarioT() {
     const answer = await undiciRequest(`http://127.0.0.1:${port}/`, { dispatcher, headers });
     await answer.body.dump();
     await undiciRequest(`http://127.0.0.1:${refused}/`, { dispatcher, headers }).catch(() => {});
+    // The same when the program connects by code of its own, later.
+    const connect = buildConnector({});
+    const slow = new Agent({ connect: (to, done) => setTimeout(() => connect(to, done), 5) });
+    const later = await undiciRequest(`http://127.0.0.1:${port}/`, { dispatcher: slow, headers });
+    await later.body.dump();
+    await slow.close();
     await new Promise((resolve) =>
       http.get({ host: "127.0.0.1", port, headers, agent: false }, (res) => {
         res.resume();
