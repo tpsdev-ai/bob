@@ -60,7 +60,13 @@ const setVariable = (name: string, value: string) => {
 };
 
 type Body = { messages: Array<{ role: string; content: string }>; [key: string]: unknown };
-type Said = { text?: string; calls?: Array<[string, unknown]>; finish?: string; status?: number };
+type Said = {
+  text?: string;
+  calls?: Array<[string, unknown]>;
+  finish?: string;
+  status?: number;
+  usage?: object;
+};
 type Step = Said | ((body: Body) => Said | Promise<Said>);
 
 const share = (id: string) => ({ id, role: "share", accessRole: "reader", deleted: false });
@@ -87,7 +93,7 @@ const withMail = (mails: fake.Mail[]) => (req: fake.SeenRequest) =>
   req.url.pathname.startsWith("/gmail/") ? fake.mailbox(mails)(req) : calendars(req);
 
 /** The model's reply as one streamed chunk. */
-function streamed({ text = "", calls, finish, status }: Said): Response {
+function streamed({ text = "", calls, finish, status, usage }: Said): Response {
   if (status !== undefined) return Response.json({ error: { message: text } }, { status });
   const tool_calls = calls?.map(([name, args], index) => {
     const call = { name, arguments: JSON.stringify(args) };
@@ -96,7 +102,7 @@ function streamed({ text = "", calls, finish, status }: Said): Response {
   const finish_reason = finish ?? (calls ? "tool_calls" : "stop");
   const choice = { index: 0, delta: { content: text, tool_calls }, finish_reason };
   const headers = { "content-type": "text/event-stream" };
-  const chunk = JSON.stringify({ id: "1", choices: [choice] });
+  const chunk = JSON.stringify({ id: "1", choices: [choice], usage });
   return new Response(`data: ${chunk}\n\ndata: [DONE]\n\n`, { headers });
 }
 
@@ -182,13 +188,22 @@ describe("private answers (bob#478)", () => {
     const home = mkdtempSync(join(tmpdir(), "bob-478-trail-"));
     cleanups.push(() => rmSync(home, { recursive: true, force: true }));
     const trail = new TrailRecorder({ agent: AGENT, home });
-    const h = harness([{ calls: [LOOKUP] }, { text: "dentist", finish: "length" }], { trail });
+    // pi's own client reads these numbers: 100 tokens in, of them 30 from the cache and 20 put
+    // into it, and 12 out, of them 5 to think.
+    const usage = {
+      prompt_tokens: 100,
+      prompt_tokens_details: { cached_tokens: 30, cache_write_tokens: 20 },
+      completion_tokens: 12,
+      completion_tokens_details: { reasoning_tokens: 5 },
+    };
+    const first = { calls: [LOOKUP] as Said["calls"], usage };
+    const h = harness([first, { text: "dentist", finish: "length" }], { trail });
     await trail.runInTurn({ n: 7 }, () => h.ask("question-1"));
     const [file] = auditTrail(AGENT, home).files;
     const names = { turn: 7, prov: expect.any(String), model: "local-a:local" };
     expect(file?.lines).toMatchObject([
       { n: 1, k: "model", ...names },
-      { n: 2, k: "model.end", ...names, step: 1, res: "ok" },
+      { n: 2, k: "model.end", ...names, step: 1, in: 70, cached: 30, out: 12, think: 5, res: "ok" },
       { n: 3, k: "model", ...names },
       { n: 4, k: "model.end", ...names, step: 3, res: "capped" },
     ]);
