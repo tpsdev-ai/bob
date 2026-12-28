@@ -23,7 +23,8 @@ type Named = { provider: string; id: string };
 type Stream = AssistantMessageEventStream;
 type Ask<M, C, O> = (model: M, context: C, options?: O) => Stream | Promise<Stream>;
 
-/** `summary` says whether a request that starts now is the one that shortens a session. */
+/** `summary` says whether a request that starts now is one that sums up a session or a
+ *  branch of it. */
 export function recordModelStream<M extends Named, C, O>(
   inner: Ask<M, C, O>,
   trail: TrailRecorder,
@@ -38,7 +39,7 @@ export function recordModelStream<M extends Named, C, O>(
       const refusal = providerRefusalOf(answer)?.class ?? "other";
       const how = RESULTS.get(answer?.stopReason ?? "") ?? "failed";
       const res = refusal === "other" ? how : refusal;
-      // An answer that bob itself cut off has no count from the server.
+      // An answer that bob itself cut off at the output limit has no count from the server.
       const reported = answer && !(OUTPUT_CAP_MARK in answer) ? answer.usage : undefined;
       const tokens = {
         // pi counts what a provider has put into its cache just now by itself.
