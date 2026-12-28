@@ -43,6 +43,11 @@ const isCount = (value: unknown): value is number =>
 
 const ENVELOPE = new Set(["v", "agent", "boot", "n", "t", "mt", "turn", "step", "k", "h"]);
 
+const isTime = (value: unknown): boolean =>
+  typeof value === "string" &&
+  !Number.isNaN(Date.parse(value)) &&
+  new Date(value).toISOString() === value;
+
 /** One row as a trail line of this process, with its hash, or undefined when it is none. */
 function parseRow(
   text: string,
@@ -58,7 +63,8 @@ function parseRow(
   }
   if (line?.v !== 1 || line.agent !== agent || line.boot !== boot) return undefined;
   if (hash === undefined || !isCount(line.n) || typeof line.k !== "string") return undefined;
-  if (typeof line.t !== "string" || Number.isNaN(Date.parse(line.t))) return undefined;
+  // As the recorder writes it: no second field of one name, no other form of a time.
+  if (JSON.stringify(line) !== text || !isTime(line.t)) return undefined;
   if (!Number.isSafeInteger(line.mt) || Number(line.mt) < 0) return undefined;
   if (!Object.hasOwn(TRAIL_KINDS, line.k)) return undefined;
   for (const [key, value] of Object.entries(line)) {
@@ -172,7 +178,7 @@ export function parseTimeBound(text: string, now: Date = new Date()): number | u
   if (parts === null) return undefined;
   const [year, month, day, hour, minute] = parts.slice(1).map((part) => Number(part ?? 0));
   const time = new Date(year, month - 1, day, hour, minute);
-  // Date takes February 31 as March 3: a day that is not there moves the month.
+  // Date takes a day that is not there as one of the next month.
   return time.getMonth() === month - 1 ? time.getTime() : undefined;
 }
 
@@ -221,12 +227,44 @@ function notTakenText(line: TrailLine): string {
   return `not taken: ${String(line.org)}${job}, ${String(line.why)}`;
 }
 
+/** What these lines say of memory: the calls, whose memories they read, and what was kept back. */
+function memoryText(lines: readonly TrailLine[]): string | undefined {
+  const calls = lines.filter((line) => line.k === "mem");
+  const reads = calls.filter((line) => ["search", "get", "list"].includes(String(line.op)));
+  const steps = new Set(reads.map((line) => line.n));
+  const read = lines.filter((line) => line.k === "mem.row" && steps.has(line.step as number));
+  const held = lines.reduce(
+    (sum, line) => sum + (line.k === "mem.held" ? Number(line.rows) : 0),
+    0,
+  );
+  const how = countNames(calls, (line) =>
+    line.res === "ok" ? String(line.op) : `${String(line.op)} ${String(line.res)}`,
+  );
+  const whose = countNames(read, (line) =>
+    line.of === line.agent ? "own" : line.of === undefined ? "no owner" : `${String(line.of)}`,
+  );
+  const parts = [
+    how,
+    read.length > 0 && `${read.length} read (${whose})`,
+    held > 0 && `${held} held back`,
+  ];
+  const text = parts.filter(Boolean).join(", ");
+  return text === "" ? undefined : `memory: ${text}`;
+}
+
 /** A step that belongs to no turn. */
 function loneText(line: TrailLine, lines: readonly TrailLine[]): string | undefined {
   const place = [line.host, line.port].filter((part) => part !== undefined).join(":");
   switch (line.k) {
     case "model":
       return `outside a turn: ${modelText([line], lines)}`;
+    case "mem":
+      return memoryText([
+        line,
+        ...lines.filter((row) => row.k === "mem.row" && row.step === line.n),
+      ]);
+    case "mem.held":
+      return memoryText([line]);
     case "conn": {
       const why = line.err === undefined ? "" : ` failed (${String(line.err)})`;
       return `connection to ${place === "" ? "a local socket" : place}${why}`;
@@ -296,14 +334,18 @@ function turnText(file: TrailFile, turn: TrailLine): string {
     bits.push(`${programs.length} programs (${names})`);
   }
   const job = typeof turn.job === "string" ? ` ${turn.job}` : "";
+  const memory = memoryText(own);
+  if (memory !== undefined) bits.unshift(memory);
   const res = String(kind("turn.end")[0]?.res ?? "open");
   return `turn ${String(turn.org)}${job}: ${res}${bits.length > 0 ? ` — ${bits.join(", ")}` : ""}`;
 }
 
 /** How a process without a `stop` line stands. */
 function endText(file: TrailFile): string {
-  const pid = file.lines.find((line) => line.k === "start")?.pid;
-  if (!isCount(pid)) return "no stop line, and its start has no line";
+  const start = file.lines.find((line) => line.k === "start");
+  if (start === undefined) return "no stop line, and its start has no line";
+  const { pid } = start;
+  if (!isCount(pid)) return "no stop line, and its start names no process";
   try {
     process.kill(pid, 0);
   } catch (err) {
@@ -319,7 +361,7 @@ export function formatReport(read: AuditRead, from = -Infinity, to = Infinity): 
     for (const line of file.lines) {
       if (lineTime(line) < from || lineTime(line) > to) continue;
       if (line.k === "start") {
-        const parent = typeof line.parent === "string" ? `, started by ${line.parent}` : "";
+        const parent = typeof line.parent === "string" ? `, parent ${line.parent}` : "";
         const text = `start, version ${String(line.ver)}, process ${String(line.pid)}${parent}`;
         out.push(`${clockOf(line)} ${text}`);
       } else if (line.k === "stop") {
@@ -348,7 +390,7 @@ export function formatReport(read: AuditRead, from = -Infinity, to = Infinity): 
       ? "No faults found in the files."
       : `The files have ${faults} fault(s); --check lists them.`,
   );
-  out.push("Not recorded yet: memory, files.");
+  out.push("Not recorded yet: files.");
   out.push("The agent's own account writes these files.");
   return out;
 }

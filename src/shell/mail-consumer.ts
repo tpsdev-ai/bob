@@ -1117,13 +1117,14 @@ export class MailConsumer {
   }
 
   private refuse(file: string, reason: RefusalReason, detail: string): void {
-    const why = reason === "id-collision" ? "duplicate" : "not-allowed";
-    notTaken("mail", reason === "malformed" ? reason : why);
     this.stats.refused[reason] += 1;
     const refusedDir = join(this.inboxRoot, "refused");
     try {
       mkdirSync(refusedDir, { recursive: true });
       renameSync(join(this.inboxRoot, "new", file), join(refusedDir, file));
+      // Only now: a mail that could not be moved comes again, and is refused again.
+      const why = reason === "id-collision" ? "duplicate" : "not-allowed";
+      notTaken("mail", reason === "malformed" ? reason : why);
       writeFileSync(
         join(refusedDir, `${file}.reason`),
         `reason: ${reason}\n${detail}\nrefused at ${new Date(this.now()).toISOString()}\n`,

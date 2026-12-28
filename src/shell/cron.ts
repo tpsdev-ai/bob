@@ -86,7 +86,7 @@ export function startCronScheduler(deps: CronSchedulerDeps): CronSchedulerHandle
         if (stopped) return;
         // Enqueue the fire on the serial chain, then reschedule the NEXT run.
         chain = chain
-          .then(() => (stopped ? undefined : fireOne(entry)))
+          .then(() => (stopped ? notTaken("cron", "stopping", entry.name) : fireOne(entry)))
           .catch((err) => {
             // bob#579: the admission logged the one line for a refused turn.
             if (err instanceof ProviderRefusedError) return;

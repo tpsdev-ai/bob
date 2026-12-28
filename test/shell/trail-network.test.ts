@@ -352,10 +352,22 @@ describe("network, request and program observation", () => {
     expect(body).toHaveLength(16);
   }, 25_000);
 
-  it("m: records a program in a shell as that shell, and throwing or missing sync calls as other", () => {
+  it("m: has a program's line while it runs, and names one in a shell as that shell", () => {
     const { data, lines } = runSubject("m");
-    expect(data).toEqual({ missingCode: "ENOENT", thrownCode: "ERR_INVALID_ARG_TYPE" });
-    const body = lines.filter((l) => l.k !== "start" && l.k !== "stop");
+    expect(data).toEqual({
+      waited: ["start", "proc"],
+      running: ["proc.end", "proc"],
+      missingCode: "ENOENT",
+      thrownCode: "ERR_INVALID_ARG_TYPE",
+    });
+    const all = lines.filter((l) => l.k !== "start" && l.k !== "stop");
+    expect(stripLines(all.slice(0, 4))).toEqual([
+      { k: "proc", prog: "node" },
+      { k: "proc.end", step: all[0].n, prog: "node", rc: 0, res: "ok" },
+      { k: "proc", prog: "node" },
+      { k: "proc.end", step: all[2].n, prog: "node", rc: 0, res: "ok" },
+    ]);
+    const body = all.slice(4);
     expect(body).toHaveLength(10);
     expect(stripLines(body)).toEqual([
       { k: "proc", prog: "sh" },

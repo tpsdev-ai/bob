@@ -550,18 +550,19 @@ session, a talk, an interactive launch) writes one file,
 variable holds an absolute path. The month is the one of its start, in UTC. New folders
 are `0700` and new files `0600`. One line per step: `start`, `stop`, `turn`, `turn.end`,
 `tool`, `tool.end`, `tool.no` (a call that was stopped before bob let it through),
-`in.no` (an arrival that became no turn), `model`, `model.end`, `conn`, `conn.end`,
-`req`, `proc`, `proc.end` and `gap` (steps whose lines could not be written). Each line
-has a number, the time, the milliseconds since the process opened its trail and a
-SHA-256 over itself and the hash of the line before. Lines hold no message, answer,
-path, argument, error text or secret: each kind has a fixed table of fields, and a value
-that does not fit is replaced by `other`, `unknown` (a `parent`) or `unlisted` (a name
-that is not one of the session's tools or of the jobs in `bob.yaml`).
+`in.no` (an arrival that became no turn), `mem`, `mem.row`, `mem.held`, `model`,
+`model.end`, `conn`, `conn.end`, `req`, `proc`, `proc.end` and `gap` (steps whose lines
+could not be written). Each line has a number, the time, the milliseconds since the
+process opened its trail and a SHA-256 over the hash of the line before and its own text
+without that hash. Lines hold no message, answer, path, argument, error text or secret:
+each kind has a fixed table of fields, and a value that does not fit is replaced by
+`other`, `unknown` (a `parent`) or `unlisted` (a name that is not one of the session's
+tools or of the jobs in `bob.yaml`).
 
-A `tool` line means that bob let the call through, directly before pi runs it. When the
-turn is cancelled in that moment, the tool may not have run; its end then says `failed`.
-`stop` is written when the process exits, with its exit code. A process that is ended by
-`kill -9`, or whose last line cannot be written, has none. bob deletes no trail file.
+A `tool` line means that bob let the call through; pi runs it after that. When the turn
+is cancelled in between, the tool did not run; its end then says `failed`. `stop` is
+written when the process exits, with its exit code. A process that is ended by `kill
+-9`, or whose last line cannot be written, has none. bob deletes no trail file.
 
 In a talk, a lookup in the calendar or the mail has a `tool` line before it is made. Its
 `tool.end` says how it ended and, when it was answered or refused, how many entries were
@@ -583,43 +584,58 @@ configuration and are not checked against a list: they stand in the line when th
 at most 64 letters, digits and `. _ : / -` and begin with a letter, a digit or `_`; any
 other name is `other`.
 
-A message, a job or a transcript that arrived and became no turn has an `in.no` line,
-with where it arrived, the job when one names it, and why: `not-allowed` (bob takes none
-of this kind, or none from this sender), `busy`, `duplicate`, `malformed`, `stopping` or
-`no-text`. The line holds no name, id, address or text of anybody. A message on a
-Discord server, or words in the room, that do not address bob have none.
+A direct message, a server message that addresses bob, a job, a mail or a transcript
+that became no turn has an `in.no` line, with where it arrived, the job when one names
+it, and why: `not-allowed` (bob takes none of this kind, or none from this sender or
+place), `busy`, `duplicate`, `malformed`, `stopping`, `no-text` or `failed` (no session
+could be opened for it). The line holds no name, id, address or text of anybody. A
+server message that does not address bob or is in a channel that bob does not serve has
+none. Of what the robot hears, only an addressed transcript that the voice admission did
+not take has one.
+
+A `mem` line is one use of Flair by bob's own client: a memory `search`, `get`, `list`,
+`write` or `delete`, a `soul` entry read or written, or the `start` context of a
+session. It says how that ended for bob (`ok`, `not-found`, `refused` for 401 or 403, or
+`failed`), its milliseconds and, unless it failed, in `rows` how many rows bob got,
+wrote or deleted; `start` has none, because Flair answers it with one text. A `mem.row`
+line follows for each of these rows, with its `id`, its owner in `of` when the row names
+one, and `vis`: `private`, `shared` or `unknown`. An id of bob's own form (a name, a
+hyphen and a UUID) is kept; any other is `other`, because it can be words that somebody
+chose. `mem.held` says how many rows that Flair sent bob kept from the turn: memories of
+a private conversation, or another agent's private ones. The soul that the setup writes
+with the administrator's password has no `mem` line.
 
 A `conn` line is a connection that this process made or could not make, with the host as
 it was asked for and the port when it got that far, or `unix` for a local socket; a
 connection that stood has a `conn.end` with the bytes read and written. A `req` line is
 an HTTP request by `fetch`, `undici`, `node:http` or `node:https`, with its method and
-the answer's status, written when the answer begins or the request has failed; it names
-the host only when it reached one, and `WS` stands for a request that became a
-WebSocket. Connections and requests stand side by side: no request says which connection
-it used. HTTP/2 and Node's own `WebSocket` appear as connections only; UDP, the
-questions to a name server and what a worker thread does have no line. A `proc` line is
-a program that this process has started or, when bob waits for it, is about to start, by
-name when it is one of a fixed list and as `other` when not; its `proc.end` says how it
-ended, and `failed` also stands for one that could not be started. What a program does
-is not recorded. The lines hold no path, no query, no header and no argument. A line
-belongs to the turn that was open when the connection, request or program began.
+the answer's status, written when the answer begins, or the error's code when it fails
+before; it names the host only when it reached one, and `WS` stands for a request that
+became a WebSocket. Connections and requests stand side by side: no request says which
+connection it used. HTTP/2 and Node's own `WebSocket` appear as connections only; UDP,
+the questions to a name server and what a worker thread does have no line. A `proc` line
+is a program that this process has started or, when bob waits for it, is about to start,
+by name when it is one of a fixed list and as `other` when not; its `proc.end` says how
+it ended, and `failed` also stands for one that could not be started. What a program
+does is not recorded. The lines hold no path, no query, no header and no argument. A
+line belongs to the turn that was open when the connection, request or program began.
 
 `bob audit <agent> [--from <time>] [--to <time>] [--json] [--check]` prints the starts
 and stops, the arrivals that became no turn, the turns with their tools, refusals, model
-calls, requests, failed connections and programs, the model calls, connections, requests
-and programs outside a turn and, without `--from` and `--to`, how each process stands
-that has no stop line. A time is `HH:MM` (today), `YYYY-MM-DD` or `YYYY-MM-DDTHH:MM`, on
-this computer's clock. The report ends by naming what is not recorded yet (memory,
-files), and that the agent's own account writes the files. `--json` prints the whole
-lines themselves, with or without `--check`.
+calls, requests, failed connections, programs and memory use, the model calls, memory
+requests, connections, requests and programs outside a turn and, without `--from` and
+`--to`, how each process stands whose file has a whole line and no stop line. A time is
+`HH:MM` (today), `YYYY-MM-DD` or `YYYY-MM-DDTHH:MM`, on this computer's clock. The
+report ends by naming what is not recorded yet (files), and that the agent's own account
+writes the files. `--json` prints the whole lines themselves, with or without `--check`.
 
 `--check` alone prints what is wrong with the files instead of the report: a line that
 is not whole or was changed, one that was removed or added between two others, a hole, a
 line after the stop, or a file or folder that cannot be read. Any of these makes the
-exit code 1, in every form of the command; with `--check` it is also 1 when there is no
-trail. `--check` alone also names a last line without its end. That is a fault only
-after a stop, because a process may be writing it. bob does not notice lines removed
-from the end of a file, a file that is gone, or a file that was written anew.
+exit code 1, in every form of the command; with `--check` it is also 1 when no trail
+file was found. `--check` alone also names a last line without its end. That is a fault
+only after a stop, because a process may be writing it. bob does not notice lines
+removed from the end of a file, a file that is gone, or a file that was written anew.
 
 ## `run` logs and retention
 

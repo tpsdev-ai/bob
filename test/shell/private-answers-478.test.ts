@@ -1385,7 +1385,9 @@ describe("private answers (bob#478)", () => {
       ...fields,
     });
 
-    const items = Array.from({ length: 15 }, (_, i) => event(`e${i}`, "x".repeat(200)));
+    const items = Array.from({ length: 15 }, (_, i) =>
+      event(`e${i}`, `Frühstück ${"x".repeat(190)}`),
+    );
     const a = harness([{ calls: [LOOKUP] }, { text: "ok" }], {
       trail,
       block: BLOCK.replace("16384", "8192"),
