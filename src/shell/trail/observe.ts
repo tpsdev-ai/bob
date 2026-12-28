@@ -1,9 +1,9 @@
 // observe.ts — connections, HTTP requests and started programs in the trail (bob#625).
-// Node announces them itself; the lines are written side by side, no request is matched to
-// a connection. Each one belongs to the turn that was open when it began. The watched
-// program notices nothing: no error leaves a listener, `errorMonitor` handles none, and
-// `upgrade` gets a listener only when the program has one, because Node treats such a
-// request differently.
+// Node announces them itself, except a program that bob waits for (watchWaiting). The lines
+// are written side by side, no request is matched to a connection. Each one belongs to the
+// turn that was open when it began. The watched program notices nothing: no error leaves a
+// listener, `errorMonitor` handles none, and `upgrade` gets a listener only when the program
+// has one, because Node treats such a request differently.
 
 import childProcess, { type ChildProcess } from "node:child_process";
 import { subscribe } from "node:diagnostics_channel";
