@@ -1,21 +1,33 @@
-// The published graph: the versions `overrides` names, an audit answer, and
-// what the tarball may carry. Each check is a named function so a rule can be
-// tested against a small fixture instead of a full install.
+// The published graph and what the tarball may carry. Each rule is a named
+// function so it can be tested against a small fixture instead of a full
+// install.
 import { expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import {
-  auditProblem,
-  overrideVersionProblems,
-  satisfiesOverride,
-  tarballProblems,
-} from "../scripts/pack-checks.mjs";
+import { lockVersionProblems, tarballProblems } from "../scripts/pack-checks.mjs";
 
 function packageAt(root: string, path: string, name: string, version: string) {
   const dir = join(root, ...path.split("/"));
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, "package.json"), `${JSON.stringify({ name, version }, null, 2)}\n`);
+}
+
+function writeLock(root: string, packages: Array<[string, string]>) {
+  const lock = {
+    lockfileVersion: 1,
+    configVersion: 1,
+    workspaces: { "": { name: "fixture-lock" } },
+    packages: Object.fromEntries(
+      packages.map(([name, version]) => [
+        `${name}@${version}`,
+        [`${name}@${version}`, "", {}, "sha512-unused"],
+      ]),
+    ),
+  };
+  const path = join(root, "bun.lock");
+  writeFileSync(path, `${JSON.stringify(lock, null, 2)}\n`);
+  return path;
 }
 
 function withTree(fn: (root: string) => void) {
@@ -28,77 +40,66 @@ function withTree(fn: (root: string) => void) {
   }
 }
 
-test("a nested package at a wrong version is reported with its path and version", () => {
-  withTree((root) => {
-    packageAt(root, "node_modules/a", "a", "1.0.0");
-    packageAt(root, "node_modules/a/node_modules/cross-spawn", "cross-spawn", "7.0.6");
-    const problems = overrideVersionProblems({ root, overrides: { "cross-spawn": "7.1.1" } });
-    expect(problems).toHaveLength(1);
-    expect(problems[0]).toContain("node_modules/a/node_modules/cross-spawn");
-    expect(problems[0]).toContain("cross-spawn@7.0.6");
-  });
-});
-
-test("the pinned versions pass at every depth", () => {
+test("the lock's versions pass at every depth", () => {
   withTree((root) => {
     packageAt(root, "node_modules/a", "a", "1.0.0");
     packageAt(root, "node_modules/a/node_modules/cross-spawn", "cross-spawn", "7.1.1");
     packageAt(root, "node_modules/ws", "ws", "8.23.1");
-    const problems = overrideVersionProblems({
-      root,
-      overrides: { "cross-spawn": "7.1.1", ws: "^8.23.0" },
-    });
-    expect(problems).toEqual([]);
+    const lock = writeLock(root, [
+      ["a", "1.0.0"],
+      ["cross-spawn", "7.1.1"],
+      ["ws", "8.23.1"],
+    ]);
+    expect(lockVersionProblems({ root, lock })).toEqual({ compared: 3, problems: [] });
   });
 });
 
-test("a caret pin does not accept the next major", () => {
+test("a nested package at another version fails with its path and the lock's versions", () => {
   withTree((root) => {
-    packageAt(root, "node_modules/ws", "ws", "9.0.0");
-    const problems = overrideVersionProblems({ root, overrides: { ws: "^8.23.0" } });
+    packageAt(root, "node_modules/a", "a", "1.0.0");
+    packageAt(root, "node_modules/a/node_modules/cross-spawn", "cross-spawn", "7.0.6");
+    const lock = writeLock(root, [
+      ["a", "1.0.0"],
+      ["cross-spawn", "7.1.1"],
+      ["cross-spawn", "7.0.5"],
+    ]);
+    const { problems } = lockVersionProblems({ root, lock });
     expect(problems).toHaveLength(1);
-    expect(problems[0]).toContain("ws@9.0.0");
+    expect(problems[0]).toContain("node_modules/a/node_modules/cross-spawn");
+    expect(problems[0]).toContain("cross-spawn@7.0.6");
+    expect(problems[0]).toContain("cross-spawn@7.0.5, cross-spawn@7.1.1");
   });
 });
 
-test("an unsupported override form is refused by name", () => {
-  expect(() => satisfiesOverride("ws", "8.23.1", "~8.23.0")).toThrow(
-    'overrides["ws"] = "~8.23.0" is not a supported form',
-  );
-  expect(() => satisfiesOverride("ws", "8.23.1", ">=8.0.0")).toThrow(
-    'overrides["ws"] = ">=8.0.0" is not a supported form',
-  );
-});
-
-test("an audit answer with a finding fails and counts it", () => {
-  const answer = JSON.stringify({
-    metadata: { vulnerabilities: { info: 0, low: 0, moderate: 1, high: 1, critical: 0, total: 2 } },
+test("a package the lock does not know fails", () => {
+  withTree((root) => {
+    packageAt(root, "node_modules/ws", "ws", "8.23.1");
+    const lock = writeLock(root, [["a", "1.0.0"]]);
+    const { problems } = lockVersionProblems({ root, lock });
+    expect(problems).toHaveLength(1);
+    expect(problems[0]).toContain("node_modules/ws");
+    expect(problems[0]).toContain("ws@8.23.1 is not in bun.lock");
+    expect(problems[0]).toContain("bun.lock has none");
   });
-  const problem = auditProblem({ status: 1, stdout: answer, stderr: "" });
-  expect(problem).toContain("2 finding");
-  expect(problem).toContain("1 high");
 });
 
-test("an audit answer that is not JSON fails as could-not-ask", () => {
-  const problem = auditProblem({
-    status: 1,
-    stdout: "",
-    stderr: "npm error code ECONNREFUSED\nnpm error network",
+test("bob itself is skipped, its bundled packages are checked", () => {
+  withTree((root) => {
+    packageAt(root, "node_modules/@tpsdev-ai/bob", "@tpsdev-ai/bob", "9.9.9");
+    packageAt(root, "node_modules/@tpsdev-ai/bob/node_modules/ws", "ws", "8.23.1");
+    const lock = writeLock(root, [["ws", "8.23.1"]]);
+    expect(lockVersionProblems({ root, lock })).toEqual({ compared: 1, problems: [] });
   });
-  expect(problem).toContain("could not ask npm audit");
-  expect(problem).not.toContain("0 finding");
 });
 
-test("an audit exit with no answer fails as could-not-ask", () => {
-  const problem = auditProblem({ status: 0, stdout: "", stderr: "" });
-  expect(problem).toContain("could not ask npm audit");
-});
-
-test("an audit answer with no finding passes", () => {
-  const answer = JSON.stringify({
-    metadata: { vulnerabilities: { info: 0, low: 0, moderate: 0, high: 0, critical: 0, total: 0 } },
+test("an empty tree fails", () => {
+  withTree((root) => {
+    const lock = writeLock(root, [["a", "1.0.0"]]);
+    const { compared, problems } = lockVersionProblems({ root, lock });
+    expect(compared).toBe(0);
+    expect(problems).toHaveLength(1);
+    expect(problems[0]).toContain("found no package under node_modules");
   });
-  expect(auditProblem({ status: 0, stdout: answer, stderr: "" })).toBeNull();
 });
 
 test("a tarball entry named .npmrc fails", () => {

@@ -10,11 +10,14 @@
 // version. `bundleDependencies` carries the dependencies in the tarball, so
 // every installer takes the versions this repository pinned.
 //
-// The install happens in a scratch folder with an isolated HOME and npm cache
-// and the release-age cutoff, and the versions it resolves are checked against
-// their publish times before anything is packed. `bundleDependencies` is set
-// only AFTER that install: with the field already set, npm install here did
-// not finish.
+// Those versions come from this repository's `bun.lock`: the unpacked package
+// is installed with Bun from that lockfile, so the tarball carries exactly the
+// versions the repository builds and tests with, never a newer one that the
+// registry resolves on the day of the release. The release age of every one of
+// them is checked on the lockfile by scripts/check-lockfile-release-age.mjs,
+// which the workflows run before this script. `bundleDependencies` is set only
+// AFTER that install: with the field already set, npm install here did not
+// finish.
 //
 // Usage: node scripts/stage-package.mjs <out-dir>
 //   Prints the path of the tarball as its last line. The repository's own
@@ -22,6 +25,7 @@
 
 import { spawn } from "node:child_process";
 import {
+  copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -34,10 +38,8 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createPackEnv } from "./pack-env.mjs";
-import { assertLockReleaseAge } from "./verify-pack-install.mjs";
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), "..");
-const DEFAULT_REGISTRY = "https://registry.npmjs.org";
 
 const COMMAND_TIMEOUT_MS = 600_000;
 
@@ -90,17 +92,11 @@ function lastLine(stdout) {
 }
 
 /**
- * Pack bob, install its production dependencies from the registry into the
- * unpacked package with this repository's `overrides`, then pack that folder
- * with `bundleDependencies` set. Returns the tarball path under `outDir`.
+ * Pack bob, install its production dependencies into the unpacked package
+ * with Bun from this repository's `bun.lock`, then pack that folder with
+ * `bundleDependencies` set. Returns the tarball path under `outDir`.
  */
-export async function stagePackage({
-  outDir,
-  repo = REPO,
-  now = Date.now(),
-  registry = DEFAULT_REGISTRY,
-  fetchImpl = globalThis.fetch,
-}) {
+export async function stagePackage({ outDir, repo = REPO }) {
   for (const artifact of ["dist/cli.js", "dist/build-info.json"]) {
     if (!existsSync(join(repo, artifact))) {
       throw new Error(`run \`bun run build\` first: ${artifact} is missing`);
@@ -108,8 +104,7 @@ export async function stagePackage({
   }
   const root = mkdtempSync(join(tmpdir(), "bob-stage-package-"));
   try {
-    const { env, cutoff } = createPackEnv(root, { now });
-    const registryArgs = registry === DEFAULT_REGISTRY ? [] : ["--registry", registry];
+    const { env } = createPackEnv(root);
 
     const packed = await runOk(
       "npm",
@@ -122,33 +117,40 @@ export async function stagePackage({
     await runOk("tar", ["xzf", firstPack, "-C", staging], { cwd: root, env });
 
     const packageDir = join(staging, "package");
+    for (const name of ["bun.lock", "bunfig.toml"]) {
+      copyFileSync(join(repo, name), join(packageDir, name));
+    }
+
+    // The package.json stays as packed for this install: a frozen install
+    // resolves the whole lockfile, devDependencies included. `copyfile` keeps
+    // every installed file its own inode: Bun's default hard links become tar
+    // hard-link entries in the packed tarball, and for a bundled copy whose
+    // package.json is one of them npm records no version at all.
+    console.log("stage-package: installing dependencies from bun.lock");
+    await runOk(
+      "bun",
+      [
+        "install",
+        "--frozen-lockfile",
+        "--production",
+        "--ignore-scripts",
+        "--linker",
+        "hoisted",
+        "--backend",
+        "copyfile",
+      ],
+      { cwd: packageDir, env },
+    );
+
     const manifestPath = join(packageDir, "package.json");
     const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
     delete manifest.devDependencies;
     delete manifest.scripts;
-    writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
-
-    const installArgs = ["--ignore-scripts", "--omit=dev", "--no-audit", "--no-fund"];
-    console.log(`stage-package: resolving dependencies (release-age cutoff ${cutoff})`);
-    await runOk("npm", ["install", "--package-lock-only", ...installArgs, ...registryArgs], {
-      cwd: packageDir,
-      env,
-    });
-    const lock = JSON.parse(readFileSync(join(packageDir, "package-lock.json"), "utf8"));
-    const checked = await assertLockReleaseAge({
-      lock,
-      installDir: packageDir,
-      registry,
-      now,
-      fetchImpl,
-    });
-    console.log(`stage-package: ${checked} registry version(s) verified`);
-    await runOk("npm", ["install", ...installArgs, ...registryArgs], { cwd: packageDir, env });
-
     manifest.bundleDependencies = Object.keys(manifest.dependencies ?? {});
     writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
-    rmSync(join(packageDir, "package-lock.json"), { force: true });
-    rmSync(join(packageDir, "node_modules", ".package-lock.json"), { force: true });
+    for (const name of ["bun.lock", "bunfig.toml"]) {
+      rmSync(join(packageDir, name), { force: true });
+    }
 
     mkdirSync(outDir, { recursive: true });
     const staged = await runOk(

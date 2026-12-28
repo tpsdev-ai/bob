@@ -125,6 +125,10 @@
           "run": "set -euo pipefail\nname=\"$(node -p \"require('./package.json').name\")\"\npv=\"$(node -p \"require('./package.json').version\")\"\nif [ \"$pv\" != \"$VERSION\" ]; then\n  echo \"::error::$name is at $pv, expected $VERSION. Release the version the package declares, or merge a release PR that sets it to $VERSION first.\"\n  exit 1\nfi\necho \"  ok $name @ $pv\"\n"
         },
         {
+          "name": "Dependency audit",
+          "run": "bun --no-install scripts/check-audit.mjs"
+        },
+        {
           "name": "Build",
           "run": "bun run build"
         },

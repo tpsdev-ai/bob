@@ -1,58 +1,14 @@
 // Checks on a packed bob tarball and on the tree it installs into.
 //
-// These are pure (or filesystem-only) so the rules can be tested without a
-// registry: the installed tree is any directory holding node_modules, the
-// audit answer is the command's own output, and the tarball is a tar listing.
+// These are filesystem-only so the rules can be tested without a registry: the
+// installed tree is any directory holding node_modules, and the tarball is a
+// tar listing.
 
 import { readdirSync, readFileSync } from "node:fs";
-import { join, relative, sep } from "node:path";
+import { dirname, join, relative, sep } from "node:path";
+import { collectLockEntries, parseBunLock } from "./check-lockfile-release-age.mjs";
 
-const VERSION = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/;
-const EXACT = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
-const CARET = /^\^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
-
-function parseVersion(version) {
-  const match = VERSION.exec(String(version));
-  if (!match) return null;
-  return {
-    major: Number(match[1]),
-    minor: Number(match[2]),
-    patch: Number(match[3]),
-    pre: match[4] ?? "",
-  };
-}
-
-function compareCore(a, b) {
-  return a.major - b.major || a.minor - b.minor || a.patch - b.patch;
-}
-
-/**
- * Whether `version` satisfies a pin in `overrides`. Only the two forms the
- * overrides in this repository use are supported: an exact version and `^`.
- * Any other form is refused, naming the package and the form, because a
- * silently unsupported range would pass a check it never performed.
- */
-export function satisfiesOverride(name, version, range) {
-  const installed = parseVersion(version);
-  if (!installed) {
-    throw new Error(`installed ${name} has an unparsable version "${version}"`);
-  }
-  if (EXACT.test(range)) {
-    const wanted = parseVersion(range);
-    return compareCore(installed, wanted) === 0 && installed.pre === wanted.pre;
-  }
-  if (CARET.test(range)) {
-    const lower = parseVersion(range.slice(1));
-    if (compareCore(installed, lower) < 0) return false;
-    if (installed.pre !== "") return compareCore(installed, lower) === 0;
-    if (lower.major > 0) return installed.major === lower.major;
-    if (lower.minor > 0) return installed.major === 0 && installed.minor === lower.minor;
-    return installed.major === 0 && installed.minor === 0 && installed.patch === lower.patch;
-  }
-  throw new Error(
-    `overrides["${name}"] = "${range}" is not a supported form; use an exact version or ^x.y.z`,
-  );
-}
+const BOB = "node_modules/@tpsdev-ai/bob";
 
 function readManifest(dir) {
   try {
@@ -62,76 +18,72 @@ function readManifest(dir) {
   }
 }
 
+function entriesIn(dir) {
+  try {
+    return readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+}
+
 /**
- * Every package named in `overrides` that is installed at any depth under
- * `root/node_modules`, checked against its override. Returns a line per
- * problem naming the package's path in the installed tree.
+ * Every package.json at any depth under `root/node_modules` that names a name
+ * and a version must be a name@version that `lock` (a bun.lock path) has. A problem names the path, the
+ * version found and the versions the lock has for that name. bob itself is not
+ * in the lock, so that one path is skipped. Returns { compared, problems };
+ * an empty tree is itself a problem.
  */
-export function overrideVersionProblems({ root, overrides }) {
+export function lockVersionProblems({ root, lock }) {
+  const { entries } = collectLockEntries(parseBunLock(readFileSync(lock, "utf8")), dirname(lock));
+  const known = new Map();
+  for (const { name, version } of entries) {
+    const versions = known.get(name) ?? new Set();
+    versions.add(version);
+    known.set(name, versions);
+  }
+
   const problems = [];
-  const modules = join(root, "node_modules");
-  const checkPackage = (dir) => {
+  let compared = 0;
+  const checkPackage = (dir, display) => {
     const manifest = readManifest(dir);
-    if (manifest) {
-      const name = manifest.name;
-      if (typeof name === "string" && Object.hasOwn(overrides, name)) {
-        const version = manifest.version;
-        let problem = null;
-        try {
-          if (!satisfiesOverride(name, version, overrides[name])) {
-            problem = `${relative(root, dir).split(sep).join("/")}: ${name}@${version} does not satisfy overrides ${name} = ${overrides[name]}`;
-          }
-        } catch (err) {
-          problem = `${relative(root, dir).split(sep).join("/")}: ${err.message}`;
-        }
-        if (problem) problems.push(problem);
+    if (manifest && typeof manifest.name === "string" && typeof manifest.version === "string") {
+      compared++;
+      const { name, version } = manifest;
+      const versions = [...(known.get(name) ?? [])].sort();
+      if (!versions.includes(version)) {
+        const found = versions.length ? versions.map((v) => `${name}@${v}`).join(", ") : "none";
+        problems.push(`${display}: ${name}@${version} is not in bun.lock (bun.lock has ${found})`);
       }
     }
     walk(join(dir, "node_modules"));
   };
-  const entriesIn = (dir) => {
-    try {
-      return readdirSync(dir, { withFileTypes: true });
-    } catch {
-      return [];
-    }
-  };
-  const walk = (dir) => {
-    for (const entry of entriesIn(dir)) {
+  const walk = (modules) => {
+    for (const entry of entriesIn(modules)) {
       if (!entry.isDirectory()) continue;
-      const child = join(dir, entry.name);
+      const child = join(modules, entry.name);
       if (entry.name.startsWith("@") && !readManifest(child)) {
         for (const scoped of entriesIn(child)) {
-          if (scoped.isDirectory()) checkPackage(join(child, scoped.name));
+          if (!scoped.isDirectory()) continue;
+          const dir = join(child, scoped.name);
+          const display = relative(root, dir).split(sep).join("/");
+          if (display === BOB) {
+            walk(join(dir, "node_modules"));
+            continue;
+          }
+          checkPackage(dir, display);
         }
         continue;
       }
-      checkPackage(child);
+      const display = relative(root, child).split(sep).join("/");
+      checkPackage(child, display);
     }
   };
-  walk(modules);
-  return problems;
-}
+  walk(join(root, "node_modules"));
 
-/** Whether an `npm audit --omit=dev --json` answer reports no finding. */
-export function auditProblem({ status, stdout, stderr }) {
-  let parsed = null;
-  try {
-    parsed = JSON.parse(stdout);
-  } catch {
-    parsed = null;
+  if (compared === 0) {
+    problems.push(`${root}: found no package under node_modules`);
   }
-  const counts = parsed?.metadata?.vulnerabilities;
-  const total = typeof counts?.total === "number" ? counts.total : null;
-  if (total !== null && total > 0) {
-    const parts = ["info", "low", "moderate", "high", "critical"]
-      .filter((key) => typeof counts[key] === "number" && counts[key] > 0)
-      .map((key) => `${counts[key]} ${key}`);
-    return `npm audit reports ${total} finding(s)${parts.length ? ` (${parts.join(", ")})` : ""}`;
-  }
-  if (total === 0 && status === 0) return null;
-  const first = (stderr || stdout || "").trim().split("\n")[0];
-  return `could not ask npm audit: ${first || `exit ${status}`}`;
+  return { compared, problems };
 }
 
 /** Problems with a tarball's member list: files it must never carry. */

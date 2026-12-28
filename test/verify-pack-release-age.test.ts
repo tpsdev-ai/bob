@@ -429,6 +429,8 @@ async function verifyPack(
     mkdirSync(bin);
     const realNpm = spawnSync("which", ["npm"], { encoding: "utf8" }).stdout.trim();
     expect(realNpm).toMatch(/npm$/);
+    const realBun = spawnSync("which", ["bun"], { encoding: "utf8" }).stdout.trim();
+    expect(realBun).toMatch(/bun$/);
     writeFileSync(
       join(bin, "npm"),
       [
@@ -437,15 +439,24 @@ async function verifyPack(
         '  cd "$BOB_PACK_FIXTURE" || exit 1',
         `  exec ${JSON.stringify(realNpm)} "$@"`,
         "fi",
-        // stage-package.mjs resolves and installs inside its own scratch
-        // folder before verify-pack sees the tarball; only the consumer
-        // install is made to fail here.
-        'case "$PWD" in',
-        "  */bob-stage-package-*) exec " + JSON.stringify(realNpm) + ' "$@" ;;',
-        "esac",
+        // The consumer install is made to fail here; stage-package.mjs's own
+        // Bun install in its scratch folder is not part of what this test
+        // measures, so it succeeds without touching a registry.
         'echo "npm error code ETARGET" >&2',
         'echo "npm error notarget No matching version found for fixture-lib@^1.0.0." >&2',
         "exit 1",
+        "",
+      ].join("\n"),
+      { mode: 0o755 },
+    );
+    writeFileSync(
+      join(bin, "bun"),
+      [
+        "#!/bin/sh",
+        'case "$PWD" in',
+        "  */bob-stage-package-*) exit 0 ;;",
+        "esac",
+        `exec ${JSON.stringify(realBun)} "$@"`,
         "",
       ].join("\n"),
       { mode: 0o755 },

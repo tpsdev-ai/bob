@@ -1,7 +1,8 @@
 // stage-package.mjs builds the tarball bob publishes: the built output with
-// its production dependencies inside it, resolved from the registry under this
-// repository's `overrides`. This test uses a loopback registry, so it makes no
-// external request; npm itself writes the lock and installs the tree.
+// its production dependencies inside it, installed with Bun from this
+// repository's bun.lock. This test uses a loopback registry and a fixture
+// lockfile: the registry offers a newer version inside the declared range, and
+// the staged package must carry the one the lock names.
 import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -11,53 +12,67 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { stagePackage } from "../scripts/stage-package.mjs";
 
-const DEP = { name: "fixture-dep", version: "1.0.0", published: "2020-01-01T00:00:00.000Z" };
+const DEP = "fixture-dep";
+const LOCKED = "1.0.0";
+const NEWER = "1.1.0";
+const RANGE = "^1.0.0";
 
-function makeDepTarball(root: string) {
-  const work = join(root, "dep");
+function makeDepTarball(root: string, version: string, name = DEP) {
+  const work = join(root, `${name}-${version}`);
   const pkg = join(work, "package");
   mkdirSync(pkg, { recursive: true });
-  writeFileSync(
-    join(pkg, "package.json"),
-    `${JSON.stringify({ name: DEP.name, version: DEP.version }, null, 2)}\n`,
-  );
+  writeFileSync(join(pkg, "package.json"), `${JSON.stringify({ name, version }, null, 2)}\n`);
   writeFileSync(join(pkg, "index.js"), "module.exports = 1;\n");
-  const tarball = join(root, "dep.tgz");
+  const tarball = join(work, "dep.tgz");
   const tar = spawnSync("tar", ["czf", tarball, "-C", work, "package"], { encoding: "utf8" });
   expect(tar.status).toBe(0);
   const bytes = readFileSync(tarball);
   return { bytes, integrity: `sha512-${createHash("sha512").update(bytes).digest("base64")}` };
 }
 
-async function startRegistry(dep: { bytes: Buffer; integrity: string }) {
+type Package = { bytes: Buffer; integrity: string };
+
+async function startRegistry(packages: Record<string, Record<string, Package>>) {
   let base = "";
   const server = createServer((request, response) => {
     const url = request.url ?? "";
-    if (url === `/${DEP.name}`) {
+    const parts = url.split("/").filter(Boolean);
+    const versions = packages[parts[0] ?? ""];
+    if (parts.length === 1 && versions) {
+      const latest = parts[0] === DEP ? NEWER : Object.keys(versions)[0];
       response.writeHead(200, { "content-type": "application/json" });
       response.end(
         JSON.stringify({
-          name: DEP.name,
-          "dist-tags": { latest: DEP.version },
-          versions: {
-            [DEP.version]: {
-              name: DEP.name,
-              version: DEP.version,
-              dist: {
-                tarball: `${base}/${DEP.name}/-/${DEP.name}-${DEP.version}.tgz`,
-                integrity: dep.integrity,
+          name: parts[0],
+          "dist-tags": { latest },
+          versions: Object.fromEntries(
+            Object.entries(versions).map(([version, pkg]) => [
+              version,
+              {
+                name: parts[0],
+                version,
+                dist: {
+                  tarball: `${base}/${parts[0]}/-/${parts[0]}-${version}.tgz`,
+                  integrity: pkg.integrity,
+                },
               },
-            },
-          },
-          time: { [DEP.version]: DEP.published },
+            ]),
+          ),
+          time: Object.fromEntries(
+            Object.keys(versions).map((version) => [version, "2020-01-01T00:00:00.000Z"]),
+          ),
         }),
       );
       return;
     }
-    if (url === `/${DEP.name}/-/${DEP.name}-${DEP.version}.tgz`) {
-      response.writeHead(200, { "content-type": "application/octet-stream" });
-      response.end(dep.bytes);
-      return;
+    if (parts.length === 3 && parts[1] === "-" && versions) {
+      const version = parts[2].slice(parts[0].length + 1, -".tgz".length);
+      const pkg = versions[version];
+      if (pkg) {
+        response.writeHead(200, { "content-type": "application/octet-stream" });
+        response.end(pkg.bytes);
+        return;
+      }
     }
     response.writeHead(404);
     response.end();
@@ -79,11 +94,13 @@ async function startRegistry(dep: { bytes: Buffer; integrity: string }) {
   };
 }
 
-function makeRepo(root: string) {
+function makeRepo(root: string, locked: { integrity: string }, base: string) {
   const repo = join(root, "repo");
   mkdirSync(join(repo, "dist"), { recursive: true });
   writeFileSync(join(repo, "dist", "cli.js"), "export const cli = 1;\n");
   writeFileSync(join(repo, "dist", "build-info.json"), '{"version":"1.0.0"}\n');
+  const dependencies = { [DEP]: RANGE };
+  const overrides = { [DEP]: RANGE };
   writeFileSync(
     join(repo, "package.json"),
     `${JSON.stringify(
@@ -91,100 +108,94 @@ function makeRepo(root: string) {
         name: "fixture-stage",
         version: "1.0.0",
         files: ["dist"],
-        dependencies: { [DEP.name]: DEP.version },
+        dependencies,
         devDependencies: { "fixture-dev": "9.9.9" },
-        overrides: { [DEP.name]: DEP.version },
+        overrides,
         scripts: { build: "exit 1" },
       },
       null,
       2,
     )}\n`,
   );
+  writeFileSync(
+    join(repo, "bun.lock"),
+    `${JSON.stringify(
+      {
+        lockfileVersion: 1,
+        configVersion: 1,
+        workspaces: {
+          "": { name: "fixture-stage", dependencies, devDependencies: { "fixture-dev": "9.9.9" } },
+        },
+        overrides,
+        packages: {
+          [DEP]: [
+            `${DEP}@${LOCKED}`,
+            `${base}/${DEP}/-/${DEP}-${LOCKED}.tgz`,
+            {},
+            locked.integrity,
+          ],
+          "fixture-dev": [`fixture-dev@9.9.9`, "", {}, "sha512-unused"],
+        },
+      },
+      null,
+      2,
+    )}\n`,
+  );
+  writeFileSync(
+    join(repo, "bunfig.toml"),
+    `[install]\nregistry = "${base}/"\nminimumReleaseAge = 604800\n`,
+  );
   return repo;
 }
 
-test("bundleDependencies is absent while the dependencies are installed", async () => {
-  const root = mkdtempSync(join(tmpdir(), "bob-stage-order-"));
-  const dep = makeDepTarball(root);
-  const registry = await startRegistry(dep);
-  try {
-    const repo = makeRepo(root);
-    const realNpm = spawnSync("which", ["npm"], { encoding: "utf8" }).stdout.trim();
-    expect(realNpm).toMatch(/npm$/);
-    const log = join(root, "installs.log");
-    const bin = join(root, "bin");
-    mkdirSync(bin);
-    writeFileSync(
-      join(bin, "npm"),
-      [
-        "#!/bin/sh",
-        'if [ "$1" = "install" ]; then',
-        "  if grep -q '\"bundleDependencies\"' package.json; then",
-        '    echo yes >> "$BOB_STAGE_LOG"',
-        "  else",
-        '    echo no >> "$BOB_STAGE_LOG"',
-        "  fi",
-        "fi",
-        `exec ${JSON.stringify(realNpm)} "$@"`,
-        "",
-      ].join("\n"),
-      { mode: 0o755 },
-    );
-    const previousPath = process.env.PATH;
-    const previousLog = process.env.BOB_STAGE_LOG;
-    process.env.PATH = `${bin}:${previousPath ?? ""}`;
-    process.env.BOB_STAGE_LOG = log;
-    let tarball: string;
-    try {
-      tarball = await stagePackage({ outDir: join(root, "out"), repo, registry: registry.url });
-    } finally {
-      process.env.PATH = previousPath;
-      if (previousLog === undefined) delete process.env.BOB_STAGE_LOG;
-      else process.env.BOB_STAGE_LOG = previousLog;
-    }
+function manifestIn(tarball: string) {
+  return JSON.parse(
+    spawnSync("tar", ["-xzOf", tarball, "package/package.json"], { encoding: "utf8" }).stdout,
+  );
+}
 
-    expect(readFileSync(log, "utf8").trim().split("\n")).toEqual(["no", "no"]);
-    const manifest = JSON.parse(
-      spawnSync("tar", ["-xzOf", tarball, "package/package.json"], { encoding: "utf8" }).stdout,
-    );
-    expect(manifest.bundleDependencies).toEqual([DEP.name]);
+async function withFixture(fn: (ctx: { repo: string; outDir: string }) => Promise<void>) {
+  const root = mkdtempSync(join(tmpdir(), "bob-stage-test-"));
+  const locked = makeDepTarball(root, LOCKED);
+  const newer = makeDepTarball(root, NEWER);
+  const dev = makeDepTarball(root, "9.9.9", "fixture-dev");
+  const registry = await startRegistry({
+    [DEP]: { [LOCKED]: locked, [NEWER]: newer },
+    "fixture-dev": { "9.9.9": dev },
+  });
+  try {
+    await fn({ repo: makeRepo(root, locked, registry.url), outDir: join(root, "out") });
   } finally {
     await registry.close();
     rmSync(root, { recursive: true, force: true });
   }
+}
+
+test("the staged dependency is the lock's version, not the registry's newer one", async () => {
+  await withFixture(async ({ repo, outDir }) => {
+    const tarball = await stagePackage({ outDir, repo });
+    const listing = spawnSync("tar", ["-tzf", tarball], { encoding: "utf8" }).stdout;
+    expect(listing).toContain(`package/node_modules/${DEP}/package.json`);
+    const packed = spawnSync(
+      "tar",
+      ["-xzOf", tarball, `package/node_modules/${DEP}/package.json`],
+      { encoding: "utf8" },
+    ).stdout;
+    expect(JSON.parse(packed).version).toBe(LOCKED);
+  });
 }, 180_000);
 
 test("the staged manifest bundles every dependency and drops devDependencies and scripts", async () => {
-  const root = mkdtempSync(join(tmpdir(), "bob-stage-test-"));
-  const dep = makeDepTarball(root);
-  const registry = await startRegistry(dep);
-  try {
-    const repo = makeRepo(root);
+  await withFixture(async ({ repo, outDir }) => {
     const before = readFileSync(join(repo, "package.json"));
-    const outDir = join(root, "out");
-    const tarball = await stagePackage({
-      outDir,
-      repo,
-      registry: registry.url,
-      fetchImpl: fetch,
-    });
-
+    const tarball = await stagePackage({ outDir, repo });
     expect(readFileSync(join(repo, "package.json")).equals(before)).toBe(true);
 
-    const manifest = JSON.parse(
-      spawnSync("tar", ["-xzOf", tarball, "package/package.json"], {
-        encoding: "utf8",
-      }).stdout,
-    );
-    expect(manifest.bundleDependencies).toEqual([DEP.name]);
+    const manifest = manifestIn(tarball);
+    expect(manifest.bundleDependencies).toEqual([DEP]);
     expect(manifest.devDependencies).toBeUndefined();
     expect(manifest.scripts).toBeUndefined();
-    expect(manifest.overrides).toEqual({ [DEP.name]: DEP.version });
-
-    const listing = spawnSync("tar", ["-tzf", tarball], { encoding: "utf8" }).stdout;
-    expect(listing).toContain(`package/node_modules/${DEP.name}/package.json`);
-  } finally {
-    await registry.close();
-    rmSync(root, { recursive: true, force: true });
-  }
+    expect(manifest.dependencies).toEqual({ [DEP]: RANGE });
+    expect(manifest.overrides).toEqual({ [DEP]: RANGE });
+  });
 }, 180_000);

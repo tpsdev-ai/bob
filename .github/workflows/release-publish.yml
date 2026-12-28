@@ -164,18 +164,25 @@ jobs:
           fi
           echo "  ok $name @ $pv"
 
+      - name: Dependency audit
+        # The same audit CI's Dependency Audit job runs, against the installed
+        # tree: the published package carries its dependencies, so this covers
+        # them too.
+        run: bun --no-install scripts/check-audit.mjs
+
       - name: Build
         run: bun run build
 
       - name: Preflight — stage the tarball, install and run it
         # stage-package.mjs makes the tarball once: the build output with its
         # production dependencies inside the package, installed in a scratch
-        # folder under this repository's `overrides`. `npm stage publish` does
-        # not pack on its own — it sends the file it is given — so verify-pack
-        # installs THAT tarball into a scratch dir with an isolated HOME and npm
-        # cache, runs the installed `bob`, loads every blessed capability through
-        # the installed package, and asserts a missing capability is still a
-        # clean exit-1 error. Same script CI runs on every PR.
+        # folder from this repository's `bun.lock` (the versions this repository
+        # builds and tests with). `npm stage publish` does not pack on its own —
+        # it sends the file it is given — so verify-pack installs THAT tarball
+        # into a scratch dir with an isolated HOME and npm cache, runs the
+        # installed `bob`, loads every blessed capability through the installed
+        # package, and asserts a missing capability is still a clean exit-1
+        # error. Same script CI runs on every PR.
         #
         # A plain `npm pack` would be the wrong preflight for this workflow: it
         # leaves the dependencies out of the tarball, so the artifact installed

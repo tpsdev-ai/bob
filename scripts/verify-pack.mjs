@@ -39,8 +39,9 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { auditProblem, overrideVersionProblems, tarballProblems } from "./pack-checks.mjs";
+import { lockVersionProblems, tarballProblems } from "./pack-checks.mjs";
 import { createPackEnv } from "./pack-env.mjs";
+import { tarballListing } from "./pack-listing.mjs";
 import { stampVersionProblem } from "./pack-stamp.mjs";
 import { isResolutionFailure } from "./release-age-env.mjs";
 import { installVerifiedTarball } from "./verify-pack-install.mjs";
@@ -81,6 +82,7 @@ function run(cmd, args, opts = {}) {
     const stdout = execFileSync(cmd, args, {
       encoding: "utf8",
       stdio: ["ignore", "pipe", "pipe"],
+      maxBuffer: 64 * 1024 * 1024,
       ...opts,
     });
     return { status: 0, stdout, stderr: "" };
@@ -169,7 +171,7 @@ try {
   });
 
   check("the tarball carries the bin shim, the roles and every capability", () => {
-    const listing = run("tar", ["-tzf", tarball]).stdout.split("\n");
+    const listing = tarballListing(tarball);
     const required = [
       "package/bin/bob",
       "package/dist/cli.js",
@@ -240,27 +242,21 @@ try {
   );
 
   // ------------------------------------------------- the published graph ---
-  // npm applies `overrides` only to the root install, so the tarball has to
-  // carry the pinned versions itself. These three checks look at what a
-  // consumer actually receives.
-  console.log("\nthe installed tree, audit and tarball contents");
-  const overrides = JSON.parse(readFileSync(join(REPO, "package.json"), "utf8")).overrides ?? {};
+  // What a consumer actually receives. The tarball carries its dependencies
+  // itself, so every installed package must be the name@version bun.lock has.
+  console.log("\nthe installed tree and tarball contents");
 
-  check("each installed package named in overrides has its pinned version", () => {
-    const problems = overrideVersionProblems({ root: install, overrides });
+  check("every installed package is a version bun.lock has (bob itself excepted)", () => {
+    const { compared, problems } = lockVersionProblems({
+      root: install,
+      lock: join(REPO, "bun.lock"),
+    });
     if (problems.length) throw new Error(problems.join("\n"));
-    return `${Object.keys(overrides).length} override(s)`;
-  });
-
-  check("npm audit --omit=dev reports no finding", () => {
-    const audit = run("npm", ["audit", "--omit=dev", "--json"], { cwd: install, env: ENV });
-    const problem = auditProblem(audit);
-    if (problem) throw new Error(problem);
-    return "0 findings";
+    return `${compared} package(s) compared`;
   });
 
   check("the tarball carries no npm config, environment file or stray path", () => {
-    const listing = run("tar", ["-tzf", tarball]).stdout.split("\n");
+    const listing = tarballListing(tarball);
     const problems = tarballProblems(listing);
     if (problems.length) throw new Error(problems.join("\n"));
     return `${listing.filter(Boolean).length} entries under package/`;
