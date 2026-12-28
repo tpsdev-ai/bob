@@ -2,7 +2,15 @@
 
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { auditTrail } from "../../src/shell/trail/audit.js";
@@ -209,4 +217,84 @@ it("says there is no trail when the folder and the copy are both empty", () => {
   const res = copy();
   expect(res.code).toBe(1);
   expect(res.lines).toEqual([`There is no trail for agent-a in ${folder}.`]);
+});
+
+it("reports a link in place of a file and does not follow it", () => {
+  mkdirSync(join(folder, "2026-12"), { recursive: true });
+  const outside = join(root, "outside.jsonl");
+  writeFileSync(outside, "a line\n");
+  const name = "aaaaaaaaaaaaaaaa.jsonl";
+  symlinkSync(outside, join(folder, "2026-12", name));
+  const target = copyPath(`2026-12/${name}`);
+
+  const res = copy();
+  expect(res.code).toBe(1);
+  expect(res.lines).toEqual([`${target}: cannot be read`, "copied 0 new line(s) from 0 file(s)"]);
+  expect(() => readFileSync(target)).toThrow();
+});
+
+it("reports a link in place of a month folder", () => {
+  const real = join(root, "real-month");
+  mkdirSync(real, { recursive: true });
+  mkdirSync(folder, { recursive: true });
+  symlinkSync(real, join(folder, "2026-12"));
+  const res = copy();
+  expect(res.code).toBe(1);
+  expect(res.lines).toEqual([
+    `${copyPath("2026-12")}: cannot be read`,
+    "copied 0 new line(s) from 0 file(s)",
+  ]);
+});
+
+it("reports a folder in place of a file", () => {
+  const name = "bbbbbbbbbbbbbbbb.jsonl";
+  mkdirSync(join(folder, "2026-12", name), { recursive: true });
+  const res = copy();
+  expect(res.code).toBe(1);
+  expect(res.lines).toEqual([
+    `${copyPath(`2026-12/${name}`)}: cannot be read`,
+    "copied 0 new line(s) from 0 file(s)",
+  ]);
+});
+
+it("passes over other names without a word and copies no file list", () => {
+  const clock = { t: Date.UTC(2026, 11, 27, 9, 0, 0) };
+  const r = rec(clock);
+  r.start({ ver: "1.0.0", pid: 999009 });
+  expect(r.fileNumber(join(root, "a-path"))).toBe(1);
+  mkdirSync(join(folder, "notes"));
+  writeFileSync(join(folder, "notes", "readme.txt"), "not a trail\n");
+  writeFileSync(join(folder, "2026-12", "readme.txt"), "not a trail\n");
+  writeFileSync(join(folder, "2026-12", "AAAAAAAAAAAAAAAA.jsonl"), "not a name\n");
+
+  const res = copy();
+  expect(res).toEqual({
+    code: 0,
+    lines: ["copied 1 new line(s) from 1 file(s)"],
+  });
+  expect(readdirSync(copyPath("2026-12"))).toEqual([basename(r.path)]);
+});
+
+it("reports one of two changed files and still copies the other one", () => {
+  const clock = { t: Date.UTC(2026, 11, 27, 9, 0, 0) };
+  const one = rec(clock);
+  one.start({ ver: "1.0.0", pid: 999010 });
+  const two = rec(clock);
+  two.start({ ver: "1.0.0", pid: 999011 });
+  expect(copy().code).toBe(0);
+  const changed = copyPath(`2026-12/${basename(one.path)}`);
+
+  const bytes = readFileSync(one.path);
+  bytes[0] = 0x5b;
+  writeFileSync(one.path, bytes);
+  expect(two.record("turn", { org: "run" })).toBe(2);
+  const res = copy();
+  expect(res.code).toBe(1);
+  expect(res.lines).toEqual([
+    `${changed}: changed since the last copy`,
+    "copied 1 new line(s) from 1 file(s)",
+  ]);
+  expect(
+    readFileSync(copyPath(`2026-12/${basename(two.path)}`)).equals(readFileSync(two.path)),
+  ).toBe(true);
 });

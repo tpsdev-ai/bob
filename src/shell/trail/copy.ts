@@ -205,7 +205,7 @@ export function runAuditCopy(opts: CopyOptions): number {
         note(join(root, month, name), "gone since the last copy");
     }
   }
-  if (seen.size === 0 && present.length === 0) {
+  if (seen.size === 0 && present.length === 0 && findings.length === 0) {
     write(`There is no trail for ${opts.agent} in ${opts.folder}.`);
     return 1;
   }
