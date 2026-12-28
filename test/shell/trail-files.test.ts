@@ -19,9 +19,8 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import { auditTrail, formatReport, parseTimeBound, runAudit } from "../../src/shell/trail/audit.js";
-import { createTrailExtension } from "../../src/shell/trail/extension.js";
+import { createTrailExtension, type ToolRefusal } from "../../src/shell/trail/extension.js";
 import { cleanFields, TrailRecorder } from "../../src/shell/trail/record.js";
-import { createToolRefusals, type ToolRefusals } from "../../src/shell/trail/refusals.js";
 
 const recordModule = join(import.meta.dir, "../../src/shell/trail/record.ts");
 const cliModule = join(import.meta.dir, "../../src/cli.ts");
@@ -75,10 +74,10 @@ type PiHandler = (event: Record<string, unknown>) => unknown;
 function wireExtension(
   recorder: TrailRecorder,
   tools: readonly string[],
-  refusals: ToolRefusals = createToolRefusals(),
+  refusal: ToolRefusal = {},
 ): Record<string, PiHandler> {
   const handlers: Record<string, PiHandler> = {};
-  const ext = createTrailExtension(recorder, refusals);
+  const ext = createTrailExtension(recorder, refusal);
   const pi = {
     on: (name: string, handler: PiHandler) => {
       handlers[name] = handler;
@@ -843,8 +842,8 @@ describe("the reader", () => {
       runAudit({
         agent: "agent-a",
         home,
-        from: "2026-12-27T10:15:00Z",
-        to: "2026-12-27T10:45:00Z",
+        from: "2026-12-27T02:15",
+        to: "2026-12-27T02:45",
         write: (line) => out.push(line),
       }),
     ).toBe(0);
@@ -870,11 +869,11 @@ describe("the reader", () => {
     const wanted: string[] = [];
     r.start({ ver: "1.0.0", pid: 1, parent: "0123456789abcdef" });
     wanted.push(`${time()} start, version 1.0.0, process 1, started by 0123456789abcdef`);
-    clock.t += 61_000;
+    clock.t += 60_000;
     const quiet = r.record("turn", { org: "mail" });
     r.record("turn.end", { org: "mail", res: "ok" }, { turn: quiet });
     wanted.push(`${time()} turn mail: ok`);
-    clock.t += 61_000;
+    clock.t += 60_000;
     full = true;
     r.record("tool", { name: "read" });
     full = false;
@@ -898,12 +897,8 @@ describe("the reader", () => {
     const faults = "The files have 1 fault(s); --check lists them.";
     expect(report("agent-a")).toEqual([...wanted, faults, ...footer]);
     // With a time range the report does not say how a process stands.
-    expect(report("agent-a", { to: "2026-12-27T09:00:00Z" })).toEqual([
-      wanted[0],
-      faults,
-      ...footer,
-    ]);
-    expect(report("agent-a", { from: "2026-12-27T09:02:02Z" })).toEqual([
+    expect(report("agent-a", { to: "2026-12-27T01:00" })).toEqual([wanted[0], faults, ...footer]);
+    expect(report("agent-a", { from: "2026-12-27T01:02" })).toEqual([
       wanted[2],
       wanted[3],
       faults,
@@ -927,10 +922,10 @@ describe("the reader", () => {
     const r = rec("agent-a", clock);
     for (const kind of ["start", "turn", "turn.end", "tool.no", "stop"]) {
       r.record(kind);
-      clock.t += 1_000;
+      clock.t += 60_000;
     }
     const out: string[] = [];
-    const [from, to] = ["2026-12-27T09:00:01Z", "2026-12-27T09:00:03Z"];
+    const [from, to] = ["2026-12-27T01:01", "2026-12-27T01:03"];
     runAudit({ agent: "agent-a", home, json: true, from, to, write: (line) => out.push(line) });
     const kinds = JSON.parse(out.join("")).map((line: { k: string }) => line.k);
     expect(kinds).toEqual(["turn", "turn.end", "tool.no"]);
@@ -942,8 +937,6 @@ describe("the reader", () => {
       ["09:30", new Date(2026, 11, 27, 9, 30, 0, 0).getTime()],
       ["2026-12-27", new Date(2026, 11, 27, 0, 0, 0).getTime()],
       ["2026-12-27T10:00", new Date(2026, 11, 27, 10, 0, 0).getTime()],
-      ["2026-12-27T10:00:30", new Date(2026, 11, 27, 10, 0, 30).getTime()],
-      ["2026-12-27T10:00Z", Date.UTC(2026, 11, 27, 10, 0, 0)],
     ];
     for (const [input, expected] of valid) {
       expect(parseTimeBound(input, now)).toBe(expected);
@@ -956,6 +949,8 @@ describe("the reader", () => {
       "2026-02-31",
       "2026-13-01",
       "2026-12-27T25:00",
+      "2026-12-27T10:00:30",
+      "2026-12-27T10:00Z",
       "27.12.2026",
       "",
     ];
@@ -1081,14 +1076,20 @@ describe("the reader", () => {
       expect([res.status, res.stderr === ""]).toEqual([2, c.stream === "stdout"]);
       expect(res[c.stream]).toContain(c.text);
     }
+    const run = (...args: string[]) =>
+      spawnSync(process.execPath, [cliModule, "audit", "agent-a", ...args], {
+        env: { ...process.env, HOME: home, BOB_STATE_DIR: join(home, ".bob") },
+        encoding: "utf8",
+        timeout: 20_000,
+      });
     // 09:00, 09:02 and 09:04 UTC, asked for in the local time.
-    const args = ["audit", "agent-a", "--json", "--from=2026-12-27T01:01", "--to=2026-12-27T01:03"];
-    const res = spawnSync(process.execPath, [cliModule, ...args], {
-      env: { ...process.env, HOME: home, BOB_STATE_DIR: join(home, ".bob") },
-      encoding: "utf8",
-      timeout: 20_000,
-    });
+    const res = run("--json", "--from=2026-12-27T01:01", "--to=2026-12-27T01:03");
     expect(JSON.parse(res.stdout).map((line: { n: number }) => line.n)).toEqual([2]);
+    const whole = run("--check");
+    expect([whole.status, whole.stdout]).toEqual([0, ""]);
+    writeFileSync(r.path, "no line\n", { flag: "a" });
+    const damaged = run("--check");
+    expect([damaged.status, damaged.stdout]).toEqual([1, `${r.path}:4: a damaged line\n`]);
   }, 25_000);
 });
 
@@ -1098,10 +1099,11 @@ describe("the tool extension", () => {
     const r = rec("agent-a", clock);
     r.start({ ver: "1.0.0", pid: 999995 });
     const turn = r.record("turn", { org: "run" });
-    const refusals = createToolRefusals();
-    const handlers = wireExtension(r, ["read", "bash", "mail_send"], refusals);
+    const refusal: ToolRefusal = {};
+    const handlers = wireExtension(r, ["read", "bash", "mail_send"], refusal);
 
     r.runInTurn({ n: turn }, () => {
+      handlers.tool_execution_start({});
       handlers.tool_call({ toolCallId: "a", toolName: "read" });
       handlers.tool_execution_end({
         toolCallId: "a",
@@ -1110,6 +1112,7 @@ describe("the tool extension", () => {
         isError: false,
         durationMs: 4,
       });
+      handlers.tool_execution_start({});
       handlers.tool_call({ toolCallId: "f", toolName: "bash" });
       handlers.tool_execution_end({
         toolCallId: "f",
@@ -1118,25 +1121,29 @@ describe("the tool extension", () => {
         isError: true,
         durationMs: 7,
       });
+      handlers.tool_execution_start({});
       handlers.tool_execution_end({
         toolCallId: "b",
         toolName: "read",
         result: { content: [{ text: 'Invalid arguments for tool "read": bad' }] },
         isError: true,
       });
+      handlers.tool_execution_start({});
       handlers.tool_execution_end({
         toolCallId: "c",
         toolName: "nope",
         result: { content: [{ text: "Tool nope not found" }] },
         isError: true,
       });
+      handlers.tool_execution_start({});
       handlers.tool_execution_end({
         toolCallId: "d",
         toolName: "bash",
         result: { content: [{ text: "Operation aborted" }] },
         isError: true,
       });
-      refusals.note("e", "role");
+      handlers.tool_execution_start({});
+      refusal.why = "role";
       handlers.tool_execution_end({
         toolCallId: "e",
         toolName: "mail_send",
@@ -1144,6 +1151,7 @@ describe("the tool extension", () => {
         isError: true,
       });
       // The same id again, now stopped by something that left no reason.
+      handlers.tool_execution_start({});
       handlers.tool_execution_end({
         toolCallId: "e",
         toolName: "mail_send",
@@ -1184,7 +1192,9 @@ describe("the tool extension", () => {
     const handlers = wireExtension(r, ["read", "bash"]);
 
     r.runInTurn({ n: turn }, () => {
+      handlers.tool_execution_start({});
       handlers.tool_call({ toolCallId: "dup", toolName: "read" });
+      handlers.tool_execution_start({});
       handlers.tool_call({ toolCallId: "dup", toolName: "bash" });
       handlers.tool_execution_end({
         toolCallId: "dup",
@@ -1228,6 +1238,7 @@ describe("the tool extension", () => {
     const handlers = wireExtension(r, ["read"]);
 
     r.runInTurn({ n: turn }, () => {
+      handlers.tool_execution_start({});
       handlers.tool_call({ toolCallId: "a", toolName: "read" });
       handlers.tool_execution_end({
         toolCallId: "a",

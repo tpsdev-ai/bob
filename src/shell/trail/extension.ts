@@ -1,11 +1,11 @@
 // extension.ts — bob's own pi extension that records tool calls into the
-// audit trail. It is registered after every extension that can refuse a tool
-// call, so a call refused before this listener runs leaves no `tool` line; its
-// `tool_execution_end` then becomes a `tool.no` with the gate's reason.
+// audit trail. It is registered after every extension that can refuse a tool call.
 //
-// A call that reached this listener is remembered even when its `tool` line
-// could not be written, so its end is always a `tool.end` (with `step` only
-// when the line has a number).
+// pi prepares the calls of a message one after the other: `tool_execution_start`, a check of
+// the name and the arguments, then the `tool_call` handlers. A call that any of these stops
+// ends before the next one starts, so an end that comes while a call is being prepared is
+// that call's, whatever its id: it becomes `tool.no`. All others are calls that bob let
+// through, and their end is a `tool.end`, with `step` when the `tool` line has a number.
 //
 // `tool` says that bob let the call through, directly before pi runs it. pi can still
 // drop a call in that moment, when the turn is cancelled: its `tool.end` is then
@@ -17,7 +17,11 @@
 
 import type { InlineExtension } from "@earendil-works/pi-coding-agent";
 import type { TrailRecorder, TrailTurn } from "./record.js";
-import type { ToolRefusals } from "./refusals.js";
+
+/** Where bob's gate says why it refused the call that pi is preparing. */
+export interface ToolRefusal {
+  why?: string | undefined;
+}
 
 interface ToolEvent {
   toolCallId: string;
@@ -32,6 +36,7 @@ interface ToolEndEvent extends ToolEvent {
 
 /** The part of pi's extension interface that this file uses. */
 interface TrailPi {
+  on(event: "tool_execution_start", handler: () => void): void;
   on(event: "tool_call", handler: (event: ToolEvent) => void): void;
   on(event: "tool_execution_end", handler: (event: ToolEndEvent) => void): void;
   on(event: "turn_end", handler: (event: { message?: { stopReason?: string } }) => void): void;
@@ -49,7 +54,7 @@ function refusedWhy(text: string): string {
 
 export function createTrailExtension(
   recorder: TrailRecorder,
-  refusals: ToolRefusals,
+  refusal: ToolRefusal,
   piTurns?: "run" | "setup",
 ): InlineExtension {
   return {
@@ -61,34 +66,35 @@ export function createTrailExtension(
       if (typeof recorder?.record !== "function") {
         throw new Error("bob: the audit-trail extension has no recorder");
       }
-      /** The steps of the calls that were let through and have not ended, by call id. A model
-       *  can give two calls one id, so each id has a queue. */
+      /** Whether pi is preparing a call. */
+      let preparing = false;
+      /** The steps of the calls that were let through and have not ended. A model can give two
+       *  calls one id; when they are of the same tool too, the first end takes the first step. */
       const open = new Map<string, (number | undefined)[]>();
       /** The turn of a terminal session, and how pi's last message in it ended. */
       let piTurn: TrailTurn | undefined;
       let stopReason: string | undefined;
+      pi.on("tool_execution_start", () => {
+        preparing = true;
+        refusal.why = undefined;
+      });
       pi.on("tool_call", ({ toolCallId: id, toolName: name }) => {
+        preparing = false;
         recorder.setRegisteredTools(pi.getActiveTools());
-        open.set(id, [
-          ...(open.get(id) ?? []),
-          recorder.record("tool", { name }, { turn: piTurn?.n }),
-        ]);
+        const step = recorder.record("tool", { name }, { turn: piTurn?.n });
+        open.set(`${name} ${id}`, [...(open.get(`${name} ${id}`) ?? []), step]);
       });
       pi.on("tool_execution_end", ({ toolCallId: id, toolName: name, ...event }) => {
         recorder.setRegisteredTools(pi.getActiveTools());
         const text = (event.result?.content ?? []).map((part) => part.text).join("");
         // Without a turn here the recorder takes the one that is open around this call.
         const turn = piTurn?.n;
-        const steps = open.get(id) ?? [];
-        if (steps.length === 0) {
-          recorder.record(
-            "tool.no",
-            { name, why: refusals.take(id) ?? refusedWhy(text) },
-            { turn },
-          );
+        if (preparing) {
+          preparing = false;
+          recorder.record("tool.no", { name, why: refusal.why ?? refusedWhy(text) }, { turn });
           return;
         }
-        const step = steps.shift();
+        const step = open.get(`${name} ${id}`)?.shift();
         const res = event.isError === true ? "failed" : "ok";
         const bytes = Buffer.byteLength(text);
         recorder.record("tool.end", { name, bytes, res, ms: event.durationMs }, { turn, step });

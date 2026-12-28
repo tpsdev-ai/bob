@@ -153,27 +153,19 @@ export interface AuditOptions {
   write?: (text: string) => void;
 }
 
-/**
- * HH:MM is today; YYYY-MM-DD is that day's start; YYYY-MM-DDTHH:MM[:SS] is that time. All
- * are local time, or UTC with a Z after the last form. Anything else is undefined.
- */
+/** HH:MM is today; YYYY-MM-DD is that day's start; YYYY-MM-DDTHH:MM is that time, all on
+ *  this computer's clock. Anything else is undefined. */
 export function parseTimeBound(text: string, now: Date = new Date()): number | undefined {
   const clock = /^([01][0-9]|2[0-3]):([0-5][0-9])$/.exec(text);
   if (clock !== null) return new Date(now).setHours(Number(clock[1]), Number(clock[2]), 0, 0);
-  const parts =
-    /^([0-9]{4})-([0-9]{2})-([0-9]{2})(?:T([01][0-9]|2[0-3]):([0-5][0-9])(?::([0-5][0-9]))?(Z)?)?$/.exec(
-      text,
-    );
+  const parts = /^([0-9]{4})-([0-9]{2})-([0-9]{2})(?:T([01][0-9]|2[0-3]):([0-5][0-9]))?$/.exec(
+    text,
+  );
   if (parts === null) return undefined;
-  const [year, month, day, hour, minute, second] = parts
-    .slice(1, 7)
-    .map((part) => Number(part ?? 0));
+  const [year, month, day, hour, minute] = parts.slice(1).map((part) => Number(part ?? 0));
+  const time = new Date(year, month - 1, day, hour, minute);
   // Date takes February 31 as March 3: a day that is not there moves the month.
-  const utc = new Date(Date.UTC(year, month - 1, day, hour, minute, second));
-  if (utc.getUTCMonth() !== month - 1) return undefined;
-  return parts[7] === "Z"
-    ? utc.getTime()
-    : new Date(year, month - 1, day, hour, minute, second).getTime();
+  return time.getMonth() === month - 1 ? time.getTime() : undefined;
 }
 
 function lineTime(line: TrailLine): number {

@@ -1,10 +1,10 @@
-// bob#625 round 2: the talk's answers, the admission's trail, the persistent
-// process, the setup session, `bob audit`'s filters and the reader's findings.
+// bob#625: which turns the trail has, and how each ended: a talk, an admitted turn, a
+// one-shot run, the terminal sessions and the resident process.
 
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, sep } from "node:path";
+import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { runAlign } from "../../src/shell/align.js";
 import { initAgent } from "../../src/shell/init.js";
@@ -121,16 +121,6 @@ function scaffold(name: string): void {
     flairKeysDir: join(home, ".flair", "keys"),
     skipFlair: true,
   });
-}
-
-function fakeSession(): RunSession {
-  return {
-    subscribe() {
-      return () => {};
-    },
-    async prompt() {},
-    dispose() {},
-  } as RunSession;
 }
 
 describe("a talk records how each question ended", () => {
@@ -411,30 +401,41 @@ describe("the terminal sessions", () => {
 });
 
 describe("a resident process's trail", () => {
-  it("opens a trail under BOB_STATE_DIR with start and pid before session creation", async () => {
-    scaffold("pulse");
-    const stateDir = process.env.BOB_STATE_DIR as string;
-    let seenFiles: string[] = [];
-    let seenLines: Array<Record<string, unknown>> = [];
+  it("starts before the session and names the jobs of bob.yaml", async () => {
+    scaffold("agent-a");
+    const yaml = join(home, "agent-a", "bob.yaml");
+    const job = '\ncron:\n  - name: nightly\n    schedule: "0 3 * * *"\n    prompt: "go"\n';
+    writeFileSync(yaml, job, { flag: "a" });
+    const seen: unknown[] = [];
     const handle = await startPersistent({
-      name: "pulse",
+      name: "agent-a",
       agentsRoot: home,
       log: () => {},
       sessionFactory: async (config) => {
-        const read = auditTrail("pulse");
-        seenFiles = read.files.map((file) => file.path);
-        expect(config.trail?.path).toBe(seenFiles[0]);
-        seenLines = read.files.flatMap((file) => file.lines);
-        return fakeSession();
+        const [file] = auditTrail("agent-a").files;
+        seen.push([config.trail?.path === file.path, file.lines[0].k, file.lines[0].pid]);
+        return treeSession([], false);
       },
     });
     try {
-      expect(seenFiles).toHaveLength(1);
-      expect(seenFiles[0].startsWith(`${join(stateDir, "trail", "pulse")}${sep}`)).toBe(true);
-      expect(seenLines.map((line) => line.k)).toEqual(["start"]);
-      expect(seenLines[0].pid).toBe(process.pid);
+      await handle.admitTurn({ kind: "cron", job: "nightly" }, "go");
+      await handle.admitTurn({ kind: "cron", job: "another" }, "go");
     } finally {
       await handle.shutdown();
     }
+    // Every session of the process gets the one trail.
+    expect(seen.length).toBeGreaterThan(0);
+    for (const session of seen) expect(session).toEqual([true, "start", process.pid]);
+    const read = auditTrail("agent-a");
+    expect(read.files).toHaveLength(1);
+    const stateDir = process.env.BOB_STATE_DIR as string;
+    expect(read.files[0].path.startsWith(join(stateDir, "trail", "agent-a"))).toBe(true);
+    expect(read.files[0].lines.map((l) => [l.k, l.job, l.res])).toEqual([
+      ["start", undefined, undefined],
+      ["turn", "nightly", undefined],
+      ["turn.end", "nightly", "ok"],
+      ["turn", "unlisted", undefined],
+      ["turn.end", "unlisted", "ok"],
+    ]);
   }, 30_000);
 });

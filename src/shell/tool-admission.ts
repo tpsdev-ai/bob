@@ -23,7 +23,7 @@
 // this gate unchanged, under its own turn's policy.
 
 import type { InlineExtension } from "@earendil-works/pi-coding-agent";
-import type { ToolRefusals } from "./trail/refusals.js";
+import type { ToolRefusal } from "./trail/extension.js";
 import { boundOrigin, getSessionOrigin, getTurnAdmission } from "./turn-admission.js";
 import type { TurnOrigin } from "./turn-origin.js";
 
@@ -78,10 +78,7 @@ export function admitToolCall(
 }
 
 export interface ToolAdmissionPi {
-  on(
-    event: "tool_call",
-    handler: (event: { toolName: string; toolCallId: string }) => unknown,
-  ): void;
+  on(event: "tool_call", handler: (event: { toolName: string }) => unknown): void;
   events: Parameters<typeof getTurnAdmission>[0]["events"];
 }
 
@@ -93,10 +90,9 @@ export interface ToolAdmissionPi {
  */
 export function createToolAdmissionExtension(opts: {
   log?: (message: string) => void;
-  refusals: ToolRefusals;
+  refusal: ToolRefusal;
 }): InlineExtension {
   const log = opts.log ?? ((message: string) => console.error(message));
-  const refusals = opts.refusals;
   return {
     name: "bob-tool-admission",
     hidden: true,
@@ -121,7 +117,7 @@ export function createToolAdmissionExtension(opts: {
         });
         const decision = admitToolCall(event.toolName, origin);
         if (decision.allow) return undefined;
-        refusals.note(event.toolCallId, "role");
+        opts.refusal.why = "role";
         log(
           `bob: tool admission refused ${event.toolName} on a voice-origin turn: ${decision.reason}`,
         );
