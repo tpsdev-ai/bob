@@ -1,8 +1,8 @@
 // tell.ts — what bob's own modules tell the trail (bob#625).
 //
-// A capability has its own copy of every module it imports, so a recorder kept in a
-// variable is not there. A diagnostics channel is one per process, and a message is heard
-// before `publish` returns. observe.ts listens.
+// A capability can have its own copy of a module, so a recorder kept in a variable may not be
+// there. The copies in one thread share a diagnostics channel, and a message is heard before
+// `publish` returns. observe.ts listens.
 
 import { channel } from "node:diagnostics_channel";
 import type { TRAIL_IN_NO_WHY, TRAIL_ORGS } from "./record.js";

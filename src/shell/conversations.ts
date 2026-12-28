@@ -20,6 +20,13 @@ export function conversationKey(origin: TurnOrigin): string {
   return JSON.stringify(["discord", place, origin.channelId]);
 }
 
+/** What a turn that comes too late is refused with. */
+export class AdmissionClosed extends Error {
+  constructor() {
+    super("bob: turn admission is closed");
+  }
+}
+
 async function closeWhenIdle({ session, close }: OwnSession): Promise<void> {
   // A stopped prompt can still run on it. A failed wait still closes.
   await session.waitForIdle?.().catch(() => {});
@@ -59,7 +66,7 @@ export function createConversations(limit = MAX_CONVERSATIONS) {
           });
         const [oldest] = idle();
         const going = idle().find((conversation) => !queued.has(conversation.key)) ?? oldest;
-        if (going === undefined) throw new Error("bob: turn admission is closed");
+        if (going === undefined) throw new AdmissionClosed();
         kept.delete(going.key);
         await Promise.all([...going.sessions.values()].map(closeWhenIdle));
       }
