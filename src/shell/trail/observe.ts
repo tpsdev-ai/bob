@@ -24,7 +24,7 @@ interface Begun {
   turn: number | undefined;
   start: number;
 }
-/** How a program has ended; both are empty when it was not started. */
+/** What the result or the thrown value of a call says of the program's end. */
 interface Ended {
   status?: number | null;
   signal?: string | null;
@@ -35,10 +35,10 @@ interface Request extends Begun {
 }
 /** One attempt of a socket to connect, and the connection that comes of it. */
 interface Attempt extends Begun {
-  /** True until the first microtask after Node has announced it. */
+  /** True until a microtask that was queued when Node announced it. */
   atOnce: boolean;
   /** The name that was looked up for it. */
-  name?: string;
+  name?: string | undefined;
   place?: { host?: string; port?: number; unix?: true };
   stage?: "failed" | "connected" | "ended";
   step?: number | undefined;
@@ -73,7 +73,7 @@ const hear = <T>(channel: string, listener: (message: T) => void): void =>
 
 const begin = (): Begun => ({ turn: trail.openTurn?.n, start: trail.ms() });
 
-/** `AbortError` and `TimeoutError` have one code here: they come with a number or without any. */
+/** `AbortError` and `TimeoutError` have one code here, whatever theirs is. */
 const codeOf = (error: Failure): unknown =>
   quietly(() =>
     error?.name === "AbortError" || error?.name === "TimeoutError" ? "ABORT_ERR" : error?.code,
@@ -117,13 +117,13 @@ function watchSocket(socket: Socket): void {
     socket.on(event as "close", quiet(heard as () => void));
   };
   on("lookup", (at, _err: unknown, address: string, _family: unknown, name: string) => {
-    // An answer at once does not come from a name server. undici gives one of its own when it
-    // connects to an address, with the name in the request's `Host` header.
-    if (at.atOnce && address) return;
     // One that comes when the socket is not connecting is of a lookup that was given up.
     if (!socket.connecting) return;
-    at.name = name;
-    at.place = { host: name };
+    // undici answers at once when it connects to an address, and the name is then the one in the
+    // request's `Host` header. Such a name is left out.
+    const given = at.atOnce && address;
+    at.name = given ? undefined : name;
+    at.place = { host: given || name };
   });
   on("connectionAttempt", (at, address: string, port?: number) => {
     // For a local socket the address is a path, which no line may hold.
@@ -133,7 +133,7 @@ function watchSocket(socket: Socket): void {
     at.stage = "connected";
     at.step = trail.record("conn", { ...at.place }, { turn: at.turn });
   });
-  // An error or an end that is heard while it connects is left to the attempt before this one.
+  // An error or an end that is heard while it connects is not this attempt's.
   on(errorMonitor, (at, error: Failure) => {
     if (socket.connecting) return;
     at.err = codeOf(error);
@@ -144,7 +144,8 @@ function watchSocket(socket: Socket): void {
   });
 }
 
-/** An answer to a request, or its failure. It names the place that its connection reached. */
+/** An answer to a request, or its failure, with the place that its connection reached when the
+ *  socket is one that is known here. */
 function endRequest(
   request: { method: string },
   socket: object | null | undefined,
@@ -164,8 +165,8 @@ function watchRequest(request: ClientRequest): void {
   const fail = (error: Failure): void =>
     endRequest(request, request.socket, { err: codeOf(error) });
   request.on(errorMonitor, quiet(fail));
-  // Node announces no answer that gives the connection over (101, or any to CONNECT) and not
-  // every request that is given up.
+  // Node announces no answer that gives the connection over (101, or any to CONNECT), and
+  // some requests that are given up early close without an error.
   const close = (): void => {
     const { res } = request as { res?: IncomingMessage };
     const answer = res ? { st: res.statusCode } : { err: request.aborted ? "ABORT_ERR" : "other" };
