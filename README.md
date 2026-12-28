@@ -595,6 +595,8 @@ exit code 1, in every form of the command; with `--check` it is also 1 when no t
 file was found. `--check` alone also names a last line without its end. That is a fault
 only after a stop, because a process may be writing it. bob does not notice lines
 removed from the end of a file, a file that is gone, or a file that was written anew.
+A bob older than the one that wrote a file calls the kinds of line that it does not know
+damaged.
 
 ## `run` logs and retention
 
