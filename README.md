@@ -580,16 +580,16 @@ A `conn` line is a connection that this process made or could not make, with the
 it was asked for and the port when it got that far, or `unix` for a local socket; a
 connection that stood has a `conn.end` with the bytes read and written. A `req` line is
 an HTTP request by `fetch`, `undici`, `node:http` or `node:https`, with its method and
-the answer's status, written when the answer begins or the request has failed; it names
-the host only when it reached one, and `WS` stands for a request that became a
-WebSocket. Connections and requests stand side by side: no request says which connection
-it used. HTTP/2 and Node's own `WebSocket` appear as connections only; UDP, the
-questions to a name server and what a worker thread does have no line. A `proc` line is
-a program that this process has started or, when bob waits for it, is about to start, by
-name when it is one of a fixed list and as `other` when not; its `proc.end` says how it
-ended, and `failed` also stands for one that could not be started. What a program does
-is not recorded. The lines hold no path, no query, no header and no argument. A line
-belongs to the turn that was open when the connection, request or program began.
+the answer's status, written when the answer begins, or the error's code when it fails
+before; it names the host only when it reached one, and `WS` stands for a request that
+became a WebSocket. Connections and requests stand side by side: no request says which
+connection it used. HTTP/2 and Node's own `WebSocket` appear as connections only; UDP,
+the questions to a name server and what a worker thread does have no line. A `proc` line
+is a program that this process has started or, when bob waits for it, is about to start,
+by name when it is one of a fixed list and as `other` when not; its `proc.end` says how
+it ended, and `failed` also stands for one that could not be started. What a program
+does is not recorded. The lines hold no path, no query, no header and no argument. A
+line belongs to the turn that was open when the connection, request or program began.
 
 `bob audit <agent> [--from <time>] [--to <time>] [--json] [--check]` prints the starts
 and stops, the turns with their tools, refusals, model calls, requests, failed
