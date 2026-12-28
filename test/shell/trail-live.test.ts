@@ -1115,6 +1115,7 @@ describe("a terminal session writes stop when the mode exits the process", () =>
       writeFileSync(
         script,
         [
+          `import { readFileSync, writeFileSync } from "node:fs";`,
           `import { join } from "node:path";`,
           `import { initAgent } from ${initMod};`,
           `import { resolveRunConfig } from ${runMod};`,
@@ -1133,6 +1134,9 @@ describe("a terminal session writes stop when the mode exits the process", () =>
           `  flairKeysDir: join(agentsRootArg, ".flair", "keys"),`,
           `  skipFlair: true,`,
           `});`,
+          // The same role, in quotes and with spaces, as a person may write it.
+          `const yaml = join(agentsRootArg, agent, "bob.yaml");`,
+          `writeFileSync(yaml, readFileSync(yaml, "utf8").replace("role: ea", 'role: " ea "'));`,
           `const resolved = resolveRunConfig({ name: agent, agentsRoot: agentsRootArg });`,
           `const trail = openTrail({ agent });`,
           `const isSetup = modeKind === "setup";`,
@@ -1173,6 +1177,7 @@ describe("a terminal session writes stop when the mode exits the process", () =>
       const sets = lines.filter((l) => l.k === "set");
       expect(sets).toHaveLength(1);
       expect(sets[0]).toMatchObject({ role: "ea", prov: "ollama", model: "m" });
+      expect(Object.hasOwn(sets[0], "think")).toBe(false);
     }, 30_000);
   }
 });
