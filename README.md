@@ -599,11 +599,11 @@ the session or sums up a branch of it. Its `model.end` says how it ended: `ok`, 
 refusal's reason, `limit`, `payment`, `not-included` or `down`. It has the tokens that
 the server reported: `in` without those it had cached, `cached`, `out`, and `think`,
 which is part of `out`. A count of zero is left out, and so are the counts of an answer
-that bob cut off. A second try after an empty answer is a call of its own; what the
-provider's client repeats by itself is not. The two names come from the agent's own
-configuration and are not checked against a list: they stand in the line when they have
-at most 64 letters, digits and `. _ : / -` and begin with a letter, a digit or `_`; any
-other name is `other`.
+that bob cut off at the output limit. A second try after an empty answer is a call of its
+own; what the provider's client repeats by itself is not. The two names come from the
+agent's own configuration and are not checked against a list: they stand in the line when
+they have at most 64 letters, digits and `. _ : / -` and begin with a letter, a digit or
+`_`; any other name is `other`.
 
 A direct message, a server message that addresses bob, a job, a mail or a transcript
 that became no turn has an `in.no` line, with where it arrived, the job when one names
