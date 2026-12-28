@@ -43,6 +43,11 @@ const isCount = (value: unknown): value is number =>
 
 const ENVELOPE = new Set(["v", "agent", "boot", "n", "t", "mt", "turn", "step", "k", "h"]);
 
+const isTime = (value: unknown): boolean =>
+  typeof value === "string" &&
+  !Number.isNaN(Date.parse(value)) &&
+  new Date(value).toISOString() === value;
+
 /** One row as a trail line of this process, with its hash, or undefined when it is none. */
 function parseRow(
   text: string,
@@ -58,7 +63,8 @@ function parseRow(
   }
   if (line?.v !== 1 || line.agent !== agent || line.boot !== boot) return undefined;
   if (hash === undefined || !isCount(line.n) || typeof line.k !== "string") return undefined;
-  if (typeof line.t !== "string" || Number.isNaN(Date.parse(line.t))) return undefined;
+  // As the recorder writes it: no second field of one name, no other form of a time.
+  if (JSON.stringify(line) !== text || !isTime(line.t)) return undefined;
   if (!Number.isSafeInteger(line.mt) || Number(line.mt) < 0) return undefined;
   if (!Object.hasOwn(TRAIL_KINDS, line.k)) return undefined;
   for (const [key, value] of Object.entries(line)) {
@@ -172,7 +178,7 @@ export function parseTimeBound(text: string, now: Date = new Date()): number | u
   if (parts === null) return undefined;
   const [year, month, day, hour, minute] = parts.slice(1).map((part) => Number(part ?? 0));
   const time = new Date(year, month - 1, day, hour, minute);
-  // Date takes February 31 as March 3: a day that is not there moves the month.
+  // Date takes a day that is not there as one of the next month.
   return time.getMonth() === month - 1 ? time.getTime() : undefined;
 }
 
@@ -280,8 +286,10 @@ function turnText(file: TrailFile, turn: TrailLine): string {
 
 /** How a process without a `stop` line stands. */
 function endText(file: TrailFile): string {
-  const pid = file.lines.find((line) => line.k === "start")?.pid;
-  if (!isCount(pid)) return "no stop line, and its start has no line";
+  const start = file.lines.find((line) => line.k === "start");
+  if (start === undefined) return "no stop line, and its start has no line";
+  const { pid } = start;
+  if (!isCount(pid)) return "no stop line, and its start names no process";
   try {
     process.kill(pid, 0);
   } catch (err) {
@@ -297,7 +305,7 @@ export function formatReport(read: AuditRead, from = -Infinity, to = Infinity): 
     for (const line of file.lines) {
       if (lineTime(line) < from || lineTime(line) > to) continue;
       if (line.k === "start") {
-        const parent = typeof line.parent === "string" ? `, started by ${line.parent}` : "";
+        const parent = typeof line.parent === "string" ? `, parent ${line.parent}` : "";
         const text = `start, version ${String(line.ver)}, process ${String(line.pid)}${parent}`;
         out.push(`${clockOf(line)} ${text}`);
       } else if (line.k === "stop") {
