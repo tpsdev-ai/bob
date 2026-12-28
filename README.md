@@ -617,8 +617,9 @@ private path into the name of a provider or a model.
 A direct message, a server message that bob was to answer, a job, a mail or a transcript
 that became no turn has an `in.no` line, with where it arrived, the job when one names
 it, and why: `not-allowed` (bob takes none of this kind, or did not accept its sender,
-place or signature), `busy`, `duplicate`, `malformed`, `stopping`, `no-text` or `failed`
-(an error came before the turn began). The line holds no name, id, address or text of
+place or signature), `busy` (its turn could not begin then, as when the robot is muted),
+`duplicate`, `malformed`, `stopping`, `no-text` or `failed` (an error came before the turn
+began). The line holds no name, id, address or text of
 anybody. It is written when that is decided: a mail that stays in the inbox for another
 try has none yet, and a message or a job whose turn has not come when the process is
 killed has none at all. A server message has none when it does not address bob and
@@ -629,55 +630,62 @@ did not take has one.
 
 A `mem` line is one use of Flair by bob's own client: a memory `search`, `get`, `list`,
 `write` or `delete`, a `soul` entry read or written, or the `start` context of a
-session. It says how that ended for bob (`ok`, `not-found`, `refused` for 401 or 403, or
-`failed`), its milliseconds and, when it ended `ok` or `not-found`, in `rows` how many
-rows bob got, wrote or deleted; `start` has none, because Flair answers it with one
-text. A `mem.row` line follows for each of these rows, with its `id`, its owner in `of`
-when the row names one, and `vis`: `private`, `shared` or `unknown`. An id of bob's own
-form (a name, a hyphen and a UUID) is kept; any other is `other`, because it can be
-words that somebody chose. `mem.held` says how many rows that Flair sent bob did not
-hand on: memories that the conversation may not see, or, when bob reads the memories of
-another agent, private ones and those of anyone else. The `mem` line is written when the
-use has ended for bob: one that a kill cuts off has none, and a write that `failed` can
-still be in Flair. The soul that the setup writes with the administrator's password has
-no `mem` line.
+session. It says how that ended for bob (`ok`, `not-found`, `refused` for an answer 401
+or 403, or `failed`, also for an answer over the size limit and for a call that bob's
+client did not send), its milliseconds and, when it ended `ok` or `not-found`, in `rows`
+how many rows the client returned, wrote or deleted; `start` has none, because bob takes
+one text from Flair's answer. A `mem.row` line follows for each of these rows, with its
+`id`, its owner in `of` when the row names one, and `vis`: `private`, `shared` or
+`unknown`; for a write these are what bob asked for. An id of the form that bob gives (a
+name, a hyphen and a UUID) is kept; any other is `other`, because it can be words that
+somebody chose, and so is an owner that is not of the form of a bob agent's name.
+`mem.held` says how many rows a filter took out: memories that the conversation may not
+see, or, when bob lists the memories of another agent, private ones and those of anyone
+else; what only a limit cuts off is not counted. These lines have the number of the turn
+in which the use began. The `mem` line is written when the use has ended for bob: one
+that a kill cuts off has none, and a write that `failed` can still be in Flair.
 
-From the `start` line until the process ends, bob writes down the connections and requests
+From the `start` line to the `stop` line, bob writes down the connections and requests
 that Node and undici announce of this process, and the programs that it starts. A `conn`
 line is a connection that was made or that failed, with the host as it was asked for and
 the port when it got that far, or `unix` for a local socket. When code answers the lookup
-of a name itself, at once, the line has the address that was tried instead of the name. A
-connection that ends before Node has told of a lookup or has tried an address has no line.
-One that stood has a `conn.end` when it closes, with the bytes read and written; one that
-is still open when the process ends has none.
+of a name itself, at once, the line has the address instead of the name. A connection that
+ends before Node has told of a lookup or has tried an address has no line. One that stood
+has a `conn.end` when it closes, with the bytes read and written; one that is still open
+when the process ends has none.
 
 A `req` line is an HTTP request by `fetch`, `undici`, `node:http` or `node:https`, with
-its method and the answer's status, written when the answer begins, or the error's code
-when it fails before; a method or a code that is not in a fixed list is `other`. With
-`node:http` and `node:https`, an answer that gives the connection over to the program
-(`101`, or any to `CONNECT`) is written when the request closes, and not at all when the
-process ends before. The place in the line is the one that its connection had reached:
-behind an HTTP proxy that is the proxy, and there is none when bob does not know the
-connection, as inside a proxy's tunnel. Connections and requests stand side by side: no
-request says which connection it used. A request by which `fetch` or `undici` changes the
-protocol, as for a WebSocket of Node's own, may have only the connection's lines, and one
-by `node:http2` has only those. UDP, the questions to a name server and what a worker
-thread does have no line.
+the method that its client names and the answer's status, written when the answer begins,
+or the error's code when it fails before. That code is `ABORT_ERR` for an `AbortError` or
+a `TimeoutError`, and for a request by `node:http` that was given up without an error; a
+method or any other code that is not in a fixed list is `other`. With `node:http` and
+`node:https`, an answer that gives the connection over to the program (`101`, or any to
+`CONNECT`) is written when the request closes, with the status that it has then, and not
+at all when the process ends before. The place in the line is the one that its connection
+had reached: behind an HTTP proxy that is the proxy, and there is none when bob does not
+know the connection, as inside a proxy's tunnel. Connections and requests stand side by
+side: no request says which connection it used. A request by which `fetch` or `undici`
+changes the protocol, as for a WebSocket of Node's own, may have only the connection's
+lines, and one by `node:http2` has only those. UDP, the questions to a name server and
+what a worker thread does have no line.
 
 A `proc` line is a program that this process has started or, with `spawnSync`,
 `execFileSync` and `execSync`, is about to start, by name when it is one of a fixed list,
-else `other`. For these three it is the name that the call gives, whatever its options say;
-`execSync` gets a command line and has `sh`. The `proc.end` says how the program ended, and
-`failed` also stands for one that could not be started and for a call of `execFileSync` or
-`execSync` that throws, unless a signal ended the program (`cut-off`); a program that
-outlives the process has none. There is no line for any other call that throws instead of
-starting a program, for a program that the process has started just before it ends, and for
-a call through a copy of one of the three from before the trail. What a program does is not
+else `other`. For `spawnSync` and `execFileSync` it is the last part of the path that the
+call gives, whatever its options say, and `other` for a path with a space in it;
+`execSync` gets a command line and has `sh`. The `proc.end` says how the program ended,
+with its exit code when it has one. `failed` also stands for one that could not be started
+and for a call of `execFileSync` or `execSync` that throws, unless a signal ended the
+program (`cut-off`); an exit code 0 is then left out. A program that outlives the process
+has no `proc.end`. There is no line for any other call that throws instead of starting a
+program, for a program that the process has started just before it ends, and for a call
+through a copy of one of the three from before the trail. What a program does is not
 recorded.
 
-These lines hold no path, no query, no header and no argument. When a turn with a number was
-open as the connection, request or program began, the line has that number. They are the process's own
-account of what it does: code that runs in it can keep something out of them.
+These lines hold no path, no query, no header and no argument. When a turn with a number
+was open as the connection, request or program began, the line has that number. They are
+the process's own account of what it does: code that runs in it can keep something out of
+them.
 
 `bob audit <agent> [--from <time>] [--to <time>] [--json] [--check]` prints the starts
 and stops, the arrivals that became no turn, the turns with their tools, files,

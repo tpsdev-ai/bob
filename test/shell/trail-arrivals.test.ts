@@ -112,7 +112,9 @@ describe("the Discord client's drops", () => {
     // The first DM is not the owner's: dropped without a REST check.
     const inner = client(trail, () => Promise.reject(new Error("no answer")));
     inner.actions.MessageCreate.handle(dm({}));
-    // The second is the owner's by author and type, but the channel check fails.
+    // One more has a line too, though bob's console tells of the first only.
+    inner.actions.MessageCreate.handle(dm({ id: "100000000000000103" }));
+    // The last is the owner's by author and type, but the channel check fails.
     inner.actions.MessageCreate.handle(
       dm({ id: "100000000000000102", author: { id: "777777777777777777", username: MARK } }),
     );
@@ -120,6 +122,7 @@ describe("the Discord client's drops", () => {
     expect(lines()).toEqual([
       line(2, { org: "discord-dm", why: "not-allowed" }),
       line(3, { org: "discord-dm", why: "not-allowed" }),
+      line(4, { org: "discord-dm", why: "not-allowed" }),
     ]);
     const text = fileText(trail);
     expect(text).not.toContain(MARK);
@@ -495,37 +498,50 @@ describe("cron and mail", () => {
     expect(text).not.toContain("id-collide");
   }, 15_000);
 
-  it("writes no line while refused/ is blocked by a file, then one once it is free", async () => {
-    const trail = opened();
-    const inbox = join(home, "inbox");
-    const flint = testKey();
-    const mallory = testKey();
-    let now = CLOCK;
-    const consumer = mailConsumer(inbox, { flint, mallory }, { now: () => now, retryBaseMs: 1000 });
-    const env = signTestEnvelope(
-      { from: "mallory", to: "agent-a", body: MARK, messageId: "id-blocked" },
-      mallory,
-    );
-    consumer.start();
-    rmSync(join(inbox, "refused"), { recursive: true });
-    writeFileSync(join(inbox, "refused"), "not a folder");
-    writeRecord(inbox, "1.json", mailRecord(env));
+  const blocked = [
+    { folder: "refused", from: "mallory", why: "not-allowed" },
+    { folder: "held", from: "flint", why: "malformed" },
+    { folder: "cur", from: "flint", why: "duplicate" },
+  ];
+  for (const { folder, from, why } of blocked)
+    it(`writes no line for a mail that cannot leave the inbox while a file blocks ${folder}/, then ${why}`, async () => {
+      const trail = opened();
+      const inbox = join(home, "inbox");
+      const keys = { flint: testKey(), mallory: testKey() };
+      let now = CLOCK;
+      const consumer = mailConsumer(inbox, keys, { now: () => now, retryBaseMs: 1000 });
+      const mail = { from, to: "agent-a", body: MARK, messageId: "id-blocked" };
+      const record = mailRecord(signTestEnvelope(mail, keys[from as keyof typeof keys]));
+      consumer.start();
+      if (why === "duplicate") {
+        writeRecord(inbox, "1.json", record);
+        await consumer.poll();
+        expect(consumer.stats.replied).toBe(1);
+      }
+      if (why === "malformed") {
+        mkdirSync(join(inbox, "replied"), { recursive: true });
+        writeFileSync(join(inbox, "replied", "id-blocked"), "not a marker\n");
+      }
+      rmSync(join(inbox, folder), { recursive: true, force: true });
+      writeFileSync(join(inbox, folder), "not a folder");
+      writeRecord(inbox, "1.json", record);
 
-    await consumer.poll();
-    expect(lines()).toEqual([]);
+      await consumer.poll();
+      expect(lines()).toEqual([]);
 
-    now += 1000;
-    await consumer.poll();
-    expect(lines()).toEqual([]);
+      now += 1000;
+      await consumer.poll();
+      expect(lines()).toEqual([]);
 
-    rmSync(join(inbox, "refused"));
-    now += 2000;
-    await consumer.poll();
-    await consumer.stop();
+      rmSync(join(inbox, folder));
+      mkdirSync(join(inbox, folder), { recursive: true });
+      now += 2000;
+      await consumer.poll();
+      await consumer.stop();
 
-    expect(lines()).toEqual([line(2, { org: "mail", why: "not-allowed" })]);
-    expect(fileText(trail)).not.toContain(MARK);
-  }, 15_000);
+      expect(lines()).toEqual([line(2, { org: "mail", why })]);
+      expect(fileText(trail)).not.toContain(MARK);
+    }, 15_000);
 });
 
 describe("the turn admission", () => {

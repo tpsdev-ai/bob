@@ -282,6 +282,8 @@ describe("network, request and program observation", () => {
       true, // there only since then
     ]);
     expect(data.uncaughtCode).toBe("ENOENT");
+    // The line comes when the request closes, not while the handler gets the connection.
+    expect(data.handedOver).toEqual([0, 0, 1, 1].map((after) => [0, after]));
     const port = data.port as number;
     const reqs = lines.filter((l) => l.k === "req");
     expect(stripLines(reqs)).toEqual(
@@ -506,6 +508,7 @@ describe("network, request and program observation", () => {
       ["conn.end", 19],
       ["proc.end", 23],
       ["proc.end", 29],
+      ["req", 21],
     ]);
   }, 25_000);
 
@@ -533,7 +536,10 @@ describe("network, request and program observation", () => {
       { k: "conn", host, port },
       { k: "conn", host, port },
       { k: "conn", host, port, err: "other" },
+      { k: "conn", host: "127.0.0.2", err: "other" },
     ]);
+    const report = formatReport(auditTrail("agent-a", home)).join("\n");
+    expect(report.match(/failed \(other\)/g)).toHaveLength(2);
   }, 25_000);
 
   it("u: has one line for each attempt of a socket that connects again, in its own turn", () => {
@@ -574,6 +580,7 @@ describe("network, request and program observation", () => {
       ["close", "abort"],
       ["error ERR_PROXY_TUNNEL", "close"],
     ]);
+    expect(data.handedOver).toEqual([0, 1].map((after) => [0, after]));
     expect(stripLines(lines.filter((l) => l.k === "req"))).toEqual([
       { k: "req", m: "CONNECT", host: "127.0.0.1", port: data.port, st: 200 },
       { k: "req", m: "GET", err: "ABORT_ERR" },
