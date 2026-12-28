@@ -476,7 +476,8 @@ describe("the settings a real session reports", () => {
       role: "builder",
       think: "high",
       extraSources: { [fixture]: "fixture" },
-      tools: ["read"],
+      tools: ["read", "fixture_tool"],
+      excludeTools: ["fixture_tool"],
       steps: [{ text: "DONE" }],
     });
     await runtime.session.prompt("Hi.");
@@ -499,6 +500,64 @@ describe("the settings a real session reports", () => {
     expect(lines[1].step).toBe(lines[0].n);
     expect(lines[2].step).toBe(lines[0].n);
     expect(lines[0].n).toBeLessThan(lines[3].n as number);
+  }, 30_000);
+
+  it("writes settings once per distinct configuration and not on reload", async () => {
+    const trail = new TrailRecorder({ agent: "testbot", home: root });
+    await buildLiveSession({ trail, role: "builder", think: "high" });
+    await buildLiveSession({ trail, role: "builder", think: "high" });
+    const lines = () => auditTrail("testbot", root).files.flatMap((file) => file.lines);
+    expect(lines().map((line) => [line.k, line.name])).toEqual([
+      ["set", undefined],
+      ["set.tool", "read"],
+    ]);
+
+    const { runtime } = await buildLiveSession({ trail, role: "builder", think: "low" });
+    expect(lines().map((line) => [line.k, line.name])).toEqual([
+      ["set", undefined],
+      ["set.tool", "read"],
+      ["set", undefined],
+      ["set.tool", "read"],
+    ]);
+    expect(
+      lines()
+        .filter((line) => line.k === "set")
+        .map((line) => line.think),
+    ).toEqual(["high", "low"]);
+
+    await (runtime.session as unknown as { reload(): Promise<void> }).reload();
+    expect(lines().map((line) => [line.k, line.name])).toEqual([
+      ["set", undefined],
+      ["set.tool", "read"],
+      ["set", undefined],
+      ["set.tool", "read"],
+    ]);
+    expect(auditTrail("testbot", root).findings).toEqual([]);
+  }, 30_000);
+
+  it("writes no line when a start-up check refuses the session", async () => {
+    const missingToolTrail = new TrailRecorder({ agent: "testbot", home: root });
+    await expect(
+      buildLiveSession({ trail: missingToolTrail, tools: ["read", "missing_tool"] }),
+    ).rejects.toThrow(/not active in the session/);
+    expect(auditTrail("testbot", root).files).toHaveLength(0);
+
+    const noReloadTrail = new TrailRecorder({ agent: "testbot", home: root });
+    await expect(
+      buildLiveSession({
+        trail: noReloadTrail,
+        buildSession: async (args) => {
+          const built = await createAgentSessionFromServices(args);
+          Object.defineProperty(built.session, "reload", {
+            value: undefined,
+            configurable: true,
+            writable: true,
+          });
+          return built;
+        },
+      }),
+    ).rejects.toThrow(/no reload\(\)\/bindExtensions\(\)/);
+    expect(auditTrail("testbot", root).files).toHaveLength(0);
   }, 30_000);
 });
 
@@ -569,9 +628,11 @@ interface LiveSessionOptions {
   setupSoulPath?: string;
   extraSources?: Record<string, string>;
   tools?: string[];
+  excludeTools?: string[];
   role?: string;
   think?: "off" | "low" | "high";
   exit?: (code: number) => void;
+  buildSession?: typeof createAgentSessionFromServices;
 }
 
 /** A real pi session built by bob's factory, prompted by the caller. */
@@ -600,13 +661,13 @@ async function buildLiveSession(opts: LiveSessionOptions) {
     config,
     policy: {
       tools: config.tools,
-      excludeTools: [],
+      excludeTools: opts.excludeTools ?? [],
       resident: false,
       allowResidentShell: false,
     },
     deps: { log: () => {}, exit: opts.exit ?? (() => {}) },
     modelRuntime,
-    buildSession: createAgentSessionFromServices,
+    buildSession: opts.buildSession ?? createAgentSessionFromServices,
   });
   const runtime = await createAgentSessionRuntime(bobFactory, {
     cwd: config.cwd,
@@ -1109,6 +1170,9 @@ describe("a terminal session writes stop when the mode exits the process", () =>
         "stop",
       ]);
       expect(lines.at(-1)?.rc).toBe(0);
+      const sets = lines.filter((l) => l.k === "set");
+      expect(sets).toHaveLength(1);
+      expect(sets[0]).toMatchObject({ role: "ea", prov: "ollama", model: "m" });
     }, 30_000);
   }
 });

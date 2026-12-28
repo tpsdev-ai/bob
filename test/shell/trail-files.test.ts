@@ -649,6 +649,8 @@ describe("the recorder", () => {
     expect(emptyLines.map((line) => [line.k, line.name, line.step])).toEqual([
       ["set", undefined, undefined],
     ]);
+    expect(Object.hasOwn(emptyLines[0], "role")).toBe(false);
+    expect(Object.hasOwn(emptyLines[0], "think")).toBe(false);
   });
 
   it("writes the same settings once in a process and a changed set again, whole", () => {
@@ -715,7 +717,106 @@ describe("the recorder", () => {
     expect(lines[0]?.name).toBeUndefined();
   });
 
-  it("prints the same settings once across processes and each change as a new line", () => {
+  it("writes all settings lines again after a failed set or list write", () => {
+    const clock = { t: Date.UTC(2026, 11, 27, 9, 0, 0) };
+    const settings = {
+      prov: "p",
+      model: "m",
+      caps: ["discord"],
+      tools: ["bash", "read"],
+    };
+    const linesOf = (agent: string) =>
+      auditTrail(agent, home)
+        .files.flatMap((file) => file.lines)
+        .map((line) => [line.k, line.name]);
+
+    let setCalls = 0;
+    const r1 = rec("agent-set-fail", clock, {
+      write: (fd, data) => {
+        setCalls += 1;
+        if (setCalls === 1) throw Object.assign(new Error("no space"), { code: "ENOSPC" });
+        return writeSync(fd, data);
+      },
+    });
+    r1.recordSettings(settings);
+    expect(linesOf("agent-set-fail")).toEqual([]);
+    r1.recordSettings(settings);
+    expect(linesOf("agent-set-fail")).toEqual([
+      ["gap", undefined],
+      ["set", undefined],
+      ["set.cap", "discord"],
+      ["set.tool", "bash"],
+      ["set.tool", "read"],
+    ]);
+
+    let listCalls = 0;
+    const r2 = rec("agent-list-fail", clock, {
+      write: (fd, data) => {
+        listCalls += 1;
+        if (listCalls === 3) throw Object.assign(new Error("no space"), { code: "ENOSPC" });
+        return writeSync(fd, data);
+      },
+    });
+    r2.recordSettings(settings);
+    expect(linesOf("agent-list-fail")).toEqual([
+      ["set", undefined],
+      ["set.cap", "discord"],
+      ["gap", undefined],
+      ["set.tool", "read"],
+    ]);
+    r2.recordSettings(settings);
+    expect(linesOf("agent-list-fail")).toEqual([
+      ["set", undefined],
+      ["set.cap", "discord"],
+      ["gap", undefined],
+      ["set.tool", "read"],
+      ["set", undefined],
+      ["set.cap", "discord"],
+      ["set.tool", "bash"],
+      ["set.tool", "read"],
+    ]);
+  });
+
+  it("writes the lines once when names become other or fields stand in another order", () => {
+    const clock = { t: Date.UTC(2026, 11, 27, 9, 0, 0) };
+    const linesOf = (agent: string) =>
+      auditTrail(agent, home)
+        .files.flatMap((file) => file.lines)
+        .map((line) => [line.k, line.name]);
+
+    const normalized = rec("agent-other-same", clock);
+    normalized.recordSettings({ prov: "p", model: "m", caps: ["bad 1!"], tools: [] });
+    normalized.recordSettings({ prov: "p", model: "m", caps: ["bad 2!"], tools: [] });
+    expect(linesOf("agent-other-same")).toEqual([
+      ["set", undefined],
+      ["set.cap", "other"],
+    ]);
+
+    const reordered = rec("agent-field-order", clock);
+    reordered.recordSettings({
+      role: "builder",
+      prov: "p",
+      model: "m",
+      think: "high",
+      caps: ["discord"],
+      tools: ["read"],
+    });
+    reordered.recordSettings({
+      tools: ["read"],
+      caps: ["discord"],
+      think: "high",
+      model: "m",
+      prov: "p",
+      role: "builder",
+    });
+    expect(linesOf("agent-field-order")).toEqual([
+      ["set", undefined],
+      ["set.cap", "discord"],
+      ["set.tool", "read"],
+    ]);
+  });
+
+  it("prints each different set of settings once across processes", () => {
     const clock = { t: Date.UTC(2026, 11, 27, 9, 0, 0) };
     const base = {
       role: "builder",
@@ -733,8 +834,12 @@ describe("the recorder", () => {
     second.recordSettings({ ...base, model: "glm-6" });
     second.recordSettings({ ...base, model: "glm-6", tools: ["bash", "write"] });
     second.recordSettings({ ...base, model: "glm-6", tools: ["bash", "write"], caps: ["discord"] });
+    second.recordSettings(base);
     second.stop(0);
-    const report = formatReport(auditTrail("agent-report", home));
+    const read = auditTrail("agent-report", home);
+    const sets = read.files.flatMap((file) => file.lines).filter((line) => line.k === "set");
+    expect(sets).toHaveLength(6);
+    const report = formatReport(read);
     const sessions = report
       .filter((text) => text.includes(" session: "))
       .map((text) => text.slice(text.indexOf("session:")));
@@ -776,8 +881,8 @@ describe("the recorder", () => {
     const lines = auditTrail("agent-odd", home).files.flatMap((file) => file.lines);
     expect(lines.map((line) => [line.k, line.name])).toEqual([
       ["set", undefined],
-      ["set.cap", "other"],
       ["set.cap", "flair"],
+      ["set.cap", "other"],
       ["set.tool", "other"],
       ["set.tool", "read"],
     ]);

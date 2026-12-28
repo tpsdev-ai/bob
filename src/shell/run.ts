@@ -2971,7 +2971,7 @@ export function resolveRunConfig(opts: ResolveRunConfigOptions): ResolvedRunConf
   const agent = {
     ...(typeof agentBlock?.id === "string" ? { id: agentBlock.id } : {}),
     ...(typeof agentBlock?.name === "string" ? { name: agentBlock.name } : {}),
-    ...(typeof agentBlock?.role === "string" ? { role: agentBlock.role } : {}),
+    ...(typeof agentBlock?.role === "string" ? { role: agentBlock.role.trim() } : {}),
   };
 
   // bob#230: the agent's credential files, collected from bob's own parsed

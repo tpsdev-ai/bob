@@ -415,7 +415,7 @@ export class TrailRecorder {
   private owed: { from: number; why: string } | undefined;
   private stopped = false;
   private made = false;
-  /** The settings written last; the same ones write nothing again in this process. */
+  /** The settings whose lines were all written last; the same ones write nothing again. */
   private lastSettings: string | undefined;
 
   constructor(opts: RecorderOptions) {
@@ -444,13 +444,18 @@ export class TrailRecorder {
   /** Write what this session is made of, a line for each name, unless this process wrote the
    *  same last. */
   recordSettings({ caps, tools, ...set }: TrailSettings): void {
-    const lists = { "set.cap": [...caps].sort(), "set.tool": [...tools].sort() };
-    const settings = JSON.stringify([set, lists]);
+    const rows = (kind: string, names: readonly string[]) =>
+      names
+        .map((name) => String(cleanFields(kind, { name }, this.names).name))
+        .sort()
+        .map((name) => ({ kind, name }));
+    const lists = [...rows("set.cap", caps), ...rows("set.tool", tools)];
+    const settings = JSON.stringify([cleanFields("set", { ...set }, this.names), lists]);
     if (settings === this.lastSettings) return;
-    this.lastSettings = settings;
     const step = this.record("set", { ...set });
-    for (const [kind, names] of Object.entries(lists))
-      for (const name of names) this.record(kind, { name }, { step });
+    if (step === undefined) return;
+    const written = lists.map(({ kind, name }) => this.record(kind, { name }, { step }));
+    this.lastSettings = written.includes(undefined) ? undefined : settings;
   }
 
   /** Milliseconds since the recorder was made, from the monotonic clock. */

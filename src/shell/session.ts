@@ -2083,11 +2083,6 @@ export function createBobRuntimeFactory(input: BobFactoryInput): CreateAgentSess
         ...(contractBlock !== undefined ? { contractBlock } : {}),
         checkedSessionManager: sessionManager,
       });
-      // bob#625: the checks have passed, so what this session is made of is known.
-      const { trail, role, provider: prov, model, thinking: think } = config;
-      const caps = config.extensionSources.flatMap((s) => config.capabilityBySource?.[s] ?? []);
-      const tools = (result.session as unknown as AuditSession).getActiveToolNames();
-      trail?.recordSettings({ role, prov, model, think, caps, tools });
     };
 
     // Creation: a throw is enough. The caller (run.ts/persistent.ts/the
@@ -2199,6 +2194,17 @@ export function createBobRuntimeFactory(input: BobFactoryInput): CreateAgentSess
       }
       throw err;
     }
+
+    // bob#625: every check has passed. A reload changes none of this: its audit refuses
+    // other active tools than the policy's.
+    config.trail?.recordSettings({
+      role: config.role,
+      prov: config.provider,
+      model: config.model,
+      think: config.thinking,
+      caps: config.extensionSources.flatMap((s) => config.capabilityBySource?.[s] ?? []),
+      tools: (result.session as unknown as AuditSession).getActiveToolNames(),
+    });
 
     return {
       ...result,
