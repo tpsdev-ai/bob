@@ -308,21 +308,35 @@ export class DiscordJsClient implements DiscordClient {
       // A group is nobody's own DM: its messages end here, without a question to Discord.
       else if (fromOwner && m.channel?.type !== ChannelType.GroupDM)
         void this.isOwnerDm(m.channelId, owner).then((confirmed) => {
-          if (confirmed) this.deliver(m, { fromOwner, ownerDm: true });
+          if (confirmed) {
+            this.deliver(m, { fromOwner, ownerDm: true });
+            return;
+          }
+          // The line belongs to this message, not to the shared check: several
+          // can wait for one answer.
+          this.recordArrival?.({
+            org: "discord-dm",
+            state: "dropped",
+            why: "not-allowed",
+            origin: { kind: "discord", channelId: m.channelId },
+          });
         });
-      else if (!this.directDropLogged) {
-        this.directDropLogged = true;
+      else {
         // A group DM, or a DM of somebody who is not the owner: this agent does
-        // not take it. One line each time, under the DM's conversation.
+        // not take it. One line each time, under the DM's conversation; the
+        // console note only the first time.
         this.recordArrival?.({
           org: "discord-dm",
           state: "dropped",
           why: "not-allowed",
           origin: { kind: "discord", channelId: m.channelId },
         });
-        console.error(
-          "discord: dropped a direct message; bob takes only its owner's own new messages and replies in their one-to-one DM.",
-        );
+        if (!this.directDropLogged) {
+          this.directDropLogged = true;
+          console.error(
+            "discord: dropped a direct message; bob takes only its owner's own new messages and replies in their one-to-one DM. Further ones of this kind are dropped without a line.",
+          );
+        }
       }
     });
   }
@@ -367,12 +381,6 @@ export class DiscordJsClient implements DiscordClient {
       () => true,
       () => {
         this.ownerDms.delete(channelId);
-        this.recordArrival?.({
-          org: "discord-dm",
-          state: "dropped",
-          why: "not-allowed",
-          origin: { kind: "discord", channelId },
-        });
         console.error(
           "discord: a direct message could not be confirmed as the owner's and was dropped.",
         );

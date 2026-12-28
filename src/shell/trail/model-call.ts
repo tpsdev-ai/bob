@@ -11,6 +11,12 @@ import type { AssistantMessage, AssistantMessageEvent } from "@earendil-works/pi
 import type { StreamFunction } from "../model-budget.js";
 import type { TrailRecorder } from "./record.js";
 
+/** The event types that carry a text, a thinking or a tool call: the first
+ *  one of them is the time to the first token. */
+function isFirstContent(type: AssistantMessageEvent["type"]): boolean {
+  return type === "text_start" || type === "thinking_start" || type === "toolcall_start";
+}
+
 export type ModelUse = "turn" | "summary" | "talk";
 
 /** `local` for a loopback endpoint, `remote` otherwise. */
@@ -33,17 +39,21 @@ function resultOf(message: AssistantMessage): string {
   return "ok";
 }
 
-/** The usage fields the server reported. An unreported count is left out. */
+/** The usage fields the server reported. pi starts every usage at zero, so a
+ *  fresh count is not a report: a zero is left out, and so is one the server
+ *  did not send. pi's `input` is without the cached tokens; `cacheRead` is
+ *  counted apart. `think` is kept as pi gives it (absent when it did not). */
 function usageFields(usage: AssistantMessage["usage"] | undefined): Record<string, number> {
   if (usage === undefined || usage === null) return {};
   const out: Record<string, number> = {};
   const put = (key: string, value: unknown): void => {
-    if (typeof value === "number" && Number.isFinite(value)) out[key] = value;
+    if (typeof value === "number" && Number.isFinite(value) && value > 0) out[key] = value;
   };
   put("in", (usage as { input?: unknown }).input);
   put("out", (usage as { output?: unknown }).output);
   put("cached", (usage as { cacheRead?: unknown }).cacheRead);
-  put("think", (usage as { reasoning?: unknown }).reasoning);
+  const reasoning = (usage as { reasoning?: unknown }).reasoning;
+  if (typeof reasoning === "number" && Number.isFinite(reasoning)) out.think = reasoning;
   return out;
 }
 
@@ -121,15 +131,24 @@ export function recordModelStream(
     const n = recorder.record("model", fields);
     const startedAt = performance.now();
     let firstTokenAt: number | undefined;
-    const out = await inner(model, context, options);
+    const ms = (): number => Math.max(0, Math.round(performance.now() - startedAt));
+    const refs = n !== undefined ? { step: n } : {};
+    let out: Awaited<ReturnType<StreamFunction>>;
+    try {
+      out = await inner(model, context, options);
+    } catch (err) {
+      // The request never produced a stream: the `model` line still needs its
+      // end, or the report reads it as a process that died.
+      recorder.record("model.end", { ...fields, ms: ms(), res: "failed" }, refs);
+      throw err;
+    }
     const push = out.push.bind(out);
     out.push = (event: AssistantMessageEvent) => {
-      if (firstTokenAt === undefined && event.type !== "start")
-        firstTokenAt = Math.max(0, Math.round(performance.now() - startedAt));
+      // The first text, thinking or tool-call event; `start`, `done` and
+      // `error` are not content, so a call without one has no `ttft`.
+      if (firstTokenAt === undefined && isFirstContent(event.type)) firstTokenAt = ms();
       push(event);
     };
-    const refs = n !== undefined ? { step: n } : {};
-    const ms = (): number => Math.max(0, Math.round(performance.now() - startedAt));
     const end = (message: AssistantMessage | undefined, res?: string): void => {
       recorder.record(
         "model.end",

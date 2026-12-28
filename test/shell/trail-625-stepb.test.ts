@@ -234,8 +234,8 @@ describe("bob audit with arrivals, routes and models", () => {
     rec.close();
     const text = formatReport(auditTrail("agent-a", home)).join("\n");
     expect(text).toContain("3 arrival(s) not taken: discord not-addressed 2, cron malformed 1");
-    expect(text).toContain("1 model calls (prov-a/model-a)");
-    expect(text).toContain("11 in, 4 out");
+    expect(text).toContain("1 model calls (prov-a/model-a 1)");
+    expect(text).toContain("11 new in, 4 out");
     expect(text).toContain("first token 9ms");
     expect(text).toContain("route prov-b/model-b (limit)");
     expect(text).toContain(

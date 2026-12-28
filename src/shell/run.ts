@@ -1081,6 +1081,7 @@ export async function runAgent(opts: RunOptions): Promise<RunResult> {
   // session exists, so a crash anywhere after this point leaves the start line.
   const recorder = opts.trail ?? new TrailRecorder({ agent: opts.name });
   recorder.setJobs(resolved.cron.map((entry) => entry.name));
+  recorder.setProviders(providerRowNames(resolved, opts.registry));
   resolved.config.trail = recorder;
   const parent = trailParentValue(homedir());
   recorder.start({
@@ -2515,15 +2516,16 @@ export async function runLaunch(opts: LaunchOptions): Promise<number> {
     return result.exitCode;
   }
 
-  const { config, policy, flairBootstrapTarget, cron } = resolveRunConfig({
-    name: opts.name,
-    agentsRoot: opts.agentsRoot ?? join(homedir(), "agents"),
-    model: opts.model,
-    ...(opts.registry !== undefined ? { registry: opts.registry } : {}),
-    ...(opts.hostRoot !== undefined ? { hostRoot: opts.hostRoot } : {}),
-    ...(opts.positionsRoot !== undefined ? { positionsRoot: opts.positionsRoot } : {}),
-    ...(opts.taskBinding !== undefined ? { taskBinding: opts.taskBinding } : {}),
-  });
+  const { config, policy, flairBootstrapTarget, cron, provider, model, fallbacks } =
+    resolveRunConfig({
+      name: opts.name,
+      agentsRoot: opts.agentsRoot ?? join(homedir(), "agents"),
+      model: opts.model,
+      ...(opts.registry !== undefined ? { registry: opts.registry } : {}),
+      ...(opts.hostRoot !== undefined ? { hostRoot: opts.hostRoot } : {}),
+      ...(opts.positionsRoot !== undefined ? { positionsRoot: opts.positionsRoot } : {}),
+      ...(opts.taskBinding !== undefined ? { taskBinding: opts.taskBinding } : {}),
+    });
   // bob#609: only here, so a setup session, which bob also opens in the TUI, does not get it.
   config.launch = true;
   // bob#254 — the interactive path builds a real system prompt too, so it loads
@@ -2539,6 +2541,12 @@ export async function runLaunch(opts: LaunchOptions): Promise<number> {
   const trail = opts.trail ?? new TrailRecorder({ agent: opts.name });
   config.trail = trail;
   trail.setJobs(cron.map((entry) => entry.name));
+  trail.setProviders(
+    providerRowNames(
+      { provider, model, ...(fallbacks !== undefined ? { fallbacks } : {}) },
+      opts.registry,
+    ),
+  );
   trail.start({ ver: readBuildInfo().version, pid: process.pid });
   let code: number;
   try {
@@ -3323,6 +3331,20 @@ export function declaredProviderName(yamlText: string): string | undefined {
 // provider override through the same table.
 export function mapBobProviderToPi(bobProvider: string, registry?: ProviderRegistry): string {
   return resolveRuntimeProviderName(bobProvider, registry);
+}
+
+/** The `provider/model` rows a recorder's trail accepts: this agent's own
+ *  provider first, then each fallback, each mapped to the runtime id it runs as. */
+export function providerRowNames(
+  resolved: { provider: string; model: string; fallbacks?: readonly ProviderFallbackEntry[] },
+  registry?: ProviderRegistry,
+): string[] {
+  return [
+    `${resolved.provider}/${resolved.model}`,
+    ...(resolved.fallbacks ?? []).map(
+      (entry) => `${resolveRuntimeProviderName(entry.name, registry)}/${entry.model}`,
+    ),
+  ];
 }
 
 // Read soul.md (the appended persona). Returns "" when absent so the session

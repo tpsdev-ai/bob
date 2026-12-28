@@ -197,8 +197,8 @@ describe("a talk records how each question ended", () => {
     settle();
     await new Promise<void>((resolve) => setImmediate(resolve));
     const lines = linesOf("agent-a");
-    expect(lines.map((line) => line.k)).toEqual(["start", "turn", "turn.end", "stop"]);
-    expect(lines[2].res).toBe("cut-off");
+    expect(lines.map((line) => line.k)).toEqual(["start", "in", "turn", "turn.end", "stop"]);
+    expect(lines[3].res).toBe("cut-off");
   }, 20_000);
 });
 

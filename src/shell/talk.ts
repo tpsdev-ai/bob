@@ -14,7 +14,7 @@ import { openLocked } from "./google-broker/journal.js";
 import { googlePolicyDir, grantIsCurrent, readGooglePolicy } from "./google-broker/policy.js";
 import { type AnswerQuestion, createPrivateAnswers, NO_ANSWER_LINE } from "./private-answers.js";
 import type { ProviderRegistry } from "./provider-registry.js";
-import { resolveRunConfig } from "./run.js";
+import { providerRowNames, resolveRunConfig } from "./run.js";
 import { TrailRecorder } from "./trail/record.js";
 
 /** How long a talk waits for a question. */
@@ -100,6 +100,7 @@ export async function runTalk(options: TalkOptions): Promise<number> {
   (options.lock ?? lockTalk)(join(googlePolicyDir(google.hostRoot, name), "talk.lock"));
   // bob#625: a talk is a process of its own, with a start, a stop and one turn for each question.
   const trail = new TrailRecorder({ agent: name });
+  trail.setProviders(providerRowNames(run, registry));
   const answer = (options.answers ?? createPrivateAnswers)({
     google,
     granted,

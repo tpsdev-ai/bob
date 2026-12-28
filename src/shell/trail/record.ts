@@ -79,6 +79,7 @@ export const TRAIL_ROUTE_WHY = [
   "probe",
   "no-session",
   "all-refused",
+  "not-included",
 ] as const;
 export const TRAIL_MODEL_LOC = ["local", "remote"] as const;
 export const TRAIL_MODEL_USE = ["turn", "summary", "talk"] as const;
@@ -211,6 +212,15 @@ export function cleanFields(
     const value = fields[key];
     if (value === undefined) continue;
     if (fieldSpec.type === "name") {
+      // A model call names one row of this agent's configuration; a pair that is
+      // not a row there is `unlisted`.
+      if ((kind === "model" || kind === "model.end") && (key === "prov" || key === "model")) {
+        const prov = fields.prov;
+        const model = fields.model;
+        const row = typeof prov === "string" && typeof model === "string" ? `${prov}/${model}` : "";
+        out[key] = row.length > 0 && known.providers.has(row) ? cleanName(value) : "unlisted";
+        continue;
+      }
       const allowed =
         kind === "tool" || kind === "tool.end" || kind === "tool.no"
           ? known.tools
@@ -304,6 +314,8 @@ export class TrailRecorder {
   private failureWhy = "other";
   /** A short write left a row without its line end; the next line starts anew. */
   private torn = false;
+  /** Set by `stop()`: no later step is written, not even one that settles late. */
+  private stopped = false;
   private pendingStart: { n: number; fields: Record<string, unknown> } | undefined;
 
   constructor(opts: RecorderOptions) {
@@ -358,7 +370,9 @@ export class TrailRecorder {
   }
 
   stop(rc: number): number | undefined {
-    return this.record("stop", { rc });
+    const n = this.record("stop", { rc });
+    this.stopped = true;
+    return n;
   }
 
   close(): void {
@@ -394,6 +408,9 @@ export class TrailRecorder {
     fields: Record<string, unknown> = {},
     refs: RefNumbers = {},
   ): number | undefined {
+    // After `stop` there is no step to count and no line to write: a `model.end`
+    // that settles later must not open the file again.
+    if (this.stopped) return undefined;
     if (this.failedFrom !== undefined) {
       if (!this.recover()) {
         const cur = this.n + 1;

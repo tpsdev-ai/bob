@@ -377,6 +377,34 @@ function clock(line: TrailLine): string {
   return typeof line.t === "string" ? line.t.slice(11, 19) : "??:??:??";
 }
 
+/** The tokens the server reported for these calls. pi's `input` counts only
+ *  new tokens; the cached ones are reported with `cacheRead` and summed apart. */
+function tokenText(ends: TrailLine[]): string {
+  let tin: number | undefined;
+  let tout: number | undefined;
+  let cached: number | undefined;
+  for (const end of ends) {
+    if (typeof end.in === "number") tin = (tin ?? 0) + end.in;
+    if (typeof end.out === "number") tout = (tout ?? 0) + end.out;
+    if (typeof end.cached === "number") cached = (cached ?? 0) + end.cached;
+  }
+  const bits: string[] = [];
+  if (tin !== undefined) bits.push(`${tin} new in`);
+  if (tout !== undefined) bits.push(`${tout} out`);
+  if (cached !== undefined) bits.push(`${cached} cached`);
+  return bits.length > 0 ? bits.join(", ") : "tokens not reported";
+}
+
+/** The providers these model lines name, each with its count, as the tools are counted. */
+function providerText(models: TrailLine[]): string {
+  const counts = new Map<string, number>();
+  for (const model of models) {
+    const key = `${String(model.prov)}/${String(model.model)}`;
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  return [...counts].map(([name, count]) => `${name} ${count}`).join(", ");
+}
+
 function nameOf(line: TrailLine): string {
   return typeof line.name === "string" ? line.name : "unlisted";
 }
@@ -422,17 +450,11 @@ export function formatReport(read: AuditRead, opts: Partial<AuditOptions> = {}):
       const parts = [`${clock(turn)} ${org}`];
       parts.push(res === "ok" ? "ok" : res);
       if (models.length > 0) {
-        const first = models[0];
-        const prov = `${String(first.prov)}/${String(first.model)}`;
-        let tin = 0;
-        let tout = 0;
         let ttft: number | undefined;
         for (const end of ends) {
-          if (typeof end.in === "number") tin += end.in;
-          if (typeof end.out === "number") tout += end.out;
           if (ttft === undefined && typeof end.ttft === "number") ttft = end.ttft;
         }
-        const bits = [`${models.length} model calls (${prov})`, `${tin} in, ${tout} out`];
+        const bits = [`${models.length} model calls (${providerText(models)})`, tokenText(ends)];
         if (ttft !== undefined) bits.push(`first token ${ttft}ms`);
         if (openModels.length > 0) bits.push(`open model ${openModels.length}`);
         parts.push(`— ${bits.join(", ")}`);
@@ -450,6 +472,21 @@ export function formatReport(read: AuditRead, opts: Partial<AuditOptions> = {}):
       }
       out.push(parts.join(" "));
     }
+  }
+
+  // bob#625 step B: model calls that belong to no turn (a summary while idle).
+  const outside = lines.filter((line) => line.k === "model" && line.turn === undefined);
+  if (outside.length > 0) {
+    const steps = new Set(outside.map((line) => line.n));
+    const outsideEnds = lines.filter(
+      (line) => line.k === "model.end" && line.turn === undefined && steps.has(line.step),
+    );
+    const done = new Set(outsideEnds.map((line) => line.step));
+    const open = outside.filter((line) => !done.has(line.n)).length;
+    const openText = open > 0 ? `, ${open} open` : "";
+    out.push(
+      `${outside.length} model call(s) outside a turn: ${tokenText(outsideEnds)}${openText}.`,
+    );
   }
 
   for (const line of lines) {
@@ -488,17 +525,22 @@ export function formatReport(read: AuditRead, opts: Partial<AuditOptions> = {}):
 
   out.push(`${read.lineCount} lines in the files.`);
   // bob#625 step B: what arrived and was not taken, grouped by origin and reason.
-  const notTaken = lines.filter((line) => line.k === "in" && line.state !== "taken");
-  if (notTaken.length === 0) {
-    out.push("every arrival was taken.");
+  const arrivals = lines.filter((line) => line.k === "in");
+  if (arrivals.length === 0) {
+    out.push("no arrivals in these files.");
   } else {
-    const groups = new Map<string, number>();
-    for (const line of notTaken) {
-      const key = `${String(line.org)} ${String(line.why)}`;
-      groups.set(key, (groups.get(key) ?? 0) + 1);
+    const notTaken = arrivals.filter((line) => line.state !== "taken");
+    if (notTaken.length === 0) {
+      out.push("every arrival was taken.");
+    } else {
+      const groups = new Map<string, number>();
+      for (const line of notTaken) {
+        const key = `${String(line.org)} ${String(line.why)}`;
+        groups.set(key, (groups.get(key) ?? 0) + 1);
+      }
+      const text = [...groups].map(([key, count]) => `${key} ${count}`).join(", ");
+      out.push(`${notTaken.length} arrival(s) not taken: ${text}.`);
     }
-    const text = [...groups].map(([key, count]) => `${key} ${count}`).join(", ");
-    out.push(`${notTaken.length} arrival(s) not taken: ${text}.`);
   }
   out.push(
     read.findings.some((f) => f.fatal !== false)

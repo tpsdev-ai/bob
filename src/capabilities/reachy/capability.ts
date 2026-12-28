@@ -784,7 +784,6 @@ export function wireReachyCapability(opts: WireOptions): WiredReachy {
           log(
             `reachy: dropped an un-addressed transcript (bob recomputed addressed=false; wakeHeard=${decoded.transcript.wakeHeard} alone is not addressing)`,
           );
-          opts.recordArrival?.({ org: "voice", state: "dropped", why: "not-addressed" });
           return { kind: "none" };
         }
         return await admitVoiceTranscript(decoded.transcript);

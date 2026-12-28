@@ -647,7 +647,14 @@ export function createTurnAdmission(
             tried.add(index);
             let attemptTarget: RunSession | undefined;
             if (isJob || index === 0) {
-              attemptTarget = await openSession(index);
+              // A build that throws here leaves no session for this provider, so
+              // the route line says so before the turn fails.
+              try {
+                attemptTarget = await openSession(index);
+              } catch (err) {
+                route(index, "none", "no-session");
+                throw err;
+              }
             } else {
               let built: RunSession | undefined;
               try {
@@ -685,6 +692,7 @@ export function createTurnAdmission(
             const tree = attemptTarget.sessionTree;
             if (tree === undefined) {
               log(`[bob] turn not sent: the session for ${nameOf(index)} keeps no session tree`);
+              route(index, "none", "no-session");
               throw notSent(index);
             }
             // bob#234: before the leaf is remembered, so a refused prompt that is moved
