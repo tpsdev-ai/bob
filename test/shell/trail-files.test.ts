@@ -2008,11 +2008,12 @@ describe("the reader", () => {
     for (const r of [rec("agent-a", clock), rec("agent-a", clock)]) {
       r.record("conn", { host: "flair.test", port: 443 });
       for (let i = 0; i < 2; i++) r.record("in.no", { org: "voice", why: "busy" });
+      r.record("conn", { host: "flair.test", port: 443 });
     }
     const said = formatReport(auditTrail("agent-a", home), undefined, clock.t).slice(0, -3);
     const time = new Date(clock.t).toLocaleString("sv-SE");
     const [conn, no] = [`${time} connection to flair.test:443`, `${time} not taken: voice, busy`];
-    expect(said).toEqual([conn, no, no, conn, no, no]);
+    expect(said).toEqual([conn, no, no, conn, conn, no, no, conn]);
   });
 
   it("outside a turn, a program or a model call that begins in the time range and ends after it is told as open", () => {
