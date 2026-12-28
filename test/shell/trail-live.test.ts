@@ -504,7 +504,7 @@ describe("the settings a real session reports", () => {
 
   it("writes settings once per distinct configuration and not on reload", async () => {
     const trail = new TrailRecorder({ agent: "testbot", home: root });
-    await buildLiveSession({ trail, role: "builder", think: "high" });
+    const high = await buildLiveSession({ trail, role: "builder", think: "high" });
     await buildLiveSession({ trail, role: "builder", think: "high" });
     const lines = () => auditTrail("testbot", root).files.flatMap((file) => file.lines);
     expect(lines().map((line) => [line.k, line.name])).toEqual([
@@ -512,7 +512,7 @@ describe("the settings a real session reports", () => {
       ["set.tool", "read"],
     ]);
 
-    const { runtime } = await buildLiveSession({ trail, role: "builder", think: "low" });
+    await buildLiveSession({ trail, role: "builder", think: "low" });
     expect(lines().map((line) => [line.k, line.name])).toEqual([
       ["set", undefined],
       ["set.tool", "read"],
@@ -525,7 +525,8 @@ describe("the settings a real session reports", () => {
         .map((line) => line.think),
     ).toEqual(["high", "low"]);
 
-    await (runtime.session as unknown as { reload(): Promise<void> }).reload();
+    // Its settings are not the ones written last, so a write at a reload would show.
+    await (high.runtime.session as unknown as { reload(): Promise<void> }).reload();
     expect(lines().map((line) => [line.k, line.name])).toEqual([
       ["set", undefined],
       ["set.tool", "read"],
@@ -542,22 +543,20 @@ describe("the settings a real session reports", () => {
     ).rejects.toThrow(/not active in the session/);
     expect(auditTrail("testbot", root).files).toHaveLength(0);
 
-    const noReloadTrail = new TrailRecorder({ agent: "testbot", home: root });
-    await expect(
-      buildLiveSession({
-        trail: noReloadTrail,
-        buildSession: async (args) => {
-          const built = await createAgentSessionFromServices(args);
-          Object.defineProperty(built.session, "reload", {
-            value: undefined,
-            configurable: true,
-            writable: true,
-          });
-          return built;
-        },
-      }),
-    ).rejects.toThrow(/no reload\(\)\/bindExtensions\(\)/);
-    expect(auditTrail("testbot", root).files).toHaveLength(0);
+    // The last two checks: each needs a method that this session does not have.
+    for (const [method, message] of [
+      ["reload", /no reload\(\)\/bindExtensions\(\)/],
+      ["steer", /does not expose pi's agent stream function/],
+    ] as const) {
+      const trail = new TrailRecorder({ agent: "testbot", home: root });
+      const buildSession: typeof createAgentSessionFromServices = async (args) => {
+        const built = await createAgentSessionFromServices(args);
+        Object.defineProperty(built.session, method, { value: undefined, writable: true });
+        return built;
+      };
+      await expect(buildLiveSession({ trail, buildSession })).rejects.toThrow(message);
+      expect(auditTrail("testbot", root).files).toHaveLength(0);
+    }
   }, 30_000);
 });
 

@@ -777,6 +777,29 @@ describe("the recorder", () => {
     ]);
   });
 
+  it("writes earlier settings again when other ones were lost in between", () => {
+    let calls = 0;
+    const r = rec(
+      "agent-between",
+      { t: Date.UTC(2026, 11, 27, 9, 0, 0) },
+      {
+        write: (fd, data) => {
+          calls += 1;
+          if (calls === 2) throw Object.assign(new Error("no space"), { code: "ENOSPC" });
+          return writeSync(fd, data);
+        },
+      },
+    );
+    for (const model of ["one", "two", "one"])
+      r.recordSettings({ prov: "p", model, caps: [], tools: [] });
+    const lines = auditTrail("agent-between", home).files.flatMap((file) => file.lines);
+    expect(lines.map((line) => [line.k, line.model])).toEqual([
+      ["set", "one"],
+      ["gap", undefined],
+      ["set", "one"],
+    ]);
+  });
+
   it("writes the lines once when names become other or fields stand in another order", () => {
     const clock = { t: Date.UTC(2026, 11, 27, 9, 0, 0) };
     const linesOf = (agent: string) =>
@@ -864,6 +887,27 @@ describe("the recorder", () => {
       expect(runAudit({ agent, home, check: true, write: (text) => out.push(text) })).toBe(1);
       expect(out.join("\n")).toContain("a damaged line");
     }
+  });
+
+  it("writes other for a value without the form of a name, in each field of the settings", () => {
+    const bad = [".env", "-flag", "/etc/passwd", ":id", "café", "a b", "", "x".repeat(65)];
+    const r = rec("agent-forms", { t: Date.UTC(2026, 11, 27, 9, 0, 0) });
+    for (const [i, name] of bad.entries()) {
+      r.recordSettings({ prov: `p${i}`, model: "m", caps: [name], tools: [name] });
+      r.recordSettings({ role: name, prov: name, model: name, think: name, caps: [], tools: [] });
+    }
+    const lines = auditTrail("agent-forms", home).files.flatMap((file) => file.lines);
+    const shown = lines.map(({ k, name, role, prov, model, think }) =>
+      k === "set" ? [role, prov, model, think] : name,
+    );
+    expect(shown).toEqual(
+      bad.flatMap((_, i) => [
+        [undefined, `p${i}`, "m", undefined],
+        "other",
+        "other",
+        ["other", "other", "other", "other"],
+      ]),
+    );
   });
 
   it("writes a tool or capability name that is not one as other, without its text", () => {

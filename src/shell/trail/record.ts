@@ -453,10 +453,11 @@ export class TrailRecorder {
     const lists = [...rows("set.cap", caps), ...rows("set.tool", tools)];
     const settings = JSON.stringify([cleanFields("set", { ...set }, this.names), lists]);
     if (settings === this.lastSettings) return;
+    this.lastSettings = undefined;
     const step = this.record("set", { ...set });
     if (step === undefined) return;
     const written = lists.map(({ kind, name }) => this.record(kind, { name }, { step }));
-    this.lastSettings = written.includes(undefined) ? undefined : settings;
+    if (!written.includes(undefined)) this.lastSettings = settings;
   }
 
   /** Milliseconds since the recorder was made, from the monotonic clock. */

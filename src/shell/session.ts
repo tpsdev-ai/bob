@@ -2195,8 +2195,8 @@ export function createBobRuntimeFactory(input: BobFactoryInput): CreateAgentSess
       throw err;
     }
 
-    // bob#625: every check has passed. A reload changes none of this: its audit refuses
-    // other active tools than the policy's.
+    // bob#625: every check has passed. A reload changes none of this: the configuration is
+    // fixed, and the reload's audit refuses other active tools than the policy's.
     config.trail?.recordSettings({
       role: config.role,
       prov: config.provider,
