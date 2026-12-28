@@ -39,6 +39,7 @@ interface TrailPi {
   on(event: "tool_execution_start", handler: () => void): void;
   on(event: "tool_call", handler: (event: ToolEvent) => void): void;
   on(event: "tool_execution_end", handler: (event: ToolEndEvent) => void): void;
+  on(event: "turn_start", handler: () => void): void;
   on(event: "turn_end", handler: (event: { message?: { stopReason?: string } }) => void): void;
   on(event: "agent_start", handler: () => void): void;
   on(event: "agent_settled", handler: (event: { aborted?: boolean }) => void): void;
@@ -71,7 +72,7 @@ export function createTrailExtension(
       /** The steps of the calls that were let through and have not ended. A model can give two
        *  calls one id; when they are of the same tool too, the first end takes the first step. */
       const open = new Map<string, (number | undefined)[]>();
-      /** The turn of a terminal session, and how pi's last message in it ended. */
+      /** The turn of a terminal session, and how the last round of pi's loop in it ended. */
       let piTurn: TrailTurn | undefined;
       let stopReason: string | undefined;
       pi.on("tool_execution_start", () => {
@@ -104,6 +105,10 @@ export function createTrailExtension(
       // several. A turn here is an agent run.
       pi.on("agent_start", () => {
         piTurn ??= { n: recorder.record("turn", { org: piTurns }) };
+      });
+      // A round that starts and never ends has failed, as when pi cannot save the session.
+      pi.on("turn_start", () => {
+        stopReason = "error";
       });
       pi.on("turn_end", (event) => {
         stopReason = event.message?.stopReason;
