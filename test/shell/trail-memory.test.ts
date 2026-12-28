@@ -736,7 +736,8 @@ describe("the memory steps", () => {
     );
   });
 
-  it("an id of bob's own form stays, any other text becomes other", async () => {
+  it("an id that is a short name and a UUID in small letters stays, any other text becomes other", async () => {
+    const CAPITALS = "ABCDEF00-2222-4333-8444-55555555555A";
     await withFlair(
       () => ({
         body: {
@@ -746,18 +747,22 @@ describe("the memory steps", () => {
             { id: `${"a".repeat(65)}-${ONE}`, agentId: B, visibility: "shared" },
             { id: "not-a-uuid", agentId: B, visibility: "shared" },
             { id: `${"a".repeat(64)}-${ONE}`, agentId: B, visibility: "shared" },
+            { id: `${A}-${CAPITALS}`, agentId: B, visibility: "shared" },
+            { id: `Agent-A-${ONE}`, agentId: B, visibility: "shared" },
           ],
         },
       }),
       async (_flair, client) => {
         await client.search("q", 5);
         expect(told()).toEqual([
-          mem(2, { op: "search", res: "ok", rows: 5, ms: 0 }),
+          mem(2, { op: "search", res: "ok", rows: 7, ms: 0 }),
           row(3, 2, { id: `${A}-${ONE}`, of: A, vis: "private" }),
           row(4, 2, { id: "other", of: B, vis: "private" }),
           row(5, 2, { id: "other", of: B, vis: "shared" }),
           row(6, 2, { id: "other", of: B, vis: "shared" }),
           row(7, 2, { id: `${"a".repeat(64)}-${ONE}`, of: B, vis: "shared" }),
+          row(8, 2, { id: "other", of: B, vis: "shared" }),
+          row(9, 2, { id: "other", of: B, vis: "shared" }),
         ]);
       },
     );
@@ -841,7 +846,7 @@ describe("what a turn holds back", () => {
     );
   });
 
-  it("listBySource writes one line for a page, and nothing about the row that it reads ahead", async () => {
+  it("listBySource writes one `mem` line for a page, and nothing about the row that it reads ahead", async () => {
     const page = (agentId: string, visibility: string) => [
       { id: `${agentId}-${ONE}`, agentId, visibility, createdAt: STAMP },
       { id: `${agentId}-${TWO}`, agentId, visibility: "private", createdAt: STAMP },
