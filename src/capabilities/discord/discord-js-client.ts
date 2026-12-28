@@ -309,7 +309,7 @@ export class DiscordJsClient implements DiscordClient {
         if (!this.directDropLogged) {
           this.directDropLogged = true;
           console.error(
-            "discord: dropped a direct message; bob takes only its owner's own new messages and replies in their one-to-one DM. Further ones of this kind are dropped without a line.",
+            "discord: dropped a direct message; bob takes only its owner's own new messages and replies in their one-to-one DM. This client prints this warning only once.",
           );
         }
       }

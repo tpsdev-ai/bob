@@ -424,9 +424,11 @@ export async function startPersistent(opts: RunPersistentOptions): Promise<Persi
     admission.start();
   } catch (error) {
     // A failed start leaves nothing running: close the admission (it also
-    // releases startup admissions) and release the mail consumer's lock.
+    // releases startup admissions) and release the mail consumer's lock. Each
+    // arrival that waited has its line in the trail before the process ends.
     admission.close();
     await mailConsumer?.stop();
+    await admission.drain();
     throw error;
   }
 

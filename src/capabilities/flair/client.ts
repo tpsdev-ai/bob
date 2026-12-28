@@ -931,6 +931,7 @@ export class FlairHttpClient implements FlairClient {
 
   private async putSoulEntry(key: string, value: string) {
     const id = this.soulEntryId(key);
+    const path = `/Soul/${encodeURIComponent(id)}`;
     const entry = {
       id,
       agentId: this.agentId,
@@ -939,7 +940,7 @@ export class FlairHttpClient implements FlairClient {
       durability: "permanent",
       createdAt: new Date(this.now()).toISOString(),
     };
-    await this.signedFetch("PUT", `/Soul/${encodeURIComponent(id)}`, entry);
+    await this.signedFetch("PUT", path, entry);
     return entry;
   }
 
