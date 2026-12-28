@@ -615,6 +615,33 @@ describe("bob talk: the end and the locks (bob#613)", () => {
   }
 
   it(
+    "cut-short: a lookup during which the talk ends has no end in the trail, and the call after it no line",
+    async () => {
+      const calls = [...(LOOKUP.calls ?? []), ["mail_search", { query: "plan" }]] as Said["calls"];
+      const operations = ["events.list", "events.get", "messages.list", "messages.get"];
+      const t = setUp({ policy: { operations }, say: () => ({ calls }) });
+      const talk = t.open({ googleMs: 3 * WAIT_MS });
+      talk.type("one\r");
+      await until(
+        () => existsSync(join(t.root, "asked-google")),
+        () => talk.screen(),
+      );
+      talk.type("exit\r");
+      expect(await talk.ends()).toBe(0);
+      const read = auditTrail(AGENT, join(t.root, "home"));
+      expect(read.findings).toEqual([]);
+      const lines = read.files[0]?.lines ?? [];
+      const from = lines.findIndex((l) => l.k === "tool");
+      expect(lines.slice(from).filter((l) => !/^(conn|req)/.test(l.k))).toMatchObject([
+        { k: "tool", name: "calendar_events" },
+        { k: "turn.end", res: "cut-off" },
+        { k: "stop" },
+      ]);
+    },
+    LIMIT,
+  );
+
+  it(
     "ctrl-z: the talk goes on, and Ctrl-C still ends it",
     async () => {
       const talk = setUp().open();
