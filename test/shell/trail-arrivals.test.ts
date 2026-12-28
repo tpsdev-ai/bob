@@ -1,5 +1,5 @@
-// bob#625 step D: what arrived and became no turn (in.no), one case per caller.
-// Each caller is driven through its real code; capabilities, cron and mail tell the trail
+// bob#625 step D: what arrived and became no turn (in.no), in the callers that tell of it.
+// Each is driven through its real code; capabilities, cron and mail tell the trail
 // on the diagnostics channel, and the turn admission writes directly to it.
 
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
@@ -286,7 +286,7 @@ class NoMemory implements MemoryWriter {
 }
 class NoStore implements OrgEventStore {
   async write(): Promise<{ id: string }> {
-    throw new Error("no audit write is expected here");
+    throw new Error("the event store cannot be reached");
   }
   async getById(): Promise<null> {
     return null;
@@ -396,9 +396,20 @@ describe("the reachy capability's drops", () => {
     expect(fileText(trail)).not.toContain(MARK);
   }, 10_000);
 
-  it("writes nothing for a transcript that becomes a turn or that comes without a link, and failed without a voice session", async () => {
+  it("writes no in.no for a transcript that becomes a turn or that comes without a link, and failed without a voice session", async () => {
     const trail = opened();
-    const session = { subscribe: () => () => {}, prompt: async () => {}, dispose: () => {} };
+    let hear = (_event: unknown): void => {};
+    const session = {
+      subscribe: (listener: (event: unknown) => void) => {
+        hear = listener;
+        return () => {};
+      },
+      prompt: async () => {
+        const content = [{ type: "text", text: "ok" }];
+        hear({ type: "agent_end", messages: [{ role: "assistant", content }] });
+      },
+      dispose: () => {},
+    };
     for (const opts of [{ voiceSession: async () => session }, {}]) {
       const a = createBoundAdmission({ trail, log: () => {}, ...opts });
       a.start();
@@ -411,11 +422,11 @@ describe("the reachy capability's drops", () => {
       a.close();
       await a.drain();
     }
-    expect(allLines().map(({ k, why }) => [k, why])).toEqual([
-      ["start", undefined],
-      ["turn", undefined],
-      ["turn.end", undefined],
-      ["in.no", "failed"],
+    expect(allLines().map(({ k, org, res, why }) => [k, org, res, why])).toEqual([
+      ["start", undefined, undefined, undefined],
+      ["turn", "voice", undefined, undefined],
+      ["turn.end", "voice", "ok", undefined],
+      ["in.no", "voice", undefined, "failed"],
     ]);
     expect(fileText(trail)).not.toContain(MARK);
   }, 10_000);
@@ -487,6 +498,29 @@ describe("cron and mail", () => {
     await new Promise((resolve) => setTimeout(resolve, 5));
     expect(fired).toEqual(["nightly"]);
     expect(lines()).toEqual(waiting);
+  });
+
+  it("fires a job as often as it is due, also when one entry stands there twice", async () => {
+    opened(["nightly"]);
+    const due: (() => void)[] = [];
+    let fired = 0;
+    const entry = { name: "nightly", schedule: "* * * * *", prompt: MARK };
+    const scheduler = startCronScheduler({
+      entries: [entry, entry],
+      fire: async () => {
+        fired += 1;
+      },
+      log: () => {},
+      setTimer: (run) => {
+        due.push(run);
+        return 0 as never;
+      },
+      clearTimer: () => {},
+    });
+    for (const run of due.slice()) run();
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    scheduler.stop();
+    expect([fired, lines()]).toEqual([2, []]);
   });
 
   it("keeps an arrival out of the turn that is open when it comes", async () => {
@@ -806,7 +840,7 @@ describe("cron and mail", () => {
     ["fails", true],
   ] as const)
     for (const then of ["refused", "duplicate"] as const)
-      it(`${ran ? "writes nothing" : `writes ${then}`} for a mail whose launcher (${name}) ${ran ? "ran" : "did not run"} and that is ${then} then`, async () => {
+      it(`writes ${ran ? "nothing" : then === "refused" ? "not-allowed" : then} for a mail whose launcher (${name}) ${ran ? "ran" : "did not run"} and that is ${then} then`, async () => {
         opened();
         const inbox = join(home, "inbox");
         const keys = { flint: testKey() };
@@ -815,11 +849,16 @@ describe("cron and mail", () => {
         const launch = launcherTurnRunner({ launcherPath: join(home, name) });
         let now = CLOCK;
         let tries = 0;
+        let told: string[] = [];
         const consumer = mailConsumer(inbox, keys, {
           now: () => now,
           retryBaseMs: 1000,
-          runTurn: async (input, signal) =>
-            tries++ === 0 ? launch(input, signal) : { kind: "silent" },
+          runTurn: async (input, signal) => {
+            if (tries++ > 0) return { kind: "silent" };
+            const outcome = await launch(input, signal);
+            told = Object.keys(outcome);
+            return outcome;
+          },
         });
         const mail = { from: "flint", to: "agent-a", body: MARK, messageId: "id-launch" };
         const record = mailRecord(signTestEnvelope(mail, keys.flint));
@@ -828,6 +867,9 @@ describe("cron and mail", () => {
         await consumer.poll();
         expect(existsSync(join(inbox, "new", "1.json"))).toBe(true);
         expect([tries, consumer.stats.dispatchFailed, lines()]).toEqual([1, 1, []]);
+        // For the one that cannot be started, the call itself throws.
+        const answer = name === "plain/none" ? [] : ["kind", "reason", "detail"];
+        expect(told).toEqual(answer);
         if (then === "refused") keys.flint = testKey();
         else {
           // Another delivery of it has a turn that ends.
@@ -843,6 +885,34 @@ describe("cron and mail", () => {
         const why = then === "refused" ? "not-allowed" : "duplicate";
         expect(lines()).toEqual(ran ? [] : [line(lines()[0]?.n as number, { org: "mail", why })]);
       }, 15_000);
+
+  it("writes nothing for a mail whose program ran once, also when the launcher is gone at the next try", async () => {
+    opened();
+    const inbox = join(home, "inbox");
+    const keys = { flint: testKey() };
+    const launcherPath = join(home, "fails");
+    writeFileSync(launcherPath, "#!/bin/sh\nexit 1\n", { mode: 0o700 });
+    let now = CLOCK;
+    const consumer = mailConsumer(inbox, keys, {
+      now: () => now,
+      retryBaseMs: 1000,
+      runTurn: launcherTurnRunner({ launcherPath }),
+    });
+    const mail = { from: "flint", to: "agent-a", body: MARK, messageId: "id-gone" };
+    writeRecord(inbox, "1.json", mailRecord(signTestEnvelope(mail, keys.flint)));
+    consumer.start();
+    await consumer.poll();
+    rmSync(launcherPath);
+    now += 1000;
+    await consumer.poll();
+    expect(consumer.stats.dispatchFailed).toBe(2);
+    keys.flint = testKey();
+    now += 2000;
+    await consumer.poll();
+    await consumer.stop();
+    expect(existsSync(join(inbox, "refused", "1.json"))).toBe(true);
+    expect(lines()).toEqual([]);
+  }, 15_000);
 
   for (const late of ["reply", "marker"] as const)
     it(`writes duplicate for the second delivery that ends a first one whose ${late} failed`, async () => {
@@ -1002,6 +1072,38 @@ describe("the turn admission", () => {
     expect(lines()).toEqual([line(2, { org: "voice", why: "stopping" })]);
     expect(allLines().filter((l) => l.k === "turn" || l.k === "turn.end")).toEqual([]);
   }, 10_000);
+
+  for (const recorded of [true, false])
+    it(`refuses with the plain error a job whose session is built while the admission closes (recorded: ${recorded})`, async () => {
+      const trail = recorded ? opened(["nightly"]) : undefined;
+      let prompts = 0;
+      const prompt = async () => {
+        prompts += 1;
+      };
+      const session = { subscribe: () => () => {}, prompt, dispose: () => {} };
+      const a = createBoundAdmission({
+        ...(trail && { trail }),
+        log: () => {},
+        ownSession: async () => {
+          a.close();
+          return { session, close: () => {} };
+        },
+      });
+      a.start();
+      const job = { kind: "cron", job: "nightly" } as const;
+      expect(await refusalOf(a.admitTurn(job, "hi"))).toEqual(CLOSED);
+      // And one that comes when it is closed already.
+      expect(await refusalOf(a.admitTurn(job, "hi"))).toEqual(CLOSED);
+      await a.drain();
+      expect(prompts).toBe(0);
+      if (recorded)
+        expect(allLines().map(({ k, res, why }) => [k, res, why])).toEqual([
+          ["start", undefined, undefined],
+          ["turn", undefined, undefined],
+          ["turn.end", "failed", undefined],
+          ["in.no", undefined, "stopping"],
+        ]);
+    }, 10_000);
 
   it("writes stopping when admission closes inside preflight.beforeStart", async () => {
     const trail = opened();

@@ -115,8 +115,15 @@ export type TurnFailure = "timeout" | "stopped" | "launcher-missing" | "exit" | 
 export type TurnOutcome =
   | { kind: "final"; text: string }
   | { kind: "silent" }
-  /** `unstarted`: no program ran for the turn. */
-  | { kind: "failed"; reason: TurnFailure; detail: string; unstarted?: true };
+  | { kind: "failed"; reason: TurnFailure; detail: string };
+
+/** The outcomes of turns for which no program ran, kept beside them: what a caller gets says
+ *  no more than its reason and its detail. */
+const noProgram = new WeakSet<TurnOutcome>();
+const withoutProgram = (outcome: TurnOutcome): TurnOutcome => {
+  noProgram.add(outcome);
+  return outcome;
+};
 
 // Runs one mail turn. MUST stop its work when `signal` aborts (the consumer
 // also stops waiting for it then, so a runner that ignores the signal cannot
@@ -309,12 +316,12 @@ export function launcherTurnRunner(opts: LauncherTurnRunnerOptions): TurnRunner 
         stderr = (stderr + chunk.toString("utf8")).slice(-4096);
       });
       child.on("error", (err: NodeJS.ErrnoException) => {
-        finish({
+        const failed: TurnOutcome = {
           kind: "failed",
           reason: err.code === "ENOENT" ? "launcher-missing" : "exit",
           detail: `${opts.launcherPath}: ${err.message}`,
-          ...(pgid === undefined ? { unstarted: true } : {}),
-        });
+        };
+        finish(pgid === undefined ? withoutProgram(failed) : failed);
       });
       child.on("close", (code, sig) => {
         // Normal result collection. If the reap exhausted first, this shares
@@ -912,7 +919,7 @@ export class MailConsumer {
     if (replyText === undefined) {
       this.log(`tps-mail: ${messageId} from ${sender}: running one fresh-session turn`);
       const outcome = await this.runBoundedTurn({ sender, messageId, body });
-      if (outcome.kind !== "failed" || !outcome.unstarted) this.hadTurn.add(file);
+      if (!noProgram.has(outcome)) this.hadTurn.add(file);
       // A stopped consumer never acks, marks or replies for a cut turn: the
       // mail stays in new/ and the next runtime re-delivers it.
       if (this.stopped) return;
@@ -1100,12 +1107,11 @@ export class MailConsumer {
     });
     try {
       return await Promise.race([
-        this.runTurn(input, controller.signal).catch(
-          (err): TurnOutcome => ({
+        this.runTurn(input, controller.signal).catch((err) =>
+          withoutProgram({
             kind: "failed",
             reason: "exit",
             detail: err instanceof Error ? err.message : String(err),
-            unstarted: true,
           }),
         ),
         aborted,

@@ -515,7 +515,7 @@ describe("whose message it was (#609)", () => {
       const expectNext = async (...next: string[]) => {
         rows.push(...next);
         await until(() => trail().length >= rows.length);
-        // One that comes too much would be there by then.
+        // Some time for one too many.
         await new Promise((resolve) => setTimeout(resolve, 20));
         expect(trail()).toEqual(rows);
       };
