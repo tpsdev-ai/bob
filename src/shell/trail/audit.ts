@@ -234,7 +234,7 @@ function modelText(calls: readonly TrailLine[]): string {
   return `${calls.length} model calls (${names}; ${read} tokens in, ${sum("out")} out)`;
 }
 
-/** A step that belongs to no turn. One that has an end is told there. */
+/** A step that belongs to no turn. A model call or a program that has an end is told there. */
 function loneText(line: TrailLine, open: ReadonlySet<TrailLine>): string | undefined {
   const place = [line.host, line.port].filter((part) => part !== undefined).join(":");
   switch (line.k) {
