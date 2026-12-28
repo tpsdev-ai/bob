@@ -26,7 +26,10 @@ const TWO = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
 const THREE = "01234567-89ab-cdef-0123-456789abcdef";
 
 let home: string;
+/** The recorder's monotonic clock, in milliseconds. */
+let tick: number;
 beforeEach(() => {
+  tick = 0;
   home = mkdtempSync(join(tmpdir(), "bob-trail-memory-"));
 });
 afterEach(() => {
@@ -39,17 +42,21 @@ function opened(): TrailRecorder {
     home,
     boot: BOOT,
     now: () => new Date(CLOCK),
-    mono: () => 0,
+    mono: () => tick,
   });
 }
 
-function clientAt(url: string): FlairHttpClient {
+function clientAt(
+  url: string,
+  more: Partial<ConstructorParameters<typeof FlairHttpClient>[0]> = {},
+): FlairHttpClient {
   return new FlairHttpClient({
     url,
     agentId: A,
     keyFile: "/unused",
     readFile: () => Buffer.alloc(32, 7),
     now: () => CLOCK,
+    ...more,
   });
 }
 
@@ -63,7 +70,6 @@ interface Reply {
   body?: unknown;
   text?: string;
   hang?: boolean;
-  done?: () => void;
 }
 interface FakeFlair {
   url: string;
@@ -82,18 +88,12 @@ async function flare(answer: (asked: Asked) => Reply | Promise<Reply>): Promise<
       const got = { method: req.method ?? "", path: req.url ?? "", body };
       asked.push(got);
       void Promise.resolve(answer(got)).then((reply) => {
-        try {
-          if (reply.hang) {
-            req.socket.destroy();
-            return;
-          }
-          if (!res.destroyed && !res.writableEnded) {
-            res.writeHead(reply.status ?? 200, { "content-type": "application/json" });
-            res.end(reply.text ?? JSON.stringify(reply.body === undefined ? {} : reply.body));
-          }
-        } finally {
-          reply.done?.();
+        if (reply.hang) {
+          req.socket.destroy();
+          return;
         }
+        res.writeHead(reply.status ?? 200, { "content-type": "application/json" });
+        res.end(reply.text ?? JSON.stringify(reply.body === undefined ? {} : reply.body));
       });
     });
   });
@@ -260,13 +260,13 @@ describe("the memory steps", () => {
         if (asked.path === `/Memory/${A}-${ONE}` && asked.method === "PUT") return { body: {} };
         if (asked.path === `/Memory/${A}-${TWO}` && asked.method === "DELETE")
           return { body: true };
-        if (asked.path === `/Soul/${A}%3Anote` && asked.method === "PUT") return { body: {} };
+        // Flair takes a soul entry from an operator only.
+        if (asked.path === `/Soul/${A}%3Anote` && asked.method === "PUT")
+          return { status: 403, body: { error: "soul_write_requires_operator" } };
         if (asked.path === `/Soul/${A}%3Anote` && asked.method === "GET")
           return {
             body: { id: `${A}:note`, agentId: A, key: "note", value: "v", durability: "permanent" },
           };
-        if (asked.path === `/Agent/${B}`) return { body: { id: B } };
-        if (asked.path === "/Presence") return { body: {} };
         return { status: 500, body: {} };
       },
       async (_flair, client) => {
@@ -277,28 +277,25 @@ describe("the memory steps", () => {
         await client.write("body", { id: `${A}-${ONE}` });
         await client.deleteMemory(`${A}-${TWO}`);
         await client.bootstrap({ maxTokens: 10 });
-        await client.soulSet("note", "v");
+        await expect(client.soulSet("note", "v")).rejects.toThrow("-> 403");
         await client.soulGet("note");
-        await client.agentGet(B);
-        await client.presenceBeat({ activity: "coding", currentTask: "work" });
         expect(told()).toEqual([
-          mem(2, { op: "search", res: "ok", rows: 1, ms: expect.any(Number) }),
+          mem(2, { op: "search", res: "ok", rows: 1, ms: 0 }),
           row(3, 2, { id: `${B}-${TWO}`, of: B, vis: "shared" }),
-          mem(4, { op: "get", res: "ok", rows: 1, ms: expect.any(Number) }),
+          mem(4, { op: "get", res: "ok", rows: 1, ms: 0 }),
           row(5, 4, { id: `${A}-${ONE}`, of: A, vis: "private" }),
-          mem(6, { op: "list", res: "ok", rows: 1, ms: expect.any(Number) }),
+          mem(6, { op: "list", res: "ok", rows: 1, ms: 0 }),
           row(7, 6, { id: `${A}-${THREE}`, of: A, vis: "shared" }),
-          mem(8, { op: "list", res: "ok", rows: 1, ms: expect.any(Number) }),
+          mem(8, { op: "list", res: "ok", rows: 1, ms: 0 }),
           row(9, 8, { id: `${A}-${THREE}`, of: A, vis: "shared" }),
-          mem(10, { op: "write", res: "ok", rows: 1, ms: expect.any(Number) }),
+          mem(10, { op: "write", res: "ok", rows: 1, ms: 0 }),
           row(11, 10, { id: `${A}-${ONE}`, of: A, vis: "unknown" }),
-          mem(12, { op: "delete", res: "ok", rows: 1, ms: expect.any(Number) }),
+          mem(12, { op: "delete", res: "ok", rows: 1, ms: 0 }),
           row(13, 12, { id: `${A}-${TWO}`, vis: "unknown" }),
-          mem(14, { op: "start", res: "ok", ms: expect.any(Number) }),
-          mem(15, { op: "soul", res: "ok", rows: 1, ms: expect.any(Number) }),
-          row(16, 15, { id: "other", of: A, vis: "unknown" }),
-          mem(17, { op: "soul", res: "ok", rows: 1, ms: expect.any(Number) }),
-          row(18, 17, { id: "other", of: A, vis: "unknown" }),
+          mem(14, { op: "start", res: "ok", ms: 0 }),
+          mem(15, { op: "soul", res: "refused", ms: 0 }),
+          mem(16, { op: "soul", res: "ok", rows: 1, ms: 0 }),
+          row(17, 16, { id: "other", of: A, vis: "unknown" }),
         ]);
         const [file] = auditTrail(A, home).files;
         expect(readFileSync(file.path, "utf8")).not.toContain("subject-word");
@@ -306,7 +303,7 @@ describe("the memory steps", () => {
     );
   });
 
-  it("write and soulSet write ok and the row for 200 empty, null, and text bodies", async () => {
+  it("write and soulSet write ok and the row for 200 empty, null, and text bodies, if Flair takes both", async () => {
     const replies: Reply[] = [{ text: "" }, { body: null }, { text: "saved" }];
     let writeCalls = 0;
     let soulCalls = 0;
@@ -325,17 +322,17 @@ describe("the memory steps", () => {
           expect(await client.soulSet("note", "v")).toEqual({ id: `${A}:note` });
         }
         expect(told()).toEqual([
-          mem(2, { op: "write", res: "ok", rows: 1, ms: expect.any(Number) }),
+          mem(2, { op: "write", res: "ok", rows: 1, ms: 0 }),
           row(3, 2, { id: `${A}-${ONE}`, of: A, vis: "private" }),
-          mem(4, { op: "soul", res: "ok", rows: 1, ms: expect.any(Number) }),
+          mem(4, { op: "soul", res: "ok", rows: 1, ms: 0 }),
           row(5, 4, { id: "other", of: A, vis: "unknown" }),
-          mem(6, { op: "write", res: "ok", rows: 1, ms: expect.any(Number) }),
+          mem(6, { op: "write", res: "ok", rows: 1, ms: 0 }),
           row(7, 6, { id: `${A}-${ONE}`, of: A, vis: "private" }),
-          mem(8, { op: "soul", res: "ok", rows: 1, ms: expect.any(Number) }),
+          mem(8, { op: "soul", res: "ok", rows: 1, ms: 0 }),
           row(9, 8, { id: "other", of: A, vis: "unknown" }),
-          mem(10, { op: "write", res: "ok", rows: 1, ms: expect.any(Number) }),
+          mem(10, { op: "write", res: "ok", rows: 1, ms: 0 }),
           row(11, 10, { id: `${A}-${ONE}`, of: A, vis: "private" }),
-          mem(12, { op: "soul", res: "ok", rows: 1, ms: expect.any(Number) }),
+          mem(12, { op: "soul", res: "ok", rows: 1, ms: 0 }),
           row(13, 12, { id: "other", of: A, vis: "unknown" }),
         ]);
       },
@@ -366,12 +363,12 @@ describe("the memory steps", () => {
           expect(await client.soulGet("note")).toBeNull();
         }
         expect(told()).toEqual([
-          mem(2, { op: "get", res: "not-found", rows: 0, ms: expect.any(Number) }),
-          mem(3, { op: "delete", res: "not-found", rows: 0, ms: expect.any(Number) }),
-          mem(4, { op: "soul", res: "not-found", rows: 0, ms: expect.any(Number) }),
-          mem(5, { op: "soul", res: "not-found", rows: 0, ms: expect.any(Number) }),
-          mem(6, { op: "soul", res: "not-found", rows: 0, ms: expect.any(Number) }),
-          mem(7, { op: "soul", res: "not-found", rows: 0, ms: expect.any(Number) }),
+          mem(2, { op: "get", res: "not-found", rows: 0, ms: 0 }),
+          mem(3, { op: "delete", res: "not-found", rows: 0, ms: 0 }),
+          mem(4, { op: "soul", res: "not-found", rows: 0, ms: 0 }),
+          mem(5, { op: "soul", res: "not-found", rows: 0, ms: 0 }),
+          mem(6, { op: "soul", res: "not-found", rows: 0, ms: 0 }),
+          mem(7, { op: "soul", res: "not-found", rows: 0, ms: 0 }),
         ]);
       },
     );
@@ -401,14 +398,14 @@ describe("the memory steps", () => {
           await expect(client.bootstrap()).rejects.toThrow(FlairBootstrapError);
         }
         expect(told()).toEqual([
-          mem(2, { op: "get", res: "refused", ms: expect.any(Number) }),
-          mem(3, { op: "get", res: "refused", ms: expect.any(Number) }),
-          mem(4, { op: "get", res: "failed", ms: expect.any(Number) }),
-          mem(5, { op: "get", res: "failed", ms: expect.any(Number) }),
-          mem(6, { op: "start", res: "refused", ms: expect.any(Number) }),
-          mem(7, { op: "start", res: "refused", ms: expect.any(Number) }),
-          mem(8, { op: "start", res: "failed", ms: expect.any(Number) }),
-          mem(9, { op: "start", res: "failed", ms: expect.any(Number) }),
+          mem(2, { op: "get", res: "refused", ms: 0 }),
+          mem(3, { op: "get", res: "refused", ms: 0 }),
+          mem(4, { op: "get", res: "failed", ms: 0 }),
+          mem(5, { op: "get", res: "failed", ms: 0 }),
+          mem(6, { op: "start", res: "refused", ms: 0 }),
+          mem(7, { op: "start", res: "refused", ms: 0 }),
+          mem(8, { op: "start", res: "failed", ms: 0 }),
+          mem(9, { op: "start", res: "failed", ms: 0 }),
         ]);
       },
     );
@@ -440,11 +437,11 @@ describe("the memory steps", () => {
         );
         await expect(client.bootstrap()).rejects.toThrow(FlairBootstrapError);
         expect(told()).toEqual([
-          mem(2, { op: "get", res: "failed", ms: expect.any(Number) }),
-          mem(3, { op: "list", res: "failed", ms: expect.any(Number) }),
-          mem(4, { op: "list", res: "failed", ms: expect.any(Number) }),
-          mem(5, { op: "delete", res: "failed", ms: expect.any(Number) }),
-          mem(6, { op: "start", res: "failed", ms: expect.any(Number) }),
+          mem(2, { op: "get", res: "failed", ms: 0 }),
+          mem(3, { op: "list", res: "failed", ms: 0 }),
+          mem(4, { op: "list", res: "failed", ms: 0 }),
+          mem(5, { op: "delete", res: "failed", ms: 0 }),
+          mem(6, { op: "start", res: "failed", ms: 0 }),
         ]);
       },
     );
@@ -473,15 +470,15 @@ describe("the memory steps", () => {
           },
         ]);
         expect(told()).toEqual([
-          mem(2, { op: "get", res: "failed", ms: expect.any(Number) }),
-          mem(3, { op: "start", res: "failed", ms: expect.any(Number) }),
+          mem(2, { op: "get", res: "failed", ms: 0 }),
+          mem(3, { op: "start", res: "failed", ms: 0 }),
         ]);
         expect(await withoutTrail(flair.url, steps)).toEqual(here);
       },
     );
   });
 
-  it("a write has no line while Flair has it, and ends as failed when Flair kept it and answered 500", async () => {
+  it("a write has no line while Flair has it, and ends as failed when Flair had it and answered 500", async () => {
     const kept: unknown[] = [];
     await withFlair(
       async (asked) => {
@@ -491,89 +488,126 @@ describe("the memory steps", () => {
       async (_flair, client) => {
         expect((await outcomeOf(() => client.write("a memory", {}))).ok).toBe(false);
         expect(kept).toEqual([[true, []]]);
-        expect(told()).toEqual([mem(2, { op: "write", res: "failed", ms: expect.any(Number) })]);
+        expect(told()).toEqual([mem(2, { op: "write", res: "failed", ms: 0 })]);
       },
     );
   });
 
-  it("a timeout writes one failed line on rejection, stays one after late reply", async () => {
-    const getGate = Promise.withResolvers<void>();
-    const getSent = Promise.withResolvers<void>();
-    const bootGate = Promise.withResolvers<void>();
-    const bootSent = Promise.withResolvers<void>();
-    const wake: Array<() => void> = [];
-    let getCalls = 0;
-    let bootCalls = 0;
-    const delay = () =>
-      new Promise<void>((resolve) => {
-        const timer = setTimeout(resolve, 100);
-        wake.push(() => {
-          clearTimeout(timer);
-          resolve();
-        });
-      });
+  it("a time limit writes one failed line, also when the answer still comes", async () => {
+    const trail = opened();
+    const answers: Array<(answer: Response) => void> = [];
+    // It does not end with the signal that it is given.
+    const fetchImpl = () => new Promise<Response>((resolve) => answers.push(resolve));
+    const client = clientAt("http://flair.example", { fetchImpl });
+    expect(await outcomeOf(() => client.get(`${A}-${ONE}`, { timeoutMs: 20 }))).toEqual({
+      ok: false,
+      name: "Error",
+      message: "flair request timed out",
+    });
+    expect(await outcomeOf(() => client.bootstrap({ timeoutMs: 20 }))).toEqual({
+      ok: false,
+      name: "FlairBootstrapError",
+      message: "flair bootstrap: the request timed out",
+      failure: "timeout",
+    });
+    const lines = [
+      mem(2, { op: "get", res: "failed", ms: 0 }),
+      mem(3, { op: "start", res: "failed", ms: 0 }),
+    ];
+    expect(told()).toEqual(lines);
+    answers[0]?.(Response.json({ id: `${A}-${ONE}`, agentId: A }));
+    answers[1]?.(Response.json({ context: "late" }));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(told()).toEqual(lines);
+    trail.stop(0);
+  });
+
+  it("leaves an error that is not Flair's answer as it is, and calls none of them refused", async () => {
+    const trail = opened();
+    const errors = [
+      { message: { toString: "no text" } },
+      { status: 401 },
+      new Error("given up -> 403"),
+      "-> 401",
+      undefined,
+    ];
+    for (const error of errors) {
+      const client = clientAt("http://flair.example", { fetchImpl: () => Promise.reject(error) });
+      const caught = await client.get(`${A}-${ONE}`).then(
+        () => "no error",
+        (err: unknown) => [err],
+      );
+      expect(caught[0]).toBe(error as string);
+    }
+    // Nor an answer that is over the size limit, whatever its status.
+    const fetchImpl = async () => new Response("x".repeat(64), { status: 401 });
+    const client = clientAt("http://flair.example", { fetchImpl });
+    await expect(client.get(`${A}-${ONE}`, { maxResponseBytes: 16 })).rejects.toThrow("size bound");
+    expect(told()).toEqual(
+      [2, 3, 4, 5, 6, 7].map((n) => mem(n, { op: "get", res: "failed", ms: 0 })),
+    );
+    trail.stop(0);
+  });
+
+  it("a call that the client refuses itself writes one failed line and asks Flair nothing", async () => {
     await withFlair(
-      async (asked) => {
-        if (asked.path === `/Memory/${A}-${ONE}`) {
-          getCalls += 1;
-          if (getCalls === 1) {
-            await getGate.promise;
-            return { body: { id: `${A}-${ONE}`, agentId: A }, done: () => getSent.resolve() };
-          }
-          await delay();
-          return { body: { id: `${A}-${ONE}`, agentId: A } };
-        }
-        bootCalls += 1;
-        if (bootCalls === 1) {
-          await bootGate.promise;
-          return { body: { context: "late" }, done: () => bootSent.resolve() };
-        }
-        await delay();
-        return { body: { context: "late" } };
-      },
+      () => ({ status: 500 }),
       async (flair, client) => {
-        try {
-          const getHere = await outcomeOf(() => client.get(`${A}-${ONE}`, { timeoutMs: 20 }));
-          expect(getHere).toEqual({
-            ok: false,
-            name: "Error",
-            message: "flair request timed out",
-          });
-          expect(told()).toEqual([mem(2, { op: "get", res: "failed", ms: expect.any(Number) })]);
-          getGate.resolve();
-          await getSent.promise;
-          await new Promise((resolve) => setTimeout(resolve, 20));
-          expect(told()).toEqual([mem(2, { op: "get", res: "failed", ms: expect.any(Number) })]);
+        const own = clientAt(flair.url, { agentId: "Agent_A" });
+        const calls = [
+          () => client.listOwnBySubject("s", { limit: 0 }),
+          () => client.listOwn({ limit: 0 }),
+          () => client.listBySource("Agent_B", { limit: 2 }),
+          () => client.listBySource(B, { limit: 0 }),
+          () => own.listBySource("Agent_A", { limit: 2 }),
+          () => client.write("x", { id: "\ud800" }),
+          () => client.get("\ud800"),
+          () => client.deleteMemory("\ud800"),
+          () => client.soulSet("\ud800", "v"),
+          () => client.soulGet("\ud800"),
+        ];
+        for (const call of calls) expect((await outcomeOf(call)).ok).toBe(false);
+        const ops = "list list list list list write get delete soul soul".split(" ");
+        expect(told()).toEqual(ops.map((op, at) => mem(at + 2, { op, res: "failed", ms: 0 })));
+        expect(flair.asked).toEqual([]);
+      },
+    );
+  });
 
-          const bootHere = await outcomeOf(() => client.bootstrap({ timeoutMs: 20 }));
-          expect(bootHere).toEqual({
-            ok: false,
-            name: "FlairBootstrapError",
-            message: "flair bootstrap: the request timed out",
-            failure: "timeout",
-          });
-          expect(told()).toEqual([
-            mem(2, { op: "get", res: "failed", ms: expect.any(Number) }),
-            mem(3, { op: "start", res: "failed", ms: expect.any(Number) }),
-          ]);
-          bootGate.resolve();
-          await bootSent.promise;
-          await new Promise((resolve) => setTimeout(resolve, 20));
-          expect(told()).toEqual([
-            mem(2, { op: "get", res: "failed", ms: expect.any(Number) }),
-            mem(3, { op: "start", res: "failed", ms: expect.any(Number) }),
-          ]);
+  it("has the milliseconds from the call to its end, when it is ok and when it failed", async () => {
+    await withFlair(
+      (asked) => {
+        tick += asked.method === "PUT" ? 40 : 25;
+        return asked.method === "PUT" ? { body: {} } : { status: 500 };
+      },
+      async (_flair, client) => {
+        tick = 100;
+        await client.write("body", { id: `${A}-${ONE}` });
+        tick = 200;
+        await expect(client.get(`${A}-${ONE}`)).rejects.toThrow();
+        expect(told()).toEqual([
+          mem(2, { mt: 140, op: "write", res: "ok", rows: 1, ms: 40 }),
+          row(3, 2, { mt: 140, id: `${A}-${ONE}`, of: A, vis: "unknown" }),
+          mem(4, { mt: 225, op: "get", res: "failed", ms: 25 }),
+        ]);
+      },
+    );
+  });
 
-          const there = await withoutTrail(flair.url, [
-            ["get", `${A}-${ONE}`, { timeoutMs: 20 }],
-            ["bootstrap", { timeoutMs: 20 }],
-          ]);
-          expect(there).toEqual([getHere, bootHere]);
-        } finally {
-          getGate.resolve();
-          bootGate.resolve();
-          for (const done of wake) done();
-        }
+  it("keeps the id that bob gives a new memory, also for a name that begins with a hyphen", async () => {
+    await withFlair(
+      () => ({ body: {} }),
+      async (flair, client) => {
+        const { id } = await client.write("body", { visibility: "shared" });
+        const other = clientAt(flair.url, { agentId: "-worker" });
+        const second = await other.write("body");
+        expect(id).toMatch(/^agent-a-[0-9a-f-]{36}$/);
+        expect(told()).toEqual([
+          mem(2, { op: "write", res: "ok", rows: 1, ms: 0 }),
+          row(3, 2, { id, of: A, vis: "shared" }),
+          mem(4, { op: "write", res: "ok", rows: 1, ms: 0 }),
+          row(5, 4, { id: second.id, of: "-worker", vis: "unknown" }),
+        ]);
       },
     );
   });
@@ -584,7 +618,7 @@ describe("the memory steps", () => {
       async (_flair, client) => {
         await client.get(`${A}-${ONE}`);
         expect(told()).toEqual([
-          mem(2, { op: "get", res: "ok", rows: 1, ms: expect.any(Number) }),
+          mem(2, { op: "get", res: "ok", rows: 1, ms: 0 }),
           row(3, 2, { id: "other", of: A, vis: "private" }),
         ]);
       },
@@ -608,9 +642,9 @@ describe("the memory steps", () => {
         },
       }),
       async (_flair, client) => {
-        await client.search("q", 5);
+        await client.search("q", 8);
         expect(told()).toEqual([
-          mem(2, { op: "search", res: "ok", rows: 8, ms: expect.any(Number) }),
+          mem(2, { op: "search", res: "ok", rows: 8, ms: 0 }),
           row(3, 2, { id: `${B}-${TWO}`, of: B, vis: "private" }),
           row(4, 2, { id: `${A}-${ONE}`, of: A, vis: "shared" }),
           row(5, 2, { id: `${A}-${THREE}`, vis: "unknown" }),
@@ -640,7 +674,7 @@ describe("the memory steps", () => {
       async (_flair, client) => {
         await client.search("q", 5);
         expect(told()).toEqual([
-          mem(2, { op: "search", res: "ok", rows: 5, ms: expect.any(Number) }),
+          mem(2, { op: "search", res: "ok", rows: 5, ms: 0 }),
           row(3, 2, { id: `${A}-${ONE}`, of: A, vis: "private" }),
           row(4, 2, { id: "other", of: B, vis: "private" }),
           row(5, 2, { id: "other", of: B, vis: "shared" }),
@@ -695,7 +729,7 @@ describe("what a turn holds back", () => {
           await tools.get("flair_search")?.execute("call", { query: "q", limit: 5 });
         });
         expect(told()).toEqual([
-          mem(3, { turn: 2, op: "search", res: "ok", rows: 4, ms: expect.any(Number) }),
+          mem(3, { turn: 2, op: "search", res: "ok", rows: 4, ms: 0 }),
           row(4, 3, { turn: 2, id: `${A}-${ONE}`, of: A, vis: "unknown" }),
           row(5, 3, { turn: 2, id: `${A}-${TWO}`, of: A, vis: "private" }),
           row(6, 3, { turn: 2, id: `${A}-${THREE}`, of: A, vis: "unknown" }),
@@ -721,9 +755,75 @@ describe("what a turn holds back", () => {
         expect(page.rows.map((item) => item.id)).toEqual([`${B}-${ONE}`]);
         expect(page.dropped).toBe(2);
         expect(told()).toEqual([
-          mem(3, { turn: 2, op: "list", res: "ok", rows: 1, ms: expect.any(Number) }),
+          mem(3, { turn: 2, op: "list", res: "ok", rows: 1, ms: 0 }),
           row(4, 3, { turn: 2, id: `${B}-${ONE}`, of: B, vis: "shared" }),
           held(5, { turn: 2, rows: 2 }),
+        ]);
+      },
+    );
+  });
+
+  it("counts what flair_get and flair_list keep from a direct message", async () => {
+    const hidden = { id: `${A}-${ONE}`, agentId: A, visibility: "private", createdAt: STAMP };
+    const open = {
+      id: `${A}-${TWO}`,
+      agentId: A,
+      createdAt: STAMP,
+      source: source("channel", "unknown"),
+    };
+    const others = [
+      { id: `${B}-${ONE}`, agentId: B, visibility: "shared", createdAt: STAMP },
+      { id: `${B}-${TWO}`, agentId: B, visibility: "private", createdAt: STAMP },
+    ];
+    await withFlair(
+      (asked) => {
+        if (asked.path === `/Memory/${A}-${ONE}`) return { body: hidden };
+        return { body: asked.path.includes(`agentId=${B}`) ? others : [hidden, open, hidden] };
+      },
+      async (flair, _client, trail) => {
+        const tools = wired(flair.url, () => ({ kind: "discord", channelId: "111" }));
+        const use = async (tool: string, params: Record<string, unknown>) =>
+          JSON.stringify(await tools.get(tool)?.execute("call", params));
+        const turn = trail.record("turn", { org: "discord-dm" });
+        const [one, own, listed] = await trail.runInTurn({ n: turn }, async () => [
+          await use("flair_get", { id: `${A}-${ONE}` }),
+          await use("flair_list", { limit: 5 }),
+          await use("flair_list", { source: B, limit: 5 }),
+        ]);
+        expect(one).toContain("(not found)");
+        expect(own).toContain(TWO);
+        expect(own).not.toContain(ONE);
+        expect(listed).toContain(ONE);
+        expect(listed).not.toContain(TWO);
+        const seen = told().filter((line) => line.k !== "mem.row");
+        expect(seen).toEqual([
+          mem(3, { turn: 2, op: "get", res: "ok", rows: 1, ms: 0 }),
+          held(5, { turn: 2, rows: 1 }),
+          mem(6, { turn: 2, op: "list", res: "ok", rows: 3, ms: 0 }),
+          held(10, { turn: 2, rows: 2 }),
+          mem(11, { turn: 2, op: "list", res: "ok", rows: 1, ms: 0 }),
+          held(13, { turn: 2, rows: 1 }),
+        ]);
+      },
+    );
+  });
+
+  it("writes no held-back line for what a limit cuts off", async () => {
+    const found = [ONE, TWO, THREE].map((id) => ({
+      id: `${A}-${id}`,
+      agentId: A,
+      createdAt: STAMP,
+      source: source("channel", "unknown"),
+    }));
+    await withFlair(
+      (asked) => ({ body: asked.path === "/SemanticSearch" ? { results: found } : found }),
+      async (flair) => {
+        const tools = wired(flair.url, () => ({ kind: "discord", channelId: "111" }));
+        await tools.get("flair_search")?.execute("call", { query: "q", limit: 1 });
+        await tools.get("flair_list")?.execute("call", { limit: 2 });
+        expect(told().filter((line) => line.k !== "mem.row")).toEqual([
+          mem(2, { op: "search", res: "ok", rows: 3, ms: 0 }),
+          mem(6, { op: "list", res: "ok", rows: 2, ms: 0 }),
         ]);
       },
     );
@@ -750,7 +850,7 @@ describe("what a turn holds back", () => {
           await tools.get("flair_search")?.execute("call", { query: "q", limit: 5 });
         });
         expect(told()).toEqual([
-          mem(3, { turn: 2, op: "search", res: "ok", rows: 2, ms: expect.any(Number) }),
+          mem(3, { turn: 2, op: "search", res: "ok", rows: 2, ms: 0 }),
           row(4, 3, { turn: 2, id: `${A}-${ONE}`, of: A, vis: "unknown" }),
           row(5, 3, { turn: 2, id: `${A}-${TWO}`, of: A, vis: "unknown" }),
         ]);
@@ -786,22 +886,26 @@ describe("what the file never holds", () => {
           metadata: { note: `meta ${MARK}` },
         });
         await expect(client.get(`${A}-${THREE}`)).rejects.toThrow();
+        const fetchImpl = () => Promise.reject(new Error(`no way to ${MARK}`));
+        const cut = clientAt("http://flair.example", { fetchImpl });
+        await expect(cut.get(`${A}-${THREE}`)).rejects.toThrow(MARK);
         const text = readFileSync(trail.path, "utf8");
         expect(text).not.toContain(MARK);
         expect(text).toContain('"k":"mem"');
         expect(told()).toEqual([
-          mem(2, { op: "search", res: "ok", rows: 2, ms: expect.any(Number) }),
+          mem(2, { op: "search", res: "ok", rows: 2, ms: 0 }),
           row(3, 2, { id: `${A}-${ONE}`, of: A, vis: "unknown" }),
           row(4, 2, { id: "other", of: "other", vis: "unknown" }),
-          mem(5, { op: "write", res: "ok", rows: 1, ms: expect.any(Number) }),
+          mem(5, { op: "write", res: "ok", rows: 1, ms: 0 }),
           row(6, 5, { id: `${A}-${TWO}`, of: A, vis: "unknown" }),
-          mem(7, { op: "get", res: "failed", ms: expect.any(Number) }),
+          mem(7, { op: "get", res: "failed", ms: 0 }),
+          mem(8, { op: "get", res: "failed", ms: 0 }),
         ]);
       },
     );
   });
 
-  it("a presence beat and an agent read write no line", async () => {
+  it("a presence beat and an agent read write no memory line", async () => {
     await withFlair(
       () => ({ body: {} }),
       async (flair, client) => {
@@ -893,9 +997,9 @@ describe("the same client, and the turn that asked", () => {
           firstGate.resolve();
           await pendingFirst;
           expect(told()).toEqual([
-            mem(4, { turn: 3, op: "get", res: "ok", rows: 1, ms: expect.any(Number) }),
+            mem(4, { turn: 3, op: "get", res: "ok", rows: 1, ms: 0 }),
             row(5, 4, { turn: 3, id: `${A}-${THREE}`, of: A, vis: "private" }),
-            mem(6, { turn: 2, op: "search", res: "ok", rows: 2, ms: expect.any(Number) }),
+            mem(6, { turn: 2, op: "search", res: "ok", rows: 2, ms: 0 }),
             row(7, 6, { turn: 2, id: `${A}-${ONE}`, of: A, vis: "private" }),
             row(8, 6, { turn: 2, id: `${A}-${TWO}`, of: A, vis: "shared" }),
           ]);
@@ -907,7 +1011,94 @@ describe("the same client, and the turn that asked", () => {
   });
 });
 
+describe("a use that ends after its turn", () => {
+  it("belongs to the turn in which it began, and to none when none was open then", async () => {
+    const gate = Promise.withResolvers<void>();
+    const asked = Promise.withResolvers<void>();
+    let calls = 0;
+    await withFlair(
+      async () => {
+        calls += 1;
+        if (calls === 3) asked.resolve();
+        await gate.promise;
+        return {
+          body: [
+            { id: `${B}-${ONE}`, agentId: B, visibility: "shared" },
+            { id: `${B}-${TWO}`, agentId: B, visibility: "private" },
+          ],
+        };
+      },
+      async (_flair, client, trail) => {
+        const list = () => client.listBySource(B, { limit: 5 });
+        const first = { n: trail.record("turn", { org: "discord" }) };
+        const before = trail.runInTurn(first, list);
+        const lone = list();
+        trail.endTurn(first, { org: "discord", res: "ok", ms: 1 });
+        trail.sessionTurn = { n: trail.record("turn", { org: "run" }) };
+        const within = list();
+        try {
+          await asked.promise;
+        } finally {
+          gate.resolve();
+        }
+        await Promise.all([before, lone, within]);
+        const turns = (kind: string) => told().filter((line) => line.k === kind);
+        const has = (turn: unknown) => [turn, turn, turn];
+        for (const turn of [2, undefined, 4]) {
+          const one = turns("mem").find((line) => line.turn === turn);
+          const found = turns("mem.row").find((line) => line.step === one?.n);
+          const kept = turns("mem.held").filter((line) => line.turn === turn);
+          expect(kept).toHaveLength(1);
+          expect([one?.turn, found?.turn, kept[0]?.turn]).toEqual(has(turn));
+        }
+        expect(turns("mem")).toHaveLength(3);
+        expect(formatReport(auditTrail(A, home)).join("\n")).toContain(
+          "turn discord: ok — memory: list 1, 1 read (agent-b 1), 1 held back",
+        );
+      },
+    );
+  });
+});
+
 describe("the report's memory clause", () => {
+  it("keeps agents whose names are its own words apart, and counts reads without their lines", async () => {
+    const owners = [A, "own", "other", "Agent_B", undefined];
+    const results = owners.map((agentId) => ({ id: `${A}-${ONE}`, agentId }));
+    await withFlair(
+      () => ({ body: { results } }),
+      async (_flair, client, trail) => {
+        const clause = () => formatReport(auditTrail(A, home)).filter((x) => x.includes("memory:"));
+        const cut = () => {
+          const lines = readFileSync(trail.path, "utf8").trimEnd().split("\n");
+          writeFileSync(trail.path, `${lines.slice(0, -1).join("\n")}\n`);
+        };
+        const turn = trail.record("turn", { org: "run" });
+        await trail.runInTurn({ n: turn }, () => client.search("q", 5));
+        const whose = "its own 1, own 1, another name 2, no owner 1";
+        expect(clause().map((line) => line.slice(line.indexOf("memory:")))).toEqual([
+          `memory: search 1, 5 read (${whose})`,
+        ]);
+        cut();
+        const short = "its own 1, own 1, another name 2, without a line 1";
+        expect(clause()[0]).toEndWith(`memory: search 1, 5 read (${short})`);
+      },
+    );
+  });
+
+  it("counts a read outside a turn whose rows have no lines", async () => {
+    await withFlair(
+      () => ({ body: { results: [{ id: `${A}-${ONE}`, agentId: A }] } }),
+      async (_flair, client, trail) => {
+        await client.search("q", 5);
+        const lines = readFileSync(trail.path, "utf8").trimEnd().split("\n");
+        writeFileSync(trail.path, `${lines.slice(0, -1).join("\n")}\n`);
+        expect(formatReport(auditTrail(A, home))[1]).toEndWith(
+          "memory: search 1, 1 read (without a line 1)",
+        );
+      },
+    );
+  });
+
   it("names a turn's memory, none for a quiet turn, and lone mem and mem.held", async () => {
     const parent = process.env.BOB_TRAIL_PARENT;
     const clock = new Date(CLOCK).toLocaleString("sv-SE");
@@ -969,7 +1160,7 @@ describe("the report's memory clause", () => {
         expect(formatReport(auditTrail(A, home))).toEqual([
           `${clock} start, version ${startVer}, process ${process.pid}${startParent}`,
           `${clock} turn discord-dm: ok — memory: search 2, write 1, get refused 1, ` +
-            "5 read (own 3, agent-b 1, no owner 1), 2 held back",
+            "5 read (its own 3, agent-b 1, no owner 1), 2 held back",
           `${clock} turn run: ok`,
           `${clock} memory: list 1, 1 read (agent-b 1)`,
           `${clock} memory: 1 held back`,

@@ -24,7 +24,7 @@ interface Begun {
   turn: number | undefined;
   start: number;
 }
-/** How a program has ended; both are empty when it was not started. */
+/** What the result or the thrown value of a call says of the program's end. */
 interface Ended {
   status?: number | null;
   signal?: string | null;
@@ -35,10 +35,10 @@ interface Request extends Begun {
 }
 /** One attempt of a socket to connect, and the connection that comes of it. */
 interface Attempt extends Begun {
-  /** True until the first microtask after Node has announced it. */
+  /** True until a microtask that was queued when Node announced it. */
   atOnce: boolean;
   /** The name that was looked up for it. */
-  name?: string;
+  name?: string | undefined;
   place?: { host?: string; port?: number; unix?: true };
   stage?: "failed" | "connected" | "ended";
   step?: number | undefined;
@@ -50,6 +50,8 @@ let watching = false;
 /** The kinds that bob's own modules tell (tell.ts), and no other: `stop` is not one. */
 const TOLD: ReadonlySet<string> = new Set(["in.no", "mem", "mem.held"]);
 const requests = new WeakMap<object, Request>();
+/** The uses of memory that have begun. */
+const uses = new WeakMap<object, Begun>();
 /** The last attempt of each socket. */
 const attempts = new WeakMap<object, Attempt>();
 
@@ -73,7 +75,7 @@ const hear = <T>(channel: string, listener: (message: T) => void): void =>
 
 const begin = (): Begun => ({ turn: trail.openTurn?.n, start: trail.ms() });
 
-/** `AbortError` and `TimeoutError` have one code here: they come with a number or without any. */
+/** `AbortError` and `TimeoutError` have one code here, whatever theirs is. */
 const codeOf = (error: Failure): unknown =>
   quietly(() =>
     error?.name === "AbortError" || error?.name === "TimeoutError" ? "ABORT_ERR" : error?.code,
@@ -117,13 +119,13 @@ function watchSocket(socket: Socket): void {
     socket.on(event as "close", quiet(heard as () => void));
   };
   on("lookup", (at, _err: unknown, address: string, _family: unknown, name: string) => {
-    // An answer at once does not come from a name server. undici gives one of its own when it
-    // connects to an address, with the name in the request's `Host` header.
-    if (at.atOnce && address) return;
     // One that comes when the socket is not connecting is of a lookup that was given up.
     if (!socket.connecting) return;
-    at.name = name;
-    at.place = { host: name };
+    // undici answers at once when it connects to an address, and the name is then the one in the
+    // request's `Host` header. Such a name is left out.
+    const given = at.atOnce && address;
+    at.name = given ? undefined : name;
+    at.place = { host: given || name };
   });
   on("connectionAttempt", (at, address: string, port?: number) => {
     // For a local socket the address is a path, which no line may hold.
@@ -133,7 +135,7 @@ function watchSocket(socket: Socket): void {
     at.stage = "connected";
     at.step = trail.record("conn", { ...at.place }, { turn: at.turn });
   });
-  // An error or an end that is heard while it connects is left to the attempt before this one.
+  // An error or an end that is heard while it connects is not this attempt's.
   on(errorMonitor, (at, error: Failure) => {
     if (socket.connecting) return;
     at.err = codeOf(error);
@@ -144,7 +146,8 @@ function watchSocket(socket: Socket): void {
   });
 }
 
-/** An answer to a request, or its failure. It names the place that its connection reached. */
+/** An answer to a request, or its failure, with the place that its connection reached when the
+ *  socket is one that is known here. */
 function endRequest(
   request: { method: string },
   socket: object | null | undefined,
@@ -164,8 +167,8 @@ function watchRequest(request: ClientRequest): void {
   const fail = (error: Failure): void =>
     endRequest(request, request.socket, { err: codeOf(error) });
   request.on(errorMonitor, quiet(fail));
-  // Node announces no answer that gives the connection over (101, or any to CONNECT) and not
-  // every request that is given up.
+  // Node announces no answer that gives the connection over (101, or any to CONNECT), and
+  // some requests that are given up early close without an error.
   const close = (): void => {
     const { res } = request as { res?: IncomingMessage };
     const answer = res ? { st: res.statusCode } : { err: request.aborted ? "ABORT_ERR" : "other" };
@@ -245,17 +248,21 @@ export function observe(recorder: TrailRecorder): void {
   watching = true;
   hear<{ socket: Socket }>("net.client.socket", ({ socket }) => watchSocket(socket));
   hear<{ process: ChildProcess }>("child_process", ({ process }) => watchProgram(process));
-  const told = ({ kind, fields, rows }: Told): void => {
+  const told = ({ kind, fields, use, rows }: Told): void => {
+    if (kind === "mem.use" && use) uses.set(use, begin());
     if (!TOLD.has(kind) || !fields) return;
+    // An arrival is no step of a turn that happens to be open. A use of memory is one of the
+    // turn in which it began, also when it ends after that turn.
+    const begun = use && uses.get(use);
+    const turn = begun?.turn;
     // The copies read every field before a line has its number, so that one which cannot be
     // read leaves no hole.
-    const step = { ...fields };
+    const step = { ...fields, ...(kind === "mem" && begun && { ms: trail.ms() - begun.start }) };
     const found = (rows ?? []).map((row) => ({ ...row }));
-    // An arrival is no step of a turn that happens to be open; a memory request is.
-    const n = trail.record(kind, step, kind === "in.no" ? { turn: undefined } : {});
-    // The rows of one request follow it, each naming its line, so no number travels back.
+    const n = trail.record(kind, step, { turn });
+    // The rows of one use follow it, each naming its line, so no number travels back.
     if (kind !== "mem" || n === undefined) return;
-    for (const row of found) trail.record("mem.row", row, { step: n });
+    for (const row of found) trail.record("mem.row", row, { step: n, turn });
   };
   trailChannel.subscribe(quiet(told as (message: unknown) => void));
 
