@@ -626,7 +626,7 @@ export function wireReachyCapability(opts: WireOptions): WiredReachy {
       return { kind: "none" };
     }
     // Synchronous, before any await: a transcript over the bounds is dropped
-    // with a fixed-code log line and no audit.
+    // with a fixed-code log line and no OrgEvent.
     const reserved = voiceBounds.reserve();
     if (typeof reserved === "string") {
       lastTranscript = null;
