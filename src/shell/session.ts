@@ -120,6 +120,7 @@ import {
   unsupportedPiProvider,
 } from "./provider-registry.js";
 import type { RunSession, RunSessionConfig } from "./run.js";
+import { sessionFolder } from "./session-folder.js";
 import {
   appendContractOverride,
   buildContractBlock,
@@ -2316,7 +2317,10 @@ export async function runInteractiveSession(input: InteractiveRunInput): Promise
     {
       cwd: config.cwd,
       agentDir: config.piAgentDir,
-      sessionManager: SessionManager.create(config.cwd, join(config.piAgentDir, "sessions")),
+      sessionManager: SessionManager.create(
+        config.cwd,
+        sessionFolder(config.piAgentDir, console.error),
+      ),
     },
   );
   const mode = input.modeFactory

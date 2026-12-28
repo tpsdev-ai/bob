@@ -1,0 +1,1 @@
+- **The folder with an agent's session files is closed to other accounts of the machine (#610).** bob makes `.pi-agent/sessions` with mode `0700`, and takes the rights of group and others from one that is already there.
