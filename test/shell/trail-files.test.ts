@@ -2438,6 +2438,7 @@ describe("the file list", () => {
       "/tmp/csi-\u009b.txt",
       "/tmp/rlo-\u202e.txt",
       "/tmp/lsep-\u2028.txt",
+      "/tmp/psep-\u2029.txt",
       "/tmp/tag-\u{e0001}.txt",
       "/tmp/Frühstück.txt",
     ];
@@ -2453,6 +2454,7 @@ describe("the file list", () => {
       '"/tmp/csi-\\u009b.txt"',
       '"/tmp/rlo-\\u202e.txt"',
       '"/tmp/lsep-\\u2028.txt"',
+      '"/tmp/psep-\\u2029.txt"',
       '"/tmp/tag-\\udb40\\udc01.txt"',
       '"/tmp/Frühstück.txt"',
     ].join(", ");
@@ -2460,7 +2462,7 @@ describe("the file list", () => {
     expect(read.findings).toEqual([]);
     expect(formatReport(read)).toEqual([
       `${time()} start, version 1.0.0, process 1014`,
-      `${time()} turn run: ok — 6 tools (read 6); files: ${shown}`,
+      `${time()} turn run: ok — 7 tools (read 7); files: ${shown}`,
       `${time()} stop, exit code 0`,
       "No faults found in the files.",
       "Not recorded yet: a session's settings.",
