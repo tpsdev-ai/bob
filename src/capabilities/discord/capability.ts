@@ -453,7 +453,10 @@ export function wireDiscordCapability(opts: WireOptions): WiredCapability {
   // admission settles. No latest-sender slot can route a cron reply to Discord.
   const typings = new Set<ReturnType<typeof createTypingHeartbeat>>();
   client.on("message", (msg: DiscordMessage) => {
-    if (!allowed.has(msg.channelId)) return;
+    if (!allowed.has(msg.channelId)) {
+      if (msg.guildId === undefined) notTaken("discord-dm", "not-allowed");
+      return;
+    }
     // bob#612: in the owner's confirmed DM nobody else can be meant.
     if (!config.dispatchAll && !msg.mentionsBot && !msg.ownerDm) return;
     const cleaned = cleanContent(msg.content, msg.mentions);

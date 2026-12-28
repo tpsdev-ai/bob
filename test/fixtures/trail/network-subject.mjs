@@ -534,8 +534,25 @@ async function scenarioL() {
   }
 }
 
-function scenarioM() {
-  openTrail({ agent: "agent-a" });
+async function scenarioM() {
+  const trail = openTrail({ agent: "agent-a" });
+  const kinds = (text) =>
+    text
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line).k);
+  // What the file holds while a program runs: one that bob waits for reads it itself.
+  const read = "process.stdout.write(require('node:fs').readFileSync(process.argv[1]))";
+  const args = ["-e", read, trail.path];
+  const waited = kinds(spawnSync(process.execPath, args, { encoding: "utf8" }).stdout);
+  const child = spawn(process.execPath, ["-e", "process.stdin.resume()"]);
+  await once(child, "spawn");
+  const running = kinds(readFileSync(trail.path, "utf8")).slice(waited.length);
+  // It began outside a turn and ends while one is open.
+  trail.sessionTurn = { n: 9 };
+  child.stdin.end();
+  await once(child, "exit");
+  trail.sessionTurn = undefined;
   spawnSync("echo a", { shell: true });
   execFileSync("echo a", { shell: true });
   spawnSync("echo a", { shell: "/bin/bash" });
@@ -546,7 +563,8 @@ function scenarioM() {
   } catch (err) {
     thrownCode = err?.code ?? null;
   }
-  console.log(JSON.stringify({ missingCode: missing.error?.code ?? null, thrownCode }));
+  const missingCode = missing.error?.code ?? null;
+  console.log(JSON.stringify({ waited, running, missingCode, thrownCode }));
 }
 
 async function scenarioN() {

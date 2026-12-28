@@ -178,7 +178,8 @@ export function observe(recorder: TrailRecorder): void {
   hear<{ process: ChildProcess }>("child_process", ({ process }) => watchProgram(process));
   const told = ({ kind, fields, rows }: Told): void => {
     if (!TOLD.has(kind)) return;
-    const n = trail.record(kind, fields);
+    // An arrival is no step of a turn that happens to be open; a memory request is.
+    const n = trail.record(kind, fields, kind === "in.no" ? { turn: undefined } : {});
     // The rows of one request follow it, each naming its line, so no number travels back.
     if (kind !== "mem" || n === undefined) return;
     for (const row of rows ?? []) trail.record("mem.row", row, { step: n });
