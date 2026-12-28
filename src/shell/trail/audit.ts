@@ -200,7 +200,7 @@ function countNames(
 }
 
 const sumOf = (lines: readonly TrailLine[], key: string): number =>
-  lines.reduce((sum, line) => sum + Number(line[key] ?? 0), 0);
+  lines.reduce((sum, line) => sum + (Number(line[key]) || 0), 0);
 
 /** How many calls each model had, by how they ended, and their tokens. */
 function modelText(calls: readonly TrailLine[], ends: readonly TrailLine[]): string {

@@ -294,6 +294,11 @@ export class TrailRecorder {
     return this.turnContext.run(turn, work);
   }
 
+  /** The turn that is open here. Work that can outlive it keeps this and names it in `refs`. */
+  get openTurn(): TrailTurn | undefined {
+    return this.turnContext.getStore() ?? this.sessionTurn;
+  }
+
   start(fields: Record<string, unknown>): number | undefined {
     return this.record("start", fields);
   }
@@ -324,7 +329,7 @@ export class TrailRecorder {
     this.n += 1;
     const why = this.append(this.n, kind, fields, {
       step: refs.step,
-      turn: refs.turn ?? this.turnContext.getStore()?.n ?? this.sessionTurn?.n,
+      turn: "turn" in refs ? refs.turn : this.openTurn?.n,
     });
     if (why === undefined) return this.n;
     this.owed = { from: this.n, why };

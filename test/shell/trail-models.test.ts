@@ -9,9 +9,10 @@ import type { AssistantMessage, AssistantMessageEventStream } from "@earendil-wo
 import { createAssistantMessageEventStream } from "@earendil-works/pi-ai";
 import { withEmptyResponseRetry } from "../../src/shell/empty-response.js";
 import { markProviderRefusal } from "../../src/shell/provider-refusal.js";
+import { installSessionBudget } from "../../src/shell/session.js";
 import { auditTrail, formatReport } from "../../src/shell/trail/audit.js";
 import { recordModelStream } from "../../src/shell/trail/model-call.js";
-import { TrailRecorder } from "../../src/shell/trail/record.js";
+import { TRAIL_MODEL_RESULTS, TrailRecorder } from "../../src/shell/trail/record.js";
 
 let home: string;
 beforeEach(() => {
@@ -140,17 +141,27 @@ describe("recordModelStream", () => {
         expect(Object.hasOwn(end, key)).toBe(false);
   });
 
-  it("names a capped, a cut-off and a refused call", async () => {
+  it("says how a call ended, with each word that the list has", async () => {
     const rec = recorder();
     rec.start({ ver: "1.0.0", pid: 1 });
-    const refused = message({ stopReason: "error", content: [] });
-    markProviderRefusal(refused, { class: "payment", provider: "prov-a", model: "model-a" });
+    const refused = (why: "limit" | "payment" | "not-included" | "down" | "other") => {
+      const answer = message({ stopReason: "error", content: [] });
+      markProviderRefusal(answer, { class: why, provider: "prov-a", model: "model-a" });
+      return answer;
+    };
     const cases: Array<[AssistantMessage, string]> = [
+      [message(), "ok"],
+      [message({ stopReason: "toolUse" }), "ok"],
       [message({ stopReason: "length" }), "capped"],
       [message({ stopReason: "aborted" }), "cut-off"],
-      [refused, "payment"],
+      [refused("limit"), "limit"],
+      [refused("payment"), "payment"],
+      [refused("not-included"), "not-included"],
+      [refused("down"), "down"],
+      [refused("other"), "failed"],
       [message({ stopReason: "error", content: [] }), "failed"],
     ];
+    expect(new Set(cases.map(([, word]) => word))).toEqual(new Set(TRAIL_MODEL_RESULTS));
     for (const [answer] of cases) {
       const inner = (() => streamOf(Promise.resolve(answer))) as never;
       await (await recordModelStream(inner, rec)(model, context)).result();
@@ -211,6 +222,26 @@ describe("recordModelStream", () => {
     ]);
   });
 
+  it("belongs to the turn it began in, also when that one is over or there was none", async () => {
+    const rec = recorder();
+    const answers = [0, 1, 2].map(() => Promise.withResolvers<AssistantMessage>());
+    let index = 0;
+    const inner = (() => streamOf(answers[index++]?.promise as never)) as never;
+    const ask = async () => (await recordModelStream(inner, rec)(model, context)).result();
+    const outside = ask();
+    rec.sessionTurn = { n: rec.record("turn", { org: "launch" }) };
+    const first = ask();
+    rec.sessionTurn = { n: rec.record("turn", { org: "launch" }) };
+    const second = rec.runInTurn({ n: 9 }, ask);
+    for (const { resolve } of answers) resolve(message());
+    await Promise.all([outside, first, second]);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const seen = lines().filter((line) => line.k === "model" || line.k === "model.end");
+    const turns = (k: string) => seen.filter((line) => line.k === k).map((line) => line.turn);
+    expect(turns("model")).toEqual([undefined, 2, 9]);
+    expect(turns("model.end")).toEqual([undefined, 2, 9]);
+  });
+
   it("names a terminal session's turn without a ref", async () => {
     const rec = recorder();
     rec.start({ ver: "1.0.0", pid: 1 });
@@ -224,6 +255,79 @@ describe("recordModelStream", () => {
     expect(
       all.filter((line) => line.k === "model" || line.k === "model.end").map((l) => l.turn),
     ).toEqual([2, 2]);
+  });
+});
+
+describe("a session's stream function", () => {
+  const withWindow = { ...(model as object), contextWindow: 100_000 };
+  /** The one that `installSessionBudget` makes of `inner`, on what it needs of a session. */
+  function inSession(inner: () => AssistantMessageEventStream, isCompacting = false) {
+    const rec = recorder();
+    const session = {
+      agent: { streamFunction: inner as never },
+      isCompacting,
+      settingsManager: { getCompactionSettings: () => ({ enabled: false }) },
+      steer: () => {},
+      subscribe: () => () => {},
+    };
+    installSessionBudget(session, { trail: rec, isAdmittedTurn: () => true, log: () => {} });
+    const stream = session.agent.streamFunction as unknown as (
+      ...args: unknown[]
+    ) => Promise<AssistantMessageEventStream>;
+    return async (options: object = {}) => {
+      const answer = await (await stream(withWindow, { messages: [] }, options)).result();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      return answer;
+    };
+  }
+  const answering = (answer: AssistantMessage) => () => {
+    const stream = createAssistantMessageEventStream();
+    stream.push({ type: "start", partial: answer });
+    stream.push({ type: "done", reason: "stop", message: answer });
+    return stream;
+  };
+  const brief = () =>
+    lines().map(({ k, summary, step, out, res }) => ({ k, summary, step, out, res }));
+  const start = { k: "model", summary: undefined, step: undefined, out: undefined, res: undefined };
+
+  it("gives the second try after an empty answer lines of its own", async () => {
+    let calls = 0;
+    const empty = message({ content: [] });
+    const ask = inSession(() =>
+      answering(calls++ === 0 ? empty : message({ usage: usage(3, 2) }))(),
+    );
+    await ask();
+    expect(calls).toBe(2);
+    expect(brief()).toEqual([
+      start,
+      { ...start, k: "model.end", step: 1, res: "ok" },
+      start,
+      { ...start, k: "model.end", step: 3, out: 2, res: "ok" },
+    ]);
+  });
+
+  it("marks the request that shortens the session", async () => {
+    await inSession(answering(message({ usage: usage(3, 2) })), true)();
+    expect(brief()).toEqual([
+      { ...start, summary: true },
+      { ...start, k: "model.end", summary: true, step: 1, out: 2, res: "ok" },
+    ]);
+  });
+
+  it("has no count for an answer that bob itself cut off", async () => {
+    const ask = inSession(() => {
+      const stream = createAssistantMessageEventStream();
+      const partial = message({ content: [{ type: "text", text: "" }] });
+      stream.push({ type: "start", partial });
+      stream.push({ type: "text_start", contentIndex: 0, partial });
+      for (const delta of "abcdef")
+        stream.push({ type: "text_delta", contentIndex: 0, delta, partial });
+      stream.push({ type: "done", reason: "stop", message: message({ usage: usage(5, 6) }) });
+      return stream;
+    });
+    const answer = await ask({ maxTokens: 3 });
+    expect([answer.stopReason, answer.usage.output]).toEqual(["length", 3]);
+    expect(brief()).toEqual([start, { ...start, k: "model.end", step: 1, res: "capped" }]);
   });
 });
 
