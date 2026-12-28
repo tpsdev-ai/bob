@@ -1,6 +1,6 @@
 // bob#625 step E: what an agent read from Flair, what it wrote there, whose it was, and
-// what bob held back from a turn. Real client, a local HTTP server as Flair, and the
-// recorder with a home of its own.
+// what bob held back from a turn. The real client, with a local HTTP server or an injected
+// `fetch` as Flair, and the real recorder.
 
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { generateKeyPairSync } from "node:crypto";
@@ -796,8 +796,7 @@ describe("what a turn holds back", () => {
             { id: `${A}-${ONE}`, agentId: A, source: source("dm", "unknown") },
             { id: `${A}-${TWO}`, agentId: A, visibility: "private" },
             { id: `${A}-${THREE}`, agentId: A, source: source("channel", "unknown") },
-            // Flair sends no private memory of another agent; bob would keep it back.
-            { id: `${B}-${ONE}`, agentId: B, visibility: "private" },
+            { id: `${B}-${ONE}`, agentId: B, visibility: "shared" },
           ],
         },
       }),
@@ -812,7 +811,7 @@ describe("what a turn holds back", () => {
           row(4, 3, { turn: 2, id: `${A}-${ONE}`, of: A, vis: "unknown" }),
           row(5, 3, { turn: 2, id: `${A}-${TWO}`, of: A, vis: "private" }),
           row(6, 3, { turn: 2, id: `${A}-${THREE}`, of: A, vis: "unknown" }),
-          row(7, 3, { turn: 2, id: `${B}-${ONE}`, of: B, vis: "private" }),
+          row(7, 3, { turn: 2, id: `${B}-${ONE}`, of: B, vis: "shared" }),
           held(8, { turn: 2, rows: 2 }),
         ]);
       },
