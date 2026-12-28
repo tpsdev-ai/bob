@@ -268,7 +268,7 @@ export const TRAIL_KINDS: Record<string, TrailKindSpec> = {
 const NAME_RE = /^[A-Za-z0-9._:/-]{1,64}$/;
 const HOST_RE = /^[A-Za-z0-9.:-]{1,253}$/;
 const AGENT_RE = /^[a-z0-9-]{1,64}$/;
-/** The form of the ids that a line keeps, which most of bob's have: a name of `a-z`, `0-9`
+/** The form of the ids that a line keeps, which bob's own have by default: a name of `a-z`, `0-9`
  *  and `-` with at most 64 characters, a hyphen and a UUID in small letters. */
 const MEMID_RE = /^[a-z0-9-]{1,64}-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const VERSION_RE = /^[0-9]{1,9}(?:\.[0-9]{1,9}){0,3}$/;
