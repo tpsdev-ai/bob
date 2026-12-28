@@ -186,6 +186,7 @@ describe("recordModelCalls", () => {
       [message({ stopReason: "length" }), undefined, "capped"],
       [message({ stopReason: "aborted" }), { signal: AbortSignal.abort() }, "cut-off"],
       [message({ stopReason: "pending" }), undefined, "failed"],
+      [message({ stopReason: "deferred" }), undefined, "failed"],
       [error, refused({ status: 429 }), "limit"],
       [error, refused({ status: 402 }), "payment"],
       [error, refused({ code: "usage_not_included" }), "not-included"],
@@ -218,6 +219,17 @@ describe("recordModelCalls", () => {
       ["model", "summary", undefined],
       ["model.end", "summary", "ok"],
     ]);
+  });
+
+  it("leaves pi's requests for pictures, classes and the fetching of a deferred answer alone", () => {
+    const others = ["generateImages", "classify", "streamDeferred", "fetchDeferred"] as const;
+    const inner = () => streamOf(Promise.resolve(message()));
+    const runtime = { stream: inner, streamSimple: inner } as Record<string, unknown>;
+    for (const name of others) runtime[name] = () => name;
+    const before = others.map((name) => runtime[name]);
+    recordModelCalls(runtime as never, recorder());
+    expect(others.map((name) => runtime[name])).toEqual(before);
+    expect(runtime.streamSimple).not.toBe(inner);
   });
 
   it("writes the first line before the request leaves", () => {
@@ -319,11 +331,12 @@ describe("recordModelCalls", () => {
     ]);
   });
 
-  it("leaves out a count that is no whole number and a sum too large to be exact", async () => {
+  it("leaves out a count and a sum that are no positive safe integers", async () => {
     const rec = recorder();
     for (const [input, cacheWrite] of [
       [1e308, 1e308],
       [Number.MAX_SAFE_INTEGER, 1],
+      [2 ** 53, 1],
       [1.5, 1],
       [1.5, 1.5],
     ]) {
@@ -333,7 +346,7 @@ describe("recordModelCalls", () => {
     }
     await settled();
     const ends = lines().filter((line) => line.k === "model.end");
-    expect(ends.map((line) => line.in)).toEqual([undefined, undefined, 1, undefined]);
+    expect(ends.map((line) => line.in)).toEqual([undefined, undefined, 1, 1, undefined]);
   });
 
   it("names a terminal session's turn without a ref", async () => {
@@ -470,7 +483,7 @@ describe("bob audit's model text", () => {
     );
   });
 
-  it("adds up counts of any size, and none that is no count", () => {
+  it("adds up positive safe integers exactly beyond that range, and no other number", () => {
     const rec = recorder();
     rec.start({ ver: "1.0.0", pid: 1 });
     const turn = rec.record("turn", { org: "run" });
