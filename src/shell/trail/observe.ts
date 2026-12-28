@@ -256,8 +256,8 @@ export function observe(recorder: TrailRecorder): void {
     // turn in which it began, also when it ends after that turn.
     const begun = use && uses.get(use);
     const turn = begun?.turn;
-    // The copies read every field before a line has its number, so that one which cannot be
-    // read leaves no hole.
+    // The copies read their own fields before a line has its number, so that one which cannot
+    // be read leaves no hole.
     const step = { ...fields, ...(kind === "mem" && begun && { ms: trail.ms() - begun.start }) };
     const found = (rows ?? []).map((row) => ({ ...row }));
     const n = trail.record(kind, step, { turn });
