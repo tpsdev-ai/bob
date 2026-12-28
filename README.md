@@ -590,13 +590,14 @@ has one.
 A `mem` line is one use of Flair by bob's own client: a memory `search`, `get`, `list`,
 `write` or `delete`, a `soul` entry read or written, or the `start` context of a
 session. It says how that ended for bob (`ok`, `not-found`, `refused` for 401 or 403, or
-`failed`), its milliseconds and, unless it failed, in `rows` how many rows bob got,
-wrote or deleted; `start` has none, because Flair answers it with one text. A `mem.row`
-line follows for each of these rows, with its `id`, its owner in `of` when the row names
-one, and `vis`: `private`, `shared` or `unknown`. An id of bob's own form (a name, a
-hyphen and a UUID) is kept; any other is `other`, because it can be words that somebody
-chose. `mem.held` says how many rows that Flair sent bob kept from the turn: memories of
-a private conversation, or another agent's private ones. The soul that the setup writes
+`failed`), its milliseconds and, when it ended `ok` or `not-found`, in `rows` how many
+rows bob got, wrote or deleted; `start` has none, because Flair answers it with one
+text. A `mem.row` line follows for each of these rows, with its `id`, its owner in `of`
+when the row names one, and `vis`: `private`, `shared` or `unknown`. An id of bob's own
+form (a name, a hyphen and a UUID) is kept; any other is `other`, because it can be
+words that somebody chose. `mem.held` says how many rows that Flair sent bob did not
+hand on: memories that the conversation may not see, or, when bob reads the memories of
+another agent, private ones and those of anyone else. The soul that the setup writes
 with the administrator's password has no `mem` line.
 
 A `conn` line is a connection that this process made or could not make, with the host as
