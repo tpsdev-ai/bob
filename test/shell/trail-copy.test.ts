@@ -159,3 +159,54 @@ it("reports a file written anew under the same name and keeps the copy", () => {
   ]);
   expect(readFileSync(target).equals(before)).toBe(true);
 });
+
+it("reports a gone file, keeps its copy, and still copies the other file", () => {
+  const clock = { t: Date.UTC(2026, 11, 27, 9, 0, 0) };
+  const one = rec(clock);
+  one.start({ ver: "1.0.0", pid: 999005 });
+  const two = rec(clock);
+  two.start({ ver: "1.0.0", pid: 999006 });
+  expect(copy()).toEqual({ code: 0, lines: ["copied 2 new line(s) from 2 file(s)"] });
+  const gonePath = copyPath(`2026-12/${basename(one.path)}`);
+  const goneCopy = readFileSync(gonePath);
+
+  rmSync(one.path);
+  expect(two.record("turn", { org: "run" })).toBe(2);
+  const res = copy();
+  expect(res.code).toBe(1);
+  expect(res.lines).toEqual([
+    `${gonePath}: gone since the last copy`,
+    "copied 1 new line(s) from 1 file(s)",
+  ]);
+  expect(readFileSync(gonePath).equals(goneCopy)).toBe(true);
+  expect(
+    readFileSync(copyPath(`2026-12/${basename(two.path)}`)).equals(readFileSync(two.path)),
+  ).toBe(true);
+});
+
+it("reports every file as gone when the folder has no trail file, and keeps the copy", () => {
+  const clock = { t: Date.UTC(2026, 11, 27, 9, 0, 0) };
+  const one = rec(clock);
+  one.start({ ver: "1.0.0", pid: 999007 });
+  const two = rec(clock);
+  two.start({ ver: "1.0.0", pid: 999008 });
+  expect(copy().code).toBe(0);
+  const target = copyPath(`2026-12/${basename(one.path)}`);
+  const before = readFileSync(target);
+
+  rmSync(one.path);
+  rmSync(two.path);
+  const res = copy();
+  expect(res.code).toBe(1);
+  expect(res.lines.slice(-1)).toEqual(["copied 0 new line(s) from 0 file(s)"]);
+  expect(res.lines).toHaveLength(3);
+  expect(res.lines).toContain(`${target}: gone since the last copy`);
+  expect(readFileSync(target).equals(before)).toBe(true);
+});
+
+it("says there is no trail when the folder and the copy are both empty", () => {
+  mkdirSync(folder, { recursive: true });
+  const res = copy();
+  expect(res.code).toBe(1);
+  expect(res.lines).toEqual([`There is no trail for agent-a in ${folder}.`]);
+});

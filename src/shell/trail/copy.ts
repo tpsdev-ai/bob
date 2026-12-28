@@ -193,7 +193,9 @@ export function runAuditCopy(opts: CopyOptions): number {
   for (const month of months(root)) {
     let names: string[];
     try {
-      names = readdirSync(join(root, month)).filter((name) => FILE.test(name));
+      names = readdirSync(join(root, month))
+        .filter((name) => FILE.test(name))
+        .sort();
     } catch {
       continue;
     }
