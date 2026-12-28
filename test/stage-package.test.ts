@@ -232,6 +232,14 @@ test("no install or prepack script runs, and no lock or bunfig reaches the tarba
     async ({ repo, outDir, root }) => {
       const depMarker = join(root, "dep-install.marker");
       const packMarker = join(root, "repo-prepack.marker");
+      // Bun runs a dependency's install script only when the installing
+      // package trusts it, so the marker is proof only with this declaration.
+      const manifestPath = join(repo, "package.json");
+      const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+      writeFileSync(
+        manifestPath,
+        `${JSON.stringify({ ...manifest, trustedDependencies: [DEP] }, null, 2)}\n`,
+      );
       const tarball = await stagePackage({ outDir, repo });
       expect(existsSync(depMarker)).toBe(false);
       expect(existsSync(packMarker)).toBe(false);
