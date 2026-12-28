@@ -20,7 +20,6 @@ import {
   SessionManager,
 } from "@earendil-works/pi-coding-agent";
 import { serializeMailTurnInput } from "../../src/capabilities/tps-mail/prompt.js";
-import { providerRefusalOf } from "../../src/shell/provider-refusal.js";
 import {
   type RunSession,
   type RunSessionConfig,
@@ -410,7 +409,7 @@ function toolFixture(): string {
 }
 
 interface LiveSessionOptions {
-  trail: TrailRecorder;
+  trail: TrailRecorder | undefined;
   steps?: ScriptStep[];
   /** More of what the provider says of its model. */
   model?: object;
@@ -439,7 +438,7 @@ async function buildLiveSession(opts: LiveSessionOptions) {
     capabilityEnv: {},
     tools: opts.tools ?? (opts.setupSoulPath !== undefined ? ["read", "write_soul"] : ["read"]),
     modelLimits: { provider: STUB_PROVIDER, model: "claude-sonnet-4-6", contextWindow: 200_000 },
-    trail: opts.trail,
+    ...(opts.trail && { trail: opts.trail }),
     ...(opts.admission !== undefined ? { turnAdmission: opts.admission } : {}),
     ...(opts.launch === true ? { launch: true } : {}),
     ...(opts.setupSoulPath !== undefined ? { setupSoulPath: opts.setupSoulPath } : {}),
@@ -747,65 +746,64 @@ describe("an interactive launch records one turn per agent run", () => {
     ]);
   }, 30_000);
 
-  it("keeps the reason of a refused refresh apart from that of the turn's own request", async () => {
-    for (const own of [402, 429]) {
-      const refresh = own === 402 ? 429 : 402;
-      const agent = `refused-${own}`;
-      const trail = new TrailRecorder({ agent, home: root });
-      let session: RunSession | undefined;
-      const admission = createTurnAdmission({
-        log: () => {},
-        trail,
-        voiceSession: async () => session as RunSession,
-      });
-      const refreshed = Promise.withResolvers<void>();
-      const refused = async (options: SimpleStreamOptions | undefined, status: number) =>
-        options?.onResponse?.({ status, headers: {} }, {} as never);
-      const { runtime } = await buildLiveSession({
-        trail,
-        admission,
-        model: {
-          promptCache: { short: 10.05 },
-          cost: { input: 10, output: 10, cacheRead: 1, cacheWrite: 0 },
-        },
-        steps: [
-          { text: "one", input: 100_000 },
-          {
-            stop: "error",
-            // The server has refused it before the refresh, which ends first.
-            before: async (options) => {
-              await refused(options, own);
-              await refreshed.promise;
-              await new Promise((resolve) => setTimeout(resolve, 20));
-            },
+  it("keeps the reason of a refused refresh apart from that of the turn's own request, with and without a trail", async () => {
+    const reason = { 402: "payment", 429: "limit" } as const;
+    for (const own of [402, 429] as const)
+      for (const recorded of [true, false]) {
+        const agent = `refused-${own}-${recorded}`;
+        const trail = recorded ? new TrailRecorder({ agent, home: root }) : undefined;
+        let session: RunSession | undefined;
+        const admission = createTurnAdmission({
+          log: () => {},
+          ...(trail && { trail }),
+          voiceSession: async () => session as RunSession,
+        });
+        const refreshed = Promise.withResolvers<void>();
+        const refused = async (options: SimpleStreamOptions | undefined, status: number) =>
+          options?.onResponse?.({ status, headers: {} }, {} as never);
+        const refresh = own === 402 ? 429 : 402;
+        const { runtime } = await buildLiveSession({
+          trail,
+          admission,
+          extraSources: { [toolFixture()]: "tools-fixture" },
+          tools: ["reachy_say"],
+          model: {
+            promptCache: { short: 10.05 },
+            cost: { input: 10, output: 10, cacheRead: 1, cacheWrite: 0 },
           },
-          {
-            stop: "error",
-            before: async (options) => {
-              await refused(options, refresh);
-              refreshed.resolve();
+          steps: [
+            { calls: [{ id: "t1", name: "reachy_say", args: {} }], input: 100_000 },
+            {
+              stop: "error",
+              // It is refused before the refresh and ends after it.
+              before: async (options) => {
+                await refused(options, own);
+                await refreshed.promise;
+                await new Promise((resolve) => setTimeout(resolve, 20));
+              },
             },
-          },
-        ],
-      });
-      session = runtime.session as unknown as RunSession;
-      admission.start();
-      await admission.admitTurn(VOICE, "One.");
-      const reason = { 402: "payment", 429: "limit" } as Record<number, string>;
-      await admission.admitTurn(VOICE, "Two.");
-      // What the admission reads after a turn.
-      const refusal = providerRefusalOf(runtime.session.messages.at(-1));
-      const lines = auditTrail(agent, root).files.flatMap((file) => file.lines);
-      const ends = lines.filter((l) => l.k === "model.end").map((l) => [l.use, l.res]);
-      expect([refusal?.class, ends]).toEqual([
-        reason[own],
-        [
+            {
+              stop: "error",
+              before: async (options) => {
+                await refused(options, refresh);
+                refreshed.resolve();
+              },
+            },
+          ],
+        });
+        session = runtime.session as unknown as RunSession;
+        admission.start();
+        const failure = await admission.admitTurn(VOICE, "Do it.").catch((error) => error);
+        expect([failure.name, failure.class]).toEqual(["ProviderRefusedError", reason[own]]);
+        const lines = auditTrail(agent, root).files.flatMap((file) => file.lines);
+        const ends = lines.filter((l) => l.k === "model.end").map((l) => [l.use, l.res]);
+        const all = [
           [undefined, "ok"],
           ["refresh", reason[refresh]],
           [undefined, reason[own]],
-        ],
-      ]);
-    }
+        ];
+        expect(ends).toEqual(recorded ? all : []);
+      }
   }, 30_000);
 
   it("records what pi sends for a virtual model once, with the model that was chosen", async () => {

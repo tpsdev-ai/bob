@@ -229,10 +229,11 @@ function modelText(calls: readonly TrailLine[]): string {
   const names = countNames(calls, (call) => {
     return `${String(call.prov)} ${String(call.model)} ${String(call.res ?? "without an end")}`;
   });
-  const sum = (key: string): number =>
-    calls.reduce((total, call) => total + (Number(call[key]) || 0), 0);
-  const read = sum("in") + sum("cached");
-  return `${calls.length} model calls (${names}; ${read} tokens in, ${sum("out")} out)`;
+  const counts = (key: string) => calls.map((call) => call[key]).filter(isCount);
+  // As a bigint, which is exact at every size.
+  const sum = (...keys: string[]) =>
+    keys.flatMap(counts).reduce((total, count) => total + BigInt(count), 0n);
+  return `${calls.length} model calls (${names}; ${sum("in", "cached")} tokens in, ${sum("out")} out)`;
 }
 
 /** A step that belongs to no turn. A model call or a program that has an end is told there. */
