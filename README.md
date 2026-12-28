@@ -577,10 +577,10 @@ at most 64 letters, digits and `. _ : / -` and begin with a letter, a digit or `
 other name is `other`.
 
 A message, a job or a transcript that arrived and became no turn has an `in.no` line,
-with where it arrived, the job when one names it, and why: `not-allowed` (not from
-somebody bob takes it from), `busy`, `duplicate`, `malformed`, `stopping` or `no-text`.
-The line holds no name, id, address or text of anybody. A message on a Discord server
-that does not address bob has none.
+with where it arrived, the job when one names it, and why: `not-allowed` (bob takes none
+of this kind, or none from this sender), `busy`, `duplicate`, `malformed`, `stopping` or
+`no-text`. The line holds no name, id, address or text of anybody. A message on a
+Discord server, or words in the room, that do not address bob have none.
 
 A `conn` line is a connection that this process made or could not make, with the host as
 it was asked for and the port when it got that far, or `unix` for a local socket; a
