@@ -1986,7 +1986,7 @@ describe("the reader", () => {
 
     const read = auditTrail("agent-a", home);
     expect(formatReport(read, undefined, clock.t).slice(0, 5)).toEqual([
-      `${start} session: prov-a/model-a, no tools`,
+      `${start} session: prov-a model-a, no tools`,
       `${start} turn talk: ok — 3 not run (unlisted 3)`,
       `${first} connection to flair.test:443, 3 times until ${last}`,
       `${first} request POST: flair.test:443 200, 2 times until ${last}`,
@@ -2004,7 +2004,7 @@ describe("the reader", () => {
     ["turn", { org: "run" }, "turn run: open"],
     ["in.no", { org: "voice", why: "busy" }, "not taken: voice, busy"],
     ["gap", {}, "hole: steps 3 to 3 have no line (disk-full)"],
-    ["set", { prov: "prov-a", model: "model-a" }, "session: prov-a/model-a, no tools"],
+    ["set", { prov: "prov-a", model: "model-a" }, "session: prov-a model-a, no tools"],
     ["proc", { prog: "git" }, "program git: open"],
     ["proc.end", { prog: "git", res: "ok" }, "program git: ok"],
     [
