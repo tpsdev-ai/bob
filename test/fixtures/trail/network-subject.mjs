@@ -515,7 +515,10 @@ async function scenarioL() {
       cleanup.sock = null;
     };
 
-    const first = await trail.runInTurn({ n: 7 }, startThree);
+    const turn = { n: 7 };
+    const first = await trail.runInTurn(turn, startThree);
+    // The steps keep the number that the turn had when they began.
+    turn.n = 8;
     await trail.runInTurn({ n: 8 }, () => endThree(first));
     await settle();
 
