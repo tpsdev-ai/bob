@@ -6,7 +6,12 @@ import {
   type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import { createAssistantEndingTracker } from "./compaction-contract.js";
-import { type Conversation, conversationKey, createConversations } from "./conversations.js";
+import {
+  AdmissionClosed,
+  type Conversation,
+  conversationKey,
+  createConversations,
+} from "./conversations.js";
 import {
   EmptyResponseExhaustedError,
   type EmptyResponseExhaustion,
@@ -349,13 +354,8 @@ export function createTurnAdmission(
       let admitted = false;
       let res = "failed";
       /** Why there is no turn, in the `in.no` line of an arrival that was not admitted. */
-      let why: (typeof TRAIL_IN_NO_WHY)[number] | undefined;
-      const refuse = (reason: typeof why, message: string): Error => {
-        why = reason;
-        return new Error(message);
-      };
+      let why: (typeof TRAIL_IN_NO_WHY)[number] = "failed";
       const notAdmitted = (): void => {
-        why ??= closed ? "stopping" : "failed";
         opts.trail?.record("in.no", { ...trailFields, why }, { turn: undefined });
       };
       const runInner = async (): Promise<unknown[]> => {
@@ -405,18 +405,19 @@ export function createTurnAdmission(
         }
         if (closed) {
           discardVoice();
-          throw refuse("stopping", "bob: turn admission is closed");
+          throw new AdmissionClosed();
         }
         const token: AdmissionToken = {};
         const refusal = beforePrompt(() => preflight?.beforeStart?.(token) ?? null);
         if (refusal !== null) {
           discardVoice();
-          throw refuse("busy", `bob: ${isVoice ? "voice turn" : "turn"} not admitted: ${refusal}`);
+          why = "busy";
+          throw new Error(`bob: ${isVoice ? "voice turn" : "turn"} not admitted: ${refusal}`);
         }
         // beforeStart may have closed the admission.
         if (closed) {
           discardVoice();
-          throw refuse("stopping", "bob: turn admission is closed");
+          throw new AdmissionClosed();
         }
         // bob#625: from here on the turn is admitted, whatever provider (or none) takes it.
         trailTurn.n = opts.trail?.record("turn", trailFields);
@@ -591,7 +592,7 @@ export function createTurnAdmission(
             const only = voiceTarget ?? (await openSession(0));
             if (approved.kind === "discord") await posts.tell(only, approved.channelId);
             // bob#234: a stop during the build or the note sends no prompt.
-            if (closed) throw new Error("bob: turn admission is closed");
+            if (closed) throw new AdmissionClosed();
             const outcome = await runAttempt(only);
             if (outcome.kind === "answer") {
               answered(0);
@@ -797,9 +798,10 @@ export function createTurnAdmission(
         await bound;
         const trail = opts.trail;
         try {
-          if (closed) throw refuse("stopping", "bob: turn admission is closed");
+          if (closed) throw new AdmissionClosed();
           return await (trail === undefined ? runInner() : trail.runInTurn(trailTurn, runInner));
         } catch (err) {
+          if (err instanceof AdmissionClosed) why = "stopping";
           const refused = err instanceof ProviderRefusedError;
           res = !refused ? "failed" : err.class === "limit" ? "limit" : "refused";
           throw err;
@@ -809,9 +811,9 @@ export function createTurnAdmission(
         }
       };
       if (closed) {
-        const err = refuse("stopping", "bob: turn admission is closed");
+        why = "stopping";
         notAdmitted();
-        return Promise.reject(err);
+        return Promise.reject(new AdmissionClosed());
       }
       if (key !== undefined) conversations.queue(key);
       const result = tail.then(run);

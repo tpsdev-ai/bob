@@ -185,7 +185,7 @@ async function runProgramSuite() {
 let trailFile;
 const reqLines = () =>
   trailFile === undefined ? 0 : readFileSync(trailFile, "utf8").split('"k":"req"').length - 1;
-/** The lines that a request added while its handler had the connection, and when it had closed. */
+/** The lines that a request added while its handler had the connection, and until it closed. */
 const handedOver = [];
 
 /** What a program sees of a 101 answer, with its `upgrade` handler there or not. */
@@ -194,12 +194,16 @@ async function probe101(port, handler) {
   const before = reqLines();
   let kept = null;
   let during;
+  let after;
   const upgraded = (_response, socket) => {
     events.push("upgrade");
     during = reqLines() - before;
     kept = socket;
   };
   const req = http.get(`http://127.0.0.1:${port}/upgrade`, { agent: false });
+  req.once("close", () => {
+    after = reqLines() - before;
+  });
   req.on("socket", (socket) => socket.on("close", () => events.push("socket closed")));
   if (handler === "there" || handler === "removed") req.on("upgrade", upgraded);
   req.on("finish", () => {
@@ -212,7 +216,7 @@ async function probe101(port, handler) {
   await Promise.race([closed(req), settle(1_000)]);
   await settle();
   const open = kept?.destroyed === false;
-  if (kept !== null) handedOver.push([during, reqLines() - before]);
+  if (kept !== null) handedOver.push([during, after]);
   kept?.destroy();
   return { handler, events, open };
 }
@@ -626,7 +630,7 @@ async function scenarioM() {
   child.stdin.end();
   await once(child, "exit");
   trail.sessionTurn = undefined;
-  // A name with a space in it is no program's, also when it ends like one of the list.
+  // `echo /bin/git` has white space in it, so it is not taken for `git`.
   spawnSync("echo /bin/git", { shell: true });
   execFileSync("echo /bin/git", { shell: true });
   execSync("echo /bin/git", { stdio: "pipe" });
@@ -1026,13 +1030,34 @@ async function scenarioT() {
       await once(both, "connect");
       both.destroy();
     }
-    // Addresses that are not allowed: Node tries one, but none of two.
+    // Addresses that are not allowed: Node tells of an attempt with one, but not with two.
     const blockList = new net.BlockList();
     blockList.addRange("127.0.0.1", "127.0.0.2");
     for (const given of [[answers[0]], answers]) {
       const lookup = (_name, _options, done) => done(null, given);
       await closed(net.connect({ host: marker, port, lookup, blockList }).on("error", () => {}));
     }
+    // The program looks at the address itself, in a listener that was there before.
+    for (const late of [false, true]) {
+      const denied = new net.Socket();
+      denied.once("lookup", (_err, ip) => {
+        if (blockList.check(ip))
+          denied.destroy(Object.assign(new Error("refused"), { code: "EACCES" }));
+      });
+      denied.on("error", () => {});
+      const over = closed(denied);
+      const lookup = (_name, _options, done) => {
+        const answer = () => done(null, [answers[0]]);
+        if (late) setImmediate(answer);
+        else answer();
+      };
+      denied.connect({ host: late ? "asked.example" : marker, port, lookup });
+      await over;
+    }
+    // An answer that is no address.
+    const wrong = (_name, _options, done) => done(null, [{ address: marker, family: 4 }]);
+    const lost = net.connect({ host: marker, port, lookup: wrong });
+    await closed(lost.on("error", () => {}));
     await settle();
     console.log(JSON.stringify({ port, refused, marker, hosts }));
   } finally {
@@ -1118,6 +1143,10 @@ async function scenarioV() {
     const events = [];
     const before = reqLines();
     let during;
+    let after;
+    req.once("close", () => {
+      after = reqLines() - before;
+    });
     for (const name of ["connect", "response", "abort", "error", "close"])
       req.on(name, (value) => {
         events.push(name === "error" ? `error ${value.code}` : name);
@@ -1128,7 +1157,7 @@ async function scenarioV() {
     req.end();
     await Promise.race([closed(req), settle(1_000)]);
     await settle();
-    if (during !== undefined) handedOver.push([during, reqLines() - before]);
+    if (during !== undefined) handedOver.push([during, after]);
     return events;
   };
   const { server, port, close } = await startHttpServer((_req, res) => res.end());
