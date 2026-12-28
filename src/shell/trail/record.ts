@@ -307,8 +307,8 @@ export class TrailRecorder {
   /** The last line. Whatever is recorded after it is dropped. A trail that was removed
    *  meanwhile is not made again for it; one that could not be made until now is. */
   stop(rc: number): number | undefined {
-    if (this.made && !existsSync(this.path)) return undefined;
-    const n = this.record("stop", { rc });
+    const removed = this.made && !existsSync(this.path);
+    const n = removed ? undefined : this.record("stop", { rc });
     this.stopped = true;
     return n;
   }

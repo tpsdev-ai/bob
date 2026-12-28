@@ -316,6 +316,13 @@ describe("the recorder", () => {
     expect(r.record("turn", { org: "run" })).toBeUndefined();
     expect(r.stop(1)).toBeUndefined();
     expect(readFileSync(r.path)).toEqual(before);
+
+    const removed = rec("agent-removed", clock);
+    removed.start({ ver: "1.0.0", pid: 1008 });
+    rmSync(removed.path);
+    expect(removed.stop(0)).toBeUndefined();
+    expect(removed.record("turn", { org: "run" })).toBeUndefined();
+    expect(existsSync(removed.path)).toBe(false);
   });
 
   it("drops marker words from every field that takes no name of the configuration, and distinguishes registered tools", () => {
