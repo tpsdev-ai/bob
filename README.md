@@ -557,7 +557,7 @@ process opened its trail and a SHA-256 over the hash of the line before and its 
 without that hash. Lines hold no message, answer, argument or error text: each kind has
 a fixed table of fields, and a value that does not fit is replaced: by `unlisted` when
 it should name a tool of the session or a job of `bob.yaml`, by `unknown` for a
-`parent`, else by `other`.
+`parent`, by `another name` for the owner of a memory, else by `other`.
 
 A `tool` line means that bob let the call through; pi runs it after that. When the turn
 is cancelled in between, the tool did not run; its end then says `failed`. `stop` is
@@ -615,33 +615,45 @@ bob does not check what the two names say: one with 1 to 64 ASCII letters, digit
 private path into the name of a provider or a model.
 
 When bob decides that one of these gets no turn, an `in.no` line says so: a direct
-message that Discord handed to it, a server message that it was to answer, a job of
-`bob.yaml`, a mail in its inbox, or a transcript that addresses it. The line has where
-it arrived, the job when one names it, and why: `not-allowed` (bob takes none of this
-kind, or did not accept its sender, recipient, place or signature), `busy` (the limits
-of the voice admission, or its turn could not begin then, as when the robot was muted
-while it waited), `duplicate` (a mail that was answered already, also before a restart,
-or whose id another one has), `malformed` (a job's schedule that cannot be read, a mail
-that cannot be read or that bob set aside), `stopping`, `no-text` or `failed` (an error
-came before the turn began). It holds no name, id or address of a sender and no word of
-a message.
+message of somebody else that reached its Discord client, a server message that it was
+to answer, a complete job of `bob.yaml`, a mail in its inbox, or a transcript that
+addresses it and reached the voice admission. The line has where it arrived, the job
+when one names it, and why: `not-allowed` (bob takes none of this kind, or did not
+accept its sender, recipient, place or signature), `busy` (the limits of the voice
+admission, or its turn could not begin then, as when the robot was muted while it
+waited), `duplicate` (a mail whose turn has ended already, also before a restart, or
+whose id another one has), `malformed` (a job's schedule that the scheduler rejects as
+it starts, a mail that cannot be read or that bob set aside), `stopping`, `no-text` or
+`failed` (another error came before the turn began). bob copies no name, id or address
+of a sender and no word of a message into it.
+
+The line is written when that is decided, and for a mail when it has left the inbox; a
+mail for which this process has started a turn's program has none, however late it
+leaves. When bob stops, a job that is due and waits for another one has its line at
+once. An arrival that nothing was decided about when the process ends has none. A server
+message has none when it does not address bob and `dispatchAll` is off, when bob does
+not serve its channel, and when bob's Discord client does not know that channel yet. A
+direct message may have none when `bob.yaml` names no owner. What bob says itself has
+none, nor has a job whose schedule has no time to come, nor what the robot hears and
+drops before the voice admission, as while it is muted or has no link.
 
 A `mem` line is one use of Flair by bob's own client: a memory `search`, `get`, `list`,
 `write` or `delete`, a `soul` entry read or written, or the `start` context of a
 session. It says how that ended for bob (`ok`, `not-found`, `refused` for an answer 401
-or 403, or `failed`, also for an answer over the size limit and for a call that bob's
-client did not send), its milliseconds and, when it ended `ok` or `not-found`, in `rows`
-how many rows the client returned, wrote or deleted; `start` has none, because bob takes
-one text from Flair's answer. A `mem.row` line follows for each of these rows, with its
-`id`, its owner in `of` when the row names one, and `vis`: `private`, `shared` or
-`unknown`; for a write these are what bob asked for. An id of the form that bob gives (a
-name, a hyphen and a UUID) is kept; any other is `other`, because it can be words that
-somebody chose, and so is an owner that is not of the form of a bob agent's name.
-`mem.held` says how many rows a filter took out: memories that the conversation may not
-see, or, when bob lists the memories of another agent, private ones and those of anyone
-else; what only a limit cuts off is not counted. These lines have the number of the turn
-in which the use began. The `mem` line is written when the use has ended for bob: one
-that a kill cuts off has none, and a write that `failed` can still be in Flair.
+or 403 that the client could read, or `failed`, also for an answer over the size limit
+and for a call that bob's client did not send), its milliseconds and, when it ended `ok`
+or `not-found`, in `rows` how many rows the client returned, wrote or deleted; `start`
+has none, because bob takes one text from Flair's answer. A `mem.row` line follows for
+each of these rows, with its `id`, its owner in `of` when the row names one, and `vis`:
+`private`, `shared` or `unknown`; for a write these are what bob asked for. An id of the
+form that bob gives (a name of `a-z`, `0-9` and `-` with at most 64 characters, a hyphen
+and a UUID) is kept; any other is `other`, because it can be words that somebody chose.
+An owner without a name of that form is `another name`. `mem.held` says how many rows a
+filter took out: memories that the conversation may not see, or, when bob lists the
+memories of another agent, private ones and those of anyone else; what only a limit cuts
+off is not counted. When a turn with a number was open as the use began, these lines
+have that number. The `mem` line is written when the use has ended for bob: one that a
+kill cuts off has none, and a write that `failed` can still be in Flair.
 
 From the `start` line to the `stop` line, bob writes down the outbound connections and
 requests that Node and undici announce of this process, and the programs that it starts. A
