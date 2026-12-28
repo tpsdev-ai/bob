@@ -1945,33 +1945,47 @@ describe("the reader", () => {
     ]);
   });
 
-  it("folds equal connections and equal requests in a row into the first one", () => {
+  it("where only connections and requests stand in a row, equal ones take one line, where the first one was", () => {
     const clock = { t: Date.UTC(2026, 11, 27, 9, 0, 0) };
     const r = rec("agent-a", clock);
     const time = (): string => new Date(clock.t).toLocaleString("sv-SE");
     const to = { host: "flair.test", port: 443 };
+    const ends: (() => void)[] = [];
+    const settings = { prov: "prov-a", model: "model-a" };
+    r.record("set", settings);
+    const start = time();
     const beat = (st: number) => {
       const at = time();
       const conn = r.record("conn", to);
+      const model = r.record("model", { prov: "p", model: "m" });
+      const proc = r.record("proc", { prog: "git" });
       r.record("req", { ...to, m: "POST", st });
-      // No line of the report, so it ends no run.
+      // None of these has a line of its own in the report, so none ends the run: the ends of
+      // the call and of the program come at the end of the test.
       r.record("conn.end", {}, { step: conn });
+      r.record("set", settings);
+      ends.push(() => {
+        r.record("model.end", { prov: "p", model: "m", res: "ok" }, { step: model });
+        r.record("proc.end", { prog: "git", res: "ok" }, { step: proc });
+      });
       clock.t += 60_000;
       return at;
     };
     const first = beat(200);
     const refused = beat(500);
     const last = beat(200);
+    for (const end of ends) end();
 
     const read = auditTrail("agent-a", home);
-    expect(formatReport(read, undefined, clock.t).slice(0, -3)).toEqual([
+    expect(formatReport(read, undefined, clock.t).slice(0, 4)).toEqual([
+      `${start} session: prov-a/model-a, no tools`,
       `${first} connection to flair.test:443, 3 times until ${last}`,
       `${first} request POST: flair.test:443 200, 2 times until ${last}`,
       `${refused} request POST: flair.test:443 500`,
     ]);
     const out: string[] = [];
     runAudit({ agent: "agent-a", home, json: true, write: (line) => out.push(line) });
-    expect(JSON.parse(out.join(""))).toHaveLength(9);
+    expect(JSON.parse(out.join(""))).toHaveLength(25);
     expect(JSON.parse(out.join(""))).toEqual(read.files.flatMap((file) => file.lines));
   });
 
@@ -1983,10 +1997,16 @@ describe("the reader", () => {
     ["gap", {}, "hole: steps 3 to 3 have no line (disk-full)"],
     ["set", { prov: "prov-a", model: "model-a" }, "session: prov-a/model-a, no tools"],
     ["proc", { prog: "git" }, "program git: open"],
+    ["proc.end", { prog: "git", res: "ok" }, "program git: ok"],
     [
       "model",
       { prov: "p", model: "m" },
       "outside a turn: 1 model calls (p m without an end 1; 0 tokens in, 0 out)",
+    ],
+    [
+      "model.end",
+      { prov: "p", model: "m", res: "ok" },
+      "outside a turn: 1 model calls (p m ok 1; 0 tokens in, 0 out)",
     ],
     ["mem", { op: "start", res: "ok", ms: 0 }, "memory: start 1"],
     ["mem.held", { rows: 1 }, "memory: 1 held back"],
