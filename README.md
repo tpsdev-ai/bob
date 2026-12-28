@@ -578,12 +578,13 @@ other name is `other`.
 
 A direct message, a server message that addresses bob, a job, a mail or a transcript
 that became no turn has an `in.no` line, with where it arrived, the job when one names
-it, and why: `not-allowed` (bob takes none of this kind, or none from this sender or
-place), `busy`, `duplicate`, `malformed`, `stopping`, `no-text` or `failed` (no session
-could be opened for it). The line holds no name, id, address or text of anybody. A
-server message that does not address bob or is in a channel that bob does not serve has
-none. Of what the robot hears, only an addressed transcript that the voice admission did
-not take has one.
+it, and why: `not-allowed` (bob takes none of this kind, or did not accept its sender,
+place or signature), `busy`, `duplicate`, `malformed`, `stopping`, `no-text` or `failed`
+(an error came before the turn began). The line holds no name, id, address or text of
+anybody. A server message that does not address bob or is in a channel that bob does not
+serve has none, and a direct message may have none when `bob.yaml` names no owner. Of
+what the robot hears, only an addressed transcript that the voice admission did not take
+has one.
 
 A `conn` line is a connection that this process made or could not make, with the host as
 it was asked for and the port when it got that far, or `unix` for a local socket; a
