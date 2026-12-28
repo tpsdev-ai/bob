@@ -882,6 +882,14 @@ describe("the reader", () => {
         },
       },
       {
+        name: "an unknown kind without a field of its own",
+        rowIndex: 3,
+        mutate: (row) => {
+          row.k = "oops";
+          for (const key of ["name", "bytes", "res", "ms"]) delete row[key];
+        },
+      },
+      {
         name: "k constructor",
         rowIndex: 3,
         mutate: (row) => {
