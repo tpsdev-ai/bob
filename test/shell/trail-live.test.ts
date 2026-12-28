@@ -5,6 +5,7 @@ import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
+import { PassThrough } from "node:stream";
 import {
   type AssistantMessageEventStream,
   createAssistantMessageEventStream,
@@ -28,6 +29,7 @@ import {
   runMailTurnLaunch,
 } from "../../src/shell/run.js";
 import { assertTrailExtensionLoaded, createBobRuntimeFactory } from "../../src/shell/session.js";
+import { converse } from "../../src/shell/talk.js";
 import { auditTrail, formatReport } from "../../src/shell/trail/audit.js";
 import { createTrailExtension } from "../../src/shell/trail/extension.js";
 import { TrailRecorder } from "../../src/shell/trail/record.js";
@@ -86,7 +88,7 @@ interface ScriptStep {
   thinking?: string;
   stop?: string;
   /** Called when the request is made; the answer waits for what it returns. */
-  before?: (options?: SimpleStreamOptions) => void | Promise<unknown>;
+  before?: (options?: SimpleStreamOptions) => unknown;
   /** How many tokens were read, as the answer says. */
   input?: number | ((context: TranscriptContext) => number);
   /** Told that the request is open; it then ends as a real one does, when it is aborted. */
@@ -708,7 +710,7 @@ describe("an interactive launch records one turn per agent run", () => {
     const { runtime } = await buildLiveSession({
       trail,
       launch: true,
-      // pi asks again ten seconds before this cache ends, so 50 ms after a request left.
+      // pi asks again ten seconds before this cache ends, so after 50 ms.
       model: {
         promptCache: { short: 10.05 },
         cost: { input: 10, output: 10, cacheRead: 1, cacheWrite: 0 },
@@ -804,6 +806,109 @@ describe("an interactive launch records one turn per agent run", () => {
         ];
         expect(ends).toEqual(recorded ? all : []);
       }
+  }, 30_000);
+
+  it("leaves out of a turn what its work asks for when the turn is over", async () => {
+    const trail = new TrailRecorder({ agent: "testbot", home: root });
+    let session: RunSession | undefined;
+    const admission = createTurnAdmission({
+      log: () => {},
+      trail,
+      voiceSession: async () => session as RunSession,
+    });
+    const over = Promise.withResolvers<void>();
+    let late: Promise<unknown> | undefined;
+    const { runtime } = await buildLiveSession({
+      trail,
+      admission,
+      steps: [
+        {
+          text: "one",
+          input: 10,
+          before: () => {
+            const { modelRuntime, model } = runtime.session;
+            const ask = () => modelRuntime.streamSimple(model as never, { messages: [] }).result();
+            late = over.promise.then(ask);
+          },
+        },
+        { text: "two", input: 20 },
+      ],
+    });
+    session = runtime.session as unknown as RunSession;
+    admission.start();
+    await admission.admitTurn(VOICE, "Do it.");
+    over.resolve();
+    await late;
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const read = auditTrail("testbot", root);
+    const lines = read.files.flatMap((file) => file.lines);
+    expect(lines.map((l) => [l.k, l.turn, l.in])).toEqual([
+      ["turn", undefined, undefined],
+      ["model", 1, undefined],
+      ["model.end", 1, 10],
+      ["turn.end", 1, undefined],
+      ["model", undefined, undefined],
+      ["model.end", undefined, 20],
+    ]);
+    const report = formatReport(read).join("\n");
+    expect(report).toContain(
+      `turn voice: ok — 1 model calls (${STUB_PROVIDER} claude-sonnet-4-6 ok 1; 10 tok`,
+    );
+    expect(report).toContain(
+      `outside a turn: 1 model calls (${STUB_PROVIDER} claude-sonnet-4-6 ok 1; 20 tok`,
+    );
+  }, 30_000);
+
+  it("has no open turn for what a one-shot run or a talk leaves behind", async () => {
+    for (const org of ["run", "talk"]) {
+      const trail = new TrailRecorder({ agent: org, home: root });
+      const over = Promise.withResolvers<void>();
+      const open: unknown[] = [];
+      let late: Promise<unknown> | undefined;
+      const look = () => {
+        open.push(trail.openTurn?.n);
+        late = over.promise.then(() => open.push(trail.openTurn?.n));
+      };
+      if (org === "run") {
+        const sessionFactory = await liveFactory(trail, [{ text: "DONE", before: look }]);
+        await runAgent({ name: "testbot", agentsRoot: root, prompt: "Go.", sessionFactory, trail });
+      } else {
+        const input = new PassThrough();
+        const answer = async () => {
+          look();
+          input.end();
+          return undefined;
+        };
+        input.write("A question?\n");
+        await converse(org, answer, () => true, trail, { input, output: new PassThrough() });
+      }
+      over.resolve();
+      await late;
+      const lines = auditTrail(org, root).files.flatMap((file) => file.lines);
+      const turn = lines.find((l) => l.k === "turn");
+      expect([turn?.org, lines.filter((l) => l.k === "turn.end").length]).toEqual([org, 1]);
+      expect(open).toEqual([turn?.n, undefined]);
+    }
+  }, 30_000);
+
+  it("says what a request is for by its option, on both ways to the model", async () => {
+    const trail = new TrailRecorder({ agent: "testbot", home: root });
+    const { runtime } = await buildLiveSession({ trail, launch: true, steps: [{ text: "one" }] });
+    const { modelRuntime, model } = runtime.session;
+    const cases: Array<[object, string | undefined]> = [
+      [{ disableContinuation: true }, "refresh"],
+      [{ cacheRetention: "none" }, "summary"],
+      [{ disableContinuation: true, cacheRetention: "none" }, "refresh"],
+      [{ disableContinuation: false }, undefined],
+    ];
+    for (const [options] of cases)
+      for (const way of ["streamSimple", "stream"] as const)
+        await modelRuntime[way](model as never, { messages: [] }, options).result();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const lines = auditTrail("testbot", root).files.flatMap((file) => file.lines);
+    const uses = (k: string) => lines.filter((l) => l.k === k).map((l) => l.use);
+    const wanted = cases.flatMap(([, use]) => [use, use]);
+    expect([uses("model"), uses("model.end")]).toEqual([wanted, wanted]);
   }, 30_000);
 
   it("records what pi sends for a virtual model once, with the model that was chosen", async () => {

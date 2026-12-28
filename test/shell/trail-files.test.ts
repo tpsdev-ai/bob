@@ -1899,6 +1899,34 @@ describe("the tool extension", () => {
     ]);
   });
 
+  it("keeps the turn of a tool that ends after its turn, and gives a later one none", () => {
+    const r = rec("agent-a", { t: Date.UTC(2026, 11, 27, 9, 0, 0) });
+    const turn = { n: r.record("turn", { org: "run" }) };
+    const handlers = wireExtension(r, ["read"], {});
+    const begin = (toolCallId: string) => {
+      handlers.tool_execution_start({});
+      handlers.tool_call({ toolCallId, toolName: "read" });
+    };
+    const end = (toolCallId: string) =>
+      handlers.tool_execution_end({ toolCallId, toolName: "read", isError: false, durationMs: 4 });
+    r.runInTurn(turn, () => {
+      begin("a");
+      r.endTurn(turn, { org: "run", res: "ok" });
+      end("a");
+      begin("b");
+      end("b");
+    });
+    const all = auditTrail("agent-a", home).files[0].lines;
+    expect(all.map(({ k, turn, step }) => [k, turn, step])).toEqual([
+      ["turn", undefined, undefined],
+      ["tool", 1, undefined],
+      ["turn.end", 1, undefined],
+      ["tool.end", 1, 2],
+      ["tool", undefined, undefined],
+      ["tool.end", undefined, 5],
+    ]);
+  });
+
   it("records tool and tool.end for allowed calls and tool.no for refused ones", () => {
     const clock = { t: Date.UTC(2026, 11, 27, 9, 0, 0) };
     const r = rec("agent-a", clock);

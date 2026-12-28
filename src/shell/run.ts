@@ -2066,7 +2066,7 @@ async function runBoundedSession(
   // A mail turn may settle with nothing to say; runMailTurn fails only a `failed` one.
   const settled = config.mailTurn === true ? !failed : exitCode === 0;
   const trailRes = settled ? "ok" : aborted !== undefined ? "timeout" : "failed";
-  trail.record("turn.end", { org: trailOrg, res: trailRes }, { turn: trailTurn.n });
+  trail.endTurn(trailTurn, { org: trailOrg, res: trailRes });
 
   session.dispose();
 
