@@ -185,8 +185,9 @@ function localTime(d: Date): string {
   );
 }
 
-/** HH:MM is today; YYYY-MM-DD is that day's start; YYYY-MM-DDTHH:MM is that time, all on
- *  this computer's clock. Anything else is undefined. */
+/** HH:MM is today, YYYY-MM-DD that day's midnight and YYYY-MM-DDTHH:MM that time, all on this
+ *  computer's clock. For a midnight that the clock skips Date takes a time after it. Anything
+ *  else is undefined. */
 export function parseTimeBound(text: string, now: Date = new Date()): number | undefined {
   const full = /^[0-9]{2}:[0-9]{2}$/.test(text) ? `${localTime(now).slice(0, 10)}T${text}` : text;
   if (!/^[0-9]{4}-[0-9]{2}-[0-9]{2}(T[0-9]{2}:[0-9]{2})?$/.test(full)) return undefined;
