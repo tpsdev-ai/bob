@@ -143,7 +143,7 @@ export function runAuditCopy({ agent, folder, home, write = console.log }: CopyO
       note(path, "cannot be copied");
     }
   }
-  findings.push(...auditTrail(agent, home).findings.filter((finding) => finding.fatal));
+  for (const finding of auditTrail(agent, home).findings) if (finding.fatal) findings.push(finding);
   const text = ({ file, row, message }: Finding): string =>
     `${file}${row === undefined ? "" : `:${row}`}: ${message}`;
   // The check of the copy names a month of its own that cannot be read once more.
