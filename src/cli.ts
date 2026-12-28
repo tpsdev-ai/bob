@@ -819,7 +819,7 @@ async function main(): Promise<number> {
         const agent = args.positional[0];
         if (agent === undefined || args.positional.length > 1) {
           throw new UsageError(
-            "audit takes the agent's name (usage: bob audit <agent> [--from <time>] [--to <time>] [--json] [--check])",
+            "audit takes the agent's name (usage: bob audit <agent> [--from <time>] [--to <time>] [--json] [--check] | --copy <folder>)",
           );
         }
         const allowed = new Set(["from", "to", "json", "check", "copy"]);

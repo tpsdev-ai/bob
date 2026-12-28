@@ -670,7 +670,7 @@ A file that was changed, is gone or cannot be read is named, its copy stays, and
 exit code is 1, as for a fault that `--check` finds in the copy. The lists of paths
 (`<boot>.files`) are not copied. The second machine runs this every hour:
 
-    rsync -ac --delete <host>:.bob/trail/<agent>/ <folder>/ \
+    rsync -ac --delete --exclude '*.files' <host>:.bob/trail/<agent>/ <folder>/ \
       && bob audit <agent> --copy <folder>
 
 Without `-c` rsync passes over a changed file whose size and time are the same. When the

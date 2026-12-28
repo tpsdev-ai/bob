@@ -16,7 +16,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, dirname, join, relative } from "node:path";
 import { runAuditCopy } from "../../src/shell/trail/copy.js";
 import { TrailRecorder } from "../../src/shell/trail/record.js";
 
@@ -250,7 +250,7 @@ it("reports a link in place of a month folder", () => {
   const res = copy();
   expect(res.code).toBe(1);
   expect(res.lines).toEqual([
-    `${copyPath("2026-12")}: cannot be read`,
+    `${join(folder, "2026-12")}: cannot be read as a folder`,
     "copied 0 new line(s) from 0 file(s)",
   ]);
 });
@@ -285,18 +285,75 @@ it("does not wait at a named pipe in place of a file, and still copies the other
   ]);
 }, 15_000);
 
-it("names an unreadable month once, and not its files as gone", () => {
-  const r = rec({ t: Date.UTC(2026, 11, 27, 9, 0, 0) });
-  r.start({ ver: "1.0.0", pid: 999014 });
-  expect(copy().code).toBe(0);
-  const month = join(folder, "2026-12");
-  renameSync(month, join(root, "moved"));
-  symlinkSync(join(root, "moved"), month);
-  expect(copy()).toEqual({
-    code: 1,
-    lines: [`${copyPath("2026-12")}: cannot be read`, "copied 0 new line(s) from 0 file(s)"],
-  });
-});
+const inPlace: [string, (path: string) => void][] = [
+  ["a link", (path) => symlinkSync(join(root, "moved"), path)],
+  [
+    "a file or folder without rights",
+    (path) => {
+      renameSync(join(root, "moved"), path);
+      chmodSync(path, 0);
+    },
+  ],
+  [
+    "one of the other sort",
+    (path) => {
+      if (statSync(join(root, "moved")).isDirectory()) writeFileSync(path, "");
+      else mkdirSync(path);
+    },
+  ],
+];
+
+for (const [what, put] of inPlace) {
+  for (const at of ["file", "month"]) {
+    it(`keeps the copy when ${what} is in the place of the fetched ${at}`, () => {
+      const r = rec({ t: Date.UTC(2026, 11, 27, 9, 0, 0) });
+      r.start({ ver: "1.0.0", pid: 999014 });
+      expect(copy().code).toBe(0);
+      r.record("turn", { org: "run" });
+      const file = copyPath(`2026-12/${basename(r.path)}`);
+      const before = readFileSync(file);
+      const path = at === "file" ? r.path : dirname(r.path);
+      renameSync(path, join(root, "moved"));
+      put(path);
+      const res = copy();
+      if (what.endsWith("rights")) chmodSync(path, 0o700);
+      expect(res).toEqual({
+        code: 1,
+        lines: [
+          at === "file" ? `${file}: cannot be copied` : `${path}: cannot be read as a folder`,
+          "copied 0 new line(s) from 0 file(s)",
+        ],
+      });
+      expect(readFileSync(file).equals(before)).toBe(true);
+    });
+  }
+
+  for (const at of ["trail", "trail/agent-a", "trail/agent-a/2026-12"]) {
+    it(`copies nothing when ${what} is in the place of its own ${at}`, () => {
+      const r = rec({ t: Date.UTC(2026, 11, 27, 9, 0, 0) });
+      r.start({ ver: "1.0.0", pid: 999017 });
+      expect(copy().code).toBe(0);
+      r.record("turn", { org: "run" });
+      const path = join(copyHome, ".bob", at);
+      const file = join(path, relative(path, copyPath(`2026-12/${basename(r.path)}`)));
+      const before = readFileSync(file);
+      renameSync(path, join(root, "moved"));
+      put(path);
+      const res = copy();
+      if (what.endsWith("rights")) chmodSync(path, 0o700);
+      const month = at.endsWith("2026-12");
+      expect(res).toEqual({
+        code: 1,
+        lines: [
+          `${month ? path : copyPath("")}: cannot be read as a folder`.replace("/:", ":"),
+          ...(month ? ["copied 0 new line(s) from 0 file(s)"] : []),
+        ],
+      });
+      const now = what.endsWith("rights") ? file : join(root, "moved", relative(path, file));
+      expect(readFileSync(now).equals(before)).toBe(true);
+    });
+  }
+}
 
 it("keeps the copy closed to other accounts", () => {
   const r = rec({ t: Date.UTC(2026, 11, 27, 9, 0, 0) });
@@ -340,7 +397,7 @@ it("copies nothing from a file without a whole line", () => {
   expect(existsSync(copyPath(`2026-12/${name}`))).toBe(false);
 });
 
-it("names a file whose copy cannot be written, and leaves no part of it", () => {
+it("names a folder in the place of a copy, and leaves it there", () => {
   const r = rec({ t: Date.UTC(2026, 11, 27, 9, 0, 0) });
   r.start({ ver: "1.0.0", pid: 999013 });
   const target = copyPath(`2026-12/${basename(r.path)}`);
