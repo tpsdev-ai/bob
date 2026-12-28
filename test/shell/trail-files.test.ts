@@ -318,7 +318,7 @@ describe("the recorder", () => {
     expect(readFileSync(r.path)).toEqual(before);
   });
 
-  it("drops marker words from every field and distinguishes registered tools", () => {
+  it("drops marker words from every field that takes no name of the configuration, and distinguishes registered tools", () => {
     const clock = { t: Date.UTC(2026, 11, 27, 9, 0, 0) };
     const markers = ["sk-live-marker123", "/var/tmp/secret/path", "alice@example.com"];
     for (const [index, mark] of markers.entries()) {
@@ -345,11 +345,13 @@ describe("the recorder", () => {
         r.record("tool.end", { name: mark, bytes: mark, res: mark, ms: mark, extra: mark }),
       ).toBe(5);
       expect(r.record("tool.no", { name: mark, why: mark, extra: mark })).toBe(6);
-      // A provider's and a model's name come from the agent's own configuration: any text of a
-      // name's form stands in the line, and a path or an address has none.
+      // A provider's and a model's name come from the agent's own configuration: the first
+      // marker has the form of such a name, the two others have not.
       const name = index === 0 ? `${mark} x` : mark;
-      expect(r.record("model", { prov: name, model: name, summary: mark })).toBe(7);
-      expect(r.record("model.end", { in: mark, res: mark })).toBe(8);
+      expect(r.record("model", { prov: name, model: name, summary: mark, extra: mark })).toBe(7);
+      const counts = { in: mark, cached: mark, out: mark, think: mark, ms: mark };
+      const call = { prov: name, model: name, res: mark, extra: mark };
+      expect(r.record("model.end", { ...call, ...counts })).toBe(8);
       expect(r.record("gap", { from: mark, to: mark, why: mark, extra: mark })).toBe(9);
       expect(r.stop(mark as unknown as number)).toBe(10);
 
