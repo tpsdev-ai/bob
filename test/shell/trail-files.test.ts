@@ -1460,7 +1460,7 @@ describe("the reader", () => {
     // Process 1 stands for a process that is running and belongs to someone else.
     wanted.push(`${time()} last line; no stop line; a process 1 is running`);
     const footer = [
-      "Not recorded yet: files; the lookups of a talk.",
+      "Not recorded yet: files; which lookups a talk makes.",
       "The agent's own account writes these files.",
     ];
     const report = (agent: string, bounds: { from?: string; to?: string } = {}): string[] => {
@@ -1570,7 +1570,7 @@ describe("the reader", () => {
     expect(formatReport(auditTrail("agent-a", home))).toEqual([
       ...wanted,
       "No faults found in the files.",
-      "Not recorded yet: files; the lookups of a talk.",
+      "Not recorded yet: files; which lookups a talk makes.",
       "The agent's own account writes these files.",
     ]);
   });

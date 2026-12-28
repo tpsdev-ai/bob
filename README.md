@@ -624,20 +624,34 @@ use has ended for bob: one that a kill cuts off has none, and a write that `fail
 still be in Flair. The soul that the setup writes with the administrator's password has
 no `mem` line.
 
-A `conn` line is a connection that this process made or could not make, with the host as
-it was asked for and the port when it got that far, or `unix` for a local socket; a
-connection that stood has a `conn.end` with the bytes read and written. A `req` line is
-an HTTP request by `fetch`, `undici`, `node:http` or `node:https`, with its method and
-the answer's status, written when the answer begins, or the error's code when it fails
-before; it names the host only when it reached one, and `WS` stands for a request that
-became a WebSocket. Connections and requests stand side by side: no request says which
-connection it used. HTTP/2 and Node's own `WebSocket` appear as connections only; UDP,
-the questions to a name server and what a worker thread does have no line. A `proc` line
-is a program that this process has started or, when bob waits for it, is about to start,
-by name when it is one of a fixed list and as `other` when not; its `proc.end` says how
-it ended, and `failed` also stands for one that could not be started. What a program
-does is not recorded. The lines hold no path, no query, no header and no argument. A
-line belongs to the turn that was open when the connection, request or program began.
+Node and undici announce the connections, requests and programs of this process, and bob
+writes down what they announce from the `start` line until the process ends. A `conn` line
+is a connection that was made or that failed, with the host as it was asked for and the
+port when it got that far, or `unix` for a local socket. A connection that stood has a
+`conn.end` when it closes, with the bytes read and written; one that is still open when
+the process ends has none.
+
+A `req` line is an HTTP request by `fetch`, `undici`, `node:http` or `node:https`, with
+its method and the answer's status, written when the answer begins, or the error's code
+when it fails before. The place in it is the one that its connection had reached: behind
+an HTTP proxy that is the proxy, and there is none when bob did not see that connection
+being made, as inside a proxy's tunnel. `GET` with `101` is a request that turned its
+connection into a WebSocket or into another protocol. Connections and requests stand side
+by side: no request says which connection it used. A request that `fetch` or `undici`
+turns into another protocol, which includes a WebSocket of Node's own that opens, and one
+by `node:http2` have only the connection's lines. UDP, the questions to a name server and
+what a worker thread does have no line.
+
+A `proc` line is a program that this process has started or, when it waits for the
+program (`spawnSync`, `execFileSync`, `execSync`), is about to start, by name when it is
+one of a fixed list and as `other` when not. Its `proc.end` says how it ended, and
+`failed` also stands for one that could not be started; a program that outlives the
+process has none. A call that throws instead of starting a program that bob does not wait
+for has no line, nor does one that code makes through a copy of `spawnSync` from before the
+trail. What a program does is not recorded.
+
+These lines hold no path, no query, no header and no argument. Each belongs to the turn
+that was open when the connection, request or program began.
 
 `bob audit <agent> [--from <time>] [--to <time>] [--json] [--check]` prints the starts
 and stops, the arrivals that became no turn, the turns with their tools, refusals, model
@@ -645,7 +659,7 @@ calls, requests, failed connections, programs and memory use, the model calls, m
 requests, connections, requests and programs outside a turn and, without `--from` and
 `--to`, how each process stands whose file has a whole line and no stop line. A time is
 `HH:MM` (today), `YYYY-MM-DD` or `YYYY-MM-DDTHH:MM`, on this computer's clock. The
-report ends by naming what is not recorded yet (files, the lookups of a talk), and that
+report ends by naming what is not recorded yet (files, which lookups a talk makes), and that
 the agent's own account writes the files. `--json` prints the whole lines themselves,
 with or without `--check`; with a time range only those within it, so the end of a turn
 can be missing there.
