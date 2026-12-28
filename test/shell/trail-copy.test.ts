@@ -273,6 +273,8 @@ it("does not wait at a named pipe in place of a file, and still copies the other
     env: { ...process.env, HOME: copyHome, BOB_STATE_DIR: join(copyHome, ".bob") },
     encoding: "utf8",
     timeout: 10_000,
+    // Held in open(2), it would not hear a signal that can be handled.
+    killSignal: "SIGKILL",
   });
   expect([res.status, res.stdout.split("\n")]).toEqual([
     1,
@@ -380,7 +382,7 @@ it("refuses each wrong flag combination with exit 2 and copies nothing", () => {
   const noFolder = run("--copy", join(root, "nope"));
   expect([noFolder.status, noFolder.stdout]).toEqual([
     2,
-    `bob audit: '${join(root, "nope")}' is not a folder\n`,
+    `bob audit: '${join(root, "nope")}' is not a folder that I can read\n`,
   ]);
   const evil = spawnSync(process.execPath, [builtCli, "audit", "/tmp/evil", "--copy", folder], {
     env: { ...process.env, HOME: flagsHome, BOB_STATE_DIR: join(flagsHome, ".bob") },
