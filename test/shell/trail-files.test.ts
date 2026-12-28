@@ -1945,7 +1945,7 @@ describe("the reader", () => {
     ]);
   });
 
-  it("a program or a model call that begins in the time range and ends after it is open in it", () => {
+  it("outside a turn, a program or a model call that begins in the time range and ends after it is told as open", () => {
     const clock = { t: Date.UTC(2026, 11, 27, 9, 0, 0) };
     const r = rec("agent-a", clock);
     const proc = r.record("proc", { prog: "git" });

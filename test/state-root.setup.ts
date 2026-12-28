@@ -1,7 +1,10 @@
 import { afterAll, afterEach, beforeEach, expect } from "bun:test";
+import { channel } from "node:diagnostics_channel";
 import { lstatSync, readdirSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { observe } from "../src/shell/trail/observe.js";
+import type { TrailRecorder } from "../src/shell/trail/record.js";
 import { trackedTempRoots } from "./tracked-temp-roots.js";
 
 function snapshot(path: string): unknown {
@@ -37,6 +40,9 @@ let isolated: string;
 let saved: string | undefined;
 let savedParent: string | undefined;
 
+/** Takes what comes when no test has a trail open. */
+const nowhere = { record: () => undefined, ms: () => 0 } as unknown as TrailRecorder;
+
 beforeEach(() => {
   saved = process.env.BOB_STATE_DIR;
   savedParent = process.env.BOB_TRAIL_PARENT;
@@ -45,6 +51,9 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  // All test files share one process: a line of a later test would make the folder of the last
+  // trail again after its test has removed it.
+  if (channel("bob:trail").hasSubscribers) observe(nowhere);
   rmSync(isolated, { recursive: true, force: true });
   if (saved === undefined) delete process.env.BOB_STATE_DIR;
   else process.env.BOB_STATE_DIR = saved;
