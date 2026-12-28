@@ -181,12 +181,22 @@ async function runProgramSuite() {
   return { ...programs, readResults, lookedAt, thrown, looks };
 }
 
+/** The request lines in the trail's file, once there is one. */
+let trailFile;
+const reqLines = () =>
+  trailFile === undefined ? 0 : readFileSync(trailFile, "utf8").split('"k":"req"').length - 1;
+/** The lines that a request added while its handler had the connection, and when it had closed. */
+const handedOver = [];
+
 /** What a program sees of a 101 answer, with its `upgrade` handler there or not. */
 async function probe101(port, handler) {
   const events = [];
+  const before = reqLines();
   let kept = null;
+  let during;
   const upgraded = (_response, socket) => {
     events.push("upgrade");
+    during = reqLines() - before;
     kept = socket;
   };
   const req = http.get(`http://127.0.0.1:${port}/upgrade`, { agent: false });
@@ -202,6 +212,7 @@ async function probe101(port, handler) {
   await Promise.race([closed(req), settle(1_000)]);
   await settle();
   const open = kept?.destroyed === false;
+  if (kept !== null) handedOver.push([during, reqLines() - before]);
   kept?.destroy();
   return { handler, events, open };
 }
@@ -350,6 +361,8 @@ async function scenarioD() {
         res.on("end", () => setImmediate(resolve));
       });
       req.on("error", reject);
+      // A request keeps the number that the turn had when it was made.
+      if (trail.openTurn !== undefined) trail.openTurn.n += 100;
     });
   try {
     await trail.runInTurn({ n: 7 }, get);
@@ -446,14 +459,14 @@ async function scenarioH() {
   const { port } = server.address();
   try {
     const before101 = await probeAll101(port);
-    openTrail({ agent: "agent-a" });
+    trailFile = openTrail({ agent: "agent-a" }).path;
     const after101 = await probeAll101(port);
     const uncaughtCode = await new Promise((resolve) => {
       process.once("uncaughtException", (err) => resolve(err?.code ?? null));
       spawn("no-such-program-bob-625");
     });
     await new Promise((resolve) => setImmediate(resolve));
-    console.log(JSON.stringify({ port, before101, after101, uncaughtCode }));
+    console.log(JSON.stringify({ port, before101, after101, uncaughtCode, handedOver }));
   } finally {
     await new Promise((resolve) => server.close(resolve));
   }
@@ -613,7 +626,7 @@ async function scenarioM() {
   child.stdin.end();
   await once(child, "exit");
   trail.sessionTurn = undefined;
-  // A command line names no program, also when its last word is one of the list.
+  // A name with a space in it is no program's, also when it ends like one of the list.
   spawnSync("echo /bin/git", { shell: true });
   execFileSync("echo /bin/git", { shell: true });
   execSync("echo /bin/git", { stdio: "pipe" });
@@ -797,7 +810,7 @@ async function scenarioP() {
 }
 
 async function scenarioQ() {
-  const trail = openTrail({ agent: "agent-a" });
+  trailFile = openTrail({ agent: "agent-a" }).path;
   let answer;
   const { port, close } = await startHttpServer((_req, res) => {
     res.writeProcessing(); // a 102, which is not the answer yet
@@ -805,21 +818,20 @@ async function scenarioQ() {
     answer = res;
   });
   const counts = [];
-  const count = () => counts.push(readFileSync(trail.path, "utf8").split('"k":"req"').length - 1);
+  const count = () => counts.push(reqLines());
   try {
     const fetched = await fetch(`http://127.0.0.1:${port}/`);
-    await settle();
     count();
     answer.end();
     await fetched.text();
     await settle();
     count();
-    const [response] = await once(
-      http.get(`http://127.0.0.1:${port}/`, { agent: false }),
-      "response",
+    const response = await new Promise((resolve) =>
+      http.get(`http://127.0.0.1:${port}/`, { agent: false }, (res) => {
+        count();
+        resolve(res);
+      }),
     );
-    await settle();
-    count();
     answer.end();
     response.resume();
     await once(response, "end");
@@ -923,6 +935,7 @@ async function scenarioS() {
       arrived = resolve;
     });
     const req = http.get(`http://127.0.0.1:${port}/`, { agent: false });
+    now = 203;
     await seen;
     now = 211;
     answer.writeHead(200, { connection: "close" });
@@ -950,6 +963,17 @@ async function scenarioS() {
       },
     };
     spawnSync(process.execPath, ["-e", ""], moving);
+
+    now = 500;
+    const asked = new Promise((resolve) => {
+      arrived = resolve;
+    });
+    const fetched = fetch(`http://127.0.0.1:${port}/`);
+    now = 505;
+    await asked;
+    now = 521;
+    answer.end();
+    await (await fetched).text();
     console.log(JSON.stringify({ port }));
   } finally {
     await close();
@@ -994,8 +1018,7 @@ async function scenarioT() {
     const named = await undiciRequest(`http://localhost:${port}/`, { dispatcher });
     await named.body.dump();
     await dispatcher.close();
-    // Two addresses at once: the line has the one that was tried last, also when that is the
-    // second or is not allowed.
+    // Two addresses at once: the line has the one that was tried last.
     const answers = [1, 2].map((last) => ({ address: `127.0.0.${last}`, family: 4 }));
     for (const given of [answers, [{ address: "::1", family: 6 }, answers[0]]]) {
       const lookup = (_name, _options, done) => done(null, given);
@@ -1003,10 +1026,13 @@ async function scenarioT() {
       await once(both, "connect");
       both.destroy();
     }
+    // Addresses that are not allowed: Node tries one, but none of two.
     const blockList = new net.BlockList();
-    blockList.addAddress("127.0.0.1");
-    const lookup = (_name, _options, done) => done(null, [answers[0]]);
-    await closed(net.connect({ host: marker, port, lookup, blockList }).on("error", () => {}));
+    blockList.addRange("127.0.0.1", "127.0.0.2");
+    for (const given of [[answers[0]], answers]) {
+      const lookup = (_name, _options, done) => done(null, given);
+      await closed(net.connect({ host: marker, port, lookup, blockList }).on("error", () => {}));
+    }
     await settle();
     console.log(JSON.stringify({ port, refused, marker, hosts }));
   } finally {
@@ -1090,14 +1116,19 @@ async function scenarioU() {
 async function scenarioV() {
   const told = async (req) => {
     const events = [];
+    const before = reqLines();
+    let during;
     for (const name of ["connect", "response", "abort", "error", "close"])
       req.on(name, (value) => {
         events.push(name === "error" ? `error ${value.code}` : name);
-        if (name === "connect") value.socket.destroy();
+        if (name !== "connect") return;
+        during = reqLines() - before;
+        value.socket.destroy();
       });
     req.end();
     await Promise.race([closed(req), settle(1_000)]);
     await settle();
+    if (during !== undefined) handedOver.push([during, reqLines() - before]);
     return events;
   };
   const { server, port, close } = await startHttpServer((_req, res) => res.end());
@@ -1118,15 +1149,15 @@ async function scenarioV() {
   };
   try {
     const before = await run();
-    openTrail({ agent: "agent-a" });
+    trailFile = openTrail({ agent: "agent-a" }).path;
     const after = await run();
-    console.log(JSON.stringify({ port, before, after }));
+    console.log(JSON.stringify({ port, before, after, handedOver }));
   } finally {
     await close();
   }
 }
 
-/** The place of a request is the one that its connection reached. */
+/** The place of a request is the one that its connection reached, where bob knows that one. */
 async function scenarioW() {
   const dir = mkdtempSync(join(tmpdir(), "bob-place-"));
   const socketPath = join(dir, "s.sock");
