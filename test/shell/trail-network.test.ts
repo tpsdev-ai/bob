@@ -1,6 +1,6 @@
 // bob#625: tests for network connections, HTTP requests and child processes in the trail.
 
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -12,6 +12,20 @@ const ENVELOPE = new Set(["v", "agent", "boot", "n", "t", "mt", "h"]);
 const MEASURED = new Set(["ms", "cpid", "in", "out"]);
 
 let home: string;
+let built: string;
+
+// Bun does not announce sockets, requests and programs, so the scenarios run in Node, on
+// this source built for it.
+beforeAll(async () => {
+  built = mkdtempSync(join(tmpdir(), "bob-trail-build-"));
+  const entry = join(import.meta.dir, "../../src/shell/trail/record.ts");
+  const res = await Bun.build({ entrypoints: [entry], target: "node", outdir: built });
+  expect(res.success).toBe(true);
+});
+
+afterAll(() => {
+  rmSync(built, { recursive: true, force: true });
+});
 
 beforeEach(() => {
   home = mkdtempSync(join(tmpdir(), "bob-trail-net-"));
@@ -26,7 +40,12 @@ function runSubject(scenario: string): {
   lines: TrailLine[];
   raw: string;
 } {
-  const env = { ...process.env, HOME: home, BOB_STATE_DIR: join(home, ".bob") };
+  const env = {
+    ...process.env,
+    HOME: home,
+    BOB_STATE_DIR: join(home, ".bob"),
+    TRAIL_MODULE: join(built, "record.js"),
+  };
   delete env.BOB_TRAIL_PARENT;
   const res = spawnSync("node", [subjectPath, scenario], {
     env,

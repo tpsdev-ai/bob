@@ -7,7 +7,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { request as undiciRequest } from "undici";
 import { WebSocket, WebSocketServer } from "ws";
-import { openTrail } from "../../../dist/shell/trail/record.js";
+
+const { openTrail } = await import(process.env.TRAIL_MODULE);
 
 async function startHttpServer(onRequest) {
   const server = http.createServer(onRequest);
