@@ -666,16 +666,18 @@ a copy of the trail on a second machine does (below).
 `bob audit <agent> --copy <folder>` is for a second machine. There, `<folder>` holds the
 agent's trail as it was fetched just now, and `~/.bob/trail/<agent>` the copy from the
 last time. Each file must still begin with its copy; then bob takes the new whole lines.
-A file that was changed, is gone or cannot be read is named, its copy stays, and the exit
-code is 1, as for a fault that `--check` finds in the copy. The lists of paths (`<boot>.files`) are not
-copied. Two commands that the second machine runs every hour:
+A file that was changed, is gone or cannot be read is named, its copy stays, and the
+exit code is 1, as for a fault that `--check` finds in the copy. The lists of paths
+(`<boot>.files`) are not copied. The second machine runs this every hour:
 
-    rsync -a --delete <host>:.bob/trail/<agent>/ <folder>/ \
+    rsync -ac --delete <host>:.bob/trail/<agent>/ <folder>/ \
       && bob audit <agent> --copy <folder>
 
-A change is found in lines that were copied before it, not in newer ones, and the
-agent's own account can still write a false line. On the second machine `bob audit
-<agent>` reads the copy like any other trail.
+Without `-c` rsync passes over a changed file whose size and time are the same. When the
+whole trail is gone, rsync fails and nothing is compared, so an exit code other than 0
+always needs a look. A change is found in lines that were copied before it, not in newer
+ones, and the agent's own account can still write a false line. On the second machine
+`bob audit <agent>` reads the copy like any other trail.
 
 ## `run` logs and retention
 
