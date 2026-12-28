@@ -104,8 +104,7 @@ export function createTrailExtension(
       pi.on("agent_start", () => {
         recorder.sessionTurn ??= { n: recorder.record("turn", { org: piTurns }) };
       });
-      // The round counts as failed until its `turn_end` says how it ended: that one never comes
-      // when pi cannot save the session.
+      // Assume the current round failed until `turn_end` supplies its outcome.
       pi.on("turn_start", () => {
         stopReason = "error";
       });
