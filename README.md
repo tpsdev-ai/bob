@@ -552,10 +552,10 @@ are `0700` and new files `0600`. One line per step: `start`, `stop`, `turn`, `tu
 `tool`, `tool.end`, `tool.no` (a call that bob or pi did not run), `model`, `model.end`,
 `conn`, `conn.end`, `req`, `proc`, `proc.end` and `gap` (steps whose lines could not be
 written). Each line has a number, the time, the milliseconds since the file was begun and
-a SHA-256 over itself and the hash of the line before. Lines hold no message, answer, path, argument, error text or secret: each kind
-has a fixed table of fields, and a value that does not fit is replaced by `other`,
-`unknown` (a `parent`) or `unlisted` (a name that is not one of the session's tools or of
-the jobs in `bob.yaml`).
+a SHA-256 over itself and the hash of the line before. Lines hold no message, answer,
+path, argument, error text or secret: each kind has a fixed table of fields, and a value
+that does not fit is replaced by `other`, `unknown` (a `parent`) or `unlisted` (a name
+that is not one of the session's tools or of the jobs in `bob.yaml`).
 
 A `tool` line means that bob let the call through, directly before pi runs it. When the
 turn is cancelled in that moment, the tool may not have run; its end then says `failed`.

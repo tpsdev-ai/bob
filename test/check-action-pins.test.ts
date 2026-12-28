@@ -784,7 +784,7 @@ test("duplicate uses inside indentless steps are refused across child blocks", a
       "  with:",
       "    child: value",
       "  uses: evil/repo@main",
-    ]).replace(/^ {6}/gm, "    "),
+    ]).replace(/^      /gm, "    "),
   );
   expect((await checkActionPins({ root, resolver: resolver() })).errors).toEqual([
     ".github/workflows/ci.yml: duplicate uses keys are refused at lines 7 and 10; write one `uses` per step (or job)",
@@ -799,7 +799,7 @@ test("a comment line between indentless steps does not end the sequence", async 
       `- uses: oven-sh/setup-bun@${RIGHT} # v2.2.0`,
       "# between steps",
       `- uses: oven-sh/setup-bun@${RIGHT} # v2.2.0`,
-    ]).replace(/^ {6}/gm, "    "),
+    ]).replace(/^      /gm, "    "),
   );
   expect(await checkActionPins({ root, resolver: resolver() })).toEqual({ checked: 2, errors: [] });
 });
@@ -812,7 +812,7 @@ test("a blank line between indentless steps does not end the sequence", async ()
       `- uses: oven-sh/setup-bun@${RIGHT} # v2.2.0`,
       "",
       `- uses: oven-sh/setup-bun@${RIGHT} # v2.2.0`,
-    ]).replace(/^ {6}/gm, "    "),
+    ]).replace(/^      /gm, "    "),
   );
   expect(await checkActionPins({ root, resolver: resolver() })).toEqual({ checked: 2, errors: [] });
 });
@@ -826,7 +826,7 @@ test("an unpinned uses after a comment or blank line between indentless steps is
         `- uses: oven-sh/setup-bun@${RIGHT} # v2.2.0`,
         separator,
         "- uses: oven-sh/setup-bun@main",
-      ]).replace(/^ {6}/gm, "    "),
+      ]).replace(/^      /gm, "    "),
     );
     expect(await checkActionPins({ root, resolver: resolver() })).toEqual({
       checked: 2,
@@ -946,7 +946,7 @@ test("a dash followed by a comment between indentless steps is a null step", asy
       `- uses: oven-sh/setup-bun@${RIGHT} # v2.2.0`,
       "- # placeholder",
       `- uses: oven-sh/setup-bun@${RIGHT} # v2.2.0`,
-    ]).replace(/^ {6}/gm, "    "),
+    ]).replace(/^      /gm, "    "),
   );
   const text = readFileSync(file, "utf8");
   const parsed = Bun.YAML.parse(text) as { jobs: { check: { steps: unknown[] } } };
@@ -969,7 +969,7 @@ test("a dash followed by a comment above an indented step mapping is admitted", 
       "- # placeholder",
       `  uses: oven-sh/setup-bun@${RIGHT} # v2.2.0`,
       step,
-    ]).replace(/^ {6}/gm, "    "),
+    ]).replace(/^      /gm, "    "),
   );
   const text = readFileSync(file, "utf8");
   const parsed = Bun.YAML.parse(text) as { jobs: { check: { steps: unknown[] } } };
@@ -996,7 +996,7 @@ test("indentless steps scan nested mappings and block scalars before sibling key
       "    sibling: value",
       "- run: echo done",
     ])
-      .replace(/^ {6}/gm, "    ")
+      .replace(/^      /gm, "    ")
       .concat("    timeout-minutes: 10\n"),
   );
   expect(await checkActionPins({ root, resolver: resolver() })).toEqual({ checked: 1, errors: [] });
