@@ -75,7 +75,8 @@ export const TRAIL_TOOL_WHY = [
   "other",
 ] as const;
 export const TRAIL_GAP_WHY = ["disk-full", "no-folder", "not-allowed", "other"] as const;
-/** What a request is for, by an option that pi gives to those that it makes for itself. */
+/** What a request is for, by an option that pi gives to those that it makes for itself. An
+ *  extension can give it to its own. */
 export const TRAIL_MODEL_USES = ["summary", "refresh"] as const;
 /** How a request to a model ended; `failed` is every other end. */
 export const TRAIL_MODEL_RESULTS = [
@@ -228,8 +229,8 @@ const NAME_RE = /^[A-Za-z0-9._:/-]{1,64}$/;
 const HOST_RE = /^[A-Za-z0-9.:-]{1,253}$/;
 const VERSION_RE = /^[0-9]{1,9}(?:\.[0-9]{1,9}){0,3}$/;
 const BOOT_RE = /^[0-9a-f]{16}$/;
-/** The names that a line may hold; any other one, and one without the form of a name, is
- *  written as `unlisted`. */
+/** The names of tools and of jobs that a line may hold; any other one, and one without the
+ *  form of a name, is written as `unlisted`. */
 export type TrailNames = Record<"tool" | "job", ReadonlySet<string>>;
 
 function hasType(spec: TrailFieldSpec, value: unknown): boolean {
@@ -301,6 +302,8 @@ interface RefNumbers {
 /** The turn that some work belongs to. It has a number once its `turn` line is written. */
 export interface TrailTurn {
   n?: number | undefined;
+  /** The turn has ended: what its work begins from now on belongs to no turn. */
+  over?: true;
 }
 
 function monthKey(now: Date): string {
@@ -381,9 +384,17 @@ export class TrailRecorder {
     return this.turnContext.run(turn, work);
   }
 
-  /** The turn that is open here. Work that can outlive it keeps this and names it in `refs`. */
+  /** The end of a turn. The turn is over also when the line could not be written. */
+  endTurn(turn: TrailTurn, fields: Record<string, unknown>): void {
+    this.record("turn.end", fields, { turn: turn.n });
+    turn.over = true;
+  }
+
+  /** The turn that is open here. Work that can outlive it keeps its number and names that in
+   *  `refs`. */
   get openTurn(): TrailTurn | undefined {
-    return this.turnContext.getStore() ?? this.sessionTurn;
+    const turn = this.turnContext.getStore() ?? this.sessionTurn;
+    return turn?.over ? undefined : turn;
   }
 
   start(fields: Record<string, unknown>): number | undefined {
