@@ -11,7 +11,9 @@ import type { TRAIL_IN_NO_WHY, TRAIL_ORGS } from "./record.js";
 export const trailChannel = channel("bob:trail");
 export interface Told {
   kind: string;
-  fields: Record<string, unknown>;
+  fields?: Record<string, unknown>;
+  /** The use of memory that this is told of. */
+  use?: object;
   /** The rows of a `mem` message; observe.ts gives each the number of the `mem` line. */
   rows?: readonly Record<string, unknown>[];
 }
@@ -27,15 +29,24 @@ export function notTaken(
   tell({ kind: "in.no", fields: { org, why, job } });
 }
 
-/** One call to Flair's memory and its rows: a `mem` line, and a `mem.row` for each row. */
+/** A use of memory begins. What is told of it later belongs to the turn that is open now. */
+export function memoryUse(): object {
+  const use = {};
+  tell({ kind: "mem.use", use });
+  return use;
+}
+
+/** How a use of memory ended, and its rows: a `mem` line, and a `mem.row` for each row. */
 export function memoryTold(
+  use: object,
   fields: Record<string, unknown>,
   rows: readonly Record<string, unknown>[],
 ): void {
-  tell({ kind: "mem", fields, rows });
+  tell({ kind: "mem", use, fields, rows });
 }
 
-/** How many rows that Flair sent bob did not hand on. */
-export function heldBack(rows: number): void {
-  tell({ kind: "mem.held", fields: { rows } });
+/** How many rows a filter took out: they are private, of another owner, or not for the
+ *  conversation that asked. */
+export function heldBack(use: object, rows: number): void {
+  tell({ kind: "mem.held", use, fields: { rows } });
 }
