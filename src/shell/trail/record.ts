@@ -172,7 +172,7 @@ export const TRAIL_KINDS: Record<string, TrailKindSpec> = {
     res: enumField(TRAIL_RESULTS),
     ms: { type: "number" },
   },
-  tool: { name: { type: "tool" }, bytes: { type: "number" } },
+  tool: { name: { type: "tool" }, bytes: { type: "number" }, file: { type: "number" } },
   "tool.end": {
     name: { type: "tool" },
     bytes: { type: "number" },
@@ -346,6 +346,7 @@ export class TrailRecorder {
   readonly agent: string;
   readonly boot: string;
   readonly path: string;
+  private readonly filesPath: string;
   private readonly folders: readonly string[];
   private readonly now: () => Date;
   private readonly mono: () => number;
@@ -353,6 +354,7 @@ export class TrailRecorder {
   private readonly startedAt: number;
   private readonly turnContext = new AsyncLocalStorage<TrailTurn>();
   private readonly names: TrailNames;
+  private readonly files = new Map<string, number>();
   /** The open turn of a terminal session; extension.ts sets it, no admission does. */
   sessionTurn?: TrailTurn;
   private n = 0;
@@ -377,6 +379,7 @@ export class TrailRecorder {
     const month = join(base, opts.agent, monthKey(this.now()));
     this.folders = [base, join(base, opts.agent), month];
     this.path = join(month, `${this.boot}.jsonl`);
+    this.filesPath = join(month, `${this.boot}.files`);
   }
 
   /** The names of the tools registered in this session, as pi declares them. */
@@ -436,6 +439,18 @@ export class TrailRecorder {
     return undefined;
   }
 
+  /** One number per path in this process (from 1), written once to `<boot>.files`. */
+  fileNumber(path: string): number | undefined {
+    if (this.stopped || typeof path !== "string" || path.length > 4096) return undefined;
+    const known = this.files.get(path);
+    if (known !== undefined) return known;
+    if (this.files.size >= 10_000) return undefined;
+    const n = this.files.size + 1;
+    if (this.writeLine(this.filesPath, JSON.stringify([n, path])) !== undefined) return undefined;
+    this.files.set(path, n);
+    return n;
+  }
+
   /** Make the folders from the trail down if they are missing, and refuse one that is a link. */
   private checkFolders(): void {
     for (const folder of this.folders) {
@@ -454,12 +469,22 @@ export class TrailRecorder {
   ): string | undefined {
     try {
       const { line, hash } = this.build(n, kind, fields, refs);
+      const why = this.writeLine(this.path, line);
+      if (why === undefined) this.prev = hash;
+      return why;
+    } catch (err) {
+      return classifyWriteError(err);
+    }
+  }
+
+  private writeLine(path: string, line: string): string | undefined {
+    try {
       const data = Buffer.from(`${line}\n`, "utf8");
       this.checkFolders();
       const { O_APPEND, O_CREAT, O_NOFOLLOW, O_NONBLOCK, O_WRONLY } = fsConstants;
       const flags = O_APPEND | O_CREAT | O_NOFOLLOW | O_NONBLOCK | O_WRONLY;
-      const fd = openSync(this.path, flags, 0o600);
-      this.made = true;
+      const fd = openSync(path, flags, 0o600);
+      if (path === this.path) this.made = true;
       try {
         const { size } = fstatSync(fd);
         const wrote = this.sink(fd, data);
@@ -471,7 +496,6 @@ export class TrailRecorder {
       } finally {
         closeSync(fd);
       }
-      this.prev = hash;
       return undefined;
     } catch (err) {
       return classifyWriteError(err);

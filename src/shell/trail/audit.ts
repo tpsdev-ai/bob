@@ -6,7 +6,7 @@
 
 import { createHash } from "node:crypto";
 import { lstatSync, readdirSync, readFileSync } from "node:fs";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { AGENT_NAME } from "../agent-name.js";
 import { canHold, TRAIL_KINDS, trailBase } from "./record.js";
 
@@ -25,6 +25,7 @@ export interface TrailFile {
   path: string;
   /** The rows that are whole trail lines, in the file's order. */
   lines: TrailLine[];
+  files: ReadonlyMap<number, string>;
   findings: Finding[];
 }
 
@@ -72,6 +73,27 @@ function parseRow(
   return { line, hash };
 }
 
+function readFiles(path: string): Map<number, string> {
+  const files = new Map<number, string>();
+  try {
+    if (!lstatSync(path).isFile()) return files;
+    for (const row of readFileSync(path, "utf8").split("\n")) {
+      try {
+        const pair: unknown = JSON.parse(row);
+        if (
+          Array.isArray(pair) &&
+          pair.length === 2 &&
+          isCount(pair[0]) &&
+          typeof pair[1] === "string"
+        ) {
+          files.set(pair[0], pair[1]);
+        }
+      } catch {}
+    }
+  } catch {}
+  return files;
+}
+
 function readFile(path: string, agent: string): TrailFile {
   const boot = basename(path, ".jsonl");
   const lines: TrailLine[] = [];
@@ -111,7 +133,8 @@ function readFile(path: string, agent: string): TrailFile {
     if (line.k === "stop") stopped = true;
   });
   if (rest !== "") note(rows.length + 1, "a last line without its end", stopped);
-  return { path, lines, findings };
+  const files = readFiles(join(dirname(path), `${boot}.files`));
+  return { path, lines, files, findings };
 }
 
 /** Read and check every trail file of one agent, in the order of their first whole lines. */
@@ -256,6 +279,17 @@ function turnText(file: TrailFile, turn: TrailLine): string {
   if (ended.length > 0) bits.push(`${ended.length} tools (${countNames(ended)})`);
   if (refused.length > 0) bits.push(`${refused.length} not run (${countNames(refused)})`);
   if (open.length > 0) bits.push(`${open.length} without an end (${countNames(open)})`);
+  const seen = new Set<string>();
+  for (const line of kind("tool")) {
+    if (typeof line.file !== "number") continue;
+    const path = file.files.get(line.file);
+    seen.add(path !== undefined ? JSON.stringify(path) : `file ${line.file}`);
+  }
+  if (seen.size > 0 && bits.length > 0) {
+    const shown = [...seen].slice(0, 10).join(", ");
+    const more = seen.size > 10 ? ` and ${seen.size - 10} more` : "";
+    bits[bits.length - 1] += `; files: ${shown}${more}`;
+  }
   const calls = kind("model");
   if (calls.length > 0) bits.push(modelText(calls, own));
   const requests = kind("req");
@@ -326,7 +360,7 @@ export function formatReport(read: AuditRead, from = -Infinity, to = Infinity): 
       ? "No faults found in the files."
       : `The files have ${faults} fault(s); --check lists them.`,
   );
-  out.push("Not recorded yet: memory, files; the lookups of a talk.");
+  out.push("Not recorded yet: memory; the lookups of a talk.");
   out.push("The agent's own account writes these files.");
   return out;
 }

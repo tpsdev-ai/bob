@@ -339,6 +339,101 @@ describe("a real pi session with a recorder", () => {
     ]);
     expect(read.findings).toHaveLength(0);
   }, 30_000);
+
+  it("records file numbers for string paths only and keeps paths out of the trail", async () => {
+    const clock = Date.UTC(2026, 11, 27, 9, 0, 0);
+    const trail = new TrailRecorder({
+      agent: "testbot",
+      home: root,
+      now: () => new Date(clock),
+      mono: () => 0,
+    });
+    const work = join(root, "testbot", "work");
+    writeFileSync(join(work, "sk-live-marker123-note.txt"), "marker content\n");
+    const fixture = join(root, "file-tools-fixture.ts");
+    writeFileSync(
+      fixture,
+      [
+        "export default function (pi) {",
+        "  for (const [name, parameters] of [",
+        '    ["no_path", { type: "object", properties: {} }],',
+        '    ["num_path", { type: "object", properties: { path: { type: "number" } } }],',
+        '    ["refused_num_path", { type: "object", properties: { path: { type: "number" } } }],',
+        "  ]) {",
+        "    pi.registerTool({",
+        "      name,",
+        "      label: name,",
+        "      description: name,",
+        "      parameters,",
+        "      async execute(_id, params) {",
+        '        if (params && "path" in params && params.path !== 42) throw new Error("changed");',
+        '        return { content: [{ type: "text", text: "ok" }], details: {} };',
+        "      },",
+        "    });",
+        "  }",
+        '  pi.on("tool_call", (event) => {',
+        '    if (event.toolName === "refused_num_path") {',
+        '      return { block: true, reason: "Operation aborted" };',
+        "    }",
+        "    return undefined;",
+        "  });",
+        "}",
+      ].join("\n"),
+    );
+    const { runtime } = await buildLiveSession({
+      trail,
+      launch: true,
+      extraSources: { [fixture]: "file-tools-fixture" },
+      tools: ["read", "no_path", "num_path", "refused_num_path"],
+      steps: [
+        { calls: [{ id: "c1", name: "read", args: { path: "note.txt" } }] },
+        { calls: [{ id: "c2", name: "no_path", args: {} }] },
+        { calls: [{ id: "c3", name: "num_path", args: { path: 42 } }] },
+        { calls: [{ id: "c4", name: "refused_num_path", args: { path: 42 } }] },
+        { calls: [{ id: "c5", name: "read", args: { path: "sk-live-marker123-note.txt" } }] },
+        { text: "DONE" },
+      ],
+    });
+    await runtime.session.prompt("Run file checks.");
+
+    const read = auditTrail("testbot", root);
+    expect(read.findings).toEqual([]);
+    const lines = read.files.flatMap((file) => file.lines);
+    const line = (n: number, k: string, fields: Record<string, unknown>) => ({
+      v: 1,
+      agent: "testbot",
+      boot: trail.boot,
+      n,
+      t: "2026-12-27T09:00:00.000Z",
+      mt: 0,
+      turn: 1,
+      k,
+      ...fields,
+      h: expect.any(String),
+    });
+    expect(lines.filter((l) => l.k === "tool" || l.k === "tool.no")).toEqual([
+      line(4, "tool", { name: "read", file: 1 }),
+      line(8, "tool", { name: "no_path" }),
+      line(12, "tool", { name: "num_path" }),
+      line(16, "tool.no", { name: "refused_num_path", why: "cut-off" }),
+      line(19, "tool", { name: "read", file: 2 }),
+    ]);
+    expect(
+      lines.filter((l) => l.k === "tool.end").map((l) => [l.n, l.step, l.name, l.res]),
+    ).toEqual([
+      [5, 4, "read", "ok"],
+      [9, 8, "no_path", "ok"],
+      [13, 12, "num_path", "ok"],
+      [20, 19, "read", "ok"],
+    ]);
+    const fileRows = readFileSync(trail.path.replace(/\.jsonl$/, ".files"), "utf8").split("\n");
+    expect(fileRows.at(-1)).toBe("");
+    expect(fileRows.slice(0, -1).map((row) => JSON.parse(row))).toEqual([
+      [1, join(work, "note.txt")],
+      [2, join(work, "sk-live-marker123-note.txt")],
+    ]);
+    expect(readFileSync(trail.path, "utf8")).not.toContain("sk-live-marker123");
+  }, 30_000);
 });
 
 describe("a start-up that fails after start", () => {

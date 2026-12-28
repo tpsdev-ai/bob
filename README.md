@@ -563,6 +563,14 @@ turn is cancelled in that moment, the tool may not have run; its end then says `
 `stop` is written when the process exits, with its exit code. A process that is ended by
 `kill -9`, or whose last line cannot be written, has none. bob deletes no trail file.
 
+A tool that was given a `path` has a number in `file`. The list `<boot>.files` beside
+the trail has the path for each number, made absolute from the agent's working
+directory. It is a file of its own because a path is text; it is not part of the chain,
+so `--check` does not notice a change in it. A process numbers at most 10,000 paths, and
+none longer than 4,096 characters. `bob audit` prints up to ten paths for a turn. What a
+program reads or writes that a tool starts is not recorded, and neither are the files of
+`apply_patch`.
+
 A `model` line comes before each call that a session or a talk makes to a model, with
 the names that pi has for the provider and the model, and `summary` while pi shortens
 the session or sums up a branch of it. Its `model.end` says how it ended: `ok`, `capped`
@@ -598,13 +606,13 @@ is not recorded. The lines hold no path, no query, no header and no argument. A 
 belongs to the turn that was open when the connection, request or program began.
 
 `bob audit <agent> [--from <time>] [--to <time>] [--json] [--check]` prints the starts
-and stops, the arrivals that became no turn, the turns with their tools, refusals, model
-calls, requests, failed connections and programs, the model calls, connections, requests
-and programs outside a turn and, without `--from` and `--to`, how each process stands
-that has no stop line. A time is `HH:MM` (today), `YYYY-MM-DD` or `YYYY-MM-DDTHH:MM`, on
-this computer's clock. The report ends by naming what is not recorded yet (memory,
-files, the lookups of a talk), and that the agent's own account writes the files.
-`--json` prints the whole lines themselves, with or without `--check`.
+and stops, the arrivals that became no turn, the turns with their tools, files,
+refusals, model calls, requests, failed connections and programs, the model calls,
+connections, requests and programs outside a turn and, without `--from` and `--to`, how
+each process stands that has no stop line. A time is `HH:MM` (today), `YYYY-MM-DD` or
+`YYYY-MM-DDTHH:MM`, on this computer's clock. The report ends by naming what is not
+recorded yet (memory, the lookups of a talk), and that the agent's own account writes
+the files. `--json` prints the whole lines themselves, with or without `--check`.
 
 `--check` alone prints what is wrong with the files instead of the report: a line that
 is not whole or was changed, one that was removed or added between two others, a hole, a
