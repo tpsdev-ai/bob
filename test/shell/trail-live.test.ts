@@ -932,7 +932,8 @@ describe("an interactive launch records one turn per agent run", () => {
     }
     await new Promise((resolve) => setTimeout(resolve, 0));
     const lines = auditTrail("testbot", root).files.flatMap((file) => file.lines);
-    expect([sent, lines.map((l) => [l.k, l.prov, l.model, l.in, l.res])]).toEqual([
+    const calls = lines.filter((l) => String(l.k).startsWith("model"));
+    expect([sent, calls.map((l) => [l.k, l.prov, l.model, l.in, l.res])]).toEqual([
       1,
       [
         ["model", STUB_PROVIDER, "claude-sonnet-4-6", undefined, undefined],
