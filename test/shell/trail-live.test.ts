@@ -31,7 +31,6 @@ import { assertTrailExtensionLoaded, createBobRuntimeFactory } from "../../src/s
 import { auditTrail } from "../../src/shell/trail/audit.js";
 import { createTrailExtension } from "../../src/shell/trail/extension.js";
 import { TrailRecorder } from "../../src/shell/trail/record.js";
-import { createToolRefusals } from "../../src/shell/trail/refusals.js";
 import { createTurnAdmission } from "../../src/shell/turn-admission.js";
 
 const STUB_PROVIDER = "bob-trail-stub";
@@ -187,6 +186,7 @@ const DEFAULT_STEPS: ScriptStep[] = [
       { id: "t1", name: "read", args: { path: "note.txt" } },
       { id: "t2", name: "sk-live-marker123", args: {} },
       { id: "t3", name: "read", args: { path: 42 } },
+      { id: "t4", name: "read", args: {} },
     ],
   },
   { text: "DONE: read the note." },
@@ -244,10 +244,13 @@ describe("a real pi session with a recorder", () => {
     const ends = lines.filter((l) => l.k === "tool.end");
     const no = lines.filter((l) => l.k === "tool.no");
     const turns = lines.filter((l) => l.k === "turn");
+    // pi turns the number 42 into the path "42"; a call without a path is not run.
     expect(toolLines).toHaveLength(2);
     expect(ends).toHaveLength(2);
-    expect(no).toHaveLength(1);
-    expect(no[0].name).toBe("unlisted");
+    expect(no.map((line) => [line.name, line.why])).toEqual([
+      ["unlisted", "unknown-tool"],
+      ["read", "bad-arguments"],
+    ]);
     expect(turns).toHaveLength(1);
     expect(lines.filter((l) => l.k === "turn.end")).toHaveLength(1);
     expect(lines.filter((l) => l.k === "start")).toHaveLength(0);
@@ -281,7 +284,7 @@ describe("a start-up that fails after start", () => {
 describe("a session whose trail extension did not load", () => {
   it("is refused rather than run unrecorded", () => {
     const recorder = new TrailRecorder({ agent: "testbot", home: root });
-    const ext = createTrailExtension(recorder, createToolRefusals());
+    const ext = createTrailExtension(recorder, {});
     expect(() =>
       assertTrailExtensionLoaded(
         {
@@ -378,8 +381,9 @@ const VOICE = {
   correlationId: "c1",
 } as const;
 
-/** A voice turn asks for one tool; the admission prompts the built session. */
-async function voiceTurn(name: string, id: string, trail: TrailRecorder) {
+/** A voice turn asks for tools in one message, all under one id; the admission prompts the
+ *  built session. */
+async function voiceTurn(names: string[], trail: TrailRecorder) {
   const fixture = toolFixture();
   let session: RunSession | undefined;
   const admission = createTurnAdmission({
@@ -390,7 +394,7 @@ async function voiceTurn(name: string, id: string, trail: TrailRecorder) {
   const built = await buildLiveSession({
     trail,
     admission,
-    steps: [{ calls: [{ id, name, args: {} }] }, { text: "DONE" }],
+    steps: [{ calls: names.map((name) => ({ id: "x", name, args: {} })) }, { text: "DONE" }],
     extraSources: { [fixture]: "tools-fixture" },
     tools: ["reachy_say", "mail_send", "abort_me"],
   });
@@ -403,7 +407,7 @@ async function voiceTurn(name: string, id: string, trail: TrailRecorder) {
 describe("a voice-origin turn through the real session factory", () => {
   it("records one tool.no with why role and writes no tool line", async () => {
     const trail = new TrailRecorder({ agent: "testbot", home: root });
-    const lines = await voiceTurn("mail_send", "c1", trail);
+    const lines = await voiceTurn(["mail_send"], trail);
     const no = lines.filter((l) => l.k === "tool.no");
     expect(no).toHaveLength(1);
     expect(no[0].why).toBe("role");
@@ -412,9 +416,26 @@ describe("a voice-origin turn through the real session factory", () => {
     expect(lines.filter((l) => l.k === "turn").map((l) => l.org)).toEqual(["voice"]);
   }, 30_000);
 
+  it("tells the calls of one message apart, also when they share one id", async () => {
+    const trail = new TrailRecorder({ agent: "testbot", home: root });
+    const names = ["reachy_say", "mail_send", "sk-marker123", "mail_send", "reachy_say"];
+    const lines = await voiceTurn(names, trail);
+    expect(lines.map((l) => [l.n, l.k, l.name, l.why ?? l.res, l.step])).toEqual([
+      [1, "turn", undefined, undefined, undefined],
+      [2, "tool", "reachy_say", undefined, undefined],
+      [3, "tool.no", "mail_send", "role", undefined],
+      [4, "tool.no", "unlisted", "unknown-tool", undefined],
+      [5, "tool.no", "mail_send", "role", undefined],
+      [6, "tool", "reachy_say", undefined, undefined],
+      [7, "tool.end", "reachy_say", "ok", 2],
+      [8, "tool.end", "reachy_say", "ok", 6],
+      [9, "turn.end", undefined, "ok", undefined],
+    ]);
+  }, 30_000);
+
   it("records an unknown tool as unknown-tool", async () => {
     const trail = new TrailRecorder({ agent: "testbot", home: root });
-    const lines = await voiceTurn("sk-marker123", "c2", trail);
+    const lines = await voiceTurn(["sk-marker123"], trail);
     const no = lines.filter((l) => l.k === "tool.no");
     expect(no).toHaveLength(1);
     expect(no[0].why).toBe("unknown-tool");
@@ -422,7 +443,7 @@ describe("a voice-origin turn through the real session factory", () => {
 
   it("records a call aborted before it ran as cut-off", async () => {
     const trail = new TrailRecorder({ agent: "testbot", home: root });
-    const lines = await voiceTurn("abort_me", "c3", trail);
+    const lines = await voiceTurn(["abort_me"], trail);
     const no = lines.filter((l) => l.k === "tool.no");
     expect(no).toHaveLength(1);
     expect(no[0].why).toBe("cut-off");

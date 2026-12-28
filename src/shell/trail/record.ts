@@ -446,8 +446,8 @@ process.once("exit", (code) => {
 
 /**
  * Open the trail of this process: `start` now, and `stop` with the exit code when the
- * process exits, whoever ends it. This is the only place that writes `stop`; pi's
- * terminal ends the process itself and returns to no caller. A bob that this process
+ * process exits. This is the only place that writes `stop`; pi's terminal ends the
+ * process itself and returns to no caller. A bob that this process
  * starts finds this process's boot id in BOB_TRAIL_PARENT.
  */
 export function openTrail(opts: RecorderOptions): TrailRecorder {

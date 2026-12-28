@@ -54,7 +54,6 @@ import {
   createToolAdmissionExtension,
   VOICE_GRANT_REFUSAL,
 } from "../../../src/shell/tool-admission.js";
-import { createToolRefusals } from "../../../src/shell/trail/refusals.js";
 import { boundOrigin, runtimeEventBus } from "../../../src/shell/turn-admission.js";
 import type { TurnOrigin } from "../../../src/shell/turn-origin.js";
 import { createBoundAdmission as createTurnAdmission } from "../../shell/bound-admission.js";
@@ -898,7 +897,7 @@ describe("bob#356 V2a — a stub grant tool is not executed on a voice-origin tu
         handlers.set(type, [...(handlers.get(type) ?? []), handler]);
       },
     };
-    createToolAdmissionExtension({ log: () => {}, refusals: createToolRefusals() }).factory(pi);
+    createToolAdmissionExtension({ log: () => {}, refusal: {} }).factory(pi);
     let executed: string[] = [];
     const callTool = async (toolName: string) => {
       const handler = handlers.get("tool_call")?.[0];

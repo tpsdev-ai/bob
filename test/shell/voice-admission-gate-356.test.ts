@@ -35,7 +35,6 @@ import {
   createToolAdmissionExtension,
   VOICE_GRANT_REFUSAL,
 } from "../../src/shell/tool-admission.js";
-import { createToolRefusals } from "../../src/shell/trail/refusals.js";
 import { runtimeEventBus } from "../../src/shell/turn-admission.js";
 import type { TurnOrigin } from "../../src/shell/turn-origin.js";
 import { createBoundAdmission as createTurnAdmission } from "./bound-admission.js";
@@ -360,9 +359,9 @@ describe("bob#356 V2a — the gate fails closed", () => {
         handlers.push(handler);
       },
     };
-    expect(() =>
-      createToolAdmissionExtension({ log: () => {}, refusals: createToolRefusals() }).factory(pi),
-    ).toThrow(/tool admission gate has no turn-admission service/);
+    expect(() => createToolAdmissionExtension({ log: () => {}, refusal: {} }).factory(pi)).toThrow(
+      /tool admission gate has no turn-admission service/,
+    );
     expect(handlers).toEqual([]);
   });
 
