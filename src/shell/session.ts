@@ -108,6 +108,7 @@ import {
   PROVIDER_EVIDENCE,
   type ProviderEvidenceSink,
   probeFetch,
+  separateRefreshEvidence,
   withProviderRefusalEvidence,
 } from "./provider-evidence.js";
 import {
@@ -1922,8 +1923,9 @@ export function createBobRuntimeFactory(input: BobFactoryInput): CreateAgentSess
       };
     }
     // bob#625: the lines of each request to a model. The guard below then stands before
-    // them, so that a request it refuses, which reaches no provider, has none.
+    // them, so that a request it refuses there has none.
     if (config.trail !== undefined) recordModelCalls(modelRuntime, config.trail);
+    separateRefreshEvidence(modelRuntime);
     // bob#478: the provenance guard, over the request verbs (and pi's refused ones)
     // and the runtime's provider operations, after bob's own transport wrappers
     // above and before any extension loads below. The provider guard re-applies
