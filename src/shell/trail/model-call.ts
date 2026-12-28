@@ -28,7 +28,8 @@ const RESULTS = new Map([
   ["aborted", "cut-off"],
 ]);
 
-/** What a request of pi's own is for: only its refreshes and its summaries have these options. */
+/** What a request of pi's own is for. pi gives these options to its refreshes and its
+ *  summaries, and none of its other requests has them. */
 function useOf(options: Options | undefined): string | undefined {
   if (options?.disableContinuation === true) return "refresh";
   return options?.cacheRetention === "none" ? "summary" : undefined;
@@ -44,8 +45,8 @@ function resultOf(model: Model, options: Options | undefined, answer?: Assistant
   return known ? refusal.class : (RESULTS.get(why ?? "") ?? "failed");
 }
 
-/** The sum of the counts that are numbers above zero. pi starts each count at zero and hands on
- *  what the server sent, whatever it is. */
+/** The sum of the counts that are numbers above zero. pi puts zero for a count that the server
+ *  did not send, and can hand on one that is no number. */
 function count(...values: unknown[]): number | undefined {
   const good = values.filter((value) => Number.isFinite(value) && (value as number) > 0);
   return (good as number[]).reduce((sum, value) => sum + value, 0) || undefined;

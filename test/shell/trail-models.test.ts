@@ -152,7 +152,7 @@ describe("recordModelCalls", () => {
     ]);
   });
 
-  it("says what pi's own requests are for, by the options that only they have", async () => {
+  it("says what pi's own requests are for, by the options that pi gives them", async () => {
     const rec = recorder();
     const ask = recorded(() => streamOf(Promise.resolve(message())), rec);
     const cases: Array<[object | undefined, string | undefined]> = [
