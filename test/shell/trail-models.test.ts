@@ -212,11 +212,11 @@ describe("recordModelCalls", () => {
       streamOf(Promise.resolve(message({ stopReason } as never)));
     const runtime = { stream: inner("stop"), streamSimple: inner("length") };
     recordModelCalls(runtime as never, rec);
-    await (runtime.stream as Ask)(model, context).result();
+    await (runtime.stream as Ask)(model, context, { cacheRetention: "none" }).result();
     await settled();
-    expect(lines().map((line) => [line.k, line.res])).toEqual([
-      ["model", undefined],
-      ["model.end", "ok"],
+    expect(lines().map((line) => [line.k, line.use, line.res])).toEqual([
+      ["model", "summary", undefined],
+      ["model.end", "summary", "ok"],
     ]);
   });
 
