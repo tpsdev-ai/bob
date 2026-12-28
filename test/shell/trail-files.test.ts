@@ -648,6 +648,31 @@ describe("the trail of a process", () => {
     expect(existsSync(join(home, ".bob"))).toBe(false);
   });
 
+  for (const what of ["file", "folder"]) {
+    it(`does not make a late trail again whose ${what} is removed before its stop line`, () => {
+      const base = join(home, ".bob", "trail");
+      mkdirSync(dirname(base), { recursive: true });
+      writeFileSync(base, "in the way");
+      let during = (): void => {};
+      const now = (): Date => {
+        during();
+        return new Date(Date.UTC(2026, 11, 27, 9, 0, 0));
+      };
+      const r = new TrailRecorder({ agent: "agent-a", home, now });
+      expect(r.start({ ver: "1.0.0", pid: 1010 })).toBeUndefined();
+      rmSync(base);
+      const made: boolean[] = [];
+      during = () => {
+        made.push(existsSync(r.path));
+        if (existsSync(r.path)) rmSync(what === "file" ? r.path : base, { recursive: true });
+      };
+      expect(r.stop(7)).toBeUndefined();
+      // The line for the hole made the file, and the stop line found it gone.
+      expect(made).toEqual([false, true]);
+      expect(existsSync(r.path)).toBe(false);
+    });
+  }
+
   it("does not make a removed trail again only for the stop line", () => {
     const res = runScript("removed.ts", [
       `import { rmSync } from "node:fs";`,
