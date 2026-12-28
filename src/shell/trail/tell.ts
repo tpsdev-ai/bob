@@ -1,7 +1,7 @@
 // tell.ts — what bob's own modules tell the trail (bob#625).
 //
 // A capability can have its own copy of a module, so a recorder kept in a variable may not be
-// there. The copies in one thread share a diagnostics channel, and a message is heard before
+// there. The copies in one thread share a diagnostics channel, and its listeners have run when
 // `publish` returns. observe.ts listens.
 
 import { channel } from "node:diagnostics_channel";
