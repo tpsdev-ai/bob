@@ -559,8 +559,9 @@ is not one of the session's tools or of the jobs in `bob.yaml`).
 
 A `tool` line means that bob let the call through; pi runs it after that. When the turn
 is cancelled in between, the tool did not run; its end then says `failed`. `stop` is
-written when the process exits, with its exit code. A process that is ended by `kill
--9`, or whose last line cannot be written, has none. bob deletes no trail file.
+written when the process exits, with its exit code. There is none when a signal ends the
+process and bob does not handle it (always for `kill -9`), when the line cannot be
+written, or when the file was removed. bob deletes no trail file.
 
 `bob audit <agent> [--from <time>] [--to <time>] [--json] [--check]` prints the starts
 and stops, the turns with their tools and refusals and, without `--from` and `--to`, how
