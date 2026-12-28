@@ -2317,10 +2317,7 @@ export async function runInteractiveSession(input: InteractiveRunInput): Promise
     {
       cwd: config.cwd,
       agentDir: config.piAgentDir,
-      sessionManager: SessionManager.create(
-        config.cwd,
-        sessionFolder(config.piAgentDir, console.error),
-      ),
+      sessionManager: SessionManager.create(config.cwd, sessionFolder(config.piAgentDir)),
     },
   );
   const mode = input.modeFactory

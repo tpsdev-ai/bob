@@ -11,6 +11,7 @@
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { execFileSync } from "node:child_process";
 import {
+  chmodSync,
   closeSync,
   constants,
   mkdirSync,
@@ -229,6 +230,8 @@ flair:
   const dir = join(root, "agent-a");
   for (const folder of [join(dir, "work"), join(dir, ".pi-agent")])
     mkdirSync(folder, { recursive: true });
+  mkdirSync(join(dir, ".pi-agent", "sessions"), { recursive: true });
+  chmodSync(join(dir, ".pi-agent", "sessions"), 0o755);
   writeFileSync(join(dir, "soul.md"), "You are Testbot.");
   writeFileSync(join(root, "bot.token"), "synthetic");
   for (const n of [1, 2, 3])

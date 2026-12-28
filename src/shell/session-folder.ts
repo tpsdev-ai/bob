@@ -2,7 +2,7 @@ import { closeSync, constants, fchmodSync, fstatSync, mkdirSync, openSync } from
 import { join } from "node:path";
 
 // Close the pi session folder to other accounts of the machine.
-export function sessionFolder(piAgentDir: string, log: (line: string) => void): string {
+export function sessionFolder(piAgentDir: string): string {
   const folder = join(piAgentDir, "sessions");
   try {
     mkdirSync(folder, { recursive: true, mode: 0o700 });
@@ -16,7 +16,7 @@ export function sessionFolder(piAgentDir: string, log: (line: string) => void): 
       closeSync(fd);
     }
   } catch (err) {
-    log(
+    console.error(
       `[bob] could not close ${folder} to other accounts: ${err instanceof Error ? err.message : String(err)}`,
     );
   }

@@ -3,7 +3,15 @@
 // extensions, pi's tool loop and the turn admission. Fake, on 127.0.0.1: the model and Flair.
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { generateKeyPairSync } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -127,6 +135,8 @@ async function open(role: string, capabilities = ["flair"], own = "", fallbacks 
   const dir = join(root, AGENT);
   mkdirSync(join(dir, "work"), { recursive: true });
   mkdirSync(join(dir, ".pi-agent"), { recursive: true });
+  mkdirSync(join(dir, ".pi-agent", "sessions"), { recursive: true });
+  chmodSync(join(dir, ".pi-agent", "sessions"), 0o755);
   writeFileSync(join(dir, "soul.md"), "You are Testbot.");
   const keyFile = join(root, "agent.key");
   const { privateKey } = generateKeyPairSync("ed25519");

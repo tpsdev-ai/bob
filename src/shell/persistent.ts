@@ -545,7 +545,7 @@ export const defaultPersistentFactory = (
     const session = await createPiRunSession(
       config,
       config.sessionFile === true
-        ? (cwd) => SessionManager.create(cwd, sessionFolder(config.piAgentDir, console.error))
+        ? (cwd) => SessionManager.create(cwd, sessionFolder(config.piAgentDir))
         : (cwd) => SessionManager.inMemory(cwd),
       registry,
       custodyKeys,

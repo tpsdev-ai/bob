@@ -15,6 +15,7 @@
 // passed a slash argument would fail here.
 
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { spawn } from "node:child_process";
 import {
   chmodSync,
   existsSync,
@@ -23,6 +24,7 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -133,6 +135,11 @@ describe("bob#241 — bob login runs pi's TUI with the agent's own config dir", 
     process.env.BOB_LOGIN_SENTINEL = "must-not-leak";
     const cap = capture();
 
+    // The session folder starts open (0755): bob must close it before pi starts.
+    const sessions = join(alphaDir, ".pi-agent", "sessions");
+    mkdirSync(sessions, { recursive: true });
+    chmodSync(sessions, 0o755);
+
     const code = await runLogin({
       name: "alpha",
       provider: "openai-codex",
@@ -142,6 +149,11 @@ describe("bob#241 — bob login runs pi's TUI with the agent's own config dir", 
       stdoutIsTTY: true,
       out: cap.out,
       err: cap.err,
+      spawnFn: (bin, args, opts) => {
+        // At the moment pi starts, the session folder must be 0700.
+        expect(statSync(sessions).mode & 0o777).toBe(0o700);
+        return spawn(bin, args, opts);
+      },
     });
     delete process.env.BOB_LOGIN_SENTINEL;
 
@@ -368,6 +380,12 @@ describe("bob#241 — bob logout", () => {
       { mode: 0o600 },
     );
     const cap = capture();
+
+    // The session folder starts open (0755): bob must close it before pi starts.
+    const sessions = join(dir, ".pi-agent", "sessions");
+    mkdirSync(sessions, { recursive: true });
+    chmodSync(sessions, 0o755);
+
     const code = await runLogout({
       name: "alpha",
       agentsRoot,
@@ -376,6 +394,11 @@ describe("bob#241 — bob logout", () => {
       stdoutIsTTY: true,
       out: cap.out,
       err: cap.err,
+      spawnFn: (bin, args, opts) => {
+        // At the moment pi starts, the session folder must be 0700.
+        expect(statSync(sessions).mode & 0o777).toBe(0o700);
+        return spawn(bin, args, opts);
+      },
     });
     expect(code).toBe(0);
     expect(readFileSync(argvFile, "utf8").trim()).toBe("");
