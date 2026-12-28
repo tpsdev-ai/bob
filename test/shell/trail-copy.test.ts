@@ -17,6 +17,8 @@ import { auditTrail } from "../../src/shell/trail/audit.js";
 import { runAuditCopy } from "../../src/shell/trail/copy.js";
 import { TrailRecorder } from "../../src/shell/trail/record.js";
 
+const builtCli = join(import.meta.dir, "../../dist/cli.js");
+
 let root: string;
 let originHome: string;
 let copyHome: string;
@@ -297,4 +299,78 @@ it("reports one of two changed files and still copies the other one", () => {
   expect(
     readFileSync(copyPath(`2026-12/${basename(two.path)}`)).equals(readFileSync(two.path)),
   ).toBe(true);
+});
+
+it("reports a fault inside the lines although the copying itself went well", () => {
+  const name = "cccccccccccccccc.jsonl";
+  mkdirSync(join(folder, "2026-12"), { recursive: true });
+  writeFileSync(join(folder, "2026-12", name), "not a trail line\n");
+  const target = copyPath(`2026-12/${name}`);
+
+  const res = copy();
+  expect(res.code).toBe(1);
+  expect(res.lines).toEqual([`${target}:1: a damaged line`, "copied 1 new line(s) from 1 file(s)"]);
+  expect(readFileSync(target, "utf8")).toBe("not a trail line\n");
+});
+
+it("refuses each wrong flag combination with exit 2 and copies nothing", () => {
+  const flagsHome = join(root, "flags-home");
+  mkdirSync(flagsHome, { recursive: true });
+  mkdirSync(join(folder, "2026-12"), { recursive: true });
+  writeFileSync(join(folder, "2026-12", "dddddddddddddddd.jsonl"), "a line\n");
+  const run = (...args: string[]) =>
+    spawnSync(process.execPath, [builtCli, "audit", "agent-a", ...args], {
+      env: { ...process.env, HOME: flagsHome, BOB_STATE_DIR: join(flagsHome, ".bob") },
+      encoding: "utf8",
+      timeout: 20_000,
+    });
+  const cases = [
+    { args: ["--copy"], text: "bob audit: --copy needs a folder" },
+    { args: ["--copy", folder, "--json"], text: "bob audit: --copy cannot be used with" },
+    { args: ["--copy", folder, "--check"], text: "bob audit: --copy cannot be used with" },
+    { args: ["--copy", folder, "--from", "09:00"], text: "bob audit: --copy cannot be used with" },
+    { args: ["--copy", folder, "--to", "09:00"], text: "bob audit: --copy cannot be used with" },
+  ];
+  for (const c of cases) {
+    const res = run(...c.args);
+    expect([res.status, res.stdout]).toEqual([2, ""]);
+    expect(res.stderr).toContain(c.text);
+  }
+  const noFolder = run("--copy", join(root, "nope"));
+  expect([noFolder.status, noFolder.stdout]).toEqual([
+    2,
+    `bob audit: '${join(root, "nope")}' is not a folder\n`,
+  ]);
+  const evil = spawnSync(process.execPath, [builtCli, "audit", "/tmp/evil", "--copy", folder], {
+    env: { ...process.env, HOME: flagsHome, BOB_STATE_DIR: join(flagsHome, ".bob") },
+    encoding: "utf8",
+    timeout: 20_000,
+  });
+  expect([evil.status, evil.stdout]).toEqual([
+    2,
+    "bob audit: '/tmp/evil' is not a valid agent name\n",
+  ]);
+  expect(() => readdirSync(join(flagsHome, ".bob"))).toThrow();
+});
+
+it("runs from the built command for a clean copy and a changed file", () => {
+  const clock = { t: Date.UTC(2026, 11, 27, 9, 0, 0) };
+  const r = rec(clock);
+  r.start({ ver: "1.0.0", pid: 999012 });
+  const run = () =>
+    spawnSync(process.execPath, [builtCli, "audit", "agent-a", "--copy", folder], {
+      env: { ...process.env, HOME: copyHome, BOB_STATE_DIR: join(copyHome, ".bob") },
+      encoding: "utf8",
+      timeout: 20_000,
+    });
+  const clean = run();
+  expect([clean.status, clean.stdout]).toEqual([0, "copied 1 new line(s) from 1 file(s)\n"]);
+
+  const bytes = readFileSync(r.path);
+  bytes[0] = 0x5b;
+  writeFileSync(r.path, bytes);
+  const changed = run();
+  expect(changed.status).toBe(1);
+  expect(changed.stdout).toContain("changed since the last copy");
+  expect(changed.stdout).toContain("copied 0 new line(s) from 0 file(s)");
 });
