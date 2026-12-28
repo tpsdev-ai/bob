@@ -185,33 +185,47 @@ function clockOf(line: TrailLine): string {
 /** "bash 2, read 1" */
 function countNames(
   lines: readonly TrailLine[],
-  nameOf: (line: TrailLine) => string = (line) => String(line.name),
+  nameOf = (line: TrailLine): string => String(line.name),
 ): string {
   const counts = new Map<string, number>();
-  for (const line of lines) {
-    const key = nameOf(line);
-    counts.set(key, (counts.get(key) ?? 0) + 1);
-  }
+  for (const line of lines) counts.set(nameOf(line), (counts.get(nameOf(line)) ?? 0) + 1);
   return [...counts].map(([name, count]) => `${name} ${count}`).join(", ");
 }
 
-function hasEnd(line: TrailLine, ends: readonly TrailLine[]): boolean {
-  return ends.some((end) => end.k === `${line.k}.end` && end.step === line.n);
+const endOf = (line: TrailLine, lines: readonly TrailLine[]): TrailLine | undefined =>
+  lines.find((end) => end.k === `${line.k}.end` && end.step === line.n);
+
+/** How many calls each model had, by how they ended, and their tokens. */
+function modelText(calls: readonly TrailLine[], lines: readonly TrailLine[]): string {
+  const names = countNames(calls, (call) => {
+    const res = endOf(call, lines)?.res ?? "without an end";
+    return `${String(call.prov)}/${String(call.model)} ${String(res)}`;
+  });
+  const sum = (key: string): number =>
+    calls.reduce((total, call) => total + Number(endOf(call, lines)?.[key] ?? 0), 0);
+  const read = sum("in") + sum("cached");
+  return `${calls.length} model calls (${names}; ${read} tokens in, ${sum("out")} out)`;
 }
 
-/** A connection, request or program that belongs to no turn. */
-function loneText(file: TrailFile, line: TrailLine): string | undefined {
+/** A step that belongs to no turn. */
+function loneText(line: TrailLine, lines: readonly TrailLine[]): string | undefined {
   const place = [line.host, line.port].filter((part) => part !== undefined).join(":");
-  if (line.k === "conn") {
-    const why = line.err === undefined ? "" : ` failed (${String(line.err)})`;
-    return `connection to ${place === "" ? "a local socket" : place}${why}`;
+  switch (line.k) {
+    case "model":
+      return `outside a turn: ${modelText([line], lines)}`;
+    case "conn": {
+      const why = line.err === undefined ? "" : ` failed (${String(line.err)})`;
+      return `connection to ${place === "" ? "a local socket" : place}${why}`;
+    }
+    case "req": {
+      const words = [place, line.st, line.err].filter((word) => word !== undefined && word !== "");
+      return `request ${String(line.m)}: ${words.join(" ")}`;
+    }
+    case "proc":
+      return endOf(line, lines) ? undefined : `program ${String(line.prog)}: open`;
+    case "proc.end":
+      return `program ${String(line.prog)}: ${String(line.res)}`;
   }
-  if (line.k === "req") {
-    const words = [place, line.st, line.err].filter((part) => part !== undefined && part !== "");
-    return `request ${String(line.m)}: ${words.join(" ")}`;
-  }
-  if (line.k === "proc.end") return `program ${String(line.prog)}: ${String(line.res)}`;
-  if (line.k === "proc" && !hasEnd(line, file.lines)) return `program ${String(line.prog)}: open`;
   return undefined;
 }
 
@@ -227,6 +241,8 @@ function turnText(file: TrailFile, turn: TrailLine): string {
   if (ended.length > 0) bits.push(`${ended.length} tools (${countNames(ended)})`);
   if (refused.length > 0) bits.push(`${refused.length} not run (${countNames(refused)})`);
   if (open.length > 0) bits.push(`${open.length} without an end (${countNames(open)})`);
+  const calls = kind("model");
+  if (calls.length > 0) bits.push(modelText(calls, own));
   const requests = kind("req");
   if (requests.length > 0) {
     const names = countNames(requests, (line) => String(line.host ?? line.err));
@@ -237,8 +253,7 @@ function turnText(file: TrailFile, turn: TrailLine): string {
     const names = countNames(failed, (line) => String(line.host ?? "local socket"));
     bits.push(`${failed.length} connections failed (${names})`);
   }
-  const done = kind("proc.end");
-  const programs = [...done, ...kind("proc").filter((line) => !hasEnd(line, done))];
+  const programs = [...kind("proc.end"), ...kind("proc").filter((line) => !endOf(line, own))];
   if (programs.length > 0) {
     const names = countNames(programs, (line) => String(line.prog));
     bits.push(`${programs.length} programs (${names})`);
@@ -278,7 +293,7 @@ export function formatReport(read: AuditRead, from = -Infinity, to = Infinity): 
         const steps = `${String(line.from)} to ${String(line.to)}`;
         out.push(`${clockOf(line)} hole: steps ${steps} have no line (${String(line.why)})`);
       } else if (line.turn === undefined) {
-        const text = loneText(file, line);
+        const text = loneText(line, file.lines);
         if (text !== undefined) out.push(`${clockOf(line)} ${text}`);
       }
     }
@@ -293,7 +308,7 @@ export function formatReport(read: AuditRead, from = -Infinity, to = Infinity): 
       ? "The files are whole."
       : `The files have ${faults} fault(s); --check lists them.`,
   );
-  out.push("Not recorded yet: arrivals, model calls, memory, files; the lookups of a talk.");
+  out.push("Not recorded yet: arrivals, memory, files; the lookups of a talk.");
   out.push("The agent's own account writes these files.");
   return out;
 }
@@ -320,7 +335,9 @@ export function runAudit(opts: AuditOptions): number {
   }
   const { from, to } = bounds;
   const read = auditTrail(opts.agent, opts.home);
-  const code = read.findings.some((finding) => finding.fatal) ? 1 : 0;
+  const none = read.files.length === 0 && read.findings.length === 0;
+  const missing = none && opts.check === true;
+  const code = missing || read.findings.some((finding) => finding.fatal) ? 1 : 0;
   if (opts.json === true) {
     const lines = read.files
       .flatMap((file) => file.lines)
@@ -328,9 +345,9 @@ export function runAudit(opts: AuditOptions): number {
     write(JSON.stringify(lines));
     return code;
   }
-  if (read.files.length === 0 && read.findings.length === 0) {
+  if (none) {
     write(`There is no trail for ${opts.agent} in ${trailBase(opts.home)}.`);
-    return opts.check === true ? 1 : 0;
+    return code;
   }
   if (opts.check === true) {
     for (const { file, row, message } of read.findings)

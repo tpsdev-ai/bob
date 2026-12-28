@@ -549,26 +549,39 @@ session, a talk, an interactive launch) writes one file,
 `~/.bob/trail/<agent>/<YYYY-MM>/<boot>.jsonl`, or `<BOB_STATE_DIR>/trail/…` when that
 variable holds an absolute path. The month is the one of its start, in UTC. New folders
 are `0700` and new files `0600`. One line per step: `start`, `stop`, `turn`, `turn.end`,
-`tool`, `tool.end`, `tool.no` (a call that bob or pi did not run), `conn`, `conn.end`,
-`req`, `proc`, `proc.end` and `gap` (steps whose lines could not be written). Each line
-has a number, the time, the milliseconds since the file was begun and a SHA-256 over
-itself and the hash of the line before. Lines hold no
-message, answer, path, argument, error text or secret: each kind has a fixed table of
-fields, and a value that does not fit is replaced by `other`, `unknown` (a `parent`) or
-`unlisted` (a name that is not one of the session's tools or of the jobs in `bob.yaml`).
+`tool`, `tool.end`, `tool.no` (a call that bob or pi did not run), `model`, `model.end`,
+`conn`, `conn.end`, `req`, `proc`, `proc.end` and `gap` (steps whose lines could not be
+written). Each line has a number, the time, the milliseconds since the file was begun and
+a SHA-256 over itself and the hash of the line before. Lines hold no message, answer, path, argument, error text or secret: each kind
+has a fixed table of fields, and a value that does not fit is replaced by `other`,
+`unknown` (a `parent`) or `unlisted` (a name that is not one of the session's tools or of
+the jobs in `bob.yaml`).
 
 A `tool` line means that bob let the call through, directly before pi runs it. When the
 turn is cancelled in that moment, the tool may not have run; its end then says `failed`.
-Client sockets (`conn`, `conn.end`), HTTP requests and `ws` WebSockets (`req`), and
-started programs (`proc`, `proc.end`) are recorded side by side without matching sockets
-to requests. They record only what this process opens or starts itself, not what a
-started program does on its own; HTTP/2 and Node's own `WebSocket` appear as a
-connection only. `stop` is written when the process exits, with its exit code; a process
-that was killed has none. bob deletes no trail file.
+`stop` is written when the process exits, with its exit code; a process that was killed
+has none. bob deletes no trail file.
+
+A `model` line comes before each request that a session or a talk sends to a model, with
+the provider and the model, and `summary` when the request shortens the session. Its
+`model.end` says how it ended (`ok`, `capped`, `cut-off`, `limit`, `payment`,
+`not-included`, `down` or `failed`) and has the tokens that the server reported: `in`
+without those it had cached, `cached`, `out`, and `think`, which is part of `out`. A
+second try after an empty answer is a request of its own.
+
+A `conn` line is a connection that this process made or could not make, with the host as
+it was asked for, or `unix` for a local socket; its `conn.end` has the bytes read and
+written. A `req` line is an HTTP request with its method and the answer's status, written
+when it has ended; it names the host only when it got that far. Connections and requests
+stand side by side: no request says which connection it used. HTTP/2 and Node's own
+`WebSocket` appear as connections only. A `proc` line is a program that this process
+started, by name when it is one of a fixed list and as `other` when not; what that
+program does is not recorded. The lines hold no path, no query, no header and no
+argument. A line belongs to the turn in which the connection, request or program began.
 
 `bob audit <agent> [--from <time>] [--to <time>] [--json] [--check]` prints the starts
-and stops, the turns with their tools and refusals and, without `--from` and `--to`, how
-each process stands that has no stop line. A time is `HH:MM` (today), `YYYY-MM-DD` or
+and stops, the turns with their tools, refusals and model calls, the model calls outside
+a turn and, without `--from` and `--to`, how each process stands that has no stop line. A time is `HH:MM` (today), `YYYY-MM-DD` or
 `YYYY-MM-DDTHH:MM`, on this computer's clock. `--json` prints the lines themselves.
 `--check` prints only what is wrong with the files: a changed line, one that was removed
 or added between two others, a hole, a line after the stop, or a file or folder that
@@ -576,8 +589,8 @@ cannot be read. The exit code is then 1, without `--check` too; with `--check` i
 1 when there is no trail. A last line without its end is named as well, and is a fault
 only after a stop: a process may be writing it. bob does not notice lines removed from
 the end of a file, a file that is gone, or a file that was written anew. The report ends
-by naming what is not recorded yet (arrivals, model calls, memory, files, the lookups of
-a talk), and that the agent's own account writes the files.
+by naming what is not recorded yet (arrivals, memory, files, the lookups of a talk), and
+that the agent's own account writes the files.
 
 ## `run` logs and retention
 

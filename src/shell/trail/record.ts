@@ -27,13 +27,15 @@ import { AGENT_NAME } from "../agent-name.js";
 import { readBuildInfo } from "../build-info.js";
 import { observe } from "./observe.js";
 
-/** `tool` and `job` are names that must be known: a tool of the session, a job of bob.yaml. */
+/** `tool` and `job` are names that must be known: a tool of the session, a job of
+ *  bob.yaml. `name` is any text that fits NAME_RE; anything else is `other`. */
 export type TrailFieldType =
   | "number"
   | "boolean"
   | "version"
   | "enum"
   | "host"
+  | "name"
   | "tool"
   | "job"
   | "parent";
@@ -74,6 +76,17 @@ export const TRAIL_TOOL_WHY = [
   "other",
 ] as const;
 export const TRAIL_GAP_WHY = ["disk-full", "no-folder", "not-allowed", "other"] as const;
+/** How a model call ended; `failed` is an error that no other word names. */
+export const TRAIL_MODEL_RESULTS = [
+  "ok",
+  "capped",
+  "cut-off",
+  "limit",
+  "payment",
+  "not-included",
+  "down",
+  "failed",
+] as const;
 export const TRAIL_METHODS = [
   "GET",
   "HEAD",
@@ -157,6 +170,22 @@ export const TRAIL_KINDS: Record<string, TrailKindSpec> = {
     ms: { type: "number" },
   },
   "tool.no": { name: { type: "tool" }, why: enumField(TRAIL_TOOL_WHY) },
+  model: {
+    prov: { type: "name" },
+    model: { type: "name" },
+    summary: { type: "boolean" },
+  },
+  "model.end": {
+    prov: { type: "name" },
+    model: { type: "name" },
+    summary: { type: "boolean" },
+    in: { type: "number" },
+    out: { type: "number" },
+    cached: { type: "number" },
+    think: { type: "number" },
+    ms: { type: "number" },
+    res: enumField(TRAIL_MODEL_RESULTS),
+  },
   conn: {
     host: { type: "host" },
     port: { type: "number" },
@@ -217,6 +246,8 @@ function cleanField(spec: TrailFieldSpec, value: unknown, names: TrailNames): un
     case "tool":
     case "job":
       return names[spec.type].has(text) && NAME_RE.test(text) ? text : "unlisted";
+    case "name":
+      return NAME_RE.test(text) ? text : "other";
     case "parent":
       return BOOT_RE.test(text) ? text : "unknown";
   }
@@ -270,7 +301,7 @@ function monthKey(now: Date): string {
   return `${y}-${m}`;
 }
 
-/** The folder with one folder for each agent: in BOB_STATE_DIR when that is set. */
+/** The folder with one folder for each agent: in BOB_STATE_DIR when that is an absolute path. */
 export function trailBase(home?: string): string {
   const state = process.env.BOB_STATE_DIR;
   if (home === undefined && state !== undefined && isAbsolute(state)) return join(state, "trail");
@@ -300,6 +331,8 @@ export class TrailRecorder {
   private readonly startedAt: number;
   private readonly turnContext = new AsyncLocalStorage<TrailTurn>();
   private readonly names: TrailNames;
+  /** The open turn of a terminal session; extension.ts sets it, no admission does. */
+  sessionTurn?: TrailTurn;
   private n = 0;
   private prev = "";
   /** The first step without a line, and why; the next `gap` line names it. */
@@ -366,7 +399,7 @@ export class TrailRecorder {
     this.n += 1;
     const why = this.append(this.n, kind, fields, {
       step: refs.step,
-      turn: refs.turn ?? this.turnContext.getStore()?.n,
+      turn: refs.turn ?? this.turnContext.getStore()?.n ?? this.sessionTurn?.n,
     });
     if (why === undefined) return this.n;
     this.owed = { from: this.n, why };

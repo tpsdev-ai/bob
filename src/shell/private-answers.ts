@@ -23,6 +23,8 @@ import { DEFAULT_FLAIR_URL } from "./init.js";
 import { assertPrivateSessionTools } from "./private-composition.js";
 import { assertPrivateModel, installProvenanceGuard, ProvenanceTag } from "./provenance-guard.js";
 import { DEFAULT_PROVIDER_REGISTRY, type ProviderRegistry } from "./provider-registry.js";
+import { recordModelStream } from "./trail/model-call.js";
+import type { TrailRecorder } from "./trail/record.js";
 import type { TurnAdmission } from "./turn-admission.js";
 
 export const NO_ANSWER_LINE = "I couldn't check that. Please try again.";
@@ -46,6 +48,8 @@ export interface PrivateAnswersOptions {
   /** Called when a read finds that the grant has changed or ended. */
   readonly grantLost?: () => void;
   readonly registry?: Pick<ProviderRegistry, "find">;
+  /** The talk's recorder, when this process keeps a trail. */
+  readonly trail?: TrailRecorder | undefined;
   // Test seams.
   readonly openServices?: () => Promise<PrivateReadServices>;
   readonly now?: () => Date;
@@ -555,6 +559,8 @@ export function createPrivateAnswers(options: PrivateAnswersOptions): AnswerQues
     const answer = async (): Promise<string> => {
       const local = openPrivateModel(options.registry ?? DEFAULT_PROVIDER_REGISTRY, settings);
       const { runtime, model } = await within(local.catch(orElse("local model refused")), signal);
+      const stream = runtime.streamSimple.bind(runtime);
+      const ask = options.trail ? recordModelStream(stream, options.trail) : stream;
       const token = admission.activeAdmission();
       if (token === undefined) throw new NoAnswer("not admitted");
       const unread = orElse("reads unavailable");
@@ -582,7 +588,10 @@ export function createPrivateAnswers(options: PrivateAnswersOptions): AnswerQues
         const offered = reads.tools.filter(({ name }) => !paused.has(name) && !often(name));
         paused.clear();
         const context = { systemPrompt, messages, tools: offered };
-        const said = await within(runtime.completeSimple(model, context, request), signal);
+        const said = await within(
+          Promise.resolve(ask(model, context, request)).then((said) => said.result()),
+          signal,
+        );
         if (said.stopReason === "length") throw new NoAnswer("output limit");
         if (!["stop", "toolUse"].includes(said.stopReason)) throw new NoAnswer("model error");
         let content = said.content.filter((part) => part.type !== "thinking");

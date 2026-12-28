@@ -75,9 +75,10 @@ function wireExtension(
   recorder: TrailRecorder,
   tools: readonly string[],
   refusal: ToolRefusal = {},
+  piTurns?: "run" | "setup",
 ): Record<string, PiHandler> {
   const handlers: Record<string, PiHandler> = {};
-  const ext = createTrailExtension(recorder, refusal);
+  const ext = createTrailExtension(recorder, refusal, piTurns);
   const pi = {
     on: (name: string, handler: PiHandler) => {
       handlers[name] = handler;
@@ -338,11 +339,13 @@ describe("the recorder", () => {
         r.record("tool.end", { name: mark, bytes: mark, res: mark, ms: mark, extra: mark }),
       ).toBe(5);
       expect(r.record("tool.no", { name: mark, why: mark, extra: mark })).toBe(6);
-      expect(r.record("gap", { from: mark, to: mark, why: mark, extra: mark })).toBe(7);
-      expect(r.stop(mark as unknown as number)).toBe(8);
+      expect(r.record("model", { prov: `${mark} x`, model: `x ${mark}`, summary: mark })).toBe(7);
+      expect(r.record("model.end", { in: mark, res: mark })).toBe(8);
+      expect(r.record("gap", { from: mark, to: mark, why: mark, extra: mark })).toBe(9);
+      expect(r.stop(mark as unknown as number)).toBe(10);
 
       const raw = readFileSync(r.path, "utf8");
-      expect(raw.split("\n").filter(Boolean)).toHaveLength(8);
+      expect(raw.split("\n").filter(Boolean)).toHaveLength(10);
       expect(raw).not.toContain(mark);
     }
 
@@ -382,6 +385,42 @@ describe("the recorder", () => {
       ["tool", { name: "read", why: "role" }, { name: "read" }],
       ["tool", { name: "t".repeat(65) }, { name: "unlisted" }],
       ["tool", { name: "nightly" }, { name: "unlisted" }],
+      [
+        "model",
+        { prov: "prov-a", model: "model-a", summary: true },
+        { prov: "prov-a", model: "model-a", summary: true },
+      ],
+      [
+        "model",
+        { prov: "a b", model: 5, summary: "yes" },
+        { prov: "other", model: "other", summary: "other" },
+      ],
+      [
+        "model.end",
+        {
+          prov: "p",
+          model: "m",
+          summary: false,
+          in: 3,
+          out: 0,
+          cached: 2,
+          think: 1,
+          ms: 5,
+          res: "capped",
+        },
+        {
+          prov: "p",
+          model: "m",
+          summary: false,
+          in: 3,
+          out: 0,
+          cached: 2,
+          think: 1,
+          ms: 5,
+          res: "capped",
+        },
+      ],
+      ["model.end", { res: "refused" }, { res: "other" }],
       [
         "conn",
         { host: "host-a", port: 443, err: "ENOTFOUND", extra: 1 },
@@ -928,10 +967,19 @@ describe("the reader", () => {
     r.record("tool.end", { name: "read", res: "ok" }, { turn, step: 7 });
     r.record("tool.end", { name: "read", res: "ok" }, { turn, step: 8 });
     wanted.push(`${time()} turn run: open — 2 tools (read 2), 1 without an end (bash 1)`);
+    const call = r.record("model", { prov: "prov-a", model: "model-a" });
+    r.record(
+      "model.end",
+      { prov: "prov-a", model: "model-a", in: 1200, out: 80, res: "ok" },
+      { step: call },
+    );
+    wanted.push(
+      `${time()} outside a turn: 1 model calls (prov-a/model-a ok 1; 1200 tokens in, 80 out)`,
+    );
     // Process 1 is there on every computer, and belongs to someone else.
     wanted.push(`${time()} last line; no stop line; a process 1 is running`);
     const footer = [
-      "Not recorded yet: arrivals, model calls, memory, files; the lookups of a talk.",
+      "Not recorded yet: arrivals, memory, files; the lookups of a talk.",
       "The agent's own account writes these files.",
     ];
     const report = (agent: string, bounds: { from?: string; to?: string } = {}): string[] => {
@@ -946,6 +994,7 @@ describe("the reader", () => {
     expect(report("agent-a", { from: "2026-12-27T01:02" })).toEqual([
       wanted[2],
       wanted[3],
+      wanted[4],
       faults,
       ...footer,
     ]);
@@ -1116,6 +1165,9 @@ describe("the reader", () => {
     expect(checkOut).toEqual([
       `There is no trail for agent-missing in ${join(home, ".bob", "trail")}.`,
     ]);
+    const write = () => {};
+    expect(runAudit({ agent: "agent-missing", home, json: true, write })).toBe(0);
+    expect(runAudit({ agent: "agent-missing", home, json: true, check: true, write })).toBe(1);
     expect(existsSync(join(home, ".bob"))).toBe(false);
   });
 
@@ -1187,6 +1239,31 @@ describe("the reader", () => {
 });
 
 describe("the tool extension", () => {
+  it("records a terminal session's tools under the turn the extension opened", () => {
+    const clock = { t: Date.UTC(2026, 11, 27, 9, 0, 0) };
+    const r = rec("agent-a", clock);
+    r.start({ ver: "1.0.0", pid: 999994 });
+    const handlers = wireExtension(r, ["read"], {}, "setup");
+    handlers.agent_start?.({});
+    handlers.tool_call?.({ toolCallId: "a", toolName: "read" });
+    handlers.tool_execution_end?.({
+      toolCallId: "a",
+      toolName: "read",
+      result: { content: [{ text: "abc" }] },
+      isError: false,
+      durationMs: 4,
+    });
+    handlers.agent_settled?.({});
+    const all = auditTrail("agent-a", home).files[0].lines;
+    expect(all.map(({ k, turn }) => [k, turn])).toEqual([
+      ["start", undefined],
+      ["turn", undefined],
+      ["tool", 2],
+      ["tool.end", 2],
+      ["turn.end", 2],
+    ]);
+  });
+
   it("records tool and tool.end for allowed calls and tool.no for refused ones", () => {
     const clock = { t: Date.UTC(2026, 11, 27, 9, 0, 0) };
     const r = rec("agent-a", clock);
@@ -1277,7 +1354,7 @@ describe("the tool extension", () => {
     expect(nos.map((l) => l.turn)).toEqual([turn, turn, turn, turn, turn]);
   });
 
-  it("pairs overlapping calls with the same toolCallId in FIFO order", () => {
+  it("keeps overlapping calls under one toolCallId apart: by tool, then in their order", () => {
     const clock = { t: Date.UTC(2026, 11, 27, 9, 0, 0) };
     const r = rec("agent-a", clock);
     r.start({ ver: "1.0.0", pid: 999996 });
@@ -1289,18 +1366,12 @@ describe("the tool extension", () => {
       handlers.tool_call({ toolCallId: "dup", toolName: "read" });
       handlers.tool_execution_start({});
       handlers.tool_call({ toolCallId: "dup", toolName: "bash" });
-      handlers.tool_execution_end({
-        toolCallId: "dup",
-        toolName: "read",
-        result: { content: [{ text: "one" }] },
-        isError: false,
-      });
-      handlers.tool_execution_end({
-        toolCallId: "dup",
-        toolName: "bash",
-        result: { content: [{ text: "two" }] },
-        isError: false,
-      });
+      handlers.tool_execution_start({});
+      handlers.tool_call({ toolCallId: "dup", toolName: "read" });
+      for (const toolName of ["bash", "read", "read"]) {
+        const result = { content: [{ text: "done" }] };
+        handlers.tool_execution_end({ toolCallId: "dup", toolName, result, isError: false });
+      }
     });
     r.stop(0);
 
@@ -1311,8 +1382,16 @@ describe("the tool extension", () => {
     const ends = lines.filter((l) => l.k === "tool.end");
     const nos = lines.filter((l) => l.k === "tool.no");
 
-    expect(tools.map((l) => l.n)).toEqual([3, 4]);
-    expect(ends.map((l) => l.step)).toEqual([3, 4]);
+    expect(tools.map((l) => [l.n, l.name])).toEqual([
+      [3, "read"],
+      [4, "bash"],
+      [5, "read"],
+    ]);
+    expect(ends.map((l) => [l.step, l.name])).toEqual([
+      [4, "bash"],
+      [3, "read"],
+      [5, "read"],
+    ]);
     expect(nos).toEqual([]);
   });
 
