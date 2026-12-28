@@ -1905,7 +1905,7 @@ describe("the reader", () => {
     talkRec.stop(0);
     expect(report("agent-talk")).toEqual([
       `${time()} start, version 1.0.0, process 999106`,
-      `${time()} turn talk: ok — 4 tools (calendar_events 3: 11 found, 8 for the model; mail_search 1: 0 found, 0 for the model)`,
+      `${time()} turn talk: ok — 4 tools (calendar_events 3: 11 got, 8 for the model; mail_search 1: 0 got, 0 for the model)`,
       `${time()} stop, exit code 0`,
       "No faults found in the files.",
       ...footer,
