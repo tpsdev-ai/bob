@@ -1625,6 +1625,27 @@ describe("private answers (bob#478)", () => {
     expect(auditTrail(AGENT, home).findings).toEqual([]);
   });
 
+  it("counts only the messages that bob's own filter lets through (bob#625)", async () => {
+    const home = mkdtempSync(join(tmpdir(), "bob-478-trail-"));
+    cleanups.push(() => rmSync(home, { recursive: true, force: true }));
+    const trail = new TrailRecorder({ agent: AGENT, home });
+    const mails = [{ id: "m1" }, { id: "m2", labels: ["SPAM"] }, { id: "m3" }];
+    let read = 0;
+    const inbox = withMail(mails);
+    const reply: Setup["reply"] = (req) => {
+      if (/\/messages\/m\d$/.test(req.url.pathname)) read += 1;
+      return inbox(req);
+    };
+    const h = harness([{ calls: [["mail_search", { query: "plan", limit: 3 }]] }, { text: "ok" }], {
+      trail,
+      policy: WITH_MAIL,
+      reply,
+    });
+    expect(await h.ask("any mail?")).toBe("ok");
+    const end = auditTrail(AGENT, home).files[0]?.lines.find((l) => l.k === "tool.end");
+    expect({ read, got: end?.got, rows: end?.rows }).toEqual({ read: 3, got: 2, rows: 2 });
+  });
+
   it("records tool.no for unknown tool, repeated lookup and lookup limit with no tool line (bob#625)", async () => {
     const home = mkdtempSync(join(tmpdir(), "bob-478-trail-"));
     cleanups.push(() => rmSync(home, { recursive: true, force: true }));
@@ -1710,6 +1731,14 @@ describe("private answers (bob#478)", () => {
       expect(h.reasons).toEqual([reason]);
       const lines = auditTrail(AGENT, home).files[0]?.lines ?? [];
       const no = lines.filter((l) => l.k === "tool.no");
+      if (reason === "lookup limit") {
+        // No model call follows these answered lookups: their ends have the counts all the same.
+        const ends = lines.filter((l) => l.k === "tool.end");
+        expect(ends).toHaveLength(12);
+        const counted = expect.any(Number);
+        for (const end of ends)
+          expect(end).toMatchObject({ res: "ok", got: counted, rows: counted, bytes: counted });
+      }
       if (reason === "reads unavailable") {
         const own = lines.filter((l) => l.k === "tool" || l.k === "tool.end");
         expect(own).toMatchObject([{ k: "tool" }, { k: "tool.end", step: own[0]?.n, turn }]);
