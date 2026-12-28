@@ -627,8 +627,10 @@ when the row names one, and `vis`: `private`, `shared` or `unknown`. An id of bo
 form (a name, a hyphen and a UUID) is kept; any other is `other`, because it can be
 words that somebody chose. `mem.held` says how many rows that Flair sent bob did not
 hand on: memories that the conversation may not see, or, when bob reads the memories of
-another agent, private ones and those of anyone else. The soul that the setup writes
-with the administrator's password has no `mem` line.
+another agent, private ones and those of anyone else. The `mem` line is written when the
+use has ended for bob: one that a kill cuts off has none, and a write that `failed` can
+still be in Flair. The soul that the setup writes with the administrator's password has
+no `mem` line.
 
 A `conn` line is a connection that this process made or could not make, with the host as
 it was asked for and the port when it got that far, or `unix` for a local socket; a
