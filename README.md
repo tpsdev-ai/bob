@@ -598,9 +598,9 @@ and `refresh`, a request repeated to keep the provider's cache. A request that b
 refuses because the model is not allowed in a private session is not sent and has no
 line. `model.end` says how the request ended: `ok`, `capped`, `cut-off` or `failed`.
 `capped` is pi's `length`, the end at the output limit or at the model's context window,
-and also stands for an answer that bob itself ended at the output limit. In a turn of
-the resident runtime `limit`, `payment`, `not-included` and `down` name the reason of a
-failure when bob could tell it; `down` includes a provider that did not answer.
+and also stands for a request that bob itself broke off at the output limit. In a turn
+of the resident runtime `limit`, `payment`, `not-included` and `down` name the reason of
+a failure when bob could tell it; `down` includes a provider that did not answer.
 
 The line has the tokens that the server had reported by then: `in` without those it had
 cached, `cached`, `out`, and `think`, which is part of `out`. Only numbers above zero
@@ -608,9 +608,9 @@ are there, so a count that is missing does not say whether the server reported o
 second try after an empty answer is a request of its own; what the provider's client
 repeats by itself is not.
 
-The two names come from the agent's own configuration. bob does not check what they say:
-one with 1 to 64 ASCII letters, digits and `. _ : / -` stands in the line as it is, any
-other is `other`. So put no secret and no private path into a model's name.
+bob does not check what the two names say: one with 1 to 64 ASCII letters, digits and
+`. _ : / -` stands in the line as it is, any other is `other`. So put no secret and no
+private path into the name of a provider or a model.
 
 A direct message, a server message that bob was to answer, a job, a mail or a transcript
 that became no turn has an `in.no` line, with where it arrived, the job when one names
