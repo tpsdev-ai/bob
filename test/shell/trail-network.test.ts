@@ -286,6 +286,12 @@ describe("network, request and program observation", () => {
     expect(stripLines(reqs)).toEqual(
       [1, 2, 3, 4].map(() => ({ k: "req", m: "GET", host: "127.0.0.1", port, st: 101 })),
     );
+    // Written while the connection is still open, where it stays open.
+    const conns = lines.filter((l) => l.k === "conn");
+    for (const at of [1, 3]) {
+      const end = lines.find((l) => l.k === "conn.end" && l.step === conns[at].n);
+      expect(Number(reqs[at].n)).toBeLessThan(Number(end?.n));
+    }
     const failed = lines.filter((l) => l.k === "proc.end");
     expect(stripLines(failed)).toEqual([{ k: "proc.end", prog: "other", res: "failed" }]);
   }, 25_000);
@@ -389,7 +395,7 @@ describe("network, request and program observation", () => {
       running: ["proc.end", "proc"],
       missingCode: "ENOENT",
       thrownCode: "ERR_INVALID_ARG_TYPE",
-      copied: 4,
+      copied: [4, "5", "6"],
       code: "E2BIG",
     });
     const all = lines.filter((l) => l.k !== "start" && l.k !== "stop");
@@ -441,11 +447,13 @@ describe("network, request and program observation", () => {
 
   it("o: isolates errors in trail listeners and preserves uncaught socket errors", () => {
     const { data, lines } = runSubject("o");
-    expect(data.uncaught).toEqual(["ECONNREFUSED"]);
+    expect(data.uncaught).toEqual(["ECONNREFUSED", "ECONNREFUSED"]);
     const body = lines.filter((l) => l.k !== "start" && l.k !== "stop");
     expect(stripLines(body)).toEqual([
       { k: "conn", host: "127.0.0.1", port: data.netPort },
       { k: "conn", host: "127.0.0.1", port: data.refusedPort, err: "ECONNREFUSED" },
+      { k: "conn", host: "127.0.0.1", port: data.refusedPort, err: "ECONNREFUSED" },
+      { k: "req", m: "GET", err: "ECONNREFUSED" },
     ]);
   }, 25_000);
 
@@ -506,7 +514,8 @@ describe("network, request and program observation", () => {
   it("t: names the address that was asked for, not the name in a `Host` header", () => {
     const { data, lines, raw } = runSubject("t");
     const { port, refused, marker } = data;
-    expect(data.hosts).toEqual([marker, marker, `localhost:${port}`, `localhost:${port}`]);
+    const named = `localhost:${port}`;
+    expect(data.hosts).toEqual([marker, marker, marker, named, named]);
     expect(raw).not.toContain(String(marker));
     const host = "127.0.0.1";
     const body = lines.filter((l) => l.k === "conn" || l.k === "req");
@@ -515,8 +524,10 @@ describe("network, request and program observation", () => {
       { k: "req", m: "GET", host, port, st: 200 },
       { k: "conn", host, port: refused, err: "ECONNREFUSED" },
       { k: "req", m: "GET", err: "ECONNREFUSED" },
-      { k: "conn", host, port },
-      { k: "req", m: "GET", host, port, st: 200 },
+      ...[1, 2].flatMap(() => [
+        { k: "conn", host, port },
+        { k: "req", m: "GET", host, port, st: 200 },
+      ]),
       ...[1, 2].flatMap(() => [
         { k: "conn", host: "localhost", port },
         { k: "req", m: "GET", host: "localhost", port, st: 200 },
