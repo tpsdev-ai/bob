@@ -408,11 +408,14 @@ describe("network, request and program observation", () => {
       { k: "proc", prog: "bash" },
       { k: "proc.end", step: body[4].n, prog: "bash", rc: 0, res: "ok" },
       // The options as the second and as the third argument; `execSync` always has a shell.
-      ...[6, 8, 10].flatMap((at) => [
+      ...[6, 8, 10, 12].flatMap((at) => [
         { k: "proc", prog: "sh" },
         { k: "proc.end", step: body[at].n, prog: "sh", rc: 0, res: "ok" },
       ]),
-      ...[12, 14, 16].flatMap((at) => [
+      // Its shell is not an option of its own, so nothing says whether it has one.
+      { k: "proc", prog: "other" },
+      { k: "proc.end", step: body[14].n, prog: "other", rc: 0, res: "ok" },
+      ...[16, 18].flatMap((at) => [
         { k: "proc", prog: "other" },
         { k: "proc.end", step: body[at].n, prog: "other", res: "failed" },
       ]),
@@ -503,7 +506,7 @@ describe("network, request and program observation", () => {
   it("t: names the address that was asked for, not the name in a `Host` header", () => {
     const { data, lines, raw } = runSubject("t");
     const { port, refused, marker } = data;
-    expect(data.hosts).toEqual([marker, marker, `localhost:${port}`]);
+    expect(data.hosts).toEqual([marker, marker, `localhost:${port}`, `localhost:${port}`]);
     expect(raw).not.toContain(String(marker));
     const host = "127.0.0.1";
     const body = lines.filter((l) => l.k === "conn" || l.k === "req");
@@ -514,8 +517,10 @@ describe("network, request and program observation", () => {
       { k: "req", m: "GET", err: "ECONNREFUSED" },
       { k: "conn", host, port },
       { k: "req", m: "GET", host, port, st: 200 },
-      { k: "conn", host: "localhost", port },
-      { k: "req", m: "GET", host: "localhost", port, st: 200 },
+      ...[1, 2].flatMap(() => [
+        { k: "conn", host: "localhost", port },
+        { k: "req", m: "GET", host: "localhost", port, st: 200 },
+      ]),
     ]);
   }, 25_000);
 

@@ -597,9 +597,10 @@ async function scenarioM() {
   execFileSync("echo a", { shell: true });
   spawnSync("echo a", { shell: "/bin/bash" });
   spawnSync("echo a", { shell: true }, undefined);
+  spawnSync("echo a", { shell: true }, {});
   spawnSync("echo a", undefined, { shell: true });
   execSync("echo a", { shell: false, stdio: "pipe" });
-  spawnSync("echo a", Object.create({ shell: true }));
+  spawnSync(process.execPath, Object.create({ shell: true }));
   const missing = spawnSync("no-such-program-bob-625");
   let thrownCode = null;
   try {
@@ -931,7 +932,13 @@ async function scenarioT() {
         res.on("close", resolve);
       }),
     );
-    // A name that was asked for stays one, also after a request to an address.
+    // A name that was asked for stays one, also when it leads to the address of the last one.
+    await new Promise((resolve) =>
+      http.get(`http://localhost:${port}/`, { agent: false }, (res) => {
+        res.resume();
+        res.on("close", resolve);
+      }),
+    );
     const named = await undiciRequest(`http://localhost:${port}/`, { dispatcher });
     await named.body.dump();
     await dispatcher.close();
