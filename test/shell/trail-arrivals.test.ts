@@ -742,7 +742,7 @@ describe("the turn admission", () => {
 });
 
 describe("the channel itself", () => {
-  it("reaches the trail from a second copy of the module, and writes nothing when `fields` is missing", async () => {
+  it("reaches the trail from a second copy of the module, and writes nothing when `fields` is null or undefined", async () => {
     const trail = opened();
     const tell = new URL("../../src/shell/trail/tell.ts", import.meta.url).pathname;
     const copy = (await import(`${tell}?capability=1`)) as { notTaken: typeof notTaken };
