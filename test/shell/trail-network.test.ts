@@ -144,8 +144,7 @@ describe("network, request and program observation", () => {
       { k: "req", m: "GET", host: "127.0.0.1", port, err: "ABORT_ERR" },
       { k: "req", m: "GET", host: "127.0.0.1", port, err: "ABORT_ERR" },
     ]);
-    // Newer versions of Node look the name of the given-up request up all the same: that
-    // lookup is a connection line.
+    // Depending on Node, the given-up request can still have a connection line, for its lookup.
     const [tried, reached] = [true, false].map((secret) =>
       stripLines(body.filter((l) => l.k === "conn" && (l.host !== "127.0.0.1") === secret)),
     );
@@ -211,7 +210,7 @@ describe("network, request and program observation", () => {
     const { data, lines } = runSubject("g");
     expect(data.after).toEqual(data.before);
 
-    // A getter is read once for each call; what a caller throws comes out and is not looked at.
+    // A getter is read once for each call; what a caller throws comes out, and no code of it runs.
     expect(data.after).toMatchObject({
       readResults: [1, 2].map(() => [0, true, true]),
       lookedAt: [3, expect.any(Number)],
@@ -556,7 +555,7 @@ describe("network, request and program observation", () => {
       ...stood(7, {}),
       ...stood(9, {}),
       { k: "conn", host, port, err: "other" },
-      ...[12, 15].flatMap((at) => [
+      ...[12, 15, 18].flatMap((at) => [
         { k: "conn", host, port },
         { k: "req", m: "GET", host, port, st: 200 },
         { k: "conn.end", step: body[at].n },

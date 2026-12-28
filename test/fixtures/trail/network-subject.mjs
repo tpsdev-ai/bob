@@ -1051,20 +1051,22 @@ async function scenarioU() {
     early.once("connectionAttempt", () => process.nextTick(() => early.destroy()));
     await once(early, "close");
 
-    // The answer to a lookup that was given up comes late: before the next attempt, or when
-    // that one stands.
-    for (const before of [true, false]) {
+    // The answer to a lookup that was given up comes late: before the socket has told of its end,
+    // before the next attempt, or when that one stands.
+    for (const when of [0, 1, 2]) {
       let answer;
       const again = new net.Socket();
       const lookup = (_name, _options, done) => {
         answer = () => done(null, "127.0.0.2", 4);
       };
       again.connect({ host: "first.test", port, lookup, autoSelectFamily: false });
+      await Promise.resolve();
       again.destroy();
+      if (when === 0) answer();
       await closed(again);
-      if (before) answer();
+      if (when === 1) answer();
       await new Promise((resolve) => again.connect(port, "127.0.0.1", resolve));
-      if (!before) answer();
+      if (when === 2) answer();
       const over = closed(again);
       http.get({ createConnection: () => again, port }, (res) => res.resume());
       await over;
