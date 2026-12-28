@@ -2339,6 +2339,27 @@ describe("the file list", () => {
     expect(auditTrail("agent-link", home).files[0].files.size).toBe(0);
   });
 
+  it("gives no number to a path that is empty or no text, or when the folder is not known", () => {
+    const r = rec("agent-no-path", { t: Date.UTC(2026, 11, 27, 9, 0, 0) });
+    r.setRegisteredTools(["read"]);
+    const handlers = wireExtension(r, ["read"]);
+    const calls = [
+      { path: "", cwd: "/w" },
+      { path: 42, cwd: "/w" },
+      { path: "a.ts", cwd: "" },
+      { path: "a.ts", cwd: undefined },
+      { path: "a.ts", cwd: "/w" },
+    ];
+    for (const [i, { path, cwd }] of calls.entries()) {
+      const event = { toolCallId: `c${i}`, toolName: "read", input: { path } };
+      expect(handlers.tool_call?.(event, { cwd })).toBeUndefined();
+    }
+    const [file] = auditTrail("agent-no-path", home).files;
+    const tools = file.lines.filter((line) => line.k === "tool");
+    expect(tools.map((line) => line.file)).toEqual([undefined, undefined, undefined, undefined, 1]);
+    expect([...file.files]).toEqual([[1, "/w/a.ts"]]);
+  });
+
   it("returns undefined and keeps writing tool lines when .files is a folder", () => {
     const clock = { t: Date.UTC(2026, 11, 27, 9, 0, 0) };
     const r = rec("agent-folder", clock);
