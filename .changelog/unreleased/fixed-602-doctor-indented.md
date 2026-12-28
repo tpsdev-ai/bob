@@ -1,1 +1,1 @@
-- **A `bob.yaml` that is indented as a whole is read the same way everywhere (#602).** Before, only the config of a run removed that indentation: `bob doctor` reported a missing `tools:` block for such a file, `bob launch` refused it, and the mail consumer of a persistent run did not find its `flair:` block.
+- **A `bob.yaml` that is indented as a whole works outside `bob run` too (#602).** Before, `bob doctor` reported a missing `tools:` block for such a file, `bob align` and the mail consumer did not find its `flair:` block, and a position could not be adopted.

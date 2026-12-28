@@ -2343,10 +2343,9 @@ export function resolveAgentToolPolicy(
   });
 }
 
-// The policy for an on-disk agent, for the launch paths that only have an
-// agent dir (onboard, align, `bob launch`). Same reader as resolveRunConfig, so
-// a CLI session and an embedded session get the same policy — and fail closed
-// the same way when bob.yaml is missing, roleless, or has no allowlist.
+// The policy for an on-disk agent, for a caller that has only its directory. It
+// reads bob.yaml as resolveRunConfig does and fails closed when the file is
+// missing, roleless, or has no allowlist.
 export function readAgentToolPolicy(agentDir: string): ToolPolicy {
   const yamlPath = join(agentDir, "bob.yaml");
   if (!existsSync(yamlPath)) {
