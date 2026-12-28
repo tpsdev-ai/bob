@@ -17,6 +17,8 @@ import { PROVIDER_RECORDS, ProviderRegistry } from "../../src/shell/provider-reg
 import type { ProviderTurnBudget } from "../../src/shell/provider-turn-budget.js";
 import { resolveRunConfig, runAgent } from "../../src/shell/run.js";
 import { createBobRuntimeFactory } from "../../src/shell/session.js";
+import { auditTrail } from "../../src/shell/trail/audit.js";
+import { TrailRecorder } from "../../src/shell/trail/record.js";
 
 const piece = (i: number) => `t${i} `;
 const pieces = (n: number) => Array.from({ length: n }, (_, i) => piece(i)).join("");
@@ -195,7 +197,7 @@ describe("bob#306 — a keyless row's budget bounds the configured model's maxTo
     return { registry, agentsRoot, agentDir };
   }
 
-  async function sessionFor(endpoint: string, setup: Setup) {
+  async function sessionFor(endpoint: string, setup: Setup, trail?: TrailRecorder) {
     const { registry, agentsRoot } = scaffold(endpoint, setup);
     const { config, policy } = resolveRunConfig({ name: "agent-a", agentsRoot, registry });
     let extensionSources = config.extensionSources;
@@ -208,7 +210,7 @@ describe("bob#306 — a keyless row's budget bounds the configured model's maxTo
       extensionSources = [...extensionSources, hookPath];
     }
     const { session } = await createBobRuntimeFactory({
-      config: { ...config, extensionSources },
+      config: { ...config, extensionSources, ...(trail && { trail }) },
       policy,
       registry,
       deps: { log: () => {}, exit: () => {} },
@@ -354,6 +356,32 @@ describe("bob#306 — a keyless row's budget bounds the configured model's maxTo
       session.dispose();
     }
   }, 30_000);
+
+  it("bob#625: a raw request and a simple one leave as they are when a trail records them", async () => {
+    const trail = new TrailRecorder({ agent: "agent-a", home: root });
+    const sent: unknown[] = [];
+    for (const recorder of [undefined, trail]) {
+      const server = await serve("obey", 3);
+      rmSync(join(root, "agents"), { recursive: true, force: true });
+      const { session } = await sessionFor(server.url, {}, recorder);
+      try {
+        const { model, modelRuntime } = session;
+        if (model === undefined) throw new Error("no session model");
+        const context = { messages: [{ role: "user" as const, content: "hi", timestamp: 0 }] };
+        await modelRuntime.stream(model, context, {}).result();
+        await modelRuntime.streamSimple(model, context, {}).result();
+        sent.push(server.bodies);
+      } finally {
+        session.dispose();
+      }
+    }
+    const [raw, simple] = sent[0] as object[];
+    expect(raw).not.toEqual(simple);
+    expect(sent[1]).toEqual([raw, simple]);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const lines = auditTrail("agent-a", root).files.flatMap((file) => file.lines);
+    expect(lines.map((line) => line.k)).toEqual(["model", "model.end", "model", "model.end"]);
+  }, 20_000);
 
   it("a raw request carries the budget when it names no cap or a higher one, and keeps a lower one", async () => {
     const server = await serve("obey", 3);

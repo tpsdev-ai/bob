@@ -208,10 +208,11 @@ describe("recordModelCalls", () => {
 
   it("records what goes through the runtime's `stream`", async () => {
     const rec = recorder();
-    const inner = () => streamOf(Promise.resolve(message()));
-    const runtime = { stream: inner, streamSimple: inner } as unknown as { stream: Ask };
+    const inner = (stopReason: string) => () =>
+      streamOf(Promise.resolve(message({ stopReason } as never)));
+    const runtime = { stream: inner("stop"), streamSimple: inner("length") };
     recordModelCalls(runtime as never, rec);
-    await runtime.stream(model, context).result();
+    await (runtime.stream as Ask)(model, context).result();
     await settled();
     expect(lines().map((line) => [line.k, line.res])).toEqual([
       ["model", undefined],
@@ -287,6 +288,52 @@ describe("recordModelCalls", () => {
     const turns = (k: string) => seen.filter((line) => line.k === k).map((line) => line.turn);
     expect(turns("model")).toEqual([undefined, 2, 9]);
     expect(turns("model.end")).toEqual([undefined, 2, 9]);
+  });
+
+  it("belongs to no turn when the open one had no number yet", async () => {
+    const rec = recorder();
+    const answer = Promise.withResolvers<AssistantMessage>();
+    const turn: { n?: number } = {};
+    const asked = rec.runInTurn(turn, async () =>
+      recorded(() => streamOf(answer.promise), rec)(model, context).result(),
+    );
+    turn.n = rec.record("turn", { org: "voice" });
+    answer.resolve(message());
+    await asked;
+    await settled();
+    expect(lines().map((line) => [line.k, line.turn])).toEqual([
+      ["model", undefined],
+      ["turn", undefined],
+      ["model.end", undefined],
+    ]);
+  });
+
+  it("has the names of the request on both lines, whatever the answer calls itself", async () => {
+    const rec = recorder();
+    const answer = message({ provider: "prov-z", model: "model-z" });
+    await recorded(() => streamOf(Promise.resolve(answer)), rec)(model, context).result();
+    await settled();
+    expect(lines().map((line) => [line.k, line.prov, line.model])).toEqual([
+      ["model", "prov-a", "model-a"],
+      ["model.end", "prov-a", "model-a"],
+    ]);
+  });
+
+  it("leaves out a sum that is no whole number or too large to be exact", async () => {
+    const rec = recorder();
+    for (const [input, cacheWrite] of [
+      [1e308, 1e308],
+      [Number.MAX_SAFE_INTEGER, 1],
+      [1.5, 1],
+      [1.5, 1.5],
+    ]) {
+      const counts = { ...usage(), input, cacheWrite } as never;
+      const inner = () => streamOf(Promise.resolve(message({ usage: counts })));
+      await recorded(inner, rec)(model, context).result();
+    }
+    await settled();
+    const ends = lines().filter((line) => line.k === "model.end");
+    expect(ends.map((line) => line.in)).toEqual([undefined, undefined, undefined, 3]);
   });
 
   it("names a terminal session's turn without a ref", async () => {
@@ -419,7 +466,22 @@ describe("bob audit's model text", () => {
     const report = formatReport(auditTrail("agent-a", home));
     expect(report.filter((line) => line.includes("model calls"))).toHaveLength(1);
     expect(report.join("\n")).toContain(
-      "turn run: open — 4 model calls (prov-a/model-a limit 1, prov-b/model-b ok 2, prov-c/model-c without an end 1; 1400 tokens in, 80 out)",
+      "turn run: open — 4 model calls (prov-a model-a limit 1, prov-b model-b ok 2, prov-c model-c without an end 1; 1400 tokens in, 80 out)",
+    );
+  });
+
+  it("tells two models apart whose names differ only in where a slash stands", () => {
+    const rec = recorder();
+    rec.start({ ver: "1.0.0", pid: 1 });
+    const turn = rec.record("turn", { org: "run" });
+    for (const [prov, name] of [
+      ["x/y", "z"],
+      ["x", "y/z"],
+    ])
+      rec.record("model.end", { prov, model: name, res: "ok" }, { turn });
+    rec.stop(0);
+    expect(formatReport(auditTrail("agent-a", home)).join("\n")).toContain(
+      "2 model calls (x/y z ok 1, x y/z ok 1; 0 tokens in, 0 out)",
     );
   });
 
@@ -439,8 +501,8 @@ describe("bob audit's model text", () => {
     expect(
       text.filter((line) => line.includes("model calls")).map((line) => line.slice(20)),
     ).toEqual([
-      "outside a turn: 1 model calls (prov-a/model-a without an end 1; 0 tokens in, 0 out)",
-      "outside a turn: 1 model calls (prov-a/model-a ok 1; 1200 tokens in, 80 out)",
+      "outside a turn: 1 model calls (prov-a model-a without an end 1; 0 tokens in, 0 out)",
+      "outside a turn: 1 model calls (prov-a model-a ok 1; 1200 tokens in, 80 out)",
     ]);
   });
 
@@ -466,8 +528,8 @@ describe("bob audit's model text", () => {
     call("B", { in: 1, out: 3 }, turn);
     call("A", { in: 20, out: 5 });
     const text = formatReport(auditTrail("agent-a", home)).join("\n");
-    expect(text).toContain("open — 2 model calls (p/A ok 1, p/B ok 1; 101 tokens in, 53 out)");
-    expect(text).toContain("outside a turn: 1 model calls (p/A ok 1; 20 tokens in, 5 out)");
+    expect(text).toContain("open — 2 model calls (p A ok 1, p B ok 1; 101 tokens in, 53 out)");
+    expect(text).toContain("outside a turn: 1 model calls (p A ok 1; 20 tokens in, 5 out)");
   });
 
   it("reports a model call whose process was killed as without an end", () => {
@@ -493,7 +555,7 @@ describe("bob audit's model text", () => {
     expect(all.filter((line) => line.k === "model")).toHaveLength(1);
     expect(all.filter((line) => line.k === "model.end")).toHaveLength(0);
     expect(formatReport(auditTrail("agent-a", home)).join("\n")).toContain(
-      "1 model calls (prov-a/model-a without an end 1; 0 tokens in, 0 out)",
+      "1 model calls (prov-a model-a without an end 1; 0 tokens in, 0 out)",
     );
   });
 });
