@@ -1954,6 +1954,7 @@ describe("the reader", () => {
     const settings = { prov: "prov-a", model: "model-a" };
     r.record("set", settings);
     const start = time();
+    const turn = r.record("turn", { org: "talk" });
     const beat = (st: number) => {
       const at = time();
       const conn = r.record("conn", to);
@@ -1964,6 +1965,7 @@ describe("the reader", () => {
       // the call and of the program come at the end of the test.
       r.record("conn.end", {}, { step: conn });
       r.record("set", settings);
+      r.record("tool.no", { name: "read", why: "limit" }, { turn });
       ends.push(() => {
         r.record("model.end", { prov: "p", model: "m", res: "ok" }, { step: model });
         r.record("proc.end", { prog: "git", res: "ok" }, { step: proc });
@@ -1975,17 +1977,19 @@ describe("the reader", () => {
     const refused = beat(500);
     const last = beat(200);
     for (const end of ends) end();
+    r.record("turn.end", { org: "talk", res: "ok" }, { turn });
 
     const read = auditTrail("agent-a", home);
-    expect(formatReport(read, undefined, clock.t).slice(0, 4)).toEqual([
+    expect(formatReport(read, undefined, clock.t).slice(0, 5)).toEqual([
       `${start} session: prov-a/model-a, no tools`,
+      `${start} turn talk: ok — 3 not run (unlisted 3)`,
       `${first} connection to flair.test:443, 3 times until ${last}`,
       `${first} request POST: flair.test:443 200, 2 times until ${last}`,
       `${refused} request POST: flair.test:443 500`,
     ]);
     const out: string[] = [];
     runAudit({ agent: "agent-a", home, json: true, write: (line) => out.push(line) });
-    expect(JSON.parse(out.join(""))).toHaveLength(25);
+    expect(JSON.parse(out.join(""))).toHaveLength(30);
     expect(JSON.parse(out.join(""))).toEqual(read.files.flatMap((file) => file.lines));
   });
 
