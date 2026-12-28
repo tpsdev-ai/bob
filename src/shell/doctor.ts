@@ -960,7 +960,7 @@ function launchConfigCheck(opts: DoctorOptions & { agentsRoot: string }): Doctor
   return {
     name,
     status: "ok",
-    detail: "bob.yaml and the position resolve as `bob run` resolves them",
+    detail: "`bob run` can resolve bob.yaml and, if there is one, the adopted position",
   };
 }
 
