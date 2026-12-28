@@ -625,7 +625,8 @@ requests, connections, requests and programs outside a turn and, without `--from
 `HH:MM` (today), `YYYY-MM-DD` or `YYYY-MM-DDTHH:MM`, on this computer's clock. The
 report ends by naming what is not recorded yet (files, the lookups of a talk), and that
 the agent's own account writes the files. `--json` prints the whole lines themselves,
-with or without `--check`.
+with or without `--check`; with a time range only those within it, so the end of a turn
+can be missing there.
 
 `--check` alone prints what is wrong with the files instead of the report: a line that
 is not whole or was changed, one that was removed or added between two others, a hole, a
