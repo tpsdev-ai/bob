@@ -324,6 +324,23 @@ function turnText(file: TrailFile, turn: TrailLine): string {
   return `turn ${String(turn.org)}${job}: ${res}${bits.length > 0 ? ` — ${bits.join(", ")}` : ""}`;
 }
 
+/** One `set` line with the two lists that carry its step. */
+function settingsText(file: TrailFile, line: TrailLine): string {
+  const list = (kind: string): string[] =>
+    file.lines
+      .filter((entry) => entry.k === kind && entry.step === line.n)
+      .flatMap((entry) => (Array.isArray(entry.names) ? entry.names.map(String) : []));
+  const parts: string[] = [];
+  if (typeof line.role === "string") parts.push(`role ${line.role}`);
+  parts.push(`${String(line.prov)}/${String(line.model)}`);
+  if (typeof line.think === "string") parts.push(`thinking ${line.think}`);
+  const caps = list("set.caps");
+  if (caps.length > 0) parts.push(`capabilities ${caps.join(", ")}`);
+  const tools = list("set.tools");
+  parts.push(tools.length > 0 ? `tools ${tools.join(", ")}` : "no tools");
+  return `session: ${parts.join(", ")}`;
+}
+
 /** How a process without a `stop` line stands. */
 function endText(file: TrailFile): string {
   const pid = file.lines.find((line) => line.k === "start")?.pid;
@@ -339,6 +356,7 @@ function endText(file: TrailFile): string {
 /** The report for a person. Without a time range it also says how each process stands. */
 export function formatReport(read: AuditRead, from = -Infinity, to = Infinity): string[] {
   const out: string[] = [];
+  const settings = new Set<string>();
   for (const file of read.files) {
     for (const line of file.lines) {
       if (lineTime(line) < from || lineTime(line) > to) continue;
@@ -356,6 +374,13 @@ export function formatReport(read: AuditRead, from = -Infinity, to = Infinity): 
       } else if (line.k === "in.no") {
         // A line of its own, also when it falls inside a turn's time.
         out.push(`${clockOf(line)} ${notTakenText(line)}`);
+      } else if (line.k === "set") {
+        // Once for each set of settings this report prints, whichever process wrote it.
+        const text = settingsText(file, line);
+        if (!settings.has(text)) {
+          settings.add(text);
+          out.push(`${clockOf(line)} ${text}`);
+        }
       } else if (line.turn === undefined) {
         const text = loneText(line, file.lines);
         if (text !== undefined) out.push(`${clockOf(line)} ${text}`);

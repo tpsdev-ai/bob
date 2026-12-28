@@ -341,6 +341,58 @@ describe("a real pi session with a recorder", () => {
   }, 30_000);
 });
 
+describe("the settings a real session reports", () => {
+  it("writes set, set.caps and set.tools with exact names before the first turn", async () => {
+    const trail = new TrailRecorder({ agent: "testbot", home: root });
+    const fixture = join(root, "settings-fixture.ts");
+    writeFileSync(
+      fixture,
+      [
+        "export default function (pi) {",
+        "  pi.registerTool({",
+        '    name: "fixture_tool",',
+        '    label: "fixture_tool",',
+        '    description: "fixture_tool",',
+        '    parameters: { type: "object", properties: {}, additionalProperties: false },',
+        "    async execute() { return { content: [], details: {} }; },",
+        "  });",
+        "}",
+      ].join("\n"),
+    );
+    const { runtime } = await buildLiveSession({
+      trail,
+      launch: true,
+      role: "builder",
+      think: "high",
+      extraSources: { [fixture]: "fixture" },
+      tools: ["read"],
+      steps: [{ text: "DONE" }],
+    });
+    await runtime.session.prompt("Hi.");
+    const lines = auditTrail("testbot", root).files.flatMap((file) => file.lines);
+    expect(lines.map((line) => line.k)).toEqual([
+      "set",
+      "set.caps",
+      "set.tools",
+      "turn",
+      "model",
+      "model.end",
+      "turn.end",
+    ]);
+    expect(lines[0]).toMatchObject({
+      role: "builder",
+      prov: STUB_PROVIDER,
+      model: "claude-sonnet-4-6",
+      think: "high",
+    });
+    expect(lines[1].names).toEqual(["fixture"]);
+    expect(lines[2].names).toEqual(["read"]);
+    expect(lines[1].step).toBe(lines[0].n);
+    expect(lines[2].step).toBe(lines[0].n);
+    expect(lines[0].n).toBeLessThan(lines[3].n as number);
+  }, 30_000);
+});
+
 describe("a start-up that fails after start", () => {
   it("writes no line at all with an injected recorder, because no turn was opened", async () => {
     const trail = new TrailRecorder({ agent: "testbot", home: root });
@@ -408,6 +460,8 @@ interface LiveSessionOptions {
   setupSoulPath?: string;
   extraSources?: Record<string, string>;
   tools?: string[];
+  role?: string;
+  think?: "off" | "low" | "high";
   exit?: (code: number) => void;
 }
 
@@ -427,6 +481,8 @@ async function buildLiveSession(opts: LiveSessionOptions) {
     tools: opts.tools ?? (opts.setupSoulPath !== undefined ? ["read", "write_soul"] : ["read"]),
     modelLimits: { provider: STUB_PROVIDER, model: "claude-sonnet-4-6", contextWindow: 200_000 },
     trail: opts.trail,
+    ...(opts.role !== undefined ? { role: opts.role } : {}),
+    ...(opts.think !== undefined ? { thinking: opts.think } : {}),
     ...(opts.admission !== undefined ? { turnAdmission: opts.admission } : {}),
     ...(opts.launch === true ? { launch: true } : {}),
     ...(opts.setupSoulPath !== undefined ? { setupSoulPath: opts.setupSoulPath } : {}),
@@ -500,16 +556,19 @@ describe("a voice-origin turn through the real session factory", () => {
     const lines = await voiceTurn(names, trail);
     const calls = lines.filter((l) => String(l.k).startsWith("tool"));
     expect(calls.map((l) => [l.n, l.k, l.name, l.why ?? l.res, l.step])).toEqual([
-      [4, "tool", "reachy_say", undefined, undefined],
-      [5, "tool.no", "mail_send", "role", undefined],
-      [6, "tool.no", "unlisted", "unknown-tool", undefined],
-      [7, "tool.no", "mail_send", "role", undefined],
-      [8, "tool", "reachy_say", undefined, undefined],
-      [9, "tool.end", "reachy_say", "ok", 4],
-      [10, "tool.end", "reachy_say", "ok", 8],
+      [7, "tool", "reachy_say", undefined, undefined],
+      [8, "tool.no", "mail_send", "role", undefined],
+      [9, "tool.no", "unlisted", "unknown-tool", undefined],
+      [10, "tool.no", "mail_send", "role", undefined],
+      [11, "tool", "reachy_say", undefined, undefined],
+      [12, "tool.end", "reachy_say", "ok", 7],
+      [13, "tool.end", "reachy_say", "ok", 11],
     ]);
     // One request asked for the calls and one, after them, gave the answer.
     expect(lines.map((l) => l.k).filter((kind) => kind !== "tool")).toEqual([
+      "set",
+      "set.caps",
+      "set.tools",
       "turn",
       "model",
       "model.end",
@@ -557,6 +616,8 @@ describe("an interactive launch records one turn per agent run", () => {
     );
     const lines = auditTrail("testbot", root).files.flatMap((file) => file.lines);
     expect(lines.map((l) => l.k)).toEqual([
+      "set",
+      "set.tools",
       "turn",
       "model",
       "model.end",
@@ -566,7 +627,9 @@ describe("an interactive launch records one turn per agent run", () => {
       "model.end",
       "turn.end",
     ]);
-    expect(lines.slice(1).map((l) => l.turn)).toEqual([1, 1, 1, 1, 1, 1, 1]);
+    expect(lines.filter((l) => l.turn !== undefined).map((l) => l.turn)).toEqual(
+      Array(7).fill(lines.find((l) => l.k === "turn")?.n),
+    );
     expect(lines.at(-1)?.res).toBe("ok");
   }, 30_000);
 
@@ -582,6 +645,8 @@ describe("an interactive launch records one turn per agent run", () => {
     await session.prompt("Two.");
     const lines = auditTrail("testbot", root).files.flatMap((file) => file.lines);
     expect(lines.map((l) => l.res ?? l.k)).toEqual([
+      "set",
+      "set.tools",
       "turn",
       "model",
       "failed",
@@ -666,13 +731,16 @@ describe("an interactive launch records one turn per agent run", () => {
     const lines = read.files.flatMap((file) => file.lines);
     const others = lines.filter((l) => l.k !== "model" && l.k !== "model.end");
     expect(others.map((l) => [l.n, l.k, l.name, l.why ?? l.res, l.step])).toEqual([
-      [1, "turn", undefined, undefined, undefined],
-      [4, "tool", "read", undefined, undefined],
-      [5, "tool.no", "read", "cut-off", undefined],
-      [6, "tool.end", "read", "failed", 4],
-      [9, "turn.end", undefined, "cut-off", undefined],
+      [1, "set", undefined, undefined, undefined],
+      [2, "set.tools", undefined, undefined, 1],
+      [3, "turn", undefined, undefined, undefined],
+      [6, "tool", "read", undefined, undefined],
+      [7, "tool.no", "read", "cut-off", undefined],
+      [8, "tool.end", "read", "failed", 6],
+      [11, "turn.end", undefined, "cut-off", undefined],
     ]);
-    for (const line of lines.slice(1)) expect(line.turn).toBe(1);
+    const turn = lines.find((l) => l.k === "turn")?.n;
+    for (const line of lines.filter((l) => l.turn !== undefined)) expect(line.turn).toBe(turn);
     expect(read.findings).toHaveLength(0);
   }, 30_000);
 });
@@ -756,11 +824,14 @@ describe("runAgent keeps one turn across its own re-prompts", () => {
     });
     expect(res.exitCode).toBe(1);
     const lines = auditTrail("testbot", root).files.flatMap((file) => file.lines);
+    const turn = lines.find((l) => l.k === "turn")?.n;
     expect(lines.map((l) => [l.k, l.turn, l.res])).toEqual([
+      ["set", undefined, undefined],
+      ["set.tools", undefined, undefined],
       ["turn", undefined, undefined],
-      ["model", 1, undefined],
-      ["model.end", 1, "cut-off"],
-      ["turn.end", 1, "timeout"],
+      ["model", turn, undefined],
+      ["model.end", turn, "cut-off"],
+      ["turn.end", turn, "timeout"],
     ]);
   }, 30_000);
 
@@ -933,8 +1004,11 @@ describe("a terminal session writes stop when the mode exits the process", () =>
       const read = auditTrail("terminal-bot");
       expect(read.findings).toHaveLength(0);
       const lines = read.files.flatMap((file) => file.lines);
-      expect(lines.map((l) => l.k)).toEqual(["start", "stop"]);
-      expect(lines[1].rc).toBe(0);
+      expect(lines.filter((l) => l.k === "start" || l.k === "stop").map((l) => l.k)).toEqual([
+        "start",
+        "stop",
+      ]);
+      expect(lines.at(-1)?.rc).toBe(0);
     }, 30_000);
   }
 });

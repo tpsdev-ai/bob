@@ -2083,6 +2083,30 @@ export function createBobRuntimeFactory(input: BobFactoryInput): CreateAgentSess
         ...(contractBlock !== undefined ? { contractBlock } : {}),
         checkedSessionManager: sessionManager,
       });
+      // bob#625: the checks have passed, so what this session is made of is known.
+      // The recorder writes it once for each set of settings in this process.
+      if (config.trail !== undefined) {
+        try {
+          const caps = [
+            ...new Set(
+              config.extensionSources.flatMap((source) => {
+                const name = config.capabilityBySource?.[source];
+                return name === undefined ? [] : [name];
+              }),
+            ),
+          ];
+          config.trail.recordSettings({
+            ...(config.role !== undefined ? { role: config.role } : {}),
+            prov: config.provider,
+            model: config.model,
+            ...(config.thinking !== undefined ? { think: config.thinking } : {}),
+            caps,
+            tools: (result.session as unknown as AuditSession).getActiveToolNames(),
+          });
+        } catch {
+          // The settings are a record, never a condition of the session.
+        }
+      }
     };
 
     // Creation: a throw is enough. The caller (run.ts/persistent.ts/the

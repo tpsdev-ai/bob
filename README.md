@@ -548,8 +548,8 @@ Each process in which an agent works (a one-shot run, the resident runtime, a se
 session, a talk, an interactive launch) writes one file,
 `~/.bob/trail/<agent>/<YYYY-MM>/<boot>.jsonl`, or `<BOB_STATE_DIR>/trail/…` when that
 variable holds an absolute path. The month is the one of its start, in UTC. New folders
-are `0700` and new files `0600`. One line per step: `start`, `stop`, `turn`, `turn.end`,
-`tool`, `tool.end`, `tool.no` (a call that was stopped before bob let it through),
+are `0700` and new files `0600`. One line per step: `start`, `stop`, `set`, `set.caps`,
+`set.tools`, `turn`, `turn.end`, `tool`, `tool.end`, `tool.no` (a call that was stopped before bob let it through),
 `in.no` (an arrival that became no turn), `mem`, `mem.row`, `mem.held`, `model`,
 `model.end`, `conn`, `conn.end`, `req`, `proc`, `proc.end` and `gap` (steps whose lines
 could not be written). Each line
@@ -563,6 +563,14 @@ A `tool` line means that bob let the call through, directly before pi runs it. W
 turn is cancelled in that moment, the tool may not have run; its end then says `failed`.
 `stop` is written when the process exits, with its exit code. A process that is ended by
 `kill -9`, or whose last line cannot be written, has none. bob deletes no trail file.
+
+`set` says what a session is made of, once its checks have passed: its role when bob.yaml
+names one, the provider and model, and the thinking level when one is configured;
+`set.caps` and `set.tools` follow with the capability names and the active tool names,
+sorted and up to eight to a line, each naming that `set` line in `step`. A process writes
+a set of settings again only when it differs from the last one it wrote. The text of the
+soul and of the instructions is not recorded, and `bob talk` has no session, so it writes
+no settings line.
 
 A `model` line comes before each call that a session or a talk makes to a model, with
 the names that pi has for the provider and the model, and `summary` while pi shortens

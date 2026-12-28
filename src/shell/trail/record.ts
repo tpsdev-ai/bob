@@ -25,6 +25,7 @@ import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { AGENT_NAME } from "../agent-name.js";
 import { readBuildInfo } from "../build-info.js";
+import { THINKING_SETTINGS } from "../session-budget.js";
 import { observe } from "./observe.js";
 
 /** `tool` and `job` are names that must be known: a tool of the session, a job of
@@ -36,6 +37,7 @@ export type TrailFieldType =
   | "enum"
   | "host"
   | "name"
+  | "names"
   | "memid"
   | "tool"
   | "job"
@@ -265,9 +267,19 @@ export const TRAIL_KINDS: Record<string, TrailKindSpec> = {
     vis: enumField(TRAIL_MEM_VIS),
   },
   "mem.held": { rows: { type: "number" } },
+  set: {
+    role: { type: "name" },
+    prov: { type: "name" },
+    model: { type: "name" },
+    think: enumField(THINKING_SETTINGS),
+  },
+  "set.caps": { names: { type: "names" } },
+  "set.tools": { names: { type: "names" } },
 };
 
 const NAME_RE = /^[A-Za-z0-9_][A-Za-z0-9._:/-]{0,63}$/;
+/** The most names one `set.caps` or `set.tools` line may hold. */
+const MAX_NAMES = 8;
 const HOST_RE = /^[A-Za-z0-9.:-]{1,253}$/;
 /** An id of bob's own making: an agent's name, a hyphen and a random UUID. */
 const MEMID_RE = /^[a-z0-9][a-z0-9-]{0,63}-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
@@ -276,7 +288,17 @@ const BOOT_RE = /^[0-9a-f]{16}$/;
 /** The names that a line may hold; any other one is written as `unlisted`. */
 export type TrailNames = Record<"tool" | "job", ReadonlySet<string>>;
 
+const isName = (value: unknown): boolean => typeof value === "string" && NAME_RE.test(value);
+
+/** A list of 1 to 8 names; `other` stands for one that does not fit. */
+const isNames = (value: unknown): boolean =>
+  Array.isArray(value) &&
+  value.length >= 1 &&
+  value.length <= MAX_NAMES &&
+  value.every((item) => item === "other" || isName(item));
+
 function hasType(spec: TrailFieldSpec, value: unknown): boolean {
+  if (spec.type === "names") return isNames(value);
   if (spec.type === "number") return Number.isFinite(value);
   if (spec.type === "boolean") return typeof value === "boolean";
   if (typeof value !== "string") return false;
@@ -294,8 +316,17 @@ function wordFor({ type }: TrailFieldSpec): string {
   return type === "parent" ? "unknown" : "other";
 }
 
+/** A `names` value: at most 8, each a name or `other`; an empty or unusable list
+ *  becomes the one word `other`, because a line holds at least one. */
+function cleanNames(value: unknown): string[] {
+  const list = Array.isArray(value) ? value.slice(0, MAX_NAMES) : [];
+  const out = list.map((item) => (isName(item) ? item : "other"));
+  return out.length > 0 ? out : ["other"];
+}
+
 function cleanField(spec: TrailFieldSpec, value: unknown, names: TrailNames): unknown {
   const { type } = spec;
+  if (type === "names") return cleanNames(value);
   const listed = type === "tool" || type === "job" ? names[type] : undefined;
   const fits = hasType(spec, value) && listed?.has(value as string) !== false;
   return fits ? value : wordFor(spec);
@@ -304,7 +335,9 @@ function cleanField(spec: TrailFieldSpec, value: unknown, names: TrailNames): un
 /** Whether a line of this kind can hold this field with this value. */
 export function canHold(kind: string, key: string, value: unknown): boolean {
   const table = Object.hasOwn(TRAIL_KINDS, kind) ? TRAIL_KINDS[kind] : {};
-  return Object.hasOwn(table, key) && (hasType(table[key], value) || value === wordFor(table[key]));
+  if (!Object.hasOwn(table, key)) return false;
+  const spec = table[key];
+  return spec.type === "names" ? isNames(value) : hasType(spec, value) || value === wordFor(spec);
 }
 
 /** Only the fields of the kind's table, each with a value of its type or the word for one
@@ -348,6 +381,16 @@ interface RefNumbers {
 /** The turn that some work belongs to. It has a number once its `turn` line is written. */
 export interface TrailTurn {
   n?: number | undefined;
+}
+
+/** What a session is made of: the fields of a `set` line and its two lists. */
+export interface TrailSettings {
+  role?: string | undefined;
+  prov: string;
+  model: string;
+  think?: string | undefined;
+  caps: readonly string[];
+  tools: readonly string[];
 }
 
 function monthKey(now: Date): string {
@@ -394,6 +437,8 @@ export class TrailRecorder {
   private owed: { from: number; why: string } | undefined;
   private stopped = false;
   private made = false;
+  /** The settings written last; the same ones write nothing again in this process. */
+  private lastSettings: string | undefined;
 
   constructor(opts: RecorderOptions) {
     if (!AGENT_NAME.test(opts.agent)) {
@@ -415,6 +460,69 @@ export class TrailRecorder {
   /** The names of the tools registered in this session, as pi declares them. */
   setRegisteredTools(names: readonly string[]): void {
     this.names.tool = new Set(names);
+  }
+
+  /** How many names of up to 64 characters one `set.*` line of this trail can hold
+   *  within 900 bytes; at most 8. */
+  namesPerLine(): number {
+    // The line is this body with the empty list replaced by its names, plus the hash
+    // and the line end: fixed + 70 + (67 names - 1) bytes.
+    const fixed = Buffer.byteLength(
+      JSON.stringify({
+        v: 1,
+        agent: this.agent,
+        boot: this.boot,
+        n: Number.MAX_SAFE_INTEGER,
+        t: "2026-12-27T09:00:00.000Z",
+        mt: Number.MAX_SAFE_INTEGER,
+        turn: Number.MAX_SAFE_INTEGER,
+        step: Number.MAX_SAFE_INTEGER,
+        k: "set.tools",
+        names: [],
+      }),
+    );
+    return Math.max(1, Math.min(MAX_NAMES, Math.floor((831 - fixed) / 67)));
+  }
+
+  /** Write what this session is made of, once for each set of settings in this process,
+   *  and again when they change. Nothing here may stop a session. */
+  recordSettings(settings: TrailSettings): void {
+    try {
+      const order = (a: string, b: string): number =>
+        (isName(a) ? a : "other").localeCompare(isName(b) ? b : "other");
+      const caps = [...settings.caps].sort(order);
+      const tools = [...settings.tools].sort(order);
+      const key = JSON.stringify([
+        settings.role,
+        settings.prov,
+        settings.model,
+        settings.think,
+        caps,
+        tools,
+      ]);
+      if (key === this.lastSettings) return;
+      let whole = true;
+      const step = this.record("set", {
+        role: settings.role,
+        prov: settings.prov,
+        model: settings.model,
+        think: settings.think,
+      });
+      if (step === undefined) whole = false;
+      const per = Math.min(MAX_NAMES, this.namesPerLine());
+      for (const [kind, list] of [
+        ["set.caps", caps],
+        ["set.tools", tools],
+      ] as const) {
+        for (let i = 0; i < list.length; i += per) {
+          if (this.record(kind, { names: list.slice(i, i + per) }, { step }) === undefined)
+            whole = false;
+        }
+      }
+      if (whole) this.lastSettings = key;
+    } catch {
+      // A record of the settings never decides whether a session runs.
+    }
   }
 
   /** Milliseconds since the recorder was made, from the monotonic clock. */
@@ -452,6 +560,8 @@ export class TrailRecorder {
     refs: RefNumbers = {},
   ): number | undefined {
     if (this.stopped) return undefined;
+    if ((kind === "set.caps" || kind === "set.tools") && Array.isArray(fields.names))
+      fields = { ...fields, names: fields.names.slice(0, this.namesPerLine()) };
     if (this.owed !== undefined) {
       const gap = { from: this.owed.from, to: this.n, why: this.owed.why };
       this.n += 1;
