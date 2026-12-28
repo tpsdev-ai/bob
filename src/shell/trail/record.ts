@@ -351,7 +351,7 @@ interface RefNumbers {
 /** The turn that some work belongs to. It has a number once its `turn` line is written. */
 export interface TrailTurn {
   n?: number | undefined;
-  /** The turn has ended: what its work begins from now on belongs to no turn. */
+  /** The turn has ended, and `openTurn` does not return it any more. */
   over?: true;
 }
 

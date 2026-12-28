@@ -577,28 +577,28 @@ and the talk says that it has no answer.
 A `model` line comes before each request that a session or a talk makes of a chat model
 through pi's model runtime, with the names that pi has for the provider and the model. A
 request with which an extension calls a provider object directly has no line. A virtual
-model has none of its own, only the model that it chose. `use` tells what a request is for
-by one option that pi gives to those that it makes for itself: `refresh`
+model has none of its own, only the model that it chose. `use` tells what a request is
+for by one option that pi gives to those that it makes for itself: `refresh`
 (`disableContinuation` is `true`) for a request repeated to keep the provider's cache,
 else `summary` (`cacheRetention` is `none`) for a summary of the session or of a part of
-it. A request of an extension with such an option has the same word. When bob refuses a request because the model is not allowed in a
-private session, it is not sent and has no line; one that is refused only while pi
-prepares it, because the session has just become private, has both lines and says
-`failed`.
+it. A request of an extension with such an option has the same word. When bob refuses a
+request because the model is not allowed in a private session, it is not sent and has no
+line; one that is refused only while pi prepares it, because the session has just become
+private, has both lines and says `failed`.
 
-`model.end` says how the request ended: `ok`, `capped`, `cut-off` or `failed`.
-`capped` is pi's `length`, the end at the output limit or at the model's context window,
-and also stands for a request that bob itself broke off at the output limit. In a turn
-of the resident runtime `limit`, `payment`, `not-included` and `down` name the reason why
-one of the agent's own requests or a refresh of one failed, when bob could tell it;
-`down` includes a provider that did not answer. A request that asks for a deferred answer
-ends without one and says `failed`.
+`model.end` says how the request ended: `ok`, `capped`, `cut-off` or `failed`. `capped`
+is pi's `length`, the end at the output limit or at the model's context window, and also
+stands for a request that bob itself broke off at the output limit. In a turn of the
+resident runtime `limit`, `payment`, `not-included` and `down` name the reason why one
+of the agent's own requests or a refresh of one failed, when bob could tell it; `down`
+includes a provider that did not answer. When pi returns a handle for a later answer
+instead of an answer, it says `failed`; fetching that answer adds no line.
 
 The line has the tokens that the server had reported by then: `in` without those it had
-cached, `cached`, `out`, and `think`, which is part of `out`. Only whole numbers from 1 to
-2^53 − 1 are there, so a count that is missing does not say whether the server reported one. A
-second try after an empty answer is a request of its own; what the provider's client
-repeats by itself is not.
+cached, `cached`, `out`, and `think`, which is part of `out`. Only whole numbers from 1
+to 2^53 − 1 are there, so a count that is missing does not say whether the server
+reported one. A second try after an empty answer is a request of its own; what the
+provider's client repeats by itself is not.
 
 bob does not check what the two names say: one with 1 to 64 ASCII letters, digits and
 `. _ : / -` stands in the line as it is, any other is `other`. So put no secret and no
