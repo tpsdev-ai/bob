@@ -1,7 +1,7 @@
 import { execFileSync, execSync, spawn, spawnSync } from "node:child_process";
 import { channel } from "node:diagnostics_channel";
 import { EventEmitter, once } from "node:events";
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import https from "node:https";
 import net from "node:net";
@@ -538,7 +538,7 @@ function scenarioM() {
   openTrail({ agent: "agent-a" });
   spawnSync("echo a", { shell: true });
   execFileSync("echo a", { shell: true });
-  spawnSync("echo a", { shell: "/bin/sh" });
+  spawnSync("echo a", { shell: "/bin/bash" });
   const missing = spawnSync("no-such-program-bob-625");
   let thrownCode = null;
   try {
@@ -678,6 +678,41 @@ async function scenarioP() {
   }
 }
 
+async function scenarioQ() {
+  const trail = openTrail({ agent: "agent-a" });
+  let answer;
+  const { port, close } = await startHttpServer((_req, res) => {
+    res.writeProcessing(); // a 102, which is not the answer yet
+    res.write("first part");
+    answer = res;
+  });
+  const counts = [];
+  const count = () => counts.push(readFileSync(trail.path, "utf8").split('"k":"req"').length - 1);
+  try {
+    const fetched = await fetch(`http://127.0.0.1:${port}/`);
+    await settle();
+    count();
+    answer.end();
+    await fetched.text();
+    await settle();
+    count();
+    const [response] = await once(
+      http.get(`http://127.0.0.1:${port}/`, { agent: false }),
+      "response",
+    );
+    await settle();
+    count();
+    answer.end();
+    response.resume();
+    await once(response, "end");
+    await settle();
+    count();
+    console.log(JSON.stringify({ port, counts }));
+  } finally {
+    await close();
+  }
+}
+
 const scenarios = {
   a: scenarioA,
   b: scenarioB,
@@ -695,6 +730,7 @@ const scenarios = {
   n: scenarioN,
   o: scenarioO,
   p: scenarioP,
+  q: scenarioQ,
 };
 
 const run = scenarios[process.argv[2]];

@@ -77,7 +77,9 @@ describe("recordModelStream", () => {
     rec.start({ ver: "1.0.0", pid: 1 });
     const inner = (() =>
       streamOf(
-        Promise.resolve(message({ usage: { ...usage(10, 4), cacheRead: 3, reasoning: 2 } })),
+        Promise.resolve(
+          message({ usage: { ...usage(6, 4), cacheRead: 3, cacheWrite: 4, reasoning: 2 } }),
+        ),
       )) as never;
     const wrapped = recordModelStream(inner, rec);
     const out = await wrapped(model, context);

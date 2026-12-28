@@ -576,31 +576,35 @@ configuration and are not checked against a list: they stand in the line when th
 at most 64 letters, digits and `. _ : / -` and begin with a letter, a digit or `_`; any
 other name is `other`.
 
-A message that arrived and became no turn has an `in.no` line of its own, with where it
-came from, the job when one names it, and why. The line holds no name, id, address or
-text of anybody.
+A message, a job or a transcript that arrived and became no turn has an `in.no` line,
+with where it arrived, the job when one names it, and why: `not-allowed` (not from
+somebody bob takes it from), `busy`, `duplicate`, `malformed`, `stopping` or `no-text`.
+The line holds no name, id, address or text of anybody. A message on a Discord server
+that does not address bob has none.
 
 A `conn` line is a connection that this process made or could not make, with the host as
-it was asked for and its port, or `unix` for a local socket; its `conn.end` has the
-bytes read and written. A `req` line is an HTTP request by `fetch`, `undici`,
-`node:http` or `node:https`, with its method and the answer's status, written when it
-has ended; it names the host only when it got that far, and `WS` stands for a request
-that became a WebSocket. Connections and requests stand side by side: no request says
-which connection it used. HTTP/2 and Node's own `WebSocket` appear as connections only;
-UDP, the questions to a name server and what a worker thread does have no line. A `proc`
-line is a program that this process started, by name when it is one of a fixed list and
-as `other` when not; a program that bob waits for has its line before it starts. What a
-program does is not recorded. The lines hold no path, no query, no header and no
-argument. A line belongs to the turn that was open when the connection, request or
-program began.
+it was asked for and the port when it got that far, or `unix` for a local socket; a
+connection that stood has a `conn.end` with the bytes read and written. A `req` line is
+an HTTP request by `fetch`, `undici`, `node:http` or `node:https`, with its method and
+the answer's status, written when the answer begins or the request has failed; it names
+the host only when it reached one, and `WS` stands for a request that became a
+WebSocket. Connections and requests stand side by side: no request says which connection
+it used. HTTP/2 and Node's own `WebSocket` appear as connections only; UDP, the
+questions to a name server and what a worker thread does have no line. A `proc` line is
+a program that this process has started or, when bob waits for it, is about to start, by
+name when it is one of a fixed list and as `other` when not; its `proc.end` says how it
+ended, and `failed` also stands for one that could not be started. What a program does
+is not recorded. The lines hold no path, no query, no header and no argument. A line
+belongs to the turn that was open when the connection, request or program began.
 
 `bob audit <agent> [--from <time>] [--to <time>] [--json] [--check]` prints the starts
-and stops, the turns with their tools, refusals and model calls, the model calls,
-connections, requests and programs outside a turn and, without `--from` and `--to`, how
-each process stands that has no stop line. A time is `HH:MM` (today), `YYYY-MM-DD` or
-`YYYY-MM-DDTHH:MM`, on this computer's clock. The report ends by naming what is not
-recorded yet (memory, files, the lookups of a talk), and that the agent's own account
-writes the files. `--json` prints the whole lines themselves, with or without `--check`.
+and stops, the arrivals that became no turn, the turns with their tools, refusals, model
+calls, requests, failed connections and programs, the model calls, connections, requests
+and programs outside a turn and, without `--from` and `--to`, how each process stands
+that has no stop line. A time is `HH:MM` (today), `YYYY-MM-DD` or `YYYY-MM-DDTHH:MM`, on
+this computer's clock. The report ends by naming what is not recorded yet (memory,
+files, the lookups of a talk), and that the agent's own account writes the files.
+`--json` prints the whole lines themselves, with or without `--check`.
 
 `--check` alone prints what is wrong with the files instead of the report: a line that
 is not whole or was changed, one that was removed or added between two others, a hole, a

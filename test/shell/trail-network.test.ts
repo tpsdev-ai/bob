@@ -131,7 +131,7 @@ describe("network, request and program observation", () => {
     ]);
   }, 25_000);
 
-  it("c: names a host in a request line only when the request was sent", () => {
+  it("c: names no host in a request line when nothing was reached or sent", () => {
     const { data, lines } = runSubject("c");
     const port = data.port as number;
 
@@ -256,7 +256,7 @@ describe("network, request and program observation", () => {
     );
   }, 25_000);
 
-  it("i: tells how a request ended once, also an encrypted one and one that was given up", () => {
+  it("i: tells how a request ended once, also a failed encryption and one that was given up", () => {
     const { data, lines } = runSubject("i");
     const port = data.port as number;
     const body = lines.filter((l) => l.k !== "start" && l.k !== "stop");
@@ -352,7 +352,7 @@ describe("network, request and program observation", () => {
     expect(body).toHaveLength(16);
   }, 25_000);
 
-  it("m: records shell invocations as sh and throwing or missing sync calls as other", () => {
+  it("m: records a program in a shell as that shell, and throwing or missing sync calls as other", () => {
     const { data, lines } = runSubject("m");
     expect(data).toEqual({ missingCode: "ENOENT", thrownCode: "ERR_INVALID_ARG_TYPE" });
     const body = lines.filter((l) => l.k !== "start" && l.k !== "stop");
@@ -362,8 +362,8 @@ describe("network, request and program observation", () => {
       { k: "proc.end", step: body[0].n, prog: "sh", rc: 0, res: "ok" },
       { k: "proc", prog: "sh" },
       { k: "proc.end", step: body[2].n, prog: "sh", rc: 0, res: "ok" },
-      { k: "proc", prog: "sh" },
-      { k: "proc.end", step: body[4].n, prog: "sh", rc: 0, res: "ok" },
+      { k: "proc", prog: "bash" },
+      { k: "proc.end", step: body[4].n, prog: "bash", rc: 0, res: "ok" },
       { k: "proc", prog: "other" },
       { k: "proc.end", step: body[6].n, prog: "other", res: "failed" },
       { k: "proc", prog: "other" },
@@ -409,6 +409,12 @@ describe("network, request and program observation", () => {
       { ...req, err: "other" },
       { ...req, err: "ABORT_ERR" },
     ]);
+  }, 25_000);
+
+  it("q: writes a request's line when its answer begins, and none when it ends", () => {
+    const { data, lines } = runSubject("q");
+    expect(data.counts).toEqual([1, 1, 2, 2]);
+    expect(lines.filter((l) => l.k === "req").map((l) => l.st)).toEqual([200, 200]);
   }, 25_000);
 
   it("prints a request that reached no host, and a local socket", () => {
