@@ -47,7 +47,7 @@ interface Attempt extends Begun {
 
 let trail: TrailRecorder;
 let watching = false;
-/** The kinds that bob's own modules tell (tell.ts), and no other: `stop` is not one. */
+/** The kinds of line that bob's own modules tell (tell.ts), and no other: `stop` is not one. */
 const TOLD: ReadonlySet<string> = new Set(["in.no", "mem", "mem.held"]);
 const requests = new WeakMap<object, Request>();
 /** The uses of memory that have begun. */

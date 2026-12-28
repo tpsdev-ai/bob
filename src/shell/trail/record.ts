@@ -6,7 +6,7 @@
 // the next line that can be. No line holds a message, an answer, an argument or an error's
 // text: each kind has a fixed table of fields, and each field a value of its type or the
 // word that stands for one that does not fit: `unlisted` for a tool or a job, `unknown` for a
-// parent, else `other`. The recorder deletes no file and no folder.
+// parent, `another name` for the owner of a memory, else `other`. The recorder deletes no file and no folder.
 
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomBytes } from "node:crypto";
@@ -135,7 +135,7 @@ export const TRAIL_NET_ERRORS = [
 ] as const;
 /** What a call to Flair did with memories; `start` is the context at a session's start. */
 export const TRAIL_MEM_OPS = ["search", "get", "list", "write", "delete", "start", "soul"] as const;
-/** How it ended for its caller; `refused` is Flair's answer 401 or 403. */
+/** How it ended for its caller; `refused` is an answer 401 or 403 that the client could read. */
 export const TRAIL_MEM_RESULTS = ["ok", "not-found", "refused", "failed"] as const;
 export const TRAIL_MEM_VIS = ["private", "shared", "unknown"] as const;
 export const TRAIL_PROGS = [
@@ -264,7 +264,8 @@ export const TRAIL_KINDS: Record<string, TrailKindSpec> = {
 const NAME_RE = /^[A-Za-z0-9._:/-]{1,64}$/;
 const HOST_RE = /^[A-Za-z0-9.:-]{1,253}$/;
 const AGENT_RE = /^[a-z0-9-]{1,64}$/;
-/** The form of the ids that bob makes: an agent's name, a hyphen and a UUID. */
+/** The form of the ids that a line keeps, which most of bob's have: a name of at most 64
+ *  characters, a hyphen and a UUID. */
 const MEMID_RE = /^[a-z0-9-]{1,64}-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const VERSION_RE = /^[0-9]{1,9}(?:\.[0-9]{1,9}){0,3}$/;
 const BOOT_RE = /^[0-9a-f]{16}$/;
