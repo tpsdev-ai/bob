@@ -501,7 +501,7 @@ describe("whose message it was (#609)", () => {
   }, 60_000);
 
   for (const all of [true, false])
-    it(`the trail has a turn or a reason for each of these messages (#625, dispatchAll ${all})`, async () => {
+    it(`the trail has a turn, a reason or nothing for each of these messages, as it should (#625, dispatchAll ${all})`, async () => {
       const { seen, deliver, say } = await onDuty(OWNED, "jarvis", all);
       const trail = () =>
         auditTrail(AGENT)
