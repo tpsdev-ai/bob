@@ -3,10 +3,10 @@
 // One process writes one file, <trail>/<agent>/<YYYY-MM>/<boot>.jsonl, where the
 // month is that of its start. One JSON line per step, chained by SHA-256. A step
 // is counted even when its line cannot be written; a `gap` line then comes before
-// the next line that can be. No line holds a message, an answer, a path or an argument:
-// each kind has a fixed table of fields, and each field a value of its type or the word
-// that stands for one that does not fit: `other`, `unlisted` for a name, `unknown` for a
-// parent. The recorder deletes no file and no folder.
+// the next line that can be. No line holds a message, an answer, an argument or a file's
+// path: each kind has a fixed table of fields, and each field a value of its type or the
+// word that stands for one that does not fit: `unlisted` for a tool or a job, `unknown` for a
+// parent, else `other`. The recorder deletes no file and no folder.
 
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomBytes } from "node:crypto";
@@ -86,7 +86,9 @@ export const TRAIL_IN_NO_WHY = [
   "failed",
   "other",
 ] as const;
-/** How a model call ended; `failed` is an error that no other word names. */
+/** What a request is for that pi makes for itself. */
+export const TRAIL_MODEL_USES = ["summary", "refresh"] as const;
+/** How a request to a model ended; `failed` is an error that no other word names. */
 export const TRAIL_MODEL_RESULTS = [
   "ok",
   "capped",
@@ -183,12 +185,12 @@ export const TRAIL_KINDS: Record<string, TrailKindSpec> = {
   model: {
     prov: { type: "name" },
     model: { type: "name" },
-    summary: { type: "boolean" },
+    use: enumField(TRAIL_MODEL_USES),
   },
   "model.end": {
     prov: { type: "name" },
     model: { type: "name" },
-    summary: { type: "boolean" },
+    use: enumField(TRAIL_MODEL_USES),
     in: { type: "number" },
     out: { type: "number" },
     cached: { type: "number" },
@@ -239,7 +241,7 @@ export const TRAIL_KINDS: Record<string, TrailKindSpec> = {
   },
 };
 
-const NAME_RE = /^[A-Za-z0-9_][A-Za-z0-9._:/-]{0,63}$/;
+const NAME_RE = /^[A-Za-z0-9._:/-]{1,64}$/;
 const HOST_RE = /^[A-Za-z0-9.:-]{1,253}$/;
 const VERSION_RE = /^[0-9]{1,9}(?:\.[0-9]{1,9}){0,3}$/;
 const BOOT_RE = /^[0-9a-f]{16}$/;
