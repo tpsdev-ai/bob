@@ -200,7 +200,7 @@ describe("private answers (bob#478)", () => {
     const h = harness([first, { text: "dentist", finish: "length" }], { trail });
     await trail.runInTurn({ n: 7 }, () => h.ask("question-1"));
     const [file] = auditTrail(AGENT, home).files;
-    const names = { turn: 7, prov: expect.any(String), model: "local-a:local" };
+    const names = { turn: 7, prov: "ollama", model: "local-a:local" };
     expect(file?.lines).toMatchObject([
       { n: 1, k: "model", ...names },
       { n: 2, k: "model.end", ...names, step: 1, in: 70, cached: 30, out: 12, think: 5, res: "ok" },
