@@ -1183,6 +1183,26 @@ describe("the reader", () => {
     expect(out3).toContain(`${pathExtra}:5: a line after the stop`);
   });
 
+  it("makes a removed file again at a later step, without the lines before it", () => {
+    const r = rec("agent-back", { t: Date.UTC(2026, 11, 27, 9, 0, 0) });
+    expect(r.start({ ver: "1.0.0" })).toBe(1);
+    rmSync(r.path);
+    expect(r.record("turn", { org: "run" })).toBe(2);
+    expect(existsSync(r.path)).toBe(true);
+    expect(r.stop(0)).toBe(3);
+    const { files, findings } = auditTrail("agent-back", home);
+    expect(files.map((file) => file.lines.map(({ n, k }) => [n, k]))).toEqual([
+      [
+        [2, "turn"],
+        [3, "stop"],
+      ],
+    ]);
+    expect(findings.map(({ row, fatal }) => [row, fatal])).toEqual([
+      [1, true],
+      [1, true],
+    ]);
+  });
+
   it("exits 1 in every form of the command for each fault that stands alone", () => {
     const late = rec("agent-late", { t: Date.UTC(2026, 11, 27, 9, 0, 0) });
     late.start({ ver: "1.0.0", what: "run" });

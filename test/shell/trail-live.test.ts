@@ -85,6 +85,8 @@ interface ScriptStep {
   text?: string;
   thinking?: string;
   stop?: string;
+  /** Called when the request is made. */
+  before?: () => void;
   /** Told that the request is open; it then ends as a real one does, when it is aborted. */
   untilAborted?: () => void;
 }
@@ -98,6 +100,7 @@ function scriptedSteps(steps: ScriptStep[]) {
   ): AssistantMessageEventStream => {
     const stream = createAssistantMessageEventStream();
     const step = steps[Math.min(++calls - 1, steps.length - 1)] ?? { text: "DONE" };
+    step.before?.();
     queueMicrotask(async () => {
       try {
         await options?.onPayload?.(
@@ -511,6 +514,8 @@ interface LiveSessionOptions {
   extraSources?: Record<string, string>;
   tools?: string[];
   exit?: (code: number) => void;
+  /** Where the session is saved; in memory when absent. */
+  sessions?: SessionManager;
 }
 
 /** A real pi session built by bob's factory, prompted by the caller. */
@@ -548,7 +553,7 @@ async function buildLiveSession(opts: LiveSessionOptions) {
   const runtime = await createAgentSessionRuntime(bobFactory, {
     cwd: config.cwd,
     agentDir: config.piAgentDir,
-    sessionManager: SessionManager.inMemory(config.cwd),
+    sessionManager: opts.sessions ?? SessionManager.inMemory(config.cwd),
   });
   runtimes.push(runtime);
   return { runtime, config };
@@ -717,6 +722,40 @@ describe("an interactive launch records one turn per agent run", () => {
       ["model", true, undefined],
       ["model.end", true, "ok"],
     ]);
+  }, 30_000);
+
+  it("ends a turn as failed when pi cannot save the session, whatever came before", async () => {
+    const read = { calls: [{ id: "t1", name: "read", args: { path: "note.txt" } }] };
+    for (const [name, first, wanted] of [
+      ["after-ok", [{ text: "DONE" }], ["ok", "failed"]],
+      ["after-cut", [{ text: "no", stop: "aborted" }], ["cut-off", "failed"]],
+      ["second-request", [read], ["failed"]],
+    ] as const) {
+      const sessions = SessionManager.create(join(root, "testbot", "work"), join(root, name));
+      const spoil = () => {
+        const file = sessions.getSessionFile() as string;
+        rmSync(file);
+        mkdirSync(file);
+      };
+      const trail = new TrailRecorder({ agent: name, home: root });
+      const { runtime } = await buildLiveSession({
+        trail,
+        launch: true,
+        sessions,
+        steps: [...first, { text: "DONE", ...(name === "second-request" && { before: spoil }) }],
+      });
+      const session = runtime.session as unknown as { prompt(text: string): Promise<void> };
+      if (name !== "second-request") {
+        await session.prompt("One.");
+        spoil();
+      }
+      await expect(session.prompt("Two.")).rejects.toThrow(/EISDIR/);
+      const lines = auditTrail(name, root).files.flatMap((file) => file.lines);
+      const ends = lines.filter((l) => l.k === "turn.end");
+      expect(ends.map((l) => l.res)).toEqual([...wanted]);
+      const turns = lines.filter((l) => l.k === "turn");
+      expect(ends.map((l) => l.turn)).toEqual(turns.map((l) => l.n));
+    }
   }, 30_000);
 
   it("writes turn.end once as cut-off when disposed while its model request is open", async () => {
