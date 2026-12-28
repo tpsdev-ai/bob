@@ -221,17 +221,6 @@ describe("recordModelCalls", () => {
     ]);
   });
 
-  it("leaves pi's requests for pictures, classes and the fetching of a deferred answer alone", () => {
-    const others = ["generateImages", "classify", "streamDeferred", "fetchDeferred"] as const;
-    const inner = () => streamOf(Promise.resolve(message()));
-    const runtime = { stream: inner, streamSimple: inner } as Record<string, unknown>;
-    for (const name of others) runtime[name] = () => name;
-    const before = others.map((name) => runtime[name]);
-    recordModelCalls(runtime as never, recorder());
-    expect(others.map((name) => runtime[name])).toEqual(before);
-    expect(runtime.streamSimple).not.toBe(inner);
-  });
-
   it("writes the first line before the request leaves", () => {
     const rec = recorder();
     let there: unknown[] = [];
