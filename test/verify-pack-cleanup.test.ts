@@ -7,13 +7,20 @@ import { join } from "node:path";
 const REPO = join(import.meta.dir, "..");
 const VERIFY_PACK = join(REPO, "scripts", "verify-pack.mjs");
 
-test("a --tarball without a usable value exits 1 and stages nothing", () => {
+test("a --tarball without a usable value, and an unknown argument, exit 1 and stage nothing", () => {
   const root = mkdtempSync(join(tmpdir(), "bob-pack-tarball-option-"));
   try {
     const env = Object.fromEntries(
       Object.entries(process.env).filter(([key]) => !/^npm_config_/i.test(key)),
     );
-    for (const args of [["--tarball"], ["--tarball", ""], ["--tarball", "--keep"]]) {
+    const noPath = "verify-pack: --tarball needs a path";
+    for (const [args, message] of [
+      [["--tarball"], noPath],
+      [["--tarball", ""], noPath],
+      [["--tarball", "--keep"], noPath],
+      [["--tarball=a.tgz"], "verify-pack: unknown argument --tarball=a.tgz"],
+      [["--tarball", "a.tgz", "b.tgz"], "verify-pack: unknown argument b.tgz"],
+    ] as const) {
       const result = spawnSync("node", [VERIFY_PACK, ...args], {
         cwd: REPO,
         env: { ...env, TMPDIR: root },
@@ -21,7 +28,7 @@ test("a --tarball without a usable value exits 1 and stages nothing", () => {
         timeout: 10_000,
       });
       expect(result.status).toBe(1);
-      expect(result.stderr.trim().split("\n")).toEqual(["verify-pack: --tarball needs a path"]);
+      expect(result.stderr.trim().split("\n")).toEqual([message]);
     }
     expect(readdirSync(root).filter((name) => name.startsWith("bob-verify-pack-"))).toHaveLength(0);
   } finally {

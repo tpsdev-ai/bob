@@ -27,8 +27,9 @@ function entriesIn(dir) {
 }
 
 /**
- * Every package.json at any depth under `root/node_modules` that names a name
- * and a version must be a name@version that `lock` (a bun.lock path) has. A problem names the path, the
+ * Every package in `root/node_modules`, or in the node_modules folder of such
+ * a package at any depth, whose package.json has a name and a version must be a
+ * name@version that `lock` (a bun.lock path) has. A problem names the path, the
  * version found and the versions the lock has for that name. bob itself is not
  * in the lock, so that one path is skipped. Returns { compared, problems };
  * an empty tree is itself a problem.

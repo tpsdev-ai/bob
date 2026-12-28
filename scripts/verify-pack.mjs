@@ -58,6 +58,14 @@ if (TARBALL_INDEX !== -1) {
     process.exit(1);
   }
 }
+// `--tarball=<path>` or a typo must not stage and check another package.
+const UNKNOWN = process.argv
+  .slice(2)
+  .find((arg, i, args) => arg !== "--keep" && arg !== "--tarball" && args[i - 1] !== "--tarball");
+if (UNKNOWN !== undefined) {
+  console.error(`verify-pack: unknown argument ${UNKNOWN}`);
+  process.exit(1);
+}
 
 // Capability → a tool it must register once loaded. The point of the whole
 // exercise: resolving is not loading, and loading is not registering.
