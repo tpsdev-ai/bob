@@ -520,7 +520,8 @@ export function createPrivateAnswers(options: PrivateAnswersOptions): AnswerQues
     let modelCalls = 0;
     let opening: Promise<PrivateReads> | undefined;
     let lookup: Promise<PrivateReadOutcome> | undefined;
-    /** The calls of the model's last answer that bob has not come to yet. */
+    /** The calls that bob has not come to yet: those of the model's last answer, or bob's own for
+     *  the coming days. */
     let waiting: ToolCall[] = [];
 
     const lookUp = async (reads: PrivateReads, call: ToolCall): Promise<string> => {

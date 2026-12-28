@@ -891,7 +891,7 @@ async function scenarioR() {
     seen.push(String((await once(udp, "message"))[0]));
     sender.close();
 
-    // A signal to another program, here one that only asks whether it is there.
+    // Asks whether another program is there and may be signalled; this sends no signal.
     process.kill(process.ppid, 0);
 
     const resolver = new Resolver();
