@@ -835,6 +835,9 @@ describe("whose message it was (#609)", () => {
     expect(await say({ ...inDm, channel_id: DM_2 })).toBe("dm unknown");
     expect(seen.checks).toEqual([]);
     expect(seen.logs.join("\n")).not.toContain("direct message");
+    // The trail does not say either that one did not arrive (#625).
+    const trail = auditTrail(AGENT).files.flatMap(({ lines }) => lines.map(({ k }) => k));
+    expect(trail.filter((k) => k === "turn" || k === "in.no")).toEqual(["turn", "turn", "turn"]);
   }, 60_000);
 });
 
