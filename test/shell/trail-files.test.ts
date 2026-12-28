@@ -896,10 +896,12 @@ describe("the recorder", () => {
       r.recordSettings({ prov: `p${i}`, model: "m", caps: [name], tools: [name] });
       r.recordSettings({ role: name, prov: name, model: name, think: name, caps: [], tools: [] });
     }
+    r.recordSettings({ prov: "p", model: "m", think: "no-level", caps: [], tools: [] });
     const lines = auditTrail("agent-forms", home).files.flatMap((file) => file.lines);
     const shown = lines.map(({ k, name, role, prov, model, think }) =>
       k === "set" ? [role, prov, model, think] : name,
     );
+    expect(shown.pop()).toEqual([undefined, "p", "m", "other"]);
     expect(shown).toEqual(
       bad.flatMap((_, i) => [
         [undefined, `p${i}`, "m", undefined],
@@ -1015,6 +1017,20 @@ describe("the trail of a process", () => {
     expect(read0.files[0].lines.map((l) => l.k)).toEqual(["start", "stop"]);
     expect(read0.files[0].lines[1].rc).toBe(0);
   }, 25_000);
+
+  it("does not make a trail again that is removed while its stop line is written", () => {
+    const clock = { t: Date.UTC(2026, 11, 27, 9, 0, 0) };
+    let during = (): void => {};
+    const now = (): Date => {
+      during();
+      return new Date(clock.t);
+    };
+    const r = new TrailRecorder({ agent: "agent-a", home, now });
+    r.start({ ver: "1.0.0", pid: 1009 });
+    during = () => rmSync(join(home, ".bob"), { recursive: true, force: true });
+    expect(r.stop(0)).toBeUndefined();
+    expect(existsSync(join(home, ".bob"))).toBe(false);
+  });
 
   it("does not make a removed trail again only for the stop line", () => {
     const res = runScript("removed.ts", [
@@ -1877,6 +1893,9 @@ describe("the reader", () => {
       ["09:30", new Date(2026, 11, 27, 9, 30, 0, 0).getTime()],
       ["2026-12-27", new Date(2026, 11, 27, 0, 0, 0).getTime()],
       ["2026-12-27T10:00", new Date(2026, 11, 27, 10, 0, 0).getTime()],
+      ["2026-03-08T01:59", Date.UTC(2026, 2, 8, 9, 59)],
+      ["2026-03-08T03:00", Date.UTC(2026, 2, 8, 10, 0)],
+      ["0099-12-27", new Date(2099, 11, 27).setFullYear(99)],
     ];
     for (const [input, expected] of valid) {
       expect(parseTimeBound(input, now)).toBe(expected);
@@ -1888,6 +1907,9 @@ describe("the reader", () => {
       "24:00",
       "2026-02-31",
       "2026-13-01",
+      "2026-03-08T02:30",
+      "2026-12",
+      "2026-12-27T24:00",
       "2026-12-27T25:00",
       "2026-12-27T10:00:30",
       "2026-12-27T10:00Z",
@@ -1897,6 +1919,10 @@ describe("the reader", () => {
     for (const input of invalid) {
       expect(parseTimeBound(input, now)).toBeUndefined();
     }
+    expect(parseTimeBound("02:30", new Date(2026, 2, 8, 12))).toBeUndefined();
+    // Here the clock skips midnight: the day starts at one.
+    process.env.TZ = "America/Santiago";
+    expect(parseTimeBound("2026-09-06", now)).toBe(Date.UTC(2026, 8, 6, 4, 0));
   });
 
   it("flags a link in the place of a folder or a file, a folder x.jsonl, and an unreadable file", () => {
