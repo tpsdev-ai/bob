@@ -1192,6 +1192,21 @@ describe("the reader", () => {
     expect(parsed.map((l) => l.k)).toEqual(["start", "turn.end", "stop"]);
   });
 
+  it("names every row of a file with 150,000 damaged ones", () => {
+    const folder = join(home, ".bob", "trail", "agent-a", "2026-12");
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(join(folder, `${"a".repeat(16)}.jsonl`), "invalid\n".repeat(150_000));
+    // Node's limit for the arguments of a call is lower than Bun's: this needs the real command.
+    const res = spawnSync("node", [builtCli, "audit", "agent-a", "--check"], {
+      env: { ...process.env, HOME: home, BOB_STATE_DIR: join(home, ".bob") },
+      encoding: "utf8",
+      maxBuffer: 100_000_000,
+    });
+    const rows = res.stdout.trimEnd().split("\n");
+    expect([res.status, rows.length]).toEqual([1, 150_000]);
+    expect(rows.at(-1)).toEndWith(":150000: a damaged line");
+  }, 30_000);
+
   it("keeps each process turn's tools separate even with matching line numbers", () => {
     const clockA = { t: Date.UTC(2026, 11, 27, 9, 0, 0) };
     // The names sort the other way round than the times do.
