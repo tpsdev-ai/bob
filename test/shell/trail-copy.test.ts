@@ -13,7 +13,6 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
-import { auditTrail } from "../../src/shell/trail/audit.js";
 import { runAuditCopy } from "../../src/shell/trail/copy.js";
 import { TrailRecorder } from "../../src/shell/trail/record.js";
 
@@ -373,4 +372,26 @@ it("runs from the built command for a clean copy and a changed file", () => {
   expect(changed.status).toBe(1);
   expect(changed.stdout).toContain("changed since the last copy");
   expect(changed.stdout).toContain("copied 0 new line(s) from 0 file(s)");
+});
+
+it("prints the same turns from the copy as from the original", () => {
+  const clock = { t: Date.UTC(2026, 11, 27, 9, 0, 0) };
+  const r = rec(clock);
+  r.start({ ver: "1.0.0", pid: 999013 });
+  const turn = r.record("turn", { org: "run" });
+  r.record("turn.end", { org: "run", res: "ok" }, { turn });
+  r.stop(0);
+  expect(copy().code).toBe(0);
+
+  const audit = (home: string) =>
+    spawnSync(process.execPath, [builtCli, "audit", "agent-a", "--json"], {
+      env: { ...process.env, HOME: home, BOB_STATE_DIR: join(home, ".bob") },
+      encoding: "utf8",
+      timeout: 20_000,
+    });
+  const original = audit(originHome);
+  const fromCopy = audit(copyHome);
+  expect([original.status, fromCopy.status]).toEqual([0, 0]);
+  expect(fromCopy.stdout).toBe(original.stdout);
+  expect(JSON.parse(fromCopy.stdout)).toHaveLength(4);
 });

@@ -659,7 +659,21 @@ line after the stop, or a file or folder that cannot be read. Any of these makes
 exit code 1, in every form of the command; with `--check` it is also 1 when no trail
 file was found. `--check` alone also names a last line without its end. That is a fault
 only after a stop, because a process may be writing it. bob does not notice lines
-removed from the end of a file, a file that is gone, or a file that was written anew.
+removed from the end of a file, a file that is gone, or a file that was written anew;
+a copy of the trail on a second machine does (below).
+
+`bob audit <agent> --copy <folder>` reads the agent's trail in `<folder>` and keeps
+this machine's copy under `~/.bob/trail/<agent>`. A new file is copied, and so is one
+whose first bytes are the copy's and that is longer, up to its last line end; a file
+that is not the beginning of the copy, or one that is gone from `<folder>`, is a
+finding, and the copy stays as it was. The faults of the copy's lines follow, then
+`copied <n> new line(s) from <m> file(s)`. A second machine runs it hourly:
+
+    rsync -a --delete <host>:.bob/trail/<agent>/ <folder>/
+    bob audit <agent> --copy <folder>
+
+A difference is found up to the last copy and not after it, and the agent's own
+account can still write a false line that nobody contradicts.
 
 ## `run` logs and retention
 

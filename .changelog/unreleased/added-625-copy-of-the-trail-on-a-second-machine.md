@@ -1,0 +1,1 @@
+- **`bob audit <agent> --copy <folder>` keeps a second copy of the trail on this machine.** It reports what changed in the fetched trail since the last copy, and the faults in the lines of the copy.
