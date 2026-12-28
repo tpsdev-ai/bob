@@ -745,6 +745,25 @@ describe("cron and mail", () => {
     expect(lines()).toEqual(refused);
   }, 15_000);
 
+  it("writes nothing for a mail about which nothing is decided when bob stops", async () => {
+    const trail = opened();
+    const inbox = join(home, "inbox");
+    const flint = testKey();
+    const resolveKey = (async () => {
+      throw new Error("no answer");
+    }) as never;
+    const consumer = mailConsumer(inbox, { flint }, { resolveKey });
+    const mail = { from: "flint", to: "agent-a", body: MARK, messageId: "id-open" };
+    writeRecord(inbox, "1.json", mailRecord(signTestEnvelope(mail, flint)));
+    consumer.start();
+    await consumer.poll();
+    expect(consumer.stats.verifyUnavailable).toBe(1);
+    await consumer.stop();
+    trail.stop(0);
+    expect(existsSync(join(inbox, "new", "1.json"))).toBe(true);
+    expect(allLines().map(({ k }) => k)).toEqual(["start", "stop"]);
+  }, 15_000);
+
   for (const outcome of [{ kind: "final", text: "ok" }, { kind: "silent" }] as const)
     it(`writes nothing for a mail whose turn ended (${outcome.kind}) and that leaves the inbox later`, async () => {
       opened();
