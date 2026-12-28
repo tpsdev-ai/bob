@@ -666,6 +666,70 @@ describe("which conversations are kept (#234)", () => {
     expect(built() - closed()).toBe(2);
   }, 30_000);
 
+  it.each([false, true])(
+    "a turn that no provider can take leaves the kept conversations as they were (a third place writes meanwhile: %p)",
+    async (third) => {
+      let down = false;
+      reply = () => (down ? 429 : "fine");
+      await start({ fallbacks: 1, limit: 2 });
+      await say(CHANNEL, "AMBER remember this");
+      await say(OTHER_CHANNEL, "BRICK remember this");
+      down = true;
+      await say(CHANNEL, "now limited"); // both providers refuse and are marked
+      if (third) await say(THREAD, "hello from a third place");
+      down = false;
+      nowMs += 40 * DAY_MS;
+      await say(OTHER_CHANNEL, "what did I say (other)");
+      const other = askedWith("what did I say (other)")[0]?.talk ?? "";
+      await say(CHANNEL, "what did I say (first)");
+      const first = askedWith("what did I say (first)")[0]?.talk ?? "";
+      expect([other.includes("BRICK"), first.includes("AMBER")]).toEqual([true, true]);
+    },
+    30_000,
+  );
+
+  it("a session that cannot be built leaves no entry: the next new place then pushes nobody out", async () => {
+    const handle = await start({ limit: 2 });
+    await handle.admitTurn(inServer(CHANNEL), "first-one");
+    onBuild = () => {
+      throw new Error("no");
+    };
+    await expect(handle.admitTurn(inServer(THREAD), "thread")).rejects.toThrow(
+      "could not be built",
+    );
+    onBuild = () => {};
+    await handle.admitTurn(inServer(DM), "later-dm");
+    expect(closed()).toBe(0);
+    await handle.admitTurn(inServer(CHANNEL), "second-one");
+    expect(only(askedWith("second-one")).talk).toContain("first-one");
+  }, 30_000);
+
+  it("with the limit reached and all busy, a waiting turn still gets its place after a turn that was not sent", async () => {
+    const handle = await start({ fallbacks: 1, limit: 1 });
+    const held = Promise.withResolvers<void>();
+    sending = held.promise;
+    const first = say(CHANNEL, "first-one");
+    await until(() => used.length === 1, "the first reply");
+    // Both providers refuse and are marked; a job run needs no conversation of its own.
+    reply = () => 429;
+    await fire("job-a", "job-refused").catch(() => {});
+    reply = () => "fine";
+    let unsent: string | undefined;
+    void handle.admitTurn(inServer(DM), "unsent").catch((err: Error) => {
+      unsent = err.message;
+    });
+    await until(() => unsent !== undefined, "the turn that is not sent");
+    expect(unsent).toContain("refused");
+    // Both providers' next try comes, so the turn after it has one to ask.
+    nowMs += 40 * DAY_MS;
+    const waiting = handle.admitTurn(inServer(THREAD), "later-thread");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(askedWith("later-thread")).toEqual([]);
+    held.resolve();
+    await Promise.all([first, waiting]);
+    expect(only(askedWith("later-thread")).talk).toContain("later-thread");
+  }, 30_000);
+
   it("not one whose reply is still going out: the next turn waits for it, and those after that turn wait too", async () => {
     await start({ limit: 1 });
     const held = Promise.withResolvers<void>();

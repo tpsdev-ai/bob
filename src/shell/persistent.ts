@@ -397,6 +397,7 @@ export async function startPersistent(opts: RunPersistentOptions): Promise<Persi
       ? {
           providers: {
             choose: (tried?: ReadonlySet<number>) => episode.choose(tried),
+            canTake: () => episode.choose() !== undefined,
             earliestTry: () => episode.earliestRefusal(),
             turnRefused: (index: number, err: ProviderRefusedError) =>
               episode.turnRefused(index, err),
