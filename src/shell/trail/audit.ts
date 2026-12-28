@@ -352,7 +352,7 @@ export function formatReport(read: AuditRead, from = -Infinity, to = Infinity): 
       ? "No faults found in the files."
       : `The files have ${faults} fault(s); --check lists them.`,
   );
-  out.push("Not recorded yet: memory, files; the lookups of a talk.");
+  out.push("Not recorded yet: memory, files; which lookups a talk makes.");
   out.push("The agent's own account writes these files.");
   return out;
 }
