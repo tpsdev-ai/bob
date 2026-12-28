@@ -32,44 +32,33 @@ export function createConversations(limit = MAX_CONVERSATIONS) {
   // How many turns of each conversation wait in the queue.
   const queued = new Map<string, number>();
   const unfinished = new Set<Promise<unknown>>();
-  /** A turn leaves the queue: it is at the head, or it will not run. */
-  const unqueue = (key: string): void => {
+  /** A turn leaves the queue. */
+  const leave = (key: string): void => {
     const left = (queued.get(key) ?? 1) - 1;
     if (left > 0) queued.set(key, left);
     else queued.delete(key);
   };
   let freed = (): void => {};
-  const idle = () => [...kept.values()].filter(({ busy }) => busy === 0);
   const track = (work: Promise<unknown>): void => {
     unfinished.add(work);
     void work.finally(() => unfinished.delete(work));
   };
   return {
-    /** A turn that will not run gives back the place it took in the queue. */
-    unqueue,
+    leave,
     /** A turn for `key` enters the queue. */
     queue(key: string): void {
       queued.set(key, (queued.get(key) ?? 0) + 1);
-    },
-    /** A turn that a provider can take waits here until a conversation is free: its own,
-     *  room for one more, or one to take. `closed` is the error when none is free and the
-     *  admission closes first. */
-    async room(key: string, closed: () => Error): Promise<void> {
-      if (kept.has(key) || kept.size < limit || idle().length > 0) return;
-      await new Promise<void>((resolve) => {
-        freed = resolve;
-      });
-      if (idle().length === 0) throw closed();
     },
     /** That turn is at the head of the queue: its conversation, a new one if none is kept.
      *  At the limit another one goes first: the one idle longest that no queued turn waits
      *  for, else the one idle longest. While none is idle, the turn waits; `closed` is the
      *  error when there is still none as the admission closes. */
     async take(key: string, closed: () => Error): Promise<Conversation> {
-      unqueue(key);
+      leave(key);
       const known = kept.get(key);
       if (known !== undefined) return known;
       if (kept.size >= limit) {
+        const idle = () => [...kept.values()].filter(({ busy }) => busy === 0);
         if (idle().length === 0)
           await new Promise<void>((resolve) => {
             freed = resolve;

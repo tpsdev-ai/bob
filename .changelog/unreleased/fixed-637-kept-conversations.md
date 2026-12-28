@@ -1,1 +1,1 @@
-- **A turn that is not sent leaves the kept conversations as they were (#637).** A conversation is taken when the turn first needs its session, so a turn that no provider can take takes none, and a turn whose session could not be built leaves no entry behind; a turn that never takes its conversation gives back its place in the queue.
+- **A turn that no model provider can take leaves the kept conversations as they were (#637).** Before, it could close the conversation that was idle longest. A conversation whose session cannot be built is not kept either.

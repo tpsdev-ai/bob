@@ -116,9 +116,6 @@ export interface ProviderService {
   turnAnswered(index: number): void;
   probeEnded(index: number): void;
   names: string[];
-  // Whether some listed provider can take a turn now, as `choose` without a turn's own
-  // `tried` set says.
-  canTake?(): boolean;
   // The row's idle timeout for a probe request, when the runtime knows it.
   probeTimeoutMs?(index: number): number | undefined;
 }
@@ -361,23 +358,14 @@ export function createTurnAdmission(
       const notAdmitted = (): void => {
         opts.trail?.record("in.no", { ...trailFields, why }, { turn: undefined });
       };
-      /** Whether this turn still holds its place in the conversation queue. */
-      let holdsPlace = false;
       const runInner = async (): Promise<unknown[]> => {
         // A conversation's session, and a job's, is taken below, once its provider is chosen.
         let voiceTarget: RunSession | undefined;
         let conversation: Conversation | undefined;
-        /** This turn's conversation, taken the first time the turn needs its session: a turn
-         *  that no provider can take never takes one. */
-        let taken: Promise<Conversation> | undefined;
-        const ownConversation = async (): Promise<Conversation | undefined> => {
-          if (key === undefined) return undefined;
-          taken ??= conversations.take(key, tooLate);
-          // take leaves the queue before it waits for room.
-          holdsPlace = false;
-          conversation = await taken;
-          return conversation;
-        };
+        // The provider for this turn, chosen before its conversation is taken: a turn
+        // that no provider can take takes none, so none is closed to make room for it.
+        let decision: { index: number; probe: boolean } | undefined;
+        let sendable = true;
         let unsubscribeVoice: (() => void) | undefined;
         const discardVoice = (): void => {
           if (voiceTarget === undefined) return;
@@ -417,6 +405,12 @@ export function createTurnAdmission(
             throw new Error(
               `bob: ${isJob ? "a scheduled job" : "a conversation"} needs a session of its own, and this runtime configured none`,
             );
+          if (key !== undefined) {
+            decision = opts.providers?.choose();
+            sendable = opts.providers === undefined || decision !== undefined;
+            if (sendable) conversation = await conversations.take(key, tooLate);
+            else conversations.leave(key);
+          }
         }
         if (closed) {
           discardVoice();
@@ -434,10 +428,6 @@ export function createTurnAdmission(
           discardVoice();
           throw tooLate();
         }
-        // A turn that a provider can take waits here for a conversation to be free, so a
-        // turn that no provider can take is not recorded as one.
-        if (key !== undefined && (opts.providers?.canTake?.() ?? true))
-          await conversations.room(key, tooLate);
         // bob#625: from here on the turn is admitted, whatever provider (or none) takes it.
         trailTurn.n = opts.trail?.record("turn", trailFields);
         admitted = true;
@@ -476,16 +466,15 @@ export function createTurnAdmission(
         // This turn's own session on provider `index`: a new one for a job, for a
         // conversation the one it has there, built on first use.
         const ownSession = async (index: number): Promise<RunSession> => {
-          const own = await ownConversation();
-          const known = own?.sessions.get(index);
+          const known = conversation?.sessions.get(index);
           if (known !== undefined) return known.session;
-          const built = await (opts.ownSession as NonNullable<typeof opts.ownSession>)(
+          const own = await (opts.ownSession as NonNullable<typeof opts.ownSession>)(
             approved,
             index,
           );
-          if (own !== undefined) own.sessions.set(index, built);
-          else jobs.push(built);
-          return built.session;
+          if (conversation !== undefined) conversation.sessions.set(index, own);
+          else jobs.push(own);
+          return own.session;
         };
         // The same for the primary, and for a job on any provider. A failed build fails the
         // turn: as an outage a job's would take that provider from the other turns.
@@ -497,8 +486,6 @@ export function createTurnAdmission(
           try {
             own = await ownSession(index);
           } catch (err) {
-            // A stop while the conversation is taken is not a session that could not be built.
-            if (closed) throw tooLate();
             throw new SessionNotBuiltError(
               `bob: the session for this ${isJob ? "run of the job" : "conversation"} could not be built${ownReason(err) || `: ${errorId(err)}`}`,
             );
@@ -638,7 +625,7 @@ export function createTurnAdmission(
           // provider gave: the refusal a provider really gave before, or this provider's name.
           const notSent = (index: number): ProviderRefusedError =>
             lastRefusal ?? unsent(index, "other");
-          const chosen = service.choose();
+          const chosen = sendable ? (decision ?? service.choose()) : undefined;
           if (chosen === undefined) {
             const earliest = service.earliestTry();
             log(
@@ -827,7 +814,6 @@ export function createTurnAdmission(
           res = !refused ? "failed" : err.class === "limit" ? "limit" : "refused";
           throw err;
         } finally {
-          if (key !== undefined && holdsPlace) conversations.unqueue(key);
           if (admitted) trail?.endTurn(trailTurn, { ...trailFields, res });
           else notAdmitted();
         }
@@ -837,10 +823,7 @@ export function createTurnAdmission(
         notAdmitted();
         return Promise.reject(error);
       }
-      if (key !== undefined) {
-        conversations.queue(key);
-        holdsPlace = true;
-      }
+      if (key !== undefined) conversations.queue(key);
       const result = tail.then(run);
       tail = result.catch(() => {});
       return result;
