@@ -141,7 +141,7 @@ export const TRAIL_KINDS: Record<string, TrailKindSpec> = {
   },
 };
 
-const NAME_RE = /^[A-Za-z0-9._:/-]{1,64}$/;
+const NAME_RE = /^[A-Za-z0-9_][A-Za-z0-9._:/-]{0,63}$/;
 const VERSION_RE = /^[0-9]{1,9}(?:\.[0-9]{1,9}){0,3}$/;
 const BOOT_RE = /^[0-9a-f]{16}$/;
 /** The names that a line may hold; any other one is written as `unlisted`. */

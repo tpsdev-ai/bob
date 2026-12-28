@@ -123,7 +123,7 @@ describe("recordModelStream", () => {
   it("leaves out counts that are not above zero and writes summary only when true", async () => {
     const rec = recorder();
     rec.start({ ver: "1.0.0", pid: 1 });
-    const none = { ...usage(), reasoning: 0 };
+    const none = { ...usage(-1, 0), reasoning: 0 };
     const inner = (() => streamOf(Promise.resolve(message({ usage: none })))) as never;
     await (await recordModelStream(inner, rec, () => true)(model, context)).result();
     await (await recordModelStream(inner, rec, () => false)(model, context)).result();
@@ -154,6 +154,7 @@ describe("recordModelStream", () => {
       [message({ stopReason: "toolUse" }), "ok"],
       [message({ stopReason: "length" }), "capped"],
       [message({ stopReason: "aborted" }), "cut-off"],
+      [message({ stopReason: "pending" }), "failed"],
       [refused("limit"), "limit"],
       [refused("payment"), "payment"],
       [refused("not-included"), "not-included"],
@@ -182,9 +183,11 @@ describe("recordModelStream", () => {
       throw new Error("no stream");
     }) as never;
     await expect(recordModelStream(refuse, rec)(model, context)).rejects.toThrow("no stream");
-    const broken = { result: () => Promise.reject(new Error("broken")) };
+    const failure = Promise.reject(new Error("broken"));
+    const broken = { result: () => failure };
     const stream = await recordModelStream((() => broken) as never, rec)(model, context);
     expect(stream).toBe(broken as never);
+    await expect(stream.result()).rejects.toThrow("broken");
     await new Promise((resolve) => setTimeout(resolve, 0));
     rec.stop(0);
     const names = { prov: "prov-a", model: "model-a" };
@@ -219,6 +222,25 @@ describe("recordModelStream", () => {
     expect(all.filter((line) => line.k === "model.end").map((line) => line.res)).toEqual([
       "ok",
       "ok",
+    ]);
+  });
+
+  it("says how long the call took", async () => {
+    let clockMs = 100;
+    const rec = new TrailRecorder({ agent: "agent-a", home, mono: () => clockMs });
+    const answer = Promise.withResolvers<AssistantMessage>();
+    clockMs = 150;
+    const stream = await recordModelStream((() => streamOf(answer.promise)) as never, rec)(
+      model,
+      context,
+    );
+    clockMs = 225;
+    answer.resolve(message());
+    await stream.result();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(lines().map((line) => [line.k, line.mt, line.ms])).toEqual([
+      ["model", 50, undefined],
+      ["model.end", 125, 75],
     ]);
   });
 

@@ -345,7 +345,10 @@ describe("the recorder", () => {
         r.record("tool.end", { name: mark, bytes: mark, res: mark, ms: mark, extra: mark }),
       ).toBe(5);
       expect(r.record("tool.no", { name: mark, why: mark, extra: mark })).toBe(6);
-      expect(r.record("model", { prov: `${mark} x`, model: `x ${mark}`, summary: mark })).toBe(7);
+      // A provider's and a model's name come from the agent's own configuration: any text of a
+      // name's form stands in the line, and a path or an address has none.
+      const name = index === 0 ? `${mark} x` : mark;
+      expect(r.record("model", { prov: name, model: name, summary: mark })).toBe(7);
       expect(r.record("model.end", { in: mark, res: mark })).toBe(8);
       expect(r.record("gap", { from: mark, to: mark, why: mark, extra: mark })).toBe(9);
       expect(r.stop(mark as unknown as number)).toBe(10);

@@ -593,6 +593,31 @@ describe("an interactive launch records one turn per agent run", () => {
     ]);
   }, 30_000);
 
+  it("marks only the request that a real compaction sends", async () => {
+    const trail = new TrailRecorder({ agent: "testbot", home: root });
+    const { runtime } = await buildLiveSession({
+      trail,
+      launch: true,
+      steps: [{ text: "one" }, { text: "two" }, { text: "a summary" }],
+    });
+    // pi keeps the last 20,000 tokens and has the rest summed up.
+    const long = "word ".repeat(20_000);
+    await runtime.session.prompt(long);
+    await runtime.session.prompt(long);
+    await runtime.session.compact();
+    const calls = auditTrail("testbot", root)
+      .files.flatMap((file) => file.lines)
+      .filter((l) => l.k === "model" || l.k === "model.end");
+    expect(calls.map((l) => [l.k, l.summary, l.res])).toEqual([
+      ["model", undefined, undefined],
+      ["model.end", undefined, "ok"],
+      ["model", undefined, undefined],
+      ["model.end", undefined, "ok"],
+      ["model", true, undefined],
+      ["model.end", true, "ok"],
+    ]);
+  }, 30_000);
+
   it("writes turn.end once as cut-off when disposed while its model request is open", async () => {
     const trail = new TrailRecorder({ agent: "testbot", home: root });
     const started = Promise.withResolvers<void>();
@@ -639,12 +664,13 @@ describe("an interactive launch records one turn per agent run", () => {
     await aborting;
     const read = auditTrail("testbot", root);
     const lines = read.files.flatMap((file) => file.lines);
-    expect(lines.map((l) => [l.n, l.k, l.name, l.why ?? l.res, l.step])).toEqual([
+    const others = lines.filter((l) => l.k !== "model" && l.k !== "model.end");
+    expect(others.map((l) => [l.n, l.k, l.name, l.why ?? l.res, l.step])).toEqual([
       [1, "turn", undefined, undefined, undefined],
-      [2, "tool", "read", undefined, undefined],
-      [3, "tool.no", "read", "cut-off", undefined],
-      [4, "tool.end", "read", "failed", 2],
-      [5, "turn.end", undefined, "cut-off", undefined],
+      [4, "tool", "read", undefined, undefined],
+      [5, "tool.no", "read", "cut-off", undefined],
+      [6, "tool.end", "read", "failed", 4],
+      [9, "turn.end", undefined, "cut-off", undefined],
     ]);
     for (const line of lines.slice(1)) expect(line.turn).toBe(1);
     expect(read.findings).toHaveLength(0);
