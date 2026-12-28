@@ -1239,9 +1239,10 @@ describe("the reader", () => {
     // A file without a line says nothing and disturbs nothing.
     writeFileSync(join(dirname(b.path), "empty.jsonl"), "");
 
-    const turns = formatReport(auditTrail("agent-a", home)).filter((line) =>
-      line.includes("turn run:"),
-    );
+    const read = auditTrail("agent-a", home);
+    const own = read.files.map((file) => [...file.turns].map(([n, of]) => [n, of.map((l) => l.n)]));
+    expect(own).toEqual([[], [[2, [3, 4, 5]]], [[2, [3, 4, 5]]]]);
+    const turns = formatReport(read).filter((line) => line.includes("turn run:"));
     expect(turns).toHaveLength(2);
     expect(turns[0]).toContain("turn run: ok — 1 tools (read 1)");
     expect(turns[0]).not.toContain("bash");
