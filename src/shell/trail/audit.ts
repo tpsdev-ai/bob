@@ -238,7 +238,8 @@ function modelText(calls: readonly TrailLine[]): string {
 
 /** A step that belongs to no turn. A model call or a program that has an end is told there. */
 function loneText(line: TrailLine, open: ReadonlySet<TrailLine>): string | undefined {
-  const place = [line.host, line.port].filter((part) => part !== undefined).join(":");
+  const known = [line.host, line.port].filter((part) => part !== undefined).join(":");
+  const place = line.unix === true ? "a local socket" : known;
   switch (line.k) {
     case "model":
     case "model.end":
@@ -246,10 +247,10 @@ function loneText(line: TrailLine, open: ReadonlySet<TrailLine>): string | undef
       return `outside a turn: ${modelText([line])}`;
     case "conn": {
       const why = line.err === undefined ? "" : ` failed (${String(line.err)})`;
-      return `connection to ${place === "" ? "a local socket" : place}${why}`;
+      return `connection to ${place}${why}`;
     }
     case "req": {
-      const to = place === "" && line.err === undefined ? "local socket" : place;
+      const to = place === "" && line.err === undefined ? "unknown host" : place;
       const words = [to, line.st, line.err].filter((word) => word !== undefined && word !== "");
       return `request ${String(line.m)}: ${words.join(" ")}`;
     }
@@ -276,7 +277,8 @@ function turnText(file: TrailFile, turn: TrailLine): string {
   if (calls.length > 0) bits.push(modelText(calls));
   const requests = kind("req");
   if (requests.length > 0) {
-    const names = countNames(requests, (line) => String(line.host ?? line.err ?? "local socket"));
+    const place = (line: TrailLine) => (line.unix === true ? "local socket" : line.host);
+    const names = countNames(requests, (line) => String(place(line) ?? line.err ?? "unknown host"));
     bits.push(`${requests.length} requests (${names})`);
   }
   const failed = kind("conn").filter((line) => line.err !== undefined);
@@ -343,7 +345,7 @@ export function formatReport(read: AuditRead, from = -Infinity, to = Infinity): 
       ? "No faults found in the files."
       : `The files have ${faults} fault(s); --check lists them.`,
   );
-  out.push("Not recorded yet: arrivals, memory, files; the lookups of a talk.");
+  out.push("Not recorded yet: arrivals, memory, files; which lookups a talk makes.");
   out.push("The agent's own account writes these files.");
   return out;
 }

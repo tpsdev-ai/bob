@@ -467,8 +467,8 @@ describe("the recorder", () => {
       ],
       [
         "req",
-        { m: "WS", host: "host-a", port: 8080, st: 101, err: "ABORT_ERR", ms: 3 },
-        { m: "WS", host: "host-a", port: 8080, st: 101, err: "ABORT_ERR", ms: 3 },
+        { m: "HEAD", host: "host-a", port: 8080, st: 101, err: "ABORT_ERR", ms: 3 },
+        { m: "HEAD", host: "host-a", port: 8080, st: 101, err: "ABORT_ERR", ms: 3 },
       ],
       [
         "req",
@@ -1454,7 +1454,7 @@ describe("the reader", () => {
     // Process 1 stands for a process that is running and belongs to someone else.
     wanted.push(`${time()} last line; no stop line; a process 1 is running`);
     const footer = [
-      "Not recorded yet: arrivals, memory, files; the lookups of a talk.",
+      "Not recorded yet: arrivals, memory, files; which lookups a talk makes.",
       "The agent's own account writes these files.",
     ];
     const report = (agent: string, bounds: { from?: string; to?: string } = {}): string[] => {

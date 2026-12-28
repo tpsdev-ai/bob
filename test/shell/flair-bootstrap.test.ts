@@ -28,6 +28,7 @@ import {
   runLaunch,
   runMailTurnLaunch,
 } from "../../src/shell/run.js";
+import { auditTrail } from "../../src/shell/trail/audit.js";
 import { registerVoiceSpeech } from "../../src/shell/turn-admission.js";
 
 const SKILLS_CONTEXT = "## Identity\nrole: reviewer\n\n## Active Skills\n- skill-x (source: org)";
@@ -392,8 +393,17 @@ describe("entry paths carry the Flair bootstrap", () => {
     expect(config?.flairBootstrap).toContain("## Active Skills");
   });
 
-  it("the interactive launch path carries it", async () => {
-    const stub = await okStub();
+  it("the interactive launch path carries it, and asks for it when its trail has begun", async () => {
+    const starts = () =>
+      auditTrail("testbot").files.flatMap((file) =>
+        file.lines.filter((line) => line.k === "start"),
+      );
+    const before = starts().length;
+    const recorded: number[] = [];
+    const stub = await startStub(() => {
+      recorded.push(starts().length - before);
+      return { status: 200, body: JSON.stringify({ context: SKILLS_CONTEXT, tokenEstimate: 7 }) };
+    });
     stubs.push(stub);
     scaffold(root, "testbot", { url: stub.url, keyFile });
     let config: RunSessionConfig | undefined;
@@ -407,6 +417,7 @@ describe("entry paths carry the Flair bootstrap", () => {
     });
     expect((config?.buildIdentity ?? "").split(buildIdentityLine(readBuildInfo()))).toHaveLength(2);
     expect(config?.flairBootstrap).toContain("## Active Skills");
+    expect(recorded[0]).toBe(1);
   });
 
   it("the persistent runtime (warm session) carries it", async () => {
