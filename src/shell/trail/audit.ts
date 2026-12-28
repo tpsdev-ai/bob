@@ -41,7 +41,7 @@ export interface AuditRead {
  *  row can move the cursor of a terminal. */
 const ROW = /^[ -[\]-~]+,"h":"([0-9a-f]{64})"\}$/;
 
-/** A path as JSON, with every character escaped that changes how a terminal shows a line. */
+/** A path as JSON, with control, format, line- and paragraph-separator characters escaped. */
 const escaped = (path: string): string =>
   JSON.stringify(path).replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, (char) =>
     char.replace(/[\s\S]/g, (unit) => `\\u${unit.charCodeAt(0).toString(16).padStart(4, "0")}`),
