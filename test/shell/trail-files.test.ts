@@ -1498,8 +1498,9 @@ describe("the reader", () => {
     netRec.record("req", { m: "GET", host: "host-a", st: 200, ms: 2 }, { turn: cTurn });
     netRec.record("req", { m: "POST", host: "host-a", st: 201, ms: 3 }, { turn: cTurn });
     netRec.record("req", { m: "GET", err: "ECONNREFUSED", ms: 1 }, { turn: cTurn });
-    // A connection that stood is not counted: only the failed ones are.
-    netRec.record("conn", { host: "host-a", port: 443 }, { turn: cTurn });
+    // A connection that stood is not counted, also when an error ends it: only the failed ones are.
+    const stood = netRec.record("conn", { host: "host-a", port: 443 }, { turn: cTurn });
+    netRec.record("conn.end", { err: "ECONNRESET", ms: 5 }, { turn: cTurn, step: stood });
     netRec.record("conn", { host: "host-c", port: 443, err: "ENOTFOUND" }, { turn: cTurn });
     const gitStep = netRec.record("proc", { prog: "git", cpid: 10 }, { turn: cTurn });
     netRec.record(

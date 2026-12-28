@@ -663,7 +663,8 @@ for and the port when it got that far, or `unix` for a local socket. When code a
 lookup of a name itself, at once, the line has the address instead of the name: the last
 one it gave, until one is tried. A connection that ends before Node has told of a lookup
 or has tried an address has no line. One that stood has a `conn.end` when it closes, with
-the bytes read and written; one that is still open when the process ends has none.
+the bytes read and written and the error's code when one ended it; `bob audit` counts it
+as no failed connection. One that is still open when the process ends has none.
 
 A `req` line is an HTTP request by `fetch`, `undici`, `node:http` or `node:https`, with
 the method that its client names and the answer's status, written when the answer begins,
@@ -678,8 +679,8 @@ can be the proxy, and there is none when bob does not know the connection, as in
 proxy's tunnel. Connections and requests stand side by side: no request says which
 connection it used. A request by which `fetch` or `undici` changes the protocol, as for a
 WebSocket of Node's own, may have only the connection's lines, and one by `node:http2` has
-only those. UDP, the questions to a name server and what a worker thread does have no
-line.
+only those. UDP, the questions to a name server, what a worker thread does and a signal to
+another program have no line.
 
 A `proc` line is a program that this process has started or, with `spawnSync`,
 `execFileSync` and `execSync`, is about to start, by name when it is one of a fixed list,
