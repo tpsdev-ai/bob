@@ -9,7 +9,7 @@
 // originating channel (see src/capabilities/discord). bob#234: that session is never
 // prompted. It has what one runtime has once: the gateway, the presence beacon, the
 // robot link, background commands and the sender of provider notices. Each admitted Discord
-// channel, thread and ordinary direct message has a conversation of its own, and a
+// channel, thread and direct message has a conversation of its own, and a
 // scheduled job's run and a voice turn have new sessions (`ownSession`, `voiceSession`).
 //
 // WHY this stays alive (researched against pi 0.73.1 SDK, docs/sdk.md +
@@ -45,7 +45,6 @@ import {
   type MailConsumer,
   type MailConsumerOptions,
 } from "./mail-consumer.js";
-import { createPrivateAnswers, type PrivateAnswersOptions } from "./private-answers.js";
 import { createProviderEpisode } from "./provider-episode.js";
 import { PROBE_IDLE_TIMEOUT } from "./provider-evidence.js";
 import {
@@ -106,9 +105,8 @@ export interface RunPersistentOptions {
   // sender). Production passes neither.
   mailHome?: string;
   mailConsumer?: Partial<MailConsumerOptions>;
-  // bob#478 test seams: the Google policy's root, and what a private turn uses.
+  // bob#478 test seam: the Google policy's root.
   hostRoot?: string;
-  privateAnswers?: Partial<PrivateAnswersOptions>;
   // bob#579 slice 4 test seam: the provider episode's clock (next-try times).
   providerNow?: () => Date;
   // bob#579 slice 4 test seam: a probe's limit in ms where the provider's row has none.
@@ -212,7 +210,6 @@ async function startPersistentInner(
     capabilities,
     agentDir,
     flairBootstrapTarget,
-    privateAnswers,
     toolLoopLimit,
     noticeChannel,
     fallbacks,
@@ -227,16 +224,6 @@ async function startPersistentInner(
     // what the resident tool policy keys off (tool-allowlist.ts). A bob.yaml
     // `resident: true` says the same thing for the one-shot path.
     persistent: true,
-  });
-
-  // bob#478: a private_answers setting that does not fit the policy stops the start.
-  const privateDm = createPrivateAnswers({
-    log,
-    google: config.googleSetPoint,
-    settings: privateAnswers,
-    flair: flairBootstrapTarget,
-    registry: opts.registry,
-    ...opts.privateAnswers,
   });
 
   // Mark this as the persistent runtime so "serving" capabilities (discord's
@@ -268,7 +255,7 @@ async function startPersistentInner(
   }
   // #145: the STANDING CONTRACT, and it lives in the SYSTEM PROMPT — the one
   // place pi's compaction cannot reach. It is built from the agent's bob.yaml
-  // `agent:` block plus its declared cron duties, and the factory appends it as
+  // `agent:` block, its declared cron duties and whether it has Discord, and the factory appends it as
   // literal text on every session it builds (creation, and again for every
   // /new, /resume, /fork, /clone and /import), so a resident agent that hits
   // the context threshold mid-task keeps its role and its duties in front of
@@ -276,6 +263,7 @@ async function startPersistentInner(
   config.standingContract = buildStandingContract({
     name: agent.name ?? opts.name,
     role: agent.role,
+    discord: capabilities.some((capability) => capability.name === "discord"),
     duties: cron,
   });
   // bob#254 — the resident session builds a system prompt like every other entry
@@ -378,7 +366,7 @@ async function startPersistentInner(
   const observers = new Set<() => void>();
   const ownSession = async (origin: TurnOrigin, index: number): Promise<OwnSession> => {
     const entry = fallbackEntries[index - 1];
-    // In a file: a job's history, and a server channel's on the primary. An ordinary
+    // In a file: a job's history, and a server channel's on the primary. A
     // direct message is kept in memory only.
     const inServer = origin.kind === "discord" && origin.guildId !== undefined;
     const own: RunSessionConfig = {
@@ -447,9 +435,6 @@ async function startPersistentInner(
     voiceSession,
     ownSession,
     ...(opts.maxConversations !== undefined ? { maxConversations: opts.maxConversations } : {}),
-    // bob#478: without it, an admitted private DM's turn ends here, unanswered.
-    privateDm: privateDm ?? (async () => {}),
-    privateDmAnswers: privateDm !== undefined,
     // bob#579 slices 3-4: only an agent that lists fallbacks switches. Without
     // them the two slice-2 callbacks are the whole story, unchanged.
     ...(fallbackEntries.length > 0

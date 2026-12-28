@@ -19,9 +19,6 @@ export type TurnOrigin =
   // has no producer: admission validates and copies the fields, then refuses
   // the turn (turn-admission.ts). The label never carries the utterance's words.
   | { kind: "voice"; speakerVerified: boolean; utteranceId: string; correlationId: string }
-  // bob#478: a turn from the configured human's one-to-one Discord DM. Only
-  // admitPrivateDm admits one (turn-admission.ts). The label is the kind only.
-  | { kind: "discord-dm"; channelId: string; principalId: string }
   // bob#613: a question in `bob talk` (talk.ts), a program without a resident session.
   // approvedOrigin refuses the kind, so no turn of a resident agent has it.
   | { kind: "talk" };
@@ -51,9 +48,7 @@ export function originLabel(
       // Content-free: the verification state only, never the utterance.
       label = origin.speakerVerified ? "voice (verified speaker)" : "voice (unverified speaker)";
       break;
-    case "discord-dm":
     case "talk":
-      // The kind only: neither the channel nor the person.
       label = origin.kind;
       break;
     default:
@@ -117,16 +112,6 @@ export function originValidationError(o: TurnOrigin): string | undefined {
           /^[A-Za-z0-9_-]+$/,
         )
       );
-    case "discord-dm":
-      return (
-        check(
-          o.channelId,
-          "discord-dm.channelId",
-          ORIGIN_FIELD_LIMITS.discordChannelId,
-          /^[0-9]+$/,
-        ) ??
-        check(o.principalId, "discord-dm.principalId", ORIGIN_FIELD_LIMITS.principalId, /^[0-9]+$/)
-      );
     default:
       return "kind is unknown";
   }
@@ -168,9 +153,6 @@ export function approvedOrigin(o: TurnOrigin): TurnOrigin {
         utteranceId: o.utteranceId,
         correlationId: o.correlationId,
       };
-      break;
-    case "discord-dm":
-      approved = { kind: "discord-dm", channelId: o.channelId, principalId: o.principalId };
       break;
     case "run":
       approved = { kind: "run" };

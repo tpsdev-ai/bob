@@ -20,6 +20,7 @@ import {
   closeGoogleGrant,
   openGoogleGrant,
 } from "../../src/shell/google-broker/core.js";
+import { googleClientPath } from "../../src/shell/google-broker/credentials.js";
 import { GrantJournal } from "../../src/shell/google-broker/journal.js";
 import {
   googlePolicyPath,
@@ -128,8 +129,8 @@ interface Settings {
   mails?: fake.Mail[];
   /** How long Google takes for each answer. */
   googleMs?: number;
-  /** Why bob has no usable Google token. */
-  badToken?: "missing" | "refused" | "unreadable";
+  /** What is wrong with bob's Google token. */
+  badToken?: string;
 }
 interface Setup extends Settings {
   say?: (body: Body) => Said | Promise<Said>;
@@ -189,6 +190,7 @@ function setUp({ say = echo, remote = false, policy: over = {}, ...settings }: S
   const operations = ["events.list", "events.get"];
   const policy = fake.basePolicy({ operations, calendars, ...over });
   writeGooglePolicy(hostRoot, policy);
+  fake.writeOAuthClient(hostRoot);
   const model = modelServer(say, remote);
   const open = (more: Settings = {}, command = ["node", HARNESS]) => {
     const shared = { root, port: model.port, title: "dentist", mails: [] };
@@ -215,6 +217,8 @@ function setUp({ say = echo, remote = false, policy: over = {}, ...settings }: S
 }
 type Agent = ReturnType<typeof setUp>;
 type Talk = ReturnType<typeof terminal>;
+/** What the harness has seen, once the talk has ended: the questions' tokens, and Google's requests. */
+const seenBy = (t: Agent) => JSON.parse(readFileSync(join(t.root, "seen.json"), "utf8"));
 const change = (t: Agent, over: object) =>
   writeGooglePolicy(t.hostRoot, { ...t.policy, ...over } as typeof t.policy);
 
@@ -311,9 +315,8 @@ describe("bob talk: questions and answers (bob#613)", () => {
       );
       talk.type("exit\r");
       expect(await talk.ends()).toBe(0);
-      const seen = JSON.parse(readFileSync(join(t.root, "admissions.json"), "utf8"));
       // Counted before each question and at the end.
-      expect(seen).toEqual({ tokens: 3, live: [0, 0, 0, 0] });
+      expect(seenBy(t)).toMatchObject({ tokens: 3, live: [0, 0, 0, 0] });
     },
     LIMIT,
   );
@@ -341,21 +344,61 @@ describe("bob talk: questions and answers (bob#613)", () => {
     LIMIT,
   );
 
-  for (const badToken of ["missing", "refused", "unreadable"] as const) {
+  const TOKEN = "/token";
+  const EVENTS = `/calendar/v3/calendars/${encodeURIComponent(PERSONAL)}/events`;
+  const UNREAD = `${SHOW}  I couldn't check that. Please try again.\r\n\u001B[?7h${SHOW}  (reads unavailable)\r\n${SHOWN}`;
+  for (const [badToken, asked] of [
+    ["missing", []],
+    // The calendar has been read by then.
+    ["missing for gmail", [TOKEN, EVENTS]],
+    ["unreadable", []],
+    ["refused", [TOKEN]],
+    ["answered with 401", [TOKEN]],
+    ["answered with 500", [TOKEN]],
+    ["answered with nonsense", [TOKEN]],
+    // There is no file with the OAuth client.
+    ["without a client", []],
+  ] as const) {
     it(
-      `no-token: with a Google token that is ${badToken}, the model is not asked for an answer`,
+      `no-token: with a Google token that is ${badToken}, one attempt is made and the model is not asked for an answer`,
       async () => {
-        const t = setUp({ badToken });
-        fake.writeOAuthClient(t.hostRoot);
+        const both: Said = { calls: [...(LOOKUP.calls ?? []), ["mail_search", { query: "a" }]] };
+        const t = setUp({
+          badToken,
+          policy: { operations: ["events.list", "messages.list", "messages.get"] },
+          say: (body) => (lookedUp(body) ? { text: "nothing is on" } : both),
+        });
+        if (badToken === "without a client") rmSync(googleClientPath(t.hostRoot));
         const talk = t.open();
         talk.type("one\r");
-        const text = `${SHOW}  ${NO_ANSWER_LINE}\r\n\u001B[?7h${SHOW}  (reads unavailable)`;
-        await talk.shows(`${text}\r\n${SHOWN}`);
+        await talk.shows(UNREAD);
+        talk.type("exit\r");
+        await talk.ends();
         expect(t.requests).toHaveLength(1);
+        expect(seenBy(t).asked).toEqual([...asked]);
       },
       LIMIT,
     );
   }
+
+  it(
+    "withdrawn-token: when Google refuses the access token, the question ends and the next one gets a new token",
+    async () => {
+      const t = setUp({ badToken: "withdrawn" });
+      const talk = t.open();
+      talk.type("one\r");
+      await talk.shows(UNREAD);
+      expect(t.requests).toHaveLength(1);
+      talk.type("two\r");
+      await talk.shows("re: two");
+      talk.type("three\r");
+      await talk.shows("re: three");
+      talk.type("exit\r");
+      await talk.ends();
+      expect(seenBy(t).asked).toEqual([TOKEN, EVENTS, TOKEN, EVENTS, EVENTS]);
+    },
+    LIMIT,
+  );
 });
 
 describe("bob talk: the grant (bob#613)", () => {
@@ -386,26 +429,42 @@ describe("bob talk: the grant (bob#613)", () => {
     );
   }
 
-  it(
-    "grant-replaced: another grant is not read with, and the talk ends",
-    async () => {
-      const t = setUp({ policy: { fields: ["start", "end"] } });
-      const file = (name: string, over: object) =>
-        writeFileSync(join(t.root, name), JSON.stringify({ ...t.policy, ...over }), {
-          mode: 0o600,
-        });
-      // For the time of one question, a grant that permits titles stands in the file.
-      file("policy-at-open.json", { revision: 2, fields: ["summary", "start", "end"] });
-      file("policy-before-answer.json", {});
-      const talk = t.open();
-      talk.type("one\r");
-      await talk.shows(ENDED);
-      expect(await talk.ends()).toBe(1);
-      expect(JSON.stringify(t.requests)).not.toContain("dentist");
-      expect(readGooglePolicy(t.hostRoot, AGENT)).toEqual(t.policy);
-    },
-    LIMIT,
-  );
+  // Three places where a question looks at the grant. The harness puts it back at once.
+  const places = [
+    ["when a question starts to read", "at-open", 0],
+    ["when the broker looks again", "at-intent", 1],
+    ["when a Google token is asked for", "at-token", 1],
+  ] as const;
+  const breaks: Array<readonly [string, object | string]> = [
+    ["revoked", { status: "revoked" }],
+    ["replaced", { revision: 2, fields: ["summary", "start", "end"] }],
+    ["not JSON", "{"],
+  ];
+  for (const [when, place, requests] of places) {
+    for (const [what, over] of breaks) {
+      it(
+        `grant-comes-back: a grant that is ${what} ${when} ends the talk, although it is back at once`,
+        async () => {
+          const t = setUp({ policy: { fields: ["start", "end"] } });
+          for (const [name, content] of [
+            [place, typeof over === "string" ? over : JSON.stringify({ ...t.policy, ...over })],
+            ["back", JSON.stringify(t.policy)],
+          ] as const) {
+            writeFileSync(join(t.root, `policy-${name}.json`), content);
+          }
+          const talk = t.open();
+          talk.type("one\r");
+          await talk.shows(ENDED);
+          expect(await talk.ends()).toBe(1);
+          expect(talk.screen()).not.toContain("(reads unavailable)");
+          expect(t.requests).toHaveLength(requests);
+          expect(seenBy(t).asked).toEqual([]);
+          expect(readGooglePolicy(t.hostRoot, AGENT)).toEqual(t.policy);
+        },
+        LIMIT,
+      );
+    }
+  }
 
   it(
     "grant-lapses-midway: an answer that comes after a revocation is not shown",
@@ -596,6 +655,7 @@ describe("bob talk: the terminal (bob#613)", () => {
     expect(shown("a\u2028> b\u2029Password: c\n\nd")).toEqual([
       ...["  a", "  > b", "  Password: c", "  ", "  d"],
     ]);
+    expect(shown("e\u0301\ta\rb")).toEqual(["  \u00E9 a", "  b"]);
   });
 
   it("addresses: a space after a colon between a letter and a non-space, and after a dot before two letters; a time gets none", () => {

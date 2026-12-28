@@ -66,12 +66,6 @@ export interface TurnAdmission {
   // every admission, or a turn that was released. A gate that grants by
   // origin reads this, so a missing admission can never pass as `run`.
   readAdmittedOrigin(): TurnOrigin | undefined;
-  // bob#478: the one path that admits a `discord-dm` turn: the same FIFO, serving
-  // `opts.privateDm`. A false `isCurrent`, on entry or off the queue, rejects.
-  admitPrivateDm(dm: PinnedDm, text: string, link: PrivateDmLink): Promise<void>;
-  // bob#601: whether private answers are on and admission is open now. A turn that is queued
-  // checks the grant again before it is served.
-  answersPrivateDm(dm: PinnedDm): boolean;
   // bob#579 slice 4: ONE "already replied" set for every session this runtime
   // prompts, so a session's discord_reply and the resident inbound handler cannot
   // both answer the channel.
@@ -104,38 +98,6 @@ export interface OwnSession {
 
 // bob#234: a turn whose session could not be built.
 export class SessionNotBuiltError extends Error {}
-
-// bob#478: the DM an agent's Google policy pins, and where its text is submitted.
-export interface PinnedDm {
-  readonly channelId: string;
-  readonly principalId: string;
-  readonly isCurrent: () => boolean;
-}
-export interface PrivateDmIngress extends Omit<PinnedDm, "isCurrent"> {
-  admit(text: string, link: PrivateDmLink): Promise<void>;
-  /** bob#601: whether private answers are on and admission is open now. A turn that is queued
-   *  checks the grant again before it is served. Can throw. */
-  answersNow(): boolean;
-}
-
-// bob#478: the way back to the pinned DM, from the client that received the text. For
-// the callback, both calls reject once the turn has settled or the policy is not
-// current. `nonce` identifies the message when a send is repeated.
-export interface PrivateDmLink {
-  send(text: string, nonce: string): Promise<void>;
-  typing(): Promise<void>;
-}
-
-// bob#478: serves one admitted private DM. `admission` reads that turn's origin
-// and live token until the promise settles. Any answer is the callback's to send.
-export type ServePrivateDm = (
-  admission: Pick<TurnAdmission, "readAdmittedOrigin" | "activeAdmission">,
-  text: string,
-  reply: PrivateDmLink,
-) => Promise<void>;
-
-const PRIVATE_DM_UNAVAILABLE =
-  "bob: private DM admission unavailable. Use the verified Discord connection.";
 
 // bob#579 slice 4: what the switch asks of the runtime: the provider episode.
 // `names[index]` is `<provider>/<model>`; index 0 is the primary.
@@ -210,10 +172,6 @@ export function createTurnAdmission(
     ownSession?: (origin: TurnOrigin, index: number) => Promise<OwnSession>;
     // bob#234 test seam: how many conversations are kept.
     maxConversations?: number;
-    // bob#478: what serves an admitted private DM. Absent: it is refused.
-    privateDm?: ServePrivateDm;
-    // bob#601: true when `privateDm` answers. A runtime whose callback does nothing says no.
-    privateDmAnswers?: boolean;
     // bob#579 slice 2: the two places the episode table names. Both are called
     // synchronously inside a try/catch, so neither can change the turn's result.
     // A one-shot `bob run` supplies neither.
@@ -280,8 +238,6 @@ export function createTurnAdmission(
   const posts = createJobPosts(log);
   const loans = new Map<string, unknown>();
   let closed = false;
-  // bob#478: the check of a private DM's admission, on entry and off the queue.
-  const privateDmOpen = (dm: PinnedDm): boolean => !closed && dm.isCurrent();
   let tail: Promise<unknown> = Promise.resolve();
   // bob#234: the ends of the stopped jobs whose prompts went on, for `drain`.
   let stoppedJobs: Promise<unknown> = Promise.resolve();
@@ -362,9 +318,6 @@ export function createTurnAdmission(
       let key: string | undefined;
       try {
         approved = approvedOrigin(origin);
-        // bob#478: a discord-dm origin validates and is then refused here.
-        // admitPrivateDm is its only way in.
-        if (approved.kind === "discord-dm") throw new Error(PRIVATE_DM_UNAVAILABLE);
         if (approved.kind !== "voice" && approved.kind !== "cron") key = conversationKey(approved);
       } catch (err) {
         return Promise.reject(err);
@@ -876,51 +829,6 @@ export function createTurnAdmission(
       tail = result.catch(() => {});
       return result;
     },
-    async admitPrivateDm(dm: PinnedDm, text: string, link: PrivateDmLink): Promise<void> {
-      const serve = opts.privateDm;
-      if (serve === undefined) throw new Error(PRIVATE_DM_UNAVAILABLE);
-      const { channelId, principalId } = dm;
-      const origin = approvedOrigin({ kind: "discord-dm", channelId, principalId });
-      const requireCurrent = (): void => {
-        if (!privateDmOpen(dm))
-          throw new Error("bob: private DM not admitted: closing, or the policy is not current");
-      };
-      requireCurrent();
-      const result = tail.then(async () => {
-        await bound;
-        requireCurrent();
-        const turn: Turn = {
-          origin,
-          messages: [],
-          detector: new ToolLoopDetector(limit),
-          token: {},
-          live: true,
-          endings: createAssistantEndingTracker(),
-          toolsStarted: [],
-        };
-        active = turn;
-        const whenLive = async (call: () => Promise<void>): Promise<void> => {
-          if (!turn.live || !dm.isCurrent())
-            throw new Error("bob: private DM not sent: the turn or its policy is not current");
-          await call();
-        };
-        const reply: PrivateDmLink = {
-          send: (answer, nonce) => whenLive(() => link.send(answer, nonce)),
-          typing: () => whenLive(() => link.typing()),
-        };
-        await context
-          .run(turn, async () => serve(admission, text, reply))
-          .finally(() => {
-            Object.assign(turn, { live: false, released: true, origin: { kind: "run" } });
-            active = undefined;
-          });
-      });
-      tail = result.catch(() => {});
-      return result;
-    },
-    answersPrivateDm(dm: PinnedDm): boolean {
-      return opts.privateDm !== undefined && opts.privateDmAnswers === true && privateDmOpen(dm);
-    },
     readOrigin(): TurnOrigin {
       // Keyed on the caller's own turn, not on `active`: a loop-broken prompt
       // that outlives its admission keeps its origin after the next admission
@@ -1039,10 +947,6 @@ const LAUNCH_SERVICE = "bob:launch";
 // link (the sidecar accepts one connection). The function is a runtime service,
 // not prompt or model text; it decides by the voice turn's bound origin.
 const VOICE_SPEECH_SERVICE = "bob:voice-speech";
-// bob#478: the Discord DMs the agent's Google policy reserves, read by the
-// session factory. The discord capability takes them from here, not from its config.
-const PROTECTED_CHANNELS_SERVICE = "bob:protected-channels";
-const PRIVATE_DM_SERVICE = "bob:private-dm";
 // bob#579 slice 2: the Discord hand-over for provider notices.
 const PROVIDER_NOTICE_SERVICE = "bob:provider-notice";
 // bob#234: this session is a conversation's or a job run's, on the primary or on a
@@ -1050,9 +954,6 @@ const PROVIDER_NOTICE_SERVICE = "bob:provider-notice";
 const BORROWER_SERVICE = "bob:borrower";
 
 export type Borrower = "primary" | "fallback";
-
-// bob#234: the loan that names the resident session's protected Discord channels.
-export const LENT_PROTECTED = "bob:lent-protected-channels";
 
 export type VoiceSpeech = (text: string) => Promise<unknown>;
 
@@ -1074,23 +975,19 @@ export function admissionEventBus(admission: TurnAdmission): EventBus {
 }
 
 /** The loader's event bus carrying whichever runtime services this session has:
- *  the turn admission (persistent runtime), the declared session origin
- *  (one-shot run), and a Google-granted agent's protected channels and private DM. */
+ *  the turn admission (persistent runtime) and the declared session origin
+ *  (one-shot run) among them. */
 export function runtimeEventBus(services: {
   admission?: TurnAdmission;
   sessionOrigin?: TurnOrigin;
   mailTurn?: boolean;
   launch?: boolean;
   voiceSpeech?: VoiceSpeech;
-  protectedChannels?: readonly string[];
-  privateDm?: PinnedDm;
   providerNotice?: ProviderNoticeService;
   borrower?: Borrower;
 }): EventBus {
   const bus = createEventBus();
-  const { admission, sessionOrigin, voiceSpeech, protectedChannels, privateDm, providerNotice } =
-    services;
-  const { borrower } = services;
+  const { admission, sessionOrigin, voiceSpeech, providerNotice, borrower } = services;
   if (admission) {
     bus.on(SERVICE, (receive) => {
       (receive as (value: TurnAdmission) => void)(admission);
@@ -1115,20 +1012,6 @@ export function runtimeEventBus(services: {
   if (voiceSpeech) {
     bus.on(VOICE_SPEECH_SERVICE, (receive) => {
       (receive as (value: VoiceSpeech) => void)(voiceSpeech);
-    });
-  }
-  if (protectedChannels) {
-    const channels = [...protectedChannels];
-    bus.on(PROTECTED_CHANNELS_SERVICE, (receive) => {
-      (receive as (value: ReadonlySet<string>) => void)(new Set(channels));
-    });
-  }
-  if (admission && privateDm) {
-    const admit = (text: string, link: PrivateDmLink) =>
-      admission.admitPrivateDm(privateDm, text, link);
-    const answersNow = () => admission.answersPrivateDm(privateDm);
-    bus.on(PRIVATE_DM_SERVICE, (receive) => {
-      (receive as (value: PrivateDmIngress) => void)({ ...privateDm, admit, answersNow });
     });
   }
   if (providerNotice) {
@@ -1162,24 +1045,6 @@ export function getVoiceSpeech(pi: { events: Pick<EventBus, "emit"> }): VoiceSpe
     speech = value;
   });
   return speech;
-}
-
-/** The Discord channels the runtime protects in this session; empty when it protects none. */
-export function getProtectedChannels(pi: { events: Pick<EventBus, "emit"> }): ReadonlySet<string> {
-  let channels: ReadonlySet<string> = new Set();
-  pi.events.emit(PROTECTED_CHANNELS_SERVICE, (value: ReadonlySet<string>) => {
-    channels = value;
-  });
-  return channels;
-}
-
-/** The private DM ingress of this session, when the runtime supplied one. */
-export function getPrivateDm(pi: { events: Pick<EventBus, "emit"> }): PrivateDmIngress | undefined {
-  let ingress: PrivateDmIngress | undefined;
-  pi.events.emit(PRIVATE_DM_SERVICE, (value: PrivateDmIngress) => {
-    ingress = value;
-  });
-  return ingress;
 }
 
 /** The provider-notice hand-over of this session, when the runtime supplied one. */

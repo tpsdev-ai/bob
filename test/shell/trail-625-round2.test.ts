@@ -9,11 +9,12 @@ import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { initAgent } from "../../src/shell/init.js";
 import { startPersistent } from "../../src/shell/persistent.js";
+import type { AnswerQuestion } from "../../src/shell/private-answers.js";
 import { markProviderRefusal } from "../../src/shell/provider-refusal.js";
 import type { RunSession } from "../../src/shell/run.js";
 import { resolveRunConfig, trailParentValue } from "../../src/shell/run.js";
 import { runInteractiveSession, SETUP_TOOL_POLICY } from "../../src/shell/session.js";
-import { converse, createTalkAnswerLog } from "../../src/shell/talk.js";
+import { converse } from "../../src/shell/talk.js";
 import { auditTrail, formatReport, readTrail, runAudit } from "../../src/shell/trail/audit.js";
 import { TrailRecorder } from "../../src/shell/trail/record.js";
 import { createBoundAdmission } from "./bound-admission.js";
@@ -144,41 +145,29 @@ function fakeSession(): RunSession {
   } as RunSession;
 }
 
-describe("a talk records the answer it got", () => {
-  it("writes ok, failed, timeout, and ok again after a question with no answer", async () => {
+describe("a talk records how each question ended", () => {
+  it("writes ok, failed, timeout and ok, and failed when the grant is lost before the answer is shown", async () => {
     const trail = new TrailRecorder({ agent: "agent-a", home });
     trail.start({ ver: "1.0.0", pid: process.pid });
-    const log = createTalkAnswerLog();
-    const serve = async (
-      _admission: unknown,
-      text: string,
-      reply: { send(answer: string): Promise<void> },
-    ) => {
-      if (text === "two") {
-        log.note("[bob] calendar: no answer (empty)");
-        return;
-      }
-      if (text === "three") {
-        log.note("[bob] calendar: no answer (time limit)");
-        return;
-      }
-      await reply.send("answered");
+    let current = true;
+    const answer: AnswerQuestion = async (_admission, text, show) => {
+      current = text !== "five";
+      trail.record("tool.no", { name: "read", why: "other" }); // a line from inside the question
+      const reason = text === "two" ? "model error" : text === "three" ? "time limit" : undefined;
+      show(reason === undefined ? "answered" : "no answer");
+      return reason;
     };
     const input = new PassThrough();
     const output = new PassThrough();
-    const done = converse("agent-a", serve as never, log, () => true, trail, { input, output });
-    input.write("one\ntwo\nthree\nfour\n");
-    for (let i = 0; i < 200; i++) {
-      if (linesOf("agent-a").filter((line) => line.k === "turn.end").length === 4) break;
-      await Bun.sleep(10);
-    }
-    input.write("exit\n");
-    expect(await done).toBe(0);
-    trail.stop(0);
-    trail.close();
+    const done = converse("agent-a", answer, () => current, trail, { input, output });
+    input.write("one\ntwo\nthree\nfour\nfive\n");
+    expect(await done).toBe(1); // the talk ends with the grant
     const ends = linesOf("agent-a").filter((line) => line.k === "turn.end");
-    expect(ends.map((line) => line.res)).toEqual(["ok", "failed", "timeout", "ok"]);
-    expect(linesOf("agent-a").filter((line) => line.k === "turn")).toHaveLength(4);
+    expect(ends.map((line) => line.res)).toEqual(["ok", "failed", "timeout", "ok", "failed"]);
+    const turns = linesOf("agent-a").filter((line) => line.k === "turn");
+    const inside = linesOf("agent-a").filter((line) => line.k === "tool.no");
+    for (const lines of [ends, inside])
+      expect(lines.map((line) => line.turn)).toEqual(turns.map((line) => line.n));
   }, 20_000);
 });
 

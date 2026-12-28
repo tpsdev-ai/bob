@@ -87,7 +87,6 @@ import { WORK_ROOT_MAX_CHILD_DIRECTORIES, workTreeCandidates } from "./edit-evid
 import {
   canHoldGooglePolicy,
   GooglePolicyError,
-  grantIsCurrent,
   readGooglePolicy,
 } from "./google-broker/policy.js";
 import { offeredReadTools } from "./google-broker/private-reads.js";
@@ -627,7 +626,7 @@ export function runDoctor(opts: DoctorOptions): DoctorReport {
 
   checks.push(
     ...privateAnswersChecks({
-      ...{ name: opts.name, agentDir, yamlText, flairKeysDir, ...roots },
+      ...{ name: opts.name, yamlText, hostRoot, flairKeysDir },
     }),
   );
 
@@ -808,16 +807,14 @@ function privateMemoriesChecks(o: {
   }
 }
 
-// bob#478: the answers to the owner's DM, from local files. The settings, the policy and
-// how they fit are read with the functions the persistent runtime starts with. With
+// bob#478: the answers of `bob talk`, from local files. The settings, the policy and
+// how they fit are read with the functions that `bob talk` starts with. With
 // neither a `private_answers` block nor a Google policy there is no line.
 function privateAnswersChecks(o: {
   name: string;
-  agentDir: string;
   yamlText: string | undefined;
   hostRoot: string;
   flairKeysDir: string;
-  positionsRoot?: string;
 }): DoctorCheck[] {
   const say = (status: CheckStatus, detail: string, fix?: string): DoctorCheck[] => [
     { name: "private answers", status, detail, ...(fix !== undefined ? { fix } : {}) },
@@ -836,29 +833,22 @@ function privateAnswersChecks(o: {
       return say("skip", "off: bob.yaml has no private_answers block; add one to turn them on");
     }
     sharedNames(policy, settings);
-    if (!grantIsCurrent(o.hostRoot, policy)) {
-      const { status, expiresAt } = policy;
+    const { status, expiresAt } = policy;
+    if (status !== "active" || !(Date.parse(expiresAt) > Date.now())) {
       const expired = `expired at ${new Date(expiresAt).toISOString()}`;
       // Setup refuses while a grant is active or half revoked.
       const again = status === "revoked" ? setup : `${revoke} until it says revoked, then ${setup}`;
       return say(
         "fail",
         `the Google grant ${status === "active" ? expired : `is ${status}`}`,
-        `run ${again}, then restart the agent`,
+        `run ${again}`,
       );
     }
     if (offeredReadTools(policy.operations).length === 0) {
       return say(
         "fail",
         "the Google grant allows neither events.list nor messages.list with messages.get, so there is nothing to look up",
-        `run ${revoke} until it says revoked, add the operations to the grant, run ${setup}, then restart the agent`,
-      );
-    }
-    if (!effectiveCapabilities({ ...o, yamlText }).names.includes("discord")) {
-      return say(
-        "fail",
-        "the agent does not have the discord capability, which receives the DM",
-        "give the agent the discord capability, then restart it",
+        `run ${revoke} until it says revoked, add the operations to the grant, run ${setup}`,
       );
     }
     const identity = settings.receiptsIdentity;
@@ -872,15 +862,15 @@ function privateAnswersChecks(o: {
     }
     return say(
       "ok",
-      "set up; doctor reads local files only: the start checks the rest of the configuration, the running agent the DM and the model, and the log names a failure",
+      "set up; doctor checked local files only, bob talk uses the model, Google and Flair",
     );
   } catch (err) {
     return say(
       "fail",
       err instanceof Error ? err.message : String(err),
       err instanceof GooglePolicyError
-        ? `restore the policy file; without a copy, move it aside, run ${revoke} until it says revoked, run ${setup}, then restart the agent`
-        : "correct what the message names, then restart the agent",
+        ? `restore the policy file; without a copy, move it aside, run ${revoke} until it says revoked, run ${setup}`
+        : "correct what the message names",
     );
   }
 }

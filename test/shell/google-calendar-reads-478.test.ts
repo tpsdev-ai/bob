@@ -22,8 +22,10 @@ import type { BrokerServices } from "../../src/shell/google-broker/dispatch.js";
 import { memoryKeychain, Secret } from "../../src/shell/google-broker/keychain.js";
 import { parseInstant } from "../../src/shell/google-broker/operations.js";
 import {
+  type GooglePolicy,
   googlePolicyDir,
   googlePolicyPath,
+  readGooglePolicy,
   writeGooglePolicy,
 } from "../../src/shell/google-broker/policy.js";
 import {
@@ -37,20 +39,19 @@ import {
   AGENT,
   admissionDouble,
   basePolicy,
-  dmOrigin,
   eventsListOp,
   type FakeReply,
   fakeEgress,
   fakeGoogle,
   getOp,
   gmailMessage,
-  HUMAN,
   listOp,
   memoryReceipts,
   OWN_CALENDAR,
   type SeenRequest,
   SHARED_CALENDAR,
   TOKEN_URL,
+  talkOrigin,
   writeOAuthClient,
 } from "./google-fake-478.js";
 
@@ -133,11 +134,16 @@ async function open(opts: OpenOptions = {}) {
   if (opts.write !== false) writeGooglePolicy(root, basePolicy(opts.policy));
   const google = fakeGoogle(opts.reply ?? ((req) => route(req)));
   const receipts = opts.receipts ?? memoryReceipts();
-  const double = opts.double ?? admissionDouble(dmOrigin());
+  const double = opts.double ?? admissionDouble(talkOrigin());
   const clock = { at: NOON };
+  const grant = { lost: false };
   const options = {
+    lost: () => {
+      grant.lost = true;
+    },
     hostRoot: root,
     agent: AGENT,
+    granted: readGooglePolicy(root, AGENT) as GooglePolicy,
     admission: double.admission,
     token: double.live.token,
     services: opts.services ?? google.services,
@@ -148,7 +154,7 @@ async function open(opts: OpenOptions = {}) {
   };
   const reads = await openPrivateReads(options);
   sessions.push(reads);
-  return { reads, google, receipts, double, root, clock, options };
+  return { reads, google, receipts, double, root, clock, grant, options };
 }
 
 /** The requests sent, in order, as method and path. */
@@ -276,7 +282,7 @@ describe("bob#478 stage 3a — the calendar read tools", () => {
     expect(() => calendarTable(basePolicy(reordered), {})).toThrow(
       "every shared calendar needs a name",
     );
-    expect(() => calendarTable(basePolicy(reordered), { personal: HUMAN })).toThrow(
+    expect(() => calendarTable(basePolicy(reordered), { personal: "x" })).toThrow(
       "is not one this grant holds",
     );
     expect(() => calendarTable(basePolicy(reordered), { Personal: SHARED_CALENDAR })).toThrow(
@@ -640,7 +646,7 @@ describe("bob#478 stage 3a — mail and calendar reads on one grant and token", 
         return { json: gmailMessage("m1", ["INBOX"], { body: "x".repeat(4_098) }) };
       return route(req);
     });
-    const { admission } = admissionDouble(dmOrigin());
+    const { admission } = admissionDouble(talkOrigin());
     const grant = openGoogleGrant({
       hostRoot: root,
       agent: AGENT,
@@ -690,6 +696,7 @@ describe("bob#478 stage 3a — refusals, recovery and private errors", () => {
       const reads = await openPrivateReads({
         hostRoot: root,
         agent: AGENT,
+        granted: readGooglePolicy(root, AGENT) as GooglePolicy,
         admission: double.admission,
         token: double.live.token,
         services: google.services,
@@ -701,15 +708,11 @@ describe("bob#478 stage 3a — refusals, recovery and private errors", () => {
       return reads;
     };
 
-    const stranger = await openWith(admissionDouble(dmOrigin({ principalId: "999" })));
-    expect(codeOf(await stranger.execute("calendar_events", WEEK))).toBe(
-      "PRIVATE_READ_UNAVAILABLE",
-    );
     const away = await openWith(admissionDouble({ kind: "voice" } as never));
     expect(codeOf(await away.execute("calendar_events", WEEK))).toBe("PRIVATE_READ_UNAVAILABLE");
     expect(google.seen).toHaveLength(0);
 
-    const good = admissionDouble(dmOrigin());
+    const good = admissionDouble(talkOrigin());
     const reads = await openWith(good);
     const week = await reads.execute("calendar_events", WEEK);
     if (week.status !== "ok") throw new Error(`calendar_events refused ${week.code}`);
@@ -725,7 +728,7 @@ describe("bob#478 stage 3a — refusals, recovery and private errors", () => {
     expect(reads.failed()).toBe(true);
 
     // A new turn refuses the earlier turn's handle as an argument, before any request.
-    const later = await openWith(admissionDouble(dmOrigin()));
+    const later = await openWith(admissionDouble(talkOrigin()));
     expect(codeOf(await later.execute("calendar_event", { handle }))).toBe("INVALID_ARGUMENT");
     expect(google.seen.length).toBe(sent);
 
@@ -926,21 +929,7 @@ describe("bob#478 stage 3a — one authority for the whole turn", () => {
       requests: 0,
     },
     {
-      name: "another principal",
-      arm: ({ double }) => {
-        double.live.origin = dmOrigin({ principalId: "999" });
-      },
-      requests: 0,
-    },
-    {
-      name: "another channel",
-      arm: ({ double }) => {
-        double.live.origin = dmOrigin({ channelId: "333333333333333333" });
-      },
-      requests: 0,
-    },
-    {
-      name: "an origin that is not a DM",
+      name: "an origin that is not a talk",
       arm: ({ double }) => {
         double.live.origin = { kind: "voice" } as never;
       },
@@ -971,7 +960,7 @@ describe("bob#478 stage 3a — one authority for the whole turn", () => {
       requests: 0,
     },
     {
-      name: "an origin that is not a DM, on a grant without calendars",
+      name: "an origin that is not a talk, on a grant without calendars",
       policy: { calendars: [] },
       arm: ({ double }) => {
         double.live.origin = { kind: "voice" } as never;
@@ -1151,16 +1140,16 @@ describe("bob#478 stage 3a — authority that goes while a call runs", () => {
     ],
     ["NO_LIVE_ADMISSION", live({ token: {} })],
     ["ORIGIN_NOT_ADMITTED", live({ origin: { kind: "voice" } as never })],
-    ["WRONG_PRINCIPAL", live({ origin: dmOrigin({ principalId: "999" }) })],
-    ["WRONG_CHANNEL", live({ origin: dmOrigin({ channelId: "333333333333333333" }) })],
   ];
 
+  /** The codes that leave the grant as it is. */
+  const ONLY_THIS_TURN = ["NO_LIVE_ADMISSION", "ORIGIN_NOT_ADMITTED"];
   it.each(DENIED)(
-    "denied-in-call: %s during the second calendar's intent receipt ends the turn, although its cause is undone during the refusal receipt",
+    "denied-in-call: %s during the second calendar's intent receipt ends the turn, although its cause is undone during the refusal receipt; a grant that is gone is reported",
     async (code, change) => {
       let ctx: Context | undefined;
       let intents = 0;
-      const double = admissionDouble(dmOrigin());
+      const double = admissionDouble(talkOrigin());
       const opened = { ...double.live };
       const receipts = memoryReceipts(undefined, (r) => {
         if (ctx === undefined) return;
@@ -1176,6 +1165,7 @@ describe("bob#478 stage 3a — authority that goes while a call runs", () => {
       expect(gets(google)).toEqual([OWN_LIST]);
       expect(refusals(receipts)).toEqual([`events.list ${code}`]);
       expect(reads.failed()).toBe(true);
+      expect(ctx.grant.lost).toBe(!ONLY_THIS_TURN.includes(code));
       expect(await reads.execute("calendar_events", WEEK)).toEqual(UNAVAILABLE);
       expect(gets(google)).toEqual([OWN_LIST]);
     },
@@ -1194,13 +1184,14 @@ describe("bob#478 stage 3a — authority that goes while a call runs", () => {
     reads = ctx.reads;
     expect(await reads.execute("calendar_events", WEEK)).toEqual(UNAVAILABLE);
     expect(failed).toEqual([false, true]);
+    expect(ctx.grant.lost).toBe(false);
     expect(ctx.google.seen).toHaveLength(0);
     expect(await reads.execute("calendar_events", WEEK)).toEqual(UNAVAILABLE);
     expect(ctx.google.seen).toHaveLength(0);
     expect(reads.failed()).toBe(true);
   });
 
-  it("withdrawn-in-refresh: with the production calendar service, a detail read withdrawn while its credential refreshes returns no content", async () => {
+  it("withdrawn-in-refresh: with the production calendar service, a detail read withdrawn while its credential refreshes is not sent", async () => {
     const root = mkdtempSync(join(hostRoot, "c-"));
     writeGooglePolicy(root, basePolicy());
     writeOAuthClient(root);
@@ -1217,13 +1208,13 @@ describe("bob#478 stage 3a — authority that goes while a call runs", () => {
     const receipts = memoryReceipts(undefined, (r) => {
       if (r.kind === "refusal") writeGooglePolicy(root, basePolicy());
     });
-    const { reads } = await open({
+    const { reads, grant } = await open({
       root,
       write: false,
       receipts,
       services: googleBrokerServices({
         hostRoot: root,
-        agent: AGENT,
+        granted: basePolicy(),
         keychain: keychain.store,
         egress: google.egress,
         now,
@@ -1240,9 +1231,10 @@ describe("bob#478 stage 3a — authority that goes while a call runs", () => {
     clearCachedTokens(AGENT);
     withdraw = true;
     expect(await reads.execute("calendar_event", { handle })).toEqual(UNAVAILABLE);
-    const all = ["POST /token", OWN_LIST, "POST /token", `${OWN_LIST}/e1`];
+    const all = ["POST /token", OWN_LIST, "POST /token"];
     expect(sent()).toEqual(all);
     expect(refusals(receipts)).toEqual(["events.get GRANT_STALE"]);
+    expect(grant.lost).toBe(true);
     // The answer is refused before a result receipt is written for it.
     const detail = receipts.written.filter((r) => r.operation === "events.get");
     expect(detail.map((r) => r.kind)).toEqual(["intent", "refusal"]);
@@ -1615,7 +1607,7 @@ describe("bob#478 stage 3a — held content", () => {
     let malformed = false;
     const google = fakeGoogle((req) => (malformed ? { json: event("e9", "other") } : route(req)));
     const receipts = memoryReceipts();
-    const double = admissionDouble(dmOrigin());
+    const double = admissionDouble(talkOrigin());
     const grant = openGoogleGrant({
       hostRoot: root,
       agent: AGENT,

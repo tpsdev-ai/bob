@@ -34,7 +34,7 @@ with Flair or Discord (see [Data classes](#data-classes-and-what-a-web-session-m
 so a jarvis agent has no web access. Onboarding stamps only
 the Flair capability: configure `discord` with its token file and channel
 allowlist, then add the Discord tools to `bob.yaml`'s `tools.allow` to enable
-conversation there. The body and automatic decision loop come later. An admitted Discord turn binds the outbound Discord tools to that turn's channel; a cron turn and a one-shot `bob run` are bound to no channel. Each channel, thread and ordinary direct message that bob answers has a [conversation of its own](#one-conversation-for-each-discord-channel), and so has each run of a [scheduled job](#scheduled-jobs).
+conversation there. The body and automatic decision loop come later. An admitted Discord turn binds the outbound Discord tools to that turn's channel; a cron turn and a one-shot `bob run` are bound to no channel. Each channel, thread and direct message that bob answers has a [conversation of its own](#one-conversation-for-each-discord-channel), and so has each run of a [scheduled job](#scheduled-jobs).
 
 Jarvis's template defaults are `ollama` / `qwen3:8b`, accepted as strings by the
 role loader. Pass your provider and model explicitly: onboarding currently uses
@@ -68,9 +68,9 @@ memories, depending on the turn that asks. Of those that Flair returns, the owne
 message lets through all, except one noted (see below) as from a direct message that bob did not know
 to be the owner's. Every other turn lets through one noted as from a channel, a job or a run, and a
 shared one with an absent or null `source`. Other agents' memories are not filtered by turn. Only with
-`ownerUserId` and without a Google policy does a direct message with these tools count as the
-owner's; otherwise the agent's own memories noted as from a direct message or a mail are shown in no
-turn. The start-up context, which Flair chooses, can still contain a memory that the tools leave out.
+`ownerUserId` does a direct message with these tools count as the owner's; otherwise the agent's own
+memories noted as from a direct message or a mail are shown in no turn. The start-up context, which
+Flair chooses, can still contain a memory that the tools leave out.
 
 `flair_get` answers `(not found)` for a memory it leaves out, and shows a fixed set of fields of the
 others. `flair_search` and `flair_list` give neither its text nor its id. That one is missing can
@@ -80,24 +80,20 @@ returns at most 10, can return fewer than asked for.
 With the same setting, bob notes in which kind of turn it wrote a memory of the agent, in
 Flair's `source` field: `{"v":1,"via":"channel","author":"unknown","label":"office"}`. `via` is
 `channel`, `dm`, `mail`, `job`, `run` or `voice`; `label` is `office` or `private`. `author` is
-`self` for a job and a run, and `unknown` for a mail and the room. For an ordinary Discord turn,
-in a channel, a thread or a direct message, it is `owner` when bob knows that the message is its
-owner's, else `unknown`.
+`self` for a job and a run, and `unknown` for a mail and the room. For a Discord turn, in a channel,
+a thread or a direct message, it is `owner` when bob knows that the message is its owner's, else
+`unknown`.
 
 bob knows its owner by `ownerUserId` in the `discord:` block of `bob.yaml`: the owner's Discord
 user id, in quotes. It counts a new message or a reply that the owner's account wrote in a server
-channel or thread. A message of a bot or a webhook and a forward do not count. An ordinary
-direct message counts only after Discord confirms that the owner and the bot are its only
-participants. When the `discord` capability is on and the agent has a Google policy, `ownerUserId`,
-if set, must be the same id as its `principalId`, or bob does not start.
+channel or thread. A message of a bot or a webhook and a forward do not count. A direct message counts
+only after Discord confirms that the owner and the bot are its only participants.
 
-With `ownerUserId` set, an agent without a Google policy also gets the owner's direct messages; one
-with text in it can start a turn. The id of the direct message channel must be in `channelIds`; the
+With `ownerUserId` set, an agent also gets the owner's direct messages; one with text in it can
+start a turn. The id of the direct message channel must be in `channelIds`; the
 message needs no mention of the bot, even without `dispatchAll`. All other direct messages get no
 answer; that includes messages in a group and one that Discord could not confirm. Without
-`ownerUserId` and without a Google policy, discord.js drops messages from DM channels it has not
-cached. With a Google policy, bob takes direct messages only in the channel that the policy pins;
-that channel must not be in `channelIds`.
+`ownerUserId`, discord.js drops messages from DM channels it has not cached.
 
 - `flair_write` and the turn summaries of `presence` take the value from the turn, not from what
   the model passes. A memory that replaces another one gets the source of the turn that writes it.
@@ -134,7 +130,7 @@ The divergence read remains signed with the agent's key. Only local onboarding a
 | Memory              | [Flair](https://github.com/tpsdev-ai/flair)                    |
 | Inbound mail        | The `tps-mail` capability: `bob run <name>` answers each verified, allow-listed TPS mail with ONE turn in a fresh session and replies to the sender (Bob) |
 | Discord             | Listener + reply via discord.js binding (Bob)                  |
-| Private calendar answers | A direct message from the person a Google grant names is answered from the granted calendars by a local model: [docs/private-answers.md](docs/private-answers.md) (Bob) |
+| Private answers     | `bob talk` answers questions about mail and calendars in a terminal, with a local model; they do not go through Discord: [docs/private-answers.md](docs/private-answers.md) (Bob) |
 | Cron                | The persistent `bob run` runtime's in-process scheduler — each run of a bob.yaml `cron:` entry gets a new session for each provider that it asks (Bob) |
 | Tool allowlist      | `roles/<role>/role.json` is the ceiling, `bob.yaml` may only narrow it, and bob's session factory applies the result to every session |
 
@@ -160,11 +156,11 @@ The divergence read remains signed with the agent's key. Only local onboarding a
 
 ### One conversation for each Discord channel
 
-Each Discord channel, thread and ordinary direct message that bob answers has a conversation of its own. What somebody tells the agent in one of them is not in the prompt of a turn from another one, on the primary or on a fallback provider.
+Each Discord channel, thread and direct message that bob answers has a conversation of its own. What somebody tells the agent in one of them is not in the prompt of a turn from another one, on the primary or on a fallback provider.
 
 A running agent keeps at most sixteen conversations. When a turn needs one more, the one idle longest that no waiting turn is for goes; if there is none, the one idle longest. When none is idle, that turn waits. A conversation that went starts without its chat history when somebody writes there again; the posts of [scheduled jobs](#scheduled-jobs) that bob still keeps for its channel are offered to it again. After a restart all of them start without their chat history.
 
-A server channel's or thread's session on the primary provider has a file under `.pi-agent/sessions` once a message is recorded in it, and bob does not delete these files. For an ordinary direct message, and for a channel's session on a fallback provider, bob keeps the history in memory and writes no session file.
+A server channel's or thread's session on the primary provider has a file under `.pi-agent/sessions` once a message is recorded in it, and bob does not delete these files. For a direct message, and for a channel's session on a fallback provider, bob keeps the history in memory and writes no session file.
 
 This separates conversations, not what the agent can look up or repeat: without [`private_memories`](#private-memories), where its tools allow it, a channel turn can still find a memory that was saved in a direct message.
 
@@ -796,7 +792,7 @@ refuses such a session when it would also hold:
 - any pi built-in tool (`read`, `bash`, `edit`, `write`, `grep`, `find`, `ls`,
   `powershell`: each reads or writes local data), or a tool bob cannot attribute;
 - `soul.md` content or the Flair bootstrap context, or the persistent runtime's
-  standing contract (its agent block and cron duties);
+  standing contract (its agent block, with Discord a sentence on mail and calendars, and cron duties);
 - a context file, skill, prompt template or custom system prompt, including one a
   capability adds when the mode binds extensions or on a reload;
 - restored history, such as a resumed session whose history held a private
@@ -1400,7 +1396,7 @@ session:                      # optional; each key overrides the role's default
 ```
 
 - **The context window is required.** Every session refuses to start without a window declared for the provider/model it runs, naming bob.yaml and the key that would declare it: `provider.context_window` for bob.yaml's own `provider.model`, a `provider.models:` entry with that model's `id` for a `--model` override. bob does not fall back to pi's model default, because that default can disagree with the server. The declared window (and output cap) is what pi's runtime uses for that model: bob applies it to pi's model lookups, so it holds when pi refreshes the session's model. `bob run --model` and `bob align --model` resolve the override's window the same way. bob.yaml declares windows for its own provider only, so `bob align --provider` naming another provider is refused. `bob onboard` and `bob hire` require `--context-window <tokens>` and refuse without it before writing anything. An unknown key in `provider:` or `session:` is refused.
-- **Compaction is checked between model calls.** pi compacts when the context exceeds `window - reserve`; bob sets pi's reserve from `compaction_threshold`, so pi's own trigger fires at the threshold. pi checks it before a run, between the model calls of a run and at its end. After a model call that ended in tool calls and left the context over the threshold, bob adds a short checkpoint message once pi has compacted. It adds no other for the same threshold until the context is measured at or below it. If pi does not compact then, bob stops checkpointing until a compaction succeeds. When the summary call fails or brings no text, nothing is compacted: the conversation stays whole, and the log names the cause when it is known (for channel turns, ordinary direct messages and scheduled jobs, while the agent is not shutting down). A threshold at or below the 20000 tokens pi keeps verbatim is refused.
+- **Compaction is checked between model calls.** pi compacts when the context exceeds `window - reserve`; bob sets pi's reserve from `compaction_threshold`, so pi's own trigger fires at the threshold. pi checks it before a run, between the model calls of a run and at its end. After a model call that ended in tool calls and left the context over the threshold, bob adds a short checkpoint message once pi has compacted. It adds no other for the same threshold until the context is measured at or below it. If pi does not compact then, bob stops checkpointing until a compaction succeeds. When the summary call fails or brings no text, nothing is compacted: the conversation stays whole, and the log names the cause when it is known (for channel turns, direct messages and scheduled jobs, while the agent is not shutting down). A threshold at or below the 20000 tokens pi keeps verbatim is refused.
 - **A refused turn runs on the next provider, and the primary comes back on its own.** `provider.fallbacks` lists 1 to 4 further providers in the order bob tries them. For each entry that needs one, a key or a stored login must exist before a running agent starts: bob takes an `env` row's key and checks the stored credential of every entry that needs one. When either is missing, bob refuses that start and names the entry. bob also checks that each entry's window leaves room to compact, that pi knows the model of every entry except an `env` row's, that a keyless entry's model is in `models.json` at that entry's address (its own `base_url`, or its row's endpoint), and that an `exe-dev-gateway` entry has the gateway's address there and a stand-in key in `auth.json`. bob refuses a model that pi serves through its Bedrock or Vertex API, as the primary or as an entry, because bob cannot limit how long its requests wait. When a provider takes its key from `auth.json`, bob refuses a key there that refers to an environment variable. An `env` row and a keyless row take none from there. A one-off `bob run` reads the list but does not make these checks. `bob models <agent>` writes the `models.json` entries for those that name a `base_url`. On a usage limit, a payment refusal or an outage, the same text runs once on the next listed provider that is not due later. When bob cannot take the refused prompt back out of its session, for example because pi compacted in between, the turn fails instead. The other provider's own session runs the text, with the agent's instructions and the startup context bob loaded from Flair. It does not get the chat of the refusing session: a channel turn gets only what its conversation's own session there has, and a scheduled job's run gets a new session. A fallback whose session cannot be built for a channel turn, or still runs a stopped prompt after a turn has waited 30 seconds for it, counts as an outage. A scheduled job whose session cannot be built fails, and so does a channel turn whose session on the primary cannot be built. `max_output_tokens` caps the primary only. Private turns, voice, mail and one-shot runs never switch. A provider whose next try is due gets one turn as a probe. A probe that was aborted, or whose loop was stopped, changes nothing: the provider stays due. Any other probe that ends with neither an answer nor such a refusal is not sent to another provider in that turn, and the provider gets a new next try. Before that time no cron or channel turn is sent to it; voice, mail and one-shot runs still ask the primary, and private turns their own model. `other` and `not-included` refusals do not switch. Neither does a turn whose error is an overflow or an abort, whose loop was stopped, whose empty response was exhausted, or that already started a tool. The next-try times are recorded in `provider-refusal.json` and shown by `bob doctor`.
 - **Thinking** is handed to pi as the session's thinking level. pi clamps it to what the model declares (a model not marked `reasoning` in pi's model config runs with thinking off) and sends it in the provider's own shape (for example `reasoning_effort` on the OpenAI-compatible path, when the model's compat allows it). Whether a server acts on it is the server's behaviour.
 - **The output cap is sent, with a backstop.** `max_output_tokens` is the token count pi sends (`max_completion_tokens` or `max_tokens` on the OpenAI-compatible path); a server that honours it stops there. For a server that ignores it, bob has a backstop that counts streamed pieces (text, thinking and tool-call deltas), not tokens: it ends the stream after more pieces than the token cap, aborting the request and ending the message as a `length` stop. A server sends a piece only after generating at least one token, so the backstop is never early (bob does not tokenize: a server or proxy that split one token across pieces would break that premise); it can be late, because a piece that carries several tokens counts once (a stream of a few large pieces may not be ended at all). The ended message holds only the pieces bob accepted, never output that arrived after the cut. Its usage is assigned, not measured: the server's final count never arrives, so `usage.output` is the cap (a lower bound) and the prompt counts are 0.

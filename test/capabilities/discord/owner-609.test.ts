@@ -1,6 +1,7 @@
 // bob#609: which Discord messages are the owner's, from the gateway packet to the memory that
 // Flair receives, and which memories the memory tools then show in which turn; bob#612: which
-// direct messages get a turn and an answer. Real: the persistent
+// direct messages get a turn and an answer; bob#613: that no session of an agent on duty reads
+// mail or a calendar. Real: the persistent
 // runtime, the built extensions, discord.js, its REST manager, pi's tool loop and the turn
 // admission. Fake: the gateway login, Discord's REST answers and, on 127.0.0.1, the model and
 // Flair.
@@ -12,9 +13,32 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { formatWithOptions } from "node:util";
 import { ChannelType, Client, Events, MessageReferenceType, MessageType } from "discord.js";
+import { serializeMailTurnInput } from "../../../src/capabilities/tps-mail/prompt.js";
+import {
+  admittedDispatch,
+  closeGoogleGrant,
+  openGoogleGrant,
+} from "../../../src/shell/google-broker/core.js";
+import { writeGooglePolicy } from "../../../src/shell/google-broker/policy.js";
 import { applyModelScaffold } from "../../../src/shell/models.js";
-import { type PersistentHandle, startPersistent } from "../../../src/shell/persistent.js";
+import {
+  defaultPersistentFactory,
+  type PersistentHandle,
+  startPersistent,
+} from "../../../src/shell/persistent.js";
+import { PRIVATE_SESSION_TOOLS } from "../../../src/shell/private-composition.js";
 import { loadProviderRegistry } from "../../../src/shell/provider-registry.js";
+import {
+  createPiRunSession,
+  type RunSessionConfig,
+  runMailTurnLaunch,
+} from "../../../src/shell/run.js";
+import {
+  boundOrigin,
+  getSessionOrigin,
+  getTurnAdmission,
+} from "../../../src/shell/turn-admission.js";
+import * as fake from "../../shell/google-fake-478.js";
 
 const AGENT = "agent-a";
 const OWNER = "777777777777777777";
@@ -75,8 +99,14 @@ const files = (dir: string): string[] =>
     .map((entry) => join(entry.parentPath, entry.name));
 
 /** The runtime of an agent on duty. Its model calls `seen.calls` once in each turn. `own` is
- *  added to the discord block of its bob.yaml. The role jarvis has `private_memories` on. */
-async function onDuty(own: string, role = "jarvis", dispatchAll = true) {
+ *  added to the discord block of its bob.yaml. The role jarvis has `private_memories` on.
+ *  `compose` may change what a session is built from. */
+async function onDuty(
+  own: string,
+  role = "jarvis",
+  dispatchAll = true,
+  compose: (config: RunSessionConfig) => void = () => {},
+) {
   const seen = {
     /** Every request that bob made, address, headers and body. */
     requests: [] as string[],
@@ -244,6 +274,7 @@ provider:
   context_window: 65536
   base_url: ${base}/v1
 tools:
+  allowResidentWeb: false
   allow:
     - flair_write
     - flair_search
@@ -273,6 +304,10 @@ ${own}`,
     hostRoot: join(root, "host"),
     registry,
     log: (line) => seen.logs.push(line),
+    sessionFactory: (config) => {
+      compose(config);
+      return defaultPersistentFactory(registry)(config);
+    },
   });
   // biome-ignore lint/suspicious/noExplicitAny: discord.js's own client, with its internals
   const discord = login.mock.contexts[0] as any;
@@ -314,7 +349,7 @@ ${own}`,
     expect(label).toBe("office");
     return `${via} ${author}`;
   };
-  return { seen, discord, deliver, answered, say };
+  return { seen, discord, deliver, answered, say, registry };
 }
 
 const OWNED = `  ownerUserId: "${OWNER}"\n`;
@@ -856,5 +891,105 @@ describe("which memories the memory tools show (#609)", () => {
       });
       expect(records).toEqual(all);
     }
+  }, 60_000);
+});
+
+describe("mail and calendars in the sessions of an agent on duty (#613)", () => {
+  it("with an active Google grant and a private_answers block: the owner's direct message, a server channel, a job and a mail turn have no tool for them, and the broker refuses a read from each of these turns", async () => {
+    const granted = fake.basePolicy();
+    const hostRoot = join(root, "host");
+    writeGooglePolicy(hostRoot, granted);
+    const { services, seen: google } = fake.fakeGoogle(() => ({ json: { items: [] } }));
+    type Admission = Parameters<typeof admittedDispatch>[0];
+    /** The broker's answer to a read that the grant allows. */
+    const read = async (admission: Admission) => {
+      const receipts = fake.memoryReceipts("receipts-a").store;
+      const grant = openGoogleGrant({ hostRoot, agent: AGENT, services, receipts });
+      const answer = await admittedDispatch(admission, grant, fake.eventsListOp("calendar2"));
+      closeGoogleGrant(grant);
+      return answer;
+    };
+    // An extension in each session reads with all that bob gives a session: its admission, or
+    // the origin that was declared for it.
+    const answers: unknown[] = [];
+    const hooks = globalThis as unknown as Record<string, unknown>;
+    cleanups.push(() => delete hooks.bob613);
+    hooks.bob613 = (pi: Parameters<typeof getTurnAdmission>[0] & { on(...a: unknown[]): void }) =>
+      pi.on("agent_start", async () => {
+        const [admission, sessionOrigin] = [getTurnAdmission(pi), getSessionOrigin(pi)];
+        const token = {};
+        const declared = {
+          readAdmittedOrigin: () => boundOrigin({ sessionOrigin }),
+          activeAdmission: () => token,
+        };
+        answers.push([admission?.readAdmittedOrigin()?.kind, await read(admission ?? declared)]);
+      });
+    const probe = join(root, "probe.js");
+    writeFileSync(probe, "export default (pi) => globalThis.bob613(pi);\n");
+    const compose = (config: RunSessionConfig) => {
+      config.extensionSources.push(probe);
+      config.capabilityBySource = { ...config.capabilityBySource, [probe]: "probe" };
+    };
+
+    const answersBlock = `${OWNED}private_answers:
+  model: local-a
+  context_window: 16384
+  time_zone: America/Chicago
+  calendars:
+    family: ${fake.SHARED_CALENDAR}
+  receipts_identity: receipts-a
+`;
+    const { seen, say, registry } = await onDuty(answersBlock, "jarvis", true, compose);
+    const asked = PRIVATE_SESSION_TOOLS["google-read"];
+    seen.calls = [
+      ["flair_write", { content: "a fact" }],
+      ...asked.map((n): [string, object] => [n, {}]),
+    ];
+    seen.answers.push(channelAs());
+    expect(await say(inDm)).toBe("dm owner");
+    expect(await say()).toBe("channel owner");
+    await handle?.admitTurn({ kind: "cron", job: "brief" }, "go on");
+    const input = serializeMailTurnInput({ sender: "agent-b", messageId: "m1", body: "a mail" });
+    const code = await runMailTurnLaunch({
+      ...{ name: AGENT, input, agentsRoot: root, hostRoot, registry },
+      write: async () => {},
+      sessionFactory: (config) => {
+        compose(config);
+        return createPiRunSession(config, undefined, registry);
+      },
+    });
+    expect([code, seen.asked.length]).toEqual([0, 4]);
+
+    const refused = { status: "denied", code: "ORIGIN_NOT_ADMITTED" };
+    expect(answers).toEqual([
+      ["discord", refused],
+      ["discord", refused],
+      ["cron", refused],
+      [undefined, refused],
+    ]);
+    const memory = ["flair_get", "flair_list", "flair_search", "flair_write"];
+    const offered = seen.asked.map((body) =>
+      JSON.parse(body)
+        .tools.map((tool: { function: { name: string } }) => tool.function.name)
+        .sort(),
+    );
+    const inMail = memory.filter((name) => name !== "flair_list");
+    expect(offered).toEqual([memory, memory, memory, inMail]);
+    for (const [, ...results] of seen.results)
+      expect(results).toEqual(asked.map((name) => `Tool ${name} not found`));
+    for (const value of [fake.ACCOUNT, fake.SHARED_CALENDAR])
+      expect(seen.requests.join("\n")).not.toContain(value);
+    expect(google).toEqual([]);
+    // The same read in a talk goes to Google, only with a live admission.
+    const talk = fake.admissionDouble(fake.talkOrigin());
+    expect(await read(talk.admission)).toMatchObject({
+      status: "ok",
+    });
+    talk.live.token = undefined;
+    expect(await read(talk.admission)).toEqual({
+      status: "denied",
+      code: "NO_LIVE_ADMISSION",
+    });
+    expect(google).toHaveLength(1);
   }, 60_000);
 });

@@ -2319,7 +2319,7 @@ export interface ResolvedRunConfig {
   // bob#254 — where to call Flair at session start, when the agent configures
   // the flair capability. Absent: no bootstrap is loaded.
   flairBootstrapTarget?: FlairBootstrapTarget;
-  // bob#478 — bob.yaml `private_answers:`, for the persistent runtime.
+  // bob#478 — bob.yaml `private_answers:`, for `bob talk`.
   privateAnswers?: PrivateAnswersBlock;
   // bob#143 item 3 — bob.yaml `run.tool_loop_limit`, or the default. One-shot
   // runs and the persistent runtime both observe it.
@@ -2529,7 +2529,7 @@ export async function runLaunch(opts: LaunchOptions): Promise<number> {
   );
   const interactive = opts.interactive ?? ((i) => runInteractiveSession({ ...i, deps: opts.deps }));
   // bob#625: the terminal launch is a process of its own. start and stop wrap
-  // the session; pi's turn_start/turn_end give it one turn per prompt.
+  // the session; pi's agent_start and agent_settled give it one turn per agent run.
   const trail = opts.trail ?? new TrailRecorder({ agent: opts.name });
   config.trail = trail;
   trail.setJobs(cron.map((entry) => entry.name));

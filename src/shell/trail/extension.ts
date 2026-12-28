@@ -1,15 +1,16 @@
 // extension.ts — bob's own pi extension that records tool calls into the
-// audit trail. It is registered AFTER every other extension, so a gate that
-// refuses a call before this listener runs leaves no `tool` line; its
+// audit trail. It is registered after every extension that can refuse a tool
+// call, so a call refused before this listener runs leaves no `tool` line; its
 // `tool_execution_end` then becomes a `tool.no` with the gate's reason.
 //
 // A call that reached this listener is remembered even when its `tool` line
 // could not be written, so its end is always a `tool.end` (with `step` only
 // when the line has a number). A tool that ran is never a `tool.no`.
 //
-// In `piTurns` mode the extension also records one turn for each of pi's own
-// `turn_start`/`turn_end` events; that is how an interactive `bob launch`
-// session gets its turn lines.
+// In `piTurns` mode the extension also records one turn for each agent run,
+// from `agent_start` to `agent_settled` (or to `session_shutdown`, if it is
+// still open then); that is how an interactive `bob launch` session gets its
+// turn lines.
 
 import type { InlineExtension } from "@earendil-works/pi-coding-agent";
 import type { TrailRecorder } from "./record.js";
@@ -125,8 +126,8 @@ export function createTrailExtension(
     name: "bob-trail",
     hidden: true,
     factory: ((pi: TrailPi) => {
-      // A recorder that cannot write is not a session that can be recorded:
-      // pi catches this, and the factory refuses the session on the load error.
+      // Without a recorder the session cannot be recorded: pi catches this, and
+      // the factory refuses the session on the load error.
       if (typeof recorder?.record !== "function") {
         throw new Error("bob: the audit-trail extension has no recorder");
       }

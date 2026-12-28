@@ -45,7 +45,6 @@ import {
   AGENT,
   admissionDouble,
   basePolicy,
-  dmOrigin,
   type FakeReply,
   fakeEgress,
   fakeGoogle,
@@ -55,6 +54,7 @@ import {
   REVOKE_URL,
   type SeenFetch,
   TOKEN_URL,
+  talkOrigin,
   writeOAuthClient,
 } from "./google-fake-478.js";
 
@@ -124,7 +124,7 @@ async function revoke(keychain: RefreshTokenStore | GoogleKeychainError, egress:
 /** An open grant whose services are the production transport over the fake Google. */
 function productionGrant(g: ReturnType<typeof google>, k: ReturnType<typeof memoryKeychain>) {
   writeOAuthClient(hostRoot);
-  const ctx = { hostRoot, agent: AGENT, keychain: k.store, egress: g.egress, now };
+  const ctx = { hostRoot, granted: basePolicy(), keychain: k.store, egress: g.egress, now };
   const held = new Map<string, HeldContent>();
   const grant = openGoogleGrant({
     hostRoot,
@@ -135,7 +135,7 @@ function productionGrant(g: ReturnType<typeof google>, k: ReturnType<typeof memo
     now,
   });
   opened.push(grant);
-  const { admission } = admissionDouble(dmOrigin());
+  const { admission } = admissionDouble(talkOrigin());
   return { grant, ctx, admission, held };
 }
 
@@ -177,7 +177,7 @@ describe("bob#478 stage 2 — the policy status", () => {
       now,
     });
     opened.push(grant);
-    const { admission } = admissionDouble(dmOrigin());
+    const { admission } = admissionDouble(talkOrigin());
     for (const s of ["revoking", "revoked"]) {
       writeGooglePolicy(hostRoot, basePolicy({ status: s }));
       expect(readGooglePolicy(hostRoot, AGENT)?.revision).toBe(1);
@@ -207,15 +207,15 @@ describe("bob#478 stage 2 — the policy status", () => {
     }
   });
 
-  it("a version-1 policy refuses, naming bob google setup; at version 2 an absent or unknown status refuses", () => {
+  it("a policy of version 1 or 2 refuses, naming bob google setup; at version 3 an absent or unknown status refuses", () => {
     const { status: _status, ...noStatus } = basePolicy() as GooglePolicy;
     const path = googlePolicyPath(hostRoot, AGENT);
     mkdirSync(googlePolicyDir(hostRoot, AGENT), { recursive: true, mode: 0o700 });
+    const old = (version: number) =>
+      `bob: the Google policy for "agent-a" at ${path} is malformed (policy version ${version} is not supported: revoke any remaining credentials with bob google revoke, move the unsupported policy file aside, then rerun bob google setup)`;
     const cases: Array<[unknown, string]> = [
-      [
-        { ...noStatus, version: 1 },
-        "policy version 1 is not supported: revoke any remaining credentials with bob google revoke, move the unsupported policy file aside, then rerun bob google setup",
-      ],
+      [{ ...noStatus, version: 1 }, old(1)],
+      [{ ...basePolicy(), version: 2, principalId: "1", dmChannelId: "2" }, old(2)],
       [noStatus, 'is missing "status"'],
       [{ ...noStatus, status: "enabled" }, "status must be active, revoking or revoked"],
       [{ ...noStatus, status: null }, "status must be active, revoking or revoked"],
@@ -460,7 +460,7 @@ describe("bob#478 stage 2 — cached-token bypass and revocation mid-wait (produ
       expect(await admittedDispatch(t.admission, t.grant, inbox())).toEqual(
         denied("GRANT_REVOKED"),
       );
-      await expect(accessTokenFor(t.ctx, "gmail")).rejects.toThrow("GRANT_REVOKED");
+      await expect(accessTokenFor(t.ctx, "gmail")).rejects.toThrow("GRANT_STALE");
       expect(cachedTokenCount(AGENT)).toBe(0);
       expect(g.seen.length).toBe(calls);
     }

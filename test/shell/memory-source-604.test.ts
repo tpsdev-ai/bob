@@ -66,11 +66,6 @@ describe("which source a path gives (#604)", () => {
       '"via":"mail","author":"unknown","label":"office"',
     ],
     ["a mail turn", { kind: "mail" }, '"via":"mail","author":"unknown","label":"office"'],
-    [
-      "the pinned direct message",
-      { kind: "discord-dm", channelId: CHANNEL, principalId: "3" },
-      '"via":"dm","author":"owner","label":"private"',
-    ],
     ["the room", { kind: "voice" }, '"via":"voice","author":"unknown","label":"private"'],
     [
       "a voice turn, also of a speaker the sidecar calls verified",
@@ -89,7 +84,7 @@ describe("which source a path gives (#604)", () => {
 describe("decodeMemorySource (#604)", () => {
   const OFFICE = '{"v":1,"via":"channel","author":"owner","label":"office"}';
 
-  it("reads back the 10 of the 42 combinations that memorySourceField gives", () => {
+  it("reads back the 9 of the 42 combinations that memorySourceField gives", () => {
     const read: string[] = [];
     let count = 0;
     for (const via of ["channel", "dm", "mail", "job", "run", "voice", undefined] as const)
@@ -106,7 +101,6 @@ describe("decodeMemorySource (#604)", () => {
       "channel owner office",
       "channel unknown office",
       "dm owner office",
-      "dm owner private",
       "dm unknown office",
       "mail unknown office",
       "job self office",
@@ -151,7 +145,6 @@ describe("which turn sees which memory (#609)", () => {
   const OWNER_DM = { ...discord, owner: true } as const;
   const TURNS: Array<[string, MemoryPath | undefined]> = [
     ["the owner's direct message", OWNER_DM],
-    ["the pinned direct message", { kind: "discord-dm", channelId: CHANNEL, principalId: "3" }],
     ["the owner in a channel", { ...OWNER_DM, guildId: "2" }],
     ["somebody else in a channel", { ...discord, guildId: "2" }],
     ["somebody else's direct message, or a group", discord],
@@ -164,7 +157,7 @@ describe("which turn sees which memory (#609)", () => {
     ["no known path", undefined],
     ["a kind without a case", { kind: "sms" } as never],
   ];
-  const OWNER_TURNS = TURNS.slice(0, 2).map(([name]) => name);
+  const OWNER_TURNS = TURNS.slice(0, 1).map(([name]) => name);
   const ALL_TURNS = TURNS.map(([name]) => name);
   const note = (via: string | undefined, author: string, label = "office") =>
     JSON.stringify({ v: 1, via, author, label });
@@ -186,12 +179,7 @@ describe("which turn sees which memory (#609)", () => {
       OWNER_TURNS,
       "the owner, in a direct message",
     ],
-    [
-      "the pinned direct message",
-      note("dm", "owner", "private"),
-      OWNER_TURNS,
-      "the owner, in a direct message",
-    ],
+    ["a direct message, but private", note("dm", "owner", "private"), OWNER_TURNS, undefined],
     ["a mail", note("mail", "unknown"), OWNER_TURNS, "a mail"],
     ["another person's direct message", note("dm", "unknown"), [], undefined],
     ["the room", note("voice", "unknown", "private"), OWNER_TURNS, "the microphone"],

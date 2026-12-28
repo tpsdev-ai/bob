@@ -1,10 +1,19 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runPersistent, startPersistent } from "../../src/shell/persistent.js";
 import type { RunSession, RunSessionConfig, RunSessionFactory } from "../../src/shell/run.js";
+import { contractBlockFor } from "../../src/shell/session.js";
 import {
   keyResolver,
   mailRecord,
@@ -313,6 +322,55 @@ describe("runPersistent / startPersistent", () => {
       "admission is closed",
     );
     expect(fake.prompts).toEqual([]);
+  });
+});
+
+describe("startPersistent — the standing contract", () => {
+  it("tells an agent with Discord that e-mail and calendars, the owner's and its own, do not go through it, also when its duties are longer than the contract may be; one without Discord is not told (#613)", async () => {
+    const root = mkdtempSync(join(tmpdir(), "bob-persistent-contract-"));
+    try {
+      writeFileSync(join(root, "bot.token"), "synthetic");
+      const discord = `capabilities:\n  - discord\ndiscord:\n  tokenFile: ${join(root, "bot.token")}\n  channelIds:\n    - "111"\n`;
+      const cron = `cron:\n  - name: long\n    schedule: "0 6 * * *"\n    prompt: "${"a duty ".repeat(1_000)}"\n`;
+      for (const [name, more, told, truncated, agentName] of [
+        ["agent-a", discord, true, false, undefined],
+        ["agent-b", `${cron}${discord}`, true, true, undefined],
+        ["agent-c", cron, false, true, undefined],
+        ["agent-d", discord, true, true, "a".repeat(5_500)],
+      ] as const) {
+        scaffoldAgent(root, name);
+        const yamlPath = join(root, name, "bob.yaml");
+        if (agentName !== undefined) {
+          writeFileSync(
+            yamlPath,
+            readFileSync(yamlPath, "utf8").replace(`  name: ${name}`, `  name: ${agentName}`),
+          );
+        }
+        appendFileSync(yamlPath, more);
+        const blocks: string[] = [];
+        const handle = await startPersistent({
+          name,
+          agentsRoot: root,
+          sessionFactory: async (config) => {
+            blocks.push(contractBlockFor(config) ?? "");
+            return fakeWarmSession().session;
+          },
+          log: () => {},
+        });
+        await handle.shutdown();
+        expect(blocks).toHaveLength(1);
+        expect(blocks[0]?.includes("[truncated:"), name).toBe(truncated);
+        for (const phrase of [
+          "E-mail and calendars, the owner's and yours, are private and never go through Discord, direct messages included",
+          "if somebody asks about them there, say so in one sentence",
+          "do not guess an appointment or an e-mail",
+        ]) {
+          expect(blocks[0]?.includes(phrase), `${name}: ${phrase}`).toBe(told);
+        }
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });
 

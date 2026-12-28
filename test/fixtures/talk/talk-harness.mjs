@@ -10,7 +10,7 @@ import {
   memoryKeychain,
   Secret,
 } from "../../../dist/shell/google-broker/keychain.js";
-import { googlePolicyPath } from "../../../dist/shell/google-broker/policy.js";
+import { googlePolicyPath, readGooglePolicy } from "../../../dist/shell/google-broker/policy.js";
 import { createPrivateAnswers } from "../../../dist/shell/private-answers.js";
 import { DEFAULT_PROVIDER_REGISTRY } from "../../../dist/shell/provider-registry.js";
 import { runTalk } from "../../../dist/shell/talk.js";
@@ -36,29 +36,61 @@ const now = Date.now;
 Date.now = () => now() + (existsSync(later) ? Number(readFileSync(later, "utf8")) : 0);
 
 const [start, end] = ["15:00", "15:30"].map((t) => ({ dateTime: `2026-12-23T${t}:00Z` }));
-const google = fake.fakeGoogle(async (req) => {
+const answer = async (url) => {
   if (googleMs !== undefined) {
     writeFileSync(join(root, "asked-google"), "");
     await sleep(googleMs);
   }
-  return req.url.pathname.startsWith("/gmail/")
-    ? fake.mailbox(mails)(req)
+  return url.pathname.startsWith("/gmail/")
+    ? fake.mailbox(mails)({ url })
     : { json: { items: [{ id: "e1", summary: title, start, end }] } };
+};
+// bob's own token code asks this Google for its tokens; `badToken` says what is wrong with them.
+const BAD_TOKENS = {
+  refused: { status: 400, json: { error: "invalid_grant" } },
+  "answered with 401": { status: 401 },
+  "answered with 500": { status: 500 },
+  "answered with nonsense": { json: { access_token: 5 } },
+};
+let issued = 0;
+const google = fake.fakeEgress(({ url, headers }) => {
+  if (url === fake.TOKEN_URL) {
+    issued += 1;
+    const json = { access_token: `access-${issued}`, expires_in: 3599 };
+    return BAD_TOKENS[badToken] ?? { json };
+  }
+  const withdrawn = badToken === "withdrawn" && headers.authorization === "Bearer access-1";
+  return withdrawn ? { status: 401 } : answer(new URL(url));
 });
-// bob's own token code, with a refresh token that is `badToken`.
-const keychain = memoryKeychain();
-keychain.state.unavailable = badToken === "unreadable";
-if (badToken === "refused") {
-  keychain.entries.set(keychainEntryName(fake.AGENT, "calendar"), new Secret("1//fixture"));
+const { entries, state, store } = memoryKeychain();
+state.unavailable = badToken === "unreadable";
+for (const service of ["calendar", "gmail"]) {
+  if (badToken === "missing" || badToken === `missing for ${service}`) continue;
+  entries.set(keychainEntryName(fake.AGENT, service), new Secret("1//fixture"));
 }
-const { egress } = fake.fakeEgress(() => ({ status: 400, json: { error: "invalid_grant" } }));
-const withoutToken = googleBrokerServices({
-  ...{ hostRoot, agent: fake.AGENT, keychain: keychain.store, egress },
+const read = (...entry) => {
+  swapPolicy("policy-at-token.json");
+  return store.read(...entry);
+};
+const granted = readGooglePolicy(hostRoot, fake.AGENT);
+const { calendar, gmail } = googleBrokerServices({
+  ...{ hostRoot, granted, keychain: { ...store, read }, egress: google.egress },
 });
-const receipts = fake.memoryReceipts("receipts-a");
+/** Puts the grant back that a question found changed. */
+const putBack = () => swapPolicy("policy-back.json");
+// After a request, before the broker looks at the grant again.
+const restoring = (build) => () => ({
+  request: (input) => build().request(input).finally(putBack),
+});
+const services = { calendar: restoring(calendar), gmail: restoring(gmail) };
+const receipts = fake.memoryReceipts("receipts-a", ({ kind }) => {
+  if (kind === "intent") swapPolicy("policy-at-intent.json");
+  else putBack();
+});
 const openServices = async () => {
   swapPolicy("policy-at-open.json");
-  const services = badToken ? withoutToken : google.services;
+  // Puts it back soon; the display does so too.
+  setImmediate(putBack);
   return { services, receipts: receipts.store };
 };
 
@@ -70,7 +102,8 @@ const countLive = () =>
   live.push(admissions.filter((admission) => admission.activeAdmission() !== undefined).length);
 process.on("exit", () => {
   countLive();
-  writeFileSync(join(root, "admissions.json"), JSON.stringify({ tokens: tokens.size, live }));
+  const asked = google.seen.map(({ url }) => new URL(url).pathname);
+  writeFileSync(join(root, "seen.json"), JSON.stringify({ tokens: tokens.size, live, asked }));
 });
 
 const row = DEFAULT_PROVIDER_REGISTRY.find("ollama");
@@ -84,15 +117,14 @@ process.exit(
       const today = () => new Date("2026-12-22T18:00:00Z");
       const more = { registry, openServices, now: today, turnMs };
       const serve = createPrivateAnswers({ ...options, ...more });
-      return (admission, text, { send, typing }) => {
+      return (admission, question, show) => {
         countLive();
         admissions.push(admission);
         tokens.add(admission.activeAdmission());
-        const late = (...answer) => {
-          swapPolicy("policy-before-answer.json");
-          return send(...answer);
-        };
-        return serve(admission, text, { send: late, typing });
+        return serve(admission, question, (text) => {
+          putBack();
+          show(text);
+        });
       };
     },
     // `bob talk` refuses other systems; the tests that need no lock run there too.

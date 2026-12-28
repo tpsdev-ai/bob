@@ -117,7 +117,7 @@ export const BOB_EXTENSION_DATA_CLASS: Readonly<Record<string, DataClass>> = Obj
   // data.
   "bob-tool-admission": "public",
   // bob#625's audit-trail recorder: it registers no tool, adds nothing to the
-  // context, and stores names, numbers and sizes only.
+  // context, and stores no message, answer, path or argument.
   "bob-trail": "public",
 });
 

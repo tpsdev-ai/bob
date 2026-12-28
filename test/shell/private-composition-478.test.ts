@@ -17,11 +17,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import * as os from "node:os";
 import { join } from "node:path";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
-import {
-  googlePolicyPath,
-  pinnedDm,
-  writeGooglePolicy,
-} from "../../src/shell/google-broker/policy.js";
+import { googlePolicyPath, writeGooglePolicy } from "../../src/shell/google-broker/policy.js";
 import { initAgent } from "../../src/shell/init.js";
 import { runOnboard } from "../../src/shell/onboard.js";
 import {
@@ -39,9 +35,7 @@ import {
   SETUP_TOOL_POLICY,
 } from "../../src/shell/session.js";
 import { MAIL_TURN_ALLOWED_TOOLS, type ToolPolicy } from "../../src/shell/tool-allowlist.js";
-import { getPrivateDm } from "../../src/shell/turn-admission.js";
-import { createBoundAdmission as createTurnAdmission } from "./bound-admission.js";
-import { AGENT, basePolicy, DM, HUMAN } from "./google-fake-478.js";
+import { AGENT, basePolicy } from "./google-fake-478.js";
 
 let root: string;
 let agentsRoot: string;
@@ -370,6 +364,7 @@ describe("bob#478 — the private-session tool-set rule", () => {
 // extensions. No prompt is sent.
 describe("bob#478 — production sessions of an agent with a Google policy", () => {
   const GUILD = "333333333333333333";
+  const REFUSED = "refusing a Google-granted agent's session at configuration";
   const JARVIS_TOOLS = loadRole("jarvis").tools.allow;
 
   type Built = {
@@ -389,10 +384,7 @@ describe("bob#478 — production sessions of an agent with a Google policy", () 
   }
 
   /** A jarvis with web, or an office one with explicit web false. */
-  function jarvis(
-    kind: "web" | "office",
-    { name = AGENT, tools = JARVIS_TOOLS, channelIds = [GUILD], ownerUserId = "" } = {},
-  ) {
+  function jarvis(kind: "web" | "office", { name = AGENT } = {}) {
     if (kind === "web") {
       return residentAs("jarvis", ["tools:", "  allow: [web_fetch]", "capabilities: [web]"], name);
     }
@@ -405,7 +397,7 @@ describe("bob#478 — production sessions of an agent with a Google policy", () 
     ];
     const body = [
       "tools:",
-      `  allow: [${tools.join(", ")}]`,
+      `  allow: [${JARVIS_TOOLS.join(", ")}]`,
       "  allowResidentWeb: false",
       "capabilities: [flair, discord, presence]",
       "flair:",
@@ -415,8 +407,7 @@ describe("bob#478 — production sessions of an agent with a Google policy", () 
       "discord:",
       `  tokenFile: ${tokenFile}`,
       "  channelIds:",
-      ...channelIds.map((id) => `    - "${id}"`),
-      ...(ownerUserId === "" ? [] : [`  ownerUserId: "${ownerUserId}"`]),
+      `    - "${GUILD}"`,
     ];
     return residentAs("jarvis", body, name);
   }
@@ -451,7 +442,7 @@ describe("bob#478 — production sessions of an agent with a Google policy", () 
         (active) => `started with ${active.join(", ")}`,
         (err: Error) => err.message,
       );
-      expect(refusal).toContain("refusing a Google-granted agent's session at configuration");
+      expect(refusal).toContain(REFUSED);
       expect(refusal).toContain("allowResidentWeb is true (set tools.allowResidentWeb: false");
       expect(refusal).toContain("the session holds web");
       // Each inherited flag refuses by itself, with no shell or web tool on the list.
@@ -515,16 +506,16 @@ describe("bob#478 — production sessions of an agent with a Google policy", () 
   it("policy-timing: a policy installed after the config was resolved applies, for a 64-character name", async () => {
     const name = "a".repeat(64);
     scaffold(name);
-    const resolved = jarvis("office", { name, channelIds: [GUILD, DM] });
+    const resolved = jarvis("web", { name });
     for (const [builder, start] of Object.entries(BUILDERS)) {
       writeGooglePolicy(hostRoot, { ...basePolicy(), agent: name });
-      await expect(start(resolved), builder).rejects.toThrow("discord: protected DM cannot appear");
+      await expect(start(resolved), builder).rejects.toThrow(REFUSED);
       rmSync(googlePolicyPath(hostRoot, name));
-      expect(await start(resolved), builder).toContain("discord_reply");
+      expect(await start(resolved), builder).toEqual(["web_fetch"]);
     }
   });
 
-  it("setup-session: onboarding a granted agent starts with the inherited web flag, and still refuses a listed DM", async () => {
+  it("setup-session: onboarding a granted agent starts with the inherited web flag", async () => {
     const onboard = async () => {
       let active: string[] = [];
       await runOnboard({
@@ -549,172 +540,32 @@ describe("bob#478 — production sessions of an agent with a Google policy", () 
     };
     residentAs("jarvis", ["tools:", "  allow: []", "capabilities: []"]);
     expect(await onboard()).toEqual(["read", "write_soul"]);
-    jarvis("office", { channelIds: [GUILD, DM] });
-    await expect(onboard()).rejects.toThrow("discord: protected DM cannot appear in channelIds");
   });
 
-  it("overlap: a Discord capability whose channelIds lists the DM stops startup, with no tool on the allow-list", async () => {
-    const start = (channelIds: string[]) =>
-      BUILDERS.createPiRunSession(jarvis("office", { tools: [], channelIds }));
-    await expect(start([GUILD, DM])).rejects.toThrow(
-      "discord: protected DM cannot appear in channelIds; remove it from the discord block's channelIds.",
-    );
-    expect(await start([GUILD])).toEqual([]);
-    // Without the capability, a block that lists the DM does not stop startup.
-    jarvis("office", { tools: [], channelIds: [GUILD, DM] });
-    const path = join(agentsRoot, AGENT, "bob.yaml");
-    const undeclared = readFileSync(path, "utf8").replace("[flair, discord, presence]", "[flair]");
-    expect(undeclared).toContain(`    - "${DM}"`);
-    writeFileSync(path, undeclared);
-    const resolved = resolveRunConfig({ name: AGENT, agentsRoot, hostRoot });
-    expect(await BUILDERS.createPiRunSession(resolved)).toEqual([]);
-  });
-
-  it("same-owner (#609): discord.ownerUserId starts with the policy's own human or without a policy; another one stops startup, and the line names the settings, not the ids", async () => {
-    const refusal =
-      "bob: discord.ownerUserId in bob.yaml and principalId in the agent's Google policy name different people; correct or remove discord.ownerUserId.";
-    for (const [builder, start] of Object.entries(BUILDERS)) {
-      writeGooglePolicy(hostRoot, basePolicy());
-      expect(await start(jarvis("office", { ownerUserId: HUMAN })), builder).toContain(
-        "discord_reply",
-      );
-      const other = jarvis("office", { ownerUserId: GUILD });
-      const said = await start(other).catch((err: Error) => err.message);
-      expect(said, builder).toBe(refusal);
-      rmSync(googlePolicyPath(hostRoot, AGENT));
-      expect(await start(other), builder).toContain("discord_reply");
-    }
-  });
-
-  it("dm-stays-private: an active, revoking, revoked or expired policy in the default host root protects its DM; the guild channel works", async () => {
-    // The sessions below use a fresh resolution without an explicit host root, and
-    // bob.yaml names another agent than its directory.
+  it("policy-place: the policy in the default host root applies, for the name of the agent's directory", async () => {
     const homedir = spyOn(os, "homedir").mockReturnValue(root);
-    const realFetch = globalThis.fetch;
-    const requests: string[] = [];
-    globalThis.fetch = (async (url: unknown, init?: RequestInit) => {
-      const { pathname } = new URL(String(url));
-      requests.push(`${init?.method} ${pathname}`);
-      const author = { id: HUMAN, username: "someone" };
-      const mentioning = { id: "8", channel_id: GUILD, author, content: `<#${DM}>` };
-      return Response.json(init?.method === "GET" ? [mentioning] : { id: "9" });
-    }) as unknown as typeof fetch;
     try {
-      jarvis("office");
+      jarvis("web");
       const path = join(agentsRoot, AGENT, "bob.yaml");
-      const yaml = readFileSync(path, "utf8");
-      writeFileSync(
-        path,
-        yaml.replace(/^ {2}id: .*\n {2}name: .*$/m, "  id: agent-b\n  name: agent-b"),
+      const renamed = readFileSync(path, "utf8").replace(
+        /^ {2}id: .*\n {2}name: .*$/m,
+        "  id: agent-b\n  name: agent-b",
       );
-      for (const [over, admitted] of [
-        [{}, true],
-        [{ status: "revoking" }, false],
-        [{ status: "revoked" }, true],
-        [{ expiresAt: "2001-01-01T00:00:00Z" }, false],
+      writeFileSync(path, renamed);
+      const start = () =>
+        BUILDERS.createPiRunSession(resolveRunConfig({ name: AGENT, agentsRoot }));
+      expect(await start()).toEqual(["web_fetch"]);
+      for (const [label, over] of [
+        ["active", { status: "active" }],
+        ["revoking", { status: "revoking" }],
+        ["revoked", { status: "revoked" }],
+        ["expired", { status: "active", expiresAt: "2020-01-01T00:00:00Z" }],
       ] as const) {
         writeGooglePolicy(join(root, ".bob", "host"), basePolicy(over));
-        const { agent, config } = resolveRunConfig({ name: AGENT, agentsRoot });
-        expect(agent).toMatchObject({ id: "agent-b", name: "agent-b" });
-        if (admitted) config.turnAdmission = createTurnAdmission({ log: () => {} });
-        const session = (await createPiRunSession(config)) as unknown as Built;
-        const call = (name: string, params: Record<string, unknown>) =>
-          session._toolRegistry.get(name)?.execute("call", params, undefined, undefined);
-        const label = JSON.stringify(over);
-        requests.length = 0;
-        for (const [name, args] of [
-          ["discord_reply", { text: "x" }],
-          ["discord_react", { messageId: "1", emoji: "✅" }],
-          ["discord_fetch", {}],
-        ] as const) {
-          await expect(call(name, { channelId: DM, ...args }), `${name} ${label}`).rejects.toThrow(
-            "discord: protected DM unavailable",
-          );
-        }
-        expect(requests, label).toEqual([]);
-        await call("discord_reply", { channelId: GUILD, text: "x" });
-        await call("discord_fetch", { channelId: GUILD });
-        const messages = `/api/v10/channels/${GUILD}/messages`;
-        expect(requests, label).toEqual([`POST ${messages}`, `GET ${messages}`]);
-        session.dispose();
+        await expect(start(), label).rejects.toThrow(REFUSED);
       }
     } finally {
-      globalThis.fetch = realFetch;
       homedir.mockRestore();
-    }
-  });
-
-  it("queued-policy: the session's ingress serves a DM only under the unchanged, unexpired policy, on entry and off the queue", async () => {
-    const write = (over = {}) => writeGooglePolicy(hostRoot, basePolicy(over));
-    const { config } = jarvis("office");
-    const probe = join(root, "probe.js");
-    writeFileSync(probe, "export default (pi) => { globalThis.bob478(pi); };\n");
-    let dm: ReturnType<typeof getPrivateDm>;
-    const hooks = globalThis as unknown as Record<string, unknown>;
-    hooks.bob478 = (pi: never) => (dm = getPrivateDm(pi));
-    const expire = () =>
-      void spyOn(Date, "now").mockReturnValue(Date.parse(basePolicy().expiresAt));
-    const resume = () => spyOn(Date, "now").mockRestore();
-    const seen: string[] = [];
-    let started = Promise.withResolvers<void>();
-    let finish = Promise.withResolvers<void>();
-    const admission = createTurnAdmission({
-      privateDm: async (_turn, text) => {
-        seen.push(text);
-        started.resolve();
-        await finish.promise;
-      },
-    });
-    admission.bind({ subscribe() {} } as never);
-    config.turnAdmission = admission;
-    config.extensionSources.push(probe);
-    config.capabilityBySource = { ...config.capabilityBySource, [probe]: "probe" };
-    const send = async (text: string) => dm?.admit(text).catch((err: Error) => err.message);
-    const refused = "bob: private DM not admitted: closing, or the policy is not current";
-    try {
-      (await createPiRunSession(config)).dispose();
-      expect(dm).toMatchObject({ channelId: DM, principalId: HUMAN });
-      for (const [name, change] of [
-        ["revision", () => write({ revision: 2 })],
-        ["channel", () => write({ dmChannelId: GUILD })],
-        ["no file", () => rmSync(googlePolicyPath(hostRoot, AGENT))],
-        ["expiry", expire],
-      ] as const) {
-        started = Promise.withResolvers();
-        finish = Promise.withResolvers();
-        change();
-        const early = send("early");
-        write();
-        resume();
-        const first = send(name);
-        const queued = send("queued");
-        await started.promise;
-        change();
-        finish.resolve();
-        const results = await Promise.all([early, first, queued]);
-        expect(results, name).toEqual([refused, undefined, refused]);
-        write();
-        resume();
-      }
-      expect(seen).toEqual(["revision", "channel", "no file", "expiry"]);
-      for (const over of [{ status: "revoked" }, { expiresAt: "2001-01-01T00:00:00Z" }]) {
-        write(over);
-        (await createPiRunSession(config)).dispose();
-        expect(await send("closed")).toBe(refused);
-      }
-      // The grant expires as the read begins.
-      write();
-      const granted = Object.defineProperty(basePolicy(), "agent", {
-        enumerable: true,
-        get: () => {
-          expire();
-          return AGENT;
-        },
-      });
-      expect(pinnedDm(hostRoot, granted).isCurrent()).toBe(false);
-    } finally {
-      resume();
-      delete hooks.bob478;
     }
   });
 });

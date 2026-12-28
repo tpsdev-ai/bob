@@ -53,7 +53,6 @@ import {
   SessionManager,
   SettingsManager,
 } from "@earendil-works/pi-coding-agent";
-import { assertPinnedOwner } from "../capabilities/discord/config.js";
 import { TASK_BINDING_ENV } from "../capabilities/work/task-binding.js";
 import { installBaseUrlTransport } from "./base-url-transport.js";
 import { bobEditCustomTools } from "./bob-edit-tools.js";
@@ -72,7 +71,7 @@ import {
 } from "./data-class.js";
 import { withEmptyResponseRetry, withSummaryText } from "./empty-response.js";
 import { ADMIN_PASS_ENV } from "./flair-pair.js";
-import { pinnedDm, readGooglePolicy } from "./google-broker/policy.js";
+import { readGooglePolicy } from "./google-broker/policy.js";
 import {
   applyModelLimits,
   capOutputStream,
@@ -130,7 +129,7 @@ import { createToolAdmissionExtension } from "./tool-admission.js";
 import { PI_BUILTIN_TOOLS, type ToolPolicy } from "./tool-allowlist.js";
 import { createTrailExtension } from "./trail/extension.js";
 import { createToolRefusals } from "./trail/refusals.js";
-import { LENT_PROTECTED, type PinnedDm, runtimeEventBus } from "./turn-admission.js";
+import { runtimeEventBus } from "./turn-admission.js";
 import { createWriteSoulExtension } from "./write-soul.js";
 
 // pi does not export DefaultResourceLoaderOptions at the package root, so
@@ -1099,9 +1098,6 @@ export function isolatedLoaderOptions(
     guard?: InlineExtension;
     toolExtensions?: InlineExtension[];
     webSession?: boolean;
-    // bob#478: the Discord channels the agent's Google policy reserves.
-    protectedChannels?: readonly string[];
-    privateDm?: PinnedDm;
   },
 ): LoaderOptions {
   const contractBlock = config.contractBlock;
@@ -1121,15 +1117,13 @@ export function isolatedLoaderOptions(
     additionalExtensionPaths: [...config.extensionSources],
     // bob#356: the runtime services a capability may read at load — the turn
     // admission (persistent), the declared session origin (one-shot run) and
-    // whether the session is a mail turn (bob#604) or an interactive launch (bob#609) —
-    // and the protected channels (bob#478).
+    // whether the session is a mail turn (bob#604) or an interactive launch (bob#609).
     ...(config.turnAdmission ||
     config.sessionOrigin ||
     config.mailTurn ||
     config.launch ||
     config.voiceSpeech ||
-    config.providerNotice ||
-    extra?.protectedChannels
+    config.providerNotice
       ? {
           eventBus: runtimeEventBus({
             ...(config.turnAdmission ? { admission: config.turnAdmission } : {}),
@@ -1139,8 +1133,6 @@ export function isolatedLoaderOptions(
             ...(config.voiceSpeech ? { voiceSpeech: config.voiceSpeech } : {}),
             ...(config.providerNotice ? { providerNotice: config.providerNotice } : {}),
             ...(config.borrower ? { borrower: config.borrower } : {}),
-            ...(extra?.protectedChannels ? { protectedChannels: extra.protectedChannels } : {}),
-            ...(extra?.privateDm ? { privateDm: extra.privateDm } : {}),
           }),
         }
       : {}),
@@ -1658,8 +1650,8 @@ export function createBobRuntimeFactory(input: BobFactoryInput): CreateAgentSess
   const refusals = createToolRefusals();
   const toolAdmissionExt =
     config.turnAdmission !== undefined ? createToolAdmissionExtension({ refusals }) : undefined;
-  // bob#625: registered AFTER every other extension, so a gate that refuses a
-  // call before this listener runs is recorded as `tool.no` by its end event.
+  // bob#625: registered after every extension that can refuse a tool call, so a call
+  // that a gate refuses before this listener runs is recorded as `tool.no` by its end event.
   const trailExt =
     config.trail !== undefined
       ? createTrailExtension(config.trail, { piTurns: config.launch === true, refusals })
@@ -1697,16 +1689,6 @@ export function createBobRuntimeFactory(input: BobFactoryInput): CreateAgentSess
         ? readGooglePolicy(setPoints.google.hostRoot, setPoints.google.agent)
         : undefined;
     const policy = granted !== undefined ? dropUnclassifiedTools(input.policy) : input.policy;
-    if (granted !== undefined) assertPinnedOwner(config.capabilityEnv, granted.principalId);
-    // bob#234: a conversation and a job's run get the resident session's Discord tools.
-    // They refuse the channel that was protected when the agent started.
-    const lent = (config.borrower && config.turnAdmission?.lent(LENT_PROTECTED)) as
-      | ReadonlySet<string>
-      | undefined;
-    if (lent !== undefined && [...lent].join() !== (granted?.dmChannelId ?? ""))
-      throw new Error(
-        "bob: the agent's Google policy does not protect the same Discord channel as when the agent started; restart the agent",
-      );
     // The session's live tag: the caller's (promotable later) or one of its own,
     // tagged private now when this session has its own set point.
     const tag = input.provenance ?? new ProvenanceTag();
@@ -1988,11 +1970,6 @@ export function createBobRuntimeFactory(input: BobFactoryInput): CreateAgentSess
                 }
               : {}),
             ...(webSession ? { webSession: true } : {}),
-            // bob#478: the policy's DM is reserved whatever the grant's status or expiry.
-            ...(granted !== undefined ? { protectedChannels: [granted.dmChannelId] } : {}),
-            ...(granted && setPoints?.google
-              ? { privateDm: pinnedDm(setPoints.google.hostRoot, granted) }
-              : {}),
           },
         ),
       });

@@ -1,15 +1,15 @@
 // bob#478: the read broker's core. `admittedDispatch(admission, grant, operation)`
 // is the caller-facing path to a Google read. It takes no origin from its
-// caller: the origin is the admission's bound one, it must be a `discord-dm`
-// turn of the grant's principal in the grant's DM or a question in `bob talk`, and
-// the admission token must be live. Before transport, each request and retry re-reads the policy and
-// re-checks the bound origin, the live token, the grant, expiry, the operation,
-// its parameters and the budgets, and does so again after the intent receipt.
-// After transport and before content is published it re-checks the origin, the
-// token and the grant; publication also needs the final policy's operation,
-// fields, labels and calendar. The caller
-// gets a status code, bounded counts and broker-minted handles; content stays
-// broker-held for a later stage's renderer.
+// caller: the origin is the admission's bound one, it must be a question
+// in `bob talk`, and the admission token must be live. Before transport, each
+// request and retry re-reads the policy and re-checks the bound origin, the
+// live token, the grant, expiry, the operation, its parameters and the budgets;
+// the first request does so again after the intent receipt, and a retry writes
+// no other. After transport and before
+// content is published it re-checks the origin, the token and the grant;
+// publication also needs the final policy's operation, fields, labels and
+// calendar. The caller gets a status code, bounded counts and broker-minted
+// handles; content stays broker-held for a later stage's renderer.
 
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
@@ -40,6 +40,7 @@ import {
   effectiveTaskLimits,
   type GooglePolicy,
   googlePolicyDir,
+  grantIsCurrent,
   labelIdForAlias,
   readGooglePolicy,
   type TaskLimits,
@@ -89,8 +90,6 @@ export type BrokerDenial =
   | "NO_GRANT"
   | "ORIGIN_NOT_ADMITTED"
   | "NO_LIVE_ADMISSION"
-  | "WRONG_PRINCIPAL"
-  | "WRONG_CHANNEL"
   | "POLICY_INVALID"
   | "GRANT_STALE"
   | "GRANT_REVOKED"
@@ -170,7 +169,6 @@ interface CursorRecord {
   readonly paramsKey: string;
   readonly account: string;
   readonly revision: number;
-  readonly principalId: string;
   readonly token: AdmissionToken;
   readonly usage: TaskUsage;
   readonly pageToken: string;
@@ -184,6 +182,8 @@ interface CursorRecord {
 export interface GrantTurn {
   readonly policy: GooglePolicy;
   readonly token: AdmissionToken;
+  /** Called when the broker or the token's reader finds that `policy` does not hold. */
+  readonly lost?: () => void;
 }
 
 interface GrantState {
@@ -247,7 +247,13 @@ export function openGoogleGrant(opts: {
   /** Bind the grant to one turn: `recheck` refuses another token and a policy that differs. */
   turn?: GrantTurn;
 }): GoogleGrant {
-  const policy = readGooglePolicy(opts.hostRoot, opts.agent);
+  const { turn } = opts;
+  const { now } = opts;
+  if (turn && !grantIsCurrent(opts.hostRoot, turn.policy, now && (() => now().getTime()))) {
+    turn.lost?.();
+    throw new GoogleGrantError("bob: the Google grant has changed or ended");
+  }
+  const policy = turn?.policy ?? readGooglePolicy(opts.hostRoot, opts.agent);
   if (policy === undefined) {
     throw new GoogleGrantError(`bob: agent "${opts.agent}" has no Google policy`);
   }
@@ -456,18 +462,25 @@ async function reconcile(state: GrantState): Promise<{ remaining: number }> {
   }
 }
 
-type PrivateOrigin = Extract<TurnOrigin, { kind: "discord-dm" | "talk" }>;
-const isPrivate = (origin: TurnOrigin | undefined): origin is PrivateOrigin =>
-  origin?.kind === "discord-dm" || origin?.kind === "talk";
+/** bob#613: only `bob talk` asks. No turn of a running agent has this origin (turn-origin.ts). */
+const isPrivate = (origin: TurnOrigin | undefined): boolean => origin?.kind === "talk";
 
 type Check = { ok: true; policy: GooglePolicy } | { ok: false; code: BrokerDenial };
 
 // The bound origin, the live token, then the policy as it is on disk now.
 function recheck(state: GrantState, admission: Admission, token: AdmissionToken): Check {
   if (state.closed) return { ok: false, code: "NO_GRANT" };
-  const origin = admission.readAdmittedOrigin();
-  if (!isPrivate(origin)) return { ok: false, code: "ORIGIN_NOT_ADMITTED" };
+  if (!isPrivate(admission.readAdmittedOrigin())) return { ok: false, code: "ORIGIN_NOT_ADMITTED" };
   if (admission.activeAdmission() !== token) return { ok: false, code: "NO_LIVE_ADMISSION" };
+  if (state.turn !== undefined && token !== state.turn.token) {
+    return { ok: false, code: "NO_LIVE_ADMISSION" };
+  }
+  const check = checkPolicy(state);
+  if (!check.ok) state.turn?.lost?.();
+  return check;
+}
+
+function checkPolicy(state: GrantState): Check {
   let policy: GooglePolicy | undefined;
   try {
     policy = readGooglePolicy(state.hostRoot, state.agent);
@@ -484,13 +497,8 @@ function recheck(state: GrantState, admission: Admission, token: AdmissionToken)
   if (!(Date.parse(policy.expiresAt) > state.now().getTime())) {
     return { ok: false, code: "GRANT_EXPIRED" };
   }
-  if (origin.kind === "discord-dm") {
-    if (origin.principalId !== policy.principalId) return { ok: false, code: "WRONG_PRINCIPAL" };
-    if (origin.channelId !== policy.dmChannelId) return { ok: false, code: "WRONG_CHANNEL" };
-  }
-  if (state.turn !== undefined) {
-    if (token !== state.turn.token) return { ok: false, code: "NO_LIVE_ADMISSION" };
-    if (!isDeepStrictEqual(policy, state.turn.policy)) return { ok: false, code: "GRANT_STALE" };
+  if (state.turn !== undefined && !isDeepStrictEqual(policy, state.turn.policy)) {
+    return { ok: false, code: "GRANT_STALE" };
   }
   return { ok: true, policy };
 }
@@ -987,8 +995,7 @@ async function dispatchAdmitted(
   operation: BrokerOperation,
 ): Promise<BrokerResult> {
   const denied = (code: BrokerDenial): BrokerResult => ({ status: "denied", code });
-  const origin = admission.readAdmittedOrigin();
-  if (!isPrivate(origin)) return denied("ORIGIN_NOT_ADMITTED");
+  if (!isPrivate(admission.readAdmittedOrigin())) return denied("ORIGIN_NOT_ADMITTED");
   const token = admission.activeAdmission();
   if (token === undefined) return denied("NO_LIVE_ADMISSION");
   const first = recheck(state, admission, token);
@@ -1013,7 +1020,7 @@ async function dispatchAdmitted(
     state.usage.set(token, usage);
   }
   // A cursor continues ONE earlier list: same operation and parameters, account,
-  // revision, principal, admission and budget. It is consumed before any await.
+  // revision, admission and budget. It is consumed before any await.
   const cursorHandle =
     op.name === "messages.list" || op.name === "threads.list" || op.name === "events.list"
       ? op.params.cursor
@@ -1028,7 +1035,6 @@ async function dispatchAdmitted(
       cursor.paramsKey !== paramsKey(op) ||
       cursor.account !== state.account ||
       cursor.revision !== state.revision ||
-      cursor.principalId !== first.policy.principalId ||
       cursor.token !== token ||
       cursor.usage !== usage
     ) {
@@ -1100,6 +1106,7 @@ async function dispatchAdmitted(
     usage.requests += 1;
     if (attempt === 1) usage[counters.pages] += resolved.pages;
     outcome = await authorizeAndDispatch(state.services, resolved.request);
+    if (outcome.kind === "denied" && outcome.code === "GRANT_STALE") state.turn?.lost?.();
     // Recheck after the await: a revision or epoch bump while the call was
     // pending discards its result.
     const settled = recheck(state, admission, token);
@@ -1276,7 +1283,6 @@ async function dispatchAdmitted(
       paramsKey: paramsKey(op),
       account: state.account,
       revision: state.revision,
-      principalId: policy.principalId,
       token,
       usage,
       pageToken: processed.nextPageToken,

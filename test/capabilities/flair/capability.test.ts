@@ -1965,7 +1965,7 @@ describe("flair_write with private_memories (#600)", () => {
   it.each([undefined, "permanent", "persistent", "standard", "ephemeral"])(
     "stores a memory of durability %p privately by default, also in a direct message",
     async (durability) => {
-      for (const origin of [GUILD_TURN, { kind: "discord-dm" }, undefined]) {
+      for (const origin of [GUILD_TURN, { kind: "discord", channelId: "111" }, undefined]) {
         for (const share of [undefined, false]) {
           const { pi, requests } = on(origin);
           const args = { content: "a fact", durability, share, supersedes: "old" };
@@ -2045,8 +2045,7 @@ describe("flair_write with private_memories (#600)", () => {
   );
 
   it.each([
-    ["a DM that arrives as discord", { kind: "discord", channelId: "111" }, "a direct message"],
-    ["the pinned DM", { kind: "discord-dm" }, "a direct message"],
+    ["a DM", { kind: "discord", channelId: "111" }, "a direct message"],
     ["a mail", { kind: "mail", from: "agent-b" }, "a mail"],
     ["the microphone", { kind: "voice" }, "the microphone"],
     ["an unbound turn", undefined, "cannot tell where this turn came from"],

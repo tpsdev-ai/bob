@@ -1,7 +1,7 @@
 // bob#613: `bob talk <agent>`. The owner asks about mail and calendars in a terminal, and this
-// process answers there with the parts that answer their Discord DM (private-answers.ts). It
-// needs no running agent. Its two locks, on the talk and on the Google journal, are the kernel's
-// and end with this process, so an end does not wait for the answer it cuts short.
+// process answers there (private-answers.ts). It needs no running agent. Its two locks, on the
+// talk and on the Google journal, are the kernel's and end with this process, so an end does not
+// wait for the answer it cuts short.
 
 import { fstatSync } from "node:fs";
 import { homedir } from "node:os";
@@ -12,44 +12,15 @@ import { UsageError } from "./argv.js";
 import { readBuildInfo } from "./build-info.js";
 import { openLocked } from "./google-broker/journal.js";
 import { googlePolicyDir, grantIsCurrent, readGooglePolicy } from "./google-broker/policy.js";
-import { createPrivateAnswers, NO_ANSWER_LINE } from "./private-answers.js";
+import { type AnswerQuestion, createPrivateAnswers, NO_ANSWER_LINE } from "./private-answers.js";
 import type { ProviderRegistry } from "./provider-registry.js";
 import { resolveRunConfig } from "./run.js";
 import { TrailRecorder } from "./trail/record.js";
-import type { ServePrivateDm } from "./turn-admission.js";
 
 /** How long a talk waits for a question. */
 const IDLE_MS = 10 * 60_000;
-
-/** What the answer broker last said, as the reason a question got no answer. */
-export interface TalkAnswerLog {
-  /** Remember the broker's last log line for the question being asked. */
-  note(line: string): void;
-  /** Start a question: no reason from an earlier one carries over. */
-  reset(): void;
-  /** The reason from the last line, with the parentheses the broker wrote. */
-  why(): string | undefined;
-  /** The whole last line, for an error that names why there is no broker. */
-  last(): string;
-}
-
-export function createTalkAnswerLog(): TalkAnswerLog {
-  let logged = "";
-  return {
-    note(line) {
-      logged = line;
-    },
-    reset() {
-      logged = "";
-    },
-    why() {
-      return /: no answer (\([^)]*\))/.exec(logged)?.[1];
-    },
-    last() {
-      return logged;
-    },
-  };
-}
+/** How often a dot shows that the answer is on its way. */
+const DOT_MS = 8_000;
 
 /** Where a talk reads the questions and writes the answers. */
 export interface TalkStreams {
@@ -72,9 +43,12 @@ export interface TalkOptions {
  *  or combining mark: most addresses are no links then. */
 const clean = (text: string): string =>
   text
-    .replace(/[\u2028\u2029]/g, "\n")
+    .normalize("NFC")
+    .replace(/\r\n?|[\u2028\u2029]/g, "\n")
+    .replace(/\t/g, " ")
     .replace(/[^\P{C}\n]|\p{DI}/gu, "")
-    .replace(/(?<=\p{L}):(?=\S)|[.\u3002\uFF0E\uFF61](?=\p{L}[\p{L}\p{M}])/gu, "$& ");
+    .replace(/(?<=\p{L}):(?=\S)|[.\u3002\uFF0E\uFF61](?=\p{L}[\p{L}\p{M}])/gu, "$& ")
+    .trim();
 
 /**
  * The bytes that show `text`, with two spaces before each line: the left edge is the prompt's.
@@ -118,47 +92,39 @@ export async function runTalk(options: TalkOptions): Promise<number> {
     throw new Error(`bob: agent "${name}" has no Google grant; bob google setup makes one`);
   }
   let current = true;
-  /** Whether the grant is still the one from the start. After a no here, it stays no. */
+  /** Whether the grant is still the one from the start. After a no, here or in a read, it stays no. */
   const isCurrent = (): boolean => {
-    try {
-      current &&= grantIsCurrent(google.hostRoot, granted);
-    } catch {
-      current = false; // a policy that cannot be read
-    }
+    current &&= grantIsCurrent(google.hostRoot, granted);
     return current;
   };
   (options.lock ?? lockTalk)(join(googlePolicyDir(google.hostRoot, name), "talk.lock"));
-  const log = createTalkAnswerLog();
-  const serve = (options.answers ?? createPrivateAnswers)({
+  const answer = (options.answers ?? createPrivateAnswers)({
     google,
+    granted,
     settings: run.privateAnswers,
     flair: run.flairBootstrapTarget,
     registry,
-    log: log.note,
+    grantLost: () => {
+      current = false;
+    },
   });
-  if (serve === undefined) throw new Error(log.last().replace("[bob]", "bob:"));
-  // bob#625: a talk is a process of its own; start and stop are recorded even
-  // though its session's questions are answered by the private-answers broker.
+  // bob#625: a talk is a process of its own, with a start, a stop and one turn for each question.
   const trail = new TrailRecorder({ agent: name });
   trail.start({ ver: readBuildInfo().version, pid: process.pid });
-  let code: number;
+  let code = 1;
   try {
-    code = await converse(name, serve, log, isCurrent, trail);
-  } catch (err) {
-    trail.stop(1);
+    code = await converse(name, answer, isCurrent, trail);
+  } finally {
+    trail.stop(code);
     trail.close();
-    throw err;
   }
-  trail.stop(code);
-  trail.close();
   return code;
 }
 
 /** The questions-and-answers loop. Exported so a test drives it without a terminal. */
 export async function converse(
   name: string,
-  serve: ServePrivateDm,
-  log: TalkAnswerLog,
+  answer: AnswerQuestion,
   isCurrent: () => boolean,
   trail: TrailRecorder | undefined = undefined,
   streams: TalkStreams = { input: process.stdin, output: process.stdout },
@@ -196,54 +162,40 @@ export async function converse(
     Object.assign(lines, { prevRows: 0 });
   };
   const ask = async (question: string): Promise<void> => {
-    // bob#625: a reason from an earlier question does not carry over to this one.
-    log.reset();
     // One question is one admission: its token is live until the answer has settled.
     let token: object | undefined = {};
     const admission = {
       readAdmittedOrigin: () => (isCurrent() ? ({ kind: "talk" } as const) : undefined),
       activeAdmission: () => (over ? undefined : token),
     };
-    const reply = {
-      send: async (answer: string) => {
-        const empty = clean(answer).trim() === "";
-        if (isCurrent()) say(empty ? `${NO_ANSWER_LINE}\n(empty answer)` : answer);
-      },
-      typing: async () => {
-        if (!over) output.write(".");
-      },
+    const dot = (): void => {
+      if (!over) output.write(".");
     };
-    // bob#625: one `talk` turn per question. The broker's own lookups stay
-    // outside the trail, as the audit report says.
+    dot();
+    const dots = setInterval(dot, DOT_MS);
+    let shown = false;
+    const show = (text: string): void => {
+      clearInterval(dots);
+      if (!isCurrent()) return;
+      shown = true;
+      say(clean(text) === "" ? `${NO_ANSWER_LINE}\n(empty answer)` : text);
+    };
+    // bob#625: one `talk` turn per question. The lookups inside are not in the trail yet.
     const turn = trail?.record("turn", { org: "talk" });
-    let answerReason: string | undefined;
+    const asked = () => answer(admission, question, show);
+    let res = "failed";
+    let reason: string | undefined;
     try {
-      if (turn !== undefined) {
-        await (trail as TrailRecorder).runInTurn(turn, () => serve(admission, question, reply));
-      } else {
-        await serve(admission, question, reply);
-      }
-      answerReason = log.why();
-      trail?.record(
-        "turn.end",
-        {
-          org: "talk",
-          res:
-            answerReason === undefined
-              ? "ok"
-              : answerReason === "(time limit)"
-                ? "timeout"
-                : "failed",
-        },
-        turn !== undefined ? { turn } : {},
-      );
-    } catch (err) {
-      trail?.record("turn.end", { org: "talk", res: "failed" }, turn !== undefined ? { turn } : {});
-      throw err;
+      reason = await (trail === undefined || turn === undefined
+        ? asked()
+        : trail.runInTurn(turn, asked));
+      if (reason === "time limit") res = "timeout";
+      else if (reason === undefined && shown) res = "ok";
     } finally {
       token = undefined;
+      trail?.record("turn.end", { org: "talk", res }, turn !== undefined ? { turn } : {});
     }
-    if (answerReason !== undefined) say(answerReason);
+    if (reason !== undefined && isCurrent()) say(`(${reason})`);
   };
   const questions = async (): Promise<number> => {
     let idle: ReturnType<typeof setTimeout> | undefined;
