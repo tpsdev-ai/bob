@@ -178,7 +178,7 @@ export function parseTimeBound(text: string, now: Date = new Date()): number | u
   if (parts === null) return undefined;
   const [year, month, day, hour, minute] = parts.slice(1).map((part) => Number(part ?? 0));
   const time = new Date(year, month - 1, day, hour, minute);
-  // Date takes a day that is not there as one of the next month.
+  // Date takes a day that is not there as one of another month.
   return time.getMonth() === month - 1 ? time.getTime() : undefined;
 }
 
@@ -354,7 +354,8 @@ function endText(file: TrailFile): string {
   return `no stop line; a process ${pid} is running`;
 }
 
-/** The report for a person. Without a time range it also says how each process stands. */
+/** The report for a person. Without a time range it also says how each process stands whose
+ *  file has a whole line and no stop line. */
 export function formatReport(read: AuditRead, from = -Infinity, to = Infinity): string[] {
   const out: string[] = [];
   for (const file of read.files) {
