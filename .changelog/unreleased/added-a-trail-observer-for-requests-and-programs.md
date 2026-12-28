@@ -1,0 +1,1 @@
+- **A trail observer — `src/shell/trail/observe.ts` hears every request this process makes and every program it starts and hands each line to a sink.** It is not wired into the CLI yet. (`test/shell/trail/observe.test.ts`)
