@@ -431,6 +431,19 @@ describe("network, request and program observation", () => {
     expect(lines.filter((l) => l.k === "req").map((l) => l.st)).toEqual([200, 200]);
   }, 25_000);
 
+  it("r: has a connection only for HTTP/2 and Node's own WebSocket, and nothing for UDP, a question to a name server and a worker", () => {
+    const { data, lines } = runSubject("r");
+    expect(data.seen).toEqual(["second", "open", "datagram", "question", "/worker"]);
+    expect(lines.map((l) => [l.k, l.port])).toEqual([
+      ["start", undefined],
+      ["conn", data.second],
+      ["conn.end", undefined],
+      ["conn", data.port],
+      ["conn.end", undefined],
+      ["stop", undefined],
+    ]);
+  }, 25_000);
+
   it("prints a request that reached no host, and a local socket", () => {
     const r = new TrailRecorder({
       agent: "agent-a",
