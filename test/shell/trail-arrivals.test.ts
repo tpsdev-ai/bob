@@ -4,10 +4,10 @@
 
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { channel } from "node:diagnostics_channel";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ChannelType } from "discord.js";
+import { ChannelType, MessageType } from "discord.js";
 import type { DiscordClient } from "../../src/capabilities/discord/capability.js";
 import { wireDiscordCapability } from "../../src/capabilities/discord/capability.js";
 import { DiscordJsClient } from "../../src/capabilities/discord/discord-js-client.js";
@@ -83,24 +83,25 @@ describe("the Discord client's drops", () => {
     rest: { get: (route: string, options?: unknown) => Promise<unknown> };
   }
 
-  function client(trail: TrailRecorder, rest: () => Promise<unknown>) {
-    void trail;
+  function client(rest: () => Promise<unknown>) {
+    const taken: DiscordMessage[] = [];
     const c = new DiscordJsClient({
       token: "fake-token",
       botUserId: "999999999999999999",
       ownerUserId: "777777777777777777",
     });
-    c.on("message", () => {});
+    c.on("message", (msg) => taken.push(msg));
     const inner = (c as unknown as { client: Internals }).client;
     inner.guilds._add({ id: "1", name: "Guild", channels: [], roles: [] });
     inner.rest = { get: rest };
-    return inner;
+    return { send: (data: unknown) => inner.actions.MessageCreate.handle(data), taken };
   }
 
   const dm = (over: Record<string, unknown>) => ({
     id: "100000000000000101",
     channel_id: "100000000000000030",
     channel_type: ChannelType.DM,
+    type: MessageType.Default,
     author: { id: "555555555555555555", username: MARK },
     content: MARK,
     mentions: [],
@@ -109,26 +110,44 @@ describe("the Discord client's drops", () => {
 
   it("writes not-allowed for a direct message that is not the owner's, and for one its check did not confirm", async () => {
     const trail = opened();
-    // The first DM is not the owner's: dropped without a REST check.
-    const inner = client(trail, () => Promise.reject(new Error("no answer")));
-    inner.actions.MessageCreate.handle(dm({}));
-    // One more has a line too, though bob's console tells of the first only.
-    inner.actions.MessageCreate.handle(dm({ id: "100000000000000103" }));
-    // The last is the owner's by author and type, but the channel check fails.
-    inner.actions.MessageCreate.handle(
-      dm({ id: "100000000000000102", author: { id: "777777777777777777", username: MARK } }),
-    );
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(lines()).toEqual([
-      line(2, { org: "discord-dm", why: "not-allowed" }),
-      line(3, { org: "discord-dm", why: "not-allowed" }),
-      line(4, { org: "discord-dm", why: "not-allowed" }),
-    ]);
+    let answer = (): void => {};
+    let checks = 0;
+    const { send, taken } = client(() => {
+      checks += 1;
+      return new Promise((_resolve, reject) => {
+        answer = () => reject(new Error("no answer"));
+      });
+    });
+    // Not the owner's: dropped without a question to Discord. The second has a line too,
+    // though bob's console tells of the first only.
+    send(dm({}));
+    send(dm({ id: "100000000000000103" }));
+    const two = [2, 3].map((n) => line(n, { org: "discord-dm", why: "not-allowed" }));
+    expect(lines()).toEqual(two);
+    expect(checks).toBe(0);
+    // The owner's, but Discord does not say that this is their one-to-one channel.
+    send(dm({ id: "100000000000000102", author: { id: "777777777777777777", username: MARK } }));
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    expect(checks).toBe(1);
+    expect(lines()).toEqual(two);
+    answer();
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    expect(lines()).toEqual([...two, line(4, { org: "discord-dm", why: "not-allowed" })]);
+    expect(taken).toEqual([]);
     const text = fileText(trail);
     expect(text).not.toContain(MARK);
     expect(text).not.toContain("555555555555555555");
     expect(text).not.toContain("100000000000000030");
   }, 10_000);
+
+  it("writes nothing for a message of a server channel that its client does not know", () => {
+    opened();
+    const { send, taken } = client(() => Promise.reject(new Error("no answer")));
+    const place = { channel_id: "100000000000000031", channel_type: ChannelType.GuildText };
+    send(dm({ ...place, guild_id: "1" }));
+    expect(taken).toEqual([]);
+    expect(lines()).toEqual([]);
+  });
 });
 
 class FakeClient implements DiscordClient {
@@ -210,7 +229,13 @@ describe("the Discord capability's drops", () => {
       },
     });
     client.fire({ channelId: "100000000000000019", content: MARK });
-    expect(lines()).toEqual([line(2, { org: "discord-dm", why: "not-allowed" })]);
+    // Also the owner's own.
+    const own = { fromOwner: true, ownerDm: true };
+    client.fire({ channelId: "100000000000000019", content: MARK, ...own });
+    expect(lines()).toEqual([
+      line(2, { org: "discord-dm", why: "not-allowed" }),
+      line(3, { org: "discord-dm", why: "not-allowed" }),
+    ]);
     expect(turns).toBe(0);
     expect(fileText(trail)).not.toContain(MARK);
   });
@@ -225,7 +250,7 @@ describe("the Discord capability's drops", () => {
         return [];
       },
     });
-    client.fire({ content: "", ownerDm: true, mentionsBot: false });
+    client.fire({ content: "", fromOwner: true, ownerDm: true, mentionsBot: false });
     expect(lines()).toEqual([line(2, { org: "discord-dm", why: "no-text" })]);
     expect(turns).toBe(0);
   });
@@ -234,7 +259,7 @@ describe("the Discord capability's drops", () => {
     const trail = opened();
     const client = new FakeClient();
     wire(client, { isClosed: () => true });
-    client.fire({ content: MARK, ownerDm: true });
+    client.fire({ content: MARK, fromOwner: true, ownerDm: true });
     expect(lines()).toEqual([line(2, { org: "discord-dm", why: "stopping" })]);
     expect(fileText(trail)).not.toContain(MARK);
   });
@@ -257,8 +282,10 @@ class NoStore implements OrgEventStore {
   }
 }
 
+type AdmitTurn = ReturnType<typeof createBoundAdmission>["admitTurn"];
+
 /** The reachy core on a ready link; `admitVoiceTurn` absent is the core with no voice admission. */
-async function reachy(admitVoiceTurn?: () => Promise<unknown[]>) {
+async function reachy(admitVoiceTurn?: AdmitTurn) {
   const state: PolicyState = {
     profile: "voice",
     wakeName: "jarvis",
@@ -283,7 +310,7 @@ async function reachy(admitVoiceTurn?: () => Promise<unknown[]>) {
     log: () => {},
   });
   await readyLink(wired, state);
-  return wired;
+  return Object.assign(wired, { state });
 }
 
 const transcript = (text: string) => ({
@@ -300,6 +327,43 @@ describe("the reachy capability's drops", () => {
     expect(await wired.handleLine(transcript(`jarvis, ${MARK}`))).toEqual({ kind: "none" });
     expect(lines()).toEqual([line(2, { org: "voice", why: "not-allowed" })]);
     expect(fileText(trail)).not.toContain(MARK);
+  }, 10_000);
+
+  it("writes busy once for a transcript that waits while the robot is muted, and nothing for one heard muted", async () => {
+    const trail = opened();
+    const session = { subscribe: () => () => {}, prompt: async () => {}, dispose: () => {} };
+    const a = createBoundAdmission({ trail, log: () => {}, voiceSession: async () => session });
+    const wired = await reachy(a.admitTurn);
+    // It waits until the admission starts.
+    const heard = wired.handleLine(transcript(`jarvis, ${MARK}`));
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    expect(lines()).toEqual([]);
+    wired.state.mute = true;
+    a.start();
+    expect(await heard).toEqual({ kind: "drop" });
+    expect(lines()).toEqual([line(2, { org: "voice", why: "busy" })]);
+    expect(await wired.handleLine(transcript(`jarvis, ${MARK}`))).toEqual({ kind: "drop" });
+    expect(lines()).toHaveLength(1);
+    a.close();
+    await a.drain();
+    expect(fileText(trail)).not.toContain(MARK);
+  }, 10_000);
+
+  it("writes busy for a transcript that comes while another one waits", async () => {
+    opened();
+    let end = (): void => {};
+    const wired = await reachy(
+      () =>
+        new Promise<unknown[]>((resolve) => {
+          end = () => resolve([]);
+        }),
+    );
+    const first = wired.handleLine(transcript("jarvis, one"));
+    expect(await wired.handleLine(transcript("jarvis, two"))).toEqual({ kind: "drop" });
+    expect(lines()).toEqual([line(2, { org: "voice", why: "busy" })]);
+    end();
+    await first;
+    expect(lines()).toHaveLength(1);
   }, 10_000);
 
   it("writes busy for a transcript over the admission bounds", async () => {
@@ -342,13 +406,14 @@ describe("cron and mail", () => {
     expect(fileText(trail)).not.toContain(MARK);
   });
 
-  it("writes stopping for a job that waits behind another one when the scheduler stops", async () => {
-    opened(["nightly", "weekly"]);
+  it("writes stopping, as the scheduler stops, for each job that waits behind another one", async () => {
+    const names = ["nightly", "weekly", "monthly"];
+    opened(names);
     const due: (() => void)[] = [];
     let end = (): void => {};
     const fired: string[] = [];
     const scheduler = startCronScheduler({
-      entries: ["nightly", "weekly"].map((name) => ({ name, schedule: "* * * * *", prompt: MARK })),
+      entries: names.map((name) => ({ name, schedule: "* * * * *", prompt: MARK })),
       fire: ({ name }) => {
         fired.push(name);
         return new Promise<void>((resolve) => {
@@ -364,11 +429,19 @@ describe("cron and mail", () => {
     });
     for (const run of due.slice()) run();
     await new Promise((resolve) => setTimeout(resolve, 5));
+    expect(lines()).toEqual([]);
+    scheduler.stop();
+    // The first one still runs: the process can end before it does.
+    const waiting = [
+      line(2, { org: "cron", job: "weekly", why: "stopping" }),
+      line(3, { org: "cron", job: "monthly", why: "stopping" }),
+    ];
+    expect(lines()).toEqual(waiting);
     scheduler.stop();
     end();
     await new Promise((resolve) => setTimeout(resolve, 5));
     expect(fired).toEqual(["nightly"]);
-    expect(lines()).toEqual([line(2, { org: "cron", job: "weekly", why: "stopping" })]);
+    expect(lines()).toEqual(waiting);
   });
 
   it("keeps an arrival out of the turn that is open when it comes", async () => {
@@ -399,7 +472,7 @@ describe("cron and mail", () => {
   function mailConsumer(
     inbox: string,
     keys: Record<string, TestKey>,
-    opts: { now?: () => number; retryBaseMs?: number } = {},
+    opts: Partial<ConstructorParameters<typeof MailConsumer>[0]> = {},
   ) {
     return new MailConsumer({
       name: "agent-a",
@@ -504,7 +577,7 @@ describe("cron and mail", () => {
     { folder: "cur", from: "flint", why: "duplicate" },
   ];
   for (const { folder, from, why } of blocked)
-    it(`writes no line for a mail that cannot leave the inbox while a file blocks ${folder}/, then ${why}`, async () => {
+    it(`writes ${why} only once a mail has left the inbox for ${folder}/`, async () => {
       const trail = opened();
       const inbox = join(home, "inbox");
       const keys = { flint: testKey(), mallory: testKey() };
@@ -514,7 +587,7 @@ describe("cron and mail", () => {
       const record = mailRecord(signTestEnvelope(mail, keys[from as keyof typeof keys]));
       consumer.start();
       if (why === "duplicate") {
-        writeRecord(inbox, "1.json", record);
+        writeRecord(inbox, "0.json", record);
         await consumer.poll();
         expect(consumer.stats.replied).toBe(1);
       }
@@ -522,25 +595,156 @@ describe("cron and mail", () => {
         mkdirSync(join(inbox, "replied"), { recursive: true });
         writeFileSync(join(inbox, "replied", "id-blocked"), "not a marker\n");
       }
-      rmSync(join(inbox, folder), { recursive: true, force: true });
-      writeFileSync(join(inbox, folder), "not a folder");
+      // A folder stands where the file has to go, so only the move itself fails.
+      const target = join(inbox, folder, "1.json");
+      mkdirSync(target, { recursive: true });
       writeRecord(inbox, "1.json", record);
 
-      await consumer.poll();
-      expect(lines()).toEqual([]);
+      for (const wait of [0, 1000]) {
+        now += wait;
+        await consumer.poll();
+        expect(existsSync(join(inbox, "new", "1.json"))).toBe(true);
+        expect(lines()).toEqual([]);
+      }
 
-      now += 1000;
-      await consumer.poll();
-      expect(lines()).toEqual([]);
-
-      rmSync(join(inbox, folder));
-      mkdirSync(join(inbox, folder), { recursive: true });
+      rmSync(target, { recursive: true });
       now += 2000;
       await consumer.poll();
       await consumer.stop();
 
+      expect(existsSync(target)).toBe(true);
       expect(lines()).toEqual([line(2, { org: "mail", why })]);
       expect(fileText(trail)).not.toContain(MARK);
+    }, 15_000);
+
+  it("writes the line of a refused mail also when the note beside it cannot be written", async () => {
+    opened();
+    const inbox = join(home, "inbox");
+    const keys = { flint: testKey(), mallory: testKey() };
+    const consumer = mailConsumer(inbox, keys);
+    const mail = { from: "mallory", to: "agent-a", body: MARK };
+    mkdirSync(join(inbox, "refused", "1.json.reason"), { recursive: true });
+    writeRecord(inbox, "1.json", mailRecord(signTestEnvelope(mail, keys.mallory)));
+    consumer.start();
+    await consumer.poll();
+    await consumer.poll();
+    await consumer.stop();
+    expect(lines()).toEqual([line(2, { org: "mail", why: "not-allowed" })]);
+  }, 15_000);
+
+  it("writes not-allowed for a wrong signature and a wrong recipient, and nothing while no key can be had", async () => {
+    opened();
+    const inbox = join(home, "inbox");
+    const flint = testKey();
+    let keys: ReturnType<typeof keyResolver> = keyResolver({ flint });
+    let now = CLOCK;
+    const consumer = mailConsumer(
+      inbox,
+      {},
+      { resolveKey: (agent) => keys(agent), now: () => now, retryBaseMs: 1000 },
+    );
+    const mail = (to: string, messageId: string, key: TestKey) =>
+      mailRecord(signTestEnvelope({ from: "flint", to, body: MARK, messageId }, key));
+    writeRecord(inbox, "1.json", mail("agent-a", "id-1", testKey()));
+    writeRecord(inbox, "2.json", mail("agent-b", "id-2", flint));
+    consumer.start();
+    await consumer.poll();
+    const refused = [2, 3].map((n) => line(n, { org: "mail", why: "not-allowed" }));
+    expect(lines()).toEqual(refused);
+    keys = (async () => {
+      throw new Error("no answer");
+    }) as never;
+    writeRecord(inbox, "3.json", mail("agent-a", "id-3", flint));
+    await consumer.poll();
+    expect(consumer.stats.verifyUnavailable).toBe(1);
+    expect(lines()).toEqual(refused);
+    keys = keyResolver({ flint });
+    now += 1000;
+    await consumer.poll();
+    await consumer.stop();
+    expect(consumer.stats.replied).toBe(1);
+    expect(lines()).toEqual(refused);
+  }, 15_000);
+
+  for (const outcome of [{ kind: "final", text: "ok" }, { kind: "silent" }] as const)
+    it(`writes nothing for a mail whose turn ended (${outcome.kind}) and that leaves the inbox later`, async () => {
+      opened();
+      const inbox = join(home, "inbox");
+      const flint = testKey();
+      let now = CLOCK;
+      let turns = 0;
+      const consumer = mailConsumer(
+        inbox,
+        { flint },
+        {
+          now: () => now,
+          retryBaseMs: 1000,
+          runTurn: async () => {
+            turns += 1;
+            return outcome;
+          },
+        },
+      );
+      const mail = { from: "flint", to: "agent-a", body: MARK, messageId: "id-later" };
+      const record = mailRecord(signTestEnvelope(mail, flint));
+      const target = join(inbox, "cur", "1.json");
+      mkdirSync(target, { recursive: true });
+      writeRecord(inbox, "1.json", record);
+      consumer.start();
+      await consumer.poll();
+      expect(existsSync(join(inbox, "new", "1.json"))).toBe(true);
+      rmSync(target, { recursive: true });
+      now += 1000;
+      await consumer.poll();
+      expect(existsSync(target)).toBe(true);
+      expect([turns, lines()]).toEqual([1, []]);
+      // The same name again is another delivery, which has no turn.
+      rmSync(target);
+      writeRecord(inbox, "1.json", record);
+      await consumer.poll();
+      await consumer.stop();
+      expect([turns, lines()]).toEqual([1, [line(2, { org: "mail", why: "duplicate" })]]);
+    }, 15_000);
+
+  for (const late of ["reply", "marker"] as const)
+    it(`writes duplicate for the second delivery that ends a first one whose ${late} failed`, async () => {
+      opened();
+      const inbox = join(home, "inbox");
+      const flint = testKey();
+      let now = CLOCK;
+      let fails = 1;
+      const failing = (what: string) => what === late && fails-- > 0;
+      const consumer = mailConsumer(
+        inbox,
+        { flint },
+        {
+          now: () => now,
+          retryBaseMs: 1000,
+          sendReply: async () =>
+            failing("reply") ? { ok: false, reason: "exit", detail: "no" } : { ok: true },
+          writeMarkerFile: (path, content) => {
+            if (failing("marker")) throw new Error("no room");
+            writeFileSync(path, content);
+          },
+        },
+      );
+      const mail = { from: "flint", to: "agent-a", body: MARK, messageId: "id-twice" };
+      const record = mailRecord(signTestEnvelope(mail, flint));
+      writeRecord(inbox, "1.json", record);
+      consumer.start();
+      await consumer.poll();
+      writeRecord(inbox, "2.json", record);
+      // The first one still waits for its next try.
+      await consumer.poll();
+      expect(existsSync(join(inbox, "cur", "2.json"))).toBe(true);
+      expect(existsSync(join(inbox, "new", "1.json"))).toBe(true);
+      const second = [line(2, { org: "mail", why: "duplicate" })];
+      expect(lines()).toEqual(second);
+      now += 1000;
+      await consumer.poll();
+      await consumer.stop();
+      expect(existsSync(join(inbox, "cur", "1.json"))).toBe(true);
+      expect(lines()).toEqual(second);
     }, 15_000);
 });
 
@@ -706,6 +910,52 @@ describe("the turn admission", () => {
     expect(allLines().filter((l) => l.k === "turn" || l.k === "turn.end")).toEqual([]);
   }, 10_000);
 
+  it("writes failed when voiceSession throws after the admission has closed", async () => {
+    const trail = opened();
+    const boom = new Error("session failed");
+    let fail = (): void => {};
+    const a = createBoundAdmission({
+      trail,
+      log: () => {},
+      voiceSession: () =>
+        new Promise((_resolve, reject) => {
+          fail = () => reject(boom);
+        }),
+    });
+    a.start();
+    const origin = { kind: "voice", speakerVerified: false, utteranceId: "u1" } as const;
+    const caught = a.admitTurn({ ...origin, correlationId: "c1" }, "hi").then(
+      () => "admitted",
+      (err: unknown) => err,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    a.close();
+    fail();
+    expect(await caught).toBe(boom);
+    await a.drain();
+    expect(lines()).toEqual([line(2, { org: "voice", why: "failed" })]);
+  }, 10_000);
+
+  it("names the job that comes too late when it is one of the agent's, and no turn that is open", async () => {
+    const trail = opened(["nightly"]);
+    const a = admission(trail);
+    a.close();
+    const other = { n: trail.record("turn", { org: "run" }) };
+    await trail.runInTurn(other, async () => {
+      for (const job of ["nightly", "somebodys-job"])
+        await expect(a.admitTurn({ kind: "cron", job }, "late")).rejects.toThrow("is closed");
+      const direct = { kind: "discord", channelId: "3", owner: true } as const;
+      await expect(a.admitTurn(direct, "late")).rejects.toThrow("is closed");
+    });
+    await a.drain();
+    expect(lines()).toEqual([
+      line(3, { org: "cron", job: "nightly", why: "stopping" }),
+      line(4, { org: "cron", job: "unlisted", why: "stopping" }),
+      line(5, { org: "discord-dm", conv: 1, why: "stopping" }),
+    ]);
+    expect(fileText(trail)).not.toContain("somebodys-job");
+  }, 10_000);
+
   it("writes failed when no ownSession is configured", async () => {
     const trail = opened();
     const a = createBoundAdmission({ trail, log: () => {}, ownSession: undefined });
@@ -798,12 +1048,12 @@ describe("the channel itself", () => {
     expect(auditTrail("agent-a", home).findings).toEqual([]);
   });
 
-  it("writes nothing for another kind on the channel", () => {
+  it("takes no other kind from the channel, also none that the recorder writes itself", () => {
     const trail = opened();
-    channel("bob:trail").publish({ kind: "stop", fields: { rc: 0 } });
-    expect(lines()).toEqual([]);
-    const text = fileText(trail);
-    expect(text.split("\n").filter((row) => row !== "")).toHaveLength(1);
-    expect(text).not.toContain('"k":"stop"');
+    const before = fileText(trail);
+    for (const kind of ["stop", "turn", "tool", "model", "start", "gap", "nothing"]) {
+      channel("bob:trail").publish({ kind, fields: { org: "run", rc: 0, name: "read" } });
+      expect(fileText(trail)).toBe(before);
+    }
   });
 });
