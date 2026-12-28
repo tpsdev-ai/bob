@@ -58,6 +58,24 @@ function rec(
   });
 }
 
+/** One hand-made trail file with a single row, chained to nothing. */
+function forge(agent: string, row: Record<string, unknown>): string {
+  const body = JSON.stringify({
+    v: 1,
+    agent,
+    boot: "0123456789abcdef",
+    n: 1,
+    t: "2026-12-27T09:00:00.000Z",
+    mt: 0,
+    ...row,
+  });
+  const hash = createHash("sha256").update("").update(body).digest("hex");
+  const path = join(home, ".bob", "trail", agent, "2026-12", "0123456789abcdef.jsonl");
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, `${body.slice(0, -1)},"h":"${hash}"}\n`);
+  return path;
+}
+
 function runScript(
   name: string,
   lines: readonly string[],
@@ -592,7 +610,7 @@ describe("the recorder", () => {
         expect(line.step).toBe(big);
       }
       for (const [key, value] of Object.entries(entry.fields)) {
-        expect(line[key]).toBe(value);
+        expect(line[key]).toEqual(value);
       }
     }
 
@@ -601,6 +619,138 @@ describe("the recorder", () => {
     const verRead = auditTrail("agent-long-ver", home);
     expect(verRead.findings).toEqual([]);
     expect(verRead.files[0].lines[0].ver).toBe("other");
+  });
+
+  it("writes eight tool names to a line, nine to two, and none to no line", () => {
+    const clock = { t: Date.UTC(2026, 11, 27, 9, 0, 0) };
+    const names = (count: number): string[] => Array.from({ length: count }, (_, i) => `t${i}`);
+    for (const [agent, count, lines] of [
+      ["agent-eight", 8, 1],
+      ["agent-nine", 9, 2],
+      ["agent-none", 0, 0],
+    ] as const) {
+      const r = rec(agent, clock);
+      r.recordSettings({ prov: "p", model: "m", tools: names(count), caps: [] });
+      const written = auditTrail(agent, home).files.flatMap((file) => file.lines);
+      const list = written.filter((line) => line.k === "set.tools");
+      expect(list).toHaveLength(lines);
+      expect(list.flatMap((line) => line.names)).toEqual(names(count));
+    }
+  });
+
+  it("writes the same settings once in a process and a changed set again, whole", () => {
+    const clock = { t: Date.UTC(2026, 11, 27, 9, 0, 0) };
+    const r = rec("agent-same", clock);
+    const base = {
+      role: "builder",
+      prov: "ollama",
+      model: "glm-5.3",
+      think: "high" as const,
+      caps: ["flair", "discord"],
+      tools: ["read", "bash"],
+    };
+    r.recordSettings(base);
+    r.recordSettings({ ...base, caps: ["discord", "flair"], tools: ["bash", "read"] });
+    const first = auditTrail("agent-same", home).files.flatMap((file) => file.lines);
+    expect(first.map((line) => line.k)).toEqual(["set", "set.caps", "set.tools"]);
+    expect(first.find((line) => line.k === "set.caps")?.names).toEqual(["discord", "flair"]);
+    expect(first.find((line) => line.k === "set.tools")?.names).toEqual(["bash", "read"]);
+    r.recordSettings({ ...base, tools: ["read"] });
+    const lines = auditTrail("agent-same", home).files.flatMap((file) => file.lines);
+    expect(lines.map((line) => line.k)).toEqual([
+      "set",
+      "set.caps",
+      "set.tools",
+      "set",
+      "set.caps",
+      "set.tools",
+    ]);
+    const second = lines.filter((line) => line.k === "set").at(-1);
+    expect(
+      lines
+        .filter((entry) => entry.step !== undefined)
+        .slice(-2)
+        .map((entry) => entry.step),
+    ).toEqual([second?.n, second?.n]);
+    expect(lines.filter((line) => line.k === "set.tools").at(-1)?.names).toEqual(["read"]);
+    expect(first.find((line) => line.k === "set")?.names).toBe(undefined);
+  });
+
+  it("prints the same settings once across processes and each change as a new line", () => {
+    const clock = { t: Date.UTC(2026, 11, 27, 9, 0, 0) };
+    const base = {
+      role: "builder",
+      prov: "ollama",
+      model: "glm-5.3",
+      think: "high" as const,
+      caps: ["discord", "flair"],
+      tools: ["bash", "read"],
+    };
+    const first = rec("agent-report", clock, { boot: "0".repeat(16) });
+    first.recordSettings(base);
+    first.stop(0);
+    const second = rec("agent-report", clock, { boot: "1".repeat(16) });
+    second.recordSettings(base);
+    second.recordSettings({ ...base, model: "glm-6" });
+    second.recordSettings({ ...base, model: "glm-6", tools: ["bash", "write"] });
+    second.recordSettings({ ...base, model: "glm-6", tools: ["bash", "write"], caps: ["discord"] });
+    second.stop(0);
+    const report = formatReport(auditTrail("agent-report", home));
+    const sessions = report
+      .filter((text) => text.includes(" session: "))
+      .map((text) => text.slice(text.indexOf("session:")));
+    expect(sessions).toEqual([
+      "session: role builder, ollama/glm-5.3, thinking high, capabilities discord, flair, tools bash, read",
+      "session: role builder, ollama/glm-6, thinking high, capabilities discord, flair, tools bash, read",
+      "session: role builder, ollama/glm-6, thinking high, capabilities discord, flair, tools bash, write",
+      "session: role builder, ollama/glm-6, thinking high, capabilities discord, tools bash, write",
+    ]);
+    expect(report.join("\n")).toContain("tools " + "bash");
+  });
+
+  it("writes a unusable names value as other and refuses a hand-made one", () => {
+    const clock = { t: Date.UTC(2026, 11, 27, 9, 0, 0) };
+    const r = rec("agent-names", clock);
+    const nine = Array.from({ length: 9 }, (_, i) => `n${i}`);
+    for (const names of ["read", [], nine, ["a b"], [1]]) r.record("set.tools", { names });
+    const lines = auditTrail("agent-names", home).files.flatMap((file) => file.lines);
+    expect(lines.map((line) => line.names)).toEqual([
+      ["other"],
+      ["other"],
+      nine.slice(0, 8),
+      ["other"],
+      ["other"],
+    ]);
+    for (const [index, names] of [
+      [0, "read"],
+      [1, []],
+      [2, nine],
+      [3, ["a b"]],
+      [4, [1]],
+    ] as const) {
+      const agent = `agent-hand-${index}`;
+      forge(agent, { k: "set.tools", names });
+      const out: string[] = [];
+      runAudit({ agent, home, check: true, write: (text) => out.push(text) });
+      expect(out.join("\n")).toContain("a damaged line");
+    }
+  });
+
+  it("writes a tool or capability name that is not one as other, without its text", () => {
+    const clock = { t: Date.UTC(2026, 11, 27, 9, 0, 0) };
+    const r = rec("agent-odd", clock);
+    r.recordSettings({
+      prov: "p",
+      model: "m",
+      tools: ["read", "bad tool!"],
+      caps: ["flair", "bad cap!"],
+    });
+    const raw = readFileSync(r.path, "utf8");
+    expect(raw).not.toContain("bad tool!");
+    expect(raw).not.toContain("bad cap!");
+    const lines = auditTrail("agent-odd", home).files.flatMap((file) => file.lines);
+    expect(lines.find((line) => line.k === "set.tools")?.names).toEqual(["other", "read"]);
+    expect(lines.find((line) => line.k === "set.caps")?.names).toEqual(["flair", "other"]);
   });
 
   it("writes under BOB_STATE_DIR/trail/<agent> when home is omitted", () => {

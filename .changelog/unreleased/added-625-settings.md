@@ -1,0 +1,1 @@
+- **The audit trail records what a session is made of.** A `set` line names the role, the provider, the model and, when one is configured, the thinking level; a `set.cap` line follows for each capability and a `set.tool` line for each active tool. A process writes them again only when they differ from the ones it wrote last, and `bob audit` prints each set of them once.

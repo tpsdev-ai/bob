@@ -25,6 +25,7 @@ import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { AGENT_NAME } from "../agent-name.js";
 import { readBuildInfo } from "../build-info.js";
+import { THINKING_SETTINGS } from "../session-budget.js";
 import { observe } from "./observe.js";
 
 /** `tool` and `job` are names that must be known: a tool of the session, a job of
@@ -261,6 +262,14 @@ export const TRAIL_KINDS: Record<string, TrailKindSpec> = {
     vis: enumField(TRAIL_MEM_VIS),
   },
   "mem.held": { rows: { type: "number" } },
+  set: {
+    role: { type: "name" },
+    prov: { type: "name" },
+    model: { type: "name" },
+    think: enumField(THINKING_SETTINGS),
+  },
+  "set.cap": { name: { type: "name" } },
+  "set.tool": { name: { type: "name" } },
 };
 
 const NAME_RE = /^[A-Za-z0-9_][A-Za-z0-9._:/-]{0,63}$/;
@@ -350,6 +359,16 @@ export interface TrailTurn {
   n?: number | undefined;
 }
 
+/** What a session is made of: the fields of its `set` line, and its capabilities and tools. */
+export interface TrailSettings {
+  role?: string | undefined;
+  prov: string;
+  model: string;
+  think?: string | undefined;
+  caps: readonly string[];
+  tools: readonly string[];
+}
+
 function monthKey(now: Date): string {
   const y = now.getUTCFullYear().toString().padStart(4, "0");
   const m = (now.getUTCMonth() + 1).toString().padStart(2, "0");
@@ -396,6 +415,8 @@ export class TrailRecorder {
   private owed: { from: number; why: string } | undefined;
   private stopped = false;
   private made = false;
+  /** The settings written last; the same ones write nothing again in this process. */
+  private lastSettings: string | undefined;
 
   constructor(opts: RecorderOptions) {
     if (!AGENT_NAME.test(opts.agent)) {
@@ -418,6 +439,18 @@ export class TrailRecorder {
   /** The names of the tools registered in this session, as pi declares them. */
   setRegisteredTools(names: readonly string[]): void {
     this.names.tool = new Set(names);
+  }
+
+  /** Write what this session is made of, a line for each name, unless this process wrote the
+   *  same last. */
+  recordSettings({ caps, tools, ...set }: TrailSettings): void {
+    const lists = { "set.cap": [...caps].sort(), "set.tool": [...tools].sort() };
+    const settings = JSON.stringify([set, lists]);
+    if (settings === this.lastSettings) return;
+    this.lastSettings = settings;
+    const step = this.record("set", { ...set });
+    for (const [kind, names] of Object.entries(lists))
+      for (const name of names) this.record(kind, { name }, { step });
   }
 
   /** Milliseconds since the recorder was made, from the monotonic clock. */
