@@ -567,12 +567,15 @@ written, or when the file was removed and is still gone at the exit; a later ste
 make a removed file again, without the lines before it. bob deletes no trail file.
 
 In a talk, a lookup in the calendar or the mail has a `tool` line before it is made. Its
-`tool.end` says how it ended and, when it was answered or refused, how many entries were
-read (`got`) and how many of them the model got (`rows`). A call that bob does not carry
-out has a `tool.no`: `unknown-tool`, `repeated`, `limit`, or `given-up` when the
-question ended before bob came to it. The lines hold no question, no search word and
-nothing from an entry. When the `tool` line cannot be written, the lookup is not made,
-and the talk says that it has no answer.
+`tool.end` says how it ended and, when it was answered or refused, how many entries bob
+found, after its own filters (`got`), how many of them are in the text for the model
+(`rows`) and how many bytes that text has (`bytes`). The model gets that text with the
+next model call, if the question comes to one. A call that bob skips has a `tool.no`:
+`unknown-tool`, `repeated`, `limit`, or `given-up` when the question ended without an
+answer before bob came to it. When the talk itself ends during a lookup, that lookup has
+no end, and the calls after it have no line. The lines hold no question, no search word
+and nothing from an entry. When the `tool` line cannot be written, the lookup is not made
+and the question gets no answer; the trail has a hole there once a line can be written.
 
 The `tool` line of a tool that was given a `path` has a number in `file`, unless the
 path is empty or no text, a limit below is reached or the list cannot be written. The
@@ -662,8 +665,8 @@ for and the port when it got that far, or `unix` for a local socket. When code a
 lookup of a name itself, at once, the line has the address instead of the name: the last
 one it gave, until one is tried. A connection that ends before Node has told of a lookup
 or has tried an address has no line. One that stood has a `conn.end` when it closes, with
-the bytes read and written and the error's code when one ended it; `bob audit` counts it
-as no failed connection. One that is still open when the process ends has none.
+the bytes read and written, and the code of an error when bob had seen one by then; `bob
+audit` counts only a `conn` line with an error as a failed connection. One that is still open when the process ends has none.
 
 A `req` line is an HTTP request by `fetch`, `undici`, `node:http` or `node:https`, with
 the method that its client names and the answer's status, written when the answer begins,
