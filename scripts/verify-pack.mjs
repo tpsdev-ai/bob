@@ -39,6 +39,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { parseArgs } from "node:util";
 import { bundleProblems, lockVersionProblems, tarballProblems } from "./pack-checks.mjs";
 import { createPackEnv } from "./pack-env.mjs";
 import { tarballListing } from "./pack-listing.mjs";
@@ -48,23 +49,25 @@ import { installVerifiedTarball } from "./verify-pack-install.mjs";
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), "..");
 const STAGE_PACKAGE = join(REPO, "scripts", "stage-package.mjs");
-const KEEP = process.argv.includes("--keep");
-const TARBALL_INDEX = process.argv.indexOf("--tarball");
-const TARBALL_OPTION = TARBALL_INDEX === -1 ? null : process.argv[TARBALL_INDEX + 1];
-if (TARBALL_INDEX !== -1) {
-  const value = TARBALL_OPTION;
-  if (value === undefined || value === "" || value.startsWith("-")) {
-    console.error("verify-pack: --tarball needs a path");
+const { KEEP, TARBALL_OPTION } = readOptions();
+
+/**
+ * The command line. An argument that this script does not know, or a second
+ * --tarball, ends it: otherwise it could check another package than the one
+ * that was named.
+ */
+function readOptions() {
+  try {
+    const { values } = parseArgs({
+      options: { keep: { type: "boolean" }, tarball: { type: "string", multiple: true } },
+    });
+    const paths = values.tarball ?? [];
+    if (paths.length > 1 || paths[0] === "") throw new Error("--tarball needs one path");
+    return { KEEP: values.keep === true, TARBALL_OPTION: paths[0] };
+  } catch (err) {
+    console.error(`verify-pack: ${err.message}`);
     process.exit(1);
   }
-}
-// `--tarball=<path>` or a typo must not stage and check another package.
-const UNKNOWN = process.argv
-  .slice(2)
-  .find((arg, i, args) => arg !== "--keep" && arg !== "--tarball" && args[i - 1] !== "--tarball");
-if (UNKNOWN !== undefined) {
-  console.error(`verify-pack: unknown argument ${UNKNOWN}`);
-  process.exit(1);
 }
 
 // Capability → a tool it must register once loaded. The point of the whole
@@ -227,6 +230,12 @@ try {
     if (problems.length) throw new Error(problems.join("\n"));
     return `${packedManifest.bundleDependencies.length} bundled package(s)`;
   });
+  check("the tarball carries no npm config, environment file or stray path", () => {
+    const listing = tarballListing(tarball);
+    const problems = tarballProblems(listing);
+    if (problems.length) throw new Error(problems.join("\n"));
+    return `${listing.filter(Boolean).length} entries under package/`;
+  });
   if (failures > failuresBeforeBundle) throw REFUSAL;
 
   // ------------------------------------------------------------- install ---
@@ -264,7 +273,7 @@ try {
   // ------------------------------------------------- the published graph ---
   // What a consumer actually receives. The tarball carries its dependencies
   // itself, so every installed package must be the name@version bun.lock has.
-  console.log("\nthe installed tree and tarball contents");
+  console.log("\nthe installed tree");
 
   check("every installed package is a version bun.lock has (bob itself excepted)", () => {
     const { compared, problems } = lockVersionProblems({
@@ -273,13 +282,6 @@ try {
     });
     if (problems.length) throw new Error(problems.join("\n"));
     return `${compared} package(s) compared`;
-  });
-
-  check("the tarball carries no npm config, environment file or stray path", () => {
-    const listing = tarballListing(tarball);
-    const problems = tarballProblems(listing);
-    if (problems.length) throw new Error(problems.join("\n"));
-    return `${listing.filter(Boolean).length} entries under package/`;
   });
 
   check("the `bob` bin shim is on PATH and executable", () => {

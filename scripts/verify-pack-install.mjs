@@ -271,10 +271,21 @@ async function assertLockReleaseAge({
   return versions.length;
 }
 
+/** The packages in `lock` that npm did not take out of `tarball`. */
+function packagesOutsideBundle(lock, { installDir, tarball }) {
+  return Object.entries(lock.packages ?? {})
+    .filter(([key, entry]) => key !== "" && entry.inBundle !== true)
+    .filter(([, entry]) => !isPackedTarball(entry.resolved, installDir, tarball))
+    .map(([key, entry]) => `${lockEntryName(key, entry) ?? key}@${entry.version}`);
+}
+
 /**
  * Resolve `tarball`'s dependencies with npm into a lock, verify every resolved
- * registry version's publish time against `now`'s cutoff, then `npm ci` from
- * that lock. Returns `{ cutoff, checked }`.
+ * registry version's publish time against `now`'s cutoff, then install from
+ * that lock: with `npm ci`, or for a `bundled` tarball with
+ * `npm install --ignore-scripts`. After the install of a `bundled` tarball, a
+ * package that npm did not take out of the tarball is an error. Returns
+ * `{ cutoff, checked }`.
  *
  * `registry` is for tests only: verify-pack passes none and npm uses its
  * default. A local test registry must be enabled by the caller.
@@ -362,6 +373,8 @@ export async function installVerifiedTarball({
     concurrency,
   });
 
+  // `npm ci` refuses the lock of a tarball with `bundleDependencies`: the ranges
+  // that the bundled packages declare are not entries in it.
   const installed = bundled
     ? await run(
         "npm",
@@ -385,23 +398,17 @@ export async function installVerifiedTarball({
     error.output = installed.stderr || installed.stdout;
     throw error;
   }
-  if (!bundled) return { cutoff, checked };
-
-  // A tarball with `bundleDependencies` carries its tree inside it, and the
-  // bundled packages declare their own dependency ranges. `npm ci` refuses
-  // that lock (the declared ranges of the bundled packages are not entries in
-  // it), so install from the lock with `npm install` instead, then verify the
-  // lock it writes before reporting the tree as installed.
-  const finalLock = JSON.parse(readFileSync(join(installDir, "package-lock.json"), "utf8"));
-  const rechecked = await assertLockReleaseAge({
-    lock: finalLock,
-    installDir,
-    tarball,
-    registry: baseRegistry,
-    now,
-    fetchImpl,
-    timeoutMs,
-    concurrency,
-  });
-  return { cutoff, checked: rechecked };
+  if (bundled) {
+    // Only the lock that the install writes shows this: the one from
+    // `--package-lock-only` marks a package that the tarball lacks as bundled.
+    const installedLock = JSON.parse(readFileSync(join(installDir, "package-lock.json"), "utf8"));
+    const outside = packagesOutsideBundle(installedLock, { installDir, tarball });
+    if (outside.length > 0) {
+      throw namedError(
+        "BundleIncomplete",
+        `the tarball does not carry ${outside.length} package(s) that its install needs:\n  ${outside.join("\n  ")}`,
+      );
+    }
+  }
+  return { cutoff, checked };
 }

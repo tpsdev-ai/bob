@@ -121,11 +121,11 @@ export function bundleProblems({ manifest, listing }) {
 export function tarballProblems(listing) {
   const problems = [];
   for (const raw of listing) {
+    if (String(raw) === "") continue;
     const entry = String(raw).replace(/^\.\//, "").replace(/\/+$/, "");
-    if (!entry) continue;
     const parts = entry.split("/");
     if (parts[0] !== "package") {
-      problems.push(`${entry} is outside package/`);
+      problems.push(`${raw} is outside package/`);
       continue;
     }
     const stray = parts.findIndex((part) => part === "" || part === "..");

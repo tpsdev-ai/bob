@@ -150,6 +150,20 @@ test("a scope package the lock does not know fails", () => {
   });
 });
 
+test("only bob's own folder is skipped: a nested bob and another scope's bob are compared", () => {
+  withTree((root) => {
+    packageAt(root, "node_modules/@tpsdev-ai/bob", "@tpsdev-ai/bob", "9.9.9");
+    packageAt(root, "node_modules/a", "a", "1.0.0");
+    packageAt(root, "node_modules/a/node_modules/@tpsdev-ai/bob", "@tpsdev-ai/bob", "0.0.1");
+    packageAt(root, "node_modules/@other/bob", "@other/bob", "0.0.1");
+    const { problems } = lockVersionProblems({ root, lock: writeLock(root, [["a", "1.0.0"]]) });
+    expect(problems.map((problem) => problem.split(":")[0]).sort()).toEqual([
+      "node_modules/@other/bob",
+      "node_modules/a/node_modules/@tpsdev-ai/bob",
+    ]);
+  });
+});
+
 test("a scope folder with a package.json of its own hides nothing", () => {
   withTree((root) => {
     packageAt(root, "node_modules/@scope-a", "@scope-a", "1.0.0");
@@ -177,6 +191,13 @@ test("a tarball entry outside package/ fails", () => {
   const problems = tarballProblems(["package/package.json", "secrets/token"]);
   expect(problems).toHaveLength(1);
   expect(problems[0]).toContain("secrets/token");
+});
+
+test("a member that is only a slash or a dot fails, and an empty line is no member", () => {
+  expect(tarballProblems(["", "/", "./"])).toEqual([
+    "/ is outside package/",
+    "./ is outside package/",
+  ]);
 });
 
 test("a tarball with only package/ members passes", () => {

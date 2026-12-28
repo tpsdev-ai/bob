@@ -15,8 +15,8 @@ name: Release — stage-publish (OIDC) + GitHub release
 # The tag push triggers this workflow. (workflow_dispatch is a manual fallback.)
 #
 # WHAT SHIPS: one package — @tpsdev-ai/bob, from the repo root. The CLI, the
-# shell runtime, the role templates and every capability are modules inside
-# it. There is no dependency ordering to get right, no second package
+# shell runtime, the role templates and every implemented capability are
+# modules inside it. There is no dependency ordering to get right, no second package
 # whose version has to match, and no way to approve half a release.
 #
 # ONE-TIME SETUP REQUIRED BEFORE THE FIRST TAG (a human with npm org-owner

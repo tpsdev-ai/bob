@@ -50,6 +50,7 @@ function makeTarball(
   writeFileSync(join(packageDir, "package.json"), `${JSON.stringify(pkg, null, 2)}\n`);
   writeFileSync(join(packageDir, "index.js"), "module.exports = 1;\n");
   for (const [name, content] of Object.entries(files)) {
+    mkdirSync(dirname(join(packageDir, name)), { recursive: true });
     writeFileSync(join(packageDir, name), content);
   }
   const tarball = join(root, `${dir}.tgz`);
@@ -307,6 +308,87 @@ test("a version with no publish time is refused and no install script runs", asy
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+}, 120_000);
+
+/** Install a tarball that carries `carried`, the way verify-pack.mjs does. */
+async function installBundle(
+  registryPackages: Fixture[],
+  carried: { version: string; dependencies?: Record<string, string> },
+) {
+  const root = mkdtempSync(join(tmpdir(), "bob-pack-bundle-"));
+  const lib = makeTarball(root, "lib", { name: "fixture-lib", version: "1.0.0" });
+  const app = makeTarball(
+    root,
+    "app",
+    {
+      name: "app-fixture",
+      version: "1.0.0",
+      dependencies: { "fixture-lib": "^1.0.0" },
+      bundleDependencies: ["fixture-lib"],
+      scripts: { install: "node install.cjs" },
+    },
+    {
+      "install.cjs": 'require("node:fs").writeFileSync(process.env.BOB_AGE_MARKER, "ran");\n',
+      "node_modules/fixture-lib/package.json": JSON.stringify({ name: "fixture-lib", ...carried }),
+    },
+  );
+  const registry = await startRegistry(
+    registryPackages,
+    new Map(registryPackages.map(({ name }) => [name, lib])),
+  );
+  const marker = join(root, "install-script.marker");
+  try {
+    const result = await installVerifiedTarball({
+      tarball: app.tarball,
+      installDir: newInstallDir(root),
+      env: { ...installEnv(root), BOB_AGE_MARKER: marker },
+      now: NOW,
+      registry: registry.url,
+      timeoutMs: 5_000,
+      bundled: true,
+    });
+    return { result, error: undefined, scriptRan: existsSync(marker) };
+  } catch (error) {
+    return { result: undefined, error: error as Error, scriptRan: existsSync(marker) };
+  } finally {
+    await registry.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+const OLD = "2020-01-01T00:00:00.000Z";
+const YOUNG = new Date(NOW - 60 * 60 * 1000).toISOString();
+
+test("a complete bundle installs, and no install script runs", async () => {
+  const { result, error, scriptRan } = await installBundle(
+    [{ name: "fixture-lib", version: "1.0.0", published: OLD }],
+    { version: "1.0.0" },
+  );
+  expect(error).toBeUndefined();
+  expect(result?.checked).toBe(1);
+  expect(scriptRan).toBe(false);
+}, 120_000);
+
+test("a young version inside the bundle is refused", async () => {
+  const { error } = await installBundle(
+    [{ name: "fixture-lib", version: "1.0.1", published: YOUNG }],
+    { version: "1.0.1" },
+  );
+  expect(error?.name).toBe("ReleaseAgeRefused");
+  expect(error?.message).toContain("fixture-lib@1.0.1");
+}, 120_000);
+
+test("a package that npm has to fetch because the bundle does not carry it is refused", async () => {
+  const { error } = await installBundle(
+    [
+      { name: "fixture-lib", version: "1.0.0", published: OLD },
+      { name: "fixture-indirect", version: "1.0.0", published: OLD },
+    ],
+    { version: "1.0.0", dependencies: { "fixture-indirect": "1.0.0" } },
+  );
+  expect(error?.name).toBe("BundleIncomplete");
+  expect(error?.message).toContain("fixture-indirect@1.0.0");
+  expect(error?.message).not.toContain("fixture-lib");
 }, 120_000);
 
 test("an inherited exclusion is refused before resolving against the registry", async () => {

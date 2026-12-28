@@ -7,30 +7,79 @@ import { join } from "node:path";
 const REPO = join(import.meta.dir, "..");
 const VERIFY_PACK = join(REPO, "scripts", "verify-pack.mjs");
 
-test("a --tarball without a usable value, and an unknown argument, exit 1 and stage nothing", () => {
-  const root = mkdtempSync(join(tmpdir(), "bob-pack-tarball-option-"));
+/** Run verify-pack with `args` and a scratch TMPDIR; it must leave nothing of its own there. */
+function verifyPack(root: string, args: string[]) {
+  const env = Object.fromEntries(
+    Object.entries(process.env).filter(([key]) => !/^npm_config_/i.test(key)),
+  );
+  const result = spawnSync("node", [VERIFY_PACK, ...args], {
+    cwd: REPO,
+    env: { ...env, TMPDIR: root },
+    encoding: "utf8",
+    timeout: 10_000,
+  });
+  expect(readdirSync(root).filter((name) => name.startsWith("bob-"))).toEqual([]);
+  return result;
+}
+
+test.each([
+  [["--tarball"], "--tarball"],
+  [["--tarball", ""], "--tarball needs one path"],
+  [["--tarball="], "--tarball needs one path"],
+  [["--tarball", "--keep"], "--tarball"],
+  [["--tarball", "a.tgz", "--tarball"], "--tarball"],
+  [["--tarball", "a.tgz", "--tarball", "b.tgz"], "--tarball needs one path"],
+  [["--tarball", "a.tgz", "b.tgz"], "b.tgz"],
+  [["--tarbal", "a.tgz"], "--tarbal"],
+])("a command line that names no single package ends before any work: %j", (args, message) => {
+  const root = mkdtempSync(join(tmpdir(), "pack-options-"));
   try {
-    const env = Object.fromEntries(
-      Object.entries(process.env).filter(([key]) => !/^npm_config_/i.test(key)),
-    );
-    const noPath = "verify-pack: --tarball needs a path";
-    for (const [args, message] of [
-      [["--tarball"], noPath],
-      [["--tarball", ""], noPath],
-      [["--tarball", "--keep"], noPath],
-      [["--tarball=a.tgz"], "verify-pack: unknown argument --tarball=a.tgz"],
-      [["--tarball", "a.tgz", "b.tgz"], "verify-pack: unknown argument b.tgz"],
-    ] as const) {
-      const result = spawnSync("node", [VERIFY_PACK, ...args], {
-        cwd: REPO,
-        env: { ...env, TMPDIR: root },
-        encoding: "utf8",
-        timeout: 10_000,
-      });
+    const result = verifyPack(root, args);
+    expect(result.status).toBe(1);
+    expect(result.stdout).toBe("");
+    expect(result.stderr).toStartWith("verify-pack: ");
+    expect(result.stderr).toContain(message);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test.each([["--tarball", "missing.tgz"], ["--tarball=missing.tgz"]])(
+  "a --tarball that does not exist is refused, and no other package is checked: %s",
+  (...args) => {
+    const root = mkdtempSync(join(tmpdir(), "pack-missing-"));
+    try {
+      const result = verifyPack(root, args);
       expect(result.status).toBe(1);
-      expect(result.stderr.trim().split("\n")).toEqual([message]);
+      expect(result.stderr).toContain("--tarball missing.tgz does not exist");
+      expect(result.stdout).not.toContain("ok    tarball");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
     }
-    expect(readdirSync(root).filter((name) => name.startsWith("bob-verify-pack-"))).toHaveLength(0);
+  },
+);
+
+test("--tarball checks the given file, and a bundle or stray-file problem stops it before the install", () => {
+  const root = mkdtempSync(join(tmpdir(), "pack-given-"));
+  try {
+    const files = {
+      "package.json": { name: "given", version: "1.0.0", dependencies: { lib: "1.0.0" } },
+      "dist/build-info.json": { version: "1.0.0" },
+      ".env": {},
+    };
+    mkdirSync(join(root, "package", "dist"), { recursive: true });
+    for (const [name, content] of Object.entries(files)) {
+      writeFileSync(join(root, "package", name), JSON.stringify(content));
+    }
+    const tarball = join(root, "given.tgz");
+    expect(spawnSync("tar", ["czf", tarball, "-C", root, "package"]).status).toBe(0);
+    const result = verifyPack(root, ["--tarball", tarball]);
+    const output = result.stdout + result.stderr;
+    expect(result.status).toBe(1);
+    expect(output).toContain("ok    tarball — given.tgz");
+    expect(output).toContain("lib is a dependency but not in bundleDependencies");
+    expect(output).toContain("package/.env is an environment file");
+    expect(output).not.toContain("install (clean dir");
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
