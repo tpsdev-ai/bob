@@ -1,1 +1,1 @@
-- **`bob doctor` reads a `bob.yaml` that is indented as a whole as a launch does (#602).** Before, it reported a missing `tools:` block for such a file.
+- **A `bob.yaml` that is indented as a whole is read the same way everywhere (#602).** Before, only the config of a run removed that indentation: `bob doctor` reported a missing `tools:` block for such a file, `bob launch` refused it, and the mail consumer of a persistent run did not find its `flair:` block.

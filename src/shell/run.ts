@@ -2354,7 +2354,7 @@ export function readAgentToolPolicy(agentDir: string): ToolPolicy {
       `config not found at ${yamlPath} (run 'bob onboard <name>' first, or point --agent-dir at the agent)`,
     );
   }
-  return resolveAgentToolPolicy(readFileSync(yamlPath, "utf8"));
+  return resolveAgentToolPolicy(readBobYamlText(yamlPath));
 }
 
 export interface LaunchOptions {

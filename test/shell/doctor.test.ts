@@ -111,6 +111,16 @@ describe("runDoctor", () => {
     expect(wanted.find((c) => c.name === "tool allowlist")?.status).toBe("ok");
     expect(wanted.some((c) => c.name.startsWith("web"))).toBe(true);
     expect(checks(plain.replace(/^(?=.)/gm, "  "))).toEqual(wanted);
+
+    // A wrong key in provider: is named with its line.
+    const wrong = plain.replace("  context_window:", "  context_windw:");
+    expect(wrong).not.toBe(plain);
+    const line = wrong.split("\n").findIndex((l) => l.includes("context_windw")) + 1;
+    const refused = checks(wrong);
+    expect(refused.find((c) => c.name === "provider.context_window")?.detail).toContain(
+      `line ${line}`,
+    );
+    expect(checks(wrong.replace(/^(?=.)/gm, "  "))).toEqual(refused);
   });
 
   it("all-green report for a healthy agent", () => {
