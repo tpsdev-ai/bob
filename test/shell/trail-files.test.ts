@@ -357,7 +357,7 @@ describe("the recorder", () => {
       const name = index === 0 ? `${mark} x` : mark;
       expect(r.record("model", { prov: name, model: name, summary: mark, extra: mark })).toBe(7);
       const counts = { in: mark, cached: mark, out: mark, think: mark, ms: mark };
-      const call = { prov: name, model: name, res: mark, extra: mark };
+      const call = { prov: name, model: name, summary: mark, res: mark, extra: mark };
       expect(r.record("model.end", { ...call, ...counts })).toBe(8);
       expect(r.record("gap", { from: mark, to: mark, why: mark, extra: mark })).toBe(9);
       expect(r.stop(mark as unknown as number)).toBe(10);
@@ -550,6 +550,8 @@ describe("the recorder", () => {
           return `${"m".repeat(64)}-01234567-89ab-cdef-0123-456789abcdef`;
         case "agent":
           return "a".repeat(64);
+        case "host":
+          return "h".repeat(253);
         case "parent":
           return parent;
         case "boolean":

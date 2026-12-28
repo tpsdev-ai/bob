@@ -213,7 +213,7 @@ describe("the Discord capability's drops", () => {
   });
 
   it("writes no-text for an owner's direct message with empty content", () => {
-    const trail = opened();
+    opened();
     const client = new FakeClient();
     let turns = 0;
     wire(client, {
@@ -224,7 +224,6 @@ describe("the Discord capability's drops", () => {
     });
     client.fire({ content: "", ownerDm: true, mentionsBot: false });
     expect(lines()).toEqual([line(2, { org: "discord-dm", why: "no-text" })]);
-    expect(turns).toBe(0);
     expect(turns).toBe(0);
   });
 
@@ -762,6 +761,21 @@ describe("the channel itself", () => {
       line(7, { org: "voice", why: "other" }),
     ]);
     expect(fileText(trail)).not.toContain(MARK);
+  });
+
+  it("writes nothing for a field that cannot be read, and leaves no hole", () => {
+    opened();
+    const fields = {
+      get org(): string {
+        throw new Error(MARK);
+      },
+    };
+    const bus = channel("bob:trail");
+    bus.publish({ kind: "in.no", fields });
+    bus.publish({ kind: "mem", fields: { op: "search" }, rows: [{ id: "m-1" }, fields] });
+    notTaken("voice", "not-allowed");
+    expect(lines()).toEqual([line(2, { org: "voice", why: "not-allowed" })]);
+    expect(auditTrail("agent-a", home).findings).toEqual([]);
   });
 
   it("writes nothing for another kind on the channel", () => {
