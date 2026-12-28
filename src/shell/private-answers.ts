@@ -520,6 +520,8 @@ export function createPrivateAnswers(options: PrivateAnswersOptions): AnswerQues
     let modelCalls = 0;
     let opening: Promise<PrivateReads> | undefined;
     let lookup: Promise<PrivateReadOutcome> | undefined;
+    /** The calls of the model's last answer that bob has not come to yet. */
+    let waiting: ToolCall[] = [];
 
     const lookUp = async (reads: PrivateReads, call: ToolCall): Promise<string> => {
       const trail = options.trail;
@@ -615,10 +617,11 @@ export function createPrivateAnswers(options: PrivateAnswersOptions): AnswerQues
         paused.clear();
         const context = { systemPrompt, messages, tools: offered };
         const said = await within(runtime.completeSimple(model, context, request), signal);
+        waiting = said.content.filter((part) => part.type === "toolCall");
         if (said.stopReason === "length") throw new NoAnswer("output limit");
         if (!["stop", "toolUse"].includes(said.stopReason)) throw new NoAnswer("model error");
         let content = said.content.filter((part) => part.type !== "thinking");
-        if (!content.some((part) => part.type === "toolCall")) {
+        if (waiting.length === 0) {
           if (lookups.some((name) => name !== "unknown")) {
             const written = content.map((part) => (part.type === "text" ? part.text : "")).join("");
             const wrong = daysChecked ? undefined : wrongWeekdays(written, today);
@@ -632,11 +635,11 @@ export function createPrivateAnswers(options: PrivateAnswersOptions): AnswerQues
           if (!tools.includes(UPCOMING)) throw new NoAnswer("no lookup");
           // A text without a lookup is dropped: bob looks up the coming days and asks again.
           const list = { id: UPCOMING, name: UPCOMING, arguments: comingDays() };
-          content = [{ type: "toolCall", ...list }];
+          waiting = [{ type: "toolCall", ...list }];
+          content = [...waiting];
         }
         messages.push({ ...said, content });
-        for (const call of content) {
-          if (call.type !== "toolCall") continue;
+        for (let call = waiting.shift(); call !== undefined; call = waiting.shift()) {
           const text = await lookUp(reads, call);
           const result = { toolCallId: call.id, toolName: call.name, isError: false };
           const timestamp = Date.now();
@@ -657,6 +660,7 @@ export function createPrivateAnswers(options: PrivateAnswersOptions): AnswerQues
       text = await answer();
     } catch (err) {
       reason = err instanceof NoAnswer ? err.message : "error";
+      for (const { name } of waiting) options.trail?.record("tool.no", { name, why: "given-up" });
     }
     // After the text, the reads close as soon as they are open: a lookup still running goes on to no other calendar.
     const closed = opening?.then((reads) => reads.close());
