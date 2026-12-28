@@ -88,7 +88,7 @@ export const TRAIL_IN_NO_WHY = [
   "failed",
   "other",
 ] as const;
-/** What a request is for, by the options with which pi makes the ones it needs for itself. */
+/** What a request is for, by an option that pi gives to those that it makes for itself. */
 export const TRAIL_MODEL_USES = ["summary", "refresh"] as const;
 /** How a request to a model ended; `failed` is every other end. */
 export const TRAIL_MODEL_RESULTS = [
