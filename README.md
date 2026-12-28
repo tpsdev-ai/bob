@@ -550,13 +550,13 @@ session, a talk, an interactive launch) writes one file,
 variable holds an absolute path. The month is the one of its start, in UTC. New folders
 are `0700` and new files `0600`. One line per step: `start`, `stop`, `turn`, `turn.end`,
 `tool`, `tool.end`, `tool.no` (a call that was stopped before bob let it through),
-`model`, `model.end`, `conn`, `conn.end`, `req`, `proc`, `proc.end` and `gap` (steps
-whose lines could not be written). Each line has a number, the time, the milliseconds
-since the process opened its trail and a SHA-256 over the hash of the line before and
-its own text without that hash. Lines hold no message, answer, argument or error text:
-each kind has a fixed table of fields, and a value that does not fit is replaced: by
-`unlisted` when it should name a tool of the session or a job of `bob.yaml`, by
-`unknown` for a `parent`, else by `other`.
+`in.no` (an arrival that became no turn), `model`, `model.end`, `conn`, `conn.end`,
+`req`, `proc`, `proc.end` and `gap` (steps whose lines could not be written). Each line
+has a number, the time, the milliseconds since the process opened its trail and a
+SHA-256 over the hash of the line before and its own text without that hash. Lines hold
+no message, answer, argument or error text: each kind has a fixed table of fields, and a
+value that does not fit is replaced: by `unlisted` when it should name a tool of the
+session or a job of `bob.yaml`, by `unknown` for a `parent`, else by `other`.
 
 A `tool` line means that bob let the call through; pi runs it after that. When the turn
 is cancelled in between, the tool did not run; its end then says `failed`. `stop` is
@@ -594,6 +594,29 @@ provider's client repeats by itself is not.
 bob does not check what the two names say: one with 1 to 64 ASCII letters, digits and
 `. _ : / -` stands in the line as it is, any other is `other`. So put no secret and no
 private path into the name of a provider or a model.
+
+When bob decides that one of these gets no turn, an `in.no` line says so: a direct
+message of somebody else that reached its Discord client, a server message that it was
+to answer, a complete job of `bob.yaml`, a mail in its inbox, or a transcript that
+addresses it and reached the voice admission. The line has where it arrived, the job
+when one names it, and why: `not-allowed` (bob takes none of this kind, or did not
+accept its sender, recipient, place or signature), `busy` (the limits of the voice
+admission, or its turn could not begin then, as when the robot was muted while it
+waited), `duplicate` (a mail whose turn has ended already, also before a restart, or
+whose id another one has), `malformed` (a job's schedule that the scheduler rejects as
+it starts, a mail that cannot be read or that bob set aside), `stopping`, `no-text` or
+`failed` (another error came before the turn began). bob copies no name, id or address
+of a sender and no word of a message into it.
+
+The line is written when that is decided, and for a mail when it has left the inbox; a
+mail for which this process has started a turn's program has none, however late it
+leaves. When bob stops, a job that is due and waits for another one has its line at
+once. An arrival that nothing was decided about when the process ends has none. A server
+message has none when it does not address bob and `dispatchAll` is off, when bob does
+not serve its channel, and when bob's Discord client does not know that channel yet. A
+direct message may have none when `bob.yaml` names no owner. What bob says itself has
+none, nor has a job whose schedule has no time to come, nor what the robot hears and
+drops before the voice admission, as while it is muted or has no link.
 
 From the `start` line to the `stop` line, bob writes down the outbound connections and
 requests that Node and undici announce of this process, and the programs that it starts. A
@@ -639,14 +662,14 @@ the process's own account of what it does: code that runs in it can keep somethi
 them.
 
 `bob audit <agent> [--from <time>] [--to <time>] [--json] [--check]` prints the starts
-and stops, the turns with their tools, refusals, model calls, requests, failed
-connections and programs, the model calls, connections, requests and programs outside a
-turn and, without `--from` and `--to`, how each process stands whose file has a whole
-line and no stop line. A time is `HH:MM` (today), `YYYY-MM-DD` or `YYYY-MM-DDTHH:MM`, on
-this computer's clock. The report ends by naming what is not recorded yet (arrivals,
-memory, files, which lookups a talk makes), and that the agent's own account writes the
-files. `--json` prints the whole lines themselves, with or without `--check`; with a
-time range only those within it, so the end of a turn can be missing there.
+and stops, the arrivals that became no turn, the turns with their tools, refusals, model
+calls, requests, failed connections and programs, the model calls, connections, requests
+and programs outside a turn and, without `--from` and `--to`, how each process stands
+whose file has a whole line and no stop line. A time is `HH:MM` (today), `YYYY-MM-DD` or
+`YYYY-MM-DDTHH:MM`, on this computer's clock. The report ends by naming what is not
+recorded yet (memory, files, which lookups a talk makes), and that the agent's own account
+writes the files. `--json` prints the whole lines themselves, with or without `--check`;
+with a time range only those within it, so the end of a turn can be missing there.
 
 `--check` alone prints what is wrong with the files instead of the report: a line that
 is not whole or was changed, one that was removed or added between two others, a hole, a
