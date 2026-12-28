@@ -36,11 +36,14 @@ const BOOT = "0123456789abcdef";
 const CLOCK = Date.UTC(2026, 11, 28, 9, 0, 0);
 const MARK = "MARKER-WORD";
 /** What a turn that comes too late is refused with: a plain error, as it was without the trail. */
-const CLOSED = ["bob: turn admission is closed", Error.prototype];
+const CLOSED = ["bob: turn admission is closed", "a plain error"];
 const refusalOf = (turn: Promise<unknown>) =>
   turn.then(
     () => "a turn",
-    (err: Error) => [err.message, Object.getPrototypeOf(err)],
+    (err: Error) => [
+      err.message,
+      Object.getPrototypeOf(err) === Error.prototype ? "a plain error" : "another class",
+    ],
   );
 
 let home: string;
@@ -433,10 +436,13 @@ describe("the reachy capability's drops", () => {
 });
 
 describe("cron and mail", () => {
-  it("writes malformed for a cron entry whose schedule cannot be read", () => {
-    const trail = opened(["nightly"]);
+  it("writes malformed for a cron entry whose schedule cannot be read, and nothing for one whose time is over", () => {
+    const trail = opened(["over", "nightly"]);
     const scheduler = startCronScheduler({
-      entries: [{ name: "nightly", schedule: "not a schedule", prompt: MARK }],
+      entries: [
+        { name: "over", schedule: "2020-01-01T00:00:00", prompt: MARK },
+        { name: "nightly", schedule: "not a schedule", prompt: MARK },
+      ],
       fire: async () => {},
       log: () => {},
     });
@@ -745,8 +751,11 @@ describe("cron and mail", () => {
       expect([turns, lines()]).toEqual([1, [line(2, { org: "mail", why: "duplicate" })]]);
     }, 15_000);
 
-  for (const how of ["is taken out of the inbox by hand", "waits for the next run"] as const)
-    it(`writes duplicate when a mail had its turn, ${how} and is delivered again`, async () => {
+  for (const how of [
+    "is taken out by hand and delivered again",
+    "waits in the inbox for the next run",
+  ] as const)
+    it(`writes duplicate when a mail had its turn and ${how}`, async () => {
       opened();
       const inbox = join(home, "inbox");
       const flint = testKey();
@@ -774,7 +783,7 @@ describe("cron and mail", () => {
       await consumer.poll();
       expect(existsSync(join(inbox, "new", "1.json"))).toBe(true);
       rmSync(target, { recursive: true });
-      if (how === "waits for the next run") {
+      if (how === "waits in the inbox for the next run") {
         await consumer.stop();
         consumer = start();
       } else {

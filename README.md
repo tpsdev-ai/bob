@@ -596,16 +596,17 @@ bob does not check what the two names say: one with 1 to 64 ASCII letters, digit
 private path into the name of a provider or a model.
 
 When bob decides that one of these gets no turn, an `in.no` line says so: a direct
-message that reached its Discord client, a server message that it was to answer, a job
-of `bob.yaml`, a mail in its inbox, or a transcript that addresses it and reached the
-voice admission. The line has where it arrived, the job when one names it, and why:
-`not-allowed` (bob takes none of this kind, or did not accept its sender, recipient,
-place or signature), `busy` (the limits of the voice admission, or its turn could not
-begin then, as when the robot was muted while it waited), `duplicate` (a mail whose turn
-has ended already, also before a restart, or whose id another one has), `malformed` (a
-job's schedule that the scheduler rejects, a mail that cannot be read or that bob set
-aside), `stopping`, `no-text` or `failed` (another error came before the turn began).
-bob copies no name, id or address of a sender and no word of a message into it.
+message of somebody else that reached its Discord client, a server message that it was
+to answer, a complete job of `bob.yaml`, a mail in its inbox, or a transcript that
+addresses it and reached the voice admission. The line has where it arrived, the job
+when one names it, and why: `not-allowed` (bob takes none of this kind, or did not
+accept its sender, recipient, place or signature), `busy` (the limits of the voice
+admission, or its turn could not begin then, as when the robot was muted while it
+waited), `duplicate` (a mail whose turn has ended already, also before a restart, or
+whose id another one has), `malformed` (a job's schedule that the scheduler rejects as
+it starts, a mail that cannot be read or that bob set aside), `stopping`, `no-text` or
+`failed` (another error came before the turn began). bob copies no name, id or address
+of a sender and no word of a message into it.
 
 The line is written when that is decided, and for a mail when it has left the inbox; a
 mail for which this process has started a turn's program has none, however late it
@@ -613,8 +614,9 @@ leaves. When bob stops, a job that is due and waits for another one has its line
 once. An arrival that nothing was decided about when the process ends has none. A server
 message has none when it does not address bob and `dispatchAll` is off, when bob does
 not serve its channel, and when bob's Discord client does not know that channel yet. A
-direct message may have none when `bob.yaml` names no owner. What the robot hears while
-it is muted or has no link has none.
+direct message may have none when `bob.yaml` names no owner. What bob says itself has
+none, nor has a job whose schedule has no time to come, nor what the robot hears and
+drops before the voice admission, as while it is muted or has no link.
 
 From the `start` line to the `stop` line, bob writes down the outbound connections and
 requests that Node and undici announce of this process, and the programs that it starts. A
