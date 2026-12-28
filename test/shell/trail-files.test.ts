@@ -572,14 +572,20 @@ describe("the recorder", () => {
           return tool;
         case "job":
           return job;
-        case "name":
-          return "m".repeat(64);
         case "host":
           return "h".repeat(253);
+        case "name":
+          return "m".repeat(64);
+        case "memid":
+          return `${"m".repeat(64)}-01234567-89ab-cdef-0123-456789abcdef`;
+        case "agent":
+          return "a".repeat(64);
         case "parent":
           return parent;
         case "boolean":
           return false;
+        default:
+          throw new Error(`unknown field type: ${String(spec.type)}`);
       }
     };
 
@@ -1454,7 +1460,7 @@ describe("the reader", () => {
     // Process 1 stands for a process that is running and belongs to someone else.
     wanted.push(`${time()} last line; no stop line; a process 1 is running`);
     const footer = [
-      "Not recorded yet: memory, files; which lookups a talk makes.",
+      "Not recorded yet: files; which lookups a talk makes.",
       "The agent's own account writes these files.",
     ];
     const report = (agent: string, bounds: { from?: string; to?: string } = {}): string[] => {
@@ -1564,9 +1570,32 @@ describe("the reader", () => {
     expect(formatReport(auditTrail("agent-a", home))).toEqual([
       ...wanted,
       "No faults found in the files.",
-      "Not recorded yet: memory, files; which lookups a talk makes.",
+      "Not recorded yet: files; which lookups a talk makes.",
       "The agent's own account writes these files.",
     ]);
+  });
+
+  it("outside a turn, a program or a model call that begins in the time range and ends after it is told as open", () => {
+    const clock = { t: Date.UTC(2026, 11, 27, 9, 0, 0) };
+    const r = rec("agent-a", clock);
+    const proc = r.record("proc", { prog: "git" });
+    const model = r.record("model", { prov: "ollama", model: "m" });
+    clock.t += 60_000;
+    r.record("proc.end", { prog: "git", res: "ok", rc: 0 }, { step: proc });
+    r.record("model.end", { prov: "ollama", model: "m", res: "ok" }, { step: model });
+    const said = (from?: number, to?: number) =>
+      formatReport(auditTrail("agent-a", home), from, to)
+        .filter((text) => /program git|outside a turn/.test(text))
+        .map((text) => text.slice(text.indexOf(" ") + 1));
+    const early = said(undefined, clock.t - 1);
+    expect(early).toHaveLength(2);
+    expect(early[0]).toEndWith("program git: open");
+    expect(early[1]).toContain("ollama m without an end 1");
+    for (const all of [said(), said(clock.t)]) {
+      expect(all).toHaveLength(2);
+      expect(all[0]).toEndWith("program git: ok");
+      expect(all[1]).toContain("ollama m ok 1");
+    }
   });
 
   it("--json keeps to the time range, both ends included", () => {

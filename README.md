@@ -550,13 +550,14 @@ session, a talk, an interactive launch) writes one file,
 variable holds an absolute path. The month is the one of its start, in UTC. New folders
 are `0700` and new files `0600`. One line per step: `start`, `stop`, `turn`, `turn.end`,
 `tool`, `tool.end`, `tool.no` (a call that was stopped before bob let it through),
-`in.no` (an arrival that became no turn), `model`, `model.end`, `conn`, `conn.end`,
-`req`, `proc`, `proc.end` and `gap` (steps whose lines could not be written). Each line
-has a number, the time, the milliseconds since the process opened its trail and a
-SHA-256 over the hash of the line before and its own text without that hash. Lines hold
-no message, answer, argument or error text: each kind has a fixed table of fields, and a
-value that does not fit is replaced: by `unlisted` when it should name a tool of the
-session or a job of `bob.yaml`, by `unknown` for a `parent`, else by `other`.
+`in.no` (an arrival that became no turn), `mem`, `mem.row`, `mem.held`, `model`,
+`model.end`, `conn`, `conn.end`, `req`, `proc`, `proc.end` and `gap` (steps whose lines
+could not be written). Each line has a number, the time, the milliseconds since the
+process opened its trail and a SHA-256 over the hash of the line before and its own text
+without that hash. Lines hold no message, answer, argument or error text: each kind has
+a fixed table of fields, and a value that does not fit is replaced: by `unlisted` when
+it should name a tool of the session or a job of `bob.yaml`, by `unknown` for a
+`parent`, by `another name` for the owner of a memory, else by `other`.
 
 A `tool` line means that bob let the call through; pi runs it after that. When the turn
 is cancelled in between, the tool did not run; its end then says `failed`. `stop` is
@@ -618,6 +619,24 @@ direct message may have none when `bob.yaml` names no owner. What bob says itsel
 none, nor has a job whose schedule has no time to come, nor what the robot hears and
 drops before the voice admission, as while it is muted or has no link.
 
+A `mem` line is one use of Flair by bob's own client: a memory `search`, `get`, `list`,
+`write` or `delete`, a `soul` entry read or written, or the `start` context of a session.
+It says how that ended for bob (`ok`, `not-found`, `refused` for an answer 401 or 403 that
+the client could read, or `failed`, also for an answer over the size limit and for a call
+that bob's client did not send), its milliseconds and, when it ended `ok` or `not-found`,
+in `rows` how many rows the client returned, wrote or deleted; `start` has none, because
+bob takes one text from Flair's answer. A `mem.row` line follows for each of these rows,
+with its `id`, its owner in `of` when the row names one, and `vis`: `private`, `shared` or
+`unknown`; for a write these are what bob asked for. An id is kept when it is a name of
+`a-z`, `0-9` and `-` with at most 64 characters, a hyphen and a UUID in small letters, the
+form that bob's own ids have by default; any other is `other`, because it can be words
+that somebody chose. An owner without such a name is `another name`. `mem.held` says how
+many rows a filter took out: memories that the conversation may not see, or, when bob
+lists the memories of another agent, private ones and those of anyone else; what only a
+limit cuts off is not counted. When a turn with a number was open as the use began, these
+lines have that number. The `mem` line is written when the use has ended for bob: one that
+a kill cuts off has none, and a write that `failed` can still be in Flair.
+
 From the `start` line to the `stop` line, bob writes down the outbound connections and
 requests that Node and undici announce of this process, and the programs that it starts. A
 `conn` line is a connection that was made or that failed, with the host as it was asked
@@ -661,15 +680,17 @@ was open as the connection, request or program began, the line has that number. 
 the process's own account of what it does: code that runs in it can keep something out of
 them.
 
-`bob audit <agent> [--from <time>] [--to <time>] [--json] [--check]` prints the starts
-and stops, the arrivals that became no turn, the turns with their tools, refusals, model
-calls, requests, failed connections and programs, the model calls, connections, requests
-and programs outside a turn and, without `--from` and `--to`, how each process stands
-whose file has a whole line and no stop line. A time is `HH:MM` (today), `YYYY-MM-DD` or
-`YYYY-MM-DDTHH:MM`, on this computer's clock. The report ends by naming what is not
-recorded yet (memory, files, which lookups a talk makes), and that the agent's own account
-writes the files. `--json` prints the whole lines themselves, with or without `--check`;
-with a time range only those within it, so the end of a turn can be missing there.
+`bob audit <agent> [--from <time>] [--to <time>] [--json] [--check]` prints the starts and
+stops, the arrivals that became no turn, the turns with their tools, refusals, model
+calls, requests, failed connections, programs and memory use, the model calls, memory use,
+connections, requests and programs outside a turn and, without `--from` and `--to`, how
+each process stands whose file has a whole line and no stop line. A time is `HH:MM`
+(today), `YYYY-MM-DD` or `YYYY-MM-DDTHH:MM`, on this computer's clock. The report ends by
+naming what is not recorded yet (files, which lookups a talk makes), and that the agent's
+own account writes the files. `--json` prints the whole lines themselves, with or without
+`--check`; with a time range only those within it, both ends included, so the end of a
+turn can be missing there. The report takes the turns that began in the range and sums up
+what is listed above from the whole file, also what came after `--to`.
 
 `--check` alone prints what is wrong with the files instead of the report: a line that
 is not whole or was changed, one that was removed or added between two others, a hole, a

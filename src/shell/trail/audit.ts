@@ -242,8 +242,43 @@ function notTakenText(line: TrailLine): string {
   return `not taken: ${String(line.org)}${job}, ${String(line.why)}`;
 }
 
+/** What these lines say of memory: the uses, whose memories they read, and what was kept back.
+ *  The labels hold a space, which no agent's name does. */
+function memoryText(lines: readonly TrailLine[]): string | undefined {
+  const calls = lines.filter((line) => line.k === "mem");
+  const reads = calls.filter((line) => ["search", "get", "list"].includes(String(line.op)));
+  const steps = new Set(reads.map((line) => line.n));
+  const rows = lines.filter((line) => line.k === "mem.row" && steps.has(line.step as number));
+  const sum = (counted: readonly TrailLine[]): number =>
+    counted.map((line) => line.rows).reduce((total: number, n) => total + (isCount(n) ? n : 0), 0);
+  const read = sum(reads);
+  const held = sum(lines.filter((line) => line.k === "mem.held"));
+  const missing = read - rows.length;
+  const how = countNames(calls, (line) =>
+    line.res === "ok" ? String(line.op) : `${String(line.op)} ${String(line.res)}`,
+  );
+  const whose = [
+    countNames(rows, (line) => {
+      if (line.of === undefined) return "no owner";
+      return line.of === line.agent ? "its own" : String(line.of);
+    }),
+    missing > 0 && `without a line ${missing}`,
+  ];
+  const parts = [
+    how,
+    read > 0 && `${read} read (${whose.filter(Boolean).join(", ")})`,
+    held > 0 && `${held} held back`,
+  ];
+  const text = parts.filter(Boolean).join(", ");
+  return text === "" ? undefined : `memory: ${text}`;
+}
+
 /** A step that belongs to no turn. A model call or a program that has an end is told there. */
-function loneText(line: TrailLine, open: ReadonlySet<TrailLine>): string | undefined {
+function loneText(
+  line: TrailLine,
+  lines: readonly TrailLine[],
+  open: ReadonlySet<TrailLine>,
+): string | undefined {
   const known = [line.host, line.port].filter((part) => part !== undefined).join(":");
   const place = line.unix === true ? "a local socket" : known;
   switch (line.k) {
@@ -251,6 +286,13 @@ function loneText(line: TrailLine, open: ReadonlySet<TrailLine>): string | undef
     case "model.end":
       if (line.k === "model" && !open.has(line)) return undefined;
       return `outside a turn: ${modelText([line])}`;
+    case "mem":
+      return memoryText([
+        line,
+        ...lines.filter((row) => row.k === "mem.row" && row.step === line.n),
+      ]);
+    case "mem.held":
+      return memoryText([line]);
     case "conn": {
       const why = line.err === undefined ? "" : ` failed (${String(line.err)})`;
       return `connection to ${place}${why}`;
@@ -298,6 +340,8 @@ function turnText(file: TrailFile, turn: TrailLine): string {
     bits.push(`${programs.length} programs (${names})`);
   }
   const job = typeof turn.job === "string" ? ` ${turn.job}` : "";
+  const memory = memoryText(own);
+  if (memory !== undefined) bits.unshift(memory);
   const res = String(kind("turn.end")[0]?.res ?? "open");
   return `turn ${String(turn.org)}${job}: ${res}${bits.length > 0 ? ` — ${bits.join(", ")}` : ""}`;
 }
@@ -321,9 +365,10 @@ function endText(file: TrailFile): string {
 export function formatReport(read: AuditRead, from = -Infinity, to = Infinity): string[] {
   const out: string[] = [];
   for (const file of read.files) {
-    const open = new Set(["model", "proc"].flatMap((kind) => openOf(file.lines, kind)));
-    for (const line of file.lines) {
-      if (lineTime(line) < from || lineTime(line) > to) continue;
+    const within = file.lines.filter((line) => !(lineTime(line) < from || lineTime(line) > to));
+    // Outside a turn, one that begins in the time range and ends after it is told as open.
+    const open = new Set(["model", "proc"].flatMap((kind) => openOf(within, kind)));
+    for (const line of within) {
       if (line.k === "start") {
         const parent = typeof line.parent === "string" ? `, parent ${line.parent}` : "";
         const text = `start, version ${String(line.ver)}, process ${String(line.pid)}${parent}`;
@@ -339,7 +384,7 @@ export function formatReport(read: AuditRead, from = -Infinity, to = Infinity): 
         // A line of its own, also when it falls inside a turn's time.
         out.push(`${clockOf(line)} ${notTakenText(line)}`);
       } else if (line.turn === undefined) {
-        const text = loneText(line, open);
+        const text = loneText(line, file.lines, open);
         if (text !== undefined) out.push(`${clockOf(line)} ${text}`);
       }
     }
@@ -354,7 +399,7 @@ export function formatReport(read: AuditRead, from = -Infinity, to = Infinity): 
       ? "No faults found in the files."
       : `The files have ${faults} fault(s); --check lists them.`,
   );
-  out.push("Not recorded yet: memory, files; which lookups a talk makes.");
+  out.push("Not recorded yet: files; which lookups a talk makes.");
   out.push("The agent's own account writes these files.");
   return out;
 }

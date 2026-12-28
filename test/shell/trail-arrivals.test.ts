@@ -1334,7 +1334,9 @@ describe("the channel itself", () => {
         throw new Error(MARK);
       },
     };
-    channel("bob:trail").publish({ kind: "in.no", fields });
+    const bus = channel("bob:trail");
+    bus.publish({ kind: "in.no", fields });
+    bus.publish({ kind: "mem", fields: { op: "search" }, rows: [{ id: "m-1" }, fields] });
     notTaken("voice", "not-allowed");
     expect(lines()).toEqual([line(2, { org: "voice", why: "not-allowed" })]);
     expect(auditTrail("agent-a", home).findings).toEqual([]);
