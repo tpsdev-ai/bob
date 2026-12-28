@@ -1945,7 +1945,7 @@ describe("the reader", () => {
     ]);
   });
 
-  it("folds equal connections and equal requests of a run into its first one", () => {
+  it("folds equal connections and equal requests in a row into the first one", () => {
     const clock = { t: Date.UTC(2026, 11, 27, 9, 0, 0) };
     const r = rec("agent-a", clock);
     const time = (): string => new Date(clock.t).toLocaleString("sv-SE");
@@ -1983,27 +1983,37 @@ describe("the reader", () => {
     ["gap", {}, "hole: steps 3 to 3 have no line (disk-full)"],
     ["set", { prov: "prov-a", model: "model-a" }, "session: prov-a/model-a, no tools"],
     ["proc", { prog: "git" }, "program git: open"],
-  ])("ends a run at a line of the kind %s", (kind, fields, text) => {
-    const clock = { t: Date.UTC(2026, 11, 27, 9, 0, 0) };
-    let full = false;
-    const write = (fd: number, data: Buffer) => (full ? 0 : writeSync(fd, data));
-    const r = rec("agent-a", clock, { write });
-    const twoEqual = () => {
-      for (let i = 0; i < 2; i++) r.record("conn", { host: "flair.test", port: 443 });
-    };
-    twoEqual();
-    // A hole is told with the first line that can be written after it.
-    full = kind === "gap";
-    r.record(full ? "conn" : kind, fields);
-    full = false;
-    twoEqual();
-    const said = formatReport(auditTrail("agent-a", home), undefined, clock.t).slice(0, -3);
-    const time = new Date(clock.t).toLocaleString("sv-SE");
-    const twice = `${time} connection to flair.test:443, 2 times until ${time}`;
-    expect(said).toEqual([twice, `${time} ${text}`, twice]);
-  });
+    [
+      "model",
+      { prov: "p", model: "m" },
+      "outside a turn: 1 model calls (p m without an end 1; 0 tokens in, 0 out)",
+    ],
+    ["mem", { op: "start", res: "ok", ms: 0 }, "memory: start 1"],
+    ["mem.held", { rows: 1 }, "memory: 1 held back"],
+  ])(
+    "folds nothing across another line of the report, here of the kind %s",
+    (kind, fields, text) => {
+      const clock = { t: Date.UTC(2026, 11, 27, 9, 0, 0) };
+      let full = false;
+      const write = (fd: number, data: Buffer) => (full ? 0 : writeSync(fd, data));
+      const r = rec("agent-a", clock, { write });
+      const twoEqual = () => {
+        for (let i = 0; i < 2; i++) r.record("conn", { host: "flair.test", port: 443 });
+      };
+      twoEqual();
+      // A hole is told with the first line that can be written after it.
+      full = kind === "gap";
+      r.record(full ? "conn" : kind, fields);
+      full = false;
+      twoEqual();
+      const said = formatReport(auditTrail("agent-a", home), undefined, clock.t).slice(0, -3);
+      const time = new Date(clock.t).toLocaleString("sv-SE");
+      const twice = `${time} connection to flair.test:443, 2 times until ${time}`;
+      expect(said).toEqual([twice, `${time} ${text}`, twice]);
+    },
+  );
 
-  it("folds nothing but connections and requests, and nothing across two processes", () => {
+  it("folds neither two equal arrivals nor connections of two processes", () => {
     const clock = { t: Date.UTC(2026, 11, 27, 9, 0, 0) };
     for (const r of [rec("agent-a", clock), rec("agent-a", clock)]) {
       r.record("conn", { host: "flair.test", port: 443 });
@@ -2014,6 +2024,25 @@ describe("the reader", () => {
     const time = new Date(clock.t).toLocaleString("sv-SE");
     const [conn, no] = [`${time} connection to flair.test:443`, `${time} not taken: voice, busy`];
     expect(said).toEqual([conn, no, no, conn, conn, no, no, conn]);
+  });
+
+  it("tells the rows of each memory use, also those that were written after the time range", () => {
+    const clock = { t: Date.UTC(2026, 11, 27, 9, 0, 0) };
+    const r = rec("agent-a", clock);
+    const id = "agent-a-11111111-2222-4333-8444-555555555555";
+    for (const of of ["agent-a", "agent-b"]) {
+      const step = r.record("mem", { op: "search", res: "ok", rows: 2, ms: 0 });
+      for (let i = 0; i < 2; i++) {
+        clock.t += 1000;
+        r.record("mem.row", { id, of, vis: "shared" }, { step });
+      }
+    }
+    const read = auditTrail("agent-a", home);
+    const said = formatReport(read, undefined, clock.t - 2000);
+    expect(said.slice(0, -3).map((text) => text.slice(20))).toEqual([
+      "memory: search 1, 2 read (its own 2)",
+      "memory: search 1, 2 read (agent-b 2)",
+    ]);
   });
 
   it("outside a turn, a program or a model call that begins in the time range and ends after it is told as open", () => {

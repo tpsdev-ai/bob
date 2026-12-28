@@ -305,7 +305,7 @@ function memoryText(lines: readonly TrailLine[]): string | undefined {
 /** A step that belongs to no turn. A model call or a program that has an end is told there. */
 function loneText(
   line: TrailLine,
-  lines: readonly TrailLine[],
+  rows: ReadonlyMap<unknown, readonly TrailLine[]>,
   open: ReadonlySet<TrailLine>,
 ): string | undefined {
   const known = [line.host, line.port].filter((part) => part !== undefined).join(":");
@@ -316,10 +316,7 @@ function loneText(
       if (line.k === "model" && !open.has(line)) return undefined;
       return `outside a turn: ${modelText([line])}`;
     case "mem":
-      return memoryText([
-        line,
-        ...lines.filter((row) => row.k === "mem.row" && row.step === line.n),
-      ]);
+      return memoryText([line, ...(rows.get(line.n) ?? [])]);
     case "mem.held":
       return memoryText([line]);
     case "conn": {
@@ -443,6 +440,7 @@ function endText(file: TrailFile): string {
 function lineText(
   line: TrailLine,
   file: TrailFile,
+  rows: ReadonlyMap<unknown, readonly TrailLine[]>,
   open: ReadonlySet<TrailLine>,
   settings: Set<string>,
 ): string | undefined {
@@ -470,7 +468,7 @@ function lineText(
       return text;
     }
   }
-  return line.turn === undefined ? loneText(line, file.lines, open) : undefined;
+  return line.turn === undefined ? loneText(line, rows, open) : undefined;
 }
 
 /** The report for a person. Without a time range it also says how each process stands whose
@@ -482,11 +480,19 @@ export function formatReport(read: AuditRead, from = -Infinity, to = Infinity): 
     const within = file.lines.filter((line) => !(lineTime(line) < from || lineTime(line) > to));
     // Outside a turn, one that begins in the time range and ends after it is told as open.
     const open = new Set(["model", "proc"].flatMap((kind) => openOf(within, kind)));
+    // From the whole file: a use at the end of the time range can have rows after it.
+    const rows = new Map<unknown, TrailLine[]>();
+    for (const line of file.lines) {
+      if (line.k !== "mem.row") continue;
+      const same = rows.get(line.step);
+      if (same === undefined) rows.set(line.step, [line]);
+      else same.push(line);
+    }
     // The run of connections and requests that the report is in: an equal one is counted where
     // the first was told.
     const run = new Map<string, { at: number; said: string; count: number }>();
     for (const line of within) {
-      const text = lineText(line, file, open, settings);
+      const text = lineText(line, file, rows, open, settings);
       if (text === undefined) continue;
       const folds = line.k === "conn" || line.k === "req";
       if (!folds) run.clear();
