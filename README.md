@@ -550,12 +550,13 @@ session, a talk, an interactive launch) writes one file,
 variable holds an absolute path. The month is the one of its start, in UTC. New folders
 are `0700` and new files `0600`. One line per step: `start`, `stop`, `turn`, `turn.end`,
 `tool`, `tool.end`, `tool.no` (a call that was stopped before bob let it through),
-`model`, `model.end` and `gap` (steps whose lines could not be written). Each line has a
-number, the time, the milliseconds since the process opened its trail and a SHA-256 over
-the hash of the line before and its own text without that hash. Lines hold no message,
-answer, argument or error text: each kind has a fixed table of fields, and a value that
-does not fit is replaced: by `unlisted` when it should name a tool of the session or a
-job of `bob.yaml`, by `unknown` for a `parent`, else by `other`.
+`model`, `model.end`, `conn`, `conn.end`, `req`, `proc`, `proc.end` and `gap` (steps
+whose lines could not be written). Each line has a number, the time, the milliseconds
+since the process opened its trail and a SHA-256 over the hash of the line before and
+its own text without that hash. Lines hold no message, answer, argument or error text:
+each kind has a fixed table of fields, and a value that does not fit is replaced: by
+`unlisted` when it should name a tool of the session or a job of `bob.yaml`, by
+`unknown` for a `parent`, else by `other`.
 
 A `tool` line means that bob let the call through; pi runs it after that. When the turn
 is cancelled in between, the tool did not run; its end then says `failed`. `stop` is
@@ -594,15 +595,58 @@ bob does not check what the two names say: one with 1 to 64 ASCII letters, digit
 `. _ : / -` stands in the line as it is, any other is `other`. So put no secret and no
 private path into the name of a provider or a model.
 
+From the `start` line to the `stop` line, bob writes down the outbound connections and
+requests that Node and undici announce of this process, and the programs that it starts. A
+`conn` line is a connection that was made or that failed, with the host as it was asked
+for and the port when it got that far, or `unix` for a local socket. When code answers the
+lookup of a name itself, at once, the line has the address instead of the name: the last
+one it gave, until one is tried. A connection that ends before Node has told of a lookup
+or has tried an address has no line. One that stood has a `conn.end` when it closes, with
+the bytes read and written; one that is still open when the process ends has none.
+
+A `req` line is an HTTP request by `fetch`, `undici`, `node:http` or `node:https`, with
+the method that its client names and the answer's status, written when the answer begins,
+or the error's code when it fails before. That code is `ABORT_ERR` for an `AbortError` or
+a `TimeoutError`, and for a request by `node:http` or `node:https` that closes after
+`abort()` with neither an answer nor an error; a method or any other code that is not in a
+fixed list is `other`. With `node:http` and `node:https`, an answer that gives the
+connection over to the program (`101`, or any to `CONNECT`) is written when the request
+closes, with the status that it has then, and not at all when the process ends before. The
+place in the line is the one that its connection had reached: behind an HTTP proxy that
+can be the proxy, and there is none when bob does not know the connection, as inside a
+proxy's tunnel. Connections and requests stand side by side: no request says which
+connection it used. A request by which `fetch` or `undici` changes the protocol, as for a
+WebSocket of Node's own, may have only the connection's lines, and one by `node:http2` has
+only those. UDP, the questions to a name server and what a worker thread does have no
+line.
+
+A `proc` line is a program that this process has started or, with `spawnSync`,
+`execFileSync` and `execSync`, is about to start, by name when it is one of a fixed list,
+else `other`. For `spawnSync` and `execFileSync` it is the last part of the path that the
+call gives, whatever its options say, and `other` for a path with white space in it;
+`execSync` gets a command line and has `sh`. The `proc.end` says how the program ended,
+with its exit code when it has one. `failed` also stands for one that could not be started
+and for a call of one of these three that throws, unless a signal ended the program
+(`cut-off`); an exit code 0 is then left out. One that could not be started can have only
+the `proc.end`. A program that outlives the process has no `proc.end`. There is no line
+for any other call that throws instead of starting a program, for a program that the
+process has started just before it ends, and for a call through a copy of one of the three
+from before the trail. What a program does is not recorded.
+
+These lines hold no path, no query, no header and no argument. When a turn with a number
+was open as the connection, request or program began, the line has that number. They are
+the process's own account of what it does: code that runs in it can keep something out of
+them.
+
 `bob audit <agent> [--from <time>] [--to <time>] [--json] [--check]` prints the starts
-and stops, the turns with their tools, refusals and model calls, the model calls outside
-a turn and, without `--from` and `--to`, how each process stands whose file has a whole
+and stops, the turns with their tools, refusals, model calls, requests, failed
+connections and programs, the model calls, connections, requests and programs outside a
+turn and, without `--from` and `--to`, how each process stands whose file has a whole
 line and no stop line. A time is `HH:MM` (today), `YYYY-MM-DD` or `YYYY-MM-DDTHH:MM`, on
 this computer's clock. The report ends by naming what is not recorded yet (arrivals,
-requests, programs, memory, files, the lookups of a talk), and that the agent's own
-account writes the files. `--json` prints the whole lines themselves, with or without
-`--check`; with a time range only those within it, so the end of a turn can be missing
-there.
+memory, files, which lookups a talk makes), and that the agent's own account writes the
+files. `--json` prints the whole lines themselves, with or without `--check`; with a
+time range only those within it, so the end of a turn can be missing there.
 
 `--check` alone prints what is wrong with the files instead of the report: a line that
 is not whole or was changed, one that was removed or added between two others, a hole, a

@@ -28,6 +28,7 @@ import {
   runLaunch,
   runMailTurnLaunch,
 } from "../../src/shell/run.js";
+import { auditTrail } from "../../src/shell/trail/audit.js";
 import { registerVoiceSpeech } from "../../src/shell/turn-admission.js";
 
 const SKILLS_CONTEXT = "## Identity\nrole: reviewer\n\n## Active Skills\n- skill-x (source: org)";
@@ -392,21 +393,38 @@ describe("entry paths carry the Flair bootstrap", () => {
     expect(config?.flairBootstrap).toContain("## Active Skills");
   });
 
-  it("the interactive launch path carries it", async () => {
+  it("the interactive launch path carries it, and asks for it when its trail has begun", async () => {
+    const starts = () =>
+      auditTrail("testbot").files.flatMap((file) =>
+        file.lines.filter((line) => line.k === "start"),
+      );
+    const before = starts().length;
+    const recorded: number[] = [];
     const stub = await okStub();
     stubs.push(stub);
     scaffold(root, "testbot", { url: stub.url, keyFile });
     let config: RunSessionConfig | undefined;
-    await runLaunch({
-      name: "testbot",
-      agentsRoot: root,
-      interactive: async ({ config: c }) => {
-        config = c;
-        return 0;
-      },
-    });
+    // Counted when bob sends the request, not when it arrives.
+    const sending = globalThis.fetch;
+    globalThis.fetch = ((...args: Parameters<typeof fetch>) => {
+      recorded.push(starts().length - before);
+      return sending(...args);
+    }) as typeof fetch;
+    try {
+      await runLaunch({
+        name: "testbot",
+        agentsRoot: root,
+        interactive: async ({ config: c }) => {
+          config = c;
+          return 0;
+        },
+      });
+    } finally {
+      globalThis.fetch = sending;
+    }
     expect((config?.buildIdentity ?? "").split(buildIdentityLine(readBuildInfo()))).toHaveLength(2);
     expect(config?.flairBootstrap).toContain("## Active Skills");
+    expect(recorded[0]).toBe(1);
   });
 
   it("the persistent runtime (warm session) carries it", async () => {

@@ -249,13 +249,18 @@ describe("bob talk: questions and answers (bob#613)", () => {
       const read = auditTrail(AGENT, home);
       expect(read.findings).toHaveLength(0);
       expect(read.files).toHaveLength(1);
-      const [{ path, lines }] = read.files;
+      const { path, lines: all } = read.files[0];
+      // How often a connection is used again is the client's affair; they all go to the server.
+      const lines = all.filter((l) => l.k !== "conn" && l.k !== "conn.end");
+      const places = all.filter((l) => l.k === "conn").map((l) => l.host);
+      expect(new Set(places)).toEqual(new Set(["127.0.0.1"]));
       expect(path.startsWith(`${join(home, ".bob", "trail", AGENT)}${sep}`)).toBe(true);
       // The model is asked twice for each question.
-      const calls = ["model", "model.end", "model", "model.end"];
+      const call = ["model", "req", "model.end"];
+      const calls = [...call, ...call];
       const question = ["turn", ...calls, "turn.end"];
       expect(lines.map((l) => l.k)).toEqual(["start", ...question, ...question, "stop"]);
-      for (const turn of [lines[1], lines[7]]) {
+      for (const turn of [lines[1], lines[9]]) {
         const own = lines.filter((l) => l.turn === turn.n);
         expect([turn.org, ...own.map((l) => l.k)]).toEqual(["talk", ...calls, "turn.end"]);
         expect(own.filter((l) => l.res !== undefined).map((l) => l.res)).toEqual([
@@ -264,7 +269,7 @@ describe("bob talk: questions and answers (bob#613)", () => {
           "ok",
         ]);
       }
-      expect(lines[13].rc).toBe(0);
+      expect(lines[17].rc).toBe(0);
       const raw = readFileSync(path, "utf8");
       expect(raw).not.toContain(one);
       expect(raw).not.toContain(two);

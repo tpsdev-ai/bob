@@ -236,6 +236,32 @@ function modelText(calls: readonly TrailLine[]): string {
   return `${calls.length} model calls (${names}; ${sum("in", "cached")} tokens in, ${sum("out")} out)`;
 }
 
+/** A step that belongs to no turn. A model call or a program that has an end is told there. */
+function loneText(line: TrailLine, open: ReadonlySet<TrailLine>): string | undefined {
+  const known = [line.host, line.port].filter((part) => part !== undefined).join(":");
+  const place = line.unix === true ? "a local socket" : known;
+  switch (line.k) {
+    case "model":
+    case "model.end":
+      if (line.k === "model" && !open.has(line)) return undefined;
+      return `outside a turn: ${modelText([line])}`;
+    case "conn": {
+      const why = line.err === undefined ? "" : ` failed (${String(line.err)})`;
+      return `connection to ${place}${why}`;
+    }
+    case "req": {
+      const to = place === "" && line.err === undefined ? "unknown host" : place;
+      const words = [to, line.st, line.err].filter((word) => word !== undefined && word !== "");
+      return `request ${String(line.m)}: ${words.join(" ")}`;
+    }
+    case "proc":
+      return open.has(line) ? `program ${String(line.prog)}: open` : undefined;
+    case "proc.end":
+      return `program ${String(line.prog)}: ${String(line.res)}`;
+  }
+  return undefined;
+}
+
 /** One turn with everything that names it, wherever it stands in the process's file. */
 function turnText(file: TrailFile, turn: TrailLine): string {
   const own = file.turns.get(turn.n as number) ?? [];
@@ -249,6 +275,22 @@ function turnText(file: TrailFile, turn: TrailLine): string {
   if (open.length > 0) bits.push(`${open.length} without an end (${countNames(open)})`);
   const calls = [...kind("model.end"), ...openOf(own, "model")];
   if (calls.length > 0) bits.push(modelText(calls));
+  const requests = kind("req");
+  if (requests.length > 0) {
+    const place = (line: TrailLine) => (line.unix === true ? "local socket" : line.host);
+    const names = countNames(requests, (line) => String(place(line) ?? line.err ?? "unknown host"));
+    bits.push(`${requests.length} requests (${names})`);
+  }
+  const failed = kind("conn").filter((line) => line.err !== undefined);
+  if (failed.length > 0) {
+    const names = countNames(failed, (line) => String(line.host ?? "local socket"));
+    bits.push(`${failed.length} connections failed (${names})`);
+  }
+  const programs = [...kind("proc.end"), ...openOf(own, "proc")];
+  if (programs.length > 0) {
+    const names = countNames(programs, (line) => String(line.prog));
+    bits.push(`${programs.length} programs (${names})`);
+  }
   const job = typeof turn.job === "string" ? ` ${turn.job}` : "";
   const res = String(kind("turn.end")[0]?.res ?? "open");
   return `turn ${String(turn.org)}${job}: ${res}${bits.length > 0 ? ` — ${bits.join(", ")}` : ""}`;
@@ -273,7 +315,7 @@ function endText(file: TrailFile): string {
 export function formatReport(read: AuditRead, from = -Infinity, to = Infinity): string[] {
   const out: string[] = [];
   for (const file of read.files) {
-    const open = new Set(openOf(file.lines, "model"));
+    const open = new Set(["model", "proc"].flatMap((kind) => openOf(file.lines, kind)));
     for (const line of file.lines) {
       if (lineTime(line) < from || lineTime(line) > to) continue;
       if (line.k === "start") {
@@ -287,8 +329,9 @@ export function formatReport(read: AuditRead, from = -Infinity, to = Infinity): 
       } else if (line.k === "gap") {
         const steps = `${String(line.from)} to ${String(line.to)}`;
         out.push(`${clockOf(line)} hole: steps ${steps} have no line (${String(line.why)})`);
-      } else if (line.turn === undefined && (line.k === "model.end" || open.has(line))) {
-        out.push(`${clockOf(line)} outside a turn: ${modelText([line])}`);
+      } else if (line.turn === undefined) {
+        const text = loneText(line, open);
+        if (text !== undefined) out.push(`${clockOf(line)} ${text}`);
       }
     }
     const last = file.lines.at(-1);
@@ -302,7 +345,7 @@ export function formatReport(read: AuditRead, from = -Infinity, to = Infinity): 
       ? "No faults found in the files."
       : `The files have ${faults} fault(s); --check lists them.`,
   );
-  out.push("Not recorded yet: arrivals, requests, programs, memory, files; the lookups of a talk.");
+  out.push("Not recorded yet: arrivals, memory, files; which lookups a talk makes.");
   out.push("The agent's own account writes these files.");
   return out;
 }
