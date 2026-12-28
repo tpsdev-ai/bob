@@ -95,6 +95,8 @@ it("leaves out a last line without its end, and takes it when it is finished", (
   r.start({ ver: "1.0.0", pid: 999001 });
   const turn = r.record("turn", { org: "run" });
   expect(copy()).toEqual({ code: 0, lines: ["copied 2 new line(s) from 1 file(s)"] });
+  const target = copyPath(`2026-12/${basename(r.path)}`);
+  const before = readFileSync(target);
 
   r.record("turn.end", { org: "run", res: "ok" }, { turn });
   const whole = readFileSync(r.path);
@@ -102,11 +104,13 @@ it("leaves out a last line without its end, and takes it when it is finished", (
   const unfinished = copy();
   expect(unfinished.code).toBe(0);
   expect(unfinished.lines).toEqual(["copied 0 new line(s) from 0 file(s)"]);
+  expect(readFileSync(target).equals(before)).toBe(true);
 
   writeFileSync(r.path, whole);
   const finished = copy();
   expect(finished.code).toBe(0);
   expect(finished.lines).toEqual(["copied 1 new line(s) from 1 file(s)"]);
+  expect(readFileSync(target).equals(whole)).toBe(true);
 });
 
 it("reports one changed byte in the part already copied and keeps the copy", () => {
