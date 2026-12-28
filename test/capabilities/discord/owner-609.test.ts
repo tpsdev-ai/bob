@@ -57,7 +57,7 @@ const API = "/api/v10/channels";
 const CHECK = `GET ${API}/${DM}`;
 const NAME = "a-name-of-somebody";
 const DROPPED =
-  "discord: dropped a direct message; bob takes only its owner's own new messages and replies in their one-to-one DM.";
+  "discord: dropped a direct message; bob takes only its owner's own new messages and replies in their one-to-one DM. Further ones of this kind are dropped without a line.";
 const UNCONFIRMED =
   "discord: a direct message could not be confirmed as the owner's and was dropped.";
 /** What bob asks Discord for in a turn: the typing notice and the answer. */

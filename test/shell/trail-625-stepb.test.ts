@@ -319,14 +319,20 @@ function providers(
   };
 }
 
-function admission(provider: ProviderService, targets: RunSession[]) {
+function admission(
+  provider: ProviderService,
+  targets: RunSession[],
+  build?: (index: number) => Promise<{ session: RunSession; close: () => void }>,
+) {
   const service = createTurnAdmission({
     trail: recorderFor(),
     providers: provider,
-    ownSession: async (_origin, index) => ({
-      session: targets[index] as RunSession,
-      close: () => {},
-    }),
+    ownSession:
+      build ??
+      (async (_origin: unknown, index: number) => ({
+        session: targets[index] as RunSession,
+        close: () => {},
+      })),
   });
   service.start();
   return service;
@@ -379,5 +385,84 @@ describe("route lines from the provider loop", () => {
     const routes = all.filter((line) => line.k === "route");
     expect(all.filter((line) => line.k === "turn")).toHaveLength(1);
     expect(routes.some((line) => line.used === "none")).toBe(true);
+  });
+});
+
+describe("route lines when a provider has no session", () => {
+  it("says no-session for provider 0 when its session cannot be built", async () => {
+    const service = providers(
+      (tried) => (tried === undefined ? { index: 0, probe: false } : undefined),
+      [],
+    );
+    const admissionService = admission(service, [], async () => {
+      throw new Error("no key for this provider");
+    });
+    await admissionService
+      .admitTurn({ kind: "discord", channelId: "100" }, "first")
+      .catch(() => {});
+    const all = readTrail("agent-a", home).flatMap((file) => file.lines as never[]);
+    const routes = all.filter((line) => line.k === "route");
+    expect(routes).toHaveLength(1);
+    expect(routes[0]?.ask).toBe(0);
+    expect(routes[0]?.used).toBe("none");
+    expect(routes[0]?.why).toBe("no-session");
+    expect(all.filter((line) => line.k === "turn")).toHaveLength(1);
+  });
+
+  it("says no-session for a job too", async () => {
+    const service = providers(
+      (tried) => (tried === undefined ? { index: 0, probe: false } : undefined),
+      [],
+    );
+    const admissionService = admission(service, [], async () => {
+      throw new Error("no key for this provider");
+    });
+    await admissionService.admitTurn({ kind: "cron", job: "brief" }, "job").catch(() => {});
+    const all = readTrail("agent-a", home).flatMap((file) => file.lines as never[]);
+    const routes = all.filter((line) => line.k === "route");
+    expect(routes).toHaveLength(1);
+    expect(routes[0]?.why).toBe("no-session");
+    expect(all.filter((line) => line.k === "turn")).toHaveLength(1);
+  });
+
+  it("says no-session for a session that keeps no session tree", async () => {
+    const target = sessionFor(() => message());
+    (target as unknown as Record<string, unknown>).sessionTree = undefined;
+    const service = providers(
+      (tried) => (tried === undefined ? { index: 0, probe: false } : undefined),
+      [target],
+    );
+    const admissionService = admission(service, [target]);
+    await admissionService
+      .admitTurn({ kind: "discord", channelId: "100" }, "first")
+      .catch(() => {});
+    const routes = readTrail("agent-a", home)
+      .flatMap((file) => file.lines as never[])
+      .filter((line) => line.k === "route");
+    expect(routes).toHaveLength(1);
+    expect(routes[0]?.used).toBe("none");
+    expect(routes[0]?.why).toBe("no-session");
+  });
+
+  it("marks a probe route before the probe runs, and still answers once", async () => {
+    const first = sessionFor(() => message());
+    let probed = false;
+    (first as unknown as Record<string, unknown>).beginProbe = () => {
+      probed = true;
+      return () => {};
+    };
+    const service = providers(
+      (tried) => (tried === undefined ? { index: 0, probe: true } : undefined),
+      [first],
+    );
+    const admissionService = admission(service, [first]);
+    await admissionService.admitTurn({ kind: "discord", channelId: "100" }, "first");
+    expect(probed).toBe(true);
+    const all = readTrail("agent-a", home).flatMap((file) => file.lines as never[]);
+    const routes = all.filter((line) => line.k === "route");
+    expect(routes).toHaveLength(1);
+    expect(routes[0]?.used).toBe("prov-a/model-a");
+    expect(routes[0]?.why).toBe("probe");
+    expect(all.filter((line) => line.k === "turn")).toHaveLength(1);
   });
 });

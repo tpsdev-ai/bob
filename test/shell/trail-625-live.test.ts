@@ -1,6 +1,7 @@
 // bob#625 round 1: the trail through a REAL pi session with a scripted model.
 
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -24,8 +25,12 @@ import {
   type RunSessionFactory,
   runAgent,
 } from "../../src/shell/run.js";
-import { assertTrailExtensionLoaded, createBobRuntimeFactory } from "../../src/shell/session.js";
-import { auditTrail, readTrail } from "../../src/shell/trail/audit.js";
+import {
+  assertTrailExtensionLoaded,
+  createBobRuntimeFactory,
+  installSessionBudget,
+} from "../../src/shell/session.js";
+import { auditTrail, formatReport, readTrail, runAudit } from "../../src/shell/trail/audit.js";
 import { createTrailExtension } from "../../src/shell/trail/extension.js";
 import { TrailRecorder } from "../../src/shell/trail/record.js";
 import { createTurnAdmission } from "../../src/shell/turn-admission.js";
@@ -82,9 +87,13 @@ interface ScriptStep {
   text?: string;
   thinking?: string;
   stop?: string;
+  /** Wait this long before the answer, to let a turn bound fire. */
+  delayMs?: number;
+  /** Usage the scripted server reports for this answer. */
+  usage?: { input?: number; output?: number; cacheRead?: number };
 }
 
-function scriptedSteps(steps: ScriptStep[]) {
+function scriptedSteps(steps: ScriptStep[], onCall?: (n: number) => void) {
   let calls = 0;
   return (
     model: Model<string>,
@@ -93,8 +102,11 @@ function scriptedSteps(steps: ScriptStep[]) {
   ): AssistantMessageEventStream => {
     const stream = createAssistantMessageEventStream();
     const step = steps[Math.min(++calls - 1, steps.length - 1)] ?? { text: "DONE" };
+    onCall?.(calls);
     queueMicrotask(async () => {
       try {
+        if (step.delayMs !== undefined)
+          await new Promise((resolve) => setTimeout(resolve, step.delayMs));
         await options?.onPayload?.(
           {
             model: model.id,
@@ -117,6 +129,7 @@ function scriptedSteps(steps: ScriptStep[]) {
               ...(step.text !== undefined ? [{ type: "text", text: step.text }] : []),
             ];
         const message = toolMessage(model, content, step.calls ? "toolUse" : (step.stop ?? "stop"));
+        if (step.usage !== undefined) message.usage = { ...message.usage, ...step.usage };
         stream.push({
           type: "done",
           reason: step.calls ? "toolUse" : (step.stop ?? "stop"),
@@ -137,7 +150,13 @@ function scriptedSteps(steps: ScriptStep[]) {
   };
 }
 
-async function stubRuntime(steps: ScriptStep[]): Promise<ModelRuntime> {
+async function stubRuntime(
+  steps: ScriptStep[],
+  opts: {
+    onCall?: (n: number) => void;
+    contextWindow?: number;
+  } = {},
+): Promise<ModelRuntime> {
   const modelRuntime = await ModelRuntime.create({
     authPath: join(root, "testbot", ".pi-agent", "auth.json"),
     modelsPath: null,
@@ -147,7 +166,7 @@ async function stubRuntime(steps: ScriptStep[]): Promise<ModelRuntime> {
     apiKey: "stub-key",
     api: STUB_API,
     baseUrl: "http://localhost:0",
-    streamSimple: scriptedSteps(steps),
+    streamSimple: scriptedSteps(steps, opts.onCall),
     models: [
       {
         id: "claude-sonnet-4-6",
@@ -156,7 +175,7 @@ async function stubRuntime(steps: ScriptStep[]): Promise<ModelRuntime> {
         reasoning: false,
         input: ["text"],
         cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-        contextWindow: 200_000,
+        contextWindow: opts.contextWindow ?? 200_000,
         maxTokens: 4096,
       },
     ],
@@ -178,15 +197,20 @@ const DEFAULT_STEPS: ScriptStep[] = [
 async function liveFactory(
   trail: TrailRecorder,
   steps: ScriptStep[] = DEFAULT_STEPS,
+  stubOpts: { onCall?: (n: number) => void; contextWindow?: number } = {},
 ): Promise<RunSessionFactory> {
-  const modelRuntime = await stubRuntime(steps);
+  const modelRuntime = await stubRuntime(steps, stubOpts);
   return async (config) => {
     const bobFactory = createBobRuntimeFactory({
       config: {
         ...config,
         provider: STUB_PROVIDER,
         providerRecord: undefined,
-        modelLimits: { provider: STUB_PROVIDER, model: config.model, contextWindow: 200_000 },
+        modelLimits: {
+          provider: STUB_PROVIDER,
+          model: config.model,
+          contextWindow: stubOpts.contextWindow ?? 200_000,
+        },
         trail,
       },
       policy: {
@@ -489,5 +513,149 @@ describe("a session whose bob-trail extension does not load", () => {
       (runtime.session as unknown as { reload(): Promise<void> }).reload(),
     ).rejects.toThrow(/did not load/);
     expect(exits).toEqual([1]);
+  }, 30_000);
+});
+
+// bob#625 step B: the model lines of a real session, counted against the
+// scripted server's own count of requests.
+describe("model lines against a scripted server (#625)", () => {
+  async function run(stepList: ScriptStep[], extra: Record<string, unknown> = {}) {
+    let calls = 0;
+    const trail = new TrailRecorder({ agent: "testbot", home: root });
+    const factory = await liveFactory(trail, stepList, { onCall: (n) => (calls = n) });
+    const result = await runAgent({
+      name: "testbot",
+      agentsRoot: root,
+      prompt: "Read note.txt.",
+      captureStdout: true,
+      sessionFactory: factory,
+      trail,
+      ...extra,
+    });
+    const lines = readTrail("testbot", root).flatMap((f) => f.lines);
+    return { result, calls: () => calls, lines };
+  }
+
+  it("writes one line for each request of an ordinary answer, with no counts from a server without usage", async () => {
+    const { calls, lines } = await run([{ text: "DONE: ok" }]);
+    const models = lines.filter((l) => l.k === "model");
+    const ends = lines.filter((l) => l.k === "model.end");
+    expect(calls()).toBe(1);
+    expect(models).toHaveLength(1);
+    expect(ends).toHaveLength(1);
+    expect(ends[0].res).toBe("ok");
+    expect(Object.hasOwn(ends[0], "in")).toBe(false);
+    expect(Object.hasOwn(ends[0], "out")).toBe(false);
+    expect(models[0].step).toBeUndefined();
+    expect(ends[0].step).toBe(models[0].n);
+  }, 30_000);
+
+  it("counts an empty answer and its retry as two requests", async () => {
+    const { calls, lines } = await run([{}, { text: "DONE: ok" }]);
+    const models = lines.filter((l) => l.k === "model");
+    expect(calls()).toBeGreaterThanOrEqual(2);
+    expect(models).toHaveLength(calls());
+    expect(lines.filter((l) => l.k === "model.end")).toHaveLength(calls());
+  }, 30_000);
+
+  it("marks a cut answer as capped and limited", async () => {
+    const { lines } = await run([{ text: "DONE: partial", stop: "length" }]);
+    const end = lines.find((l) => l.k === "model.end");
+    expect(end?.capped).toBe(true);
+    expect(end?.res).toBe("limit");
+  }, 30_000);
+
+  it("counts the request of a turn that hits its time limit", async () => {
+    const { calls, lines } = await run([{ text: "DONE: late", delayMs: 1_500 }], {
+      turnTimeoutMs: 150,
+    });
+    expect(calls()).toBe(1);
+    expect(lines.filter((l) => l.k === "model")).toHaveLength(1);
+    expect(lines.some((l) => l.k === "turn.end" && l.res === "timeout")).toBe(true);
+  }, 30_000);
+});
+
+describe("a summary request through the session's wrapper (#625)", () => {
+  it("writes the compaction request as a model call for a summary", async () => {
+    const trail = new TrailRecorder({ agent: "testbot", home: root });
+    const message = {
+      role: "assistant" as const,
+      content: [{ type: "text", text: "a summary" }],
+      api: STUB_API,
+      provider: STUB_PROVIDER,
+      model: "m",
+      usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 },
+      stopReason: "stop",
+      timestamp: Date.now(),
+    };
+    const session = {
+      agent: {
+        streamFunction: async () => ({
+          push: (event: unknown) => {
+            if ((event as { type?: string }).type === "done") {
+              // nothing: the result below settles the call
+            }
+          },
+          result: () => Promise.resolve(message),
+        }),
+      },
+      isCompacting: true,
+      model: { id: "m", provider: STUB_PROVIDER, contextWindow: 200_000 },
+      settingsManager: {
+        getCompactionSettings: () => ({ enabled: true, reserveTokens: 1000 }),
+      },
+      steer: async () => {},
+      subscribe: () => () => {},
+      getContextUsage: () => ({ tokens: 0 }),
+    };
+    installSessionBudget(session, { trail, log: () => {} });
+    const out = await (
+      session.agent.streamFunction as unknown as (
+        m: unknown,
+        c: unknown,
+      ) => Promise<{ result: () => Promise<unknown> }>
+    )({ provider: STUB_PROVIDER, id: "m" }, {});
+    await out.result();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const models = readTrail("testbot", root)
+      .flatMap((f) => f.lines)
+      .filter((l) => l.k === "model");
+    expect(models).toHaveLength(1);
+    expect(models[0].use).toBe("summary");
+  }, 20_000);
+});
+
+describe("a process killed in the middle of a request (#625)", () => {
+  it("leaves an open model line, and bob audit names it", async () => {
+    const home = join(root, "kill-home");
+    const script = join(import.meta.dir, "..", "fixtures", "trail-open-call.ts");
+    const child = spawn(process.execPath, [script], {
+      env: { ...process.env, BOB_TRAIL_HOME: home, BOB_TRAIL_AGENT: "testbot" },
+      stdio: "ignore",
+    });
+    const exited = new Promise<void>((resolve) => child.on("exit", () => resolve()));
+    try {
+      const until = Date.now() + 10_000;
+      while (
+        Date.now() < until &&
+        !readTrail("testbot", home)
+          .flatMap((file) => file.lines)
+          .some((line) => line.k === "model")
+      )
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      child.kill("SIGKILL");
+      await exited;
+    } finally {
+      if (child.exitCode === null) child.kill("SIGKILL");
+    }
+    const read = auditTrail("testbot", home);
+    expect(read.findings.map((finding) => finding.message)).toContain(
+      "open model call (no model.end)",
+    );
+    const text = formatReport(read).join("\n");
+    expect(text).toContain("1 model call(s) were still open when the process ended.");
+    const out: string[] = [];
+    expect(runAudit({ agent: "testbot", home, check: true, write: (t) => out.push(t) })).toBe(0);
+    expect(out.join("\n")).toContain("open model call (no model.end)");
   }, 30_000);
 });

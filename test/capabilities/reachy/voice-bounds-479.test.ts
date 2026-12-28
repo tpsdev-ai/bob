@@ -77,7 +77,7 @@ const line = (text: string, ts = "2026-01-01T00:00:00.000Z") => ({
 type AdmitVoice = (
   origin: TurnOrigin,
   text: string,
-  preflight?: { beforeStart?: () => string | null },
+  preflight?: { beforeStart?: () => string | null; arrival?: number },
 ) => Promise<unknown[]>;
 
 /** A voice-profile capability on a recorder channel, its voice turns admitted
@@ -92,6 +92,12 @@ function world(
     voicePrompt?: (text: string) => Promise<void>;
     admitVoiceTurn?: AdmitVoice;
     sendFailsWith?: string;
+    recordArrival?: (arrival: {
+      org: string;
+      state: string;
+      why?: string;
+      origin?: TurnOrigin;
+    }) => number | undefined;
   } = {},
 ) {
   const store = o.store ?? new HeldStore();
@@ -146,6 +152,7 @@ function world(
       return admit(origin, text, preflight);
     },
     ...(o.clock !== undefined ? { monotonicMs: o.clock } : {}),
+    ...(o.recordArrival !== undefined ? { recordArrival: o.recordArrival } : {}),
     log: (m) => logs.push(m),
   });
   return {
@@ -460,4 +467,51 @@ describe("bob#479 — lastTranscript clears when the voice admission settles", (
     expect((await w.wired.handleLine(line("jarvis, what time is it"))).kind).toBe("refused");
     expect(w.wired.lastTranscript()).toBeNull();
   }, 10_000);
+});
+
+// bob#625 step B: the arrival lines of the voice path.
+describe("the voice path's arrival lines (#625)", () => {
+  it("writes no line for speech in the room that is not addressed to the agent", async () => {
+    const arrivals: Array<{ state: string }> = [];
+    const w = world({
+      recordArrival: (arrival) => {
+        arrivals.push(arrival);
+        return arrivals.length;
+      },
+    });
+    await w.ready();
+    expect(await w.wired.handleLine(line("what time is it"))).toEqual({ kind: "none" });
+    expect(arrivals).toEqual([]);
+  });
+
+  it("writes busy for an addressed transcript over the bounds", async () => {
+    const arrivals: Array<{ state: string; why?: string }> = [];
+    const w = world({
+      clock: () => 0,
+      recordArrival: (arrival) => {
+        arrivals.push(arrival);
+        return arrivals.length;
+      },
+    });
+    await w.ready();
+    expect(await w.wired.handleLine(line("jarvis, first"))).toEqual(ADMITTED);
+    expect(await w.wired.handleLine(line("jarvis, second"))).toEqual({ kind: "drop" });
+    expect(arrivals.filter((a) => a.state === "dropped")).toEqual([
+      { state: "dropped", why: "busy", org: "voice" },
+    ]);
+  });
+
+  it("hands the taken arrival's number to the turn", async () => {
+    let seen: number | undefined;
+    const w = world({
+      recordArrival: () => 7,
+      admitVoiceTurn: async (_origin, _text, preflight) => {
+        seen = preflight?.arrival;
+        return [];
+      },
+    });
+    await w.ready();
+    expect(await w.wired.handleLine(line("jarvis, what time is it"))).toEqual(ADMITTED);
+    expect(seen).toBe(7);
+  });
 });

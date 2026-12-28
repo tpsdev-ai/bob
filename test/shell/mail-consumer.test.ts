@@ -41,6 +41,9 @@ import {
   type MailConsumerOptions,
   type TurnOutcome,
 } from "../../src/shell/mail-consumer.js";
+import { type ArrivalInput, createArrivalRecorder } from "../../src/shell/trail/arrivals.js";
+import { readTrail } from "../../src/shell/trail/audit.js";
+import { TrailRecorder } from "../../src/shell/trail/record.js";
 import {
   keyResolver,
   mailRecord,
@@ -1674,4 +1677,84 @@ describe("round 6, blocker 3 — group cleanup starts when the leader EXITS", ()
       if (alive(holder)) process.kill(holder, "SIGKILL");
     }
   }, 10_000);
+});
+
+// bob#625 step B: what the consumer writes for a mail it did not answer, and
+// that the run which answers it is the only writer of the `in` line.
+describe("the consumer's arrival lines (#625)", () => {
+  const arrivalsFor = (): { arrivals: ArrivalInput[]; record: (a: ArrivalInput) => number } => {
+    const arrivals: ArrivalInput[] = [];
+    return {
+      arrivals,
+      record: (arrival) => {
+        arrivals.push(arrival);
+        return arrivals.length;
+      },
+    };
+  };
+
+  it("writes one refused line with its reason", async () => {
+    deliver("1.json", { from: "mallory", key: mallory });
+    const { arrivals, record } = arrivalsFor();
+    const h = harness({ recordArrival: record });
+    await h.consumer.poll();
+    expect(arrivals).toHaveLength(1);
+    expect(arrivals[0]).toMatchObject({
+      org: "mail",
+      state: "refused",
+      why: "not-allowed",
+    });
+  });
+
+  it("writes one dropped line for a mail held for inspection", async () => {
+    deliver("1.json", { messageId: "m-1" });
+    mkdirSync(join(inbox, "replied"), { recursive: true });
+    writeFileSync(join(inbox, "replied", "m-1"), "not a marker bob wrote\n");
+    const { arrivals, record } = arrivalsFor();
+    const h = harness({ recordArrival: record });
+    await h.consumer.poll();
+    expect(inDir("held")).toEqual(["1.json"]);
+    expect(arrivals).toHaveLength(1);
+    expect(arrivals[0]).toMatchObject({ org: "mail", state: "dropped", why: "malformed" });
+  });
+
+  it("writes one late line with duplicate for a re-delivered answered mail", async () => {
+    deliver("1.json", { messageId: "m-1" });
+    const { arrivals, record } = arrivalsFor();
+    const h = harness({ recordArrival: record });
+    await h.consumer.poll();
+    expect(arrivals).toEqual([]);
+    deliver("2.json", { messageId: "m-1" });
+    await h.consumer.poll();
+    expect(arrivals).toHaveLength(1);
+    expect(arrivals[0]).toMatchObject({ org: "mail", state: "late", why: "duplicate" });
+  });
+
+  it("leaves the one in line of an answered mail to the run that answers it", async () => {
+    const home = join(root, "trail-home");
+    const consumerTrail = new TrailRecorder({ agent: "agent-a", home, boot: "boot-consumer" });
+    const runTrail = new TrailRecorder({ agent: "agent-a", home, boot: "boot-run" });
+    consumerTrail.start({ ver: "1.0.0", pid: 1 });
+    runTrail.start({ ver: "1.0.0", pid: 2 });
+    deliver("1.json", { messageId: "m-1" });
+    const h = harness({
+      recordArrival: createArrivalRecorder(consumerTrail),
+      turn: async () => {
+        runTrail.record("in", { org: "mail", state: "taken" });
+        return { kind: "final", text: "SMOKE-OK" };
+      },
+    });
+    await h.consumer.poll();
+    consumerTrail.stop(0);
+    consumerTrail.close();
+    runTrail.stop(0);
+    runTrail.close();
+    expect(h.turns).toHaveLength(1);
+    const inLines = readTrail("agent-a", home).flatMap((file) =>
+      file.lines.filter((line) => line.k === "in"),
+    );
+    expect(inLines).toHaveLength(1);
+    expect(inLines[0]?.org).toBe("mail");
+    expect(inLines[0]?.state).toBe("taken");
+  });
 });

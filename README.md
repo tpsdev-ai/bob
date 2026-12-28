@@ -560,7 +560,9 @@ secret: each kind has a fixed field table; a wrong value becomes `other`, a name
 prints the turns with their tools and refusals, the arrivals that were not
 taken (grouped by origin and reason), each turn's provider, provider changes,
 model calls, tokens in and out and time to the first token, the starts and
-stops, and a process that ended without a stop line. `--check` prints only the
+stops, and a process that ended without a stop line. `in` counts only the new
+tokens of the prompt; pi reports the cached ones apart, and the report shows
+their sum as `cached`. `--check` prints only the
 findings and exits 1 for a broken chain, a changed line, one that was removed or
 added between two others, a hole, or a file or folder it cannot read. It also
 names an open model call whose process is gone. It does not find whole lines removed from the end
