@@ -74,7 +74,10 @@ describe("recordModelStream", () => {
   it("writes a model line and, after the answer, a model.end line with its step", async () => {
     const rec = recorder();
     rec.start({ ver: "1.0.0", pid: 1 });
-    const inner = (() => streamOf(Promise.resolve(message({ usage: usage(10, 4) })))) as never;
+    const inner = (() =>
+      streamOf(
+        Promise.resolve(message({ usage: { ...usage(10, 4), cacheRead: 3, reasoning: 2 } })),
+      )) as never;
     const wrapped = recordModelStream(inner, rec);
     const out = await wrapped(model, context);
     await out.result();
@@ -107,7 +110,9 @@ describe("recordModelStream", () => {
       prov: "prov-a",
       model: "model-a",
       in: 10,
+      cached: 3,
       out: 4,
+      think: 2,
       ms: 0,
       res: "ok",
       h: expect.any(String),
@@ -117,7 +122,8 @@ describe("recordModelStream", () => {
   it("leaves out counts that are not above zero and writes summary only when true", async () => {
     const rec = recorder();
     rec.start({ ver: "1.0.0", pid: 1 });
-    const inner = (() => streamOf(Promise.resolve(message()))) as never;
+    const none = { ...usage(), reasoning: 0 };
+    const inner = (() => streamOf(Promise.resolve(message({ usage: none })))) as never;
     await (await recordModelStream(inner, rec, () => true)(model, context)).result();
     await (await recordModelStream(inner, rec, () => false)(model, context)).result();
     await new Promise((resolve) => setTimeout(resolve, 0));
@@ -156,6 +162,27 @@ describe("recordModelStream", () => {
         .filter((line) => line.k === "model.end")
         .map((line) => line.res),
     ).toEqual(cases.map(([, res]) => res));
+  });
+
+  it("ends a call that never got a stream, and one whose stream broke, as failed", async () => {
+    const rec = recorder();
+    rec.start({ ver: "1.0.0", pid: 1 });
+    const refuse = (() => {
+      throw new Error("no stream");
+    }) as never;
+    await expect(recordModelStream(refuse, rec)(model, context)).rejects.toThrow("no stream");
+    const broken = { result: () => Promise.reject(new Error("broken")) };
+    const stream = await recordModelStream((() => broken) as never, rec)(model, context);
+    expect(stream).toBe(broken as never);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    rec.stop(0);
+    const names = { prov: "prov-a", model: "model-a" };
+    expect(lines().slice(1, -1)).toMatchObject([
+      { n: 2, k: "model", ...names },
+      { n: 3, k: "model.end", ...names, step: 2, res: "failed" },
+      { n: 4, k: "model", ...names },
+      { n: 5, k: "model.end", ...names, step: 4, res: "failed" },
+    ]);
   });
 
   it("records each retry after an empty answer as a call of its own", async () => {
@@ -226,8 +253,9 @@ describe("bob audit's model text", () => {
         .then((s) => (s as AssistantMessageEventStream).result());
     await new Promise((resolve) => setTimeout(resolve, 0));
     rec.stop(0);
-    const text = formatReport(auditTrail("agent-a", home)).join("\n");
-    expect(text).toContain(
+    const report = formatReport(auditTrail("agent-a", home));
+    expect(report.filter((line) => line.includes("model calls"))).toHaveLength(1);
+    expect(report.join("\n")).toContain(
       "turn run: open — 3 model calls (prov-a/model-a limit 1, prov-b/model-b ok 2; 1400 tokens in, 80 out)",
     );
   });
@@ -236,6 +264,9 @@ describe("bob audit's model text", () => {
     const rec = recorder();
     rec.start({ ver: "1.0.0", pid: 1 });
     const n = rec.record("model", { prov: "prov-a", model: "model-a" });
+    // Neither another line about this step nor another call's end belongs to it.
+    rec.record("tool.end", { name: "read", res: "failed" }, { step: n });
+    rec.record("model.end", { prov: "prov-a", model: "model-a", in: 5, res: "ok" }, { step: 99 });
     rec.record(
       "model.end",
       { prov: "prov-a", model: "model-a", in: 1200, out: 80, res: "ok" },
