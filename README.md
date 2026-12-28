@@ -564,14 +564,17 @@ turn is cancelled in that moment, the tool may not have run; its end then says `
 `kill -9`, or whose last line cannot be written, has none. bob deletes no trail file.
 
 A `model` line comes before each call that a session or a talk makes to a model, with
-the names that pi has for the provider and the model, and `summary` when the call
-shortens the session. Its `model.end` says how it ended: `ok`, `capped` (at the output
-limit), `cut-off` or `failed`; the resident runtime also tells a refusal's reason,
-`limit`, `payment`, `not-included` or `down`. It has the tokens that the server
-reported: `in` without those it had cached, `cached`, `out`, and `think`, which is part
-of `out`. A second try after an empty answer is a call of its own; what the provider's
-client repeats by itself is not. A name that has not the form of one, a path for
-example, is `other`.
+the names that pi has for the provider and the model, and `summary` while pi shortens
+the session or sums up a branch of it. Its `model.end` says how it ended: `ok`, `capped`
+(at the output limit), `cut-off` or `failed`; the resident runtime also tells a
+refusal's reason, `limit`, `payment`, `not-included` or `down`. It has the tokens that
+the server reported: `in` without those it had cached, `cached`, `out`, and `think`,
+which is part of `out`. A count of zero is left out, and so are the counts of an answer
+that bob cut off. A second try after an empty answer is a call of its own; what the
+provider's client repeats by itself is not. The two names come from the agent's own
+configuration and are not checked against a list: they stand in the line when they have
+at most 64 letters, digits and `. _ : / -` and begin with a letter, a digit or `_`; any
+other name is `other`.
 
 A message that arrived and became no turn has an `in.no` line of its own, with where it
 came from, the job when one names it, and why. The line holds no name, id, address or

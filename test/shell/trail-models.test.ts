@@ -395,7 +395,8 @@ describe("bob audit's model text", () => {
     rec.record("model.end", { prov: "prov-a", model: "model-a", in: 5, res: "ok" }, { step: 99 });
     rec.record(
       "model.end",
-      { prov: "prov-a", model: "model-a", in: 1200, out: 80, res: "ok" },
+      // A count that is no number stands as `other` and adds nothing.
+      { prov: "prov-a", model: "model-a", in: 1200, cached: "many", out: 80, res: "ok" },
       { step: n },
     );
     rec.stop(0);

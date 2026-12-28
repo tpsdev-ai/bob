@@ -474,6 +474,210 @@ async function scenarioK() {
   console.log(JSON.stringify({ answered, port }));
 }
 
+async function scenarioL() {
+  const trail = openTrail({ agent: "agent-a" });
+  let onSawRequest = () => {};
+  let pendingRes = null;
+  const { port, close } = await startHttpServer((_req, res) => {
+    pendingRes = res;
+    onSawRequest();
+  });
+  const cleanup = { child: null, sock: null };
+  try {
+    const startThree = async () => {
+      const seen = new Promise((resolve) => {
+        onSawRequest = resolve;
+      });
+      const fetchPromise = fetch(`http://127.0.0.1:${port}/turn`);
+      const child = spawn(process.execPath, ["-e", "process.stdin.resume()"]);
+      const sock = net.connect(port, "127.0.0.1");
+      cleanup.child = child;
+      cleanup.sock = sock;
+      await Promise.all([seen, once(child, "spawn"), once(sock, "connect")]);
+      return { fetchPromise, child, sock };
+    };
+    const endThree = async ({ fetchPromise, child, sock }) => {
+      pendingRes.writeHead(200, { connection: "close" });
+      pendingRes.end("ok");
+      pendingRes = null;
+      const res = await fetchPromise;
+      await res.text();
+      await settle();
+      child.stdin.end();
+      await once(child, "exit");
+      cleanup.child = null;
+      sock.destroy();
+      await once(sock, "close");
+      cleanup.sock = null;
+    };
+
+    const first = await trail.runInTurn({ n: 7 }, startThree);
+    await trail.runInTurn({ n: 8 }, () => endThree(first));
+    await settle();
+
+    trail.sessionTurn = { n: 9 };
+    const second = await startThree();
+    trail.sessionTurn = { n: 10 };
+    await endThree(second);
+    trail.sessionTurn = undefined;
+    await settle();
+
+    trail.runInTurn({ n: 7 }, () => spawnSync(process.execPath, ["-e", ""]));
+    console.log(JSON.stringify({ port }));
+  } finally {
+    pendingRes?.destroy();
+    if (cleanup.child && cleanup.child.exitCode === null && cleanup.child.signalCode === null) {
+      cleanup.child.kill("SIGKILL");
+    }
+    if (cleanup.sock && !cleanup.sock.destroyed) cleanup.sock.destroy();
+    await close();
+  }
+}
+
+function scenarioM() {
+  openTrail({ agent: "agent-a" });
+  spawnSync("echo a", { shell: true });
+  execFileSync("echo a", { shell: true });
+  spawnSync("echo a", { shell: "/bin/sh" });
+  const missing = spawnSync("no-such-program-bob-625");
+  let thrownCode = null;
+  try {
+    spawnSync(5);
+  } catch (err) {
+    thrownCode = err?.code ?? null;
+  }
+  console.log(JSON.stringify({ missingCode: missing.error?.code ?? null, thrownCode }));
+}
+
+async function scenarioN() {
+  openTrail({ agent: "agent-a" });
+  const key = Buffer.from("00112233445566778899aabbccddeeff", "hex");
+  const psk = { ciphers: "PSK-AES128-GCM-SHA256", maxVersion: "TLSv1.2" };
+  const server = https.createServer({ ...psk, pskCallback: () => key }, (_q, a) => a.end("hello"));
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address();
+  try {
+    let sockClosed = Promise.resolve();
+    const answer = await new Promise((resolve, reject) => {
+      const req = https.get(
+        {
+          host: "127.0.0.1",
+          port,
+          agent: false,
+          ...psk,
+          pskCallback: () => ({ psk: key, identity: "x" }),
+          checkServerIdentity: () => undefined,
+        },
+        (res) => {
+          const chunks = [];
+          res.on("data", (chunk) => chunks.push(chunk));
+          res.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
+        },
+      );
+      const watchClose = (sock) => {
+        sockClosed = new Promise((done) => {
+          if (sock.closed) done();
+          else sock.once("close", done);
+        });
+      };
+      if (req.socket) watchClose(req.socket);
+      else req.once("socket", watchClose);
+      req.on("error", reject);
+    });
+    await sockClosed;
+    await settle();
+    console.log(JSON.stringify({ port, answer }));
+  } finally {
+    server.closeIdleConnections();
+    server.closeAllConnections();
+    await new Promise((resolve) => server.close(resolve));
+  }
+}
+
+async function scenarioO() {
+  openTrail({ agent: "agent-a" });
+  const uncaught = [];
+  const onUncaught = (err) => {
+    uncaught.push(err?.code ?? err?.message ?? String(err));
+  };
+  process.on("uncaughtException", onUncaught);
+  const serverSockets = new Set();
+  const netServer = net.createServer((s) => {
+    serverSockets.add(s);
+    s.on("close", () => serverSockets.delete(s));
+    s.resume();
+  });
+  await new Promise((resolve) => netServer.listen(0, "127.0.0.1", resolve));
+  const { port: netPort } = netServer.address();
+  try {
+    const socket = net.connect(netPort, "127.0.0.1");
+    socket.resume();
+    await once(socket, "connect");
+    Object.defineProperty(socket, "bytesRead", {
+      get() {
+        throw new Error("not for the program");
+      },
+    });
+    socket.end();
+    await once(socket, "close");
+
+    const child = spawn(process.execPath, ["-e", ""]);
+    Object.defineProperty(child, "spawnfile", {
+      get() {
+        throw new Error("not for the program");
+      },
+    });
+    await once(child, "exit");
+
+    const refusedPort = await unusedPort();
+    await new Promise((resolve) => {
+      process.once("uncaughtException", resolve);
+      net.connect(refusedPort, "127.0.0.1");
+    });
+    await settle();
+    console.log(JSON.stringify({ netPort, refusedPort, uncaught }));
+  } finally {
+    process.off("uncaughtException", onUncaught);
+    for (const s of serverSockets) s.destroy();
+    await new Promise((resolve) => netServer.close(resolve));
+  }
+}
+
+async function scenarioP() {
+  openTrail({ agent: "agent-a" });
+  let sawRequest = () => {};
+  const pending = [];
+  const { port, close } = await startHttpServer((_req, res) => {
+    pending.push(res);
+    sawRequest();
+  });
+  try {
+    const rejected = [];
+    const reasons = [[null], ["stop"], [Object.assign(new Error("x"), { code: 5 })], []];
+    for (const args of reasons) {
+      const seen = new Promise((resolve) => {
+        sawRequest = resolve;
+      });
+      const controller = new AbortController();
+      let didReject = false;
+      const done = fetch(`http://127.0.0.1:${port}/wait`, {
+        signal: controller.signal,
+      }).catch(() => {
+        didReject = true;
+      });
+      await seen;
+      controller.abort(...args);
+      await done;
+      rejected.push(didReject);
+      await settle();
+    }
+    console.log(JSON.stringify({ port, rejected }));
+  } finally {
+    for (const res of pending) res.destroy();
+    await close();
+  }
+}
+
 const scenarios = {
   a: scenarioA,
   b: scenarioB,
@@ -486,6 +690,11 @@ const scenarios = {
   i: scenarioI,
   j: scenarioJ,
   k: scenarioK,
+  l: scenarioL,
+  m: scenarioM,
+  n: scenarioN,
+  o: scenarioO,
+  p: scenarioP,
 };
 
 const run = scenarios[process.argv[2]];
