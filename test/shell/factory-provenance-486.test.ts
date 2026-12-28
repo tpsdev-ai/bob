@@ -220,20 +220,20 @@ describe("F1 — the guard-install predicate and a supplied provenance tag", () 
     const trail = new TrailRecorder({ agent: AGENT, home: root });
     const b = await buildKept({ provenance: tag, modelRuntime: runtime }, [], trail);
     const seen = async (options = {}) => {
-      await oneRequest(b.runtime, "anthropic", "claude-sonnet-4-6", options);
+      const answer = await oneRequest(b.runtime, "anthropic", "claude-sonnet-4-6", options);
       await new Promise((resolve) => setTimeout(resolve, 0));
       const lines = auditTrail(AGENT, root).files.flatMap((file) => file.lines);
-      return lines
-        .filter((line) => String(line.k).startsWith("model"))
-        .map((line) => line.res ?? line.k);
+      const calls = lines.filter((line) => String(line.k).startsWith("model"));
+      const refused = answer.includes(PRIVATE_MODEL_UNAVAILABLE);
+      return [refused, ...calls.map((line) => line.res ?? line.k)];
     };
-    expect([await seen(), calls.n]).toEqual([["model", "failed"], 1]);
+    expect([await seen(), calls.n]).toEqual([[false, "model", "failed"], 1]);
     // The session becomes private while pi prepares the request.
     const transformHeaders = async (headers: object) => {
       tag.write("private", "broker-result");
       return headers;
     };
-    const late = ["model", "failed", "model", "failed"];
+    const late = [true, "model", "failed", "model", "failed"];
     expect([await seen({ transformHeaders }), calls.n]).toEqual([late, 1]);
     expect([await seen(), calls.n]).toEqual([late, 1]);
     b.dispose();
