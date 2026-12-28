@@ -563,8 +563,8 @@ A `tool` line means that bob let the call through; pi runs it after that. When t
 is cancelled in between, the tool did not run; its end then says `failed`. `stop` is
 written when the process exits, with its exit code. There is none when a signal ends the
 process and bob does not handle it (always for `kill -9`), when the line cannot be
-written, or when the file was removed and is still gone at the exit; a later step makes
-a removed file again, without the lines before it. bob deletes no trail file.
+written, or when the file was removed and is still gone at the exit; a later step can
+make a removed file again, without the lines before it. bob deletes no trail file.
 
 A `model` line comes before each call that a session or a talk makes to a model, with
 the names that pi has for the provider and the model, and `summary` while pi shortens
