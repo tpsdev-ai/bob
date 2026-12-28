@@ -1023,6 +1023,9 @@ describe("the reader", () => {
     expect(checkOut).toEqual([
       `There is no trail for agent-missing in ${join(home, ".bob", "trail")}.`,
     ]);
+    const write = () => {};
+    expect(runAudit({ agent: "agent-missing", home, json: true, write })).toBe(0);
+    expect(runAudit({ agent: "agent-missing", home, json: true, check: true, write })).toBe(1);
     expect(existsSync(join(home, ".bob"))).toBe(false);
   });
 
@@ -1184,7 +1187,7 @@ describe("the tool extension", () => {
     expect(nos.map((l) => l.turn)).toEqual([turn, turn, turn, turn, turn]);
   });
 
-  it("pairs overlapping calls with the same toolCallId in FIFO order", () => {
+  it("keeps overlapping calls under one toolCallId apart: by tool, then in their order", () => {
     const clock = { t: Date.UTC(2026, 11, 27, 9, 0, 0) };
     const r = rec("agent-a", clock);
     r.start({ ver: "1.0.0", pid: 999996 });
@@ -1196,18 +1199,12 @@ describe("the tool extension", () => {
       handlers.tool_call({ toolCallId: "dup", toolName: "read" });
       handlers.tool_execution_start({});
       handlers.tool_call({ toolCallId: "dup", toolName: "bash" });
-      handlers.tool_execution_end({
-        toolCallId: "dup",
-        toolName: "read",
-        result: { content: [{ text: "one" }] },
-        isError: false,
-      });
-      handlers.tool_execution_end({
-        toolCallId: "dup",
-        toolName: "bash",
-        result: { content: [{ text: "two" }] },
-        isError: false,
-      });
+      handlers.tool_execution_start({});
+      handlers.tool_call({ toolCallId: "dup", toolName: "read" });
+      for (const toolName of ["bash", "read", "read"]) {
+        const result = { content: [{ text: "done" }] };
+        handlers.tool_execution_end({ toolCallId: "dup", toolName, result, isError: false });
+      }
     });
     r.stop(0);
 
@@ -1218,8 +1215,16 @@ describe("the tool extension", () => {
     const ends = lines.filter((l) => l.k === "tool.end");
     const nos = lines.filter((l) => l.k === "tool.no");
 
-    expect(tools.map((l) => l.n)).toEqual([3, 4]);
-    expect(ends.map((l) => l.step)).toEqual([3, 4]);
+    expect(tools.map((l) => [l.n, l.name])).toEqual([
+      [3, "read"],
+      [4, "bash"],
+      [5, "read"],
+    ]);
+    expect(ends.map((l) => [l.step, l.name])).toEqual([
+      [4, "bash"],
+      [3, "read"],
+      [5, "read"],
+    ]);
     expect(nos).toEqual([]);
   });
 

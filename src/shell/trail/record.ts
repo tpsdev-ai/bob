@@ -178,7 +178,7 @@ function monthKey(now: Date): string {
   return `${y}-${m}`;
 }
 
-/** The folder with one folder for each agent: in BOB_STATE_DIR when that is set. */
+/** The folder with one folder for each agent: in BOB_STATE_DIR when that is an absolute path. */
 export function trailBase(home?: string): string {
   const state = process.env.BOB_STATE_DIR;
   if (home === undefined && state !== undefined && isAbsolute(state)) return join(state, "trail");

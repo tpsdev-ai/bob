@@ -277,7 +277,9 @@ export function runAudit(opts: AuditOptions): number {
   }
   const { from, to } = bounds;
   const read = auditTrail(opts.agent, opts.home);
-  const code = read.findings.some((finding) => finding.fatal) ? 1 : 0;
+  const none = read.files.length === 0 && read.findings.length === 0;
+  const missing = none && opts.check === true;
+  const code = missing || read.findings.some((finding) => finding.fatal) ? 1 : 0;
   if (opts.json === true) {
     const lines = read.files
       .flatMap((file) => file.lines)
@@ -285,9 +287,9 @@ export function runAudit(opts: AuditOptions): number {
     write(JSON.stringify(lines));
     return code;
   }
-  if (read.files.length === 0 && read.findings.length === 0) {
+  if (none) {
     write(`There is no trail for ${opts.agent} in ${trailBase(opts.home)}.`);
-    return opts.check === true ? 1 : 0;
+    return code;
   }
   if (opts.check === true) {
     for (const { file, row, message } of read.findings)
