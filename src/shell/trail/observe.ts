@@ -50,6 +50,8 @@ let watching = false;
 /** The kinds that bob's own modules tell (tell.ts), and no other: `stop` is not one. */
 const TOLD: ReadonlySet<string> = new Set(["in.no", "mem", "mem.held"]);
 const requests = new WeakMap<object, Request>();
+/** The uses of memory that have begun. */
+const uses = new WeakMap<object, Begun>();
 /** The last attempt of each socket. */
 const attempts = new WeakMap<object, Attempt>();
 
@@ -245,17 +247,21 @@ export function observe(recorder: TrailRecorder): void {
   watching = true;
   hear<{ socket: Socket }>("net.client.socket", ({ socket }) => watchSocket(socket));
   hear<{ process: ChildProcess }>("child_process", ({ process }) => watchProgram(process));
-  const told = ({ kind, fields, rows }: Told): void => {
+  const told = ({ kind, fields, use, rows }: Told): void => {
+    if (kind === "mem.use" && use) uses.set(use, begin());
     if (!TOLD.has(kind) || !fields) return;
+    // An arrival is no step of a turn that happens to be open. A use of memory is one of the
+    // turn in which it began, also when it ends after that turn.
+    const begun = use && uses.get(use);
+    const turn = begun?.turn;
     // The copies read every field before a line has its number, so that one which cannot be
     // read leaves no hole.
-    const step = { ...fields };
+    const step = { ...fields, ...(kind === "mem" && begun && { ms: trail.ms() - begun.start }) };
     const found = (rows ?? []).map((row) => ({ ...row }));
-    // An arrival is no step of a turn that happens to be open; a memory request is.
-    const n = trail.record(kind, step, kind === "in.no" ? { turn: undefined } : {});
-    // The rows of one request follow it, each naming its line, so no number travels back.
+    const n = trail.record(kind, step, { turn });
+    // The rows of one use follow it, each naming its line, so no number travels back.
     if (kind !== "mem" || n === undefined) return;
-    for (const row of found) trail.record("mem.row", row, { step: n });
+    for (const row of found) trail.record("mem.row", row, { step: n, turn });
   };
   trailChannel.subscribe(quiet(told as (message: unknown) => void));
 

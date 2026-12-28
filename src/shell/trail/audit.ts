@@ -242,25 +242,32 @@ function notTakenText(line: TrailLine): string {
   return `not taken: ${String(line.org)}${job}, ${String(line.why)}`;
 }
 
-/** What these lines say of memory: the calls, whose memories they read, and what was kept back. */
+/** What these lines say of memory: the uses, whose memories they read, and what was kept back.
+ *  The labels hold a space, which no agent's name does. */
 function memoryText(lines: readonly TrailLine[]): string | undefined {
   const calls = lines.filter((line) => line.k === "mem");
   const reads = calls.filter((line) => ["search", "get", "list"].includes(String(line.op)));
   const steps = new Set(reads.map((line) => line.n));
-  const read = lines.filter((line) => line.k === "mem.row" && steps.has(line.step as number));
-  const held = lines.reduce(
-    (sum, line) => sum + (line.k === "mem.held" ? Number(line.rows) : 0),
-    0,
-  );
+  const rows = lines.filter((line) => line.k === "mem.row" && steps.has(line.step as number));
+  const sum = (counted: readonly TrailLine[]): number =>
+    counted.map((line) => line.rows).reduce((total: number, n) => total + (isCount(n) ? n : 0), 0);
+  const read = sum(reads);
+  const held = sum(lines.filter((line) => line.k === "mem.held"));
+  const missing = read - rows.length;
   const how = countNames(calls, (line) =>
     line.res === "ok" ? String(line.op) : `${String(line.op)} ${String(line.res)}`,
   );
-  const whose = countNames(read, (line) =>
-    line.of === line.agent ? "own" : line.of === undefined ? "no owner" : `${String(line.of)}`,
-  );
+  const whose = [
+    countNames(rows, (line) => {
+      if (line.of === undefined) return "no owner";
+      if (line.of === "other") return "another name";
+      return line.of === line.agent ? "its own" : String(line.of);
+    }),
+    missing > 0 && `without a line ${missing}`,
+  ];
   const parts = [
     how,
-    read.length > 0 && `${read.length} read (${whose})`,
+    read > 0 && `${read} read (${whose.filter(Boolean).join(", ")})`,
     held > 0 && `${held} held back`,
   ];
   const text = parts.filter(Boolean).join(", ");
