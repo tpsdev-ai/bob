@@ -15,8 +15,8 @@ name: Release — stage-publish (OIDC) + GitHub release
 # The tag push triggers this workflow. (workflow_dispatch is a manual fallback.)
 #
 # WHAT SHIPS: one package — @tpsdev-ai/bob, from the repo root. The CLI, the
-# shell runtime, the role templates and every blessed capability are modules
-# inside it. There is no dependency ordering to get right, no second package
+# shell runtime, the role templates and every capability are modules inside
+# it. There is no dependency ordering to get right, no second package
 # whose version has to match, and no way to approve half a release.
 #
 # ONE-TIME SETUP REQUIRED BEFORE THE FIRST TAG (a human with npm org-owner
@@ -165,9 +165,7 @@ jobs:
           echo "  ok $name @ $pv"
 
       - name: Dependency audit
-        # The same audit CI's Dependency Audit job runs, against the installed
-        # tree: the published package carries its dependencies, so this covers
-        # them too.
+        # The same audit CI's Dependency Audit job runs; it reads bun.lock.
         run: bun --no-install scripts/check-audit.mjs
 
       - name: Build
@@ -177,12 +175,13 @@ jobs:
         # stage-package.mjs makes the tarball once: the build output with its
         # production dependencies inside the package, installed in a scratch
         # folder from this repository's `bun.lock` (the versions this repository
-        # builds and tests with). `npm stage publish` does not pack on its own —
-        # it sends the file it is given — so verify-pack installs THAT tarball
-        # into a scratch dir with an isolated HOME and npm cache, runs the
-        # installed `bob`, loads every blessed capability through the installed
-        # package, and asserts a missing capability is still a clean exit-1
-        # error. Same script CI runs on every PR.
+        # builds and tests with). The publish step sends that file with
+        # `npm stage publish "$BOB_TARBALL"` instead of packing again, so
+        # verify-pack installs THAT tarball into a scratch dir with an isolated
+        # HOME and npm cache, runs the installed `bob`, loads the capabilities
+        # that verify-pack names through the installed package, and asserts a
+        # missing capability is still a clean exit-1 error. Same script CI runs
+        # on every PR.
         #
         # A plain `npm pack` would be the wrong preflight for this workflow: it
         # leaves the dependencies out of the tarball, so the artifact installed

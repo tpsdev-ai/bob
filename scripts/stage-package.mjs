@@ -13,11 +13,10 @@
 // Those versions come from this repository's `bun.lock`: the unpacked package
 // is installed with Bun from that lockfile, so the tarball carries exactly the
 // versions the repository builds and tests with, never a newer one that the
-// registry resolves on the day of the release. The release age of every one of
-// them is checked on the lockfile by scripts/check-lockfile-release-age.mjs,
-// which the workflows run before this script. `bundleDependencies` is set only
-// AFTER that install: with the field already set, npm install here did not
-// finish.
+// registry resolves on the day of the release. The age check in
+// scripts/check-lockfile-release-age.mjs covers every registry version in
+// bun.lock except the names in bunfig.toml's `minimumReleaseAgeExcludes`;
+// scripts/verify-pack-install.mjs applies no exclusions to the packed install.
 //
 // Usage: node scripts/stage-package.mjs <out-dir>
 //   Prints the path of the tarball as its last line. The repository's own

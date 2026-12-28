@@ -1,10 +1,10 @@
 // The member list of a packed tarball.
 //
-// A full bundle's listing is larger than a megabyte, and execFileSync returns
-// only the first 1 MiB of a child's output by default — a caller that used it
-// directly would check half the package and see nothing wrong. The buffer here
-// is the size scripts/check-audit.mjs uses, and a tar that did not exit 0
-// throws instead of returning a partial listing.
+// A full bundle's listing is larger than a megabyte. execFileSync throws
+// ENOBUFS above 1 MiB, and a wrapper that catches that and returns err.stdout
+// hands back a part of the list instead of the list. The buffer here is the
+// size scripts/check-audit.mjs uses, and a tar that did not exit 0 throws
+// instead of returning a part of the listing.
 
 import { execFileSync } from "node:child_process";
 

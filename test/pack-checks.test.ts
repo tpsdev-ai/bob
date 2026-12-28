@@ -5,7 +5,7 @@ import { expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { lockVersionProblems, tarballProblems } from "../scripts/pack-checks.mjs";
+import { bundleProblems, lockVersionProblems, tarballProblems } from "../scripts/pack-checks.mjs";
 
 function packageAt(root: string, path: string, name: string, version: string) {
   const dir = join(root, ...path.split("/"));
@@ -102,6 +102,65 @@ test("an empty tree fails", () => {
   });
 });
 
+test("a scoped package at the lock's version passes, at the top level and under bob", () => {
+  withTree((root) => {
+    packageAt(root, "node_modules/@tpsdev-ai/bob", "@tpsdev-ai/bob", "9.9.9");
+    packageAt(root, "node_modules/@scope-a/lib", "@scope-a/lib", "1.0.0");
+    packageAt(
+      root,
+      "node_modules/@tpsdev-ai/bob/node_modules/@scope-a/lib",
+      "@scope-a/lib",
+      "1.0.0",
+    );
+    const lock = writeLock(root, [["@scope-a/lib", "1.0.0"]]);
+    expect(lockVersionProblems({ root, lock })).toEqual({ compared: 2, problems: [] });
+  });
+});
+
+test("a scoped package at another version fails, at the top level and under bob", () => {
+  withTree((root) => {
+    packageAt(root, "node_modules/@tpsdev-ai/bob", "@tpsdev-ai/bob", "9.9.9");
+    packageAt(root, "node_modules/@scope-a/lib", "@scope-a/lib", "1.1.0");
+    packageAt(
+      root,
+      "node_modules/@tpsdev-ai/bob/node_modules/@scope-a/lib",
+      "@scope-a/lib",
+      "1.1.0",
+    );
+    const lock = writeLock(root, [["@scope-a/lib", "1.0.0"]]);
+    const { problems } = lockVersionProblems({ root, lock });
+    expect(problems).toHaveLength(2);
+    expect(problems.join("\n")).toContain(
+      "node_modules/@tpsdev-ai/bob/node_modules/@scope-a/lib: @scope-a/lib@1.1.0",
+    );
+    expect(problems).toContain(
+      "node_modules/@scope-a/lib: @scope-a/lib@1.1.0 is not in bun.lock (bun.lock has @scope-a/lib@1.0.0)",
+    );
+  });
+});
+
+test("a scope package the lock does not know fails", () => {
+  withTree((root) => {
+    packageAt(root, "node_modules/@tpsdev-ai/other", "@tpsdev-ai/other", "1.0.0");
+    const lock = writeLock(root, [["ws", "8.23.1"]]);
+    const { problems } = lockVersionProblems({ root, lock });
+    expect(problems).toHaveLength(1);
+    expect(problems[0]).toContain("node_modules/@tpsdev-ai/other");
+    expect(problems[0]).toContain("@tpsdev-ai/other@1.0.0 is not in bun.lock");
+  });
+});
+
+test("a scope folder with a package.json of its own hides nothing", () => {
+  withTree((root) => {
+    packageAt(root, "node_modules/@scope-a", "@scope-a", "1.0.0");
+    packageAt(root, "node_modules/@scope-a/lib", "@scope-a/lib", "1.1.0");
+    const lock = writeLock(root, [["@scope-a/lib", "1.0.0"]]);
+    const { problems } = lockVersionProblems({ root, lock });
+    expect(problems).toHaveLength(1);
+    expect(problems[0]).toContain("node_modules/@scope-a/lib: @scope-a/lib@1.1.0");
+  });
+});
+
 test("a tarball entry named .npmrc fails", () => {
   const problems = tarballProblems(["package/package.json", "package/.npmrc"]);
   expect(problems).toHaveLength(1);
@@ -122,4 +181,79 @@ test("a tarball entry outside package/ fails", () => {
 
 test("a tarball with only package/ members passes", () => {
   expect(tarballProblems(["package/", "package/package.json", "package/dist/cli.js"])).toEqual([]);
+});
+
+test("a directory member with a trailing slash passes", () => {
+  expect(tarballProblems(["package/dist/"])).toEqual([]);
+});
+
+test("a path segment of .. fails", () => {
+  const problems = tarballProblems(["package/../outside"]);
+  expect(problems).toHaveLength(1);
+  expect(problems[0]).toContain("package/../outside");
+});
+
+test("an empty path segment fails", () => {
+  const problems = tarballProblems(["package//outside"]);
+  expect(problems).toHaveLength(1);
+  expect(problems[0]).toContain("package//outside");
+});
+
+test("a .npmrc above the last segment fails", () => {
+  const problems = tarballProblems(["package/.npmrc/token"]);
+  expect(problems).toHaveLength(1);
+  expect(problems[0]).toContain("package/.npmrc/token");
+  expect(problems[0]).toContain(".npmrc");
+});
+
+test("a .env name in a directory segment fails", () => {
+  const problems = tarballProblems(["package/.env.local/token"]);
+  expect(problems).toHaveLength(1);
+  expect(problems[0]).toContain("package/.env.local/token");
+});
+
+test("a bundle that names exactly its dependencies passes", () => {
+  expect(
+    bundleProblems({
+      manifest: { dependencies: { a: "^1.0.0", b: "^2.0.0" }, bundleDependencies: ["a", "b"] },
+      listing: [
+        "package/package.json",
+        "package/node_modules/a/package.json",
+        "package/node_modules/b/package.json",
+      ],
+    }),
+  ).toEqual([]);
+});
+
+test("a dependency missing from bundleDependencies fails", () => {
+  const problems = bundleProblems({
+    manifest: { dependencies: { a: "^1.0.0", b: "^2.0.0" }, bundleDependencies: ["a"] },
+    listing: ["package/node_modules/a/package.json", "package/node_modules/b/package.json"],
+  });
+  expect(problems).toHaveLength(1);
+  expect(problems[0]).toContain("b is a dependency but not in bundleDependencies");
+});
+
+test("a bundled name that is no dependency fails", () => {
+  const problems = bundleProblems({
+    manifest: { dependencies: { a: "^1.0.0" }, bundleDependencies: ["a", "c"] },
+    listing: ["package/node_modules/a/package.json"],
+  });
+  expect(problems).toHaveLength(1);
+  expect(problems[0]).toContain("c is in bundleDependencies but not a dependency");
+});
+
+test("an empty bundleDependencies fails", () => {
+  const problems = bundleProblems({ manifest: { dependencies: {} }, listing: [] });
+  expect(problems).toHaveLength(1);
+  expect(problems[0]).toContain("bundleDependencies names no package");
+});
+
+test("a bundled package missing from the tarball fails", () => {
+  const problems = bundleProblems({
+    manifest: { dependencies: { a: "^1.0.0", b: "^2.0.0" }, bundleDependencies: ["a", "b"] },
+    listing: ["package/node_modules/a/package.json"],
+  });
+  expect(problems).toHaveLength(1);
+  expect(problems[0]).toContain("the tarball has no package/node_modules/b/package.json");
 });

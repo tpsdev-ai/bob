@@ -1,6 +1,7 @@
 // The listing a tarball check reads must be the whole listing. A bundle's is
-// larger than a megabyte, which is what execFileSync returns by default, so a
-// check built on the default would silently see only the first part.
+// larger than a megabyte, and execFileSync throws ENOBUFS at that size, so a
+// check that caught the error and returned err.stdout would see only a part of
+// the list.
 import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -42,3 +43,23 @@ test("a listing longer than 1 MiB reaches a .npmrc in its last entry", () => {
     rmSync(root, { recursive: true, force: true });
   }
 }, 120_000);
+
+test("a path that does not exist throws", () => {
+  const root = mkdtempSync(join(tmpdir(), "bob-pack-listing-"));
+  try {
+    expect(() => tarballListing(join(root, "absent.tgz"))).toThrow("could not list");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a file that is no gzip throws", () => {
+  const root = mkdtempSync(join(tmpdir(), "bob-pack-listing-"));
+  try {
+    const file = join(root, "not-a-tarball.tgz");
+    writeFileSync(file, "not a tarball\n");
+    expect(() => tarballListing(file)).toThrow("could not list");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

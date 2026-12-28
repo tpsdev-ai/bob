@@ -6,7 +6,7 @@
 import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -17,11 +17,23 @@ const LOCKED = "1.0.0";
 const NEWER = "1.1.0";
 const RANGE = "^1.0.0";
 
-function makeDepTarball(root: string, version: string, name = DEP) {
+function makeDepTarball(
+  root: string,
+  version: string,
+  name = DEP,
+  scripts: Record<string, string> = {},
+) {
   const work = join(root, `${name}-${version}`);
   const pkg = join(work, "package");
   mkdirSync(pkg, { recursive: true });
-  writeFileSync(join(pkg, "package.json"), `${JSON.stringify({ name, version }, null, 2)}\n`);
+  writeFileSync(
+    join(pkg, "package.json"),
+    `${JSON.stringify(
+      { name, version, ...(Object.keys(scripts).length ? { scripts } : {}) },
+      null,
+      2,
+    )}\n`,
+  );
   writeFileSync(join(pkg, "index.js"), "module.exports = 1;\n");
   const tarball = join(work, "dep.tgz");
   const tar = spawnSync("tar", ["czf", tarball, "-C", work, "package"], { encoding: "utf8" });
@@ -94,7 +106,12 @@ async function startRegistry(packages: Record<string, Record<string, Package>>) 
   };
 }
 
-function makeRepo(root: string, locked: { integrity: string }, base: string) {
+function makeRepo(
+  root: string,
+  locked: { integrity: string },
+  base: string,
+  options: { files?: boolean; scripts?: Record<string, string> } = {},
+) {
   const repo = join(root, "repo");
   mkdirSync(join(repo, "dist"), { recursive: true });
   writeFileSync(join(repo, "dist", "cli.js"), "export const cli = 1;\n");
@@ -107,11 +124,11 @@ function makeRepo(root: string, locked: { integrity: string }, base: string) {
       {
         name: "fixture-stage",
         version: "1.0.0",
-        files: ["dist"],
+        ...(options.files === false ? {} : { files: ["dist"] }),
         dependencies,
         devDependencies: { "fixture-dev": "9.9.9" },
         overrides,
-        scripts: { build: "exit 1" },
+        scripts: { build: "exit 1", ...options.scripts },
       },
       null,
       2,
@@ -154,9 +171,15 @@ function manifestIn(tarball: string) {
   );
 }
 
-async function withFixture(fn: (ctx: { repo: string; outDir: string }) => Promise<void>) {
+async function withFixture(
+  fn: (ctx: { repo: string; outDir: string; root: string }) => Promise<void>,
+  variant: {
+    depScripts?: (root: string) => Record<string, string>;
+    repoSettings?: (root: string) => { files?: boolean; scripts?: Record<string, string> };
+  } = {},
+) {
   const root = mkdtempSync(join(tmpdir(), "bob-stage-test-"));
-  const locked = makeDepTarball(root, LOCKED);
+  const locked = makeDepTarball(root, LOCKED, DEP, variant.depScripts?.(root));
   const newer = makeDepTarball(root, NEWER);
   const dev = makeDepTarball(root, "9.9.9", "fixture-dev");
   const registry = await startRegistry({
@@ -164,7 +187,11 @@ async function withFixture(fn: (ctx: { repo: string; outDir: string }) => Promis
     "fixture-dev": { "9.9.9": dev },
   });
   try {
-    await fn({ repo: makeRepo(root, locked, registry.url), outDir: join(root, "out") });
+    await fn({
+      repo: makeRepo(root, locked, registry.url, variant.repoSettings?.(root)),
+      outDir: join(root, "out"),
+      root,
+    });
   } finally {
     await registry.close();
     rmSync(root, { recursive: true, force: true });
@@ -198,4 +225,30 @@ test("the staged manifest bundles every dependency and drops devDependencies and
     expect(manifest.dependencies).toEqual({ [DEP]: RANGE });
     expect(manifest.overrides).toEqual({ [DEP]: RANGE });
   });
+}, 180_000);
+
+test("no install or prepack script runs, and no lock or bunfig reaches the tarball", async () => {
+  await withFixture(
+    async ({ repo, outDir, root }) => {
+      const depMarker = join(root, "dep-install.marker");
+      const packMarker = join(root, "repo-prepack.marker");
+      const tarball = await stagePackage({ outDir, repo });
+      expect(existsSync(depMarker)).toBe(false);
+      expect(existsSync(packMarker)).toBe(false);
+      const listing = spawnSync("tar", ["-tzf", tarball], { encoding: "utf8" }).stdout;
+      expect(listing).toContain(`package/node_modules/${DEP}/package.json`);
+      expect(listing).not.toContain("package/bun.lock");
+      expect(listing).not.toContain("package/bunfig.toml");
+      expect(listing).not.toContain("package/node_modules/fixture-dev/package.json");
+    },
+    {
+      depScripts: (root) => ({
+        install: `echo ran > ${JSON.stringify(join(root, "dep-install.marker"))}`,
+      }),
+      repoSettings: (root) => ({
+        files: false,
+        scripts: { prepack: `echo ran > ${JSON.stringify(join(root, "repo-prepack.marker"))}` },
+      }),
+    },
+  );
 }, 180_000);

@@ -410,11 +410,18 @@ async function verifyPack(
       mkdirSync(dirname(join(fixture, file)), { recursive: true });
       writeFileSync(join(fixture, file), "");
     }
+    mkdirSync(join(fixture, "node_modules", "fixture-lib"), { recursive: true });
+    writeFileSync(
+      join(fixture, "node_modules", "fixture-lib", "package.json"),
+      JSON.stringify({ name: "fixture-lib", version: "1.0.0" }),
+    );
     writeFileSync(
       join(fixture, "package.json"),
       JSON.stringify({
         name: "pack-fixture",
         version: manifestVersion,
+        dependencies: { "fixture-lib": "^1.0.0" },
+        bundleDependencies: ["fixture-lib"],
         padding: oversized === "manifest" ? padding : undefined,
       }),
     );
@@ -439,9 +446,7 @@ async function verifyPack(
         '  cd "$BOB_PACK_FIXTURE" || exit 1',
         `  exec ${JSON.stringify(realNpm)} "$@"`,
         "fi",
-        // The consumer install is made to fail here; stage-package.mjs's own
-        // Bun install in its scratch folder is not part of what this test
-        // measures, so it succeeds without touching a registry.
+        // The consumer install is made to fail here.
         'echo "npm error code ETARGET" >&2',
         'echo "npm error notarget No matching version found for fixture-lib@^1.0.0." >&2',
         "exit 1",
@@ -453,6 +458,9 @@ async function verifyPack(
       join(bin, "bun"),
       [
         "#!/bin/sh",
+        // stage-package.mjs's own Bun install in its scratch folder is not part
+        // of what this test measures, so it succeeds without touching a
+        // registry.
         'case "$PWD" in',
         "  */bob-stage-package-*) exit 0 ;;",
         "esac",

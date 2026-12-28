@@ -7,6 +7,28 @@ import { join } from "node:path";
 const REPO = join(import.meta.dir, "..");
 const VERIFY_PACK = join(REPO, "scripts", "verify-pack.mjs");
 
+test("a --tarball without a usable value exits 1 and stages nothing", () => {
+  const root = mkdtempSync(join(tmpdir(), "bob-pack-tarball-option-"));
+  try {
+    const env = Object.fromEntries(
+      Object.entries(process.env).filter(([key]) => !/^npm_config_/i.test(key)),
+    );
+    for (const args of [["--tarball"], ["--tarball", ""], ["--tarball", "--keep"]]) {
+      const result = spawnSync("node", [VERIFY_PACK, ...args], {
+        cwd: REPO,
+        env: { ...env, TMPDIR: root },
+        encoding: "utf8",
+        timeout: 10_000,
+      });
+      expect(result.status).toBe(1);
+      expect(result.stderr.trim().split("\n")).toEqual(["verify-pack: --tarball needs a path"]);
+    }
+    expect(readdirSync(root).filter((name) => name.startsWith("bob-verify-pack-"))).toHaveLength(0);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test.each([false, true])("an npm pack failure cleans scratch unless --keep is set: %s", (keep) => {
   const root = mkdtempSync(join(tmpdir(), "bob-pack-failure-"));
   try {

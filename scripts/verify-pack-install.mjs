@@ -97,7 +97,6 @@ function lockEntryName(key, entry) {
 }
 
 function isPackedTarball(resolved, installDir, tarball) {
-  if (typeof tarball !== "string" || tarball === "") return false;
   if (typeof resolved !== "string" || !resolved.startsWith("file:")) return false;
   try {
     return (
@@ -235,11 +234,9 @@ async function assertPublishTimes(
 
 /**
  * Refuse a lock whose registry versions are unsupported or published after
- * `now`'s cutoff, and return how many versions were checked. `tarball` is the
- * packed artifact when the lock installs it; callers that install from a
- * package.json pass none.
+ * `now`'s cutoff, and return how many versions were checked.
  */
-export async function assertLockReleaseAge({
+async function assertLockReleaseAge({
   lock,
   installDir,
   tarball,

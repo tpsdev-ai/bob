@@ -39,7 +39,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { lockVersionProblems, tarballProblems } from "./pack-checks.mjs";
+import { bundleProblems, lockVersionProblems, tarballProblems } from "./pack-checks.mjs";
 import { createPackEnv } from "./pack-env.mjs";
 import { tarballListing } from "./pack-listing.mjs";
 import { stampVersionProblem } from "./pack-stamp.mjs";
@@ -51,6 +51,13 @@ const STAGE_PACKAGE = join(REPO, "scripts", "stage-package.mjs");
 const KEEP = process.argv.includes("--keep");
 const TARBALL_INDEX = process.argv.indexOf("--tarball");
 const TARBALL_OPTION = TARBALL_INDEX === -1 ? null : process.argv[TARBALL_INDEX + 1];
+if (TARBALL_INDEX !== -1) {
+  const value = TARBALL_OPTION;
+  if (value === undefined || value === "" || value.startsWith("-")) {
+    console.error("verify-pack: --tarball needs a path");
+    process.exit(1);
+  }
+}
 
 // Capability → a tool it must register once loaded. The point of the whole
 // exercise: resolving is not loading, and loading is not registering.
@@ -82,7 +89,6 @@ function run(cmd, args, opts = {}) {
     const stdout = execFileSync(cmd, args, {
       encoding: "utf8",
       stdio: ["ignore", "pipe", "pipe"],
-      maxBuffer: 64 * 1024 * 1024,
       ...opts,
     });
     return { status: 0, stdout, stderr: "" };
@@ -207,9 +213,13 @@ try {
   if (failures > failuresBeforeStamp) throw REFUSAL;
 
   const packedManifest = JSON.parse(run("tar", ["-xzOf", tarball, "package/package.json"]).stdout);
-  const bundled =
-    Array.isArray(packedManifest.bundleDependencies) &&
-    packedManifest.bundleDependencies.length > 0;
+  const failuresBeforeBundle = failures;
+  check("the tarball bundles exactly the packages its manifest declares", () => {
+    const problems = bundleProblems({ manifest: packedManifest, listing: tarballListing(tarball) });
+    if (problems.length) throw new Error(problems.join("\n"));
+    return `${packedManifest.bundleDependencies.length} bundled package(s)`;
+  });
+  if (failures > failuresBeforeBundle) throw REFUSAL;
 
   // ------------------------------------------------------------- install ---
   console.log("\ninstall (clean dir, isolated HOME + npm cache)");
@@ -224,7 +234,9 @@ try {
       installDir: install,
       env: ENV,
       now: NOW,
-      bundled,
+      // The check above refuses a tarball that does not bundle exactly its
+      // dependencies, so the install here is always from a bundle.
+      bundled: true,
     });
   } catch (err) {
     if (err.output) console.error(err.output);

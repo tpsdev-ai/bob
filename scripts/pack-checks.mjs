@@ -61,7 +61,7 @@ export function lockVersionProblems({ root, lock }) {
     for (const entry of entriesIn(modules)) {
       if (!entry.isDirectory()) continue;
       const child = join(modules, entry.name);
-      if (entry.name.startsWith("@") && !readManifest(child)) {
+      if (entry.name.startsWith("@")) {
         for (const scoped of entriesIn(child)) {
           if (!scoped.isDirectory()) continue;
           const dir = join(child, scoped.name);
@@ -86,19 +86,59 @@ export function lockVersionProblems({ root, lock }) {
   return { compared, problems };
 }
 
+/**
+ * Problems with a packed bundle: `bundleDependencies` must name exactly the
+ * packages in `dependencies`, at least one of them, and the tarball must carry
+ * each one's package.json. A tarball that names a package it does not carry
+ * installs without it and fails only when the installed CLI runs.
+ */
+export function bundleProblems({ manifest, listing }) {
+  const dependencies = Object.keys(manifest?.dependencies ?? {});
+  const bundled = Array.isArray(manifest?.bundleDependencies) ? manifest.bundleDependencies : [];
+  const problems = [];
+  if (bundled.length === 0) problems.push("bundleDependencies names no package");
+  const bundledNames = new Set(bundled);
+  const dependencyNames = new Set(dependencies);
+  for (const name of dependencies) {
+    if (!bundledNames.has(name))
+      problems.push(`${name} is a dependency but not in bundleDependencies`);
+  }
+  for (const name of bundledNames) {
+    if (!dependencyNames.has(name))
+      problems.push(`${name} is in bundleDependencies but not a dependency`);
+  }
+  const members = new Set(listing.map(String));
+  for (const name of dependencies) {
+    if (!members.has(`package/node_modules/${name}/package.json`)) {
+      problems.push(`the tarball has no package/node_modules/${name}/package.json`);
+    }
+  }
+  return problems;
+}
+
 /** Problems with a tarball's member list: files it must never carry. */
 export function tarballProblems(listing) {
   const problems = [];
   for (const raw of listing) {
-    const entry = String(raw).replace(/^\.\//, "");
+    const entry = String(raw).replace(/^\.\//, "").replace(/\/+$/, "");
     if (!entry) continue;
-    if (entry !== "package" && !entry.startsWith("package/")) {
+    const parts = entry.split("/");
+    if (parts[0] !== "package") {
       problems.push(`${entry} is outside package/`);
       continue;
     }
-    const base = entry.slice(entry.lastIndexOf("/") + 1);
-    if (base === ".npmrc") problems.push(`${entry} is an npm config file`);
-    else if (base.startsWith(".env")) problems.push(`${entry} is an environment file`);
+    const stray = parts.findIndex((part) => part === "" || part === "..");
+    if (stray !== -1) {
+      problems.push(`${entry} has an empty or ".." path segment`);
+      continue;
+    }
+    if (parts.includes(".npmrc")) {
+      problems.push(`${entry} is an npm config file`);
+      continue;
+    }
+    if (parts.some((part) => part.startsWith(".env"))) {
+      problems.push(`${entry} is an environment file`);
+    }
   }
   return problems;
 }
