@@ -25,6 +25,7 @@ import {
 } from "../../src/shell/provider-refusal.js";
 import { loadProviderRegistry, type ProviderRegistry } from "../../src/shell/provider-registry.js";
 import type { RunSession, RunSessionConfig } from "../../src/shell/run.js";
+import { auditTrail } from "../../src/shell/trail/audit.js";
 
 const DAY = 24 * 60 * 60 * 1000;
 const NAMES = ["agent-a", "agent-b", "agent-c"];
@@ -518,6 +519,15 @@ describe("the next provider (#579 slice 4)", () => {
     const second = await provider(() => ({ status: 429 }));
     const handle = await start([first, second]);
     await refused(handle);
+    // bob#625: a turn is in the trail once it is admitted, also when nobody can take it.
+    const lines = () => auditTrail("agent-a").files.flatMap((file) => file.lines);
+    const before = lines();
+    await refused(handle);
+    const [turn, end, ...more] = lines().slice(before.length);
+    expect(turn).toMatchObject({ k: "turn", org: "discord-dm", conv: 1 });
+    expect(end).toMatchObject({ k: "turn.end", turn: turn.n, conv: 1, res: "limit" });
+    expect(more).toEqual([]);
+    expect([first.posts, second.posts]).toEqual([1, 1]);
     // The second provider's next try comes first; it named no reset.
     expect(providerRefusalReply((await refused(handle)) as ProviderRefusedError)).toBe(
       "I can't answer right now: my model provider's usage limit is reached.",

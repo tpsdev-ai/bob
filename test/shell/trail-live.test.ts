@@ -132,12 +132,11 @@ function scriptedSteps(steps: ScriptStep[]) {
                 : []),
               ...(step.text !== undefined ? [{ type: "text", text: step.text }] : []),
             ];
-        const message = toolMessage(model, content, step.calls ? "toolUse" : (step.stop ?? "stop"));
-        stream.push({
-          type: "done",
-          reason: step.calls ? "toolUse" : (step.stop ?? "stop"),
-          message: message as never,
-        });
+        const stop = step.calls ? "toolUse" : (step.stop ?? "stop");
+        const message = toolMessage(model, content, stop);
+        if (stop === "error" || stop === "aborted")
+          stream.push({ type: "error", reason: stop, error: message as never });
+        else stream.push({ type: "done", reason: stop, message: message as never });
         stream.end(message as never);
       } catch (error) {
         const failed = toolMessage(model, [], "error");
@@ -570,27 +569,26 @@ describe("an interactive launch records one turn per agent run", () => {
     expect(lines.at(-1)?.res).toBe("ok");
   }, 30_000);
 
-  it("ends a turn as failed when its last model request failed, and the next one as ok", async () => {
+  it("ends a turn as failed or cut off with its last model request, and the next one as ok", async () => {
     const trail = new TrailRecorder({ agent: "testbot", home: root });
     const { runtime } = await buildLiveSession({
       trail,
       launch: true,
-      steps: [{ text: "no", stop: "error" }, { text: "DONE" }],
+      steps: [
+        { text: "no", stop: "error" },
+        { text: "DONE" },
+        { text: "no", stop: "aborted" },
+        { text: "DONE" },
+      ],
     });
     const session = runtime.session as unknown as { prompt(text: string): Promise<void> };
-    await session.prompt("One.");
-    await session.prompt("Two.");
+    for (const prompt of ["One.", "Two.", "Three.", "Four."]) await session.prompt(prompt);
     const lines = auditTrail("testbot", root).files.flatMap((file) => file.lines);
-    expect(lines.map((l) => l.res ?? l.k)).toEqual([
-      "turn",
-      "model",
-      "failed",
-      "failed",
-      "turn",
-      "model",
-      "ok",
-      "ok",
-    ]);
+    const ends = lines.filter((l) => l.k === "turn.end").map((l) => l.res);
+    expect(ends).toEqual(["failed", "ok", "cut-off", "ok"]);
+    const calls = lines.filter((l) => l.k === "model.end").map((l) => l.res);
+    expect(calls).toEqual(["failed", "ok", "cut-off", "ok"]);
+    expect(lines).toHaveLength(16);
   }, 30_000);
 
   it("marks only the request that a real compaction sends", async () => {
@@ -677,8 +675,8 @@ describe("an interactive launch records one turn per agent run", () => {
   }, 30_000);
 });
 
-describe("a setup session records one setup turn per prompt", () => {
-  it("writes one turn and turn.end per prompt with org setup", async () => {
+describe("a setup session records one setup turn per agent run", () => {
+  it("writes one turn and turn.end per agent run with org setup", async () => {
     const trail = new TrailRecorder({ agent: "testbot", home: root });
     const { runtime } = await buildLiveSession({
       trail,

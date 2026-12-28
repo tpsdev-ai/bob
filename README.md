@@ -552,15 +552,15 @@ are `0700` and new files `0600`. One line per step: `start`, `stop`, `turn`, `tu
 `tool`, `tool.end`, `tool.no` (a call that was stopped before bob let it through),
 `model`, `model.end` and `gap` (steps whose lines could not be written). Each line has a
 number, the time, the milliseconds since the process opened its trail and a SHA-256 over
-itself and the hash of the line before. Lines hold no message, answer, path, argument,
-error text or secret: each kind has a fixed table of fields, and a value that does not
-fit is replaced by `other`, `unknown` (a `parent`) or `unlisted` (a name that is not one
-of the session's tools or of the jobs in `bob.yaml`).
+the hash of the line before and its own text without that hash. Lines hold no message,
+answer, path, argument, error text or secret: each kind has a fixed table of fields, and
+a value that does not fit is replaced by `other`, `unknown` (a `parent`) or `unlisted`
+(a name that is not one of the session's tools or of the jobs in `bob.yaml`).
 
-A `tool` line means that bob let the call through, directly before pi runs it. When the
-turn is cancelled in that moment, the tool may not have run; its end then says `failed`.
-`stop` is written when the process exits, with its exit code. A process that is ended by
-`kill -9`, or whose last line cannot be written, has none. bob deletes no trail file.
+A `tool` line means that bob let the call through; pi runs it after that. When the turn
+is cancelled in between, the tool did not run; its end then says `failed`. `stop` is
+written when the process exits, with its exit code. A process that is ended by `kill
+-9`, or whose last line cannot be written, has none. bob deletes no trail file.
 
 A `model` line comes before each call that a session or a talk makes to a model, with
 the names that pi has for the provider and the model, and `summary` while pi shortens
@@ -577,19 +577,20 @@ other name is `other`.
 
 `bob audit <agent> [--from <time>] [--to <time>] [--json] [--check]` prints the starts
 and stops, the turns with their tools, refusals and model calls, the model calls outside
-a turn and, without `--from` and `--to`, how each process stands that has no stop line.
-A time is `HH:MM` (today), `YYYY-MM-DD` or `YYYY-MM-DDTHH:MM`, on this computer's clock.
-The report ends by naming what is not recorded yet (arrivals, requests, programs,
-memory, files, the lookups of a talk), and that the agent's own account writes the
-files. `--json` prints the whole lines themselves, with or without `--check`.
+a turn and, without `--from` and `--to`, how each process stands whose file has a whole
+line and no stop line. A time is `HH:MM` (today), `YYYY-MM-DD` or `YYYY-MM-DDTHH:MM`, on
+this computer's clock. The report ends by naming what is not recorded yet (arrivals,
+requests, programs, memory, files, the lookups of a talk), and that the agent's own
+account writes the files. `--json` prints the whole lines themselves, with or without
+`--check`.
 
 `--check` alone prints what is wrong with the files instead of the report: a line that
 is not whole or was changed, one that was removed or added between two others, a hole, a
 line after the stop, or a file or folder that cannot be read. Any of these makes the
-exit code 1, in every form of the command; with `--check` it is also 1 when there is no
-trail. `--check` alone also names a last line without its end. That is a fault only
-after a stop, because a process may be writing it. bob does not notice lines removed
-from the end of a file, a file that is gone, or a file that was written anew.
+exit code 1, in every form of the command; with `--check` it is also 1 when no trail
+file was found. `--check` alone also names a last line without its end. That is a fault
+only after a stop, because a process may be writing it. bob does not notice lines
+removed from the end of a file, a file that is gone, or a file that was written anew.
 
 ## `run` logs and retention
 

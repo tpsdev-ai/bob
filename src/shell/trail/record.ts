@@ -241,7 +241,7 @@ function classifyWriteError(err: unknown): string {
 
 /**
  * One process's recorder. After construction it never throws into its caller: a
- * step that cannot be written is counted and named by a later `gap` line.
+ * step that cannot be written is counted, and named by a `gap` line when a later one can be.
  */
 export class TrailRecorder {
   readonly agent: string;
@@ -410,8 +410,8 @@ process.once("exit", (code) => {
 });
 
 /**
- * Open the trail of this process: `start` now, and `stop` with the exit code when the
- * process exits. This is the only place that writes `stop`; pi's terminal ends the
+ * Open the trail of this process: `start` now, and `stop` with the exit code from Node's
+ * `exit` event. This is the only place that writes `stop`; pi's terminal ends the
  * process itself and returns to no caller. A bob that is started with this process's
  * environment finds this process's boot id in BOB_TRAIL_PARENT.
  */
