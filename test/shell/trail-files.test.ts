@@ -1432,7 +1432,7 @@ describe("the reader", () => {
     expect(formatReport(auditTrail("agent-a", home))).toEqual([
       ...wanted,
       "No faults found in the files.",
-      "Not recorded yet: memory, files; the lookups of a talk.",
+      "Not recorded yet: files; the lookups of a talk.",
       "The agent's own account writes these files.",
     ]);
   });
