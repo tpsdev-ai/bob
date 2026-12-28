@@ -90,7 +90,8 @@ export const TRAIL_IN_NO_WHY = [
   "failed",
   "other",
 ] as const;
-/** What a request is for, by an option that pi gives to those that it makes for itself. */
+/** What a request is for, by an option that pi gives to those that it makes for itself. An
+ *  extension can give it to its own. */
 export const TRAIL_MODEL_USES = ["summary", "refresh"] as const;
 /** How a request to a model ended; `failed` is every other end. */
 export const TRAIL_MODEL_RESULTS = [
@@ -112,7 +113,6 @@ export const TRAIL_METHODS = [
   "DELETE",
   "OPTIONS",
   "CONNECT",
-  "WS",
   "other",
 ] as const;
 export const TRAIL_NET_ERRORS = [
@@ -225,6 +225,7 @@ export const TRAIL_KINDS: Record<string, TrailKindSpec> = {
     m: enumField(TRAIL_METHODS),
     host: { type: "host" },
     port: { type: "number" },
+    unix: { type: "boolean" },
     st: { type: "number" },
     err: enumField(TRAIL_NET_ERRORS),
     ms: { type: "number" },
@@ -271,8 +272,8 @@ const AGENT_RE = /^[a-z0-9-]{1,64}$/;
 const MEMID_RE = /^[a-z0-9][a-z0-9-]{0,63}-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const VERSION_RE = /^[0-9]{1,9}(?:\.[0-9]{1,9}){0,3}$/;
 const BOOT_RE = /^[0-9a-f]{16}$/;
-/** The names that a line may hold; any other one, and one without the form of a name, is
- *  written as `unlisted`. */
+/** The names of tools and of jobs that a line may hold; any other one, and one without the
+ *  form of a name, is written as `unlisted`. */
 export type TrailNames = Record<"tool" | "job", ReadonlySet<string>>;
 
 function hasType(spec: TrailFieldSpec, value: unknown): boolean {
@@ -350,6 +351,8 @@ interface RefNumbers {
 /** The turn that some work belongs to. It has a number once its `turn` line is written. */
 export interface TrailTurn {
   n?: number | undefined;
+  /** The turn has ended: what its work begins from now on belongs to no turn. */
+  over?: true;
 }
 
 function monthKey(now: Date): string {
@@ -433,9 +436,17 @@ export class TrailRecorder {
     return this.turnContext.run(turn, work);
   }
 
-  /** The turn that is open here. Work that can outlive it keeps this and names it in `refs`. */
+  /** The end of a turn. The turn is over also when the line could not be written. */
+  endTurn(turn: TrailTurn, fields: Record<string, unknown>): void {
+    this.record("turn.end", fields, { turn: turn.n });
+    turn.over = true;
+  }
+
+  /** The turn that is open here. Work that can outlive it keeps its number and names that in
+   *  `refs`. */
   get openTurn(): TrailTurn | undefined {
-    return this.turnContext.getStore() ?? this.sessionTurn;
+    const turn = this.turnContext.getStore() ?? this.sessionTurn;
+    return turn?.over ? undefined : turn;
   }
 
   start(fields: Record<string, unknown>): number | undefined {
