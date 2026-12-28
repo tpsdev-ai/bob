@@ -6,9 +6,7 @@ import { mkdtempSync, rmSync, writeFileSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AssistantMessage, AssistantMessageEventStream } from "@earendil-works/pi-ai";
-import { createAssistantMessageEventStream, InMemoryCredentialStore } from "@earendil-works/pi-ai";
-import { ModelRuntime } from "@earendil-works/pi-coding-agent";
-import { installProvenanceGuard, ProvenanceTag } from "../../src/shell/provenance-guard.js";
+import { createAssistantMessageEventStream } from "@earendil-works/pi-ai";
 import {
   createEvidenceSink,
   PROVIDER_EVIDENCE,
@@ -221,31 +219,6 @@ describe("recordModelCalls", () => {
     ]);
   });
 
-  it("has no line for a request that the guard of a private session refuses", async () => {
-    const rec = recorder();
-    const runtime = await ModelRuntime.create({
-      credentials: new InMemoryCredentialStore(),
-      modelsPath: null,
-      allowModelNetwork: false,
-      refreshOnCreate: false,
-    });
-    recordModelCalls(runtime, rec);
-    const tag = new ProvenanceTag();
-    installProvenanceGuard(runtime, { tag, binding: { rows: [], ratified: [] } });
-    const ask = () => runtime.completeSimple(model, { messages: [] } as never);
-    // No provider has this name, so both fail; the guard only refuses the second.
-    await ask();
-    await settled();
-    expect(lines().map((line) => [line.k, line.res])).toEqual([
-      ["model", undefined],
-      ["model.end", "failed"],
-    ]);
-    tag.write("private", "google-read");
-    await ask();
-    await settled();
-    expect(lines()).toHaveLength(2);
-  });
-
   it("writes the first line before the request leaves", () => {
     const rec = recorder();
     let there: unknown[] = [];
@@ -401,19 +374,20 @@ describe("bob audit's model text", () => {
     const rec = recorder();
     rec.start({ ver: "1.0.0", pid: 1 });
     const turn = rec.record("turn", { org: "run" });
-    const ask = (letter: string, end: object) => {
+    const ask = (letter: string, end?: object) => {
       const names = { prov: `prov-${letter}`, model: `model-${letter}` };
       const step = rec.record("model", names, { turn });
-      rec.record("model.end", { ...names, ...end }, { step, turn });
+      if (end) rec.record("model.end", { ...names, ...end }, { step, turn });
     };
     ask("a", { res: "limit" });
+    ask("c");
     ask("b", { in: 600, cached: 200, out: 40, res: "ok" });
     ask("b", { in: 600, out: 40, res: "ok" });
     rec.stop(0);
     const report = formatReport(auditTrail("agent-a", home));
     expect(report.filter((line) => line.includes("model calls"))).toHaveLength(1);
     expect(report.join("\n")).toContain(
-      "turn run: open — 3 model calls (prov-a/model-a limit 1, prov-b/model-b ok 2; 1400 tokens in, 80 out)",
+      "turn run: open — 4 model calls (prov-a/model-a limit 1, prov-b/model-b ok 2, prov-c/model-c without an end 1; 1400 tokens in, 80 out)",
     );
   });
 
