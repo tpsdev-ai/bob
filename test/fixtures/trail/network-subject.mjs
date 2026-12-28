@@ -178,7 +178,14 @@ async function runProgramSuite() {
     });
   });
   const programs = { asyncResults, syncResults, execFileResults, execResults };
-  return { ...programs, readResults, lookedAt, thrown, looks };
+  return {
+    shapes: [spawnSync, execFileSync, execSync].map((call) => [call.name, call.length]),
+    ...programs,
+    readResults,
+    lookedAt,
+    thrown,
+    looks,
+  };
 }
 
 /** The request lines in the trail's file, once there is one. */
