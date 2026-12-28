@@ -362,7 +362,8 @@ function listRows(r: unknown, limit: number): FlairMemory[] {
 function rowInTrail(row: unknown): Record<string, unknown> {
   const { id, agentId, visibility } = Object(row) as MemoryRow & { id?: unknown };
   const vis = visibility === "private" || visibility === "shared" ? visibility : "unknown";
-  return { id, of: agentId === null ? undefined : agentId, vis };
+  // A row that names no id is written as one with an id of another form.
+  return { id: id ?? null, of: agentId === null ? undefined : agentId, vis };
 }
 
 /**
