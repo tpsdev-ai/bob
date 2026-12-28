@@ -13,7 +13,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   admittedDispatch,
@@ -29,6 +29,7 @@ import {
 } from "../../src/shell/google-broker/policy.js";
 import { NO_ANSWER_LINE } from "../../src/shell/private-answers.js";
 import { terminalText } from "../../src/shell/talk.js";
+import { auditTrail } from "../../src/shell/trail/audit.js";
 import { approvedOrigin, originLabel, type TurnOrigin } from "../../src/shell/turn-origin.js";
 import { createBoundAdmission } from "./bound-admission.js";
 import * as fake from "./google-fake-478.js";
@@ -244,6 +245,27 @@ describe("bob talk: questions and answers (bob#613)", () => {
       const [one, two] = ["first question", "second question"];
       expect(t.requests.map(asked)).toEqual([one, one, two, two]);
       expect(JSON.stringify(t.requests.slice(2))).not.toContain("first question");
+      const home = join(t.root, "home");
+      const read = auditTrail(AGENT, home);
+      expect(read.findings).toHaveLength(0);
+      expect(read.files).toHaveLength(1);
+      const [{ path, lines }] = read.files;
+      expect(path.startsWith(`${join(home, ".bob", "trail", AGENT)}${sep}`)).toBe(true);
+      expect(lines.map((l) => l.k)).toEqual([
+        "start",
+        "turn",
+        "turn.end",
+        "turn",
+        "turn.end",
+        "stop",
+      ]);
+      expect([lines[1].org, lines[3].org]).toEqual(["talk", "talk"]);
+      expect([lines[2].turn, lines[2].res]).toEqual([lines[1].n, "ok"]);
+      expect([lines[4].turn, lines[4].res]).toEqual([lines[3].n, "ok"]);
+      expect(lines[5].rc).toBe(0);
+      const raw = readFileSync(path, "utf8");
+      expect(raw).not.toContain(one);
+      expect(raw).not.toContain(two);
     },
     LIMIT,
   );
