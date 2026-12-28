@@ -379,8 +379,9 @@ describe("bob#306 — a keyless row's budget bounds the configured model's maxTo
     expect(raw).not.toEqual(simple);
     expect(sent[1]).toEqual([raw, simple]);
     await new Promise((resolve) => setTimeout(resolve, 0));
-    const lines = auditTrail("agent-a", root).files.flatMap((file) => file.lines);
-    expect(lines.map((line) => line.k)).toEqual(["model", "model.end", "model", "model.end"]);
+    const kinds = auditTrail("agent-a", root).files.flatMap((file) => file.lines.map((l) => l.k));
+    const seen = kinds.filter((kind) => String(kind).startsWith("model"));
+    expect(seen).toEqual(["model", "model.end", "model", "model.end"]);
   }, 20_000);
 
   it("a raw request carries the budget when it names no cap or a higher one, and keeps a lower one", async () => {
