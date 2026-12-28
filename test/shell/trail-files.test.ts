@@ -1575,6 +1575,29 @@ describe("the reader", () => {
     ]);
   });
 
+  it("a program or a model call that ends after the time range is open in it", () => {
+    const clock = { t: Date.UTC(2026, 11, 27, 9, 0, 0) };
+    const r = rec("agent-a", clock);
+    const proc = r.record("proc", { prog: "git" });
+    const model = r.record("model", { prov: "ollama", model: "m" });
+    clock.t += 60_000;
+    r.record("proc.end", { prog: "git", res: "ok", rc: 0 }, { step: proc });
+    r.record("model.end", { prov: "ollama", model: "m", res: "ok" }, { step: model });
+    const said = (from?: number, to?: number) =>
+      formatReport(auditTrail("agent-a", home), from, to)
+        .filter((text) => /program|outside a turn/.test(text))
+        .map((text) => text.slice(text.indexOf(" ") + 1));
+    const early = said(undefined, clock.t - 1);
+    expect(early).toHaveLength(2);
+    expect(early[0]).toEndWith("program git: open");
+    expect(early[1]).toContain("ollama m without an end 1");
+    for (const all of [said(), said(clock.t)]) {
+      expect(all).toHaveLength(2);
+      expect(all[0]).toEndWith("program git: ok");
+      expect(all[1]).toContain("ollama m ok 1");
+    }
+  });
+
   it("--json keeps to the time range, both ends included", () => {
     const clock = { t: Date.UTC(2026, 11, 27, 9, 0, 0) };
     const r = rec("agent-a", clock);
