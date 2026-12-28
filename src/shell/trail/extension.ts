@@ -81,9 +81,10 @@ export function createTrailExtension(
       }
       /** Whether pi is preparing a call. */
       let preparing = false;
-      /** The steps of the calls that were let through and have not ended. A model can give two
-       *  calls one id; when they are of the same tool too, the first end takes the first step. */
-      const open: { id: string; name: string; step: number | undefined }[] = [];
+      /** The calls that were let through and have not ended, each with its step and its turn. A
+       *  model can give two calls one id; when they are of the same tool too, the first end takes
+       *  the first step. */
+      const open: { id: string; name: string; step?: number; turn?: number }[] = [];
       /** How the last round of pi's loop in a terminal session ended. */
       let stopReason: string | undefined;
       pi.on("tool_execution_start", () => {
@@ -93,8 +94,9 @@ export function createTrailExtension(
       pi.on("tool_call", ({ toolCallId: id, toolName: name, input }) => {
         preparing = false;
         recorder.setRegisteredTools(pi.getActiveTools());
+        const turn = recorder.openTurn?.n;
         const step = recorder.record("tool", { name, file: toolFile(recorder, input) });
-        open.push({ id, name, step });
+        open.push({ id, name, turn, step });
       });
       pi.on("tool_execution_end", ({ toolCallId: id, toolName: name, ...event }) => {
         recorder.setRegisteredTools(pi.getActiveTools());
@@ -105,10 +107,10 @@ export function createTrailExtension(
           return;
         }
         const at = open.findIndex((call) => call.id === id && call.name === name);
-        const step = at === -1 ? undefined : open.splice(at, 1)[0].step;
+        const { step, turn } = at === -1 ? { turn: recorder.openTurn?.n } : open.splice(at, 1)[0];
         const res = event.isError === true ? "failed" : "ok";
         const bytes = Buffer.byteLength(text);
-        recorder.record("tool.end", { name, bytes, res, ms: event.durationMs }, { step });
+        recorder.record("tool.end", { name, bytes, res, ms: event.durationMs }, { step, turn });
       });
       if (piTurns === undefined) return;
       // pi's `turn_start` comes once for each round of its loop, and one prompt can have
@@ -126,7 +128,7 @@ export function createTrailExtension(
       pi.on("agent_settled", (event) => {
         const cut = event.aborted === true || stopReason === "aborted";
         const res = cut ? "cut-off" : stopReason === "error" ? "failed" : "ok";
-        recorder.record("turn.end", { org: piTurns, res });
+        recorder.endTurn(recorder.sessionTurn ?? {}, { org: piTurns, res });
         recorder.sessionTurn = undefined;
       });
     }) as (pi: unknown) => void,

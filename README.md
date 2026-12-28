@@ -595,13 +595,13 @@ text of the soul and of the instructions is not recorded, and `bob talk` has no 
 so it writes no settings line.
 
 A `model` line comes before each request that a session or a talk makes of a chat model
-through pi's model runtime, with the names that pi has for the provider and the model. An
-extension that calls a provider object itself goes past it. A virtual model has no line of
-its own, only the model that it chose. `use` tells what a request is for by one option that
-pi gives to those that it makes for itself: `summary` (`cacheRetention` is `none`) for a
-summary of the session or of a part of it, and `refresh` (`disableContinuation` is set)
-for a request repeated to keep the provider's cache. A request of an extension with that
-option has the same word. When bob refuses a request because the model is not allowed in a
+through pi's model runtime, with the names that pi has for the provider and the model. A
+request with which an extension calls a provider object directly has no line. A virtual
+model has none of its own, only the model that it chose. `use` tells what a request is for
+by one option that pi gives to those that it makes for itself: `refresh`
+(`disableContinuation` is `true`) for a request repeated to keep the provider's cache,
+else `summary` (`cacheRetention` is `none`) for a summary of the session or of a part of
+it. A request of an extension with such an option has the same word. When bob refuses a request because the model is not allowed in a
 private session, it is not sent and has no line; one that is refused only while pi
 prepares it, because the session has just become private, has both lines and says
 `failed`.
@@ -609,12 +609,14 @@ prepares it, because the session has just become private, has both lines and say
 `model.end` says how the request ended: `ok`, `capped`, `cut-off` or `failed`.
 `capped` is pi's `length`, the end at the output limit or at the model's context window,
 and also stands for a request that bob itself broke off at the output limit. In a turn
-of the resident runtime `limit`, `payment`, `not-included` and `down` name the reason of
-a failure when bob could tell it; `down` includes a provider that did not answer.
+of the resident runtime `limit`, `payment`, `not-included` and `down` name the reason why
+one of the agent's own requests or a refresh of one failed, when bob could tell it;
+`down` includes a provider that did not answer. A request that asks for a deferred answer
+ends without one and says `failed`.
 
 The line has the tokens that the server had reported by then: `in` without those it had
-cached, `cached`, `out`, and `think`, which is part of `out`. Only whole numbers above zero
-are there, so a count that is missing does not say whether the server reported one. A
+cached, `cached`, `out`, and `think`, which is part of `out`. Only whole numbers from 1 to
+2^53 − 1 are there, so a count that is missing does not say whether the server reported one. A
 second try after an empty answer is a request of its own; what the provider's client
 repeats by itself is not.
 
