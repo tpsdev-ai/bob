@@ -572,13 +572,14 @@ out has a `tool.no`: `unknown-tool`, `repeated` or `limit`. The lines hold no qu
 no search word and nothing from an entry. When the `tool` line cannot be written, the
 lookup is not made, and the talk says that it has no answer.
 
-A tool that was given a `path` has a number in `file`. The list `<boot>.files` beside
-the trail has the path for each number, made absolute from the agent's working
-directory. It is a file of its own because a path is text; it is not part of the chain,
-so `--check` does not notice a change in it. A process numbers at most 10,000 paths, and
-none longer than 4,096 characters. `bob audit` prints up to ten paths for a turn. What a
-program reads or writes that a tool starts is not recorded, and neither are the files of
-`apply_patch`.
+The `tool` line of a tool that was given a `path` has a number in `file`, when the path
+is text and the list can be written. The list `<boot>.files` beside the trail has the
+path for each number, made absolute from the agent's working directory. It is a file of
+its own because a path is text; it is not part of the chain, so `--check` does not
+notice a change in it. A process numbers at most 10,000 paths, and none that is longer
+than 4,096 characters when it is absolute. `bob audit` prints up to ten paths for a
+turn. What a program reads or writes that a tool starts is not recorded, and neither are
+the files of `apply_patch`.
 
 A `model` line comes before each call that a session or a talk makes to a model, with
 the names that pi has for the provider and the model, and `summary` while pi shortens

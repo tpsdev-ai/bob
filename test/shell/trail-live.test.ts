@@ -348,6 +348,8 @@ describe("a real pi session with a recorder", () => {
       mono: () => 0,
     });
     const work = join(root, "testbot", "work");
+    const absNote = join(work, "abs-note.txt");
+    writeFileSync(absNote, "absolute note\n");
     writeFileSync(join(work, "sk-live-marker123-note.txt"), "marker content\n");
     const fixture = join(root, "file-tools-fixture.ts");
     writeFileSync(
@@ -390,6 +392,7 @@ describe("a real pi session with a recorder", () => {
         { calls: [{ id: "c3", name: "num_path", args: { path: 42 } }] },
         { calls: [{ id: "c4", name: "refused_num_path", args: { path: 42 } }] },
         { calls: [{ id: "c5", name: "read", args: { path: "sk-live-marker123-note.txt" } }] },
+        { calls: [{ id: "c6", name: "read", args: { path: absNote } }] },
         { text: "DONE" },
       ],
     });
@@ -416,6 +419,7 @@ describe("a real pi session with a recorder", () => {
       line(12, "tool", { name: "num_path" }),
       line(16, "tool.no", { name: "refused_num_path", why: "cut-off" }),
       line(19, "tool", { name: "read", file: 2 }),
+      line(23, "tool", { name: "read", file: 3 }),
     ]);
     expect(
       lines.filter((l) => l.k === "tool.end").map((l) => [l.n, l.step, l.name, l.res]),
@@ -424,14 +428,18 @@ describe("a real pi session with a recorder", () => {
       [9, 8, "no_path", "ok"],
       [13, 12, "num_path", "ok"],
       [20, 19, "read", "ok"],
+      [24, 23, "read", "ok"],
     ]);
     const fileRows = readFileSync(trail.path.replace(/\.jsonl$/, ".files"), "utf8").split("\n");
     expect(fileRows.at(-1)).toBe("");
     expect(fileRows.slice(0, -1).map((row) => JSON.parse(row))).toEqual([
       [1, join(work, "note.txt")],
       [2, join(work, "sk-live-marker123-note.txt")],
+      [3, absNote],
     ]);
-    expect(readFileSync(trail.path, "utf8")).not.toContain("sk-live-marker123");
+    const trailRaw = readFileSync(trail.path, "utf8");
+    expect(trailRaw).not.toContain("sk-live-marker123");
+    expect(trailRaw).not.toContain("abs-note.txt");
   }, 30_000);
 });
 

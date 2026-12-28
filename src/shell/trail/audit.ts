@@ -39,6 +39,12 @@ export interface AuditRead {
  *  row can move the cursor of a terminal. */
 const ROW = /^[ -[\]-~]+,"h":"([0-9a-f]{64})"\}$/;
 
+/** A path as JSON, with every character escaped that changes how a terminal shows a line. */
+const escaped = (path: string): string =>
+  JSON.stringify(path).replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, (char) =>
+    char.replace(/[\s\S]/g, (unit) => `\\u${unit.charCodeAt(0).toString(16).padStart(4, "0")}`),
+  );
+
 const isCount = (value: unknown): value is number =>
   Number.isSafeInteger(value) && Number(value) > 0;
 
@@ -343,7 +349,7 @@ function turnText(file: TrailFile, turn: TrailLine): string {
   for (const line of kind("tool")) {
     if (typeof line.file !== "number") continue;
     const path = file.files.get(line.file);
-    seen.add(path !== undefined ? JSON.stringify(path) : `file ${line.file}`);
+    seen.add(path !== undefined ? escaped(path) : `file ${line.file}`);
   }
   if (seen.size > 0 && bits.length > 0) {
     const shown = [...seen].slice(0, 10).join(", ");
