@@ -71,7 +71,7 @@ export function createTrailExtension(
       let preparing = false;
       /** The steps of the calls that were let through and have not ended. A model can give two
        *  calls one id; when they are of the same tool too, the first end takes the first step. */
-      const open = new Map<string, (number | undefined)[]>();
+      const open: { id: string; name: string; step: number | undefined }[] = [];
       /** How the last round of pi's loop in a terminal session ended. */
       let stopReason: string | undefined;
       pi.on("tool_execution_start", () => {
@@ -82,7 +82,7 @@ export function createTrailExtension(
         preparing = false;
         recorder.setRegisteredTools(pi.getActiveTools());
         const step = recorder.record("tool", { name });
-        open.set(`${name} ${id}`, [...(open.get(`${name} ${id}`) ?? []), step]);
+        open.push({ id, name, step });
       });
       pi.on("tool_execution_end", ({ toolCallId: id, toolName: name, ...event }) => {
         recorder.setRegisteredTools(pi.getActiveTools());
@@ -92,7 +92,8 @@ export function createTrailExtension(
           recorder.record("tool.no", { name, why: refusal.why ?? refusedWhy(text) });
           return;
         }
-        const step = open.get(`${name} ${id}`)?.shift();
+        const at = open.findIndex((call) => call.id === id && call.name === name);
+        const step = at === -1 ? undefined : open.splice(at, 1)[0].step;
         const res = event.isError === true ? "failed" : "ok";
         const bytes = Buffer.byteLength(text);
         recorder.record("tool.end", { name, bytes, res, ms: event.durationMs }, { step });
