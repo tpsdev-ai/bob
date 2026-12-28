@@ -1281,7 +1281,7 @@ describe("the order of turns (#234)", () => {
 
   it.each([
     [0, "closed"],
-    [1, "refused model-a"],
+    [1, "closed"],
   ] as const)(
     "a shutdown while a job's session is built sends no prompt and closes that session (fallbacks listed: %p)",
     async (fallbacks, reason) => {
@@ -1298,6 +1298,31 @@ describe("the order of turns (#234)", () => {
         "dispose primary",
         "dispose resident",
       ]);
+    },
+    30_000,
+  );
+
+  it.each([0, 1])(
+    "a message whose session is built while the agent stops asks no provider, so nothing about one is reported (fallbacks listed: %p)",
+    async (fallbacks) => {
+      const handle = await start({ fallbacks });
+      let shutdown: Promise<void> | undefined;
+      onBuild = () => {
+        shutdown = handle.shutdown();
+      };
+      inbound({
+        id: "5000",
+        channelId: CHANNEL,
+        guildId: GUILD,
+        authorId: "9",
+        authorName: "Person",
+        content: "<@1> hello",
+        mentions: { botUserId: "1", users: {}, roles: {}, channels: {} },
+        mentionsBot: true,
+      });
+      await until(() => shutdown !== undefined, "shutdown");
+      await shutdown;
+      expect(posts).toEqual([]); // nothing was asked of a provider, so nothing to report about one
     },
     30_000,
   );

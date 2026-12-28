@@ -612,8 +612,8 @@ export function createTurnAdmission(
             const [provider = "", ...model] = nameOf(index).split("/");
             return new ProviderRefusedError({ class: cls, provider, model: model.join("/") });
           };
-          // The error of a turn that stops before its prompt is sent to provider
-          // `index`: what the provider before it said, or this provider's name.
+          // The error of a turn that is not sent to provider `index` for a reason no
+          // provider gave: the refusal a provider really gave before, or this provider's name.
           const notSent = (index: number): ProviderRefusedError =>
             lastRefusal ?? unsent(index, "other");
           const chosen = service.choose();
@@ -662,7 +662,7 @@ export function createTurnAdmission(
                   `[bob] the session for provider ${nameOf(index)} still runs a stopped prompt after ${FALLBACK_IDLE_MS}ms`,
                 );
               // bob#579 slice 4: a stop during the build or the wait sends no prompt.
-              if (closed) throw notSent(index);
+              if (closed) throw lastRefusal ?? tooLate();
             }
             if (attemptTarget === undefined) {
               // It counts as an outage of that provider: the next one takes the
@@ -685,7 +685,7 @@ export function createTurnAdmission(
             // bob#234: before the leaf is remembered, so a refused prompt that is moved
             // back leaves the note where it is.
             if (approved.kind === "discord") await posts.tell(attemptTarget, approved.channelId);
-            if (closed) throw notSent(index);
+            if (closed) throw lastRefusal ?? tooLate();
             const remembered = tree.leafId();
             let restoreProbe: (() => void) | undefined;
             if (probe) {

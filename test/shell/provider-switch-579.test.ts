@@ -1401,7 +1401,7 @@ describe("one turn over two sessions (#579 slice 4)", () => {
       };
       const result = await turn();
       expect(log).toEqual(stop ? ["idle"] : ["idle", "prompt"]);
-      if (stop) expect(result).toBeInstanceOf(ProviderRefusedError);
+      if (stop) expect((result as Error).message).toBe("bob: turn admission is closed");
     });
   }
 
