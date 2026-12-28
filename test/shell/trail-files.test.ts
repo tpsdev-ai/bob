@@ -544,6 +544,8 @@ describe("the recorder", () => {
           return job;
         case "name":
           return "m".repeat(64);
+        case "host":
+          return "h".repeat(253);
         case "parent":
           return parent;
         case "boolean":
