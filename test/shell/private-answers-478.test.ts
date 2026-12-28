@@ -214,6 +214,45 @@ describe("private answers (bob#478)", () => {
     expect(JSON.stringify(file)).not.toMatch(/dentist|question-1/);
   });
 
+  it("leaves out a count that is no number, and the answer stays as it was (bob#625)", async () => {
+    const home = mkdtempSync(join(tmpdir(), "bob-478-trail-"));
+    cleanups.push(() => rmSync(home, { recursive: true, force: true }));
+    const trail = new TrailRecorder({ agent: AGENT, home });
+    const usage = (reasoning_tokens: unknown) => ({
+      prompt_tokens: 10,
+      completion_tokens: 2,
+      completion_tokens_details: { reasoning_tokens },
+    });
+    const first = { calls: [LOOKUP] as Said["calls"], usage: usage({ toString: "no function" }) };
+    const h = harness([first, { text: "Dentist, 9:00 AM.", usage: usage("5") }], { trail });
+    expect(await h.ask("question-1")).toBe("Dentist, 9:00 AM.");
+    const lines = auditTrail(AGENT, home).files.flatMap((file) => file.lines);
+    const ends = lines.filter((line) => line.k === "model.end");
+    expect(ends.map((line) => [line.in, line.think, line.res])).toEqual([
+      [10, undefined, "ok"],
+      [10, undefined, "ok"],
+    ]);
+  });
+
+  it("takes what the provider's client repeats by itself as one request (bob#625)", async () => {
+    const home = mkdtempSync(join(tmpdir(), "bob-478-trail-"));
+    cleanups.push(() => rmSync(home, { recursive: true, force: true }));
+    const trail = new TrailRecorder({ agent: AGENT, home });
+    const request = { idleTimeoutMs: 10_000, totalTimeoutMs: 0, maxRetries: 1 };
+    const row = { ...DEFAULT_PROVIDER_REGISTRY.find("ollama"), request };
+    const steps = [{ status: 500 }, { calls: [LOOKUP] }, { text: "Dentist, 9:00 AM." }];
+    const h = harness(steps, { trail, registry: { find: () => row as never } });
+    expect(await h.ask("question-1")).toBe("Dentist, 9:00 AM.");
+    expect(h.requests).toHaveLength(3);
+    const lines = auditTrail(AGENT, home).files.flatMap((file) => file.lines);
+    expect(lines.map((line) => [line.k, line.res])).toEqual([
+      ["model", undefined],
+      ["model.end", "ok"],
+      ["model", undefined],
+      ["model.end", "ok"],
+    ]);
+  });
+
   it("fresh-each-time: each question has a runtime of its own, and the model gets nothing of an earlier one", async () => {
     const create = spyOn(ModelRuntime, "create");
     cleanups.push(() => create.mockRestore());
