@@ -494,9 +494,10 @@ process.once("exit", (code) => {
 
 /**
  * Open the trail of this process: `start` now, and `stop` with the exit code from Node's
- * `exit` event. This is the only place that writes `stop`; pi's terminal ends the
- * process itself and returns to no caller. A bob that is started with this process's
- * environment finds this process's boot id in BOB_TRAIL_PARENT.
+ * `exit` event, which does not come when a signal without a handler ends the process. This is
+ * the only place that writes `stop`; pi's terminal ends the process itself and returns to no
+ * caller. A bob that is started with this process's environment finds this process's boot id
+ * in BOB_TRAIL_PARENT.
  */
 export function openTrail(opts: RecorderOptions): TrailRecorder {
   const trail = new TrailRecorder(opts);

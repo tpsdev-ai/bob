@@ -560,8 +560,9 @@ session's tools or of the jobs in `bob.yaml`).
 
 A `tool` line means that bob let the call through; pi runs it after that. When the turn
 is cancelled in between, the tool did not run; its end then says `failed`. `stop` is
-written when the process exits, with its exit code. A process that is ended by `kill
--9`, or whose last line cannot be written, has none. bob deletes no trail file.
+written when the process exits, with its exit code. There is none when a signal ends the
+process and bob does not handle it (always for `kill -9`), when the line cannot be
+written, or when the file was removed. bob deletes no trail file.
 
 A `model` line comes before each call that a session or a talk makes to a model, with
 the names that pi has for the provider and the model, and `summary` while pi shortens
