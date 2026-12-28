@@ -73,20 +73,13 @@ const unexpected: string[] = [];
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), "bob-609-"));
   cleanups.push(() => rmSync(root, { recursive: true, force: true }));
-  for (const name of [
-    "BOB_CAP_FLAIR",
-    "BOB_CAP_PRESENCE",
-    "BOB_CAP_DISCORD",
-    "BOB_PERSISTENT",
-    "BOB_STATE_DIR",
-  ]) {
+  for (const name of ["BOB_CAP_FLAIR", "BOB_CAP_PRESENCE", "BOB_CAP_DISCORD", "BOB_PERSISTENT"]) {
     const before = process.env[name];
     cleanups.push(() => {
       if (before === undefined) delete process.env[name];
       else process.env[name] = before;
     });
   }
-  process.env.BOB_STATE_DIR = join(root, "state");
 });
 afterEach(async () => {
   await handle?.shutdown();
