@@ -591,10 +591,13 @@ that became no turn has an `in.no` line, with where it arrived, the job when one
 it, and why: `not-allowed` (bob takes none of this kind, or did not accept its sender,
 place or signature), `busy`, `duplicate`, `malformed`, `stopping`, `no-text` or `failed`
 (an error came before the turn began). The line holds no name, id, address or text of
-anybody. A server message has none when it does not address bob and `dispatchAll` is off,
-when bob does not serve its channel, and when bob's Discord client does not know that
-channel yet. A direct message may have none when `bob.yaml` names no owner. Of what the
-robot hears, only an addressed transcript that the voice admission did not take has one.
+anybody. It is written when that is decided: a mail that stays in the inbox for another
+try has none yet, and a message or a job whose turn has not come when the process is
+killed has none at all. A server message has none when it does not address bob and
+`dispatchAll` is off, when bob does not serve its channel, and when bob's Discord client
+does not know that channel yet. A direct message may have none when `bob.yaml` names no
+owner. Of what the robot hears, only an addressed transcript that the voice admission
+did not take has one.
 
 A `conn` line is a connection that this process made or could not make, with the host as
 it was asked for and the port when it got that far, or `unix` for a local socket; a

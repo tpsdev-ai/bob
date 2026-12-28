@@ -579,6 +579,10 @@ describe("the turn admission", () => {
     const first = a.admitTurn({ kind: "discord", channelId: "10", guildId: "20" }, "first");
     await started;
     const queued = a.admitTurn({ kind: "discord", channelId: "11", guildId: "20" }, "next");
+    // While it waits it has no line; only the turn before it has one.
+    expect(allLines().flatMap((l) => (l.conv === undefined ? [] : [[l.k, l.conv]]))).toEqual([
+      ["turn", 1],
+    ]);
     a.close();
     release();
     await first;
