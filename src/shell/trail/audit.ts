@@ -446,7 +446,7 @@ export function formatReport(read: AuditRead, from = -Infinity, to = Infinity): 
   const settings = new Set<string>();
   for (const file of read.files) {
     const within = file.lines.filter((line) => !(lineTime(line) < from || lineTime(line) > to));
-    // One that begins in the time range and ends after it is open in it.
+    // Outside a turn, one that begins in the time range and ends after it is told as open.
     const open = new Set(["model", "proc"].flatMap((kind) => openOf(within, kind)));
     for (const line of within) {
       if (line.k === "start") {
