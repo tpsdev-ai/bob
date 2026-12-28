@@ -1175,6 +1175,39 @@ describe("the reader", () => {
     expect(out3).toContain(`${pathExtra}:5: a line after the stop`);
   });
 
+  it("exits 1 in every form of the command for each fault that stands alone", () => {
+    const late = rec("agent-late", { t: Date.UTC(2026, 11, 27, 9, 0, 0) });
+    late.start({ ver: "1.0.0", what: "run" });
+    late.record("stop", { rc: 0 });
+    late.record("turn", { org: "run" });
+
+    const hole = rec("agent-hole", { t: Date.UTC(2026, 11, 27, 9, 0, 0) });
+    hole.start({ ver: "1.0.0", what: "run" });
+    hole.record("stop", { rc: 0 });
+    const [first, second] = readFileSync(hole.path, "utf8").split("\n");
+    const { h: _, ...fields } = JSON.parse(second);
+    const body = JSON.stringify({ ...fields, n: 3 });
+    const h = createHash("sha256").update(JSON.parse(first).h).update(body).digest("hex");
+    writeFileSync(hole.path, `${first}\n${JSON.stringify({ ...fields, n: 3, h })}\n`);
+
+    const cases = [
+      { agent: "agent-late", file: late.path, row: 3, message: "a line after the stop" },
+      {
+        agent: "agent-hole",
+        file: hole.path,
+        row: 2,
+        message: "the numbers do not go on: 3 after 1",
+      },
+    ];
+    for (const { agent, ...finding } of cases) {
+      expect(auditTrail(agent, home).findings).toEqual([{ ...finding, fatal: true }]);
+      const codes = [{}, { check: true }, { json: true }, { json: true, check: true }].map(
+        (flags) => runAudit({ agent, home, ...flags, write: () => {} }),
+      );
+      expect(codes).toEqual([1, 1, 1, 1]);
+    }
+  });
+
   it("--json prints only whole lines, omits a damaged row, and exits 1", () => {
     const path = writeCleanTrail("agent-a");
     const rows = readFileSync(path, "utf8").split("\n").filter(Boolean);
@@ -1698,7 +1731,7 @@ describe("the reader", () => {
     expect(parsed[parsed.length - 1]).toEqual(JSON.parse(rawLines[rawLines.length - 1]));
   }, 25_000);
 
-  it("gives a slow reader the whole report and list of faults, and fails when the reader leaves", () => {
+  it("gives a slow reader the whole report and list of faults, and fails when the reader leaves during a large write", () => {
     const r = rec("agent-long", { t: Date.UTC(2026, 11, 27, 9, 0, 0) });
     for (let i = 0; i < 2_000; i += 1) r.record("turn", { org: "run" });
     r.stop(0);

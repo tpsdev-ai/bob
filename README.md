@@ -556,13 +556,15 @@ has a number, the time, the milliseconds since the process opened its trail and 
 SHA-256 over the hash of the line before and its own text without that hash. Lines hold
 no message, answer, path, argument, error text or secret: each kind has a fixed table of
 fields, and a value that does not fit is replaced by `other`, `unknown` (a `parent`) or
-`unlisted` (a name that is not one of the session's tools or of the jobs in `bob.yaml`).
+`unlisted` (a name that is not one of the session's tools or of the jobs in `bob.yaml`,
+or that does not have the form of a name).
 
 A `tool` line means that bob let the call through; pi runs it after that. When the turn
 is cancelled in between, the tool did not run; its end then says `failed`. `stop` is
 written when the process exits, with its exit code. There is none when a signal ends the
 process and bob does not handle it (always for `kill -9`), when the line cannot be
-written, or when the file was removed. bob deletes no trail file.
+written, or when the file was removed and is still gone at the exit; a later step makes
+a removed file again, without the lines before it. bob deletes no trail file.
 
 A `model` line comes before each call that a session or a talk makes to a model, with
 the names that pi has for the provider and the model, and `summary` while pi shortens
