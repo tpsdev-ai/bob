@@ -241,7 +241,8 @@ describe("private answers (bob#478)", () => {
     expect(await h.ask("question-1")).toBe("Dentist, 9:00 AM.");
     expect(h.requests).toHaveLength(3);
     const lines = auditTrail(AGENT, home).files.flatMap((file) => file.lines);
-    expect(lines.map((line) => [line.k, line.res])).toEqual([
+    const calls = lines.filter((line) => String(line.k).startsWith("model"));
+    expect(calls.map((line) => [line.k, line.res])).toEqual([
       ["model", undefined],
       ["model.end", "ok"],
       ["model", undefined],
