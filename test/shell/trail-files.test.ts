@@ -1955,7 +1955,7 @@ describe("the reader", () => {
     r.record("model.end", { prov: "ollama", model: "m", res: "ok" }, { step: model });
     const said = (from?: number, to?: number) =>
       formatReport(auditTrail("agent-a", home), from, to)
-        .filter((text) => /program|outside a turn/.test(text))
+        .filter((text) => /program git|outside a turn/.test(text))
         .map((text) => text.slice(text.indexOf(" ") + 1));
     const early = said(undefined, clock.t - 1);
     expect(early).toHaveLength(2);
