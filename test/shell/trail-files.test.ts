@@ -370,12 +370,12 @@ describe("the recorder", () => {
         r.record("tool.end", { name: mark, bytes: mark, res: mark, ms: mark, extra: mark }),
       ).toBe(5);
       expect(r.record("tool.no", { name: mark, why: mark, extra: mark })).toBe(6);
-      // A provider's and a model's name come from the agent's own configuration: the first
-      // marker has the form of such a name, the two others have not.
-      const name = index === 0 ? `${mark} x` : mark;
-      expect(r.record("model", { prov: name, model: name, summary: mark, extra: mark })).toBe(7);
+      // A provider's and a model's name come from the agent's own configuration and stand as
+      // they are when they have the form of a name, so here none has.
+      const name = `${mark} x`;
+      expect(r.record("model", { prov: name, model: name, use: mark, extra: mark })).toBe(7);
       const counts = { in: mark, cached: mark, out: mark, think: mark, ms: mark };
-      const call = { prov: name, model: name, summary: mark, res: mark, extra: mark };
+      const call = { prov: name, model: name, use: mark, res: mark, extra: mark };
       expect(r.record("model.end", { ...call, ...counts })).toBe(8);
       expect(r.record("gap", { from: mark, to: mark, why: mark, extra: mark })).toBe(9);
       expect(r.stop(mark as unknown as number)).toBe(10);
@@ -407,7 +407,10 @@ describe("the recorder", () => {
   });
 
   it("writes each field with a value of its type, or the word for one that does not fit", () => {
-    const names = { tool: new Set(["read", "t".repeat(65)]), job: new Set(["nightly", "a b"]) };
+    const names = {
+      tool: new Set(["read", "t".repeat(65)]),
+      job: new Set(["nightly", "-nightly", "a b"]),
+    };
     const cases: [string, Record<string, unknown>, Record<string, unknown>][] = [
       ["start", { ver: "1.2.3", pid: 5 }, { ver: "1.2.3", pid: 5 }],
       ["start", { ver: 1, pid: "5", parent: 1 }, { ver: "other", pid: "other", parent: "unknown" }],
@@ -416,6 +419,7 @@ describe("the recorder", () => {
       ["turn", { org: "run", owner: false, conv: undefined }, { org: "run", owner: false }],
       ["turn", { org: ["run"], owner: "true" }, { org: "other", owner: "other" }],
       ["turn", { job: "nightly" }, { job: "nightly" }],
+      ["turn", { job: "-nightly" }, { job: "-nightly" }],
       ["turn", { job: "a b" }, { job: "unlisted" }],
       ["turn", { job: "read" }, { job: "unlisted" }],
       ["tool", { name: "read", why: "role" }, { name: "read" }],
@@ -423,20 +427,20 @@ describe("the recorder", () => {
       ["tool", { name: "nightly" }, { name: "unlisted" }],
       [
         "model",
-        { prov: "prov-a", model: "model-a", summary: true },
-        { prov: "prov-a", model: "model-a", summary: true },
+        { prov: "prov-a", model: "model-a", use: "summary" },
+        { prov: "prov-a", model: "model-a", use: "summary" },
       ],
       [
         "model",
-        { prov: "a b", model: 5, summary: "yes" },
-        { prov: "other", model: "other", summary: "other" },
+        { prov: "a b", model: 5, use: true },
+        { prov: "other", model: "other", use: "other" },
       ],
       [
         "model.end",
         {
           prov: "p",
           model: "m",
-          summary: false,
+          use: "refresh",
           in: 3,
           out: 0,
           cached: 2,
@@ -447,7 +451,7 @@ describe("the recorder", () => {
         {
           prov: "p",
           model: "m",
-          summary: false,
+          use: "refresh",
           in: 3,
           out: 0,
           cached: 2,
@@ -502,6 +506,15 @@ describe("the recorder", () => {
         { prog: "other", rc: "other", res: "cut-off", ms: 1 },
       ],
       ["proc.end", { prog: "sh", res: "bogus" }, { prog: "sh", res: "other" }],
+      // 1 to 64 of the ASCII letters, the digits and . _ : / -, in any order.
+      ...["m".repeat(64), ".", "_a", ":a", "/a/b", "-a", "9"].map(
+        (name): (typeof cases)[number] => ["model", { model: name }, { model: name }],
+      ),
+      ...["", "m".repeat(65), "é", "a@b", "a\n", " a"].map((name): (typeof cases)[number] => [
+        "model",
+        { model: name },
+        { model: "other" },
+      ]),
       ["no such kind", { name: "read" }, {}],
     ];
     for (const [kind, fields, wanted] of cases)

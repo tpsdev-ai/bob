@@ -90,8 +90,10 @@ interface ScriptStep {
   text?: string;
   thinking?: string;
   stop?: string;
-  /** Called when the request is made. */
-  before?: () => void;
+  /** Called when the request is made; the answer waits for what it returns. */
+  before?: (options?: SimpleStreamOptions) => void | Promise<unknown>;
+  /** How many tokens were read, as the answer says. */
+  input?: number;
   /** Told that the request is open; it then ends as a real one does, when it is aborted. */
   untilAborted?: () => void;
 }
@@ -105,9 +107,10 @@ function scriptedSteps(steps: ScriptStep[]) {
   ): AssistantMessageEventStream => {
     const stream = createAssistantMessageEventStream();
     const step = steps[Math.min(++calls - 1, steps.length - 1)] ?? { text: "DONE" };
-    step.before?.();
+    const ready = step.before?.(options);
     queueMicrotask(async () => {
       try {
+        await ready;
         await options?.onPayload?.(
           {
             model: model.id,
@@ -142,6 +145,7 @@ function scriptedSteps(steps: ScriptStep[]) {
             ];
         const stop = step.calls ? "toolUse" : (step.stop ?? "stop");
         const message = toolMessage(model, content, stop);
+        message.usage.input = step.input ?? 0;
         if (stop === "error" || stop === "aborted")
           stream.push({ type: "error", reason: stop, error: message as never });
         else stream.push({ type: "done", reason: stop, message: message as never });
@@ -160,7 +164,7 @@ function scriptedSteps(steps: ScriptStep[]) {
   };
 }
 
-async function stubRuntime(steps: ScriptStep[]): Promise<ModelRuntime> {
+async function stubRuntime(steps: ScriptStep[], fields: object = {}): Promise<ModelRuntime> {
   const modelRuntime = await ModelRuntime.create({
     authPath: join(root, "testbot", ".pi-agent", "auth.json"),
     modelsPath: null,
@@ -181,6 +185,7 @@ async function stubRuntime(steps: ScriptStep[]): Promise<ModelRuntime> {
         cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
         contextWindow: 200_000,
         maxTokens: 4096,
+        ...fields,
       },
     ],
   });
@@ -625,6 +630,8 @@ function toolFixture(): string {
 interface LiveSessionOptions {
   trail: TrailRecorder;
   steps?: ScriptStep[];
+  /** More of what the provider says of its model. */
+  model?: object;
   admission?: ReturnType<typeof createTurnAdmission>;
   launch?: boolean;
   setupSoulPath?: string;
@@ -641,7 +648,7 @@ interface LiveSessionOptions {
 
 /** A real pi session built by bob's factory, prompted by the caller. */
 async function buildLiveSession(opts: LiveSessionOptions) {
-  const modelRuntime = await stubRuntime(opts.steps ?? DEFAULT_STEPS);
+  const modelRuntime = await stubRuntime(opts.steps ?? DEFAULT_STEPS, opts.model);
   const agentDir = join(root, "testbot");
   const config: RunSessionConfig = {
     provider: STUB_PROVIDER,
@@ -833,7 +840,7 @@ describe("an interactive launch records one turn per agent run", () => {
       launch: true,
       steps: [{ text: "one" }, { text: "two" }, { text: "a summary" }],
     });
-    // pi keeps the last 20,000 tokens and has the rest summed up.
+    // pi keeps about the last 20,000 tokens, from one message on, and has the rest summed up.
     const long = "word ".repeat(20_000);
     await runtime.session.prompt(long);
     await runtime.session.prompt(long);
@@ -841,13 +848,13 @@ describe("an interactive launch records one turn per agent run", () => {
     const calls = auditTrail("testbot", root)
       .files.flatMap((file) => file.lines)
       .filter((l) => l.k === "model" || l.k === "model.end");
-    expect(calls.map((l) => [l.k, l.summary, l.res])).toEqual([
+    expect(calls.map((l) => [l.k, l.use, l.res])).toEqual([
       ["model", undefined, undefined],
       ["model.end", undefined, "ok"],
       ["model", undefined, undefined],
       ["model.end", undefined, "ok"],
-      ["model", true, undefined],
-      ["model.end", true, "ok"],
+      ["model", "summary", undefined],
+      ["model.end", "summary", "ok"],
     ]);
   }, 30_000);
 
@@ -866,13 +873,100 @@ describe("an interactive launch records one turn per agent run", () => {
     const calls = auditTrail("testbot", root)
       .files.flatMap((file) => file.lines)
       .filter((l) => l.k === "model" || l.k === "model.end");
-    expect(calls.map((l) => [l.k, l.summary, l.turn === undefined])).toEqual([
+    expect(calls.map((l) => [l.k, l.use, l.turn === undefined])).toEqual([
       ["model", undefined, false],
       ["model.end", undefined, false],
       ["model", undefined, false],
       ["model.end", undefined, false],
-      ["model", true, true],
-      ["model.end", true, true],
+      ["model", "summary", true],
+      ["model.end", "summary", true],
+    ]);
+  }, 30_000);
+
+  it("does not mark an agent's request that runs while a branch is summed up", async () => {
+    const trail = new TrailRecorder({ agent: "testbot", home: root });
+    const starter = join(root, "starts-a-turn.ts");
+    writeFileSync(
+      starter,
+      `export default function (pi) {
+  pi.on("session_before_tree", () => {
+    const content = [{ type: "text", text: "carry on" }];
+    pi.sendMessage({ customType: "probe", content, display: false }, { triggerTurn: true });
+  });
+}
+`,
+    );
+    const during: boolean[] = [];
+    const both = Promise.withResolvers<void>();
+    const overlap: ScriptStep = {
+      text: "an answer",
+      before: () => {
+        during.push(live.runtime.session.isCompacting);
+        if (during.length === 2) both.resolve();
+        return both.promise;
+      },
+    };
+    const live = await buildLiveSession({
+      trail,
+      launch: true,
+      extraSources: { [starter]: "starts-a-turn" },
+      steps: [{ text: "one" }, { text: "two" }, overlap],
+    });
+    const { session } = live.runtime;
+    await session.prompt("One.");
+    const back = session.sessionManager.getLeafId() as string;
+    await session.prompt("Two.");
+    await session.navigateTree(back, { summarize: true });
+    await session.waitForIdle();
+    expect(during).toEqual([true, true]);
+    const lines = auditTrail("testbot", root).files.flatMap((file) => file.lines);
+    const uses = (k: string) => lines.filter((l) => l.k === k).map((l) => l.use);
+    expect(uses("model").slice(2).sort()).toEqual(["summary", undefined]);
+    expect(uses("model.end").slice(2).sort()).toEqual(["summary", undefined]);
+  }, 30_000);
+
+  it("records the request with which pi keeps the provider's cache while another one is open", async () => {
+    const trail = new TrailRecorder({ agent: "testbot", home: root });
+    const refreshed = Promise.withResolvers<void>();
+    const limits: unknown[] = [];
+    const { runtime } = await buildLiveSession({
+      trail,
+      launch: true,
+      // pi asks again ten seconds before this cache ends, so 50 ms after a request left.
+      model: {
+        promptCache: { short: 10.05 },
+        cost: { input: 10, output: 10, cacheRead: 1, cacheWrite: 0 },
+      },
+      steps: [
+        { text: "one", input: 100_000 },
+        { text: "two", before: () => refreshed.promise },
+        {
+          text: "k",
+          before: (options) => {
+            limits.push(options?.maxTokens);
+            refreshed.resolve();
+          },
+        },
+      ],
+    });
+    await runtime.session.prompt("One.");
+    await runtime.session.prompt("Two.");
+    expect(limits).toEqual([1]);
+    const lines = auditTrail("testbot", root).files.flatMap((file) => file.lines);
+    const second = lines.findLast((l) => l.k === "turn")?.n;
+    const calls = lines.filter((l) => l.turn === second && String(l.k).startsWith("model"));
+    const [own, refresh, ...ends] = calls;
+    expect([own?.k, own?.use, refresh?.k, refresh?.use]).toEqual([
+      "model",
+      undefined,
+      "model",
+      "refresh",
+    ]);
+    // Either answer can be there first.
+    const byStep = ends.sort((one, other) => Number(one.step) - Number(other.step));
+    expect(byStep.map((l) => [l.k, l.step, l.use, l.res])).toEqual([
+      ["model.end", own?.n, undefined, "ok"],
+      ["model.end", refresh?.n, "refresh", "ok"],
     ]);
   }, 30_000);
 
