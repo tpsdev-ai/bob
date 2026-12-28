@@ -139,8 +139,11 @@ export async function converse(
   const finished = new Promise<number>((resolve) => {
     finish = resolve;
   });
+  /** Writes the end of the question that is open in the trail, once. */
+  let endTurn = (_res: string): void => {};
   const end = (code: number): void => {
     over = true;
+    endTurn("cut-off");
     finish(code);
     lines.close();
   };
@@ -177,9 +180,9 @@ export async function converse(
     let shown = false;
     const show = (text: string): void => {
       clearInterval(dots);
-      if (!isCurrent()) return;
-      shown = true;
-      say(clean(text) === "" ? `${NO_ANSWER_LINE}\n(empty answer)` : text);
+      if (over || !isCurrent()) return;
+      shown = clean(text) !== "";
+      say(shown ? text : `${NO_ANSWER_LINE}\n(empty answer)`);
     };
     // bob#625: one `talk` turn per question. Step B: the question is an
     // arrival, and the turn carries its number. The lookups inside are not in
@@ -190,6 +193,10 @@ export async function converse(
       { org: "talk" },
       arrival !== undefined ? { step: arrival } : {},
     );
+    endTurn = (res) => {
+      endTurn = () => {};
+      trail?.record("turn.end", { org: "talk", res }, turn !== undefined ? { turn } : {});
+    };
     const asked = () => answer(admission, question, show);
     let res = "failed";
     let reason: string | undefined;
@@ -201,7 +208,8 @@ export async function converse(
       else if (reason === undefined && shown) res = "ok";
     } finally {
       token = undefined;
-      trail?.record("turn.end", { org: "talk", res }, turn !== undefined ? { turn } : {});
+      clearInterval(dots);
+      endTurn(res);
     }
     if (reason !== undefined && isCurrent()) say(`(${reason})`);
   };

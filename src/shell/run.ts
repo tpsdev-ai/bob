@@ -2435,7 +2435,7 @@ export interface LaunchOptions {
   }) => Promise<number>;
   deps?: SessionDeps;
   // bob#625: inject the process's trail recorder (tests). The interactive path
-  // records start, one turn per pi prompt, and stop.
+  // records start, one turn per agent run, and stop.
   trail?: TrailRecorder;
 }
 
