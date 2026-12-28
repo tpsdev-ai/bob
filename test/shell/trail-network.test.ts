@@ -291,11 +291,12 @@ describe("network, request and program observation", () => {
     ]);
   }, 25_000);
 
-  it("k: names the usual ports, and survives a message of another shape", () => {
+  it("k: has one line for each step after a second trail, names the usual ports, survives another shape", () => {
     const { data, lines } = runSubject("k");
     expect(data.answered).toBe(true);
     const body = lines.filter((l) => l.k !== "start" && l.k !== "stop");
     expect(stripLines(body)).toEqual([
+      { k: "conn", host: "127.0.0.1", port: data.port, err: "ECONNREFUSED" },
       { k: "req", m: "GET", host: "one.example", port: 443, st: 200 },
       { k: "req", m: "GET", host: "two.example", port: 80, st: 200 },
       { k: "req", m: "GET", host: "::1", port: 8080, st: 200 },

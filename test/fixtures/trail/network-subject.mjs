@@ -448,6 +448,8 @@ async function scenarioK() {
   // A second trail in one process takes over from the first.
   openTrail({ agent: "agent-b" });
   openTrail({ agent: "agent-a" });
+  const port = await unusedPort();
+  await new Promise((resolve) => net.connect(port, "127.0.0.1").on("error", resolve));
   const tell = (name, message) => channel(name).publish(message);
   for (const origin of ["https://one.example", "http://two.example", "http://[::1]:8080"]) {
     const request = { method: "GET", origin };
@@ -469,7 +471,7 @@ async function scenarioK() {
   for (const name of ["undici:request:trailers", "net.client.socket", "child_process"])
     tell(name, {});
   await settle();
-  console.log(JSON.stringify({ answered }));
+  console.log(JSON.stringify({ answered, port }));
 }
 
 const scenarios = {
