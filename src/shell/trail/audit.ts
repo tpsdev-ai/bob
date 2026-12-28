@@ -294,7 +294,7 @@ function memoryText(lines: readonly TrailLine[]): string | undefined {
   return text === "" ? undefined : `memory: ${text}`;
 }
 
-/** A step that belongs to no turn. One that has an end is told there. */
+/** A step that belongs to no turn. A model call or a program that has an end is told there. */
 function loneText(
   line: TrailLine,
   lines: readonly TrailLine[],
