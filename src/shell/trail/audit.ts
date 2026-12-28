@@ -216,27 +216,32 @@ function countNames(
   return [...counts].map(([name, count]) => `${name} ${count}`).join(", ");
 }
 
-const endOf = (line: TrailLine, lines: readonly TrailLine[]): TrailLine | undefined =>
-  lines.find((end) => end.k === `${line.k}.end` && end.step === line.n);
+/** The steps of this kind that have no end among these lines. */
+function openOf(lines: readonly TrailLine[], kind: string): TrailLine[] {
+  const ended = new Set(lines.filter((line) => line.k === `${kind}.end`).map((line) => line.step));
+  return lines.filter((line) => line.k === kind && !ended.has(line.n));
+}
 
-/** How many calls each model had, by how they ended, and their tokens. */
-function modelText(calls: readonly TrailLine[], lines: readonly TrailLine[]): string {
+/** How many calls each model had, by how they ended, and their tokens. A call is its
+ *  `model.end` line, or its `model` line while it has no end. */
+function modelText(calls: readonly TrailLine[]): string {
   const names = countNames(calls, (call) => {
-    const res = endOf(call, lines)?.res ?? "without an end";
-    return `${String(call.prov)}/${String(call.model)} ${String(res)}`;
+    return `${String(call.prov)}/${String(call.model)} ${String(call.res ?? "without an end")}`;
   });
   const sum = (key: string): number =>
-    calls.reduce((total, call) => total + (Number(endOf(call, lines)?.[key]) || 0), 0);
+    calls.reduce((total, call) => total + (Number(call[key]) || 0), 0);
   const read = sum("in") + sum("cached");
   return `${calls.length} model calls (${names}; ${read} tokens in, ${sum("out")} out)`;
 }
 
-/** A step that belongs to no turn. */
-function loneText(line: TrailLine, lines: readonly TrailLine[]): string | undefined {
+/** A step that belongs to no turn. One that has an end is told there. */
+function loneText(line: TrailLine, open: ReadonlySet<TrailLine>): string | undefined {
   const place = [line.host, line.port].filter((part) => part !== undefined).join(":");
   switch (line.k) {
     case "model":
-      return `outside a turn: ${modelText([line], lines)}`;
+    case "model.end":
+      if (line.k === "model" && !open.has(line)) return undefined;
+      return `outside a turn: ${modelText([line])}`;
     case "conn": {
       const why = line.err === undefined ? "" : ` failed (${String(line.err)})`;
       return `connection to ${place === "" ? "a local socket" : place}${why}`;
@@ -247,7 +252,7 @@ function loneText(line: TrailLine, lines: readonly TrailLine[]): string | undefi
       return `request ${String(line.m)}: ${words.join(" ")}`;
     }
     case "proc":
-      return endOf(line, lines) ? undefined : `program ${String(line.prog)}: open`;
+      return open.has(line) ? `program ${String(line.prog)}: open` : undefined;
     case "proc.end":
       return `program ${String(line.prog)}: ${String(line.res)}`;
   }
@@ -259,15 +264,14 @@ function turnText(file: TrailFile, turn: TrailLine): string {
   const own = file.turns.get(turn.n as number) ?? [];
   const kind = (k: string): TrailLine[] => own.filter((line) => line.k === k);
   const ended = kind("tool.end");
-  const steps = new Set(ended.map((line) => line.step));
-  const open = kind("tool").filter((line) => !steps.has(line.n));
+  const open = openOf(own, "tool");
   const refused = kind("tool.no");
   const bits: string[] = [];
   if (ended.length > 0) bits.push(`${ended.length} tools (${countNames(ended)})`);
   if (refused.length > 0) bits.push(`${refused.length} not run (${countNames(refused)})`);
   if (open.length > 0) bits.push(`${open.length} without an end (${countNames(open)})`);
-  const calls = kind("model");
-  if (calls.length > 0) bits.push(modelText(calls, own));
+  const calls = [...kind("model.end"), ...openOf(own, "model")];
+  if (calls.length > 0) bits.push(modelText(calls));
   const requests = kind("req");
   if (requests.length > 0) {
     const names = countNames(requests, (line) => String(line.host ?? line.err ?? "local socket"));
@@ -278,7 +282,7 @@ function turnText(file: TrailFile, turn: TrailLine): string {
     const names = countNames(failed, (line) => String(line.host ?? "local socket"));
     bits.push(`${failed.length} connections failed (${names})`);
   }
-  const programs = [...kind("proc.end"), ...kind("proc").filter((line) => !endOf(line, own))];
+  const programs = [...kind("proc.end"), ...openOf(own, "proc")];
   if (programs.length > 0) {
     const names = countNames(programs, (line) => String(line.prog));
     bits.push(`${programs.length} programs (${names})`);
@@ -307,6 +311,7 @@ function endText(file: TrailFile): string {
 export function formatReport(read: AuditRead, from = -Infinity, to = Infinity): string[] {
   const out: string[] = [];
   for (const file of read.files) {
+    const open = new Set(["model", "proc"].flatMap((kind) => openOf(file.lines, kind)));
     for (const line of file.lines) {
       if (lineTime(line) < from || lineTime(line) > to) continue;
       if (line.k === "start") {
@@ -321,7 +326,7 @@ export function formatReport(read: AuditRead, from = -Infinity, to = Infinity): 
         const steps = `${String(line.from)} to ${String(line.to)}`;
         out.push(`${clockOf(line)} hole: steps ${steps} have no line (${String(line.why)})`);
       } else if (line.turn === undefined) {
-        const text = loneText(line, file.lines);
+        const text = loneText(line, open);
         if (text !== undefined) out.push(`${clockOf(line)} ${text}`);
       }
     }

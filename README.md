@@ -553,10 +553,10 @@ are `0700` and new files `0600`. One line per step: `start`, `stop`, `turn`, `tu
 `model`, `model.end`, `conn`, `conn.end`, `req`, `proc`, `proc.end` and `gap` (steps
 whose lines could not be written). Each line has a number, the time, the milliseconds
 since the process opened its trail and a SHA-256 over the hash of the line before and
-its own text without that hash. Lines hold no message, answer, path, argument, error
-text or secret: each kind has a fixed table of fields, and a value that does not fit is
-replaced by `other`, `unknown` (a `parent`) or `unlisted` (a name that is not one of the
-session's tools or of the jobs in `bob.yaml`, or that does not have the form of a name).
+its own text without that hash. Lines hold no message, answer, argument, error text or
+file's path: each kind has a fixed table of fields, and a value that does not fit is
+replaced: by `unlisted` when it should name a tool of the session or a job of
+`bob.yaml`, by `unknown` for a `parent`, else by `other`.
 
 A `tool` line means that bob let the call through; pi runs it after that. When the turn
 is cancelled in between, the tool did not run; its end then says `failed`. `stop` is
@@ -565,18 +565,23 @@ process and bob does not handle it (always for `kill -9`), when the line cannot 
 written, or when the file was removed and is still gone at the exit; a later step can
 make a removed file again, without the lines before it. bob deletes no trail file.
 
-A `model` line comes before each call that a session or a talk makes to a model, with
-the names that pi has for the provider and the model, and `summary` while pi shortens
-the session or sums up a branch of it. Its `model.end` says how it ended: `ok`, `capped`
-(at the output limit), `cut-off` or `failed`; the resident runtime also tells a
-refusal's reason, `limit`, `payment`, `not-included` or `down`. It has the tokens that
-the server reported: `in` without those it had cached, `cached`, `out`, and `think`,
-which is part of `out`. A count of zero is left out, and so are the counts of an answer
-that bob cut off at the output limit. A second try after an empty answer is a call of its
-own; what the provider's client repeats by itself is not. The two names come from the
-agent's own configuration and are not checked against a list: they stand in the line when
-they have at most 64 letters, digits and `. _ : / -` and begin with a letter, a digit or
-`_`; any other name is `other`.
+A `model` line comes before each request that a session or a talk sends to a chat model
+through pi, with the names that pi has for the provider and the model. `use` stands on
+two kinds that pi sends for itself: `summary`, when it shortens the session or sums up a
+branch of it, and `refresh`, when it repeats a request to keep the provider's cache. A
+request that bob refuses because the model is not allowed in a private session is not
+sent and has no line. `model.end` says how the request ended: `ok`, `capped` (the
+answer was too long: pi's `length`, or bob ended it), `cut-off` or `failed`. In a turn
+of the resident runtime a refusal has its reason where the provider's answer tells it:
+`limit`, `payment`, `not-included` or `down`. The line has the tokens that the server
+had reported by then: `in` without those it had cached, `cached`, `out`, and `think`,
+which is part of `out`. Only counts above zero are there, so a count that is missing was
+zero or not reported. A second try after an empty answer is a request of its own; what
+the provider's client repeats by itself is not.
+
+The two names come from the agent's own configuration. bob does not check what they
+say: one with 1 to 64 ASCII letters, digits and `. _ : / -` stands in the line as it is,
+any other is `other`. So put no secret into a model's name.
 
 A `conn` line is a connection that this process made or could not make, with the host as
 it was asked for and the port when it got that far, or `unix` for a local socket; a
