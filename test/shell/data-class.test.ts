@@ -105,6 +105,7 @@ describe("classification completeness", () => {
     expect({ ...BOB_EXTENSION_DATA_CLASS }).toEqual({
       "bob-contract-guard": "public",
       "bob-tool-admission": "public",
+      "bob-trail": "public",
       "bob-write-soul": "private",
     });
     expect({ ...STARTUP_CONTEXT_CLASS }).toEqual({

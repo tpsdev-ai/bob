@@ -62,6 +62,7 @@ import {
   type RunSessionFactory,
   resolveRunConfig,
 } from "./run.js";
+import { openTrail } from "./trail/record.js";
 import {
   createTurnAdmission,
   getRegisteredVoiceSpeech,
@@ -186,6 +187,9 @@ export async function startPersistent(opts: RunPersistentOptions): Promise<Persi
   // BOB_PERSISTENT before loading extensions. A one-shot `bob run` leaves it
   // falsy and stays outbound-only.
   config.persistent = true;
+  // bob#625: the trail of this process, opened before the first session exists.
+  const trail = openTrail({ agent: opts.name, jobs: cron.map((entry) => entry.name) });
+  config.trail = trail;
   // bob#579 slice 3: `resolveRunConfig` returns `provider.fallbacks`; take every
   // listed provider's key into the runtime's ONE custody map BEFORE the first
   // session is built — that session's cleanup removes pi's own credential
@@ -383,6 +387,7 @@ export async function startPersistent(opts: RunPersistentOptions): Promise<Persi
     log,
     toolLoopLimit,
     name: opts.name,
+    trail,
     voiceSession,
     ownSession,
     ...(opts.maxConversations !== undefined ? { maxConversations: opts.maxConversations } : {}),

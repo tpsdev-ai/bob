@@ -29,14 +29,17 @@ function snapshot(path: string): unknown {
 const homeRoots = [
   join(homedir(), ".local", "state", "bob"),
   join(homedir(), "Library", "Application Support", "bob"),
+  join(homedir(), ".bob", "trail"),
 ];
 const homeBefore = homeRoots.map(snapshot);
 const createRoot = trackedTempRoots();
 let isolated: string;
 let saved: string | undefined;
+let savedParent: string | undefined;
 
 beforeEach(() => {
   saved = process.env.BOB_STATE_DIR;
+  savedParent = process.env.BOB_TRAIL_PARENT;
   isolated = createRoot("bob-test-state-");
   process.env.BOB_STATE_DIR = isolated;
 });
@@ -45,6 +48,8 @@ afterEach(() => {
   rmSync(isolated, { recursive: true, force: true });
   if (saved === undefined) delete process.env.BOB_STATE_DIR;
   else process.env.BOB_STATE_DIR = saved;
+  if (savedParent === undefined) delete process.env.BOB_TRAIL_PARENT;
+  else process.env.BOB_TRAIL_PARENT = savedParent;
 });
 
 afterAll(() => {

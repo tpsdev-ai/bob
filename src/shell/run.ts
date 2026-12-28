@@ -171,6 +171,7 @@ import {
   ToolLoopDetector,
   ToolLoopError,
 } from "./tool-loop.js";
+import { openTrail, type TrailRecorder, type TrailTurn } from "./trail/record.js";
 import type { TurnAdmission } from "./turn-admission.js";
 import { originValidationError, type TurnOrigin } from "./turn-origin.js";
 import {
@@ -616,6 +617,8 @@ export interface RunSession {
 // Resolved from bob.yaml/soul.md + the per-call model override before the
 // factory is called, so a fake factory in tests doesn't need filesystem access.
 export interface RunSessionConfig {
+  // bob#625: the process's audit-trail recorder, when this session has one.
+  trail?: import("./trail/record.js").TrailRecorder;
   // pi provider id (already mapped from the bob provider, e.g.
   // exe-dev-gateway → anthropic).
   provider: string;
@@ -831,6 +834,9 @@ export interface RunOptions {
   prMemorySeams?: PrMemorySeams;
   // Inject the pi session factory (tests). Defaults to the real SDK factory.
   sessionFactory?: RunSessionFactory;
+  // bob#625: a trail that the caller opens and stops itself (tests). Otherwise the run
+  // opens the trail of this process.
+  trail?: TrailRecorder;
   // Per-run run-log DELTA cap in bytes (see DEFAULT_RUNLOG_DELTA_CAP_BYTES). It
   // caps the STREAMED DELTA events only (message_update, tool_execution_update,
   // bash_execution_update, queue_update). Past it those deltas stop being written;
@@ -1071,8 +1077,12 @@ export async function runAgent(opts: RunOptions): Promise<RunResult> {
   }
   if (opts.mailTurn === true) resolved.config.mailTurn = true;
   const bounds = createRunBounds(limits, opts.timer);
+  // bob#625: one trail per process, opened before the session exists. A caller that
+  // passes its own (a test) opens and stops it.
+  const trail = opts.trail ?? openTrail({ agent: opts.name });
+  resolved.config.trail = trail;
   try {
-    return await runBoundedSession(opts, opts.prompt, taskContract, resolved, bounds);
+    return await runBoundedSession(opts, opts.prompt, taskContract, resolved, bounds, trail);
   } finally {
     bounds.stop();
   }
@@ -1086,6 +1096,7 @@ async function runBoundedSession(
   taskContract: string,
   resolved: ResolvedRunConfig,
   bounds: RunBounds,
+  trail: TrailRecorder,
 ): Promise<RunResult> {
   const { agentDir, provider, model, config, flairBootstrapTarget } = resolved;
   const limits = bounds.limits;
@@ -1636,6 +1647,9 @@ async function runBoundedSession(
   let reason: SilenceReason | undefined;
   let failed = false;
   let aborted: TerminationReason | undefined;
+  // bob#625: the run is one turn, from here until after the judge and every continue turn.
+  const trailOrg = config.mailTurn === true ? "mail" : "run";
+  const trailTurn: TrailTurn = { n: trail.record("turn", { org: trailOrg }) };
 
   // The observer also owns the final-message boundary the judge reads.
   const observer = createCompactionObserver({
@@ -1758,12 +1772,14 @@ async function runBoundedSession(
       narrationReprompts += spent.reprompts;
     };
 
+    /** A prompt and its re-prompts, whose budgets are shared; all of it is the run's turn. */
+    const sendInTurn = (text: string): Promise<void> =>
+      trail.runInTurn(trailTurn, async () => {
+        await raceLoop(boundedPrompt(session, text, bounds, loopController.signal));
+        await raceLoop(bounds.guard(drainNonFinal()));
+      });
     observer.startTurn();
-    // bob's own runner: the text IS the prompt (no command/template/skill
-    // expansion — see session.ts promptSession). Both bounds and loop breaker
-    // observe the turn; every send goes through the single bounded sender.
-    await raceLoop(boundedPrompt(session, prompt, bounds, loopController.signal));
-    await raceLoop(bounds.guard(drainNonFinal()));
+    await sendInTurn(prompt);
 
     // #145: the completion contract. Before this, a run settled `exitCode 0`
     // whenever the prompt promise resolved — including after a compaction that
@@ -1803,8 +1819,7 @@ async function runBoundedSession(
         // Through the one non-interactive prompt entry point, so template and
         // command expansion stay off by construction (not because of the text).
         const text = compactionError === undefined ? CONTINUE_TURN : REASONING_CONTINUE_TURN;
-        await raceLoop(boundedPrompt(session, text, bounds, loopController.signal));
-        await raceLoop(bounds.guard(drainNonFinal())); // shared re-prompt budgets
+        await sendInTurn(text);
       } catch (err) {
         // Every turn-level stop must fail the whole run.
         if (
@@ -2047,6 +2062,11 @@ async function runBoundedSession(
   // that ended since the last compaction (or the session-state fallback for a
   // transport that ended no message at all).
   const finalStdout = finalTextNow();
+
+  // A mail turn may settle with nothing to say; runMailTurn fails only a `failed` one.
+  const settled = config.mailTurn === true ? !failed : exitCode === 0;
+  const trailRes = settled ? "ok" : aborted !== undefined ? "timeout" : "failed";
+  trail.record("turn.end", { org: trailOrg, res: trailRes }, { turn: trailTurn.n });
 
   session.dispose();
 
@@ -2460,7 +2480,11 @@ export async function runLaunch(opts: LaunchOptions): Promise<number> {
     process.stderr.write(`bob launch ${opts.name}: ${m}\n`),
   );
   const interactive = opts.interactive ?? ((i) => runInteractiveSession({ ...i, deps: opts.deps }));
-  return interactive({
+  // bob#625: the trail of this process. pi's agent_start and agent_settled give it one
+  // turn per agent run. pi ends the process when the person leaves, so nothing here
+  // can come after the session (openTrail).
+  config.trail = openTrail({ agent: opts.name });
+  return await interactive({
     config,
     policy,
     deps: opts.deps,

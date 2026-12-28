@@ -897,7 +897,7 @@ describe("bob#356 V2a — a stub grant tool is not executed on a voice-origin tu
         handlers.set(type, [...(handlers.get(type) ?? []), handler]);
       },
     };
-    createToolAdmissionExtension({ log: () => {} }).factory(pi);
+    createToolAdmissionExtension({ log: () => {}, refusal: {} }).factory(pi);
     let executed: string[] = [];
     const callTool = async (toolName: string) => {
       const handler = handlers.get("tool_call")?.[0];

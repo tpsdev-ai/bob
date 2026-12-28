@@ -31,6 +31,7 @@ import {
   ToolLoopDetector,
   ToolLoopError,
 } from "./tool-loop.js";
+import type { TrailRecorder, TrailTurn } from "./trail/record.js";
 import { approvedOrigin, type TurnOrigin } from "./turn-origin.js";
 import { rejectUnrecoveredEmptyResponse } from "./unrecovered-empty-response.js";
 
@@ -179,12 +180,25 @@ export function createTurnAdmission(
     // bob#579 slice 4: the switch. Present only when bob.yaml lists fallbacks;
     // absent, every path, message and log line is the one-provider one.
     providers?: ProviderService;
+    // bob#625: the resident process's audit-trail recorder.
+    trail?: TrailRecorder;
   } = {},
 ) {
   const log = opts.log ?? ((m: string) => process.stderr.write(`${m}\n`));
   const limit = opts.toolLoopLimit ?? DEFAULT_TOOL_LOOP_LIMIT;
   const graceMs = opts.loopAbortGraceMs ?? LOOP_ABORT_GRACE_MS;
   const agentName = opts.name ?? "agent";
+  // bob#625: one conversation number per conversation in this process, never a
+  // Discord id.
+  const convNumbers = new Map<string, number>();
+  let nextConv = 0;
+  const convNumber = (conversation: string): number => {
+    const seen = convNumbers.get(conversation);
+    if (seen !== undefined) return seen;
+    nextConv += 1;
+    convNumbers.set(conversation, nextConv);
+    return nextConv;
+  };
   type Turn = {
     origin: TurnOrigin;
     // Set when the prompt settled and the origin binding was released.
@@ -322,9 +336,19 @@ export function createTurnAdmission(
       // The reachy capability's speech gate
       // accepts a voice-origin `say` with this turn's own current addressed
       // utterance (policy.ts), so no later caller inherits the room's speech.
-      const run = async (): Promise<unknown[]> => {
-        await bound;
-        if (closed) throw new Error("bob: turn admission is closed");
+      // bob#625: the turn's place in the trail. It has a line once it is admitted; `res` is
+      // set by the path that ends it. A Discord message without a guild is a direct one.
+      const direct = approved.kind === "discord" && approved.guildId === undefined;
+      const trailFields = {
+        org: direct ? "discord-dm" : approved.kind,
+        job: approved.kind === "cron" ? approved.job : undefined,
+        conv: key === undefined ? undefined : convNumber(key),
+        owner: approved.kind === "discord" ? approved.owner : undefined,
+      };
+      const trailTurn: TrailTurn = {};
+      let admitted = false;
+      let res = "failed";
+      const runInner = async (): Promise<unknown[]> => {
         // A conversation's session, and a job's, is taken below, once its provider is chosen.
         let voiceTarget: RunSession | undefined;
         let conversation: Conversation | undefined;
@@ -384,6 +408,9 @@ export function createTurnAdmission(
           discardVoice();
           throw new Error("bob: turn admission is closed");
         }
+        // bob#625: from here on the turn is admitted, whatever provider (or none) takes it.
+        trailTurn.n = opts.trail?.record("turn", trailFields);
+        admitted = true;
         const turn: Turn = {
           origin: approved,
           messages: [],
@@ -447,7 +474,7 @@ export function createTurnAdmission(
           if (!isJob) await own.waitForIdle?.();
           return own;
         };
-        const runAttempt = async (attemptTarget: RunSession): Promise<AttemptOutcome> => {
+        const runAttemptInner = async (attemptTarget: RunSession): Promise<AttemptOutcome> => {
           turn.target = attemptTarget;
           turn.messages = [];
           // A voice session is observed where it is created.
@@ -516,6 +543,18 @@ export function createTurnAdmission(
           if (stopReason === "aborted") return { kind: "aborted" };
           if (lastAssistant === undefined) return { kind: "none" };
           return { kind: "answer" };
+        };
+        // bob#625: the turn has the result of its last attempt; one that throws is in `run`.
+        const runAttempt = async (attemptTarget: RunSession): Promise<AttemptOutcome> => {
+          const outcome = await runAttemptInner(attemptTarget);
+          res = {
+            answer: "ok",
+            aborted: "cut-off",
+            overflow: "limit",
+            none: "failed",
+            refused: "refused",
+          }[outcome.kind];
+          return outcome;
         };
         try {
           const service = opts.providers;
@@ -742,6 +781,20 @@ export function createTurnAdmission(
           }
           if (conversation !== undefined)
             conversations.ended(conversation, Promise.allSettled([ended, preflight?.replied]));
+        }
+      };
+      const run = async (): Promise<unknown[]> => {
+        await bound;
+        if (closed) throw new Error("bob: turn admission is closed");
+        const trail = opts.trail;
+        try {
+          return await (trail === undefined ? runInner() : trail.runInTurn(trailTurn, runInner));
+        } catch (err) {
+          const refused = err instanceof ProviderRefusedError;
+          res = !refused ? "failed" : err.class === "limit" ? "limit" : "refused";
+          throw err;
+        } finally {
+          if (admitted) trail?.record("turn.end", { ...trailFields, res }, { turn: trailTurn.n });
         }
       };
       if (closed) return Promise.reject(new Error("bob: turn admission is closed"));

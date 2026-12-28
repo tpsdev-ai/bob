@@ -32,6 +32,7 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve, sep } from "node:path";
+import { AGENT_NAME } from "./agent-name.js";
 import { providerBaseUrlRefusal } from "./bob-yaml.js";
 import { lookupCapability } from "./capability-catalog.js";
 import { type FlairPairResult, flairPair } from "./flair-pair.js";
@@ -64,7 +65,6 @@ export type { PublishedEntry } from "./publication-ledger.js";
 
 // Same character class loadRole uses — agent names are filesystem paths,
 // keep them strict-safe.
-const AGENT_NAME = /^[a-z0-9-]+$/;
 
 // The flair capability's name in bob.yaml's `capabilities:` list. Named so the
 // `--no-flair` opt-out (skipFlair) can drop this entry.

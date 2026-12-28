@@ -13,6 +13,8 @@ import { join } from "node:path";
 import { buildIdentityLine, readBuildInfo } from "../../src/shell/build-info.js";
 import type { RunSession, RunSessionConfig, RunSessionFactory } from "../../src/shell/run.js";
 import { assertCapabilitiesLoaded, resolveRunConfig, runAgent } from "../../src/shell/run.js";
+import { auditTrail } from "../../src/shell/trail/audit.js";
+import { TrailRecorder } from "../../src/shell/trail/record.js";
 
 // A fake AgentSession matching the RunSession seam. Emits canned assistant
 // text via text_delta events and then the `message_end` a real pi turn ends
@@ -903,9 +905,11 @@ describe("runAgent — the completion contract (#145)", () => {
   it("retries ONCE with a continue turn after a compaction that ended with no message, then refuses", async () => {
     // Every turn: a compaction, no message. So the first judge is
     // settled_after_compaction, the retry runs, and the second judge refuses.
-    const scripted = scriptedSession(() => [
-      { type: "compaction_end", reason: "threshold", result: {}, aborted: false },
-    ]);
+    const trail = new TrailRecorder({ agent: "testbot", home: agentsRoot });
+    const scripted = scriptedSession(() => {
+      trail.record("tool.no", { why: "other" });
+      return [{ type: "compaction_end", reason: "threshold", result: {}, aborted: false }];
+    });
     const { factory } = factoryReturning(scripted.session);
     let res: Awaited<ReturnType<typeof runAgent>> | undefined;
     const stderr = await captureStderrLocal(async () => {
@@ -914,10 +918,19 @@ describe("runAgent — the completion contract (#145)", () => {
         prompt: "do the thing",
         agentsRoot,
         sessionFactory: factory,
+        trail,
       });
     });
     expect(res?.exitCode).toBe(1);
     expect(res?.reason).toBe("settled_after_compaction");
+    // bob#625: what happens in the continue turn belongs to the run's one turn.
+    const lines = auditTrail("testbot", agentsRoot).files.flatMap((file) => file.lines);
+    expect(lines.map((line) => [line.k, line.turn])).toEqual([
+      ["turn", undefined],
+      ["tool.no", 1],
+      ["tool.no", 1],
+      ["turn.end", 1],
+    ]);
     expect(scripted.prompts).toHaveLength(2);
     expect(scripted.prompts[1]).toContain("BOB CONTINUE");
     // The retry goes through the one non-interactive prompt entry point, so

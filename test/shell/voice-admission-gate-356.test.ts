@@ -359,7 +359,7 @@ describe("bob#356 V2a — the gate fails closed", () => {
         handlers.push(handler);
       },
     };
-    expect(() => createToolAdmissionExtension({ log: () => {} }).factory(pi)).toThrow(
+    expect(() => createToolAdmissionExtension({ log: () => {}, refusal: {} }).factory(pi)).toThrow(
       /tool admission gate has no turn-admission service/,
     );
     expect(handlers).toEqual([]);

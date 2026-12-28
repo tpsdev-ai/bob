@@ -22,6 +22,7 @@ import { type ProviderRegistry, providerRecord } from "./provider-registry.js";
 import { mapBobProviderToPi, type RunSessionConfig, resolveRunConfig } from "./run.js";
 import { runInteractiveSession, SETUP_TOOL_POLICY, type SessionDeps } from "./session.js";
 import type { ToolPolicy } from "./tool-allowlist.js";
+import { openTrail } from "./trail/record.js";
 import { bindSetupSoulTarget } from "./write-soul.js";
 
 export interface OnboardOptions {
@@ -152,6 +153,8 @@ export async function runOnboard(opts: OnboardOptions): Promise<OnboardResult> {
   };
 
   const runner = opts.sessionRunner ?? runInteractiveSession;
+  // bob#625: a setup session is a process with a trail of its own.
+  sessionConfig.trail = openTrail({ agent: opts.name });
   const exitCode = await runner({
     config: sessionConfig,
     policy: SETUP_TOOL_POLICY,

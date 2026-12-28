@@ -116,6 +116,9 @@ export const BOB_EXTENSION_DATA_CLASS: Readonly<Record<string, DataClass>> = Obj
   // blocks a voice-origin call. It registers no tool and carries no private
   // data.
   "bob-tool-admission": "public",
+  // bob#625's audit-trail recorder: it registers no tool, adds nothing to the
+  // context, and stores no message, answer, path or argument.
+  "bob-trail": "public",
 });
 
 // The startup context bob's factory composes into a session, one reviewed row

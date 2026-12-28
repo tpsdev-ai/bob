@@ -64,6 +64,7 @@ import {
   loadProviderRegistry,
   type ProviderRegistry,
 } from "./shell/provider-registry.js";
+import { runAudit } from "./shell/trail/audit.js";
 
 function help(): void {
   console.log(`Bob — moldable office-agent shell.
@@ -128,6 +129,9 @@ Commands:
   talk <agent>        Ask about mail and calendars in this terminal, on macOS. The
                       agent needs a Google grant and need not run.
                       Flags: --agents-root <dir>
+  audit <agent>       Show what the agent did: its starts, stops, turns and tool
+                      calls, with holes. Flags: --from <time> --to <time>
+                             --json --check
   hire <name>         Hire a NEW agent from a packaged position.
                       Flags: --as <position> --context-window <tokens> (required)
                              --provider <p> --model <m> --no-flair
@@ -807,6 +811,34 @@ async function main(): Promise<number> {
           );
         }
         return await runTalk({ name, agentsRoot: stringFlag(args.flags, "agents-root"), registry });
+      }
+      case "audit": {
+        const agent = args.positional[0];
+        if (agent === undefined || args.positional.length > 1) {
+          throw new UsageError(
+            "audit takes the agent's name (usage: bob audit <agent> [--from <time>] [--to <time>] [--json] [--check])",
+          );
+        }
+        const allowed = new Set(["from", "to", "json", "check"]);
+        for (const key of Object.keys(args.flags)) {
+          if (!allowed.has(key)) throw new UsageError(`bob audit: unknown flag --${key}`);
+        }
+        for (const key of ["from", "to"]) {
+          if (key in args.flags && stringFlag(args.flags, key) === undefined)
+            throw new UsageError(`bob audit: --${key} needs a value`);
+        }
+        const code = runAudit({
+          agent,
+          from: stringFlag(args.flags, "from"),
+          to: stringFlag(args.flags, "to"),
+          json: boolFlag(args.flags, "json"),
+          check: boolFlag(args.flags, "check"),
+        });
+        // A pipe can take the text later than the write: an exit before that cuts it off.
+        return await new Promise<number>((resolve) => {
+          process.stdout.on("error", () => resolve(1));
+          process.stdout.write("", (err) => resolve(err ? 1 : code));
+        });
       }
       case "hire": {
         if (args.flags.flair !== undefined) {

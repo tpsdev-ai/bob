@@ -15,11 +15,18 @@ import { googlePolicyDir, grantIsCurrent, readGooglePolicy } from "./google-brok
 import { type AnswerQuestion, createPrivateAnswers, NO_ANSWER_LINE } from "./private-answers.js";
 import type { ProviderRegistry } from "./provider-registry.js";
 import { resolveRunConfig } from "./run.js";
+import { openTrail, type TrailRecorder, type TrailTurn } from "./trail/record.js";
 
 /** How long a talk waits for a question. */
 const IDLE_MS = 10 * 60_000;
 /** How often a dot shows that the answer is on its way. */
 const DOT_MS = 8_000;
+
+/** Where a talk reads the questions and writes the answers. */
+export interface TalkStreams {
+  readonly input: NodeJS.ReadableStream;
+  readonly output: NodeJS.WritableStream & { readonly columns?: number };
+}
 
 export interface TalkOptions {
   readonly name: string;
@@ -101,15 +108,20 @@ export async function runTalk(options: TalkOptions): Promise<number> {
       current = false;
     },
   });
-  return await converse(name, answer, isCurrent);
+  // bob#625: a talk is a process of its own, with one turn for each question.
+  const trail = openTrail({ agent: name });
+  return await converse(name, answer, isCurrent, trail);
 }
 
-async function converse(
+/** The questions-and-answers loop. Exported so a test drives it without a terminal. */
+export async function converse(
   name: string,
   answer: AnswerQuestion,
   isCurrent: () => boolean,
+  trail: TrailRecorder,
+  streams: TalkStreams = { input: process.stdin, output: process.stdout },
 ): Promise<number> {
-  const { stdin: input, stdout: output } = process;
+  const { input, output } = streams;
   const lines = createInterface({ input, output, prompt: "> ", historySize: 0 });
   let over = false;
   /** Whether the typed line is on the screen: a text takes its place until the next prompt. */
@@ -118,8 +130,11 @@ async function converse(
   const finished = new Promise<number>((resolve) => {
     finish = resolve;
   });
+  /** Writes the end of the question that is open in the trail, once. */
+  let endTurn = (_res: string): void => {};
   const end = (code: number): void => {
     over = true;
+    endTurn("cut-off");
     finish(code);
     lines.close();
   };
@@ -153,13 +168,29 @@ async function converse(
     };
     dot();
     const dots = setInterval(dot, DOT_MS);
+    let shown = false;
     const show = (text: string): void => {
       clearInterval(dots);
-      if (isCurrent()) say(clean(text) === "" ? `${NO_ANSWER_LINE}\n(empty answer)` : text);
+      if (!isCurrent()) return;
+      shown = clean(text) !== "";
+      say(shown ? text : `${NO_ANSWER_LINE}\n(empty answer)`);
     };
-    const reason = await answer(admission, question, show).finally(() => {
+    // bob#625: one `talk` turn per question. The lookups inside are not in the trail yet.
+    const turn: TrailTurn = { n: trail.record("turn", { org: "talk" }) };
+    endTurn = (res) => {
+      endTurn = () => {};
+      trail.record("turn.end", { org: "talk", res }, { turn: turn.n });
+    };
+    let res = "failed";
+    let reason: string | undefined;
+    try {
+      reason = await trail.runInTurn(turn, () => answer(admission, question, show));
+      if (reason === "time limit") res = "timeout";
+      else if (reason === undefined && shown) res = "ok";
+    } finally {
       token = undefined;
-    });
+      endTurn(res);
+    }
     if (reason !== undefined && isCurrent()) say(`(${reason})`);
   };
   const questions = async (): Promise<number> => {
