@@ -1,27 +1,30 @@
 // record.ts — the audit trail recorder (bob#625, step A).
 //
-// One JSON line per step, chained by SHA-256, written to
-// <home>/.bob/trail/<agent>/<YYYY-MM>/<boot>.jsonl. A step is counted even
-// when its line cannot be written; the next successful line is preceded by a
-// `gap` line. Nothing here holds a message, an answer, a path, an argument or
-// any other text: each kind of line has a fixed table of fields with a fixed
-// type, and a value that does not fit its type becomes `other` (`unlisted` for
-// a name, `unknown` for a parent).
+// One process writes one file, <trail>/<agent>/<YYYY-MM>/<boot>.jsonl, where the
+// month is that of its start. One JSON line per step, chained by SHA-256. A step
+// is counted even when its line cannot be written; a `gap` line then comes before
+// the next line that can be. Nothing here holds a message, an answer, a path or an
+// argument: each kind of line has a fixed table of fields with a fixed type, and a
+// value that does not fit its type becomes `other` (`unlisted` for a name,
+// `unknown` for a parent). The recorder deletes no file and no folder.
 
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomBytes } from "node:crypto";
 import {
   closeSync,
+  existsSync,
   constants as fsConstants,
+  fstatSync,
+  ftruncateSync,
+  lstatSync,
   mkdirSync,
   openSync,
-  readdirSync,
-  rmSync,
   writeSync,
 } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { AGENT_NAME } from "../agent-name.js";
+import { readBuildInfo } from "../build-info.js";
 
 export type TrailFieldType = "number" | "boolean" | "version" | "enum" | "name" | "parent";
 
@@ -103,7 +106,7 @@ export const TRAIL_KINDS: Record<string, TrailKindSpec> = {
 
 const NAME_RE = /^[A-Za-z0-9._:/-]{1,64}$/;
 const VERSION_RE = /^[0-9]+(?:\.[0-9]+){0,3}$/;
-const PARENT_RE = /^[0-9a-f]{16}:[0-9]{1,12}$/;
+const BOOT_RE = /^[0-9a-f]{16}$/;
 /** A line's body, before the 71 bytes its hash adds and its line end. */
 const MAX_BODY_BYTES = 828;
 
@@ -130,7 +133,7 @@ function cleanField(spec: TrailFieldSpec, value: unknown): unknown {
     case "name":
       return cleanName(value);
     case "parent":
-      return typeof value === "string" && PARENT_RE.test(value) ? value : "unknown";
+      return typeof value === "string" && BOOT_RE.test(value) ? value : "unknown";
   }
 }
 
@@ -179,22 +182,26 @@ export function newBoot(): string {
 
 export interface RecorderOptions {
   agent: string;
-  /** Home whose .bob/trail receives the files. Defaults to homedir(). */
+  /** Home whose .bob/trail receives the files. Defaults to `trailBase()`. */
   home?: string;
   boot?: string;
   now?: () => Date;
   /** Monotonic milliseconds. Defaults to performance.now(). */
   mono?: () => number;
-  /** The write seam (tests inject a refusing or short write here). A number
-   *  is the count of bytes the sink wrote. */
-  write?: (fd: number, data: Buffer) => number | void;
+  /** Writes one line and returns how many bytes it wrote (tests put a failing one here). */
+  write?: (fd: number, data: Buffer) => number;
   /** The jobs this agent's bob.yaml declares; a job not here is `unlisted`. */
   jobs?: readonly string[];
 }
 
 interface RefNumbers {
-  turn?: number;
-  step?: number;
+  turn?: number | undefined;
+  step?: number | undefined;
+}
+
+/** The turn that some work belongs to. It has a number once its `turn` line is written. */
+export interface TrailTurn {
+  n?: number | undefined;
 }
 
 function monthKey(now: Date): string {
@@ -203,9 +210,11 @@ function monthKey(now: Date): string {
   return `${y}-${m}`;
 }
 
-function olderMonth(now: Date, months: number): string {
-  const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - months, 1));
-  return monthKey(d);
+/** The folder with one folder for each agent: in BOB_STATE_DIR when that is set. */
+export function trailBase(home?: string): string {
+  const state = process.env.BOB_STATE_DIR;
+  if (home === undefined && state !== undefined && isAbsolute(state)) return join(state, "trail");
+  return join(home ?? homedir(), ".bob", "trail");
 }
 
 function classifyWriteError(err: unknown): string {
@@ -217,29 +226,26 @@ function classifyWriteError(err: unknown): string {
 }
 
 /**
- * One process's recorder. It never throws into its caller: a refused write is
- * remembered and reported as a `gap` line when writing works again.
+ * One process's recorder. After construction it never throws into its caller: a
+ * step that cannot be written is counted and named by a later `gap` line.
  */
 export class TrailRecorder {
   readonly agent: string;
   readonly boot: string;
-  private readonly trailRoot: string;
+  readonly path: string;
+  private readonly folders: readonly string[];
   private readonly now: () => Date;
   private readonly mono: () => number;
-  private readonly sink: (fd: number, data: Buffer) => number | void;
+  private readonly sink: (fd: number, data: Buffer) => number;
   private readonly startedAt: number;
-  private readonly turnContext = new AsyncLocalStorage<{ turn: number }>();
+  private readonly turnContext = new AsyncLocalStorage<TrailTurn>();
   private readonly tools = new Set<string>();
   private jobs: ReadonlySet<string>;
   private n = 0;
   private prev = "";
-  private month: string | undefined;
-  private fd: number | undefined;
-  private failedFrom: number | undefined;
-  private failureWhy = "other";
-  /** A short write left a row without its line end; the next line starts anew. */
-  private torn = false;
-  private pendingStart: { n: number; fields: Record<string, unknown> } | undefined;
+  /** The first step without a line, and why; the next `gap` line names it. */
+  private owed: { from: number; why: string } | undefined;
+  private stopped = false;
 
   constructor(opts: RecorderOptions) {
     if (!AGENT_NAME.test(opts.agent)) {
@@ -247,12 +253,15 @@ export class TrailRecorder {
     }
     this.agent = opts.agent;
     this.boot = opts.boot ?? newBoot();
-    this.trailRoot = join(opts.home ?? homedir(), ".bob", "trail", opts.agent);
     this.now = opts.now ?? (() => new Date());
     this.mono = opts.mono ?? (() => performance.now());
     this.sink = opts.write ?? ((fd, data) => writeSync(fd, data));
     this.jobs = new Set(opts.jobs ?? []);
     this.startedAt = this.mono();
+    const base = trailBase(opts.home);
+    const month = join(base, opts.agent, monthKey(this.now()));
+    this.folders = [base, join(base, opts.agent), month];
+    this.path = join(month, `${this.boot}.jsonl`);
   }
 
   /** The names of the tools registered in this session, as pi declares them. */
@@ -266,130 +275,101 @@ export class TrailRecorder {
     this.jobs = new Set(names);
   }
 
-  /** Milliseconds since the recorder started, from the monotonic clock. */
+  /** Milliseconds since the recorder was made, from the monotonic clock. */
   ms(): number {
     return Math.max(0, Math.round(this.mono() - this.startedAt));
   }
 
   currentTurn(): number | undefined {
-    return this.turnContext.getStore()?.turn;
+    return this.turnContext.getStore()?.n;
   }
 
-  /** Run work with the turn line's number as the ambient turn. */
-  runInTurn<T>(turn: number, work: () => T): T {
-    return this.turnContext.run({ turn }, work);
+  /** Run work whose lines name this turn. */
+  runInTurn<T>(turn: TrailTurn, work: () => T): T {
+    return this.turnContext.run(turn, work);
   }
 
-  /** Retain 13 months, then write `start`. */
   start(fields: Record<string, unknown>): number | undefined {
-    this.retain();
     return this.record("start", fields);
   }
 
+  /** The last line. Whatever is recorded after it is dropped. */
   stop(rc: number): number | undefined {
-    return this.record("stop", { rc });
+    const n = this.record("stop", { rc });
+    this.stopped = true;
+    return n;
   }
 
-  close(): void {
-    if (this.fd === undefined) return;
-    try {
-      closeSync(this.fd);
-    } catch {
-      // closing is best-effort
-    }
-    this.fd = undefined;
-  }
-
-  private retain(): void {
-    try {
-      const cutoff = olderMonth(this.now(), 13);
-      for (const entry of readdirSync(this.trailRoot, { withFileTypes: true })) {
-        if (!entry.isDirectory()) continue;
-        if (!/^[0-9]{4}-[0-9]{2}$/.test(entry.name)) continue;
-        if (entry.name < cutoff)
-          rmSync(join(this.trailRoot, entry.name), { recursive: true, force: true });
-      }
-    } catch {
-      // retention is best-effort; a missing folder is opened later
-    }
-  }
-
-  /**
-   * Record one step. Returns its number, or undefined when the line could not
-   * be written (the step is still counted). Never throws.
-   */
+  /** Record one step. Returns its number, or undefined when it has no line. */
   record(
     kind: string,
     fields: Record<string, unknown> = {},
     refs: RefNumbers = {},
   ): number | undefined {
-    if (this.failedFrom !== undefined) {
-      if (!this.recover()) {
-        const cur = this.n + 1;
-        this.n = cur;
-        return undefined;
-      }
-    }
+    if (this.stopped) return undefined;
     const turn = refs.turn ?? (kind === "turn" ? undefined : this.currentTurn());
-    const n = this.n + 1;
-    this.n = n;
-    if (this.tryWrite(n, kind, fields, { ...refs, ...(turn !== undefined ? { turn } : {}) }))
-      return n;
-    if (this.failedFrom === undefined) this.failedFrom = n;
-    if (kind === "start") this.pendingStart = { n, fields };
+    if (this.owed !== undefined) {
+      const gap = { from: this.owed.from, to: this.n, why: this.owed.why };
+      this.n += 1;
+      // While this fails, the number counts for the step that has no line.
+      if (this.append(this.n, "gap", gap, {}) !== undefined) return undefined;
+      this.owed = undefined;
+    }
+    this.n += 1;
+    const why = this.append(this.n, kind, fields, { ...refs, turn });
+    if (why === undefined) return this.n;
+    this.owed = { from: this.n, why };
     return undefined;
   }
 
-  /** Write anything owed after a refusal; false while writing still fails. */
-  private recover(): boolean {
-    const pending = this.pendingStart;
-    if (pending !== undefined) {
-      if (!this.tryWrite(pending.n, "start", pending.fields, {})) {
-        this.failedFrom = Math.min(this.failedFrom ?? pending.n, pending.n);
-        return false;
-      }
-      this.pendingStart = undefined;
-      // The kept start is written: its own number is no longer a hole, so a
-      // gap can only begin at the next step.
-      if (this.failedFrom !== undefined && this.failedFrom <= pending.n)
-        this.failedFrom = pending.n + 1;
+  /** The folders from the trail down, made if missing; a link is not one of them. */
+  private checkFolders(): void {
+    for (const folder of this.folders) {
+      mkdirSync(folder, { recursive: true, mode: 0o700 });
+      if (!lstatSync(folder).isDirectory())
+        throw Object.assign(new Error("not a folder"), { code: "ENOTDIR" });
     }
-    const from = this.failedFrom;
-    if (from === undefined) return true;
-    if (from > this.n) {
-      this.failedFrom = undefined;
-      return true;
-    }
-    const gapN = this.n + 1;
-    if (!this.tryWrite(gapN, "gap", { from, to: this.n, why: this.failureWhy }, {})) {
-      this.failedFrom = Math.min(this.failedFrom ?? from, from);
-      return false;
-    }
-    this.n = gapN;
-    this.failedFrom = undefined;
-    return true;
   }
 
-  private ensureOpen(): boolean {
-    const current = monthKey(this.now());
-    // The month that is open is remembered even when the next month's file
-    // cannot be opened: a clock that goes back never opens an earlier month.
-    const month = this.month !== undefined && current < this.month ? this.month : current;
-    if (this.fd !== undefined && this.month === month) return true;
-    if (this.fd !== undefined) this.close();
-    this.month = month;
+  /** Append one line in one write. Returns why it is not there, or undefined. */
+  private append(
+    n: number,
+    kind: string,
+    fields: Record<string, unknown>,
+    refs: RefNumbers,
+  ): string | undefined {
+    let fd: number | undefined;
     try {
-      const dir = join(this.trailRoot, month);
-      mkdirSync(dir, { recursive: true, mode: 0o700 });
-      const flags =
-        fsConstants.O_APPEND | fsConstants.O_CREAT | fsConstants.O_NOFOLLOW | fsConstants.O_WRONLY;
-      this.fd = openSync(join(dir, `${this.boot}.jsonl`), flags, 0o600);
-      this.prev = "";
-      return true;
+      const { line, hash } = this.build(n, kind, fields, refs);
+      const data = Buffer.from(`${line}\n`, "utf8");
+      this.checkFolders();
+      const { O_APPEND, O_CREAT, O_NOFOLLOW, O_NONBLOCK, O_WRONLY } = fsConstants;
+      fd = openSync(this.path, O_APPEND | O_CREAT | O_NOFOLLOW | O_NONBLOCK | O_WRONLY, 0o600);
+      const before = fstatSync(fd);
+      if (!before.isFile()) return "not-allowed";
+      let why: string;
+      try {
+        if (this.sink(fd, data) === data.length) {
+          this.prev = hash;
+          return undefined;
+        }
+        why = "disk-full";
+      } catch (err) {
+        why = classifyWriteError(err);
+      }
+      // Part of the line can be there. Take it back: the next line needs a row of its own.
+      ftruncateSync(fd, before.size);
+      return why;
     } catch (err) {
-      this.failureWhy = classifyWriteError(err);
-      this.fd = undefined;
-      return false;
+      return classifyWriteError(err);
+    } finally {
+      if (fd !== undefined) {
+        try {
+          closeSync(fd);
+        } catch {
+          // the line is written or taken back by now
+        }
+      }
     }
   }
 
@@ -425,31 +405,36 @@ export class TrailRecorder {
     const hash = createHash("sha256").update(this.prev).update(body).digest("hex");
     return { line: `${body.slice(0, -1)},"h":"${hash}"}`, hash };
   }
+}
 
-  private tryWrite(
-    n: number,
-    kind: string,
-    fields: Record<string, unknown>,
-    refs: RefNumbers,
-  ): boolean {
-    if (!this.ensureOpen()) return false;
-    const { line, hash } = this.build(n, kind, fields, refs);
-    // A short write is a failed write; the next line must start on a new row.
-    const text = this.torn ? `\n${line}\n` : `${line}\n`;
-    const data = Buffer.from(text, "utf8");
-    try {
-      const wrote = this.sink(this.fd as number, data);
-      if (typeof wrote === "number" && wrote < data.length) {
-        this.torn = true;
-        this.failureWhy = "disk-full";
-        return false;
-      }
-      this.torn = false;
-      this.prev = hash;
-      return true;
-    } catch (err) {
-      this.failureWhy = classifyWriteError(err);
-      return false;
-    }
+/** The recorders of this process that have no `stop` line yet. */
+const running = new Set<TrailRecorder>();
+
+/** Exported for the tests; the process calls it once, with its exit code. */
+export function stopTrails(code: number): void {
+  for (const trail of running) {
+    // A trail that was removed meanwhile is not made again for its last line.
+    if (existsSync(trail.path)) trail.stop(code);
   }
+  running.clear();
+}
+
+/**
+ * Open the trail of this process: `start` now, and `stop` with the exit code when the
+ * process exits, whoever ends it. This is the only place that writes `stop`; pi's
+ * terminal ends the process itself and returns to no caller. A bob that this process
+ * starts finds this process's boot id in BOB_TRAIL_PARENT.
+ */
+export function openTrail(opts: RecorderOptions): TrailRecorder {
+  const trail = new TrailRecorder(opts);
+  const parent = process.env.BOB_TRAIL_PARENT;
+  trail.start({
+    ver: readBuildInfo().version,
+    pid: process.pid,
+    ...(parent !== undefined ? { parent } : {}),
+  });
+  process.env.BOB_TRAIL_PARENT = trail.boot;
+  if (running.size === 0) process.once("exit", stopTrails);
+  running.add(trail);
+  return trail;
 }

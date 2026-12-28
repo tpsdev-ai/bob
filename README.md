@@ -544,29 +544,33 @@ change one, the named test is what tells you.
 
 ## What an agent did
 
-A one-shot run, the resident runtime, a setup session, a talk and an
-interactive launch write a trail of the steps they see to
-`~/.bob/trail/<agent>/<YYYY-MM>/<boot>.jsonl` (month in UTC; folders `0700`,
-files `0600`). One line per step: `start`, `stop`, `turn`, `turn.end`, `tool`,
-`tool.end`, `tool.no` and `gap` (a range of steps whose lines could not be
-written). Each line carries a number, a monotonic time and a SHA-256 chain over
-the previous line. Lines hold no message, answer, path, argument, error text or
-secret: each kind has a fixed field table; a wrong value becomes `other`, a name
-`unlisted` and a parent `unknown`.
+Each process in which an agent works (a one-shot run, the resident runtime, a setup
+session, a talk, an interactive launch) writes one file,
+`~/.bob/trail/<agent>/<YYYY-MM>/<boot>.jsonl`, or `<BOB_STATE_DIR>/trail/…` when that
+variable is set. The month is the one of its start, in UTC. New folders are `0700` and
+new files `0600`. One line per step: `start`, `stop`, `turn`, `turn.end`, `tool`,
+`tool.end`, `tool.no` (a call that bob or pi did not run) and `gap` (steps whose lines
+could not be written). Each line has a number, the time, the milliseconds since the
+process began and a SHA-256 over itself and the hash of the line before. Lines hold no
+message, answer, path, argument, error text or secret: each kind has a fixed table of
+fields, a wrong value becomes `other`, and a name that is not one of the session's tools
+or of the jobs in `bob.yaml` becomes `unlisted`.
 
-`bob audit <agent> [--from <time>] [--to <time>] [--turn <n>] [--json] [--check]`
-prints the turns with their tools and refusals, the starts and stops, and a
-process that ended without a stop line. `--check` prints only the findings and
-exits 1 for a broken chain, a changed line, one that was removed or added
-between two others, a hole, or a file or folder it cannot read. It does not
-find whole lines removed from the end of a file, a whole file deleted at the end
-or the beginning, or a history that was written anew. The report ends by naming what
-is not recorded yet: arrivals, model calls, requests, programs, memory and
-files, the lookups of a talk; and that the agent's own account writes the file.
+A `tool` line means that bob let the call through, directly before pi runs it. When the
+turn is cancelled in that moment, the tool may not have run; its end then says `failed`.
+`stop` is written when the process exits, with its exit code; a process that was killed
+has none. bob deletes no trail file.
 
-One exception to "no contents": the names in `bob.yaml` (a cron job's name is
-recorded in a turn's `job` field). Month folders older than 13 months are deleted
-at the next start.
+`bob audit <agent> [--from <time>] [--to <time>] [--json] [--check]` prints the starts
+and stops, the turns with their tools and refusals, and the processes that have no stop
+line. A time is `HH:MM` (today), `YYYY-MM-DD` or `YYYY-MM-DDTHH:MM`, on this computer's
+clock. `--json` prints the lines themselves. `--check` prints only what is wrong with the
+files: a changed line, one that was removed or added between two others, a hole, or a
+file or folder that cannot be read. The exit code is then 1, without `--check` too. bob
+does not notice lines removed from the end of a file, a file that is gone, or a file that
+was written anew. The report ends by naming what is not recorded yet (arrivals, model
+calls, requests, programs, memory, files, the lookups of a talk), and that the agent's
+own account writes the files.
 
 ## `run` logs and retention
 

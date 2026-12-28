@@ -131,7 +131,7 @@ Commands:
                       Flags: --agents-root <dir>
   audit <agent>       Show what the agent did: its starts, stops, turns and tool
                       calls, with holes. Flags: --from <time> --to <time>
-                             --turn <n> --json --check
+                             --json --check
   hire <name>         Hire a NEW agent from a packaged position.
                       Flags: --as <position> --context-window <tokens> (required)
                              --provider <p> --model <m> --no-flair
@@ -816,22 +816,17 @@ async function main(): Promise<number> {
         const agent = args.positional[0];
         if (agent === undefined || args.positional.length > 1) {
           console.error(
-            "bob audit: usage: bob audit <agent> [--from <time>] [--to <time>] [--turn <n>] [--json] [--check]",
+            "bob audit: usage: bob audit <agent> [--from <time>] [--to <time>] [--json] [--check]",
           );
           return 2;
         }
-        const allowed = new Set(["from", "to", "turn", "json", "check"]);
+        const allowed = new Set(["from", "to", "json", "check"]);
         for (const key of Object.keys(args.flags)) {
           if (!allowed.has(key)) throw new UsageError(`bob audit: unknown flag --${key}`);
         }
-        for (const key of ["turn", "from", "to"]) {
+        for (const key of ["from", "to"]) {
           if (key in args.flags && stringFlag(args.flags, key) === undefined)
             throw new UsageError(`bob audit: --${key} needs a value`);
-        }
-        const turnRaw = stringFlag(args.flags, "turn");
-        const turn = turnRaw === undefined ? undefined : Number(turnRaw);
-        if (turn !== undefined && (!Number.isInteger(turn) || turn < 1)) {
-          throw new UsageError("bob audit: --turn takes a whole line number");
         }
         return runAudit({
           agent,
@@ -841,7 +836,6 @@ async function main(): Promise<number> {
           ...(stringFlag(args.flags, "to") !== undefined
             ? { to: stringFlag(args.flags, "to") }
             : {}),
-          ...(turn !== undefined ? { turn } : {}),
           json: boolFlag(args.flags, "json"),
           check: boolFlag(args.flags, "check"),
         });

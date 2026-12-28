@@ -171,7 +171,7 @@ import {
   ToolLoopDetector,
   ToolLoopError,
 } from "./tool-loop.js";
-import { TrailRecorder } from "./trail/record.js";
+import { openTrail, type TrailRecorder, type TrailTurn } from "./trail/record.js";
 import type { TurnAdmission } from "./turn-admission.js";
 import { originValidationError, type TurnOrigin } from "./turn-origin.js";
 import {
@@ -834,8 +834,8 @@ export interface RunOptions {
   prMemorySeams?: PrMemorySeams;
   // Inject the pi session factory (tests). Defaults to the real SDK factory.
   sessionFactory?: RunSessionFactory;
-  // bob#625: inject the process's trail recorder (tests). Otherwise one is made
-  // for this agent under <home>/.bob/trail.
+  // bob#625: a trail that the caller opens and stops itself (tests). Otherwise the run
+  // opens the trail of this process.
   trail?: TrailRecorder;
   // Per-run run-log DELTA cap in bytes (see DEFAULT_RUNLOG_DELTA_CAP_BYTES). It
   // caps the STREAMED DELTA events only (message_update, tool_execution_update,
@@ -1077,50 +1077,16 @@ export async function runAgent(opts: RunOptions): Promise<RunResult> {
   }
   if (opts.mailTurn === true) resolved.config.mailTurn = true;
   const bounds = createRunBounds(limits, opts.timer);
-  // bob#625: one recorder per process. Its start line is written before the
-  // session exists, so a crash anywhere after this point leaves the start line.
-  const recorder = opts.trail ?? new TrailRecorder({ agent: opts.name });
-  recorder.setJobs(resolved.cron.map((entry) => entry.name));
-  resolved.config.trail = recorder;
-  const parent = trailParentValue(homedir());
-  recorder.start({
-    ver: readBuildInfo().version,
-    pid: process.pid,
-    ...(parent !== undefined ? { parent } : {}),
-  });
+  // bob#625: one trail per process, opened before the session exists. A caller that
+  // passes its own (a test) opens and stops it.
+  const trail = opts.trail ?? openTrail({ agent: opts.name });
+  trail.setJobs(resolved.cron.map((entry) => entry.name));
+  resolved.config.trail = trail;
   try {
-    const result = await runBoundedSession(opts, opts.prompt, taskContract, resolved, bounds);
-    recorder.stop(result.exitCode);
-    return result;
-  } catch (err) {
-    // A start-up or a turn that fails after `start` still gets a stop line.
-    recorder.stop(1);
-    throw err;
+    return await runBoundedSession(opts, opts.prompt, taskContract, resolved, bounds);
   } finally {
     bounds.stop();
-    recorder.close();
   }
-}
-
-/** The BOB_TRAIL_PARENT value, accepted only when a trail file of that boot exists. */
-export function trailParentValue(home: string): string | undefined {
-  const raw = process.env.BOB_TRAIL_PARENT;
-  if (raw === undefined) return undefined;
-  if (!/^[0-9a-f]{16}:[0-9]{1,12}$/.test(raw)) return "unknown";
-  const boot = raw.slice(0, 16);
-  try {
-    const root = join(home, ".bob", "trail");
-    for (const agent of readdirSync(root, { withFileTypes: true })) {
-      if (!agent.isDirectory()) continue;
-      for (const month of readdirSync(join(root, agent.name), { withFileTypes: true })) {
-        if (!month.isDirectory()) continue;
-        if (existsSync(join(root, agent.name, month.name, `${boot}.jsonl`))) return raw;
-      }
-    }
-  } catch {
-    return "unknown";
-  }
-  return "unknown";
 }
 
 // The run itself, under the bounds created by runAgent. Split out so the timer
@@ -1685,8 +1651,7 @@ async function runBoundedSession(
   // prompt, and its end after the judge and every continue turn.
   const trail = config.trail;
   const trailOrg = config.mailTurn === true ? "mail" : (config.sessionOrigin?.kind ?? "run");
-  let trailTurn: number | undefined;
-  let trailTurnStarted = false;
+  let trailTurn: TrailTurn | undefined;
 
   // The observer also owns the final-message boundary the judge reads.
   const observer = createCompactionObserver({
@@ -1810,13 +1775,11 @@ async function runBoundedSession(
     };
 
     observer.startTurn();
-    // bob#625: one logical turn line per admitted run turn, and the ambient
-    // turn number the tool extension reads for its own lines.
-    const turnN = trail?.record("turn", { org: trailOrg });
-    trailTurn = turnN;
-    trailTurnStarted = true;
+    // bob#625: one turn for this run, which the lines of its tools name.
+    const turn: TrailTurn = { n: trail?.record("turn", { org: trailOrg }) };
+    trailTurn = turn;
     const inTurn = <T>(work: () => Promise<T>): Promise<T> =>
-      turnN !== undefined ? (trail as TrailRecorder).runInTurn(turnN, work) : work();
+      trail === undefined ? work() : trail.runInTurn(turn, work);
     const sendTurn = () => raceLoop(boundedPrompt(session, prompt, bounds, loopController.signal));
     await inTurn(sendTurn);
     await inTurn(() => raceLoop(bounds.guard(drainNonFinal())));
@@ -2104,13 +2067,11 @@ async function runBoundedSession(
   // transport that ended no message at all).
   const finalStdout = finalTextNow();
 
-  if (trailTurnStarted) {
-    const res = exitCode === 0 ? "ok" : aborted !== undefined ? "timeout" : "failed";
-    trail?.record(
-      "turn.end",
-      { org: trailOrg, res },
-      trailTurn !== undefined ? { turn: trailTurn } : {},
-    );
+  if (trailTurn !== undefined) {
+    // A mail turn may settle with nothing to say; runMailTurn fails only a `failed` one.
+    const ok = config.mailTurn === true ? !failed : exitCode === 0;
+    const res = ok ? "ok" : aborted !== undefined ? "timeout" : "failed";
+    trail?.record("turn.end", { org: trailOrg, res }, { turn: trailTurn.n });
   }
 
   session.dispose();
@@ -2528,28 +2489,17 @@ export async function runLaunch(opts: LaunchOptions): Promise<number> {
     process.stderr.write(`bob launch ${opts.name}: ${m}\n`),
   );
   const interactive = opts.interactive ?? ((i) => runInteractiveSession({ ...i, deps: opts.deps }));
-  // bob#625: the terminal launch is a process of its own. start and stop wrap
-  // the session; pi's agent_start and agent_settled give it one turn per agent run.
-  const trail = opts.trail ?? new TrailRecorder({ agent: opts.name });
-  config.trail = trail;
-  trail.setJobs(cron.map((entry) => entry.name));
-  trail.start({ ver: readBuildInfo().version, pid: process.pid });
-  let code: number;
-  try {
-    code = await interactive({
-      config,
-      policy,
-      deps: opts.deps,
-      ...(opts.registry !== undefined ? { registry: opts.registry } : {}),
-    });
-  } catch (err) {
-    trail.stop(1);
-    trail.close();
-    throw err;
-  }
-  trail.stop(code);
-  trail.close();
-  return code;
+  // bob#625: the trail of this process. pi's agent_start and agent_settled give it one
+  // turn per agent run. pi ends the process when the person leaves, so nothing here
+  // can come after the session (openTrail).
+  config.trail = opts.trail ?? openTrail({ agent: opts.name });
+  config.trail.setJobs(cron.map((entry) => entry.name));
+  return await interactive({
+    config,
+    policy,
+    deps: opts.deps,
+    ...(opts.registry !== undefined ? { registry: opts.registry } : {}),
+  });
 }
 
 // ─── `bob launch` in mail-turn mode (bob#200) ────────────────────────────────

@@ -13,12 +13,11 @@
 
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
-import { readBuildInfo } from "./build-info.js";
 import type { SessionRunner } from "./onboard.js";
 import { type ProviderRegistry, providerRecord } from "./provider-registry.js";
 import { mapBobProviderToPi, type RunSessionConfig, resolveRunConfig } from "./run.js";
 import { runInteractiveSession, SETUP_TOOL_POLICY } from "./session.js";
-import { TrailRecorder } from "./trail/record.js";
+import { openTrail } from "./trail/record.js";
 import { bindSetupSoulTarget } from "./write-soul.js";
 
 // Same path-traversal + prompt-injection defense as runOnboard.
@@ -153,25 +152,14 @@ export async function runAlign(opts: AlignOptions): Promise<AlignResult> {
   };
 
   const runner = opts.sessionRunner ?? runInteractiveSession;
-  // bob#625: an alignment is a setup process; it records start, stop and tools.
-  const trail = new TrailRecorder({ agent: opts.name });
-  sessionConfig.trail = trail;
-  trail.start({ ver: readBuildInfo().version, pid: process.pid });
-  let exitCode: number;
-  try {
-    exitCode = await runner({
-      config: sessionConfig,
-      policy: SETUP_TOOL_POLICY,
-      initialMessage: FIRST_MESSAGE(opts.name, soulPath),
-      ...(opts.registry !== undefined ? { registry: opts.registry } : {}),
-    });
-  } catch (err) {
-    trail.stop(1);
-    trail.close();
-    throw err;
-  }
-  trail.stop(exitCode);
-  trail.close();
+  // bob#625: an alignment is a setup process with a trail of its own.
+  sessionConfig.trail = openTrail({ agent: opts.name });
+  const exitCode = await runner({
+    config: sessionConfig,
+    policy: SETUP_TOOL_POLICY,
+    initialMessage: FIRST_MESSAGE(opts.name, soulPath),
+    ...(opts.registry !== undefined ? { registry: opts.registry } : {}),
+  });
 
   const soulHashAfter = hashFile(soulPath);
   return {

@@ -1,0 +1,1003 @@
+// bob#625: tests for the audit trail recorder, reader, and tool extension.
+
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { spawnSync } from "node:child_process";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+  writeSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, isAbsolute, join } from "node:path";
+import { auditTrail, formatReport, parseTimeBound, runAudit } from "../../src/shell/trail/audit.js";
+import { createTrailExtension } from "../../src/shell/trail/extension.js";
+import { TrailRecorder } from "../../src/shell/trail/record.js";
+import { createToolRefusals, type ToolRefusals } from "../../src/shell/trail/refusals.js";
+
+const recordModule = join(import.meta.dir, "../../src/shell/trail/record.ts");
+const cliModule = join(import.meta.dir, "../../src/cli.ts");
+
+let home: string;
+
+beforeEach(() => {
+  home = mkdtempSync(join(tmpdir(), "bob-trail-files-"));
+});
+
+afterEach(() => {
+  rmSync(home, { recursive: true, force: true });
+});
+
+function rec(
+  agent: string,
+  clock: { t: number; m?: number },
+  opts: {
+    boot?: string;
+    jobs?: readonly string[];
+    write?: (fd: number, data: Buffer) => number;
+  } = {},
+): TrailRecorder {
+  return new TrailRecorder({
+    agent,
+    home,
+    now: () => new Date(clock.t),
+    mono: () => clock.m ?? clock.t,
+    ...opts,
+  });
+}
+
+function runScript(name: string, lines: readonly string[]) {
+  const script = join(home, name);
+  writeFileSync(script, lines.join("\n"));
+  const env = { ...process.env, BOB_STATE_DIR: join(home, ".bob") };
+  delete env.BOB_TRAIL_PARENT;
+  return spawnSync(process.execPath, [script], {
+    env,
+    encoding: "utf8",
+    timeout: 20_000,
+  });
+}
+
+type PiHandler = (event: Record<string, unknown>) => unknown;
+
+function wireExtension(
+  recorder: TrailRecorder,
+  tools: readonly string[],
+  refusals?: ToolRefusals,
+): Record<string, PiHandler> {
+  const handlers: Record<string, PiHandler> = {};
+  const ext = createTrailExtension(recorder, refusals === undefined ? {} : { refusals });
+  const pi = {
+    on: (name: string, handler: PiHandler) => {
+      handlers[name] = handler;
+    },
+    getActiveTools: () => [...tools],
+  };
+  (ext.factory as (pi: unknown) => void)(pi);
+  return handlers;
+}
+
+function writeCleanTrail(agent: string): string {
+  const clock = { t: Date.UTC(2026, 11, 27, 9, 0, 0) };
+  const r = rec(agent, clock);
+  r.start({ ver: "1.0.0", pid: 999000 });
+  const turn = r.record("turn", { org: "run" });
+  r.record("turn.end", { org: "run", res: "ok" }, { turn });
+  r.stop(0);
+  return r.path;
+}
+
+describe("the recorder", () => {
+  it("keeps one file per process across a month boundary", () => {
+    const clock = { t: Date.UTC(2026, 0, 31, 23, 59, 0) };
+    const r = rec("agent-a", clock);
+    expect(r.start({ ver: "1.0.0", pid: 1001 })).toBe(1);
+    clock.t = Date.UTC(2026, 1, 1, 0, 1, 0);
+    expect(r.stop(0)).toBe(2);
+
+    const agentDir = join(home, ".bob", "trail", "agent-a");
+    expect(readdirSync(agentDir)).toEqual(["2026-01"]);
+    const expectedPath = join(agentDir, "2026-01", `${r.boot}.jsonl`);
+    expect(readdirSync(join(agentDir, "2026-01"))).toEqual([`${r.boot}.jsonl`]);
+    expect(r.path).toBe(expectedPath);
+
+    const read = auditTrail("agent-a", home);
+    expect(read.findings).toEqual([]);
+    expect(read.files).toHaveLength(1);
+    expect(read.files[0].path).toBe(expectedPath);
+    expect(read.files[0].lines.map((l) => l.k)).toEqual(["start", "stop"]);
+  });
+
+  it("takes mt from its own monotonic clock when wall time moves back", () => {
+    const clock = { t: Date.UTC(2026, 11, 27, 10, 0, 0), m: 5_000 };
+    const r = rec("agent-a", clock);
+    expect(r.start({ ver: "1.0.0", pid: 1002 })).toBe(1);
+    clock.t -= 3_600_000;
+    clock.m += 1_500;
+    expect(r.stop(0)).toBe(2);
+
+    const read = auditTrail("agent-a", home);
+    expect(read.findings).toEqual([]);
+    expect(read.files).toHaveLength(1);
+    const [first, second] = read.files[0].lines;
+    expect(first.t).toBe("2026-12-27T10:00:00.000Z");
+    expect(first.mt).toBe(0);
+    expect(second.t).toBe("2026-12-27T09:00:00.000Z");
+    expect(second.mt).toBe(1500);
+  });
+
+  it("creates files with mode 0600 and folders with mode 0700", () => {
+    const clock = { t: Date.UTC(2026, 11, 27, 9, 0, 0) };
+    const r = rec("agent-a", clock);
+    expect(r.start({ ver: "1.0.0", pid: 1003 })).toBe(1);
+    expect(r.stop(0)).toBe(2);
+
+    const trailDir = join(home, ".bob", "trail");
+    const agentDir = join(trailDir, "agent-a");
+    const monthDir = join(agentDir, "2026-12");
+    expect(statSync(trailDir).mode & 0o777).toBe(0o700);
+    expect(statSync(agentDir).mode & 0o777).toBe(0o700);
+    expect(statSync(monthDir).mode & 0o777).toBe(0o700);
+    expect(statSync(r.path).mode & 0o777).toBe(0o600);
+  });
+
+  it("refuses symlinks at the trail, agent, month, or file path", () => {
+    const clock = { t: Date.UTC(2026, 11, 27, 9, 0, 0) };
+    const boot = "0123456789abcdef";
+    const cases = [
+      { name: "trail", path: (a: string) => join(home, a, ".bob", "trail"), isFile: false },
+      {
+        name: "agent",
+        path: (a: string) => join(home, a, ".bob", "trail", "agent-a"),
+        isFile: false,
+      },
+      {
+        name: "month",
+        path: (a: string) => join(home, a, ".bob", "trail", "agent-a", "2026-12"),
+        isFile: false,
+      },
+      {
+        name: "file",
+        path: (a: string) => join(home, a, ".bob", "trail", "agent-a", "2026-12", `${boot}.jsonl`),
+        isFile: true,
+      },
+    ];
+    for (const c of cases) {
+      const subHome = join(home, c.name);
+      const linkPath = c.path(c.name);
+      mkdirSync(dirname(linkPath), { recursive: true });
+      const target = join(home, `${c.name}-target`);
+      if (c.isFile) {
+        writeFileSync(target, "untouched");
+      } else {
+        mkdirSync(target, { recursive: true });
+      }
+      symlinkSync(target, linkPath);
+
+      const r = new TrailRecorder({
+        agent: "agent-a",
+        home: subHome,
+        boot,
+        now: () => new Date(clock.t),
+        mono: () => clock.t,
+      });
+      expect(r.start({ ver: "1.0.0", pid: 1004 })).toBeUndefined();
+      if (c.isFile) {
+        expect(readFileSync(target, "utf8")).toBe("untouched");
+      } else {
+        expect(readdirSync(target)).toEqual([]);
+      }
+    }
+  });
+
+  it("recovers from short writes and reports only the resulting hole", () => {
+    const clock = { t: Date.UTC(2026, 11, 27, 9, 0, 0) };
+    const cuts = [
+      { label: "1-byte", size: (_data: Buffer) => 1 },
+      { label: "6-byte", size: (_data: Buffer) => 6 },
+      { label: "20-byte", size: (_data: Buffer) => 20 },
+      { label: "no-newline", size: (data: Buffer) => data.length - 1 },
+    ];
+    for (const cut of cuts) {
+      const agent = `agent-${cut.label}`;
+      let calls = 0;
+      const r = rec(agent, clock, {
+        write: (fd, data) => {
+          calls += 1;
+          if (calls === 2) {
+            const part = data.subarray(0, cut.size(data));
+            return writeSync(fd, part);
+          }
+          return writeSync(fd, data);
+        },
+      });
+      expect(r.start({ ver: "1.0.0", pid: 1005 })).toBe(1);
+      expect(r.record("turn", { org: "run" })).toBeUndefined();
+      expect(r.record("turn.end", { org: "run", res: "ok" })).toBe(4);
+
+      const read = auditTrail(agent, home);
+      expect(read.files).toHaveLength(1);
+      expect(read.files[0].lines.map((l) => l.k)).toEqual(["start", "gap", "turn.end"]);
+      expect(read.files[0].lines.map((l) => l.n)).toEqual([1, 3, 4]);
+      expect(read.findings.map((f) => f.message)).toEqual([
+        "hole: steps 2 to 2 have no line (disk-full)",
+      ]);
+    }
+  });
+
+  it("counts refused ENOSPC attempts and writes one gap line when disk recovers", () => {
+    const clock = { t: Date.UTC(2026, 11, 27, 9, 0, 0) };
+    let calls = 0;
+    const r = rec("agent-a", clock, {
+      write: (fd, data) => {
+        calls += 1;
+        if (calls >= 2 && calls <= 4) {
+          throw Object.assign(new Error("no space"), { code: "ENOSPC" });
+        }
+        return writeSync(fd, data);
+      },
+    });
+    expect(r.start({ ver: "1.0.0", pid: 1006 })).toBe(1);
+    expect(r.record("turn", { org: "run" })).toBeUndefined();
+    expect(r.record("tool", { name: "read" })).toBeUndefined();
+    expect(r.record("tool.end", { name: "read", res: "ok" })).toBeUndefined();
+    expect(r.record("turn.end", { org: "run", res: "ok" })).toBe(6);
+    expect(r.stop(0)).toBe(7);
+
+    const read = auditTrail("agent-a", home);
+    expect(read.files).toHaveLength(1);
+    const lines = read.files[0].lines;
+    expect(lines.map((l) => l.k)).toEqual(["start", "gap", "turn.end", "stop"]);
+    expect(lines.map((l) => l.n)).toEqual([1, 5, 6, 7]);
+    expect(lines[1].from).toBe(2);
+    expect(lines[1].to).toBe(4);
+    expect(lines[1].why).toBe("disk-full");
+  });
+
+  it("writes a gap from 1 when start fails and reports the missing start", () => {
+    const clock = { t: Date.UTC(2026, 11, 27, 9, 0, 0) };
+    let calls = 0;
+    const r = rec("agent-a", clock, {
+      write: (fd, data) => {
+        calls += 1;
+        if (calls === 1) throw Object.assign(new Error("no space"), { code: "ENOSPC" });
+        return writeSync(fd, data);
+      },
+    });
+    expect(r.start({ ver: "1.0.0", pid: 1007 })).toBeUndefined();
+    expect(r.record("turn", { org: "run" })).toBe(3);
+
+    const read = auditTrail("agent-a", home);
+    expect(read.files).toHaveLength(1);
+    const lines = read.files[0].lines;
+    expect(lines.map((l) => l.k)).toEqual(["gap", "turn"]);
+    expect(lines[0].n).toBe(2);
+    expect(lines[0].from).toBe(1);
+    expect(lines[0].to).toBe(1);
+    expect(lines[0].why).toBe("disk-full");
+
+    const out: string[] = [];
+    expect(runAudit({ agent: "agent-a", home, write: (line) => out.push(line) })).toBe(1);
+    expect(out.join("\n")).toContain("no stop line, and its start has no line");
+  });
+
+  it("writes nothing after stop", () => {
+    const clock = { t: Date.UTC(2026, 11, 27, 9, 0, 0) };
+    const r = rec("agent-a", clock);
+    expect(r.start({ ver: "1.0.0", pid: 1008 })).toBe(1);
+    expect(r.stop(0)).toBe(2);
+    const before = readFileSync(r.path);
+
+    expect(r.record("turn", { org: "run" })).toBeUndefined();
+    expect(r.stop(1)).toBeUndefined();
+    expect(readFileSync(r.path)).toEqual(before);
+  });
+
+  it("drops marker words from every field and distinguishes registered tools", () => {
+    const clock = { t: Date.UTC(2026, 11, 27, 9, 0, 0) };
+    const markers = ["sk-live-marker123", "/var/tmp/secret/path", "alice@example.com"];
+    for (const [index, mark] of markers.entries()) {
+      const agent = `agent-${index}`;
+      const r = rec(agent, clock, { jobs: ["nightly"] });
+      r.setRegisteredTools(["read"]);
+      expect(r.start({ ver: mark, pid: mark, parent: mark, extra: mark })).toBe(1);
+      expect(r.record("turn", { org: mark, owner: mark, job: mark, conv: mark, extra: mark })).toBe(
+        2,
+      );
+      expect(
+        r.record("turn.end", {
+          org: mark,
+          owner: mark,
+          job: mark,
+          conv: mark,
+          res: mark,
+          ms: mark,
+          extra: mark,
+        }),
+      ).toBe(3);
+      expect(r.record("tool", { name: mark, bytes: mark, extra: mark })).toBe(4);
+      expect(
+        r.record("tool.end", { name: mark, bytes: mark, res: mark, ms: mark, extra: mark }),
+      ).toBe(5);
+      expect(r.record("tool.no", { name: mark, why: mark, extra: mark })).toBe(6);
+      expect(r.record("gap", { from: mark, to: mark, why: mark, extra: mark })).toBe(7);
+      expect(r.stop(mark as unknown as number)).toBe(8);
+
+      const raw = readFileSync(r.path, "utf8");
+      expect(raw.split("\n").filter(Boolean)).toHaveLength(8);
+      expect(raw).not.toContain(mark);
+    }
+
+    const r = rec("agent-tools", clock, { jobs: ["nightly"] });
+    r.setRegisteredTools(["read"]);
+    expect(r.start({ ver: "1.0.0", pid: 1009 })).toBe(1);
+    expect(r.record("turn", { org: "run", job: "nightly" })).toBe(2);
+    expect(r.record("turn", { org: "run", job: "sk-live-marker123" })).toBe(3);
+    expect(r.record("tool", { name: "read" })).toBe(4);
+    expect(r.record("tool", { name: "bash" })).toBe(5);
+    expect(r.record("tool", { name: "sk-live-marker123" })).toBe(6);
+    expect(r.stop(0)).toBe(7);
+
+    const read = auditTrail("agent-tools", home);
+    expect(read.findings).toEqual([]);
+    const lines = read.files[0].lines;
+    expect(lines.filter((l) => l.k === "turn").map((l) => l.job)).toEqual(["nightly", "unlisted"]);
+    expect(lines.filter((l) => l.k === "tool").map((l) => l.name)).toEqual([
+      "read",
+      "unlisted",
+      "unlisted",
+    ]);
+  });
+
+  it("keeps every line at most 900 bytes with 64-char names and MAX_SAFE_INTEGER numbers", () => {
+    const agent = "a".repeat(64);
+    const tool = "t".repeat(64);
+    const job = "j".repeat(64);
+    const big = Number.MAX_SAFE_INTEGER - 1;
+    const clock = { t: Date.UTC(2026, 11, 27, 9, 0, 0), m: 0 };
+    const r = rec(agent, clock, { jobs: [job], boot: "0123456789abcdef" });
+    r.setRegisteredTools([tool]);
+    expect(r.start({ ver: "12345.12345.12345.12345", pid: big, parent: "fedcba9876543210" })).toBe(
+      1,
+    );
+    clock.m = Number.MAX_SAFE_INTEGER;
+    expect(r.record("turn", { org: "discord-dm", owner: true, job, conv: big })).toBe(2);
+    expect(r.record("tool", { name: tool, bytes: big }, { turn: big, step: big })).toBe(3);
+    expect(
+      r.record(
+        "tool.end",
+        { name: tool, bytes: big, res: "given-up", ms: big },
+        { turn: big, step: big },
+      ),
+    ).toBe(4);
+    expect(
+      r.record(
+        "turn.end",
+        { org: "discord-dm", owner: true, job, conv: big, res: "given-up", ms: big },
+        { turn: big, step: big },
+      ),
+    ).toBe(5);
+    expect(r.stop(big)).toBe(6);
+
+    const rawLines = readFileSync(r.path, "utf8").split("\n").filter(Boolean);
+    expect(rawLines).toHaveLength(6);
+    for (const line of rawLines) {
+      expect(Buffer.byteLength(`${line}\n`)).toBeLessThanOrEqual(900);
+    }
+
+    const read = auditTrail(agent, home);
+    expect(read.findings).toEqual([]);
+    expect(read.files[0].lines[4].job).toBe(job);
+    expect(read.files[0].lines[4].ms).toBe(big);
+    expect(read.files[0].lines[4].mt).toBe(Number.MAX_SAFE_INTEGER);
+  });
+
+  it("writes under BOB_STATE_DIR/trail/<agent> when home is omitted", () => {
+    const stateDir = process.env.BOB_STATE_DIR ?? "";
+    expect(isAbsolute(stateDir)).toBe(true);
+    const r = new TrailRecorder({
+      agent: "agent-state",
+      now: () => new Date(Date.UTC(2026, 11, 27, 9, 0, 0)),
+      mono: () => 0,
+    });
+    expect(r.start({ ver: "1.0.0", pid: 1011 })).toBe(1);
+    expect(r.stop(0)).toBe(2);
+
+    const expectedDir = join(stateDir, "trail", "agent-state", "2026-12");
+    expect(r.path).toBe(join(expectedDir, `${r.boot}.jsonl`));
+    expect(existsSync(r.path)).toBe(true);
+    const read = auditTrail("agent-state");
+    expect(read.findings).toEqual([]);
+    expect(read.files).toHaveLength(1);
+    expect(read.files[0].path).toBe(r.path);
+  });
+});
+
+describe("the trail of a process", () => {
+  it("writes stop with rc 3 on process.exit(3) and rc 0 on normal completion", () => {
+    const res3 = runScript("exit3.ts", [
+      `import { openTrail } from ${JSON.stringify(recordModule)};`,
+      `openTrail({ agent: "agent-exit3" });`,
+      "process.exit(3);",
+    ]);
+    expect(res3.status).toBe(3);
+    const read3 = auditTrail("agent-exit3", home);
+    expect(read3.findings).toEqual([]);
+    expect(read3.files).toHaveLength(1);
+    expect(read3.files[0].lines.map((l) => l.k)).toEqual(["start", "stop"]);
+    expect(read3.files[0].lines[1].rc).toBe(3);
+
+    const res0 = runScript("exit0.ts", [
+      `import { openTrail } from ${JSON.stringify(recordModule)};`,
+      `openTrail({ agent: "agent-exit0" });`,
+    ]);
+    expect(res0.status).toBe(0);
+    const read0 = auditTrail("agent-exit0", home);
+    expect(read0.findings).toEqual([]);
+    expect(read0.files).toHaveLength(1);
+    expect(read0.files[0].lines.map((l) => l.k)).toEqual(["start", "stop"]);
+    expect(read0.files[0].lines[1].rc).toBe(0);
+  }, 25_000);
+
+  it("keeps earlier lines on SIGKILL without a stop line and reports it", () => {
+    const res = runScript("sigkill.ts", [
+      `import { openTrail } from ${JSON.stringify(recordModule)};`,
+      `const r = openTrail({ agent: "agent-kill" });`,
+      `r.setRegisteredTools(["bash"]);`,
+      `const n = r.record("turn", { org: "run" });`,
+      `r.runInTurn({ n }, () => r.record("tool", { name: "bash" }));`,
+      `process.kill(process.pid, "SIGKILL");`,
+    ]);
+    expect(res.signal).toBe("SIGKILL");
+
+    const read = auditTrail("agent-kill", home);
+    expect(read.findings).toEqual([]);
+    expect(read.files).toHaveLength(1);
+    expect(read.files[0].lines.map((l) => l.k)).toEqual(["start", "turn", "tool"]);
+
+    const out: string[] = [];
+    expect(runAudit({ agent: "agent-kill", home, write: (line) => out.push(line) })).toBe(0);
+    expect(out.join("\n")).toContain("ended without a stop line");
+  }, 25_000);
+
+  it("links child process start parent to the parent boot id", () => {
+    const childScript = join(home, "child.ts");
+    writeFileSync(
+      childScript,
+      [
+        `import { openTrail } from ${JSON.stringify(recordModule)};`,
+        `openTrail({ agent: "agent-tree" });`,
+      ].join("\n"),
+    );
+    const res = runScript("parent.ts", [
+      `import { spawnSync } from "node:child_process";`,
+      `import { openTrail } from ${JSON.stringify(recordModule)};`,
+      `openTrail({ agent: "agent-tree" });`,
+      `const child = spawnSync(process.execPath, [${JSON.stringify(childScript)}], {`,
+      "  timeout: 20_000,",
+      "});",
+      "if (child.status !== 0) process.exit(child.status ?? 1);",
+    ]);
+    expect(res.status).toBe(0);
+
+    const read = auditTrail("agent-tree", home);
+    expect(read.findings).toEqual([]);
+    expect(read.files).toHaveLength(2);
+    const starts = read.files.map((f) => f.lines[0]);
+    const first = starts.filter((l) => !Object.hasOwn(l, "parent"));
+    const second = starts.filter((l) => Object.hasOwn(l, "parent"));
+    expect(first).toHaveLength(1);
+    expect(second).toHaveLength(1);
+    expect(/^[0-9a-f]{16}$/.test(String(first[0].boot))).toBe(true);
+    expect(second[0].parent).toBe(first[0].boot);
+  }, 25_000);
+});
+
+describe("the reader", () => {
+  it("--check exits 1 and names the row for all corruption cases", () => {
+    const cleanPath = writeCleanTrail("agent-clean");
+    const cleanRows = readFileSync(cleanPath, "utf8").split("\n").filter(Boolean);
+
+    const clock = { t: Date.UTC(2026, 11, 27, 9, 0, 0) };
+    let calls = 0;
+    const gapRec = rec("agent-gap", clock, {
+      write: (fd, data) => {
+        calls += 1;
+        if (calls === 2 || calls === 3) {
+          throw Object.assign(new Error("no space"), { code: "ENOSPC" });
+        }
+        return writeSync(fd, data);
+      },
+    });
+    gapRec.start({ ver: "1.0.0", pid: 999001 });
+    gapRec.record("turn", { org: "run" });
+    gapRec.record("tool", { name: "read" });
+    gapRec.record("turn.end", { org: "run", res: "ok" });
+    gapRec.stop(0);
+    const gapRows = readFileSync(gapRec.path, "utf8").split("\n").filter(Boolean);
+
+    const cases = [
+      {
+        agent: "agent-clean",
+        path: cleanPath,
+        base: cleanRows,
+        edit: (rows: string[]) => [
+          rows[0],
+          rows[1],
+          rows[2].replace('"res":"ok"', '"res":"failed"'),
+          rows[3],
+        ],
+        row: 3,
+        part: "changed, or a line before it was changed, added or removed",
+      },
+      {
+        agent: "agent-clean",
+        path: cleanPath,
+        base: cleanRows,
+        edit: (rows: string[]) => [rows[0], rows[2], rows[3]],
+        row: 2,
+        part: "the numbers do not go on: 3 after 1",
+      },
+      {
+        agent: "agent-clean",
+        path: cleanPath,
+        base: cleanRows,
+        edit: (rows: string[]) => [rows[0], rows[1], rows[1], rows[2], rows[3]],
+        row: 3,
+        part: "changed, or a line before it was changed, added or removed",
+      },
+      {
+        agent: "agent-clean",
+        path: cleanPath,
+        base: cleanRows,
+        edit: (rows: string[]) => [rows[0], rows[1], "", rows[2], rows[3]],
+        row: 3,
+        part: "a damaged line",
+      },
+      {
+        agent: "agent-clean",
+        path: cleanPath,
+        base: cleanRows,
+        edit: (rows: string[]) => [rows[0], "not json{", rows[2], rows[3]],
+        row: 2,
+        part: "a damaged line",
+      },
+      {
+        agent: "agent-clean",
+        path: cleanPath,
+        base: cleanRows,
+        edit: (rows: string[]) => [
+          rows[0],
+          rows[1].replace('"n":2', '"n":9007199254740991'),
+          rows[2],
+          rows[3],
+        ],
+        row: 2,
+        part: "the numbers do not go on: 9007199254740991 after 1",
+      },
+      {
+        agent: "agent-gap",
+        path: gapRec.path,
+        base: gapRows,
+        edit: (rows: string[]) => [rows[0], rows[1].replace('"to":3', '"to":2'), rows[2], rows[3]],
+        row: 2,
+        part: "a damaged line",
+      },
+    ];
+
+    for (const c of cases) {
+      writeFileSync(c.path, `${c.edit(c.base).join("\n")}\n`);
+      const out: string[] = [];
+      expect(runAudit({ agent: c.agent, home, check: true, write: (line) => out.push(line) })).toBe(
+        1,
+      );
+      expect(out).toContain(`${c.path}:${c.row}: ${c.part}`);
+    }
+  });
+
+  it("handles trailing partial rows before or after stop and lines after stop", () => {
+    const r1 = rec("agent-before", { t: Date.UTC(2026, 11, 27, 9, 0, 0) });
+    r1.start({ ver: "1.0.0", pid: 999002 });
+    r1.record("turn", { org: "run" });
+    writeFileSync(r1.path, '{"v":1,"partial', { flag: "a" });
+    const out1: string[] = [];
+    expect(runAudit({ agent: "agent-before", home, check: true, write: (l) => out1.push(l) })).toBe(
+      0,
+    );
+    expect(out1).toEqual([`${r1.path}:3: a last line without its end`]);
+    expect(auditTrail("agent-before", home).findings).toEqual([
+      { file: r1.path, row: 3, message: "a last line without its end", fatal: false },
+    ]);
+
+    const pathAfter = writeCleanTrail("agent-after");
+    const cleanText = readFileSync(pathAfter, "utf8");
+    writeFileSync(pathAfter, `${cleanText}{"v":1,"partial`);
+    const out2: string[] = [];
+    expect(runAudit({ agent: "agent-after", home, check: true, write: (l) => out2.push(l) })).toBe(
+      1,
+    );
+    expect(out2).toEqual([`${pathAfter}:5: a last line without its end`]);
+    expect(auditTrail("agent-after", home).findings).toEqual([
+      { file: pathAfter, row: 5, message: "a last line without its end", fatal: true },
+    ]);
+
+    const pathExtra = writeCleanTrail("agent-extra");
+    const rows = readFileSync(pathExtra, "utf8").split("\n").filter(Boolean);
+    writeFileSync(pathExtra, `${[...rows, rows[1]].join("\n")}\n`);
+    const out3: string[] = [];
+    expect(runAudit({ agent: "agent-extra", home, check: true, write: (l) => out3.push(l) })).toBe(
+      1,
+    );
+    expect(out3).toContain(`${pathExtra}:5: a line after the stop`);
+  });
+
+  it("--json prints only whole lines, omits a damaged row, and exits 1", () => {
+    const path = writeCleanTrail("agent-a");
+    const rows = readFileSync(path, "utf8").split("\n").filter(Boolean);
+    const badRow = '{"damaged":"ROW_MUST_NOT_APPEAR"}';
+    writeFileSync(path, `${[rows[0], badRow, rows[2], rows[3]].join("\n")}\n`);
+
+    const out: string[] = [];
+    expect(runAudit({ agent: "agent-a", home, json: true, write: (line) => out.push(line) })).toBe(
+      1,
+    );
+    expect(out).toHaveLength(1);
+    expect(out[0]).not.toContain("ROW_MUST_NOT_APPEAR");
+    const parsed = JSON.parse(out[0]) as Record<string, unknown>[];
+    expect(parsed.map((l) => l.k)).toEqual(["start", "turn.end", "stop"]);
+  });
+
+  it("keeps each process turn's tools separate even with matching line numbers", () => {
+    const clockA = { t: Date.UTC(2026, 11, 27, 9, 0, 0) };
+    const a = rec("agent-a", clockA);
+    a.setRegisteredTools(["read"]);
+    expect(a.start({ ver: "1.0.0", pid: 999101 })).toBe(1);
+    const turnA = a.record("turn", { org: "run" });
+    expect(turnA).toBe(2);
+    expect(a.record("tool", { name: "read" }, { turn: turnA })).toBe(3);
+    expect(a.record("tool.end", { name: "read", res: "ok" }, { turn: turnA, step: 3 })).toBe(4);
+    expect(a.record("turn.end", { org: "run", res: "ok" }, { turn: turnA })).toBe(5);
+    expect(a.stop(0)).toBe(6);
+
+    const clockB = { t: Date.UTC(2026, 11, 27, 10, 0, 0) };
+    const b = rec("agent-a", clockB);
+    b.setRegisteredTools(["bash"]);
+    expect(b.start({ ver: "1.0.0", pid: 999102 })).toBe(1);
+    const turnB = b.record("turn", { org: "run" });
+    expect(turnB).toBe(2);
+    expect(b.record("tool", { name: "bash" }, { turn: turnB })).toBe(3);
+    expect(b.record("tool.end", { name: "bash", res: "ok" }, { turn: turnB, step: 3 })).toBe(4);
+    expect(b.record("turn.end", { org: "run", res: "ok" }, { turn: turnB })).toBe(5);
+    expect(b.stop(0)).toBe(6);
+
+    const turns = formatReport(auditTrail("agent-a", home)).filter((line) =>
+      line.includes("turn run:"),
+    );
+    expect(turns).toHaveLength(2);
+    expect(turns[0]).toContain("turn run: ok — 1 tools (read 1)");
+    expect(turns[0]).not.toContain("bash");
+    expect(turns[1]).toContain("turn run: ok — 1 tools (bash 1)");
+    expect(turns[1]).not.toContain("read");
+  });
+
+  it("selects a turn by --from/--to with its tools, refusals, and result after --to", () => {
+    const clock = { t: Date.UTC(2026, 11, 27, 9, 0, 0) };
+    const r = rec("agent-a", clock, { jobs: ["first", "middle", "third"] });
+    r.setRegisteredTools(["read", "bash", "mail_send", "write"]);
+    r.start({ ver: "1.0.0", pid: 999103 });
+
+    clock.t = Date.UTC(2026, 11, 27, 9, 30, 0);
+    const t1 = r.record("turn", { org: "run", job: "first" });
+    r.record("tool", { name: "read" }, { turn: t1 });
+    r.record("tool.end", { name: "read", res: "ok" }, { turn: t1, step: 3 });
+    r.record("turn.end", { org: "run", job: "first", res: "ok" }, { turn: t1 });
+
+    clock.t = Date.UTC(2026, 11, 27, 10, 30, 0);
+    const t2 = r.record("turn", { org: "run", job: "middle" });
+    clock.t = Date.UTC(2026, 11, 27, 10, 50, 0);
+    const step2 = r.record("tool", { name: "bash" }, { turn: t2 });
+    r.record("tool.end", { name: "bash", res: "ok" }, { turn: t2, step: step2 });
+    r.record("tool.no", { name: "mail_send", why: "role" }, { turn: t2 });
+    r.record("turn.end", { org: "run", job: "middle", res: "failed" }, { turn: t2 });
+
+    clock.t = Date.UTC(2026, 11, 27, 11, 30, 0);
+    const t3 = r.record("turn", { org: "run", job: "third" });
+    const step3 = r.record("tool", { name: "write" }, { turn: t3 });
+    r.record("tool.end", { name: "write", res: "ok" }, { turn: t3, step: step3 });
+    r.record("turn.end", { org: "run", job: "third", res: "ok" }, { turn: t3 });
+
+    clock.t = Date.UTC(2026, 11, 27, 11, 40, 0);
+    r.stop(0);
+
+    const out: string[] = [];
+    expect(
+      runAudit({
+        agent: "agent-a",
+        home,
+        from: "2026-12-27T10:15:00Z",
+        to: "2026-12-27T10:45:00Z",
+        write: (line) => out.push(line),
+      }),
+    ).toBe(0);
+    const text = out.join("\n");
+    expect(text).toContain("turn run middle: failed — 1 tools (bash 1), 1 not run (mail_send 1)");
+    expect(text).not.toContain("first");
+    expect(text).not.toContain("third");
+    expect(text).not.toContain("start,");
+    expect(text).not.toContain("stop,");
+  });
+
+  it("parses valid time bounds and rejects invalid ones", () => {
+    const now = new Date(2026, 11, 27, 15, 45, 12, 345);
+    const valid: [string, number][] = [
+      ["09:30", new Date(2026, 11, 27, 9, 30, 0, 0).getTime()],
+      ["2026-12-27", new Date(2026, 11, 27, 0, 0, 0).getTime()],
+      ["2026-12-27T10:00", new Date(2026, 11, 27, 10, 0, 0).getTime()],
+      ["2026-12-27T10:00:30", new Date(2026, 11, 27, 10, 0, 30).getTime()],
+      ["2026-12-27T10:00Z", Date.UTC(2026, 11, 27, 10, 0, 0)],
+    ];
+    for (const [input, expected] of valid) {
+      expect(parseTimeBound(input, now)).toBe(expected);
+    }
+
+    const invalid = [
+      "99:99",
+      "12:60",
+      "24:00",
+      "2026-02-31",
+      "2026-13-01",
+      "2026-12-27T25:00",
+      "27.12.2026",
+      "",
+    ];
+    for (const input of invalid) {
+      expect(parseTimeBound(input, now)).toBeUndefined();
+    }
+  });
+
+  it("flags a symlink month folder, an x.jsonl folder, and an unreadable file", () => {
+    const linkRoot = join(home, "link-home");
+    const linkAgent = join(linkRoot, ".bob", "trail", "agent-a");
+    const linkTarget = join(home, "month-target");
+    mkdirSync(linkAgent, { recursive: true });
+    mkdirSync(linkTarget, { recursive: true });
+    symlinkSync(linkTarget, join(linkAgent, "2026-12"));
+    const out1: string[] = [];
+    expect(
+      runAudit({ agent: "agent-a", home: linkRoot, check: true, write: (l) => out1.push(l) }),
+    ).toBe(1);
+    expect(out1).toEqual([`${join(linkAgent, "2026-12")}: cannot be read as a folder`]);
+
+    const dirRoot = join(home, "dir-home");
+    const dirFile = join(dirRoot, ".bob", "trail", "agent-a", "2026-12", "x.jsonl");
+    mkdirSync(dirFile, { recursive: true });
+    const out2: string[] = [];
+    expect(
+      runAudit({ agent: "agent-a", home: dirRoot, check: true, write: (l) => out2.push(l) }),
+    ).toBe(1);
+    expect(out2).toEqual([`${dirFile}: cannot be read as a file`]);
+
+    const permRoot = join(home, "perm-home");
+    const permMonth = join(permRoot, ".bob", "trail", "agent-a", "2026-12");
+    const permFile = join(permMonth, "0123456789abcdef.jsonl");
+    mkdirSync(permMonth, { recursive: true });
+    writeFileSync(permFile, "{}\n");
+    chmodSync(permFile, 0o000);
+    const out3: string[] = [];
+    expect(
+      runAudit({ agent: "agent-a", home: permRoot, check: true, write: (l) => out3.push(l) }),
+    ).toBe(1);
+    expect(out3).toEqual([`${permFile}: cannot be read as a file`]);
+  });
+
+  it("reports missing trails with exit 0, exit 1 under --check, and creates no folder", () => {
+    const out: string[] = [];
+    expect(runAudit({ agent: "agent-missing", home, write: (line) => out.push(line) })).toBe(0);
+    expect(out).toEqual([`There is no trail for agent-missing in ${join(home, ".bob", "trail")}.`]);
+
+    const checkOut: string[] = [];
+    expect(
+      runAudit({ agent: "agent-missing", home, check: true, write: (line) => checkOut.push(line) }),
+    ).toBe(1);
+    expect(checkOut).toEqual([
+      `There is no trail for agent-missing in ${join(home, ".bob", "trail")}.`,
+    ]);
+    expect(existsSync(join(home, ".bob"))).toBe(false);
+  });
+
+  it("reports a live process without a stop line as still running", () => {
+    const r = rec("agent-live", { t: Date.UTC(2026, 11, 27, 9, 0, 0) });
+    r.start({ ver: "1.0.0", pid: process.pid });
+
+    const out: string[] = [];
+    expect(runAudit({ agent: "agent-live", home, write: (line) => out.push(line) })).toBe(0);
+    expect(out.join("\n")).toContain(`no stop line; a process ${process.pid} is running`);
+  });
+
+  it("validates flags and arguments in the bob audit CLI command", () => {
+    const cases = [
+      {
+        args: ["audit", "agent-a", "--turn=1"],
+        stream: "stderr" as const,
+        text: "bob audit: unknown flag --turn",
+      },
+      {
+        args: ["audit", "agent-a", "--from"],
+        stream: "stderr" as const,
+        text: "bob audit: --from needs a value",
+      },
+      {
+        args: ["audit", "agent-a", "--from=99:99"],
+        stream: "stdout" as const,
+        text: "bob audit: --from '99:99' is not a time I can read",
+      },
+      {
+        args: ["audit", "/tmp/evil"],
+        stream: "stdout" as const,
+        text: "bob audit: '/tmp/evil' is not a valid agent name",
+      },
+    ];
+    for (const c of cases) {
+      const res = spawnSync(process.execPath, [cliModule, ...c.args], {
+        env: { ...process.env, HOME: home, BOB_STATE_DIR: join(home, ".bob") },
+        encoding: "utf8",
+        timeout: 20_000,
+      });
+      expect(res.status).toBe(2);
+      expect(res[c.stream]).toContain(c.text);
+    }
+  }, 25_000);
+});
+
+describe("the tool extension", () => {
+  it("records tool and tool.end for allowed calls and tool.no for refused ones", () => {
+    const clock = { t: Date.UTC(2026, 11, 27, 9, 0, 0) };
+    const r = rec("agent-a", clock);
+    r.start({ ver: "1.0.0", pid: 999995 });
+    const turn = r.record("turn", { org: "run" });
+    const refusals = createToolRefusals();
+    const handlers = wireExtension(r, ["read", "bash", "mail_send"], refusals);
+
+    r.runInTurn({ n: turn }, () => {
+      handlers.tool_call({ toolCallId: "a", toolName: "read" });
+      handlers.tool_execution_end({
+        toolCallId: "a",
+        toolName: "read",
+        result: { content: [{ text: "abc" }] },
+        isError: false,
+        durationMs: 4,
+      });
+      handlers.tool_call({ toolCallId: "f", toolName: "bash" });
+      handlers.tool_execution_end({
+        toolCallId: "f",
+        toolName: "bash",
+        result: "err",
+        isError: true,
+        durationMs: 7,
+      });
+      handlers.tool_execution_end({
+        toolCallId: "b",
+        toolName: "read",
+        result: { content: [{ text: 'Invalid arguments for tool "read": bad' }] },
+        isError: true,
+      });
+      handlers.tool_execution_end({
+        toolCallId: "c",
+        toolName: "nope",
+        result: { content: [{ text: "Unknown tool name: nope" }] },
+        isError: true,
+      });
+      handlers.tool_execution_end({
+        toolCallId: "d",
+        toolName: "bash",
+        result: { content: [{ text: "aborted" }] },
+        isError: true,
+      });
+      refusals.note("e", "role");
+      handlers.tool_execution_end({
+        toolCallId: "e",
+        toolName: "mail_send",
+        result: { content: [] },
+        isError: true,
+      });
+    });
+    r.stop(0);
+
+    const read = auditTrail("agent-a", home);
+    expect(read.findings).toEqual([]);
+    const lines = read.files[0].lines;
+    const tools = lines.filter((l) => l.k === "tool");
+    const ends = lines.filter((l) => l.k === "tool.end");
+    const nos = lines.filter((l) => l.k === "tool.no");
+
+    expect(tools).toHaveLength(2);
+    expect(tools.map((l) => l.turn)).toEqual([turn, turn]);
+    expect(ends).toHaveLength(2);
+    expect(ends.map((l) => l.step)).toEqual(tools.map((l) => l.n));
+    expect(ends.map((l) => l.turn)).toEqual([turn, turn]);
+    expect(ends.map((l) => l.res)).toEqual(["ok", "failed"]);
+    expect(nos).toHaveLength(4);
+    expect(nos.map((l) => l.why)).toEqual(["bad-arguments", "unknown-tool", "cut-off", "role"]);
+    expect(nos.map((l) => l.turn)).toEqual([turn, turn, turn, turn]);
+  });
+
+  it("pairs overlapping calls with the same toolCallId in FIFO order", () => {
+    const clock = { t: Date.UTC(2026, 11, 27, 9, 0, 0) };
+    const r = rec("agent-a", clock);
+    r.start({ ver: "1.0.0", pid: 999996 });
+    const turn = r.record("turn", { org: "run" });
+    const handlers = wireExtension(r, ["read", "bash"]);
+
+    r.runInTurn({ n: turn }, () => {
+      handlers.tool_call({ toolCallId: "dup", toolName: "read" });
+      handlers.tool_call({ toolCallId: "dup", toolName: "bash" });
+      handlers.tool_execution_end({
+        toolCallId: "dup",
+        toolName: "read",
+        result: { content: [{ text: "one" }] },
+        isError: false,
+      });
+      handlers.tool_execution_end({
+        toolCallId: "dup",
+        toolName: "bash",
+        result: { content: [{ text: "two" }] },
+        isError: false,
+      });
+    });
+    r.stop(0);
+
+    const read = auditTrail("agent-a", home);
+    expect(read.findings).toEqual([]);
+    const lines = read.files[0].lines;
+    const tools = lines.filter((l) => l.k === "tool");
+    const ends = lines.filter((l) => l.k === "tool.end");
+    const nos = lines.filter((l) => l.k === "tool.no");
+
+    expect(tools.map((l) => l.n)).toEqual([3, 4]);
+    expect(ends.map((l) => l.step)).toEqual([3, 4]);
+    expect(nos).toEqual([]);
+  });
+
+  it("ends a call as tool.end without step when its tool line failed to write", () => {
+    const clock = { t: Date.UTC(2026, 11, 27, 9, 0, 0) };
+    const r = rec("agent-a", clock, {
+      write: (fd, data) => {
+        if (data.includes('"k":"tool",')) {
+          throw Object.assign(new Error("no space"), { code: "ENOSPC" });
+        }
+        return writeSync(fd, data);
+      },
+    });
+    r.start({ ver: "1.0.0", pid: 999997 });
+    const turn = r.record("turn", { org: "run" });
+    const handlers = wireExtension(r, ["read"]);
+
+    r.runInTurn({ n: turn }, () => {
+      handlers.tool_call({ toolCallId: "a", toolName: "read" });
+      handlers.tool_execution_end({
+        toolCallId: "a",
+        toolName: "read",
+        result: { content: [{ text: "abc" }] },
+        isError: false,
+      });
+    });
+    r.stop(0);
+
+    const read = auditTrail("agent-a", home);
+    const lines = read.files[0].lines;
+    expect(lines.filter((l) => l.k === "tool")).toEqual([]);
+    expect(lines.filter((l) => l.k === "tool.no")).toEqual([]);
+    const ends = lines.filter((l) => l.k === "tool.end");
+    expect(ends).toHaveLength(1);
+    expect(Object.hasOwn(ends[0], "step")).toBe(false);
+    expect(ends[0].turn).toBe(turn);
+    expect(ends[0].res).toBe("ok");
+  });
+});

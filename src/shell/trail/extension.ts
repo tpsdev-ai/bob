@@ -5,12 +5,16 @@
 //
 // A call that reached this listener is remembered even when its `tool` line
 // could not be written, so its end is always a `tool.end` (with `step` only
-// when the line has a number). A tool that ran is never a `tool.no`.
+// when the line has a number).
+//
+// `tool` says that bob let the call through, directly before pi runs it. pi can still
+// drop a call in that moment, when the turn is cancelled: its `tool.end` is then
+// `failed`, as for a tool that was cut off while it ran.
 //
 // In `piTurns` mode the extension also records one turn for each agent run,
 // from `agent_start` to `agent_settled` (or to `session_shutdown`, if it is
-// still open then); that is how an interactive `bob launch` session gets its
-// turn lines.
+// still open then); that is how the terminal sessions (`bob launch` and the setup
+// sessions) get their turn lines.
 
 import type { InlineExtension } from "@earendil-works/pi-coding-agent";
 import type { TrailRecorder } from "./record.js";
@@ -36,7 +40,7 @@ interface TrailPi {
   getActiveTools?(): string[];
 }
 
-/** The result's text, never its shape. */
+/** The result's text parts, or its JSON form when it has none. */
 export function resultText(result: unknown): string {
   try {
     if (typeof result === "string") return result;
@@ -62,30 +66,9 @@ export function resultText(result: unknown): string {
   }
 }
 
-/** The result's size in UTF-8 bytes, never its text. */
+/** The size of `resultText` in UTF-8 bytes. */
 export function resultBytes(result: unknown): number {
-  try {
-    if (typeof result === "string") return Buffer.byteLength(result);
-    if (result !== null && typeof result === "object") {
-      const content = (result as { content?: unknown }).content;
-      if (Array.isArray(content)) {
-        let total = 0;
-        for (const part of content) {
-          if (
-            part !== null &&
-            typeof part === "object" &&
-            typeof (part as { text?: unknown }).text === "string"
-          ) {
-            total += Buffer.byteLength((part as { text: string }).text);
-          }
-        }
-        if (total > 0) return total;
-      }
-    }
-    return Buffer.byteLength(JSON.stringify(result ?? ""));
-  } catch {
-    return 0;
-  }
+  return Buffer.byteLength(resultText(result));
 }
 
 /** A reason label from the fixed list; the text itself is never stored. */
@@ -120,7 +103,7 @@ function turnResult(message: unknown): string {
 
 export function createTrailExtension(
   recorder: TrailRecorder,
-  opts: { piTurns?: boolean; refusals?: ToolRefusals } = {},
+  opts: { piTurns?: "run" | "setup"; refusals?: ToolRefusals } = {},
 ): InlineExtension {
   return {
     name: "bob-trail",
@@ -132,7 +115,9 @@ export function createTrailExtension(
         throw new Error("bob: the audit-trail extension has no recorder");
       }
       const refusals = opts.refusals ?? createToolRefusals();
-      const open = new Map<string, number | undefined>();
+      /** The steps of the calls that were let through and have not ended, by call id. A model
+       *  can give two calls one id, so each id has a queue. */
+      const open = new Map<string, (number | undefined)[]>();
       /** pi's turns, when the extension records them itself. */
       let piTurn: number | undefined;
       const rememberTools = (): void => {
@@ -142,28 +127,24 @@ export function createTrailExtension(
       const turnOf = (): number | undefined => recorder.currentTurn() ?? piTurn;
       pi.on("tool_call", (event) => {
         rememberTools();
-        const turn = turnOf();
-        const n = recorder.record(
-          "tool",
-          { name: event.toolName },
-          turn !== undefined ? { turn } : {},
-        );
-        if (event.toolCallId !== undefined) open.set(event.toolCallId, n);
+        const n = recorder.record("tool", { name: event.toolName }, { turn: turnOf() });
+        const id = event.toolCallId;
+        if (id !== undefined) open.set(id, [...(open.get(id) ?? []), n]);
         return undefined;
       });
       pi.on("tool_execution_end", (event) => {
         rememberTools();
         const id = event.toolCallId;
-        const seen = id === undefined ? false : open.has(id);
-        const step = id === undefined ? undefined : open.get(id);
-        if (id !== undefined) open.delete(id);
+        const [step, ...later] = (id === undefined ? undefined : open.get(id)) ?? [];
+        const seen = id !== undefined && open.delete(id);
+        if (seen && later.length > 0) open.set(id, later);
         const turn = turnOf();
         if (!seen) {
           const noted = id === undefined ? undefined : refusals.take(id);
           recorder.record(
             "tool.no",
             { name: event.toolName, why: refusedWhy(event, noted) },
-            turn !== undefined ? { turn } : {},
+            { turn },
           );
           return;
         }
@@ -175,10 +156,11 @@ export function createTrailExtension(
             res: event.isError === true ? "failed" : "ok",
             ...(typeof event.durationMs === "number" ? { ms: event.durationMs } : {}),
           },
-          { ...(turn !== undefined ? { turn } : {}), ...(step !== undefined ? { step } : {}) },
+          { turn, step },
         );
       });
-      if (opts.piTurns === true) {
+      const org = opts.piTurns;
+      if (org !== undefined) {
         // pi's `turn_start` comes once per MODEL REQUEST, so a prompt that
         // needs two requests would be two turns. A turn here is an agent run:
         // it opens at the first `agent_start` and closes at `agent_settled`.
@@ -187,7 +169,7 @@ export function createTrailExtension(
           const turn = piTurn;
           if (turn === undefined) return;
           piTurn = undefined;
-          recorder.record("turn.end", { org: "run", res }, { turn });
+          recorder.record("turn.end", { org, res }, { turn });
         };
         pi.on("turn_end", (event) => {
           lastMessage = event.message;
@@ -195,7 +177,7 @@ export function createTrailExtension(
         });
         pi.on("agent_start", () => {
           rememberTools();
-          if (piTurn === undefined) piTurn = recorder.record("turn", { org: "run" });
+          if (piTurn === undefined) piTurn = recorder.record("turn", { org });
           lastMessage = undefined;
           return undefined;
         });

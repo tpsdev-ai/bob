@@ -1,316 +1,140 @@
-// audit.ts — `bob audit <agent>`: read the trail, check the chain, and say in
-// plain words what an agent did (bob#625, step A).
+// audit.ts — `bob audit <agent>`: read the trail, check it, and say in plain words
+// what an agent did (bob#625, step A). It writes nothing.
+//
+// One file is one process (record.ts), so a file is read, checked and reported by
+// itself: numbers, turns and tools of two processes never meet.
 
 import { createHash } from "node:crypto";
-import { readdirSync, readFileSync } from "node:fs";
-import { homedir } from "node:os";
-import { join } from "node:path";
+import { lstatSync, readdirSync, readFileSync } from "node:fs";
+import { basename, join } from "node:path";
 import { AGENT_NAME } from "../agent-name.js";
+import { trailBase } from "./record.js";
 
-export interface TrailLine {
-  v?: unknown;
-  agent?: unknown;
-  boot?: unknown;
-  n?: unknown;
-  t?: unknown;
-  mt?: unknown;
-  turn?: unknown;
-  step?: unknown;
-  k?: unknown;
-  h?: unknown;
-  [key: string]: unknown;
+export type TrailLine = Record<string, unknown>;
+
+export interface Finding {
+  file: string;
+  /** The row in the file, from 1. */
+  row?: number;
+  message: string;
+  /** false for a remark that is no fault of the file. */
+  fatal: boolean;
 }
 
 export interface TrailFile {
   path: string;
-  boot: string;
-  month: string;
+  /** The rows that are whole trail lines, in the file's order. */
   lines: TrailLine[];
-  /** Set when the file's last line is not valid JSON. */
-  truncated: string | undefined;
-}
-
-export interface Finding {
-  file: string;
-  n?: number;
-  kind?: string;
-  message: string;
-  /** false only for a report that does not break the chain (a half line). */
-  fatal?: boolean;
+  findings: Finding[];
 }
 
 export interface AuditRead {
   files: TrailFile[];
+  /** Everything found, also about folders and files that cannot be read. */
   findings: Finding[];
-  lineCount: number;
 }
 
 const HASH_TAIL = /,"h":"([0-9a-f]{64})"\}$/;
 
-function monthDirs(root: string): { months: string[]; findings: Finding[] } {
+const isCount = (value: unknown): value is number =>
+  Number.isSafeInteger(value) && Number(value) > 0;
+
+/** One row as a trail line of this process, or undefined when it is none. */
+function parseRow(text: string, agent: string, boot: string): TrailLine | undefined {
+  let value: unknown;
   try {
-    return {
-      months: readdirSync(root, { withFileTypes: true })
-        .filter((e) => e.isDirectory() && /^[0-9]{4}-[0-9]{2}$/.test(e.name))
-        .map((e) => e.name)
-        .sort(),
-      findings: [],
-    };
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "ENOENT") return { months: [], findings: [] };
-    return {
-      months: [],
-      findings: [{ file: root, message: "folder cannot be read", fatal: true }],
-    };
+    value = JSON.parse(text);
+  } catch {
+    return undefined;
   }
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const line = value as TrailLine;
+  if (line.v !== 1 || line.agent !== agent || line.boot !== boot) return undefined;
+  if (!isCount(line.n) || typeof line.k !== "string" || !HASH_TAIL.test(text)) return undefined;
+  if (typeof line.t !== "string" || Number.isNaN(Date.parse(line.t))) return undefined;
+  if (line.k === "gap") {
+    const { from, to } = line;
+    if (!isCount(from) || !isCount(to) || from > to || to !== line.n - 1) return undefined;
+  }
+  return line;
 }
 
-/** Read every month file of one agent, oldest month first. */
-export function readTrailWithFindings(
-  agent: string,
-  home?: string,
-): { files: TrailFile[]; findings: Finding[] } {
-  const root = join(home ?? homedir(), ".bob", "trail", agent);
-  const out: TrailFile[] = [];
+function readFile(path: string, agent: string): TrailFile {
+  const boot = basename(path, ".jsonl");
+  const lines: TrailLine[] = [];
   const findings: Finding[] = [];
-  const { months, findings: rootFindings } = monthDirs(root);
-  findings.push(...rootFindings);
-  for (const month of months) {
-    const dir = join(root, month);
-    let names: string[];
-    try {
-      names = readdirSync(dir)
-        .filter((name) => name.endsWith(".jsonl"))
-        .sort();
-    } catch {
-      findings.push({ file: dir, message: "folder cannot be read", fatal: true });
-      continue;
-    }
-    for (const name of names) {
-      const path = join(dir, name);
-      const boot = name.slice(0, -".jsonl".length);
-      let raw: string;
-      try {
-        raw = readFileSync(path, "utf8");
-      } catch {
-        findings.push({ file: path, message: "file cannot be read", fatal: true });
-        continue;
-      }
-      if (raw.length === 0) continue;
-      const parts = raw.split("\n");
-      const last = parts[parts.length - 1] ?? "";
-      const truncated = last.length > 0 ? last : undefined;
-      if (truncated !== undefined) parts.pop();
-      const lines: TrailLine[] = [];
-      for (const text of parts) {
-        if (text.length === 0) continue;
-        try {
-          const parsed = JSON.parse(text) as TrailLine;
-          // Keep the exact bytes for the chain check, without showing `raw` in --json.
-          Object.defineProperty(parsed, "raw", { value: text, enumerable: false });
-          lines.push(parsed);
-        } catch {
-          // A malformed interior line is a changed line, reported by the chain
-          // check; keep reading so the finding names it.
-          lines.push({ raw: text });
-        }
-      }
-      out.push({ path, boot, month, lines, truncated });
-    }
-  }
-  return { files: out, findings };
-}
-
-/** Read every month file of one agent, oldest month first. */
-export function readTrail(agent: string, home?: string): TrailFile[] {
-  return readTrailWithFindings(agent, home).files;
-}
-
-function gapCoverage(file: TrailFile): Set<number> {
-  const covered = new Set<number>();
-  for (const line of file.lines) {
-    if (line.k !== "gap") continue;
-    const from = typeof line.from === "number" ? line.from : undefined;
-    const to = typeof line.to === "number" ? line.to : undefined;
-    if (from === undefined || to === undefined || to < from) continue;
-    // A gap is a range of steps; keep the set small even on a damaged file.
-    for (let n = from; n <= to && n < from + 10_000; n++) covered.add(n);
-  }
-  return covered;
-}
-
-function chainOf(file: TrailFile): Finding[] {
-  const findings: Finding[] = [];
-  const covered = gapCoverage(file);
-  let prev = "";
-  let expectedN: number | undefined;
-  let sawStop = false;
-  file.lines.forEach((line, index) => {
-    const n = typeof line.n === "number" ? line.n : undefined;
-    const kind = typeof line.k === "string" ? line.k : undefined;
-    if (sawStop) {
-      findings.push({ file: file.path, n, kind, message: "added line after stop" });
+  const note = (row: number, message: string, fatal = true): void => {
+    findings.push({ file: path, row, message, fatal });
+  };
+  const rows = readFileSync(path, "utf8").split("\n");
+  // The recorder ends each line, so what follows the last line end is not one.
+  const rest = rows.pop() ?? "";
+  /** The hash of the line before, or undefined when that row was damaged. */
+  let prev: string | undefined = "";
+  let last = 0;
+  let stopped = false;
+  rows.forEach((text, index) => {
+    const row = index + 1;
+    if (stopped) note(row, "a line after the stop");
+    const line = parseRow(text, agent, boot);
+    if (line === undefined) {
+      note(row, "a damaged line");
+      prev = undefined;
+      last += 1;
       return;
     }
-    const rawText = typeof line.raw === "string" ? line.raw : JSON.stringify(line);
-    const tail = HASH_TAIL.exec(rawText);
-    if (tail === null || typeof line.h !== "string") {
-      // A torn row at the end of a short write is explained by the gap after
-      // it: only the hole is reported. The recorder chained the gap to the
-      // last whole line, so `prev` stays as it is. Our recorder only writes a
-      // row that starts with `{"v":1,`; anything else is a changed line.
-      const explained = file.lines[index + 1]?.k === "gap" && rawText.startsWith('{"v":1,');
-      if (!explained) {
-        findings.push({ file: file.path, n, kind, message: "changed line (no hash)" });
-        prev = typeof line.h === "string" ? line.h : "";
-      }
-      return;
-    }
-    const stored = tail[1];
-    const body = `${rawText.slice(0, tail.index)}}`;
-    const expected = createHash("sha256").update(prev).update(body).digest("hex");
-    if (stored !== expected || line.h !== stored) {
-      findings.push({ file: file.path, n, kind, message: "changed line (hash mismatch)" });
-    }
-    prev = stored;
-    if (expectedN !== undefined && n !== undefined && n !== expectedN) {
-      // A gap explains its own hole: only the hole is reported, not also a
-      // removed or added line.
-      let explained = n > expectedN;
-      if (explained) for (let x = expectedN; x < n; x++) if (!covered.has(x)) explained = false;
-      if (!explained)
-        findings.push({
-          file: file.path,
-          n,
-          kind,
-          message: `removed or added line (expected n ${expectedN})`,
-        });
-    }
-    if (n !== undefined) expectedN = n + 1;
-    if (kind === "stop") sawStop = true;
-    void index;
+    lines.push(line);
+    const hash = HASH_TAIL.exec(text)?.[1] ?? "";
+    const body = `${text.slice(0, -(hash.length + ',"h":""}'.length))}}`;
+    if (prev !== undefined && createHash("sha256").update(prev).update(body).digest("hex") !== hash)
+      note(row, "changed, or a line before it was changed, added or removed");
+    prev = hash;
+    const n = line.n as number;
+    const from = line.k === "gap" ? (line.from as number) : n;
+    if (from !== last + 1) note(row, `the numbers do not go on: ${from} after ${last}`);
+    last = n;
+    if (line.k === "gap")
+      note(row, `hole: steps ${from} to ${line.to} have no line (${String(line.why)})`);
+    if (line.k === "stop") stopped = true;
   });
-  return findings;
+  if (rest !== "") note(rows.length + 1, "a last line without its end", stopped);
+  return { path, lines, findings };
 }
 
-/** Read, chain-check and join a boot's files. */
+/** Read and check every trail file of one agent, oldest process first. */
 export function auditTrail(agent: string, home?: string): AuditRead {
-  const { files, findings: readFindings } = readTrailWithFindings(agent, home);
-  const findings: Finding[] = [...readFindings];
-  let lineCount = 0;
-  for (const file of files) {
-    findings.push(...chainOf(file));
-    lineCount += file.lines.length;
-  }
-  const boots = bootGroups(files);
-  // R18: between two files of one boot the numbers must go on. The oldest month
-  // may be missing (deleted after 13 months), so only the join is checked.
-  for (const entry of boots.values()) {
-    const covered = new Set<number>();
-    for (const file of entry.files) for (const n of gapCoverage(file)) covered.add(n);
-    for (let i = 1; i < entry.files.length; i++) {
-      const before = entry.files[i - 1];
-      const after = entry.files[i];
-      const last = lastNumber(before);
-      const first = firstNumber(after);
-      if (last === undefined || first === undefined) continue;
-      if (first === last + 1) continue;
-      let explained = first > last + 1;
-      if (explained) for (let x = last + 1; x < first; x++) if (!covered.has(x)) explained = false;
-      if (!explained) {
-        findings.push({
-          file: after.path,
-          n: first,
-          message: `numbers do not continue between files (previous file ended at n ${last})`,
-        });
+  const files: TrailFile[] = [];
+  const findings: Finding[] = [];
+  const entries = (folder: string): string[] => {
+    try {
+      // A link is not followed: the recorder writes through none.
+      if (!lstatSync(folder).isDirectory()) throw new Error("not a folder");
+      return readdirSync(folder);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "ENOENT")
+        findings.push({ file: folder, message: "cannot be read as a folder", fatal: true });
+      return [];
+    }
+  };
+  const base = trailBase(home);
+  const root = join(base, agent);
+  const months = entries(base).length > 0 ? entries(root) : [];
+  for (const month of months.filter((name) => /^[0-9]{4}-[0-9]{2}$/.test(name))) {
+    for (const name of entries(join(root, month)).filter((entry) => entry.endsWith(".jsonl"))) {
+      const path = join(root, month, name);
+      try {
+        if (!lstatSync(path).isFile()) throw new Error("not a file");
+        const file = readFile(path, agent);
+        files.push(file);
+        findings.push(...file.findings);
+      } catch {
+        findings.push({ file: path, message: "cannot be read as a file", fatal: true });
       }
     }
   }
-  // R21: bytes without a line end after `stop` are a finding; before a stop,
-  // from a process that is gone, they stay a remark. A live process may be
-  // between write pieces.
-  for (const file of files) {
-    if (file.truncated === undefined) continue;
-    const entry = boots.get(file.boot);
-    const hasStop = entry?.files.some((f) => f.lines.some((line) => line.k === "stop")) === true;
-    if (hasStop) {
-      findings.push({
-        file: file.path,
-        message: "bytes after stop without a line end",
-        fatal: true,
-      });
-      continue;
-    }
-    if (entry !== undefined && bootGone(entry.files)) {
-      findings.push({
-        file: file.path,
-        message: "half a line at the end (not a chain error)",
-        fatal: false,
-      });
-    }
-  }
-  for (const file of files) {
-    for (const line of file.lines) {
-      if (line.k !== "gap") continue;
-      const from = line.from;
-      const to = line.to;
-      findings.push({
-        file: file.path,
-        ...(typeof line.n === "number" ? { n: line.n } : {}),
-        kind: "gap",
-        message: `hole: steps ${String(from)}-${String(to)} were not written (${String(line.why)})`,
-      });
-    }
-  }
-  return { files, findings, lineCount };
-}
-
-function bootGroups(files: TrailFile[]): Map<string, { files: TrailFile[] }> {
-  const boots = new Map<string, { files: TrailFile[] }>();
-  for (const file of files) {
-    const entry = boots.get(file.boot) ?? { files: [] };
-    entry.files.push(file);
-    boots.set(file.boot, entry);
-  }
-  return boots;
-}
-
-function firstNumber(file: TrailFile): number | undefined {
-  const n = file.lines.find((line) => typeof line.n === "number")?.n;
-  return typeof n === "number" ? n : undefined;
-}
-
-function lastNumber(file: TrailFile): number | undefined {
-  for (let i = file.lines.length - 1; i >= 0; i--) {
-    const n = file.lines[i].n;
-    if (typeof n === "number") return n;
-  }
-  return undefined;
-}
-
-function bootStart(files: TrailFile[]): TrailLine | undefined {
-  for (const file of files) {
-    const start = file.lines.find((line) => line.k === "start");
-    if (start !== undefined) return start;
-  }
-  return undefined;
-}
-
-/** True when a boot's start names a pid that is no longer running. */
-export function bootGone(files: TrailFile[]): boolean {
-  const pid = bootStart(files)?.pid;
-  if (typeof pid !== "number" || !Number.isInteger(pid) || pid <= 0) return true;
-  try {
-    process.kill(pid, 0);
-    return false;
-  } catch (err) {
-    return (err as NodeJS.ErrnoException).code !== "EPERM";
-  }
-}
-
-/** True when the ONE file's start names a pid that is no longer running. */
-export function processGone(file: TrailFile): boolean {
-  return bootGone([file]);
+  const begin = (file: TrailFile): number => (file.lines[0] ? lineTime(file.lines[0]) : 0);
+  files.sort((a, b) => begin(a) - begin(b));
+  return { files, findings };
 }
 
 export interface AuditOptions {
@@ -318,168 +142,163 @@ export interface AuditOptions {
   home?: string;
   from?: string;
   to?: string;
-  turn?: number;
   json?: boolean;
   check?: boolean;
   now?: Date;
   write?: (text: string) => void;
 }
 
-/** HH:MM means today in local time; anything else is an ISO time. */
+/**
+ * HH:MM is today; YYYY-MM-DD is that day's start; YYYY-MM-DDTHH:MM[:SS] is that time. All
+ * are local time, or UTC with a Z after the last form. Anything else is undefined.
+ */
 export function parseTimeBound(text: string, now: Date = new Date()): number | undefined {
-  const hhmm = /^([0-9]{2}):([0-9]{2})$/.exec(text);
-  if (hhmm !== null) {
-    const d = new Date(now);
-    d.setHours(Number(hhmm[1]), Number(hhmm[2]), 0, 0);
-    return d.getTime();
-  }
-  const parsed = Date.parse(text);
-  return Number.isNaN(parsed) ? undefined : parsed;
+  const clock = /^([01][0-9]|2[0-3]):([0-5][0-9])$/.exec(text);
+  if (clock !== null) return new Date(now).setHours(Number(clock[1]), Number(clock[2]), 0, 0);
+  const parts =
+    /^([0-9]{4})-([0-9]{2})-([0-9]{2})(?:T([01][0-9]|2[0-3]):([0-5][0-9])(?::([0-5][0-9]))?(Z)?)?$/.exec(
+      text,
+    );
+  if (parts === null) return undefined;
+  const [year, month, day, hour, minute, second] = parts
+    .slice(1, 7)
+    .map((part) => Number(part ?? 0));
+  // Date takes February 31 as March 3, so the day is compared.
+  const utc = new Date(Date.UTC(year, month - 1, day, hour, minute, second));
+  if (utc.getUTCMonth() !== month - 1 || utc.getUTCDate() !== day) return undefined;
+  return parts[7] === "Z"
+    ? utc.getTime()
+    : new Date(year, month - 1, day, hour, minute, second).getTime();
 }
 
 function lineTime(line: TrailLine): number {
-  if (typeof line.t !== "string") return 0;
-  const parsed = Date.parse(line.t);
-  return Number.isNaN(parsed) ? 0 : parsed;
+  return Date.parse(String(line.t));
 }
 
-function selected(line: TrailLine, from?: number, to?: number, turn?: number): boolean {
-  if (turn !== undefined) {
-    const refs = [line.turn, line.step, line.n];
-    if (!refs.includes(turn)) return false;
+/** The line's time on this computer's clock. */
+function clockOf(line: TrailLine): string {
+  const d = new Date(lineTime(line));
+  const two = (value: number): string => String(value).padStart(2, "0");
+  return (
+    `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ` +
+    `${two(d.getHours())}:${two(d.getMinutes())}:${two(d.getSeconds())}`
+  );
+}
+
+/** "bash 2, read 1" */
+function countNames(lines: readonly TrailLine[]): string {
+  const counts = new Map<string, number>();
+  for (const line of lines) counts.set(String(line.name), (counts.get(String(line.name)) ?? 0) + 1);
+  return [...counts].map(([name, count]) => `${name} ${count}`).join(", ");
+}
+
+/** One turn with everything that names it, wherever it stands in the process's file. */
+function turnText(file: TrailFile, turn: TrailLine): string {
+  const own = file.lines.filter((line) => line.turn === turn.n);
+  const kind = (k: string): TrailLine[] => own.filter((line) => line.k === k);
+  const ended = kind("tool.end");
+  const steps = new Set(ended.map((line) => line.step));
+  const open = kind("tool").filter((line) => !steps.has(line.n));
+  const refused = kind("tool.no");
+  const bits: string[] = [];
+  if (ended.length > 0) bits.push(`${ended.length} tools (${countNames(ended)})`);
+  if (refused.length > 0) bits.push(`${refused.length} not run (${countNames(refused)})`);
+  if (open.length > 0) bits.push(`${open.length} without an end (${countNames(open)})`);
+  const job = typeof turn.job === "string" ? ` ${turn.job}` : "";
+  const res = String(kind("turn.end")[0]?.res ?? "open");
+  return `turn ${String(turn.org)}${job}: ${res}${bits.length > 0 ? ` — ${bits.join(", ")}` : ""}`;
+}
+
+/** How a process without a `stop` line stands. */
+function endText(file: TrailFile): string {
+  const pid = file.lines.find((line) => line.k === "start")?.pid;
+  if (!isCount(pid)) return "no stop line, and its start has no line";
+  try {
+    process.kill(pid, 0);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "EPERM") return "ended without a stop line";
   }
-  const t = lineTime(line);
-  if (from !== undefined && t < from) return false;
-  if (to !== undefined && t > to) return false;
-  return true;
+  return `no stop line; a process ${pid} is running`;
 }
 
-function clock(line: TrailLine): string {
-  return typeof line.t === "string" ? line.t.slice(11, 19) : "??:??:??";
-}
-
-function nameOf(line: TrailLine): string {
-  return typeof line.name === "string" ? line.name : "unlisted";
-}
-
-/** The human report. */
-export function formatReport(read: AuditRead, opts: Partial<AuditOptions> = {}): string[] {
-  const from = opts.from === undefined ? undefined : parseTimeBound(opts.from, opts.now);
-  const to = opts.to === undefined ? undefined : parseTimeBound(opts.to, opts.now);
-  const lines = read.files
-    .flatMap((file) => file.lines)
-    .filter((line) => selected(line, from, to, opts.turn));
+/** The report for a person. Without a time range it also says how each process stands. */
+export function formatReport(read: AuditRead, from?: number, to?: number): string[] {
   const out: string[] = [];
-
-  // R15: turn, turn.end, tool, tool.end and tool.no are paired within ONE boot.
-  // Every process starts at 1, so two processes' numbers do not name each other.
-  const boots = bootGroups(read.files);
-  for (const entry of boots.values()) {
-    const bootLines = entry.files.flatMap((file) => file.lines);
-    const turns = bootLines.filter(
-      (line) => line.k === "turn" && selected(line, from, to, opts.turn),
-    );
-    for (const turn of turns) {
-      const n = typeof turn.n === "number" ? turn.n : undefined;
-      const end = bootLines.find((line) => line.k === "turn.end" && line.turn === n);
-      const org = typeof turn.org === "string" ? turn.org : "other";
-      const res = typeof end?.res === "string" ? end.res : "open";
-      const tools = bootLines.filter((line) => line.k === "tool.end" && line.turn === n);
-      const refused = bootLines.filter((line) => line.k === "tool.no" && line.turn === n);
-      const ended = new Set(tools.map((line) => line.step));
-      const openTools = bootLines.filter(
-        (line) => line.k === "tool" && line.turn === n && !ended.has(line.n),
-      );
-      const counts = new Map<string, number>();
-      for (const tool of tools) counts.set(nameOf(tool), (counts.get(nameOf(tool)) ?? 0) + 1);
-      const toolText = [...counts].map(([name, count]) => `${name} ${count}`).join(", ");
-      const refusedNames = refused.map(nameOf);
-      const parts = [`${clock(turn)} ${org}`];
-      parts.push(res === "ok" ? "ok" : res);
-      if (tools.length > 0 || refused.length > 0 || openTools.length > 0) {
-        const bits: string[] = [];
-        if (toolText.length > 0) bits.push(`${tools.length} tools (${toolText})`);
-        if (refused.length > 0) bits.push(`${refused.length} refused (${refusedNames.join(", ")})`);
-        if (openTools.length > 0) bits.push(`open tool ${openTools.map(nameOf).join(", ")}`);
-        parts.push(`— ${bits.join(", ")}`);
+  for (const file of read.files) {
+    for (const line of file.lines) {
+      const time = lineTime(line);
+      if (time < (from ?? time) || time > (to ?? time)) continue;
+      if (line.k === "start") {
+        const parent = typeof line.parent === "string" ? `, started by ${line.parent}` : "";
+        const text = `start, version ${String(line.ver)}, process ${String(line.pid)}${parent}`;
+        out.push(`${clockOf(line)} ${text}`);
+      } else if (line.k === "stop") {
+        out.push(`${clockOf(line)} stop, exit code ${String(line.rc)}`);
+      } else if (line.k === "turn") {
+        out.push(`${clockOf(line)} ${turnText(file, line)}`);
+      } else if (line.k === "gap") {
+        const steps = `${String(line.from)} to ${String(line.to)}`;
+        out.push(`${clockOf(line)} hole: steps ${steps} have no line (${String(line.why)})`);
       }
-      out.push(parts.join(" "));
     }
+    const last = file.lines.at(-1);
+    if (from !== undefined || to !== undefined || last === undefined) continue;
+    if (!file.lines.some((line) => line.k === "stop"))
+      out.push(`${clockOf(last)} last line; ${endText(file)}`);
   }
-
-  for (const line of lines) {
-    if (line.k === "start") {
-      const parent = typeof line.parent === "string" ? ` parent ${line.parent}` : "";
-      out.push(`${clock(line)} start pid ${String(line.pid)} ver ${String(line.ver)}${parent}`);
-    } else if (line.k === "stop") {
-      out.push(`${clock(line)} stop rc ${String(line.rc)}`);
-    } else if (line.k === "gap") {
-      out.push(
-        `${clock(line)} hole: steps ${String(line.from)}-${String(line.to)} not written (${String(line.why)})`,
-      );
-    }
-  }
-
-  // One line per boot that is gone without a stop line. The start and its pid
-  // may be in another file of the same boot (the month changed). A filtered
-  // report says nothing about a boot beyond the lines it selected.
-  for (const entry of from === undefined && to === undefined && opts.turn === undefined
-    ? boots.values()
-    : []) {
-    const bootLines = entry.files.flatMap((file) => file.lines);
-    if (bootLines.some((line) => line.k === "stop")) continue;
-    if (!bootGone(entry.files)) continue;
-    const start = bootLines.find((line) => line.k === "start");
-    out.push(
-      `${start ? clock(start) : "????"} boot ${entry.files[0]?.boot ?? "?"} ended without a stop line`,
-    );
-  }
-
-  out.push(`${read.lineCount} lines in the files.`);
+  const faults = read.findings.filter((finding) => finding.fatal).length;
   out.push(
-    read.findings.some((f) => f.fatal !== false)
-      ? `chain broken: ${read.findings.filter((f) => f.fatal !== false).length} finding(s).`
-      : "chain whole.",
+    faults === 0
+      ? "The files are whole."
+      : `The files have ${faults} fault(s); --check lists them.`,
   );
   out.push(
     "Not recorded yet: arrivals, model calls, requests, programs, memory, files; the lookups of a talk.",
   );
-  out.push("The agent's own account writes this file.");
+  out.push("The agent's own account writes these files.");
   return out;
 }
 
-/** Run `bob audit`; returns the process exit code. */
+/** Run `bob audit`. Returns the exit code: 1 when a file has a fault, in every mode. */
 export function runAudit(opts: AuditOptions): number {
   const write = opts.write ?? ((text: string) => process.stdout.write(`${text}\n`));
   if (!AGENT_NAME.test(opts.agent)) {
     write(`bob audit: '${opts.agent}' is not a valid agent name`);
     return 2;
   }
-  const from = opts.from === undefined ? undefined : parseTimeBound(opts.from, opts.now);
-  const to = opts.to === undefined ? undefined : parseTimeBound(opts.to, opts.now);
-  if (opts.from !== undefined && from === undefined) {
-    write(`bob audit: --from '${opts.from}' is not a time I can read`);
-    return 2;
-  }
-  if (opts.to !== undefined && to === undefined) {
-    write(`bob audit: --to '${opts.to}' is not a time I can read`);
-    return 2;
-  }
-  const read = auditTrail(opts.agent, opts.home);
-  if (opts.check === true) {
-    for (const finding of read.findings) {
-      const where = finding.n === undefined ? finding.file : `${finding.file}:${finding.n}`;
-      write(`${where}: ${finding.message}`);
+  const bounds: (number | undefined)[] = [];
+  for (const flag of ["from", "to"] as const) {
+    const text = opts[flag];
+    const bound = text === undefined ? undefined : parseTimeBound(text, opts.now);
+    if (text !== undefined && bound === undefined) {
+      write(
+        `bob audit: --${flag} '${text}' is not a time I can read (HH:MM or YYYY-MM-DD[THH:MM])`,
+      );
+      return 2;
     }
-    return read.findings.some((f) => f.fatal !== false) ? 1 : 0;
+    bounds.push(bound);
   }
+  const [from, to] = bounds;
+  const read = auditTrail(opts.agent, opts.home);
+  const code = read.findings.some((finding) => finding.fatal) ? 1 : 0;
   if (opts.json === true) {
     const lines = read.files
       .flatMap((file) => file.lines)
-      .filter((line) => selected(line, from, to, opts.turn));
+      .filter(
+        (line) => lineTime(line) >= (from ?? -Infinity) && lineTime(line) <= (to ?? Infinity),
+      );
     write(JSON.stringify(lines));
-    return 0;
+    return code;
   }
-  for (const text of formatReport(read, opts)) write(text);
-  return 0;
+  if (read.files.length === 0 && read.findings.length === 0) {
+    write(`There is no trail for ${opts.agent} in ${trailBase(opts.home)}.`);
+    return opts.check === true ? 1 : 0;
+  }
+  if (opts.check === true) {
+    for (const { file, row, message } of read.findings)
+      write(`${file}${row === undefined ? "" : `:${row}`}: ${message}`);
+    return code;
+  }
+  for (const text of formatReport(read, from, to)) write(text);
+  return code;
 }

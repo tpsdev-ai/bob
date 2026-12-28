@@ -15,7 +15,7 @@ import { googlePolicyDir, grantIsCurrent, readGooglePolicy } from "./google-brok
 import { type AnswerQuestion, createPrivateAnswers, NO_ANSWER_LINE } from "./private-answers.js";
 import type { ProviderRegistry } from "./provider-registry.js";
 import { resolveRunConfig } from "./run.js";
-import { TrailRecorder } from "./trail/record.js";
+import { openTrail, type TrailRecorder, type TrailTurn } from "./trail/record.js";
 
 /** How long a talk waits for a question. */
 const IDLE_MS = 10 * 60_000;
@@ -108,17 +108,9 @@ export async function runTalk(options: TalkOptions): Promise<number> {
       current = false;
     },
   });
-  // bob#625: a talk is a process of its own, with a start, a stop and one turn for each question.
-  const trail = new TrailRecorder({ agent: name });
-  trail.start({ ver: readBuildInfo().version, pid: process.pid });
-  let code = 1;
-  try {
-    code = await converse(name, answer, isCurrent, trail);
-  } finally {
-    trail.stop(code);
-    trail.close();
-  }
-  return code;
+  // bob#625: a talk is a process of its own, with one turn for each question.
+  const trail = openTrail({ agent: name });
+  return await converse(name, answer, isCurrent, trail);
 }
 
 /** The questions-and-answers loop. Exported so a test drives it without a terminal. */
@@ -184,18 +176,16 @@ export async function converse(
       say(shown ? text : `${NO_ANSWER_LINE}\n(empty answer)`);
     };
     // bob#625: one `talk` turn per question. The lookups inside are not in the trail yet.
-    const turn = trail?.record("turn", { org: "talk" });
+    const turn: TrailTurn = { n: trail?.record("turn", { org: "talk" }) };
     endTurn = (res) => {
       endTurn = () => {};
-      trail?.record("turn.end", { org: "talk", res }, turn !== undefined ? { turn } : {});
+      trail?.record("turn.end", { org: "talk", res }, { turn: turn.n });
     };
     const asked = () => answer(admission, question, show);
     let res = "failed";
     let reason: string | undefined;
     try {
-      reason = await (trail === undefined || turn === undefined
-        ? asked()
-        : trail.runInTurn(turn, asked));
+      reason = await (trail === undefined ? asked() : trail.runInTurn(turn, asked));
       if (reason === "time limit") res = "timeout";
       else if (reason === undefined && shown) res = "ok";
     } finally {

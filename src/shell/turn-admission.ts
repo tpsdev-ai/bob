@@ -31,7 +31,7 @@ import {
   ToolLoopDetector,
   ToolLoopError,
 } from "./tool-loop.js";
-import type { TrailRecorder } from "./trail/record.js";
+import type { TrailRecorder, TrailTurn } from "./trail/record.js";
 import { approvedOrigin, type TurnOrigin } from "./turn-origin.js";
 import { rejectUnrecoveredEmptyResponse } from "./unrecovered-empty-response.js";
 
@@ -336,7 +336,17 @@ export function createTurnAdmission(
       // The reachy capability's speech gate
       // accepts a voice-origin `say` with this turn's own current addressed
       // utterance (policy.ts), so no later caller inherits the room's speech.
-      // bob#625: the result of the admitted turn, set by the path that ends it.
+      // bob#625: the turn's place in the trail. It has a line once it is admitted; `res` is
+      // set by the path that ends it. A Discord message without a guild is a direct one.
+      const direct = approved.kind === "discord" && approved.guildId === undefined;
+      const trailFields = {
+        org: direct ? "discord-dm" : approved.kind,
+        ...(approved.kind === "cron" ? { job: approved.job } : {}),
+        ...(key !== undefined ? { conv: convNumber(key) } : {}),
+        ...(approved.kind === "discord" && approved.owner === true ? { owner: true } : {}),
+      };
+      const trailTurn: TrailTurn = {};
+      let admitted = false;
       let res = "failed";
       const runInner = async (): Promise<unknown[]> => {
         // A conversation's session, and a job's, is taken below, once its provider is chosen.
@@ -398,6 +408,9 @@ export function createTurnAdmission(
           discardVoice();
           throw new Error("bob: turn admission is closed");
         }
+        // bob#625: from here on the turn is admitted, whatever provider (or none) takes it.
+        trailTurn.n = opts.trail?.record("turn", trailFields);
+        admitted = true;
         const turn: Turn = {
           origin: approved,
           messages: [],
@@ -782,45 +795,18 @@ export function createTurnAdmission(
             conversations.ended(conversation, Promise.allSettled([ended, preflight?.replied]));
         }
       };
-      // bob#625: turn and turn.end wrap the WHOLE admitted turn, from admission
-      // to its end, whatever provider (or none) takes it. Its tools run inside
-      // the same ambient turn.
       const run = async (): Promise<unknown[]> => {
         await bound;
         if (closed) throw new Error("bob: turn admission is closed");
         const trail = opts.trail;
-        // A Discord message with no `guildId` is a direct message (bob#600);
-        // the trail names the two cases apart.
-        const org =
-          approved.kind === "discord" && approved.guildId === undefined
-            ? "discord-dm"
-            : approved.kind;
-        const refs = {
-          ...(approved.kind === "cron" ? { job: approved.job } : {}),
-          ...(key !== undefined ? { conv: convNumber(key) } : {}),
-          ...(approved.kind === "discord" && approved.owner === true ? { owner: true } : {}),
-        };
-        const turnN = trail?.record("turn", { org, ...refs });
         try {
-          const out =
-            turnN !== undefined
-              ? await (trail as TrailRecorder).runInTurn(turnN, runInner)
-              : await runInner();
-          return out;
+          return await (trail === undefined ? runInner() : trail.runInTurn(trailTurn, runInner));
         } catch (err) {
-          res =
-            err instanceof ProviderRefusedError
-              ? err.class === "limit"
-                ? "limit"
-                : "refused"
-              : "failed";
+          const refused = err instanceof ProviderRefusedError;
+          res = !refused ? "failed" : err.class === "limit" ? "limit" : "refused";
           throw err;
         } finally {
-          trail?.record(
-            "turn.end",
-            { org, res, ...refs },
-            turnN !== undefined ? { turn: turnN } : {},
-          );
+          if (admitted) trail?.record("turn.end", { ...trailFields, res }, { turn: trailTurn.n });
         }
       };
       if (closed) return Promise.reject(new Error("bob: turn admission is closed"));

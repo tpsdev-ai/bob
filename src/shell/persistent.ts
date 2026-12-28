@@ -32,7 +32,6 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { type AgentSession, SessionManager } from "@earendil-works/pi-coding-agent";
 import { TPS_MAIL_CAPABILITY } from "../capabilities/tps-mail/config.js";
-import { readBuildInfo } from "./build-info.js";
 import {
   buildStandingContract,
   createCompactionObserver,
@@ -63,7 +62,7 @@ import {
   type RunSessionFactory,
   resolveRunConfig,
 } from "./run.js";
-import { TrailRecorder } from "./trail/record.js";
+import { openTrail, type TrailRecorder } from "./trail/record.js";
 import {
   createTurnAdmission,
   getRegisteredVoiceSpeech,
@@ -158,47 +157,9 @@ function neverResolves(): Promise<void> {
 // to keep the process up. Factored out so tests can build the handle, exercise
 // multiple prompts, and shut down without keeping a process alive.
 export async function startPersistent(opts: RunPersistentOptions): Promise<PersistentHandle> {
-  // bob#625: one recorder for this resident process. Its start line is written
-  // before the first session exists, and a start-up that fails after it still
-  // gets a stop line.
-  const trail = opts.trail ?? new TrailRecorder({ agent: opts.name });
-  const startN = trail.start({ ver: readBuildInfo().version, pid: process.pid });
-  // a bob this process starts itself (a mail turn through its launcher) learns
-  // its parent as `<boot>:<start line>`. The value this process found is put
-  // back when it stops, so a test (or a later runtime in the same process)
-  // does not inherit it.
-  const previousParent = process.env.BOB_TRAIL_PARENT;
-  const restoreParent = (): void => {
-    if (previousParent === undefined) delete process.env.BOB_TRAIL_PARENT;
-    else process.env.BOB_TRAIL_PARENT = previousParent;
-  };
-  process.env.BOB_TRAIL_PARENT = `${trail.boot}:${startN ?? 1}`;
-  let handle: PersistentHandle;
-  try {
-    handle = await startPersistentInner(opts, trail);
-  } catch (err) {
-    restoreParent();
-    trail.stop(1);
-    trail.close();
-    throw err;
-  }
-  const shutdown = handle.shutdown;
-  return {
-    ...handle,
-    shutdown: async () => {
-      try {
-        await shutdown();
-      } finally {
-        restoreParent();
-      }
-    },
-  };
-}
-
-async function startPersistentInner(
-  opts: RunPersistentOptions,
-  trail: TrailRecorder,
-): Promise<PersistentHandle> {
+  // bob#625: the trail of this process, opened before the first session exists. A caller
+  // that passes its own (a test) opens and stops it.
+  const trail = opts.trail ?? openTrail({ agent: opts.name });
   const log = opts.log ?? ((m: string) => console.error(m));
   const root = opts.agentsRoot ?? join(homedir(), "agents");
   const {
@@ -514,8 +475,6 @@ async function startPersistentInner(
       await admission.drain();
       // pi's `session_shutdown` is not emitted here, so the beacon is stopped here.
       (admission.lent("presence") as { stop(): void } | undefined)?.stop();
-      trail.stop(0);
-      trail.close();
       session.dispose();
       disposed = true;
       log(`[bob] persistent session for ${opts.name} disposed cleanly`);

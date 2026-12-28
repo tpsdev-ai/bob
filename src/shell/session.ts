@@ -1650,11 +1650,14 @@ export function createBobRuntimeFactory(input: BobFactoryInput): CreateAgentSess
   const refusals = createToolRefusals();
   const toolAdmissionExt =
     config.turnAdmission !== undefined ? createToolAdmissionExtension({ refusals }) : undefined;
+  // bob#625: nobody admits a turn in a terminal session, so pi's agent runs are its turns.
+  const piTurns =
+    config.setupSoulPath !== undefined ? "setup" : config.launch === true ? "run" : undefined;
   // bob#625: registered after every extension that can refuse a tool call, so a call
   // that a gate refuses before this listener runs is recorded as `tool.no` by its end event.
   const trailExt =
     config.trail !== undefined
-      ? createTrailExtension(config.trail, { piTurns: config.launch === true, refusals })
+      ? createTrailExtension(config.trail, { ...(piTurns ? { piTurns } : {}), refusals })
       : undefined;
   // The active-tool check mirrors run.ts's assertAllowedToolsActive; kept as a
   // parameter so this module does not depend on run.ts at runtime.
@@ -2332,28 +2335,7 @@ export async function runInteractiveSession(input: InteractiveRunInput): Promise
           : {}),
         ...(input.initialMessage ? { initialMessage: input.initialMessage } : {}),
       });
-  // bob#625: a setup session (onboard/align) is one logical `setup` turn when
-  // it is opened WITH a prompt; a session that nobody prompts records none.
-  const trail = config.trail;
-  const setupTurn =
-    trail !== undefined && config.setupSoulPath !== undefined && input.initialMessage !== undefined
-      ? trail.record("turn", { org: "setup" })
-      : undefined;
-  try {
-    if (setupTurn !== undefined) {
-      await (trail as NonNullable<typeof trail>).runInTurn(setupTurn, () => mode.run());
-    } else {
-      await mode.run();
-    }
-  } catch (err) {
-    if (setupTurn !== undefined) {
-      trail?.record("turn.end", { org: "setup", res: "failed" }, { turn: setupTurn });
-    }
-    throw err;
-  }
-  if (setupTurn !== undefined) {
-    trail?.record("turn.end", { org: "setup", res: "ok" }, { turn: setupTurn });
-  }
+  await mode.run();
   return 0;
 }
 
