@@ -1,6 +1,6 @@
 // observe.ts — connections, HTTP requests and started programs in the trail (bob#625).
-// Node and undici announce them on diagnostics channels, except a program that the process
-// waits for (watchWaiting). The lines are written side by side: no request is matched to the
+// Node and undici announce them on diagnostics channels, but no program that the process waits
+// for (watchWaiting). The lines are written side by side: no request is matched to the
 // line of its connection. Each one belongs to the turn that was open when it began. An error
 // in here stays in here, and no listener is added that Node counts to decide what to do:
 // `errorMonitor` handles no error, and `upgrade` gets none.
@@ -28,8 +28,8 @@ interface Request extends Begun {
 }
 /** One attempt of a socket to connect, and the connection that comes of it. */
 interface Attempt extends Begun {
-  /** The host that undici was asked for. */
-  asked: string | undefined;
+  /** Node is still inside the call that began it. */
+  atOnce?: boolean;
   place?: { host?: string; port?: number; unix?: true };
   stage?: "failed" | "connected" | "ended";
   step?: number | undefined;
@@ -38,8 +38,6 @@ interface Attempt extends Begun {
 
 let trail: TrailRecorder;
 let watching = false;
-/** The host that undici is about to connect to. */
-let asked: string | undefined;
 /** The kinds that bob's own modules tell (tell.ts), and no other: `stop` is not one. */
 const TOLD: ReadonlySet<string> = new Set(["in.no"]);
 const requests = new WeakMap<object, Request>();
@@ -72,7 +70,8 @@ const codeOf = (error: Failure): unknown =>
     ? "ABORT_ERR"
     : (error?.code ?? "other");
 
-/** The line of an attempt that made no connection. Without a place nothing was tried. */
+/** The line of an attempt that made no connection. It has none without a place, when it was
+ *  given up before Node had looked the name up or had tried an address. */
 function failAttempt(at: Attempt): void {
   if (at.stage !== undefined || at.place === undefined) return;
   at.stage = "failed";
@@ -94,7 +93,11 @@ function endAttempt(socket: Socket, at: Attempt): void {
 function watchSocket(socket: Socket): void {
   const before = attempts.get(socket);
   if (before !== undefined) endAttempt(socket, before);
-  attempts.set(socket, { ...begin(), asked });
+  const attempt: Attempt = { ...begin(), atOnce: true };
+  attempts.set(socket, attempt);
+  queueMicrotask(() => {
+    attempt.atOnce = false;
+  });
   if (before !== undefined) return;
   const on = <A extends unknown[]>(
     event: string | symbol,
@@ -104,8 +107,9 @@ function watchSocket(socket: Socket): void {
     socket.on(event as "close", quiet(heard as () => void));
   };
   on("lookup", (at, _err: unknown, address: string, _family: unknown, name: string) => {
-    // For an address undici can look up the name in the `Host` header instead.
-    at.place = { host: address !== undefined && address === at.asked ? address : name };
+    // An answer at once does not come from a name server. undici gives one of its own when it
+    // connects to an address, with the name in the request's `Host` header.
+    at.place = { host: at.atOnce && address ? address : name };
   });
   on("connectionAttempt", (at, address: string, port?: number) => {
     // For a local socket the address is a path, which no line may hold.
@@ -180,8 +184,8 @@ function watchProgram(child: ChildProcess): void {
   child.on(errorMonitor, quiet(fail));
 }
 
-/** The program that a call of one of the three below starts: a shell when it asks for one. An
- *  option that is not simply there is not read, because that would run code of the caller. */
+/** The program that a call of one of the three below starts. A `shell` that is inherited or
+ *  behind a getter is not read, so nothing says which program it is. */
 function programOf(name: string, [file, second, third]: unknown[]): string {
   const isSecond = name === "execSync" || (second != null && !Array.isArray(second));
   const options = Object(isSecond ? second : third) as object;
@@ -243,13 +247,6 @@ export function observe(recorder: TrailRecorder): void {
   type Fetch = { request: Undici; response: { statusCode: number }; error: Failure };
   const endFetch = (request: Undici, answer: Answer): void =>
     endRequest(request, requests.get(request)?.socket, answer);
-  hear<{ connectParams: { hostname: string } }>("undici:client:beforeConnect", (message) => {
-    asked = message.connectParams.hostname;
-    // Its connector makes the socket at once.
-    queueMicrotask(() => {
-      asked = undefined;
-    });
-  });
   hear<Fetch>("undici:request:create", ({ request }) => requests.set(request, begin()));
   hear<{ request: Undici; socket: object }>("undici:client:sendHeaders", ({ request, socket }) => {
     const begun = requests.get(request);
