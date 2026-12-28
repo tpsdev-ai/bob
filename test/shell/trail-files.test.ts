@@ -621,21 +621,34 @@ describe("the recorder", () => {
     expect(verRead.files[0].lines[0].ver).toBe("other");
   });
 
-  it("writes eight tool names to a line, nine to two, and none to no line", () => {
+  it("writes a line for each capability and each tool, sorted, with the number of their set line", () => {
     const clock = { t: Date.UTC(2026, 11, 27, 9, 0, 0) };
-    const names = (count: number): string[] => Array.from({ length: count }, (_, i) => `t${i}`);
-    for (const [agent, count, lines] of [
-      ["agent-eight", 8, 1],
-      ["agent-nine", 9, 2],
-      ["agent-none", 0, 0],
-    ] as const) {
-      const r = rec(agent, clock);
-      r.recordSettings({ prov: "p", model: "m", tools: names(count), caps: [] });
-      const written = auditTrail(agent, home).files.flatMap((file) => file.lines);
-      const list = written.filter((line) => line.k === "set.tools");
-      expect(list).toHaveLength(lines);
-      expect(list.flatMap((line) => line.names)).toEqual(names(count));
-    }
+    const r = rec("agent-sorted", clock);
+    r.recordSettings({
+      role: "builder",
+      prov: "p",
+      model: "m",
+      think: "high",
+      caps: ["work", "discord"],
+      tools: ["write", "bash", "read"],
+    });
+    const written = auditTrail("agent-sorted", home).files.flatMap((file) => file.lines);
+    expect(written.map((line) => [line.k, line.name, line.step])).toEqual([
+      ["set", undefined, undefined],
+      ["set.cap", "discord", 1],
+      ["set.cap", "work", 1],
+      ["set.tool", "bash", 1],
+      ["set.tool", "read", 1],
+      ["set.tool", "write", 1],
+    ]);
+    expect(written[0]).toMatchObject({ role: "builder", prov: "p", model: "m", think: "high" });
+
+    const empty = rec("agent-none", clock);
+    empty.recordSettings({ prov: "p", model: "m", caps: [], tools: [] });
+    const emptyLines = auditTrail("agent-none", home).files.flatMap((file) => file.lines);
+    expect(emptyLines.map((line) => [line.k, line.name, line.step])).toEqual([
+      ["set", undefined, undefined],
+    ]);
   });
 
   it("writes the same settings once in a process and a changed set again, whole", () => {
@@ -649,31 +662,57 @@ describe("the recorder", () => {
       caps: ["flair", "discord"],
       tools: ["read", "bash"],
     };
+    const allLines = () => auditTrail("agent-same", home).files.flatMap((file) => file.lines);
+
+    r.recordSettings(base);
     r.recordSettings(base);
     r.recordSettings({ ...base, caps: ["discord", "flair"], tools: ["bash", "read"] });
-    const first = auditTrail("agent-same", home).files.flatMap((file) => file.lines);
-    expect(first.map((line) => line.k)).toEqual(["set", "set.caps", "set.tools"]);
-    expect(first.find((line) => line.k === "set.caps")?.names).toEqual(["discord", "flair"]);
-    expect(first.find((line) => line.k === "set.tools")?.names).toEqual(["bash", "read"]);
-    r.recordSettings({ ...base, tools: ["read"] });
-    const lines = auditTrail("agent-same", home).files.flatMap((file) => file.lines);
-    expect(lines.map((line) => line.k)).toEqual([
-      "set",
-      "set.caps",
-      "set.tools",
-      "set",
-      "set.caps",
-      "set.tools",
+    expect(allLines().map((line) => [line.n, line.k, line.name, line.step])).toEqual([
+      [1, "set", undefined, undefined],
+      [2, "set.cap", "discord", 1],
+      [3, "set.cap", "flair", 1],
+      [4, "set.tool", "bash", 1],
+      [5, "set.tool", "read", 1],
     ]);
-    const second = lines.filter((line) => line.k === "set").at(-1);
-    expect(
-      lines
-        .filter((entry) => entry.step !== undefined)
-        .slice(-2)
-        .map((entry) => entry.step),
-    ).toEqual([second?.n, second?.n]);
-    expect(lines.filter((line) => line.k === "set.tools").at(-1)?.names).toEqual(["read"]);
-    expect(first.find((line) => line.k === "set")?.names).toBe(undefined);
+
+    r.recordSettings({ ...base, model: "glm-6" });
+    r.recordSettings({ ...base, model: "glm-6", tools: ["read"] });
+    r.recordSettings({ ...base, model: "glm-6", tools: ["read"], caps: ["discord"] });
+    r.recordSettings(base);
+
+    const lines = allLines();
+    expect(lines.map((line) => [line.n, line.k, line.name, line.step])).toEqual([
+      [1, "set", undefined, undefined],
+      [2, "set.cap", "discord", 1],
+      [3, "set.cap", "flair", 1],
+      [4, "set.tool", "bash", 1],
+      [5, "set.tool", "read", 1],
+      [6, "set", undefined, undefined],
+      [7, "set.cap", "discord", 6],
+      [8, "set.cap", "flair", 6],
+      [9, "set.tool", "bash", 6],
+      [10, "set.tool", "read", 6],
+      [11, "set", undefined, undefined],
+      [12, "set.cap", "discord", 11],
+      [13, "set.cap", "flair", 11],
+      [14, "set.tool", "read", 11],
+      [15, "set", undefined, undefined],
+      [16, "set.cap", "discord", 15],
+      [17, "set.tool", "read", 15],
+      [18, "set", undefined, undefined],
+      [19, "set.cap", "discord", 18],
+      [20, "set.cap", "flair", 18],
+      [21, "set.tool", "bash", 18],
+      [22, "set.tool", "read", 18],
+    ]);
+    expect(lines.filter((line) => line.k === "set").map((line) => line.model)).toEqual([
+      "glm-5.3",
+      "glm-6",
+      "glm-6",
+      "glm-6",
+      "glm-5.3",
+    ]);
+    expect(lines[0]?.name).toBeUndefined();
   });
 
   it("prints the same settings once across processes and each change as a new line", () => {
@@ -708,30 +747,16 @@ describe("the recorder", () => {
     expect(report.join("\n")).toContain("tools " + "bash");
   });
 
-  it("writes a unusable names value as other and refuses a hand-made one", () => {
-    const clock = { t: Date.UTC(2026, 11, 27, 9, 0, 0) };
-    const r = rec("agent-names", clock);
-    const nine = Array.from({ length: 9 }, (_, i) => `n${i}`);
-    for (const names of ["read", [], nine, ["a b"], [1]]) r.record("set.tools", { names });
-    const lines = auditTrail("agent-names", home).files.flatMap((file) => file.lines);
-    expect(lines.map((line) => line.names)).toEqual([
-      ["other"],
-      ["other"],
-      nine.slice(0, 8),
-      ["other"],
-      ["other"],
-    ]);
-    for (const [index, names] of [
-      [0, "read"],
-      [1, []],
-      [2, nine],
-      [3, ["a b"]],
-      [4, [1]],
+  it("refuses a hand-made set.tool line with a list, a number or a space in name", () => {
+    for (const [index, name] of [
+      [0, ["read"]],
+      [1, 1],
+      [2, "a b"],
     ] as const) {
       const agent = `agent-hand-${index}`;
-      forge(agent, { k: "set.tools", names });
+      forge(agent, { k: "set.tool", name });
       const out: string[] = [];
-      runAudit({ agent, home, check: true, write: (text) => out.push(text) });
+      expect(runAudit({ agent, home, check: true, write: (text) => out.push(text) })).toBe(1);
       expect(out.join("\n")).toContain("a damaged line");
     }
   });
@@ -749,8 +774,13 @@ describe("the recorder", () => {
     expect(raw).not.toContain("bad tool!");
     expect(raw).not.toContain("bad cap!");
     const lines = auditTrail("agent-odd", home).files.flatMap((file) => file.lines);
-    expect(lines.find((line) => line.k === "set.tools")?.names).toEqual(["other", "read"]);
-    expect(lines.find((line) => line.k === "set.caps")?.names).toEqual(["flair", "other"]);
+    expect(lines.map((line) => [line.k, line.name])).toEqual([
+      ["set", undefined],
+      ["set.cap", "other"],
+      ["set.cap", "flair"],
+      ["set.tool", "other"],
+      ["set.tool", "read"],
+    ]);
   });
 
   it("writes under BOB_STATE_DIR/trail/<agent> when home is omitted", () => {
@@ -1472,7 +1502,7 @@ describe("the reader", () => {
     // Process 1 stands for a process that is running and belongs to someone else.
     wanted.push(`${time()} last line; no stop line; a process 1 is running`);
     const footer = [
-      "Not recorded yet: a session's settings.",
+      "What a program does that a tool starts is not recorded.",
       "The agent's own account writes these files.",
     ];
     const report = (agent: string, bounds: { from?: string; to?: string } = {}): string[] => {
@@ -1608,7 +1638,7 @@ describe("the reader", () => {
     expect(formatReport(auditTrail("agent-a", home))).toEqual([
       ...wanted,
       "No faults found in the files.",
-      "Not recorded yet: a session's settings.",
+      "What a program does that a tool starts is not recorded.",
       "The agent's own account writes these files.",
     ]);
   });
@@ -2207,7 +2237,7 @@ describe("the file list", () => {
     const clock = { t: Date.UTC(2026, 11, 27, 9, 0, 0) };
     const time = (): string => new Date(clock.t).toLocaleString("sv-SE");
     const footer = [
-      "Not recorded yet: a session's settings.",
+      "What a program does that a tool starts is not recorded.",
       "The agent's own account writes these files.",
     ];
 
