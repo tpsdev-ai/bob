@@ -2472,9 +2472,9 @@ export async function runLaunch(opts: LaunchOptions): Promise<number> {
   });
   // bob#609: only here, so a setup session, which bob also opens in the TUI, does not get it.
   config.launch = true;
-  // bob#625: the trail of this process, open before the first request to Flair. pi's
-  // agent_start and agent_settled give it one turn per agent run. pi ends the process
-  // when the person leaves, so nothing here can come after the session (openTrail).
+  // bob#625: the trail of this process, before the first request below. pi's agent_start and
+  // agent_settled give it one turn per agent run. pi ends the process when the person leaves,
+  // so nothing here can come after the session (openTrail).
   config.trail = openTrail({ agent: opts.name });
   // bob#254 — the interactive path builds a real system prompt too, so it loads
   // the bootstrap before the session is opened. bob#185 item 5 — same for the
