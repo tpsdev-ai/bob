@@ -235,6 +235,7 @@ test.each([
           BOB_TEST_NPM_VERSION: matches ? version : "0.0.0",
           BOB_TEST_NPM_PROBE_STATUS: String(probeStatus),
           BOB_TEST_PUBLISH_MARKER: marker,
+          BOB_TARBALL: join(root, "bob.tgz"),
         },
         encoding: "utf8",
       });

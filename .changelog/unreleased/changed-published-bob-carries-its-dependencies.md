@@ -1,0 +1,1 @@
+- **The published package carries its production dependencies, pinned by this repository's `overrides`.** The release job installs them once in a staging folder and packs them into the tarball, and `scripts/verify-pack.mjs` refuses a published tree whose overridden versions differ, an `npm audit --omit=dev` finding, or a `.npmrc` or `.env*` file in the tarball.

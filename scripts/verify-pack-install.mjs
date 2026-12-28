@@ -97,6 +97,7 @@ function lockEntryName(key, entry) {
 }
 
 function isPackedTarball(resolved, installDir, tarball) {
+  if (typeof tarball !== "string" || tarball === "") return false;
   if (typeof resolved !== "string" || !resolved.startsWith("file:")) return false;
   try {
     return (
@@ -233,6 +234,47 @@ async function assertPublishTimes(
 }
 
 /**
+ * Refuse a lock whose registry versions are unsupported or published after
+ * `now`'s cutoff, and return how many versions were checked. `tarball` is the
+ * packed artifact when the lock installs it; callers that install from a
+ * package.json pass none.
+ */
+export async function assertLockReleaseAge({
+  lock,
+  installDir,
+  tarball,
+  registry = DEFAULT_REGISTRY,
+  now = Date.now(),
+  fetchImpl = globalThis.fetch,
+  timeoutMs = DEFAULT_TIMEOUT_MS,
+  concurrency = DEFAULT_CONCURRENCY,
+}) {
+  positiveInteger(timeoutMs, "timeoutMs");
+  positiveInteger(concurrency, "concurrency");
+  if (typeof fetchImpl !== "function") throw new Error("no fetch implementation available");
+  const baseRegistry = registry.replace(/\/+$/, "");
+  const { versions, problems } = lockRegistryVersions(lock, {
+    installDir,
+    tarball,
+    registry: baseRegistry,
+  });
+  if (problems.length > 0) {
+    throw namedError(
+      "UnsupportedResolution",
+      `refusing ${problems.length} lock entr(ies) that cannot be verified:\n  ${problems.join("\n  ")}`,
+    );
+  }
+  await assertPublishTimes(versions, {
+    registry: baseRegistry,
+    cutoffMs: now - RELEASE_AGE_MS,
+    fetchImpl,
+    timeoutMs,
+    concurrency,
+  });
+  return versions.length;
+}
+
+/**
  * Resolve `tarball`'s dependencies with npm into a lock, verify every resolved
  * registry version's publish time against `now`'s cutoff, then `npm ci` from
  * that lock. Returns `{ cutoff, checked }`.
@@ -250,6 +292,7 @@ export async function installVerifiedTarball({
   timeoutMs = DEFAULT_TIMEOUT_MS,
   concurrency = DEFAULT_CONCURRENCY,
   commandTimeoutMs = DEFAULT_COMMAND_TIMEOUT_MS,
+  bundled = false,
 }) {
   positiveInteger(timeoutMs, "timeoutMs");
   positiveInteger(concurrency, "concurrency");
@@ -257,7 +300,6 @@ export async function installVerifiedTarball({
   if (typeof fetchImpl !== "function") throw new Error("no fetch implementation available");
   const baseRegistry = registry.replace(/\/+$/, "");
   const cutoff = releaseAgeCutoff(now);
-  const cutoffMs = now - RELEASE_AGE_MS;
   const home = env.HOME;
   if (typeof home !== "string" || home === "") {
     throw namedError("UnisolatedHome", "the install environment has no scratch HOME");
@@ -312,35 +354,57 @@ export async function installVerifiedTarball({
   }
 
   const lock = JSON.parse(readFileSync(join(installDir, "package-lock.json"), "utf8"));
-  const { versions, problems } = lockRegistryVersions(lock, {
+  const checked = await assertLockReleaseAge({
+    lock,
     installDir,
     tarball,
     registry: baseRegistry,
-  });
-  if (problems.length > 0) {
-    throw namedError(
-      "UnsupportedResolution",
-      `refusing ${problems.length} lock entr(ies) that cannot be verified:\n  ${problems.join("\n  ")}`,
-    );
-  }
-  await assertPublishTimes(versions, {
-    registry: baseRegistry,
-    cutoffMs,
+    now,
     fetchImpl,
     timeoutMs,
     concurrency,
   });
 
-  const installed = await run("npm", ["ci", "--no-audit", "--no-fund", ...registryArgs], {
-    cwd: installDir,
-    env: installEnv,
-    timeoutMs: commandTimeoutMs,
-  });
+  const installed = bundled
+    ? await run(
+        "npm",
+        ["install", "--ignore-scripts", "--no-audit", "--no-fund", ...registryArgs],
+        {
+          cwd: installDir,
+          env: installEnv,
+          timeoutMs: commandTimeoutMs,
+        },
+      )
+    : await run("npm", ["ci", "--no-audit", "--no-fund", ...registryArgs], {
+        cwd: installDir,
+        env: installEnv,
+        timeoutMs: commandTimeoutMs,
+      });
   if (installed.code !== 0) {
-    throw namedError(
+    const error = namedError(
       "InstallFailed",
-      `npm ci failed after the release-age check: ${installed.timedOut ? "timed out" : `exit ${installed.code}`}`,
+      `npm ${bundled ? "install" : "ci"} failed after the release-age check: ${installed.timedOut ? "timed out" : `exit ${installed.code}`}`,
     );
+    error.output = installed.stderr || installed.stdout;
+    throw error;
   }
-  return { cutoff, checked: versions.length };
+  if (!bundled) return { cutoff, checked };
+
+  // A tarball with `bundleDependencies` carries its tree inside it, and the
+  // bundled packages declare their own dependency ranges. `npm ci` refuses
+  // that lock (the declared ranges of the bundled packages are not entries in
+  // it), so install from the lock with `npm install` instead, then verify the
+  // lock it writes before reporting the tree as installed.
+  const finalLock = JSON.parse(readFileSync(join(installDir, "package-lock.json"), "utf8"));
+  const rechecked = await assertLockReleaseAge({
+    lock: finalLock,
+    installDir,
+    tarball,
+    registry: baseRegistry,
+    now,
+    fetchImpl,
+    timeoutMs,
+    concurrency,
+  });
+  return { cutoff, checked: rechecked };
 }

@@ -167,20 +167,33 @@ jobs:
       - name: Build
         run: bun run build
 
-      - name: Preflight — pack, install and run the artifact this will stage
-        # `npm stage publish` builds its tarball exactly the way `npm pack` does,
-        # so packing here and USING the result is a faithful preflight: it
-        # installs the tarball into a scratch dir with an isolated HOME and npm
+      - name: Preflight — stage the tarball, install and run it
+        # stage-package.mjs makes the tarball once: the build output with its
+        # production dependencies inside the package, installed in a scratch
+        # folder under this repository's `overrides`. `npm stage publish` does
+        # not pack on its own — it sends the file it is given — so verify-pack
+        # installs THAT tarball into a scratch dir with an isolated HOME and npm
         # cache, runs the installed `bob`, loads every blessed capability through
         # the installed package, and asserts a missing capability is still a
         # clean exit-1 error. Same script CI runs on every PR.
+        #
+        # A plain `npm pack` would be the wrong preflight for this workflow: it
+        # leaves the dependencies out of the tarball, so the artifact installed
+        # here would not be the artifact published.
         #
         # This subsumes the old per-package `workspace:` guard (npm does not
         # rewrite `workspace:` specs on publish, unlike bun — which is what made
         # that class of breakage invisible in local dev). The guard is still in
         # there; it just no longer needs six iterations, because there is one
         # package and it has no internal dependencies left to get wrong.
-        run: sfw node scripts/verify-pack.mjs
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/bob-package"
+          sfw node scripts/stage-package.mjs "$out"
+          tarball="$(ls "$out"/*.tgz)"
+          test -f "$tarball" || { echo "stage-package produced no tarball in $out" >&2; exit 1; }
+          sfw node scripts/verify-pack.mjs --tarball "$tarball"
+          echo "BOB_TARBALL=$tarball" >> "$GITHUB_ENV"
 
       - name: Stage-publish
         run: |
@@ -188,7 +201,7 @@ jobs:
           name="$(node -p "require('./package.json').name")"
           echo "::group::npm stage publish — $name"
           v=$(npm --version) || { echo "npm --version failed" >&2; exit 1; }; test "$v" = "11.21.1" || { echo "npm is $v, expected the pinned 11.21.1" >&2; exit 1; }
-          npm stage publish
+          npm stage publish "$BOB_TARBALL"
           echo "::endgroup::"
 
       - name: Summary

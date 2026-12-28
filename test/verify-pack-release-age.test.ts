@@ -241,7 +241,7 @@ test("an inherited exclusion is refused before npm runs", () => {
 
 test("verify-pack builds its install environment and installs through the verified helper", () => {
   const source = readFileSync(VERIFY_PACK, "utf8");
-  expect(source).toContain("releaseAgeInstallEnv(");
+  expect(source).toContain("createPackEnv(");
   expect(source).toContain("installVerifiedTarball(");
   expect(source).toContain("release-age cutoff:");
 });
@@ -437,6 +437,12 @@ async function verifyPack(
         '  cd "$BOB_PACK_FIXTURE" || exit 1',
         `  exec ${JSON.stringify(realNpm)} "$@"`,
         "fi",
+        // stage-package.mjs resolves and installs inside its own scratch
+        // folder before verify-pack sees the tarball; only the consumer
+        // install is made to fail here.
+        'case "$PWD" in',
+        "  */bob-stage-package-*) exec " + JSON.stringify(realNpm) + ' "$@" ;;',
+        "esac",
         'echo "npm error code ETARGET" >&2',
         'echo "npm error notarget No matching version found for fixture-lib@^1.0.0." >&2',
         "exit 1",
