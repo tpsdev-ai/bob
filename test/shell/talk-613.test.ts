@@ -614,9 +614,12 @@ describe("bob talk: the end and the locks (bob#613)", () => {
     );
   }
 
-  it(
-    "cut-short: a lookup during which the talk ends has no end in the trail, and the call after it no line",
-    async () => {
+  it.each([
+    ["exit", "exit\r"],
+    ["Ctrl-C", "\u0003"],
+  ])(
+    "cut-short: a lookup during which %s ends the talk has no end in the trail, and the call after it no line",
+    async (_what, typed) => {
       const calls = [...(LOOKUP.calls ?? []), ["mail_search", { query: "plan" }]] as Said["calls"];
       const operations = ["events.list", "events.get", "messages.list", "messages.get"];
       const t = setUp({ policy: { operations }, say: () => ({ calls }) });
@@ -626,7 +629,7 @@ describe("bob talk: the end and the locks (bob#613)", () => {
         () => existsSync(join(t.root, "asked-google")),
         () => talk.screen(),
       );
-      talk.type("exit\r");
+      talk.type(typed);
       expect(await talk.ends()).toBe(0);
       const read = auditTrail(AGENT, join(t.root, "home"));
       expect(read.findings).toEqual([]);
