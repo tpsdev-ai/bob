@@ -656,15 +656,16 @@ and for a call that bob's client did not send), its milliseconds and, when it en
 or `not-found`, in `rows` how many rows the client returned, wrote or deleted; `start`
 has none, because bob takes one text from Flair's answer. A `mem.row` line follows for
 each of these rows, with its `id`, its owner in `of` when the row names one, and `vis`:
-`private`, `shared` or `unknown`; for a write these are what bob asked for. An id of the
-form that bob gives (a name of `a-z`, `0-9` and `-` with at most 64 characters, a hyphen
-and a UUID) is kept; any other is `other`, because it can be words that somebody chose.
-An owner without a name of that form is `another name`. `mem.held` says how many rows a
-filter took out: memories that the conversation may not see, or, when bob lists the
-memories of another agent, private ones and those of anyone else; what only a limit cuts
-off is not counted. When a turn with a number was open as the use began, these lines
-have that number. The `mem` line is written when the use has ended for bob: one that a
-kill cuts off has none, and a write that `failed` can still be in Flair.
+`private`, `shared` or `unknown`; for a write these are what bob asked for. An id is
+kept when it is a name of `a-z`, `0-9` and `-` with at most 64 characters, a hyphen and
+a UUID, as bob gives them to most memories; any other is `other`, because it can be
+words that somebody chose. An owner without such a name is `another name`. `mem.held`
+says how many rows a filter took out: memories that the conversation may not see, or,
+when bob lists the memories of another agent, private ones and those of anyone else;
+what only a limit cuts off is not counted. When a turn with a number was open as the use
+began, these lines have that number. The `mem` line is written when the use has ended
+for bob: one that a kill cuts off has none, and a write that `failed` can still be in
+Flair.
 
 From the `start` line to the `stop` line, bob writes down the outbound connections and
 requests that Node and undici announce of this process, and the programs that it starts. A
@@ -712,13 +713,13 @@ them.
 `bob audit <agent> [--from <time>] [--to <time>] [--json] [--check]` prints the starts
 and stops, what each session is made of, the arrivals that became no turn, the turns
 with their tools, files, refusals, model calls, requests, failed connections, programs
-and memory use, the model calls, memory requests, connections, requests and programs
-outside a turn and, without `--from` and `--to`, how each process stands whose file has
-a whole line and no stop line. A time is `HH:MM` (today), `YYYY-MM-DD` or
-`YYYY-MM-DDTHH:MM`, on this computer's clock. The report ends by saying that what a
-program does that a tool starts is not recorded, and that the agent's own account writes
-the files. `--json` prints the whole lines themselves, with or without `--check`; with a
-time range only those within it, so the end of a turn can be missing there.
+and memory use, the model calls, memory use, connections, requests and programs outside
+a turn and, without `--from` and `--to`, how each process stands whose file has a whole
+line and no stop line. A time is `HH:MM` (today), `YYYY-MM-DD` or `YYYY-MM-DDTHH:MM`, on
+this computer's clock. The report ends by saying that what a program does that a tool
+starts is not recorded, and that the agent's own account writes the files. `--json`
+prints the whole lines themselves, with or without `--check`; with a time range only
+those within it, so the end of a turn can be missing there.
 
 `--check` alone prints what is wrong with the files instead of the report: a line that
 is not whole or was changed, one that was removed or added between two others, a hole, a
