@@ -1,12 +1,16 @@
 import { execFileSync, execSync, spawn, spawnSync } from "node:child_process";
+import { createSocket } from "node:dgram";
 import { channel } from "node:diagnostics_channel";
+import { Resolver } from "node:dns/promises";
 import { EventEmitter, once } from "node:events";
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
+import http2 from "node:http2";
 import https from "node:https";
 import net from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Worker } from "node:worker_threads";
 import { request as undiciRequest } from "undici";
 import { WebSocket, WebSocketServer } from "ws";
 
@@ -731,6 +735,63 @@ async function scenarioQ() {
   }
 }
 
+/** What has a connection's lines only, and then what has none. */
+async function scenarioR() {
+  openTrail({ agent: "agent-a" });
+  const second = http2.createServer((_req, res) => res.end("second"));
+  second.listen(0, "127.0.0.1");
+  await once(second, "listening");
+  const seen = [];
+  const { server, port, close } = await startHttpServer((req, res) => {
+    seen.push(req.url);
+    res.end("ok");
+  });
+  const wss = new WebSocketServer({ server });
+  const udp = createSocket("udp4");
+  try {
+    const session = http2.connect(`http://127.0.0.1:${second.address().port}`);
+    const stream = session.request({ ":path": "/second" });
+    stream.setEncoding("utf8");
+    let text = "";
+    for await (const piece of stream) text += piece;
+    seen.push(text);
+    session.close();
+    await once(session, "close");
+
+    const own = new globalThis.WebSocket(`ws://127.0.0.1:${port}/own`);
+    await once(own, "open");
+    seen.push("open");
+    own.close();
+    await once(own, "close");
+
+    udp.bind(0, "127.0.0.1");
+    await once(udp, "listening");
+    const { port: udpPort } = udp.address();
+    const sender = createSocket("udp4");
+    sender.send("datagram", udpPort, "127.0.0.1");
+    seen.push(String((await once(udp, "message"))[0]));
+    sender.close();
+
+    const resolver = new Resolver();
+    resolver.setServers([`127.0.0.1:${udpPort}`]);
+    const asked = resolver.resolve4("name.test").catch((error) => error.code);
+    seen.push((await once(udp, "message"))[0].includes("name") ? "question" : "other");
+    resolver.cancel();
+    await asked;
+
+    const url = `http://127.0.0.1:${port}/worker`;
+    const code = `fetch(${JSON.stringify(url)}).then((answer) => answer.text());`;
+    await once(new Worker(code, { eval: true }), "exit");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    console.log(JSON.stringify({ second: second.address().port, port, seen }));
+  } finally {
+    udp.close();
+    wss.close();
+    second.close();
+    await close();
+  }
+}
+
 const scenarios = {
   a: scenarioA,
   b: scenarioB,
@@ -749,6 +810,7 @@ const scenarios = {
   o: scenarioO,
   p: scenarioP,
   q: scenarioQ,
+  r: scenarioR,
 };
 
 const run = scenarios[process.argv[2]];
