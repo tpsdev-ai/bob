@@ -22,6 +22,7 @@ import {
 } from "../../src/shell/pr-memory.js";
 import { type RunSession, type RunSessionConfig, runAgent } from "../../src/shell/run.js";
 import type { RunTimer } from "../../src/shell/run-bounds.js";
+import { auditTrail } from "../../src/shell/trail/audit.js";
 import { makeFakeFlair } from "./flair-fake.js";
 
 const AGENT = "testbot";
@@ -327,6 +328,67 @@ describe("`bob run` with a launcher pr_ref", () => {
       const expected = [...fields, "tags", "subject", ...added];
       expect(records.map((record) => Object.keys(record))).toEqual([expected, expected]);
       expect(records.map((record) => record.source)).toEqual([source, source]);
+    },
+  );
+
+  it.each([["completed"], ["failed"]])(
+    "the trail counts the memory of a round's end to its turn (%s round, #625)",
+    async (outcome) => {
+      const before = process.env.BOB_STATE_DIR;
+      process.env.BOB_STATE_DIR = join(root, "state");
+      try {
+        const stub = await startMemoryStub();
+        stubs.push(stub);
+        scaffold(root, stub.url, keyFile);
+        const round = (session: RunSession) =>
+          runAgent({
+            name: AGENT,
+            prompt: "a round",
+            agentsRoot: root,
+            taskBinding: binding(PR),
+            sessionFactory: async () => session,
+          }).then(
+            () => {},
+            () => {},
+          );
+        for (let i = 0; i < 4; i += 1) await round(scriptedSession());
+        // Old enough to be taken away at the end of the next round.
+        const [old] = stub.memories.values();
+        (old as Record<string, unknown>).createdAt = "2026-01-01T00:00:00.000Z";
+        const known = new Set(auditTrail(AGENT).files.map(({ path }) => path));
+        const session = scriptedSession();
+        if (outcome === "failed")
+          session.prompt = async () => {
+            throw new Error("the model is gone");
+          };
+        await round(session);
+        const last = auditTrail(AGENT).files.filter(({ path }) => !known.has(path));
+        expect(last).toHaveLength(1);
+        const lines = last[0].lines;
+        const turn = lines.find(({ k }) => k === "turn")?.n;
+        expect(turn).toBeNumber();
+        expect(lines.findLast(({ k }) => k === "turn.end")?.res).toBe(
+          outcome === "failed" ? "failed" : "ok",
+        );
+        const uses = lines.filter(({ k }) => k === "mem");
+        const ended = uses.filter(({ n }) => (n as number) > (turn as number));
+        expect(ended.map((use) => [use.op, use.res, use.rows, use.turn])).toEqual([
+          ["write", "ok", 1, turn],
+          ["list", "ok", 2, turn],
+          ["delete", "ok", 1, turn],
+        ]);
+        const rows = lines.filter(
+          ({ k, step }) => k === "mem.row" && ended.some(({ n }) => n === step),
+        );
+        expect(rows.map((row) => row.turn)).toEqual([turn, turn, turn, turn]);
+        // What a round reads before it starts is no turn's.
+        const early = uses.filter((use) => !ended.includes(use));
+        expect(early.map((use) => [use.op, use.turn])).toContainEqual(["list", undefined]);
+        expect(early.every((use) => use.turn === undefined)).toBe(true);
+      } finally {
+        if (before === undefined) delete process.env.BOB_STATE_DIR;
+        else process.env.BOB_STATE_DIR = before;
+      }
     },
   );
 
