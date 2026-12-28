@@ -598,8 +598,9 @@ private path into the name of a provider or a model.
 A direct message, a server message that bob was to answer, a job, a mail or a transcript
 that became no turn has an `in.no` line, with where it arrived, the job when one names
 it, and why: `not-allowed` (bob takes none of this kind, or did not accept its sender,
-place or signature), `busy`, `duplicate`, `malformed`, `stopping`, `no-text` or `failed`
-(an error came before the turn began). The line holds no name, id, address or text of
+place or signature), `busy` (its turn could not begin then, as when the robot is muted),
+`duplicate`, `malformed`, `stopping`, `no-text` or `failed` (an error came before the turn
+began). The line holds no name, id, address or text of
 anybody. It is written when that is decided: a mail that stays in the inbox for another
 try has none yet, and a message or a job whose turn has not come when the process is
 killed has none at all. A server message has none when it does not address bob and
