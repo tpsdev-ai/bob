@@ -1998,6 +1998,17 @@ describe("the file list", () => {
     ]);
   });
 
+  it("writes no path through a link in the place of the list, and reads none", () => {
+    const r = rec("agent-link", { t: Date.UTC(2026, 11, 27, 9, 0, 0) });
+    r.start({ ver: "1.0.0", pid: 1010 });
+    const other = join(home, "other.txt");
+    writeFileSync(other, '[1,"/tmp/not-this-one.ts"]\n');
+    symlinkSync(other, r.path.replace(/\.jsonl$/, ".files"));
+    expect(r.fileNumber("/tmp/a.ts")).toBeUndefined();
+    expect(readFileSync(other, "utf8")).toBe('[1,"/tmp/not-this-one.ts"]\n');
+    expect(auditTrail("agent-link", home).files[0].files.size).toBe(0);
+  });
+
   it("returns undefined and keeps writing tool lines when .files is a folder", () => {
     const clock = { t: Date.UTC(2026, 11, 27, 9, 0, 0) };
     const r = rec("agent-folder", clock);
