@@ -891,6 +891,9 @@ async function scenarioR() {
     seen.push(String((await once(udp, "message"))[0]));
     sender.close();
 
+    // A signal to another program, here one that only asks whether it is there.
+    process.kill(process.ppid, 0);
+
     const resolver = new Resolver();
     resolver.setServers([`127.0.0.1:${udpPort}`]);
     const asked = resolver.resolve4("name.test").catch((error) => error.code);
