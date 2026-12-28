@@ -3,8 +3,8 @@
 // refreshes of a provider's cache and those of a talk all go through the runtime, so this is the
 // one place that records them. The lines name the provider and the model, count the tokens the
 // server reported and say how the request ended; the prompt, the answer and an error's text are
-// in neither. What the provider's client repeats inside one request is one request here. A
-// process that is killed in between leaves a `model` line without its end.
+// in neither. What the provider's client repeats inside one request is one request here. When a
+// process is killed in between, the `model` line that it could write is there without its end.
 
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
@@ -28,8 +28,11 @@ const RESULTS = new Map([
   ["aborted", "cut-off"],
 ]);
 
-/** What a request of pi's own is for. pi gives these options to its refreshes and its
- *  summaries, and none of its other requests has them. */
+/** `api` of a model that stands for a choice between others. */
+const VIRTUAL_MODEL_API = "pi-virtual";
+
+/** What a request is for, as far as its options tell. pi gives these to its refreshes and its
+ *  summaries and to none of its other requests; an extension can give them to one of its own. */
 function useOf(options: Options | undefined): string | undefined {
   if (options?.disableContinuation === true) return "refresh";
   return options?.cacheRetention === "none" ? "summary" : undefined;
@@ -44,10 +47,12 @@ function resultOf(model: Model, options: Options | undefined, answer?: Assistant
   return refusal === "other" ? how : refusal;
 }
 
-/** The sum of the counts that are numbers above zero; pi can hand on one that is no number. */
+/** The sum of the counts that are numbers above zero, where it is a whole number that a file
+ *  can hold exactly; pi hands on what a server sent. */
 function count(...values: unknown[]): number | undefined {
   const good = values.filter((value) => Number.isFinite(value) && (value as number) > 0);
-  return (good as number[]).reduce((sum, value) => sum + value, 0) || undefined;
+  const sum = (good as number[]).reduce((total, value) => total + value, 0);
+  return Number.isSafeInteger(sum) && sum > 0 ? sum : undefined;
 }
 
 /** Record each request that `runtime` streams from now on. */
@@ -57,9 +62,12 @@ export function recordModelCalls(
 ): void {
   const recorded = (inner: StreamSimple): StreamSimple => {
     return (model, context, options) => {
+      // pi routes a virtual model by asking the runtime again, with the model it chose.
+      if (model.api === VIRTUAL_MODEL_API) return inner(model, context, options);
       const names = { prov: model.provider, model: model.id, use: useOf(options) };
       const start = trail.ms();
-      const turn = trail.openTurn;
+      // The number now: a turn can be open before it has one.
+      const turn = trail.openTurn?.n;
       const step = trail.record("model", names);
       const end = (answer?: AssistantMessage): void => {
         const usage = answer?.usage;
@@ -72,7 +80,7 @@ export function recordModelCalls(
         };
         const res = resultOf(model, options, answer);
         const fields = { ...names, ...tokens, ms: trail.ms() - start, res };
-        trail.record("model.end", fields, { step, turn: turn?.n });
+        trail.record("model.end", fields, { step, turn });
       };
       try {
         const stream = inner(model, context, options);

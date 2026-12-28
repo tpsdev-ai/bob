@@ -20,6 +20,7 @@ import {
   SessionManager,
 } from "@earendil-works/pi-coding-agent";
 import { serializeMailTurnInput } from "../../src/capabilities/tps-mail/prompt.js";
+import { providerRefusalOf } from "../../src/shell/provider-refusal.js";
 import {
   type RunSession,
   type RunSessionConfig,
@@ -846,6 +847,97 @@ describe("an interactive launch records one turn per agent run", () => {
     expect(byStep.map((l) => [l.k, l.step, l.use, l.res])).toEqual([
       ["model.end", own?.n, undefined, "ok"],
       ["model.end", refresh?.n, "refresh", "ok"],
+    ]);
+  }, 30_000);
+
+  it("keeps the reason of a refused refresh apart from that of the turn's own request", async () => {
+    for (const own of [402, 429]) {
+      const refresh = own === 402 ? 429 : 402;
+      const agent = `refused-${own}`;
+      const trail = new TrailRecorder({ agent, home: root });
+      let session: RunSession | undefined;
+      const admission = createTurnAdmission({
+        log: () => {},
+        trail,
+        voiceSession: async () => session as RunSession,
+      });
+      const refreshed = Promise.withResolvers<void>();
+      const refused = async (options: SimpleStreamOptions | undefined, status: number) =>
+        options?.onResponse?.({ status, headers: {} }, {} as never);
+      const { runtime } = await buildLiveSession({
+        trail,
+        admission,
+        model: {
+          promptCache: { short: 10.05 },
+          cost: { input: 10, output: 10, cacheRead: 1, cacheWrite: 0 },
+        },
+        steps: [
+          { text: "one", input: 100_000 },
+          {
+            stop: "error",
+            // The server has refused it before the refresh, which ends first.
+            before: async (options) => {
+              await refused(options, own);
+              await refreshed.promise;
+              await new Promise((resolve) => setTimeout(resolve, 20));
+            },
+          },
+          {
+            stop: "error",
+            before: async (options) => {
+              await refused(options, refresh);
+              refreshed.resolve();
+            },
+          },
+        ],
+      });
+      session = runtime.session as unknown as RunSession;
+      admission.start();
+      await admission.admitTurn(VOICE, "One.");
+      const reason = { 402: "payment", 429: "limit" } as Record<number, string>;
+      await admission.admitTurn(VOICE, "Two.");
+      // What the admission reads after a turn.
+      const refusal = providerRefusalOf(runtime.session.messages.at(-1));
+      const lines = auditTrail(agent, root).files.flatMap((file) => file.lines);
+      const ends = lines.filter((l) => l.k === "model.end").map((l) => [l.use, l.res]);
+      expect([refusal?.class, ends]).toEqual([
+        reason[own],
+        [
+          [undefined, "ok"],
+          ["refresh", reason[refresh]],
+          [undefined, reason[own]],
+        ],
+      ]);
+    }
+  }, 30_000);
+
+  it("records what pi sends for a virtual model once, with the model that was chosen", async () => {
+    const trail = new TrailRecorder({ agent: "testbot", home: root });
+    let sent = 0;
+    const step = { text: "one", input: 19, before: () => void sent++ };
+    const { runtime } = await buildLiveSession({ trail, launch: true, steps: [step] });
+    const models = runtime.session.modelRuntime;
+    const chosen = models.getModel(STUB_PROVIDER, "claude-sonnet-4-6");
+    const routes = [
+      () => ({ model: chosen as never }),
+      () => {
+        throw new Error("no choice");
+      },
+    ];
+    for (const [index, route] of routes.entries()) {
+      const names = { provider: "router", id: `choice-${index}` };
+      models.registerVirtualModel({ ...names, name: "Choice", route });
+      const virtual = models.getModel(names.provider, names.id);
+      await models.streamSimple(virtual as never, { messages: [] }).result();
+    }
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const lines = auditTrail("testbot", root).files.flatMap((file) => file.lines);
+    expect([sent, lines.map((l) => [l.k, l.prov, l.model, l.in, l.res])]).toEqual([
+      1,
+      [
+        ["model", STUB_PROVIDER, "claude-sonnet-4-6", undefined, undefined],
+        ["model.end", STUB_PROVIDER, "claude-sonnet-4-6", 19, "ok"],
+      ],
     ]);
   }, 30_000);
 
