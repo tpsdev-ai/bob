@@ -481,6 +481,21 @@ describe("the memory steps", () => {
     );
   });
 
+  it("a write has no line while Flair has it, and ends as failed when Flair kept it and answered 500", async () => {
+    const kept: unknown[] = [];
+    await withFlair(
+      async (asked) => {
+        kept.push([asked.path.startsWith("/Memory/"), told()]);
+        return { status: 500, body: {} };
+      },
+      async (_flair, client) => {
+        expect((await outcomeOf(() => client.write("a memory", {}))).ok).toBe(false);
+        expect(kept).toEqual([[true, []]]);
+        expect(told()).toEqual([mem(2, { op: "write", res: "failed", ms: expect.any(Number) })]);
+      },
+    );
+  });
+
   it("a timeout writes one failed line on rejection, stays one after late reply", async () => {
     const getGate = Promise.withResolvers<void>();
     const getSent = Promise.withResolvers<void>();
