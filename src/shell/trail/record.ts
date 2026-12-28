@@ -3,10 +3,10 @@
 // One process writes one file, <trail>/<agent>/<YYYY-MM>/<boot>.jsonl, where the
 // month is that of its start. One JSON line per step, chained by SHA-256. A step
 // is counted even when its line cannot be written; a `gap` line then comes before
-// the next line that can be. Nothing here holds a message, an answer, a path or an
-// argument: each kind of line has a fixed table of fields with a fixed type, and a
-// value that does not fit its type becomes `other` (`unlisted` for a name,
-// `unknown` for a parent). The recorder deletes no file and no folder.
+// the next line that can be. No line holds a message, an answer, a path or an argument:
+// each kind has a fixed table of fields, and each field a value of its type or the word
+// that stands for one that does not fit: `other`, `unlisted` for a name, `unknown` for a
+// parent. The recorder deletes no file and no folder.
 
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomBytes } from "node:crypto";
@@ -142,33 +142,40 @@ export const TRAIL_KINDS: Record<string, TrailKindSpec> = {
 };
 
 const NAME_RE = /^[A-Za-z0-9._:/-]{1,64}$/;
-const VERSION_RE = /^[0-9]+(?:\.[0-9]+){0,3}$/;
+const VERSION_RE = /^[0-9]{1,9}(?:\.[0-9]{1,9}){0,3}$/;
 const BOOT_RE = /^[0-9a-f]{16}$/;
 /** The names that a line may hold; any other one is written as `unlisted`. */
 export type TrailNames = Record<"tool" | "job", ReadonlySet<string>>;
 
-function cleanField(spec: TrailFieldSpec, value: unknown, names: TrailNames): unknown {
-  const text = typeof value === "string" ? value : "";
-  switch (spec.type) {
-    case "number":
-      return Number.isFinite(value) ? value : "other";
-    case "boolean":
-      return typeof value === "boolean" ? value : "other";
-    case "version":
-      return VERSION_RE.test(text) ? text : "other";
-    case "enum":
-      return spec.values?.includes(text) ? text : "other";
-    case "tool":
-    case "job":
-      return names[spec.type].has(text) && NAME_RE.test(text) ? text : "unlisted";
-    case "name":
-      return NAME_RE.test(text) ? text : "other";
-    case "parent":
-      return BOOT_RE.test(text) ? text : "unknown";
-  }
+function hasType(spec: TrailFieldSpec, value: unknown): boolean {
+  if (spec.type === "number") return Number.isFinite(value);
+  if (spec.type === "boolean") return typeof value === "boolean";
+  if (typeof value !== "string") return false;
+  if (spec.type === "enum") return spec.values?.includes(value) === true;
+  if (spec.type === "version") return VERSION_RE.test(value);
+  return (spec.type === "parent" ? BOOT_RE : NAME_RE).test(value);
 }
 
-/** Only the fields of the kind's table, each with a value of the table's type. */
+/** The word in a line for a value that does not fit. */
+function wordFor({ type }: TrailFieldSpec): string {
+  if (type === "tool" || type === "job") return "unlisted";
+  return type === "parent" ? "unknown" : "other";
+}
+
+function cleanField(spec: TrailFieldSpec, value: unknown, names: TrailNames): unknown {
+  const { type } = spec;
+  const known = (type !== "tool" && type !== "job") || names[type].has(String(value));
+  return known && hasType(spec, value) ? value : wordFor(spec);
+}
+
+/** Whether a line of this kind can hold this field with this value. */
+export function canHold(kind: string, key: string, value: unknown): boolean {
+  const table = Object.hasOwn(TRAIL_KINDS, kind) ? TRAIL_KINDS[kind] : {};
+  return Object.hasOwn(table, key) && (hasType(table[key], value) || value === wordFor(table[key]));
+}
+
+/** Only the fields of the kind's table, each with a value of its type or the word for one
+ *  that does not fit. */
 export function cleanFields(
   kind: string,
   fields: Record<string, unknown>,
@@ -253,6 +260,7 @@ export class TrailRecorder {
   /** The first step without a line, and why; the next `gap` line names it. */
   private owed: { from: number; why: string } | undefined;
   private stopped = false;
+  private made = false;
 
   constructor(opts: RecorderOptions) {
     if (!AGENT_NAME.test(opts.agent)) {
@@ -290,8 +298,10 @@ export class TrailRecorder {
     return this.record("start", fields);
   }
 
-  /** The last line. Whatever is recorded after it is dropped. */
+  /** The last line. Whatever is recorded after it is dropped. A trail that was removed
+   *  meanwhile is not made again for it; one that could not be made until now is. */
   stop(rc: number): number | undefined {
+    if (this.made && !existsSync(this.path)) return undefined;
     const n = this.record("stop", { rc });
     this.stopped = true;
     return n;
@@ -321,7 +331,7 @@ export class TrailRecorder {
     return undefined;
   }
 
-  /** The folders from the trail down, made if missing; a link is not one of them. */
+  /** Make the folders from the trail down if they are missing, and refuse one that is a link. */
   private checkFolders(): void {
     for (const folder of this.folders) {
       mkdirSync(folder, { recursive: true, mode: 0o700 });
@@ -344,11 +354,12 @@ export class TrailRecorder {
       const { O_APPEND, O_CREAT, O_NOFOLLOW, O_NONBLOCK, O_WRONLY } = fsConstants;
       const flags = O_APPEND | O_CREAT | O_NOFOLLOW | O_NONBLOCK | O_WRONLY;
       const fd = openSync(this.path, flags, 0o600);
+      this.made = true;
       try {
         const { size } = fstatSync(fd);
         const wrote = this.sink(fd, data);
         if (wrote !== data.length) {
-          // Take the part back: the next line needs a row of its own.
+          // Take the part back if the disk allows it: the next line needs a row of its own.
           ftruncateSync(fd, size);
           return "disk-full";
         }
@@ -389,17 +400,14 @@ export class TrailRecorder {
 const running: TrailRecorder[] = [];
 
 process.once("exit", (code) => {
-  for (const trail of running) {
-    // A trail that was removed meanwhile is not made again for its last line.
-    if (existsSync(trail.path)) trail.stop(code);
-  }
+  for (const trail of running) trail.stop(code);
 });
 
 /**
  * Open the trail of this process: `start` now, and `stop` with the exit code when the
  * process exits. This is the only place that writes `stop`; pi's terminal ends the
- * process itself and returns to no caller. A bob that this process
- * starts finds this process's boot id in BOB_TRAIL_PARENT.
+ * process itself and returns to no caller. A bob that is started with this process's
+ * environment finds this process's boot id in BOB_TRAIL_PARENT.
  */
 export function openTrail(opts: RecorderOptions): TrailRecorder {
   const trail = new TrailRecorder(opts);
