@@ -252,10 +252,11 @@ function openOf(lines: readonly TrailLine[], kind: string): TrailLine[] {
 }
 
 /** How many calls each model had, by how they ended, and their tokens. A call is its
- *  `model.end` line, or its `model` line while it has no end. */
+ *  `model.end` line, or its `model` line while it has no end. A name can hold a slash and
+ *  no space, so a space tells the provider from the model. */
 function modelText(calls: readonly TrailLine[]): string {
   const names = countNames(calls, (call) => {
-    return `${String(call.prov)}/${String(call.model)} ${String(call.res ?? "without an end")}`;
+    return `${String(call.prov)} ${String(call.model)} ${String(call.res ?? "without an end")}`;
   });
   const sum = (key: string): number =>
     calls.reduce((total, call) => total + (Number(call[key]) || 0), 0);
