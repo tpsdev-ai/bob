@@ -273,7 +273,7 @@ it("does not wait at a named pipe in place of a file, and still copies the other
   expect(spawnSync("mkfifo", [join(folder, "2026-12", pipe)]).status).toBe(0);
   const args = ["audit", "agent-a", "--copy", folder];
   const res = spawnSync("node", [builtCli, ...args], {
-    env: { ...process.env, HOME: copyHome, BOB_STATE_DIR: join(copyHome, ".bob") },
+    env: { ...process.env, HOME: copyHome, BOB_STATE_DIR: join(root, "state") },
     encoding: "utf8",
     timeout: 10_000,
     // Held in open(2), it would not hear a signal that can be handled.
@@ -281,7 +281,11 @@ it("does not wait at a named pipe in place of a file, and still copies the other
   });
   expect([res.status, res.stdout.split("\n")]).toEqual([
     1,
-    [`${copyPath(`2026-12/${pipe}`)}: cannot be copied`, "copied 1 new line(s) from 1 file(s)", ""],
+    [
+      `${join(root, "state", "trail", "agent-a", "2026-12", pipe)}: cannot be copied`,
+      "copied 1 new line(s) from 1 file(s)",
+      "",
+    ],
   ]);
 }, 15_000);
 
@@ -354,6 +358,24 @@ for (const [what, put] of inPlace) {
     });
   }
 }
+
+it("names a month that cannot be read on both sides twice", () => {
+  const r = rec({ t: Date.UTC(2026, 11, 27, 9, 0, 0) });
+  r.start({ ver: "1.0.0", pid: 999018 });
+  expect(copy().code).toBe(0);
+  const months = [dirname(r.path), copyPath("2026-12")];
+  for (const [i, path] of months.entries()) {
+    renameSync(path, join(root, `moved-${i}`));
+    writeFileSync(path, "");
+  }
+  expect(copy()).toEqual({
+    code: 1,
+    lines: [
+      ...months.map((path) => `${path}: cannot be read as a folder`),
+      "copied 0 new line(s) from 0 file(s)",
+    ],
+  });
+});
 
 it("keeps the copy closed to other accounts", () => {
   const r = rec({ t: Date.UTC(2026, 11, 27, 9, 0, 0) });

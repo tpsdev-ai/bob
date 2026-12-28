@@ -43,16 +43,16 @@ function entries(path: string): string[] {
   return readdirSync(path);
 }
 
-/** The trail files below `root` as `<YYYY-MM>/<boot>.jsonl`; other names are passed over. A
- *  month that cannot be read goes into `unreadable` with its path. */
-function trailFiles(root: string, names: string[], unreadable: Map<string, string>): Set<string> {
+/** The trail files below `root` as `<YYYY-MM>/<boot>.jsonl`; other names are passed over. The
+ *  path of a month that cannot be read goes into `unreadable`. */
+function trailFiles(root: string, names: string[], unreadable: Set<string>): Set<string> {
   const files = new Set<string>();
   for (const month of names.filter((name) => MONTH.test(name))) {
     try {
       for (const name of entries(join(root, month)))
         if (FILE.test(name)) files.add(`${month}/${name}`);
     } catch {
-      unreadable.set(month, join(root, month));
+      unreadable.add(join(root, month));
     }
   }
   return files;
@@ -91,7 +91,7 @@ export function runAuditCopy({ agent, folder, home, write = console.log }: CopyO
   }
   const base = trailBase(home);
   const root = join(base, agent);
-  const unreadable = new Map<string, string>();
+  const unreadable = new Set<string>();
   let fetched: Set<string>;
   try {
     fetched = trailFiles(folder, readdirSync(folder), unreadable);
@@ -116,13 +116,13 @@ export function runAuditCopy({ agent, folder, home, write = console.log }: CopyO
   const note = (file: string, message: string): void => {
     findings.push({ file, message, fatal: true });
   };
-  for (const path of unreadable.values()) note(path, "cannot be read as a folder");
+  for (const path of unreadable) note(path, "cannot be read as a folder");
   let lines = 0;
   let files = 0;
   for (const name of [...new Set([...fetched, ...copied])].sort()) {
     // Without a look at both sides there is nothing to compare, and nothing is copied.
-    if (unreadable.has(dirname(name))) continue;
     const path = join(root, name);
+    if ([path, join(folder, name)].some((file) => unreadable.has(dirname(file)))) continue;
     if (!fetched.has(name)) {
       note(path, "gone since the last copy");
       continue;
