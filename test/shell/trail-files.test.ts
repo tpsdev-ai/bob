@@ -1614,6 +1614,25 @@ describe("the reader", () => {
     ]);
   });
 
+  it("tells the rows of each memory use, also those that were written after the time range", () => {
+    const clock = { t: Date.UTC(2026, 11, 27, 9, 0, 0) };
+    const r = rec("agent-a", clock);
+    const id = "agent-a-11111111-2222-4333-8444-555555555555";
+    for (const of of ["agent-a", "agent-b"]) {
+      const step = r.record("mem", { op: "search", res: "ok", rows: 2, ms: 0 });
+      for (let i = 0; i < 2; i++) {
+        clock.t += 1000;
+        r.record("mem.row", { id, of, vis: "shared" }, { step });
+      }
+    }
+    const read = auditTrail("agent-a", home);
+    const said = formatReport(read, undefined, clock.t - 2000);
+    expect(said.slice(0, -3).map((text) => text.slice(20))).toEqual([
+      "memory: search 1, 2 read (its own 2)",
+      "memory: search 1, 2 read (agent-b 2)",
+    ]);
+  });
+
   it("outside a turn, a program or a model call that begins in the time range and ends after it is told as open", () => {
     const clock = { t: Date.UTC(2026, 11, 27, 9, 0, 0) };
     const r = rec("agent-a", clock);
