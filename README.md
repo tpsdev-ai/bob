@@ -564,10 +564,11 @@ has none. bob deletes no trail file.
 
 A `model` line comes before each request that a session or a talk sends to a model, with
 the provider and the model, and `summary` when the request shortens the session. Its
-`model.end` says how it ended (`ok`, `capped`, `cut-off`, `limit`, `payment`,
-`not-included`, `down` or `failed`) and has the tokens that the server reported: `in`
-without those it had cached, `cached`, `out`, and `think`, which is part of `out`. A
-second try after an empty answer is a request of its own.
+`model.end` says how it ended: `ok`, `capped` (at the output limit), `cut-off` or
+`failed`; the resident runtime also tells a refusal's reason, `limit`, `payment`,
+`not-included` or `down`. It has the tokens that the server reported: `in` without those
+it had cached, `cached`, `out`, and `think`, which is part of `out`. A second try after an
+empty answer is a request of its own.
 
 A `conn` line is a connection that this process made or could not make, with the host as
 it was asked for, or `unix` for a local socket; its `conn.end` has the bytes read and
