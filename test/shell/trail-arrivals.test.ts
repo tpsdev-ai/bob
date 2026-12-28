@@ -3,6 +3,7 @@
 // on the diagnostics channel, and the turn admission writes directly to it.
 
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { spawnSync } from "node:child_process";
 import { channel } from "node:diagnostics_channel";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -745,6 +746,25 @@ describe("cron and mail", () => {
     expect(lines()).toEqual(refused);
   }, 15_000);
 
+  it("writes nothing for a mail about which nothing is decided when bob stops", async () => {
+    const trail = opened();
+    const inbox = join(home, "inbox");
+    const flint = testKey();
+    const resolveKey = (async () => {
+      throw new Error("no answer");
+    }) as never;
+    const consumer = mailConsumer(inbox, { flint }, { resolveKey });
+    const mail = { from: "flint", to: "agent-a", body: MARK, messageId: "id-open" };
+    writeRecord(inbox, "1.json", mailRecord(signTestEnvelope(mail, flint)));
+    consumer.start();
+    await consumer.poll();
+    expect(consumer.stats.verifyUnavailable).toBe(1);
+    await consumer.stop();
+    trail.stop(0);
+    expect(existsSync(join(inbox, "new", "1.json"))).toBe(true);
+    expect(allLines().map(({ k }) => k)).toEqual(["start", "stop"]);
+  }, 15_000);
+
   for (const outcome of [{ kind: "final", text: "ok" }, { kind: "silent" }] as const)
     it(`writes nothing for a mail whose turn ended (${outcome.kind}) and that leaves the inbox later`, async () => {
       opened();
@@ -867,7 +887,7 @@ describe("cron and mail", () => {
         await consumer.poll();
         expect(existsSync(join(inbox, "new", "1.json"))).toBe(true);
         expect([tries, consumer.stats.dispatchFailed, lines()]).toEqual([1, 1, []]);
-        // For the one that cannot be started, the call itself throws.
+        // For the one that cannot be started, `spawn` itself throws.
         const answer = name === "plain/none" ? [] : ["kind", "reason", "detail"];
         expect(told).toEqual(answer);
         if (then === "refused") keys.flint = testKey();
@@ -885,6 +905,39 @@ describe("cron and mail", () => {
         const why = then === "refused" ? "not-allowed" : "duplicate";
         expect(lines()).toEqual(ran ? [] : [line(lines()[0]?.n as number, { org: "mail", why })]);
       }, 15_000);
+
+  it("a launch that fails answers with a kind, a reason and a detail, and nothing beside them, when nobody listens", () => {
+    // In a process of its own, because here the trail listens.
+    const source = `
+      import { spawn } from "node:child_process";
+      import { channel } from "node:diagnostics_channel";
+      import { launcherTurnRunner } from ${JSON.stringify(join(import.meta.dir, "../../src/shell/mail-consumer.ts"))};
+      const heard = [channel("bob:trail").hasSubscribers];
+      const launches = [];
+      for (const launcherPath of JSON.parse(process.env.LAUNCHERS)) {
+        const { message } = await new Promise((resolve) => spawn(launcherPath).on("error", resolve));
+        const input = { sender: "flint", messageId: "id-1", body: "hi" };
+        const outcome = await launcherTurnRunner({ launcherPath })(input, new AbortController().signal);
+        launches.push({ keys: Reflect.ownKeys(outcome), outcome, message });
+      }
+      heard.push(channel("bob:trail").hasSubscribers);
+      console.log(JSON.stringify({ heard, launches }));`;
+    const paths = [join(home, "none"), join(home, "plain")];
+    writeFileSync(paths[1], "", { mode: 0o600 });
+    const env = { ...process.env, LAUNCHERS: JSON.stringify(paths) };
+    const { stdout } = spawnSync(process.execPath, ["-e", source], { env, encoding: "utf8" });
+    const { heard, launches } = JSON.parse(stdout);
+    expect(heard).toEqual([false, false]);
+    expect(launches).toEqual(
+      ["launcher-missing", "exit"].map((reason, i) => {
+        const { message } = launches[i];
+        const outcome = { kind: "failed", reason, detail: `${paths[i]}: ${message}` };
+        return { keys: ["kind", "reason", "detail"], outcome, message };
+      }),
+    );
+    expect(launches[0].message).toContain("ENOENT");
+    expect(launches[1].message).toContain("EACCES");
+  }, 15_000);
 
   it("writes nothing for a mail whose program ran once, also when the launcher is gone at the next try", async () => {
     opened();
