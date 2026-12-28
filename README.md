@@ -662,18 +662,19 @@ only after a stop, because a process may be writing it. bob does not notice line
 removed from the end of a file, a file that is gone, or a file that was written anew;
 a copy of the trail on a second machine does (below).
 
-`bob audit <agent> --copy <folder>` reads the agent's trail in `<folder>` and keeps
-this machine's copy under `~/.bob/trail/<agent>`. A new file is copied, and so is one
-whose first bytes are the copy's and that is longer, up to its last line end; a file
-that is not the beginning of the copy, or one that is gone from `<folder>`, is a
-finding, and the copy stays as it was. The faults of the copy's lines follow, then
-`copied <n> new line(s) from <m> file(s)`. A second machine runs it hourly:
+`bob audit <agent> --copy <folder>` is for a second machine. There, `<folder>` holds the
+agent's trail as it was fetched just now, and `~/.bob/trail/<agent>` the copy from the
+last time. Each file must still begin with its copy; then bob takes the new whole lines.
+A file that was changed, is gone or cannot be read is named, its copy stays, and the exit
+code is 1, as for a fault that `--check` finds in the copy. The lists of paths (`<boot>.files`) are not
+copied. Two commands that the second machine runs every hour:
 
-    rsync -a --delete <host>:.bob/trail/<agent>/ <folder>/
-    bob audit <agent> --copy <folder>
+    rsync -a --delete <host>:.bob/trail/<agent>/ <folder>/ \
+      && bob audit <agent> --copy <folder>
 
-A difference is found up to the last copy and not after it, and the agent's own
-account can still write a false line that nobody contradicts.
+A change is found in lines that were copied before it, not in newer ones, and the
+agent's own account can still write a false line. On the second machine `bob audit
+<agent>` reads the copy like any other trail.
 
 ## `run` logs and retention
 

@@ -1,1 +1,1 @@
-- **`bob audit <agent> --copy <folder>` keeps a second copy of the trail on this machine.** It reports what changed in the fetched trail since the last copy, and the faults in the lines of the copy.
+- **A copy of the audit trail on a second machine shows what the trail cannot notice by itself.** `bob audit <agent> --copy <folder>` compares the trail that was just fetched into a folder with this machine's last copy of it. A file that is gone, or that no longer begins with its copy, is reported with exit code 1 and keeps its copy; new lines are added to the copy.

@@ -1,10 +1,14 @@
-// copy.ts — `bob audit <agent> --copy <folder>`: keep this machine's copy of the trail
-// and say what changed in `folder` since the last copy.
+// copy.ts — `bob audit <agent> --copy <folder>`, for a second machine: `folder` holds the
+// agent's trail as it was fetched just now, and this machine's own trail folder the copy that
+// bob took the last time. Each copy must still be the beginning of its file. Then bob takes
+// the new lines. This finds what the trail cannot notice by itself: lines that were cut from
+// the end, a file that is gone, and one that was written anew.
 
 import { randomBytes } from "node:crypto";
 import {
   closeSync,
   constants,
+  existsSync,
   fstatSync,
   lstatSync,
   mkdirSync,
@@ -12,10 +16,10 @@ import {
   readdirSync,
   readFileSync,
   renameSync,
-  unlinkSync,
-  writeSync,
+  rmSync,
+  writeFileSync,
 } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { dirname, join } from "node:path";
 import { AGENT_NAME } from "../agent-name.js";
 import { auditTrail, type Finding } from "./audit.js";
 import { trailBase } from "./record.js";
@@ -25,193 +29,103 @@ const FILE = /^[0-9a-f]{16}\.jsonl$/;
 
 export interface CopyOptions {
   agent: string;
+  /** Holds `<YYYY-MM>/<boot>.jsonl`, as the agent's own trail folder does. */
   folder: string;
   home?: string;
   write?: (text: string) => void;
 }
 
-/** The month folders of one folder, in name order. */
-function months(path: string): string[] {
-  try {
-    return readdirSync(path)
-      .filter((name) => MONTH.test(name))
-      .sort();
-  } catch {
-    return [];
-  }
+/** The trail files of a folder as `<YYYY-MM>/<boot>.jsonl`; anything else is passed over. */
+function trailFiles(root: string, unreadable: (month: string) => void): string[] {
+  const months = readdirSync(root).filter((name) => MONTH.test(name));
+  return months.sort().flatMap((month) => {
+    try {
+      if (!lstatSync(join(root, month)).isDirectory()) throw new Error("no folder");
+      const names = readdirSync(join(root, month)).filter((name) => FILE.test(name));
+      return names.sort().map((name) => `${month}/${name}`);
+    } catch {
+      unreadable(month);
+      return [];
+    }
+  });
 }
 
-/** The whole file, or undefined when it is no regular file or cannot be read. */
-function readWhole(path: string): Buffer | undefined {
-  let fd: number;
+/** The bytes of a regular file. Throws for a link and for everything else that is none. */
+function bytesOf(path: string): Buffer {
+  // Without O_NONBLOCK a named pipe would hold the call until something writes to it.
+  const { O_NOFOLLOW, O_NONBLOCK, O_RDONLY } = constants;
+  const fd = openSync(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
   try {
-    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
-  } catch {
-    return undefined;
-  }
-  try {
-    if (!fstatSync(fd).isFile()) return undefined;
+    if (!fstatSync(fd).isFile()) throw new Error("no regular file");
     return readFileSync(fd);
-  } catch {
-    return undefined;
   } finally {
     closeSync(fd);
   }
 }
 
-type CopyRead = { kind: "none" } | { kind: "error" } | { kind: "data"; data: Buffer };
-
-/** The copy's bytes, or that there is none, or that one is there but cannot be read. */
-function readCopy(path: string): CopyRead {
-  let fd: number;
-  try {
-    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
-  } catch (err) {
-    return (err as NodeJS.ErrnoException).code === "ENOENT" ? { kind: "none" } : { kind: "error" };
-  }
-  try {
-    if (!fstatSync(fd).isFile()) return { kind: "error" };
-    return { kind: "data", data: readFileSync(fd) };
-  } catch {
-    return { kind: "error" };
-  } finally {
-    closeSync(fd);
-  }
-}
-
-function countLines(data: Buffer): number {
-  let lines = 0;
-  for (const byte of data) if (byte === 0x0a) lines += 1;
-  return lines;
-}
-
-/** Write the copy in one step: a temporary name in the same folder, then a rename. */
+/** Write a copy under another name and rename it, so that it is never there in part. */
 function writeCopy(path: string, data: Buffer): void {
-  const folder = dirname(path);
-  mkdirSync(folder, { recursive: true, mode: 0o700 });
-  if (!lstatSync(folder).isDirectory()) throw new Error("not a folder");
-  const temp = join(
-    folder,
-    `.${basename(path)}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`,
-  );
+  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+  const temp = `${path}.${randomBytes(6).toString("hex")}`;
   try {
-    const fd = openSync(temp, "wx", 0o600);
-    try {
-      let at = 0;
-      while (at < data.length) at += writeSync(fd, data, at, data.length - at);
-    } finally {
-      closeSync(fd);
-    }
+    writeFileSync(temp, data, { flag: "wx", mode: 0o600 });
     renameSync(temp, path);
-  } catch (err) {
-    try {
-      unlinkSync(temp);
-    } catch {}
-    throw err;
+  } finally {
+    rmSync(temp, { force: true });
   }
 }
 
-/** Run `bob audit <agent> --copy <folder>`. Returns the exit code. */
-export function runAuditCopy(opts: CopyOptions): number {
-  const write = opts.write ?? ((text: string) => process.stdout.write(`${text}\n`));
-  if (!AGENT_NAME.test(opts.agent)) {
-    write(`bob audit: '${opts.agent}' is not a valid agent name`);
+/** Run `bob audit <agent> --copy <folder>`. Returns the exit code: 1 with any finding. */
+export function runAuditCopy({ agent, folder, home, write = console.log }: CopyOptions): number {
+  if (!AGENT_NAME.test(agent)) {
+    write(`bob audit: '${agent}' is not a valid agent name`);
     return 2;
   }
-  try {
-    if (!lstatSync(opts.folder).isDirectory()) throw new Error("not a folder");
-  } catch {
-    write(`bob audit: '${opts.folder}' is not a folder`);
-    return 2;
-  }
-  const root = join(trailBase(opts.home), opts.agent);
+  const root = join(trailBase(home), agent);
   const findings: Finding[] = [];
-  const note = (file: string, message: string): void => {
-    findings.push({ file, message, fatal: true });
+  const note = (name: string, message: string): void => {
+    findings.push({ file: join(root, name), message, fatal: true });
   };
-  const seen = new Set<string>();
   const unreadable = new Set<string>();
-  const present: string[] = [];
-  let lines = 0;
-  let files = 0;
-  for (const month of months(opts.folder)) {
-    const source = join(opts.folder, month);
-    let names: string[];
-    try {
-      if (!lstatSync(source).isDirectory()) throw new Error("not a folder");
-      names = readdirSync(source)
-        .filter((name) => FILE.test(name))
-        .sort();
-    } catch {
+  let fetched: string[];
+  try {
+    fetched = trailFiles(folder, (month) => {
       unreadable.add(month);
-      note(join(root, month), "cannot be read");
-      continue;
-    }
-    for (const name of names) {
-      seen.add(`${month}/${name}`);
-      const copyPath = join(root, month, name);
-      const data = readWhole(join(source, name));
-      if (data === undefined) {
-        note(copyPath, "cannot be read");
-        continue;
-      }
-      // A last line without its end is not taken: the agent may be writing it.
-      const whole = data.subarray(0, data.lastIndexOf(0x0a) + 1);
-      const copy = readCopy(copyPath);
-      if (copy.kind === "error") {
-        note(copyPath, "cannot be read");
-        continue;
-      }
-      if (copy.kind === "none") {
-        try {
-          writeCopy(copyPath, whole);
-        } catch {
-          note(copyPath, "cannot be written");
-          continue;
-        }
-        const added = countLines(whole);
-        lines += added;
-        if (added > 0) files += 1;
-        continue;
-      }
-      if (!whole.subarray(0, copy.data.length).equals(copy.data)) {
-        note(copyPath, "changed since the last copy");
-        continue;
-      }
-      if (whole.length === copy.data.length) continue;
-      try {
-        writeCopy(copyPath, whole);
-      } catch {
-        note(copyPath, "cannot be written");
-        continue;
-      }
-      const added = countLines(whole.subarray(copy.data.length));
-      lines += added;
-      if (added > 0) files += 1;
-    }
+      note(month, "cannot be read");
+    });
+  } catch {
+    write(`bob audit: '${folder}' is not a folder that I can read`);
+    return 2;
   }
-  for (const month of months(root)) {
-    let names: string[];
-    try {
-      names = readdirSync(join(root, month))
-        .filter((name) => FILE.test(name))
-        .sort();
-    } catch {
-      continue;
-    }
-    for (const name of names) {
-      present.push(`${month}/${name}`);
-      if (!unreadable.has(month) && !seen.has(`${month}/${name}`))
-        note(join(root, month, name), "gone since the last copy");
-    }
-  }
-  if (seen.size === 0 && present.length === 0 && findings.length === 0) {
-    write(`There is no trail for ${opts.agent} in ${opts.folder}.`);
+  const copied = existsSync(root) ? trailFiles(root, (month) => note(month, "cannot be read")) : [];
+  if (fetched.length + copied.length + findings.length === 0) {
+    write(`There is no trail for ${agent} in ${folder}.`);
     return 1;
   }
-  // A fault in the lines of the copy is a fault here too.
-  for (const finding of auditTrail(opts.agent, opts.home).findings)
-    if (finding.fatal) findings.push(finding);
+  let lines = 0;
+  let files = 0;
+  for (const name of fetched) {
+    try {
+      const data = bytesOf(join(folder, name));
+      // A last line without its end stays out: the agent may be writing it.
+      const whole = data.subarray(0, data.lastIndexOf("\n") + 1);
+      const copy = copied.includes(name) ? bytesOf(join(root, name)) : Buffer.alloc(0);
+      if (!whole.subarray(0, copy.length).equals(copy)) {
+        note(name, "changed since the last copy");
+      } else if (whole.length > copy.length) {
+        writeCopy(join(root, name), whole);
+        lines += whole.subarray(copy.length).filter((byte) => byte === 0x0a).length;
+        files += 1;
+      }
+    } catch {
+      note(name, "cannot be copied");
+    }
+  }
+  for (const name of copied) {
+    if (!fetched.includes(name) && !unreadable.has(dirname(name)))
+      note(name, "gone since the last copy");
+  }
+  findings.push(...auditTrail(agent, home).findings.filter((finding) => finding.fatal));
   for (const { file, row, message } of findings)
     write(`${file}${row === undefined ? "" : `:${row}`}: ${message}`);
   write(`copied ${lines} new line(s) from ${files} file(s)`);

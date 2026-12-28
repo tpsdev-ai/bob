@@ -3,6 +3,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { spawnSync } from "node:child_process";
 import {
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -234,7 +235,7 @@ it("reports a link in place of a file and does not follow it", () => {
 
   const res = copy();
   expect(res.code).toBe(1);
-  expect(res.lines).toEqual([`${target}: cannot be read`, "copied 0 new line(s) from 0 file(s)"]);
+  expect(res.lines).toEqual([`${target}: cannot be copied`, "copied 0 new line(s) from 0 file(s)"]);
   expect(() => readFileSync(target)).toThrow();
 });
 
@@ -257,9 +258,46 @@ it("reports a folder in place of a file", () => {
   const res = copy();
   expect(res.code).toBe(1);
   expect(res.lines).toEqual([
-    `${copyPath(`2026-12/${name}`)}: cannot be read`,
+    `${copyPath(`2026-12/${name}`)}: cannot be copied`,
     "copied 0 new line(s) from 0 file(s)",
   ]);
+});
+
+it("does not wait at a named pipe in place of a file, and still copies the others", () => {
+  const r = rec({ t: Date.UTC(2026, 11, 27, 9, 0, 0) });
+  r.start({ ver: "1.0.0", pid: 999012 });
+  const pipe = "0000000000000000.jsonl";
+  expect(spawnSync("mkfifo", [join(folder, "2026-12", pipe)]).status).toBe(0);
+  const args = ["audit", "agent-a", "--copy", folder];
+  const res = spawnSync("node", [builtCli, ...args], {
+    env: { ...process.env, HOME: copyHome, BOB_STATE_DIR: join(copyHome, ".bob") },
+    encoding: "utf8",
+    timeout: 10_000,
+  });
+  expect([res.status, res.stdout.split("\n")]).toEqual([
+    1,
+    [`${copyPath(`2026-12/${pipe}`)}: cannot be copied`, "copied 1 new line(s) from 1 file(s)", ""],
+  ]);
+}, 15_000);
+
+it("copies nothing from a file without a whole line", () => {
+  const name = "dddddddddddddddd.jsonl";
+  mkdirSync(join(folder, "2026-12"), { recursive: true });
+  writeFileSync(join(folder, "2026-12", name), '{"v":1');
+  expect(copy()).toEqual({ code: 0, lines: ["copied 0 new line(s) from 0 file(s)"] });
+  expect(existsSync(copyPath(`2026-12/${name}`))).toBe(false);
+});
+
+it("names a file whose copy cannot be written, and leaves no part of it", () => {
+  const r = rec({ t: Date.UTC(2026, 11, 27, 9, 0, 0) });
+  r.start({ ver: "1.0.0", pid: 999013 });
+  const target = copyPath(`2026-12/${basename(r.path)}`);
+  mkdirSync(target, { recursive: true });
+  const res = copy();
+  expect(res.code).toBe(1);
+  expect(res.lines[0]).toBe(`${target}: cannot be copied`);
+  expect(res.lines.at(-1)).toBe("copied 0 new line(s) from 0 file(s)");
+  expect(readdirSync(copyPath("2026-12"))).toEqual([basename(r.path)]);
 });
 
 it("passes over other names without a word and copies no file list", () => {
