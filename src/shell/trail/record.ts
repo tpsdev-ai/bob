@@ -108,7 +108,8 @@ export const TRAIL_KINDS: Record<string, TrailKindSpec> = {
 const NAME_RE = /^[A-Za-z0-9._:/-]{1,64}$/;
 const VERSION_RE = /^[0-9]{1,9}(?:\.[0-9]{1,9}){0,3}$/;
 const BOOT_RE = /^[0-9a-f]{16}$/;
-/** The names that a line may hold; any other one is written as `unlisted`. */
+/** The names that a line may hold; any other one, and one without the form of a name, is
+ *  written as `unlisted`. */
 export type TrailNames = Record<"tool" | "job", ReadonlySet<string>>;
 
 function hasType(spec: TrailFieldSpec, value: unknown): boolean {
@@ -367,9 +368,9 @@ process.once("exit", (code) => {
 });
 
 /**
- * Open the trail of this process: `start` now, and `stop` with the exit code from Node's
- * `exit` event, which does not come when a signal without a handler ends the process. This is
- * the only place that writes `stop`; pi's terminal ends the process itself and returns to no
+ * Open the trail of this process: try to write `start` now, and `stop` with the exit code at
+ * Node's `exit` event, unless the file was removed and is still gone. The event does not come
+ * when a signal without a handler ends the process. This is the only place that writes `stop`; pi's terminal ends the process itself and returns to no
  * caller. A bob that is started with this process's environment finds this process's boot id
  * in BOB_TRAIL_PARENT.
  */
