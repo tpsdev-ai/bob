@@ -15,7 +15,6 @@
 // `agent_start` to `agent_settled`. That is how the terminal sessions (`bob launch` and the
 // setup sessions) get their turn lines.
 
-import { resolve } from "node:path";
 import type { InlineExtension } from "@earendil-works/pi-coding-agent";
 import type { TrailRecorder } from "./record.js";
 
@@ -39,7 +38,7 @@ interface ToolEndEvent extends ToolEvent {
 /** The part of pi's extension interface that this file uses. */
 interface TrailPi {
   on(event: "tool_execution_start", handler: () => void): void;
-  on(event: "tool_call", handler: (event: ToolEvent, ctx?: { cwd?: unknown }) => void): void;
+  on(event: "tool_call", handler: (event: ToolEvent) => void): void;
   on(event: "tool_execution_end", handler: (event: ToolEndEvent) => void): void;
   on(event: "turn_start", handler: () => void): void;
   on(event: "turn_end", handler: (event: { message?: { stopReason?: string } }) => void): void;
@@ -55,18 +54,12 @@ function refusedWhy(text: string): string {
   return text === "Operation aborted" ? "cut-off" : "other";
 }
 
-function toolFile(
-  recorder: TrailRecorder,
-  input: unknown,
-  ctx: { cwd?: unknown } | undefined,
-): number | undefined {
+/** The number of the `path` that a tool was given. The list has the path as it was given,
+ *  because each tool has its own way to find the file: pi's know `~`, for example. */
+function toolFile(recorder: TrailRecorder, input: unknown): number | undefined {
   try {
-    const path = (input as { path?: unknown } | null | undefined)?.path;
-    const cwd = ctx?.cwd;
-    if (typeof path !== "string" || path === "" || typeof cwd !== "string" || cwd === "") {
-      return undefined;
-    }
-    return recorder.fileNumber(resolve(cwd, path));
+    const { path } = Object(input) as { path?: unknown };
+    return typeof path === "string" && path !== "" ? recorder.fileNumber(path) : undefined;
   } catch {
     return undefined;
   }
@@ -97,10 +90,10 @@ export function createTrailExtension(
         preparing = true;
         refusal.why = undefined;
       });
-      pi.on("tool_call", ({ toolCallId: id, toolName: name, input }, ctx) => {
+      pi.on("tool_call", ({ toolCallId: id, toolName: name, input }) => {
         preparing = false;
         recorder.setRegisteredTools(pi.getActiveTools());
-        const step = recorder.record("tool", { name, file: toolFile(recorder, input, ctx) });
+        const step = recorder.record("tool", { name, file: toolFile(recorder, input) });
         open.push({ id, name, step });
       });
       pi.on("tool_execution_end", ({ toolCallId: id, toolName: name, ...event }) => {

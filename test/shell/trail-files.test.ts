@@ -75,7 +75,7 @@ function runScript(
   });
 }
 
-type PiHandler = (event: Record<string, unknown>, ctx?: Record<string, unknown>) => unknown;
+type PiHandler = (event: Record<string, unknown>) => unknown;
 
 function wireExtension(
   recorder: TrailRecorder,
@@ -2154,25 +2154,19 @@ describe("the file list", () => {
     expect(auditTrail("agent-link", home).files[0].files.size).toBe(0);
   });
 
-  it("gives no number to a path that is empty or no text, or when the folder is not known", () => {
+  it("gives no number to a path that is empty or no text, and keeps every other as it was given", () => {
     const r = rec("agent-no-path", { t: Date.UTC(2026, 11, 27, 9, 0, 0) });
     r.setRegisteredTools(["read"]);
     const handlers = wireExtension(r, ["read"]);
-    const calls = [
-      { path: "", cwd: "/w" },
-      { path: 42, cwd: "/w" },
-      { path: "a.ts", cwd: "" },
-      { path: "a.ts", cwd: undefined },
-      { path: "a.ts", cwd: "/w" },
-    ];
-    for (const [i, { path, cwd }] of calls.entries()) {
+    const paths = ["", 42, "a.ts", "./a.ts", "~/a.ts", "@a.ts", "/w/../a.ts", "a.ts"];
+    for (const [i, path] of paths.entries()) {
       const event = { toolCallId: `c${i}`, toolName: "read", input: { path } };
-      expect(handlers.tool_call?.(event, { cwd })).toBeUndefined();
+      expect(handlers.tool_call?.(event)).toBeUndefined();
     }
     const [file] = auditTrail("agent-no-path", home).files;
     const tools = file.lines.filter((line) => line.k === "tool");
-    expect(tools.map((line) => line.file)).toEqual([undefined, undefined, undefined, undefined, 1]);
-    expect([...file.files]).toEqual([[1, "/w/a.ts"]]);
+    expect(tools.map((line) => line.file)).toEqual([undefined, undefined, 1, 2, 3, 4, 5, 1]);
+    expect([...file.files.values()]).toEqual(["a.ts", "./a.ts", "~/a.ts", "@a.ts", "/w/../a.ts"]);
   });
 
   it("returns undefined and keeps writing tool lines when .files is a folder", () => {
@@ -2185,10 +2179,7 @@ describe("the file list", () => {
     expect(r.fileNumber("/tmp/blocked.ts")).toBeUndefined();
     const handlers = wireExtension(r, ["read"]);
     expect(
-      handlers.tool_call?.(
-        { toolCallId: "1", toolName: "read", input: { path: "a.ts" } },
-        { cwd: "/w" },
-      ),
+      handlers.tool_call?.({ toolCallId: "1", toolName: "read", input: { path: "a.ts" } }),
     ).toBeUndefined();
     r.stop(0);
 

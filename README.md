@@ -575,14 +575,14 @@ nothing from an entry. When the `tool` line cannot be written, the lookup is not
 and the talk says that it has no answer.
 
 The `tool` line of a tool that was given a `path` has a number in `file`, unless the
-path is empty or no text, the session has no working directory, a limit below is reached
-or the list cannot be written. The list `<boot>.files` beside the trail has the path for
-each number, made absolute from the agent's working directory. It is a file of its own
-because a path is text; it is not part of the chain, so `--check` does not notice a
-change in it. A process numbers at most 10,000 paths, and none that is longer than 4,096
-characters when it is absolute. `bob audit` prints up to ten paths for a turn. What a
-program reads or writes that a tool starts is not recorded, and neither are the files of
-`apply_patch`.
+path is empty or no text, a limit below is reached or the list cannot be written. The
+list `<boot>.files` beside the trail has the path for each number, as the tool was given
+it. A relative one starts at the agent's working directory; for pi's tools `~` is the
+home folder. The list is a file of its own because a path is text; it is not part of the
+chain, so `--check` does not notice a change in it. A process numbers at most 10,000
+paths, and none that is longer than 4,096 characters. `bob audit` prints up to ten paths
+for a turn. What a program reads or writes that a tool starts is not recorded, and
+neither are the files of `apply_patch`.
 
 A `model` line comes before each request that a session or a talk sends to a chat model
 through pi, with the names that pi has for the provider and the model. `use` marks two
