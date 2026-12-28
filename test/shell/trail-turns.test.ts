@@ -438,4 +438,34 @@ describe("a resident process's trail", () => {
       ["turn.end", "unlisted", "ok"],
     ]);
   }, 30_000);
+
+  it("has a line for each arrival that waits when its session cannot be opened", async () => {
+    scaffold("agent-a");
+    const boom = new Error("no such model");
+    const turns: Promise<unknown>[] = [];
+    const started = startPersistent({
+      name: "agent-a",
+      agentsRoot: home,
+      log: () => {},
+      sessionFactory: async (config) => {
+        for (const channelId of ["1", "2", "3", "4"]) {
+          const turn = config.turnAdmission?.admitTurn({ kind: "discord", channelId }, "hi");
+          turns.push(Promise.resolve(turn).catch((err: Error) => err.message));
+        }
+        throw boom;
+      },
+    });
+    const error = await started.then(
+      () => undefined,
+      (err: unknown) => err,
+    );
+    // Read at once: the process can end now.
+    const [file] = auditTrail("agent-a").files;
+    expect(error).toBe(boom);
+    expect(file.lines.map(({ k, conv, why }) => [k, conv, why])).toEqual([
+      ["start", undefined, undefined],
+      ...[1, 2, 3, 4].map((conv) => ["in.no", conv, "stopping"]),
+    ]);
+    expect(await Promise.all(turns)).toEqual(Array(4).fill("bob: turn admission is closed"));
+  }, 30_000);
 });

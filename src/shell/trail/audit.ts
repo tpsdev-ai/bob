@@ -260,7 +260,6 @@ function memoryText(lines: readonly TrailLine[]): string | undefined {
   const whose = [
     countNames(rows, (line) => {
       if (line.of === undefined) return "no owner";
-      if (line.of === "other") return "another name";
       return line.of === line.agent ? "its own" : String(line.of);
     }),
     missing > 0 && `without a line ${missing}`,

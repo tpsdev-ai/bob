@@ -33,6 +33,7 @@ import {
   type RunSessionConfig,
   runMailTurnLaunch,
 } from "../../../src/shell/run.js";
+import { auditTrail } from "../../../src/shell/trail/audit.js";
 import {
   boundOrigin,
   getSessionOrigin,
@@ -57,7 +58,7 @@ const API = "/api/v10/channels";
 const CHECK = `GET ${API}/${DM}`;
 const NAME = "a-name-of-somebody";
 const DROPPED =
-  "discord: dropped a direct message; bob takes only its owner's own new messages and replies in their one-to-one DM. Further ones of this kind are dropped without a line.";
+  "discord: dropped a direct message; bob takes only its owner's own new messages and replies in their one-to-one DM. This client prints this warning only once.";
 const UNCONFIRMED =
   "discord: a direct message could not be confirmed as the owner's and was dropped.";
 /** What bob asks Discord for in a turn: the typing notice and the answer. */
@@ -72,13 +73,20 @@ const unexpected: string[] = [];
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), "bob-609-"));
   cleanups.push(() => rmSync(root, { recursive: true, force: true }));
-  for (const name of ["BOB_CAP_FLAIR", "BOB_CAP_PRESENCE", "BOB_CAP_DISCORD", "BOB_PERSISTENT"]) {
+  for (const name of [
+    "BOB_CAP_FLAIR",
+    "BOB_CAP_PRESENCE",
+    "BOB_CAP_DISCORD",
+    "BOB_PERSISTENT",
+    "BOB_STATE_DIR",
+  ]) {
     const before = process.env[name];
     cleanups.push(() => {
       if (before === undefined) delete process.env[name];
       else process.env[name] = before;
     });
   }
+  process.env.BOB_STATE_DIR = join(root, "state");
 });
 afterEach(async () => {
   await handle?.shutdown();
@@ -124,6 +132,8 @@ async function onDuty(
     /** Of the first request of each turn: its last user text, and all of its user texts. */
     prompts: [] as string[],
     conversations: [] as string[][],
+    /** What Flair waits for before it answers the write of a presence summary. */
+    store: undefined as Promise<void> | undefined,
     /** What the model waits for before it answers. */
     model: undefined as Promise<void> | undefined,
     /** All requests to Discord, in order. */
@@ -146,6 +156,7 @@ async function onDuty(
       if (!req.url?.startsWith("/v1/")) {
         const summary = String(body.content).startsWith('{"kind":"turn-summary"');
         if (req.method === "PUT") (summary ? seen.summaries : seen.facts).push(body);
+        if (summary) await seen.store;
         else if (req.url?.includes("Presence")) seen.beats.push(text);
         const [, id = ""] = /^\/Memory\/([^?]*)/.exec(req.url ?? "") ?? [];
         const own = seen.rows.filter(({ agentId }) => agentId === AGENT);
@@ -490,6 +501,99 @@ describe("whose message it was (#609)", () => {
     const lines = seen.logs.filter((line) => line.includes("direct message"));
     expect(lines).toEqual([DROPPED, ...Array(11).fill(UNCONFIRMED)]);
     expectNoTrace(seen.logs);
+  }, 60_000);
+
+  for (const all of [true, false])
+    it(`the trail has a turn or a reason for each of these messages (#625, dispatchAll ${all})`, async () => {
+      const { seen, deliver, say } = await onDuty(OWNED, "jarvis", all);
+      const trail = () =>
+        auditTrail(AGENT)
+          .files.flatMap(({ lines }) => lines)
+          .filter(({ k }) => k === "turn" || k === "in.no")
+          .map(({ k, org, why }) => (k === "turn" ? `turn ${org}` : `${org} ${why}`));
+      const rows: string[] = [];
+      const expectNext = async (...next: string[]) => {
+        rows.push(...next);
+        await until(() => trail().length >= rows.length);
+        // One that comes too much would be there by then.
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        expect(trail()).toEqual(rows);
+      };
+      const mention = { mentions: [{ id: BOT, username: "bot" }] };
+      const own = person({ id: BOT, bot: true });
+
+      // The owner's direct messages need no mention.
+      seen.answers.push(channelAs());
+      await say(inDm);
+      await expectNext("turn discord-dm");
+      await say({ ...inDm, ...REPLY });
+      await expectNext("turn discord-dm");
+      deliver({ ...inDm, content: " " });
+      await expectNext("discord-dm no-text");
+      deliver({ ...inDm, ...person({ id: OTHER }) });
+      await expectNext("discord-dm not-allowed");
+      deliver({ ...inDm, ...own });
+      await expectNext();
+      // One in a channel that is not on the list, and one whose check fails.
+      seen.answers.push(channelAs({ id: UNLISTED_DM }));
+      deliver({ ...inDm, channel_id: UNLISTED_DM });
+      await expectNext("discord-dm not-allowed");
+      seen.answers.push(channelAs({ id: DM }));
+      deliver({ ...inDm, channel_id: DM_2 });
+      await expectNext("discord-dm not-allowed");
+
+      // In a server bob answers a mention, and the others when dispatchAll is on.
+      await say({ content: `<@${BOT}> hello`, ...mention });
+      await expectNext("turn discord");
+      deliver({ content: `<@${BOT}>`, ...mention });
+      await expectNext("discord no-text");
+      if (all) await say();
+      else deliver();
+      await expectNext(...(all ? ["turn discord"] : []));
+      deliver({ content: "" });
+      await expectNext(...(all ? ["discord no-text"] : []));
+      deliver({ content: `<@${BOT}> hello`, ...own, ...mention });
+      await expectNext();
+
+      // The check of the owner's message ends after bob has begun to stop.
+      const check = Promise.withResolvers<void>();
+      const asked = seen.checks.length;
+      seen.answers.push(async () => {
+        await check.promise;
+        return channelAs({ id: DM_2 })();
+      });
+      deliver({ ...inDm, channel_id: DM_2 });
+      await until(() => seen.checks.length > asked);
+      const down = handle?.shutdown();
+      check.resolve();
+      await down;
+      await expectNext("discord-dm stopping");
+    }, 60_000);
+
+  it("in the trail a summary that Flair stores after its turn belongs to that turn (#625)", async () => {
+    const { seen, deliver, answered } = await onDuty(OWNED);
+    const lines = () => auditTrail(AGENT).files.flatMap((file) => file.lines);
+    const turns = () => lines().filter(({ k }) => k === "turn");
+    const ends = () => lines().filter(({ k }) => k === "turn.end");
+    const store = Promise.withResolvers<void>();
+    seen.store = store.promise;
+    try {
+      deliver();
+      await answered(1);
+      await until(() => ends().length === 1);
+      deliver();
+      await until(() => turns().length === 2);
+    } finally {
+      store.resolve();
+    }
+    await answered(2);
+    const { id } = seen.summaries[0];
+    const row = () => lines().find((line) => line.k === "mem.row" && line.id === id);
+    await until(() => row() !== undefined);
+    const [first, second] = turns();
+    const use = lines().find(({ n }) => n === row()?.step);
+    expect([use?.op, use?.res, use?.turn, row()?.turn]).toEqual(["write", "ok", first.n, first.n]);
+    expect(use?.n).toBeGreaterThan(second.n as number);
   }, 60_000);
 
   it("in a group with ownerUserId: no turn, no typing and no answer, whoever wrote it, and bob does not ask Discord (#612)", async () => {

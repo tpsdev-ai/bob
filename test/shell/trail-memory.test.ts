@@ -36,9 +36,9 @@ afterEach(() => {
   rmSync(home, { recursive: true, force: true });
 });
 
-function opened(): TrailRecorder {
+function opened(agent = A): TrailRecorder {
   return openTrail({
-    agent: A,
+    agent,
     home,
     boot: BOOT,
     now: () => new Date(CLOCK),
@@ -246,21 +246,41 @@ async function withoutTrail(url: string, steps: readonly ClientStep[]): Promise<
   return JSON.parse(last) as Outcome[];
 }
 
+/** What Flair answers when it has stored a memory; it names the visibility that it gave it. */
+const writtenAs = (id: string, visibility: string) => ({
+  id,
+  written: true,
+  deduplicated: false,
+  visibility,
+});
+
 describe("the memory steps", () => {
-  it("each op is written once, with the rows its request brought back", async () => {
+  it("each op is written once, with the rows that it returned, wrote or deleted", async () => {
     await withFlair(
       (asked) => {
         if (asked.path === "/SemanticSearch")
           return { body: { results: [{ id: `${B}-${TWO}`, agentId: B, visibility: "shared" }] } };
-        if (asked.path === "/BootstrapMemories") return { body: { context: "ctx" } };
+        // Flair sends its memories beside the text too; bob takes the text.
+        if (asked.path === "/BootstrapMemories")
+          return {
+            body: {
+              context: "ctx",
+              agentId: A,
+              soul: { role: "r" },
+              memories: [{ id: `${A}-${ONE}`, agentId: A, visibility: "private" }],
+              predicted: [],
+              teammateFindings: [{ id: `${B}-${TWO}`, agentId: B, visibility: "shared" }],
+            },
+          };
         if (asked.path === `/Memory/${A}-${ONE}` && asked.method === "GET")
           return { body: { id: `${A}-${ONE}`, agentId: A, visibility: "private" } };
         if (asked.path.startsWith("/Memory/?"))
           return { body: [{ id: `${A}-${THREE}`, agentId: A, visibility: "shared" }] };
-        if (asked.path === `/Memory/${A}-${ONE}` && asked.method === "PUT") return { body: {} };
+        if (asked.path === `/Memory/${A}-${ONE}` && asked.method === "PUT")
+          return { body: writtenAs(`${A}-${ONE}`, "private") };
         if (asked.path === `/Memory/${A}-${TWO}` && asked.method === "DELETE")
           return { body: true };
-        // Flair takes a soul entry from an operator only.
+        // Over HTTP Flair takes a soul entry with an operator's credentials only.
         if (asked.path === `/Soul/${A}%3Anote` && asked.method === "PUT")
           return { status: 403, body: { error: "soul_write_requires_operator" } };
         if (asked.path === `/Soul/${A}%3Anote` && asked.method === "GET")
@@ -334,6 +354,64 @@ describe("the memory steps", () => {
           row(11, 10, { id: `${A}-${ONE}`, of: A, vis: "private" }),
           mem(12, { op: "soul", res: "ok", rows: 1, ms: 0 }),
           row(13, 12, { id: "other", of: A, vis: "unknown" }),
+        ]);
+      },
+    );
+  });
+
+  it("a written row says what bob asked for, whatever Flair answers, and a refused one has no row", async () => {
+    const answers: Reply[] = [
+      { body: writtenAs(`${A}-${ONE}`, "private") },
+      { body: writtenAs(`${A}-${ONE}`, "shared") },
+      { body: writtenAs(`${A}-${ONE}`, "shared") },
+      { body: writtenAs(`${A}-${TWO}`, "private") },
+      // Flair takes a memory in another agent's name from some callers only.
+      { status: 403, body: { error: "forbidden" } },
+      { status: 401, body: { error: "unauthorized" } },
+    ];
+    await withFlair(
+      () => answers.shift() ?? { status: 500 },
+      async (_flair, client) => {
+        await client.write("body", { id: `${A}-${ONE}` });
+        await client.write("body", { id: `${A}-${ONE}` });
+        await client.write("body", { id: `${A}-${ONE}`, visibility: "private" });
+        await client.write("body", { id: `${A}-${TWO}`, authorId: B, visibility: "shared" });
+        await expect(client.write("body", { authorId: B })).rejects.toThrow("-> 403");
+        await expect(client.write("body")).rejects.toThrow("-> 401");
+        expect(told()).toEqual([
+          mem(2, { op: "write", res: "ok", rows: 1, ms: 0 }),
+          row(3, 2, { id: `${A}-${ONE}`, of: A, vis: "unknown" }),
+          mem(4, { op: "write", res: "ok", rows: 1, ms: 0 }),
+          row(5, 4, { id: `${A}-${ONE}`, of: A, vis: "unknown" }),
+          mem(6, { op: "write", res: "ok", rows: 1, ms: 0 }),
+          row(7, 6, { id: `${A}-${ONE}`, of: A, vis: "private" }),
+          mem(8, { op: "write", res: "ok", rows: 1, ms: 0 }),
+          row(9, 8, { id: `${A}-${TWO}`, of: B, vis: "shared" }),
+          mem(10, { op: "write", res: "refused", ms: 0 }),
+          mem(11, { op: "write", res: "refused", ms: 0 }),
+        ]);
+      },
+    );
+  });
+
+  it("an answer without a row is ok with rows 0", async () => {
+    const others = [{ id: `${B}-${ONE}`, agentId: B, visibility: "private" }];
+    await withFlair(
+      (asked) => {
+        if (asked.path === "/SemanticSearch") return { body: { results: [] } };
+        return { body: asked.path.includes(`agentId=${B}`) ? others : [] };
+      },
+      async (_flair, client) => {
+        expect(await client.search("q", 5)).toEqual([]);
+        expect(await client.listOwn({ limit: 5 })).toEqual([]);
+        expect(await client.listOwnBySubject("s", { limit: 5 })).toEqual([]);
+        expect((await client.listBySource(B, { limit: 5 })).rows).toEqual([]);
+        expect(told()).toEqual([
+          mem(2, { op: "search", res: "ok", rows: 0, ms: 0 }),
+          mem(3, { op: "list", res: "ok", rows: 0, ms: 0 }),
+          mem(4, { op: "list", res: "ok", rows: 0, ms: 0 }),
+          mem(5, { op: "list", res: "ok", rows: 0, ms: 0 }),
+          held(6, { rows: 1 }),
         ]);
       },
     );
@@ -649,9 +727,9 @@ describe("the memory steps", () => {
           row(4, 2, { id: `${A}-${ONE}`, of: A, vis: "shared" }),
           row(5, 2, { id: `${A}-${THREE}`, vis: "unknown" }),
           row(6, 2, { id: `${A}-${ONE}`, vis: "unknown" }),
-          row(7, 2, { id: `${A}-${ONE}`, of: "other", vis: "shared" }),
-          row(8, 2, { id: `${A}-${ONE}`, of: "other", vis: "shared" }),
-          row(9, 2, { id: `${A}-${ONE}`, of: "other", vis: "shared" }),
+          row(7, 2, { id: `${A}-${ONE}`, of: "another name", vis: "shared" }),
+          row(8, 2, { id: `${A}-${ONE}`, of: "another name", vis: "shared" }),
+          row(9, 2, { id: `${A}-${ONE}`, of: "another name", vis: "shared" }),
           row(10, 2, { id: `${A}-${ONE}`, of: "a".repeat(64), vis: "shared" }),
         ]);
       },
@@ -718,6 +796,7 @@ describe("what a turn holds back", () => {
             { id: `${A}-${ONE}`, agentId: A, source: source("dm", "unknown") },
             { id: `${A}-${TWO}`, agentId: A, visibility: "private" },
             { id: `${A}-${THREE}`, agentId: A, source: source("channel", "unknown") },
+            // Flair sends no private memory of another agent; bob would keep it back.
             { id: `${B}-${ONE}`, agentId: B, visibility: "private" },
           ],
         },
@@ -758,6 +837,37 @@ describe("what a turn holds back", () => {
           mem(3, { turn: 2, op: "list", res: "ok", rows: 1, ms: 0 }),
           row(4, 3, { turn: 2, id: `${B}-${ONE}`, of: B, vis: "shared" }),
           held(5, { turn: 2, rows: 2 }),
+        ]);
+      },
+    );
+  });
+
+  it("listBySource writes one line for a page, and nothing about the row that it reads ahead", async () => {
+    const page = (agentId: string, visibility: string) => [
+      { id: `${agentId}-${ONE}`, agentId, visibility, createdAt: STAMP },
+      { id: `${agentId}-${TWO}`, agentId, visibility: "private", createdAt: STAMP },
+    ];
+    let first = "shared";
+    await withFlair(
+      (asked) => ({ body: page(asked.path.includes(`agentId=${B}`) ? B : A, first) }),
+      async (_flair, client) => {
+        const list = async (from: string) => {
+          const { rows, more } = await client.listBySource(from, { limit: 1 });
+          return [rows.length, more];
+        };
+        expect([await list(A), await list(B)]).toEqual([
+          [1, true],
+          [1, true],
+        ]);
+        first = "private";
+        expect(await list(B)).toEqual([0, true]);
+        expect(told()).toEqual([
+          mem(2, { op: "list", res: "ok", rows: 1, ms: 0 }),
+          row(3, 2, { id: `${A}-${ONE}`, of: A, vis: "shared" }),
+          mem(4, { op: "list", res: "ok", rows: 1, ms: 0 }),
+          row(5, 4, { id: `${B}-${ONE}`, of: B, vis: "shared" }),
+          mem(6, { op: "list", res: "ok", rows: 0, ms: 0 }),
+          held(7, { rows: 1 }),
         ]);
       },
     );
@@ -862,7 +972,7 @@ describe("what a turn holds back", () => {
 describe("what the file never holds", () => {
   const MARK = "MARKER-WORD-IN-TRAIL";
 
-  it("no word of query, memory, subject, tag, metadata, owner, vis or error", async () => {
+  it("no word of a query, memory, subject, tag, metadata or error, and no owner or vis of another form", async () => {
     await withFlair(
       (asked) => {
         if (asked.path === "/SemanticSearch")
@@ -874,7 +984,8 @@ describe("what the file never holds", () => {
               ],
             },
           };
-        if (asked.path === `/Memory/${A}-${TWO}`) return { body: {} };
+        if (asked.path === `/Memory/${A}-${TWO}`)
+          return { body: { ...writtenAs(`${A}-${TWO}`, "private"), note: MARK } };
         return { status: 500, text: `upstream said ${MARK}` };
       },
       async (_flair, client, trail) => {
@@ -883,7 +994,7 @@ describe("what the file never holds", () => {
           id: `${A}-${TWO}`,
           subject: `subject ${MARK}`,
           tags: [`tag ${MARK}`],
-          metadata: { note: `meta ${MARK}` },
+          metadata: JSON.stringify({ note: `meta ${MARK}` }),
         });
         await expect(client.get(`${A}-${THREE}`)).rejects.toThrow();
         const fetchImpl = () => Promise.reject(new Error(`no way to ${MARK}`));
@@ -895,7 +1006,7 @@ describe("what the file never holds", () => {
         expect(told()).toEqual([
           mem(2, { op: "search", res: "ok", rows: 2, ms: 0 }),
           row(3, 2, { id: `${A}-${ONE}`, of: A, vis: "unknown" }),
-          row(4, 2, { id: "other", of: "other", vis: "unknown" }),
+          row(4, 2, { id: "other", of: "another name", vis: "unknown" }),
           mem(5, { op: "write", res: "ok", rows: 1, ms: 0 }),
           row(6, 5, { id: `${A}-${TWO}`, of: A, vis: "unknown" }),
           mem(7, { op: "get", res: "failed", ms: 0 }),
@@ -968,7 +1079,21 @@ describe("the same client, and the turn that asked", () => {
     );
   });
 
-  it("names the turn that asked, also when two turns overlap and finish out of order", async () => {
+  it("a soul key that cannot be sent fails as before, and before the clock is read", async () => {
+    opened();
+    let read = 0;
+    const client = clientAt("http://flair.example", {
+      now: () => {
+        read += 1;
+        return CLOCK;
+      },
+    });
+    await expect(client.soulSet("\ud800", "v")).rejects.toThrow(URIError);
+    expect(read).toBe(0);
+    expect(told()).toEqual([mem(2, { op: "soul", res: "failed", ms: 0 })]);
+  });
+
+  it("names the turn that asked, also when the requests of two turns overlap and end out of order", async () => {
     const firstAsked = Promise.withResolvers<void>();
     const firstGate = Promise.withResolvers<void>();
     await withFlair(
@@ -1060,6 +1185,40 @@ describe("a use that ends after its turn", () => {
   });
 });
 
+describe("a tool's filter that runs after the turn", () => {
+  it("counts what it keeps back for the turn that asked, not for the one that is open then", async () => {
+    const gate = Promise.withResolvers<void>();
+    const asked = Promise.withResolvers<void>();
+    await withFlair(
+      async () => {
+        asked.resolve();
+        await gate.promise;
+        return { body: { id: `${A}-${ONE}`, agentId: A, visibility: "private" } };
+      },
+      async (flair, _client, trail) => {
+        const tools = wired(flair.url, () => ({ kind: "discord", channelId: "111" }));
+        const first = { n: trail.record("turn", { org: "discord-dm" }) };
+        const answer = trail.runInTurn(first, async () =>
+          JSON.stringify(await tools.get("flair_get")?.execute("call", { id: `${A}-${ONE}` })),
+        );
+        try {
+          await asked.promise;
+          trail.endTurn(first, { org: "discord-dm", res: "ok", ms: 1 });
+          trail.sessionTurn = { n: trail.record("turn", { org: "run" }) };
+        } finally {
+          gate.resolve();
+        }
+        expect(await answer).toContain("(not found)");
+        expect(told()).toEqual([
+          mem(5, { turn: 2, op: "get", res: "ok", rows: 1, ms: 0 }),
+          row(6, 5, { turn: 2, id: `${A}-${ONE}`, of: A, vis: "private" }),
+          held(7, { turn: 2, rows: 1 }),
+        ]);
+      },
+    );
+  });
+});
+
 describe("the report's memory clause", () => {
   it("keeps agents whose names are its own words apart, and counts reads without their lines", async () => {
     const owners = [A, "own", "other", "Agent_B", undefined];
@@ -1074,14 +1233,27 @@ describe("the report's memory clause", () => {
         };
         const turn = trail.record("turn", { org: "run" });
         await trail.runInTurn({ n: turn }, () => client.search("q", 5));
-        const whose = "its own 1, own 1, another name 2, no owner 1";
+        const whose = "its own 1, own 1, other 1, another name 1, no owner 1";
         expect(clause().map((line) => line.slice(line.indexOf("memory:")))).toEqual([
           `memory: search 1, 5 read (${whose})`,
         ]);
         cut();
-        const short = "its own 1, own 1, another name 2, without a line 1";
+        const short = "its own 1, own 1, other 1, another name 1, without a line 1";
         expect(clause()[0]).toEndWith(`memory: search 1, 5 read (${short})`);
       },
+    );
+  });
+
+  it("says its own for the rows of an agent that is named other", async () => {
+    const trail = opened("other");
+    const owners = ["other", A, "Agent_B"];
+    const results = owners.map((agentId) => ({ id: `${A}-${ONE}`, agentId }));
+    const fetchImpl = async () => Response.json({ results });
+    const client = clientAt("http://flair.example", { fetchImpl, agentId: "other" });
+    await client.search("q", 5);
+    trail.stop(0);
+    expect(formatReport(auditTrail("other", home)).join("\n")).toContain(
+      "memory: search 1, 3 read (its own 1, agent-a 1, another name 1)",
     );
   });
 
