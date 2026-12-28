@@ -11,7 +11,7 @@ import { subscribe } from "node:diagnostics_channel";
 import { errorMonitor } from "node:events";
 import type { ClientRequest, IncomingMessage } from "node:http";
 import { syncBuiltinESMExports } from "node:module";
-import type { Socket } from "node:net";
+import { isIP, type Socket } from "node:net";
 import { basename } from "node:path";
 import { types } from "node:util";
 import type { TrailRecorder } from "./record.js";
@@ -116,16 +116,17 @@ function watchSocket(socket: Socket): void {
     listener: (at: Attempt, ...args: A) => void,
   ): void => {
     const heard = (...args: A): void => listener(attempts.get(socket) as Attempt, ...args);
-    socket.on(event as "close", quiet(heard as () => void));
+    // Before the program's own listeners: one of them can end the attempt.
+    socket.prependListener(event as "close", quiet(heard as () => void));
   };
   on("lookup", (at, _err: unknown, address: string, _family: unknown, name: string) => {
-    // One that comes when the socket is not connecting is of a lookup that was given up.
+    // One that is heard when the socket is not connecting is of a lookup that was given up.
     if (!socket.connecting) return;
-    // undici answers at once when it connects to an address, and the name is then the one in the
-    // request's `Host` header. Such a name is left out.
+    // undici answers at once when it connects to an address, and the name can then be the one in
+    // the request's `Host` header. Such a name is left out, and so is an answer that is no address.
     const given = at.atOnce && address;
     at.name = given ? undefined : name;
-    at.place = { host: given || name };
+    at.place = { host: given ? (isIP(given) ? given : "other") : name };
   });
   on("connectionAttempt", (at, address: string, port?: number) => {
     // For a local socket the address is a path, which no line may hold.
@@ -135,7 +136,7 @@ function watchSocket(socket: Socket): void {
     at.stage = "connected";
     at.step = trail.record("conn", { ...at.place }, { turn: at.turn });
   });
-  // An error or an end that is heard while it connects is not this attempt's.
+  // An error or a close that is heard while it connects is not this attempt's.
   on(errorMonitor, (at, error: Failure) => {
     if (socket.connecting) return;
     at.err = codeOf(error);
@@ -167,8 +168,8 @@ function watchRequest(request: ClientRequest): void {
   const fail = (error: Failure): void =>
     endRequest(request, request.socket, { err: codeOf(error) });
   request.on(errorMonitor, quiet(fail));
-  // Node announces no answer that gives the connection over (101, or any to CONNECT), and
-  // some requests that are given up early close without an error.
+  // Node's announcement of an answer leaves out those that give the connection over (101, or any
+  // to CONNECT), and some requests that are given up early close without an error.
   const close = (): void => {
     const { res } = request as { res?: IncomingMessage };
     const answer = res ? { st: res.statusCode } : { err: request.aborted ? "ABORT_ERR" : "other" };
