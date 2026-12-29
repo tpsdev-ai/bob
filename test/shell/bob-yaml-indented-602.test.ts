@@ -201,6 +201,8 @@ describe("a bob.yaml that is indented as a whole (bob#602)", () => {
     expect(readBlock("tps-mail\u00a0:\n  senders: [agent-c]\n", "tps-mail")).toBeUndefined();
     expect(readCapabilities("capabilities\u00a0: [web]\n")).toEqual([]);
     expect(readCapabilities("capabilities:\n  - flair\nmore\u00a0:\n  - web\n")).toEqual(["flair"]);
+    // A key can begin with a dash.
+    expect(readCapabilities("capabilities:\n  - flair\n-more: 1\n")).toEqual(["flair"]);
   });
 
   it("a key at the start of a line that begins with a no-break space ends the settings and the list before it", () => {
