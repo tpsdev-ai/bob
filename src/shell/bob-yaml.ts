@@ -44,12 +44,10 @@ export function readCapabilities(yamlText: string): string[] {
   const lines = yamlText.split(/\r?\n/);
   for (let i = 0; i < lines.length; i++) {
     const line = stripYamlComment(lines[i]);
-    // Drop the post-colon `\s*` (the capture trims anyway) to avoid a
-    // polynomial regex (CodeQL js/polynomial-redos) — `\s*` overlapping `(.*)`.
-    const m = line.match(/^capabilities\s*:(.*)$/);
-    if (!m) continue;
+    const header = matchKey(line);
+    if (header?.name !== "capabilities") continue;
 
-    const inline = m[1].trim();
+    const inline = header.rest;
     // Inline-flow form: capabilities: [a, b, c] (also handles `[]`).
     if (inline.startsWith("[")) {
       const inner = inline.replace(/^\[/, "").replace(/\]\s*$/, "");
@@ -68,7 +66,7 @@ export function readCapabilities(yamlText: string): string[] {
       const t = unindented(l);
       if (t === "") continue;
       // A new column-0, non-comment key ends the block.
-      if (/^[A-Za-z0-9_-]+\s*:/.test(l)) break;
+      if (matchKey(l)) break;
       // A literal "-" prefix check on the text without leading spaces and tabs — avoids the
       // polynomial regex `^\s+-\s*(.+?)\s*$` (CodeQL js/polynomial-redos) on adversarial
       // whitespace. (Column-0 keys are already handled by the break above.)
@@ -1030,11 +1028,11 @@ export function readBlock(yamlText: string, key: string): Record<string, unknown
     const rawLine = stripYamlComment(lines[i]);
     const lineNo = i + 1;
 
-    if (/^[A-Za-z0-9_-]+\s*:/.test(rawLine)) {
+    const header = matchKey(rawLine);
+    if (header) {
       // A column-0 key. Are we entering, or leaving, our block?
-      const km = rawLine.match(/^([A-Za-z0-9_-]+)\s*:(.*)$/);
-      const isOurs = km?.[1] === key;
-      inBlock = isOurs === true;
+      const isOurs = header.name === key;
+      inBlock = isOurs;
       baseIndent = undefined;
       list = undefined;
       if (isOurs) {
@@ -1166,15 +1164,13 @@ export function readBlock(yamlText: string, key: string): Record<string, unknown
     }
     list = undefined;
 
-    // A `name: value` sub-key. (No leading/trailing `\s*` in the pattern —
-    // coerceScalar trims; avoids CodeQL js/polynomial-redos.)
-    const m = t.match(/^([A-Za-z0-9_-]+)\s*:(.*)$/);
-    if (!m) {
+    // A `name: value` sub-key.
+    const kv = matchKey(t);
+    if (!kv) {
       throw new BobYamlError(key, lineNo, `expected "name: value". ${SUPPORTED_SHAPES}`);
     }
-    const subKey = m[1];
+    const { name: subKey, rest } = kv;
     refuseReservedKey(key, lineNo, subKey);
-    const rest = m[2].trim();
     if (rest.startsWith("[")) {
       // Inline-flow list.
       out[subKey] = splitList(stripBrackets(rest)).map(coerceScalar);

@@ -11,6 +11,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { parseDocument } from "yaml";
 import { readBlock, readBobYamlText, readCapabilities } from "../../src/shell/bob-yaml.js";
 import { initAgent } from "../../src/shell/init.js";
 import { createTpsMailConsumer } from "../../src/shell/mail-consumer.js";
@@ -167,7 +168,50 @@ describe("a bob.yaml that is indented as a whole (bob#602)", () => {
     },
   );
 
-  it("what is under a key that begins with a no-break space is not taken into the block around it", () => {
+  it.each([
+    ["role with a no-break space", "agent:\n  role\u00a0: coder\ntools:\n  allow: [read]\n"],
+    ["role without a space", "agent:\n  role:coder\ntools:\n  allow: [read]\n"],
+    ["allow with a no-break space", "agent:\n  role: coder\ntools:\n  allow\u00a0: [read]\n"],
+    ["allow without a space", "agent:\n  role: coder\ntools:\n  allow:[read]\n"],
+    [
+      "an empty allow and one with a no-break space",
+      "agent:\n  role: coder\ntools:\n  allow: []\n  allow\u00a0: [read]\n",
+    ],
+    ["agent with a no-break space", "agent\u00a0:\n  role: coder\ntools:\n  allow: [read]\n"],
+    ["tools with a no-break space", "agent:\n  role: coder\ntools\u00a0:\n  allow: [read]\n"],
+  ])(
+    "a key ends at a colon with white space after it, else there is no role or no list, and no grant: %s",
+    (_what, text) => {
+      const hostRoot = join(root, "host");
+      const at = { name, agentsRoot: join(root, "agents"), hostRoot };
+      for (const as of [text, deeper(text)]) {
+        writeFileSync(join(agentDir, "bob.yaml"), as);
+        expect(() => readAgentToolPolicy(agentDir)).toThrow(/role|name: value|no tools: block/);
+        expect(() =>
+          adoptAgent({ ...at, positionsRoot: DEFAULT_POSITIONS_ROOT, positionName: "builder" }),
+        ).toThrow(/role|name: value|no tools: block/);
+        expect(existsSync(hostRoot)).toBe(false);
+      }
+    },
+  );
+
+  it("a key with a no-break space before its colon does not stand for the key without it", () => {
+    const mail = "tps-mail:\n  senders: [agent-b]\n  senders\u00a0: [agent-c]\n";
+    expect(() => readBlock(mail, "tps-mail")).toThrow("line 3");
+    expect(readBlock("tps-mail\u00a0:\n  senders: [agent-c]\n", "tps-mail")).toBeUndefined();
+    expect(readCapabilities("capabilities\u00a0: [web]\n")).toEqual([]);
+    expect(readCapabilities("capabilities:\n  - flair\nmore\u00a0:\n  - web\n")).toEqual(["flair"]);
+  });
+
+  it("a key at the start of a line that begins with a no-break space ends the settings and the list before it", () => {
+    const mail = "tps-mail:\n  senders: [agent-b]\n\u00a0# note:\n  senders: [agent-c]\n";
+    const capabilities = "capabilities:\n  - flair\n\u00a0# note:\n  - tps-mail\n";
+    for (const text of [mail, capabilities]) expect(parseDocument(text).errors).toEqual([]);
+    expect(() => readBlock(mail, "tps-mail")).toThrow("line 3");
+    expect(readCapabilities(capabilities)).toEqual(["flair"]);
+  });
+
+  it("a line that begins with a no-break space and a # is not skipped as a comment", () => {
     const mail = "tps-mail:\n  senders: [agent-b]\n  \u00a0# note:\n    senders: [agent-c]\n";
     expect(() => readBlock(mail, "tps-mail")).toThrow('expected "name: value"');
     const capabilities = "capabilities:\n  - flair\n  \u00a0# note:\n    - tps-mail\n";
