@@ -1910,7 +1910,7 @@ describe("private answers (bob#478)", () => {
     const asked = trail.runInTurn({ n: t2 }, () => slow.ask("tomorrow?"));
     try {
       for (let n = 0; n < 1_000 && slow.shown.length === 0; n += 1) await Bun.sleep(5);
-      // Google has not answered yet: the owner has the answer, and the lookup has its end.
+      // Google has not answered yet. The owner has the no-answer message, and the lookup has its end.
       expect(slow.shown).toEqual([NO_ANSWER_LINE]);
       const ends = auditTrail(AGENT, home).files[0]?.lines.filter((l) => l.k === "tool.end");
       expect(ends?.filter((l) => l.turn === t2)).toMatchObject([{ step: 10, res: "timeout" }]);
