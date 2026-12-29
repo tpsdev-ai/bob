@@ -824,8 +824,8 @@ npx @tpsdev-ai/bob help          # try it
 npm install -g @tpsdev-ai/bob    # keep it
 ```
 
-One package. The CLI, the shell runtime, the role templates and every blessed
-capability ship together — there is nothing else to install to get a working
+One package. The CLI, the shell runtime, the role templates and every capability
+that is built ship together — there is nothing else to install to get a working
 agent, and no way to end up with half of one. The production dependencies travel
 inside the tarball as `bundleDependencies`, in the versions of this repository's
 `bun.lock`.

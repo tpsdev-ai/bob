@@ -6,7 +6,7 @@
 // exempt a package. This module therefore does not trust resolution: it reads
 // the lock, looks every registry version up in the registry metadata, and
 // refuses a missing publish time or a version published after the cutoff
-// before `npm ci` can run an install script.
+// before the install.
 
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, realpathSync } from "node:fs";
@@ -268,7 +268,7 @@ async function assertLockReleaseAge({
     timeoutMs,
     concurrency,
   });
-  return versions.length;
+  return versions;
 }
 
 /** The packages in `lock` that npm did not take out of `tarball`. */
@@ -284,7 +284,8 @@ function packagesOutsideBundle(lock, { installDir, tarball }) {
  * registry version's publish time against `now`'s cutoff, then install from
  * that lock: with `npm ci`, or for a `bundled` tarball with
  * `npm install --ignore-scripts`. After the install of a `bundled` tarball, a
- * package that npm did not take out of the tarball is an error. Returns
+ * package that npm did not take out of the tarball is an error, and so is one
+ * that was not in the lock whose release age was checked. Returns
  * `{ cutoff, checked }`.
  *
  * `registry` is for tests only: verify-pack passes none and npm uses its
@@ -318,11 +319,14 @@ export async function installVerifiedTarball({
   // scratch install tree, so removing the tree removes them too.
   const tmpDir = join(installDir, ".tmp");
   const compileCache = join(installDir, ".node-compile-cache");
-  mkdirSync(tmpDir, { recursive: true });
-  mkdirSync(compileCache, { recursive: true });
+  // npm unpacks a tarball in its cache to see what it carries. With a link in the path of the
+  // cache, as in the temporary folder of macOS, the first lock lacks those packages.
+  const cache = env.npm_config_cache ?? join(home, ".npm");
+  for (const dir of [tmpDir, compileCache, cache]) mkdirSync(dir, { recursive: true });
   const installEnv = {
     ...env,
     npm_config_before: cutoff,
+    npm_config_cache: realpathSync(cache),
     TMPDIR: tmpDir,
     NODE_COMPILE_CACHE: compileCache,
   };
@@ -411,6 +415,22 @@ export async function installVerifiedTarball({
         `the tarball does not carry ${outside.length} package(s) that its install needs:\n  ${outside.join("\n  ")}`,
       );
     }
+    const known = new Set(checked.map(({ name, version }) => `${name}@${version}`));
+    const { versions, problems } = lockRegistryVersions(installedLock, {
+      installDir,
+      tarball,
+      registry: baseRegistry,
+    });
+    const unchecked = versions
+      .map(({ name, version }) => `${name}@${version}`)
+      .filter((id) => !known.has(id))
+      .concat(problems);
+    if (unchecked.length > 0) {
+      throw namedError(
+        "ReleaseAgeUnchecked",
+        `the install has ${unchecked.length} package(s) whose release age was not checked:\n  ${unchecked.join("\n  ")}`,
+      );
+    }
   }
-  return { cutoff, checked };
+  return { cutoff, checked: checked.length };
 }

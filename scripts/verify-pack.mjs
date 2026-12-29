@@ -9,10 +9,10 @@
 // be published) shared one property: the monorepo was green the whole time.
 // The only thing that catches that class is packing a tarball, installing it
 // somewhere with nothing else in it, and running the result. So this script
-// does exactly that, and CI runs it on every PR.
+// does exactly that, and CI runs it for a pull request to main.
 //
 //   stage-package →  npm install the tarball into a scratch dir  →
-//   run the installed `bob` binary  →  resolve + LOAD every blessed capability
+//   run the installed `bob` binary  →  resolve + LOAD the capabilities named below
 //   through the installed package  →  assert the tools are registered  →
 //   break the install on purpose and assert the failure is a named, clean,
 //   exit-1 error rather than a silent under-equipped agent.

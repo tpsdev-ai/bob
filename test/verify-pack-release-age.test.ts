@@ -1,8 +1,7 @@
-// verify-pack installs a packed tarball with npm, which resolves the tarball's
-// dependency ranges from the registry and does not read bunfig.toml. npm's
-// `before` config is not fail-closed: it accepts a version with no publish
-// time. `installVerifiedTarball` therefore verifies every resolved registry
-// version in the lock against its publish time before it runs `npm ci`, and
+// verify-pack installs a packed tarball with npm, which reads neither bun.lock
+// nor bunfig.toml. npm's `before` config is not fail-closed: it accepts a version
+// with no publish time. `installVerifiedTarball` therefore verifies every resolved
+// registry version in the lock against its publish time before the install, and
 // refuses inherited npm config that could relax the cutoff. A refused version
 // is named in that error. ETARGET, ENOVERSIONS and "No matching version" errors
 // get resolution-failed-under-cutoff guidance; registry metadata lookup failures
@@ -17,6 +16,7 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { createServer } from "node:http";
@@ -317,8 +317,13 @@ test("a version with no publish time is refused and no install script runs", asy
 async function installBundle(
   registryPackages: Fixture[],
   carried: { version: string; dependencies?: Record<string, string> },
+  { linked = false, env = {} }: { linked?: boolean; env?: Record<string, string> } = {},
 ) {
-  const root = mkdtempSync(join(tmpdir(), "bob-pack-bundle-"));
+  const scratch = mkdtempSync(join(tmpdir(), "bob-pack-bundle-"));
+  const root = join(scratch, "root");
+  mkdirSync(join(scratch, "real"));
+  if (linked) symlinkSync(join(scratch, "real"), root);
+  else mkdirSync(root);
   const lib = makeTarball(root, "lib", { name: "fixture-lib", version: "1.0.0" });
   const app = makeTarball(
     root,
@@ -344,7 +349,7 @@ async function installBundle(
     const result = await installVerifiedTarball({
       tarball: app.tarball,
       installDir: newInstallDir(root),
-      env: { ...installEnv(root), BOB_AGE_MARKER: marker },
+      env: { ...installEnv(root), BOB_AGE_MARKER: marker, ...env },
       now: NOW,
       registry: registry.url,
       timeoutMs: 5_000,
@@ -355,7 +360,7 @@ async function installBundle(
     return { result: undefined, error: error as Error, scriptRan: existsSync(marker) };
   } finally {
     await registry.close();
-    rmSync(root, { recursive: true, force: true });
+    rmSync(scratch, { recursive: true, force: true });
   }
 }
 
@@ -379,6 +384,51 @@ test("a young version inside the bundle is refused", async () => {
   );
   expect(error?.name).toBe("ReleaseAgeRefused");
   expect(error?.message).toContain("fixture-lib@1.0.1");
+}, 120_000);
+
+test("the versions in the bundle are checked when the path of npm's cache has a link in it", async () => {
+  const old = { name: "fixture-lib", version: "1.0.0", published: OLD };
+  const { result } = await installBundle([old], { version: "1.0.0" }, { linked: true });
+  expect(result?.checked).toBe(1);
+  const young = { name: "fixture-lib", version: "1.0.1", published: YOUNG };
+  const { error } = await installBundle([young], { version: "1.0.1" }, { linked: true });
+  expect(error?.name).toBe("ReleaseAgeRefused");
+}, 120_000);
+
+test("an install that brings a version which the checked lock did not have is refused", async () => {
+  const bin = mkdtempSync(join(tmpdir(), "bob-pack-npm-"));
+  const lib = "node_modules/app-fixture/node_modules/fixture-lib";
+  const lock = (extra: object) =>
+    JSON.stringify({ packages: { [lib]: { version: "1.0.0", inBundle: true }, ...extra } });
+  writeFileSync(join(bin, "first.json"), lock({}));
+  writeFileSync(
+    join(bin, "second.json"),
+    lock({
+      [`${lib}/node_modules/late`]: { version: "2.0.0", inBundle: true },
+      [`${lib}/node_modules/unnamed`]: { inBundle: true },
+    }),
+  );
+  writeFileSync(
+    join(bin, "npm"),
+    `#!/bin/sh
+case "$*" in *--package-lock-only*) f=first ;; *) f=second ;; esac
+cp "${bin}/$f.json" package-lock.json
+`,
+    { mode: 0o755 },
+  );
+  try {
+    const { error } = await installBundle(
+      [{ name: "fixture-lib", version: "1.0.0", published: OLD }],
+      { version: "1.0.0" },
+      { env: { PATH: `${bin}:${process.env.PATH}` } },
+    );
+    expect(error?.name).toBe("ReleaseAgeUnchecked");
+    expect(error?.message).toContain("late@2.0.0");
+    expect(error?.message).toContain("unnamed: no name/version");
+    expect(error?.message).not.toContain("fixture-lib@1.0.0");
+  } finally {
+    rmSync(bin, { recursive: true, force: true });
+  }
 }, 120_000);
 
 test("a package that npm has to fetch because the bundle does not carry it is refused", async () => {
