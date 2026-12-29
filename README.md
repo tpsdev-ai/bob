@@ -566,6 +566,17 @@ process and bob does not handle it (always for `kill -9`), when the line cannot 
 written, or when the file was removed and is still gone at the exit; a later step can
 make a removed file again, without the lines before it. bob deletes no trail file.
 
+In a talk, a lookup in the calendar or the mail has a `tool` line before it is made. Its
+`tool.end` says how it ended and, when it was answered or refused, how many entries it
+gave bob, after bob's own filters (`got`), how many of them are in the text for the model
+(`rows`) and how many bytes that text has (`bytes`). bob includes that text in the next
+model request it prepares, if any. A call that bob skips has a `tool.no`:
+`unknown-tool`, `repeated`, `limit`, or `given-up` when the question ended without an
+answer before bob came to it. When the talk itself ends during a lookup, that lookup has
+no end, and the calls after it have no line. The lines hold no question, no search word
+and nothing from an entry. When the `tool` line cannot be written, the lookup is not made
+and the question gets no answer; the trail has a hole there once a line can be written.
+
 A `model` line comes before each request that a session or a talk makes of a chat model
 through pi's model runtime, with the names that pi has for the provider and the model. A
 request with which an extension calls a provider object directly has no line. A virtual
@@ -644,7 +655,9 @@ for and the port when it got that far, or `unix` for a local socket. When code a
 lookup of a name itself, at once, the line has the address instead of the name: the last
 one it gave, until one is tried. A connection that ends before Node has told of a lookup
 or has tried an address has no line. One that stood has a `conn.end` when it closes, with
-the bytes read and written; one that is still open when the process ends has none.
+the bytes read and written, and `err` when bob had seen an error by then; `bob audit`
+counts only a `conn` line with an error as a failed connection. One that is still open
+when the process ends has none.
 
 A `req` line is an HTTP request by `fetch`, `undici`, `node:http` or `node:https`, with
 the method that its client names and the answer's status, written when the answer begins,
@@ -659,8 +672,8 @@ can be the proxy, and there is none when bob does not know the connection, as in
 proxy's tunnel. Connections and requests stand side by side: no request says which
 connection it used. A request by which `fetch` or `undici` changes the protocol, as for a
 WebSocket of Node's own, may have only the connection's lines, and one by `node:http2` has
-only those. UDP, the questions to a name server and what a worker thread does have no
-line.
+only those. UDP, the questions to a name server, what a worker thread does and a signal to
+another program have no line.
 
 A `proc` line is a program that this process has started or, with `spawnSync`,
 `execFileSync` and `execSync`, is about to start, by name when it is one of a fixed list,
@@ -686,11 +699,11 @@ calls, requests, failed connections, programs and memory use, the model calls, m
 connections, requests and programs outside a turn and, without `--from` and `--to`, how
 each process stands whose file has a whole line and no stop line. A time is `HH:MM`
 (today), `YYYY-MM-DD` or `YYYY-MM-DDTHH:MM`, on this computer's clock. The report ends by
-naming what is not recorded yet (files, which lookups a talk makes), and that the agent's
-own account writes the files. `--json` prints the whole lines themselves, with or without
-`--check`; with a time range only those within it, both ends included, so the end of a
-turn can be missing there. The report takes the turns that began in the range and sums up
-what is listed above from the whole file, also what came after `--to`.
+naming what is not recorded yet (files), and that the agent's own account writes the
+files. `--json` prints the whole lines themselves, with or without `--check`; with a time
+range only those within it, both ends included, so the end of a turn can be missing there.
+The report takes the turns that began in the range and sums up what is listed above from
+the whole file, also what came after `--to`.
 
 `--check` alone prints what is wrong with the files instead of the report: a line that
 is not whole or was changed, one that was removed or added between two others, a hole, a
