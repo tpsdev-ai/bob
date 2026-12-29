@@ -20,6 +20,7 @@ import {
   readSessionBudget,
   readToolLoopLimit,
 } from "../../src/shell/bob-yaml.js";
+import { resolveCapabilities } from "../../src/shell/capability-loader.js";
 import { initAgent } from "../../src/shell/init.js";
 import { createTpsMailConsumer } from "../../src/shell/mail-consumer.js";
 import { adoptAgent, positionDiff } from "../../src/shell/position-runtime.js";
@@ -263,7 +264,8 @@ describe("a bob.yaml that is indented as a whole (bob#602)", () => {
       [file(" coder", " \u00a0\n    - read"), 'where no "name:" opened a list'],
       [file(" coder", "\n    - \u00a0read"), "line 5: this name is not a tool"],
       [file(" coder", "\n    -\u00a0read"), "\u00a0read ("],
-      [file(" coder", "\n    - read\u00a0"), "read\u00a0 ("],
+      [file(" coder", "\n    - read\u00a0"), "line 5: this name is not a tool"],
+      [file(" coder", " \u00a0"), "not a tool pi can enable: \u00a0 ("],
     ];
     for (const as of [(text: string) => text, deeper]) {
       writeFileSync(path, as(plain));
@@ -278,9 +280,24 @@ describe("a bob.yaml that is indented as a whole (bob#602)", () => {
         ).toThrow(said);
         expect(existsSync(hostRoot)).toBe(false);
       }
-      for (const list of [" \u00a0[web]", " [web]\u00a0", " [\u00a0web]", "\n  - web\u00a0"]) {
-        writeFileSync(path, as(`capabilities:${list}\n`));
-        expect(readCapabilities(readBobYamlText(path)), list).not.toContain("web");
+      writeFileSync(path, as("capabilities: \u00a0[web]\n"));
+      expect(readCapabilities(readBobYamlText(path))).toEqual([]);
+      for (const [list, other] of [
+        [" [web]\u00a0", "web]\u00a0"],
+        [" [\u00a0web]", "\u00a0web"],
+        [" [web\u00a0]", "web\u00a0"],
+        ["\n  - \u00a0web", "\u00a0web"],
+        ["\n  -\u00a0web", "\u00a0web"],
+        ["\n  - web\u00a0", "web\u00a0"],
+      ]) {
+        writeFileSync(path, as(`${plain}capabilities:${list}\n`));
+        const yamlText = readBobYamlText(path);
+        expect(readCapabilities(yamlText)).toEqual([other]);
+        expect(() => resolveCapabilities({ yamlText })).toThrow(`"${other}"`);
+        expect(() =>
+          adoptAgent({ ...at, positionsRoot: DEFAULT_POSITIONS_ROOT, positionName: "builder" }),
+        ).toThrow(`"${other}"`);
+        expect(existsSync(hostRoot)).toBe(false);
       }
       writeFileSync(path, as("resident: \u00a0true\n"));
       expect(() => readResident(readBobYamlText(path))).toThrow("true or false");
