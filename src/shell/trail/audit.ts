@@ -95,27 +95,26 @@ function parseRow(
   return { line, hash };
 }
 
-/** The longest row that the recorder writes: six bytes for each unit of a path, and its number. */
+/** No row of the recorder has more bytes: six for each unit of a path, and some for its number. */
 const MAX_ROW = 6 * MAX_PATH_LENGTH + 16;
 
-/** The paths of one process by their numbers. A row that is no such pair, or is over the
- *  recorder's limits, is passed over; a list that cannot be read has none. */
+/** The paths of one process by their numbers. A row that is no such pair in UTF-8, or is over
+ *  the recorder's limits, is passed over. When opening, reading or closing the list fails,
+ *  it has none. */
 export function readPaths(trail: string): Map<number, string> {
   const paths = new Map<number, string>();
+  const utf8 = new TextDecoder("utf-8", { fatal: true });
   const take = (row: Buffer): void => {
     try {
-      const pair: unknown = JSON.parse(row.toString("utf8"));
+      const pair: unknown = JSON.parse(utf8.decode(row));
       if (!Array.isArray(pair) || pair.length !== 2) return;
       const [n, path] = pair;
-      if (!isCount(n) || n > MAX_PATHS || typeof path !== "string") return;
+      if (!isCount(n) || n > MAX_PATHS || typeof path !== "string" || path === "") return;
       if (path.length <= MAX_PATH_LENGTH) paths.set(n, path);
     } catch {}
   };
-  let fd: number | undefined;
-  try {
-    const { O_NOFOLLOW, O_NONBLOCK, O_RDONLY } = constants;
-    fd = openSync(trail.replace(/\.jsonl$/, ".files"), O_NOFOLLOW | O_NONBLOCK | O_RDONLY);
-    if (!fstatSync(fd).isFile()) return paths;
+  const readAll = (fd: number): void => {
+    if (!fstatSync(fd).isFile()) return;
     const chunk = Buffer.alloc(1 << 16);
     /** The row that is not at its end yet, or undefined when it is too long already. */
     let row: Buffer | undefined = Buffer.alloc(0);
@@ -123,7 +122,7 @@ export function readPaths(trail: string): Map<number, string> {
       if (row !== undefined)
         row = row.length + part.length > MAX_ROW ? undefined : Buffer.concat([row, part]);
     };
-    // No more than the longest list that the recorder can write.
+    // A list of the recorder has fewer bytes than this.
     for (let left = MAX_PATHS * MAX_ROW; left > 0; ) {
       const got = readSync(fd, chunk, 0, Math.min(chunk.length, left), null);
       if (got === 0) break;
@@ -137,9 +136,17 @@ export function readPaths(trail: string): Map<number, string> {
       }
       add(chunk.subarray(from, got));
     }
+  };
+  try {
+    const { O_NOFOLLOW, O_NONBLOCK, O_RDONLY } = constants;
+    const fd = openSync(trail.replace(/\.jsonl$/, ".files"), O_NOFOLLOW | O_NONBLOCK | O_RDONLY);
+    try {
+      readAll(fd);
+    } finally {
+      closeSync(fd);
+    }
   } catch {
-  } finally {
-    if (fd !== undefined) closeSync(fd);
+    paths.clear();
   }
   return paths;
 }

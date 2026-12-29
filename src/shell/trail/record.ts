@@ -509,8 +509,11 @@ export class TrailRecorder {
     this.stopping = true;
     const n = this.record("stop", { rc });
     this.stopped = true;
+    const { list } = this;
+    // Forgotten before it is closed: its number can soon stand for another file.
+    this.list = undefined;
     try {
-      if (this.list !== undefined) closeSync(this.list);
+      if (list !== undefined) closeSync(list);
     } catch {}
     return n;
   }

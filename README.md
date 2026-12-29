@@ -158,7 +158,7 @@ The divergence read remains signed with the agent's key. Only local onboarding a
 
 Each Discord channel, thread and direct message that bob answers has a conversation of its own. What somebody tells the agent in one of them is not in the prompt of a turn from another one, on the primary or on a fallback provider.
 
-A running agent keeps at most sixteen conversations. When a turn needs one more, the one idle longest that no waiting turn is for goes; if there is none, the one idle longest. When none is idle, that turn waits. A conversation that went starts without its chat history when somebody writes there again; the posts of [scheduled jobs](#scheduled-jobs) that bob still keeps for its channel are offered to it again. After a restart all of them start without their chat history.
+A running agent keeps at most sixteen conversations. When a turn needs one more, an idle one without a session goes first, then the one idle longest that no waiting turn is for; if there is none, the one idle longest. When none is idle, that turn waits. A conversation that went starts without its chat history when somebody writes there again; the posts of [scheduled jobs](#scheduled-jobs) that bob still keeps for its channel are offered to it again. After a restart all of them start without their chat history.
 
 A server channel's or thread's session on the primary provider has a file under `.pi-agent/sessions` once a message is recorded in it, and bob does not delete these files. For a direct message, and for a channel's session on a fallback provider, bob keeps the history in memory and writes no session file.
 
@@ -577,9 +577,9 @@ no end, and the calls after it have no line. The lines hold no question, no sear
 and nothing from an entry. When the `tool` line cannot be written, the lookup is not made
 and the question gets no answer; the trail has a hole there once a line can be written.
 
-When the input of a tool has a `path` at its top level that is text and not empty, the
-`tool` line has a number in `file`. The list `<boot>.files` beside the trail has the path
-for each number, as it stands in the input after pi's check of it. bob does not find out
+When pi lets a tool run whose input, as pi checked it, has a `path` at its top level that is
+text and not empty, the `tool` line has a number in `file`. The list `<boot>.files` beside
+the trail has the path for each number, as it stands in that input. bob does not find out
 whether the tool uses it, or for which file: pi's file tools take a relative path from the
 session's working directory and know `~` and `file://`. Other fields are not looked at,
 such as the `patch_artifact` of `apply_patch`, and neither is what a program reads or
