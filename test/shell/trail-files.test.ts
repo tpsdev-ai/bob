@@ -2785,7 +2785,7 @@ describe("the file list", () => {
     writeFileSync(list, `${full}${row(1001, "new01").trimEnd()}`);
     paths = readPaths(r.path);
     expect([paths.size, paths.get(1001)]).toEqual([4096, "/p1001"]);
-    // Past the reader's limit in bytes, nothing is read.
+    // No byte past the reader's limit is read.
     truncateSync(list, 10_000 * (6 * 4096 + 16));
     appendFileSync(list, `\n${row(9999, "late1")}`);
     expect(readPaths(r.path).size).toBe(4096);

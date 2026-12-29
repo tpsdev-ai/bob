@@ -99,7 +99,8 @@ function parseRow(
 const MAX_ROW = 6 * MAX_PATH_LENGTH + 16;
 
 /** The paths of one process by their numbers. A row that is no such pair in UTF-8, or is over
- *  the recorder's limits, is passed over; a list that cannot be read to its end has none. */
+ *  the recorder's limits, is passed over. When opening, reading or closing the list fails,
+ *  it has none. */
 export function readPaths(trail: string): Map<number, string> {
   const paths = new Map<number, string>();
   const utf8 = new TextDecoder("utf-8", { fatal: true });
