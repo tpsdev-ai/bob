@@ -11,7 +11,12 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { readBobYamlText } from "../../src/shell/bob-yaml.js";
+import {
+  readBlock,
+  readBobYamlText,
+  readCapabilities,
+  readCron,
+} from "../../src/shell/bob-yaml.js";
 import { initAgent } from "../../src/shell/init.js";
 import { createTpsMailConsumer } from "../../src/shell/mail-consumer.js";
 import { adoptAgent, positionDiff } from "../../src/shell/position-runtime.js";
@@ -21,6 +26,10 @@ import { readAgentToolPolicy, resolveRunConfig } from "../../src/shell/run.js";
 /** One key at the top, and the role and the tools under it: this file has neither of its own. */
 const NOTE_KEY =
   "\u00a0# note:\r\n  agent:\r\n    role: coder\r\n  tools:\r\n    allow: [read]\r\n";
+/** The same one level deeper: the role, or the list of tools, is under another key of its block. */
+const NOTE_IN_AGENT = "agent:\n  \u00a0# note:\n    role: coder\ntools:\n  allow: [read]\n";
+const NOTE_IN_TOOLS = "agent:\n  role: coder\ntools:\n  \u00a0# note:\n    allow: [read]\n";
+const deeper = (text: string): string => text.replace(/^(?=.)/gm, "  ");
 
 describe("a bob.yaml that is indented as a whole (bob#602)", () => {
   const name = "agent-a";
@@ -130,7 +139,6 @@ describe("a bob.yaml that is indented as a whole (bob#602)", () => {
     };
     const role = "agent:\n  role: coder\n";
     const tools = "tools:\n  allow: [read]\n";
-    const deeper = (text: string) => text.replace(/^(?=.)/gm, "  ");
     expect(said()).toContain("config not found at");
     for (const as of [(text: string) => text, deeper]) {
       expect(said(as(`${role}${tools}`))).toBe("allowed read");
@@ -139,19 +147,62 @@ describe("a bob.yaml that is indented as a whole (bob#602)", () => {
       expect(said(as(`${role}tools:\n  allowResidentWeb: false\n`))).toContain("no allow: list");
     }
     expect(said(NOTE_KEY)).toContain("must declare the agent's role");
+    for (const text of [NOTE_IN_AGENT, NOTE_IN_TOOLS])
+      for (const as of [text, deeper(text)]) expect(said(as)).toContain('expected "name: value"');
   });
 
-  it("a file whose role and tools are under another key cannot be adopted, and gets no grant", () => {
-    writeFileSync(join(agentDir, "bob.yaml"), NOTE_KEY);
-    const hostRoot = join(root, "host");
-    const at = { name, agentsRoot: join(root, "agents"), hostRoot };
-    expect(() =>
-      adoptAgent({ ...at, positionsRoot: DEFAULT_POSITIONS_ROOT, positionName: "builder" }),
-    ).toThrow("role");
-    expect(existsSync(hostRoot)).toBe(false);
+  it.each([
+    ["both", NOTE_KEY],
+    ["the role", NOTE_IN_AGENT],
+    ["the role, indented", deeper(NOTE_IN_AGENT)],
+    ["the tools", NOTE_IN_TOOLS],
+    ["the tools, indented", deeper(NOTE_IN_TOOLS)],
+  ])(
+    "a file with its role or tools under another key cannot be adopted, and gets no grant: %s",
+    (_what, text) => {
+      writeFileSync(join(agentDir, "bob.yaml"), text);
+      const hostRoot = join(root, "host");
+      const at = { name, agentsRoot: join(root, "agents"), hostRoot };
+      expect(() =>
+        adoptAgent({ ...at, positionsRoot: DEFAULT_POSITIONS_ROOT, positionName: "builder" }),
+      ).toThrow(/role|name: value/);
+      expect(existsSync(hostRoot)).toBe(false);
+    },
+  );
+
+  it("what is under a key that begins with a no-break space is not taken into the block around it", () => {
+    const mail = "tps-mail:\n  senders: [agent-b]\n  \u00a0# note:\n    senders: [agent-c]\n";
+    expect(() => readBlock(mail, "tps-mail")).toThrow('expected "name: value"');
+    const capabilities = "capabilities:\n  - flair\n  \u00a0# note:\n    - tps-mail\n";
+    expect(readCapabilities(capabilities)).toEqual(["flair"]);
+    const cron = "cron:\n  - name: one\n  \u00a0# note:\n    - name: two\n";
+    expect(readCron(cron)).toEqual([{ name: "one" }]);
   });
 
-  it("no file in src/ has `readFile(` or `readFileSync(` with yaml after it and before the next semicolon", () => {
+  it("blank lines and comments between two capabilities or two scheduled jobs change nothing", () => {
+    const between = "\n \t\n  # note\n\t# note\n";
+    expect(readCapabilities(`capabilities:\n  - flair\n${between}  - mail\n`)).toEqual([
+      "flair",
+      "mail",
+    ]);
+    expect(readCron(`cron:\n  - name: one\n${between}  - name: two\n`)).toEqual([
+      { name: "one" },
+      { name: "two" },
+    ]);
+  });
+
+  it.each(["# header", " # header", "\t# header", "\uFEFF# header"])(
+    "a comment does not count for the common indentation: %j",
+    (header) => {
+      const path = join(agentDir, "bob.yaml");
+      const text = "agent:\n  role: coder\ntools:\n  # note\n\t# note\n\n  allow: [read]\n";
+      writeFileSync(path, `${header}\n${deeper(text)}`);
+      expect(readBobYamlText(path)).toBe(`${header}\n${text}`);
+      expect(readAgentToolPolicy(agentDir).tools).toEqual(["read"]);
+    },
+  );
+
+  it("no .ts file under src/ matches /readFile(Sync)?\\([^;]*yaml/i", () => {
     const src = join(import.meta.dir, "../../src");
     const found = (readdirSync(src, { recursive: true }) as string[])
       .filter((file) => file.endsWith(".ts") && statSync(join(src, file)).isFile())

@@ -20,8 +20,10 @@ import {
 export function readBobYamlText(path: string): string {
   const text = readFileSync(path, "utf8");
   const lines = text.split(/\r?\n/);
-  // As YAML has it: only spaces and tabs may stand before the "#" of a comment.
+  // The lines that are not blank and no comment: only spaces and tabs may stand before its "#",
+  // and a byte order mark at the start of the file.
   const content = lines.filter((line) => !/^[ \t]*(?:#|$)/.test(line));
+  if (/^\uFEFF[ \t]*(?:#|$)/.test(lines[0])) content.shift();
   const indent = content.reduce((min, line) => Math.min(min, line.search(/[^ ]/)), Infinity);
   if (!Number.isFinite(indent) || indent === 0) return text;
   return lines
@@ -63,13 +65,13 @@ export function readCapabilities(yamlText: string): string[] {
     const items: string[] = [];
     for (let j = i + 1; j < lines.length; j++) {
       const l = stripYamlComment(lines[j]);
-      if (l.trim() === "" || l.trim().startsWith("#")) continue;
+      const t = unindented(l);
+      if (t === "") continue;
       // A new column-0, non-comment key ends the block.
       if (/^[A-Za-z0-9_-]+\s*:/.test(l)) break;
-      // Trim first, then a literal "-" prefix check — avoids the polynomial
-      // regex `^\s+-\s*(.+?)\s*$` (CodeQL js/polynomial-redos) on adversarial
+      // A literal "-" prefix check on the text without its indentation — avoids the
+      // polynomial regex `^\s+-\s*(.+?)\s*$` (CodeQL js/polynomial-redos) on adversarial
       // whitespace. (Column-0 keys are already handled by the break above.)
-      const t = l.trim();
       if (t.startsWith("-")) {
         items.push(stripQuotes(t.slice(1).trim()));
       } else {
@@ -1044,8 +1046,8 @@ export function readBlock(yamlText: string, key: string): Record<string, unknown
     }
     if (!inBlock) continue;
 
-    const t = rawLine.trim();
-    if (t === "" || t.startsWith("#")) continue;
+    const t = unindented(rawLine);
+    if (t === "") continue;
     const indent = rawLine.length - rawLine.replace(/^ +/, "").length;
     if (baseIndent === undefined) {
       if (t.startsWith("-")) {
@@ -1293,8 +1295,8 @@ export function readCron(yamlText: string): Array<Record<string, string>> {
       continue;
     }
     if (!inBlock) continue;
-    const t = rawLine.trim();
-    if (t === "" || t.startsWith("#")) continue;
+    const t = unindented(rawLine);
+    if (t === "") continue;
     const indent = rawLine.length - rawLine.replace(/^ +/, "").length;
 
     if (t.startsWith("-")) {
@@ -1321,6 +1323,10 @@ function addCronKv(obj: Record<string, string>, kv: string): void {
   if (!m) return;
   obj[m[1]] = String(coerceScalar(m[2].trim()));
 }
+
+/** A line without its indentation. In YAML that is spaces and tabs only: a no-break space is
+ *  the first character of the line's text. */
+const unindented = (line: string): string => line.replace(/^[ \t]+/, "");
 
 // Remove a YAML comment from one line. A `#` starts a comment at the start of
 // the line or after a space or tab, and never inside a quoted text. A quote
