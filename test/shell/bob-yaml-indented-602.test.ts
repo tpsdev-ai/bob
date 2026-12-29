@@ -181,8 +181,16 @@ describe("a bob.yaml that is indented as a whole (bob#602)", () => {
     ["tools without a space", "agent:\n  role: coder\ntools:x\n  allow: [read]\n"],
     ["agent with a no-break space", "agent\u00a0:\n  role: coder\ntools:\n  allow: [read]\n"],
     ["tools with a no-break space", "agent:\n  role: coder\ntools\u00a0:\n  allow: [read]\n"],
+    [
+      "role and a no-break space after its colon",
+      "agent:\n  role:\u00a0coder\ntools:\n  allow: [read]\n",
+    ],
+    [
+      "allow and a no-break space after its colon",
+      "agent:\n  role: coder\ntools:\n  allow:\u00a0[read]\n",
+    ],
   ])(
-    "a key takes only spaces and tabs before its colon, and one of them or the end of the line after it, else there is no grant: %s",
+    "this spelling of a key that a grant needs is refused, and there is no grant: %s",
     (_what, text) => {
       const hostRoot = join(root, "host");
       const at = { name, agentsRoot: join(root, "agents"), hostRoot };
@@ -197,20 +205,57 @@ describe("a bob.yaml that is indented as a whole (bob#602)", () => {
     },
   );
 
-  it("a header or a key with a no-break space before its colon, or with text right after it, does not stand for the one without", () => {
+  it.each(["|", ">-", "|2-", '"', "text"])(
+    "lines under a header with a value of its own are not its settings: %s",
+    (value) => {
+      const hostRoot = join(root, "host");
+      const at = { name, agentsRoot: join(root, "agents"), hostRoot };
+      const path = join(agentDir, "bob.yaml");
+      const agent = `agent: ${value}\n  role: coder\ntools:\n  allow: [read]\n`;
+      const mail = `tps-mail: ${value}\n  senders: [agent-c]\n`;
+      const list = `capabilities: ${value}\n  - web\n`;
+      for (const as of [(text: string) => text, deeper]) {
+        writeFileSync(path, as(agent));
+        const said = '"agent:" has a value on its own line';
+        expect(() => readAgentToolPolicy(agentDir)).toThrow(said);
+        expect(() =>
+          adoptAgent({ ...at, positionsRoot: DEFAULT_POSITIONS_ROOT, positionName: "builder" }),
+        ).toThrow(said);
+        expect(existsSync(hostRoot)).toBe(false);
+        writeFileSync(path, as(mail));
+        expect(() => readBlock(readBobYamlText(path), "tps-mail")).toThrow("line 1");
+        writeFileSync(path, as(list));
+        expect(readCapabilities(readBobYamlText(path))).toEqual([]);
+      }
+    },
+  );
+
+  it("a header may have a comment, and a value of its own when nothing is under it", () => {
+    expect(readBlock("agent: # who\n  role: coder\n", "agent")).toEqual({ role: "coder" });
+    expect(readBlock("web: {}\n\n  # none\nagent:\n  role: coder\n", "web")).toEqual({});
+    const twice = "web: {}\nweb:\n  port: 1\n";
+    expect(readBlock(twice, "web")).toEqual({ port: 1 });
+    expect(readCapabilities("capabilities: # what it can do\n  - web\n")).toEqual(["web"]);
+  });
+
+  it("a header or a key with a no-break space beside its colon, or with text right after it, does not stand for the one without", () => {
     const mail = "tps-mail:\n  senders: [agent-b]\n  senders\u00a0: [agent-c]\n";
     expect(() => readBlock(mail, "tps-mail")).toThrow("line 3");
-    for (const header of ["tps-mail\u00a0:", "tps-mail:x"])
+    for (const header of ["tps-mail\u00a0:", "tps-mail:\u00a0", "tps-mail:x"])
       expect(readBlock(`${header}\n  senders: [agent-c]\n`, "tps-mail")).toBeUndefined();
     for (const text of [
       "capabilities\u00a0: [web]\n",
+      "capabilities:\u00a0[web]\n",
       "capabilities:[web]\n",
       "capabilities:x\n  - web\n",
     ])
       expect(readCapabilities(text)).toEqual([]);
     expect(readCapabilities("capabilities \t:\t[web]\n")).toEqual(["web"]);
+    expect(readBlock("agent\t:\t\n  role\t:\tcoder\n", "agent")).toEqual({ role: "coder" });
+    const jobs = "watch:\n  jobs:\n    - name\t:\ta\n      port\t:\t1\n";
+    expect(readBlock(jobs, "watch")).toEqual({ jobs: [{ name: "a", port: 1 }] });
     expect(readCapabilities("capabilities:\n  - flair\nmore\u00a0:\n  - web\n")).toEqual(["flair"]);
-    // A key can begin with a dash: it ends the list, and what is under it is not read.
+    // Each of these lines at column 0 ends the list, and what is under it is not read.
     const path = join(agentDir, "bob.yaml");
     for (const key of ["-more: 1", "-more:", "-more\u00a0:", "-a:b:", "-more:1"]) {
       const text = `capabilities:\n  - flair\n${key}\n  - web\n`;

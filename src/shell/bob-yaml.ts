@@ -55,8 +55,8 @@ export function readCapabilities(yamlText: string): string[] {
       // name, not a number (as on main). Other lists still coerce scalars.
       return splitList(inner).map((item) => stripQuotes(item));
     }
-    // Inline scalar after the colon is unusual for a list; ignore it and read
-    // the following block-sequence items.
+    // Any other value on this line, such as `|`, makes the lines under it no list.
+    if (inline !== "") return [];
 
     // Block-sequence form: subsequent `  - item` lines until the next
     // column-0 key (or EOF).
@@ -1006,7 +1006,8 @@ const SUPPORTED_SHAPES =
 //     mapping item is a scalar or an inline-flow list. (Needed by the
 //     observatory capability's `agents`.)
 //
-// Everything else THROWS BobYamlError — notably: nested mappings (at block
+// Everything else THROWS BobYamlError — notably: a value on the header's own
+// line with further lines under it (`agent: |`), nested mappings (at block
 // level or inside a list item), nested lists, flow mappings (`{a: b}`), an
 // empty `-`, a list whose items mix scalars and mappings, ragged indentation,
 // and any line that isn't recognizable as one of the above. Growing past this
@@ -1023,6 +1024,8 @@ export function readBlock(yamlText: string, key: string): Record<string, unknown
   // The block-sequence list opened by the most recent value-less sub-key, if
   // it's still open. Closed by a sub-key at baseIndent, a column-0 key, or EOF.
   let list: OpenList | undefined;
+  // The line of our header when it has a value of its own, such as `agent: |`.
+  let valueLine: number | undefined;
 
   for (let i = 0; i < lines.length; i++) {
     const rawLine = stripYamlComment(lines[i]);
@@ -1037,8 +1040,9 @@ export function readBlock(yamlText: string, key: string): Record<string, unknown
       list = undefined;
       if (isOurs) {
         found = true;
-        // An inline value on the block key (e.g. `discord: foo`) is ignored;
-        // the block form is `discord:` followed by indented sub-keys.
+        // Alone, such a value (e.g. `discord: {}`) is ignored; with lines under it, it is
+        // refused below, since they are no settings then.
+        valueLine = header.rest === "" ? undefined : lineNo;
       }
       continue;
     }
@@ -1046,6 +1050,13 @@ export function readBlock(yamlText: string, key: string): Record<string, unknown
 
     const t = unindented(rawLine);
     if (t === "") continue;
+    if (valueLine !== undefined) {
+      throw new BobYamlError(
+        key,
+        valueLine,
+        `"${key}:" has a value on its own line, so the lines under it are not its settings. Leave nothing after the colon but a comment.`,
+      );
+    }
     const indent = rawLine.length - rawLine.replace(/^ +/, "").length;
     if (baseIndent === undefined) {
       if (t.startsWith("-")) {
