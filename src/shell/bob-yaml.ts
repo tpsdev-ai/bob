@@ -718,9 +718,10 @@ function wholeSeconds(value: unknown): number | undefined {
 }
 
 // Refuse a second top-level `run:` line (block or inline form) and a direct
-// sub-key of `run:` set twice, naming the key and both lines. Scans with the
-// same column-0 key rule as readBlock; a direct sub-key is a `name:` line at the
-// indent of the block's first content line.
+// sub-key of `run:` set twice, naming the key and both lines. Its rule for a key
+// is looser than readBlock's (any white space before the colon, anything after
+// it), so it also refuses some pairs of which readBlock takes one; a direct
+// sub-key is a `name:` line at the indent of the block's first content line.
 function refuseDuplicateRunKeys(yamlText: string): void {
   const lines = yamlText.split(/\r?\n/);
   let runLine: number | undefined;
