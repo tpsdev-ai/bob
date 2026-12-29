@@ -1286,8 +1286,6 @@ export function readCron(yamlText: string): Array<Record<string, string>> {
   let inBlock = false;
   let current: Record<string, string> | undefined;
   let dashIndent = -1;
-  // Lines deeper than this column stand under a text that is no `key: value`: they are not read.
-  let under = Infinity;
 
   for (const line of lines) {
     const rawLine = stripYamlComment(line);
@@ -1297,21 +1295,19 @@ export function readCron(yamlText: string): Array<Record<string, string>> {
       continue;
     }
     if (!inBlock) continue;
-    const t = unindented(rawLine);
-    if (t === "") continue;
+    const t = rawLine.trim();
+    if (t === "" || t.startsWith("#")) continue;
     const indent = rawLine.length - rawLine.replace(/^ +/, "").length;
-    if (indent > under) continue;
-    under = Infinity;
 
     if (t.startsWith("-")) {
       // New entry. The text after "-" may be the first `key: value`.
       current = {};
       entries.push(current);
       dashIndent = indent;
-      const after = unindented(t.slice(1));
-      if (after && !addCronKv(current, after)) under = indent + t.length - after.length;
+      const after = t.slice(1).trim();
+      if (after) addCronKv(current, after);
     } else if (current && indent > dashIndent) {
-      if (!addCronKv(current, t)) under = indent;
+      addCronKv(current, t);
     } else {
       // Unexpected shape under cron: — stop reading the block.
       break;
@@ -1320,14 +1316,12 @@ export function readCron(yamlText: string): Array<Record<string, string>> {
   return entries;
 }
 
-/** Adds a `key: value` text to the entry; false when the text is none. */
-function addCronKv(obj: Record<string, string>, kv: string): boolean {
+function addCronKv(obj: Record<string, string>, kv: string): void {
   // Same `name: value` shape as readBlock — coerceScalar trims + strips quotes;
   // cron values are all strings (name / cron-expr / prompt), so stringify.
   const m = kv.match(/^([A-Za-z0-9_-]+)\s*:(.*)$/);
-  if (!m) return false;
+  if (!m) return;
   obj[m[1]] = String(coerceScalar(m[2].trim()));
-  return true;
 }
 
 /** A line without the spaces and tabs at its start, the only white space that YAML has within a

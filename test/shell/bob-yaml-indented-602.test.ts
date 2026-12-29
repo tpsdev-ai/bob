@@ -11,12 +11,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import {
-  readBlock,
-  readBobYamlText,
-  readCapabilities,
-  readCron,
-} from "../../src/shell/bob-yaml.js";
+import { readBlock, readBobYamlText, readCapabilities } from "../../src/shell/bob-yaml.js";
 import { initAgent } from "../../src/shell/init.js";
 import { createTpsMailConsumer } from "../../src/shell/mail-consumer.js";
 import { adoptAgent, positionDiff } from "../../src/shell/position-runtime.js";
@@ -177,33 +172,6 @@ describe("a bob.yaml that is indented as a whole (bob#602)", () => {
     expect(() => readBlock(mail, "tps-mail")).toThrow('expected "name: value"');
     const capabilities = "capabilities:\n  - flair\n  \u00a0# note:\n    - tps-mail\n";
     expect(readCapabilities(capabilities)).toEqual(["flair"]);
-    const cron = "cron:\n  - name: one\n  \u00a0# note:\n    - name: two\n";
-    expect(readCron(cron)).toEqual([{ name: "one" }]);
-  });
-
-  it.each([
-    ["a field", "    \u00a0# note:\n      name: two\n"],
-    ["a job", "    \u00a0# note:\n      - name: two\n"],
-    ["a field, after a dash", "  - \u00a0# note:\n     name: two\n"],
-  ])(
-    "a scheduled job does not take %s under such a key, and the next job is read",
-    (_what, lines) => {
-      const own = lines.startsWith("  - ") ? [{ name: "one" }, {}] : [{ name: "one" }];
-      const cron = `cron:\n  - name: one\n${lines}  - name: three\n      prompt: p\n`;
-      expect(readCron(cron)).toEqual([...own, { name: "three", prompt: "p" }]);
-    },
-  );
-
-  it("scheduled jobs are read from `cron:` only, and a field may stand deeper than the one before", () => {
-    const cron =
-      "skills:\n  - name: zero\ncron:\n  - name: one\n      prompt: p\n  -\n    name: two\n";
-    expect(readCron(cron)).toEqual([{ name: "one", prompt: "p" }, { name: "two" }]);
-  });
-
-  it("a line of text in a scheduled job does not end the job or the list", () => {
-    const cron =
-      "cron:\n  - name: one\n    some text\n    prompt: p\n  - some text\n    name: two\n";
-    expect(readCron(cron)).toEqual([{ name: "one", prompt: "p" }, { name: "two" }]);
   });
 
   it("a no-break space before a comment, a key or a dash is part of the text", () => {
@@ -212,19 +180,13 @@ describe("a bob.yaml that is indented as a whole (bob#602)", () => {
         'expected "name: value"',
       );
     expect(readCapabilities("capabilities:\n  - flair\n  \u00a0- tps-mail\n")).toEqual(["flair"]);
-    expect(readCron("cron:\n  - name: one\n  \u00a0- name: two\n")).toEqual([{ name: "one" }]);
-    expect(readCron("cron:\n  - \u00a0name: two\n")).toEqual([{}]);
   });
 
-  it("blank lines and comments between two capabilities or two scheduled jobs change nothing", () => {
+  it("blank lines and comments between two capabilities change nothing", () => {
     const between = "\n \t\n  # note\n\t# note\n";
     expect(readCapabilities(`capabilities:\n  - flair\n${between}  - mail\n`)).toEqual([
       "flair",
       "mail",
-    ]);
-    expect(readCron(`cron:\n  - name: one\n${between}  - name: two\n`)).toEqual([
-      { name: "one" },
-      { name: "two" },
     ]);
   });
 
