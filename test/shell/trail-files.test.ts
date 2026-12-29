@@ -1459,10 +1459,7 @@ describe("the reader", () => {
     );
     // Process 1 stands for a process that is running and belongs to someone else.
     wanted.push(`${time()} last line; no stop line; a process 1 is running`);
-    const footer = [
-      "Not recorded yet: files; which lookups a talk makes.",
-      "The agent's own account writes these files.",
-    ];
+    const footer = ["Not recorded yet: files.", "The agent's own account writes these files."];
     const report = (agent: string, bounds: { from?: string; to?: string } = {}): string[] => {
       const out: string[] = [];
       runAudit({ agent, home, ...bounds, write: (line) => out.push(line) });
@@ -1498,8 +1495,9 @@ describe("the reader", () => {
     netRec.record("req", { m: "GET", host: "host-a", st: 200, ms: 2 }, { turn: cTurn });
     netRec.record("req", { m: "POST", host: "host-a", st: 201, ms: 3 }, { turn: cTurn });
     netRec.record("req", { m: "GET", err: "ECONNREFUSED", ms: 1 }, { turn: cTurn });
-    // A connection that stood is not counted: only the failed ones are.
-    netRec.record("conn", { host: "host-a", port: 443 }, { turn: cTurn });
+    // A connection that stood is not counted, also when an error ends it: only the failed ones are.
+    const stood = netRec.record("conn", { host: "host-a", port: 443 }, { turn: cTurn });
+    netRec.record("conn.end", { err: "ECONNRESET", ms: 5 }, { turn: cTurn, step: stood });
     netRec.record("conn", { host: "host-c", port: 443, err: "ENOTFOUND" }, { turn: cTurn });
     const gitStep = netRec.record("proc", { prog: "git", cpid: 10 }, { turn: cTurn });
     netRec.record(
@@ -1540,6 +1538,44 @@ describe("the reader", () => {
       "No faults found in the files.",
       ...footer,
     ]);
+
+    const talkRec = rec("agent-talk", clock);
+    talkRec.setRegisteredTools(["calendar_events", "mail_search"]);
+    talkRec.start({ ver: "1.0.0", pid: 999106 });
+    const tTurn = talkRec.record("turn", { org: "talk" });
+    const s1 = talkRec.record("tool", { name: "calendar_events" }, { turn: tTurn });
+    talkRec.record(
+      "tool.end",
+      { name: "calendar_events", bytes: 400, got: 7, rows: 5, res: "ok", ms: 2 },
+      { turn: tTurn, step: s1 },
+    );
+    const s2 = talkRec.record("tool", { name: "mail_search" }, { turn: tTurn });
+    talkRec.record(
+      "tool.end",
+      { name: "mail_search", bytes: 20, got: 0, rows: 0, res: "refused", ms: 1 },
+      { turn: tTurn, step: s2 },
+    );
+    const s3 = talkRec.record("tool", { name: "calendar_events" }, { turn: tTurn });
+    talkRec.record(
+      "tool.end",
+      { name: "calendar_events", bytes: 250, got: 4, rows: 3, res: "ok", ms: 3 },
+      { turn: tTurn, step: s3 },
+    );
+    const s4 = talkRec.record("tool", { name: "calendar_events" }, { turn: tTurn });
+    talkRec.record(
+      "tool.end",
+      { name: "calendar_events", res: "failed", ms: 1 },
+      { turn: tTurn, step: s4 },
+    );
+    talkRec.record("turn.end", { org: "talk", res: "ok" }, { turn: tTurn });
+    talkRec.stop(0);
+    expect(report("agent-talk")).toEqual([
+      `${time()} start, version 1.0.0, process 999106`,
+      `${time()} turn talk: ok — 4 tools (calendar_events 3: 11 got, 8 for the model; mail_search 1: 0 got, 0 for the model)`,
+      `${time()} stop, exit code 0`,
+      "No faults found in the files.",
+      ...footer,
+    ]);
   });
 
   it("prints not-taken lines in the report, including inside a turn's time", () => {
@@ -1570,9 +1606,53 @@ describe("the reader", () => {
     expect(formatReport(auditTrail("agent-a", home))).toEqual([
       ...wanted,
       "No faults found in the files.",
-      "Not recorded yet: files; which lookups a talk makes.",
+      "Not recorded yet: files.",
       "The agent's own account writes these files.",
     ]);
+  });
+
+  it("tells the rows of each memory use, also those that were written after the time range", () => {
+    const clock = { t: Date.UTC(2026, 11, 27, 9, 0, 0) };
+    const r = rec("agent-a", clock);
+    const id = "agent-a-11111111-2222-4333-8444-555555555555";
+    for (const of of ["agent-a", "agent-b"]) {
+      const step = r.record("mem", { op: "search", res: "ok", rows: 2, ms: 0 });
+      for (let i = 0; i < 2; i++) {
+        clock.t += 1000;
+        r.record("mem.row", { id, of, vis: "shared" }, { step });
+      }
+    }
+    const read = auditTrail("agent-a", home);
+    const said = formatReport(read, undefined, clock.t - 2000);
+    expect(said.slice(0, -3).map((text) => text.slice(20))).toEqual([
+      "memory: search 1, 2 read (its own 2)",
+      "memory: search 1, 2 read (agent-b 2)",
+    ]);
+  });
+
+  it("reads the lines of a file a few times, not once more for each memory use", () => {
+    const clock = { t: Date.UTC(2026, 11, 27, 9, 0, 0) };
+    const r = rec("agent-a", clock);
+    for (let i = 0; i < 64; i++) {
+      const step = r.record("mem", { op: "search", res: "ok", rows: 1, ms: 0 });
+      r.record("mem.row", { id: "other", of: "agent-a", vis: "shared" }, { step });
+    }
+    const read = auditTrail("agent-a", home);
+    let reads = 0;
+    const files = read.files.map((file) => ({
+      ...file,
+      lines: new Proxy(file.lines, {
+        get: (lines, key) => {
+          if (typeof key === "string" && /^\d+$/.test(key)) reads += 1;
+          return Reflect.get(lines, key);
+        },
+      }),
+    }));
+    const said = formatReport({ ...read, files });
+    expect(
+      said.filter((text) => text.endsWith("memory: search 1, 1 read (its own 1)")),
+    ).toHaveLength(64);
+    expect(reads).toBeLessThan(128 * 6);
   });
 
   it("outside a turn, a program or a model call that begins in the time range and ends after it is told as open", () => {
