@@ -66,7 +66,7 @@ export function readCapabilities(yamlText: string): string[] {
       const t = unindented(l);
       if (t === "") continue;
       // A new column-0, non-comment key ends the block.
-      if (matchKey(l)) break;
+      if (/^[A-Za-z0-9_-]+\s*:/.test(l)) break;
       // A literal "-" prefix check on the text without leading spaces and tabs — avoids the
       // polynomial regex `^\s+-\s*(.+?)\s*$` (CodeQL js/polynomial-redos) on adversarial
       // whitespace. (Column-0 keys are already handled by the break above.)

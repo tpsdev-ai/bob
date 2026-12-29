@@ -177,10 +177,12 @@ describe("a bob.yaml that is indented as a whole (bob#602)", () => {
       "an empty allow and one with a no-break space",
       "agent:\n  role: coder\ntools:\n  allow: []\n  allow\u00a0: [read]\n",
     ],
+    ["agent without a space", "agent:x\n  role: coder\ntools:\n  allow: [read]\n"],
+    ["tools without a space", "agent:\n  role: coder\ntools:x\n  allow: [read]\n"],
     ["agent with a no-break space", "agent\u00a0:\n  role: coder\ntools:\n  allow: [read]\n"],
     ["tools with a no-break space", "agent:\n  role: coder\ntools\u00a0:\n  allow: [read]\n"],
   ])(
-    "a key ends at a colon with white space after it, else there is no role or no list, and no grant: %s",
+    "a key takes only spaces and tabs before its colon, and one of them or the end of the line after it, else there is no grant: %s",
     (_what, text) => {
       const hostRoot = join(root, "host");
       const at = { name, agentsRoot: join(root, "agents"), hostRoot };
@@ -195,17 +197,30 @@ describe("a bob.yaml that is indented as a whole (bob#602)", () => {
     },
   );
 
-  it("a key with a no-break space before its colon does not stand for the key without it", () => {
+  it("a header or a key with a no-break space before its colon, or with text right after it, does not stand for the one without", () => {
     const mail = "tps-mail:\n  senders: [agent-b]\n  senders\u00a0: [agent-c]\n";
     expect(() => readBlock(mail, "tps-mail")).toThrow("line 3");
-    expect(readBlock("tps-mail\u00a0:\n  senders: [agent-c]\n", "tps-mail")).toBeUndefined();
-    expect(readCapabilities("capabilities\u00a0: [web]\n")).toEqual([]);
+    for (const header of ["tps-mail\u00a0:", "tps-mail:x"])
+      expect(readBlock(`${header}\n  senders: [agent-c]\n`, "tps-mail")).toBeUndefined();
+    for (const text of [
+      "capabilities\u00a0: [web]\n",
+      "capabilities:[web]\n",
+      "capabilities:x\n  - web\n",
+    ])
+      expect(readCapabilities(text)).toEqual([]);
+    expect(readCapabilities("capabilities \t:\t[web]\n")).toEqual(["web"]);
     expect(readCapabilities("capabilities:\n  - flair\nmore\u00a0:\n  - web\n")).toEqual(["flair"]);
-    // A key can begin with a dash.
-    expect(readCapabilities("capabilities:\n  - flair\n-more: 1\n")).toEqual(["flair"]);
+    // A key can begin with a dash: it ends the list, and what is under it is not read.
+    const path = join(agentDir, "bob.yaml");
+    for (const key of ["-more: 1", "-more:", "-more\u00a0:", "-a:b:", "-more:1"]) {
+      const text = `capabilities:\n  - flair\n${key}\n  - web\n`;
+      expect([key, readCapabilities(text)]).toEqual([key, ["flair"]]);
+      writeFileSync(path, deeper(text));
+      expect([key, readCapabilities(readBobYamlText(path))]).toEqual([key, ["flair"]]);
+    }
   });
 
-  it("a key at the start of a line that begins with a no-break space ends the settings and the list before it", () => {
+  it("a key at the start of a line that begins with a no-break space is an error in the settings and ends the list before it", () => {
     const mail = "tps-mail:\n  senders: [agent-b]\n\u00a0# note:\n  senders: [agent-c]\n";
     const capabilities = "capabilities:\n  - flair\n\u00a0# note:\n  - tps-mail\n";
     for (const text of [mail, capabilities]) expect(parseDocument(text).errors).toEqual([]);
