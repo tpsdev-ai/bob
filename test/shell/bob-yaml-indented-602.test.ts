@@ -120,6 +120,7 @@ describe("a bob.yaml that is indented as a whole (bob#602)", () => {
     ["a line that begins with a tab", '  note: "a\r\n\tb"\r\n'],
     ["a byte order mark", "\uFEFFagent:\r\n  role: ea\r\n"],
     ["a key that begins with a no-break space and a #", NOTE_KEY],
+    ["such a key after a byte order mark", `\uFEFF${NOTE_KEY}`],
   ])("a file without a common indentation is read as it is: %s", (_what, raw) => {
     const path = join(agentDir, "bob.yaml");
     writeFileSync(path, raw);
@@ -146,7 +147,8 @@ describe("a bob.yaml that is indented as a whole (bob#602)", () => {
       expect(said(as(role))).toContain("has no tools: block");
       expect(said(as(`${role}tools:\n  allowResidentWeb: false\n`))).toContain("no allow: list");
     }
-    expect(said(NOTE_KEY)).toContain("must declare the agent's role");
+    for (const text of [NOTE_KEY, `\uFEFF${NOTE_KEY}`])
+      expect(said(text)).toContain("must declare the agent's role");
     for (const text of [NOTE_IN_AGENT, NOTE_IN_TOOLS])
       for (const as of [text, deeper(text)]) expect(said(as)).toContain('expected "name: value"');
   });
@@ -179,6 +181,40 @@ describe("a bob.yaml that is indented as a whole (bob#602)", () => {
     expect(readCron(cron)).toEqual([{ name: "one" }]);
   });
 
+  it.each([
+    ["a field", "    \u00a0# note:\n      name: two\n"],
+    ["a job", "    \u00a0# note:\n      - name: two\n"],
+    ["a field, after a dash", "  - \u00a0# note:\n      name: two\n"],
+  ])(
+    "a scheduled job does not take %s under such a key, and the next job is read",
+    (_what, lines) => {
+      const own = lines.startsWith("  - ") ? [{ name: "one" }, {}] : [{ name: "one" }];
+      const cron = `cron:\n  - name: one\n${lines}  - name: three\n      prompt: p\n`;
+      expect(readCron(cron)).toEqual([...own, { name: "three", prompt: "p" }]);
+    },
+  );
+
+  it("scheduled jobs are read from `cron:` only, and a field may stand deeper than the one before", () => {
+    const cron =
+      "skills:\n  - name: zero\ncron:\n  - name: one\n      prompt: p\n  -\n    name: two\n";
+    expect(readCron(cron)).toEqual([{ name: "one", prompt: "p" }, { name: "two" }]);
+  });
+
+  it("a line of text in a scheduled job does not end the job or the list", () => {
+    const cron =
+      "cron:\n  - name: one\n    some text\n    prompt: p\n  - some text\n    name: two\n";
+    expect(readCron(cron)).toEqual([{ name: "one", prompt: "p" }, { name: "two" }]);
+  });
+
+  it("a no-break space before a comment, a key or a dash is part of the text", () => {
+    for (const line of ["\u00a0 # note", "\u00a0role: coder"])
+      expect(() => readBlock(`agent:\n  ${line}\n  role: ea\n`, "agent")).toThrow(
+        'expected "name: value"',
+      );
+    expect(readCapabilities("capabilities:\n  - flair\n  \u00a0- tps-mail\n")).toEqual(["flair"]);
+    expect(readCron("cron:\n  - name: one\n  \u00a0- name: two\n")).toEqual([{ name: "one" }]);
+  });
+
   it("blank lines and comments between two capabilities or two scheduled jobs change nothing", () => {
     const between = "\n \t\n  # note\n\t# note\n";
     expect(readCapabilities(`capabilities:\n  - flair\n${between}  - mail\n`)).toEqual([
@@ -191,16 +227,21 @@ describe("a bob.yaml that is indented as a whole (bob#602)", () => {
     ]);
   });
 
-  it.each(["# header", " # header", "\t# header", "\uFEFF# header"])(
-    "a comment does not count for the common indentation: %j",
-    (header) => {
-      const path = join(agentDir, "bob.yaml");
-      const text = "agent:\n  role: coder\ntools:\n  # note\n\t# note\n\n  allow: [read]\n";
-      writeFileSync(path, `${header}\n${deeper(text)}`);
-      expect(readBobYamlText(path)).toBe(`${header}\n${text}`);
-      expect(readAgentToolPolicy(agentDir).tools).toEqual(["read"]);
-    },
-  );
+  it.each([
+    "# header",
+    " # header",
+    "\t# header",
+    "\uFEFF# header",
+    "\uFEFF # header",
+    "\uFEFF\t# header",
+    "\uFEFF",
+  ])("a comment does not count for the common indentation: %j", (header) => {
+    const path = join(agentDir, "bob.yaml");
+    const text = "agent:\n  role: coder\ntools:\n  # note\n\t# note\n\n  allow: [read]\n";
+    writeFileSync(path, `${header}\n${deeper(text)}`);
+    expect(readBobYamlText(path)).toBe(`${header}\n${text}`);
+    expect(readAgentToolPolicy(agentDir).tools).toEqual(["read"]);
+  });
 
   it("no .ts file under src/ matches /readFile(Sync)?\\([^;]*yaml/i", () => {
     const src = join(import.meta.dir, "../../src");

@@ -69,7 +69,7 @@ export function readCapabilities(yamlText: string): string[] {
       if (t === "") continue;
       // A new column-0, non-comment key ends the block.
       if (/^[A-Za-z0-9_-]+\s*:/.test(l)) break;
-      // A literal "-" prefix check on the text without its indentation — avoids the
+      // A literal "-" prefix check on the text without leading spaces and tabs — avoids the
       // polynomial regex `^\s+-\s*(.+?)\s*$` (CodeQL js/polynomial-redos) on adversarial
       // whitespace. (Column-0 keys are already handled by the break above.)
       if (t.startsWith("-")) {
@@ -1286,6 +1286,8 @@ export function readCron(yamlText: string): Array<Record<string, string>> {
   let inBlock = false;
   let current: Record<string, string> | undefined;
   let dashIndent = -1;
+  // Lines deeper than this column stand under a text that is no `key: value`: they are not read.
+  let under = Infinity;
 
   for (const line of lines) {
     const rawLine = stripYamlComment(line);
@@ -1298,16 +1300,18 @@ export function readCron(yamlText: string): Array<Record<string, string>> {
     const t = unindented(rawLine);
     if (t === "") continue;
     const indent = rawLine.length - rawLine.replace(/^ +/, "").length;
+    if (indent > under) continue;
+    under = Infinity;
 
     if (t.startsWith("-")) {
       // New entry. The text after "-" may be the first `key: value`.
       current = {};
       entries.push(current);
       dashIndent = indent;
-      const after = t.slice(1).trim();
-      if (after) addCronKv(current, after);
+      const after = unindented(t.slice(1));
+      if (after && !addCronKv(current, after)) under = indent + t.length - after.length;
     } else if (current && indent > dashIndent) {
-      addCronKv(current, t);
+      if (!addCronKv(current, t)) under = indent;
     } else {
       // Unexpected shape under cron: — stop reading the block.
       break;
@@ -1316,16 +1320,18 @@ export function readCron(yamlText: string): Array<Record<string, string>> {
   return entries;
 }
 
-function addCronKv(obj: Record<string, string>, kv: string): void {
+/** Adds a `key: value` text to the entry; false when the text is none. */
+function addCronKv(obj: Record<string, string>, kv: string): boolean {
   // Same `name: value` shape as readBlock — coerceScalar trims + strips quotes;
   // cron values are all strings (name / cron-expr / prompt), so stringify.
   const m = kv.match(/^([A-Za-z0-9_-]+)\s*:(.*)$/);
-  if (!m) return;
+  if (!m) return false;
   obj[m[1]] = String(coerceScalar(m[2].trim()));
+  return true;
 }
 
-/** A line without its indentation. In YAML that is spaces and tabs only: a no-break space is
- *  the first character of the line's text. */
+/** A line without the spaces and tabs at its start, the only white space that YAML has within a
+ *  line: a no-break space is the first character of the line's text. */
 const unindented = (line: string): string => line.replace(/^[ \t]+/, "");
 
 // Remove a YAML comment from one line. A `#` starts a comment at the start of
