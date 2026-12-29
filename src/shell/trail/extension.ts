@@ -54,8 +54,8 @@ function refusedWhy(text: string): string {
   return text === "Operation aborted" ? "cut-off" : "other";
 }
 
-/** The number of the `path` that a tool was given. The list has the path as it was given,
- *  because each tool has its own way to find the file: pi's know `~`, for example. */
+/** The number of the text in the `path` field of a tool's input, as pi checked it. What the
+ *  tool does with it is its own matter: pi's file tools know `~`, for example. */
 function toolFile(recorder: TrailRecorder, input: unknown): number | undefined {
   try {
     const { path } = Object(input) as { path?: unknown };

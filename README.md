@@ -545,7 +545,7 @@ change one, the named test is what tells you.
 ## What an agent did
 
 Each process in which an agent works (a one-shot run, the resident runtime, a setup
-session, a talk, an interactive launch) writes one file,
+session, a talk, an interactive launch) writes one chained file,
 `~/.bob/trail/<agent>/<YYYY-MM>/<boot>.jsonl`, or `<BOB_STATE_DIR>/trail/…` when that
 variable holds an absolute path. The month is the one of its start, in UTC. New folders
 are `0700` and new files `0600`. One line per step: `start`, `stop`, `turn`, `turn.end`,
@@ -577,15 +577,20 @@ no end, and the calls after it have no line. The lines hold no question, no sear
 and nothing from an entry. When the `tool` line cannot be written, the lookup is not made
 and the question gets no answer; the trail has a hole there once a line can be written.
 
-The `tool` line of a tool that was given a `path` has a number in `file`, unless the
-path is empty or no text, a limit below is reached or the list cannot be written. The
-list `<boot>.files` beside the trail has the path for each number, as the tool was given
-it. A relative one starts at the agent's working directory; for pi's tools `~` is the
-home folder. The list is a file of its own because a path is text; it is not part of the
-chain, so `--check` does not notice a change in it. A process numbers at most 10,000
-paths, and none that is longer than 4,096 characters. `bob audit` prints up to ten paths
-for a turn. What a program reads or writes that a tool starts is not recorded, and
-neither are the files of `apply_patch`.
+When the input of a tool has a `path` at its top level that is text and not empty, the
+`tool` line has a number in `file`. The list `<boot>.files` beside the trail has the path
+for each number, as it stands in the input after pi's check of it. bob does not find out
+whether the tool uses it, or for which file: pi's file tools take a relative path from the
+session's working directory and know `~` and `file://`. Other fields are not looked at,
+such as the `patch_artifact` of `apply_patch`, and neither is what a program reads or
+writes that a tool starts.
+
+The list is a file of its own because a path is text. It is not part of the chain, so
+`--check` does not notice a change in it. The process makes it when it is first needed
+and does not write to a file or a link that is there already. It has at most 10,000
+paths, and none longer than 4,096 UTF-16 units. A path that cannot be added to it gets no
+number; one that has a number keeps it. `bob audit` prints up to ten paths for a turn, and
+`file 7` for a number whose path it does not find.
 
 A `model` line comes before each request that a session or a talk makes of a chat model
 through pi's model runtime, with the names that pi has for the provider and the model. A
