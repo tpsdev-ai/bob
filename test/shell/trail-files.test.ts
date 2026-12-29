@@ -2709,8 +2709,10 @@ describe("the file list", () => {
       expect(r.fileNumber("/tmp/retry.ts")).toBe(3);
 
       const filesPath = r.path.replace(/\.jsonl$/, ".files");
-      expect(statSync(filesPath).mode & 0o777).toBe(0o600);
-      const rawRows = readFileSync(filesPath, "utf8").split("\n");
+      const file = openSync(filesPath, "r");
+      expect(fstatSync(file).mode & 0o777).toBe(0o600);
+      const rawRows = readFileSync(file, "utf8").split("\n");
+      closeSync(file);
       expect(rawRows.at(-1)).toBe("");
       const rowsOf = (): unknown[] =>
         readFileSync(filesPath, "utf8")
