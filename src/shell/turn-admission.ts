@@ -46,8 +46,9 @@ export interface TurnAdmission {
   // operation leaves the queue and immediately before its prompt starts; a
   // non-null string refuses it, and nothing is prompted. It receives the
   // operation's admission token, the one `activeAdmission()` returns.
-  // bob#234: `preflight.replied` settles when the reply went out or will not; until then
-  // the turn's conversation is not closed, and drain() waits, also for a turn that took none.
+  // bob#234: `preflight.replied` settles when the reply went out or will not. For an
+  // admitted turn, its conversation is not closed until then, and drain() waits for it,
+  // also when no provider could take the turn.
   admitTurn(origin: TurnOrigin, text: string, preflight?: TurnPreflight): Promise<unknown[]>;
   // The origin of the admitted turn whose prompt the caller runs inside, from
   // admission until that prompt settles — never cleared mid-prompt by an
@@ -888,7 +889,7 @@ export function createTurnAdmission(
       conversations.stop();
     },
     // Waits for the queue, for stopped jobs, for the unfinished prompts and reply attempts of
-    // the conversations, and for the reply to a turn that took no conversation; then closes the
+    // the conversations, and for the reply to an admitted turn that took none; then closes the
     // conversations. Not for a stopped voice prompt that still runs.
     async drain(): Promise<void> {
       await tail;

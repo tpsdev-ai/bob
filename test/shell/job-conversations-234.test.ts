@@ -668,7 +668,7 @@ describe("which conversations are kept (#234)", () => {
   }, 30_000);
 
   it.each([false, true])(
-    "a turn that no provider can take leaves the kept conversations as they were (a third place writes meanwhile: %p)",
+    "both conversations keep their history when the providers refuse for a while (a third place writes in that time: %p)",
     async (third) => {
       let down = false;
       reply = () => (down ? 429 : "fine");
@@ -725,6 +725,27 @@ describe("which conversations are kept (#234)", () => {
     await say(CHANNEL, "what did I say (first)");
     const first = askedWith("what did I say (first)")[0]?.talk ?? "";
     expect([other.includes("BRICK"), first.includes("AMBER")]).toEqual([true, false]);
+  }, 30_000);
+
+  it("a turn that no provider can take is not sent when a provider could take it a moment later; the next turn is", async () => {
+    const handle = await start({ fallbacks: 1 });
+    // Both providers refuse and are marked.
+    reply = () => 429;
+    await fire("job-a", "job-refused").catch(() => {});
+    reply = () => "fine";
+    const before = events.length;
+    const notSent = await handle
+      .admitTurn(inServer(CHANNEL), "now limited", {
+        beforeStart: () => {
+          nowMs += 40 * DAY_MS; // Both providers' next try comes.
+          return null;
+        },
+      })
+      .catch((err: unknown) => err);
+    expect(notSent).toBeInstanceOf(ProviderRefusedError);
+    expect(events.slice(before)).toEqual([]); // no session built, no provider asked
+    await handle.admitTurn(inServer(CHANNEL), "asked again");
+    expect(askedWith("asked again")).toHaveLength(1);
   }, 30_000);
 
   it("the agent stops only after the reply to a turn that no provider can take is out", async () => {
@@ -1416,7 +1437,7 @@ describe("the order of turns (#234)", () => {
     [0, "fails"],
     [1, "fails"],
   ])(
-    "a shutdown while a job's session is built sends no prompt and closes that session (fallbacks listed: %p, the build %s)",
+    "a shutdown while a job's session is built sends no prompt and closes any session it built (fallbacks listed: %p, the build %s)",
     async (fallbacks, build) => {
       const handle = await start({ fallbacks });
       let shutdown: Promise<void> | undefined;
@@ -1466,6 +1487,46 @@ describe("the order of turns (#234)", () => {
     30_000,
   );
 
+  it.each([
+    [0, "first"],
+    [1, "first"],
+    [1, "second"],
+  ])(
+    "a stop while a job's post is noted for the conversation sends the question to no further provider (fallbacks listed: %p, on the %s provider)",
+    async (fallbacks, on) => {
+      const handle = await start({ fallbacks: fallbacks as 0 | 1 });
+      reply = posting();
+      await fire("job-a", "POST:brief");
+      reply = () => 429;
+      let [built, shutdown] = [0, undefined as Promise<void> | undefined];
+      onBuilt = (session) => {
+        built += 1;
+        if (on === "second" && built === 1) return; // its note is added, then its provider refuses
+        const add = session.addNote?.bind(session);
+        session.addNote = async (note) => {
+          await add?.(note);
+          shutdown = handle.shutdown();
+          await new Promise((resolve) => setTimeout(resolve, 5));
+        };
+      };
+      const ended = await handle
+        .admitTurn(inServer(CHANNEL), "a question")
+        .catch((err: unknown) => err);
+      expect(shutdown).toBeDefined();
+      await shutdown;
+      const asked = askedWith("a question").map(({ from }) => from);
+      if (on === "first") {
+        expect((ended as Error).message).toBe("bob: turn admission is closed");
+        expect(asked).toEqual([]);
+      } else {
+        const { class: cls, provider } = ended as ProviderRefusedError;
+        expect([cls, provider]).toEqual(["limit", "agent-a-runtime"]);
+        expect(asked).toEqual(["a"]);
+      }
+    },
+    30_000,
+  );
+
   it.each(["works", "fails"])(
     "a job that the first provider refused, and whose next session is built as the agent stops, ends with that refusal (the build %s)",
     async (build) => {
@@ -1482,6 +1543,9 @@ describe("the order of turns (#234)", () => {
       await shutdown;
       expect(builds).toBe(2);
       expect(ended).toBeInstanceOf(ProviderRefusedError);
+      const { class: cls, provider, model, status } = ended as ProviderRefusedError;
+      expect([cls, provider, model, status]).toEqual(["limit", "agent-a-runtime", "model-a", 429]);
+      expect(asks.map(({ from }) => from)).toEqual(["a"]);
     },
     30_000,
   );

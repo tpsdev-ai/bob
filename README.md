@@ -158,7 +158,7 @@ The divergence read remains signed with the agent's key. Only local onboarding a
 
 Each Discord channel, thread and direct message that bob answers has a conversation of its own. What somebody tells the agent in one of them is not in the prompt of a turn from another one, on the primary or on a fallback provider.
 
-A running agent keeps at most sixteen conversations. When a turn needs one more, the one idle longest that no waiting turn is for goes; if there is none, the one idle longest. When none is idle, that turn waits. A conversation that went starts without its chat history when somebody writes there again; the posts of [scheduled jobs](#scheduled-jobs) that bob still keeps for its channel are offered to it again. After a restart all of them start without their chat history.
+A running agent keeps at most sixteen conversations. When a turn needs one more, an idle one without a session goes first, then the one idle longest that no waiting turn is for; if there is none, the one idle longest. When none is idle, that turn waits. A conversation that went starts without its chat history when somebody writes there again; the posts of [scheduled jobs](#scheduled-jobs) that bob still keeps for its channel are offered to it again. After a restart all of them start without their chat history.
 
 A server channel's or thread's session on the primary provider has a file under `.pi-agent/sessions` once a message is recorded in it, and bob does not delete these files. For a direct message, and for a channel's session on a fallback provider, bob keeps the history in memory and writes no session file.
 

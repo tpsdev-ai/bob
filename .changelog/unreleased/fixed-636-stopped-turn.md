@@ -1,1 +1,1 @@
-- **A message that comes as the agent stops gets no reply about a model provider that was never asked (#636).** Before, with fallbacks listed, a stop while the session was built could end the turn as a refusal of such a provider.
+- **A stop while a message's session is built, before any provider refused that turn, brings no reply about a provider (#636).** Before, with fallbacks listed, the turn could end as a refusal of a provider that was never asked.

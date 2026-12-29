@@ -1243,6 +1243,8 @@ describe("a stop during the switch (#579 slice 4)", () => {
         release();
         const err = await turn;
         expect(err).toBeInstanceOf(ProviderRefusedError);
+        const { class: cls, provider, model } = err as ProviderRefusedError;
+        expect([cls, provider, model]).toEqual(["limit", "agent-a", "model-a"]);
       } finally {
         admission.close();
         await admission.drain();
@@ -1677,7 +1679,8 @@ describe("one turn over two sessions (#579 slice 4)", () => {
       },
       treeSession([], true, log),
     );
-    expect(((await sent.turn()) as ProviderRefusedError).class).toBe("limit");
+    const { class: cls, provider, model } = (await sent.turn()) as ProviderRefusedError;
+    expect([cls, provider, model]).toEqual(["limit", "agent-a", "model-a"]);
     expect(log).toEqual(["prompt"]);
     expect(refused).toEqual([0]);
   });
