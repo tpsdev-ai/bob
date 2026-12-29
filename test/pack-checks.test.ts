@@ -2,7 +2,7 @@
 // function so it can be tested against a small fixture instead of a full
 // install.
 import { expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -218,6 +218,26 @@ test("a package.json that cannot be read is a problem that names its path", () =
     const { problems } = lockVersionProblems({ root, lock });
     expect(problems).toHaveLength(1);
     expect(problems[0]).toContain("node_modules/unreadable/package.json");
+  });
+});
+
+test("a file, a link, a folder without a package.json and one without a name or a version are passed over", () => {
+  withTree((root) => {
+    packageAt(root, "node_modules/ws", "ws", "8.23.1");
+    packageAt(root, "elsewhere", "linked", "9.9.9");
+    const modules = join(root, "node_modules");
+    writeFileSync(join(modules, ".package-lock.json"), "{}");
+    symlinkSync(join(root, "elsewhere"), join(modules, "linked"));
+    for (const [dir, manifest] of [
+      ["none", undefined],
+      ["no-name", { version: "1.0.0" }],
+      ["no-version", { name: "no-version" }],
+    ] as const) {
+      mkdirSync(join(modules, dir));
+      if (manifest) writeFileSync(join(modules, dir, "package.json"), JSON.stringify(manifest));
+    }
+    const lock = writeLock(root, [["ws", "8.23.1"]]);
+    expect(lockVersionProblems({ root, lock })).toEqual({ compared: 1, problems: [] });
   });
 });
 

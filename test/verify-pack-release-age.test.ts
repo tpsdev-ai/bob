@@ -395,40 +395,52 @@ test("the versions in the bundle are checked when the path of npm's cache has a 
   expect(error?.name).toBe("ReleaseAgeRefused");
 }, 120_000);
 
-test("an install that brings a version which the checked lock did not have is refused", async () => {
+/** Runs `installBundle` with a stand-in for npm: `install` is the shell command of its second call. */
+async function installWithStandIn(
+  second: object,
+  install = 'cp "$BOB_NPM/second.json" package-lock.json',
+) {
   const bin = mkdtempSync(join(tmpdir(), "bob-pack-npm-"));
   const lib = "node_modules/app-fixture/node_modules/fixture-lib";
-  const lock = (extra: object) =>
-    JSON.stringify({ packages: { [lib]: { version: "1.0.0", inBundle: true }, ...extra } });
+  const lock = (more: object) =>
+    JSON.stringify({ packages: { [lib]: { version: "1.0.0", inBundle: true }, ...more } });
   writeFileSync(join(bin, "first.json"), lock({}));
-  writeFileSync(
-    join(bin, "second.json"),
-    lock({
-      [`${lib}/node_modules/late`]: { version: "2.0.0", inBundle: true },
-      [`${lib}/node_modules/unnamed`]: { inBundle: true },
-    }),
-  );
+  writeFileSync(join(bin, "second.json"), lock(second));
   writeFileSync(
     join(bin, "npm"),
     `#!/bin/sh
-case "$*" in *--package-lock-only*) f=first ;; *) f=second ;; esac
-cp "${bin}/$f.json" package-lock.json
+case "$*" in *--package-lock-only*) cp "$BOB_NPM/first.json" package-lock.json ;; *) ${install} ;; esac
 `,
     { mode: 0o755 },
   );
   try {
-    const { error } = await installBundle(
+    return await installBundle(
       [{ name: "fixture-lib", version: "1.0.0", published: OLD }],
       { version: "1.0.0" },
-      { env: { PATH: `${bin}:${process.env.PATH}` } },
+      { env: { PATH: `${bin}:${process.env.PATH}`, BOB_NPM: bin } },
     );
-    expect(error?.name).toBe("ReleaseAgeUnchecked");
-    expect(error?.message).toContain("late@2.0.0");
-    expect(error?.message).toContain("unnamed: no name/version");
-    expect(error?.message).not.toContain("fixture-lib@1.0.0");
   } finally {
     rmSync(bin, { recursive: true, force: true });
   }
+}
+
+test("an install that brings a version which the checked lock did not have is refused", async () => {
+  expect((await installWithStandIn({})).result?.checked).toBe(1);
+  const { error } = await installWithStandIn({
+    "node_modules/late": { version: "2.0.0", inBundle: true },
+    "node_modules/unnamed": { inBundle: true },
+  });
+  expect(error?.name).toBe("ReleaseAgeUnchecked");
+  expect(error?.message).toContain("late@2.0.0");
+  expect(error?.message).toContain("unnamed: no name/version");
+  expect(error?.message).not.toContain("fixture-lib");
+}, 120_000);
+
+test("a failed install of a bundle is an error that carries npm's output", async () => {
+  const { error } = await installWithStandIn({}, "echo no room >&2; exit 3");
+  expect(error?.name).toBe("InstallFailed");
+  expect(error?.message).toBe("npm install failed after the release-age check: exit 3");
+  expect((error as Error & { output?: string }).output).toContain("no room");
 }, 120_000);
 
 test("a package that npm has to fetch because the bundle does not carry it is refused", async () => {
