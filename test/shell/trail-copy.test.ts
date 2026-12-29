@@ -117,6 +117,21 @@ it("leaves out a last line without its end, and takes it when it is finished", (
   expect(readFileSync(target).equals(whole)).toBe(true);
 });
 
+it("names a copy with half a line at its end once, as changed", () => {
+  const r = rec({ t: Date.UTC(2026, 11, 27, 9, 0, 0) });
+  r.start({ ver: "1.0.0", pid: 999002 });
+  expect(copy().code).toBe(0);
+  const target = copyPath(`2026-12/${basename(r.path)}`);
+  writeFileSync(target, `${readFileSync(target, "utf8")}{"n":2`);
+  const res = copy();
+  expect(res.code).toBe(1);
+  // The check of the copy itself has a remark on such a line too, but no fault.
+  expect(res.lines).toEqual([
+    `${target}: changed since the last copy`,
+    "copied 0 new line(s) from 0 file(s)",
+  ]);
+});
+
 it("reports one changed byte in the part already copied and keeps the copy", () => {
   const clock = { t: Date.UTC(2026, 11, 27, 9, 0, 0) };
   const r = rec(clock);
