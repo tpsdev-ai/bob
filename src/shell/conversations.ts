@@ -32,24 +32,34 @@ export function createConversations(limit = MAX_CONVERSATIONS) {
   // How many turns of each conversation wait in the queue.
   const queued = new Map<string, number>();
   const unfinished = new Set<Promise<unknown>>();
+  /** A turn leaves the queue. */
+  const leave = (key: string): void => {
+    const left = (queued.get(key) ?? 1) - 1;
+    if (left > 0) queued.set(key, left);
+    else queued.delete(key);
+  };
   let freed = (): void => {};
   const track = (work: Promise<unknown>): void => {
     unfinished.add(work);
     void work.finally(() => unfinished.delete(work));
   };
   return {
+    leave,
+    /** The runtime waits for `rest` before it closes: the reply to a turn that took no
+     *  conversation. */
+    alsoWaitFor(rest: Promise<unknown>): void {
+      track(Promise.allSettled([rest]));
+    },
     /** A turn for `key` enters the queue. */
     queue(key: string): void {
       queued.set(key, (queued.get(key) ?? 0) + 1);
     },
     /** That turn is at the head of the queue: its conversation, a new one if none is kept.
-     *  At the limit another one goes first: the one idle longest that no queued turn waits
-     *  for, else the one idle longest. While none is idle, the turn waits; `closed` is the
-     *  error when there is still none as the admission closes. */
+     *  At the limit an idle one goes first: one without a session, else the one idle longest
+     *  that no queued turn waits for, else the one idle longest. While none is idle, the turn
+     *  waits; `closed` is the error when there is still none as the admission closes. */
     async take(key: string, closed: () => Error): Promise<Conversation> {
-      const left = (queued.get(key) ?? 1) - 1;
-      if (left > 0) queued.set(key, left);
-      else queued.delete(key);
+      leave(key);
       const known = kept.get(key);
       if (known !== undefined) return known;
       if (kept.size >= limit) {
@@ -59,7 +69,10 @@ export function createConversations(limit = MAX_CONVERSATIONS) {
             freed = resolve;
           });
         const [oldest] = idle();
-        const going = idle().find((conversation) => !queued.has(conversation.key)) ?? oldest;
+        const going =
+          idle().find(({ sessions }) => sessions.size === 0) ??
+          idle().find((conversation) => !queued.has(conversation.key)) ??
+          oldest;
         if (going === undefined) throw closed();
         kept.delete(going.key);
         await Promise.all([...going.sessions.values()].map(closeWhenIdle));

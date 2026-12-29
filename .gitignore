@@ -7,3 +7,4 @@ dist/
 .env.*
 !.env.example
 bun.lockb
+__pycache__/

@@ -1,0 +1,1 @@
+- **A stop while a message's session is built, before any provider refused that turn, brings no reply about a provider (#636).** Before, with fallbacks listed, the turn could end as a refusal of a provider that was never asked.
