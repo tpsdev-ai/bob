@@ -8,6 +8,7 @@ import {
   chmodSync,
   closeSync,
   existsSync,
+  fstatSync,
   linkSync,
   mkdirSync,
   mkdtempSync,
@@ -18,6 +19,7 @@ import {
   rmSync,
   statSync,
   symlinkSync,
+  truncateSync,
   writeFileSync,
   writeSync,
 } from "node:fs";
@@ -2223,8 +2225,10 @@ describe("the file list", () => {
   it("numbers distinct paths from 1, writes mode 0600, and takes a part of a row back", () => {
     const clock = { t: Date.UTC(2026, 11, 27, 9, 0, 0) };
     let failNext = false;
+    let list = -1;
     const r = rec("agent-a", clock, {
       write: (fd, data) => {
+        if (data[0] === 91) list = fd;
         if (failNext) {
           failNext = false;
           return writeSync(fd, data.subarray(0, 2));
@@ -2255,7 +2259,9 @@ describe("the file list", () => {
       [3, "/tmp/retry.ts"],
     ]);
 
+    expect(fstatSync(list).isFile()).toBe(true);
     r.stop(0);
+    expect(() => fstatSync(list)).toThrow("EBADF");
     expect(r.fileNumber("/tmp/after-stop.ts")).toBeUndefined();
     expect(r.fileNumber("/tmp/a.ts")).toBeUndefined();
     expect(rowsOf()).toEqual([
@@ -2442,13 +2448,19 @@ describe("the file list", () => {
       "/tmp/file-1.txt",
       ...Array.from({ length: 10 }, (_, i) => `/tmp/file-${i + 3}.txt`),
     ];
-    for (const path of paths) {
-      const step = r.record("tool", { name: "read", file: r.fileNumber(path) }, { turn });
-      r.record("tool.end", { name: "read", res: "ok" }, { turn, step });
+    const ten = r.record("turn", { org: "run" });
+    for (const [of, path] of [
+      ...paths.map((path) => [turn, path] as const),
+      ...paths.slice(3).map((path) => [ten, path] as const),
+    ]) {
+      const step = r.record("tool", { name: "read", file: r.fileNumber(path) }, { turn: of });
+      r.record("tool.end", { name: "read", res: "ok" }, { turn: of, step });
     }
     r.record("turn.end", { org: "run", res: "ok" }, { turn });
+    r.record("turn.end", { org: "run", res: "ok" }, { turn: ten });
     r.stop(0);
 
+    const all = paths.slice(3).map((path) => `"${path}"`);
     const shown = [
       '"/tmp/file-1.txt"',
       '"/tmp/esc-\\u001b[31m.txt"',
@@ -2457,6 +2469,7 @@ describe("the file list", () => {
     expect(formatReport(auditTrail("agent-twelve", home))).toEqual([
       `${time()} start, version 1.0.0, process 1011`,
       `${time()} turn run: ok — 13 tools (read 13); files: ${shown} and 2 more`,
+      `${time()} turn run: ok — 10 tools (read 10); files: ${all.join(", ")}`,
       `${time()} stop, exit code 0`,
       "No faults found in the files.",
       ...footer,
@@ -2484,6 +2497,7 @@ describe("the file list", () => {
         '{"0":1,"1":"/tmp/obj.txt"}',
         "[7, 99]",
         '[7, ["/tmp/list.txt"]]',
+        '[7, "/tmp/three.txt", 1]',
         `[7, ${" ".repeat(30_000)}"/tmp/far.txt"]`,
         JSON.stringify([7, "x".repeat(4097)]),
         JSON.stringify([7, "\u007f".repeat(200_000)]),
@@ -2654,6 +2668,46 @@ describe("the file list", () => {
     expect(files(formatReport(read, from, from))).toEqual(['"/C", "/B"']);
   });
 
+  it("reads a list in parts: rows across them, a last part that is short, and no row without an end", () => {
+    const r = rec("agent-parts", { t: Date.UTC(2026, 11, 27, 9, 0, 0) });
+    r.start({ ver: "1.0.0", pid: 1016 });
+    const list = r.path.replace(/\.jsonl$/, ".files");
+    // 4,096 rows of 16 bytes fill one part of 65,536 exactly.
+    const row = (n: number, name: string): string => `[${n},"/${name}"]\n`;
+    const full = Array.from({ length: 4096 }, (_, i) => row(1001 + i, `p${1001 + i}`)).join("");
+    expect(full).toHaveLength(65_536);
+    writeFileSync(list, `${full}${row(1002, "new02")}`);
+    let paths = readPaths(r.path);
+    expect([paths.size, paths.get(1001), paths.get(1002)]).toEqual([4096, "/p1001", "/new02"]);
+    writeFileSync(list, `${full}${row(1001, "new01").trimEnd()}`);
+    paths = readPaths(r.path);
+    expect([paths.size, paths.get(1001)]).toEqual([4096, "/p1001"]);
+    // Past the size of the longest list that there can be, nothing is read.
+    truncateSync(list, 10_000 * (6 * 4096 + 16));
+    appendFileSync(list, `\n${row(9999, "late1")}`);
+    expect(readPaths(r.path).size).toBe(4096);
+    // The file is closed again: the next one gets the same number.
+    const next = (): number => {
+      const fd = openSync(r.path, "r");
+      closeSync(fd);
+      return fd;
+    };
+    const before = next();
+    readPaths(r.path);
+    expect(next()).toBe(before);
+  });
+
+  it("does not read a list that is no file", () => {
+    const r = rec("agent-pipe", { t: Date.UTC(2026, 11, 27, 9, 0, 0) });
+    r.start({ ver: "1.0.0", pid: 1017 });
+    const list = r.path.replace(/\.jsonl$/, ".files");
+    expect(spawnSync("mkfifo", [list]).status).toBe(0);
+    const pipe = openSync(list, "r+");
+    writeSync(pipe, '[1,"/tmp/piped.ts"]\n');
+    expect(readPaths(r.path).size).toBe(0);
+    closeSync(pipe);
+  });
+
   it("numbers 10,000 paths of at most 4,096 UTF-16 units", () => {
     const clock = { t: Date.UTC(2026, 11, 27, 9, 0, 0) };
     const r = rec("agent-limit", clock);
@@ -2667,6 +2721,8 @@ describe("the file list", () => {
       .slice(0, -1);
     expect(rows).toHaveLength(10_000);
     expect(JSON.parse(rows[9999])).toEqual([10_000, "/tmp/p-10000"]);
+    const paths = readPaths(r.path);
+    expect([paths.size, paths.get(10_000)]).toEqual([10_000, "/tmp/p-10000"]);
 
     const r2 = rec("agent-len", clock);
     const p4096 = `/${"a".repeat(4095)}`;

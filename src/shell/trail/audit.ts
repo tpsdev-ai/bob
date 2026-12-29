@@ -98,8 +98,8 @@ function parseRow(
 /** The longest row that the recorder writes: six bytes for each unit of a path, and its number. */
 const MAX_ROW = 6 * MAX_PATH_LENGTH + 16;
 
-/** The paths of one process by their numbers. A row that the recorder cannot have written is
- *  passed over, and a list that cannot be read has none. */
+/** The paths of one process by their numbers. A row that is no such pair, or is over the
+ *  recorder's limits, is passed over; a list that cannot be read has none. */
 export function readPaths(trail: string): Map<number, string> {
   const paths = new Map<number, string>();
   const take = (row: Buffer): void => {
@@ -411,7 +411,7 @@ function turnText(
   const seen = [
     ...new Set(kind("tool").flatMap(({ file: n }) => (typeof n === "number" ? n : []))),
   ];
-  if (seen.length > 0 && bits.length > 0) {
+  if (seen.length > 0) {
     const names = seen.slice(0, 10).map((n) => {
       const path = pathOf(n);
       return path === undefined ? `file ${n}` : escaped(path);
