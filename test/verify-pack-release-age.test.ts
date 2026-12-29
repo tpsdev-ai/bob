@@ -539,6 +539,8 @@ async function verifyPack(
     oversized?: "stamp" | "manifest";
     stdoutDelayMs?: number;
     stderrDelayMs?: number;
+    /** A shell command that stands in for the installs; without it they fail. */
+    install?: string;
   } = {},
 ) {
   const { manifestVersion = packedVersion, oversized, stdoutDelayMs, stderrDelayMs } = options;
@@ -593,10 +595,14 @@ async function verifyPack(
         '  cd "$BOB_PACK_FIXTURE" || exit 1',
         `  exec ${JSON.stringify(realNpm)} "$@"`,
         "fi",
-        // The consumer install is made to fail here.
-        'echo "npm error code ETARGET" >&2',
-        'echo "npm error notarget No matching version found for fixture-lib@^1.0.0." >&2',
-        "exit 1",
+        // The consumer install is made to fail here, unless the test has its own.
+        ...(options.install !== undefined
+          ? [options.install]
+          : [
+              'echo "npm error code ETARGET" >&2',
+              'echo "npm error notarget No matching version found for fixture-lib@^1.0.0." >&2',
+              "exit 1",
+            ]),
         "",
       ].join("\n"),
       { mode: 0o755 },
@@ -651,6 +657,24 @@ test("an install refusal removes scratch without --keep", async () => {
   const result = await verifyPack(packedVersion);
   expect(result.status).toBe(1);
   expect(result.stderr).toContain("npm dependency resolution failed under the release-age cutoff");
+}, 180_000);
+
+test("an installed package that bun.lock does not have stops the check before the installed CLI runs", async () => {
+  const result = await verifyPack(packedVersion, {
+    // The CLI that this install brings would be seen in the output.
+    install: `mkdir -p node_modules/.bin node_modules/fixture-lib
+echo '{"packages":{}}' > package-lock.json
+echo '{"name":"fixture-lib","version":"1.0.0"}' > node_modules/fixture-lib/package.json
+printf '#!/bin/sh\\necho the CLI ran >&2\\n' > node_modules/.bin/bob
+chmod +x node_modules/.bin/bob`,
+  });
+  expect(result.status).toBe(1);
+  expect(result.stderr.split("\n")).toEqual([
+    "  FAIL  each package found in the installed tree is a version bun.lock has (bob itself excepted)",
+    "        node_modules/fixture-lib: fixture-lib@1.0.0 is not in bun.lock (bun.lock has none)",
+    "",
+  ]);
+  expect(result.stdout.endsWith("\nthe installed tree\n")).toBe(true);
 }, 180_000);
 
 test("matching packed versions pass the stamp check despite a different checkout version", async () => {

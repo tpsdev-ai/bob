@@ -45,9 +45,10 @@ function entriesIn(root, dir, problems) {
  * a package at any depth, whose package.json has a name and a version must be a
  * name@version that `lock` (a bun.lock path) has. A problem names the path, the
  * version found and the versions the lock has for that name. A package.json or
- * a folder that cannot be read is a problem; links are not followed. bob itself
- * is not in the lock, so that one path is skipped. Returns { compared, problems };
- * an empty tree is itself a problem.
+ * a folder that cannot be read is a problem; a link in a node_modules folder or
+ * in a folder of a scope there is passed over. bob itself is not in the lock, so
+ * that one path is skipped. Returns { compared, problems }; an empty tree is
+ * itself a problem.
  */
 export function lockVersionProblems({ root, lock }) {
   const { entries } = collectLockEntries(parseBunLock(readFileSync(lock, "utf8")), dirname(lock));

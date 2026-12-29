@@ -234,7 +234,7 @@ async function assertPublishTimes(
 
 /**
  * Refuse a lock whose registry versions are unsupported or published after
- * `now`'s cutoff, and return how many versions were checked.
+ * `now`'s cutoff, and return the versions that were checked.
  */
 async function assertLockReleaseAge({
   lock,
