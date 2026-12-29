@@ -1705,11 +1705,31 @@ describe("private answers (bob#478)", () => {
     ]);
   });
 
+  /** A lookup of one day, another day for each number. */
+  const day = (n: number): [string, unknown] => {
+    const [start, end] = [n, n + 1].map((d) => `2026-12-${10 + d}T00:00:00-06:00`);
+    return ["calendar_events", { start, end, calendar: "personal" }];
+  };
+
+  it("records what each lookup gave, also after the last model call of a question (bob#625)", async () => {
+    const home = mkdtempSync(join(tmpdir(), "bob-478-trail-"));
+    cleanups.push(() => rmSync(home, { recursive: true, force: true }));
+    const trail = new TrailRecorder({ agent: AGENT, home });
+    const h = harness(
+      Array.from({ length: 8 }, (_, i) => ({ calls: [day(i)] })),
+      { trail },
+    );
+    const turn = trail.record("turn", { org: "talk" });
+    expect(await trail.runInTurn({ n: turn }, () => h.ask("what is on?"))).toBe(NO_ANSWER_LINE);
+    expect(h.reasons).toEqual(["model call limit"]);
+    expect(h.requests).toHaveLength(8);
+    const lines = auditTrail(AGENT, home).files[0]?.lines ?? [];
+    const ends = lines.filter((l) => l.k === "tool.end");
+    expect(ends).toHaveLength(8);
+    for (const end of ends) expect(end).toMatchObject({ res: "ok", got: 1, rows: 1, bytes: 158 });
+  });
+
   it("records tool.no for each call that is left when the question ends before bob comes to it (bob#625)", async () => {
-    const day = (n: number): [string, unknown] => {
-      const [start, end] = [n, n + 1].map((d) => `2026-12-${10 + d}T00:00:00-06:00`);
-      return ["calendar_events", { start, end, calendar: "personal" }];
-    };
     const days = Array.from({ length: 13 }, (_, i) => day(i));
     const refused = () => ({ status: 401, json: {} });
     const cases: Array<[Said, string, Setup, unknown[]]> = [
@@ -1735,9 +1755,9 @@ describe("private answers (bob#478)", () => {
         // No model call follows these answered lookups: their ends have the counts all the same.
         const ends = lines.filter((l) => l.k === "tool.end");
         expect(ends).toHaveLength(12);
-        const counted = expect.any(Number);
         for (const end of ends)
-          expect(end).toMatchObject({ res: "ok", got: counted, rows: counted, bytes: counted });
+          expect(end).toMatchObject({ res: "ok", got: 1, rows: 1, bytes: 158 });
+        expect(h.requests).toHaveLength(1);
       }
       if (reason === "reads unavailable") {
         const own = lines.filter((l) => l.k === "tool" || l.k === "tool.end");
@@ -1777,6 +1797,37 @@ describe("private answers (bob#478)", () => {
       expect(left).not.toBe(name);
       expect(lines.map((l) => l.k)).toEqual(["turn", "model", "model.end", "gap", "tool.no"]);
       expect(lines.at(-1)).toMatchObject({ name: left, why: "given-up", turn });
+    },
+  );
+
+  it.each([
+    ["mail_search", [LOOKUP, ["mail_search", { query: "plan" }], ["web_fetch", {}]]],
+    ["calendar_events", [["mail_search", { query: "plan" }], LOOKUP, ["web_fetch", {}]]],
+  ] as Array<[string, Array<[string, unknown]>]>)(
+    "when the line before a %s cannot be written after another lookup was made, the question ends there (bob#625)",
+    async (name, calls) => {
+      const home = mkdtempSync(join(tmpdir(), "bob-478-trail-"));
+      cleanups.push(() => rmSync(home, { recursive: true, force: true }));
+      const write = (fd: number, data: Buffer) =>
+        data.includes('"k":"tool",') && data.includes(`"name":"${name}"`) ? 0 : writeSync(fd, data);
+      const trail = new TrailRecorder({ agent: AGENT, home, write });
+      const h = harness([{ calls }, { text: "unread" }], {
+        trail,
+        policy: WITH_MAIL,
+        reply: withMail([]),
+      });
+      const turn = trail.record("turn", { org: "talk" });
+      expect(await trail.runInTurn({ n: turn }, () => h.ask("what is on?"))).toBe(NO_ANSWER_LINE);
+      expect(h.reasons).toEqual(["no audit trail"]);
+      expect(h.requests).toHaveLength(1);
+      expect(h.google).toHaveLength(1);
+      const lines = auditTrail(AGENT, home).files[0]?.lines ?? [];
+      const kinds = ["turn", "model", "model.end", "tool", "tool.end", "gap", "tool.no"];
+      expect(lines.map((l) => l.k)).toEqual(kinds);
+      const [first, end] = lines.slice(3);
+      expect(first).toMatchObject({ name: calls[0]?.[0], turn });
+      expect(end).toMatchObject({ name: calls[0]?.[0], res: "ok", step: first?.n, turn });
+      expect(lines.at(-1)).toMatchObject({ name: "unlisted", why: "given-up", turn });
     },
   );
 
@@ -1857,8 +1908,15 @@ describe("private answers (bob#478)", () => {
     });
     const t2 = trail.record("turn", { org: "talk" });
     const asked = trail.runInTurn({ n: t2 }, () => slow.ask("tomorrow?"));
-    for (let n = 0; n < 1_000 && slow.shown.length === 0; n += 1) await Bun.sleep(5);
-    google.resolve({ json: { items: [] } });
+    try {
+      for (let n = 0; n < 1_000 && slow.shown.length === 0; n += 1) await Bun.sleep(5);
+      // Google has not answered yet: the owner has the answer, and the lookup has its end.
+      expect(slow.shown).toEqual([NO_ANSWER_LINE]);
+      const ends = auditTrail(AGENT, home).files[0]?.lines.filter((l) => l.k === "tool.end");
+      expect(ends?.filter((l) => l.turn === t2)).toMatchObject([{ step: 10, res: "timeout" }]);
+    } finally {
+      google.resolve({ json: { items: [] } });
+    }
     expect(await asked).toBe(NO_ANSWER_LINE);
     expect(slow.reasons).toEqual(["time limit"]);
     trail.record("turn.end", { org: "talk", res: "timeout" }, { turn: t2 });
