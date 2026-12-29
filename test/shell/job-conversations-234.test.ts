@@ -727,6 +727,29 @@ describe("which conversations are kept (#234)", () => {
     expect([other.includes("BRICK"), first.includes("AMBER")]).toEqual([true, false]);
   }, 30_000);
 
+  it("the agent stops only after the reply to a turn that no provider can take is out", async () => {
+    const handle = await start({ fallbacks: 1 });
+    // Both providers refuse and are marked.
+    reply = () => 429;
+    await fire("job-a", "job-refused").catch(() => {});
+    const held = Promise.withResolvers<void>();
+    sending = held.promise;
+    const notSent = say(CHANNEL, "now limited");
+    const answering = ([, text]: [boolean, string]) => text.startsWith("I can't answer right now");
+    await until(() => used.some(answering), "the reply");
+    let stopped = false;
+    const shutdown = handle.shutdown().then(() => {
+      stopped = true;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(stopped).toBe(false);
+    held.resolve();
+    await shutdown;
+    expect(posts.at(-1)?.text).toStartWith("I can't answer right now");
+    await notSent;
+    expect(askedWith("now limited")).toEqual([]);
+  }, 30_000);
+
   it("a turn that waits gets the place of one whose session could not be built, once that one's reply is out", async () => {
     const handle = await start({ limit: 1 });
     const held = Promise.withResolvers<void>();

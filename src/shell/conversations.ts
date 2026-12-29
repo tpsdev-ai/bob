@@ -45,6 +45,11 @@ export function createConversations(limit = MAX_CONVERSATIONS) {
   };
   return {
     leave,
+    /** The runtime waits for `rest` before it closes: the reply to a turn that took no
+     *  conversation. */
+    alsoWaitFor(rest: Promise<unknown>): void {
+      track(Promise.allSettled([rest]));
+    },
     /** A turn for `key` enters the queue. */
     queue(key: string): void {
       queued.set(key, (queued.get(key) ?? 0) + 1);

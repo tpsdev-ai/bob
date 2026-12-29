@@ -47,7 +47,7 @@ export interface TurnAdmission {
   // non-null string refuses it, and nothing is prompted. It receives the
   // operation's admission token, the one `activeAdmission()` returns.
   // bob#234: `preflight.replied` settles when the reply went out or will not; until then
-  // the turn's conversation is not closed.
+  // the turn's conversation is not closed, and drain() waits, also for a turn that took none.
   admitTurn(origin: TurnOrigin, text: string, preflight?: TurnPreflight): Promise<unknown[]>;
   // The origin of the admitted turn whose prompt the caller runs inside, from
   // admission until that prompt settles — never cleared mid-prompt by an
@@ -806,6 +806,7 @@ export function createTurnAdmission(
           }
           if (conversation !== undefined)
             conversations.ended(conversation, Promise.allSettled([ended, preflight?.replied]));
+          else if (preflight?.replied !== undefined) conversations.alsoWaitFor(preflight.replied);
         }
       };
       const run = async (): Promise<unknown[]> => {
@@ -886,8 +887,9 @@ export function createTurnAdmission(
       ready(); // also releases startup admissions if session creation failed
       conversations.stop();
     },
-    // Waits for the queue, for stopped jobs, and for the unfinished prompts and reply attempts
-    // of the conversations, then closes them. Not for a stopped voice prompt that still runs.
+    // Waits for the queue, for stopped jobs, for the unfinished prompts and reply attempts of
+    // the conversations, and for the reply to a turn that took no conversation; then closes the
+    // conversations. Not for a stopped voice prompt that still runs.
     async drain(): Promise<void> {
       await tail;
       await stoppedJobs;
