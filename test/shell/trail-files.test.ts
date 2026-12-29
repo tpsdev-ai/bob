@@ -1,24 +1,38 @@
 // bob#625: tests for the audit trail recorder, reader, and tool extension.
 
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import * as fs from "node:fs";
 import {
+  appendFileSync,
   chmodSync,
+  closeSync,
   existsSync,
+  fstatSync,
+  linkSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   statSync,
   symlinkSync,
+  truncateSync,
   writeFileSync,
   writeSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
-import { auditTrail, formatReport, parseTimeBound, runAudit } from "../../src/shell/trail/audit.js";
+import {
+  auditTrail,
+  formatReport,
+  parseTimeBound,
+  readPaths,
+  runAudit,
+} from "../../src/shell/trail/audit.js";
 import { createTrailExtension, type ToolRefusal } from "../../src/shell/trail/extension.js";
 import { cleanFields, TRAIL_KINDS, TrailRecorder } from "../../src/shell/trail/record.js";
 
@@ -1459,7 +1473,10 @@ describe("the reader", () => {
     );
     // Process 1 stands for a process that is running and belongs to someone else.
     wanted.push(`${time()} last line; no stop line; a process 1 is running`);
-    const footer = ["Not recorded yet: files.", "The agent's own account writes these files."];
+    const footer = [
+      "Not recorded yet: a session's settings.",
+      "The agent's own account writes these files.",
+    ];
     const report = (agent: string, bounds: { from?: string; to?: string } = {}): string[] => {
       const out: string[] = [];
       runAudit({ agent, home, ...bounds, write: (line) => out.push(line) });
@@ -1606,7 +1623,7 @@ describe("the reader", () => {
     expect(formatReport(auditTrail("agent-a", home))).toEqual([
       ...wanted,
       "No faults found in the files.",
-      "Not recorded yet: files.",
+      "Not recorded yet: a session's settings.",
       "The agent's own account writes these files.",
     ]);
   });
@@ -2202,5 +2219,657 @@ describe("the tool extension", () => {
     expect(Object.hasOwn(ends[0], "step")).toBe(false);
     expect(ends[0].turn).toBe(turn);
     expect(ends[0].res).toBe("ok");
+  });
+});
+
+describe("the file list", () => {
+  it.each([
+    ["the write says so", false],
+    ["the write then fails", true],
+  ])(
+    "numbers distinct paths from 1, writes mode 0600, and takes a part of a row back: %s",
+    (_how, fails) => {
+      const clock = { t: Date.UTC(2026, 11, 27, 9, 0, 0) };
+      let failNext = false;
+      let list = -1;
+      const r = rec("agent-a", clock, {
+        write: (fd, data) => {
+          if (data[0] === 91) list = fd;
+          if (failNext) {
+            failNext = false;
+            const wrote = writeSync(fd, data.subarray(0, 2));
+            if (fails) throw new Error("ENOSPC");
+            return wrote;
+          }
+          return writeSync(fd, data);
+        },
+      });
+      const oddPath = '/tmp/a\nb"c\\d\u001b[31me';
+      expect(r.fileNumber("/tmp/a.ts")).toBe(1);
+      expect(r.fileNumber("/tmp/a.ts")).toBe(1);
+      expect(r.fileNumber(oddPath)).toBe(2);
+      failNext = true;
+      expect(r.fileNumber("/tmp/retry.ts")).toBeUndefined();
+      expect(r.fileNumber("/tmp/retry.ts")).toBe(3);
+
+      const filesPath = r.path.replace(/\.jsonl$/, ".files");
+      const file = openSync(filesPath, "r");
+      expect(fstatSync(file).mode & 0o777).toBe(0o600);
+      const rawRows = readFileSync(file, "utf8").split("\n");
+      closeSync(file);
+      expect(rawRows.at(-1)).toBe("");
+      const rowsOf = (): unknown[] =>
+        readFileSync(filesPath, "utf8")
+          .split("\n")
+          .slice(0, -1)
+          .map((row) => JSON.parse(row));
+      expect(rowsOf()).toEqual([
+        [1, "/tmp/a.ts"],
+        [2, oddPath],
+        [3, "/tmp/retry.ts"],
+      ]);
+
+      expect(fstatSync(list).isFile()).toBe(true);
+      r.stop(0);
+      expect(() => fstatSync(list)).toThrow("EBADF");
+      // The number of the closed list can stand for another file: a second stop leaves it open.
+      const next = openSync(join(home, "next.txt"), "w");
+      expect(next).toBe(list);
+      r.stop(0);
+      expect(fstatSync(next).isFile()).toBe(true);
+      closeSync(next);
+      expect(r.fileNumber("/tmp/after-stop.ts")).toBeUndefined();
+      expect(r.fileNumber("/tmp/a.ts")).toBeUndefined();
+      expect(rowsOf()).toEqual([
+        [1, "/tmp/a.ts"],
+        [2, oddPath],
+        [3, "/tmp/retry.ts"],
+      ]);
+    },
+  );
+
+  it("makes the list itself: a file or a link in its place is not written, and a symbolic link is not read", () => {
+    const places: [string, (list: string, trail: string, other: string) => void][] = [
+      ["file", (list) => writeFileSync(list, "kept\n", { mode: 0o644 })],
+      ["link", (list, _trail, other) => symlinkSync(other, list)],
+      ["link-to-none", (list) => symlinkSync(join(home, "none.txt"), list)],
+      ["hard-link", (list, _trail, other) => linkSync(other, list)],
+      ["hard-link-to-trail", (list, trail) => linkSync(trail, list)],
+    ];
+    for (const [name, put] of places) {
+      const r = rec(`agent-${name}`, { t: Date.UTC(2026, 11, 27, 9, 0, 0) });
+      r.start({ ver: "1.0.0", pid: 1010 });
+      const other = join(home, `${name}.txt`);
+      writeFileSync(other, '[1,"/tmp/not-this-one.ts"]\n');
+      const list = r.path.replace(/\.jsonl$/, ".files");
+      put(list, r.path, other);
+      const trail = readFileSync(r.path, "utf8");
+      expect([name, r.fileNumber("/tmp/a.ts")]).toEqual([name, undefined]);
+      expect(readFileSync(other, "utf8")).toBe('[1,"/tmp/not-this-one.ts"]\n');
+      expect(readFileSync(r.path, "utf8")).toBe(trail);
+      expect(existsSync(join(home, "none.txt"))).toBe(false);
+      if (name === "file") expect(readFileSync(list, "utf8")).toBe("kept\n");
+      if (name === "link") expect(readPaths(r.path).size).toBe(0);
+      // Once the place is free, the list is made.
+      rmSync(list);
+      expect(r.fileNumber("/tmp/a.ts")).toBe(1);
+      expect([...readPaths(r.path)]).toEqual([[1, "/tmp/a.ts"]]);
+      expect(statSync(list).mode & 0o777).toBe(0o600);
+      r.stop(0);
+    }
+  });
+
+  it("writes nothing to a file that takes the place of its list later", () => {
+    const r = rec("agent-replaced", { t: Date.UTC(2026, 11, 27, 9, 0, 0) });
+    r.start({ ver: "1.0.0", pid: 1010 });
+    expect(r.fileNumber("/tmp/a.ts")).toBe(1);
+    const list = r.path.replace(/\.jsonl$/, ".files");
+    renameSync(list, `${list}.old`);
+    writeFileSync(list, "");
+    expect(r.fileNumber("/tmp/b.ts")).toBe(2);
+    expect(readFileSync(list, "utf8")).toBe("");
+    expect(readFileSync(`${list}.old`, "utf8")).toBe('[1,"/tmp/a.ts"]\n[2,"/tmp/b.ts"]\n');
+  });
+
+  it.each([
+    ["the write says so", false],
+    ["the write then fails", true],
+  ])("gives no new number once a part of a row cannot be taken back: %s", (_how, fails) => {
+    let failing = false;
+    let readOnly = false;
+    const r = rec(
+      "agent-part",
+      { t: Date.UTC(2026, 11, 27, 9, 0, 0) },
+      {
+        write: (fd, data) => {
+          if (data[0] !== 91 || !(failing || readOnly)) return writeSync(fd, data);
+          if (readOnly) {
+            // A later row would arrive, on the line of the part.
+            appendFileSync(list, data);
+            return data.length;
+          }
+          const wrote = writeSync(fd, data.subarray(0, 3));
+          // The same number now stands for a file that is open for reading: it cannot be shortened.
+          closeSync(fd);
+          readOnly = openSync(list, "r") === fd;
+          if (fails) throw new Error("ENOSPC");
+          return wrote;
+        },
+      },
+    );
+    const list = r.path.replace(/\.jsonl$/, ".files");
+    r.setRegisteredTools(["read"]);
+    r.start({ ver: "1.0.0", pid: 1010 });
+    expect(r.fileNumber("/tmp/a.ts")).toBe(1);
+    failing = true;
+    expect(r.fileNumber("/tmp/b.ts")).toBeUndefined();
+    expect(readOnly).toBe(true);
+    expect(r.fileNumber("/tmp/c.ts")).toBeUndefined();
+    expect(r.fileNumber("/tmp/a.ts")).toBe(1);
+    expect(r.record("tool", { name: "read", file: r.fileNumber("/tmp/c.ts") })).toBe(2);
+    r.stop(0);
+    expect(readFileSync(list, "utf8")).toBe('[1,"/tmp/a.ts"]\n[2,');
+    expect([...readPaths(r.path)]).toEqual([[1, "/tmp/a.ts"]]);
+    expect(auditTrail("agent-part", home).findings).toEqual([]);
+  });
+
+  it("gives no number to a path that is empty, too long or no text, and keeps these others as they were given", () => {
+    const r = rec("agent-no-path", { t: Date.UTC(2026, 11, 27, 9, 0, 0) });
+    r.setRegisteredTools(["read"]);
+    const handlers = wireExtension(r, ["read"]);
+    const long = "l".repeat(4097);
+    const paths = [
+      "",
+      42,
+      long,
+      " a b.ts ",
+      "a.ts",
+      "./a.ts",
+      "~/a.ts",
+      "@a.ts",
+      "/w/../a.ts",
+      "a.ts",
+      " \t ",
+    ];
+    for (const [i, path] of paths.entries()) {
+      const input = { path, offset: 3 };
+      expect(
+        handlers.tool_call?.({ toolCallId: `c${i}`, toolName: "read", input }),
+      ).toBeUndefined();
+      expect(input).toEqual({ path, offset: 3 });
+    }
+    const [file] = auditTrail("agent-no-path", home).files;
+    const tools = file.lines.filter((line) => line.k === "tool");
+    const none = undefined;
+    expect(tools.map((line) => line.file)).toEqual([none, none, none, 1, 2, 3, 4, 5, 6, 2, 7]);
+    expect([...readPaths(file.path).values()]).toEqual([
+      " a b.ts ",
+      "a.ts",
+      "./a.ts",
+      "~/a.ts",
+      "@a.ts",
+      "/w/../a.ts",
+      " \t ",
+    ]);
+  });
+
+  it("returns undefined and keeps writing tool lines when a folder keeps the list from being made", () => {
+    const clock = { t: Date.UTC(2026, 11, 27, 9, 0, 0) };
+    const r = rec("agent-folder", clock);
+    r.setRegisteredTools(["read"]);
+    r.start({ ver: "1.0.0", pid: 1010 });
+    mkdirSync(r.path.replace(/\.jsonl$/, ".files"), { recursive: true });
+
+    expect(r.fileNumber("/tmp/blocked.ts")).toBeUndefined();
+    const handlers = wireExtension(r, ["read"]);
+    const input = { path: "a.ts" };
+    expect(handlers.tool_call?.({ toolCallId: "1", toolName: "read", input })).toBeUndefined();
+    expect(input).toEqual({ path: "a.ts" });
+    r.stop(0);
+
+    const read = auditTrail("agent-folder", home);
+    expect(read.findings).toEqual([]);
+    expect(read.files[0].lines).toEqual([
+      {
+        v: 1,
+        agent: "agent-folder",
+        boot: r.boot,
+        n: 1,
+        t: "2026-12-27T09:00:00.000Z",
+        mt: 0,
+        k: "start",
+        ver: "1.0.0",
+        pid: 1010,
+        h: expect.any(String),
+      },
+      {
+        v: 1,
+        agent: "agent-folder",
+        boot: r.boot,
+        n: 2,
+        t: "2026-12-27T09:00:00.000Z",
+        mt: 0,
+        k: "tool",
+        name: "read",
+        h: expect.any(String),
+      },
+      {
+        v: 1,
+        agent: "agent-folder",
+        boot: r.boot,
+        n: 3,
+        t: "2026-12-27T09:00:00.000Z",
+        mt: 0,
+        k: "stop",
+        rc: 0,
+        h: expect.any(String),
+      },
+    ]);
+  });
+
+  it("formats turn files, escapes control chars, and handles missing or damaged lists", () => {
+    const clock = { t: Date.UTC(2026, 11, 27, 9, 0, 0) };
+    const time = (): string => new Date(clock.t).toLocaleString("sv-SE");
+    const footer = [
+      "Not recorded yet: a session's settings.",
+      "The agent's own account writes these files.",
+    ];
+
+    const r = rec("agent-twelve", clock);
+    r.setRegisteredTools(["read"]);
+    r.start({ ver: "1.0.0", pid: 1011 });
+    const turn = r.record("turn", { org: "run" });
+    const paths = [
+      "/tmp/file-1.txt",
+      "/tmp/esc-\u001b[31m.txt",
+      "/tmp/file-1.txt",
+      ...Array.from({ length: 10 }, (_, i) => `/tmp/file-${i + 3}.txt`),
+    ];
+    const ten = r.record("turn", { org: "run" });
+    for (const [of, path] of [
+      ...paths.map((path) => [turn, path] as const),
+      ...paths.slice(3).map((path) => [ten, path] as const),
+    ]) {
+      const step = r.record("tool", { name: "read", file: r.fileNumber(path) }, { turn: of });
+      r.record("tool.end", { name: "read", res: "ok" }, { turn: of, step });
+    }
+    r.record("turn.end", { org: "run", res: "ok" }, { turn });
+    r.record("turn.end", { org: "run", res: "ok" }, { turn: ten });
+    r.stop(0);
+
+    const all = paths.slice(3).map((path) => `"${path}"`);
+    const shown = [
+      '"/tmp/file-1.txt"',
+      '"/tmp/esc-\\u001b[31m.txt"',
+      ...Array.from({ length: 8 }, (_, i) => `"/tmp/file-${i + 3}.txt"`),
+    ].join(", ");
+    expect(formatReport(auditTrail("agent-twelve", home))).toEqual([
+      `${time()} start, version 1.0.0, process 1011`,
+      `${time()} turn run: ok — 13 tools (read 13); files: ${shown} and 2 more`,
+      `${time()} turn run: ok — 10 tools (read 10); files: ${all.join(", ")}`,
+      `${time()} stop, exit code 0`,
+      "No faults found in the files.",
+      ...footer,
+    ]);
+
+    const damaged = rec("agent-damaged", clock);
+    damaged.setRegisteredTools(["read"]);
+    damaged.start({ ver: "1.0.0", pid: 1012 });
+    const t2 = damaged.record("turn", { org: "run" });
+    for (const file of [1, 7, 7]) {
+      const step = damaged.record("tool", { name: "read", file }, { turn: t2 });
+      damaged.record("tool.end", { name: "read", res: "ok" }, { turn: t2, step });
+    }
+    damaged.record("turn.end", { org: "run", res: "ok" }, { turn: t2 });
+    damaged.stop(0);
+
+    const filesPath = damaged.path.replace(/\.jsonl$/, ".files");
+    writeFileSync(
+      filesPath,
+      [
+        "not json{",
+        "[1]",
+        "[2, 99]",
+        '[0, "/tmp/zero.txt"]',
+        '{"0":1,"1":"/tmp/obj.txt"}',
+        "[7, 99]",
+        '[7, ["/tmp/list.txt"]]',
+        '[7, "/tmp/three.txt", 1]',
+        `[7, ${" ".repeat(30_000)}"/tmp/far.txt"]`,
+        JSON.stringify([7, "x".repeat(4097)]),
+        JSON.stringify([7, `${"\u{1F600}".repeat(2048)}a`]),
+        '["7", "/tmp/string-id.txt"]',
+        '[7.5, "/tmp/fraction.txt"]',
+        JSON.stringify([7, "\u007f".repeat(200_000)]),
+        JSON.stringify([10_001, "/tmp/over.txt"]),
+        '[7, ""]',
+        JSON.stringify([1, "/tmp/kept.txt"]),
+        '{"partial":',
+      ].join("\n"),
+    );
+    expect(auditTrail("agent-damaged", home).findings).toEqual([]);
+    expect(formatReport(auditTrail("agent-damaged", home))).toEqual([
+      `${time()} start, version 1.0.0, process 1012`,
+      `${time()} turn run: ok — 3 tools (read 3); files: "/tmp/kept.txt", file 7`,
+      `${time()} stop, exit code 0`,
+      "No faults found in the files.",
+      ...footer,
+    ]);
+
+    const known = [...readPaths(damaged.path)];
+    expect(known).toEqual([[1, "/tmp/kept.txt"]]);
+    // One byte that is no UTF-8: no path is made up from it, and the next row is read.
+    const bad = Buffer.from('[7,"/tmp/a?b"]\n[1,"/tmp/kept.txt"]\n');
+    bad[bad.indexOf("?")] = 0xff;
+    writeFileSync(filesPath, bad);
+    expect([...readPaths(damaged.path)]).toEqual([[1, "/tmp/kept.txt"]]);
+
+    writeFileSync(filesPath, "broken\n[bad");
+    expect(auditTrail("agent-damaged", home).findings).toEqual([]);
+    expect(formatReport(auditTrail("agent-damaged", home))).toEqual([
+      `${time()} start, version 1.0.0, process 1012`,
+      `${time()} turn run: ok — 3 tools (read 3); files: file 1, file 7`,
+      `${time()} stop, exit code 0`,
+      "No faults found in the files.",
+      ...footer,
+    ]);
+
+    rmSync(filesPath);
+    expect(auditTrail("agent-damaged", home).findings).toEqual([]);
+    expect(formatReport(auditTrail("agent-damaged", home))).toEqual([
+      `${time()} start, version 1.0.0, process 1012`,
+      `${time()} turn run: ok — 3 tools (read 3); files: file 1, file 7`,
+      `${time()} stop, exit code 0`,
+      "No faults found in the files.",
+      ...footer,
+    ]);
+  });
+
+  it("escapes terminal-shaping chars and keeps normal non-ASCII text in turn files", () => {
+    const clock = { t: Date.UTC(2026, 11, 27, 9, 0, 0) };
+    const time = (): string => new Date(clock.t).toLocaleString("sv-SE");
+    const r = rec("agent-escape", clock);
+    r.setRegisteredTools(["read"]);
+    r.start({ ver: "1.0.0", pid: 1014 });
+    const turn = r.record("turn", { org: "run" });
+    const paths = [
+      "/tmp/del-\u007f.txt",
+      "/tmp/csi-\u009b.txt",
+      "/tmp/rlo-\u202e.txt",
+      "/tmp/lsep-\u2028.txt",
+      "/tmp/psep-\u2029.txt",
+      "/tmp/tag-\u{e0001}.txt",
+      "/tmp/Frühstück.txt",
+    ];
+    for (const path of paths) {
+      const step = r.record("tool", { name: "read", file: r.fileNumber(path) }, { turn });
+      r.record("tool.end", { name: "read", res: "ok" }, { turn, step });
+    }
+    r.record("turn.end", { org: "run", res: "ok" }, { turn });
+    r.stop(0);
+
+    const shown = [
+      '"/tmp/del-\\u007f.txt"',
+      '"/tmp/csi-\\u009b.txt"',
+      '"/tmp/rlo-\\u202e.txt"',
+      '"/tmp/lsep-\\u2028.txt"',
+      '"/tmp/psep-\\u2029.txt"',
+      '"/tmp/tag-\\udb40\\udc01.txt"',
+      '"/tmp/Frühstück.txt"',
+    ].join(", ");
+    const read = auditTrail("agent-escape", home);
+    expect(read.findings).toEqual([]);
+    expect(formatReport(read)).toEqual([
+      `${time()} start, version 1.0.0, process 1014`,
+      `${time()} turn run: ok — 7 tools (read 7); files: ${shown}`,
+      `${time()} stop, exit code 0`,
+      "No faults found in the files.",
+      "Not recorded yet: a session's settings.",
+      "The agent's own account writes these files.",
+    ]);
+  });
+
+  it("shows a path with a quote and a backslash as JSON, and one with spaces of a tool without an end", () => {
+    const clock = { t: Date.UTC(2026, 11, 27, 9, 0, 0) };
+    const r = rec("agent-open", clock);
+    r.setRegisteredTools(["read"]);
+    const turn = r.record("turn", { org: "run" });
+    const step = r.record(
+      "tool",
+      { name: "read", file: r.fileNumber('/tmp/q"b\\c.txt') },
+      { turn },
+    );
+    r.record("tool.end", { name: "read", res: "ok" }, { turn, step });
+    r.record("tool", { name: "read", file: r.fileNumber(" /tmp/open.txt ") }, { turn });
+    r.record("turn.end", { org: "run", res: "ok" }, { turn });
+    r.stop(0);
+    const [line] = formatReport(auditTrail("agent-open", home));
+    expect(line).toEndWith(
+      ' turn run: ok — 1 tools (read 1), 1 without an end (read 1); files: "/tmp/q\\"b\\\\c.txt", " /tmp/open.txt "',
+    );
+  });
+
+  it("gives a whole report without paths when reading or closing the list fails", () => {
+    const r = rec("agent-unread", { t: Date.UTC(2026, 11, 27, 9, 0, 0) });
+    r.setRegisteredTools(["read"]);
+    const turn = r.record("turn", { org: "run" });
+    for (const path of ["/tmp/a.ts", "/tmp/b.ts"])
+      r.record("tool", { name: "read", file: r.fileNumber(path) }, { turn });
+    r.stop(0);
+    const list = r.path.replace(/\.jsonl$/, ".files");
+    const whole = formatReport(auditTrail("agent-unread", home));
+    expect(whole[0]).toEndWith('files: "/tmp/a.ts", "/tmp/b.ts"');
+    const read = auditTrail("agent-unread", home);
+    const isList = (fd: number): boolean => fstatSync(fd).ino === statSync(list).ino;
+    const reads = fs.readSync;
+    const closes = fs.closeSync;
+    for (const failing of ["read", "close", "both"]) {
+      let calls = 0;
+      const reading = spyOn(fs, "readSync").mockImplementation(((
+        ...[fd, buffer, offset, length, position]: [number, Buffer, number, number, null]
+      ) => {
+        if (!isList(fd) || failing === "close") return reads(fd, buffer, offset, length, position);
+        calls += 1;
+        if (calls > 1) throw new Error("EIO");
+        // The first row, whole, and then the failure.
+        return reads(fd, buffer, offset, '[1,"/tmp/a.ts"]\n'.length, position);
+      }) as typeof fs.readSync);
+      const closing = spyOn(fs, "closeSync").mockImplementation((fd) => {
+        const fails = failing !== "read" && isList(fd);
+        closes(fd);
+        if (fails) throw new Error("EIO");
+      });
+      try {
+        const report = formatReport(read);
+        expect([failing, report[0]]).toEqual([
+          failing,
+          whole[0].replace('"/tmp/a.ts", "/tmp/b.ts"', "file 1, file 2"),
+        ]);
+        expect(report.slice(1)).toEqual(whole.slice(1));
+      } finally {
+        reading.mockRestore();
+        closing.mockRestore();
+      }
+    }
+  });
+
+  it("gives the same --check and --json for every state of the list, and the report what it says", () => {
+    const clock = { t: Date.UTC(2026, 11, 27, 9, 0, 0) };
+    const r = rec("agent-check", clock);
+    r.setRegisteredTools(["read"]);
+    r.start({ ver: "1.0.0", pid: 1013 });
+    const turn = r.record("turn", { org: "run" });
+    const step = r.record("tool", { name: "read", file: r.fileNumber("/tmp/a.ts") }, { turn });
+    r.record("tool.end", { name: "read", res: "ok" }, { turn, step });
+    r.record("turn.end", { org: "run", res: "ok" }, { turn });
+    r.stop(0);
+    const rawLines = readFileSync(r.path, "utf8")
+      .split("\n")
+      .filter(Boolean)
+      .map((row) => JSON.parse(row) as Record<string, unknown>);
+    expect(rawLines[2].file).toBe(1);
+
+    const run = (flags: { check?: boolean; json?: boolean }): [number, string[]] => {
+      const out: string[] = [];
+      const code = runAudit({ agent: "agent-check", home, ...flags, write: (l) => out.push(l) });
+      return [code, out];
+    };
+    const list = r.path.replace(/\.jsonl$/, ".files");
+    const states: [string | undefined, string][] = [
+      ['[1,"/tmp/a.ts"]\n', '"/tmp/a.ts"'],
+      ['[1,"/tmp/other.ts"]\n', '"/tmp/other.ts"'],
+      ["[1,99]\n", "file 1"],
+      ["garbage\n", "file 1"],
+      [undefined, "file 1"],
+    ];
+    expect(readFileSync(list, "utf8")).toBe(states[0][0] as string);
+    const plain = run({ json: true });
+    expect(plain[0]).toBe(0);
+    expect(plain[1]).toHaveLength(1);
+    expect(plain[1][0]).not.toContain("/tmp/a.ts");
+    expect(JSON.parse(plain[1][0])).toEqual(rawLines);
+    const both = run({ check: true, json: true });
+    expect(both).toEqual(plain);
+    for (const [text, shown] of states) {
+      if (text === undefined) rmSync(list);
+      else writeFileSync(list, text);
+      expect(run({ check: true })).toEqual([0, []]);
+      expect(run({ json: true })).toEqual(plain);
+      expect(run({ check: true, json: true })).toEqual(both);
+      const [code, report] = run({});
+      expect(code).toBe(0);
+      expect(report[1]).toEndWith(`1 tools (read 1); files: ${shown}`);
+    }
+  });
+
+  it("numbers paths for a whole process, and tells each turn and each process its own", () => {
+    const clock = { t: Date.UTC(2026, 11, 27, 9, 0, 0) };
+    const turnOf = (r: TrailRecorder, paths: string[]): unknown[] => {
+      const turn = r.record("turn", { org: "run" });
+      clock.t += 60_000;
+      const numbers = paths.map((path) => r.fileNumber(path));
+      for (const file of numbers) {
+        const step = r.record("tool", { name: "read", file }, { turn });
+        r.record("tool.end", { name: "read", res: "ok" }, { turn, step });
+      }
+      r.endTurn({ n: turn }, { org: "run", res: "ok" });
+      clock.t += 60_000;
+      return numbers;
+    };
+    const first = rec("agent-turns", clock);
+    first.setRegisteredTools(["read"]);
+    expect(turnOf(first, ["/A", "/B"])).toEqual([1, 2]);
+    const from = clock.t;
+    expect(turnOf(first, ["/C", "/B"])).toEqual([3, 2]);
+    first.stop(0);
+    const second = rec("agent-turns", clock);
+    second.setRegisteredTools(["read"]);
+    expect(turnOf(second, ["/D"])).toEqual([1]);
+    second.stop(0);
+
+    expect(readFileSync(first.path.replace(/\.jsonl$/, ".files"), "utf8")).toBe(
+      '[1,"/A"]\n[2,"/B"]\n[3,"/C"]\n',
+    );
+    const read = auditTrail("agent-turns", home);
+    const files = (lines: string[]): string[] =>
+      lines.filter((line) => line.includes("files: ")).map((line) => line.split("files: ")[1]);
+    expect(files(formatReport(read))).toEqual(['"/A", "/B"', '"/C", "/B"', '"/D"']);
+    // The second turn begins at the end of the range; its tools come after it.
+    expect(files(formatReport(read, from, from))).toEqual(['"/C", "/B"']);
+  });
+
+  it("reads a list in parts: rows up to the end of one, a last part that is short, and no row without an end", () => {
+    const r = rec("agent-parts", { t: Date.UTC(2026, 11, 27, 9, 0, 0) });
+    r.start({ ver: "1.0.0", pid: 1016 });
+    const list = r.path.replace(/\.jsonl$/, ".files");
+    // 4,096 rows of 16 bytes fill one part of 65,536 exactly.
+    const row = (n: number, name: string): string => `[${n},"/${name}"]\n`;
+    const full = Array.from({ length: 4096 }, (_, i) => row(1001 + i, `p${1001 + i}`)).join("");
+    expect(full).toHaveLength(65_536);
+    writeFileSync(list, `${full}${row(1002, "new02")}`);
+    let paths = readPaths(r.path);
+    expect([paths.size, paths.get(1001), paths.get(1002)]).toEqual([4096, "/p1001", "/new02"]);
+    writeFileSync(list, `${full}${row(1001, "new01").trimEnd()}`);
+    paths = readPaths(r.path);
+    expect([paths.size, paths.get(1001)]).toEqual([4096, "/p1001"]);
+    // No byte past the reader's limit is read.
+    // The end of the last row is the first byte past it.
+    const last = `\n${row(9999, "late1")}`;
+    truncateSync(list, 10_000 * (6 * 4096 + 16) - last.length + 1);
+    appendFileSync(list, last);
+    expect(readPaths(r.path).size).toBe(4096);
+    // The file is closed again: the next one gets the same number.
+    const next = (): number => {
+      const fd = openSync(r.path, "r");
+      closeSync(fd);
+      return fd;
+    };
+    const before = next();
+    readPaths(r.path);
+    expect(next()).toBe(before);
+  });
+
+  it("does not read a list that is no file", () => {
+    const r = rec("agent-pipe", { t: Date.UTC(2026, 11, 27, 9, 0, 0) });
+    r.start({ ver: "1.0.0", pid: 1017 });
+    const list = r.path.replace(/\.jsonl$/, ".files");
+    expect(spawnSync("mkfifo", [list]).status).toBe(0);
+    const pipe = openSync(list, fs.constants.O_RDWR | fs.constants.O_NONBLOCK);
+    const row = '[1,"/tmp/piped.ts"]\n';
+    writeSync(pipe, row);
+    expect(readPaths(r.path).size).toBe(0);
+    // Nothing was taken out of it.
+    const left = Buffer.alloc(100);
+    expect(left.toString("utf8", 0, fs.readSync(pipe, left))).toBe(row);
+    closeSync(pipe);
+    // Without a writer, opening it must not wait for one.
+    const audit = join(import.meta.dir, "../../src/shell/trail/audit.ts");
+    const code = `import { readPaths } from ${JSON.stringify(audit)};
+      console.log(readPaths(${JSON.stringify(r.path)}).size);`;
+    const alone = spawnSync(process.execPath, ["-e", code], { encoding: "utf8", timeout: 4_000 });
+    expect([alone.signal, alone.stdout]).toEqual([null, "0\n"]);
+  });
+
+  it("numbers 10,000 paths of at most 4,096 UTF-16 units", () => {
+    const clock = { t: Date.UTC(2026, 11, 27, 9, 0, 0) };
+    const r = rec("agent-limit", clock);
+    for (let i = 1; i <= 10_000; i += 1) {
+      expect(r.fileNumber(`/tmp/p-${i}`)).toBe(i);
+    }
+    expect(r.fileNumber("/tmp/p-1")).toBe(1);
+    expect(r.fileNumber("/tmp/p-10001")).toBeUndefined();
+    const rows = readFileSync(r.path.replace(/\.jsonl$/, ".files"), "utf8")
+      .split("\n")
+      .slice(0, -1);
+    expect(rows).toHaveLength(10_000);
+    expect(JSON.parse(rows[9999])).toEqual([10_000, "/tmp/p-10000"]);
+    const paths = readPaths(r.path);
+    expect([paths.size, paths.get(10_000)]).toEqual([10_000, "/tmp/p-10000"]);
+
+    const r2 = rec("agent-len", clock);
+    const p4096 = `/${"a".repeat(4095)}`;
+    const p4097 = `/${"a".repeat(4096)}`;
+    expect(p4096).toHaveLength(4096);
+    expect(p4097).toHaveLength(4097);
+    expect(r2.fileNumber(p4096)).toBe(1);
+    expect(r2.fileNumber(p4097)).toBeUndefined();
+    // Each of these letters has two units, and four bytes in UTF-8.
+    const letters = "\u{1F600}".repeat(2048);
+    expect(r2.fileNumber(`${letters}a`)).toBeUndefined();
+    const lenRows = readFileSync(r2.path.replace(/\.jsonl$/, ".files"), "utf8")
+      .split("\n")
+      .slice(0, -1)
+      .map((row) => JSON.parse(row));
+    expect(lenRows).toEqual([[1, p4096]]);
+    // A path of the greatest length is read again when each unit takes six bytes.
+    const wide = "\u0001".repeat(4096);
+    expect(r2.fileNumber(wide)).toBe(2);
+    expect(r2.fileNumber(letters)).toBe(3);
+    expect([...readPaths(r2.path).values()]).toEqual([p4096, wide, letters]);
+    // A known path keeps its number, also when its row is gone.
+    rmSync(r2.path.replace(/\.jsonl$/, ".files"));
+    mkdirSync(r2.path.replace(/\.jsonl$/, ".files"));
+    expect(r2.fileNumber(p4096)).toBe(1);
+    expect(readPaths(r2.path).size).toBe(0);
   });
 });

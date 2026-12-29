@@ -183,7 +183,7 @@ export const TRAIL_KINDS: Record<string, TrailKindSpec> = {
     res: enumField(TRAIL_RESULTS),
     ms: { type: "number" },
   },
-  tool: { name: { type: "tool" }, bytes: { type: "number" } },
+  tool: { name: { type: "tool" }, bytes: { type: "number" }, file: { type: "number" } },
   "tool.end": {
     name: { type: "tool" },
     bytes: { type: "number" },
@@ -379,6 +379,10 @@ function classifyWriteError(err: unknown): string {
   return "other";
 }
 
+/** The limits of the list of paths: rows, and UTF-16 units in one path. */
+export const MAX_PATHS = 10_000;
+export const MAX_PATH_LENGTH = 4096;
+
 /**
  * One process's recorder. After construction it never throws into its caller: a
  * step that cannot be written is counted, and named by a `gap` line when a later one can be.
@@ -387,6 +391,7 @@ export class TrailRecorder {
   readonly agent: string;
   readonly boot: string;
   readonly path: string;
+  private readonly filesPath: string;
   private readonly folders: readonly string[];
   private readonly now: () => Date;
   private readonly mono: () => number;
@@ -394,6 +399,10 @@ export class TrailRecorder {
   private readonly startedAt: number;
   private readonly turnContext = new AsyncLocalStorage<TrailTurn>();
   private readonly names: TrailNames;
+  private readonly files = new Map<string, number>();
+  /** The open list of paths, and whether it gets no more rows. */
+  private list?: number;
+  private listOver = false;
   /** The open turn of a terminal session; extension.ts sets it, no admission does. */
   sessionTurn?: TrailTurn;
   private n = 0;
@@ -419,6 +428,7 @@ export class TrailRecorder {
     const month = join(base, opts.agent, monthKey(this.now()));
     this.folders = [base, join(base, opts.agent), month];
     this.path = join(month, `${this.boot}.jsonl`);
+    this.filesPath = join(month, `${this.boot}.files`);
   }
 
   /** The names of the tools registered in this session, as pi declares them. */
@@ -459,6 +469,12 @@ export class TrailRecorder {
     this.stopping = true;
     const n = this.record("stop", { rc });
     this.stopped = true;
+    const { list } = this;
+    // Forgotten before it is closed: its number can soon stand for another file.
+    this.list = undefined;
+    try {
+      if (list !== undefined) closeSync(list);
+    } catch {}
     return n;
   }
 
@@ -484,6 +500,41 @@ export class TrailRecorder {
     if (why === undefined) return this.n;
     this.owed = { from: this.n, why };
     return undefined;
+  }
+
+  /** The number of a path in this process, from 1. A new path first gets its row in
+   *  `<boot>.files`; without that row it has no number. */
+  fileNumber(path: string): number | undefined {
+    if (this.stopped || path.length > MAX_PATH_LENGTH) return undefined;
+    const known = this.files.get(path);
+    if (known !== undefined) return known;
+    if (this.listOver || this.files.size >= MAX_PATHS) return undefined;
+    const n = this.files.size + 1;
+    if (!this.addRow(JSON.stringify([n, path]))) return undefined;
+    this.files.set(path, n);
+    return n;
+  }
+
+  /** Append one row to the list of paths. This process makes that file itself and keeps it open,
+   *  so nothing is written to a file or a link that stands in its place. */
+  private addRow(row: string): boolean {
+    try {
+      if (this.list === undefined) {
+        this.checkFolders();
+        const { O_APPEND, O_CREAT, O_EXCL, O_WRONLY } = fsConstants;
+        this.list = openSync(this.filesPath, O_APPEND | O_CREAT | O_EXCL | O_WRONLY, 0o600);
+      }
+      const data = Buffer.from(`${row}\n`, "utf8");
+      const { size } = fstatSync(this.list);
+      try {
+        if (this.sink(this.list, data) === data.length) return true;
+      } catch {}
+      // The next row needs a line of its own: when the part cannot be taken back, there is none.
+      this.listOver = true;
+      ftruncateSync(this.list, size);
+      this.listOver = false;
+    } catch {}
+    return false;
   }
 
   /** Whether a folder or file that is not there is made. */

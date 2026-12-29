@@ -545,7 +545,7 @@ change one, the named test is what tells you.
 ## What an agent did
 
 Each process in which an agent works (a one-shot run, the resident runtime, a setup
-session, a talk, an interactive launch) writes one file,
+session, a talk, an interactive launch) writes one chained file,
 `~/.bob/trail/<agent>/<YYYY-MM>/<boot>.jsonl`, or `<BOB_STATE_DIR>/trail/…` when that
 variable holds an absolute path. The month is the one of its start, in UTC. New folders
 are `0700` and new files `0600`. One line per step: `start`, `stop`, `turn`, `turn.end`,
@@ -576,6 +576,21 @@ answer before bob came to it. When the talk itself ends during a lookup, that lo
 no end, and the calls after it have no line. The lines hold no question, no search word
 and nothing from an entry. When the `tool` line cannot be written, the lookup is not made
 and the question gets no answer; the trail has a hole there once a line can be written.
+
+When pi lets a tool run whose input, as pi checked it, has a `path` at its top level that is
+text and not empty, the `tool` line has a number in `file`. The list `<boot>.files` beside
+the trail has the path for each number, as it stands in that input. bob does not find out
+whether the tool uses it, or for which file: pi's file tools take a relative path from the
+session's working directory and know `~` and `file://`. Other fields are not looked at,
+such as the `patch_artifact` of `apply_patch`, and neither is what a program reads or
+writes that a tool starts.
+
+The list is a file of its own because a path is text. It is not part of the chain, so
+`--check` does not notice a change in it. The process makes it when it is first needed
+and does not write to a file or a link that is there already. It has at most 10,000
+paths, and none longer than 4,096 UTF-16 units. A path that cannot be added to it gets no
+number; one that has a number keeps it. `bob audit` prints up to ten paths for a turn, and
+`file 7` for a number whose path it does not find.
 
 A `model` line comes before each request that a session or a talk makes of a chat model
 through pi's model runtime, with the names that pi has for the provider and the model. A
@@ -694,16 +709,16 @@ the process's own account of what it does: code that runs in it can keep somethi
 them.
 
 `bob audit <agent> [--from <time>] [--to <time>] [--json] [--check]` prints the starts and
-stops, the arrivals that became no turn, the turns with their tools, refusals, model
-calls, requests, failed connections, programs and memory use, the model calls, memory use,
-connections, requests and programs outside a turn and, without `--from` and `--to`, how
-each process stands whose file has a whole line and no stop line. A time is `HH:MM`
-(today), `YYYY-MM-DD` or `YYYY-MM-DDTHH:MM`, on this computer's clock. The report ends by
-naming what is not recorded yet (files), and that the agent's own account writes the
-files. `--json` prints the whole lines themselves, with or without `--check`; with a time
-range only those within it, both ends included, so the end of a turn can be missing there.
-The report takes the turns that began in the range and sums up what is listed above from
-the whole file, also what came after `--to`.
+stops, the arrivals that became no turn, the turns with their tools, files, refusals,
+model calls, requests, failed connections, programs and memory use, the model calls,
+memory use, connections, requests and programs outside a turn and, without `--from` and
+`--to`, how each process stands whose file has a whole line and no stop line. A time is
+`HH:MM` (today), `YYYY-MM-DD` or `YYYY-MM-DDTHH:MM`, on this computer's clock. The report
+ends by naming what is not recorded yet (a session's settings), and that the agent's own
+account writes the files. `--json` prints the whole lines themselves, with or without
+`--check`; with a time range only those within it, both ends included, so the end of a
+turn can be missing there. The report takes the turns that began in the range and sums up
+what is listed above from the whole file, also what came after `--to`.
 
 `--check` alone prints what is wrong with the files instead of the report: a line that
 is not whole or was changed, one that was removed or added between two others, a hole, a

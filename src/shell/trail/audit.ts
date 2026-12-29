@@ -5,10 +5,19 @@
 // itself: numbers, turns and tools of two processes never meet.
 
 import { createHash } from "node:crypto";
-import { lstatSync, readdirSync, readFileSync } from "node:fs";
+import {
+  closeSync,
+  constants,
+  fstatSync,
+  lstatSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  readSync,
+} from "node:fs";
 import { basename, join } from "node:path";
 import { AGENT_NAME } from "../agent-name.js";
-import { canHold, TRAIL_KINDS, trailBase } from "./record.js";
+import { canHold, MAX_PATH_LENGTH, MAX_PATHS, TRAIL_KINDS, trailBase } from "./record.js";
 
 export type TrailLine = Record<string, unknown>;
 
@@ -39,6 +48,12 @@ export interface AuditRead {
 /** The recorder writes printable ASCII without a backslash, so no value that is printed from a
  *  row can move the cursor of a terminal. */
 const ROW = /^[ -[\]-~]+,"h":"([0-9a-f]{64})"\}$/;
+
+/** A path as JSON, with control, format, line- and paragraph-separator characters escaped. */
+const escaped = (path: string): string =>
+  JSON.stringify(path).replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, (char) =>
+    char.replace(/[\s\S]/g, (unit) => `\\u${unit.charCodeAt(0).toString(16).padStart(4, "0")}`),
+  );
 
 const isCount = (value: unknown): value is number =>
   Number.isSafeInteger(value) && Number(value) > 0;
@@ -78,6 +93,62 @@ function parseRow(
     if (!isCount(from) || to !== line.n - 1 || from > to || why === undefined) return undefined;
   }
   return { line, hash };
+}
+
+/** No row of the recorder has more bytes: six for each unit of a path, and some for its number. */
+const MAX_ROW = 6 * MAX_PATH_LENGTH + 16;
+
+/** The paths of one process by their numbers. A row that is no such pair in UTF-8, or is over
+ *  the recorder's limits, is passed over. When opening, reading or closing the list fails,
+ *  it has none. */
+export function readPaths(trail: string): Map<number, string> {
+  const paths = new Map<number, string>();
+  const utf8 = new TextDecoder("utf-8", { fatal: true });
+  const take = (row: Buffer): void => {
+    try {
+      const pair: unknown = JSON.parse(utf8.decode(row));
+      if (!Array.isArray(pair) || pair.length !== 2) return;
+      const [n, path] = pair;
+      if (!isCount(n) || n > MAX_PATHS || typeof path !== "string" || path === "") return;
+      if (path.length <= MAX_PATH_LENGTH) paths.set(n, path);
+    } catch {}
+  };
+  const readAll = (fd: number): void => {
+    if (!fstatSync(fd).isFile()) return;
+    const chunk = Buffer.alloc(1 << 16);
+    /** The row that is not at its end yet, or undefined when it is too long already. */
+    let row: Buffer | undefined = Buffer.alloc(0);
+    const add = (part: Buffer): void => {
+      if (row !== undefined)
+        row = row.length + part.length > MAX_ROW ? undefined : Buffer.concat([row, part]);
+    };
+    // A list of the recorder has fewer bytes than this.
+    for (let left = MAX_PATHS * MAX_ROW; left > 0; ) {
+      const got = readSync(fd, chunk, 0, Math.min(chunk.length, left), null);
+      if (got === 0) break;
+      left -= got;
+      let from = 0;
+      for (let end = chunk.indexOf(10); end !== -1 && end < got; end = chunk.indexOf(10, from)) {
+        add(chunk.subarray(from, end));
+        if (row !== undefined) take(row);
+        row = Buffer.alloc(0);
+        from = end + 1;
+      }
+      add(chunk.subarray(from, got));
+    }
+  };
+  try {
+    const { O_NOFOLLOW, O_NONBLOCK, O_RDONLY } = constants;
+    const fd = openSync(trail.replace(/\.jsonl$/, ".files"), O_NOFOLLOW | O_NONBLOCK | O_RDONLY);
+    try {
+      readAll(fd);
+    } finally {
+      closeSync(fd);
+    }
+  } catch {
+    paths.clear();
+  }
+  return paths;
 }
 
 function readFile(path: string, agent: string): TrailFile {
@@ -330,7 +401,11 @@ function toolText(ended: readonly TrailLine[]): string {
 }
 
 /** One turn with everything that names it, wherever it stands in the process's file. */
-function turnText(file: TrailFile, turn: TrailLine): string {
+function turnText(
+  file: TrailFile,
+  turn: TrailLine,
+  pathOf: (n: number) => string | undefined,
+): string {
   const own = file.turns.get(turn.n as number) ?? [];
   const kind = (k: string): TrailLine[] => own.filter((line) => line.k === k);
   const ended = kind("tool.end");
@@ -340,6 +415,17 @@ function turnText(file: TrailFile, turn: TrailLine): string {
   if (ended.length > 0) bits.push(toolText(ended));
   if (refused.length > 0) bits.push(`${refused.length} not run (${countNames(refused)})`);
   if (open.length > 0) bits.push(`${open.length} without an end (${countNames(open)})`);
+  const seen = [
+    ...new Set(kind("tool").flatMap(({ file: n }) => (typeof n === "number" ? n : []))),
+  ];
+  if (seen.length > 0) {
+    const names = seen.slice(0, 10).map((n) => {
+      const path = pathOf(n);
+      return path === undefined ? `file ${n}` : escaped(path);
+    });
+    const more = seen.length > 10 ? ` and ${seen.length - 10} more` : "";
+    bits[bits.length - 1] += `; files: ${names.join(", ")}${more}`;
+  }
   const calls = [...kind("model.end"), ...openOf(own, "model")];
   if (calls.length > 0) bits.push(modelText(calls));
   const requests = kind("req");
@@ -395,6 +481,11 @@ export function formatReport(read: AuditRead, from = -Infinity, to = Infinity): 
       if (same === undefined) rows.set(line.step, [line]);
       else same.push(line);
     }
+    let paths: Map<number, string> | undefined;
+    const pathOf = (n: number): string | undefined => {
+      paths ??= readPaths(file.path);
+      return paths.get(n);
+    };
     for (const line of within) {
       if (line.k === "start") {
         const parent = typeof line.parent === "string" ? `, parent ${line.parent}` : "";
@@ -403,7 +494,7 @@ export function formatReport(read: AuditRead, from = -Infinity, to = Infinity): 
       } else if (line.k === "stop") {
         out.push(`${clockOf(line)} stop, exit code ${String(line.rc)}`);
       } else if (line.k === "turn") {
-        out.push(`${clockOf(line)} ${turnText(file, line)}`);
+        out.push(`${clockOf(line)} ${turnText(file, line, pathOf)}`);
       } else if (line.k === "gap") {
         const steps = `${String(line.from)} to ${String(line.to)}`;
         out.push(`${clockOf(line)} hole: steps ${steps} have no line (${String(line.why)})`);
@@ -426,7 +517,7 @@ export function formatReport(read: AuditRead, from = -Infinity, to = Infinity): 
       ? "No faults found in the files."
       : `The files have ${faults} fault(s); --check lists them.`,
   );
-  out.push("Not recorded yet: files.");
+  out.push("Not recorded yet: a session's settings.");
   out.push("The agent's own account writes these files.");
   return out;
 }
