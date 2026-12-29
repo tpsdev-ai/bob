@@ -1,7 +1,8 @@
 // record.ts — the audit trail recorder (bob#625, step A).
 //
-// One process writes one file, <trail>/<agent>/<YYYY-MM>/<boot>.jsonl, where the
-// month is that of its start. One JSON line per step, chained by SHA-256. A step
+// One process writes one chained file, <trail>/<agent>/<YYYY-MM>/<boot>.jsonl, where the
+// month is that of its start, and at most one list of paths beside it, <boot>.files. The
+// chained file has one JSON line per step, chained by SHA-256. A step
 // is counted even when its line cannot be written; a `gap` line then comes before
 // the next line that can be. No line holds a message, an answer, an argument or an error's
 // text: each kind has a fixed table of fields, and each field a value of its type or the
