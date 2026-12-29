@@ -577,9 +577,9 @@ no end, and the calls after it have no line. The lines hold no question, no sear
 and nothing from an entry. When the `tool` line cannot be written, the lookup is not made
 and the question gets no answer; the trail has a hole there once a line can be written.
 
-When the input of a tool has a `path` at its top level that is text and not empty, the
-`tool` line has a number in `file`. The list `<boot>.files` beside the trail has the path
-for each number, as it stands in the input after pi's check of it. bob does not find out
+When pi lets a tool run whose input, as pi checked it, has a `path` at its top level that is
+text and not empty, the `tool` line has a number in `file`. The list `<boot>.files` beside
+the trail has the path for each number, as it stands in that input. bob does not find out
 whether the tool uses it, or for which file: pi's file tools take a relative path from the
 session's working directory and know `~` and `file://`. Other fields are not looked at,
 such as the `patch_artifact` of `apply_patch`, and neither is what a program reads or

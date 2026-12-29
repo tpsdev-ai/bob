@@ -31,7 +31,7 @@ import {
 } from "../../src/shell/run.js";
 import { assertTrailExtensionLoaded, createBobRuntimeFactory } from "../../src/shell/session.js";
 import { converse } from "../../src/shell/talk.js";
-import { auditTrail, formatReport } from "../../src/shell/trail/audit.js";
+import { auditTrail, formatReport, readPaths } from "../../src/shell/trail/audit.js";
 import { createTrailExtension } from "../../src/shell/trail/extension.js";
 import { TrailRecorder } from "../../src/shell/trail/record.js";
 import { createTurnAdmission } from "../../src/shell/turn-admission.js";
@@ -267,6 +267,11 @@ describe("a real pi session with a recorder", () => {
     expect(lines.filter((l) => l.k === "start")).toHaveLength(0);
     expect(lines.filter((l) => l.k === "stop")).toHaveLength(0);
     for (const line of [...toolLines, ...ends]) expect(line.turn).toBe(turns[0].n);
+    expect(toolLines.map((line) => line.file)).toEqual([1, 2]);
+    expect([...readPaths(trail.path)]).toEqual([
+      [1, "note.txt"],
+      [2, "42"],
+    ]);
     // The two calls run side by side, so either can end first; in DEFAULT_STEPS, the second fails.
     expect(
       [...ends]
@@ -351,7 +356,7 @@ describe("a real pi session with a recorder", () => {
     expect(read.findings).toHaveLength(0);
   }, 30_000);
 
-  it("records a number for the `path` of any tool that is run, and keeps paths out of the trail", async () => {
+  it("records a number for a `path` that is text at the top of a tool's checked input, and keeps paths out of the trail", async () => {
     const clock = Date.UTC(2026, 11, 27, 9, 0, 0);
     const trail = new TrailRecorder({
       agent: "testbot",
@@ -372,6 +377,7 @@ describe("a real pi session with a recorder", () => {
         '    ["no_path", { type: "object", properties: {} }],',
         '    ["num_path", { type: "object", properties: { path: { type: "number" } } }],',
         '    ["refused_path", { type: "object", properties: { path: { type: "string" } } }],',
+        '    ["text_path", { type: "object", properties: { path: { type: "string" } } }],',
         "  ]) {",
         "    pi.registerTool({",
         "      name,",
@@ -379,7 +385,7 @@ describe("a real pi session with a recorder", () => {
         "      description: name,",
         "      parameters,",
         "      async execute(_id, params) {",
-        '        const given = name === "num_path" ? \'{"path":42}\' : "{}";',
+        '        const given = { num_path: \'{"path":42}\', text_path: \'{"path":"any.txt"}\' }[name] ?? "{}";',
         '        if (JSON.stringify(params) !== given) throw new Error("changed");',
         '        return { content: [{ type: "text", text: "ok" }], details: {} };',
         "      },",
@@ -411,7 +417,7 @@ describe("a real pi session with a recorder", () => {
       trail,
       launch: true,
       extraSources: { [fixture]: "file-tools-fixture", [workFixture]: "work-tools-fixture" },
-      tools: ["read", "ls", "no_path", "num_path", "refused_path", "apply_patch"],
+      tools: ["read", "ls", "no_path", "num_path", "refused_path", "text_path", "apply_patch"],
       steps: [
         { calls: [{ id: "c1", name: "read", args: { path: "note.txt" } }] },
         { calls: [{ id: "c2", name: "no_path", args: {} }] },
@@ -429,6 +435,7 @@ describe("a real pi session with a recorder", () => {
             },
           ],
         },
+        { calls: [{ id: "c9", name: "text_path", args: { path: "any.txt" } }] },
         { text: "DONE" },
       ],
     });
@@ -458,6 +465,7 @@ describe("a real pi session with a recorder", () => {
       line(23, "tool", { name: "read", file: 3 }),
       line(27, "tool", { name: "ls", file: 4 }),
       line(31, "tool", { name: "apply_patch" }),
+      line(35, "tool", { name: "text_path", file: 5 }),
     ]);
     expect(
       lines.filter((l) => l.k === "tool.end").map((l) => [l.n, l.step, l.name, l.res]),
@@ -469,6 +477,7 @@ describe("a real pi session with a recorder", () => {
       [24, 23, "read", "ok"],
       [28, 27, "ls", "ok"],
       [32, 31, "apply_patch", "ok"],
+      [36, 35, "text_path", "ok"],
     ]);
     const fileRows = readFileSync(trail.path.replace(/\.jsonl$/, ".files"), "utf8").split("\n");
     expect(fileRows.at(-1)).toBe("");
@@ -477,6 +486,7 @@ describe("a real pi session with a recorder", () => {
       [2, "sk-live-marker123-note.txt"],
       [3, absNote],
       [4, "."],
+      [5, "any.txt"],
     ]);
     const trailRaw = readFileSync(trail.path, "utf8");
     expect(trailRaw).not.toContain("sk-live-marker123");
