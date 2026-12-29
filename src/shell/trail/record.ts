@@ -512,7 +512,6 @@ export class TrailRecorder {
     try {
       if (this.list !== undefined) closeSync(this.list);
     } catch {}
-    this.list = undefined;
     return n;
   }
 
@@ -543,7 +542,7 @@ export class TrailRecorder {
   /** The number of a path in this process, from 1. A new path first gets its row in
    *  `<boot>.files`; without that row it has no number. */
   fileNumber(path: string): number | undefined {
-    if (this.stopped || typeof path !== "string" || path.length > MAX_PATH_LENGTH) return undefined;
+    if (this.stopped || path.length > MAX_PATH_LENGTH) return undefined;
     const known = this.files.get(path);
     if (known !== undefined) return known;
     if (this.listOver || this.files.size >= MAX_PATHS) return undefined;
