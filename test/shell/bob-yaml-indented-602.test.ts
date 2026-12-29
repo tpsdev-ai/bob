@@ -184,7 +184,7 @@ describe("a bob.yaml that is indented as a whole (bob#602)", () => {
   it.each([
     ["a field", "    \u00a0# note:\n      name: two\n"],
     ["a job", "    \u00a0# note:\n      - name: two\n"],
-    ["a field, after a dash", "  - \u00a0# note:\n      name: two\n"],
+    ["a field, after a dash", "  - \u00a0# note:\n     name: two\n"],
   ])(
     "a scheduled job does not take %s under such a key, and the next job is read",
     (_what, lines) => {
@@ -213,6 +213,7 @@ describe("a bob.yaml that is indented as a whole (bob#602)", () => {
       );
     expect(readCapabilities("capabilities:\n  - flair\n  \u00a0- tps-mail\n")).toEqual(["flair"]);
     expect(readCron("cron:\n  - name: one\n  \u00a0- name: two\n")).toEqual([{ name: "one" }]);
+    expect(readCron("cron:\n  - \u00a0name: two\n")).toEqual([{}]);
   });
 
   it("blank lines and comments between two capabilities or two scheduled jobs change nothing", () => {
