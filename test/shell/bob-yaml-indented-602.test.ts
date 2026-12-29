@@ -12,7 +12,14 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseDocument } from "yaml";
-import { readBlock, readBobYamlText, readCapabilities } from "../../src/shell/bob-yaml.js";
+import {
+  readBlock,
+  readBobYamlText,
+  readCapabilities,
+  readResident,
+  readSessionBudget,
+  readToolLoopLimit,
+} from "../../src/shell/bob-yaml.js";
 import { initAgent } from "../../src/shell/init.js";
 import { createTpsMailConsumer } from "../../src/shell/mail-consumer.js";
 import { adoptAgent, positionDiff } from "../../src/shell/position-runtime.js";
@@ -205,7 +212,7 @@ describe("a bob.yaml that is indented as a whole (bob#602)", () => {
     },
   );
 
-  it.each(["|", ">-", "|2-", '"', "text"])(
+  it.each(["|", ">-", "|2-", '"', "text", "\u00a0"])(
     "lines under a header with a value of its own are not its settings: %s",
     (value) => {
       const hostRoot = join(root, "host");
@@ -222,6 +229,12 @@ describe("a bob.yaml that is indented as a whole (bob#602)", () => {
           adoptAgent({ ...at, positionsRoot: DEFAULT_POSITIONS_ROOT, positionName: "builder" }),
         ).toThrow(said);
         expect(existsSync(hostRoot)).toBe(false);
+        writeFileSync(path, as(`agent:\n  role: coder\ntools: ${value}\n  allow: [read]\n`));
+        expect(() => readAgentToolPolicy(agentDir)).toThrow("line 3: the inline form");
+        writeFileSync(path, as(`session: ${value}\n  thinking: low\n`));
+        expect(() => readSessionBudget(readBobYamlText(path))).toThrow("line 1: the inline form");
+        writeFileSync(path, as(`run: ${value}\n  tool_loop_limit: 3\n`));
+        expect(() => readToolLoopLimit(readBobYamlText(path))).toThrow("line 1: the inline form");
         writeFileSync(path, as(mail));
         expect(() => readBlock(readBobYamlText(path), "tps-mail")).toThrow("line 1");
         writeFileSync(path, as(list));
@@ -229,6 +242,50 @@ describe("a bob.yaml that is indented as a whole (bob#602)", () => {
       }
     },
   );
+
+  it("a no-break space at an end of a value is a part of it: no role, tool, capability or flag", () => {
+    const hostRoot = join(root, "host");
+    const at = { name, agentsRoot: join(root, "agents"), hostRoot };
+    const path = join(agentDir, "bob.yaml");
+    const file = (role: string, allow: string): string =>
+      `agent:\n  role:${role}\ntools:\n  allow:${allow}\n`;
+    const read = " [read]";
+    const plain = file(" \t coder \t", " \t[ read\t] \t");
+    const refused: [string, string][] = [
+      [file(" \u00a0coder", read), "\u00a0coder"],
+      [file(" coder\u00a0", read), "coder\u00a0"],
+      [file(' "\u00a0coder"', read), "\u00a0coder"],
+      [file(" \u00a0", read), "\u00a0"],
+      [file(" coder", " \u00a0[read]"), "\u00a0[read] ("],
+      [file(" coder", " [read]\u00a0"), "read]\u00a0 ("],
+      [file(" coder", " [\u00a0read]"), "\u00a0read ("],
+      [file(" coder", ' ["read\u00a0"]'), "read\u00a0 ("],
+      [file(" coder", " \u00a0\n    - read"), 'where no "name:" opened a list'],
+      [file(" coder", "\n    - \u00a0read"), "line 5: this name is not a tool"],
+      [file(" coder", "\n    -\u00a0read"), "\u00a0read ("],
+      [file(" coder", "\n    - read\u00a0"), "read\u00a0 ("],
+    ];
+    for (const as of [(text: string) => text, deeper]) {
+      writeFileSync(path, as(plain));
+      expect(readAgentToolPolicy(agentDir).tools).toEqual(["read"]);
+      for (const [text, said] of refused) {
+        writeFileSync(path, as(text));
+        expect(() => readAgentToolPolicy(agentDir), text).toThrow(said);
+        expect(
+          () =>
+            adoptAgent({ ...at, positionsRoot: DEFAULT_POSITIONS_ROOT, positionName: "builder" }),
+          text,
+        ).toThrow(said);
+        expect(existsSync(hostRoot)).toBe(false);
+      }
+      for (const list of [" \u00a0[web]", " [web]\u00a0", " [\u00a0web]", "\n  - web\u00a0"]) {
+        writeFileSync(path, as(`capabilities:${list}\n`));
+        expect(readCapabilities(readBobYamlText(path)), list).not.toContain("web");
+      }
+      writeFileSync(path, as("resident: \u00a0true\n"));
+      expect(() => readResident(readBobYamlText(path))).toThrow("true or false");
+    }
+  });
 
   it("a header may have a comment, and a value of its own when nothing is under it", () => {
     expect(readBlock("agent: # who\n  role: coder\n", "agent")).toEqual({ role: "coder" });
@@ -251,6 +308,7 @@ describe("a bob.yaml that is indented as a whole (bob#602)", () => {
     ])
       expect(readCapabilities(text)).toEqual([]);
     expect(readCapabilities("capabilities \t:\t[web]\n")).toEqual(["web"]);
+    expect(readCapabilities("capabilities: [ web\t, , flair ] \n")).toEqual(["web", "flair"]);
     expect(readBlock("agent\t:\t\n  role\t:\tcoder\n", "agent")).toEqual({ role: "coder" });
     const jobs = "watch:\n  jobs:\n    - name\t:\ta\n      port\t:\t1\n";
     expect(readBlock(jobs, "watch")).toEqual({ jobs: [{ name: "a", port: 1 }] });

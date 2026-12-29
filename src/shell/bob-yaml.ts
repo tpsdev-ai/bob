@@ -50,7 +50,7 @@ export function readCapabilities(yamlText: string): string[] {
     const inline = header.rest;
     // Inline-flow form: capabilities: [a, b, c] (also handles `[]`).
     if (inline.startsWith("[")) {
-      const inner = inline.replace(/^\[/, "").replace(/\]\s*$/, "");
+      const inner = stripBrackets(inline);
       // Capability names stay TEXT: an unquoted `001` or a long number is a
       // name, not a number (as on main). Other lists still coerce scalars.
       return splitList(inner).map((item) => stripQuotes(item));
@@ -71,7 +71,7 @@ export function readCapabilities(yamlText: string): string[] {
       // polynomial regex `^\s+-\s*(.+?)\s*$` (CodeQL js/polynomial-redos) on adversarial
       // whitespace. (Column-0 keys are already handled by the break above.)
       if (t.startsWith("-")) {
-        items.push(stripQuotes(t.slice(1).trim()));
+        items.push(stripQuotes(trimBlanks(t.slice(1))));
       } else {
         // Non-list, deeper-indented content under capabilities: stop — the
         // block sequence has ended.
@@ -132,7 +132,7 @@ export function readTools(yamlText: string): ToolsBlock | undefined {
   // for the block: `tools:` followed by allow:/exclude:/allowResidentShell: on
   // indented lines.
   const inline = /^tools[ \t]*:(.*)$/m.exec(yamlText);
-  const inlineValue = stripYamlComment(inline?.[1] ?? "").trim();
+  const inlineValue = trimBlanks(stripYamlComment(inline?.[1] ?? ""));
   if (inlineValue !== "") {
     throw new BobYamlError(
       "tools",
@@ -188,8 +188,8 @@ function toToolNames(value: unknown): string[] | undefined {
   const list = Array.isArray(value) ? value : [value];
   const names: string[] = [];
   for (const item of list) {
-    if (typeof item !== "string" || item.trim() === "") return undefined;
-    names.push(item.trim());
+    if (typeof item !== "string" || trimBlanks(item) === "") return undefined;
+    names.push(trimBlanks(item));
   }
   return names;
 }
@@ -661,7 +661,7 @@ export function readPrivateAnswers(yamlText: string): PrivateAnswersBlock | unde
 // Absent keys fall back to the role. Unknown keys and malformed values throw.
 export function readSessionBudget(yamlText: string): SessionBudget {
   const inline = /^session[ \t]*:(.*)$/m.exec(yamlText);
-  const inlineValue = stripYamlComment(inline?.[1] ?? "").trim();
+  const inlineValue = trimBlanks(stripYamlComment(inline?.[1] ?? ""));
   if (inlineValue !== "") {
     throw new BobYamlError(
       "session",
@@ -771,7 +771,7 @@ function readRunSettings(yamlText: string): {
 } {
   refuseDuplicateRunKeys(yamlText);
   const inline = /^run[ \t]*:(.*)$/m.exec(yamlText);
-  const inlineValue = stripYamlComment(inline?.[1] ?? "").trim();
+  const inlineValue = trimBlanks(stripYamlComment(inline?.[1] ?? ""));
   if (inlineValue !== "") {
     throw new BobYamlError(
       "run",
@@ -855,7 +855,7 @@ export function readRunLimits(yamlText: string): RunLimitsBlock {
 export function readAgentRole(yamlText: string): string {
   const block = readBlock(yamlText, "agent");
   const raw = block?.role;
-  if (typeof raw !== "string" || raw.trim() === "") {
+  if (typeof raw !== "string" || trimBlanks(raw) === "") {
     throw new BobYamlError(
       "agent",
       lineOfKey(yamlText, "agent", "role"),
@@ -864,7 +864,7 @@ export function readAgentRole(yamlText: string): string {
         : `"role" must be a role name (ea, jarvis, writer, reviewer, coder, qa, builder-local, custom).`,
     );
   }
-  return raw.trim();
+  return trimBlanks(raw);
 }
 
 // Read the top-level `resident:` flag. True means the agent runs unattended
@@ -875,7 +875,7 @@ export function readAgentRole(yamlText: string): string {
 export function readResident(yamlText: string): boolean {
   const m = yamlText.match(/^resident[ \t]*:(.*)$/m);
   if (!m) return false;
-  const value = stripYamlComment(m[1]).trim();
+  const value = trimBlanks(stripYamlComment(m[1]));
   if (value === "true") return true;
   if (value === "false") return false;
   throw new BobYamlError(
@@ -1098,7 +1098,7 @@ export function readBlock(yamlText: string, key: string): Record<string, unknown
         );
       }
 
-      const after = t.slice(1).trim();
+      const after = trimBlanks(t.slice(1));
       if (after === "") {
         throw new BobYamlError(
           key,
@@ -1235,7 +1235,7 @@ function refuseReservedKey(key: string, lineNo: number, name: string): void {
 function matchKey(s: string): { name: string; rest: string } | undefined {
   const m = s.match(/^([A-Za-z0-9_-]+)[ \t]*:([ \t].*)?$/);
   if (!m) return undefined;
-  return { name: m[1], rest: (m[2] ?? "").trim() };
+  return { name: m[1], rest: trimBlanks(m[2] ?? "") };
 }
 
 // Assign one `name: value` inside a mapping list item. Values are scalars or
@@ -1335,6 +1335,13 @@ function addCronKv(obj: Record<string, string>, kv: string): void {
 /** A line without the spaces and tabs at its start, the only white space that YAML has within a
  *  line: a no-break space is the first character of the line's text. */
 const unindented = (line: string): string => line.replace(/^[ \t]+/, "");
+
+/** The text without spaces and tabs at both ends. `trim()` takes a no-break space off too. */
+export function trimBlanks(text: string): string {
+  let end = text.length;
+  while (end > 0 && (text[end - 1] === " " || text[end - 1] === "\t")) end--;
+  return unindented(text.slice(0, end));
+}
 
 // Remove a YAML comment from one line. A `#` starts a comment at the start of
 // the line or after a space or tab, and never inside a quoted text. A quote
@@ -1447,8 +1454,8 @@ function splitList(inner: string): string[] {
       item += inner[i];
       i++;
     }
-    const trimmed = item.trim();
-    if (trimmed !== "") items.push(trimmed);
+    item = trimBlanks(item);
+    if (item !== "") items.push(item);
     if (i < inner.length && inner[i] === ",") i++;
   }
   return items;
@@ -1459,14 +1466,14 @@ function stripQuotes(s: string): string {
 }
 
 function coerceScalar(raw: string): unknown {
-  const trimmed = raw.trim();
+  const text = trimBlanks(raw);
   // An explicitly-quoted scalar is a STRING — no bool/number coercion. This is
   // load-bearing for Discord channel snowflakes (`'111'` must stay "111", not
   // become 111, so it satisfies a string schema).
   const quoted =
-    (trimmed.startsWith('"') && trimmed.endsWith('"') && trimmed.length >= 2) ||
-    (trimmed.startsWith("'") && trimmed.endsWith("'") && trimmed.length >= 2);
-  const v = stripQuotes(trimmed);
+    (text.startsWith('"') && text.endsWith('"') && text.length >= 2) ||
+    (text.startsWith("'") && text.endsWith("'") && text.length >= 2);
+  const v = stripQuotes(text);
   if (quoted) return v;
   if (v === "true") return true;
   if (v === "false") return false;
