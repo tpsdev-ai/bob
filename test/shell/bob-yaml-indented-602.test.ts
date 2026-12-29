@@ -10,6 +10,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { readBobYamlText } from "../../src/shell/bob-yaml.js";
 import { initAgent } from "../../src/shell/init.js";
 import { createTpsMailConsumer } from "../../src/shell/mail-consumer.js";
 import { adoptAgent, positionDiff } from "../../src/shell/position-runtime.js";
@@ -97,6 +98,17 @@ describe("a bob.yaml that is indented as a whole (bob#602)", () => {
     indent(init.agentDir);
     expect(adoptAgent({ ...at, positionName: "builder" }).after.role).toBe("coder");
     expect(positionDiff(at).empty).toBe(true);
+  });
+
+  it.each([
+    ["CRLF line ends", "agent:\r\n  role: ea\r\n"],
+    ["only comments and empty lines", "# a\r\n\r\n  # b\r\n"],
+    ["a line that begins with a tab", '  note: "a\r\n\tb"\r\n'],
+    ["a byte order mark", "\uFEFFagent:\r\n  role: ea\r\n"],
+  ])("a file without a common indentation is read as it is: %s", (_what, raw) => {
+    const path = join(agentDir, "bob.yaml");
+    writeFileSync(path, raw);
+    expect(readBobYamlText(path)).toBe(raw);
   });
 
   it("no call of readFileSync or readFile in src/ has yaml in its own text", () => {

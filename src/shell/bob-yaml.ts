@@ -15,16 +15,13 @@ import {
   type SessionBudget,
 } from "./session-budget.js";
 
-/** The text of the `bob.yaml` at `path` as a launch reads it: without an indentation that the
- *  whole file has in common. */
+/** The text of the `bob.yaml` at `path` as a launch reads it: without an indentation, in
+ *  spaces, that the whole file has in common. */
 export function readBobYamlText(path: string): string {
   const text = readFileSync(path, "utf8");
   const lines = text.split(/\r?\n/);
   const content = lines.filter((line) => line.trim() !== "" && !line.trimStart().startsWith("#"));
-  const indent = content.reduce(
-    (min, line) => Math.min(min, line.length - line.trimStart().length),
-    Infinity,
-  );
+  const indent = content.reduce((min, line) => Math.min(min, line.search(/[^ ]/)), Infinity);
   if (!Number.isFinite(indent) || indent === 0) return text;
   return lines
     .map((line) => (line.startsWith(" ".repeat(indent)) ? line.slice(indent) : line))
