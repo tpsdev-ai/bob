@@ -245,7 +245,9 @@ test("verify-pack builds its install environment, installs through the verified 
   expect(source).toContain("createPackEnv(");
   expect(source).toContain("installVerifiedTarball(");
   expect(source).toContain("release-age cutoff:");
-  expect(source).toMatch(/^ {4}const \{ compared, problems \} = lockVersionProblems\(\{$/m);
+  expect(source).toMatch(
+    /^ {2}check\(\n {4}"each package found in the installed tree is a version bun\.lock has \(bob itself excepted\)",\n {4}\(\) => \{\n {6}const compared = requireLockVersions\(\{ root: install, lock: join\(REPO, "bun\.lock"\) \}\);\n {6}return `\$\{compared\} package\(s\) compared`;\n {4}\},\n {2}\);\n {2}if \(failures > failuresBeforeInstalledTree\) throw REFUSAL;$/m,
+  );
 });
 
 test.each([

@@ -40,7 +40,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { bundleProblems, lockVersionProblems, tarballProblems } from "./pack-checks.mjs";
+import { bundleProblems, requireLockVersions, tarballProblems } from "./pack-checks.mjs";
 import { createPackEnv } from "./pack-env.mjs";
 import { tarballListing } from "./pack-listing.mjs";
 import { stampVersionProblem } from "./pack-stamp.mjs";
@@ -225,11 +225,17 @@ try {
 
   const packedManifest = JSON.parse(run("tar", ["-xzOf", tarball, "package/package.json"]).stdout);
   const failuresBeforeBundle = failures;
-  check("the tarball bundles exactly the packages its manifest declares", () => {
-    const problems = bundleProblems({ manifest: packedManifest, listing: tarballListing(tarball) });
-    if (problems.length) throw new Error(problems.join("\n"));
-    return `${packedManifest.bundleDependencies.length} bundled package(s)`;
-  });
+  check(
+    "bundleDependencies are the dependencies, and the tarball has a package.json for each",
+    () => {
+      const problems = bundleProblems({
+        manifest: packedManifest,
+        listing: tarballListing(tarball),
+      });
+      if (problems.length) throw new Error(problems.join("\n"));
+      return `${packedManifest.bundleDependencies.length} bundled package(s)`;
+    },
+  );
   check("the tarball carries no npm config, environment file or stray path", () => {
     const listing = tarballListing(tarball);
     const problems = tarballProblems(listing);
@@ -251,7 +257,7 @@ try {
       installDir: install,
       env: ENV,
       now: NOW,
-      // The check above refuses a tarball that does not bundle exactly its
+      // The check above refuses a tarball whose bundleDependencies are not its
       // dependencies, so the install here is always from a bundle.
       bundled: true,
     });
@@ -271,18 +277,19 @@ try {
   );
 
   // ------------------------------------------------- the published graph ---
-  // What a consumer actually receives. The tarball carries its dependencies
-  // itself, so every installed package must be the name@version bun.lock has.
+  // The tarball carries its dependencies itself, so each package that
+  // lockVersionProblems finds must be a name@version that bun.lock has.
   console.log("\nthe installed tree");
 
-  check("every installed package is a version bun.lock has (bob itself excepted)", () => {
-    const { compared, problems } = lockVersionProblems({
-      root: install,
-      lock: join(REPO, "bun.lock"),
-    });
-    if (problems.length) throw new Error(problems.join("\n"));
-    return `${compared} package(s) compared`;
-  });
+  const failuresBeforeInstalledTree = failures;
+  check(
+    "each package found in the installed tree is a version bun.lock has (bob itself excepted)",
+    () => {
+      const compared = requireLockVersions({ root: install, lock: join(REPO, "bun.lock") });
+      return `${compared} package(s) compared`;
+    },
+  );
+  if (failures > failuresBeforeInstalledTree) throw REFUSAL;
 
   check("the `bob` bin shim is on PATH and executable", () => {
     if (!existsSync(bob)) throw new Error(`no ${bob}`);

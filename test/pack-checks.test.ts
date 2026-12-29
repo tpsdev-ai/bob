@@ -5,7 +5,12 @@ import { expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { bundleProblems, lockVersionProblems, tarballProblems } from "../scripts/pack-checks.mjs";
+import {
+  bundleProblems,
+  lockVersionProblems,
+  requireLockVersions,
+  tarballProblems,
+} from "../scripts/pack-checks.mjs";
 
 function packageAt(root: string, path: string, name: string, version: string) {
   const dir = join(root, ...path.split("/"));
@@ -173,6 +178,76 @@ test("a scope folder with a package.json of its own hides nothing", () => {
     expect(problems).toHaveLength(1);
     expect(problems[0]).toContain("node_modules/@scope-a/lib: @scope-a/lib@1.1.0");
   });
+});
+
+test("a package whose package.json begins with a byte order mark is still compared", () => {
+  withTree((root) => {
+    packageAt(root, "node_modules/ws", "ws", "8.23.1");
+    const dir = join(root, "node_modules", "bom");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(
+      join(dir, "package.json"),
+      `\uFEFF${JSON.stringify({ name: "bom", version: "2.0.0" })}\n`,
+    );
+    const lock = writeLock(root, [["ws", "8.23.1"]]);
+    const { problems } = lockVersionProblems({ root, lock });
+    expect(problems).toHaveLength(1);
+    expect(problems[0]).toContain("node_modules/bom");
+    expect(problems[0]).toContain("bom@2.0.0 is not in bun.lock");
+  });
+});
+
+test("a package.json that is not JSON is a problem that names its path", () => {
+  withTree((root) => {
+    packageAt(root, "node_modules/ws", "ws", "8.23.1");
+    const dir = join(root, "node_modules", "bad");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "package.json"), "{ not json\n");
+    const lock = writeLock(root, [["ws", "8.23.1"]]);
+    const { problems } = lockVersionProblems({ root, lock });
+    expect(problems).toHaveLength(1);
+    expect(problems[0]).toContain("node_modules/bad/package.json");
+  });
+});
+
+test("a package.json that cannot be read is a problem that names its path", () => {
+  withTree((root) => {
+    packageAt(root, "node_modules/ws", "ws", "8.23.1");
+    mkdirSync(join(root, "node_modules", "unreadable", "package.json"), { recursive: true });
+    const lock = writeLock(root, [["ws", "8.23.1"]]);
+    const { problems } = lockVersionProblems({ root, lock });
+    expect(problems).toHaveLength(1);
+    expect(problems[0]).toContain("node_modules/unreadable/package.json");
+  });
+});
+
+test("requireLockVersions refuses a mismatch and returns the count on a clean tree", () => {
+  withTree((root) => {
+    packageAt(root, "node_modules/a", "a", "1.0.0");
+    packageAt(root, "node_modules/cross-spawn", "cross-spawn", "7.0.6");
+    const lock = writeLock(root, [
+      ["a", "1.0.0"],
+      ["cross-spawn", "7.1.1"],
+    ]);
+    expect(() => requireLockVersions({ root, lock })).toThrow("cross-spawn@7.0.6");
+  });
+  withTree((root) => {
+    packageAt(root, "node_modules/a", "a", "1.0.0");
+    packageAt(root, "node_modules/cross-spawn", "cross-spawn", "7.1.1");
+    const lock = writeLock(root, [
+      ["a", "1.0.0"],
+      ["cross-spawn", "7.1.1"],
+    ]);
+    expect(requireLockVersions({ root, lock })).toBe(2);
+  });
+});
+
+test("a doubled trailing slash and a bare package fail, one trailing slash passes", () => {
+  expect(tarballProblems(["package//"])).toHaveLength(1);
+  expect(tarballProblems(["package/dir//"])).toHaveLength(1);
+  expect(tarballProblems(["package"])).toHaveLength(1);
+  expect(tarballProblems(["package/"])).toEqual([]);
+  expect(tarballProblems(["package/dist/"])).toEqual([]);
 });
 
 test("a tarball entry named .npmrc fails", () => {

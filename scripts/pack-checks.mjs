@@ -10,18 +10,32 @@ import { collectLockEntries, parseBunLock } from "./check-lockfile-release-age.m
 
 const BOB = "node_modules/@tpsdev-ai/bob";
 
-function readManifest(dir) {
+function displayPath(root, path) {
+  return relative(root, path).split(sep).join("/");
+}
+
+function readManifest(root, dir, problems) {
+  const path = join(dir, "package.json");
+  let text;
   try {
-    return JSON.parse(readFileSync(join(dir, "package.json"), "utf8"));
-  } catch {
+    text = readFileSync(path, "utf8");
+  } catch (error) {
+    if (error.code !== "ENOENT") problems.push(`${displayPath(root, path)}: ${error.message}`);
+    return null;
+  }
+  try {
+    return JSON.parse(text.replace(/^\uFEFF/, ""));
+  } catch (error) {
+    problems.push(`${displayPath(root, path)}: ${error.message}`);
     return null;
   }
 }
 
-function entriesIn(dir) {
+function entriesIn(root, dir, problems) {
   try {
     return readdirSync(dir, { withFileTypes: true });
-  } catch {
+  } catch (error) {
+    if (error.code !== "ENOENT") problems.push(`${displayPath(root, dir)}: ${error.message}`);
     return [];
   }
 }
@@ -30,8 +44,9 @@ function entriesIn(dir) {
  * Every package in `root/node_modules`, or in the node_modules folder of such
  * a package at any depth, whose package.json has a name and a version must be a
  * name@version that `lock` (a bun.lock path) has. A problem names the path, the
- * version found and the versions the lock has for that name. bob itself is not
- * in the lock, so that one path is skipped. Returns { compared, problems };
+ * version found and the versions the lock has for that name. A package.json or
+ * a folder that cannot be read is a problem; links are not followed. bob itself
+ * is not in the lock, so that one path is skipped. Returns { compared, problems };
  * an empty tree is itself a problem.
  */
 export function lockVersionProblems({ root, lock }) {
@@ -46,7 +61,7 @@ export function lockVersionProblems({ root, lock }) {
   const problems = [];
   let compared = 0;
   const checkPackage = (dir, display) => {
-    const manifest = readManifest(dir);
+    const manifest = readManifest(root, dir, problems);
     if (manifest && typeof manifest.name === "string" && typeof manifest.version === "string") {
       compared++;
       const { name, version } = manifest;
@@ -59,11 +74,11 @@ export function lockVersionProblems({ root, lock }) {
     walk(join(dir, "node_modules"));
   };
   const walk = (modules) => {
-    for (const entry of entriesIn(modules)) {
+    for (const entry of entriesIn(root, modules, problems)) {
       if (!entry.isDirectory()) continue;
       const child = join(modules, entry.name);
       if (entry.name.startsWith("@")) {
-        for (const scoped of entriesIn(child)) {
+        for (const scoped of entriesIn(root, child, problems)) {
           if (!scoped.isDirectory()) continue;
           const dir = join(child, scoped.name);
           const display = relative(root, dir).split(sep).join("/");
@@ -88,10 +103,20 @@ export function lockVersionProblems({ root, lock }) {
 }
 
 /**
+ * `lockVersionProblems` as a refusal: throws an Error with the problems joined
+ * by a newline when there are any, and returns the compared count otherwise.
+ */
+export function requireLockVersions({ root, lock }) {
+  const { compared, problems } = lockVersionProblems({ root, lock });
+  if (problems.length) throw new Error(problems.join("\n"));
+  return compared;
+}
+
+/**
  * Problems with a packed bundle: `bundleDependencies` must name exactly the
  * packages in `dependencies`, at least one of them, and the tarball must carry
- * each one's package.json. A tarball that names a package it does not carry
- * installs without it and fails only when the installed CLI runs.
+ * each one's package.json. A package that is named but missing can make the
+ * installed CLI fail later, when it loads that module.
  */
 export function bundleProblems({ manifest, listing }) {
   const dependencies = Object.keys(manifest?.dependencies ?? {});
@@ -121,8 +146,14 @@ export function bundleProblems({ manifest, listing }) {
 export function tarballProblems(listing) {
   const problems = [];
   for (const raw of listing) {
-    if (String(raw) === "") continue;
-    const entry = String(raw).replace(/^\.\//, "").replace(/\/+$/, "");
+    const text = String(raw);
+    if (text === "") continue;
+    let entry = text.replace(/^\.\//, "");
+    if (entry === "package") {
+      problems.push(`${text} names package/ itself, not a file in it`);
+      continue;
+    }
+    if (entry.endsWith("/")) entry = entry.slice(0, -1);
     const parts = entry.split("/");
     if (parts[0] !== "package") {
       problems.push(`${raw} is outside package/`);
