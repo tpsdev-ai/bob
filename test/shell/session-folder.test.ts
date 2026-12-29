@@ -59,9 +59,9 @@ describe("sessionFolder (#610)", () => {
       const folder = sessionFolder(agentDir);
       expect(errorSpy).toHaveBeenCalledTimes(1);
       expect(statSync(folder).mode & 0o777).toBe(0o300);
-      chmodSync(folder, 0o700);
     } finally {
       process.umask(oldUmask);
+      chmodSync(join(agentDir, "sessions"), 0o700);
     }
   });
 
@@ -85,10 +85,13 @@ describe("sessionFolder (#610)", () => {
     const folder = join(agentDir, "sessions");
     mkdirSync(folder, { recursive: true });
     chmodSync(folder, 0o555);
-    sessionFolder(agentDir);
-    expect(statSync(folder).mode & 0o777).toBe(0o500);
-    expect(errorSpy).not.toHaveBeenCalled();
-    chmodSync(folder, 0o700);
+    try {
+      expect(sessionFolder(agentDir)).toBe(folder);
+      expect(statSync(folder).mode & 0o777).toBe(0o500);
+      expect(errorSpy).not.toHaveBeenCalled();
+    } finally {
+      chmodSync(folder, 0o700);
+    }
   });
 
   it("leaves a 0700 folder 0700 and logs nothing", () => {
