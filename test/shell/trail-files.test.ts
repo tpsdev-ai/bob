@@ -2624,7 +2624,7 @@ describe("the file list", () => {
       r.stop(0);
       expect(() => fstatSync(list)).toThrow("EBADF");
       // The number of the closed list can stand for another file: a second stop leaves it open.
-      const next = openSync(filesPath, "r");
+      const next = openSync(join(home, "next.txt"), "w");
       expect(next).toBe(list);
       r.stop(0);
       expect(fstatSync(next).isFile()).toBe(true);
