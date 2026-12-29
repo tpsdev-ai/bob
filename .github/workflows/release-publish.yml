@@ -25,8 +25,10 @@ name: Release — stage-publish (OIDC) + GitHub release
 #      EXIST before a Trusted Publisher can be added (npm/cli#8544). `npm stage
 #      publish` additionally requires it (`npm help stage`: "Package must
 #      exist"). So it needs one manual bootstrap publish from a 2FA-logged-in
-#      machine:
-#        npm run build && npm publish --access public
+#      machine. The first manual publish must carry the bundle too:
+#        npm run build
+#        node scripts/stage-package.mjs <out-dir>
+#        npm publish <the tarball it prints> --access public
 #   2. Then on npmjs.com → package → Settings → Trusted Publisher:
 #        Provider=GitHub Actions, Organization=tpsdev-ai, Repository=bob,
 #        Workflow=release-publish.yml, Environment=release,
@@ -180,8 +182,9 @@ jobs:
         # verify-pack installs THAT tarball into a scratch dir with an isolated
         # HOME and npm cache, runs the installed `bob`, loads the capabilities
         # that verify-pack names through the installed package, and asserts a
-        # missing capability is still a clean exit-1 error. Same script CI runs
-        # on every PR.
+        # missing capability is still a clean exit-1 error. CI's Published
+        # Artifact job runs the same script for a pull request to main, after
+        # Build passed.
         #
         # A plain `npm pack` would be the wrong preflight for this workflow: it
         # leaves the dependencies out of the tarball, so the artifact installed

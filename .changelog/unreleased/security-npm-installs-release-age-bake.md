@@ -1,11 +1,11 @@
 - **The packaged artifact's npm install is held to the 7-day bake.**
-  `scripts/verify-pack.mjs` installs the packed tarball's dependencies with
-  npm, which reads neither `bun.lock` nor `bunfig.toml`. It now resolves the
+  `scripts/verify-pack.mjs` installs the staged tarball, whose dependencies are
+  inside it, with `npm install --ignore-scripts`. It now resolves the
   tarball's dependency tree into a lockfile with npm's `before` config set to
   seven days before `NOW` captured before `npm pack`, then refuses any resolved
   registry version whose
   publish time is missing or after that cutoff, naming each version it refuses,
-  before `npm ci` runs an install script. ETARGET, ENOVERSIONS and "No matching
+  before the install runs an install script. ETARGET, ENOVERSIONS and "No matching
   version" errors get guidance that resolution failed under the cutoff; a
   registry metadata lookup failure is reported as its own error. Inherited npm
   config that could relax the cutoff is refused by name. The release pipeline's

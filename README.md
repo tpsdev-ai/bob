@@ -826,10 +826,9 @@ npm install -g @tpsdev-ai/bob    # keep it
 
 One package. The CLI, the shell runtime, the role templates and every blessed
 capability ship together — there is nothing else to install to get a working
-agent, and no way to end up with half of one. The production dependencies
-travel inside the tarball as `bundleDependencies`, so the versions of this
-repository's `bun.lock` arrive with the package instead of being resolved again
-at install time.
+agent, and no way to end up with half of one. The production dependencies travel
+inside the tarball as `bundleDependencies`, in the versions of this repository's
+`bun.lock`.
 
 bob builds with the bun version that `package.json` declares in `packageManager`; CI's setup-bun pins match it, and `scripts/check-bun-version.mjs` fails CI when one drifts. Build from a checkout with that bun: another bun may fail `bun install --frozen-lockfile` with "overrides in package.json changed since bun.lock was saved". Run `npx -y "$(node -p 'require("./package.json").packageManager')" install --frozen-lockfile`, or install that bun. `bob doctor` reports a host whose bun differs.
 

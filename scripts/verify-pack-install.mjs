@@ -373,8 +373,9 @@ export async function installVerifiedTarball({
     concurrency,
   });
 
-  // `npm ci` refuses the lock of a tarball with `bundleDependencies`: the ranges
-  // that the bundled packages declare are not entries in it.
+  // `npm ci` refuses the lock that npm writes for bob's own tarball: ranges that
+  // some of its bundled packages declare are not entries in it. So a bundled
+  // tarball is installed with `npm install`.
   const installed = bundled
     ? await run(
         "npm",
@@ -400,7 +401,8 @@ export async function installVerifiedTarball({
   }
   if (bundled) {
     // Only the lock that the install writes shows this: the one from
-    // `--package-lock-only` marks a package that the tarball lacks as bundled.
+    // `--package-lock-only` can leave out a package that the tarball lacks, and
+    // npm then downloads it.
     const installedLock = JSON.parse(readFileSync(join(installDir, "package-lock.json"), "utf8"));
     const outside = packagesOutsideBundle(installedLock, { installDir, tarball });
     if (outside.length > 0) {
