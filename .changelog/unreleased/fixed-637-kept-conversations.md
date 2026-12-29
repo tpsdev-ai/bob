@@ -1,0 +1,1 @@
+- **A turn that no model provider can take leaves the kept conversations as they were (#637).** Before, it could close the conversation that was idle longest. Of the idle conversations, one without a session is the first to go.

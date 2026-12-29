@@ -30,6 +30,7 @@ import { FlairHttpClient } from "../../dist/capabilities/flair/client.js";
 import { startCronScheduler } from "../../dist/shell/cron.js";
 import { applyModelScaffold } from "../../dist/shell/models.js";
 import { defaultPersistentFactory, startPersistent } from "../../dist/shell/persistent.js";
+import { ProviderRefusedError } from "../../dist/shell/provider-refusal.js";
 import { loadProviderRegistry } from "../../dist/shell/provider-registry.js";
 import type { DiscordMessage } from "../../src/shell/discord-types.js";
 import type { PersistentHandle, RunPersistentOptions } from "../../src/shell/persistent.js";
@@ -666,6 +667,157 @@ describe("which conversations are kept (#234)", () => {
     expect(built() - closed()).toBe(2);
   }, 30_000);
 
+  it.each([false, true])(
+    "both conversations keep their history when the providers refuse for a while (a third place writes in that time: %p)",
+    async (third) => {
+      let down = false;
+      reply = () => (down ? 429 : "fine");
+      await start({ fallbacks: 1, limit: 2 });
+      await say(CHANNEL, "AMBER remember this");
+      await say(OTHER_CHANNEL, "BRICK remember this");
+      down = true;
+      await say(CHANNEL, "now limited"); // both providers refuse and are marked
+      if (third) await say(THREAD, "hello from a third place");
+      down = false;
+      nowMs += 40 * DAY_MS;
+      await say(OTHER_CHANNEL, "what did I say (other)");
+      const other = askedWith("what did I say (other)")[0]?.talk ?? "";
+      await say(CHANNEL, "what did I say (first)");
+      const first = askedWith("what did I say (first)")[0]?.talk ?? "";
+      expect([other.includes("BRICK"), first.includes("AMBER")]).toEqual([true, true]);
+    },
+    30_000,
+  );
+
+  it("a conversation whose session could not be built goes first: the next new place then pushes nobody else out", async () => {
+    const handle = await start({ limit: 2 });
+    await handle.admitTurn(inServer(CHANNEL), "first-one");
+    onBuild = () => {
+      throw new Error("no");
+    };
+    await expect(handle.admitTurn(inServer(THREAD), "thread")).rejects.toThrow(
+      "could not be built",
+    );
+    onBuild = () => {};
+    await handle.admitTurn(inServer(DM), "later-dm");
+    expect(closed()).toBe(0);
+    await handle.admitTurn(inServer(CHANNEL), "second-one");
+    expect(only(askedWith("second-one")).talk).toContain("first-one");
+  }, 30_000);
+
+  it("a turn that no provider can take leaves no place waiting for it, so the one kept longest is the one that goes", async () => {
+    await start({ fallbacks: 1, limit: 2 });
+    await say(CHANNEL, "AMBER remember this");
+    await say(OTHER_CHANNEL, "BRICK remember this");
+    // Both providers refuse and are marked; a job run takes no place of its own.
+    reply = () => 429;
+    await fire("job-a", "job-refused").catch(() => {});
+    // A turn for the first place is not sent, and waits nowhere after that.
+    const notSent = await say(CHANNEL, "now limited");
+    expect(notSent).toContain("I can't answer right now");
+    expect(askedWith("now limited")).toEqual([]);
+    // Both providers' next try comes.
+    nowMs += 40 * DAY_MS;
+    reply = () => "fine";
+    await say(THREAD, "hello from a thread");
+    await say(OTHER_CHANNEL, "what did I say (other)");
+    const other = askedWith("what did I say (other)")[0]?.talk ?? "";
+    await say(CHANNEL, "what did I say (first)");
+    const first = askedWith("what did I say (first)")[0]?.talk ?? "";
+    expect([other.includes("BRICK"), first.includes("AMBER")]).toEqual([true, false]);
+  }, 30_000);
+
+  it("a turn that no provider can take is not sent when a provider could take it a moment later; the next turn is", async () => {
+    const handle = await start({ fallbacks: 1 });
+    // Both providers refuse and are marked.
+    reply = () => 429;
+    await fire("job-a", "job-refused").catch(() => {});
+    reply = () => "fine";
+    const before = events.length;
+    const notSent = await handle
+      .admitTurn(inServer(CHANNEL), "now limited", {
+        beforeStart: () => {
+          nowMs += 40 * DAY_MS; // Both providers' next try comes.
+          return null;
+        },
+      })
+      .catch((err: unknown) => err);
+    expect(notSent).toBeInstanceOf(ProviderRefusedError);
+    expect(events.slice(before)).toEqual([]); // no session built, no provider asked
+    await handle.admitTurn(inServer(CHANNEL), "asked again");
+    expect(askedWith("asked again")).toHaveLength(1);
+  }, 30_000);
+
+  it("the agent stops only after the reply to a turn that no provider can take is out", async () => {
+    const handle = await start({ fallbacks: 1 });
+    // Both providers refuse and are marked.
+    reply = () => 429;
+    await fire("job-a", "job-refused").catch(() => {});
+    const held = Promise.withResolvers<void>();
+    sending = held.promise;
+    const notSent = say(CHANNEL, "now limited");
+    const answering = ([, text]: [boolean, string]) => text.startsWith("I can't answer right now");
+    await until(() => used.some(answering), "the reply");
+    let stopped = false;
+    const shutdown = handle.shutdown().then(() => {
+      stopped = true;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(stopped).toBe(false);
+    held.resolve();
+    await shutdown;
+    expect(posts.at(-1)?.text).toStartWith("I can't answer right now");
+    await notSent;
+    expect(askedWith("now limited")).toEqual([]);
+  }, 30_000);
+
+  it("a turn that waits gets the place of one whose session could not be built, once that one's reply is out", async () => {
+    const handle = await start({ limit: 1 });
+    const held = Promise.withResolvers<void>();
+    sending = held.promise;
+    onBuild = () => {
+      throw new Error("no");
+    };
+    const failed = say(CHANNEL, "first-one");
+    await until(() => used.length === 1, "the reply that says the session could not be built");
+    // The place has no session to keep, and its reply still holds the one place.
+    onBuild = () => {};
+    sending = undefined;
+    const waiting = handle.admitTurn(inServer(OTHER_CHANNEL), "later");
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(askedWith("later")).toEqual([]);
+    held.resolve();
+    expect(await failed).toContain("Something went wrong on my side");
+    await waiting;
+    expect(only(askedWith("later")).talk).toContain("later");
+  }, 30_000);
+
+  it("with the limit reached and all busy, a waiting turn still gets its place after a turn that was not sent", async () => {
+    const handle = await start({ fallbacks: 1, limit: 1 });
+    const held = Promise.withResolvers<void>();
+    sending = held.promise;
+    const first = say(CHANNEL, "first-one");
+    await until(() => used.length === 1, "the first reply");
+    // Both providers refuse and are marked; a job run needs no conversation of its own.
+    reply = () => 429;
+    await fire("job-a", "job-refused").catch(() => {});
+    reply = () => "fine";
+    let unsent: string | undefined;
+    void handle.admitTurn(inServer(DM), "unsent").catch((err: Error) => {
+      unsent = err.message;
+    });
+    await until(() => unsent !== undefined, "the turn that is not sent");
+    expect(unsent).toContain("refused");
+    // Both providers' next try comes, so the turn after it has one to ask.
+    nowMs += 40 * DAY_MS;
+    const waiting = handle.admitTurn(inServer(THREAD), "later-thread");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(askedWith("later-thread")).toEqual([]);
+    held.resolve();
+    await Promise.all([first, waiting]);
+    expect(only(askedWith("later-thread")).talk).toContain("later-thread");
+  }, 30_000);
+
   it("not one whose reply is still going out: the next turn waits for it, and those after that turn wait too", async () => {
     await start({ limit: 1 });
     const held = Promise.withResolvers<void>();
@@ -1280,24 +1432,120 @@ describe("the order of turns (#234)", () => {
   }, 30_000);
 
   it.each([
-    [0, "closed"],
-    [1, "refused model-a"],
-  ] as const)(
-    "a shutdown while a job's session is built sends no prompt and closes that session (fallbacks listed: %p)",
-    async (fallbacks, reason) => {
+    [0, "works"],
+    [1, "works"],
+    [0, "fails"],
+    [1, "fails"],
+  ])(
+    "a shutdown while a job's session is built sends no prompt and closes any session it built (fallbacks listed: %p, the build %s)",
+    async (fallbacks, build) => {
       const handle = await start({ fallbacks });
       let shutdown: Promise<void> | undefined;
       onBuild = () => {
         shutdown = handle.shutdown();
+        if (build === "fails") throw new Error("no");
       };
-      await expect(fire("job-a", "prompt-one")).rejects.toThrow(reason);
+      await expect(fire("job-a", "prompt-one")).rejects.toThrow("bob: turn admission is closed");
       await shutdown;
-      expect(events).toEqual([
-        "build resident",
-        "build primary",
-        "dispose primary",
-        "dispose resident",
-      ]);
+      expect(asks).toEqual([]);
+      expect(events.filter((event) => event.startsWith("dispose"))).toEqual(
+        build === "works" ? ["dispose primary", "dispose resident"] : ["dispose resident"],
+      );
+    },
+    30_000,
+  );
+
+  it.each([
+    [0, "works"],
+    [1, "works"],
+    [0, "fails"],
+    [1, "fails"],
+  ])(
+    "a message whose session is built while the agent stops asks no provider and gets no reply (fallbacks listed: %p, the build %s)",
+    async (fallbacks, build) => {
+      const handle = await start({ fallbacks });
+      let shutdown: Promise<void> | undefined;
+      onBuild = () => {
+        shutdown = handle.shutdown();
+        if (build === "fails") throw new Error("no");
+      };
+      inbound({
+        id: "5000",
+        channelId: CHANNEL,
+        guildId: GUILD,
+        authorId: "9",
+        authorName: "Person",
+        content: "<@1> hello",
+        mentions: { botUserId: "1", users: {}, roles: {}, channels: {} },
+        mentionsBot: true,
+      });
+      await until(() => shutdown !== undefined, "shutdown");
+      await shutdown;
+      expect(asks).toEqual([]);
+      expect(posts).toEqual([]); // nothing was asked of a provider, so nothing to report about one
+    },
+    30_000,
+  );
+
+  it.each([
+    [0, "first"],
+    [1, "first"],
+    [1, "second"],
+  ])(
+    "a stop while a job's post is noted for the conversation sends the question to no further provider (fallbacks listed: %p, on the %s provider)",
+    async (fallbacks, on) => {
+      const handle = await start({ fallbacks: fallbacks as 0 | 1 });
+      reply = posting();
+      await fire("job-a", "POST:brief");
+      reply = () => 429;
+      let [built, shutdown] = [0, undefined as Promise<void> | undefined];
+      onBuilt = (session) => {
+        built += 1;
+        if (on === "second" && built === 1) return; // its note is added, then its provider refuses
+        const add = session.addNote?.bind(session);
+        session.addNote = async (note) => {
+          await add?.(note);
+          shutdown = handle.shutdown();
+          await new Promise((resolve) => setTimeout(resolve, 5));
+        };
+      };
+      const ended = await handle
+        .admitTurn(inServer(CHANNEL), "a question")
+        .catch((err: unknown) => err);
+      expect(shutdown).toBeDefined();
+      await shutdown;
+      const asked = askedWith("a question").map(({ from }) => from);
+      if (on === "first") {
+        expect((ended as Error).message).toBe("bob: turn admission is closed");
+        expect(asked).toEqual([]);
+      } else {
+        const { class: cls, provider } = ended as ProviderRefusedError;
+        expect([cls, provider]).toEqual(["limit", "agent-a-runtime"]);
+        expect(asked).toEqual(["a"]);
+      }
+    },
+    30_000,
+  );
+
+  it.each(["works", "fails"])(
+    "a job that the first provider refused, and whose next session is built as the agent stops, ends with that refusal (the build %s)",
+    async (build) => {
+      const handle = await start({ fallbacks: 1 });
+      reply = () => 429;
+      let [builds, shutdown] = [0, undefined as Promise<void> | undefined];
+      onBuild = () => {
+        builds += 1;
+        if (builds < 2) return;
+        shutdown = handle.shutdown();
+        if (build === "fails") throw new Error("no");
+      };
+      const ended = await fire("job-a", "prompt-one").catch((err: unknown) => err);
+      await shutdown;
+      expect(builds).toBe(2);
+      expect(ended).toBeInstanceOf(ProviderRefusedError);
+      const { class: cls, provider, model, status } = ended as ProviderRefusedError;
+      expect([cls, provider, model, status]).toEqual(["limit", "agent-a-runtime", "model-a", 429]);
+      expect(asks.map(({ from }) => from)).toEqual(["a"]);
     },
     30_000,
   );
