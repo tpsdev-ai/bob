@@ -276,7 +276,7 @@ function memoryText(lines: readonly TrailLine[]): string | undefined {
 /** A step that belongs to no turn. A model call or a program that has an end is told there. */
 function loneText(
   line: TrailLine,
-  lines: readonly TrailLine[],
+  rows: ReadonlyMap<unknown, readonly TrailLine[]>,
   open: ReadonlySet<TrailLine>,
 ): string | undefined {
   const known = [line.host, line.port].filter((part) => part !== undefined).join(":");
@@ -287,10 +287,7 @@ function loneText(
       if (line.k === "model" && !open.has(line)) return undefined;
       return `outside a turn: ${modelText([line])}`;
     case "mem":
-      return memoryText([
-        line,
-        ...lines.filter((row) => row.k === "mem.row" && row.step === line.n),
-      ]);
+      return memoryText([line, ...(rows.get(line.n) ?? [])]);
     case "mem.held":
       return memoryText([line]);
     case "conn": {
@@ -310,6 +307,28 @@ function loneText(
   return undefined;
 }
 
+/** "2 tools (read 2)", or with rows: "2 tools (calendar_events 2: 7 got, 5 for the model)". */
+function toolText(ended: readonly TrailLine[]): string {
+  const counts = new Map<string, { n: number; got: number; rows: number; has: boolean }>();
+  const num = (value: unknown): number => (typeof value === "number" ? value : 0);
+  for (const line of ended) {
+    const name = String(line.name);
+    const cur = counts.get(name) ?? { n: 0, got: 0, rows: 0, has: false };
+    const has = typeof line.got === "number" || typeof line.rows === "number";
+    counts.set(name, {
+      n: cur.n + 1,
+      got: cur.got + num(line.got),
+      rows: cur.rows + num(line.rows),
+      has: cur.has || has,
+    });
+  }
+  const sep = [...counts.values()].some((t) => t.has) ? "; " : ", ";
+  const text = [...counts].map(([name, t]) =>
+    t.has ? `${name} ${t.n}: ${t.got} got, ${t.rows} for the model` : `${name} ${t.n}`,
+  );
+  return `${ended.length} tools (${text.join(sep)})`;
+}
+
 /** One turn with everything that names it, wherever it stands in the process's file. */
 function turnText(file: TrailFile, turn: TrailLine): string {
   const own = file.turns.get(turn.n as number) ?? [];
@@ -318,7 +337,7 @@ function turnText(file: TrailFile, turn: TrailLine): string {
   const open = openOf(own, "tool");
   const refused = kind("tool.no");
   const bits: string[] = [];
-  if (ended.length > 0) bits.push(`${ended.length} tools (${countNames(ended)})`);
+  if (ended.length > 0) bits.push(toolText(ended));
   if (refused.length > 0) bits.push(`${refused.length} not run (${countNames(refused)})`);
   if (open.length > 0) bits.push(`${open.length} without an end (${countNames(open)})`);
   const calls = [...kind("model.end"), ...openOf(own, "model")];
@@ -368,6 +387,14 @@ export function formatReport(read: AuditRead, from = -Infinity, to = Infinity): 
     const within = file.lines.filter((line) => !(lineTime(line) < from || lineTime(line) > to));
     // Outside a turn, one that begins in the time range and ends after it is told as open.
     const open = new Set(["model", "proc"].flatMap((kind) => openOf(within, kind)));
+    // From the whole file: a use at the end of the time range can have rows after it.
+    const rows = new Map<unknown, TrailLine[]>();
+    for (const line of file.lines) {
+      if (line.k !== "mem.row") continue;
+      const same = rows.get(line.step);
+      if (same === undefined) rows.set(line.step, [line]);
+      else same.push(line);
+    }
     for (const line of within) {
       if (line.k === "start") {
         const parent = typeof line.parent === "string" ? `, parent ${line.parent}` : "";
@@ -384,7 +411,7 @@ export function formatReport(read: AuditRead, from = -Infinity, to = Infinity): 
         // A line of its own, also when it falls inside a turn's time.
         out.push(`${clockOf(line)} ${notTakenText(line)}`);
       } else if (line.turn === undefined) {
-        const text = loneText(line, file.lines, open);
+        const text = loneText(line, rows, open);
         if (text !== undefined) out.push(`${clockOf(line)} ${text}`);
       }
     }
@@ -399,7 +426,7 @@ export function formatReport(read: AuditRead, from = -Infinity, to = Infinity): 
       ? "No faults found in the files."
       : `The files have ${faults} fault(s); --check lists them.`,
   );
-  out.push("Not recorded yet: files; which lookups a talk makes.");
+  out.push("Not recorded yet: files.");
   out.push("The agent's own account writes these files.");
   return out;
 }

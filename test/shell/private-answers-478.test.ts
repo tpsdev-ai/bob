@@ -3,7 +3,7 @@
 
 import { afterEach, describe, expect, it, spyOn } from "bun:test";
 import { generateKeyPairSync } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, writeSync } from "node:fs";
 import * as os from "node:os";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -14,6 +14,7 @@ import { isOwnServerModel, readPrivateAnswers } from "../../src/shell/bob-yaml.j
 import { clearCachedTokens } from "../../src/shell/google-broker/credentials.js";
 import * as keychain from "../../src/shell/google-broker/keychain.js";
 import { writeGooglePolicy } from "../../src/shell/google-broker/policy.js";
+import * as privateReads from "../../src/shell/google-broker/private-reads.js";
 import { GoogleAuthError } from "../../src/shell/google-broker/transport.js";
 import { DEFAULT_FLAIR_URL } from "../../src/shell/init.js";
 import {
@@ -201,11 +202,14 @@ describe("private answers (bob#478)", () => {
     await trail.runInTurn({ n: 7 }, () => h.ask("question-1"));
     const [file] = auditTrail(AGENT, home).files;
     const names = { turn: 7, prov: "ollama", model: "local-a:local" };
+    const lookup = { turn: 7, name: "calendar_events" };
     expect(file?.lines).toMatchObject([
       { n: 1, k: "model", ...names },
       { n: 2, k: "model.end", ...names, step: 1, in: 70, cached: 30, out: 12, think: 5, res: "ok" },
-      { n: 3, k: "model", ...names },
-      { n: 4, k: "model.end", ...names, step: 3, res: "capped" },
+      { n: 3, k: "tool", ...lookup },
+      { n: 4, k: "tool.end", ...lookup, step: 3, got: 1, rows: 1, res: "ok" },
+      { n: 5, k: "model", ...names },
+      { n: 6, k: "model.end", ...names, step: 5, res: "capped" },
     ]);
     expect(JSON.stringify(file)).not.toMatch(/dentist|question-1/);
   });
@@ -326,8 +330,19 @@ describe("private answers (bob#478)", () => {
       ["2026-10-27T04:30:00Z", "2026-10-26T00:00:00-05:00", "2026-11-09T00:00:00-06:00", [unknown]],
     ] as Array<[string, string, string, Step[], number?]>) {
       const steps = [...before, free as Said, dentist as Said, { text: "unread" }];
-      const h = harness(steps, { now: () => new Date(now), ...granted(windowDays) });
+      const home = mkdtempSync(join(tmpdir(), "bob-478-trail-"));
+      cleanups.push(() => rmSync(home, { recursive: true, force: true }));
+      const trail = new TrailRecorder({ agent: AGENT, home });
+      const h = harness(steps, { trail, now: () => new Date(now), ...granted(windowDays) });
       expect(await h.ask("am I free tomorrow?")).toBe("Dentist.");
+      const own = (auditTrail(AGENT, home).files[0]?.lines ?? []).filter((l) =>
+        /^tool(\.end)?$/.test(l.k),
+      );
+      const name = "calendar_events";
+      expect(own).toMatchObject([
+        { k: "tool", name },
+        { k: "tool.end", step: own[0]?.n, name, res: "ok", got: 2, rows: 2 },
+      ]);
       expect(h.requests).toHaveLength(before.length + 2);
       const windows = h.google.map(({ url }) => [...url.searchParams.values()].slice(0, 2));
       expect(windows).toEqual(Array(3).fill([start, end]));
@@ -1412,5 +1427,592 @@ describe("private answers (bob#478)", () => {
     expect(c.unexpected).toEqual([]);
     expect(of(c.fetched, fake.TOKEN_URL)).toHaveLength(2);
     expect(of(c.fetched, "https://www.googleapis.com/calendar/")).toHaveLength(1);
+  });
+
+  it("records lookup tool and tool.end lines with got, rows, bytes, step and turn (bob#625)", async () => {
+    const home = mkdtempSync(join(tmpdir(), "bob-478-trail-"));
+    cleanups.push(() => rmSync(home, { recursive: true, force: true }));
+    const boot = "0123456789abcdef";
+    const clock = Date.UTC(2026, 11, 22, 18, 0, 0);
+    let monoMs = 0;
+    const trail = new TrailRecorder({
+      agent: AGENT,
+      home,
+      boot,
+      now: () => new Date(clock),
+      mono: () => monoMs,
+    });
+    const line = (fields: Record<string, unknown>) => ({
+      v: 1,
+      agent: AGENT,
+      boot,
+      t: "2026-12-22T18:00:00.000Z",
+      h: expect.any(String),
+      ...fields,
+    });
+
+    const items = Array.from({ length: 15 }, (_, i) =>
+      event(`e${i}`, `Frühstück ${"x".repeat(190)}`),
+    );
+    const a = harness([{ calls: [LOOKUP] }, { text: "ok" }], {
+      trail,
+      block: BLOCK.replace("16384", "8192"),
+      reply: () => {
+        monoMs += 5;
+        return { json: { items } };
+      },
+    });
+    const t1 = trail.record("turn", { org: "talk" });
+    expect(await trail.runInTurn({ n: t1 }, () => a.ask("what is on?"))).toBe("ok");
+    trail.record("turn.end", { org: "talk", res: "ok" }, { turn: t1 });
+    const sentA = a.requests[1]?.messages.find((m) => m.role === "tool")?.content ?? "";
+    expect(JSON.parse(sentA).events).toHaveLength(13);
+    const linesA = auditTrail(AGENT, home).files[0]?.lines ?? [];
+    expect(linesA.map((l) => l.k)).toEqual([
+      "turn",
+      "model",
+      "model.end",
+      "tool",
+      "tool.end",
+      "model",
+      "model.end",
+      "turn.end",
+    ]);
+    expect(linesA.slice(3, 5)).toEqual([
+      line({ n: 4, mt: 0, turn: t1, k: "tool", name: "calendar_events" }),
+      line({
+        n: 5,
+        mt: 5,
+        turn: t1,
+        step: 4,
+        k: "tool.end",
+        name: "calendar_events",
+        bytes: Buffer.byteLength(sentA),
+        got: 15,
+        rows: 13,
+        res: "ok",
+        ms: 5,
+      }),
+    ]);
+
+    const b = harness([{ calls: [["calendar_event", { handle: "bad" }]] }, { text: "ok" }], {
+      trail,
+    });
+    const t2 = trail.record("turn", { org: "talk" });
+    expect(await trail.runInTurn({ n: t2 }, () => b.ask("event?"))).toBe("ok");
+    trail.record("turn.end", { org: "talk", res: "ok" }, { turn: t2 });
+    const sentB = b.requests[1]?.messages.find((m) => m.role === "tool")?.content ?? "";
+    const linesB = (auditTrail(AGENT, home).files[0]?.lines ?? []).slice(8);
+    expect(linesB.slice(3, 5)).toEqual([
+      line({ n: 12, mt: 5, turn: t2, k: "tool", name: "calendar_event" }),
+      line({
+        n: 13,
+        mt: 5,
+        turn: t2,
+        step: 12,
+        k: "tool.end",
+        name: "calendar_event",
+        bytes: Buffer.byteLength(sentB),
+        got: 0,
+        rows: 0,
+        res: "refused",
+        ms: 0,
+      }),
+    ]);
+    expect(auditTrail(AGENT, home).findings).toEqual([]);
+  });
+
+  it("records a mail lookup with how many messages were read and how many the model got (bob#625)", async () => {
+    const home = mkdtempSync(join(tmpdir(), "bob-478-trail-"));
+    cleanups.push(() => rmSync(home, { recursive: true, force: true }));
+    const boot = "0123456789abcdef";
+    const clock = Date.UTC(2026, 11, 22, 18, 0, 0);
+    let monoMs = 0;
+    const trail = new TrailRecorder({
+      agent: AGENT,
+      home,
+      boot,
+      now: () => new Date(clock),
+      mono: () => monoMs,
+    });
+    const line = (fields: Record<string, unknown>) => ({
+      v: 1,
+      agent: AGENT,
+      boot,
+      t: "2026-12-22T18:00:00.000Z",
+      h: expect.any(String),
+      ...fields,
+    });
+
+    const mails = Array.from({ length: 5 }, (_, i) => ({
+      id: `m${i + 1}${"a".repeat(87)}`,
+      subject: '"'.repeat(200),
+      text: "x".repeat(300),
+    }));
+    let searches = 0;
+    const inbox = withMail(mails);
+    const reply: Setup["reply"] = (req) => {
+      if (req.url.pathname.endsWith("/messages")) monoMs += ++searches === 1 ? 5 : 8;
+      return inbox(req);
+    };
+    const h = harness(
+      [
+        {
+          calls: [
+            ["mail_search", { query: "plan", limit: 4 }],
+            ["mail_search", { query: "budget", limit: 5 }],
+          ],
+        },
+        { text: "ok" },
+      ],
+      { trail, block: BLOCK.replace("16384", "8192"), policy: WITH_MAIL, reply },
+    );
+    const turn = trail.record("turn", { org: "talk" });
+    expect(await trail.runInTurn({ n: turn }, () => h.ask("any mail?"))).toBe("ok");
+    trail.record("turn.end", { org: "talk", res: "ok" }, { turn });
+
+    const [sent1 = "", sent2 = ""] = (h.requests[1]?.messages ?? [])
+      .filter((m) => m.role === "tool")
+      .map((m) => m.content);
+    expect(JSON.parse(sent1).messages).toHaveLength(4);
+    expect(JSON.parse(sent2).messages).toHaveLength(2);
+
+    const lines = auditTrail(AGENT, home).files[0]?.lines ?? [];
+    expect(lines.map((l) => l.k)).toEqual([
+      "turn",
+      "model",
+      "model.end",
+      "tool",
+      "tool.end",
+      "tool",
+      "tool.end",
+      "model",
+      "model.end",
+      "turn.end",
+    ]);
+    const partial = lines[6];
+    expect(partial?.rows as number).toBeLessThan(partial?.got as number);
+    expect(lines.slice(3, 7)).toEqual([
+      line({ n: 4, mt: 0, turn, k: "tool", name: "mail_search" }),
+      line({
+        n: 5,
+        mt: 5,
+        turn,
+        step: 4,
+        k: "tool.end",
+        name: "mail_search",
+        bytes: Buffer.byteLength(sent1),
+        got: 4,
+        rows: 4,
+        res: "ok",
+        ms: 5,
+      }),
+      line({ n: 6, mt: 5, turn, k: "tool", name: "mail_search" }),
+      line({
+        n: 7,
+        mt: 13,
+        turn,
+        step: 6,
+        k: "tool.end",
+        name: "mail_search",
+        bytes: Buffer.byteLength(sent2),
+        got: 5,
+        rows: 2,
+        res: "ok",
+        ms: 8,
+      }),
+    ]);
+    expect(auditTrail(AGENT, home).findings).toEqual([]);
+  });
+
+  it("counts only the messages that bob's own filter lets through (bob#625)", async () => {
+    const home = mkdtempSync(join(tmpdir(), "bob-478-trail-"));
+    cleanups.push(() => rmSync(home, { recursive: true, force: true }));
+    const trail = new TrailRecorder({ agent: AGENT, home });
+    const mails = [{ id: "m1" }, { id: "m2", labels: ["SPAM"] }, { id: "m3" }];
+    let read = 0;
+    const inbox = withMail(mails);
+    const reply: Setup["reply"] = (req) => {
+      if (/\/messages\/m\d$/.test(req.url.pathname)) read += 1;
+      return inbox(req);
+    };
+    const h = harness([{ calls: [["mail_search", { query: "plan", limit: 3 }]] }, { text: "ok" }], {
+      trail,
+      policy: WITH_MAIL,
+      reply,
+    });
+    expect(await h.ask("any mail?")).toBe("ok");
+    const end = auditTrail(AGENT, home).files[0]?.lines.find((l) => l.k === "tool.end");
+    expect({ read, got: end?.got, rows: end?.rows }).toEqual({ read: 3, got: 2, rows: 2 });
+  });
+
+  it("records tool.no for unknown tool, repeated lookup and lookup limit with no tool line (bob#625)", async () => {
+    const home = mkdtempSync(join(tmpdir(), "bob-478-trail-"));
+    cleanups.push(() => rmSync(home, { recursive: true, force: true }));
+    const boot = "0123456789abcdef";
+    const clock = Date.UTC(2026, 11, 22, 18, 0, 0);
+    const trail = new TrailRecorder({
+      agent: AGENT,
+      home,
+      boot,
+      now: () => new Date(clock),
+      mono: () => 0,
+    });
+    const days = Array.from({ length: 10 }, (_, i): [string, unknown] => {
+      const [start, end] = [10 + i, 11 + i].map((day) => `2026-12-${day}T00:00:00-06:00`);
+      return ["calendar_events", { start, end, calendar: "personal" }];
+    });
+    const search: [string, unknown] = ["mail_search", { query: "plan" }];
+    const h = harness(
+      [
+        { calls: [["web_fetch", {}], search, search, ...days.slice(0, 3)] },
+        { calls: days.slice(3) },
+      ],
+      { trail, policy: WITH_MAIL, reply: withMail([]) },
+    );
+    const turn = trail.record("turn", { org: "talk" });
+    expect(await trail.runInTurn({ n: turn }, () => h.ask("what is on?"))).toBe(NO_ANSWER_LINE);
+    expect(h.reasons).toEqual(["lookup limit"]);
+    trail.record("turn.end", { org: "talk", res: "failed" }, { turn });
+    const lines = auditTrail(AGENT, home).files[0]?.lines ?? [];
+    const line = (n: number, fields: Record<string, unknown>) => ({
+      v: 1,
+      agent: AGENT,
+      boot,
+      n,
+      t: "2026-12-22T18:00:00.000Z",
+      mt: 0,
+      turn,
+      h: expect.any(String),
+      ...fields,
+    });
+    expect(lines.filter((l) => l.k === "tool.no")).toEqual([
+      line(4, { k: "tool.no", name: "unlisted", why: "unknown-tool" }),
+      line(7, { k: "tool.no", name: "mail_search", why: "repeated" }),
+      line(28, { k: "tool.no", name: "calendar_events", why: "limit" }),
+    ]);
+    expect(lines.filter((l) => l.k === "tool").map((l) => [l.n, l.name])).toEqual([
+      [5, "mail_search"],
+      [8, "calendar_events"],
+      [10, "calendar_events"],
+      [12, "calendar_events"],
+      [16, "calendar_events"],
+      [18, "calendar_events"],
+      [20, "calendar_events"],
+      [22, "calendar_events"],
+      [24, "calendar_events"],
+      [26, "calendar_events"],
+    ]);
+  });
+
+  /** A lookup of one day, another day for each number. */
+  const day = (n: number): [string, unknown] => {
+    const [start, end] = [n, n + 1].map((d) => `2026-12-${10 + d}T00:00:00-06:00`);
+    return ["calendar_events", { start, end, calendar: "personal" }];
+  };
+
+  it("records what each lookup gave, also after the last model call of a question (bob#625)", async () => {
+    const home = mkdtempSync(join(tmpdir(), "bob-478-trail-"));
+    cleanups.push(() => rmSync(home, { recursive: true, force: true }));
+    const trail = new TrailRecorder({ agent: AGENT, home });
+    const h = harness(
+      Array.from({ length: 8 }, (_, i) => ({ calls: [day(i)] })),
+      { trail },
+    );
+    const turn = trail.record("turn", { org: "talk" });
+    expect(await trail.runInTurn({ n: turn }, () => h.ask("what is on?"))).toBe(NO_ANSWER_LINE);
+    expect(h.reasons).toEqual(["model call limit"]);
+    expect(h.requests).toHaveLength(8);
+    const lines = auditTrail(AGENT, home).files[0]?.lines ?? [];
+    const ends = lines.filter((l) => l.k === "tool.end");
+    expect(ends).toHaveLength(8);
+    for (const end of ends) expect(end).toMatchObject({ res: "ok", got: 1, rows: 1, bytes: 158 });
+  });
+
+  it("records tool.no for each call that is left when the question ends before bob comes to it (bob#625)", async () => {
+    const days = Array.from({ length: 13 }, (_, i) => day(i));
+    const refused = () => ({ status: 401, json: {} });
+    const cases: Array<[Said, string, Setup, unknown[]]> = [
+      // The model's answer was cut off: none of its calls is made.
+      [{ calls: [day(0), day(1)], finish: "length" }, "output limit", {}, []],
+      // The thirteenth lookup is one too many, and the call after it is left.
+      [{ calls: [...days, ["mail_search", {}]] }, "lookup limit", {}, ["limit"]],
+      // Google answers the first lookup with 401, which ends this question.
+      [{ calls: [day(0), ["web_fetch", {}]] }, "reads unavailable", { reply: refused }, []],
+    ];
+    const left = [["calendar_events", "calendar_events"], ["unlisted"], ["unlisted"]];
+    for (const [i, [step, reason, setup, before]] of cases.entries()) {
+      const home = mkdtempSync(join(tmpdir(), "bob-478-trail-"));
+      cleanups.push(() => rmSync(home, { recursive: true, force: true }));
+      const trail = new TrailRecorder({ agent: AGENT, home });
+      const h = harness([step], { trail, ...setup });
+      const turn = trail.record("turn", { org: "talk" });
+      expect(await trail.runInTurn({ n: turn }, () => h.ask("what is on?"))).toBe(NO_ANSWER_LINE);
+      expect(h.reasons).toEqual([reason]);
+      const lines = auditTrail(AGENT, home).files[0]?.lines ?? [];
+      const no = lines.filter((l) => l.k === "tool.no");
+      if (reason === "lookup limit") {
+        // No model call follows these answered lookups: their ends have the counts all the same.
+        const ends = lines.filter((l) => l.k === "tool.end");
+        expect(ends).toHaveLength(12);
+        for (const end of ends)
+          expect(end).toMatchObject({ res: "ok", got: 1, rows: 1, bytes: 158 });
+        expect(h.requests).toHaveLength(1);
+      }
+      if (reason === "reads unavailable") {
+        const own = lines.filter((l) => l.k === "tool" || l.k === "tool.end");
+        expect(own).toMatchObject([{ k: "tool" }, { k: "tool.end", step: own[0]?.n, turn }]);
+        expect(own[1]).toMatchObject({ name: "calendar_events", res: "failed" });
+        for (const field of ["got", "rows", "bytes"]) expect(own[1]).not.toHaveProperty(field);
+      }
+      expect(no.map((l) => l.why)).toEqual([...before, ...left[i].map(() => "given-up")]);
+      expect(no.slice(before.length).map((l) => [l.name, l.turn])).toEqual(
+        left[i].map((name) => [name, turn]),
+      );
+    }
+  }, 15_000);
+
+  it.each([
+    ["calendar_events", [LOOKUP, ["mail_search", { query: "plan" }]]],
+    ["mail_search", [["mail_search", { query: "plan" }], LOOKUP]],
+  ] as Array<[string, Array<[string, unknown]>]>)(
+    "when only the line before a %s cannot be written, no lookup is made and the trail has a hole there (bob#625)",
+    async (name, calls) => {
+      const home = mkdtempSync(join(tmpdir(), "bob-478-trail-"));
+      cleanups.push(() => rmSync(home, { recursive: true, force: true }));
+      const write = (fd: number, data: Buffer) =>
+        data.includes('"k":"tool",') ? 0 : writeSync(fd, data);
+      const trail = new TrailRecorder({ agent: AGENT, home, write });
+      const h = harness([{ calls }, { text: "unread" }], {
+        trail,
+        policy: WITH_MAIL,
+        reply: withMail([]),
+      });
+      const turn = trail.record("turn", { org: "talk" });
+      expect(await trail.runInTurn({ n: turn }, () => h.ask("what is on?"))).toBe(NO_ANSWER_LINE);
+      expect(h.reasons).toEqual(["no audit trail"]);
+      expect(h.google).toEqual([]);
+      const lines = auditTrail(AGENT, home).files[0]?.lines ?? [];
+      const left = calls[1]?.[0];
+      expect(left).not.toBe(name);
+      expect(lines.map((l) => l.k)).toEqual(["turn", "model", "model.end", "gap", "tool.no"]);
+      expect(lines.at(-1)).toMatchObject({ name: left, why: "given-up", turn });
+    },
+  );
+
+  it.each([
+    ["mail_search", [LOOKUP, ["mail_search", { query: "plan" }], ["web_fetch", {}]]],
+    ["calendar_events", [["mail_search", { query: "plan" }], LOOKUP, ["web_fetch", {}]]],
+  ] as Array<[string, Array<[string, unknown]>]>)(
+    "when the line before a %s cannot be written after another lookup was made, the question ends there (bob#625)",
+    async (name, calls) => {
+      const home = mkdtempSync(join(tmpdir(), "bob-478-trail-"));
+      cleanups.push(() => rmSync(home, { recursive: true, force: true }));
+      const write = (fd: number, data: Buffer) =>
+        data.includes('"k":"tool",') && data.includes(`"name":"${name}"`) ? 0 : writeSync(fd, data);
+      const trail = new TrailRecorder({ agent: AGENT, home, write });
+      const h = harness([{ calls }, { text: "unread" }], {
+        trail,
+        policy: WITH_MAIL,
+        reply: withMail([]),
+      });
+      const turn = trail.record("turn", { org: "talk" });
+      expect(await trail.runInTurn({ n: turn }, () => h.ask("what is on?"))).toBe(NO_ANSWER_LINE);
+      expect(h.reasons).toEqual(["no audit trail"]);
+      expect(h.requests).toHaveLength(1);
+      expect(h.google).toHaveLength(1);
+      const lines = auditTrail(AGENT, home).files[0]?.lines ?? [];
+      const kinds = ["turn", "model", "model.end", "tool", "tool.end", "gap", "tool.no"];
+      expect(lines.map((l) => l.k)).toEqual(kinds);
+      const [first, end] = lines.slice(3);
+      expect(first).toMatchObject({ name: calls[0]?.[0], turn });
+      expect(end).toMatchObject({ name: calls[0]?.[0], res: "ok", step: first?.n, turn });
+      expect(lines.at(-1)).toMatchObject({ name: "unlisted", why: "given-up", turn });
+    },
+  );
+
+  it("makes no lookup and answers with no audit trail when the trail folder cannot be written (bob#625)", async () => {
+    const home = mkdtempSync(join(tmpdir(), "bob-478-trail-"));
+    cleanups.push(() => rmSync(home, { recursive: true, force: true }));
+    mkdirSync(join(home, ".bob"), { recursive: true });
+    writeFileSync(join(home, ".bob", "trail"), "not a folder");
+    const trail = new TrailRecorder({ agent: AGENT, home });
+    let executes = 0;
+    const originalOpen = privateReads.openPrivateReads;
+    const openSpy = spyOn(privateReads, "openPrivateReads").mockImplementation(async (opts) => {
+      const reads = await originalOpen(opts);
+      const run = reads.execute.bind(reads);
+      return {
+        ...reads,
+        execute(name, input) {
+          executes += 1;
+          return run(name, input);
+        },
+      };
+    });
+    cleanups.push(() => openSpy.mockRestore());
+    const h = harness([{ calls: [LOOKUP] }, { text: "Dentist." }], { trail });
+    expect(await h.ask("what is on?")).toBe(NO_ANSWER_LINE);
+    expect(h.reasons).toEqual(["no audit trail"]);
+    expect(executes).toBe(0);
+    expect(h.google).toEqual([]);
+    expect(readFileSync(join(home, ".bob", "trail"), "utf8")).toBe("not a folder");
+  });
+
+  it("records one tool.end with failed when a lookup throws and timeout when time runs out (bob#625)", async () => {
+    const home = mkdtempSync(join(tmpdir(), "bob-478-trail-"));
+    cleanups.push(() => rmSync(home, { recursive: true, force: true }));
+    const boot = "0123456789abcdef";
+    const clock = Date.UTC(2026, 11, 22, 18, 0, 0);
+    let monoMs = 0;
+    const trail = new TrailRecorder({
+      agent: AGENT,
+      home,
+      boot,
+      now: () => new Date(clock),
+      mono: () => monoMs,
+    });
+    const line = (fields: Record<string, unknown>) => ({
+      v: 1,
+      agent: AGENT,
+      boot,
+      t: "2026-12-22T18:00:00.000Z",
+      h: expect.any(String),
+      ...fields,
+    });
+
+    const originalOpen = privateReads.openPrivateReads;
+    const openSpy = spyOn(privateReads, "openPrivateReads").mockImplementation(async (opts) => {
+      const reads = await originalOpen(opts);
+      return {
+        ...reads,
+        async execute() {
+          monoMs += 7;
+          throw new Error("boom");
+        },
+      };
+    });
+    cleanups.push(() => openSpy.mockRestore());
+    const throwing = harness([{ calls: [LOOKUP] }], { trail });
+    const t1 = trail.record("turn", { org: "talk" });
+    expect(await trail.runInTurn({ n: t1 }, () => throwing.ask("tomorrow?"))).toBe(NO_ANSWER_LINE);
+    expect(throwing.reasons).toEqual(["error"]);
+    trail.record("turn.end", { org: "talk", res: "failed" }, { turn: t1 });
+    openSpy.mockRestore();
+
+    const google = Promise.withResolvers<fake.FakeReply>();
+    const slow = harness([{ calls: [LOOKUP] }], {
+      trail,
+      turnMs: 500,
+      reply: () => google.promise,
+    });
+    const t2 = trail.record("turn", { org: "talk" });
+    const asked = trail.runInTurn({ n: t2 }, () => slow.ask("tomorrow?"));
+    try {
+      for (let n = 0; n < 1_000 && slow.shown.length === 0; n += 1) await Bun.sleep(5);
+      // Google has not answered yet. The owner has the no-answer message, and the lookup has its end.
+      expect(slow.shown).toEqual([NO_ANSWER_LINE]);
+      const ends = auditTrail(AGENT, home).files[0]?.lines.filter((l) => l.k === "tool.end");
+      expect(ends?.filter((l) => l.turn === t2)).toMatchObject([{ step: 10, res: "timeout" }]);
+    } finally {
+      google.resolve({ json: { items: [] } });
+    }
+    expect(await asked).toBe(NO_ANSWER_LINE);
+    expect(slow.reasons).toEqual(["time limit"]);
+    trail.record("turn.end", { org: "talk", res: "timeout" }, { turn: t2 });
+
+    const lines = auditTrail(AGENT, home).files[0]?.lines ?? [];
+    expect(lines.filter((l) => l.k === "tool.end")).toEqual([
+      line({
+        n: 5,
+        mt: 7,
+        turn: t1,
+        step: 4,
+        k: "tool.end",
+        name: "calendar_events",
+        res: "failed",
+        ms: 7,
+      }),
+      line({
+        n: 11,
+        mt: 7,
+        turn: t2,
+        step: 10,
+        k: "tool.end",
+        name: "calendar_events",
+        res: "timeout",
+        ms: 0,
+      }),
+    ]);
+  }, 15_000);
+
+  it("keeps marker words from the question, search, events and mail out of the trail file (bob#625)", async () => {
+    const home = mkdtempSync(join(tmpdir(), "bob-478-trail-"));
+    cleanups.push(() => rmSync(home, { recursive: true, force: true }));
+    const trail = new TrailRecorder({ agent: AGENT, home });
+    const marks = [
+      "mark-question",
+      "mark-search",
+      "mark-title",
+      "mark-place",
+      "mark-description",
+      "mark-subject",
+      "mark-sender",
+      "mark-answer",
+    ];
+    const ev = {
+      ...event("e1", "mark-title"),
+      location: "mark-place",
+      description: "mark-description",
+    };
+    const reply: Setup["reply"] = (req) => {
+      if (req.url.pathname.startsWith("/gmail/")) {
+        const res = withMail([{ id: "m1", subject: "mark-subject", text: "mail body" }])(req);
+        type Headers = { headers: Array<{ name: string; value: string }> };
+        const payload = (res.json as { payload?: Headers } | undefined)?.payload;
+        if (payload) payload.headers[0] = { name: "From", value: "mark-sender <s@example.net>" };
+        return res;
+      }
+      return req.url.pathname.endsWith("/events/e1") ? { json: ev } : { json: { items: [ev] } };
+    };
+    const h = harness(
+      [
+        { calls: [LOOKUP, ["mail_search", { query: "mark-search" }]] },
+        (body) => ({
+          calls: [
+            ["calendar_event", { handle: results(body)[0].events[0].handle }],
+            ["mail_read", { handle: results(body)[1].messages[0].handle }],
+          ],
+        }),
+        { text: "mark-answer" },
+      ],
+      {
+        trail,
+        policy: {
+          ...WITH_MAIL,
+          fields: [...fake.basePolicy().fields, "location", "description"],
+        },
+        reply,
+      },
+    );
+    const turn = trail.record("turn", { org: "talk" });
+    expect(await trail.runInTurn({ n: turn }, () => h.ask("mark-question"))).toBe("mark-answer");
+    trail.record("turn.end", { org: "talk", res: "ok" }, { turn });
+
+    const seen = JSON.stringify(h.requests);
+    for (const mark of marks.slice(0, -1)) expect(seen).toContain(mark);
+    const raw = readFileSync(trail.path, "utf8");
+    for (const mark of marks) expect(raw).not.toContain(mark);
+    const own = (auditTrail(AGENT, home).files[0]?.lines ?? []).filter((l) =>
+      /^tool(\.end)?$/.test(l.k),
+    );
+    const pairs = ["calendar_events", "mail_search", "calendar_event", "mail_read"].flatMap(
+      (name, i) => [
+        { k: "tool", turn, name },
+        { k: "tool.end", turn, name, step: own[2 * i]?.n, res: "ok", got: 1, rows: 1 },
+      ],
+    );
+    expect(own).toMatchObject(pairs);
+    expect(auditTrail(AGENT, home).findings).toEqual([]);
   });
 });
