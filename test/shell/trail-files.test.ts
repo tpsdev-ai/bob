@@ -2387,6 +2387,7 @@ describe("the file list", () => {
       "@a.ts",
       "/w/../a.ts",
       "a.ts",
+      " \t ",
     ];
     for (const [i, path] of paths.entries()) {
       const input = { path, offset: 3 };
@@ -2398,7 +2399,7 @@ describe("the file list", () => {
     const [file] = auditTrail("agent-no-path", home).files;
     const tools = file.lines.filter((line) => line.k === "tool");
     const none = undefined;
-    expect(tools.map((line) => line.file)).toEqual([none, none, none, 1, 2, 3, 4, 5, 6, 2]);
+    expect(tools.map((line) => line.file)).toEqual([none, none, none, 1, 2, 3, 4, 5, 6, 2, 7]);
     expect([...readPaths(file.path).values()]).toEqual([
       " a b.ts ",
       "a.ts",
@@ -2406,6 +2407,7 @@ describe("the file list", () => {
       "~/a.ts",
       "@a.ts",
       "/w/../a.ts",
+      " \t ",
     ]);
   });
 
@@ -2533,6 +2535,9 @@ describe("the file list", () => {
         '[7, "/tmp/three.txt", 1]',
         `[7, ${" ".repeat(30_000)}"/tmp/far.txt"]`,
         JSON.stringify([7, "x".repeat(4097)]),
+        JSON.stringify([7, `${"\u{1F600}".repeat(2048)}a`]),
+        '["7", "/tmp/string-id.txt"]',
+        '[7.5, "/tmp/fraction.txt"]',
         JSON.stringify([7, "\u007f".repeat(200_000)]),
         JSON.stringify([10_001, "/tmp/over.txt"]),
         '[7, ""]',
@@ -2622,7 +2627,7 @@ describe("the file list", () => {
     ]);
   });
 
-  it("shows a path with a quote and a backslash as JSON, and the path of a tool without an end", () => {
+  it("shows a path with a quote and a backslash as JSON, and one with spaces of a tool without an end", () => {
     const clock = { t: Date.UTC(2026, 11, 27, 9, 0, 0) };
     const r = rec("agent-open", clock);
     r.setRegisteredTools(["read"]);
@@ -2633,12 +2638,12 @@ describe("the file list", () => {
       { turn },
     );
     r.record("tool.end", { name: "read", res: "ok" }, { turn, step });
-    r.record("tool", { name: "read", file: r.fileNumber("/tmp/open.txt") }, { turn });
+    r.record("tool", { name: "read", file: r.fileNumber(" /tmp/open.txt ") }, { turn });
     r.record("turn.end", { org: "run", res: "ok" }, { turn });
     r.stop(0);
     const [line] = formatReport(auditTrail("agent-open", home));
     expect(line).toEndWith(
-      ' turn run: ok — 1 tools (read 1), 1 without an end (read 1); files: "/tmp/q\\"b\\\\c.txt", "/tmp/open.txt"',
+      ' turn run: ok — 1 tools (read 1), 1 without an end (read 1); files: "/tmp/q\\"b\\\\c.txt", " /tmp/open.txt "',
     );
   });
 
@@ -2722,7 +2727,7 @@ describe("the file list", () => {
     expect(plain[1][0]).not.toContain("/tmp/a.ts");
     expect(JSON.parse(plain[1][0])).toEqual(rawLines);
     const both = run({ check: true, json: true });
-    expect(both[0]).toBe(0);
+    expect(both).toEqual(plain);
     for (const [text, shown] of states) {
       if (text === undefined) rmSync(list);
       else writeFileSync(list, text);
@@ -2786,8 +2791,10 @@ describe("the file list", () => {
     paths = readPaths(r.path);
     expect([paths.size, paths.get(1001)]).toEqual([4096, "/p1001"]);
     // No byte past the reader's limit is read.
-    truncateSync(list, 10_000 * (6 * 4096 + 16));
-    appendFileSync(list, `\n${row(9999, "late1")}`);
+    // The end of the last row is the first byte past it.
+    const last = `\n${row(9999, "late1")}`;
+    truncateSync(list, 10_000 * (6 * 4096 + 16) - last.length + 1);
+    appendFileSync(list, last);
     expect(readPaths(r.path).size).toBe(4096);
     // The file is closed again: the next one gets the same number.
     const next = (): number => {
@@ -2844,8 +2851,9 @@ describe("the file list", () => {
     expect(p4097).toHaveLength(4097);
     expect(r2.fileNumber(p4096)).toBe(1);
     expect(r2.fileNumber(p4097)).toBeUndefined();
-    // Each of these letters has two units.
-    expect(r2.fileNumber("\u{1F600}".repeat(2049))).toBeUndefined();
+    // Each of these letters has two units, and four bytes in UTF-8.
+    const letters = "\u{1F600}".repeat(2048);
+    expect(r2.fileNumber(`${letters}a`)).toBeUndefined();
     const lenRows = readFileSync(r2.path.replace(/\.jsonl$/, ".files"), "utf8")
       .split("\n")
       .slice(0, -1)
@@ -2854,7 +2862,8 @@ describe("the file list", () => {
     // A path of the greatest length is read again when each unit takes six bytes.
     const wide = "\u0001".repeat(4096);
     expect(r2.fileNumber(wide)).toBe(2);
-    expect(readPaths(r2.path).get(2)).toBe(wide);
+    expect(r2.fileNumber(letters)).toBe(3);
+    expect([...readPaths(r2.path).values()]).toEqual([p4096, wide, letters]);
     // A known path keeps its number, also when its row is gone.
     rmSync(r2.path.replace(/\.jsonl$/, ".files"));
     mkdirSync(r2.path.replace(/\.jsonl$/, ".files"));
