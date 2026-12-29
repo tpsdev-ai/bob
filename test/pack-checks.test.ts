@@ -221,6 +221,19 @@ test("a package.json that cannot be read is a problem that names its path", () =
   });
 });
 
+test("a folder that cannot be read is a problem that names its path", () => {
+  withTree((root) => {
+    packageAt(root, "node_modules/ws", "ws", "8.23.1");
+    // A file where a folder is expected: reading it as a folder fails for every user.
+    writeFileSync(join(root, "node_modules", "ws", "node_modules"), "");
+    const lock = writeLock(root, [["ws", "8.23.1"]]);
+    const { compared, problems } = lockVersionProblems({ root, lock });
+    expect(compared).toBe(1);
+    expect(problems).toHaveLength(1);
+    expect(problems[0]).toContain("node_modules/ws/node_modules");
+  });
+});
+
 test("requireLockVersions refuses a mismatch and returns the count on a clean tree", () => {
   withTree((root) => {
     packageAt(root, "node_modules/a", "a", "1.0.0");
