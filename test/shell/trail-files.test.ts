@@ -2805,9 +2805,13 @@ describe("the file list", () => {
     r.start({ ver: "1.0.0", pid: 1017 });
     const list = r.path.replace(/\.jsonl$/, ".files");
     expect(spawnSync("mkfifo", [list]).status).toBe(0);
-    const pipe = openSync(list, "r+");
-    writeSync(pipe, '[1,"/tmp/piped.ts"]\n');
+    const pipe = openSync(list, fs.constants.O_RDWR | fs.constants.O_NONBLOCK);
+    const row = '[1,"/tmp/piped.ts"]\n';
+    writeSync(pipe, row);
     expect(readPaths(r.path).size).toBe(0);
+    // Nothing was taken out of it.
+    const left = Buffer.alloc(100);
+    expect(left.toString("utf8", 0, fs.readSync(pipe, left))).toBe(row);
     closeSync(pipe);
     // Without a writer, opening it must not wait for one.
     const audit = join(import.meta.dir, "../../src/shell/trail/audit.ts");
