@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import {
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -16,6 +17,10 @@ import { createTpsMailConsumer } from "../../src/shell/mail-consumer.js";
 import { adoptAgent, positionDiff } from "../../src/shell/position-runtime.js";
 import { DEFAULT_POSITIONS_ROOT } from "../../src/shell/positions.js";
 import { readAgentToolPolicy, resolveRunConfig } from "../../src/shell/run.js";
+
+/** One key at the top, and the role and the tools under it: this file has neither of its own. */
+const NOTE_KEY =
+  "\u00a0# note:\r\n  agent:\r\n    role: coder\r\n  tools:\r\n    allow: [read]\r\n";
 
 describe("a bob.yaml that is indented as a whole (bob#602)", () => {
   const name = "agent-a";
@@ -105,13 +110,48 @@ describe("a bob.yaml that is indented as a whole (bob#602)", () => {
     ["only comments and empty lines", "# a\r\n\r\n  # b\r\n"],
     ["a line that begins with a tab", '  note: "a\r\n\tb"\r\n'],
     ["a byte order mark", "\uFEFFagent:\r\n  role: ea\r\n"],
+    ["a key that begins with a no-break space and a #", NOTE_KEY],
   ])("a file without a common indentation is read as it is: %s", (_what, raw) => {
     const path = join(agentDir, "bob.yaml");
     writeFileSync(path, raw);
     expect(readBobYamlText(path)).toBe(raw);
   });
 
-  it("no call of readFileSync or readFile in src/ has yaml in its own text", () => {
+  it("`readAgentToolPolicy` refuses a file that is missing, has no role, no `tools:` or no `allow:`, indented or not", () => {
+    const path = join(agentDir, "bob.yaml");
+    const said = (text?: string): string => {
+      if (text === undefined) rmSync(path, { force: true });
+      else writeFileSync(path, text);
+      try {
+        return `allowed ${readAgentToolPolicy(agentDir).tools.join()}`;
+      } catch (err) {
+        return (err as Error).message;
+      }
+    };
+    const role = "agent:\n  role: coder\n";
+    const tools = "tools:\n  allow: [read]\n";
+    const deeper = (text: string) => text.replace(/^(?=.)/gm, "  ");
+    expect(said()).toContain("config not found at");
+    for (const as of [(text: string) => text, deeper]) {
+      expect(said(as(`${role}${tools}`))).toBe("allowed read");
+      expect(said(as(tools))).toContain("must declare the agent's role");
+      expect(said(as(role))).toContain("has no tools: block");
+      expect(said(as(`${role}tools:\n  allowResidentWeb: false\n`))).toContain("no allow: list");
+    }
+    expect(said(NOTE_KEY)).toContain("must declare the agent's role");
+  });
+
+  it("a file whose role and tools are under another key cannot be adopted, and gets no grant", () => {
+    writeFileSync(join(agentDir, "bob.yaml"), NOTE_KEY);
+    const hostRoot = join(root, "host");
+    const at = { name, agentsRoot: join(root, "agents"), hostRoot };
+    expect(() =>
+      adoptAgent({ ...at, positionsRoot: DEFAULT_POSITIONS_ROOT, positionName: "builder" }),
+    ).toThrow("role");
+    expect(existsSync(hostRoot)).toBe(false);
+  });
+
+  it("no file in src/ has `readFile(` or `readFileSync(` with yaml after it and before the next semicolon", () => {
     const src = join(import.meta.dir, "../../src");
     const found = (readdirSync(src, { recursive: true }) as string[])
       .filter((file) => file.endsWith(".ts") && statSync(join(src, file)).isFile())

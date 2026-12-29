@@ -20,7 +20,8 @@ import {
 export function readBobYamlText(path: string): string {
   const text = readFileSync(path, "utf8");
   const lines = text.split(/\r?\n/);
-  const content = lines.filter((line) => line.trim() !== "" && !line.trimStart().startsWith("#"));
+  // As YAML has it: only spaces and tabs are blank. A no-break space before a "#" begins a key.
+  const content = lines.filter((line) => !/^[ \t]*(?:#|$)/.test(line));
   const indent = content.reduce((min, line) => Math.min(min, line.search(/[^ ]/)), Infinity);
   if (!Number.isFinite(indent) || indent === 0) return text;
   return lines
