@@ -569,8 +569,8 @@ make a removed file again, without the lines before it. bob deletes no trail fil
 In a talk, a lookup in the calendar or the mail has a `tool` line before it is made. Its
 `tool.end` says how it ended and, when it was answered or refused, how many entries it
 gave bob, after bob's own filters (`got`), how many of them are in the text for the model
-(`rows`) and how many bytes that text has (`bytes`). The model gets that text with the
-next model call, if the question comes to one. A call that bob skips has a `tool.no`:
+(`rows`) and how many bytes that text has (`bytes`). bob includes that text in the next
+model request it prepares, if any. A call that bob skips has a `tool.no`:
 `unknown-tool`, `repeated`, `limit`, or `given-up` when the question ended without an
 answer before bob came to it. When the talk itself ends during a lookup, that lookup has
 no end, and the calls after it have no line. The lines hold no question, no search word
