@@ -46,8 +46,9 @@ export interface TurnAdmission {
   // operation leaves the queue and immediately before its prompt starts; a
   // non-null string refuses it, and nothing is prompted. It receives the
   // operation's admission token, the one `activeAdmission()` returns.
-  // bob#234: `preflight.replied` settles when the reply went out or will not; until then
-  // the turn's conversation is not closed.
+  // bob#234: `preflight.replied` settles when the reply went out or will not. For an
+  // admitted turn, its conversation is not closed until then, and drain() waits for it,
+  // also when no provider could take the turn.
   admitTurn(origin: TurnOrigin, text: string, preflight?: TurnPreflight): Promise<unknown[]>;
   // The origin of the admitted turn whose prompt the caller runs inside, from
   // admission until that prompt settles — never cleared mid-prompt by an
@@ -362,6 +363,10 @@ export function createTurnAdmission(
         // A conversation's session, and a job's, is taken below, once its provider is chosen.
         let voiceTarget: RunSession | undefined;
         let conversation: Conversation | undefined;
+        // The provider for this turn, chosen before its conversation is taken: a turn
+        // that no provider can take takes none, so none is closed to make room for it.
+        let decision: { index: number; probe: boolean } | undefined;
+        let sendable = true;
         let unsubscribeVoice: (() => void) | undefined;
         const discardVoice = (): void => {
           if (voiceTarget === undefined) return;
@@ -401,7 +406,12 @@ export function createTurnAdmission(
             throw new Error(
               `bob: ${isJob ? "a scheduled job" : "a conversation"} needs a session of its own, and this runtime configured none`,
             );
-          if (key !== undefined) conversation = await conversations.take(key, tooLate);
+          if (key !== undefined) {
+            decision = opts.providers?.choose();
+            sendable = opts.providers === undefined || decision !== undefined;
+            if (sendable) conversation = await conversations.take(key, tooLate);
+            else conversations.leave(key);
+          }
         }
         if (closed) {
           discardVoice();
@@ -467,6 +477,10 @@ export function createTurnAdmission(
           else jobs.push(own);
           return own.session;
         };
+        /** What the last provider that was asked in this turn refused. */
+        let lastRefusal: ProviderRefusedError | undefined;
+        /** The error of a turn that ends because the agent stops. */
+        const stopped = (): Error => lastRefusal ?? tooLate();
         // The same for the primary, and for a job on any provider. A failed build fails the
         // turn: as an outage a job's would take that provider from the other turns.
         // For a message that begins with "bob: ", the log line has the rest of its first
@@ -477,12 +491,14 @@ export function createTurnAdmission(
           try {
             own = await ownSession(index);
           } catch (err) {
+            if (closed) throw stopped();
             throw new SessionNotBuiltError(
               `bob: the session for this ${isJob ? "run of the job" : "conversation"} could not be built${ownReason(err) || `: ${errorId(err)}`}`,
             );
           }
           // A stopped prompt of an earlier turn can still run on it.
           if (!isJob) await own.waitForIdle?.();
+          if (closed) throw stopped();
           return own;
         };
         const runAttemptInner = async (attemptTarget: RunSession): Promise<AttemptOutcome> => {
@@ -591,8 +607,8 @@ export function createTurnAdmission(
           if (service === undefined || isVoice) {
             const only = voiceTarget ?? (await openSession(0));
             if (approved.kind === "discord") await posts.tell(only, approved.channelId);
-            // bob#234: a stop during the build or the note sends no prompt.
-            if (closed) throw tooLate();
+            // bob#234: a stop during the note sends no prompt.
+            if (closed) throw stopped();
             const outcome = await runAttempt(only);
             if (outcome.kind === "answer") {
               answered(0);
@@ -606,17 +622,16 @@ export function createTurnAdmission(
             }
             return turn.messages;
           }
-          let lastRefusal: ProviderRefusedError | undefined;
           const nameOf = (index: number): string => service.names[index] ?? "";
           const unsent = (index: number, cls: ProviderRefusalClass): ProviderRefusedError => {
             const [provider = "", ...model] = nameOf(index).split("/");
             return new ProviderRefusedError({ class: cls, provider, model: model.join("/") });
           };
-          // The error of a turn that stops before its prompt is sent to provider
-          // `index`: what the provider before it said, or this provider's name.
+          // The error of a turn that is not sent to provider `index` for a reason no
+          // provider gave: the refusal a provider really gave before, or this provider's name.
           const notSent = (index: number): ProviderRefusedError =>
             lastRefusal ?? unsent(index, "other");
-          const chosen = service.choose();
+          const chosen = sendable ? (decision ?? service.choose()) : undefined;
           if (chosen === undefined) {
             const earliest = service.earliestTry();
             log(
@@ -662,7 +677,7 @@ export function createTurnAdmission(
                   `[bob] the session for provider ${nameOf(index)} still runs a stopped prompt after ${FALLBACK_IDLE_MS}ms`,
                 );
               // bob#579 slice 4: a stop during the build or the wait sends no prompt.
-              if (closed) throw notSent(index);
+              if (closed) throw stopped();
             }
             if (attemptTarget === undefined) {
               // It counts as an outage of that provider: the next one takes the
@@ -685,7 +700,7 @@ export function createTurnAdmission(
             // bob#234: before the leaf is remembered, so a refused prompt that is moved
             // back leaves the note where it is.
             if (approved.kind === "discord") await posts.tell(attemptTarget, approved.channelId);
-            if (closed) throw notSent(index);
+            if (closed) throw stopped();
             const remembered = tree.leafId();
             let restoreProbe: (() => void) | undefined;
             if (probe) {
@@ -792,6 +807,7 @@ export function createTurnAdmission(
           }
           if (conversation !== undefined)
             conversations.ended(conversation, Promise.allSettled([ended, preflight?.replied]));
+          else if (preflight?.replied !== undefined) conversations.alsoWaitFor(preflight.replied);
         }
       };
       const run = async (): Promise<unknown[]> => {
@@ -872,8 +888,9 @@ export function createTurnAdmission(
       ready(); // also releases startup admissions if session creation failed
       conversations.stop();
     },
-    // Waits for the queue, for stopped jobs, and for the unfinished prompts and reply attempts
-    // of the conversations, then closes them. Not for a stopped voice prompt that still runs.
+    // Waits for the queue, for stopped jobs, for the unfinished prompts and reply attempts of
+    // the conversations, and for the reply to an admitted turn that took none; then closes the
+    // conversations. Not for a stopped voice prompt that still runs.
     async drain(): Promise<void> {
       await tail;
       await stoppedJobs;
