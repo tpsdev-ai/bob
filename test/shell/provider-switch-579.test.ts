@@ -1452,6 +1452,25 @@ describe("one turn over two sessions (#579 slice 4)", () => {
     });
   }
 
+  it("a fallback chosen first whose session cannot be built as the agent stops: the turn ends as closed, and the fallback is not marked", async () => {
+    const refused: number[] = [];
+    let close = (): void => {};
+    const { admission, turn } = await admit(
+      {
+        choose: onlyFallback,
+        session: async () => {
+          close();
+          throw new Error("no");
+        },
+        turnRefused: (index: number) => void refused.push(index),
+      },
+      treeSession([], false, []),
+    );
+    close = () => admission.close();
+    expect(((await turn()) as Error).message).toBe("bob: turn admission is closed");
+    expect(refused).toEqual([]);
+  });
+
   for (const last of [false, true]) {
     it(`a fallback whose stopped prompt does not end within 30 s counts as down${last ? "; the turn fails and the next one runs" : ", and the next one takes the turn"}`, async () => {
       const log: string[] = [];

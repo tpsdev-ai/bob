@@ -1411,24 +1411,25 @@ describe("the order of turns (#234)", () => {
   }, 30_000);
 
   it.each([
-    [0, "closed"],
-    [1, "closed"],
-  ] as const)(
-    "a shutdown while a job's session is built sends no prompt and closes that session (fallbacks listed: %p)",
-    async (fallbacks, reason) => {
+    [0, "works"],
+    [1, "works"],
+    [0, "fails"],
+    [1, "fails"],
+  ])(
+    "a shutdown while a job's session is built sends no prompt and closes that session (fallbacks listed: %p, the build %s)",
+    async (fallbacks, build) => {
       const handle = await start({ fallbacks });
       let shutdown: Promise<void> | undefined;
       onBuild = () => {
         shutdown = handle.shutdown();
+        if (build === "fails") throw new Error("no");
       };
-      await expect(fire("job-a", "prompt-one")).rejects.toThrow(reason);
+      await expect(fire("job-a", "prompt-one")).rejects.toThrow("bob: turn admission is closed");
       await shutdown;
-      expect(events).toEqual([
-        "build resident",
-        "build primary",
-        "dispose primary",
-        "dispose resident",
-      ]);
+      expect(asks).toEqual([]);
+      expect(events.filter((event) => event.startsWith("dispose"))).toEqual(
+        build === "works" ? ["dispose primary", "dispose resident"] : ["dispose resident"],
+      );
     },
     30_000,
   );
@@ -1459,6 +1460,7 @@ describe("the order of turns (#234)", () => {
       });
       await until(() => shutdown !== undefined, "shutdown");
       await shutdown;
+      expect(asks).toEqual([]);
       expect(posts).toEqual([]); // nothing was asked of a provider, so nothing to report about one
     },
     30_000,
