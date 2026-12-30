@@ -127,7 +127,8 @@ export class GooglePolicyError extends Error {
 }
 
 const AGENT_NAME = /^[a-z0-9-]{1,64}$/;
-const ACCOUNT = /^[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,189}$/;
+/** The address of a Google account. */
+export const ACCOUNT = /^[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,189}$/;
 const LABEL_ID = /^[A-Za-z0-9_-]{1,128}$/;
 const CALENDAR_ID = /^[A-Za-z0-9._@#+-]{1,256}$/;
 const NAME_FORBIDDEN = /[\p{Cc}\p{Zl}\p{Zp}]/u;

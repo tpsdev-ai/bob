@@ -103,8 +103,16 @@ export async function runTalk(options: TalkOptions): Promise<number> {
   const agentsRoot = options.agentsRoot ?? join(homedir(), "agents");
   const run = resolveRunConfig({ name, agentsRoot, registry, hostRoot });
   const google = run.config.googleSetPoint;
-  const granted = google && readGooglePolicy(google.hostRoot, name);
-  if (google === undefined || granted === undefined || granted.status !== "active") {
+  if (google === undefined) {
+    throw new Error(`bob: an agent with the name "${name}" can have no Google grant`);
+  }
+  const granted = readGooglePolicy(google.hostRoot, name);
+  if (granted?.status === "revoking") {
+    throw new Error(
+      `bob: the Google grant of "${name}" is revoking; finish it with bob google revoke`,
+    );
+  }
+  if (granted?.status !== "active") {
     console.log(noAccess(name));
     return SIGN_IN_NEEDED;
   }

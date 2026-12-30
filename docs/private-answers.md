@@ -130,10 +130,10 @@ Private talk with agent-a (bob 0.2.0). ...
 >
 ```
 
-- The sign-in comes only when Google gives bob no access: the first time, and after Google has ended it.
+- The sign-in comes only when the agent has no grant or no token, or when Google refuses the token.
   On any other day the same command goes straight to the talk.
-- It runs on macOS and Linux. `my-agent` is what you would give to ssh: a name from your
-  `~/.ssh/config`, a host or `user@host`.
+- Your own computer can be a Mac or run Linux; `bob talk` on the agent's machine needs macOS. `my-agent`
+  is a name from your `~/.ssh/config`, a host or `user@host`.
 - The login of that account has to start bob, whatever the client asks for: the talk with a terminal, the
   sign-in without one. For example, a `ForceCommand` in the configuration of sshd can name this script:
 
@@ -162,7 +162,7 @@ While the grant holds, bob shows `I couldn't check that. Please try again.` and 
 - `(output limit)`: the model stopped at its output limit. bob asks for at most 900 tokens.
 - `(time limit)`, `(model call limit)` or `(lookup limit)`: see [Limits](#limits).
 
-When Google gives bob no access any more, the talk says so and ends with exit code 77. `bob talk --ssh` then opens the browser.
+When Google gives bob no access any more, the talk says so and ends with exit code 77. `bob talk --ssh` then starts the sign-in.
 
 On macOS: when the file `~/.bob/host/google/agent-a/journal/writer.lock` has something in it, end every bob of
 this agent, then remove the file.
@@ -215,7 +215,7 @@ and then revokes the Google credentials. Rerun it until it reports `revoked`. Un
 `private_answers` block, `bob doctor` reports the revoked grant as a failure. To start again, run the
 setup command.
 
-A grant has no end date. After Google has ended the access, the same command signs in again; a grant
+A grant has no end date. After Google has ended the access, `bob talk --ssh` signs in again; a grant
 from `bob google setup` is revoked first and made again.
 
 A policy file that cannot be read stops the start of the agent and of a talk. Do what the message says;

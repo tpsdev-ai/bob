@@ -16,7 +16,7 @@ import { DEFAULT_PROVIDER_REGISTRY } from "../../../dist/shell/provider-registry
 import { runTalk } from "../../../dist/shell/talk.js";
 import * as fake from "../../shell/google-fake-478.ts";
 
-const { root, port, idleMs, turnMs, mails, title, googleMs, badToken } = JSON.parse(
+const { root, port, idleMs, turnMs, mails, title, googleMs, badToken, tokenHeld } = JSON.parse(
   process.env.BOB_TALK_TEST,
 );
 const hostRoot = join(root, "host");
@@ -50,8 +50,9 @@ const BAD_TOKENS = {
   "answered with nonsense": { json: { access_token: 5 } },
 };
 let issued = 0;
-const google = fake.fakeEgress(({ url, headers }) => {
+const google = fake.fakeEgress(async ({ url, headers }) => {
   if (url === fake.TOKEN_URL) {
+    while (tokenHeld && !existsSync(join(root, "token-go"))) await sleep(20);
     issued += 1;
     const json = { access_token: `access-${issued}`, expires_in: 3599 };
     // The test waits for the answer before it types, so the token the talk holds is the cached one.
