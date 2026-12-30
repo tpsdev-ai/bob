@@ -254,8 +254,8 @@ async function run(over: RunOptions = {}) {
     ...(over.timeoutMs !== undefined ? { timeoutMs: over.timeoutMs } : {}),
     noBackup:
       over.noBackup ??
-      (async () => {
-        order.push("backup");
+      (async (dir) => {
+        order.push(`backup ${dir}`);
       }),
   });
   const text = lines.join("\n");
@@ -303,19 +303,22 @@ describe("bob#613 — bob google sign-in", () => {
     expect(q.code_challenge).toBe(
       createHash("sha256").update(r.verifier, "ascii").digest("base64url"),
     );
+    // The other program reads these lines: the address and the result, and nothing else.
+    expect(r.lines).toHaveLength(2);
     expect(last(r.lines)).toEqual({ done: true, account: ACCOUNT, calendars: 2 });
-    const grant = readGoogleGrant(hostRoot, AGENT);
-    expect(grant?.policy).toMatchObject({ status: "active", revision: 5, account: ACCOUNT });
-    expect(grant?.policy.calendars).toEqual([
-      { id: OWN_CALENDAR, role: "own", accessRole: "owner", deleted: false },
-      { id: SHARED_CALENDAR, role: "share", accessRole: "reader", deleted: false },
-    ]);
-    expect(grant?.policy.labels).toEqual([{ id: USER_LABEL_ID, name: "Receipts" }]);
-    expect(grant?.refreshToken?.reveal()).toBe(NEW_REFRESH);
-    const file = JSON.parse(readFileSync(googlePolicyPath(hostRoot, AGENT), "utf8"));
-    expect(file).toMatchObject({ status: "active", revision: 5, refreshToken: NEW_REFRESH });
-    expect(r.order[0]).toBe("backup");
-    expect(r.order[1]).toBe("out");
+    expect(JSON.parse(readFileSync(googlePolicyPath(hostRoot, AGENT), "utf8"))).toEqual({
+      ...grantRequest(),
+      version: 4,
+      status: "active",
+      revision: 5,
+      calendars: [
+        { id: OWN_CALENDAR, role: "own", accessRole: "owner", deleted: false },
+        { id: SHARED_CALENDAR, role: "share", accessRole: "reader", deleted: false },
+      ],
+      labels: [{ id: USER_LABEL_ID, name: "Receipts" }],
+      refreshToken: NEW_REFRESH,
+    });
+    expect(r.order).toEqual([`backup ${googlePolicyDir(hostRoot, AGENT)}`, "out", "out"]);
     expect(r.google.paths()).toEqual([
       "token",
       "/gmail/v1/users/me/profile",
@@ -411,6 +414,7 @@ describe("bob#613 — bob google sign-in", () => {
   it.each(KEEPS)("A3 keeps: %s", async (_name, over, expected) => {
     const r = await run(over);
     expect(r.code).toBe(1);
+    expect(r.lines).toHaveLength(2);
     expect(refusal(r.lines)).toContain(expected);
     expect(refusal(r.lines)).toContain(
       "Google may list the permission of this sign-in (myaccount.google.com/connections)",
@@ -621,6 +625,7 @@ describe("bob#613 — bob google sign-in", () => {
         },
         err: (line) => err.push(line),
         input,
+        signIn: { noBackup: async () => {} },
       },
     );
     expect(code, out.join("\n")).toBe(0);
