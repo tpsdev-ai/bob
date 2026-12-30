@@ -16,7 +16,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { terminal } from "./terminal-613.js";
 
@@ -274,6 +274,11 @@ describe.skipIf(process.env.BOB_ACCOUNT_PROOFS !== "1")("private-talk-account.sh
         [`rm ${DIR}/login`, programs],
         // A program that needs a file from a folder where others can put one.
         [`printf "#!/bin/sh\\ncat /Users/.localized" > ${DIR}/node`, "the account starts node"],
+        [
+          `printf "#!/bin/sh\\ncat /Users/.localized" > ${DIR}/llama-server`,
+          "the account starts llama-server",
+        ],
+        [`chmod 600 ${DIR}/model.gguf`, "the account can read the model"],
         [`mv ${DIR}/bob/bin/bob ${DIR}/bob/bin/bob2`, "bob is complete"],
         [`chmod 755 ${LIVE}`, home],
         [`chmod +a "everyone allow list,search" ${LIVE}`, home],
@@ -310,8 +315,19 @@ describe.skipIf(process.env.BOB_ACCOUNT_PROOFS !== "1")("private-talk-account.sh
         ]);
       }
       expect(script(words, "y\n")).toMatchObject({ code: 0 });
+      // A folder above is not the script's: it says so and does not repair it.
+      asRoot(`chmod g+w ${dirname(RULE)}`);
+      const above = script("check");
+      asRoot(`chmod g-w ${dirname(RULE)}`);
+      expect([above.code, above.text]).toEqual([1, expect.stringContaining(`WRONG  ${programs}`)]);
       const other = script(words.replace("agent-a", "agent-b"), "y\n");
       expect(other.text).toContain("belongs to agent-a");
+      const well = script("check");
+      expect([well.code, well.text]).toEqual([
+        0,
+        expect.stringContaining("\nReady: ssh _bobtalk@"),
+      ]);
+      expect(well.text).not.toContain("WRONG");
       expect(machine()).toBe(ready);
     },
     LIMIT,
