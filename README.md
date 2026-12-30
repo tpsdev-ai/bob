@@ -544,8 +544,8 @@ change one, the named test is what tells you.
 
 ## What an agent did
 
-Each process in which an agent works (a one-shot run, the resident runtime, `bob google
-setup`, a talk, an interactive launch) writes one chained file,
+Each process in which an agent works (a one-shot run, the resident runtime, a setup
+session, a talk, `bob google setup`, an interactive launch) writes one chained file,
 `~/.bob/trail/<agent>/<YYYY-MM>/<boot>.jsonl`, or `<BOB_STATE_DIR>/trail/…` when that
 variable holds an absolute path. The month is the one of its start, in UTC. New folders
 are `0700` and new files `0600`. One line per step: `start`, `stop`, `set`, `set.cap`,
