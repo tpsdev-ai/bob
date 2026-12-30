@@ -153,7 +153,7 @@ export interface CredentialContext {
   readonly keychain: RefreshTokens;
   readonly egress: GoogleEgress;
   readonly now?: () => Date;
-  /** Called when Google gives no access with the stored credential. */
+  /** Called when no token is stored, or Google refuses it. */
   readonly accessEnded?: () => void;
 }
 

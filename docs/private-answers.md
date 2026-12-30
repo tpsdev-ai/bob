@@ -156,10 +156,10 @@ Private talk with agent-a (bob 0.2.0). ...
 >
 ```
 
-- The sign-in comes only when the agent has no grant or no token, or when Google refuses the token.
+- The sign-in comes only when the agent has no active grant or no token, or when Google refuses the token.
   On any other day the same command goes straight to the talk.
 - Your own computer can be a Mac or run Linux; `bob talk` on the agent's machine needs macOS. `my-agent`
-  is a name from your `~/.ssh/config`, a host or `user@host`.
+  is a name from your `~/.ssh/config`, a host name or `user@host`: at most 128 letters, digits, `_`, `.` and `-`.
 - The login of that account has to start bob, whatever the client asks for: the talk with a terminal, the
   sign-in without one. For example, a `ForceCommand` in the configuration of sshd can name this script:
 
