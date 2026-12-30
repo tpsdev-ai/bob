@@ -72,6 +72,24 @@ function rec(
   });
 }
 
+/** One hand-made trail file with a single row, chained to nothing. */
+function forge(agent: string, row: Record<string, unknown>): string {
+  const body = JSON.stringify({
+    v: 1,
+    agent,
+    boot: "0123456789abcdef",
+    n: 1,
+    t: "2026-12-27T09:00:00.000Z",
+    mt: 0,
+    ...row,
+  });
+  const hash = createHash("sha256").update("").update(body).digest("hex");
+  const path = join(home, ".bob", "trail", agent, "2026-12", "0123456789abcdef.jsonl");
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, `${body.slice(0, -1)},"h":"${hash}"}\n`);
+  return path;
+}
+
 function runScript(
   name: string,
   lines: readonly string[],
@@ -610,6 +628,11 @@ describe("the recorder", () => {
       for (const [key, fieldSpec] of Object.entries(spec)) {
         fields[key] = longestFor(fieldSpec);
       }
+      // A set line here announces no rows, so no row of this file is missing.
+      if (kind === "set") {
+        fields.caps = 0;
+        fields.tools = 0;
+      }
       expect(r.record(kind, fields, { turn: big, step: big })).toBe(written.length + 1);
       written.push({ kind, fields });
     }
@@ -636,7 +659,7 @@ describe("the recorder", () => {
         expect(line.step).toBe(big);
       }
       for (const [key, value] of Object.entries(entry.fields)) {
-        expect(line[key]).toBe(value);
+        expect(line[key]).toEqual(value);
       }
     }
 
@@ -645,6 +668,597 @@ describe("the recorder", () => {
     const verRead = auditTrail("agent-long-ver", home);
     expect(verRead.findings).toEqual([]);
     expect(verRead.files[0].lines[0].ver).toBe("other");
+  });
+
+  it("writes a line for each capability and each tool, sorted, with the number of their set line", () => {
+    const clock = { t: Date.UTC(2026, 11, 27, 9, 0, 0) };
+    const r = rec("agent-sorted", clock);
+    r.recordSettings({
+      role: "builder",
+      prov: "p",
+      model: "m",
+      think: "high",
+      caps: ["work", "discord"],
+      tools: ["write", "bash", "read"],
+    });
+    const written = auditTrail("agent-sorted", home).files.flatMap((file) => file.lines);
+    expect(written.map((line) => [line.k, line.name, line.step])).toEqual([
+      ["set", undefined, undefined],
+      ["set.cap", "discord", 1],
+      ["set.cap", "work", 1],
+      ["set.tool", "bash", 1],
+      ["set.tool", "read", 1],
+      ["set.tool", "write", 1],
+    ]);
+    expect(written[0]).toMatchObject({ role: "builder", prov: "p", model: "m", think: "high" });
+
+    const empty = rec("agent-none", clock);
+    empty.recordSettings({ prov: "p", model: "m", caps: [], tools: [] });
+    const emptyLines = auditTrail("agent-none", home).files.flatMap((file) => file.lines);
+    expect(emptyLines.map((line) => [line.k, line.name, line.step])).toEqual([
+      ["set", undefined, undefined],
+    ]);
+    expect(Object.hasOwn(emptyLines[0], "role")).toBe(false);
+    expect(Object.hasOwn(emptyLines[0], "think")).toBe(false);
+  });
+
+  it("does not write the same settings twice in a row, and writes a changed set whole", () => {
+    const clock = { t: Date.UTC(2026, 11, 27, 9, 0, 0) };
+    const r = rec("agent-same", clock);
+    const base = {
+      role: "builder",
+      prov: "ollama",
+      model: "glm-5.3",
+      think: "high" as const,
+      caps: ["flair", "discord"],
+      tools: ["read", "bash"],
+    };
+    const allLines = () => auditTrail("agent-same", home).files.flatMap((file) => file.lines);
+
+    r.recordSettings(base);
+    r.recordSettings(base);
+    r.recordSettings({ ...base, caps: ["discord", "flair"], tools: ["bash", "read"] });
+    expect(allLines().map((line) => [line.n, line.k, line.name, line.step])).toEqual([
+      [1, "set", undefined, undefined],
+      [2, "set.cap", "discord", 1],
+      [3, "set.cap", "flair", 1],
+      [4, "set.tool", "bash", 1],
+      [5, "set.tool", "read", 1],
+    ]);
+
+    r.recordSettings({ ...base, model: "glm-6" });
+    r.recordSettings({ ...base, model: "glm-6", tools: ["read"] });
+    r.recordSettings({ ...base, model: "glm-6", tools: ["read"], caps: ["discord"] });
+    r.recordSettings(base);
+
+    const lines = allLines();
+    expect(lines.map((line) => [line.n, line.k, line.name, line.step])).toEqual([
+      [1, "set", undefined, undefined],
+      [2, "set.cap", "discord", 1],
+      [3, "set.cap", "flair", 1],
+      [4, "set.tool", "bash", 1],
+      [5, "set.tool", "read", 1],
+      [6, "set", undefined, undefined],
+      [7, "set.cap", "discord", 6],
+      [8, "set.cap", "flair", 6],
+      [9, "set.tool", "bash", 6],
+      [10, "set.tool", "read", 6],
+      [11, "set", undefined, undefined],
+      [12, "set.cap", "discord", 11],
+      [13, "set.cap", "flair", 11],
+      [14, "set.tool", "read", 11],
+      [15, "set", undefined, undefined],
+      [16, "set.cap", "discord", 15],
+      [17, "set.tool", "read", 15],
+      [18, "set", undefined, undefined],
+      [19, "set.cap", "discord", 18],
+      [20, "set.cap", "flair", 18],
+      [21, "set.tool", "bash", 18],
+      [22, "set.tool", "read", 18],
+    ]);
+    expect(lines.filter((line) => line.k === "set").map((line) => line.model)).toEqual([
+      "glm-5.3",
+      "glm-6",
+      "glm-6",
+      "glm-6",
+      "glm-5.3",
+    ]);
+    expect(lines[0]?.name).toBeUndefined();
+  });
+
+  it("writes all settings lines again after a failed set or list write", () => {
+    const clock = { t: Date.UTC(2026, 11, 27, 9, 0, 0) };
+    const settings = {
+      prov: "p",
+      model: "m",
+      caps: ["discord"],
+      tools: ["bash", "read"],
+    };
+    const linesOf = (agent: string) =>
+      auditTrail(agent, home)
+        .files.flatMap((file) => file.lines)
+        .map((line) => [line.k, line.name]);
+
+    let setCalls = 0;
+    const r1 = rec("agent-set-fail", clock, {
+      write: (fd, data) => {
+        setCalls += 1;
+        if (setCalls === 1) throw Object.assign(new Error("no space"), { code: "ENOSPC" });
+        return writeSync(fd, data);
+      },
+    });
+    r1.recordSettings(settings);
+    expect(linesOf("agent-set-fail")).toEqual([]);
+    r1.recordSettings(settings);
+    expect(linesOf("agent-set-fail")).toEqual([
+      ["gap", undefined],
+      ["set", undefined],
+      ["set.cap", "discord"],
+      ["set.tool", "bash"],
+      ["set.tool", "read"],
+    ]);
+
+    let listCalls = 0;
+    const r2 = rec("agent-list-fail", clock, {
+      write: (fd, data) => {
+        listCalls += 1;
+        if (listCalls === 3) throw Object.assign(new Error("no space"), { code: "ENOSPC" });
+        return writeSync(fd, data);
+      },
+    });
+    r2.recordSettings(settings);
+    expect(linesOf("agent-list-fail")).toEqual([
+      ["set", undefined],
+      ["set.cap", "discord"],
+      ["gap", undefined],
+      ["set.tool", "read"],
+    ]);
+    r2.recordSettings(settings);
+    expect(linesOf("agent-list-fail")).toEqual([
+      ["set", undefined],
+      ["set.cap", "discord"],
+      ["gap", undefined],
+      ["set.tool", "read"],
+      ["set", undefined],
+      ["set.cap", "discord"],
+      ["set.tool", "bash"],
+      ["set.tool", "read"],
+    ]);
+  });
+
+  it("says in the line and in the report how many settings rows follow, and reports the surviving names and how many rows were recorded", () => {
+    const clock = { t: Date.UTC(2026, 11, 27, 9, 0, 0) };
+    const failing = (failAt: number) => {
+      let calls = 0;
+      return (fd: number, data: Buffer) => {
+        calls += 1;
+        if (calls === failAt) throw Object.assign(new Error("no space"), { code: "ENOSPC" });
+        return writeSync(fd, data);
+      };
+    };
+    const linesOf = (agent: string) =>
+      auditTrail(agent, home)
+        .files.flatMap((file) => file.lines)
+        .map((line) => [line.n, line.k, line.name, line.step]);
+    const sessionsOf = (agent: string) =>
+      formatReport(auditTrail(agent, home))
+        .filter((text) => text.includes(" session: "))
+        .map((text) => text.slice(text.indexOf("session:")));
+    const settings = { prov: "p", model: "m", caps: ["discord"], tools: ["read"] };
+
+    // The only tool row is lost, and nothing follows it: no gap line names it.
+    const alone = rec("agent-lost-only", clock, { write: failing(3) });
+    alone.recordSettings(settings);
+    expect(linesOf("agent-lost-only")).toEqual([
+      [1, "set", undefined, undefined],
+      [2, "set.cap", "discord", 1],
+    ]);
+    const lost = auditTrail("agent-lost-only", home);
+    expect(lost.files[0].lines[0]).toMatchObject({ caps: 1, tools: 1 });
+    const message = "a settings line announces 1 capabilities and 1 tools, 1 and 0 have a line";
+    expect(lost.findings).toEqual([{ file: alone.path, row: 1, message, fatal: true }]);
+    expect(formatReport(lost)).toContain("The files have 1 fault(s); --check lists them.");
+    const said: string[] = [];
+    const write = (text: string) => said.push(text);
+    expect(runAudit({ agent: "agent-lost-only", home, check: true, write })).toBe(1);
+    expect(said).toEqual([`${alone.path}:1: ${message}`]);
+    const exitCodes = (agent: string) =>
+      [{}, { check: true }, { json: true }, { json: true, check: true }].map((flags) =>
+        runAudit({ agent, home, ...flags, write: () => {} }),
+      );
+    expect(exitCodes("agent-lost-only")).toEqual([1, 1, 1, 1]);
+    expect(sessionsOf("agent-lost-only")).toEqual([
+      "session: model p m, capabilities discord, tools (0 of 1 recorded)",
+    ]);
+    alone.recordSettings(settings);
+    expect(linesOf("agent-lost-only").map((line) => line[1])).toEqual([
+      "set",
+      "set.cap",
+      "gap",
+      "set",
+      "set.cap",
+      "set.tool",
+    ]);
+    expect(
+      auditTrail("agent-lost-only", home).findings.map((finding) => finding.message),
+    ).toContain("a settings line announces 1 capabilities and 1 tools, 1 and 0 have a line");
+    expect(sessionsOf("agent-lost-only")).toEqual([
+      "session: model p m, capabilities discord, tools (0 of 1 recorded)",
+      "session: model p m, capabilities discord, tools read",
+    ]);
+
+    // A middle row is lost; the one after it gets a gap line.
+    const middle = rec("agent-lost-middle", clock, { write: failing(4) });
+    middle.recordSettings({ ...settings, tools: ["b", "a", "c"] });
+    middle.recordSettings({ ...settings, tools: ["b", "a", "c"] });
+    expect(sessionsOf("agent-lost-middle")).toEqual([
+      "session: model p m, capabilities discord, tools a, c (2 of 3 recorded)",
+      "session: model p m, capabilities discord, tools a, b, c",
+    ]);
+    expect(
+      auditTrail("agent-lost-middle", home).findings.map((finding) => finding.message),
+    ).toContain("a settings line announces 1 capabilities and 3 tools, 1 and 2 have a line");
+
+    // The last row is lost, and the turn after it gets a gap line; the recorder goes on.
+    const last = rec("agent-lost-last", clock, { write: failing(4) });
+    last.recordSettings({ ...settings, tools: ["a", "b"] });
+    last.record("turn", { org: "run" });
+    last.recordSettings({ ...settings, tools: ["a", "b"] });
+    expect(linesOf("agent-lost-last").map((line) => line[1])).toEqual([
+      "set",
+      "set.cap",
+      "set.tool",
+      "gap",
+      "turn",
+      "set",
+      "set.cap",
+      "set.tool",
+      "set.tool",
+    ]);
+    expect(sessionsOf("agent-lost-last")).toEqual([
+      "session: model p m, capabilities discord, tools a (1 of 2 recorded)",
+      "session: model p m, capabilities discord, tools a, b",
+    ]);
+    expect(
+      auditTrail("agent-lost-last", home).findings.map((finding) => finding.message),
+    ).toContain("a settings line announces 1 capabilities and 2 tools, 1 and 1 have a line");
+
+    // The only capability row is lost: the report does not leave the capabilities out.
+    const cap = rec("agent-lost-cap", clock, { write: failing(2) });
+    cap.recordSettings(settings);
+    expect(sessionsOf("agent-lost-cap")).toEqual([
+      "session: model p m, capabilities (0 of 1 recorded), tools read",
+    ]);
+    expect(auditTrail("agent-lost-cap", home).findings.map((finding) => finding.message)).toContain(
+      "a settings line announces 1 capabilities and 1 tools, 0 and 1 have a line",
+    );
+
+    // One row more than announced, for a set that is not the first line.
+    const more = rec("agent-one-more", clock);
+    more.recordSettings(settings);
+    const step = more.record("set", { prov: "p", model: "n", caps: 0, tools: 0 });
+    more.record("set.tool", { name: "read" }, { step });
+    expect(sessionsOf("agent-one-more")).toEqual([
+      "session: model p m, capabilities discord, tools read",
+      "session: model p n, tools read (1 of 0 recorded)",
+    ]);
+    expect(auditTrail("agent-one-more", home).findings).toEqual([
+      {
+        file: more.path,
+        row: 4,
+        message: "a settings line announces 0 capabilities and 0 tools, 0 and 1 have a line",
+        fatal: true,
+      },
+    ]);
+
+    // As many rows as announced in all, but not of each kind.
+    for (const [agent, kind, caps, tools, text] of [
+      [
+        "agent-two-tools",
+        "set.tool",
+        0,
+        2,
+        "capabilities (0 of 1 recorded), tools a, b (2 of 1 recorded)",
+      ],
+      [
+        "agent-two-caps",
+        "set.cap",
+        2,
+        0,
+        "capabilities a, b (2 of 1 recorded), tools (0 of 1 recorded)",
+      ],
+    ] as const) {
+      const r = rec(agent, clock);
+      const head = r.record("set", { prov: "p", model: "m", caps: 1, tools: 1 });
+      for (const name of ["a", "b"]) r.record(kind, { name }, { step: head });
+      expect(auditTrail(agent, home).findings).toEqual([
+        {
+          file: r.path,
+          row: 1,
+          message: `a settings line announces 1 capabilities and 1 tools, ${caps} and ${tools} have a line`,
+          fatal: true,
+        },
+      ]);
+      expect(sessionsOf(agent)).toEqual([`session: model p m, ${text}`]);
+      expect(exitCodes(agent)).toEqual([1, 1, 1, 1]);
+    }
+
+    // Two sets that lost different names read the same in the report; each has its fault.
+    let calls = 0;
+    const twice = rec("agent-lost-twice", clock, {
+      write: (fd, data) => {
+        calls += 1;
+        // 1 set, 2 bash (lost), 3 the gap line, 4 read, 5 set, 6 edit (lost).
+        if (calls === 2 || calls === 6)
+          throw Object.assign(new Error("no space"), { code: "ENOSPC" });
+        return writeSync(fd, data);
+      },
+    });
+    twice.recordSettings({ prov: "p", model: "m", caps: [], tools: ["bash", "read"] });
+    twice.recordSettings({ prov: "p", model: "m", caps: [], tools: ["edit", "read"] });
+    expect(sessionsOf("agent-lost-twice")).toEqual([
+      "session: model p m, tools read (1 of 2 recorded)",
+    ]);
+    const both = auditTrail("agent-lost-twice", home);
+    expect(both.files[0].lines.map((line) => [line.k, line.name])).toEqual([
+      ["set", undefined],
+      ["gap", undefined],
+      ["set.tool", "read"],
+      ["set", undefined],
+      ["gap", undefined],
+      ["set.tool", "read"],
+    ]);
+    const short = "a settings line announces 0 capabilities and 2 tools, 0 and 1 have a line";
+    expect(both.findings.filter((f) => f.message === short).map((f) => f.row)).toEqual([1, 4]);
+
+    // No tool at all: the set is whole, and the report says `no tools`.
+    const none = rec("agent-no-tools", clock);
+    none.recordSettings({ prov: "p", model: "m", caps: [], tools: [] });
+    expect(sessionsOf("agent-no-tools")).toEqual(["session: model p m, no tools"]);
+    expect(auditTrail("agent-no-tools", home).findings).toEqual([]);
+  });
+
+  it("writes a set again when only its provider, role, thinking level, capability or tool changed", () => {
+    const clock = { t: Date.UTC(2026, 11, 27, 9, 0, 0) };
+    const base = {
+      prov: "p1",
+      model: "m",
+      role: "builder",
+      think: "high" as const,
+      caps: ["discord"],
+      tools: ["read"],
+    };
+    const variants = [
+      ["prov", { prov: "p2" }],
+      ["role", { role: "reviewer" }],
+      ["think", { think: "low" as const }],
+      ["caps", { caps: ["flair"] }],
+      ["tools", { tools: ["bash"] }],
+    ] as const;
+    for (const [name, change] of variants) {
+      const agent = `agent-${name}`;
+      const r = rec(agent, clock);
+      r.recordSettings(base);
+      r.recordSettings({ ...base, ...change });
+      r.recordSettings({ ...base, ...change });
+      r.recordSettings(base);
+      const read = auditTrail(agent, home);
+      const lines = read.files.flatMap((file) => file.lines);
+      const sets = lines.filter((line) => line.k === "set");
+      expect(sets).toHaveLength(3);
+      for (const set of sets) {
+        expect(set.caps).toBe(1);
+        expect(set.tools).toBe(1);
+      }
+      const namesOf = (kind: string) =>
+        sets.map((set) =>
+          lines.filter((line) => line.k === kind && line.step === set.n).map((line) => line.name),
+        );
+      const changed = { ...base, ...change };
+      expect(namesOf("set.cap")).toEqual([base.caps, [...changed.caps], base.caps]);
+      expect(namesOf("set.tool")).toEqual([base.tools, [...changed.tools], base.tools]);
+      expect(read.findings).toEqual([]);
+      const sessions = formatReport(read).filter((text) => text.includes(" session: "));
+      expect(sessions).toHaveLength(2);
+      expect(sessions[0]).not.toBe(sessions[1]);
+    }
+  });
+
+  it("writes earlier settings again when other ones were lost in between", () => {
+    let calls = 0;
+    const r = rec(
+      "agent-between",
+      { t: Date.UTC(2026, 11, 27, 9, 0, 0) },
+      {
+        write: (fd, data) => {
+          calls += 1;
+          if (calls === 2) throw Object.assign(new Error("no space"), { code: "ENOSPC" });
+          return writeSync(fd, data);
+        },
+      },
+    );
+    for (const model of ["one", "two", "one"])
+      r.recordSettings({ prov: "p", model, caps: [], tools: [] });
+    const lines = auditTrail("agent-between", home).files.flatMap((file) => file.lines);
+    expect(lines.map((line) => [line.k, line.model])).toEqual([
+      ["set", "one"],
+      ["gap", undefined],
+      ["set", "one"],
+    ]);
+  });
+
+  it("writes the lines once when names become other or fields stand in another order", () => {
+    const clock = { t: Date.UTC(2026, 11, 27, 9, 0, 0) };
+    const linesOf = (agent: string) =>
+      auditTrail(agent, home)
+        .files.flatMap((file) => file.lines)
+        .map((line) => [line.k, line.name]);
+
+    const normalized = rec("agent-other-same", clock);
+    normalized.recordSettings({ prov: "p", model: "m", caps: ["bad 1!"], tools: [] });
+    normalized.recordSettings({ prov: "p", model: "m", caps: ["bad 2!"], tools: [] });
+    expect(linesOf("agent-other-same")).toEqual([
+      ["set", undefined],
+      ["set.cap", "other"],
+    ]);
+
+    const reordered = rec("agent-field-order", clock);
+    reordered.recordSettings({
+      role: "builder",
+      prov: "p",
+      model: "m",
+      think: "high",
+      caps: ["discord"],
+      tools: ["read"],
+    });
+    reordered.recordSettings({
+      tools: ["read"],
+      caps: ["discord"],
+      think: "high",
+      model: "m",
+      prov: "p",
+      role: "builder",
+    });
+    expect(linesOf("agent-field-order")).toEqual([
+      ["set", undefined],
+      ["set.cap", "discord"],
+      ["set.tool", "read"],
+    ]);
+  });
+
+  it("prints each different set of settings once across processes", () => {
+    const clock = { t: Date.UTC(2026, 11, 27, 9, 0, 0) };
+    const base = {
+      role: "builder",
+      prov: "ollama",
+      model: "glm-5.3",
+      think: "high" as const,
+      caps: ["discord", "flair"],
+      tools: ["bash", "read"],
+    };
+    const first = rec("agent-report", clock, { boot: "0".repeat(16) });
+    first.recordSettings(base);
+    first.stop(0);
+    const second = rec("agent-report", clock, { boot: "1".repeat(16) });
+    second.recordSettings(base);
+    second.recordSettings({ ...base, model: "glm-6" });
+    second.recordSettings({ ...base, model: "glm-6", tools: ["bash", "write"] });
+    second.recordSettings({ ...base, model: "glm-6", tools: ["bash", "write"], caps: ["discord"] });
+    second.recordSettings(base);
+    // A slash in a name: two providers, not the same settings.
+    second.recordSettings({ ...base, prov: "a/b", model: "c" });
+    second.recordSettings({ ...base, prov: "a", model: "b/c" });
+    // Names that are words of the line.
+    const { role: _, ...noRole } = base;
+    second.recordSettings({ ...noRole, prov: "role", model: "builder" });
+    second.recordSettings({
+      role: "builder",
+      prov: "thinking",
+      model: "high",
+      caps: base.caps,
+      tools: base.tools,
+    });
+    second.recordSettings({ ...base, caps: [] });
+    second.recordSettings({ ...base, tools: [] });
+    second.stop(0);
+    const read = auditTrail("agent-report", home);
+    const sets = read.files.flatMap((file) => file.lines).filter((line) => line.k === "set");
+    expect(sets).toHaveLength(12);
+    const report = formatReport(read);
+    const sessions = report
+      .filter((text) => text.includes(" session: "))
+      .map((text) => text.slice(text.indexOf("session:")));
+    expect(sessions).toEqual([
+      "session: role builder, model ollama glm-5.3, thinking high, capabilities discord, flair, tools bash, read",
+      "session: role builder, model ollama glm-6, thinking high, capabilities discord, flair, tools bash, read",
+      "session: role builder, model ollama glm-6, thinking high, capabilities discord, flair, tools bash, write",
+      "session: role builder, model ollama glm-6, thinking high, capabilities discord, tools bash, write",
+      "session: role builder, model a/b c, thinking high, capabilities discord, flair, tools bash, read",
+      "session: role builder, model a b/c, thinking high, capabilities discord, flair, tools bash, read",
+      "session: model role builder, thinking high, capabilities discord, flair, tools bash, read",
+      "session: role builder, model thinking high, capabilities discord, flair, tools bash, read",
+      "session: role builder, model ollama glm-5.3, thinking high, tools bash, read",
+      "session: role builder, model ollama glm-5.3, thinking high, capabilities discord, flair, no tools",
+    ]);
+  });
+
+  it("prints of a time range the settings that begin in it, whole", () => {
+    const start = Date.UTC(2026, 11, 27, 9, 0, 0);
+    const clock = { t: start };
+    // Each line is a second after the one before: three sets of three lines.
+    const r = rec("agent-range", clock, {
+      write: (fd, data) => {
+        clock.t += 1000;
+        return writeSync(fd, data);
+      },
+    });
+    for (const model of ["m1", "m2", "m3"])
+      r.recordSettings({ prov: "p", model, caps: ["discord"], tools: ["read"] });
+    const read = auditTrail("agent-range", home);
+    expect(read.findings).toEqual([]);
+    const report = formatReport(read, start + 1000, start + 3000);
+    expect(report.filter((text) => text.includes("session:"))).toEqual([
+      expect.stringMatching(/ session: model p m2, capabilities discord, tools read$/),
+    ]);
+  });
+
+  it("refuses a hand-made set.tool line with a list, a number or a space in name", () => {
+    for (const [index, name] of [
+      [0, ["read"]],
+      [1, 1],
+      [2, "a b"],
+    ] as const) {
+      const agent = `agent-hand-${index}`;
+      forge(agent, { k: "set.tool", name });
+      const out: string[] = [];
+      expect(runAudit({ agent, home, check: true, write: (text) => out.push(text) })).toBe(1);
+      expect(out.join("\n")).toContain("a damaged line");
+    }
+  });
+
+  it("writes other for a value without the form of a name, in each name field and in the thinking level of the settings", () => {
+    const bad = ["café", "a b", "a\n", "", "x".repeat(65)];
+    const r = rec("agent-forms", { t: Date.UTC(2026, 11, 27, 9, 0, 0) });
+    for (const [i, name] of bad.entries()) {
+      r.recordSettings({ prov: `p${i}`, model: "m", caps: [name], tools: [name] });
+      r.recordSettings({ role: name, prov: name, model: name, think: name, caps: [], tools: [] });
+    }
+    r.recordSettings({ prov: "p", model: "m", think: "no-level", caps: [], tools: [] });
+    const lines = auditTrail("agent-forms", home).files.flatMap((file) => file.lines);
+    const shown = lines.map(({ k, name, role, prov, model, think }) =>
+      k === "set" ? [role, prov, model, think] : name,
+    );
+    expect(shown.pop()).toEqual([undefined, "p", "m", "other"]);
+    expect(shown).toEqual(
+      bad.flatMap((_, i) => [
+        [undefined, `p${i}`, "m", undefined],
+        "other",
+        "other",
+        ["other", "other", "other", "other"],
+      ]),
+    );
+  });
+
+  it("writes a tool or capability name that is not one as other, without its text", () => {
+    const clock = { t: Date.UTC(2026, 11, 27, 9, 0, 0) };
+    const r = rec("agent-odd", clock);
+    r.recordSettings({
+      prov: "p",
+      model: "m",
+      tools: ["read", "bad tool!"],
+      caps: ["flair", "bad cap!"],
+    });
+    const raw = readFileSync(r.path, "utf8");
+    expect(raw).not.toContain("bad tool!");
+    expect(raw).not.toContain("bad cap!");
+    const lines = auditTrail("agent-odd", home).files.flatMap((file) => file.lines);
+    expect(lines.map((line) => [line.k, line.name])).toEqual([
+      ["set", undefined],
+      ["set.cap", "flair"],
+      ["set.cap", "other"],
+      ["set.tool", "other"],
+      ["set.tool", "read"],
+    ]);
   });
 
   it("writes under BOB_STATE_DIR/trail/<agent> when home is omitted", () => {
@@ -1474,7 +2088,7 @@ describe("the reader", () => {
     // Process 1 stands for a process that is running and belongs to someone else.
     wanted.push(`${time()} last line; no stop line; a process 1 is running`);
     const footer = [
-      "Not recorded yet: a session's settings.",
+      "What a program does that a tool starts is not recorded.",
       "The agent's own account writes these files.",
     ];
     const report = (agent: string, bounds: { from?: string; to?: string } = {}): string[] => {
@@ -1623,7 +2237,7 @@ describe("the reader", () => {
     expect(formatReport(auditTrail("agent-a", home))).toEqual([
       ...wanted,
       "No faults found in the files.",
-      "Not recorded yet: a session's settings.",
+      "What a program does that a tool starts is not recorded.",
       "The agent's own account writes these files.",
     ]);
   });
@@ -2471,7 +3085,7 @@ describe("the file list", () => {
     const clock = { t: Date.UTC(2026, 11, 27, 9, 0, 0) };
     const time = (): string => new Date(clock.t).toLocaleString("sv-SE");
     const footer = [
-      "Not recorded yet: a session's settings.",
+      "What a program does that a tool starts is not recorded.",
       "The agent's own account writes these files.",
     ];
 
@@ -2624,7 +3238,7 @@ describe("the file list", () => {
       `${time()} turn run: ok — 7 tools (read 7); files: ${shown}`,
       `${time()} stop, exit code 0`,
       "No faults found in the files.",
-      "Not recorded yet: a session's settings.",
+      "What a program does that a tool starts is not recorded.",
       "The agent's own account writes these files.",
     ]);
   });
