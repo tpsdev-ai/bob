@@ -765,7 +765,7 @@ describe("bob#478 stage 2 round 2 — the calendar token's account and the calen
   });
 
   it("a shared calendar that Google does not return: the refusal says how to add it to the account's list; the own calendar's and a malformed answer's do not", async () => {
-    const hint = `If it is shared with "${ACCOUNT}" but not in that account's calendar list, sign in to Google as the account, open the link in the e-mail about the share, then run setup again`;
+    const hint = `If it is shared with "${ACCOUNT}" but not in that account's calendar list, sign in to Google as the account, open the link in the e-mail about the share, then try again`;
     const run = (missing: string) =>
       drive({
         google: setupGoogle({
@@ -1499,7 +1499,7 @@ describe("bob#478 stage 2 — the consent listener", () => {
       authorizationUrl({
         clientId: CLIENT_ID,
         redirectUri: "http://127.0.0.1:1234",
-        service: "gmail",
+        scope: GOOGLE_SCOPES.gmail,
         state: "s",
         challenge: "c",
       }),

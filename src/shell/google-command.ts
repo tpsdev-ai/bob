@@ -15,7 +15,7 @@ import { revokeGoogleGrant } from "./google-broker/revoke.js";
 import { runGoogleSetup, type SetupOptions } from "./google-broker/setup.js";
 import { type GoogleEgress, globalGoogleFetch } from "./google-broker/transport.js";
 import { defaultHostRoot } from "./host-grant.js";
-import { openTrail, type TrailTurn } from "./trail/record.js";
+import { openTrail, type TrailRecorder, type TrailTurn } from "./trail/record.js";
 
 /** What the commands touch, injectable for tests. */
 export interface GoogleCommandIo {
@@ -45,6 +45,10 @@ const FLAGS: Readonly<Record<string, readonly string[]>> = {
   setup: ["agent", "grant"],
   revoke: ["agent"],
 };
+
+/** The sentence for a trail that cannot take the turn. */
+const NO_TRAIL =
+  "the audit trail cannot be written; nothing was requested from Google and nothing was stored";
 
 /** `bob google <subcommand>`. Returns the exit code. */
 export async function runGoogleCommand(
@@ -119,28 +123,36 @@ async function setup(
     );
     return 1;
   }
-  const trail = openTrail({ agent });
-  const turn: TrailTurn = { n: trail.record("turn", { org: "setup" }) };
-  if (turn.n === undefined) {
-    io.err(
-      "bob google setup: the audit trail cannot be written; nothing was requested from Google and nothing was stored",
-    );
+  const code = await inTrail(agent, (trail) =>
+    runGoogleSetup({
+      hostRoot: io.hostRoot,
+      agent,
+      grantPath,
+      keychain,
+      egress: io.egress,
+      receipts: trailReceiptStore(trail),
+      out: io.out,
+      ...io.setup,
+    }),
+  );
+  if (code === undefined) {
+    io.err(`bob google setup: ${NO_TRAIL}`);
     return 1;
   }
+  return code;
+}
+
+/** Run `fn` as the one `setup` turn; undefined, and `fn` not run, without a turn number. */
+async function inTrail(
+  agent: string,
+  fn: (trail: TrailRecorder) => Promise<number>,
+): Promise<number | undefined> {
+  const trail = openTrail({ agent });
+  const turn: TrailTurn = { n: trail.record("turn", { org: "setup" }) };
+  if (turn.n === undefined) return undefined;
   let code = 1;
   try {
-    code = await trail.runInTurn(turn, () =>
-      runGoogleSetup({
-        hostRoot: io.hostRoot,
-        agent,
-        grantPath,
-        keychain,
-        egress: io.egress,
-        receipts: trailReceiptStore(trail),
-        out: io.out,
-        ...io.setup,
-      }),
-    );
+    code = await trail.runInTurn(turn, () => fn(trail));
     return code;
   } finally {
     trail.endTurn(turn, { org: "setup", res: code === 0 ? "ok" : "failed" });
