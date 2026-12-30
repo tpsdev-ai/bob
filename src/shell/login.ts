@@ -24,7 +24,7 @@ import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { PROVIDER_LOGIN_STORE } from "./confined-read.js";
 import { parsePiConfigValueReference } from "./pi-config-value.js";
@@ -418,10 +418,11 @@ function runPi(input: {
   piAgentDir: string;
   spawnFn: typeof spawn;
 }): Promise<{ code: number | null; signal: NodeJS.Signals | null }> {
-  sessionFolder(input.piAgentDir);
+  const piAgentDir = resolve(input.piAgentDir);
+  sessionFolder(piAgentDir);
   const child = input.spawnFn(input.piBin, [], {
     cwd: input.cwd,
-    env: loginChildEnv(input.piAgentDir),
+    env: loginChildEnv(piAgentDir),
     stdio: "inherit",
   });
   return new Promise((resolve, reject) => {
