@@ -620,6 +620,8 @@ export interface RunSession {
 export interface RunSessionConfig {
   // bob#625: the process's audit-trail recorder, when this session has one.
   trail?: import("./trail/record.js").TrailRecorder;
+  // bob#625: the agent's role in bob.yaml, as the trail's `set` line names it.
+  role?: string;
   // pi provider id (already mapped from the bob provider, e.g.
   // exe-dev-gateway → anthropic).
   provider: string;
@@ -2972,7 +2974,7 @@ export function resolveRunConfig(opts: ResolveRunConfigOptions): ResolvedRunConf
   const agent = {
     ...(typeof agentBlock?.id === "string" ? { id: agentBlock.id } : {}),
     ...(typeof agentBlock?.name === "string" ? { name: agentBlock.name } : {}),
-    ...(typeof agentBlock?.role === "string" ? { role: agentBlock.role } : {}),
+    ...(typeof agentBlock?.role === "string" ? { role: agentBlock.role.trim() } : {}),
   };
 
   // bob#230: the agent's credential files, collected from bob's own parsed
@@ -3003,6 +3005,7 @@ export function resolveRunConfig(opts: ResolveRunConfigOptions): ResolvedRunConf
     extensionSources,
     capabilityBySource,
     capabilityEnv,
+    ...(agent.role !== undefined ? { role: agent.role } : {}),
     ...(taskBinding !== undefined ? { taskBinding } : {}),
     // bob#230: the residency decision the policy made, and the credential files
     // from the SAME parsed + validated config the capabilities receive.

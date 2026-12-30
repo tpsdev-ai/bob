@@ -18,7 +18,7 @@ import {
 } from "../../src/shell/provider-refusal.js";
 import { loadProviderRegistry, type ProviderRegistry } from "../../src/shell/provider-registry.js";
 import type { RunSession } from "../../src/shell/run.js";
-import { auditTrail } from "../../src/shell/trail/audit.js";
+import { auditTrail, formatReport } from "../../src/shell/trail/audit.js";
 import { createBoundAdmission as createTurnAdmission } from "./bound-admission.js";
 
 const PRIMARY = "agent-a";
@@ -278,6 +278,52 @@ describe("a refused turn runs on the next listed provider (#579 slice 4)", () =>
       expect(ends.map((line) => [line.prov, line.model, line.res])).toEqual([
         ["agent-a-runtime", "model-a", "limit"],
         ["agent-b-runtime", "model-b", "ok"],
+      ]);
+      // bob#625: and the settings of the session that the turn opened on the second provider.
+      const settings = lines.filter((line) => String(line.k).startsWith("set"));
+      const sets = settings.filter((line) => line.k === "set");
+      expect(
+        settings.map((l) => [
+          l.k,
+          l.role,
+          l.prov,
+          l.model,
+          l.caps,
+          l.tools,
+          l.name,
+          l.step,
+          l.turn,
+        ]),
+      ).toEqual([
+        ["set", "coder", "agent-a-runtime", "model-a", 0, 1, undefined, undefined, undefined],
+        [
+          "set.tool",
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          "read",
+          sets[0]?.n,
+          undefined,
+        ],
+        ["set", "coder", "agent-b-runtime", "model-b", 0, 1, undefined, undefined, turn],
+        [
+          "set.tool",
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          "read",
+          sets[1]?.n,
+          turn,
+        ],
+      ]);
+      const report = formatReport(auditTrail("agent-a")).filter((m) => m.includes(" session: "));
+      expect(report.map((m) => m.slice(m.indexOf("session:")))).toEqual([
+        "session: role coder, model agent-a-runtime model-a, tools read",
+        "session: role coder, model agent-b-runtime model-b, tools read",
       ]);
 
       // After the reset, exactly one request reaches the primary; the refused
