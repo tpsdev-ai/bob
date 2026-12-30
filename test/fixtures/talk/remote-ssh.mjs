@@ -161,7 +161,7 @@ async function signIn() {
     receipts: { write: async () => {} },
     input: process.stdin,
     out,
-    noBackup: async () => {},
+    tmutil: async () => ({ stdout: "[Excluded]" }),
     timeoutMs: 30_000,
   });
   process.exitCode = code;
