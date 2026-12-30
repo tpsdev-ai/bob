@@ -4,6 +4,7 @@
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, realpathSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { installedPackages } from "./pack-checks.mjs";
 import { RELEASE_AGE_MS, releaseAgeCutoff } from "./release-age-env.mjs";
 
 const DEFAULT_REGISTRY = "https://registry.npmjs.org";
@@ -411,10 +412,16 @@ export async function installVerifiedTarball({
       .map(({ name, version }) => `${name}@${version}`)
       .filter((id) => !known.has(id))
       .concat(problems);
+    const walk = installedPackages({ root: installDir });
+    for (const { path, name, version } of walk.packages) {
+      const id = `${name}@${version}`;
+      if (!known.has(id)) unchecked.push(`${path}: ${id}`);
+    }
+    unchecked.push(...walk.problems);
     if (unchecked.length > 0) {
       throw namedError(
         "ReleaseAgeUnchecked",
-        `the install has ${unchecked.length} package(s) whose release age was not checked:\n  ${unchecked.join("\n  ")}`,
+        `Dependency release-age verification failed.\n ${unchecked.join("\n ")}`,
       );
     }
   }
