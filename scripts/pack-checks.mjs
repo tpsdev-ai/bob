@@ -41,36 +41,21 @@ function entriesIn(root, dir, problems) {
 }
 
 /**
- * Every package in `root/node_modules`, or in the node_modules folder of such
- * a package at any depth, whose package.json has a name and a version must be a
- * name@version that `lock` (a bun.lock path) has. A problem names the path, the
- * version found and the versions the lock has for that name. A package.json or
- * a folder that cannot be read is a problem; a link in a node_modules folder or
- * in a folder of a scope there is passed over. bob itself is not in the lock, so
- * that one path is skipped. Returns { compared, problems }; an empty tree is
- * itself a problem.
+ * Every named, versioned package in `root/node_modules`, or in the
+ * node_modules folder of such a package at any depth, as
+ * { path, name, version }. A package.json or a folder that cannot be read is a
+ * problem; a link in a node_modules folder or in a folder of a scope there is
+ * passed over. bob itself is not in the lock, so that one path is walked but
+ * not listed. Returns { packages, problems }; an empty tree is itself a
+ * problem.
  */
-export function lockVersionProblems({ root, lock }) {
-  const { entries } = collectLockEntries(parseBunLock(readFileSync(lock, "utf8")), dirname(lock));
-  const known = new Map();
-  for (const { name, version } of entries) {
-    const versions = known.get(name) ?? new Set();
-    versions.add(version);
-    known.set(name, versions);
-  }
-
+export function installedPackages({ root }) {
   const problems = [];
-  let compared = 0;
+  const packages = [];
   const checkPackage = (dir, display) => {
     const manifest = readManifest(root, dir, problems);
     if (manifest && typeof manifest.name === "string" && typeof manifest.version === "string") {
-      compared++;
-      const { name, version } = manifest;
-      const versions = [...(known.get(name) ?? [])].sort();
-      if (!versions.includes(version)) {
-        const found = versions.length ? versions.map((v) => `${name}@${v}`).join(", ") : "none";
-        problems.push(`${display}: ${name}@${version} is not in bun.lock (bun.lock has ${found})`);
-      }
+      packages.push({ path: display, name: manifest.name, version: manifest.version });
     }
     walk(join(dir, "node_modules"));
   };
@@ -97,10 +82,35 @@ export function lockVersionProblems({ root, lock }) {
   };
   walk(join(root, "node_modules"));
 
-  if (compared === 0) {
+  if (packages.length === 0) {
     problems.push(`${root}: found no package under node_modules`);
   }
-  return { compared, problems };
+  return { packages, problems };
+}
+
+/**
+ * Compare the named, versioned packages returned by `installedPackages` with
+ * `bun.lock`. Report traversal problems and version mismatches. An empty result
+ * is a problem.
+ */
+export function lockVersionProblems({ root, lock }) {
+  const { entries } = collectLockEntries(parseBunLock(readFileSync(lock, "utf8")), dirname(lock));
+  const known = new Map();
+  for (const { name, version } of entries) {
+    const versions = known.get(name) ?? new Set();
+    versions.add(version);
+    known.set(name, versions);
+  }
+
+  const { packages, problems } = installedPackages({ root });
+  for (const { path, name, version } of packages) {
+    const versions = [...(known.get(name) ?? [])].sort();
+    if (!versions.includes(version)) {
+      const found = versions.length ? versions.map((v) => `${name}@${v}`).join(", ") : "none";
+      problems.push(`${path}: ${name}@${version} is not in bun.lock (bun.lock has ${found})`);
+    }
+  }
+  return { compared: packages.length, problems };
 }
 
 /**
