@@ -62,6 +62,7 @@ import {
   type RunSessionFactory,
   resolveRunConfig,
 } from "./run.js";
+import { sessionFolder } from "./session-folder.js";
 import { openTrail } from "./trail/record.js";
 import {
   createTurnAdmission,
@@ -545,7 +546,7 @@ export const defaultPersistentFactory = (
     const session = await createPiRunSession(
       config,
       config.sessionFile === true
-        ? (cwd) => SessionManager.create(cwd, join(config.piAgentDir, "sessions"))
+        ? (cwd) => SessionManager.create(cwd, sessionFolder(config.piAgentDir))
         : (cwd) => SessionManager.inMemory(cwd),
       registry,
       custodyKeys,
