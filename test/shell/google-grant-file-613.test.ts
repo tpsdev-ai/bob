@@ -242,6 +242,8 @@ describe("bob#613 — the token in the policy file", () => {
 
     handWritten({ ...policy, refreshToken: TOKEN }, 0o640);
     expect(() => readGoogleGrant(hostRoot, AGENT)).toThrow("set it to 0600 (chmod 600)");
+    handWritten({ ...policy, refreshToken: null }, 0o640);
+    expect(readGoogleGrant(hostRoot, AGENT)?.refreshToken).toBeNull();
     handWritten({ ...policy }, 0o640);
     expect(readGoogleGrant(hostRoot, AGENT)?.refreshToken).toBeUndefined();
 

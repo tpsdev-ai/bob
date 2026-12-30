@@ -14,8 +14,9 @@
 // Google's revoke endpoint: the file's one first, then, for each of gmail and
 // calendar, the keychain's; (6) delete a keychain entry only once Google revoked
 // its token, so a pending service keeps the entry a rerun needs. (7) The policy
-// becomes `revoked` only when the epoch, the file's token and both services are
-// done; the file's token is then written `null`. A rerun, once the
+// becomes `revoked` only when the epoch and every pinned token are done; a token
+// key in the file is then written `null`. A keychain that cannot be read stops
+// only a grant that keeps its tokens there. A rerun, once the
 // cause of a failure is resolved, completes whatever remains. Revoke needs no
 // Flair and no readable policy to revoke credentials.
 
