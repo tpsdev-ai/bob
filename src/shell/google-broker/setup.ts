@@ -5,9 +5,8 @@
 // transport. getProfile goes first and
 // must match the grant's account before any other probe; a fixed budget
 // counts every probe sent; each probe is sent through authorizeAndDispatch
-// with an intent receipt before it and a result receipt after, under the
-// operator's identity (the grant's issuer); the result receipt is attempted
-// after the probe. A receipt holds its kind, its receiptId, the operation, an
+// with an intent receipt before it and a result receipt after; the result receipt is
+// attempted after the probe. A receipt holds its kind, its receiptId, the operation, an
 // optional status and counts, never provider content. It returns to setup a yes/no match,
 // the IDs of the operator-named labels, or a calendar's id, accessRole and
 // deleted flag, never message, profile or event content.
@@ -125,10 +124,8 @@ export interface SetupClosure {
 export interface SetupClosureOptions {
   /** Each service's transport, read at every probe (calendar is added after its consent). */
   readonly services: Readonly<Partial<Record<GoogleService, () => BrokerTransport>>>;
-  /** The operator's receipt store: its identity is the grant's issuer, never the agent. */
+  /** The receipt store: the lines the audit trail keeps for the probes of this setup. */
   readonly receipts: BrokerReceiptStore;
-  readonly issuer: string;
-  readonly agent: string;
   readonly account: string;
   /** The operator-named user labels to resolve. */
   readonly labels: readonly string[];
@@ -143,15 +140,6 @@ const known = (name: unknown): string =>
 
 /** Build the setup closure. Only `bob google setup` builds one. */
 export function createSetupClosure(opts: SetupClosureOptions): SetupClosure {
-  if (
-    typeof opts.receipts?.identity !== "string" ||
-    opts.receipts.identity !== opts.issuer ||
-    opts.receipts.identity === opts.agent
-  ) {
-    throw new GooglePolicyError(
-      "bob: setup receipts must be written under the grant's issuer, an identity other than the agent's",
-    );
-  }
   const budget: Record<ProbeOperationName, number> = {
     "users.getProfile": 1,
     "users.labels.list": 1,
@@ -282,8 +270,8 @@ export interface SetupOptions {
   readonly grantPath: string;
   readonly keychain: RefreshTokenStore;
   readonly egress: GoogleEgress;
-  /** The receipt store for an identity (production: Flair, signed as that identity). */
-  readonly receipts: (identity: string) => BrokerReceiptStore;
+  /** The receipt store: the lines the audit trail keeps for the probes of this setup. */
+  readonly receipts: BrokerReceiptStore;
   readonly out: (line: string) => void;
   readonly random?: RandomBytes;
   readonly consentTimeoutMs?: number;
@@ -295,7 +283,6 @@ export interface SetupOptions {
 class SetupRefusal extends Error {}
 
 interface GrantRequest {
-  readonly issuer: string;
   readonly account: string;
   readonly operations: GooglePolicy["operations"];
   readonly calendars: readonly { readonly id: string; readonly role: "own" | "share" }[];
@@ -306,7 +293,6 @@ interface GrantRequest {
 }
 
 const GRANT_KEYS = [
-  "issuer",
   "agent",
   "account",
   "operations",
@@ -316,9 +302,6 @@ const GRANT_KEYS = [
   "limits",
   "lanModelPins",
 ];
-
-/** Who signs the receipts of the setup. The policy does not name them. */
-const ISSUER = /^[A-Za-z0-9._@-]{1,128}$/;
 
 const isRecord = (v: unknown): v is Record<string, unknown> =>
   v !== null && typeof v === "object" && !Array.isArray(v);
@@ -338,6 +321,10 @@ function readGrantRequest(path: string, agent: string): GrantRequest {
       throw new SetupRefusal(
         "the grant request has an expiresAt field; a grant has no end date: take the field out",
       );
+    if (key === "issuer")
+      throw new SetupRefusal(
+        "the grant request has an issuer field; bob writes its receipts into the audit trail, which needs no issuer: take the field out",
+      );
     if (!GRANT_KEYS.includes(key))
       throw new SetupRefusal(`the grant request has an unknown key "${key}"`);
   }
@@ -345,11 +332,7 @@ function readGrantRequest(path: string, agent: string): GrantRequest {
     if (!Object.hasOwn(parsed, key))
       throw new SetupRefusal(`the grant request is missing "${key}"`);
   }
-  const { issuer, ...grant } = parsed;
-  if (typeof issuer !== "string" || !ISSUER.test(issuer))
-    throw new SetupRefusal("the grant request is invalid: issuer is invalid");
   if (parsed.agent !== agent) throw new SetupRefusal("the grant request names another agent");
-  if (issuer === agent) throw new SetupRefusal("the grant's issuer must not be the agent");
   const cals = parsed.calendars;
   if (!Array.isArray(cals)) throw new SetupRefusal("the grant request's calendars is not an array");
   for (const cal of cals) {
@@ -369,7 +352,7 @@ function readGrantRequest(path: string, agent: string): GrantRequest {
   const candidate = {
     version: GOOGLE_POLICY_VERSION,
     status: "active",
-    ...grant,
+    ...parsed,
     calendars: cals.map((c) => ({
       id: c.id,
       role: c.role,
@@ -525,9 +508,7 @@ async function steps(opts: SetupOptions, attempt: Attempt): Promise<void> {
   const services: Partial<Record<GoogleService, () => BrokerTransport>> = {};
   const closure = createSetupClosure({
     services,
-    receipts: opts.receipts(grant.issuer),
-    issuer: grant.issuer,
-    agent: opts.agent,
+    receipts: opts.receipts,
     account: grant.account,
     labels: grant.labels,
     calendars: grant.calendars.length,

@@ -3,21 +3,19 @@
 // imports the broker's credential modules, and src/cli.ts is its only
 // importer (test/shell/google-broker-imports-478.test.ts scans for both).
 
-import { FlairHttpClient } from "../capabilities/flair/client.js";
 import { stringFlag } from "./argv.js";
-import type { BrokerReceiptStore } from "./google-broker/core.js";
 import {
   GoogleKeychainError,
   openLoginKeychain,
   type RefreshTokenStore,
 } from "./google-broker/keychain.js";
 import { googlePolicyPath } from "./google-broker/policy.js";
-import { flairReceiptStore } from "./google-broker/receipts.js";
+import { trailReceiptStore } from "./google-broker/receipts.js";
 import { revokeGoogleGrant } from "./google-broker/revoke.js";
 import { runGoogleSetup, type SetupOptions } from "./google-broker/setup.js";
 import { type GoogleEgress, globalGoogleFetch } from "./google-broker/transport.js";
 import { defaultHostRoot } from "./host-grant.js";
-import { DEFAULT_FLAIR_URL } from "./init.js";
+import { openTrail, type TrailTurn } from "./trail/record.js";
 
 /** What the commands touch, injectable for tests. */
 export interface GoogleCommandIo {
@@ -25,11 +23,6 @@ export interface GoogleCommandIo {
   readonly egress: GoogleEgress;
   /** The keychain holding refresh tokens (production: the login keychain, macOS only). */
   readonly keychain: () => Promise<RefreshTokenStore>;
-  /** Setup's receipt store for the grant's issuer (production: Flair, signed with the operator's key). */
-  readonly receipts: (
-    identity: string,
-    flair: { readonly operatorKey: string; readonly flairUrl: string },
-  ) => BrokerReceiptStore;
   readonly out: (line: string) => void;
   readonly err: (line: string) => void;
   /** Setup seams (tests): the random source, the consent wait and the policy writer. */
@@ -41,20 +34,15 @@ export function productionGoogleIo(): GoogleCommandIo {
     hostRoot: defaultHostRoot(),
     egress: { fetch: globalGoogleFetch },
     keychain: () => openLoginKeychain(process.platform),
-    receipts: (identity, flair) =>
-      flairReceiptStore(
-        new FlairHttpClient({ url: flair.flairUrl, agentId: identity, keyFile: flair.operatorKey }),
-        identity,
-      ),
     out: (line) => console.log(line),
     err: (line) => console.error(line),
   };
 }
 
 const USAGE =
-  "Use 'bob google setup --agent <id> --grant <file> --operator-key <file> [--flair-url <url>]' or 'bob google revoke --agent <id>'.";
+  "Use 'bob google setup --agent <id> --grant <file>' or 'bob google revoke --agent <id>'.";
 const FLAGS: Readonly<Record<string, readonly string[]>> = {
-  setup: ["agent", "grant", "operator-key", "flair-url"],
+  setup: ["agent", "grant"],
   revoke: ["agent"],
 };
 
@@ -118,14 +106,10 @@ async function setup(
   io: GoogleCommandIo,
 ): Promise<number> {
   const grantPath = stringFlag(flags, "grant");
-  const operatorKey = stringFlag(flags, "operator-key");
-  if (grantPath === undefined || operatorKey === undefined) {
-    io.err(
-      `bob google setup: missing ${grantPath === undefined ? "--grant <file>" : "--operator-key <file>"}`,
-    );
+  if (grantPath === undefined) {
+    io.err("bob google setup: missing --grant <file>");
     return 2;
   }
-  const flairUrl = stringFlag(flags, "flair-url") ?? DEFAULT_FLAIR_URL;
   let keychain: RefreshTokenStore;
   try {
     keychain = await io.keychain();
@@ -135,14 +119,30 @@ async function setup(
     );
     return 1;
   }
-  return runGoogleSetup({
-    hostRoot: io.hostRoot,
-    agent,
-    grantPath,
-    keychain,
-    egress: io.egress,
-    receipts: (identity) => io.receipts(identity, { operatorKey, flairUrl }),
-    out: io.out,
-    ...io.setup,
-  });
+  const trail = openTrail({ agent });
+  const turn: TrailTurn = { n: trail.record("turn", { org: "setup" }) };
+  if (turn.n === undefined) {
+    io.err(
+      "bob google setup: the audit trail cannot be written; nothing was requested from Google and nothing was stored",
+    );
+    return 1;
+  }
+  let code = 1;
+  try {
+    code = await trail.runInTurn(turn, () =>
+      runGoogleSetup({
+        hostRoot: io.hostRoot,
+        agent,
+        grantPath,
+        keychain,
+        egress: io.egress,
+        receipts: trailReceiptStore(trail),
+        out: io.out,
+        ...io.setup,
+      }),
+    );
+    return code;
+  } finally {
+    trail.endTurn(turn, { org: "setup", res: code === 0 ? "ok" : "failed" });
+  }
 }

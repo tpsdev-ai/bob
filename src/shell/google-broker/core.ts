@@ -47,23 +47,18 @@ import {
 } from "./policy.js";
 
 /**
- * Where receipts go: an injected store that declares an identity other than
- * the agent's. A receipt can be delivered more than once (a `receiptId` may
- * reach the store again), and a queued one is written only by a later write or
- * a reconciliation. When a journal clear fails before its rename after the store
- * accepted a receipt, the entry stays in `state.json` and a later replay or
- * reconciliation, including one from a replacement grant, writes it again. A
- * store must tolerate a repeated (kind, `receiptId`), which names the same
- * record each time. An intent and its result share a `receiptId` but differ in
- * kind, so they are two records. This interface does not deduplicate.
+ * Where receipts go: an injected store. In production receipts.ts writes them as lines of the
+ * audit trail. A receipt can be delivered more than once (a `receiptId` may reach the store
+ * again), and a queued one is written only by a later write or a reconciliation. When a journal
+ * clear fails before its rename after the store accepted a receipt, the entry stays in
+ * `state.json` and a later replay or reconciliation, including one from a replacement grant,
+ * writes it again. A repeated receipt is a second line in the trail, so a reader counts the
+ * `read` lines rather than the receipts. This interface does not deduplicate.
  */
 export interface BrokerReceiptStore {
-  readonly identity: string;
   /**
    * Write one receipt. A (kind, `receiptId`) may arrive again, after a
-   * journal clear fails. The Flair-backed store skips it only after an earlier
-   * write completed in the same instance; overlapping calls or a new instance
-   * may send another PUT.
+   * journal clear fails; the trail store writes a line for it each time.
    */
   write(receipt: BrokerReceipt): Promise<void>;
 }
@@ -260,15 +255,6 @@ export function openGoogleGrant(opts: {
       policy.status === "revoking"
         ? `bob: agent "${opts.agent}"'s Google grant is revoking; finish it with bob google revoke`
         : `bob: agent "${opts.agent}"'s Google grant is ${policy.status}; run bob google setup to grant it again`,
-    );
-  }
-  if (
-    typeof opts.receipts?.identity !== "string" ||
-    opts.receipts.identity === "" ||
-    opts.receipts.identity === opts.agent
-  ) {
-    throw new GoogleGrantError(
-      "bob: the Google receipt store must declare an identity other than the agent's",
     );
   }
   const journal = GrantJournal.open(join(googlePolicyDir(opts.hostRoot, opts.agent), "journal"));

@@ -308,11 +308,10 @@ describe("the places that write a memory: simple receivers and the literal route
       "capabilities/reachy/client.ts client +source",
       "capabilities/reachy/client.ts client +source",
       "shell/bob-edit-tools.ts fh", // a file
-      // Google receipts: written under the issuer's or the receipts identity, not the agent's.
+      // Google receipts: lines of the audit trail, not memories.
       "shell/google-broker/core.ts state.receipts",
       "shell/google-broker/core.ts state.receipts",
       "shell/google-broker/html-text.ts parser",
-      "shell/google-broker/receipts.ts client",
       "shell/google-broker/setup.ts opts.receipts",
       "shell/google-broker/setup.ts opts.keychain",
       "shell/pr-memory.ts client +source",

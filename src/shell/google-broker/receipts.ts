@@ -1,63 +1,44 @@
-// bob#478 stage 2: a BrokerReceiptStore over a Flair client. Each receipt is
-// sent as a signed PUT to Flair's Memory endpoint, requesting a private,
-// persistent record under the client's authenticated identity; a non-2xx reply
-// is a failure (the client rejects, so the store's write rejects). What is
-// tested is the body sent and that failure; whether a real Flair accepts the
-// body is not tested here (bob#497). An intent and its result share a
-// receiptId, so the record id is derived from the kind AND the receiptId. A broker receipt queued in the journal may be
-// delivered more than once (core.ts). One store instance does not resend a
-// (kind, receiptId) whose earlier write completed; overlapping writes of the
-// same pair, or a new instance (after a restart), send another PUT, which
-// reaches the same record id. Setup's receipts are not queued.
+// bob#613: the receipts of the broker are lines of the audit trail, not records in
+// Flair. A read has a `read` line before its first request, and a `read.end` or a
+// `read.no` after it; nothing here needs a second identity or a key file.
 
+import type { TRAIL_READ_CODES, TRAIL_READ_OPS, TrailRecorder } from "../trail/record.js";
 import type { BrokerReceiptStore } from "./core.js";
+import type { RefusalStatus } from "./journal.js";
+import type { ProbeOperationName } from "./operations.js";
+import type { ReadOperationName } from "./policy.js";
 
-/** The Flair client surface the store uses (bob's FlairHttpClient.write). */
-export interface ReceiptRecordClient {
-  write(
-    content: string,
-    opts: {
-      readonly id: string;
-      readonly durability: "persistent";
-      readonly visibility: "private";
-      /** bob's own deadline for this write: the client rejects once it passes. */
-      readonly timeoutMs: number;
-      /** Flair's Memory.metadata is a String JSON blob: always serialized. */
-      readonly metadata: string;
-    },
-  ): Promise<unknown>;
-}
+// A code or a read of the broker that the trail's lists lack is a type error here.
+const LISTED: [
+  Exclude<RefusalStatus, (typeof TRAIL_READ_CODES)[number]>,
+  Exclude<ReadOperationName | ProbeOperationName, (typeof TRAIL_READ_OPS)[number]>,
+] extends [never, never]
+  ? true
+  : never = true;
+void LISTED;
 
-/** The Flair record id a receipt's PUT requests: one per (kind, receiptId). */
-export const receiptRecordId = (kind: string, receiptId: string): string =>
-  `google-receipt-${kind}-${receiptId}`;
-
-/**
- * How long one receipt write may take. A Flair that does not answer fails the
- * write at this bound, so setup refuses and rolls back instead of waiting on
- * the runtime's own fetch timeouts while it holds the lifecycle lock.
- */
-export const RECEIPT_WRITE_TIMEOUT_MS = 10_000;
-
-export function flairReceiptStore(
-  client: ReceiptRecordClient,
-  identity: string,
-  timeoutMs: number = RECEIPT_WRITE_TIMEOUT_MS,
-): BrokerReceiptStore {
-  const written = new Set<string>();
+/** The receipts of one question or one setup, as lines of the audit trail. Make it inside the
+ *  turn: a read that ends after its turn still names it. */
+export function trailReceiptStore(trail: TrailRecorder): BrokerReceiptStore {
+  const turn = trail.openTurn;
+  /** The number of each read's `read` line, by the id of its receipt. */
+  const begun = new Map<string, number>();
+  const record = (kind: string, fields: Record<string, unknown>, refs: object): number => {
+    const n = trail.record(kind, fields, refs);
+    if (n === undefined) throw new Error("bob: the audit trail has no line for this read");
+    return n;
+  };
   return {
-    identity,
-    async write(receipt) {
-      const id = receiptRecordId(receipt.kind, receipt.receiptId);
-      if (written.has(id)) return;
-      await client.write(JSON.stringify(receipt), {
-        id,
-        durability: "persistent",
-        visibility: "private",
-        metadata: JSON.stringify({ kind: "google-broker-receipt", receiptKind: receipt.kind }),
-        timeoutMs,
-      });
-      written.add(id);
+    async write({ kind, receiptId, operation: op, status, counts }) {
+      const own = { turn: turn?.n };
+      if (kind === "intent") begun.set(receiptId, record("read", { op }, own));
+      else if (kind === "refusal") record("read.no", { op, why: status }, own);
+      else {
+        // Without a step the journal kept it for an earlier question, whose turn is not known here.
+        const step = begun.get(receiptId);
+        const refs = step === undefined ? { turn: undefined } : { ...own, step };
+        record("read.end", { op, res: status, ...counts }, refs);
+      }
     },
   };
 }

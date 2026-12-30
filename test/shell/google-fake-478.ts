@@ -83,7 +83,6 @@ export function fakeGoogle(reply: (req: SeenRequest) => FakeReply | Promise<Fake
 
 /** A receipt store the test can take down and bring back. */
 export function memoryReceipts(
-  identity = "bob-google-broker",
   // Runs before each write (it may wait, or throw to fail the write).
   hook?: (receipt: BrokerReceipt) => void | Promise<void>,
 ) {
@@ -91,7 +90,6 @@ export function memoryReceipts(
   const state = { down: false, failKinds: new Set<string>() };
   return {
     store: {
-      identity,
       async write(receipt: BrokerReceipt) {
         if (hook !== undefined) await hook(receipt);
         if (state.down || state.failKinds.has(receipt.kind)) throw new Error("receipt store down");

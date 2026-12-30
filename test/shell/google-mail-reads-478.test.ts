@@ -460,7 +460,7 @@ describe("bob#478 stage 3b — the turn's authority", () => {
         ],
       ] as const) {
         let written = 0;
-        const receipts = memoryReceipts(undefined, (receipt) => {
+        const receipts = memoryReceipts((receipt) => {
           if (receipt.kind !== kind) return;
           written += 1;
           if (written === nth) throw new Error("receipt store down");

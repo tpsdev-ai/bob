@@ -1003,7 +1003,7 @@ describe("mail and calendars in the sessions of an agent on duty (#613)", () => 
     type Admission = Parameters<typeof admittedDispatch>[0];
     /** The broker's answer to a read that the grant allows. */
     const read = async (admission: Admission) => {
-      const receipts = fake.memoryReceipts("receipts-a").store;
+      const receipts = fake.memoryReceipts().store;
       const grant = openGoogleGrant({ hostRoot, agent: AGENT, services, receipts });
       const answer = await admittedDispatch(admission, grant, fake.eventsListOp("calendar2"));
       closeGoogleGrant(grant);

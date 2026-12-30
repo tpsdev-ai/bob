@@ -80,7 +80,7 @@ const restoring = (build) => () => ({
   request: (input) => build().request(input).finally(putBack),
 });
 const services = { calendar: restoring(calendar), gmail: restoring(gmail) };
-const receipts = fake.memoryReceipts("receipts-a", ({ kind }) => {
+const receipts = fake.memoryReceipts(({ kind }) => {
   if (kind === "intent") swapPolicy("policy-at-intent.json");
   else putBack();
 });

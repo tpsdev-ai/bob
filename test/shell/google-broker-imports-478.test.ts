@@ -43,7 +43,7 @@ const CREDENTIAL_MODULES: ReadonlyArray<readonly [string, string]> = [
   [`${BROKER}/revoke.ts`, "revokeGoogleGrant"],
   [`${BROKER}/oauth.ts`, "listenForCallback"],
   [`${BROKER}/setup.ts`, "runGoogleSetup"],
-  [`${BROKER}/receipts.ts`, "flairReceiptStore"],
+  [`${BROKER}/receipts.ts`, "trailReceiptStore"],
 ];
 
 // The scan reads each file through Bun's transpiler: a real lexer removes

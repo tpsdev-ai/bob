@@ -104,7 +104,6 @@ export async function runTalk(options: TalkOptions): Promise<number> {
     google,
     granted,
     settings: run.privateAnswers,
-    flair: run.flairBootstrapTarget,
     registry,
     trail,
     grantLost: () => {
