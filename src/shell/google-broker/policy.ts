@@ -6,7 +6,7 @@
 // entries must be live and hold exactly the role the grant ratified. No read of
 // this file makes a Google call.
 
-import { closeSync, constants as fsConstants, fstatSync, openSync, readFileSync } from "node:fs";
+import { closeSync, fstatSync, openSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { REFRESH_TOKEN, Secret } from "./keychain.js";
@@ -387,7 +387,7 @@ export function readGoogleGrant(hostRoot: string, agent: string): GoogleGrantFil
   let raw: string;
   let shared = false;
   try {
-    const fd = openSync(path, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW);
+    const fd = openSync(path, "r");
     try {
       shared = (fstatSync(fd).mode & 0o077) !== 0;
       raw = readFileSync(fd, "utf8");
@@ -629,7 +629,10 @@ export function googleLifecycleLockPath(hostRoot: string, agent: string): string
 }
 
 export interface GoogleLifecycleLease {
-  /** Give the lock back: on macOS close the kernel's lock, elsewhere remove the file if it still names this process. */
+  /**
+   * Give the lock back: on macOS close it, elsewhere remove the file if it still names this
+   * process.
+   */
   release(): void;
 }
 

@@ -3,8 +3,9 @@
 // still the one the tokens are for; if not, all of the agent's cached tokens are
 // cleared and the request is refused. An expired token is dropped and refreshed:
 // that reads the refresh token from where the grant keeps it, the keychain or the
-// grant's own file, and posts it to the fixed token endpoint. The grant is checked again once the keychain has answered, also without
-// an entry, and after a successful refresh, before the token is held or returned.
+// grant's own file, and posts it to the fixed token endpoint. The grant is checked
+// again after that read, also when there was no token, and after a successful
+// refresh, before the token is held or returned.
 // Google's invalid_grant is GOOGLE_REAUTH_REQUIRED: nothing here starts a consent,
 // opens a listener or prints an authorization URL.
 

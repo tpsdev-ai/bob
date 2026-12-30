@@ -1,5 +1,5 @@
-// bob#613: the policy file is written through one temporary name, and the two
-// Google command locks end with the command on macOS.
+// bob#613: the policy file can hold the grant's refresh token. It is written through one
+// temporary name, and on macOS the two locks of the bob google commands end with the command.
 
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { spawnSync } from "node:child_process";
@@ -52,7 +52,6 @@ import {
   TOKEN_URL,
   writeOAuthClient,
 } from "./google-fake-478.js";
-import { KERNEL_LOCK } from "./google-locks-613.js";
 
 let hostRoot: string;
 
@@ -123,7 +122,7 @@ describe("bob#613 — the locks end with the command", () => {
     expect(childTakeLock(lock)).toBe(0);
   }, 20_000);
 
-  it.skipIf(!KERNEL_LOCK)(
+  it.skipIf(process.platform !== "darwin")(
     "L3 lock-ends: a child killed while it holds both locks leaves files that bob google revoke goes through",
     async () => {
       writeGooglePolicy(hostRoot, basePolicy());
