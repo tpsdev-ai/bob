@@ -266,6 +266,9 @@ describe.skipIf(process.env.BOB_ACCOUNT_PROOFS !== "1")("private-talk-account.sh
       const home = "nobody else can open the account's home";
       const login = "a login of the account needs the key";
       const yaml = `${LIVE}/agents/agent-a/bob.yaml`;
+      const entry = "macOS lets the account log in with ssh";
+      // Without this list everybody may log in, and there is nothing to say.
+      const listed = asRoot("dscl . -read /Groups/com.apple.access_ssh").code === 0;
       for (const [change, wrong] of [
         [`chmod g+w ${DIR}/bob`, programs],
         [`chmod g+w ${DIR}`, programs],
@@ -288,7 +291,9 @@ describe.skipIf(process.env.BOB_ACCOUNT_PROOFS !== "1")("private-talk-account.sh
         [`dscl . -delete /Users/_bobtalk IsHidden`, "the account is hidden"],
         [`dscl . -create /Users/_bobtalk Password x`, "the account is hidden"],
         [`rm ${RULE}`, login],
-        [`dseditgroup -o edit -d _bobtalk -t user com.apple.access_ssh`, "macOS lets the account"],
+        ...(listed
+          ? [["dseditgroup -o edit -d _bobtalk -t user com.apple.access_ssh", entry] as const]
+          : []),
         [`echo > ${yaml}`, "bob.yaml names this model file"],
         [
           `sudo -u _bobtalk sed -i "" "s/program:/# program:/" ${yaml}`,
@@ -332,6 +337,7 @@ describe.skipIf(process.env.BOB_ACCOUNT_PROOFS !== "1")("private-talk-account.sh
         expect.stringContaining("\nReady: ssh _bobtalk@"),
       ]);
       expect(well.text).not.toContain("WRONG");
+      expect(well.text.includes(`ok     ${entry}`)).toBe(listed);
       expect(machine()).toBe(ready);
     },
     LIMIT,

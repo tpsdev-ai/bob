@@ -6,7 +6,7 @@ the programs that it runs. `scripts/private-talk-account.sh` makes that account,
 it. Everything else here is a command that you type yourself.
 
 The script is not in the npm package. Take it from this repository, read it, and run it as an
-administrator, with Remote Login on (System Settings, General, Sharing). It is tested on macOS 26.
+administrator, with Remote Login on (System Settings, General, Sharing). It is tested on macOS 26 and 27.
 
 ## What it makes
 
