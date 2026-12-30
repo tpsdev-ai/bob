@@ -461,10 +461,9 @@ test("a folder version that both locks leave out is refused", async () => {
 }, 120_000);
 
 /**
- * Install a bundle that carries an old `fixture-parent` and an old
- * `fixture-lib` side by side, with a `fixture-lib` of version `nested` inside the
- * parent's own node_modules, and with a regular file `@notes` beside it when
- * `notes` is true.
+ * Installs a bundle with `fixture-parent@1.0.1` and `fixture-lib@1.0.0` side by side. The
+ * parent carries `fixture-lib@1.0.1`; `nested` supplies that version's publication time. When
+ * `notes` is true, a regular file named `@notes` sits beside the nested library.
  */
 async function installNestedBundle({ notes, nested }: { notes: boolean; nested: string }) {
   const scratch = mkdtempSync(join(tmpdir(), "bob-pack-nested-"));
@@ -472,7 +471,7 @@ async function installNestedBundle({ notes, nested }: { notes: boolean; nested: 
   mkdirSync(root);
   const parent = makeTarball(root, "parent", {
     name: "fixture-parent",
-    version: "1.0.0",
+    version: "1.0.1",
     dependencies: { "fixture-lib": "*" },
   });
   const lib = makeTarball(root, "lib", { name: "fixture-lib", version: "1.0.0" });
@@ -493,7 +492,7 @@ async function installNestedBundle({ notes, nested }: { notes: boolean; nested: 
       }),
       "node_modules/fixture-parent/package.json": JSON.stringify({
         name: "fixture-parent",
-        version: "1.0.0",
+        version: "1.0.1",
         dependencies: { "fixture-lib": "*" },
       }),
       "node_modules/fixture-parent/node_modules/fixture-lib/package.json": JSON.stringify({
@@ -505,12 +504,12 @@ async function installNestedBundle({ notes, nested }: { notes: boolean; nested: 
   );
   const registry = await startRegistry(
     [
-      { name: "fixture-parent", version: "1.0.0", published: OLD },
+      { name: "fixture-parent", version: "1.0.1", published: OLD },
       { name: "fixture-lib", version: "1.0.0", published: OLD },
       { name: "fixture-lib", version: "1.0.1", published: nested },
     ],
     new Map([
-      ["fixture-parent@1.0.0", parent],
+      ["fixture-parent@1.0.1", parent],
       ["fixture-lib@1.0.0", lib],
       ["fixture-lib@1.0.1", nestedLib],
     ]),
@@ -580,7 +579,9 @@ test("an inherited exclusion is refused before resolving against the registry", 
   const tarball = appFixture(root, "fixture-excluded-lib");
   const registry = await startRegistry(
     [{ name: "fixture-excluded-lib", version: "1.0.0", published: "2020-01-01T00:00:00.000Z" }],
-    new Map([["fixture-excluded-lib", { bytes: tarball.bytes, integrity: tarball.integrity }]]),
+    new Map([
+      ["fixture-excluded-lib@1.0.0", { bytes: tarball.bytes, integrity: tarball.integrity }],
+    ]),
   );
   try {
     const installDir = newInstallDir(root);
