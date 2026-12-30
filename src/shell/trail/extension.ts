@@ -26,6 +26,7 @@ export interface ToolRefusal {
 interface ToolEvent {
   toolCallId: string;
   toolName: string;
+  input?: unknown;
 }
 
 interface ToolEndEvent extends ToolEvent {
@@ -51,6 +52,17 @@ function refusedWhy(text: string): string {
   if (/^Tool .+ not found$/.test(text)) return "unknown-tool";
   if (/^(Invalid arguments|Validation failed) for tool "/.test(text)) return "bad-arguments";
   return text === "Operation aborted" ? "cut-off" : "other";
+}
+
+/** The number of the text in the `path` field of a tool's input, as pi checked it. What the
+ *  tool does with it is its own matter: pi's file tools know `~`, for example. */
+function toolFile(recorder: TrailRecorder, input: unknown): number | undefined {
+  try {
+    const { path } = Object(input) as { path?: unknown };
+    return typeof path === "string" && path !== "" ? recorder.fileNumber(path) : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 export function createTrailExtension(
@@ -79,11 +91,12 @@ export function createTrailExtension(
         preparing = true;
         refusal.why = undefined;
       });
-      pi.on("tool_call", ({ toolCallId: id, toolName: name }) => {
+      pi.on("tool_call", ({ toolCallId: id, toolName: name, input }) => {
         preparing = false;
         recorder.setRegisteredTools(pi.getActiveTools());
         const turn = recorder.openTurn?.n;
-        open.push({ id, name, turn, step: recorder.record("tool", { name }) });
+        const step = recorder.record("tool", { name, file: toolFile(recorder, input) });
+        open.push({ id, name, turn, step });
       });
       pi.on("tool_execution_end", ({ toolCallId: id, toolName: name, ...event }) => {
         recorder.setRegisteredTools(pi.getActiveTools());

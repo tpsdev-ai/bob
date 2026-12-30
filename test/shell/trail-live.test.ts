@@ -31,7 +31,7 @@ import {
 } from "../../src/shell/run.js";
 import { assertTrailExtensionLoaded, createBobRuntimeFactory } from "../../src/shell/session.js";
 import { converse } from "../../src/shell/talk.js";
-import { auditTrail, formatReport } from "../../src/shell/trail/audit.js";
+import { auditTrail, formatReport, readPaths } from "../../src/shell/trail/audit.js";
 import { createTrailExtension } from "../../src/shell/trail/extension.js";
 import { TrailRecorder } from "../../src/shell/trail/record.js";
 import { createTurnAdmission } from "../../src/shell/turn-admission.js";
@@ -267,6 +267,11 @@ describe("a real pi session with a recorder", () => {
     expect(lines.filter((l) => l.k === "start")).toHaveLength(0);
     expect(lines.filter((l) => l.k === "stop")).toHaveLength(0);
     for (const line of [...toolLines, ...ends]) expect(line.turn).toBe(turns[0].n);
+    expect(toolLines.map((line) => line.file)).toEqual([1, 2]);
+    expect([...readPaths(trail.path)]).toEqual([
+      [1, "note.txt"],
+      [2, "42"],
+    ]);
     // The two calls run side by side, so either can end first; in DEFAULT_STEPS, the second fails.
     expect(
       [...ends]
@@ -349,6 +354,171 @@ describe("a real pi session with a recorder", () => {
       [toolLines[0].n, "failed", 10],
     ]);
     expect(read.findings).toHaveLength(0);
+  }, 30_000);
+
+  it("records a number for a `path` that is text at the top of a tool's checked input, and keeps paths out of the trail", async () => {
+    const clock = Date.UTC(2026, 11, 27, 9, 0, 0);
+    const trail = new TrailRecorder({
+      agent: "testbot",
+      home: root,
+      now: () => new Date(clock),
+      mono: () => 0,
+    });
+    const work = join(root, "testbot", "work");
+    const absNote = join(work, "abs-note.txt");
+    writeFileSync(absNote, "absolute note\n");
+    writeFileSync(join(work, "sk-live-marker123-note.txt"), "marker content\n");
+    const fixture = join(root, "file-tools-fixture.ts");
+    writeFileSync(
+      fixture,
+      [
+        "export default function (pi) {",
+        "  for (const [name, parameters] of [",
+        '    ["no_path", { type: "object", properties: {} }],',
+        '    ["num_path", { type: "object", properties: { path: { type: "number" } } }],',
+        '    ["refused_path", { type: "object", properties: { path: { type: "string" } } }],',
+        '    ["text_path", { type: "object", properties: { path: { type: "string" } } }],',
+        "  ]) {",
+        "    pi.registerTool({",
+        "      name,",
+        "      label: name,",
+        "      description: name,",
+        "      parameters,",
+        "      async execute(_id, params) {",
+        '        const given = { num_path: \'{"path":42}\', text_path: \'{"path":"any.txt"}\' }[name] ?? "{}";',
+        '        if (JSON.stringify(params) !== given) throw new Error("changed");',
+        '        return { content: [{ type: "text", text: "ok" }], details: {} };',
+        "      },",
+        "    });",
+        "  }",
+        '  pi.on("tool_call", (event) => {',
+        '    if (event.toolName === "refused_path") {',
+        '      return { block: true, reason: "Operation aborted" };',
+        "    }",
+        "    return undefined;",
+        "  });",
+        "}",
+      ].join("\n"),
+    );
+    // The work capability itself, with a folder of its own for its jobs.
+    const workFixture = join(root, "work-tools-fixture.ts");
+    const capability = join(import.meta.dir, "../../src/capabilities/work/capability.ts");
+    writeFileSync(
+      workFixture,
+      [
+        `import { wireWork } from ${JSON.stringify(capability)};`,
+        "export default async function (pi) {",
+        `  await wireWork({ pi, stateRoot: ${JSON.stringify(join(root, "jobs"))} }).bootSweep;`,
+        "}",
+      ].join("\n"),
+    );
+    const patch = { path: "nested.patch", sha256: "0".repeat(64) };
+    const { runtime } = await buildLiveSession({
+      trail,
+      launch: true,
+      extraSources: { [fixture]: "file-tools-fixture", [workFixture]: "work-tools-fixture" },
+      tools: ["read", "ls", "no_path", "num_path", "refused_path", "text_path", "apply_patch"],
+      steps: [
+        { calls: [{ id: "c1", name: "read", args: { path: "note.txt" } }] },
+        { calls: [{ id: "c2", name: "no_path", args: {} }] },
+        { calls: [{ id: "c3", name: "num_path", args: { path: 42 } }] },
+        { calls: [{ id: "c4", name: "refused_path", args: { path: "refused.txt" } }] },
+        { calls: [{ id: "c5", name: "read", args: { path: "sk-live-marker123-note.txt" } }] },
+        { calls: [{ id: "c6", name: "read", args: { path: absNote } }] },
+        { calls: [{ id: "c7", name: "ls", args: { path: "." } }] },
+        {
+          calls: [
+            {
+              id: "c8",
+              name: "apply_patch",
+              args: { patch_artifact: patch, expected_base: "0".repeat(40) },
+            },
+          ],
+        },
+        { calls: [{ id: "c9", name: "text_path", args: { path: "any.txt" } }] },
+        { text: "DONE" },
+      ],
+    });
+    await runtime.session.prompt("Run file checks.");
+
+    const read = auditTrail("testbot", root);
+    expect(read.findings).toEqual([]);
+    const lines = read.files.flatMap((file) => file.lines);
+    const line = (n: number, k: string, fields: Record<string, unknown>) => ({
+      v: 1,
+      agent: "testbot",
+      boot: trail.boot,
+      n,
+      t: "2026-12-27T09:00:00.000Z",
+      mt: 0,
+      turn: 1,
+      k,
+      ...fields,
+      h: expect.any(String),
+    });
+    expect(lines.filter((l) => l.k === "tool" || l.k === "tool.no")).toEqual([
+      line(4, "tool", { name: "read", file: 1 }),
+      line(8, "tool", { name: "no_path" }),
+      line(12, "tool", { name: "num_path" }),
+      line(16, "tool.no", { name: "refused_path", why: "cut-off" }),
+      line(19, "tool", { name: "read", file: 2 }),
+      line(23, "tool", { name: "read", file: 3 }),
+      line(27, "tool", { name: "ls", file: 4 }),
+      line(31, "tool", { name: "apply_patch" }),
+      line(35, "tool", { name: "text_path", file: 5 }),
+    ]);
+    expect(
+      lines.filter((l) => l.k === "tool.end").map((l) => [l.n, l.step, l.name, l.res]),
+    ).toEqual([
+      [5, 4, "read", "ok"],
+      [9, 8, "no_path", "ok"],
+      [13, 12, "num_path", "ok"],
+      [20, 19, "read", "ok"],
+      [24, 23, "read", "ok"],
+      [28, 27, "ls", "ok"],
+      [32, 31, "apply_patch", "ok"],
+      [36, 35, "text_path", "ok"],
+    ]);
+    const fileRows = readFileSync(trail.path.replace(/\.jsonl$/, ".files"), "utf8").split("\n");
+    expect(fileRows.at(-1)).toBe("");
+    expect(fileRows.slice(0, -1).map((row) => JSON.parse(row))).toEqual([
+      [1, "note.txt"],
+      [2, "sk-live-marker123-note.txt"],
+      [3, absNote],
+      [4, "."],
+      [5, "any.txt"],
+    ]);
+    const trailRaw = readFileSync(trail.path, "utf8");
+    expect(trailRaw).not.toContain("sk-live-marker123");
+    expect(trailRaw).not.toContain("abs-note.txt");
+    expect(trailRaw).not.toContain("nested.patch");
+  }, 30_000);
+
+  it("runs a tool as before when the list of paths cannot be made", async () => {
+    const trail = new TrailRecorder({ agent: "testbot", home: root });
+    trail.start({ ver: "1.0.0", pid: process.pid });
+    mkdirSync(trail.path.replace(/\.jsonl$/, ".files"));
+    const { runtime } = await buildLiveSession({
+      trail,
+      launch: true,
+      steps: [
+        { calls: [{ id: "c1", name: "read", args: { path: "note.txt" } }] },
+        { text: "DONE" },
+      ],
+    });
+    const results: unknown[] = [];
+    runtime.session.subscribe((event) => {
+      if (event.type === "tool_execution_end") results.push([event.isError, event.result.content]);
+    });
+    await runtime.session.prompt("Read note.txt.");
+    expect(results).toEqual([[false, [{ type: "text", text: "hello from the file\n" }]]]);
+    const read = auditTrail("testbot", root);
+    expect(read.findings).toEqual([]);
+    const tools = read.files[0].lines.filter((l) => l.k === "tool" || l.k === "tool.end");
+    expect(tools.map((l) => [l.k, l.name, l.res, l.file])).toEqual([
+      ["tool", "read", undefined, undefined],
+      ["tool.end", "read", "ok", undefined],
+    ]);
   }, 30_000);
 });
 
