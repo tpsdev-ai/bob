@@ -3,7 +3,7 @@
 // extensions, pi's tool loop and the turn admission. Fake, on 127.0.0.1: the model and Flair.
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { generateKeyPairSync } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -29,6 +29,7 @@ import { runInteractiveSession } from "../../../src/shell/session.js";
 import { runtimeEventBus } from "../../../src/shell/turn-admission.js";
 import type { TurnOrigin } from "../../../src/shell/turn-origin.js";
 import { createBoundAdmission as createTurnAdmission } from "../../shell/bound-admission.js";
+import { watchSessionFolders } from "../../shell/session-folder-watch.js";
 
 const AGENT = "agent-a";
 const CHANNEL = "111111111111111111";
@@ -127,6 +128,8 @@ async function open(role: string, capabilities = ["flair"], own = "", fallbacks 
   const dir = join(root, AGENT);
   mkdirSync(join(dir, "work"), { recursive: true });
   mkdirSync(join(dir, ".pi-agent"), { recursive: true });
+  mkdirSync(join(dir, ".pi-agent", "sessions"), { recursive: true });
+  chmodSync(join(dir, ".pi-agent", "sessions"), 0o755);
   writeFileSync(join(dir, "soul.md"), "You are Testbot.");
   const keyFile = join(root, "agent.key");
   const { privateKey } = generateKeyPairSync("ed25519");
@@ -616,7 +619,14 @@ describe("the source of a memory (#604)", () => {
         }),
       });
     office.args = { content: "a fact" };
-    expect(await runLaunch({ ...options, interactive: typed({}) })).toBe(0);
+    const folders = watchSessionFolders();
+    try {
+      expect(await runLaunch({ ...options, interactive: typed({}) })).toBe(0);
+    } finally {
+      folders.spy.mockRestore();
+    }
+    // Closed before pi is given it.
+    expect(folders.given).toEqual([[join(root, AGENT, ".pi-agent", "sessions"), 0o700]]);
     office.args = { content: "a fact", share: true };
     expect(await runLaunch({ ...options, interactive: typed({}) })).toBe(0);
     expect(office.answers.at(-1)).toContain("cannot tell where this turn came from");
