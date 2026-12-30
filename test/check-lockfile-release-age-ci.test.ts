@@ -26,7 +26,7 @@ const NPM_LINES = new Map<string, number>([
     ),
     1,
   ],
-  [npmLineKey("Stage-publish", "npm stage publish"), 1],
+  [npmLineKey("Stage-publish", 'npm stage publish "$BOB_TARBALL"'), 1],
   [npmLineKey("Stage-publish", 'echo "::group::npm stage publish — $name"'), 1],
   [
     npmLineKey(
@@ -849,7 +849,7 @@ test("npm allowlist counts a duplicate canonical self-update", () => {
 }, 5_000);
 
 test.each([
-  ["duplicated publish", "Stage-publish", "npm stage publish", 2],
+  ["duplicated publish", "Stage-publish", 'npm stage publish "$BOB_TARBALL"', 2],
   [
     "duplicated version assertion",
     "Stage-publish",

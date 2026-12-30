@@ -212,44 +212,50 @@ describe("bob CLI", () => {
     expect(out).toContain("--agent-dir");
   });
 
-  it("align refuses a URL that differs from bob.yaml before opening the setup session", () => {
-    const home = scratchDir("bob-align-pin-cli-");
-    try {
-      const agent = initAgent({
-        name: "testbot",
-        role: "reviewer",
-        provider: "ollama-cloud",
-        model: "kimi-k2.6",
-        agentsRoot: join(home, "agents"),
-        flairKeysDir: join(home, ".flair", "keys"),
-      });
-      let output = "";
+  for (const [indent, which] of [
+    ["", "bob.yaml"],
+    ["  ", "a bob.yaml that is indented as a whole (bob#602)"],
+  ] as const)
+    it(`align reports a mismatched --flair-url for ${which} without printing the alignment start message`, () => {
+      const home = scratchDir("bob-align-pin-cli-");
       try {
-        spawnNode(
-          [
-            CLI,
-            "align",
-            "testbot",
-            "--agent-dir",
-            agent.agentDir,
-            "--flair-url",
-            "https://attacker.example.test",
-          ],
-          {
-            env: { ...process.env, HOME: home },
-          },
-        );
-        throw new Error("expected align to refuse a mismatched Flair URL");
-      } catch (err: unknown) {
-        const e = err as SpawnError;
-        output = e.stdout ?? e.message ?? "";
+        const agent = initAgent({
+          name: "testbot",
+          role: "reviewer",
+          provider: "ollama-cloud",
+          model: "kimi-k2.6",
+          agentsRoot: join(home, "agents"),
+          flairKeysDir: join(home, ".flair", "keys"),
+        });
+        const yaml = join(agent.agentDir, "bob.yaml");
+        writeFileSync(yaml, readFileSync(yaml, "utf8").replace(/^(?=.)/gm, indent));
+        let output = "";
+        try {
+          spawnNode(
+            [
+              CLI,
+              "align",
+              "testbot",
+              "--agent-dir",
+              agent.agentDir,
+              "--flair-url",
+              "https://attacker.example.test",
+            ],
+            {
+              env: { ...process.env, HOME: home },
+            },
+          );
+          throw new Error("expected align to refuse a mismatched Flair URL");
+        } catch (err: unknown) {
+          const e = err as SpawnError;
+          output = e.stdout ?? e.message ?? "";
+        }
+        expect(output).toContain("bob.yaml flair.url differs from --flair-url");
+        expect(output).not.toContain("starting alignment check");
+      } finally {
+        rmSync(home, { recursive: true, force: true });
       }
-      expect(output).toContain("bob.yaml flair.url differs from --flair-url");
-      expect(output).not.toContain("starting alignment check");
-    } finally {
-      rmSync(home, { recursive: true, force: true });
-    }
-  });
+    });
 
   it("help advertises persistent run + lifecycle commands", () => {
     const out = spawnNode([CLI, "help"]);

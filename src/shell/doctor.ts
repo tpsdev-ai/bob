@@ -73,6 +73,7 @@ import {
   parseBobYamlBlock,
   readAgentRole,
   readBlock,
+  readBobYamlText,
   readCapabilities,
   readPrivateAnswers,
   readProviderLimits,
@@ -493,7 +494,7 @@ export function runDoctor(opts: DoctorOptions): DoctorReport {
   let yamlText: string | undefined;
   let bobYamlReadError: string | undefined;
   try {
-    yamlText = readFileSync(bobYamlPath, "utf8");
+    yamlText = readBobYamlText(bobYamlPath);
   } catch (err) {
     bobYamlReadError =
       (err as NodeJS.ErrnoException).code ?? (err instanceof Error ? err.message : String(err));
@@ -930,7 +931,7 @@ function contextWindowCheck(yamlPath: string, registry?: ProviderRegistry): Doct
   const name = "provider.context_window";
   let yamlText: string;
   try {
-    yamlText = readFileSync(yamlPath, "utf8");
+    yamlText = readBobYamlText(yamlPath);
   } catch (err) {
     // A file doctor cannot read is not a window it has checked: FAIL, never SKIP.
     return {
@@ -1000,7 +1001,7 @@ function providerRefusalCheck(
   // The providers bob.yaml lists, as the file names them (runtime id and model).
   let listed: string[] | undefined;
   try {
-    const yamlText = readFileSync(yamlPath, "utf8");
+    const yamlText = readBobYamlText(yamlPath);
     const block = readProviderLimits(yamlText, registry);
     const primaryProvider = declaredProviderName(yamlText);
     const primaryModel = declaredProviderModel(yamlText);
@@ -1069,7 +1070,7 @@ function toolAllowlistCheck(yamlPath: string): DoctorCheck {
   const name = "tool allowlist";
   let yamlText: string;
   try {
-    yamlText = readFileSync(yamlPath, "utf8");
+    yamlText = readBobYamlText(yamlPath);
   } catch {
     return { name, status: "skip", detail: `${yamlPath} unreadable` };
   }

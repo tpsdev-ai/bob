@@ -221,7 +221,7 @@ test.each([
         [
           "#!/bin/sh",
           'if [ "$1" = "--version" ]; then echo "$BOB_TEST_NPM_VERSION"; exit "$BOB_TEST_NPM_PROBE_STATUS"; fi',
-          'if [ "$1" = "stage" ] && [ "$2" = "publish" ]; then touch "$BOB_TEST_PUBLISH_MARKER"; exit 0; fi',
+          'if [ "$1" = "stage" ] && [ "$2" = "publish" ]; then printf "%s" "$3" > "$BOB_TEST_PUBLISH_MARKER"; exit 0; fi',
           "exit 2",
           "",
         ].join("\n"),
@@ -235,6 +235,7 @@ test.each([
           BOB_TEST_NPM_VERSION: matches ? version : "0.0.0",
           BOB_TEST_NPM_PROBE_STATUS: String(probeStatus),
           BOB_TEST_PUBLISH_MARKER: marker,
+          BOB_TARBALL: join(root, "bob.tgz"),
         },
         encoding: "utf8",
       });
@@ -243,6 +244,7 @@ test.each([
       expect(existsSync(marker)).toBe(allowed);
       if (probeStatus !== 0) expect(result.stderr).toContain("npm --version failed");
       if (!matches) expect(result.stderr).toContain(`expected the pinned ${version}`);
+      if (allowed) expect(readFileSync(marker, "utf8")).toBe(join(root, "bob.tgz"));
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

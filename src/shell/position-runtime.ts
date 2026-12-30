@@ -23,7 +23,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, readFileSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { readAgentRole, readCapabilities, readTools } from "./bob-yaml.js";
+import { readAgentRole, readBobYamlText, readCapabilities, readTools } from "./bob-yaml.js";
 import { lookupCapability } from "./capability-catalog.js";
 import { resolveCapabilities } from "./capability-loader.js";
 import {
@@ -526,7 +526,7 @@ export function adoptAgent(opts: AdoptOptions): AdoptResult {
   const yamlPath = join(agentDir, "bob.yaml");
   let yamlText: string;
   try {
-    yamlText = readFileSync(yamlPath, "utf8");
+    yamlText = readBobYamlText(yamlPath);
   } catch (err) {
     if ((err as NodeJS.ErrnoException)?.code === "ENOENT") {
       refuse(
@@ -698,7 +698,7 @@ export function positionDiff(input: {
   const baseline = readBaseline(hostRoot, input.name);
   if (!baseline) refuse(`${input.name} has a grant but no baseline record (re-run adoption).`);
   const agentDir = join(input.agentsRoot, input.name);
-  const yamlText = readFileSync(join(agentDir, "bob.yaml"), "utf8");
+  const yamlText = readBobYamlText(join(agentDir, "bob.yaml"));
   const position = loadPosition(grant.position.name, {
     root: input.positionsRoot ?? DEFAULT_POSITIONS_ROOT,
   });

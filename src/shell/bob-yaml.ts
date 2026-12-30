@@ -1,4 +1,4 @@
-import { statSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, resolve } from "node:path";
 import { isAlias, isMap, isSeq, type Node, parseDocument } from "yaml";
@@ -15,6 +15,22 @@ import {
   type SessionBudget,
 } from "./session-budget.js";
 
+/** The text of the `bob.yaml` at `path` as a launch reads it: without an indentation, in
+ *  spaces, that the whole file has in common. */
+export function readBobYamlText(path: string): string {
+  const text = readFileSync(path, "utf8");
+  const lines = text.split(/\r?\n/);
+  // The lines that are not blank and no comment: only spaces and tabs may stand before its "#",
+  // and a byte order mark at the start of the file.
+  const content = lines.filter((line) => !/^[ \t]*(?:#|$)/.test(line));
+  if (/^\uFEFF[ \t]*(?:#|$)/.test(lines[0])) content.shift();
+  const indent = content.reduce((min, line) => Math.min(min, line.search(/[^ ]/)), Infinity);
+  if (!Number.isFinite(indent) || indent === 0) return text;
+  return lines
+    .map((line) => (line.startsWith(" ".repeat(indent)) ? line.slice(indent) : line))
+    .join("\n");
+}
+
 // Read the top-level `capabilities:` block as a string list. Supports the
 // block-sequence form bob writes:
 //
@@ -28,36 +44,34 @@ export function readCapabilities(yamlText: string): string[] {
   const lines = yamlText.split(/\r?\n/);
   for (let i = 0; i < lines.length; i++) {
     const line = stripYamlComment(lines[i]);
-    // Drop the post-colon `\s*` (the capture trims anyway) to avoid a
-    // polynomial regex (CodeQL js/polynomial-redos) — `\s*` overlapping `(.*)`.
-    const m = line.match(/^capabilities\s*:(.*)$/);
-    if (!m) continue;
+    const header = matchKey(line);
+    if (header?.name !== "capabilities") continue;
 
-    const inline = m[1].trim();
+    const inline = header.rest;
     // Inline-flow form: capabilities: [a, b, c] (also handles `[]`).
     if (inline.startsWith("[")) {
-      const inner = inline.replace(/^\[/, "").replace(/\]\s*$/, "");
+      const inner = stripBrackets(inline);
       // Capability names stay TEXT: an unquoted `001` or a long number is a
       // name, not a number (as on main). Other lists still coerce scalars.
       return splitList(inner).map((item) => stripQuotes(item));
     }
-    // Inline scalar after the colon is unusual for a list; ignore it and read
-    // the following block-sequence items.
+    // Only an empty remainder starts a block list.
+    if (inline !== "") return [];
 
     // Block-sequence form: subsequent `  - item` lines until the next
     // column-0 key (or EOF).
     const items: string[] = [];
     for (let j = i + 1; j < lines.length; j++) {
       const l = stripYamlComment(lines[j]);
-      if (l.trim() === "" || l.trim().startsWith("#")) continue;
+      const t = unindented(l);
+      if (t === "") continue;
       // A new column-0, non-comment key ends the block.
       if (/^[A-Za-z0-9_-]+\s*:/.test(l)) break;
-      // Trim first, then a literal "-" prefix check — avoids the polynomial
-      // regex `^\s+-\s*(.+?)\s*$` (CodeQL js/polynomial-redos) on adversarial
-      // whitespace. (Column-0 keys are already handled by the break above.)
-      const t = l.trim();
+      // A literal "-" prefix check on the text without leading spaces and tabs — avoids the
+      // polynomial regex `^\s+-\s*(.+?)\s*$` (CodeQL js/polynomial-redos) on adversarial
+      // whitespace.
       if (t.startsWith("-")) {
-        items.push(stripQuotes(t.slice(1).trim()));
+        items.push(stripQuotes(trimBlanks(t.slice(1))));
       } else {
         // Non-list, deeper-indented content under capabilities: stop — the
         // block sequence has ended.
@@ -118,7 +132,7 @@ export function readTools(yamlText: string): ToolsBlock | undefined {
   // for the block: `tools:` followed by allow:/exclude:/allowResidentShell: on
   // indented lines.
   const inline = /^tools[ \t]*:(.*)$/m.exec(yamlText);
-  const inlineValue = stripYamlComment(inline?.[1] ?? "").trim();
+  const inlineValue = trimBlanks(stripYamlComment(inline?.[1] ?? ""));
   if (inlineValue !== "") {
     throw new BobYamlError(
       "tools",
@@ -174,8 +188,8 @@ function toToolNames(value: unknown): string[] | undefined {
   const list = Array.isArray(value) ? value : [value];
   const names: string[] = [];
   for (const item of list) {
-    if (typeof item !== "string" || item.trim() === "") return undefined;
-    names.push(item.trim());
+    if (typeof item !== "string" || trimBlanks(item) === "") return undefined;
+    names.push(trimBlanks(item));
   }
   return names;
 }
@@ -647,7 +661,7 @@ export function readPrivateAnswers(yamlText: string): PrivateAnswersBlock | unde
 // Absent keys fall back to the role. Unknown keys and malformed values throw.
 export function readSessionBudget(yamlText: string): SessionBudget {
   const inline = /^session[ \t]*:(.*)$/m.exec(yamlText);
-  const inlineValue = stripYamlComment(inline?.[1] ?? "").trim();
+  const inlineValue = trimBlanks(stripYamlComment(inline?.[1] ?? ""));
   if (inlineValue !== "") {
     throw new BobYamlError(
       "session",
@@ -704,9 +718,10 @@ function wholeSeconds(value: unknown): number | undefined {
 }
 
 // Refuse a second top-level `run:` line (block or inline form) and a direct
-// sub-key of `run:` set twice, naming the key and both lines. Scans with the
-// same column-0 key rule as readBlock; a direct sub-key is a `name:` line at the
-// indent of the block's first content line.
+// sub-key of `run:` set twice, naming the key and both lines. Its rule for a key
+// is looser than readBlock's (any white space before the colon, anything after
+// it), so it also refuses some pairs of which readBlock takes one; a direct
+// sub-key is a `name:` line at the indent of the block's first content line.
 function refuseDuplicateRunKeys(yamlText: string): void {
   const lines = yamlText.split(/\r?\n/);
   let runLine: number | undefined;
@@ -756,7 +771,7 @@ function readRunSettings(yamlText: string): {
 } {
   refuseDuplicateRunKeys(yamlText);
   const inline = /^run[ \t]*:(.*)$/m.exec(yamlText);
-  const inlineValue = stripYamlComment(inline?.[1] ?? "").trim();
+  const inlineValue = trimBlanks(stripYamlComment(inline?.[1] ?? ""));
   if (inlineValue !== "") {
     throw new BobYamlError(
       "run",
@@ -840,7 +855,7 @@ export function readRunLimits(yamlText: string): RunLimitsBlock {
 export function readAgentRole(yamlText: string): string {
   const block = readBlock(yamlText, "agent");
   const raw = block?.role;
-  if (typeof raw !== "string" || raw.trim() === "") {
+  if (typeof raw !== "string" || trimBlanks(raw) === "") {
     throw new BobYamlError(
       "agent",
       lineOfKey(yamlText, "agent", "role"),
@@ -849,7 +864,7 @@ export function readAgentRole(yamlText: string): string {
         : `"role" must be a role name (ea, jarvis, writer, reviewer, coder, qa, builder-local, custom).`,
     );
   }
-  return raw.trim();
+  return trimBlanks(raw);
 }
 
 // Read the top-level `resident:` flag. True means the agent runs unattended
@@ -860,7 +875,7 @@ export function readAgentRole(yamlText: string): string {
 export function readResident(yamlText: string): boolean {
   const m = yamlText.match(/^resident[ \t]*:(.*)$/m);
   if (!m) return false;
-  const value = stripYamlComment(m[1]).trim();
+  const value = trimBlanks(stripYamlComment(m[1]));
   if (value === "true") return true;
   if (value === "false") return false;
   throw new BobYamlError(
@@ -991,12 +1006,6 @@ const SUPPORTED_SHAPES =
 //     `subKey: value` lines indented deeper than its `-`. Every value in a
 //     mapping item is a scalar or an inline-flow list. (Needed by the
 //     observatory capability's `agents`.)
-//
-// Everything else THROWS BobYamlError — notably: nested mappings (at block
-// level or inside a list item), nested lists, flow mappings (`{a: b}`), an
-// empty `-`, a list whose items mix scalars and mappings, ragged indentation,
-// and any line that isn't recognizable as one of the above. Growing past this
-// grammar means swapping in a real YAML parser, not widening this one.
 export function readBlock(yamlText: string, key: string): Record<string, unknown> | undefined {
   const lines = yamlText.split(/\r?\n/);
   let inBlock = false;
@@ -1009,29 +1018,39 @@ export function readBlock(yamlText: string, key: string): Record<string, unknown
   // The block-sequence list opened by the most recent value-less sub-key, if
   // it's still open. Closed by a sub-key at baseIndent, a column-0 key, or EOF.
   let list: OpenList | undefined;
+  // Remember the header line if text remains after removing its comment.
+  let valueLine: number | undefined;
 
   for (let i = 0; i < lines.length; i++) {
     const rawLine = stripYamlComment(lines[i]);
     const lineNo = i + 1;
 
-    if (/^[A-Za-z0-9_-]+\s*:/.test(rawLine)) {
+    const header = matchKey(rawLine);
+    if (header) {
       // A column-0 key. Are we entering, or leaving, our block?
-      const km = rawLine.match(/^([A-Za-z0-9_-]+)\s*:(.*)$/);
-      const isOurs = km?.[1] === key;
-      inBlock = isOurs === true;
+      const isOurs = header.name === key;
+      inBlock = isOurs;
       baseIndent = undefined;
       list = undefined;
       if (isOurs) {
         found = true;
-        // An inline value on the block key (e.g. `discord: foo`) is ignored;
-        // the block form is `discord:` followed by indented sub-keys.
+        // An inline value alone contributes no settings. Reject subsequent
+        // content in this block after skipping blank lines and comments.
+        valueLine = header.rest === "" ? undefined : lineNo;
       }
       continue;
     }
     if (!inBlock) continue;
 
-    const t = rawLine.trim();
-    if (t === "" || t.startsWith("#")) continue;
+    const t = unindented(rawLine);
+    if (t === "") continue;
+    if (valueLine !== undefined) {
+      throw new BobYamlError(
+        key,
+        valueLine,
+        `"${key}:" has text after the colon. To put settings below it, leave the rest of the line blank or add only a comment.`,
+      );
+    }
     const indent = rawLine.length - rawLine.replace(/^ +/, "").length;
     if (baseIndent === undefined) {
       if (t.startsWith("-")) {
@@ -1072,7 +1091,7 @@ export function readBlock(yamlText: string, key: string): Record<string, unknown
         );
       }
 
-      const after = t.slice(1).trim();
+      const after = trimBlanks(t.slice(1));
       if (after === "") {
         throw new BobYamlError(
           key,
@@ -1150,15 +1169,13 @@ export function readBlock(yamlText: string, key: string): Record<string, unknown
     }
     list = undefined;
 
-    // A `name: value` sub-key. (No leading/trailing `\s*` in the pattern —
-    // coerceScalar trims; avoids CodeQL js/polynomial-redos.)
-    const m = t.match(/^([A-Za-z0-9_-]+)\s*:(.*)$/);
-    if (!m) {
+    // A `name: value` sub-key.
+    const kv = matchKey(t);
+    if (!kv) {
       throw new BobYamlError(key, lineNo, `expected "name: value". ${SUPPORTED_SHAPES}`);
     }
-    const subKey = m[1];
+    const { name: subKey, rest } = kv;
     refuseReservedKey(key, lineNo, subKey);
-    const rest = m[2].trim();
     if (rest.startsWith("[")) {
       // Inline-flow list.
       out[subKey] = splitList(stripBrackets(rest)).map(coerceScalar);
@@ -1211,7 +1228,7 @@ function refuseReservedKey(key: string, lineNo: number, name: string): void {
 function matchKey(s: string): { name: string; rest: string } | undefined {
   const m = s.match(/^([A-Za-z0-9_-]+)[ \t]*:([ \t].*)?$/);
   if (!m) return undefined;
-  return { name: m[1], rest: (m[2] ?? "").trim() };
+  return { name: m[1], rest: trimBlanks(m[2] ?? "") };
 }
 
 // Assign one `name: value` inside a mapping list item. Values are scalars or
@@ -1306,6 +1323,16 @@ function addCronKv(obj: Record<string, string>, kv: string): void {
   const m = kv.match(/^([A-Za-z0-9_-]+)\s*:(.*)$/);
   if (!m) return;
   obj[m[1]] = String(coerceScalar(m[2].trim()));
+}
+
+/** Remove leading spaces and tabs. Preserve a leading no-break space. */
+const unindented = (line: string): string => line.replace(/^[ \t]+/, "");
+
+/** The text without spaces and tabs at both ends. `trim()` takes a no-break space off too. */
+export function trimBlanks(text: string): string {
+  let end = text.length;
+  while (end > 0 && (text[end - 1] === " " || text[end - 1] === "\t")) end--;
+  return unindented(text.slice(0, end));
 }
 
 // Remove a YAML comment from one line. A `#` starts a comment at the start of
@@ -1419,8 +1446,8 @@ function splitList(inner: string): string[] {
       item += inner[i];
       i++;
     }
-    const trimmed = item.trim();
-    if (trimmed !== "") items.push(trimmed);
+    item = trimBlanks(item);
+    if (item !== "") items.push(item);
     if (i < inner.length && inner[i] === ",") i++;
   }
   return items;
@@ -1431,14 +1458,14 @@ function stripQuotes(s: string): string {
 }
 
 function coerceScalar(raw: string): unknown {
-  const trimmed = raw.trim();
+  const text = trimBlanks(raw);
   // An explicitly-quoted scalar is a STRING — no bool/number coercion. This is
   // load-bearing for Discord channel snowflakes (`'111'` must stay "111", not
   // become 111, so it satisfies a string schema).
   const quoted =
-    (trimmed.startsWith('"') && trimmed.endsWith('"') && trimmed.length >= 2) ||
-    (trimmed.startsWith("'") && trimmed.endsWith("'") && trimmed.length >= 2);
-  const v = stripQuotes(trimmed);
+    (text.startsWith('"') && text.endsWith('"') && text.length >= 2) ||
+    (text.startsWith("'") && text.endsWith("'") && text.length >= 2);
+  const v = stripQuotes(text);
   if (quoted) return v;
   if (v === "true") return true;
   if (v === "false") return false;
