@@ -2338,6 +2338,39 @@ describe("the reader", () => {
     },
   );
 
+  it("folds only lines that are equal in every word, failed ones too, each with its own times", () => {
+    const clock = { t: Date.UTC(2026, 11, 27, 9, 0, 0) };
+    const r = rec("agent-a", clock);
+    const to = { host: "a.test", port: 443 };
+    const get = { ...to, m: "GET", st: 200 };
+    const failed = { ...to, m: "GET", err: "ECONNRESET" };
+    const lines: [string, Record<string, unknown>, string][] = [
+      ["conn", to, "connection to a.test:443"],
+      ["conn", { ...to, host: "b.test" }, "connection to b.test:443"],
+      ["conn", { ...to, port: 444 }, "connection to a.test:444"],
+      ["conn", { ...to, err: "ECONNREFUSED" }, "connection to a.test:443 failed (ECONNREFUSED)"],
+      ["conn", { ...to, err: "ETIMEDOUT" }, "connection to a.test:443 failed (ETIMEDOUT)"],
+      ["req", get, "request GET: a.test:443 200"],
+      ["req", { ...get, host: "b.test" }, "request GET: b.test:443 200"],
+      ["req", { ...get, port: 444 }, "request GET: a.test:444 200"],
+      ["req", { ...get, m: "POST" }, "request POST: a.test:443 200"],
+      ["req", { ...get, st: 500 }, "request GET: a.test:443 500"],
+      ["req", failed, "request GET: a.test:443 ECONNRESET"],
+      ["req", { ...failed, err: "ETIMEDOUT" }, "request GET: a.test:443 ETIMEDOUT"],
+    ];
+    const round = () =>
+      lines.map(([kind, fields]) => {
+        clock.t += 1000;
+        r.record(kind, fields);
+        return new Date(clock.t).toLocaleString("sv-SE");
+      });
+    const [first, last] = [round(), round()];
+    const said = formatReport(auditTrail("agent-a", home), undefined, clock.t).slice(0, -3);
+    expect(said).toEqual(
+      lines.map(([, , text], i) => `${first[i]} ${text}, 2 times until ${last[i]}`),
+    );
+  });
+
   it("folds neither two equal arrivals nor connections of two processes", () => {
     const clock = { t: Date.UTC(2026, 11, 27, 9, 0, 0) };
     for (const r of [rec("agent-a", clock), rec("agent-a", clock)]) {
