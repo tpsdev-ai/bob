@@ -37,6 +37,7 @@ import { TrailRecorder } from "../../src/shell/trail/record.js";
 import { createTurnAdmission } from "../../src/shell/turn-admission.js";
 
 const STUB_PROVIDER = "bob-trail-stub";
+const STUB_PROVIDER_TWO = "bob-trail-stub-other";
 const STUB_API = "bob-trail-stub-api";
 const SETTINGS_KINDS = new Set(["set", "set.cap", "set.tool"]);
 
@@ -173,15 +174,15 @@ async function stubRuntime(steps: ScriptStep[], fields: object = {}): Promise<Mo
     authPath: join(root, "testbot", ".pi-agent", "auth.json"),
     modelsPath: null,
   });
-  modelRuntime.registerProvider(STUB_PROVIDER, {
-    name: "Stub",
-    apiKey: "stub-key",
-    api: STUB_API,
-    baseUrl: "http://localhost:0",
-    streamSimple: scriptedSteps(steps),
-    models: [
-      {
-        id: "claude-sonnet-4-6",
+  for (const name of [STUB_PROVIDER, STUB_PROVIDER_TWO])
+    modelRuntime.registerProvider(name, {
+      name: "Stub",
+      apiKey: "stub-key",
+      api: STUB_API,
+      baseUrl: "http://localhost:0",
+      streamSimple: scriptedSteps(steps),
+      models: ["claude-sonnet-4-6", "claude-haiku-4-5"].map((id) => ({
+        id,
         name: "Stub",
         api: STUB_API,
         reasoning: false,
@@ -190,9 +191,8 @@ async function stubRuntime(steps: ScriptStep[], fields: object = {}): Promise<Mo
         contextWindow: 200_000,
         maxTokens: 4096,
         ...fields,
-      },
-    ],
-  });
+      })),
+    });
   return modelRuntime;
 }
 
@@ -383,6 +383,7 @@ describe("a real pi session with a recorder", () => {
         '    ["num_path", { type: "object", properties: { path: { type: "number" } } }],',
         '    ["refused_path", { type: "object", properties: { path: { type: "string" } } }],',
         '    ["text_path", { type: "object", properties: { path: { type: "string" } } }],',
+        '    ["excluded_path", { type: "object", properties: {} }],',
         "  ]) {",
         "    pi.registerTool({",
         "      name,",
@@ -422,7 +423,17 @@ describe("a real pi session with a recorder", () => {
       trail,
       launch: true,
       extraSources: { [fixture]: "file-tools-fixture", [workFixture]: "work-tools-fixture" },
-      tools: ["read", "ls", "no_path", "num_path", "refused_path", "text_path", "apply_patch"],
+      tools: [
+        "read",
+        "ls",
+        "no_path",
+        "num_path",
+        "refused_path",
+        "text_path",
+        "apply_patch",
+        "excluded_path",
+      ],
+      excludeTools: ["excluded_path"],
       steps: [
         { calls: [{ id: "c1", name: "read", args: { path: "note.txt" } }] },
         { calls: [{ id: "c2", name: "no_path", args: {} }] },
@@ -448,6 +459,27 @@ describe("a real pi session with a recorder", () => {
 
     const read = auditTrail("testbot", root);
     expect(read.findings).toEqual([]);
+    // Every capability and every active tool has a row under this session's set line.
+    const settings = read.files
+      .flatMap((file) => file.lines)
+      .filter((line) => SETTINGS_KINDS.has(String(line.k)));
+    const set = settings.find((line) => line.k === "set");
+    expect(set).toMatchObject({ caps: 2, tools: 7 });
+    const rowsOf = (kind: string) =>
+      settings.filter((line) => line.k === kind).map((line) => [line.name, line.step]);
+    expect(rowsOf("set.cap")).toEqual([
+      ["file-tools-fixture", set?.n],
+      ["work-tools-fixture", set?.n],
+    ]);
+    expect(rowsOf("set.tool")).toEqual([
+      ["apply_patch", set?.n],
+      ["ls", set?.n],
+      ["no_path", set?.n],
+      ["num_path", set?.n],
+      ["read", set?.n],
+      ["refused_path", set?.n],
+      ["text_path", set?.n],
+    ]);
     const lines = withoutSettings(read.files.flatMap((file) => file.lines));
     const turn = lines.find((l) => l.k === "turn")?.n as number;
     expect(lines[0]?.k).toBe("turn");
@@ -584,7 +616,7 @@ describe("the settings a real session reports", () => {
     expect(lines[0].n).toBeLessThan(lines[3].n as number);
   }, 30_000);
 
-  it("writes settings once per distinct configuration and not on reload", async () => {
+  it("writes settings again only when they differ from the ones before, and not on a reload", async () => {
     const trail = new TrailRecorder({ agent: "testbot", home: root });
     const model = { reasoning: true };
     const high = await buildLiveSession({ trail, role: "builder", think: "high", model });
@@ -623,7 +655,78 @@ describe("the settings a real session reports", () => {
     expect(auditTrail("testbot", root).findings).toEqual([]);
   }, 30_000);
 
-  it("writes no line when a start-up check refuses the session", async () => {
+  it("writes the settings of a session made inside a turn under that turn's number", async () => {
+    const trail = new TrailRecorder({ agent: "testbot", home: root });
+    await buildLiveSession({ trail, steps: [{ text: "DONE" }] });
+    const admission = createTurnAdmission({
+      log: () => {},
+      trail,
+      ownSession: async () => {
+        const built = await buildLiveSession({
+          trail,
+          provider: STUB_PROVIDER_TWO,
+          steps: [{ text: "DONE" }],
+        });
+        return { session: built.runtime.session as unknown as RunSession, close: () => {} };
+      },
+    });
+    admission.start();
+    await admission.admitTurn({ kind: "discord", channelId: "1" }, "Hi.");
+    const read = auditTrail("testbot", root);
+    expect(read.findings).toEqual([]);
+    const lines = read.files.flatMap((file) => file.lines);
+    const sets = lines.filter((line) => line.k === "set");
+    expect(sets.map((line) => line.prov)).toEqual([STUB_PROVIDER, STUB_PROVIDER_TWO]);
+    const turn = lines.find((line) => line.k === "turn")?.n;
+    expect(typeof turn).toBe("number");
+    expect(sets[0].turn).toBeUndefined();
+    expect(sets[1].turn).toBe(turn);
+    for (const set of sets) {
+      const rows = lines.filter(
+        (line) =>
+          (line.k === "set.cap" || line.k === "set.tool") && line.step === set.n,
+      );
+      expect(rows).toHaveLength(Number(set.caps) + Number(set.tools));
+      expect(set).toMatchObject({ caps: 0, tools: 1 });
+    }
+    const report = formatReport(read).filter((text) => text.includes(" session: "));
+    expect(report).toHaveLength(2);
+    expect(report[0]).toContain(`model ${STUB_PROVIDER} claude-sonnet-4-6`);
+    expect(report[1]).toContain(`model ${STUB_PROVIDER_TWO} claude-sonnet-4-6`);
+  }, 30_000);
+
+  it("keeps the settings rows when a person chooses another model later", async () => {
+    const trail = new TrailRecorder({ agent: "testbot", home: root });
+    const { runtime } = await buildLiveSession({
+      trail,
+      steps: [{ text: "DONE" }, { text: "DONE" }],
+    });
+    const session = runtime.session as unknown as {
+      model?: { id: string };
+      prompt(text: string): Promise<void>;
+      setModel(model: object): Promise<void>;
+    };
+    await session.prompt("Hi.");
+    const lines = () => auditTrail("testbot", root).files.flatMap((file) => file.lines);
+    const settings = () =>
+      lines()
+        .filter((line) => SETTINGS_KINDS.has(String(line.k)))
+        .map((line) => [line.k, line.name, line.step, line.caps, line.tools]);
+    const before = settings();
+    const model = session.model;
+    if (model === undefined) throw new Error("missing session model");
+    await session.setModel({ ...model, id: "claude-haiku-4-5" });
+    expect(session.model?.id).toBe("claude-haiku-4-5");
+    await session.prompt("Again.");
+    expect(settings()).toEqual(before);
+    expect(
+      lines()
+        .filter((line) => line.k === "model")
+        .map((line) => line.model),
+    ).toEqual(["claude-sonnet-4-6", "claude-haiku-4-5"]);
+  }, 30_000);
+
+  it("writes no line when a check of the session factory refuses the session", async () => {
     const missingToolTrail = new TrailRecorder({ agent: "testbot", home: root });
     await expect(
       buildLiveSession({ trail: missingToolTrail, tools: ["read", "missing_tool"] }),
@@ -721,6 +824,8 @@ interface LiveSessionOptions {
   excludeTools?: string[];
   role?: string;
   think?: "off" | "low" | "high";
+  /** The provider that this session's config names; the stub registers two with one model id. */
+  provider?: string;
   exit?: (code: number) => void;
   buildSession?: typeof createAgentSessionFromServices;
   /** Where the session is saved; in memory when absent. */
@@ -731,8 +836,9 @@ interface LiveSessionOptions {
 async function buildLiveSession(opts: LiveSessionOptions) {
   const modelRuntime = await stubRuntime(opts.steps ?? DEFAULT_STEPS, opts.model);
   const agentDir = join(root, "testbot");
+  const provider = opts.provider ?? STUB_PROVIDER;
   const config: RunSessionConfig = {
-    provider: STUB_PROVIDER,
+    provider,
     model: "claude-sonnet-4-6",
     appendSystemPrompt: "You are Testbot.",
     cwd: join(agentDir, "work"),
@@ -744,7 +850,7 @@ async function buildLiveSession(opts: LiveSessionOptions) {
     capabilityBySource: opts.extraSources ?? {},
     capabilityEnv: {},
     tools: opts.tools ?? (opts.setupSoulPath !== undefined ? ["read", "write_soul"] : ["read"]),
-    modelLimits: { provider: STUB_PROVIDER, model: "claude-sonnet-4-6", contextWindow: 200_000 },
+    modelLimits: { provider, model: "claude-sonnet-4-6", contextWindow: 200_000 },
     ...(opts.trail && { trail: opts.trail }),
     ...(opts.role !== undefined ? { role: opts.role } : {}),
     ...(opts.think !== undefined ? { thinking: opts.think } : {}),
@@ -1523,7 +1629,7 @@ describe("an interactive launch records one turn per agent run", () => {
       [turn + 5, "tool.end", "read", "failed", turn + 3],
       [turn + 8, "turn.end", undefined, "cut-off", undefined],
     ]);
-    for (const line of lines.filter((l) => l.turn !== undefined)) expect(line.turn).toBe(turn);
+    for (const line of lines.slice(1)) expect(line.turn).toBe(turn);
     expect(read.findings).toHaveLength(0);
   }, 30_000);
 });
