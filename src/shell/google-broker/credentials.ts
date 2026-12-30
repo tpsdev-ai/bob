@@ -139,7 +139,7 @@ export function cachedTokenCount(agent: string): number {
 /** Where a refresh reads the token: the keychain, or the grant's own file. */
 export type RefreshTokens = Pick<RefreshTokenStore, "read">;
 
-/** The token of a grant that keeps it in its file, for both services; undefined for any other grant. */
+/** Reads the token from the grant's own file, for both services; undefined when it has no such key. */
 export function fileTokens(hostRoot: string, agent: string): RefreshTokens | undefined {
   const token = () => readGoogleGrant(hostRoot, agent)?.refreshToken;
   return token() === undefined ? undefined : { read: async () => token() ?? undefined };

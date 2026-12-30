@@ -30,8 +30,8 @@ export interface GoogleCommandIo {
   readonly setup?: Partial<Pick<SetupOptions, "random" | "consentTimeoutMs" | "writePolicy">>;
   /** The lines the other program sends `bob google sign-in` (production: process.stdin). */
   readonly input: GoogleSignInOptions["input"];
-  /** Sign-in seams (tests): the random source, the wait and the Time Machine seam. */
-  readonly signIn?: Partial<Pick<GoogleSignInOptions, "random" | "timeoutMs" | "noBackup">>;
+  /** Sign-in seams (tests): the random source, the wait and the tool of Time Machine. */
+  readonly signIn?: Partial<Pick<GoogleSignInOptions, "random" | "timeoutMs" | "tmutil">>;
 }
 
 export function productionGoogleIo(): GoogleCommandIo {

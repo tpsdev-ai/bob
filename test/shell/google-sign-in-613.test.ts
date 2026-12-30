@@ -12,6 +12,7 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -177,8 +178,8 @@ function google(over: GoogleOver = {}) {
 }
 
 interface RunOptions {
-  /** What the policy file holds before the run: a token (default), no key, or null. */
-  tokenInFile?: "token" | "none" | "null";
+  /** What the policy file holds before the run: a token (default), no key, null, or no file. */
+  tokenInFile?: "token" | "none" | "null" | "no file";
   status?: GooglePolicy["status"];
   revision?: number;
   account?: string;
@@ -186,7 +187,7 @@ interface RunOptions {
   grantRaw?: string;
   client?: boolean;
   googleOver?: GoogleOver;
-  noBackup?: (dir: string) => Promise<unknown>;
+  tmutil?: (verb: string, dir: string) => Promise<{ stdout: string }>;
   timeoutMs?: number;
   /** Lines for the other program, before the run. */
   before?: (input: PassThrough) => void;
@@ -201,21 +202,24 @@ interface RunOptions {
 async function run(over: RunOptions = {}) {
   if (over.client !== false) writeOAuthClient(hostRoot);
   writeFileSync(grantPath(), over.grantRaw ?? JSON.stringify(grantRequest(over.grant)));
-  writeGooglePolicy(
-    hostRoot,
-    basePolicy({
-      status: over.status ?? "active",
-      revision: over.revision ?? 4,
-      account: over.account ?? ACCOUNT,
-    }),
-    over.tokenInFile === "none"
-      ? undefined
-      : over.tokenInFile === "null"
-        ? null
-        : new Secret(OLD_TOKEN),
-  );
+  if (over.tokenInFile !== "no file") {
+    writeGooglePolicy(
+      hostRoot,
+      basePolicy({
+        status: over.status ?? "active",
+        revision: over.revision ?? 4,
+        account: over.account ?? ACCOUNT,
+      }),
+      over.tokenInFile === "none"
+        ? undefined
+        : over.tokenInFile === "null"
+          ? null
+          : new Secret(OLD_TOKEN),
+    );
+  }
   over.afterPolicy?.();
-  const before = readFileSync(googlePolicyPath(hostRoot, AGENT));
+  const path = googlePolicyPath(hostRoot, AGENT);
+  const before = existsSync(path) ? readFileSync(path) : Buffer.alloc(0);
   const g = google(over.googleOver);
   const input = new PassThrough();
   const lines: string[] = [];
@@ -252,11 +256,10 @@ async function run(over: RunOptions = {}) {
       return Buffer.alloc(size, draws);
     },
     ...(over.timeoutMs !== undefined ? { timeoutMs: over.timeoutMs } : {}),
-    noBackup:
-      over.noBackup ??
-      (async (dir) => {
-        order.push(`backup ${dir}`);
-      }),
+    tmutil: async (verb, dir) => {
+      order.push(`${verb} ${dir}`);
+      return over.tmutil?.(verb, dir) ?? { stdout: `[Included]    ${dir}\n` };
+    },
   });
   const text = lines.join("\n");
   return {
@@ -318,7 +321,8 @@ describe("bob#613 — bob google sign-in", () => {
       labels: [{ id: USER_LABEL_ID, name: "Receipts" }],
       refreshToken: NEW_REFRESH,
     });
-    expect(r.order).toEqual([`backup ${googlePolicyDir(hostRoot, AGENT)}`, "out", "out"]);
+    const dir = googlePolicyDir(hostRoot, AGENT);
+    expect(r.order).toEqual([`isexcluded ${dir}`, `addexclusion ${dir}`, "out", "out"]);
     expect(r.google.paths()).toEqual([
       "token",
       "/gmail/v1/users/me/profile",
@@ -333,6 +337,17 @@ describe("bob#613 — bob google sign-in", () => {
       expect(line).not.toContain(OLD_TOKEN);
       expect(line).not.toContain(CLIENT_SECRET);
     }
+  });
+
+  it("A12 first: without a grant; the folder is out of Time Machine already", async () => {
+    const tmutil = async () => ({ stdout: "[Excluded]    x" });
+    const r = await run({ tokenInFile: "no file", tmutil });
+    expect(r.code, r.text).toBe(0);
+    expect(r.order).toEqual([`isexcluded ${googlePolicyDir(hostRoot, AGENT)}`, "out", "out"]);
+    const grant = readGoogleGrant(hostRoot, AGENT);
+    expect(grant?.policy).toMatchObject({ status: "active", revision: 1 });
+    expect(grant?.refreshToken?.reveal()).toBe(NEW_REFRESH);
+    expect(statSync(googlePolicyPath(hostRoot, AGENT)).mode & 0o777).toBe(0o600);
   });
 
   it.each([
@@ -467,10 +482,11 @@ describe("bob#613 — bob google sign-in", () => {
       'the grant request is missing "operations"',
     ],
     [
-      "a noBackup that rejects",
+      "a folder that stays in Time Machine",
       {
-        noBackup: async () => {
-          throw new Error("no");
+        tmutil: async (verb, dir) => {
+          if (verb === "addexclusion") throw new Error("no");
+          return { stdout: `[Included]    ${dir}` };
         },
       },
       "the folder of the grant could not be taken out of Time Machine",
@@ -517,6 +533,11 @@ describe("bob#613 — bob google sign-in", () => {
           i.write("x".repeat(9000));
         },
       },
+      "the connection ended before Google's answer",
+    ],
+    [
+      "9000 characters in one line",
+      { before: (i) => i.write(`${JSON.stringify({ port: PORT, more: "x".repeat(9000) })}\n`) },
       "the connection ended before Google's answer",
     ],
     [
@@ -625,7 +646,7 @@ describe("bob#613 — bob google sign-in", () => {
         },
         err: (line) => err.push(line),
         input,
-        signIn: { noBackup: async () => {} },
+        signIn: { tmutil: async () => ({ stdout: "[Excluded]" }) },
       },
     );
     expect(code, out.join("\n")).toBe(0);

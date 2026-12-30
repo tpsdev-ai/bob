@@ -12,6 +12,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { readPrivateAnswers } from "../../src/shell/bob-yaml.js";
 import { formatReport, runDoctor } from "../../src/shell/doctor.js";
+import { Secret } from "../../src/shell/google-broker/keychain.js";
 import {
   googlePolicyPath,
   readGooglePolicy,
@@ -1607,12 +1608,15 @@ describe("private answers check (bob#478)", () => {
     block?: string;
     /** What the policy says instead of the set-up one's values, its raw text, or no policy. */
     policy?: object | string | null;
+    /** The token that the policy file holds; none: the tokens are in the keychain. */
+    token?: string;
     capabilities?: string;
     line?: { status: string; detail: string; fix?: string };
     start: string;
   }
   const GONE =
     'bob.yaml "private_answers:" block, line 22: "receipts_identity" is not a setting any more: bob writes its receipts into the audit trail. Take the line out.';
+  const FILE_TOKEN = "1//refresh-in-the-file";
   const STATES: Record<string, Row> = {
     "no block and no policy": { block: "", policy: null, start: "no grant" },
     "a block without a policy": {
@@ -1704,6 +1708,11 @@ describe("private answers check (bob#478)", () => {
       start: GONE,
     },
     "everything present": { line: { status: "ok", detail: SET_UP }, start: "on" },
+    "everything present, the token in the policy file": {
+      token: FILE_TOKEN,
+      line: { status: "ok", detail: SET_UP },
+      start: "on",
+    },
   };
 
   let home: string;
@@ -1715,7 +1724,7 @@ describe("private answers check (bob#478)", () => {
   });
 
   /** The report on an agent in this state, and the result of those steps. */
-  function look({ block = BLOCK, policy, capabilities = "[discord, tps-mail]" }: Row) {
+  function look({ block = BLOCK, policy, token, capabilities = "[discord, tps-mail]" }: Row) {
     const { agentDir, flairKeysDir } = makeHealthyAgent({ home, name: fake.AGENT });
     const healthy = readFileSync(join(agentDir, "bob.yaml"), "utf8");
     // The tps-mail checks end the report, so the line has to come before them.
@@ -1726,8 +1735,10 @@ describe("private answers check (bob#478)", () => {
       return { id, role: "share", accessRole: "reader", deleted: false };
     });
     const over = typeof policy === "string" ? {} : policy;
-    if (policy !== null)
-      writeGooglePolicy(hostRoot, fake.basePolicy({ calendars: shared, ...over }));
+    if (policy !== null) {
+      const refreshToken = token === undefined ? undefined : new Secret(token);
+      writeGooglePolicy(hostRoot, fake.basePolicy({ calendars: shared, ...over }), refreshToken);
+    }
     if (typeof policy === "string") writeFileSync(googlePolicyPath(hostRoot, fake.AGENT), policy);
     let start = "no grant";
     try {
@@ -1815,7 +1826,7 @@ describe("private answers check (bob#478)", () => {
   it("prints no calendar id, account or key in any of these states", () => {
     for (const [state, row] of Object.entries(STATES)) {
       const output = formatReport(look(row).report);
-      for (const value of [OWNER, fake.SHARED_CALENDAR, fake.ACCOUNT]) {
+      for (const value of [OWNER, fake.SHARED_CALENDAR, fake.ACCOUNT, FILE_TOKEN]) {
         expect(output.includes(value), state).toBe(false);
       }
       rmSync(home, { recursive: true, force: true });

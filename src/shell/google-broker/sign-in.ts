@@ -8,7 +8,7 @@
 // | out, exit 0 | {"done":true,"account":"...","calendars":2}, and "days":7 when Google says that the permission ends by itself |
 // | out, exit 1 | {"refused":"...","now":"policy on disk: ..."}; without a trail only refused |
 //
-// The PKCE verifier and the tokens never leave this process, so a code that is seen on its
+// The PKCE verifier and the tokens never go to the other program, so a code that is seen on its
 // way is of no use. Until the one rename the old grant stays. Nothing is revoked here: at
 // Google that ends every token of the account and the project.
 
@@ -70,16 +70,22 @@ export interface GoogleSignInOptions {
   // Test seams.
   readonly random?: RandomBytes;
   readonly timeoutMs?: number;
-  readonly noBackup?: (dir: string) => Promise<unknown>;
+  readonly tmutil?: Tmutil;
 }
 
-/** macOS: takes the folder out of Time Machine, before a token is in it. That can take 11 s, the
- * question whether it is out already does not. */
-async function outOfTimeMachine(dir: string): Promise<void> {
-  if (process.platform !== "darwin") return;
-  const tmutil = (verb: string) =>
-    promisify(execFile)("/usr/bin/tmutil", [verb, dir], { timeout: 60_000 });
-  if (!(await tmutil("isexcluded")).stdout.startsWith("[Excluded]")) await tmutil("addexclusion");
+type Tmutil = (verb: "isexcluded" | "addexclusion", dir: string) => Promise<{ stdout: string }>;
+
+/** The tool of Time Machine; there is none but on macOS. */
+const TMUTIL: Tmutil | undefined =
+  process.platform === "darwin"
+    ? (verb, dir) => promisify(execFile)("/usr/bin/tmutil", [verb, dir], { timeout: 60_000 })
+    : undefined;
+
+/** Takes the folder out of Time Machine, before a token is in it. That can take 11 s, the question
+ * whether it is out already does not. */
+async function outOfTimeMachine(dir: string, tmutil: Tmutil): Promise<void> {
+  const { stdout } = await tmutil("isexcluded", dir);
+  if (!stdout.startsWith("[Excluded]")) await tmutil("addexclusion", dir);
 }
 
 export async function* linesOf(input: GoogleSignInOptions["input"]): AsyncGenerator<string> {
@@ -87,6 +93,7 @@ export async function* linesOf(input: GoogleSignInOptions["input"]): AsyncGenera
   for await (const chunk of input) {
     held += typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("latin1");
     for (let end = held.indexOf("\n"); end >= 0; end = held.indexOf("\n")) {
+      if (end > MAX_LINE_CHARS) return;
       yield held.slice(0, end);
       held = held.slice(end + 1);
     }
@@ -176,8 +183,9 @@ async function signIn(
   const client = readOAuthClient(opts.hostRoot);
   const prior = replaceable(opts, grant);
   refuseProxy(opts.egress);
+  const tmutil = opts.tmutil ?? TMUTIL;
   try {
-    await (opts.noBackup ?? outOfTimeMachine)(googlePolicyDir(opts.hostRoot, opts.agent));
+    if (tmutil) await outOfTimeMachine(googlePolicyDir(opts.hostRoot, opts.agent), tmutil);
   } catch {
     throw new SetupRefusal("the folder of the grant could not be taken out of Time Machine");
   }

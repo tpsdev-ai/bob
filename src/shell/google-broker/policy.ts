@@ -413,7 +413,7 @@ export function readGoogleGrant(hostRoot: string, agent: string): GoogleGrantFil
   const problem =
     googlePolicyProblem(rest) ??
     (bad ? "refreshToken is invalid" : undefined) ??
-    (refreshToken !== undefined && shared
+    (refreshToken instanceof Secret && shared
       ? "it holds a token and has group or other permission bits; set it to 0600 (chmod 600)"
       : undefined);
   if (problem !== undefined) {
