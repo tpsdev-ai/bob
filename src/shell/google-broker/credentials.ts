@@ -152,6 +152,13 @@ export interface CredentialContext {
   readonly keychain: RefreshTokens;
   readonly egress: GoogleEgress;
   readonly now?: () => Date;
+  /** Called when Google gives no access with the stored credential. */
+  readonly accessEnded?: () => void;
+}
+
+/** Google's own no: the stored credential is refused and only a sign-in gives access again. */
+export function isReauth(err: unknown): boolean {
+  return err instanceof GoogleAuthError && err.code === "GOOGLE_REAUTH_REQUIRED";
 }
 
 /** Drops the agent's tokens and refuses, unless the grant on disk is the one the tokens are for. */
@@ -235,11 +242,23 @@ export async function accessTokenFor(
  * and after a 401 the held token is dropped.
  */
 export function googleBrokerServices(ctx: CredentialContext): BrokerServices {
+  const token = (service: GoogleCredentialService) => async (): Promise<Secret> => {
+    try {
+      return await accessTokenFor(ctx, service);
+    } catch (err) {
+      if (isReauth(err)) ctx.accessEnded?.();
+      throw err;
+    }
+  };
   const transport = (service: GoogleCredentialService) => () =>
-    bearerTransport(
-      ctx.egress,
-      () => accessTokenFor(ctx, service),
-      () => holder.delete(ctx.granted.agent, service),
-    );
+    bearerTransport(ctx.egress, token(service), () => holder.delete(ctx.granted.agent, service));
   return Object.freeze({ gmail: transport("gmail"), calendar: transport("calendar") });
+}
+
+/** Whether Google gives no access with the grant's stored credential; only Google's own no counts. */
+export async function googleSaysNo(ctx: CredentialContext): Promise<boolean> {
+  return accessTokenFor(ctx, "calendar").then(
+    () => false,
+    (err: unknown) => isReauth(err),
+  );
 }

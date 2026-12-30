@@ -1284,6 +1284,7 @@ describe("private answers (bob#478)", () => {
       steps: Step[],
       opts: {
         tokenStatus?: () => number;
+        tokenBody?: () => Record<string, unknown>;
         onKeychain?: (hostRoot: string, granted: ReturnType<typeof fake.basePolicy>) => void;
       } = {},
     ) => {
@@ -1329,7 +1330,8 @@ describe("private answers (bob#478)", () => {
         }
         if (url === fake.TOKEN_URL) {
           const status = opts.tokenStatus?.() ?? 200;
-          if (status !== 200) return Response.json({ error: "server_error" }, { status });
+          if (status !== 200)
+            return Response.json(opts.tokenBody?.() ?? { error: "server_error" }, { status });
           return Response.json({
             access_token: "ya29.calendar-a",
             expires_in: 3599,
@@ -1352,6 +1354,7 @@ describe("private answers (bob#478)", () => {
       const trail = new TrailRecorder({ agent: AGENT, home });
       const turn = { n: trail.record("turn", { org: "talk" }) };
       let lost = 0;
+      let accessEnded = 0;
       const answer = createPrivateAnswers({
         google: { hostRoot, agent: AGENT },
         granted,
@@ -1359,6 +1362,9 @@ describe("private answers (bob#478)", () => {
         trail,
         grantLost: () => {
           lost += 1;
+        },
+        accessEnded: () => {
+          accessEnded += 1;
         },
         now: () => new Date("2026-12-22T18:00:00Z"),
       });
@@ -1385,6 +1391,7 @@ describe("private answers (bob#478)", () => {
         root,
         home,
         lost: () => lost,
+        accessEnded: () => accessEnded,
       };
     };
     const of = (seen: Array<{ method: string; url: string }>, prefix: string) =>
@@ -1435,6 +1442,17 @@ describe("private answers (bob#478)", () => {
     expect(c.unexpected).toEqual([]);
     expect(of(c.fetched, fake.TOKEN_URL)).toHaveLength(2);
     expect(of(c.fetched, "https://www.googleapis.com/calendar/")).toHaveLength(1);
+
+    // Google's own no: the talk is told once that a sign-in is needed, and nothing else changes.
+    const d = await start([{ calls: [LOOKUP] }], {
+      tokenStatus: () => 400,
+      tokenBody: () => ({ error: "invalid_grant" }),
+    });
+    expect(await d.ask("what is on my calendar tomorrow?")).toBe(NO_ANSWER_LINE);
+    expect(d.reasons).toEqual(["reads unavailable"]);
+    expect(d.accessEnded()).toBe(1);
+    expect(d.unexpected).toEqual([]);
+    expect(of(d.fetched, fake.TOKEN_URL)).toHaveLength(1);
   });
 
   it("records lookup tool and tool.end lines with got, rows, bytes, step and turn (bob#625)", async () => {

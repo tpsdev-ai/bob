@@ -16,7 +16,9 @@ import {
   readGooglePolicy,
   withGooglePolicyLock,
 } from "./google-broker/policy.js";
+import { needsSignIn } from "./google-broker/read-services.js";
 import { openLocked } from "./google-broker/store.js";
+import type { GoogleEgress } from "./google-broker/transport.js";
 import { type AnswerQuestion, createPrivateAnswers, NO_ANSWER_LINE } from "./private-answers.js";
 import type { ProviderRegistry } from "./provider-registry.js";
 import { resolveRunConfig } from "./run.js";
@@ -26,6 +28,14 @@ import { openTrail, type TrailRecorder, type TrailTurn } from "./trail/record.js
 const IDLE_MS = 10 * 60_000;
 /** How often a dot shows that the answer is on its way. */
 const DOT_MS = 8_000;
+
+/** The exit code of a talk that finds Google gives bob no access; `bob talk --ssh` signs in then. */
+export const SIGN_IN_NEEDED = 77;
+
+/** What a talk says when Google gives bob no access to the person's mail and calendars. */
+export function noAccess(name: string): string {
+  return `Google gives bob no access to the mail and calendars of ${name}. To sign in: "bob talk --ssh <login>" on your own computer, or "bob google setup" on the agent's.`;
+}
 
 /** Where a talk reads the questions and writes the answers. */
 export interface TalkStreams {
@@ -41,6 +51,7 @@ export interface TalkOptions {
   readonly hostRoot?: string;
   readonly answers?: typeof createPrivateAnswers;
   readonly lock?: (path: string) => void;
+  readonly egress?: GoogleEgress;
 }
 
 /** `text` without control, format, unassigned and ignorable characters, and with a space after a
@@ -93,8 +104,9 @@ export async function runTalk(options: TalkOptions): Promise<number> {
   const run = resolveRunConfig({ name, agentsRoot, registry, hostRoot });
   const google = run.config.googleSetPoint;
   const granted = google && readGooglePolicy(google.hostRoot, name);
-  if (google === undefined || granted === undefined) {
-    throw new Error(`bob: agent "${name}" has no Google grant; bob google setup makes one`);
+  if (google === undefined || granted === undefined || granted.status !== "active") {
+    console.log(noAccess(name));
+    return SIGN_IN_NEEDED;
   }
   let current = true;
   /** Whether the grant is still the one from the start. After a no, here or in a read, it stays no. */
@@ -107,6 +119,8 @@ export async function runTalk(options: TalkOptions): Promise<number> {
   await withGooglePolicyLock(google.hostRoot, name, () => {});
   // bob#625: a talk is a process of its own, with one turn for each question.
   const trail = openTrail({ agent: name });
+  /** Set by the conversation; until then a sign-in is not needed (or the talk has not begun). */
+  const access = { ended: (): void => {} };
   const answer = (options.answers ?? createPrivateAnswers)({
     google,
     granted,
@@ -116,8 +130,14 @@ export async function runTalk(options: TalkOptions): Promise<number> {
     grantLost: () => {
       current = false;
     },
+    accessEnded: () => access.ended(),
   });
-  return await converse(name, answer, isCurrent, trail);
+  // A token in the grant's file that Google refuses ends the talk at once, without a question.
+  void needsSignIn(google.hostRoot, granted, options.egress).then(
+    (ended) => ended && access.ended(),
+    () => {},
+  );
+  return await converse(name, answer, isCurrent, trail, undefined, access);
 }
 
 /** The questions-and-answers loop. Exported so a test drives it without a terminal. */
@@ -127,6 +147,7 @@ export async function converse(
   isCurrent: () => boolean,
   trail: TrailRecorder,
   streams: TalkStreams = { input: process.stdin, output: process.stdout },
+  access: { ended: () => void } = { ended: () => {} },
 ): Promise<number> {
   const { input, output } = streams;
   const lines = createInterface({ input, output, prompt: "> ", historySize: 0 });
@@ -162,6 +183,11 @@ export async function converse(
     output.write(`${up}\r\u001B[J${terminalText(text, output.columns || 80)}`);
     // readline would go up by the rows of what was typed before, over the text.
     Object.assign(lines, { prevRows: 0 });
+  };
+  // Google gives no access: say so, and end the talk so that `bob talk --ssh` can sign in.
+  access.ended = () => {
+    say(noAccess(name));
+    end(SIGN_IN_NEEDED);
   };
   const ask = async (question: string): Promise<void> => {
     // One question is one admission: its token is live until the answer has settled.

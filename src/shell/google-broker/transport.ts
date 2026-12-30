@@ -26,7 +26,7 @@ const MESSAGES = Object.freeze({
     "the request's URL, method, redirect setting or bearer placement is not allowed",
   GOOGLE_REQUEST_FAILED: "the request to Google failed",
   GOOGLE_REDIRECT_REFUSED: "Google answered with a redirect, which bob does not follow",
-  GOOGLE_REAUTH_REQUIRED: "Google refused the stored credential; rerun bob google setup",
+  GOOGLE_REAUTH_REQUIRED: "Google gives no access with the stored credential; sign in again",
   GOOGLE_TOKEN_FAILED: "the Google token request failed or returned no usable access token",
   GOOGLE_CLIENT_INVALID: "the OAuth client file is missing or invalid",
   GRANT_STALE: "the agent's Google grant has changed or ended",

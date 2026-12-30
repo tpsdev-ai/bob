@@ -4,7 +4,7 @@
 import { copyFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { googleBrokerServices } from "../../../dist/shell/google-broker/credentials.js";
+import { fileTokens, googleBrokerServices } from "../../../dist/shell/google-broker/credentials.js";
 import {
   keychainEntryName,
   memoryKeychain,
@@ -54,6 +54,8 @@ const google = fake.fakeEgress(({ url, headers }) => {
   if (url === fake.TOKEN_URL) {
     issued += 1;
     const json = { access_token: `access-${issued}`, expires_in: 3599 };
+    // The test waits for the answer before it types, so the token the talk holds is the cached one.
+    writeFileSync(join(root, "token-answered"), "");
     return BAD_TOKENS[badToken] ?? { json };
   }
   const withdrawn = badToken === "withdrawn" && headers.authorization === "Bearer access-1";
@@ -70,8 +72,16 @@ const read = (...entry) => {
   return store.read(...entry);
 };
 const granted = readGooglePolicy(hostRoot, fake.AGENT);
+/** Set by `runTalk`'s answers: what to do when Google gives no access. */
+let accessEnded = () => {};
+// A token in the grant's own file wins over the keychain, as in production.
+const keychain = fileTokens(hostRoot, fake.AGENT) ?? { ...store, read };
 const { calendar, gmail } = googleBrokerServices({
-  ...{ hostRoot, granted, keychain: { ...store, read }, egress: google.egress },
+  hostRoot,
+  granted,
+  keychain,
+  egress: google.egress,
+  accessEnded: () => accessEnded(),
 });
 /** Puts the grant back that a question found changed. */
 const putBack = () => swapPolicy("policy-back.json");
@@ -111,6 +121,7 @@ process.exit(
     agentsRoot: join(root, "agents"),
     hostRoot,
     answers: (options) => {
+      accessEnded = options.accessEnded ?? (() => {});
       const today = () => new Date("2026-12-22T18:00:00Z");
       const more = { registry, openServices, now: today, turnMs };
       const serve = createPrivateAnswers({ ...options, ...more });
@@ -126,5 +137,6 @@ process.exit(
     },
     // `bob talk` refuses other systems; the tests that need no lock run there too.
     ...(process.platform === "darwin" ? {} : { lock: () => {} }),
+    egress: google.egress,
   }),
 );

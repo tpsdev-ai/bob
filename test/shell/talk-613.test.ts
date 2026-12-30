@@ -22,6 +22,7 @@ import {
 } from "../../src/shell/google-broker/core.js";
 import { googleClientPath } from "../../src/shell/google-broker/credentials.js";
 import { GrantJournal } from "../../src/shell/google-broker/journal.js";
+import { Secret } from "../../src/shell/google-broker/keychain.js";
 import {
   googlePolicyPath,
   readGooglePolicy,
@@ -33,6 +34,7 @@ import { auditTrail } from "../../src/shell/trail/audit.js";
 import { approvedOrigin, originLabel, type TurnOrigin } from "../../src/shell/turn-origin.js";
 import { createBoundAdmission } from "./bound-admission.js";
 import * as fake from "./google-fake-478.js";
+import { terminal, until, WAIT_MS } from "./terminal-613.js";
 
 const { AGENT } = fake;
 const HARNESS = fileURLToPath(new URL("../fixtures/talk/talk-harness.mjs", import.meta.url));
@@ -58,8 +60,6 @@ const TALK = { kind: "talk" } as const;
 const PROMPT = "\u001B[1G\u001B[0J> \u001B[3G";
 /** What stands around an answer, and the prompt after it. */
 const [SHOW, SHOWN] = ["\r\u001B[J\u001B[?7l", `\u001B[?7h${PROMPT}`];
-/** For a wait on a process that this file started. */
-const WAIT_MS = 20_000;
 const LIMIT = 90_000;
 const onMac = it.skipIf(process.platform !== "darwin");
 
@@ -67,14 +67,6 @@ const cleanups: Array<() => unknown> = [];
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
-
-async function until(reached: () => boolean, what: () => string): Promise<void> {
-  const limit = Date.now() + WAIT_MS;
-  while (!reached()) {
-    if (Date.now() > limit) throw new Error(`not reached: ${what()}`);
-    await Bun.sleep(20);
-  }
-}
 
 type Body = { model: string; messages: Array<{ role: string; content: string }> };
 type Said = { text?: string; calls?: Array<[string, unknown]> };
@@ -137,48 +129,12 @@ interface Setup extends Settings {
   /** The model's name stands for a model on another host. */
   remote?: boolean;
   policy?: object;
-}
-
-/** A terminal with a program in it. */
-function terminal(command: string[], env: Record<string, string>, cwd: string) {
-  let screen = "";
-  const decoder = new TextDecoder();
-  const child = Bun.spawn(command, {
-    ...{ env, cwd },
-    terminal: {
-      ...{ cols: 60, rows: 20 },
-      data: (_, bytes) => {
-        screen += decoder.decode(bytes, { stream: true });
-      },
-    },
-  });
-  cleanups.push(async () => {
-    child.kill("SIGKILL");
-    await child.exited;
-    child.terminal?.close();
-  });
-  return {
-    child,
-    screen: () => screen,
-    type: (text: string) => child.terminal?.write(text),
-    /** Waits until the terminal has got `text`. */
-    shows: (text: string) =>
-      until(
-        () => screen.includes(text),
-        () => `${JSON.stringify(text)} in ${JSON.stringify(screen)}`,
-      ),
-    ends: async () => {
-      await until(
-        () => child.exitCode !== null || child.signalCode !== null,
-        () => `the end, after ${JSON.stringify(screen)}`,
-      );
-      return child.signalCode ?? child.exitCode;
-    },
-  };
+  /** The refresh token in the grant's own file; `null` writes that field as null. */
+  token?: string | null;
 }
 
 /** An agent with a grant, and a way to open talks with it. */
-function setUp({ say = echo, remote = false, policy: over = {}, ...settings }: Setup = {}) {
+function setUp({ say = echo, remote = false, policy: over = {}, token, ...settings }: Setup = {}) {
   const root = mkdtempSync(join(tmpdir(), "bob-613-"));
   cleanups.push(() => rmSync(root, { recursive: true, force: true }));
   for (const name of ["home", "tmp", `agents/${AGENT}/work`]) {
@@ -189,7 +145,11 @@ function setUp({ say = echo, remote = false, policy: over = {}, ...settings }: S
   const calendars = [{ id: PERSONAL, role: "share", accessRole: "reader", deleted: false }];
   const operations = ["events.list", "events.get"];
   const policy = fake.basePolicy({ operations, calendars, ...over });
-  writeGooglePolicy(hostRoot, policy);
+  writeGooglePolicy(
+    hostRoot,
+    policy,
+    token === undefined ? undefined : token === null ? null : new Secret(token),
+  );
   fake.writeOAuthClient(hostRoot);
   const model = modelServer(say, remote);
   const open = (more: Settings = {}, command = ["node", HARNESS]) => {
@@ -202,7 +162,7 @@ function setUp({ say = echo, remote = false, policy: over = {}, ...settings }: S
       NODE_NO_WARNINGS: "1",
       BOB_TALK_TEST: JSON.stringify({ ...shared, ...settings, ...more }),
     };
-    return terminal(command, env, root);
+    return terminal(cleanups, command, env, root);
   };
   /** Opens a talk, asks one question and leaves. */
   const answers = async () => {
@@ -395,12 +355,88 @@ describe("bob talk: questions and answers (bob#613)", () => {
   const TOKEN = "/token";
   const EVENTS = `/calendar/v3/calendars/${encodeURIComponent(PERSONAL)}/events`;
   const UNREAD = `${SHOW}  I couldn't check that. Please try again.\r\n\u001B[?7h${SHOW}  (reads unavailable)\r\n${SHOWN}`;
+  const NO_ACCESS = "Google gives bob no access";
   for (const [badToken, asked] of [
     ["missing", []],
     // The calendar has been read by then.
     ["missing for gmail", [TOKEN, EVENTS]],
-    ["unreadable", []],
     ["refused", [TOKEN]],
+  ] as const) {
+    it(
+      `ends-at-a-question: when the Google token is ${badToken}, the talk says so and ends with 77`,
+      async () => {
+        const both: Said = { calls: [...(LOOKUP.calls ?? []), ["mail_search", { query: "a" }]] };
+        const t = setUp({
+          badToken,
+          policy: { operations: ["events.list", "messages.list", "messages.get"] },
+          say: (body) => (lookedUp(body) ? { text: "nothing is on" } : both),
+        });
+        const talk = t.open();
+        talk.type("one\r");
+        await talk.shows(NO_ACCESS);
+        expect(await talk.ends()).toBe(77);
+        expect(t.requests).toHaveLength(1);
+        expect(seenBy(t).asked).toEqual([...asked]);
+        expect(talk.screen()).not.toContain("(reads unavailable)");
+        expect(talk.screen().split(NO_ACCESS).length - 1).toBe(1);
+      },
+      LIMIT,
+    );
+  }
+
+  for (const [what, token, badToken] of [
+    ["refused by Google", "1//fixture", "refused"],
+    ["null", null, undefined],
+  ] as const) {
+    it(
+      `ends-by-itself: a grant file whose token is ${what} ends the talk with 77 without a question`,
+      async () => {
+        const t = setUp({ token, badToken });
+        const talk = t.open();
+        await talk.shows(NO_ACCESS);
+        expect(await talk.ends()).toBe(77);
+        expect(t.requests).toHaveLength(0);
+        expect(talk.screen().split(NO_ACCESS).length - 1).toBe(1);
+      },
+      LIMIT,
+    );
+  }
+
+  it(
+    "goes-on: a token request that fails at the start does not end the talk",
+    async () => {
+      const t = setUp({ token: "1//fixture", badToken: "answered with 500" });
+      const talk = t.open();
+      await talk.shows(PROMPT);
+      talk.type("one\r");
+      await talk.shows(UNREAD);
+      talk.type("exit\r");
+      expect(await talk.ends()).toBe(0);
+    },
+    LIMIT,
+  );
+
+  it(
+    "goes-on: a token in the grant's file that Google answers is asked for once",
+    async () => {
+      const t = setUp({ token: "1//fixture" });
+      const talk = t.open();
+      await talk.shows(PROMPT);
+      await until(
+        () => existsSync(join(t.root, "token-answered")),
+        () => talk.screen(),
+      );
+      talk.type("one\r");
+      await talk.shows("re: one");
+      talk.type("exit\r");
+      expect(await talk.ends()).toBe(0);
+      expect(seenBy(t).asked).toEqual([TOKEN, EVENTS]);
+    },
+    LIMIT,
+  );
+
+  for (const [badToken, asked] of [
+    ["unreadable", []],
     ["answered with 401", [TOKEN]],
     ["answered with 500", [TOKEN]],
     ["answered with nonsense", [TOKEN]],
@@ -867,7 +903,7 @@ describe("bob talk: the terminal (bob#613)", () => {
     async () => {
       const t = setUp();
       // Ubuntu 26.04's `tty` prints the name without a line break; `echo` adds one.
-      const other = terminal(["sh", "-c", 'echo "$(tty)"; exec sleep 60'], {}, t.root);
+      const other = terminal(cleanups, ["sh", "-c", 'echo "$(tty)"; exec sleep 60'], {}, t.root);
       await other.shows("\n");
       const run = `"${HARNESS}"`;
       for (const command of [
@@ -898,7 +934,7 @@ describe("bob talk: the command (bob#613)", () => {
         [[AGENT, "what", "is", "on"], 2, "the questions are typed in the talk"],
         [[AGENT, "--model", "x"], 2, "talk takes the agent's name"],
         // The home of this test has no policy.
-        [[AGENT, "--agents-root", "agents"], 1, `agent "${AGENT}" has no Google grant`],
+        [[AGENT, "--agents-root", "agents"], 77, "Google gives bob no access"],
       ] as const) {
         const talk = t.open({}, ["node", BOB, "talk", ...rest]);
         expect(await talk.ends()).toBe(code);
@@ -910,16 +946,19 @@ describe("bob talk: the command (bob#613)", () => {
 
   for (const [status, said] of [
     ["active", process.platform === "darwin" ? PROMPT : "bob: bob talk runs on macOS"],
-    ["revoked", process.platform === "darwin" ? "the Google grant is not" : "runs on macOS"],
+    ["revoked", "Google gives bob no access"],
+    ["revoking", "Google gives bob no access"],
   ] as const) {
     it(
-      `opens: with a grant that is ${status}, on macOS only`,
+      `opens: with a grant that is ${status}`,
       async () => {
         const t = setUp();
         writeGooglePolicy(join(t.root, "home", ".bob", "host"), { ...t.policy, status });
         const talk = t.open({}, COMMAND);
         await talk.shows(said);
-        if (said !== PROMPT) expect(talk.screen()).not.toContain("Private talk");
+        if (said === PROMPT) return;
+        expect(await talk.ends()).toBe(status === "active" ? 1 : 77);
+        expect(talk.screen()).not.toContain("Private talk");
       },
       LIMIT,
     );

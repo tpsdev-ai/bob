@@ -45,6 +45,8 @@ export interface PrivateAnswersOptions {
   readonly settings?: PrivateAnswersBlock;
   /** Called when a read finds that the grant has changed or ended. */
   readonly grantLost?: () => void;
+  /** Called when Google gives no access with the stored credential. */
+  readonly accessEnded?: () => void;
   readonly registry?: Pick<ProviderRegistry, "find">;
   /** The talk's recorder. Reads without it cannot be written. */
   readonly trail: TrailRecorder;
@@ -487,7 +489,13 @@ export function createPrivateAnswers(options: PrivateAnswersOptions): AnswerQues
   const own = names.find((name) => !shared.includes(name));
   const openServices =
     options.openServices ??
-    (() => openPrivateReadServices({ ...google, granted, trail: options.trail }));
+    (() =>
+      openPrivateReadServices({
+        ...google,
+        granted,
+        trail: options.trail,
+        ...(options.accessEnded === undefined ? {} : { accessEnded: options.accessEnded }),
+      }));
 
   return async (admission, question, show) => {
     const signal = AbortSignal.timeout(options.turnMs ?? TURN_MS);
