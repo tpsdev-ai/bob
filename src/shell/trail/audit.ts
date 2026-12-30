@@ -515,6 +515,42 @@ function endText(file: TrailFile): string {
   return `no stop line; a process ${pid} is running`;
 }
 
+/** What the report says of a line, or undefined when it has no line of its own there. */
+function lineText(
+  line: TrailLine,
+  file: TrailFile,
+  rows: ReadonlyMap<unknown, readonly TrailLine[]>,
+  open: ReadonlySet<TrailLine>,
+  settings: Set<string>,
+  pathOf: (n: number) => string | undefined,
+): string | undefined {
+  switch (line.k) {
+    case "start": {
+      const parent = typeof line.parent === "string" ? `, parent ${line.parent}` : "";
+      return `start, version ${String(line.ver)}, process ${String(line.pid)}${parent}`;
+    }
+    case "stop":
+      return `stop, exit code ${String(line.rc)}`;
+    case "turn":
+      return turnText(file, line, pathOf);
+    case "gap": {
+      const steps = `${String(line.from)} to ${String(line.to)}`;
+      return `hole: steps ${steps} have no line (${String(line.why)})`;
+    }
+    case "in.no":
+      // A line of its own, also when it falls inside a turn's time.
+      return notTakenText(line);
+    case "set": {
+      // Each description once in this report, whichever process wrote the line.
+      const text = settingsText(file, line);
+      if (settings.has(text)) return undefined;
+      settings.add(text);
+      return text;
+    }
+  }
+  return line.turn === undefined ? loneText(line, rows, open) : undefined;
+}
+
 /** The report for a person. Without a time range it also says how each process stands whose
  *  file has a whole line and no stop line. */
 export function formatReport(read: AuditRead, from = -Infinity, to = Infinity): string[] {
@@ -537,32 +573,23 @@ export function formatReport(read: AuditRead, from = -Infinity, to = Infinity): 
       paths ??= readPaths(file.path);
       return paths.get(n);
     };
+    // The run of connections and requests that the report is in: an equal one is counted where
+    // the first was told.
+    const run = new Map<string, { at: number; said: string; count: number }>();
     for (const line of within) {
-      if (line.k === "start") {
-        const parent = typeof line.parent === "string" ? `, parent ${line.parent}` : "";
-        const text = `start, version ${String(line.ver)}, process ${String(line.pid)}${parent}`;
-        out.push(`${clockOf(line)} ${text}`);
-      } else if (line.k === "stop") {
-        out.push(`${clockOf(line)} stop, exit code ${String(line.rc)}`);
-      } else if (line.k === "turn") {
-        out.push(`${clockOf(line)} ${turnText(file, line, pathOf)}`);
-      } else if (line.k === "gap") {
-        const steps = `${String(line.from)} to ${String(line.to)}`;
-        out.push(`${clockOf(line)} hole: steps ${steps} have no line (${String(line.why)})`);
-      } else if (line.k === "in.no") {
-        // A line of its own, also when it falls inside a turn's time.
-        out.push(`${clockOf(line)} ${notTakenText(line)}`);
-      } else if (line.k === "set") {
-        // Each description once in this report, whichever process wrote the line.
-        const text = settingsText(file, line);
-        if (!settings.has(text)) {
-          settings.add(text);
-          out.push(`${clockOf(line)} ${text}`);
-        }
-      } else if (line.turn === undefined) {
-        const text = loneText(line, rows, open);
-        if (text !== undefined) out.push(`${clockOf(line)} ${text}`);
+      const text = lineText(line, file, rows, open, settings, pathOf);
+      if (text === undefined) continue;
+      const folds = line.k === "conn" || line.k === "req";
+      if (!folds) run.clear();
+      const first = run.get(text);
+      if (first !== undefined) {
+        first.count += 1;
+        out[first.at] = `${first.said}, ${first.count} times until ${clockOf(line)}`;
+        continue;
       }
+      const said = `${clockOf(line)} ${text}`;
+      if (folds) run.set(text, { at: out.length, said, count: 1 });
+      out.push(said);
     }
     const last = file.lines.at(-1);
     const stopped = file.lines.some((line) => line.k === "stop");
