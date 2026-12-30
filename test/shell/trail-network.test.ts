@@ -608,12 +608,13 @@ describe("network, request and program observation", () => {
       { k: "req", m: "GET", unix: true, st: 200 },
       { k: "req", m: "POST", host: "127.0.0.1", port, err: "other" }, // nothing was uploaded
     ]);
-    const report = formatReport(auditTrail("agent-a", home)).map((line) => line.slice(20));
+    const report = formatReport(auditTrail("agent-a", home)).map((line) =>
+      line.slice(20).replace(/ until .*/, ""),
+    );
     expect(report.filter((line) => line.startsWith("request"))).toEqual([
       "request GET: unknown host 200",
       `request GET: 127.0.0.1:${port} 407`,
-      "request GET: a local socket 200",
-      "request GET: a local socket 200",
+      "request GET: a local socket 200, 2 times",
       `request POST: 127.0.0.1:${port} other`,
     ]);
   }, 25_000);
