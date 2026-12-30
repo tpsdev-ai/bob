@@ -592,13 +592,16 @@ paths, and none longer than 4,096 UTF-16 units. A path that cannot be added to i
 number; one that has a number keeps it. `bob audit` prints up to ten paths for a turn, and
 `file 7` for a number whose path it does not find.
 
-`set` says what a session is made of, once its checks have passed: its role when
-bob.yaml names one, the provider and model, and the thinking level when one is
-configured; a `set.cap` line follows for each capability and a `set.tool` line for each
-active tool, each with that `set` line in `step`. A process writes these lines again
-only when a session's settings differ from those of the session before it, or when a
-line of that one was lost. The model or the thinking level that a person chooses later
-in the terminal is not in them; the `model` lines name the model of each request. The
+`set` says what a session is made of, written when the checks at its creation have passed:
+its role when bob.yaml names one, the provider and model, the thinking level when one is
+configured, and in `caps` and `tools` how many lines follow: a `set.cap` line for each
+configured capability and a `set.tool` line for each active tool, each with that `set`
+line in `step`. Binding the extensions afterwards can still refuse the session; its lines
+stay. A process does not write the same settings twice in a row, unless a line of them was
+lost. A reload writes none. The model or the thinking level that a person chooses later in
+the terminal is not in them; the `model` lines name the model of each request that goes
+through pi's model runtime. When fewer lines are there than `set` announces, the report
+says how many (`tools read (1 of 3 recorded)`) and `--check` names a fault. The
 text of the soul and of the instructions is not recorded, and `bob talk` has no session,
 so it writes no settings line.
 
@@ -719,7 +722,8 @@ the process's own account of what it does: code that runs in it can keep somethi
 them.
 
 `bob audit <agent> [--from <time>] [--to <time>] [--json] [--check]` prints the starts and
-stops, what each session is made of, the arrivals that became no turn, the turns with
+stops, each different set of settings once, of the `set` lines in the time range, the
+arrivals that became no turn, the turns with
 their tools, files, refusals, model calls, requests, failed connections, programs and
 memory use, the model calls, memory use, connections, requests and programs outside a turn
 and, without `--from` and `--to`, how each process stands whose file has a whole line and
