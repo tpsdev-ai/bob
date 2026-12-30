@@ -67,6 +67,7 @@ import { PROBE_OPERATIONS, type ProbeOperationName } from "./operations.js";
 import {
   calendarEntryProblem,
   describeGooglePolicyOnDisk,
+  type FileToken,
   GOOGLE_POLICY_VERSION,
   type GoogleCalendarEntry,
   type GoogleLabel,
@@ -285,7 +286,11 @@ export interface SetupOptions {
   readonly random?: RandomBytes;
   readonly consentTimeoutMs?: number;
   /** Writes the policy (test seam; default writeGooglePolicy). */
-  readonly writePolicy?: (hostRoot: string, policy: GooglePolicy) => string;
+  readonly writePolicy?: (
+    hostRoot: string,
+    policy: GooglePolicy,
+    refreshToken?: FileToken,
+  ) => string;
 }
 
 /** A refusal setup reports as is: its message names no token. */
@@ -645,7 +650,7 @@ async function steps(opts: SetupOptions, attempt: Attempt): Promise<void> {
       await opts.keychain.write(opts.agent, service, token);
     }
     attempt.committing = policy.revision;
-    return (opts.writePolicy ?? writeGooglePolicy)(opts.hostRoot, policy);
+    return (opts.writePolicy ?? writeGooglePolicy)(opts.hostRoot, policy, undefined);
   });
   opts.out(`  policy: ${path} (status active, revision ${policy.revision})`);
 }
@@ -694,7 +699,11 @@ async function rollBack(
           return "active-other" as const;
         }
         disabled = committing + 1;
-        writeGooglePolicy(opts.hostRoot, { ...current, status: "revoking", revision: disabled });
+        writeGooglePolicy(
+          opts.hostRoot,
+          { ...current, status: "revoking", revision: disabled },
+          undefined,
+        );
         return "disabled" as const;
       });
     } catch (err) {
@@ -767,7 +776,11 @@ async function rollBack(
           return false;
         }
         if (current?.status !== "revoking" || current.revision !== revision) return false;
-        writeGooglePolicy(opts.hostRoot, { ...current, status: "revoked", revision: revision + 1 });
+        writeGooglePolicy(
+          opts.hostRoot,
+          { ...current, status: "revoked", revision: revision + 1 },
+          undefined,
+        );
         return true;
       });
     } catch {

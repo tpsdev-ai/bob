@@ -3,17 +3,19 @@
 // with status `revoking` at revision+1, under the policy lock (a running broker re-reads the policy on every check, so this
 // refuses its next one, and every cursor binds the old revision), and in that
 // same lock section pin the grant: the revision written (or "no policy") and
-// the refresh tokens read from the keychain, held in memory; (2) bump the
+// the refresh token, from the policy file when the grant keeps one there and
+// otherwise from the keychain, held in memory; (2) bump the
 // journal epoch through the journal's writer lock, or, when a running process
 // holds that lock, report it and go on (the bump stays pending); (3) clear this process's cached access
 // tokens; (4) print "use disabled". Then take the agent's lifecycle lock
 // without waiting (held: exit 1, nothing revoked or deleted) and re-read the
 // policy and the keychain: a grant that changed since the pin aborts with exit
-// 1, revoking and deleting nothing. Then for each of gmail and calendar: (5)
-// revoke the pinned refresh token at Google's revoke endpoint, and (6) delete its
-// keychain entry only once Google revoked it, so a pending service keeps the
-// entry a rerun needs. (7) The policy becomes `revoked` only when the epoch and
-// both services are done. A rerun, once the
+// 1, revoking and deleting nothing. Then (5) revoke the pinned refresh token at
+// Google's revoke endpoint: the file's one first, then, for each of gmail and
+// calendar, the keychain's; (6) delete a keychain entry only once Google revoked
+// its token, so a pending service keeps the entry a rerun needs. (7) The policy
+// becomes `revoked` only when the epoch, the file's token and both services are
+// done; the file's token is then written `null`. A rerun, once the
 // cause of a failure is resolved, completes whatever remains. Revoke needs no
 // Flair and no readable policy to revoke credentials.
 
@@ -26,15 +28,18 @@ import {
   type GoogleCredentialService,
   GoogleKeychainError,
   type RefreshTokenStore,
-  type Secret,
+  Secret,
 } from "./keychain.js";
 import {
   describeGooglePolicyOnDisk,
+  type FileToken,
   type GooglePolicy,
   googlePolicyDir,
   googlePolicyPath,
   inspectGooglePolicyOnDisk,
+  readGoogleGrant,
   readGooglePolicy,
+  salvageRefreshToken,
   sameGoogleAccount,
   takeGoogleLifecycleLock,
   withGooglePolicyLock,
@@ -71,6 +76,8 @@ type PinnedToken = Secret | undefined | GoogleKeychainError;
 interface Pin {
   readonly policy: PolicyStep;
   readonly tokens: ReadonlyMap<GoogleCredentialService, PinnedToken>;
+  /** The token the policy file held, for a grant that keeps it there. */
+  readonly fileToken: FileToken;
 }
 
 async function readToken(
@@ -93,20 +100,29 @@ async function disableAndPin(opts: RevokeOptions): Promise<Pin> {
   return withGooglePolicyLock(opts.hostRoot, opts.agent, async (): Promise<Pin> => {
     let policy: PolicyStep;
     let current: GooglePolicy | undefined;
+    let fileToken: FileToken;
     try {
-      current = readGooglePolicy(opts.hostRoot, opts.agent);
+      const grant = readGoogleGrant(opts.hostRoot, opts.agent);
+      current = grant?.policy;
+      fileToken = grant?.refreshToken;
       policy = { kind: "absent" };
     } catch (err) {
       policy = { kind: "unreadable", reason: message(err) };
+      fileToken = salvageRefreshToken(opts.hostRoot, opts.agent);
     }
     if (current !== undefined) {
       const revision = current.revision + 1;
-      writeGooglePolicy(opts.hostRoot, { ...current, status: "revoking", revision });
+      // The token stays in the file until Google has revoked it: a rerun needs it.
+      writeGooglePolicy(opts.hostRoot, { ...current, status: "revoking", revision }, fileToken);
       policy = { kind: "disabled", revision, account: current.account };
     }
     const tokens = new Map<GoogleCredentialService, PinnedToken>();
-    for (const service of CREDENTIAL_SERVICES) tokens.set(service, await readToken(opts, service));
-    return { policy, tokens };
+    if (fileToken === undefined) {
+      for (const service of CREDENTIAL_SERVICES) {
+        tokens.set(service, await readToken(opts, service));
+      }
+    }
+    return { policy, tokens, fileToken };
   });
 }
 
@@ -131,8 +147,7 @@ async function grantChanged(opts: RevokeOptions, pin: Pin): Promise<boolean | st
     return true;
   });
   if (policyChanged) return true;
-  for (const service of CREDENTIAL_SERVICES) {
-    const pinned = pin.tokens.get(service);
+  for (const [service, pinned] of pin.tokens) {
     if (pinned instanceof GoogleKeychainError) continue;
     const now = await readToken(opts, service);
     if (now instanceof GoogleKeychainError) {
@@ -189,6 +204,25 @@ function bumpEpoch(opts: RevokeOptions): { done: boolean; line: string } {
   }
 }
 
+/** Ask Google to revoke `token`: undefined when it is revoked, else why not. */
+async function revokeAtGoogle(opts: RevokeOptions, token: Secret): Promise<string | undefined> {
+  try {
+    const response = await sendToGoogle(opts.egress, {
+      method: "POST",
+      url: GOOGLE_REVOKE_ENDPOINT,
+      form: new URLSearchParams({ token: token.reveal() }),
+    });
+    if (response.status === 200) return undefined;
+    if (response.status === 400) {
+      const json = await readAuthJson(response.body);
+      return json?.error === "invalid_token" ? undefined : "HTTP 400";
+    }
+    return `HTTP ${response.status}`;
+  } catch (err) {
+    return err instanceof GoogleAuthError ? err.code : "GOOGLE_REQUEST_FAILED";
+  }
+}
+
 // Steps (5) and (6) for one service, on the pinned token.
 async function revokeService(
   opts: RevokeOptions,
@@ -200,22 +234,8 @@ async function revokeService(
   }
   if (token === undefined) return { done: true, line: "no keychain entry" };
   const keychain = opts.keychain as RefreshTokenStore;
-  let why: string;
-  try {
-    const response = await sendToGoogle(opts.egress, {
-      method: "POST",
-      url: GOOGLE_REVOKE_ENDPOINT,
-      form: new URLSearchParams({ token: token.reveal() }),
-    });
-    if (response.status === 200) why = "";
-    else if (response.status === 400) {
-      const json = await readAuthJson(response.body);
-      why = json?.error === "invalid_token" ? "" : "HTTP 400";
-    } else why = `HTTP ${response.status}`;
-  } catch (err) {
-    why = err instanceof GoogleAuthError ? err.code : "GOOGLE_REQUEST_FAILED";
-  }
-  if (why !== "") {
+  const why = await revokeAtGoogle(opts, token);
+  if (why !== undefined) {
     return { done: false, line: `remote revocation pending (${why}); keychain entry kept` };
   }
   try {
@@ -228,7 +248,11 @@ async function revokeService(
 }
 
 // Step (7): `revoked` only over the `revoking` policy this run wrote.
-async function finish(opts: RevokeOptions, revision: number): Promise<boolean> {
+async function finish(
+  opts: RevokeOptions,
+  revision: number,
+  fileToken: FileToken,
+): Promise<boolean> {
   return withGooglePolicyLock(opts.hostRoot, opts.agent, () => {
     let current: ReturnType<typeof readGooglePolicy>;
     try {
@@ -237,7 +261,11 @@ async function finish(opts: RevokeOptions, revision: number): Promise<boolean> {
       return false;
     }
     if (current?.status !== "revoking" || current.revision !== revision) return false;
-    writeGooglePolicy(opts.hostRoot, { ...current, status: "revoked", revision: revision + 1 });
+    writeGooglePolicy(
+      opts.hostRoot,
+      { ...current, status: "revoked", revision: revision + 1 },
+      fileToken,
+    );
     return true;
   });
 }
@@ -273,6 +301,11 @@ export async function revokeGoogleGrant(opts: RevokeOptions): Promise<number> {
     out(`  policy: none at ${path}`);
   } else {
     out(`  policy: unreadable, left in place: ${policy.reason}`);
+    if (pin.fileToken === undefined) {
+      out(
+        "  no token was found in that file; if a sign-in made it, remove bob's access on the Google account's third-party connections page (myaccount.google.com/connections)",
+      );
+    }
   }
   const epoch = bumpEpoch(opts);
   out(`  ${epoch.line}`);
@@ -308,8 +341,17 @@ export async function revokeGoogleGrant(opts: RevokeOptions): Promise<number> {
       return 1;
     }
     const pending: string[] = epoch.done ? [] : ["journal epoch bump"];
-    for (const service of CREDENTIAL_SERVICES) {
-      const result = await revokeService(opts, service, pin.tokens.get(service));
+    if (pin.fileToken instanceof Secret) {
+      const why = await revokeAtGoogle(opts, pin.fileToken);
+      if (why === undefined) {
+        out("  token in the policy file: revoked at Google");
+      } else {
+        out(`  token in the policy file: remote revocation pending (${why}); kept`);
+        pending.push("token revocation");
+      }
+    }
+    for (const [service, token] of pin.tokens) {
+      const result = await revokeService(opts, service, token);
       out(`  ${service}: ${result.line}`);
       if (!result.done) pending.push(`${service} revocation`);
     }
@@ -323,7 +365,9 @@ export async function revokeGoogleGrant(opts: RevokeOptions): Promise<number> {
     }
     if (policy.kind === "unreadable") {
       return fail(
-        "credentials revoked and deleted; the policy is unreadable: restore or remove it",
+        pin.fileToken instanceof Secret
+          ? "revoked; the policy is unreadable: remove it"
+          : "credentials revoked and deleted; the policy is unreadable: restore or remove it",
       );
     }
     if (policy.kind === "absent") {
@@ -332,7 +376,11 @@ export async function revokeGoogleGrant(opts: RevokeOptions): Promise<number> {
     }
     let finished: boolean;
     try {
-      finished = await finish(opts, policy.revision);
+      finished = await finish(
+        opts,
+        policy.revision,
+        pin.fileToken === undefined ? undefined : null,
+      );
     } catch (err) {
       return fail(`  policy: not marked revoked: ${message(err)}`, "rerun bob google revoke");
     }

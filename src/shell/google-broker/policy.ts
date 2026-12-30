@@ -6,9 +6,10 @@
 // entries must be live and hold exactly the role the grant ratified. No read of
 // this file makes a Google call.
 
-import { readFileSync } from "node:fs";
+import { closeSync, constants as fsConstants, fstatSync, openSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import { REFRESH_TOKEN, Secret } from "./keychain.js";
 import {
   clearTemporary,
   ensurePrivateDir,
@@ -343,15 +344,56 @@ export function googlePolicyPath(hostRoot: string, agent: string): string {
 }
 
 /**
- * Read and shape-check an agent's Google policy. Undefined ONLY when the
- * policy's directory entry is absent (ENOENT, and lstat agrees); every other
- * outcome is the policy or a refusal.
+ * What a policy file can hold beside the policy: the grant's one refresh token, put there by a
+ * sign-in. null: the token was here and is gone. No such key: the tokens are in the keychain.
  */
-export function readGooglePolicy(hostRoot: string, agent: string): GooglePolicy | undefined {
+export type FileToken = Secret | null | undefined;
+
+export interface GoogleGrantFile {
+  readonly policy: GooglePolicy;
+  readonly refreshToken: FileToken;
+}
+
+/** Splits the token from the rest of a parsed file, so that nothing else handles it. */
+function splitToken(parsed: unknown): { rest: unknown; refreshToken: FileToken; bad: boolean } {
+  if (!isRecord(parsed) || !Object.hasOwn(parsed, "refreshToken")) {
+    return { rest: parsed, refreshToken: undefined, bad: false };
+  }
+  const { refreshToken: value, ...rest } = parsed;
+  if (value === null) return { rest, refreshToken: null, bad: false };
+  if (typeof value !== "string" || !REFRESH_TOKEN.test(value)) {
+    return { rest, refreshToken: undefined, bad: true };
+  }
+  return { rest, refreshToken: new Secret(value), bad: false };
+}
+
+/** The token of a file whose policy is refused, for `bob google revoke`; undefined without one. */
+export function salvageRefreshToken(hostRoot: string, agent: string): FileToken {
+  try {
+    return splitToken(JSON.parse(readFileSync(googlePolicyPath(hostRoot, agent), "utf8")))
+      .refreshToken;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Read and shape-check an agent's Google grant file, token and policy apart. Undefined ONLY when
+ * the policy's directory entry is absent (ENOENT, and lstat agrees); every other outcome is the
+ * grant or a refusal.
+ */
+export function readGoogleGrant(hostRoot: string, agent: string): GoogleGrantFile | undefined {
   const path = googlePolicyPath(hostRoot, agent);
   let raw: string;
+  let shared = false;
   try {
-    raw = readFileSync(path, "utf8");
+    const fd = openSync(path, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW);
+    try {
+      shared = (fstatSync(fd).mode & 0o077) !== 0;
+      raw = readFileSync(fd, "utf8");
+    } finally {
+      closeSync(fd);
+    }
   } catch (err) {
     const code = (err as NodeJS.ErrnoException)?.code;
     if (code === "ENOENT" && !entryPresent(path)) return undefined;
@@ -367,17 +409,32 @@ export function readGooglePolicy(hostRoot: string, agent: string): GooglePolicy 
       `bob: the Google policy for "${agent}" at ${path} is not JSON; refusing.`,
     );
   }
-  const problem = googlePolicyProblem(parsed);
+  const { rest, refreshToken, bad } = splitToken(parsed);
+  const problem =
+    googlePolicyProblem(rest) ??
+    (bad ? "refreshToken is invalid" : undefined) ??
+    (refreshToken !== undefined && shared
+      ? "it holds a token and has group or other permission bits; set it to 0600 (chmod 600)"
+      : undefined);
   if (problem !== undefined) {
     throw new GooglePolicyError(
       `bob: the Google policy for "${agent}" at ${path} is malformed (${problem}); refusing.`,
     );
   }
-  const policy = parsed as GooglePolicy;
+  const policy = rest as GooglePolicy;
   if (policy.agent !== agent) {
     throw new GooglePolicyError(`bob: the Google policy at ${path} names another agent; refusing.`);
   }
-  return deepFreeze(policy);
+  return { policy: deepFreeze(policy), refreshToken };
+}
+
+/**
+ * Read and shape-check an agent's Google policy. Undefined ONLY when the
+ * policy's directory entry is absent (ENOENT, and lstat agrees); every other
+ * outcome is the policy or a refusal.
+ */
+export function readGooglePolicy(hostRoot: string, agent: string): GooglePolicy | undefined {
+  return readGoogleGrant(hostRoot, agent)?.policy;
 }
 
 /** Re-reads the policy file, then asks: is it readable, still `granted`, active? */
@@ -390,9 +447,23 @@ export function grantIsCurrent(hostRoot: string, granted: GooglePolicy): boolean
   return granted.status === "active";
 }
 
-/** Write a policy through a temp file and rename, into directories ensurePrivateDir accepts. */
-export function writeGooglePolicy(hostRoot: string, policy: GooglePolicy): string {
-  const problem = googlePolicyProblem(policy);
+/**
+ * Write a policy through a temp file and rename, into directories ensurePrivateDir accepts.
+ * It replaces the whole file: a caller that keeps a grant hands over the token it read, or the
+ * token is lost.
+ */
+export function writeGooglePolicy(
+  hostRoot: string,
+  policy: GooglePolicy,
+  refreshToken: FileToken,
+): string {
+  const problem =
+    googlePolicyProblem(policy) ??
+    (refreshToken !== undefined &&
+    refreshToken !== null &&
+    !REFRESH_TOKEN.test(refreshToken.reveal())
+      ? "refreshToken is invalid"
+      : undefined);
   if (problem !== undefined) {
     throw new GooglePolicyError(`bob: refusing to write a malformed Google policy (${problem})`);
   }
@@ -400,7 +471,11 @@ export function writeGooglePolicy(hostRoot: string, policy: GooglePolicy): strin
   const dir = googlePolicyDir(hostRoot, policy.agent);
   ensurePrivateDir(dir);
   const path = join(dir, "policy.json");
-  writeFileDurable(path, `${JSON.stringify(policy, null, 2)}\n`);
+  const file =
+    refreshToken === undefined
+      ? policy
+      : { ...policy, refreshToken: refreshToken === null ? null : refreshToken.reveal() };
+  writeFileDurable(path, `${JSON.stringify(file, null, 2)}\n`);
   return path;
 }
 

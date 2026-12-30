@@ -4,9 +4,13 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { spawnSync } from "node:child_process";
 import {
+  chmodSync,
+  closeSync,
   existsSync,
+  fstatSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readdirSync,
   readFileSync,
   rmSync,
@@ -14,18 +18,33 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { memoryKeychain, Secret } from "../../src/shell/google-broker/keychain.js";
+import { inspect } from "node:util";
+import {
+  GoogleKeychainError,
+  memoryKeychain,
+  Secret,
+} from "../../src/shell/google-broker/keychain.js";
 import {
   googleLifecycleLockPath,
   googlePolicyDir,
   googlePolicyPath,
+  grantIsCurrent,
+  readGoogleGrant,
   readGooglePolicy,
   takeGoogleLifecycleLock,
   withGooglePolicyLock,
   writeGooglePolicy,
 } from "../../src/shell/google-broker/policy.js";
 import { revokeGoogleGrant } from "../../src/shell/google-broker/revoke.js";
-import { AGENT, basePolicy, REVOKE_URL, TOKEN_URL } from "./google-fake-478.js";
+import {
+  AGENT,
+  basePolicy,
+  fakeEgress,
+  formOf,
+  REVOKE_URL,
+  type SeenFetch,
+  TOKEN_URL,
+} from "./google-fake-478.js";
 import { KERNEL_LOCK } from "./google-locks-613.js";
 
 let hostRoot: string;
@@ -142,4 +161,185 @@ setInterval(() => {}, 1000);`;
     },
     30_000,
   );
+});
+
+const TOKEN = "1//file-refresh-token";
+
+/** The file as it lies on disk: mode and text through one descriptor, so no check-then-use. */
+function onDisk(): { mode: number; raw: string } {
+  const fd = openSync(policyPath(), "r");
+  try {
+    const mode = fstatSync(fd).mode & 0o777;
+    return { mode, raw: readFileSync(fd, "utf8") };
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/** A file written by hand, as a killed or older writer could leave it. */
+function handWritten(body: unknown, mode = 0o600): void {
+  mkdirSync(dir(), { recursive: true, mode: 0o700 });
+  writeFileSync(policyPath(), typeof body === "string" ? body : JSON.stringify(body), { mode });
+  chmodSync(policyPath(), mode);
+}
+
+function withToken(policy = basePolicy(), token: string | null = TOKEN): string {
+  return writeGooglePolicy(hostRoot, policy, token === null ? null : new Secret(token));
+}
+
+describe("bob#613 — the token in the policy file", () => {
+  it("F1 token-apart: the token lies in the file, apart from the policy, and reads back alone", () => {
+    const policy = basePolicy();
+    withToken(policy);
+    const { mode, raw } = onDisk();
+    expect(raw).toContain(TOKEN);
+    expect(mode).toBe(0o600);
+    expect(readGooglePolicy(hostRoot, AGENT)).toEqual(policy as never);
+    const grant = readGoogleGrant(hostRoot, AGENT);
+    expect(grant?.refreshToken?.reveal()).toBe(TOKEN);
+    expect(JSON.stringify(grant)).not.toContain(TOKEN);
+    expect(inspect(grant, { showHidden: true })).not.toContain(TOKEN);
+    expect(grantIsCurrent(hostRoot, policy as never)).toBe(true);
+
+    withToken(policy, null);
+    expect(readGoogleGrant(hostRoot, AGENT)?.refreshToken).toBeNull();
+    expect(onDisk().raw).toContain('"refreshToken": null');
+
+    writeGooglePolicy(hostRoot, policy, undefined);
+    expect(readGoogleGrant(hostRoot, AGENT)?.refreshToken).toBeUndefined();
+    expect(onDisk().raw).not.toContain("refreshToken");
+  });
+
+  it("F2 token-refused: a bad token is refused without being printed, and the rights matter only with one", () => {
+    const policy = basePolicy();
+    for (const [what, body] of [
+      ["a number", { ...policy, refreshToken: 5 }],
+      ["empty", { ...policy, refreshToken: "" }],
+      ["a line break", { ...policy, refreshToken: `${TOKEN}\n` }],
+      ["another key", { ...policy, notes: TOKEN }],
+    ] as Array<[string, unknown]>) {
+      handWritten(body);
+      let raised: unknown;
+      try {
+        readGoogleGrant(hostRoot, AGENT);
+      } catch (err) {
+        raised = err;
+      }
+      expect(raised).toBeDefined();
+      expect(inspect(raised)).not.toContain(TOKEN);
+      if (what === "another key") expect(inspect(raised)).toContain("unknown key");
+    }
+
+    handWritten(`{"version": 4, "refreshToken": "${TOKEN.replace("1//", "2//")}"`);
+    expect(() => readGoogleGrant(hostRoot, AGENT)).toThrow("is not JSON");
+
+    handWritten({ ...policy, refreshToken: TOKEN }, 0o640);
+    expect(() => readGoogleGrant(hostRoot, AGENT)).toThrow("set it to 0600 (chmod 600)");
+    handWritten({ ...policy }, 0o640);
+    expect(readGoogleGrant(hostRoot, AGENT)?.refreshToken).toBeUndefined();
+
+    // The writer refuses a token outside the allowed characters, and leaves the file.
+    withToken(policy);
+    const before = onDisk().raw;
+    expect(() => withToken(policy, "a b")).toThrow("refreshToken is invalid");
+    expect(onDisk().raw).toBe(before);
+  });
+});
+
+/** A Google that answers revoke with `answer`, and records each token it is sent. */
+function googleRevoke(answer: (token: string) => { status: number; json?: unknown }): {
+  egress: ReturnType<typeof fakeEgress>["egress"];
+  sent: string[];
+  seen: () => number;
+} {
+  const sent: string[] = [];
+  let total = 0;
+  const e = fakeEgress(async (req: SeenFetch) => {
+    total += 1;
+    if (req.url === REVOKE_URL) {
+      const token = formOf(req).token ?? "";
+      sent.push(token);
+      return answer(token);
+    }
+    return { json: { access_token: "ya29.file", expires_in: 3599, token_type: "Bearer" } };
+  });
+  return { egress: e.egress, sent, seen: () => total };
+}
+
+async function revokeFile(
+  egress: ReturnType<typeof fakeEgress>["egress"],
+  keychain: GoogleKeychainError = new GoogleKeychainError("the keychain is locked"),
+): Promise<{ code: number; lines: string[]; text: string }> {
+  const lines: string[] = [];
+  const code = await revokeGoogleGrant({
+    hostRoot,
+    agent: AGENT,
+    keychain,
+    egress,
+    out: (line) => lines.push(line),
+  });
+  return { code, lines, text: lines.join("\n") };
+}
+
+describe("bob#613 — revoke with the token in the file", () => {
+  it("F3 revoke-in-file: the token stays through the first write and is written null, in one write, once Google agrees", async () => {
+    withToken(basePolicy());
+    let during: { status?: string; revision?: number; token?: unknown } = {};
+    const g = googleRevoke(() => {
+      const file = JSON.parse(onDisk().raw) as { status?: string; revision?: number };
+      during = file;
+      return { status: 200 };
+    });
+    const r = await revokeFile(g.egress);
+    expect(during.status).toBe("revoking");
+    expect(during.revision).toBe(2);
+    expect(g.sent).toEqual([TOKEN]);
+    expect(r.code).toBe(0);
+    const after = JSON.parse(onDisk().raw) as { status?: string; revision?: number };
+    expect(after.status).toBe("revoked");
+    expect(after.revision).toBe(3);
+    expect(readGoogleGrant(hostRoot, AGENT)?.refreshToken).toBeNull();
+    expect(r.text).not.toContain(TOKEN);
+
+    const before = g.seen();
+    const again = await revokeFile(g.egress);
+    expect(again.code).toBe(0);
+    expect(g.seen()).toBe(before);
+    expect(readGoogleGrant(hostRoot, AGENT)?.refreshToken).toBeNull();
+  }, 20_000);
+
+  it("F4 revoke-pending: a no from Google keeps the token and fails the command; invalid_token on the rerun is yes", async () => {
+    withToken(basePolicy());
+    const g = googleRevoke(() => ({ status: 500 }));
+    const first = await revokeFile(g.egress);
+    expect(first.code).toBe(1);
+    expect(first.lines).toContain(
+      "  token in the policy file: remote revocation pending (HTTP 500); kept",
+    );
+    expect(readGoogleGrant(hostRoot, AGENT)?.refreshToken?.reveal()).toBe(TOKEN);
+    expect(first.text).not.toContain(TOKEN);
+
+    const g2 = googleRevoke(() => ({ status: 400, json: { error: "invalid_token" } }));
+    const second = await revokeFile(g2.egress);
+    expect(second.code).toBe(0);
+    expect(g2.sent).toEqual([TOKEN]);
+    expect(readGoogleGrant(hostRoot, AGENT)?.refreshToken).toBeNull();
+  }, 20_000);
+
+  it("F5 revoke-damaged: a refused policy still has its file token revoked, and a broken file names the remedy", async () => {
+    handWritten({ ...basePolicy(), extra: "one", refreshToken: TOKEN });
+    const g = googleRevoke(() => ({ status: 200 }));
+    const r = await revokeFile(g.egress);
+    expect(g.sent).toEqual([TOKEN]);
+    expect(r.code).toBe(1);
+    expect(r.lines).toContain("revoked; the policy is unreadable: remove it");
+    expect(r.text).not.toContain(TOKEN);
+
+    handWritten("{");
+    const g2 = googleRevoke(() => ({ status: 200 }));
+    const broken = await revokeFile(g2.egress);
+    expect(g2.sent).toEqual([]);
+    expect(broken.text).toContain("myaccount.google.com/connections");
+    expect(broken.text).not.toContain(TOKEN);
+  }, 20_000);
 });
