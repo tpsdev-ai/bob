@@ -735,7 +735,7 @@ describe("bob#241 — the store read (absence vs. a failed read) and BOM handlin
   });
 });
 
-// bob#610 — with a RELATIVE --agents-root, bob must give pi the agent's OWN folder.
+// bob#610 — with a RELATIVE --agents-root, bob must give pi the agent's OWN .pi-agent folder.
 // pi starts in the agent's folder, so it would resolve a relative path from there. A child
 // that runs pi's real SessionManager (with no session folder of its own) writes the folder
 // that pi chose. bob runs in the folder above the agents root here, so the root is only that
@@ -826,7 +826,7 @@ describe("bob#610 — a relative --agents-root keeps pi in the agent's own sessi
         process.chdir(savedCwd);
       }
 
-      // pi is given the absolute path of the agent's own folder.
+      // pi is given the absolute path of the agent's .pi-agent folder.
       expect(isAbsolute(givenAgentDir)).toBe(true);
       expect(realpathSync(givenAgentDir)).toBe(realpathSync(join(alphaDir, ".pi-agent")));
 
