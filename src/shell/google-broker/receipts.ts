@@ -7,10 +7,11 @@ import type { BrokerReceiptStore } from "./core.js";
 import type { RefusalStatus } from "./journal.js";
 import type { ProbeOperationName } from "./operations.js";
 import type { ReadOperationName } from "./policy.js";
+import type { SetupProbeCode } from "./setup.js";
 
-// A code or a read of the broker that the trail's lists lack is a type error here.
+// A code or a read of the broker or of the setup that the trail's lists lack is a type error here.
 const LISTED: [
-  Exclude<RefusalStatus, (typeof TRAIL_READ_CODES)[number]>,
+  Exclude<RefusalStatus | SetupProbeCode, (typeof TRAIL_READ_CODES)[number]>,
   Exclude<ReadOperationName | ProbeOperationName, (typeof TRAIL_READ_OPS)[number]>,
 ] extends [never, never]
   ? true

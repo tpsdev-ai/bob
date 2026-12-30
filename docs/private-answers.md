@@ -133,11 +133,11 @@ this agent, then remove the file.
 
 ## What is recorded
 
-Each read at Google, for a question or for `bob google setup`, has a line in the agent's audit trail on
-this machine before its first request. A line after it says how it ended and how many entries it had,
-or why bob uses nothing of it. No line holds a question, a search word, an address or anything from an
-event or a mail. When the line before a read cannot be written, the read is not made.
-`bob audit agent-a` shows them; the README has the details.
+Before its first request, each read at Google, for a question or for `bob google setup`, gets a line in
+the agent's audit trail on this machine. When that line cannot be written, the read is not made. Lines
+after it say how the read ended, as far as bob came to write them. None of these lines holds a question,
+a search word, an address or anything from an event or a mail. `bob audit agent-a` counts the reads of
+each question; the README has the details.
 
 ## Limits
 

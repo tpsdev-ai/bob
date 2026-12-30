@@ -45,7 +45,7 @@ import {
   type DispatchOutcome,
   type GoogleService,
 } from "./dispatch.js";
-import type { BrokerReceipt } from "./journal.js";
+import type { BrokerReceipt, RefusalStatus } from "./journal.js";
 import {
   CREDENTIAL_SERVICES,
   type GoogleCredentialService,
@@ -100,6 +100,15 @@ export interface SetupProbeRequest {
   readonly path: string;
 }
 
+/** Why a probe has no result: a code of the broker, or one that only the setup has. */
+export type SetupProbeCode =
+  | RefusalStatus
+  | "PROBE_NOT_ALLOWED"
+  | "PROFILE_FIRST"
+  | "SETUP_BUDGET"
+  | "LABEL_NOT_FOUND"
+  | "LABEL_NOT_USER";
+
 export type SetupProbeResult =
   | { readonly ok: true; readonly name: "users.getProfile"; readonly matches: boolean }
   | {
@@ -115,7 +124,7 @@ export type SetupProbeResult =
       readonly accessRole: string;
       readonly deleted: boolean;
     }
-  | { readonly ok: false; readonly code: string; readonly label?: string };
+  | { readonly ok: false; readonly code: SetupProbeCode; readonly label?: string };
 
 export interface SetupClosure {
   probe(request: SetupProbeRequest): Promise<SetupProbeResult>;
@@ -161,7 +170,7 @@ export function createSetupClosure(opts: SetupClosureOptions): SetupClosure {
       return false;
     }
   };
-  const refuse = async (operation: string, code: string): Promise<SetupProbeResult> => {
+  const refuse = async (operation: string, code: SetupProbeCode): Promise<SetupProbeResult> => {
     // A refusal is receipted best-effort; it stands either way.
     await write({ kind: "refusal", receiptId: newReceiptId(), operation, status: code });
     return { ok: false, code };

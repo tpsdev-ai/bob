@@ -1,5 +1,6 @@
 // bob#613: the broker's receipts as lines of the audit trail. The recorder, the grant, the
-// broker and the policy file are the real ones; only Google's answers are a fake.
+// broker and the policy file are the real ones; Google and the live admission are fakes, and
+// some tests let a write of the trail fail.
 
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeSync } from "node:fs";
