@@ -26,21 +26,21 @@ Any account can do this. Keep the folder out of Desktop, Documents and Downloads
 from other programs. For a while the disk needs room for the model twice.
 
 - `node`: the program from the macOS archive at [nodejs.org](https://nodejs.org/en/download), compared with
- its `SHASUMS256.txt`. The one from Homebrew does not work here: it loads libraries from a folder that
- another account can change. `check` refuses it.
+  its `SHASUMS256.txt`. The one from Homebrew does not work here: it loads libraries from a folder that
+  another account can change. `check` refuses it.
 - `bob.tgz`: bob's package. In this repository, `node scripts/stage-package.mjs <folder>` makes it.
 - `llama-server` and `model.gguf`: see
- [A model program of the talk's own](private-answers.md#a-model-program-of-the-talks-own).
+  [A model program of the talk's own](private-answers.md#a-model-program-of-the-talks-own).
 - `bob.yaml`: the agent's settings with `private_answers`, and in it
 
 ```yaml
- server:
- program: /Library/bob-talk/llama-server
- model_file: /Library/bob-talk/model.gguf
+  server:
+    program: /Library/bob-talk/llama-server
+    model_file: /Library/bob-talk/model.gguf
 ```
 
 - `grant.json` and `oauth-client.json`: see [What it needs](private-answers.md#what-it-needs). Move the
- client here, so that the agent's account keeps no copy.
+  client here, so that the agent's account keeps no copy.
 
 Then, in the folder:
 
@@ -58,10 +58,10 @@ Install the same version of bob. Make a key, for example `ssh-keygen -t ed25519 
 
 ```
 Host my-agent
- HostName office.local
- User _bobtalk
- IdentityFile ~/.ssh/bob-talk
- IdentitiesOnly yes
+  HostName office.local
+  User _bobtalk
+  IdentityFile ~/.ssh/bob-talk
+  IdentitiesOnly yes
 ```
 
 `ssh-keygen -lf ~/.ssh/bob-talk.pub` shows the SHA256 that `setup` asks you to compare.
