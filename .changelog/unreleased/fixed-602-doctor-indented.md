@@ -1,0 +1,1 @@
+- **Bob reads an indented `bob.yaml` consistently (#602).** `bob doctor`, `bob align`, the mail consumer and position commands now remove the same common indentation as `bob run`. Bob no longer accepts `role:coder` as a role declaration or reads a role from the text under `agent: |`. The capability reader also ignores list items under `capabilities: |`.

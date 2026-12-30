@@ -21,7 +21,7 @@
 // leave the file quietly wrong, which is what this whole area is recovering
 // from.
 
-import { BobYamlError, lineOf, type ToolsBlock } from "./bob-yaml.js";
+import { BobYamlError, lineOf, type ToolsBlock, trimBlanks } from "./bob-yaml.js";
 import { BLESSED_CATALOG } from "./capability-catalog.js";
 import { WRITE_SOUL_TOOL } from "./write-soul.js";
 
@@ -297,7 +297,7 @@ export function auditToolNames(names: readonly string[]): ToolNameAudit {
   const problems: ToolNameProblem[] = [];
 
   for (const raw of names) {
-    const name = raw.trim();
+    const name = trimBlanks(raw);
     if ((PI_BUILTIN_TOOLS as readonly string[]).includes(name) || built.has(name)) {
       resolved.push(name);
       continue;
@@ -370,8 +370,8 @@ function toolNameLine(yamlText: string, name: string): number {
       continue;
     }
     if (!inTools) continue;
-    const t = line.trim();
-    if (t.startsWith("-") && stripQuotes(t.slice(1).trim()) === name) return i + 1;
+    const t = trimBlanks(line);
+    if (t.startsWith("-") && stripQuotes(trimBlanks(t.slice(1))) === name) return i + 1;
   }
   return blockLine;
 }

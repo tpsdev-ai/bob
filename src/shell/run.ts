@@ -55,6 +55,7 @@ import {
   type ProviderLimitsBlock,
   readAgentRole,
   readBlock,
+  readBobYamlText,
   readCapabilities,
   readCron,
   readExplorationBudget,
@@ -619,6 +620,8 @@ export interface RunSession {
 export interface RunSessionConfig {
   // bob#625: the process's audit-trail recorder, when this session has one.
   trail?: import("./trail/record.js").TrailRecorder;
+  // bob#625: the agent's role in bob.yaml, as the trail's `set` line names it.
+  role?: string;
   // pi provider id (already mapped from the bob provider, e.g.
   // exe-dev-gateway → anthropic).
   provider: string;
@@ -2342,10 +2345,9 @@ export function resolveAgentToolPolicy(
   });
 }
 
-// The policy for an on-disk agent, for the launch paths that only have an
-// agent dir (onboard, align, `bob launch`). Same reader as resolveRunConfig, so
-// a CLI session and an embedded session get the same policy — and fail closed
-// the same way when bob.yaml is missing, roleless, or has no allowlist.
+// Resolve tool policy from an agent directory using the same bob.yaml text as
+// resolveRunConfig. Fails closed when the file is missing, roleless, or has no
+// allowlist.
 export function readAgentToolPolicy(agentDir: string): ToolPolicy {
   const yamlPath = join(agentDir, "bob.yaml");
   if (!existsSync(yamlPath)) {
@@ -2353,7 +2355,7 @@ export function readAgentToolPolicy(agentDir: string): ToolPolicy {
       `config not found at ${yamlPath} (run 'bob onboard <name>' first, or point --agent-dir at the agent)`,
     );
   }
-  return resolveAgentToolPolicy(readFileSync(yamlPath, "utf8"));
+  return resolveAgentToolPolicy(readBobYamlText(yamlPath));
 }
 
 export interface LaunchOptions {
@@ -2972,7 +2974,7 @@ export function resolveRunConfig(opts: ResolveRunConfigOptions): ResolvedRunConf
   const agent = {
     ...(typeof agentBlock?.id === "string" ? { id: agentBlock.id } : {}),
     ...(typeof agentBlock?.name === "string" ? { name: agentBlock.name } : {}),
-    ...(typeof agentBlock?.role === "string" ? { role: agentBlock.role } : {}),
+    ...(typeof agentBlock?.role === "string" ? { role: agentBlock.role.trim() } : {}),
   };
 
   // bob#230: the agent's credential files, collected from bob's own parsed
@@ -3003,6 +3005,7 @@ export function resolveRunConfig(opts: ResolveRunConfigOptions): ResolvedRunConf
     extensionSources,
     capabilityBySource,
     capabilityEnv,
+    ...(agent.role !== undefined ? { role: agent.role } : {}),
     ...(taskBinding !== undefined ? { taskBinding } : {}),
     // bob#230: the residency decision the policy made, and the credential files
     // from the SAME parsed + validated config the capabilities receive.
@@ -3169,17 +3172,7 @@ function readBobYaml(agentDir: string, name: string): string {
       `bob run ${name}: config not found at ${yamlPath} (run 'bob onboard ${name}' first)`,
     );
   }
-  const text = readFileSync(yamlPath, "utf8");
-  const lines = text.split(/\r?\n/);
-  const content = lines.filter((line) => line.trim() !== "" && !line.trimStart().startsWith("#"));
-  const indent = content.reduce(
-    (min, line) => Math.min(min, line.length - line.trimStart().length),
-    Infinity,
-  );
-  if (!Number.isFinite(indent) || indent === 0) return text;
-  return lines
-    .map((line) => (line.startsWith(" ".repeat(indent)) ? line.slice(indent) : line))
-    .join("\n");
+  return readBobYamlText(yamlPath);
 }
 
 // Resolve provider + model from bob.yaml text. We parse only the `provider:`

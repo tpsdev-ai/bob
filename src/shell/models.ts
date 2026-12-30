@@ -13,7 +13,7 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { readProviderLimits } from "./bob-yaml.js";
+import { readBobYamlText, readProviderLimits } from "./bob-yaml.js";
 import { piOpenAiCompletionsModel } from "./init.js";
 import {
   type ProviderRegistry,
@@ -38,7 +38,7 @@ export function applyModelScaffold(
     agentsRoot,
     ...(registry !== undefined ? { registry } : {}),
   });
-  const limits = readProviderLimits(readFileSync(join(agentDir, "bob.yaml"), "utf8"), registry);
+  const limits = readProviderLimits(readBobYamlText(join(agentDir, "bob.yaml")), registry);
   // bob#579 slice 3: every target with a base_url — the primary and any
   // fallback entry that names one — is written by ONE pass and ONE write. An
   // agent whose primary has no base_url but whose fallback has one is allowed.

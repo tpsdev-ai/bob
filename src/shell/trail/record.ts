@@ -1,12 +1,14 @@
 // record.ts — the audit trail recorder (bob#625, step A).
 //
-// One process writes one file, <trail>/<agent>/<YYYY-MM>/<boot>.jsonl, where the
-// month is that of its start. One JSON line per step, chained by SHA-256. A step
+// One process writes one chained file, <trail>/<agent>/<YYYY-MM>/<boot>.jsonl, where the
+// month is that of its start, and at most one list of paths beside it, <boot>.files. The
+// chained file has one JSON line per step, chained by SHA-256. A step
 // is counted even when its line cannot be written; a `gap` line then comes before
 // the next line that can be. No line holds a message, an answer, an argument or an error's
 // text: each kind has a fixed table of fields, and each field a value of its type or the
-// word that stands for one that does not fit: `unlisted` for a tool or a job, `unknown` for a
-// parent, `another name` for the owner of a memory, else `other`. The recorder deletes no file and no folder.
+// word that stands for one that does not fit: `unlisted` for the tool of a call or a job,
+// `unknown` for a parent, `another name` for the owner of a memory, else `other`. The recorder
+// deletes no file and no folder.
 
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomBytes } from "node:crypto";
@@ -24,6 +26,7 @@ import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { AGENT_NAME } from "../agent-name.js";
 import { readBuildInfo } from "../build-info.js";
+import { THINKING_SETTINGS } from "../session-budget.js";
 import { observe } from "./observe.js";
 
 /** `tool` and `job` are names that must be known: a tool of the session, a job of
@@ -263,6 +266,16 @@ export const TRAIL_KINDS: Record<string, TrailKindSpec> = {
     vis: enumField(TRAIL_MEM_VIS),
   },
   "mem.held": { rows: { type: "number" } },
+  set: {
+    role: { type: "name" },
+    prov: { type: "name" },
+    model: { type: "name" },
+    think: enumField(THINKING_SETTINGS),
+    caps: { type: "number" },
+    tools: { type: "number" },
+  },
+  "set.cap": { name: { type: "name" } },
+  "set.tool": { name: { type: "name" } },
 };
 
 const NAME_RE = /^[A-Za-z0-9._:/-]{1,64}$/;
@@ -358,6 +371,16 @@ export interface TrailTurn {
   over?: true;
 }
 
+/** What a session is made of: the fields of its `set` line, and its capabilities and tools. */
+export interface TrailSettings {
+  role?: string | undefined;
+  prov: string;
+  model: string;
+  think?: string | undefined;
+  caps: readonly string[];
+  tools: readonly string[];
+}
+
 function monthKey(now: Date): string {
   const y = now.getUTCFullYear().toString().padStart(4, "0");
   const m = (now.getUTCMonth() + 1).toString().padStart(2, "0");
@@ -411,6 +434,8 @@ export class TrailRecorder {
   private owed: { from: number; why: string } | undefined;
   private stopped = false;
   private made = false;
+  /** The settings of the session before, when all their lines were written. */
+  private lastSettings: string | undefined;
   private stopping = false;
 
   constructor(opts: RecorderOptions) {
@@ -434,6 +459,27 @@ export class TrailRecorder {
   /** The names of the tools registered in this session, as pi declares them. */
   setRegisteredTools(names: readonly string[]): void {
     this.names.tool = new Set(names);
+  }
+
+  /** Write what this session is made of, a line for each name, unless the session before it in
+   *  this process had the same settings and all their lines were written. */
+  recordSettings({ caps, tools, ...set }: TrailSettings): void {
+    const rows = (kind: string, names: readonly string[]) =>
+      names
+        .map((name) => String(cleanFields(kind, { name }, this.names).name))
+        .sort()
+        .map((name) => ({ kind, name }));
+    const capRows = rows("set.cap", caps);
+    const toolRows = rows("set.tool", tools);
+    const lists = [...capRows, ...toolRows];
+    const counts = { caps: capRows.length, tools: toolRows.length };
+    const settings = JSON.stringify([cleanFields("set", { ...set, ...counts }, this.names), lists]);
+    if (settings === this.lastSettings) return;
+    this.lastSettings = undefined;
+    const step = this.record("set", { ...set, ...counts });
+    if (step === undefined) return;
+    const written = lists.map(({ kind, name }) => this.record(kind, { name }, { step }));
+    if (!written.includes(undefined)) this.lastSettings = settings;
   }
 
   /** Milliseconds since the recorder was made, from the monotonic clock. */
