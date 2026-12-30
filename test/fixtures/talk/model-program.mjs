@@ -47,6 +47,7 @@ server.listen(0, "127.0.0.1", async () => {
     JSON.stringify({ ...started, port, pid: process.pid, bob: process.ppid }),
   );
   if (mode === "late") await sleep(1_500);
+  if (mode === "never ready") return;
   say("0.1 I srv load_model: loading model");
   say(`0.2 I srv server_on_li: listening on http://localhost:${port}`);
 });

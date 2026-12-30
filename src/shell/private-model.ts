@@ -1,6 +1,6 @@
 // bob#613: the talk's own model program, a llama-server that runs as long as the talk. It takes a
-// question only with a key that only this process has, and names its port on a pipe that only this
-// process reads: no other account can ask it or take its place.
+// question only with a random key, which it gets in its environment, and names its port on a pipe
+// that only bob reads.
 
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
@@ -17,8 +17,8 @@ export interface PrivateModelServer {
 const WITH_BOB =
   'exec 3<&0 2>&1; (read -r _ <&3; kill $$) >/dev/null 2>&1 & exec "$0" "$@" </dev/null 3<&-';
 
-/** Starts the program; resolves when the model is loaded. `ended` is called when it is gone, before
- *  or after that, with its last line from before the first question. */
+/** Starts the program; resolves when the model is loaded. `ended` is called when it is gone, with its
+ *  last line when it was never ready, else with "". */
 export async function startPrivateModel(
   { program, modelFile }: PrivateModelProgram,
   contextWindow: number,
@@ -40,7 +40,7 @@ export async function startPrivateModel(
   return await new Promise((resolve) => {
     let last = "it wrote nothing";
     let ready = false;
-    // Read to the end: the program must not stop at a full pipe. After the first line no text is kept.
+    // Read to the end: the program must not stop at a full pipe. Once it is ready, no text is kept.
     createInterface({ input: child.stdout }).on("line", (line) => {
       if (ready) return;
       last = line;

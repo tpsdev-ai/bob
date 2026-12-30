@@ -853,6 +853,7 @@ function privateAnswersChecks(o: {
     ] as const) {
       if (path === undefined) continue;
       try {
+        if (!statSync(path).isFile()) throw new Error("not a file");
         accessSync(path, mode);
       } catch {
         const why = `private_answers.server: the file of "${key}" is not there, or this account may not use it`;

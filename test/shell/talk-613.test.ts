@@ -127,7 +127,7 @@ interface Settings {
   /** What is wrong with bob's Google token. */
   badToken?: string;
   /** The talk's own model program, a stand-in that behaves so. */
-  program?: "answers" | "late" | "no model" | "dies" | "missing";
+  program?: "answers" | "late" | "never ready" | "no model" | "dies" | "missing";
   /** Google answers for a token only when the test writes the file `token-go`. */
   tokenHeld?: boolean;
 }
@@ -1027,6 +1027,20 @@ describe("bob talk: a model program of its own (bob#613)", () => {
       await Bun.sleep(500);
       expect(existsSync(join(t.root, "program-asked"))).toBe(false);
       await talk.shows("own: early");
+    },
+    LIMIT,
+  );
+
+  it(
+    "own-model-late: a question does not wait for the model longer than its time",
+    async () => {
+      const t = setUp({ program: "never ready" });
+      const talk = t.open({ turnMs: 500 });
+      await talk.shows(PROMPT);
+      talk.type("early\r");
+      await talk.shows("(time limit)");
+      talk.type("exit\r");
+      expect(await talk.ends()).toBe(0);
     },
     LIMIT,
   );

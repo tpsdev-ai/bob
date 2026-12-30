@@ -51,12 +51,13 @@ private_answers:
 
 - `program` is the `llama-server` of [llama.cpp](https://github.com/ggml-org/llama.cpp). Ollama's package
   has it, too. `model_file` is a GGUF file that has the model's chat template in it. The account of the
-  talk should be able to read both and to change neither. bob does not install or update them.
+  talk should be able to run the program and to read the model file. Only the administrator should be able to
+  change them or a folder above them. bob does not install or update them.
 - The program runs as long as the talk. It listens on 127.0.0.1 and takes a question only with a key
   that this talk has made. The prompt does not wait for it: the model is loaded while you type. A question
   that is faster waits for it, within its 90 seconds.
-- `model` is then only the name that the audit trail shows. Another program that has the same model loaded
-  needs the memory a second time.
+- The program loads `model_file`. `model` still has to be the name of a model that Ollama would run itself, and
+  stands in the audit trail. Another program that has the same model loaded needs the memory a second time.
 
 ## What it needs
 
@@ -190,9 +191,10 @@ While the grant holds, bob shows `I couldn't check that. Please try again.` and 
 
 When Google gives bob no access any more, the talk says so and ends with exit code 77. `bob talk --ssh` then starts the sign-in.
 
-`The talk's model program has ended.` comes before the end of the talk, with exit code 1 and the last line of
-that program from before the first question. `bob doctor agent-a` looks whether this account can use the two
-files. To see all that the program says, start it by hand: `<program> --model <model_file>`.
+`The talk's model program has ended.` comes before the end of the talk, with exit code 1. When the program
+ended before the model was loaded, its last line stands there, too. `bob doctor agent-a` looks whether this
+account can use the two files. To see what the program says when it starts, run
+`<program> --model <model_file> --host 127.0.0.1`.
 
 On macOS: when the file `~/.bob/host/google/agent-a/journal/writer.lock` has something in it, end every bob of
 this agent, then remove the file.
@@ -236,8 +238,8 @@ to it.
 - Text that others wrote into an event or a mail can influence the wording of an answer, not where it goes:
   an answer goes to the terminal that asked.
 - The model runs on the same machine as the agent, and that machine is trusted with the text of
-  events and mail. With [a model program of its own](#a-model-program-of-the-talks-own) that only the
-  administrator can change, the talk trusts no other account there.
+  events and mail. With [a model program of its own](#a-model-program-of-the-talks-own), set up as
+  it says there, only the account of the talk and the administrator can ask that program.
 
 ## Stop
 

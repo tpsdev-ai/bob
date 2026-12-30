@@ -1727,6 +1727,26 @@ describe("private answers check (bob#478)", () => {
       },
       start: "on",
     },
+    "a folder in place of the model program": {
+      block: `${BLOCK}  server:\n    program: /bin\n    model_file: /etc/hosts\n`,
+      line: {
+        status: "fail",
+        detail:
+          'private_answers.server: the file of "program" is not there, or this account may not use it',
+        fix: "correct the path in bob.yaml or the file",
+      },
+      start: "on",
+    },
+    "a model file that this account may not read": {
+      block: `${BLOCK}  server:\n    program: /bin/sh\n    model_file: HOME/locked.gguf\n`,
+      line: {
+        status: "fail",
+        detail:
+          'private_answers.server: the file of "model_file" is not there, or this account may not use it',
+        fix: "correct the path in bob.yaml or the file",
+      },
+      start: "on",
+    },
     "a model program and its file": {
       block: `${BLOCK}  server:\n    program: /bin/sh\n    model_file: /etc/hosts\n`,
       line: { status: "ok", detail: SET_UP },
@@ -1753,7 +1773,8 @@ describe("private answers check (bob#478)", () => {
     const { agentDir, flairKeysDir } = makeHealthyAgent({ home, name: fake.AGENT });
     const healthy = readFileSync(join(agentDir, "bob.yaml"), "utf8");
     // The tps-mail checks end the report, so the line has to come before them.
-    const yaml = `${healthy}capabilities: ${capabilities}\n${block}`;
+    const yaml = `${healthy}capabilities: ${capabilities}\n${block.replace("HOME", home)}`;
+    if (block.includes("HOME")) writeFileSync(join(home, "locked.gguf"), "", { mode: 0o000 });
     writeFileSync(join(agentDir, "bob.yaml"), yaml);
     const hostRoot = join(home, ".bob", "host");
     const shared = [OWNER, fake.SHARED_CALENDAR].map((id) => {
@@ -1788,7 +1809,9 @@ describe("private answers check (bob#478)", () => {
   }
 
   for (const [state, row] of Object.entries(STATES)) {
-    it(`reports ${state} as ${row.line?.status ?? "no line"}`, () => {
+    // The root account may read every file.
+    const rooted = process.getuid?.() === 0 && row.block?.includes("HOME");
+    it.skipIf(rooted === true)(`reports ${state} as ${row.line?.status ?? "no line"}`, () => {
       const { report, start } = look(row);
       const lines = report.checks.filter((c) => c.name === "private answers");
       const expected = row.line ? [{ name: "private answers", ...row.line }] : [];
