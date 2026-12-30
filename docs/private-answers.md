@@ -10,7 +10,7 @@ standing contract tells it to say so when somebody asks.
 
 ## Settings
 
-All four are required, in `bob.yaml`:
+These four are required, in `bob.yaml`:
 
 ```yaml
 private_answers:
@@ -31,6 +31,30 @@ private_answers:
 - `time_zone`: an IANA name. The model is given the date and the event times in it.
 - `calendars`: a short lower-case name for each calendar id. Each calendar the grant shares needs
   one. The agent's own calendar is called `assistant` unless you name it.
+
+Ollama 0.40.22 and later keep conversations with MLX models on disk, for a day unless you set another
+time. `OLLAMA_KV_CACHE_DISK_SIZE=0` in the environment of Ollama turns that off.
+
+### A model program of the talk's own
+
+Whoever runs that Ollama can read the questions, the mails and the answers, and other programs on the
+machine can use it, too. For an agent in [an account of its own](#from-your-own-computer), let the talk
+start its own program. This goes under `private_answers`, below the other four:
+
+```yaml
+server:
+  program: /opt/private-talk/llama-server
+  model_file: /opt/private-talk/model.gguf
+```
+
+- `program` is the `llama-server` of [llama.cpp](https://github.com/ggml-org/llama.cpp). Ollama's package
+  has it, too. `model_file` is a GGUF file that has the model's chat template in it. The account of the
+  talk should be able to read both and to change neither. bob does not install or update them.
+- The program runs as long as the talk. It listens on 127.0.0.1 and answers only with a key that this
+  talk has made. The prompt does not wait for it: the model is loaded while you type. A question
+  that is faster waits for it, within its 90 seconds.
+- `model` is then only the name that the audit trail shows. Another program that has the same model loaded
+  needs the memory a second time.
 
 ## What it needs
 
@@ -164,6 +188,10 @@ While the grant holds, bob shows `I couldn't check that. Please try again.` and 
 
 When Google gives bob no access any more, the talk says so and ends with exit code 77. `bob talk --ssh` then opens the browser.
 
+`The talk's model program has ended.` comes before the end of the talk, with exit code 1 and the last line of
+that program from before the first question. `bob doctor agent-a` looks whether this account can use the two
+files. To see all that the program says, start it by hand: `<program> --model <model_file>`.
+
 On macOS: when the file `~/.bob/host/google/agent-a/journal/writer.lock` has something in it, end every bob of
 this agent, then remove the file.
 
@@ -206,7 +234,8 @@ to it.
 - Text that others wrote into an event or a mail can influence the wording of an answer, not where it goes:
   an answer goes to the terminal that asked.
 - The model runs on the same machine as the agent, and that machine is trusted with the text of
-  events and mail.
+  events and mail. With [a model program of its own](#a-model-program-of-the-talks-own) that only the
+  administrator can change, the talk trusts no other account there.
 
 ## Stop
 

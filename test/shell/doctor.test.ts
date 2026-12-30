@@ -1707,6 +1707,31 @@ describe("private answers check (bob#478)", () => {
       line: { status: "fail", detail: GONE, fix: YAML_FIX },
       start: GONE,
     },
+    "a model program that may not be run": {
+      block: `${BLOCK}  server:\n    program: /etc/hosts\n    model_file: /etc/hosts\n`,
+      line: {
+        status: "fail",
+        detail:
+          'private_answers.server: the file of "program" is not there, or this account may not use it',
+        fix: "correct the path in bob.yaml or the file",
+      },
+      start: "on",
+    },
+    "a model file that is not there": {
+      block: `${BLOCK}  server:\n    program: /bin/sh\n    model_file: /nowhere/model.gguf\n`,
+      line: {
+        status: "fail",
+        detail:
+          'private_answers.server: the file of "model_file" is not there, or this account may not use it',
+        fix: "correct the path in bob.yaml or the file",
+      },
+      start: "on",
+    },
+    "a model program and its file": {
+      block: `${BLOCK}  server:\n    program: /bin/sh\n    model_file: /etc/hosts\n`,
+      line: { status: "ok", detail: SET_UP },
+      start: "on",
+    },
     "everything present": { line: { status: "ok", detail: SET_UP }, start: "on" },
     "everything present, the token in the policy file": {
       token: FILE_TOKEN,

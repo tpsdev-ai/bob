@@ -41,6 +41,7 @@
 
 import { spawnSync } from "node:child_process";
 import {
+  accessSync,
   closeSync,
   constants,
   existsSync,
@@ -844,6 +845,19 @@ function privateAnswersChecks(o: {
         "the Google grant allows neither events.list nor messages.list with messages.get, so there is nothing to look up",
         `run ${revoke} until it says revoked, add the operations to the grant, run ${setup}`,
       );
+    }
+    const { program, modelFile } = settings.server ?? {};
+    for (const [key, path, mode] of [
+      ["program", program, constants.X_OK],
+      ["model_file", modelFile, constants.R_OK],
+    ] as const) {
+      if (path === undefined) continue;
+      try {
+        accessSync(path, mode);
+      } catch {
+        const why = `private_answers.server: the file of "${key}" is not there, or this account may not use it`;
+        return say("fail", why, "correct the path in bob.yaml or the file");
+      }
     }
     return say("ok", "set up; doctor checked local files only, bob talk uses the model and Google");
   } catch (err) {
