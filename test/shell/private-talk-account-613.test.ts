@@ -150,7 +150,9 @@ describe.skipIf(process.env.BOB_ACCOUNT_PROOFS !== "1")("private-talk-account.sh
     rmSync(root, { recursive: true, force: true });
   });
   const openTalk = async () => {
-    const open = terminal(cleanups, ["node", repo("bin/bob"), "talk", "--ssh", "talk"], env, root);
+    const command = ["node", repo("bin/bob"), "talk", "--ssh", "talk"];
+    // A sign-in needs three connections, and GitHub's Mac can be slow.
+    const open = terminal(cleanups, command, env, root, 120_000);
     await open.shows("ends the talk.");
     return open;
   };
@@ -315,10 +317,12 @@ describe.skipIf(process.env.BOB_ACCOUNT_PROOFS !== "1")("private-talk-account.sh
         ]);
       }
       expect(script(words, "y\n")).toMatchObject({ code: 0 });
-      // A folder above is not the script's: it says so and does not repair it.
-      asRoot(`chmod g+w ${dirname(RULE)}`);
+      // A folder above is not the script's: `check` says so. It changes nothing, there or in its own.
+      asRoot(`chmod g+w ${dirname(RULE)}; chmod 700 ${DIR}`);
+      const loose = machine();
       const above = script("check");
-      asRoot(`chmod g-w ${dirname(RULE)}`);
+      expect(machine()).toBe(loose);
+      asRoot(`chmod g-w ${dirname(RULE)}; chmod 755 ${DIR}`);
       expect([above.code, above.text]).toEqual([1, expect.stringContaining(`WRONG  ${programs}`)]);
       const other = script(words.replace("agent-a", "agent-b"), "y\n");
       expect(other.text).toContain("belongs to agent-a");
