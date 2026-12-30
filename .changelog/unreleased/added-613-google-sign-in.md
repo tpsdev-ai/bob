@@ -1,0 +1,1 @@
+- **`bob google sign-in` takes a Google sign-in from a browser on another computer (#613).** The program for that computer is not here yet, so the command is not in the help. The token stays where bob runs, in the grant's `policy.json` (mode 0600). A new sign-in replaces policy and token in one step; when it is refused, the old grant stays.

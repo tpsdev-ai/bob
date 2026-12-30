@@ -1523,6 +1523,7 @@ describe("bob#478 stage 2 — bob google setup (CLI glue) and receipts", () => {
         keychain,
         out: (l: string) => out.push(l),
         err: (l: string) => err.push(l),
+        input: (async function* () {})(),
       },
     };
   }
@@ -1747,6 +1748,7 @@ describe("bob#478 stage 2 — the canary", () => {
       keychain: async () => keychain,
       out: term.out,
       err: (l: string) => err.push(l),
+      input: (async function* () {})(),
       setup: { random, now, consentTimeoutMs: 5_000 },
     };
     const printed: string[] = [];

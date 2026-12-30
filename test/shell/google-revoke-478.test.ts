@@ -538,6 +538,7 @@ describe("bob#478 stage 2 — bob google revoke (CLI glue)", () => {
         },
         out: (line: string) => out.push(line),
         err: (line: string) => err.push(line),
+        input: (async function* () {})(),
       },
     };
   }

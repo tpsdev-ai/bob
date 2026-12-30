@@ -13,6 +13,7 @@ import { googlePolicyPath } from "./google-broker/policy.js";
 import { trailReceiptStore } from "./google-broker/receipts.js";
 import { revokeGoogleGrant } from "./google-broker/revoke.js";
 import { runGoogleSetup, type SetupOptions } from "./google-broker/setup.js";
+import { type GoogleSignInOptions, runGoogleSignIn } from "./google-broker/sign-in.js";
 import { type GoogleEgress, globalGoogleFetch } from "./google-broker/transport.js";
 import { defaultHostRoot } from "./host-grant.js";
 import { openTrail, type TrailRecorder, type TrailTurn } from "./trail/record.js";
@@ -27,6 +28,10 @@ export interface GoogleCommandIo {
   readonly err: (line: string) => void;
   /** Setup seams (tests): the random source, the consent wait and the policy writer. */
   readonly setup?: Partial<Pick<SetupOptions, "random" | "consentTimeoutMs" | "writePolicy">>;
+  /** The lines the other program sends `bob google sign-in` (production: process.stdin). */
+  readonly input: GoogleSignInOptions["input"];
+  /** Sign-in seams (tests): the random source, the wait and the Time Machine seam. */
+  readonly signIn?: Partial<Pick<GoogleSignInOptions, "random" | "timeoutMs" | "noBackup">>;
 }
 
 export function productionGoogleIo(): GoogleCommandIo {
@@ -36,6 +41,7 @@ export function productionGoogleIo(): GoogleCommandIo {
     keychain: () => openLoginKeychain(process.platform),
     out: (line) => console.log(line),
     err: (line) => console.error(line),
+    input: process.stdin,
   };
 }
 
@@ -44,6 +50,7 @@ const USAGE =
 const FLAGS: Readonly<Record<string, readonly string[]>> = {
   setup: ["agent", "grant"],
   revoke: ["agent"],
+  "sign-in": ["agent", "grant"],
 };
 
 /** The sentence for a trail that cannot take the turn. */
@@ -57,7 +64,7 @@ export async function runGoogleCommand(
   io: GoogleCommandIo = productionGoogleIo(),
 ): Promise<number> {
   const sub = positional[0];
-  if (sub !== "revoke" && sub !== "setup") {
+  if (sub !== "revoke" && sub !== "setup" && sub !== "sign-in") {
     io.err(`bob google: unknown subcommand '${sub ?? ""}'. ${USAGE}`);
     return 2;
   }
@@ -84,6 +91,7 @@ export async function runGoogleCommand(
     return 2;
   }
   if (sub === "setup") return setup(agent, flags, io);
+  if (sub === "sign-in") return signIn(agent, flags, io);
   let keychain: RefreshTokenStore | GoogleKeychainError;
   try {
     keychain = await io.keychain();
@@ -157,4 +165,34 @@ async function inTrail(
   } finally {
     trail.endTurn(turn, { org: "setup", res: code === 0 ? "ok" : "failed" });
   }
+}
+
+// `bob google sign-in`: one JSON line in, one out, the token in the grant's file.
+async function signIn(
+  agent: string,
+  flags: Readonly<Record<string, string | boolean>>,
+  io: GoogleCommandIo,
+): Promise<number> {
+  const grantPath = stringFlag(flags, "grant");
+  if (grantPath === undefined) {
+    io.err("bob google sign-in: missing --grant <file>");
+    return 2;
+  }
+  const code = await inTrail(agent, (trail) =>
+    runGoogleSignIn({
+      hostRoot: io.hostRoot,
+      agent,
+      grantPath,
+      egress: io.egress,
+      input: io.input,
+      out: io.out,
+      ...io.signIn,
+      receipts: trailReceiptStore(trail),
+    }),
+  );
+  if (code === undefined) {
+    io.out(JSON.stringify({ refused: NO_TRAIL }));
+    return 1;
+  }
+  return code;
 }

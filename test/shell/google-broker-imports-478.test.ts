@@ -43,6 +43,7 @@ const CREDENTIAL_MODULES: ReadonlyArray<readonly [string, string]> = [
   [`${BROKER}/revoke.ts`, "revokeGoogleGrant"],
   [`${BROKER}/oauth.ts`, "listenForCallback"],
   [`${BROKER}/setup.ts`, "runGoogleSetup"],
+  [`${BROKER}/sign-in.ts`, "runGoogleSignIn"],
   [`${BROKER}/receipts.ts`, "trailReceiptStore"],
 ];
 
