@@ -29,7 +29,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, relative, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { runDoctor } from "../../src/shell/doctor.js";
 import { initAgent } from "../../src/shell/init.js";
@@ -736,9 +736,10 @@ describe("bob#241 — the store read (absence vs. a failed read) and BOM handlin
 });
 
 // bob#610 — with a RELATIVE --agents-root, bob must give pi the agent's OWN folder.
-// A child that runs pi's real SessionManager (with no session folder of its own)
-// writes the folder pi chose; bob's sessionFolder closes that same folder only if
-// it resolved the path once and passed the absolute value to pi.
+// pi starts in the agent's folder, so it would resolve a relative path from there. A child
+// that runs pi's real SessionManager (with no session folder of its own) writes the folder
+// that pi chose. bob runs in the folder above the agents root here: a root without `..` in it
+// leads to another place from every other folder.
 describe("bob#610 — a relative --agents-root keeps pi in the agent's own sessions folder", () => {
   function repoModuleUrl(): string {
     return pathToFileURL(
@@ -793,10 +794,6 @@ describe("bob#610 — a relative --agents-root keeps pi in the agent's own sessi
     it(`puts pi's session folder inside the agent's own folder for a relative --agents-root (${verb})`, async () => {
       const alphaDir = makeAgent("alpha");
       const sessions = join(alphaDir, ".pi-agent", "sessions");
-      // The agents root as bob sees it: relative to bob's own working directory.
-      const relRoot = relative(process.cwd(), agentsRoot);
-      expect(relRoot.startsWith("/")).toBe(false);
-
       const outFile = join(root, "pi-chosen-folder.txt");
       const child = writeSessionChild(outFile);
       const cap = capture();
@@ -810,7 +807,7 @@ describe("bob#610 — a relative --agents-root keeps pi in the agent's own sessi
       };
       const deps = {
         name: "alpha",
-        agentsRoot: relRoot,
+        agentsRoot: basename(agentsRoot),
         piBin: "/ignored-the-child-runs",
         stdinIsTTY: true,
         stdoutIsTTY: true,
@@ -818,12 +815,18 @@ describe("bob#610 — a relative --agents-root keeps pi in the agent's own sessi
         err: cap.err,
         spawnFn: spawnChild,
       };
-      if (verb === "login") await runLogin({ ...deps, provider: "anthropic" });
-      else await runLogout(deps);
+      const savedCwd = process.cwd();
+      process.chdir(dirname(agentsRoot));
+      try {
+        if (verb === "login") await runLogin({ ...deps, provider: "anthropic" });
+        else await runLogout(deps);
+      } finally {
+        process.chdir(savedCwd);
+      }
 
       // pi chose a folder inside the agent's own sessions folder (real paths: the
       // temporary root can sit behind a link).
-      const chosen = realpathSync(readFileSync(outFile, "utf8").trim());
+      const chosen = realpathSync(resolve(cwdAbs, readFileSync(outFile, "utf8").trim()));
       const sessionsReal = realpathSync(sessions);
       expect(chosen === sessionsReal || chosen.startsWith(`${sessionsReal}/`)).toBe(true);
 
