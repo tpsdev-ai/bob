@@ -151,7 +151,10 @@ export async function listenForCallback(timeoutMs: number): Promise<CallbackList
   };
 }
 
-function parseCallback(method: string | undefined, rawUrl: string | undefined): CallbackResult {
+export function parseCallback(
+  method: string | undefined,
+  rawUrl: string | undefined,
+): CallbackResult {
   if (method !== "GET" || rawUrl === undefined || rawUrl.length > MAX_CALLBACK_URL_CHARS) {
     return { kind: "invalid" };
   }

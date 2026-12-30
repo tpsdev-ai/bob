@@ -8,6 +8,7 @@
 
 import { join } from "node:path";
 import { providerBaseUrlRefusal, readBobYamlText } from "./shell/bob-yaml.js";
+import { talkOverSsh } from "./shell/google-broker/remote-talk.js";
 import { runGoogleCommand } from "./shell/google-command.js";
 import {
   type Args,
@@ -16,6 +17,7 @@ import {
   boolFlag,
   buildIdentityLine,
   DEFAULT_FLAIR_URL,
+  defaultHostRoot,
   describeProvisioning,
   down,
   formatReport,
@@ -805,6 +807,16 @@ async function main(): Promise<number> {
       }
       case "talk": {
         const [name, ...extra] = args.positional;
+        if (args.flags.ssh !== undefined) {
+          const login = stringFlag(args.flags, "ssh");
+          const beside = Object.keys(args.flags).filter((flag) => flag !== "ssh");
+          if (login === undefined || name !== undefined || extra.length > 0 || beside.length > 0) {
+            throw new UsageError(
+              "talk --ssh takes one ssh login and nothing else; that login knows the agent (usage: bob talk --ssh <login>)",
+            );
+          }
+          return await talkOverSsh({ login, hostRoot: defaultHostRoot() });
+        }
         const { "agents-root": _, ...others } = args.flags;
         if (name === undefined || extra.length > 0 || Object.keys(others).length > 0) {
           throw new UsageError(
