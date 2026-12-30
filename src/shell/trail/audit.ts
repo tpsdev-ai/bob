@@ -493,9 +493,7 @@ function settingsText(file: TrailFile, line: TrailLine): string {
   if (capCount !== 0 || caps.length > 0) parts.push(text("capabilities", caps, capCount));
   const tools = list("set.tool");
   const toolCount = announced(line.tools);
-  parts.push(
-    toolCount === 0 && tools.length === 0 ? "no tools" : text("tools", tools, toolCount),
-  );
+  parts.push(toolCount === 0 && tools.length === 0 ? "no tools" : text("tools", tools, toolCount));
   return `session: ${parts.join(", ")}`;
 }
 

@@ -954,9 +954,7 @@ describe("the recorder", () => {
       for (const set of sets) {
         expect(set.caps).toBe(1);
         expect(set.tools).toBe(1);
-        expect(lines.filter((line) => line.k === "set.cap" && line.step === set.n)).toHaveLength(
-          1,
-        );
+        expect(lines.filter((line) => line.k === "set.cap" && line.step === set.n)).toHaveLength(1);
         expect(lines.filter((line) => line.k === "set.tool" && line.step === set.n)).toHaveLength(
           1,
         );

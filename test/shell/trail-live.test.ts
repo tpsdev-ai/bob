@@ -683,8 +683,7 @@ describe("the settings a real session reports", () => {
     expect(sets[1].turn).toBe(turn);
     for (const set of sets) {
       const rows = lines.filter(
-        (line) =>
-          (line.k === "set.cap" || line.k === "set.tool") && line.step === set.n,
+        (line) => (line.k === "set.cap" || line.k === "set.tool") && line.step === set.n,
       );
       expect(rows).toHaveLength(Number(set.caps) + Number(set.tools));
       expect(set).toMatchObject({ caps: 0, tools: 1 });
