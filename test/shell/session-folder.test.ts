@@ -1,6 +1,6 @@
-// The session folder (#610): bob makes the pi session folder 0700, takes the
-// rights of group and others away from one that is already there, and refuses
-// to touch a link in its place.
+// The session folder (#610): bob makes pi's session folder without rights for
+// group and others, takes those rights away from one that is already there, and
+// leaves a link in its place, and the rights of the link's target, as they are.
 import { afterEach, beforeEach, describe, expect, it, type Mock, spyOn } from "bun:test";
 import {
   chmodSync,
@@ -51,7 +51,7 @@ describe("sessionFolder (#610)", () => {
   });
 
   it("makes the folder closed from the start", () => {
-    // With this umask bob cannot open the new folder, so its mode is the one it was made with.
+    // With this umask bob cannot open the new folder (unless it runs as root), so its mode is the one it was made with.
     const agentDir = join(root, ".pi-agent");
     mkdirSync(agentDir);
     const oldUmask = process.umask(0o400);
@@ -93,6 +93,19 @@ describe("sessionFolder (#610)", () => {
       chmodSync(folder, 0o700);
     }
   });
+
+  for (const mode of [0o740, 0o720, 0o710, 0o704, 0o702, 0o701, 0o644]) {
+    it(`takes group and other rights from a ${mode.toString(8)} folder, keeping the owner's, and logs nothing`, () => {
+      const agentDir = join(root, ".pi-agent");
+      const folder = join(agentDir, "sessions");
+      mkdirSync(folder, { recursive: true });
+      chmodSync(folder, mode);
+      const returned = sessionFolder(agentDir);
+      expect(returned).toBe(folder);
+      expect(statSync(folder).mode & 0o777).toBe(mode & 0o700);
+      expect(errorSpy).not.toHaveBeenCalled();
+    });
+  }
 
   it("leaves a 0700 folder 0700 and logs nothing", () => {
     const agentDir = join(root, ".pi-agent");
