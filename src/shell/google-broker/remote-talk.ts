@@ -21,7 +21,7 @@ const SSH = [
   ...["-a", "-x", "-o", "ClearAllForwardings=yes", "-o", "ControlPath=none"],
   ...["-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3", "--"],
 ];
-/** An ssh login: a name of ~/.ssh/config, a host name or user@host; never an option. */
+/** The logins that bob takes: fewer than ssh would, and never an option. */
 const LOGIN = /^[A-Za-z0-9_][A-Za-z0-9_.@-]{0,127}$/;
 /** A state or a challenge: 32 bytes. */
 const BYTES_32 = /^[\w-]{43}$/;
