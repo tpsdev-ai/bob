@@ -592,13 +592,17 @@ paths, and none longer than 4,096 UTF-16 units. A path that cannot be added to i
 number; one that has a number keeps it. `bob audit` prints up to ten paths for a turn, and
 `file 7` for a number whose path it does not find.
 
-`set` says what a session is made of, once its checks have passed: its role when
-bob.yaml names one, the provider and model, and the thinking level when one is
-configured; a `set.cap` line follows for each capability and a `set.tool` line for each
-active tool, each with that `set` line in `step`. A process writes these lines again
-only when a session's settings differ from those of the session before it, or when a
-line of that one was lost. The model or the thinking level that a person chooses later
-in the terminal is not in them; the `model` lines name the model of each request. The
+`set` says what a session is made of, written when the checks at its creation have passed:
+its role when bob.yaml names one, the provider and model, the thinking level when one is
+configured, and in `caps` and `tools` how many lines follow: a `set.cap` line for each
+configured capability and a `set.tool` line for each active tool, each with that `set`
+line in `step`. Binding the extensions afterwards can still refuse the session; its lines
+stay. A process does not write the same settings twice in a row, unless a line of them was
+lost. A reload writes none. They keep the values from the creation, also when a person
+chooses another model or thinking level later in the terminal; the `model` lines name the
+model of each chat request that bob observes at pi's stream functions. When fewer lines
+are there than `set` announces, the report says how many (`tools read (1 of 3 recorded)`)
+and `--check` names a fault. The
 text of the soul and of the instructions is not recorded, and `bob talk` has no session,
 so it writes no settings line.
 
@@ -719,7 +723,8 @@ the process's own account of what it does: code that runs in it can keep somethi
 them.
 
 `bob audit <agent> [--from <time>] [--to <time>] [--json] [--check]` prints the starts and
-stops, what each session is made of, the arrivals that became no turn, the turns with
+stops, the settings that each `set` line in the time range stands for, the same description
+only once, the arrivals that became no turn, the turns with
 their tools, files, refusals, model calls, requests, failed connections, programs and
 memory use, the model calls, memory use, connections, requests and programs outside a turn
 and, without `--from` and `--to`, how each process stands whose file has a whole line and
@@ -730,16 +735,21 @@ report ends by saying that what a program does that a tool starts is not recorde
 that the agent's own account writes the files. `--json` prints the whole lines themselves,
 with or without `--check`; with a time range only those within it, both ends included, so
 the end of a turn can be missing there. The report takes the turns that began in the range
-and sums up what is listed above from the whole file, also what came after `--to`.
+and sums up what they did from the whole file, also what came after `--to`. It takes a
+`set` line by the time of that line, with the names that the whole file has for it. Two
+sets that lost different names can have the same description; `--check` names a fault for
+each.
 
 `--check` alone prints what is wrong with the files instead of the report: a line that
 is not whole or was changed, one that was removed or added between two others, a hole, a
-line after the stop, or a file or folder that cannot be read. Any of these makes the
-exit code 1, in every form of the command; with `--check` it is also 1 when no trail
-file was found. `--check` alone also names a last line without its end. That is a fault
-only after a stop, because a process may be writing it. bob does not notice lines
-removed from the end of a file, a file that is gone, or a file that was written anew;
-a copy of the trail on a second machine does (below).
+line after the stop, a `set` line that announces another number of lines than there are, or
+a file or folder that cannot be read. Any of these makes the exit code 1, in every form of
+the command; with `--check` it is also 1 when no trail file was found. `--check` alone also
+names a last line without its end. That is a fault only after a stop, because a process may
+be writing it. Apart from the lines that a `set` line announces, bob does not notice lines
+removed from the end of a file. It does not notice a file that is gone or that was written
+anew. A copy of the trail on a second machine shows this for the lines
+that it has (below).
 
 `bob audit <agent> --copy <folder>` is for a second machine. There, `<folder>` holds the
 agent's trail as it was fetched just now, and `~/.bob/trail/<agent>` the copy from the

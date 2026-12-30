@@ -9,6 +9,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  readlinkSync,
   renameSync,
   rmSync,
   statSync,
@@ -445,6 +446,42 @@ it("names a folder in the place of a copy, and leaves it there", () => {
   expect(res.lines.at(-1)).toBe("copied 0 new line(s) from 0 file(s)");
   expect(readdirSync(copyPath("2026-12"))).toEqual([basename(r.path)]);
 });
+
+it("names a link in the place of a copy, and does not follow it", () => {
+  const r = rec({ t: Date.UTC(2026, 11, 27, 9, 0, 0) });
+  r.start({ ver: "1.0.0", pid: 999014 });
+  expect(copy().code).toBe(0);
+  const target = copyPath(`2026-12/${basename(r.path)}`);
+  const moved = join(root, "moved");
+  renameSync(target, moved);
+  symlinkSync(moved, target);
+  const before = readFileSync(moved);
+  r.record("turn", { org: "run" });
+  const res = copy();
+  expect(res.code).toBe(1);
+  expect(res.lines[0]).toBe(`${target}: cannot be copied`);
+  expect(res.lines.at(-1)).toBe("copied 0 new line(s) from 0 file(s)");
+  expect(readlinkSync(target)).toBe(moved);
+  expect(readFileSync(moved).equals(before)).toBe(true);
+});
+
+it("does not wait at a named pipe in the place of a copy", () => {
+  const r = rec({ t: Date.UTC(2026, 11, 27, 9, 0, 0) });
+  r.start({ ver: "1.0.0", pid: 999015 });
+  const month = join(root, "state", "trail", "agent-a", "2026-12");
+  mkdirSync(month, { recursive: true });
+  const target = join(month, basename(r.path));
+  expect(spawnSync("mkfifo", [target]).status).toBe(0);
+  const res = spawnSync("node", [builtCli, "audit", "agent-a", "--copy", folder], {
+    env: { ...process.env, HOME: copyHome, BOB_STATE_DIR: join(root, "state") },
+    encoding: "utf8",
+    timeout: 10_000,
+    // Held in open(2), it would not hear a signal that can be handled.
+    killSignal: "SIGKILL",
+  });
+  expect(res.status).toBe(1);
+  expect(res.stdout.split("\n")[0]).toBe(`${target}: cannot be copied`);
+}, 15_000);
 
 it("passes over other names without a word and copies no file list", () => {
   const clock = { t: Date.UTC(2026, 11, 27, 9, 0, 0) };

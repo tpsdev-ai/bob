@@ -2192,8 +2192,9 @@ export function createBobRuntimeFactory(input: BobFactoryInput): CreateAgentSess
       throw err;
     }
 
-    // bob#625: every check has passed. A reload changes none of this: the configuration is
-    // fixed, and the reload's audit refuses other active tools than the policy's.
+    // bob#625: the checks of this factory have passed; what binds the extensions afterwards
+    // can still refuse the session. A reload writes no settings line, so a capability that
+    // does not load again in one stays named.
     config.trail?.recordSettings({
       role: config.role,
       prov: config.provider,

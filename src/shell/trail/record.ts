@@ -271,6 +271,8 @@ export const TRAIL_KINDS: Record<string, TrailKindSpec> = {
     prov: { type: "name" },
     model: { type: "name" },
     think: enumField(THINKING_SETTINGS),
+    caps: { type: "number" },
+    tools: { type: "number" },
   },
   "set.cap": { name: { type: "name" } },
   "set.tool": { name: { type: "name" } },
@@ -467,11 +469,14 @@ export class TrailRecorder {
         .map((name) => String(cleanFields(kind, { name }, this.names).name))
         .sort()
         .map((name) => ({ kind, name }));
-    const lists = [...rows("set.cap", caps), ...rows("set.tool", tools)];
-    const settings = JSON.stringify([cleanFields("set", { ...set }, this.names), lists]);
+    const capRows = rows("set.cap", caps);
+    const toolRows = rows("set.tool", tools);
+    const lists = [...capRows, ...toolRows];
+    const counts = { caps: capRows.length, tools: toolRows.length };
+    const settings = JSON.stringify([cleanFields("set", { ...set, ...counts }, this.names), lists]);
     if (settings === this.lastSettings) return;
     this.lastSettings = undefined;
-    const step = this.record("set", { ...set });
+    const step = this.record("set", { ...set, ...counts });
     if (step === undefined) return;
     const written = lists.map(({ kind, name }) => this.record(kind, { name }, { step }));
     if (!written.includes(undefined)) this.lastSettings = settings;

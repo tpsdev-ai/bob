@@ -1,8 +1,9 @@
 // copy.ts — `bob audit <agent> --copy <folder>`, for a second machine: `folder` holds the
 // agent's trail as it was fetched just now, and this machine's own trail folder the copy that
 // bob took the last time. Each copy must still be the beginning of its file. Then bob takes
-// the new lines. This finds what the trail cannot notice by itself: lines that were cut from
-// the end, a file that is gone, and one that was written anew.
+// the new whole lines. This finds what the trail cannot notice by itself: lines that were cut
+// from the end (apart from those that a `set` line announces), a file that is gone, and one
+// that was written anew.
 
 import { randomBytes } from "node:crypto";
 import {
