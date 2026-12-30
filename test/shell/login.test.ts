@@ -29,7 +29,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { runDoctor } from "../../src/shell/doctor.js";
 import { initAgent } from "../../src/shell/init.js";
@@ -738,8 +738,8 @@ describe("bob#241 — the store read (absence vs. a failed read) and BOM handlin
 // bob#610 — with a RELATIVE --agents-root, bob must give pi the agent's OWN folder.
 // pi starts in the agent's folder, so it would resolve a relative path from there. A child
 // that runs pi's real SessionManager (with no session folder of its own) writes the folder
-// that pi chose. bob runs in the folder above the agents root here: a root without `..` in it
-// leads to another place from every other folder.
+// that pi chose. bob runs in the folder above the agents root here, so the root is only that
+// folder's name, and pi would look for it inside the agent's folder.
 describe("bob#610 — a relative --agents-root keeps pi in the agent's own sessions folder", () => {
   function repoModuleUrl(): string {
     return pathToFileURL(
@@ -800,9 +800,11 @@ describe("bob#610 — a relative --agents-root keeps pi in the agent's own sessi
 
       let cwdAbs = "";
       let before: string[] = [];
+      let givenAgentDir = "";
       const spawnChild: typeof spawn = (_bin, _args, opts) => {
         cwdAbs = resolve(process.cwd(), opts.cwd as string);
         before = walk(cwdAbs);
+        givenAgentDir = opts.env?.PI_CODING_AGENT_DIR ?? "";
         return spawn(process.execPath, [child], { cwd: opts.cwd, env: opts.env });
       };
       const deps = {
@@ -823,6 +825,10 @@ describe("bob#610 — a relative --agents-root keeps pi in the agent's own sessi
       } finally {
         process.chdir(savedCwd);
       }
+
+      // pi is given the absolute path of the agent's own folder.
+      expect(isAbsolute(givenAgentDir)).toBe(true);
+      expect(realpathSync(givenAgentDir)).toBe(realpathSync(join(alphaDir, ".pi-agent")));
 
       // pi chose a folder inside the agent's own sessions folder (real paths: the
       // temporary root can sit behind a link).

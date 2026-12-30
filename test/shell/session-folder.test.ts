@@ -2,9 +2,11 @@
 // group and others, takes those rights away from one that is already there, and
 // leaves a link in its place, and the rights of the link's target, as they are.
 import { afterEach, beforeEach, describe, expect, it, type Mock, spyOn } from "bun:test";
+import * as fs from "node:fs";
 import {
   chmodSync,
   existsSync,
+  fstatSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
@@ -131,7 +133,7 @@ describe("sessionFolder (#610)", () => {
     expect(statSync(target).mode & 0o777).toBe(0o755);
     expect(lstatSync(folder).isSymbolicLink()).toBe(true);
     expect(errorSpy).toHaveBeenCalledTimes(1);
-    expect(errorSpy.mock.calls[0]?.[0]).toContain(folder);
+    expect(errorSpy.mock.calls[0]?.[0]).toContain(`could not close ${folder} to other accounts: `);
   });
 
   it("leaves a normal file in place of the folder, logs once, and does not throw", () => {
@@ -142,7 +144,29 @@ describe("sessionFolder (#610)", () => {
     const returned = sessionFolder(agentDir);
     expect(returned).toBe(folder);
     expect(errorSpy).toHaveBeenCalledTimes(1);
-    expect(errorSpy.mock.calls[0]?.[0]).toContain(folder);
+    expect(errorSpy.mock.calls[0]?.[0]).toContain(`could not close ${folder} to other accounts: `);
     expect(readFileSync(folder, "utf8")).toBe("not a folder");
+  });
+
+  it("says that it could not close the folder, and why, when its rights cannot be changed", () => {
+    const agentDir = join(root, ".pi-agent");
+    const folder = join(agentDir, "sessions");
+    mkdirSync(folder, { recursive: true });
+    chmodSync(folder, 0o755);
+    const chmodSpy = spyOn(fs, "fchmodSync").mockImplementation(() => {
+      throw new Error("EPERM: operation not permitted, fchmod");
+    });
+    try {
+      expect(sessionFolder(agentDir)).toBe(folder);
+      expect(chmodSpy.mock.calls.map(([, mode]) => mode)).toEqual([0o700]);
+      const fd = chmodSpy.mock.calls[0]?.[0] as number;
+      expect(() => fstatSync(fd)).toThrow("EBADF");
+    } finally {
+      chmodSpy.mockRestore();
+    }
+    expect(errorSpy.mock.calls).toEqual([
+      [`[bob] could not close ${folder} to other accounts: EPERM: operation not permitted, fchmod`],
+    ]);
+    expect(statSync(folder).mode & 0o777).toBe(0o755);
   });
 });
