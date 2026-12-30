@@ -21,6 +21,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   rmSync,
@@ -28,7 +29,8 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { runDoctor } from "../../src/shell/doctor.js";
 import { initAgent } from "../../src/shell/init.js";
 import { resolvePiBin, runLogin, runLogout } from "../../src/shell/login.js";
@@ -731,4 +733,110 @@ describe("bob#241 — the store read (absence vs. a failed read) and BOM handlin
     });
     expect(subscriptionCheck("subbot")?.status).toBe("ok");
   });
+});
+
+// bob#610 — with a RELATIVE --agents-root, bob must give pi the agent's OWN folder.
+// A child that runs pi's real SessionManager (with no session folder of its own)
+// writes the folder pi chose; bob's sessionFolder closes that same folder only if
+// it resolved the path once and passed the absolute value to pi.
+describe("bob#610 — a relative --agents-root keeps pi in the agent's own sessions folder", () => {
+  function repoModuleUrl(): string {
+    return pathToFileURL(
+      join(
+        import.meta.dir,
+        "..",
+        "..",
+        "node_modules",
+        "@earendil-works",
+        "pi-coding-agent",
+        "dist",
+        "index.js",
+      ),
+    ).href;
+  }
+
+  // Write a child that starts pi the way pi's own start does without a session
+  // folder of its own: SettingsManager.create(cwd, agentDir), then
+  // SessionManager.create(cwd, undefined). It reports the folder pi chose.
+  function writeSessionChild(outFile: string): string {
+    const script = [
+      `import { SettingsManager, SessionManager } from ${JSON.stringify(repoModuleUrl())};`,
+      `import { writeFileSync } from "node:fs";`,
+      `const cwd = process.cwd();`,
+      `const agentDir = process.env.PI_CODING_AGENT_DIR;`,
+      `SettingsManager.create(cwd, agentDir);`,
+      `const mgr = SessionManager.create(cwd, undefined);`,
+      `writeFileSync(${JSON.stringify(outFile)}, mgr.getSessionDir());`,
+      "",
+    ].join("\n");
+    const path = join(root, "session-child.mjs");
+    writeFileSync(path, script);
+    return path;
+  }
+
+  // Every path under dir, relative to it.
+  function walk(dir: string): string[] {
+    const out: string[] = [];
+    const visit = (rel: string): void => {
+      const abs = join(dir, rel);
+      for (const name of readdirSync(abs)) {
+        const childRel = rel === "" ? name : join(rel, name);
+        out.push(childRel);
+        if (statSync(join(dir, childRel)).isDirectory()) visit(childRel);
+      }
+    };
+    visit("");
+    return out;
+  }
+
+  for (const verb of ["login", "logout"] as const) {
+    it(`puts pi's session folder inside the agent's own folder for a relative --agents-root (${verb})`, async () => {
+      const alphaDir = makeAgent("alpha");
+      const sessions = join(alphaDir, ".pi-agent", "sessions");
+      // The agents root as bob sees it: relative to bob's own working directory.
+      const relRoot = relative(process.cwd(), agentsRoot);
+      expect(relRoot.startsWith("/")).toBe(false);
+
+      const outFile = join(root, "pi-chosen-folder.txt");
+      const child = writeSessionChild(outFile);
+      const cap = capture();
+
+      let cwdAbs = "";
+      let before: string[] = [];
+      const spawnChild: typeof spawn = (_bin, _args, opts) => {
+        cwdAbs = resolve(process.cwd(), opts.cwd as string);
+        before = walk(cwdAbs);
+        return spawn(process.execPath, [child], { cwd: opts.cwd, env: opts.env });
+      };
+      const deps = {
+        name: "alpha",
+        agentsRoot: relRoot,
+        piBin: "/ignored-the-child-runs",
+        stdinIsTTY: true,
+        stdoutIsTTY: true,
+        out: cap.out,
+        err: cap.err,
+        spawnFn: spawnChild,
+      };
+      if (verb === "login") await runLogin({ ...deps, provider: "anthropic" });
+      else await runLogout(deps);
+
+      // pi chose a folder inside the agent's own sessions folder (real paths: the
+      // temporary root can sit behind a link).
+      const chosen = realpathSync(readFileSync(outFile, "utf8").trim());
+      const sessionsReal = realpathSync(sessions);
+      expect(chosen === sessionsReal || chosen.startsWith(`${sessionsReal}/`)).toBe(true);
+
+      // bob closed that folder to group and others.
+      expect(statSync(sessions).mode & 0o777).toBe(0o700);
+
+      // The child made nothing under its cwd outside .pi-agent/sessions.
+      const after = walk(cwdAbs);
+      const newPaths = after.filter((p) => !before.includes(p));
+      const strayed = newPaths.filter(
+        (p) => p !== ".pi-agent" && !p.startsWith(`${join(".pi-agent", "sessions")}/`),
+      );
+      expect(strayed).toEqual([]);
+    });
+  }
 });
