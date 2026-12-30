@@ -57,6 +57,7 @@ import {
   talkOrigin,
   writeOAuthClient,
 } from "./google-fake-478.js";
+import { heldMessage as held, holdLock, KERNEL_LOCK } from "./google-locks-613.js";
 
 let hostRoot: string;
 const opened: GoogleGrant[] = [];
@@ -426,7 +427,7 @@ describe("bob#478 stage 2 — bob google revoke on a fake credential", () => {
   it("a policy revoke cannot rewrite stops it before any acknowledgement or remote call", async () => {
     writeGooglePolicy(hostRoot, basePolicy());
     const lock = join(googlePolicyDir(hostRoot, AGENT), "policy.lock");
-    writeFileSync(lock, "1\n", { mode: 0o600 });
+    const release = holdLock(lock);
     const k = seededKeychain();
     const g = google();
     const r = await revoke(k.store, g.egress);
@@ -436,12 +437,15 @@ describe("bob#478 stage 2 — bob google revoke on a fake credential", () => {
     expect(r.text).toMatch(/policy on disk: not read \(.*policy\.lock/);
     // The whole line, so the refusal is pinned in full (a suffix would fail).
     expect(r.lines).toContain(
-      `  policy: not disabled: bob: ${lock} exists (held by a running command or left behind); if no bob google command for this agent is running, remove it and rerun`,
+      KERNEL_LOCK
+        ? `  policy: not disabled: ${held(lock)}`
+        : `  policy: not disabled: bob: ${lock} exists (held by a running command or left behind); if no bob google command for this agent is running, remove it and rerun`,
     );
     expect(g.seen).toEqual([]);
     expect(k.entries.size).toBe(2);
     expect(status()).toBe("active");
     expect(entryPresent(lock)).toBe(true);
+    release();
   }, 20_000);
 });
 
@@ -701,22 +705,25 @@ describe("bob#478 stage 2 round 2 — revoke's pin, the lifecycle lock, step (7)
     expect(k.entries.size).toBe(0);
   });
 
-  it("L: a stale lifecycle lock (its pid is not running) refuses revoke after the disable, with the remedy, and stays in place", async () => {
-    writeGooglePolicy(hostRoot, basePolicy());
-    const dead = spawnSync(process.execPath, ["--version"]).pid;
-    const lock = googleLifecycleLockPath(hostRoot, AGENT);
-    writeFileSync(lock, `${dead}\n`, { mode: 0o600 });
-    const k = seededKeychain();
-    const g = google();
-    const r = await revoke(k.store, g.egress);
-    expect(r.code).toBe(1);
-    expect(r.text).toContain(`no process ${dead} is running: remove ${lock} and rerun`);
-    expect(r.text).toMatch(/policy on disk: status revoking, revision 2 /);
-    expect(status()).toBe("revoking");
-    expect(g.seen).toEqual([]);
-    expect(k.entries.size).toBe(2);
-    expect(readFileSync(lock, "utf8")).toBe(`${dead}\n`);
-  });
+  it.skipIf(KERNEL_LOCK)(
+    "L: a stale lifecycle lock (its pid is not running) refuses revoke after the disable, with the remedy, and stays in place",
+    async () => {
+      writeGooglePolicy(hostRoot, basePolicy());
+      const dead = spawnSync(process.execPath, ["--version"]).pid;
+      const lock = googleLifecycleLockPath(hostRoot, AGENT);
+      writeFileSync(lock, `${dead}\n`, { mode: 0o600 });
+      const k = seededKeychain();
+      const g = google();
+      const r = await revoke(k.store, g.egress);
+      expect(r.code).toBe(1);
+      expect(r.text).toContain(`no process ${dead} is running: remove ${lock} and rerun`);
+      expect(r.text).toMatch(/policy on disk: status revoking, revision 2 /);
+      expect(status()).toBe("revoking");
+      expect(g.seen).toEqual([]);
+      expect(k.entries.size).toBe(2);
+      expect(readFileSync(lock, "utf8")).toBe(`${dead}\n`);
+    },
+  );
 });
 
 describe("bob#478 stage 2 round 3 — revoke's comparison reads and its lock errors", () => {
@@ -780,6 +787,7 @@ describe("bob#478 stage 2 round 3 — revoke's comparison reads and its lock err
     const { k, state, store } = flakyKeychain(true);
     const g = google();
     const lines: string[] = [];
+    let release: (() => void) | undefined;
     const code = await revokeGoogleGrant({
       hostRoot,
       agent: AGENT,
@@ -787,7 +795,7 @@ describe("bob#478 stage 2 round 3 — revoke's comparison reads and its lock err
       egress: g.egress,
       out: (line) => {
         lines.push(line);
-        if (line === "use disabled") writeFileSync(lock, "1\n", { mode: 0o600 });
+        if (line === "use disabled") release = holdLock(lock);
       },
     });
     const text = lines.join("\n");
@@ -798,6 +806,7 @@ describe("bob#478 stage 2 round 3 — revoke's comparison reads and its lock err
     expect(state.deletes).toBe(0);
     expect(k.entries.size).toBe(2);
     expect(status()).toBe("revoking");
+    release?.();
   }, 30_000);
 });
 

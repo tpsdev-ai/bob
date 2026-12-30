@@ -86,6 +86,7 @@ import {
   USER_LABEL_ID,
   writeOAuthClient,
 } from "./google-fake-478.js";
+import { heldMessage as held, holdLock, KERNEL_LOCK } from "./google-locks-613.js";
 
 let hostRoot: string;
 
@@ -963,6 +964,7 @@ describe("bob#478 stage 2 round 3 — setup's commit check and its rollback when
   it("(6) a policy lock held during the rollback: no keychain delete, no token revoke, run bob google revoke", async () => {
     const k = countingKeychain();
     const lock = join(googlePolicyDir(hostRoot, AGENT), "policy.lock");
+    let release: (() => void) | undefined;
     const r = await drive({
       keychain: k,
       writePolicy: (root, policy) => {
@@ -972,8 +974,8 @@ describe("bob#478 stage 2 round 3 — setup's commit check and its rollback when
       outThrows: (line) => {
         // Another holder takes the policy lock before the rollback, and lets go
         // once the rollback has reported.
-        if (line.startsWith("setup refused")) writeFileSync(lock, "1\n", { mode: 0o600 });
-        if (line.includes("could not be disabled")) rmSync(lock);
+        if (line.startsWith("setup refused")) release = holdLock(lock);
+        if (line.includes("could not be disabled")) release?.();
         return false;
       },
     });
@@ -1147,7 +1149,9 @@ describe("bob#478 stage 2 round 2 — the lifecycle lock (setup)", () => {
     const text = term2.lines.join("\n");
     expect(text).toContain(googleLifecycleLockPath(hostRoot, AGENT));
     expect(text).toContain(
-      `bob: ${googleLifecycleLockPath(hostRoot, AGENT)} names pid ${process.pid}, which is running; if it is a bob google command for this agent, rerun once it finishes, otherwise remove ${googleLifecycleLockPath(hostRoot, AGENT)} and rerun`,
+      KERNEL_LOCK
+        ? held(googleLifecycleLockPath(hostRoot, AGENT))
+        : `bob: ${googleLifecycleLockPath(hostRoot, AGENT)} names pid ${process.pid}, which is running; if it is a bob google command for this agent, rerun once it finishes, otherwise remove ${googleLifecycleLockPath(hostRoot, AGENT)} and rerun`,
     );
     expect(google2.seen).toEqual([]);
     expect(term2.urls).toEqual([]);
@@ -1229,32 +1233,38 @@ describe("bob#478 stage 2 round 2 — the lifecycle lock (setup)", () => {
     expect(k.entries.size).toBe(0);
   });
 
-  it("(R4 2) a lifecycle lock whose pid is unreadable refuses setup, saying only what is known, and stays in place", async () => {
-    mkdirSync(join(hostRoot, "google"), { mode: 0o700 });
-    mkdirSync(googlePolicyDir(hostRoot, AGENT), { mode: 0o700 });
-    const lock = googleLifecycleLockPath(hostRoot, AGENT);
-    writeFileSync(lock, "not-a-pid\n", { mode: 0o600 });
-    const r = await drive();
-    expect(r.code).toBe(1);
-    expect(r.text).toContain(
-      `bob: ${lock} exists and the pid in it is unreadable; if no bob google command for this agent is running, remove ${lock} and rerun`,
-    );
-    expect(r.google.seen).toEqual([]);
-    expect(readFileSync(lock, "utf8")).toBe("not-a-pid\n");
-  });
+  it.skipIf(KERNEL_LOCK)(
+    "(R4 2) a lifecycle lock whose pid is unreadable refuses setup, saying only what is known, and stays in place",
+    async () => {
+      mkdirSync(join(hostRoot, "google"), { mode: 0o700 });
+      mkdirSync(googlePolicyDir(hostRoot, AGENT), { mode: 0o700 });
+      const lock = googleLifecycleLockPath(hostRoot, AGENT);
+      writeFileSync(lock, "not-a-pid\n", { mode: 0o600 });
+      const r = await drive();
+      expect(r.code).toBe(1);
+      expect(r.text).toContain(
+        `bob: ${lock} exists and the pid in it is unreadable; if no bob google command for this agent is running, remove ${lock} and rerun`,
+      );
+      expect(r.google.seen).toEqual([]);
+      expect(readFileSync(lock, "utf8")).toBe("not-a-pid\n");
+    },
+  );
 
-  it("L: a stale lifecycle lock (its pid is not running) refuses setup with the remedy, and stays in place", async () => {
-    const dead = spawnSync(process.execPath, ["--version"]).pid;
-    mkdirSync(join(hostRoot, "google"), { mode: 0o700 });
-    mkdirSync(googlePolicyDir(hostRoot, AGENT), { mode: 0o700 });
-    const lock = googleLifecycleLockPath(hostRoot, AGENT);
-    writeFileSync(lock, `${dead}\n`, { mode: 0o600 });
-    const r = await drive();
-    expect(r.code).toBe(1);
-    expect(r.text).toContain(`no process ${dead} is running: remove ${lock} and rerun`);
-    expect(r.google.seen).toEqual([]);
-    expect(readFileSync(lock, "utf8")).toBe(`${dead}\n`);
-  });
+  it.skipIf(KERNEL_LOCK)(
+    "L: a stale lifecycle lock (its pid is not running) refuses setup with the remedy, and stays in place",
+    async () => {
+      const dead = spawnSync(process.execPath, ["--version"]).pid;
+      mkdirSync(join(hostRoot, "google"), { mode: 0o700 });
+      mkdirSync(googlePolicyDir(hostRoot, AGENT), { mode: 0o700 });
+      const lock = googleLifecycleLockPath(hostRoot, AGENT);
+      writeFileSync(lock, `${dead}\n`, { mode: 0o600 });
+      const r = await drive();
+      expect(r.code).toBe(1);
+      expect(r.text).toContain(`no process ${dead} is running: remove ${lock} and rerun`);
+      expect(r.google.seen).toEqual([]);
+      expect(readFileSync(lock, "utf8")).toBe(`${dead}\n`);
+    },
+  );
 });
 
 describe("bob#478 stage 2 — the setup closure", () => {

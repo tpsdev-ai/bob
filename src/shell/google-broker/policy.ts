@@ -6,17 +6,18 @@
 // entries must be live and hold exactly the role the grant ratified. No read of
 // this file makes a Google call.
 
-import {
-  closeSync,
-  constants as fsConstants,
-  openSync,
-  readFileSync,
-  unlinkSync,
-  writeFileSync,
-} from "node:fs";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { ensurePrivateDir, entryPresent, GoogleStoreError, writeFileDurable } from "./store.js";
+import {
+  clearTemporary,
+  ensurePrivateDir,
+  entryPresent,
+  GoogleStoreError,
+  KERNEL_LOCK,
+  takeLock,
+  writeFileDurable,
+} from "./store.js";
 
 export const GOOGLE_POLICY_VERSION = 4;
 
@@ -407,6 +408,9 @@ export function writeGooglePolicy(hostRoot: string, policy: GooglePolicy): strin
 export const POLICY_LOCK_ATTEMPTS = 100;
 export const POLICY_LOCK_WAIT_MS = 50;
 
+const heldMessage = (lock: string): string =>
+  `bob: another bob google command for this agent holds ${lock}; rerun once it has finished`;
+
 /**
  * Run `fn` holding the agent's policy lock (`policy.lock`, created
  * exclusively). Setup and revoke, the policy's only writers, take it to read
@@ -427,37 +431,24 @@ export async function withGooglePolicyLock<T>(
   const dir = googlePolicyDir(hostRoot, agent);
   ensurePrivateDir(dir);
   const lock = join(dir, "policy.lock");
-  let fd: number | undefined;
-  for (let i = 0; i < attempts && fd === undefined; i += 1) {
-    try {
-      fd = openSync(
-        lock,
-        fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_WRONLY | fsConstants.O_NOFOLLOW,
-        0o600,
-      );
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException)?.code !== "EEXIST") throw err;
+  let release: (() => void) | undefined;
+  for (let i = 0; i < attempts && release === undefined; i += 1) {
+    release = takeLock(lock);
+    if (release === undefined)
       await new Promise((resolve) => setTimeout(resolve, POLICY_LOCK_WAIT_MS));
-    }
   }
-  if (fd === undefined) {
+  if (release === undefined) {
     throw new GooglePolicyError(
-      `bob: ${lock} exists (held by a running command or left behind); if no bob google command for this agent is running, remove it and rerun`,
+      KERNEL_LOCK
+        ? heldMessage(lock)
+        : `bob: ${lock} exists (held by a running command or left behind); if no bob google command for this agent is running, remove it and rerun`,
     );
   }
   try {
-    writeFileSync(fd, `${process.pid}\n`);
-  } finally {
-    closeSync(fd);
-  }
-  try {
+    clearTemporary(join(dir, "policy.json"));
     return await fn();
   } finally {
-    try {
-      unlinkSync(lock);
-    } catch {
-      // a lock that could not be removed refuses the next writer, naming the file
-    }
+    release();
   }
 }
 
@@ -563,7 +554,7 @@ export function googleLifecycleLockPath(hostRoot: string, agent: string): string
 }
 
 export interface GoogleLifecycleLease {
-  /** Remove the lock file, if it still names this process. */
+  /** Give the lock back: on macOS close the kernel's lock, elsewhere remove the file if it still names this process. */
   release(): void;
 }
 
@@ -596,11 +587,10 @@ function lifecycleHeldMessage(lock: string, isRunning: (pid: number) => boolean)
 }
 
 /**
- * Take the agent's lifecycle lock without waiting (O_EXCL create, the holder
- * pid written). A held lock refuses at once with the path and the pid written
- * in it: a readable pid is probed and reported as running or not, an
- * unreadable one is reported as unknown. Its holder removes it when it
- * finishes; a lock left behind is never taken over or removed automatically.
+ * Take the agent's lifecycle lock without waiting. On macOS the kernel holds the lock, which ends
+ * with this process; elsewhere the file is the lock, with the holder pid written: it refuses at
+ * once with the path and the pid written in it, a readable pid is probed and reported as running
+ * or not, an unreadable one is reported as unknown, and a lock left behind is never taken over.
  */
 export function takeGoogleLifecycleLock(
   hostRoot: string,
@@ -610,42 +600,16 @@ export function takeGoogleLifecycleLock(
   ensurePrivateDir(join(hostRoot, "google"));
   ensurePrivateDir(googlePolicyDir(hostRoot, agent));
   const lock = googleLifecycleLockPath(hostRoot, agent);
-  let fd: number;
+  let release: (() => void) | undefined;
   try {
-    fd = openSync(
-      lock,
-      fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_WRONLY | fsConstants.O_NOFOLLOW,
-      0o600,
+    release = takeLock(lock);
+  } catch (err) {
+    throw new GooglePolicyError(`bob: cannot take ${lock}: ${(err as Error).message}`);
+  }
+  if (release === undefined) {
+    throw new GooglePolicyError(
+      KERNEL_LOCK ? heldMessage(lock) : lifecycleHeldMessage(lock, isRunning),
     );
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException)?.code === "EEXIST") {
-      throw new GooglePolicyError(lifecycleHeldMessage(lock, isRunning));
-    }
-    throw new GooglePolicyError(`bob: cannot create ${lock}: ${(err as Error).message}`);
   }
-  const holder = String(process.pid);
-  try {
-    writeFileSync(fd, `${holder}\n`);
-  } catch (err) {
-    closeSync(fd);
-    try {
-      unlinkSync(lock);
-    } catch {
-      // the next taker reports the file, naming it
-    }
-    throw new GooglePolicyError(`bob: cannot write ${lock}: ${(err as Error).message}`);
-  }
-  closeSync(fd);
-  let released = false;
-  return {
-    release() {
-      if (released) return;
-      released = true;
-      try {
-        if (readFileSync(lock, "utf8").trim() === holder) unlinkSync(lock);
-      } catch {
-        // already gone, or unreadable: never remove a lock this process cannot confirm is its own
-      }
-    },
-  };
+  return { release };
 }

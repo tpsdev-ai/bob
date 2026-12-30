@@ -3,7 +3,6 @@
 // ensurePrivateDir refuses a directory with group or other bits. A file is
 // replaced through a temp file and rename.
 
-import { randomBytes } from "node:crypto";
 import {
   closeSync,
   constants as fsConstants,
@@ -11,11 +10,13 @@ import {
   lstatSync,
   mkdirSync,
   openSync,
+  readFileSync,
   renameSync,
+  rmSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname } from "node:path";
 
 export class GoogleStoreError extends Error {
   constructor(message: string) {
@@ -36,32 +37,95 @@ export function ensurePrivateDir(path: string): void {
   }
 }
 
-/** Replace `path` with `data` through a new temp file (mode 0600 requested) renamed over it. */
-export function writeFileDurable(path: string, data: string): void {
-  const dir = dirname(path);
-  const tmp = join(dir, `.tmp-${process.pid}-${randomBytes(6).toString("hex")}`);
-  const fd = openSync(
-    tmp,
-    fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_WRONLY | fsConstants.O_NOFOLLOW,
-    0o600,
-  );
+/** The one name of the temporary file for `path`: a killed write leaves at most this file. */
+const temporary = (path: string): string => `${path}.tmp`;
+
+/** Removes what a killed write of `path` left. Only for the one writer of `path`. */
+export function clearTemporary(path: string): void {
+  rmSync(temporary(path), { force: true });
+}
+
+/** Whether this platform's kernel can hold a lock on a file, as macOS does. */
+export const KERNEL_LOCK = process.platform === "darwin";
+
+/**
+ * macOS: opens the file with the kernel's exclusive lock; EAGAIN while another open has it. The
+ * lock ends when this descriptor closes, at the latest with the process; no child inherits it.
+ */
+export function openLocked(path: string): number {
+  const { O_CREAT, O_RDWR, O_NOFOLLOW, O_NONBLOCK } = fsConstants;
+  const O_EXLOCK = 0x20;
+  return openSync(path, O_CREAT | O_RDWR | O_NOFOLLOW | O_NONBLOCK | O_EXLOCK, 0o600);
+}
+
+/**
+ * Takes the lock `path` without waiting; the function that gives it back, or undefined while
+ * another has it. Not on macOS the file itself is the lock, with the process id in it: a killed
+ * process leaves it, and it is never taken over.
+ */
+export function takeLock(path: string): (() => void) | undefined {
+  const own = `${process.pid}\n`;
+  let fd: number;
   try {
-    writeFileSync(fd, data);
-    fsyncSync(fd);
+    const { O_CREAT, O_EXCL, O_WRONLY, O_NOFOLLOW } = fsConstants;
+    fd = KERNEL_LOCK
+      ? openLocked(path)
+      : openSync(path, O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW, 0o600);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === (KERNEL_LOCK ? "EAGAIN" : "EEXIST")) return;
+    throw err;
+  }
+  let held = true;
+  if (KERNEL_LOCK) {
+    return () => {
+      if (held) closeSync(fd);
+      held = false;
+    };
+  }
+  try {
+    writeFileSync(fd, own);
+  } catch (err) {
+    unlinkSync(path);
+    throw err;
   } finally {
     closeSync(fd);
   }
+  return () => {
+    if (!held) return;
+    held = false;
+    try {
+      if (readFileSync(path, "utf8") === own) unlinkSync(path);
+    } catch {
+      // a lock that could not be removed refuses the next taker, naming the file
+    }
+  };
+}
+
+/**
+ * Replace `path` with `data` through its temporary file (mode 0600 requested), renamed over it.
+ * One writer at a time: every caller holds the lock of its folder. An error leaves no temporary.
+ */
+export function writeFileDurable(path: string, data: string): void {
+  clearTemporary(path);
+  const { O_CREAT, O_EXCL, O_WRONLY, O_NOFOLLOW, O_RDONLY, O_DIRECTORY } = fsConstants;
   try {
-    renameSync(tmp, path);
+    const fd = openSync(temporary(path), O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW, 0o600);
+    try {
+      writeFileSync(fd, data);
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
+    renameSync(temporary(path), path);
   } catch (err) {
     try {
-      unlinkSync(tmp);
+      clearTemporary(path);
     } catch {
-      // the rename failure is the error that matters
+      // the write's failure is the error that matters
     }
     throw err;
   }
-  const dirFd = openSync(dir, fsConstants.O_RDONLY | fsConstants.O_DIRECTORY);
+  const dirFd = openSync(dirname(path), O_RDONLY | O_DIRECTORY);
   try {
     fsyncSync(dirFd);
   } finally {
