@@ -31,6 +31,9 @@ export const NO_ANSWER_LINE = "I couldn't check that. Please try again.";
 const MODEL_CALLS = 8;
 const LOOKUPS = 12;
 const OUTPUT_TOKENS = 900;
+/** Said with the results before the last model call of a question, when that call gets no tools. */
+const LAST_CALL =
+  "There are no more lookups. Write the answer to the question now, from what the lookups gave. Say plainly what you did not find or could not check.";
 const TURN_MS = 90_000;
 /** How long the next turn may wait for a lookup that outlived this one to settle. */
 const SETTLE_MS = 35_000;
@@ -295,6 +298,20 @@ const DESCRIBED = "There is one. calendar_event reads it.";
 
 const isUnreadable = ({ note }: ReadItem) => note === "unreadable";
 
+/**
+ * Whether a lookup failed, was prevented by a limit, or left out something that it found.
+ * `further`: after a look at the calendars or a search of the mail that gave a result, another one.
+ * A limit on that is no gap.
+ */
+const hasGap = (outcome: PrivateReadOutcome, further: boolean) =>
+  outcome.status === "refused"
+    ? outcome.found === true ||
+      outcome.code === "LOOKUP_FAILED" ||
+      (outcome.code === "LIMIT_REACHED" && !further)
+    : (outcome.missing ?? outcome.stopped) !== undefined ||
+      (outcome.limited !== undefined && !further) ||
+      outcome.items.some(({ note }) => note === "unreadable" || note === "limited");
+
 const MORE_EVENTS = "There are more events than these. Ask for a shorter window.";
 const NO_ROOM = "There is no room left to show this event.";
 
@@ -511,6 +528,8 @@ export function createPrivateAnswers(options: PrivateAnswersOptions): AnswerQues
     const repeats: string[] = [];
     const paused = new Set<string>();
     let daysChecked = false;
+    let gaps = false;
+    const gave = new Set<string>();
     const now = options.now ?? (() => new Date());
     const today = now();
     const comingDays = () => {
@@ -568,6 +587,9 @@ export function createPrivateAnswers(options: PrivateAnswersOptions): AnswerQues
         lookup = reads.execute(tool, input);
         const result = await within(lookup, signal);
         if (reads.failed()) throw new NoAnswer("reads unavailable");
+        const lists = tool === UPCOMING || tool === "mail_search";
+        gaps ||= hasGap(result, lists && gave.has(tool));
+        if (result.status === "ok") gave.add(tool);
         // A calendar that could not be read may be there on a second try. The text of a message
         // may too, but some texts never can be read: that lookup has one more try.
         if (result.status === "ok" && result.missing === undefined) {
@@ -624,7 +646,11 @@ export function createPrivateAnswers(options: PrivateAnswersOptions): AnswerQues
         const often = (name: string) => repeats.filter((tool) => tool === name).length > 1;
         const offered = reads.tools.filter(({ name }) => !paused.has(name) && !often(name));
         paused.clear();
-        const context = { systemPrompt, messages, tools: offered };
+        // After a gap, a model writes "there is none". It keeps its tools and is not asked to write.
+        const last = modelCalls === MODEL_CALLS && gave.size > 0 && !gaps;
+        if (last && messages.at(-1)?.role === "toolResult")
+          messages.push({ role: "user", content: LAST_CALL, timestamp: Date.now() });
+        const context = { systemPrompt, messages, tools: last ? [] : offered };
         const said = await within(runtime.completeSimple(model, context, request), signal);
         waiting = said.content.filter((part) => part.type === "toolCall");
         if (said.stopReason === "length") throw new NoAnswer("output limit");

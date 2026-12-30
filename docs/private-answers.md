@@ -212,6 +212,10 @@ each question; the README has the details.
 
 - One question: 8 model calls, 12 lookups and 90 seconds. A lookup that is still running then can hold
   up the next question a little longer. A calendar lookup covers at most 31 days.
+- The eighth model call gets no more lookups and writes the answer from what was found. It keeps its
+  lookups when none has given a result before, when one failed or left out something that it found,
+  and when a limit prevented one, other than a further look at the calendars or search of the
+  mailbox. If it then asks for another one, bob says that it could not check.
 - When the model answers without a lookup, bob looks up the shorter of 14 days and one day less than
   the grant's `limits.task.windowDays`, but at least one day. Then it asks again.
   So a greeting reads the calendars too, and counts towards the grant's daily limits.
@@ -235,7 +239,9 @@ to it.
 
 ## What to know
 
-- An answer can be wrong. Check the calendar or the mail when it matters.
+- An answer can be wrong. Check the calendar or the mail when it matters. In tests with made-up
+  calendars and mail, a model with 12 and one with 27 billion parameters were wrong in about one answer
+  in five, most often in sums about free time. Compare such an answer with the times that stand in it.
 - Text that others wrote into an event or a mail can influence the wording of an answer, not where it goes:
   an answer goes to the terminal that asked.
 - The model runs on the same machine as the agent, and that machine is trusted with the text of
