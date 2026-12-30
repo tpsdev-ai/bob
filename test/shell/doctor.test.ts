@@ -1585,7 +1585,8 @@ describe("private answers check (bob#478)", () => {
     personal: ${OWNER}
     family: ${fake.SHARED_CALENDAR}
 `;
-  const SETUP = "'bob google setup --agent agent-a --grant <file>'";
+  const SETUP =
+    "'bob google setup --agent agent-a --grant <file>' or, on your own computer, 'bob talk --ssh <login>'";
   const REVOKE = "'bob google revoke --agent agent-a'";
   const YAML_FIX = "correct what the message names";
   const OFF = "bob: private answers are off: ";

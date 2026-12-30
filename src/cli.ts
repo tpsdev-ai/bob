@@ -131,6 +131,9 @@ Commands:
   talk <agent>        Ask about mail and calendars in this terminal, on macOS. The
                       agent needs a Google grant and need not run.
                       Flags: --agents-root <dir>
+  talk --ssh <login>  The same from your own computer: ssh opens the talk of an
+                      agent whose account starts bob at the login. When Google
+                      asks for a sign-in, the browser opens here first.
   audit <agent>       Show what the agent did: its starts, stops, turns and tool
                       calls, with holes. Flags: --from <time> --to <time>
                              --json --check
@@ -144,6 +147,9 @@ Commands:
   google setup        Prepare an agent's read-only Gmail and Calendar grant: two
                       consents in a browser, then probes that check the account,
                       labels and calendars; refresh tokens go to the login keychain.
+                      Flags: --agent <id> --grant <file>
+  google sign-in      The agent's half of 'talk --ssh': the login starts it, and
+                      it speaks with the other half in lines, not with a person.
                       Flags: --agent <id> --grant <file>
   google revoke       Disable an agent's Google read grant, then revoke its Google
                       credentials and delete their keychain entries. Rerun it

@@ -818,7 +818,7 @@ function privateAnswersChecks(o: {
   const say = (status: CheckStatus, detail: string, fix?: string): DoctorCheck[] => [
     { name: "private answers", status, detail, ...(fix !== undefined ? { fix } : {}) },
   ];
-  const setup = `'bob google setup --agent ${o.name} --grant <file>'`;
+  const setup = `'bob google setup --agent ${o.name} --grant <file>' or, on your own computer, 'bob talk --ssh <login>'`;
   const revoke = `'bob google revoke --agent ${o.name}'`;
   const { yamlText } = o;
   if (yamlText === undefined) return [];

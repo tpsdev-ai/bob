@@ -116,17 +116,53 @@ Private talk with agent-a (bob 0.2.0). bob saves no question and no answer. A qu
   that a terminal makes no link of most addresses, it adds a space after a colon between a letter and a
   character that is not a space, and after a dot before two letters.
 
+## From your own computer
+
+For an agent in an account of its own that you reach with ssh. bob is installed on both machines, in
+the same version.
+
+```
+$ bob talk --ssh my-agent
+...
+Google asks for a sign-in; your browser opens. Sign in as agent-a@example.com, not with your own account, and tick both boxes. Ctrl-C stops this.
+Signed in as agent-a@example.com. Calendars: 2.
+Private talk with agent-a (bob 0.2.0). ...
+>
+```
+
+- The sign-in comes only when Google gives bob no access: the first time, and after Google has ended it.
+  On any other day the same command goes straight to the talk.
+- It runs on macOS and Linux. `my-agent` is what you would give to ssh: a name from your
+  `~/.ssh/config`, a host or `user@host`.
+- The login of that account has to start bob, whatever the client asks for: the talk with a terminal, the
+  sign-in without one. For example, a `ForceCommand` in the configuration of sshd can name this script:
+
+```sh
+#!/bin/sh
+PATH=/usr/local/bin:$PATH # where node and bob are: sshd gives a short one
+if [ -t 0 ]; then exec bob talk agent-a; fi
+exec bob google sign-in --agent agent-a --grant "$HOME/grant.json"
+```
+
+- When you leave a box empty or sign in with another account, bob keeps nothing, and a grant from before
+  goes on. A grant from `bob google setup` has to be [revoked](#stop) first.
+- The token stays in the agent's account, in `~/.bob/host/google/agent-a/policy.json` (mode 0600); on
+  macOS bob takes that folder out of Time Machine. Your computer keeps only the id of the app at Google,
+  in `~/.bob/host/sign-ins/my-agent`, and opens no page for another app.
+- A new sign-in revokes nothing at Google; [`bob google revoke`](#stop) does.
+
 ## When there is no answer
 
 While the grant holds, bob shows `I couldn't check that. Please try again.` and a reason, for example:
 
 - `(model error)`: for example, Ollama is not running, is older than 0.18.0 or does not have the model
   itself.
-- `(reads unavailable)`: for example, bob has no usable Google token, bob could not write its audit
-  trail, or another bob process is using the grant's journal. Without a token there is one attempt and no guess from the
-  model; the next question that needs one tries again.
+- `(reads unavailable)`: for example, bob could not write its audit trail, or another bob process is
+  using the grant's journal.
 - `(output limit)`: the model stopped at its output limit. bob asks for at most 900 tokens.
 - `(time limit)`, `(model call limit)` or `(lookup limit)`: see [Limits](#limits).
+
+When Google gives bob no access any more, the talk says so and ends with exit code 77. `bob talk --ssh` then opens the browser.
 
 On macOS: when the file `~/.bob/host/google/agent-a/journal/writer.lock` has something in it, end every bob of
 this agent, then remove the file.
@@ -179,9 +215,8 @@ and then revokes the Google credentials. Rerun it until it reports `revoked`. Un
 `private_answers` block, `bob doctor` reports the revoked grant as a failure. To start again, run the
 setup command.
 
-A grant has no end date. When Google has ended the permission, bob has no usable Google token: revoke
-the grant, then run the setup command again.
+A grant has no end date. After Google has ended the access, the same command signs in again; a grant
+from `bob google setup` is revoked first and made again.
 
-A policy file that cannot be read stops the start of the agent and of a talk. Restore it. Without a copy, move it aside and run the
-revoke command until it reports `revoked`, before you run the setup command: a revoke that is still
-unfinished would end the new grant.
+A policy file that cannot be read stops the start of the agent and of a talk. Do what the message says;
+else revoke, then remove the file: a revoke that is still unfinished would end the new grant.
