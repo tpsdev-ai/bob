@@ -27,6 +27,7 @@ import {
 import {
   GoogleKeychainError,
   memoryKeychain,
+  type RefreshTokenStore,
   Secret,
 } from "../../src/shell/google-broker/keychain.js";
 import {
@@ -274,7 +275,9 @@ function googleRevoke(answer: (token: string) => { status: number; json?: unknow
 
 async function revokeFile(
   egress: ReturnType<typeof fakeEgress>["egress"],
-  keychain: GoogleKeychainError = new GoogleKeychainError("the keychain is locked"),
+  keychain: GoogleKeychainError | RefreshTokenStore = new GoogleKeychainError(
+    "the keychain is locked",
+  ),
 ): Promise<{ code: number; lines: string[]; text: string }> {
   const lines: string[] = [];
   const code = await revokeGoogleGrant({
@@ -311,6 +314,9 @@ describe("bob#613 — revoke with the token in the file", () => {
     expect(after.revision).toBe(3);
     expect(readGoogleGrant(hostRoot, AGENT)?.refreshToken).toBeNull();
     expect(r.text).not.toContain(TOKEN);
+    expect(r.lines).toContain(
+      "  keychain: could not be read; this grant keeps its token in the policy file",
+    );
 
     const before = g.seen();
     const again = await revokeFile(g.egress);
@@ -336,6 +342,28 @@ describe("bob#613 — revoke with the token in the file", () => {
     expect(g2.sent).toEqual([TOKEN]);
     expect(readGoogleGrant(hostRoot, AGENT)?.refreshToken).toBeNull();
   }, 20_000);
+
+  it.each([
+    ["the token", TOKEN],
+    ["null", null],
+  ])(
+    "F8 revoke-both: a file with %s, and what a killed setup left in the keychain",
+    async (_name, token) => {
+      withToken(basePolicy(), token);
+      const k = memoryKeychain();
+      for (const service of ["gmail", "calendar"] as const) {
+        await k.store.write(AGENT, service, new Secret(`1//left-${service}`));
+      }
+      const g = googleRevoke(() => ({ status: 200 }));
+      const r = await revokeFile(g.egress, k.store);
+      expect(r.code).toBe(0);
+      const left = ["1//left-gmail", "1//left-calendar"];
+      expect(g.sent).toEqual(token === null ? left : [token, ...left]);
+      expect(k.entries.size).toBe(0);
+      expect(r.text).not.toContain("could not be read");
+      expect(readGoogleGrant(hostRoot, AGENT)?.refreshToken).toBeNull();
+    },
+  );
 
   it("F5 revoke-damaged: a refused policy still has its file token revoked, and a broken file names the remedy", async () => {
     handWritten({ ...basePolicy(), extra: "one", refreshToken: TOKEN });
@@ -394,19 +422,34 @@ describe("bob#613 — the reads use the file token", () => {
     expect(fileTokens(hostRoot, AGENT)).toBeUndefined();
   }, 20_000);
 
-  it("F7 reads-open: with a token in the file the login keychain is not opened", async () => {
+  it("F7 reads-open: with a token in the file both services use it, and the login keychain is not opened", async () => {
     const keys = await import("../../src/shell/google-broker/keychain.js");
     const login = spyOn(keys, "openLoginKeychain").mockImplementation(async () => {
       throw new Error("the login keychain must not be opened");
     });
+    const sent: Array<string | null> = [];
+    const net = spyOn(globalThis, "fetch").mockImplementation((async (
+      _url: string,
+      init: RequestInit,
+    ) => {
+      sent.push(new URLSearchParams(String(init.body)).get("refresh_token"));
+      return Response.json({ error: "invalid_grant" }, { status: 400 });
+    }) as never);
     try {
+      writeOAuthClient(hostRoot);
+      clearCachedTokens(AGENT);
       withToken(basePolicy());
       const services = await openPrivateReadServices({
         hostRoot,
         granted: basePolicy() as never,
         trail: { record: () => 0 } as never,
       });
-      expect(services.services).toBeDefined();
+      for (const service of ["gmail", "calendar"] as const) {
+        const url = "https://www.googleapis.com/calendar/v3/users/me/calendarList/primary";
+        const reads = services.services[service]?.();
+        await expect(reads?.request({ method: "GET", url, redirect: "error" })).rejects.toThrow();
+      }
+      expect(sent).toEqual([TOKEN, TOKEN]);
       expect(login).not.toHaveBeenCalled();
 
       writeGooglePolicy(hostRoot, basePolicy(), undefined);
@@ -419,6 +462,7 @@ describe("bob#613 — the reads use the file token", () => {
       ).rejects.toThrow("the login keychain must not be opened");
     } finally {
       login.mockRestore();
+      net.mockRestore();
     }
   }, 20_000);
 });

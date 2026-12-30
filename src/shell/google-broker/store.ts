@@ -103,7 +103,8 @@ export function takeLock(path: string): (() => void) | undefined {
 
 /**
  * Replace `path` with `data` through its temporary file (mode 0600 requested), renamed over it.
- * One writer at a time: every caller holds the lock of its folder. An error leaves no temporary.
+ * One writer at a time: every caller holds the lock of its folder. A write that fails removes its
+ * temporary file.
  */
 export function writeFileDurable(path: string, data: string): void {
   clearTemporary(path);

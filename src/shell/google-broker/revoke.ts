@@ -3,8 +3,8 @@
 // with status `revoking` at revision+1, under the policy lock (a running broker re-reads the policy on every check, so this
 // refuses its next one, and every cursor binds the old revision), and in that
 // same lock section pin the grant: the revision written (or "no policy") and
-// the refresh token, from the policy file when the grant keeps one there and
-// otherwise from the keychain, held in memory; (2) bump the
+// the refresh tokens, held in memory: the one in the policy file, when the grant
+// keeps it there, and those in the keychain; (2) bump the
 // journal epoch through the journal's writer lock, or, when a running process
 // holds that lock, report it and go on (the bump stays pending); (3) clear this process's cached access
 // tokens; (4) print "use disabled". Then take the agent's lifecycle lock
@@ -117,9 +117,12 @@ async function disableAndPin(opts: RevokeOptions): Promise<Pin> {
       policy = { kind: "disabled", revision, account: current.account };
     }
     const tokens = new Map<GoogleCredentialService, PinnedToken>();
-    if (fileToken === undefined) {
-      for (const service of CREDENTIAL_SERVICES) {
-        tokens.set(service, await readToken(opts, service));
+    for (const service of CREDENTIAL_SERVICES) {
+      const token = await readToken(opts, service);
+      // A grant with its token in the file needs no keychain, and its account can have none. But
+      // a setup that was killed can have left tokens there: they go with this grant.
+      if (fileToken === undefined || !(token instanceof GoogleKeychainError)) {
+        tokens.set(service, token);
       }
     }
     return { policy, tokens, fileToken };
@@ -349,6 +352,9 @@ export async function revokeGoogleGrant(opts: RevokeOptions): Promise<number> {
         out(`  token in the policy file: remote revocation pending (${why}); kept`);
         pending.push("token revocation");
       }
+    }
+    if (pin.tokens.size < CREDENTIAL_SERVICES.length) {
+      out("  keychain: could not be read; this grant keeps its token in the policy file");
     }
     for (const [service, token] of pin.tokens) {
       const result = await revokeService(opts, service, token);

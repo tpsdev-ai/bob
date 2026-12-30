@@ -180,7 +180,7 @@ export interface ExchangedTokens {
   readonly unusable: readonly Secret[];
   /** The response's `scope`, as Google sent it. */
   readonly scope: string | undefined;
-  /** Google sends it only when the access ends by itself, in whole days. */
+  /** How many days the access lasts, rounded, when Google says that it ends by itself. */
   readonly days: number | undefined;
 }
 
@@ -226,7 +226,6 @@ export async function exchangeCode(
     refreshToken: accept(json.refresh_token, REFRESH_TOKEN),
     unusable,
     scope: typeof json.scope === "string" ? json.scope : undefined,
-    // Google sends this only when the access ends by itself, in seconds.
     days:
       typeof json.refresh_token_expires_in === "number"
         ? Math.round(json.refresh_token_expires_in / 86_400)
