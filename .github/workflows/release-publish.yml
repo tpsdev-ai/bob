@@ -14,10 +14,8 @@ name: Release — stage-publish (OIDC) + GitHub release
 #   git tag v0.3.0 && git push origin v0.3.0
 # The tag push triggers this workflow. (workflow_dispatch is a manual fallback.)
 #
-# WHAT SHIPS: one package — @tpsdev-ai/bob, from the repo root. The CLI, the
-# shell runtime, the role templates and every blessed capability are modules
-# inside it. There is no dependency ordering to get right, no second package
-# whose version has to match, and no way to approve half a release.
+# WHAT SHIPS: The release stages one npm package, `@tpsdev-ai/bob`, containing the
+# CLI, shell runtime, role templates and built capabilities.
 #
 # ONE-TIME SETUP REQUIRED BEFORE THE FIRST TAG (a human with npm org-owner
 # rights must do this — CI cannot):
@@ -25,8 +23,13 @@ name: Release — stage-publish (OIDC) + GitHub release
 #      EXIST before a Trusted Publisher can be added (npm/cli#8544). `npm stage
 #      publish` additionally requires it (`npm help stage`: "Package must
 #      exist"). So it needs one manual bootstrap publish from a 2FA-logged-in
-#      machine:
-#        npm run build && npm publish --access public
+#      machine. The first manual publish must carry the bundle too:
+#        out="$(mktemp -d)" &&
+#        npm run build &&
+#        node scripts/stage-package.mjs "$out" &&
+#        tarball="$(ls "$out"/*.tgz)" && test -f "$tarball" &&
+#        node scripts/verify-pack.mjs --tarball "$tarball" &&
+#        npm publish "$tarball" --access public
 #   2. Then on npmjs.com → package → Settings → Trusted Publisher:
 #        Provider=GitHub Actions, Organization=tpsdev-ai, Repository=bob,
 #        Workflow=release-publish.yml, Environment=release,
@@ -164,23 +167,24 @@ jobs:
           fi
           echo "  ok $name @ $pv"
 
+      - name: Dependency audit
+        # The same audit CI's Dependency Audit job runs; it reads bun.lock.
+        run: bun --no-install scripts/check-audit.mjs
+
       - name: Build
         run: bun run build
 
-      - name: Preflight — pack, install and run the artifact this will stage
-        # `npm stage publish` builds its tarball exactly the way `npm pack` does,
-        # so packing here and USING the result is a faithful preflight: it
-        # installs the tarball into a scratch dir with an isolated HOME and npm
-        # cache, runs the installed `bob`, loads every blessed capability through
-        # the installed package, and asserts a missing capability is still a
-        # clean exit-1 error. Same script CI runs on every PR.
-        #
-        # This subsumes the old per-package `workspace:` guard (npm does not
-        # rewrite `workspace:` specs on publish, unlike bun — which is what made
-        # that class of breakage invisible in local dev). The guard is still in
-        # there; it just no longer needs six iterations, because there is one
-        # package and it has no internal dependencies left to get wrong.
-        run: sfw node scripts/verify-pack.mjs
+      - name: Preflight — stage the tarball, install and run it
+        # Stage the final tarball, verify it and pass its path to the publish step.
+        # CI's Published Artifact job runs the same verifier after Build succeeds.
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/bob-package"
+          sfw node scripts/stage-package.mjs "$out"
+          tarball="$(ls "$out"/*.tgz)"
+          test -f "$tarball" || { echo "stage-package produced no tarball in $out" >&2; exit 1; }
+          sfw node scripts/verify-pack.mjs --tarball "$tarball"
+          echo "BOB_TARBALL=$tarball" >> "$GITHUB_ENV"
 
       - name: Stage-publish
         run: |
@@ -188,7 +192,7 @@ jobs:
           name="$(node -p "require('./package.json').name")"
           echo "::group::npm stage publish — $name"
           v=$(npm --version) || { echo "npm --version failed" >&2; exit 1; }; test "$v" = "11.21.1" || { echo "npm is $v, expected the pinned 11.21.1" >&2; exit 1; }
-          npm stage publish
+          npm stage publish "$BOB_TARBALL"
           echo "::endgroup::"
 
       - name: Summary
