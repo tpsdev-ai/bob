@@ -11,6 +11,7 @@
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { execFileSync } from "node:child_process";
 import {
+  chmodSync,
   closeSync,
   constants,
   mkdirSync,
@@ -42,6 +43,7 @@ import {
   testKey,
   writeRecord,
 } from "../capabilities/tps-mail/helpers.js";
+import { watchSessionFolders } from "./session-folder-watch.js";
 
 const CHANNEL = "111";
 const OTHER_CHANNEL = "222";
@@ -229,6 +231,8 @@ flair:
   const dir = join(root, "agent-a");
   for (const folder of [join(dir, "work"), join(dir, ".pi-agent")])
     mkdirSync(folder, { recursive: true });
+  mkdirSync(join(dir, ".pi-agent", "sessions"), { recursive: true });
+  chmodSync(join(dir, ".pi-agent", "sessions"), 0o755);
   writeFileSync(join(dir, "soul.md"), "You are Testbot.");
   writeFileSync(join(root, "bot.token"), "synthetic");
   for (const n of [1, 2, 3])
@@ -912,6 +916,8 @@ describe("which conversations are kept (#234)", () => {
   }, 30_000);
 
   it("a server channel's in one file each, a DM's in none; after a restart the files are still there, and no conversation has its history", async () => {
+    const folders = watchSessionFolders();
+    spies.push(folders.spy);
     await start({ fallbacks: 1 });
     let down = false;
     reply = (ask) => (ask.from === "a" && down ? 429 : echo(ask));
@@ -921,6 +927,10 @@ describe("which conversations are kept (#234)", () => {
     for (const place of PLACES) await sayIn(place, "third");
     const before = sessionFiles();
     expect(before.map(wordsIn).sort()).toEqual([["word-one"], ["word-thread"], ["word-two"]]);
+    // Closed before pi is given it, for each of these sessions.
+    const closed = [join(root, "agent-a", ".pi-agent", "sessions"), 0o700];
+    expect(folders.given.length).toBeGreaterThanOrEqual(3);
+    for (const given of folders.given) expect(given).toEqual(closed);
     await handles.pop()?.shutdown();
     // Four on the primary and four on the fallback, then the resident one.
     expect(events.slice(-9).sort()).toEqual([
