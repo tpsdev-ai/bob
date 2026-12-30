@@ -327,8 +327,10 @@ describe("bob talk --ssh: the sign-in (bob#613)", () => {
         stay: true,
         surviveMs: 2000,
       });
-      const talk = t.open();
-      expect(await talk.ends()).toBe(1);
+      // In a shell that goes on: the end of a terminal's first program would end the ssh, too.
+      const run = `node "${BOB}" talk --ssh ${LOGIN}; echo "ended with $?"; exec sleep 60`;
+      const talk = terminal(cleanups, ["sh", "-c", run], t.env, t.root);
+      await talk.shows("ended with 1");
       expect(talk.screen()).toContain(`the login ${LOGIN} did not start bob's sign-in`);
       await Bun.sleep(2500);
       expect(existsSync(join(t.state, "survived"))).toBe(false);

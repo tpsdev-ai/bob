@@ -5,6 +5,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
+import { connect } from "node:net";
 import { basename, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { authorizationUrl } from "../../../dist/shell/google-broker/oauth.js";
@@ -53,16 +54,14 @@ function nextCode() {
   return typeof code === "number" ? code : 1;
 }
 
+/** Whether the port takes a connection. The command waits for this process, so it answers nothing. */
 function reach(port) {
   return new Promise((resolve) => {
-    const req = request({ host: "127.0.0.1", port, path: "/", method: "GET", timeout: 2000 });
-    req.on("response", () => resolve(true));
-    req.on("error", () => resolve(false));
-    req.on("timeout", () => {
-      req.destroy();
-      resolve(false);
+    const socket = connect({ host: "127.0.0.1", port }, () => {
+      socket.destroy();
+      resolve(true);
     });
-    req.end();
+    socket.on("error", () => resolve(false));
   });
 }
 
