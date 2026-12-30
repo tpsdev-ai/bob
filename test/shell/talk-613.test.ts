@@ -4,6 +4,7 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import {
   chmodSync,
+  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -127,6 +128,8 @@ interface Settings {
   badToken?: string;
   /** The talk's own model program, a stand-in that behaves so. */
   program?: "answers" | "late" | "no model" | "dies" | "missing";
+  /** Google answers for a token only when the test writes the file `token-go`. */
+  tokenHeld?: boolean;
 }
 interface Setup extends Settings {
   say?: (body: Body) => Said | Promise<Said>;
@@ -420,6 +423,20 @@ describe("bob talk: questions and answers (bob#613)", () => {
       LIMIT,
     );
   }
+
+  it(
+    "ends-by-itself: the prompt does not wait for Google's answer about the token",
+    async () => {
+      const t = setUp({ token: "1//fixture", badToken: "refused", tokenHeld: true });
+      const talk = t.open();
+      await talk.shows(PROMPT);
+      expect(talk.screen()).not.toContain(NO_ACCESS);
+      writeFileSync(join(t.root, "token-go"), "");
+      expect(await talk.ends()).toBe(77);
+      expect(talk.screen()).toContain(NO_ACCESS);
+    },
+    LIMIT,
+  );
 
   it(
     "goes-on: a token request that fails at the start does not end the talk",
@@ -1064,12 +1081,15 @@ describe("bob talk: the command (bob#613)", () => {
     "arguments: it takes the agent's name and no question, and names a missing grant",
     async () => {
       const t = setUp();
+      const long = "a".repeat(65);
+      cpSync(join(t.root, "agents", AGENT), join(t.root, "agents", long), { recursive: true });
       for (const [rest, code, said] of [
         [[], 2, "talk takes the agent's name"],
         [[AGENT, "what", "is", "on"], 2, "the questions are typed in the talk"],
         [[AGENT, "--model", "x"], 2, "talk takes the agent's name"],
         // The home of this test has no policy.
         [[AGENT, "--agents-root", "agents"], 77, "Google gives bob no access"],
+        [[long, "--agents-root", "agents"], 1, `the name "${long}" can have no Google grant`],
       ] as const) {
         const talk = t.open({}, ["node", BOB, "talk", ...rest]);
         expect(await talk.ends()).toBe(code);
@@ -1079,10 +1099,10 @@ describe("bob talk: the command (bob#613)", () => {
     LIMIT,
   );
 
-  for (const [status, said] of [
-    ["active", process.platform === "darwin" ? PROMPT : "bob: bob talk runs on macOS"],
-    ["revoked", "Google gives bob no access"],
-    ["revoking", "Google gives bob no access"],
+  for (const [status, said, code] of [
+    ["active", process.platform === "darwin" ? PROMPT : "bob: bob talk runs on macOS", 1],
+    ["revoked", "Google gives bob no access", 77],
+    ["revoking", "finish it with bob google revoke", 1],
   ] as const) {
     it(
       `opens: with a grant that is ${status}`,
@@ -1092,7 +1112,7 @@ describe("bob talk: the command (bob#613)", () => {
         const talk = t.open({}, COMMAND);
         await talk.shows(said);
         if (said === PROMPT) return;
-        expect(await talk.ends()).toBe(status === "active" ? 1 : 77);
+        expect(await talk.ends()).toBe(code);
         expect(talk.screen()).not.toContain("Private talk");
       },
       LIMIT,

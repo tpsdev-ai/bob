@@ -18,7 +18,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Secret } from "../../src/shell/google-broker/keychain.js";
-import { readGoogleGrant } from "../../src/shell/google-broker/policy.js";
+import { readGoogleGrant, writeGooglePolicy } from "../../src/shell/google-broker/policy.js";
+import { basePolicy } from "./google-fake-478.js";
 import { terminal, until } from "./terminal-613.js";
 
 const AGENT = "agent-a";
@@ -234,6 +235,10 @@ describe("bob talk --ssh: the sign-in (bob#613)", () => {
     "redirect",
     "extra",
     "empty-state",
+    "short-challenge",
+    "no-app",
+    "app-of-two-lines",
+    "text-as-account",
     "no-hint",
     "number",
   ];
@@ -283,6 +288,41 @@ describe("bob talk --ssh: the sign-in (bob#613)", () => {
     },
     LIMIT,
   );
+
+  it(
+    "refused: a grant with its tokens in the keychain is refused before a page opens",
+    async () => {
+      const t = setUp({ codes: [77, 0], mode: "signin", browser: "ok" });
+      writeGooglePolicy(t.host, basePolicy());
+      const talk = t.open();
+      expect(await talk.ends()).toBe(1);
+      expect(talk.screen()).toContain(
+        "Not signed in: the tokens of the agent's Google grant are in",
+      );
+      expect(browserCalls(t)).toEqual([]);
+      expect(existsSync(t.signIns)).toBe(false);
+    },
+    LIMIT,
+  );
+
+  for (const [what, mode, browser] of [
+    ["before Google's answer", "cut-before", "none"],
+    ["after a no at Google", "refused-line", "deny"],
+  ] as const) {
+    it(
+      `no-code: a machine that says "done" ${what} is not believed`,
+      async () => {
+        const refusedLine = { done: true, account: ACCOUNT, calendars: 2 };
+        const t = setUp({ codes: [77, 0], mode, browser, refusedLine });
+        const talk = t.open();
+        expect(await talk.ends()).toBe(1);
+        expect(talk.screen()).not.toContain("Signed in as");
+        expect(sshCalls(t)).toHaveLength(2);
+        expect(existsSync(t.signIns)).toBe(false);
+      },
+      LIMIT,
+    );
+  }
 
   it(
     "refused: denied at Google is one line, no talk, and no file",

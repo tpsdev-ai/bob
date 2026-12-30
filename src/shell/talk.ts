@@ -112,8 +112,16 @@ export async function runTalk(options: TalkOptions): Promise<number> {
   const agentsRoot = options.agentsRoot ?? join(homedir(), "agents");
   const run = resolveRunConfig({ name, agentsRoot, registry, hostRoot });
   const google = run.config.googleSetPoint;
-  const granted = google && readGooglePolicy(google.hostRoot, name);
-  if (google === undefined || granted === undefined || granted.status !== "active") {
+  if (google === undefined) {
+    throw new Error(`bob: an agent with the name "${name}" can have no Google grant`);
+  }
+  const granted = readGooglePolicy(google.hostRoot, name);
+  if (granted?.status === "revoking") {
+    throw new Error(
+      `bob: the Google grant of "${name}" is revoking; finish it with bob google revoke`,
+    );
+  }
+  if (granted?.status !== "active") {
     console.log(noAccess(name));
     return SIGN_IN_NEEDED;
   }
@@ -128,7 +136,7 @@ export async function runTalk(options: TalkOptions): Promise<number> {
   await withGooglePolicyLock(google.hostRoot, name, () => {});
   // bob#625: a talk is a process of its own, with one turn for each question.
   const trail = openTrail({ agent: name });
-  /** Set by the conversation; until then a sign-in is not needed (or the talk has not begun). */
+  /** `converse` sets `end`. What calls it comes later: Google's answer, or the end of the program. */
   const talk: Ending = { end: () => {} };
   const accessEnded = () => talk.end(noAccess(name), SIGN_IN_NEEDED);
   // The prompt does not wait for the model either: it is loaded while the first question is typed.
@@ -201,7 +209,7 @@ export async function converse(
     // readline would go up by the rows of what was typed before, over the text.
     Object.assign(lines, { prevRows: 0 });
   };
-  // Google gives no access: say so, and end the talk so that `bob talk --ssh` can sign in.
+  // From outside the questions: Google gives no access, or the talk's model program is gone.
   talk.end = (text, code) => {
     say(text);
     end(code);

@@ -133,7 +133,10 @@ async function signIn() {
   if (conf.mode === "cut-before" || conf.mode === "cut-after" || conf.mode === "refused-line") {
     const openPort = Number(JSON.parse(await firstLine()).port);
     process.stdout.write(`${JSON.stringify({ open: tampered(openPort) })}\n`);
-    if (conf.mode === "cut-before") return;
+    if (conf.mode === "cut-before") {
+      if (conf.refusedLine) process.stdout.write(`${JSON.stringify(conf.refusedLine)}\n`);
+      return;
+    }
     await firstLine();
     if (conf.mode === "refused-line") {
       process.stdout.write(`${JSON.stringify(conf.refusedLine ?? { refused: "no" })}\n`);
@@ -217,6 +220,18 @@ function tampered(openPort) {
       break;
     case "empty-state":
       q.set("state", "");
+      break;
+    case "short-challenge":
+      q.set("code_challenge", challenge.slice(1));
+      break;
+    case "no-app":
+      q.set("client_id", "");
+      break;
+    case "app-of-two-lines":
+      q.set("client_id", `${conf.clientId}\n${conf.clientId}`);
+      break;
+    case "text-as-account":
+      q.set("login_hint", "yourself");
       break;
     case "no-hint":
       q.delete("login_hint");

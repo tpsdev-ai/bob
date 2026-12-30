@@ -11,10 +11,12 @@ import { dirname, join } from "node:path";
 import { isatty } from "node:tty";
 import { UsageError } from "../argv.js";
 import { SIGN_IN_NEEDED } from "../talk.js";
+import { CLIENT_ID } from "./credentials.js";
 import { authorizationUrl, parseCallback, stateMatches } from "./oauth.js";
+import { ACCOUNT } from "./policy.js";
 import { linesOf, SIGN_IN_SCOPE } from "./sign-in.js";
 
-/** Nothing of this computer goes along, no other ssh shares the connection, a dead one ends in a minute. */
+/** No forwarding of the ssh agent, X11 or ports, no other ssh shares the connection, a dead one ends in a minute. */
 const SSH = [
   ...["-a", "-x", "-o", "ClearAllForwardings=yes", "-o", "ControlPath=none"],
   ...["-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3", "--"],
@@ -99,7 +101,8 @@ async function listen() {
 }
 
 /** What the other machine asks for; undefined unless its address is, to the letter, the one that
- * bob builds: Google's page, the two permissions to read, the redirect to `port`. */
+ * bob builds: Google's page, the two permissions to read, the redirect to `port`, and an app, an
+ * account, a state and a challenge that look like it. */
 function wanted(open: unknown, port: number) {
   if (typeof open !== "string" || !URL.canParse(open)) return undefined;
   const asked = new URL(open).searchParams;
@@ -108,7 +111,12 @@ function wanted(open: unknown, port: number) {
   ).map((key) => asked.get(key) ?? "") as [string, string, string, string];
   const redirectUri = `http://127.0.0.1:${port}`;
   const own = { clientId, redirectUri, scope: SIGN_IN_SCOPE, state, challenge, account };
-  const right = authorizationUrl(own) === open && BYTES_32.test(state) && BYTES_32.test(challenge);
+  const right =
+    authorizationUrl(own) === open &&
+    CLIENT_ID.test(clientId) &&
+    ACCOUNT.test(account) &&
+    BYTES_32.test(state) &&
+    BYTES_32.test(challenge);
   return right ? { address: open, clientId, state, account } : undefined;
 }
 
@@ -176,7 +184,8 @@ async function signIn({ login, hostRoot }: Options): Promise<boolean> {
     if (answer !== undefined) send(answer);
     const end = await last;
     if (end?.refused !== undefined) return no(plain(end.refused));
-    if (end?.done !== true) {
+    // Without a code from Google there is nothing that the other machine can have kept.
+    if (end?.done !== true || answer === undefined || !("code" in answer)) {
       return no(
         answer === undefined
           ? "the connection ended; nothing was changed. Run the same command again."

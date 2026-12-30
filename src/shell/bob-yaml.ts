@@ -577,13 +577,13 @@ export function readProviderLimits(
   return out;
 }
 
-/** bob#478: the `private_answers:` block, which `bob talk` needs. */
 /** bob#613: the program that `bob talk` starts for its model, and the model's file. */
 export interface PrivateModelProgram {
   program: string;
   modelFile: string;
 }
 
+/** bob#478: the `private_answers:` block, which `bob talk` needs. */
 export interface PrivateAnswersBlock {
   model: string;
   contextWindow: number;

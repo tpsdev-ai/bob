@@ -31,7 +31,8 @@ export interface OAuthClient {
   readonly clientSecret: Secret;
 }
 
-const CLIENT_ID = /^[A-Za-z0-9._-]{1,256}$/;
+/** The id of an app at Google. */
+export const CLIENT_ID = /^[A-Za-z0-9._-]{1,256}$/;
 const CLIENT_SECRET = /^[A-Za-z0-9._~+/=-]{1,256}$/;
 const ACCESS_TOKEN = /^[A-Za-z0-9._~+/=-]{1,4096}$/;
 
@@ -156,7 +157,7 @@ export interface CredentialContext {
   readonly accessEnded?: () => void;
 }
 
-/** Google's own no: the stored credential is refused and only a sign-in gives access again. */
+/** No token is stored, or Google refuses it: only a sign-in gives access again. */
 export function isReauth(err: unknown): boolean {
   return err instanceof GoogleAuthError && err.code === "GOOGLE_REAUTH_REQUIRED";
 }
@@ -255,7 +256,7 @@ export function googleBrokerServices(ctx: CredentialContext): BrokerServices {
   return Object.freeze({ gmail: transport("gmail"), calendar: transport("calendar") });
 }
 
-/** Whether Google gives no access with the grant's stored credential; only Google's own no counts. */
+/** Whether the grant has no token or Google refuses it; false after any other failure. */
 export async function googleSaysNo(ctx: CredentialContext): Promise<boolean> {
   return accessTokenFor(ctx, "calendar").then(
     () => false,
