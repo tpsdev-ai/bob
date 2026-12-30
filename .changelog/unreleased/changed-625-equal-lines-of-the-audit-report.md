@@ -1,0 +1,1 @@
+- **Where a process's report in `bob audit` has only connections and requests in a row, equal ones take one line**, with their number and the time of the last one.
