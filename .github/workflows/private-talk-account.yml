@@ -57,3 +57,26 @@ jobs:
           chmod 600 ~/.ssh/authorized_keys
           printf 'Host *\n  IdentityFile %s\n  BatchMode yes\n  StrictHostKeyChecking accept-new\n' "$key" >~/.ssh/config
           ssh 127.0.0.1 sudo id -u
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      # The package that npm gets, and beside it what stands in for Google and for the model.
+      - name: The package
+        run: |
+          set -eu
+          tar -xzf "$(node scripts/stage-package.mjs "$RUNNER_TEMP" | tail -n 1)" -C "$RUNNER_TEMP"
+          cp test/fixtures/private-talk/false-google.mjs test/fixtures/talk/model-program.mjs "$RUNNER_TEMP/package/"
+          cp "$(node -p process.execPath)" "$RUNNER_TEMP/package/real-node"
+          tar -czf "$RUNNER_TEMP/bob.tgz" -C "$RUNNER_TEMP" package
+      - name: Make, sign in, ask, check, cut, remove (no skips)
+        env:
+          BOB_ACCOUNT_PROOFS: "1"
+          BOB_ACCOUNT_KEY: ${{ runner.temp }}/key
+          BOB_ACCOUNT_PACKAGE: ${{ runner.temp }}/bob.tgz
+        run: |
+          set -eu
+          report="$RUNNER_TEMP/account.xml"
+          bun test test/shell/private-talk-account-613.test.ts --reporter=junit --reporter-outfile="$report"
+          scripts/junit-no-skips.sh "$report"

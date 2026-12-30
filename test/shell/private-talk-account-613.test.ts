@@ -1,0 +1,339 @@
+// bob#613: scripts/private-talk-account.sh on a Mac that is thrown away afterwards (GitHub's). It
+// makes the account; `bob talk --ssh` logs in with the real ssh, signs in and asks; and `remove`
+// takes everything away. Stand-ins: Google, the browser and the model program. It needs root and
+// changes the machine, so it runs with BOB_ACCOUNT_PROOFS=1 only.
+
+import { afterAll, describe, expect, it } from "bun:test";
+import { createHash } from "node:crypto";
+import {
+  chmodSync,
+  copyFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { terminal } from "./terminal-613.js";
+
+const DIR = "/Library/bob-talk";
+const LIVE = "/Users/_bobtalk";
+const RULE = "/private/etc/ssh/sshd_config.d/bob-talk.conf";
+const LIMIT = 1_200_000;
+const repo = (path: string) => fileURLToPath(new URL(`../../${path}`, import.meta.url));
+const SCRIPT = repo("scripts/private-talk-account.sh");
+const root = mkdtempSync(join(tmpdir(), "bob-account-"));
+const bin = join(root, "bin");
+const env = {
+  ...{ HOME: join(root, "laptop"), PATH: `${bin}:${process.env.PATH}`, TERM: "xterm" },
+  NODE_NO_WARNINGS: "1",
+};
+
+const run = (command: string[], typed = "") => {
+  const stdin = Buffer.from(typed);
+  const { exitCode, stdout, stderr } = Bun.spawnSync(command, { stdin, env, timeout: 300_000 });
+  return { code: exitCode, text: `${stdout}${stderr}` };
+};
+/** As root, from a login with ssh: that has no rights beyond those on anybody's Mac. The command
+ *  has no single quote in it. */
+const asRoot = (command: string, typed = "") =>
+  run(["ssh", "here", `sudo sh -c '${command}'`], typed);
+const script = (words: string, typed = "") => asRoot(`sh ${SCRIPT} ${words}`, typed);
+/** Kills the script before its command number `n`, and then says `CUT`. */
+const cutAt = (n: number, words: string) =>
+  asRoot(
+    `exec 9>&1; set -T; n=0; trap "n=\\$((n+1)); [ \\$n -ne ${n} ] || { echo CUT >&9; kill -9 \\$\\$; }" DEBUG; set -- ${words}; . ${SCRIPT}`,
+    "y\n",
+  );
+/** What the script may change, in words that have no time in them. macOS keeps an empty line for the
+ *  members of the list after the last one has gone. */
+const machine = () => {
+  const { text } = asRoot(
+    `find /Library /Users /private/etc/ssh /private/etc/ssh/sshd_config.d -maxdepth 1 -print0 | sort -z |
+      xargs -0 stat -f "%N %Su %Sg %Sp"; cat /etc/ssh/sshd_config.d/*; dscl . -list /Users UniqueID;
+      dscl . -read /Groups/com.apple.access_ssh GroupMembership GroupMembers NestedGroups 2>/dev/null |
+        grep -v "^Group[A-Za-z]*: *$"; /usr/sbin/sshd -T -C user=$SUDO_USER,host=h,addr=127.0.0.1`,
+  );
+  return text;
+};
+
+const executable = (path: string, text: string) => {
+  writeFileSync(path, `#!/bin/sh\n${text}\n`);
+  chmodSync(path, 0o755);
+};
+for (const name of ["bin", "laptop", "keys"]) mkdirSync(join(root, name));
+for (const name of ["person", "planted"]) {
+  run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", join(root, "keys", name)]);
+}
+executable(join(bin, "ssh"), `exec /usr/bin/ssh -F ${root}/ssh_config "$@"`);
+executable(
+  join(bin, "open"),
+  `exec node -e 'const q = new URL(process.argv[1]).searchParams; fetch(q.get("redirect_uri") + "/?code=code-1&state=" + q.get("state"))' "$1"`,
+);
+const host = (name: string, user: string, key: string) =>
+  `Host ${name}\n  HostName 127.0.0.1\n  User ${user}\n  IdentityFile ${key}\n`;
+writeFileSync(
+  join(root, "ssh_config"),
+  `${host("here", process.env.USER ?? "", process.env.BOB_ACCOUNT_KEY ?? "")}
+${host("talk", "_bobtalk", `${root}/keys/person`)}
+${host("planted", "_bobtalk", `${root}/keys/planted`)}
+Host *\n  IdentitiesOnly yes\n  IdentityAgent none\n  BatchMode yes
+  StrictHostKeyChecking accept-new\n  UserKnownHostsFile ${root}/known\n`,
+);
+
+/** A folder for `setup`; `bob` is the package. The words for the command. */
+function folder(name: string, bob: string, node: string, program: string): string {
+  const at = join(root, name);
+  mkdirSync(at);
+  copyFileSync(bob, join(at, "bob.tgz"));
+  executable(join(at, "node"), node);
+  executable(join(at, "llama-server"), program);
+  writeFileSync(join(at, "model.gguf"), "GGUF");
+  writeFileSync(
+    join(at, "bob.yaml"),
+    `agent:\n  role: coder\nprovider:\n  name: ollama\n  model: other\ntools:\n  allow:\n    - read
+private_answers:\n  model: local-a\n  context_window: 16384\n  time_zone: America/Chicago
+  calendars:\n    personal: owner-a@example.com
+  server:\n    program: ${DIR}/llama-server\n    model_file: ${DIR}/model.gguf\n`,
+  );
+  const daily = { requests: 200, items: 1000, decodedBytes: 8_388_608 };
+  const grant = {
+    ...{ agent: "agent-a", account: "agent-a@example.com", labels: [], lanModelPins: [] },
+    operations: ["events.list", "events.get"],
+    calendars: [{ id: "owner-a@example.com", role: "share" }],
+    ...{ fields: ["summary", "start", "end"], limits: { task: {}, daily } },
+  };
+  writeFileSync(join(at, "grant.json"), JSON.stringify(grant));
+  const installed = { client_id: "client-a.apps.example.com", client_secret: "client-secret-a" };
+  writeFileSync(join(at, "oauth-client.json"), JSON.stringify({ installed }));
+  copyFileSync(join(root, "keys/person.pub"), join(at, "key.pub"));
+  const names = ["node", "bob.tgz", "llama-server", "model.gguf", "bob.yaml", "grant.json"];
+  const sum = (data: string | Buffer) => createHash("sha256").update(data).digest("hex");
+  const sums = [...names, "oauth-client.json"]
+    .map((part) => `${sum(readFileSync(join(at, part)))}  ${part}\n`)
+    .join("");
+  writeFileSync(join(at, "SHA256SUMS"), sums);
+  return `setup agent-a ${at} ${sum(sums)}`;
+}
+
+describe.skipIf(process.env.BOB_ACCOUNT_PROOFS !== "1")("private-talk-account.sh (bob#613)", () => {
+  const whole = () =>
+    folder(
+      "whole",
+      process.env.BOB_ACCOUNT_PACKAGE ?? "",
+      `exec ${DIR}/bob/real-node --import ${DIR}/bob/false-google.mjs "$@"`,
+      `[ "$1" = --version ] || exec ${DIR}/node ${DIR}/bob/model-program.mjs ${LIVE} answers "$@"`,
+    );
+  const cleanups: Array<() => unknown> = [];
+  afterAll(async () => {
+    for (const cleanup of cleanups) await cleanup();
+  });
+  const openTalk = async () => {
+    const open = terminal(cleanups, ["node", repo("bin/bob"), "talk", "--ssh", "talk"], env, root);
+    await open.shows("ends the talk.");
+    return open;
+  };
+  const talk = async (question: string) => {
+    const open = await openTalk();
+    open.type(`${question}\r`);
+    await open.shows(`own: ${question}`);
+    open.type("exit\r");
+    expect(await open.ends()).toBe(0);
+    return open.screen();
+  };
+  let words = "";
+  let before = "";
+  let ready = "";
+  let small = "";
+
+  it(
+    "makes: only after `y`, and everything is as it must be",
+    () => {
+      // Another account has the number that the script would take first.
+      const other = "dscl . -create /Users/_bobother";
+      asRoot(`${other}; ${other} UniqueID 499`);
+      before = machine();
+      words = whole();
+      const no = script(words, "n\n");
+      expect([no.code, no.text]).toEqual([
+        1,
+        expect.stringContaining("Nothing was changed outside"),
+      ]);
+      const yaml = join(root, "whole/bob.yaml");
+      const good = readFileSync(yaml, "utf8");
+      writeFileSync(yaml, `${good}# more`);
+      expect(script(words, "y\n").text).toContain("bob.yaml is not the file that SHA256SUMS lists");
+      writeFileSync(yaml, good);
+      const otherSum = words.replace(/\w+$/, "0".repeat(64));
+      expect(script(otherSum, "y\n").text).toContain("not the list you were given");
+      expect(script("remove").code).toBe(0);
+      expect(machine()).toBe(before);
+      const yes = script(words, "y\n");
+      expect(yes.text).toContain("Ready: ssh _bobtalk@");
+      expect(yes.text).not.toContain("WRONG");
+      expect(yes.code).toBe(0);
+      ready = machine();
+      const number = asRoot("id -u _bobtalk").text.trim();
+      const numbers = asRoot("dscl . -list /Users UniqueID").text.match(/\d+$/gm) ?? [];
+      expect(numbers.filter((one) => one === number)).toHaveLength(1);
+    },
+    LIMIT,
+  );
+
+  it(
+    "talks: sign-in, question, the next day; the folder of the token is out of Time Machine",
+    async () => {
+      expect(await talk("at noon?")).toContain("Signed in as agent-a@example.com. Calendars: 1.");
+      const grant = `${LIVE}/.bob/host/google/agent-a`;
+      expect(asRoot(`tmutil isexcluded ${grant}`).text).toStartWith("[Excluded]");
+      expect(script(words, "y\n").code).toBe(0);
+      expect(machine()).toBe(ready);
+      expect(await talk("and at noon?")).not.toContain("your browser opens");
+      // Only the stand-in for the model program writes the questions down.
+      const found = asRoot(`grep -rl "at noon" ${LIVE}`).text;
+      expect(found).toBe(`${LIVE}/program-asked\n`);
+    },
+    LIMIT,
+  );
+
+  it(
+    "keeps apart: the account cannot change its program, and nothing in its home opens a login",
+    () => {
+      const as = (command: string) => asRoot(`sudo -H -u _bobtalk sh -c "${command}"`);
+      const files = `${DIR} ${DIR}/node ${DIR}/bob/bin ${DIR}/bob/bin/bob ${DIR}/llama-server ${DIR}/model.gguf ${DIR}/login ${DIR}/keys`;
+      expect(as(`for f in ${files}; do test -w \\$f && echo open \\$f; done; true`).text).toBe("");
+      expect(run(["ls", LIVE]).code).not.toBe(0);
+      const key = readFileSync(join(root, "keys/planted.pub"), "utf8").trim();
+      as(`mkdir -p -m 700 ~/.ssh; echo ${key} > ~/.ssh/authorized_keys; chmod 600 ~/.ssh/authorized_keys;
+        for f in .ssh/rc .profile .zshenv .bashrc; do echo touch ~/ran > ~/\\$f; done`);
+      expect(run(["ssh", "planted", "id"]).text).toContain("Permission denied");
+      expect(run(["ssh", "talk", "id"]).text).toContain(
+        "the connection ended before Google's answer",
+      );
+      expect(asRoot(`ls ${LIVE}/ran`).code).not.toBe(0);
+      const forward = ["-o", "ExitOnForwardFailure=yes", "-N", "-R", "0:127.0.0.1:9", "talk"];
+      expect(run(["ssh", ...forward]).text).toContain("forwarding failed");
+    },
+    LIMIT,
+  );
+
+  it(
+    "checks: says what is wrong, and `setup` puts it right",
+    () => {
+      for (const change of [
+        `chmod g+w ${DIR}/bob`,
+        `chmod +a "everyone allow write" ${DIR}/node`,
+        `chown _bobtalk ${DIR}/model.gguf`,
+        // A program that needs a file from a folder where others can put one.
+        `printf "#!/bin/sh\\ncat /Users/.localized" > ${DIR}/node`,
+        `chmod 755 ${LIVE}`,
+        `dscl . -delete /Users/_bobtalk UniqueID`,
+        `mv ${DIR}/bob/bin/bob ${DIR}/bob/bin/bob2`,
+        `rm ${RULE}`,
+        `dseditgroup -o edit -d _bobtalk -t user com.apple.access_ssh`,
+        `echo > ${LIVE}/agents/agent-a/bob.yaml`,
+      ]) {
+        expect([change, asRoot(change).code]).toEqual([change, 0]);
+        const said = script("check");
+        expect([change, said.code, said.text]).toEqual([
+          ...[change, 1],
+          expect.stringContaining("WRONG"),
+        ]);
+        expect(script(words, "y\n")).toMatchObject({ code: 0 });
+      }
+      const other = script(words.replace("agent-a", "agent-b"), "y\n");
+      expect(other.text).toContain("belongs to agent-a");
+      expect(machine()).toBe(ready);
+    },
+    LIMIT,
+  );
+
+  it(
+    "removes: ends the talk, and stays until Google has taken the access back",
+    async () => {
+      const open = await openTalk();
+      const number = asRoot("id -u _bobtalk").text.trim();
+      asRoot(`touch ${LIVE}/offline`);
+      const early = script("remove");
+      expect([early.code, early.text]).toEqual([1, expect.stringContaining("the account stays")]);
+      expect(await open.ends()).not.toBe(0);
+      expect(asRoot("id _bobtalk").code).toBe(0);
+      asRoot(`rm ${LIVE}/offline`);
+      expect(script("remove").text).toContain("\nrevoked\nRemoved: ");
+      expect(machine()).toBe(before);
+      expect(asRoot(`find /private /Users/Shared -xdev -user ${number} 2>/dev/null`).text).toBe("");
+    },
+    LIMIT,
+  );
+
+  it(
+    "removes without Google's word only when it is told to",
+    () => {
+      mkdirSync(join(root, "tar/package/bin"), { recursive: true });
+      writeFileSync(join(root, "tar/package/bin/bob"), "");
+      run(["tar", "-czf", join(root, "small.tgz"), "-C", join(root, "tar"), "package"]);
+      small = folder("small", join(root, "small.tgz"), '[ "$2" != google ]', "exit 0");
+      expect(script(small, "y\n")).toMatchObject({ code: 0 });
+      // What a sign-in leaves that was killed before its last step.
+      const grant = `${LIVE}/.bob/host/google/agent-a`;
+      asRoot(`mkdir ${grant}; touch ${grant}/policy.json.tmp`);
+      expect(script("remove").code).toBe(1);
+      expect(asRoot("id _bobtalk").code).toBe(0);
+      expect(script("remove --without-revoke").text).toContain("myaccount.google.com/connections");
+      expect(machine()).toBe(before);
+    },
+    LIMIT,
+  );
+
+  it(
+    "leaves alone: an account, a home and a rule that the script has not made",
+    () => {
+      for (const [make, unmake] of [
+        ["dscl . -create /Users/_bobtalk", "dscl . -delete /Users/_bobtalk"],
+        [`mkdir ${LIVE}`, `rmdir ${LIVE}`],
+        [`echo "# of others" > ${RULE}`, `rm ${RULE}`],
+      ] as const) {
+        asRoot(make);
+        const other = machine();
+        expect(script(words, "y\n").text).toContain("is there, but not from this script");
+        expect(script("remove").text).toContain("nothing of this script");
+        expect(machine()).toBe(other);
+        asRoot(unmake);
+      }
+      // What a run leaves that was cut after its first step.
+      asRoot(`mkdir ${DIR}`);
+      expect(script("remove").code).toBe(0);
+      expect(machine()).toBe(before);
+    },
+    LIMIT,
+  );
+
+  it(
+    "is cut anywhere: `setup` makes it whole, and `remove` takes all of it away",
+    () => {
+      let cuts = 0;
+      for (const [action, start] of [
+        [small, "remove"],
+        ["remove", small],
+      ] as const) {
+        for (let n = 4; ; n += 9) {
+          script(start, "y\n");
+          const cut = cutAt(n, action);
+          if (!cut.text.includes("CUT")) {
+            expect(cut).toMatchObject({ code: 0 });
+            break;
+          }
+          cuts += 1;
+          if (cuts % 2 === 0) expect(script(small, "y\n")).toMatchObject({ code: 0 });
+          expect(script("remove")).toMatchObject({ code: 0 });
+          expect(machine()).toBe(before);
+        }
+      }
+      expect(cuts).toBeGreaterThan(20);
+      script("remove");
+    },
+    LIMIT,
+  );
+});
