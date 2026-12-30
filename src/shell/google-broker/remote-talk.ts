@@ -21,7 +21,7 @@ const SSH = [
   ...["-a", "-x", "-o", "ClearAllForwardings=yes", "-o", "ControlPath=none"],
   ...["-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3", "--"],
 ];
-/** An ssh login: a name of ~/.ssh/config, a host or user@host; never an option. */
+/** An ssh login: a name of ~/.ssh/config, a host name or user@host; never an option. */
 const LOGIN = /^[A-Za-z0-9_][A-Za-z0-9_.@-]{0,127}$/;
 /** A state or a challenge: 32 bytes. */
 const BYTES_32 = /^[\w-]{43}$/;
@@ -185,11 +185,12 @@ async function signIn({ login, hostRoot }: Options): Promise<boolean> {
     const end = await last;
     if (end?.refused !== undefined) return no(plain(end.refused));
     // Without a code from Google there is nothing that the other machine can have kept.
-    if (end?.done !== true || answer === undefined || !("code" in answer)) {
+    const passedOn = answer !== undefined && "code" in answer;
+    if (end?.done !== true || !passedOn) {
       return no(
-        answer === undefined
-          ? "the connection ended; nothing was changed. Run the same command again."
-          : "the connection ended after Google's answer was passed on, so it may have worked all the same. Run the same command again.",
+        passedOn
+          ? "the connection ended after Google's code was passed on, so it may have worked all the same. Run the same command again."
+          : "the connection ended; nothing was changed. Run the same command again.",
       );
     }
     mkdirSync(dirname(file), { recursive: true, mode: 0o700 });

@@ -317,6 +317,7 @@ describe("bob talk --ssh: the sign-in (bob#613)", () => {
         const talk = t.open();
         expect(await talk.ends()).toBe(1);
         expect(talk.screen()).not.toContain("Signed in as");
+        expect(talk.screen()).toContain("nothing was changed");
         expect(sshCalls(t)).toHaveLength(2);
         expect(existsSync(t.signIns)).toBe(false);
       },

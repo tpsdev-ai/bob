@@ -45,7 +45,7 @@ export interface PrivateAnswersOptions {
   readonly settings?: PrivateAnswersBlock;
   /** Called when a read finds that the grant has changed or ended. */
   readonly grantLost?: () => void;
-  /** Called when Google gives no access with the stored credential. */
+  /** Called when no token is stored, or Google refuses it. */
   readonly accessEnded?: () => void;
   readonly registry?: Pick<ProviderRegistry, "find">;
   /** The talk's recorder. Reads without it cannot be written. */
