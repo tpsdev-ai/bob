@@ -7,13 +7,19 @@ on:
   pull_request:
     paths:
       - ".github/workflows/private-talk-account.yml"
+      - "scripts/junit-no-skips.sh"
       - "scripts/private-talk-account.sh"
+      - "scripts/stage-package.mjs"
+      - "src/shell/bob-yaml.ts"
       - "src/shell/google-broker/**"
+      - "src/shell/google-command.ts"
+      - "src/shell/private-answers.ts"
       - "src/shell/private-model.ts"
       - "src/shell/talk.ts"
       - "test/fixtures/private-talk/**"
       - "test/fixtures/talk/model-program.mjs"
       - "test/shell/private-talk-account-613.test.ts"
+      - "test/shell/terminal-613.ts"
   schedule:
     # Tuesdays 09:30 UTC.
     - cron: "30 9 * * 2"

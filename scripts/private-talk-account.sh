@@ -17,6 +17,7 @@ cd /
 NAME=_bobtalk
 DIR=/Library/bob-talk
 LIVE=/Users/$NAME
+SSHD=/etc/ssh/sshd_config
 RULE=/private/etc/ssh/sshd_config.d/bob-talk.conf
 LIST=com.apple.access_ssh
 
@@ -35,8 +36,12 @@ there() {
   esac
 }
 has_sum() { echo "$1  $2" | shasum -a 256 -c >/dev/null 2>&1; }
-# What sshd does with a login, by the configuration file $2.
-login_of() { /usr/sbin/sshd -T -f "$2" -C "user=$1,host=localhost,addr=127.0.0.1"; }
+# Whether all of the rule holds for a login of the account, by the configuration file $1 of sshd.
+rule_holds() {
+  [ "$(/usr/sbin/sshd -T -f "$1" -C "user=$NAME,host=localhost,addr=127.0.0.1" | grep -cix \
+    -e "AuthorizedKeysFile $DIR/keys" -e "AuthenticationMethods publickey" \
+    -e "ForceCommand $DIR/login" -e "DisableForwarding yes" -e "PermitUserRC no")" = 5 ]
+}
 
 # Reads a file of the folder as the folder's owner, not as root: a link there opens nothing more.
 fetch() {
@@ -70,6 +75,9 @@ setup() {
     mkdir "$DIR"
     : >"$DIR/made"
   fi
+  chown root:wheel "$DIR" "$DIR/made"
+  chmod -N "$DIR" "$DIR/made"
+  chmod u=rwX,go=rX "$DIR" "$DIR/made"
 
   rm -rf "$DIR/new"
   mkdir -m 700 "$DIR/new"
@@ -86,8 +94,10 @@ setup() {
   read -r answer || answer=
   [ "$answer" = y ] || stop "Nothing was changed outside $DIR."
 
-  # sshd: tried beside the real configuration first, for this account and for two others.
-  cat >"$DIR/new/rule" <<END
+  # sshd's rule: tried first in a copy of the configuration, in the place that it will have.
+  cp -RL "$SSHD.d" "$DIR/new/sshd_config.d"
+  sed "s|[^[:space:]\"=]*sshd_config\.d|$DIR/new/sshd_config.d|g" "$SSHD" >"$DIR/new/config"
+  cat >"$DIR/new/sshd_config.d/${RULE##*/}" <<END
 Match User $NAME
   AuthorizedKeysFile $DIR/keys
   AuthenticationMethods publickey
@@ -97,14 +107,8 @@ Match User $NAME
   ClientAliveInterval 15
   ClientAliveCountMax 3
 END
-  config=/etc/ssh/sshd_config
-  printf 'Include %s\nInclude %s\n' "$DIR/new/rule" "$config" >"$DIR/new/config"
-  login_of "$NAME" "$DIR/new/config" | grep -qix "forcecommand $DIR/login" ||
-    stop "sshd does not take the rule"
-  for other in "${SUDO_USER:-root}" "$owner"; do
-    [ "$(login_of "$other" "$DIR/new/config")" = "$(login_of "$other" $config)" ] ||
-      stop "the rule would change the login of $other"
-  done
+  rule_holds "$DIR/new/config" ||
+    stop "sshd does not take the rule, because of $SSHD or a file in $SSHD.d. Nothing was changed outside $DIR."
 
   # From here on the system changes. The programs and the login rule come before the account.
   for thing in account home rule; do listed "$thing" || echo "$thing" >>"$DIR/made"; done
@@ -131,7 +135,7 @@ END
   chmod -R u=rwX,go=rX "$DIR/new/bob"
   if [ -e "$DIR/bob" ]; then mv "$DIR/bob" "$DIR/new/old"; fi
   mv "$DIR/new/bob" "$DIR/bob"
-  mv "$DIR/new/rule" "$RULE"
+  mv "$DIR/new/sshd_config.d/${RULE##*/}" "$RULE"
 
   if ! dscl . -read "/Users/$NAME" UniqueID 2>/dev/null | grep -q '^UniqueID: '; then
     # A number under 500 is hidden at the login screen. macOS takes new ones from below.
@@ -148,6 +152,7 @@ END
   dscl . -create "/Users/$NAME" IsHidden 1
   if ! there home; then mkdir -m 700 "$LIVE"; fi
   chown "$NAME:staff" "$LIVE"
+  chmod -N "$LIVE"
   chmod 700 "$LIVE"
   give bob.yaml "agents/$agent/bob.yaml"
   give grant.json grant.json
@@ -170,9 +175,10 @@ check() {
   }
   only_root() {
     loose='( ! -user root -o -perm +022 -o -acl -o -type l )'
+    # `find` fails for a file that is not there.
     # shellcheck disable=SC2086
-    [ -z "$(find / /Library /private /private/etc /private/etc/ssh "${RULE%/*}" -maxdepth 0 $loose
-      find "$DIR" "$RULE" $loose)" ]
+    found=$(find / /Library /private /private/etc /private/etc/ssh "${RULE%/*}" -maxdepth 0 $loose &&
+      find "$DIR" "$DIR/keys" "$DIR/login" "$RULE" $loose) && [ -z "$found" ]
   }
   # Started without a way to the folders where other accounts can put a library.
   alone() {
@@ -187,11 +193,14 @@ check() {
   must "the account starts llama-server, with nothing from folders of others" alone llama-server
   must "the account can read the model" as test -r "$DIR/model.gguf"
   must "bob is complete" as "$DIR/node" "$DIR/bob/bin/bob" --version
-  must "bob.yaml names this program" as grep -q "program: $DIR/llama-server" "$yaml"
-  must "bob.yaml names this model file" as grep -q "model_file: $DIR/model.gguf" "$yaml"
-  must "nobody else can open the account's home" [ "$(stat -f %Su:%Lp "$LIVE")" = "$NAME:700" ]
-  must "a login of the account starts bob and nothing else" \
-    sh -c "/usr/sbin/sshd -T -C user=$NAME,host=localhost,addr=127.0.0.1 | grep -qix 'forcecommand $DIR/login'"
+  must "bob.yaml names this program" as grep -qx " *program: $DIR/llama-server" "$yaml"
+  must "bob.yaml names this model file" as grep -qx " *model_file: $DIR/model.gguf" "$yaml"
+  must "nobody else can open the account's home" \
+    [ "$(find "$LIVE" -maxdepth 0 -user "$NAME" -perm 700 ! -acl 2>/dev/null)" ]
+  must "the account is hidden and has no password" \
+    [ "$(dscl . -read "/Users/$NAME" IsHidden Password 2>/dev/null |
+      grep -cE '(IsHidden: 1|Password: \*)$')" = 2 ]
+  must "a login of the account needs the key, starts bob and nothing else" rule_holds "$SSHD"
   if dscl . -read "/Groups/$LIST" >/dev/null 2>&1; then
     must "macOS lets the account log in with ssh" there entry
   fi
@@ -211,12 +220,15 @@ remove() {
     if pkill -U "$NAME"; then sleep 2; fi
     agent=$(cat "$DIR/agent")
     grant=$LIVE/.bob/host/google/$agent/policy.json
-    if [ -e "$grant" ] || [ -e "$grant.tmp" ]; then
-      if ! as "$DIR/node" "$DIR/bob/bin/bob" google revoke --agent "$agent"; then
+    # A sign-in that was killed leaves its token in the .tmp, which the revoke would remove unread.
+    if [ -e "$grant.tmp" ]; then as mv "$grant.tmp" "$grant.cut" || true; fi
+    for file in "$grant" "$grant.cut"; do
+      if [ -e "$file" ] && ! { { [ "$file" = "$grant" ] || as mv "$file" "$grant"; } &&
+        as "$DIR/node" "$DIR/bob/bin/bob" google revoke --agent "$agent"; }; then
         [ "$1" = --without-revoke ] || stop "Google has not taken bob's access back; the account stays."
         echo "Take bob's access away yourself: myaccount.google.com/connections"
       fi
-    fi
+    done
     temp=$(as getconf DARWIN_USER_DIR 2>/dev/null) || temp= # half an account has none
     if listed entry && there entry; then dseditgroup -o edit -d "$NAME" -t user "$LIST"; fi
     pkill -U "$NAME" || true

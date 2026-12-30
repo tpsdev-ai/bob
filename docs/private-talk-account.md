@@ -28,7 +28,8 @@ from other programs. For a while the disk needs room for the model twice.
 - `node`: the program from the macOS archive at [nodejs.org](https://nodejs.org/en/download), compared with
   its `SHASUMS256.txt`. The one from Homebrew does not work here: it loads libraries from a folder that
   another account can change. `check` refuses it.
-- `bob.tgz`: bob's package. In this repository, `node scripts/stage-package.mjs <folder>` makes it.
+- `bob.tgz`: bob's package. In this repository, run `bun run build` and then
+  `node scripts/stage-package.mjs <folder>`. It prints the path of the package: rename that file to `bob.tgz`.
 - `llama-server` and `model.gguf`: see
   [A model program of the talk's own](private-answers.md#a-model-program-of-the-talks-own).
 - `bob.yaml`: the agent's settings with `private_answers`, and in it
@@ -72,9 +73,9 @@ Host my-agent
 sudo sh private-talk-account.sh setup agent-a /path/to/folder <sha256 of SHA256SUMS>
 ```
 
-It copies and compares the files, shows the key and waits for `y`. It tries the rule for sshd first, and
-stops when the login of another account would change. Then it changes the system, and ends with the
-lines of `check` and `Ready: ssh _bobtalk@<name>`.
+It copies and compares the files, shows the key and waits for `y`. It tries the rule for sshd in a copy of
+the configuration, and stops when the rule would not hold there. Then it changes the system, and ends with
+the lines of `check` and `Ready: ssh _bobtalk@<name>`.
 
 Then take `oauth-client.json` and the model out of the folder; a later `setup` needs the rest and the client.
 `bob talk --ssh my-agent` on your own computer asks for the sign-in at Google and opens the talk.
@@ -83,7 +84,7 @@ Then take `oauth-client.json` and the model out of the folder; a later `setup` n
 
 | | A second run |
 |---|---|
-| `setup` | Repairs, also after a cut run. Files that are right already are not read again; the rest is written again. The token stays. End the talk first. For another file or key, change the folder and its sums |
+| `setup` | Repairs, also after a cut run. `node`, `bob.tgz`, `llama-server` and `model.gguf` are not read again when they are right already. The settings, the grant request, the client and the key are read and written again. The token stays. End the talk first. For another key, change `key.pub`; for another file, the folder and its sums |
 | `check` | Changes nothing. Run it after each update of macOS |
 | `remove` | Goes on where a cut run stopped. With nothing left it says so |
 

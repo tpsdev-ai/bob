@@ -3,7 +3,7 @@
 // takes everything away. Stand-ins: Google, the browser and the model program. It needs root and
 // changes the machine, so it runs with BOB_ACCOUNT_PROOFS=1 only.
 
-import { afterAll, describe, expect, it } from "bun:test";
+import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { createHash } from "node:crypto";
 import {
   chmodSync,
@@ -11,6 +11,8 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  renameSync,
+  rmSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -24,12 +26,9 @@ const RULE = "/private/etc/ssh/sshd_config.d/bob-talk.conf";
 const LIMIT = 1_200_000;
 const repo = (path: string) => fileURLToPath(new URL(`../../${path}`, import.meta.url));
 const SCRIPT = repo("scripts/private-talk-account.sh");
-const root = mkdtempSync(join(tmpdir(), "bob-account-"));
-const bin = join(root, "bin");
-const env = {
-  ...{ HOME: join(root, "laptop"), PATH: `${bin}:${process.env.PATH}`, TERM: "xterm" },
-  NODE_NO_WARNINGS: "1",
-};
+/** Made by `beforeAll`: where this file is skipped, it leaves nothing. */
+let root = "";
+let env: Record<string, string> = {};
 
 const run = (command: string[], typed = "") => {
   const stdin = Buffer.from(typed);
@@ -58,30 +57,48 @@ const machine = () => {
   );
   return text;
 };
+/** The same without the folder of the script, where a `setup` that stops may leave its copies. */
+const outside = () =>
+  machine()
+    .split("\n")
+    .filter((line) => !line.startsWith(`${DIR} `))
+    .join("\n");
+/** What sshd does with a login of the administrator. */
+const administrator = () =>
+  asRoot("/usr/sbin/sshd -T -C user=$SUDO_USER,host=h,addr=127.0.0.1").text;
 
 const executable = (path: string, text: string) => {
   writeFileSync(path, `#!/bin/sh\n${text}\n`);
   chmodSync(path, 0o755);
 };
-for (const name of ["bin", "laptop", "keys"]) mkdirSync(join(root, name));
-for (const name of ["person", "planted"]) {
-  run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", join(root, "keys", name)]);
-}
-executable(join(bin, "ssh"), `exec /usr/bin/ssh -F ${root}/ssh_config "$@"`);
-executable(
-  join(bin, "open"),
-  `exec node -e 'const q = new URL(process.argv[1]).searchParams; fetch(q.get("redirect_uri") + "/?code=code-1&state=" + q.get("state"))' "$1"`,
-);
 const host = (name: string, user: string, key: string) =>
   `Host ${name}\n  HostName 127.0.0.1\n  User ${user}\n  IdentityFile ${key}\n`;
-writeFileSync(
-  join(root, "ssh_config"),
-  `${host("here", process.env.USER ?? "", process.env.BOB_ACCOUNT_KEY ?? "")}
+/** The other computer: its keys, its ssh and a browser that says yes. */
+function laptop(): void {
+  root = mkdtempSync(join(tmpdir(), "bob-account-"));
+  const bin = join(root, "bin");
+  env = {
+    ...{ HOME: join(root, "laptop"), PATH: `${bin}:${process.env.PATH}`, TERM: "xterm" },
+    NODE_NO_WARNINGS: "1",
+  };
+  for (const name of ["bin", "laptop", "keys"]) mkdirSync(join(root, name));
+  for (const name of ["person", "planted"]) {
+    run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", join(root, "keys", name)]);
+  }
+  executable(join(bin, "ssh"), `exec /usr/bin/ssh -F ${root}/ssh_config "$@"`);
+  executable(
+    join(bin, "open"),
+    `exec node -e 'const q = new URL(process.argv[1]).searchParams; fetch(q.get("redirect_uri") + "/?code=code-1&state=" + q.get("state"))' "$1"`,
+  );
+  writeFileSync(
+    join(root, "ssh_config"),
+    `${host("here", process.env.USER ?? "", process.env.BOB_ACCOUNT_KEY ?? "")}
 ${host("talk", "_bobtalk", `${root}/keys/person`)}
 ${host("planted", "_bobtalk", `${root}/keys/planted`)}
 Host *\n  IdentitiesOnly yes\n  IdentityAgent none\n  BatchMode yes
   StrictHostKeyChecking accept-new\n  UserKnownHostsFile ${root}/known\n`,
-);
+  );
+}
 
 /** A folder for `setup`; `bob` is the package. The words for the command. */
 function folder(name: string, bob: string, node: string, program: string): string {
@@ -127,8 +144,10 @@ describe.skipIf(process.env.BOB_ACCOUNT_PROOFS !== "1")("private-talk-account.sh
       `[ "$1" = --version ] || exec ${DIR}/node ${DIR}/bob/model-program.mjs ${LIVE} answers "$@"`,
     );
   const cleanups: Array<() => unknown> = [];
+  beforeAll(laptop);
   afterAll(async () => {
     for (const cleanup of cleanups) await cleanup();
+    rmSync(root, { recursive: true, force: true });
   });
   const openTalk = async () => {
     const open = terminal(cleanups, ["node", repo("bin/bob"), "talk", "--ssh", "talk"], env, root);
@@ -155,19 +174,27 @@ describe.skipIf(process.env.BOB_ACCOUNT_PROOFS !== "1")("private-talk-account.sh
       const other = "dscl . -create /Users/_bobother";
       asRoot(`${other}; ${other} UniqueID 499`);
       before = machine();
+      const administratorBefore = administrator();
+      expect(administratorBefore).toMatch(/^AuthorizedKeysFile /im);
       words = whole();
       const no = script(words, "n\n");
       expect([no.code, no.text]).toEqual([
         1,
         expect.stringContaining("Nothing was changed outside"),
       ]);
+      const [, sum] = run(["ssh-keygen", "-lf", join(root, "keys/person.pub")]).text.split(" ");
+      expect(sum).toStartWith("SHA256:");
+      expect(no.text).toContain(` ${sum} `);
+      expect(outside()).toBe(before);
       const yaml = join(root, "whole/bob.yaml");
       const good = readFileSync(yaml, "utf8");
       writeFileSync(yaml, `${good}# more`);
       expect(script(words, "y\n").text).toContain("bob.yaml is not the file that SHA256SUMS lists");
+      expect(outside()).toBe(before);
       writeFileSync(yaml, good);
       const otherSum = words.replace(/\w+$/, "0".repeat(64));
       expect(script(otherSum, "y\n").text).toContain("not the list you were given");
+      expect(outside()).toBe(before);
       expect(script("remove").code).toBe(0);
       expect(machine()).toBe(before);
       const yes = script(words, "y\n");
@@ -175,9 +202,14 @@ describe.skipIf(process.env.BOB_ACCOUNT_PROOFS !== "1")("private-talk-account.sh
       expect(yes.text).not.toContain("WRONG");
       expect(yes.code).toBe(0);
       ready = machine();
+      expect(administrator()).toBe(administratorBefore);
       const number = asRoot("id -u _bobtalk").text.trim();
       const numbers = asRoot("dscl . -list /Users UniqueID").text.match(/\d+$/gm) ?? [];
       expect(numbers.filter((one) => one === number)).toHaveLength(1);
+      expect(Number(number)).toBeLessThan(500);
+      const account = asRoot("dscl . -read /Users/_bobtalk IsHidden Password").text;
+      expect(account).toMatch(/IsHidden: 1$/m);
+      expect(account).toMatch(/^Password: \*$/m);
     },
     LIMIT,
   );
@@ -188,7 +220,10 @@ describe.skipIf(process.env.BOB_ACCOUNT_PROOFS !== "1")("private-talk-account.sh
       expect(await talk("at noon?")).toContain("Signed in as agent-a@example.com. Calendars: 1.");
       const grant = `${LIVE}/.bob/host/google/agent-a`;
       expect(asRoot(`tmutil isexcluded ${grant}`).text).toStartWith("[Excluded]");
-      expect(script(words, "y\n").code).toBe(0);
+      // The model may leave the folder after the first `setup`.
+      renameSync(join(root, "whole/model.gguf"), join(root, "model.gguf"));
+      const again = script(words, "y\n");
+      expect([again.code, again.text]).toEqual([0, expect.not.stringContaining("Reading model")]);
       expect(machine()).toBe(ready);
       expect(await talk("and at noon?")).not.toContain("your browser opens");
       // Only the stand-in for the model program writes the questions down.
@@ -209,6 +244,9 @@ describe.skipIf(process.env.BOB_ACCOUNT_PROOFS !== "1")("private-talk-account.sh
       as(`mkdir -p -m 700 ~/.ssh; echo ${key} > ~/.ssh/authorized_keys; chmod 600 ~/.ssh/authorized_keys;
         for f in .ssh/rc .profile .zshenv .bashrc; do echo touch ~/ran > ~/\\$f; done`);
       expect(run(["ssh", "planted", "id"]).text).toContain("Permission denied");
+      // A key is the only thing that sshd offers: no password, no question.
+      const keyless = run(["ssh", "-o", "PubkeyAuthentication=no", "talk", "id"]);
+      expect(keyless.text).toContain("Permission denied (publickey).");
       expect(run(["ssh", "talk", "id"]).text).toContain(
         "the connection ended before Google's answer",
       );
@@ -222,27 +260,56 @@ describe.skipIf(process.env.BOB_ACCOUNT_PROOFS !== "1")("private-talk-account.sh
   it(
     "checks: says what is wrong, and `setup` puts it right",
     () => {
-      for (const change of [
-        `chmod g+w ${DIR}/bob`,
-        `chmod +a "everyone allow write" ${DIR}/node`,
-        `chown _bobtalk ${DIR}/model.gguf`,
+      const programs = "only root can change the programs";
+      const home = "nobody else can open the account's home";
+      const login = "a login of the account needs the key";
+      const yaml = `${LIVE}/agents/agent-a/bob.yaml`;
+      for (const [change, wrong] of [
+        [`chmod g+w ${DIR}/bob`, programs],
+        [`chmod g+w ${DIR}`, programs],
+        [`chmod +a "everyone allow write" ${DIR}/node`, programs],
+        [`chmod +a "everyone allow write" ${DIR}/made`, programs],
+        [`chown _bobtalk ${DIR}/model.gguf`, programs],
+        [`rm ${DIR}/keys`, programs],
+        [`rm ${DIR}/login`, programs],
         // A program that needs a file from a folder where others can put one.
-        `printf "#!/bin/sh\\ncat /Users/.localized" > ${DIR}/node`,
-        `chmod 755 ${LIVE}`,
-        `dscl . -delete /Users/_bobtalk UniqueID`,
-        `mv ${DIR}/bob/bin/bob ${DIR}/bob/bin/bob2`,
-        `rm ${RULE}`,
-        `dseditgroup -o edit -d _bobtalk -t user com.apple.access_ssh`,
-        `echo > ${LIVE}/agents/agent-a/bob.yaml`,
+        [`printf "#!/bin/sh\\ncat /Users/.localized" > ${DIR}/node`, "the account starts node"],
+        [`mv ${DIR}/bob/bin/bob ${DIR}/bob/bin/bob2`, "bob is complete"],
+        [`chmod 755 ${LIVE}`, home],
+        [`chmod +a "everyone allow list,search" ${LIVE}`, home],
+        [`dscl . -delete /Users/_bobtalk UniqueID`, ""],
+        [`dscl . -delete /Users/_bobtalk IsHidden`, "the account is hidden"],
+        [`dscl . -create /Users/_bobtalk Password x`, "the account is hidden"],
+        [`rm ${RULE}`, login],
+        [`dseditgroup -o edit -d _bobtalk -t user com.apple.access_ssh`, "macOS lets the account"],
+        [`echo > ${yaml}`, "bob.yaml names this model file"],
+        [
+          `sudo -u _bobtalk sed -i "" "s/program:/# program:/" ${yaml}`,
+          "bob.yaml names this program",
+        ],
+        [`sudo -u _bobtalk sed -i "" "s/[.]gguf/&2/" ${yaml}`, "bob.yaml names this model file"],
       ]) {
         expect([change, asRoot(change).code]).toEqual([change, 0]);
         const said = script("check");
         expect([change, said.code, said.text]).toEqual([
           ...[change, 1],
-          expect.stringContaining("WRONG"),
+          expect.stringContaining(`WRONG  ${wrong}`),
         ]);
         expect(script(words, "y\n")).toMatchObject({ code: 0 });
       }
+      // Each line of the rule counts.
+      asRoot(`cp ${RULE} ${root}/rule`);
+      for (const line of [
+        ...["AuthorizedKeysFile", "AuthenticationMethods", "ForceCommand"],
+        ...["DisableForwarding", "PermitUserRC"],
+      ]) {
+        asRoot(`sed /${line}/d ${root}/rule > ${RULE}`);
+        expect([line, script("check").text]).toEqual([
+          line,
+          expect.stringContaining(`WRONG  ${login}`),
+        ]);
+      }
+      expect(script(words, "y\n")).toMatchObject({ code: 0 });
       const other = script(words.replace("agent-a", "agent-b"), "y\n");
       expect(other.text).toContain("belongs to agent-a");
       expect(machine()).toBe(ready);
@@ -255,13 +322,17 @@ describe.skipIf(process.env.BOB_ACCOUNT_PROOFS !== "1")("private-talk-account.sh
     async () => {
       const open = await openTalk();
       const number = asRoot("id -u _bobtalk").text.trim();
-      asRoot(`touch ${LIVE}/offline`);
+      // What a second sign-in leaves that was killed before its last step: the new token is in the .tmp.
+      const grant = `${LIVE}/.bob/host/google/agent-a/policy.json`;
+      asRoot(`cp -p ${grant} ${grant}.tmp; touch ${LIVE}/offline`);
       const early = script("remove");
       expect([early.code, early.text]).toEqual([1, expect.stringContaining("the account stays")]);
       expect(await open.ends()).not.toBe(0);
       expect(asRoot("id _bobtalk").code).toBe(0);
       asRoot(`rm ${LIVE}/offline`);
-      expect(script("remove").text).toContain("\nrevoked\nRemoved: ");
+      const late = script("remove").text;
+      expect(late.match(/^revoked$/gm)).toHaveLength(2);
+      expect(late).toContain("\nrevoked\nRemoved: ");
       expect(machine()).toBe(before);
       expect(asRoot(`find /private /Users/Shared -xdev -user ${number} 2>/dev/null`).text).toBe("");
     },
@@ -282,6 +353,25 @@ describe.skipIf(process.env.BOB_ACCOUNT_PROOFS !== "1")("private-talk-account.sh
       expect(script("remove").code).toBe(1);
       expect(asRoot("id _bobtalk").code).toBe(0);
       expect(script("remove --without-revoke").text).toContain("myaccount.google.com/connections");
+      expect(machine()).toBe(before);
+    },
+    LIMIT,
+  );
+
+  it(
+    "stops before the system changes when sshd would follow another rule",
+    () => {
+      const other = RULE.replace("bob-talk", "00-other");
+      asRoot(`printf "Match User _bobtalk\\n  ForceCommand /usr/bin/true\\n" > ${other}`);
+      const then = machine();
+      const said = script(small, "y\n");
+      expect([said.code, said.text]).toEqual([
+        1,
+        expect.stringContaining("sshd does not take the rule"),
+      ]);
+      expect(outside()).toBe(then);
+      asRoot(`rm ${other}`);
+      expect(script("remove").code).toBe(0);
       expect(machine()).toBe(before);
     },
     LIMIT,
