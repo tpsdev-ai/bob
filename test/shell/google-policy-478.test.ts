@@ -416,6 +416,8 @@ describe("bob#478 journal", () => {
       { pending: [], refusals: [{ ...refusal, counts: result.counts }] },
       { pending: [], refusals: [{ ...refusal, handles: [] }] },
       { pending: [], refusals: [{ ...refusal, status: "SOMETHING_ELSE" }] },
+      // The code of a grant's end date, which an earlier version queued.
+      { pending: [], refusals: [{ ...refusal, status: "GRANT_EXPIRED" }] },
       // A receipt ID or handle in a format the broker does not mint.
       { pending: [{ ...result, receiptId: "r1" }], refusals: [] },
       { pending: [{ ...result, receiptId: `x${RID.slice(1)}` }], refusals: [] },
