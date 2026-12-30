@@ -914,6 +914,16 @@ describe("the recorder", () => {
       auditTrail("agent-lost-last", home).findings.map((finding) => finding.message),
     ).toContain("a settings line announces 1 capabilities and 2 tools, 1 and 1 have a line");
 
+    // The only capability row is lost: the report does not leave the capabilities out.
+    const cap = rec("agent-lost-cap", clock, { write: failing(2) });
+    cap.recordSettings(settings);
+    expect(sessionsOf("agent-lost-cap")).toEqual([
+      "session: model p m, capabilities (0 of 1 recorded), tools read",
+    ]);
+    expect(auditTrail("agent-lost-cap", home).findings.map((finding) => finding.message)).toContain(
+      "a settings line announces 1 capabilities and 1 tools, 0 and 1 have a line",
+    );
+
     // No tool at all: the set is whole, and the report says `no tools`.
     const none = rec("agent-no-tools", clock);
     none.recordSettings({ prov: "p", model: "m", caps: [], tools: [] });
