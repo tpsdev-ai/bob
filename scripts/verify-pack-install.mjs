@@ -421,7 +421,7 @@ export async function installVerifiedTarball({
     if (unchecked.length > 0) {
       throw namedError(
         "ReleaseAgeUnchecked",
-        `Dependency release-age verification failed.\n ${unchecked.join("\n ")}`,
+        `Dependency release-age verification failed.\n  ${unchecked.join("\n  ")}`,
       );
     }
   }
