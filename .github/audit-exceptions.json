@@ -2,7 +2,7 @@
   {
     "advisory": "GHSA-p9q2-3w37-w9wr",
     "package": "minimatch",
-    "reason": "Slow compilation of extreme glob patterns; on macOS and Linux, the platforms bob supports, no tool argument or message text reaches minimatch; the fixed minimatch 11.0.25 passes the 7-day bake on 2027-01-01",
+    "reason": "Slow compilation of extreme glob patterns. The fixed minimatch 11.0.25 passes the 7-day release-age bake on 2027-01-01. Move the pin and remove this exception then.",
     "expires": "2027-01-02"
   }
 ]
