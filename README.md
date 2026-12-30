@@ -598,10 +598,11 @@ configured, and in `caps` and `tools` how many lines follow: a `set.cap` line fo
 configured capability and a `set.tool` line for each active tool, each with that `set`
 line in `step`. Binding the extensions afterwards can still refuse the session; its lines
 stay. A process does not write the same settings twice in a row, unless a line of them was
-lost. A reload writes none. The model or the thinking level that a person chooses later in
-the terminal is not in them; the `model` lines name the model of each request that goes
-through pi's model runtime. When fewer lines are there than `set` announces, the report
-says how many (`tools read (1 of 3 recorded)`) and `--check` names a fault. The
+lost. A reload writes none. They keep the values from the creation, also when a person
+chooses another model or thinking level later in the terminal; the `model` lines name the
+model of each chat request that bob observes at pi's stream functions. When fewer lines
+are there than `set` announces, the report says how many (`tools read (1 of 3 recorded)`)
+and `--check` names a fault. The
 text of the soul and of the instructions is not recorded, and `bob talk` has no session,
 so it writes no settings line.
 
@@ -722,8 +723,8 @@ the process's own account of what it does: code that runs in it can keep somethi
 them.
 
 `bob audit <agent> [--from <time>] [--to <time>] [--json] [--check]` prints the starts and
-stops, each different set of settings once, of the `set` lines in the time range, the
-arrivals that became no turn, the turns with
+stops, the settings that each `set` line in the time range stands for, the same description
+only once, the arrivals that became no turn, the turns with
 their tools, files, refusals, model calls, requests, failed connections, programs and
 memory use, the model calls, memory use, connections, requests and programs outside a turn
 and, without `--from` and `--to`, how each process stands whose file has a whole line and
@@ -732,8 +733,10 @@ computer's clock. The report ends by saying that what a program does that a tool
 not recorded, and that the agent's own account writes the files. `--json` prints the whole
 lines themselves, with or without `--check`; with a time range only those within it, both
 ends included, so the end of a turn can be missing there. The report takes the turns that
-began in the range and sums up what is listed above from the whole file, also what came
-after `--to`.
+began in the range and sums up what they did from the whole file, also what came after
+`--to`. It takes a `set` line by the time of that line, with the names that the whole file
+has for it. Two sets that lost different names can have the same description; `--check`
+names a fault for each.
 
 `--check` alone prints what is wrong with the files instead of the report: a line that
 is not whole or was changed, one that was removed or added between two others, a hole, a

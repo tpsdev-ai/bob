@@ -472,8 +472,9 @@ function turnText(
 }
 
 /** One `set` line with the names that carry its step. Every part begins with its own word, and
- *  a name holds no space and no comma, so two different sets never read the same. When rows
- *  are missing it says how many are there. */
+ *  a recorded name holds no space and no comma, so two sets that were recorded whole read the
+ *  same only when their recorded values are the same. When rows are missing it says how many are
+ *  there; two sets that lost different rows can read the same. */
 function settingsText(file: TrailFile, line: TrailLine): string {
   const list = (kind: string): string[] =>
     file.lines
@@ -552,7 +553,7 @@ export function formatReport(read: AuditRead, from = -Infinity, to = Infinity): 
         // A line of its own, also when it falls inside a turn's time.
         out.push(`${clockOf(line)} ${notTakenText(line)}`);
       } else if (line.k === "set") {
-        // Once for each set of settings this report prints, whichever process wrote it.
+        // Each description once in this report, whichever process wrote the line.
         const text = settingsText(file, line);
         if (!settings.has(text)) {
           settings.add(text);

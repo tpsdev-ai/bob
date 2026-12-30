@@ -826,7 +826,7 @@ describe("the recorder", () => {
     ]);
   });
 
-  it("says in the line and in the report how many settings rows follow, and names the ones that are lost", () => {
+  it("says in the line and in the report how many settings rows follow, and reports the surviving names and how many rows were recorded", () => {
     const clock = { t: Date.UTC(2026, 11, 27, 9, 0, 0) };
     const failing = (failAt: number) => {
       let calls = 0;
@@ -862,6 +862,11 @@ describe("the recorder", () => {
     const write = (text: string) => said.push(text);
     expect(runAudit({ agent: "agent-lost-only", home, check: true, write })).toBe(1);
     expect(said).toEqual([`${alone.path}:1: ${message}`]);
+    const exitCodes = (agent: string) =>
+      [{}, { check: true }, { json: true }, { json: true, check: true }].map((flags) =>
+        runAudit({ agent, home, ...flags, write: () => {} }),
+      );
+    expect(exitCodes("agent-lost-only")).toEqual([1, 1, 1, 1]);
     expect(sessionsOf("agent-lost-only")).toEqual([
       "session: model p m, capabilities discord, tools (0 of 1 recorded)",
     ]);
@@ -946,6 +951,66 @@ describe("the recorder", () => {
       },
     ]);
 
+    // As many rows as announced in all, but not of each kind.
+    for (const [agent, kind, caps, tools, text] of [
+      [
+        "agent-two-tools",
+        "set.tool",
+        0,
+        2,
+        "capabilities (0 of 1 recorded), tools a, b (2 of 1 recorded)",
+      ],
+      [
+        "agent-two-caps",
+        "set.cap",
+        2,
+        0,
+        "capabilities a, b (2 of 1 recorded), tools (0 of 1 recorded)",
+      ],
+    ] as const) {
+      const r = rec(agent, clock);
+      const head = r.record("set", { prov: "p", model: "m", caps: 1, tools: 1 });
+      for (const name of ["a", "b"]) r.record(kind, { name }, { step: head });
+      expect(auditTrail(agent, home).findings).toEqual([
+        {
+          file: r.path,
+          row: 1,
+          message: `a settings line announces 1 capabilities and 1 tools, ${caps} and ${tools} have a line`,
+          fatal: true,
+        },
+      ]);
+      expect(sessionsOf(agent)).toEqual([`session: model p m, ${text}`]);
+      expect(exitCodes(agent)).toEqual([1, 1, 1, 1]);
+    }
+
+    // Two sets that lost different names read the same in the report; each has its fault.
+    let calls = 0;
+    const twice = rec("agent-lost-twice", clock, {
+      write: (fd, data) => {
+        calls += 1;
+        // 1 set, 2 bash (lost), 3 the gap line, 4 read, 5 set, 6 edit (lost).
+        if (calls === 2 || calls === 6)
+          throw Object.assign(new Error("no space"), { code: "ENOSPC" });
+        return writeSync(fd, data);
+      },
+    });
+    twice.recordSettings({ prov: "p", model: "m", caps: [], tools: ["bash", "read"] });
+    twice.recordSettings({ prov: "p", model: "m", caps: [], tools: ["edit", "read"] });
+    expect(sessionsOf("agent-lost-twice")).toEqual([
+      "session: model p m, tools read (1 of 2 recorded)",
+    ]);
+    const both = auditTrail("agent-lost-twice", home);
+    expect(both.files[0].lines.map((line) => [line.k, line.name])).toEqual([
+      ["set", undefined],
+      ["gap", undefined],
+      ["set.tool", "read"],
+      ["set", undefined],
+      ["gap", undefined],
+      ["set.tool", "read"],
+    ]);
+    const short = "a settings line announces 0 capabilities and 2 tools, 0 and 1 have a line";
+    expect(both.findings.filter((f) => f.message === short).map((f) => f.row)).toEqual([1, 4]);
+
     // No tool at all: the set is whole, and the report says `no tools`.
     const none = rec("agent-no-tools", clock);
     none.recordSettings({ prov: "p", model: "m", caps: [], tools: [] });
@@ -953,7 +1018,7 @@ describe("the recorder", () => {
     expect(auditTrail("agent-no-tools", home).findings).toEqual([]);
   });
 
-  it("writes a set again when only its provider, role or thinking level changed", () => {
+  it("writes a set again when only its provider, role, thinking level, capability or tool changed", () => {
     const clock = { t: Date.UTC(2026, 11, 27, 9, 0, 0) };
     const base = {
       prov: "p1",
@@ -967,6 +1032,8 @@ describe("the recorder", () => {
       ["prov", { prov: "p2" }],
       ["role", { role: "reviewer" }],
       ["think", { think: "low" as const }],
+      ["caps", { caps: ["flair"] }],
+      ["tools", { tools: ["bash"] }],
     ] as const;
     for (const [name, change] of variants) {
       const agent = `agent-${name}`;
@@ -982,11 +1049,14 @@ describe("the recorder", () => {
       for (const set of sets) {
         expect(set.caps).toBe(1);
         expect(set.tools).toBe(1);
-        expect(lines.filter((line) => line.k === "set.cap" && line.step === set.n)).toHaveLength(1);
-        expect(lines.filter((line) => line.k === "set.tool" && line.step === set.n)).toHaveLength(
-          1,
-        );
       }
+      const namesOf = (kind: string) =>
+        sets.map((set) =>
+          lines.filter((line) => line.k === kind && line.step === set.n).map((line) => line.name),
+        );
+      const changed = { ...base, ...change };
+      expect(namesOf("set.cap")).toEqual([base.caps, [...changed.caps], base.caps]);
+      expect(namesOf("set.tool")).toEqual([base.tools, [...changed.tools], base.tools]);
       expect(read.findings).toEqual([]);
       const sessions = formatReport(read).filter((text) => text.includes(" session: "));
       expect(sessions).toHaveLength(2);
@@ -1146,7 +1216,7 @@ describe("the recorder", () => {
     }
   });
 
-  it("writes other for a value without the form of a name, in each field of the settings", () => {
+  it("writes other for a value without the form of a name, in each name field and in the thinking level of the settings", () => {
     const bad = ["café", "a b", "a\n", "", "x".repeat(65)];
     const r = rec("agent-forms", { t: Date.UTC(2026, 11, 27, 9, 0, 0) });
     for (const [i, name] of bad.entries()) {

@@ -564,7 +564,7 @@ describe("a real pi session with a recorder", () => {
 });
 
 describe("the settings a real session reports", () => {
-  it("writes set, a set.cap for each capability and a set.tool for each tool before the first turn", async () => {
+  it("writes set, a set.cap for each configured capability and a set.tool for each active tool before the first turn", async () => {
     const trail = new TrailRecorder({ agent: "testbot", home: root });
     const fixture = join(root, "settings-fixture.ts");
     writeFileSync(
@@ -616,7 +616,7 @@ describe("the settings a real session reports", () => {
     expect(lines[0].n).toBeLessThan(lines[3].n as number);
   }, 30_000);
 
-  it("writes settings again only when they differ from the ones before, and not on a reload", async () => {
+  it("writes settings that were written whole not a second time in a row, and none on a reload", async () => {
     const trail = new TrailRecorder({ agent: "testbot", home: root });
     const model = { reasoning: true };
     const high = await buildLiveSession({ trail, role: "builder", think: "high", model });
@@ -640,7 +640,7 @@ describe("the settings a real session reports", () => {
       ["low", false],
     ]);
 
-    // Neither another level chosen in the session nor a reload writes a line. Its settings are
+    // Neither another level chosen in the session nor a reload writes a settings line. Its settings are
     // not the ones written last, so a write would show.
     expect(high.runtime.session.thinkingLevel).toBe("high");
     high.runtime.session.setThinkingLevel("low");
@@ -689,9 +689,11 @@ describe("the settings a real session reports", () => {
       expect(set).toMatchObject({ caps: 0, tools: 1 });
     }
     const report = formatReport(read).filter((text) => text.includes(" session: "));
-    expect(report).toHaveLength(2);
-    expect(report[0]).toContain(`model ${STUB_PROVIDER} claude-sonnet-4-6`);
-    expect(report[1]).toContain(`model ${STUB_PROVIDER_TWO} claude-sonnet-4-6`);
+    expect(report.map((text) => text.slice(text.indexOf("session:")))).toEqual(
+      [STUB_PROVIDER, STUB_PROVIDER_TWO].map(
+        (name) => `session: model ${name} claude-sonnet-4-6, tools read`,
+      ),
+    );
   }, 30_000);
 
   it("keeps the settings rows when a person chooses another model later", async () => {
@@ -710,8 +712,9 @@ describe("the settings a real session reports", () => {
     const settings = () =>
       lines()
         .filter((line) => SETTINGS_KINDS.has(String(line.k)))
-        .map((line) => [line.k, line.name, line.step, line.caps, line.tools]);
+        .map((line) => ({ ...line }));
     const before = settings();
+    expect(before.map((line) => line.k)).toEqual(["set", "set.tool"]);
     const model = session.model;
     if (model === undefined) throw new Error("missing session model");
     await session.setModel({ ...model, id: "claude-haiku-4-5" });
@@ -725,7 +728,7 @@ describe("the settings a real session reports", () => {
     ).toEqual(["claude-sonnet-4-6", "claude-haiku-4-5"]);
   }, 30_000);
 
-  it("writes no line when a check of the session factory refuses the session", async () => {
+  it("writes no settings line when a check of the session factory refuses the session", async () => {
     const missingToolTrail = new TrailRecorder({ agent: "testbot", home: root });
     await expect(
       buildLiveSession({ trail: missingToolTrail, tools: ["read", "missing_tool"] }),
@@ -823,7 +826,7 @@ interface LiveSessionOptions {
   excludeTools?: string[];
   role?: string;
   think?: "off" | "low" | "high";
-  /** The provider that this session's config names; the stub registers two with one model id. */
+  /** The provider that this session's config names; the stub registers two, each with the same two model ids. */
   provider?: string;
   exit?: (code: number) => void;
   buildSession?: typeof createAgentSessionFromServices;
