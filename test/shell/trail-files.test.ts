@@ -855,9 +855,13 @@ describe("the recorder", () => {
     ]);
     const lost = auditTrail("agent-lost-only", home);
     expect(lost.files[0].lines[0]).toMatchObject({ caps: 1, tools: 1 });
-    expect(lost.findings.map((finding) => finding.message)).toEqual([
-      "a settings line announces 1 capabilities and 1 tools, 1 and 0 have a line",
-    ]);
+    const message = "a settings line announces 1 capabilities and 1 tools, 1 and 0 have a line";
+    expect(lost.findings).toEqual([{ file: alone.path, row: 1, message, fatal: true }]);
+    expect(formatReport(lost)).toContain("The files have 1 fault(s); --check lists them.");
+    const said: string[] = [];
+    const write = (text: string) => said.push(text);
+    expect(runAudit({ agent: "agent-lost-only", home, check: true, write })).toBe(1);
+    expect(said).toEqual([`${alone.path}:1: ${message}`]);
     expect(sessionsOf("agent-lost-only")).toEqual([
       "session: model p m, capabilities discord, tools (0 of 1 recorded)",
     ]);
@@ -923,6 +927,24 @@ describe("the recorder", () => {
     expect(auditTrail("agent-lost-cap", home).findings.map((finding) => finding.message)).toContain(
       "a settings line announces 1 capabilities and 1 tools, 0 and 1 have a line",
     );
+
+    // One row more than announced, for a set that is not the first line.
+    const more = rec("agent-one-more", clock);
+    more.recordSettings(settings);
+    const step = more.record("set", { prov: "p", model: "n", caps: 0, tools: 0 });
+    more.record("set.tool", { name: "read" }, { step });
+    expect(sessionsOf("agent-one-more")).toEqual([
+      "session: model p m, capabilities discord, tools read",
+      "session: model p n, tools read (1 of 0 recorded)",
+    ]);
+    expect(auditTrail("agent-one-more", home).findings).toEqual([
+      {
+        file: more.path,
+        row: 4,
+        message: "a settings line announces 0 capabilities and 0 tools, 0 and 1 have a line",
+        fatal: true,
+      },
+    ]);
 
     // No tool at all: the set is whole, and the report says `no tools`.
     const none = rec("agent-no-tools", clock);
@@ -1087,6 +1109,26 @@ describe("the recorder", () => {
       "session: role builder, model thinking high, capabilities discord, flair, tools bash, read",
       "session: role builder, model ollama glm-5.3, thinking high, tools bash, read",
       "session: role builder, model ollama glm-5.3, thinking high, capabilities discord, flair, no tools",
+    ]);
+  });
+
+  it("prints of a time range the settings that begin in it, whole", () => {
+    const start = Date.UTC(2026, 11, 27, 9, 0, 0);
+    const clock = { t: start };
+    // Each line is a second after the one before: three sets of three lines.
+    const r = rec("agent-range", clock, {
+      write: (fd, data) => {
+        clock.t += 1000;
+        return writeSync(fd, data);
+      },
+    });
+    for (const model of ["m1", "m2", "m3"])
+      r.recordSettings({ prov: "p", model, caps: ["discord"], tools: ["read"] });
+    const read = auditTrail("agent-range", home);
+    expect(read.findings).toEqual([]);
+    const report = formatReport(read, start + 1000, start + 3000);
+    expect(report.filter((text) => text.includes("session:"))).toEqual([
+      expect.stringMatching(/ session: model p m2, capabilities discord, tools read$/),
     ]);
   });
 

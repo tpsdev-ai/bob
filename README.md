@@ -737,11 +737,13 @@ after `--to`.
 
 `--check` alone prints what is wrong with the files instead of the report: a line that
 is not whole or was changed, one that was removed or added between two others, a hole, a
-line after the stop, or a file or folder that cannot be read. Any of these makes the
-exit code 1, in every form of the command; with `--check` it is also 1 when no trail
-file was found. `--check` alone also names a last line without its end. That is a fault
-only after a stop, because a process may be writing it. bob does not notice lines
-removed from the end of a file, a file that is gone, or a file that was written anew.
+line after the stop, a `set` line that announces another number of lines than there are, or
+a file or folder that cannot be read. Any of these makes the exit code 1, in every form of
+the command; with `--check` it is also 1 when no trail file was found. `--check` alone also
+names a last line without its end. That is a fault only after a stop, because a process may
+be writing it. Apart from the lines that a `set` line announces, bob does not notice lines
+removed from the end of a file. It does not notice a file that is gone or that was written
+anew.
 
 ## `run` logs and retention
 

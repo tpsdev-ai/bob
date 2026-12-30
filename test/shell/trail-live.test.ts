@@ -685,7 +685,7 @@ describe("the settings a real session reports", () => {
       const rows = lines.filter(
         (line) => (line.k === "set.cap" || line.k === "set.tool") && line.step === set.n,
       );
-      expect(rows).toHaveLength(Number(set.caps) + Number(set.tools));
+      expect(rows.map((line) => [line.k, line.name])).toEqual([["set.tool", "read"]]);
       expect(set).toMatchObject({ caps: 0, tools: 1 });
     }
     const report = formatReport(read).filter((text) => text.includes(" session: "));
