@@ -53,7 +53,6 @@ private_answers:
   time_zone: America/Chicago
   calendars:
     personal: ${PERSONAL}
-  receipts_identity: receipts-a
 `;
 const TALK = { kind: "talk" } as const;
 const PROMPT = "\u001B[1G\u001B[0J> \u001B[3G";

@@ -41,7 +41,6 @@
 
 import { spawnSync } from "node:child_process";
 import {
-  accessSync,
   closeSync,
   constants,
   existsSync,
@@ -627,7 +626,7 @@ export function runDoctor(opts: DoctorOptions): DoctorReport {
 
   checks.push(
     ...privateAnswersChecks({
-      ...{ name: opts.name, yamlText, hostRoot, flairKeysDir },
+      ...{ name: opts.name, yamlText, hostRoot },
     }),
   );
 
@@ -815,12 +814,11 @@ function privateAnswersChecks(o: {
   name: string;
   yamlText: string | undefined;
   hostRoot: string;
-  flairKeysDir: string;
 }): DoctorCheck[] {
   const say = (status: CheckStatus, detail: string, fix?: string): DoctorCheck[] => [
     { name: "private answers", status, detail, ...(fix !== undefined ? { fix } : {}) },
   ];
-  const setup = `'bob google setup --agent ${o.name} --grant <file> --operator-key <file>'`;
+  const setup = `'bob google setup --agent ${o.name} --grant <file>'`;
   const revoke = `'bob google revoke --agent ${o.name}'`;
   const { yamlText } = o;
   if (yamlText === undefined) return [];
@@ -847,19 +845,7 @@ function privateAnswersChecks(o: {
         `run ${revoke} until it says revoked, add the operations to the grant, run ${setup}`,
       );
     }
-    const identity = settings.receiptsIdentity;
-    const keyFile = join(o.flairKeysDir, `${identity}.key`);
-    if (!isReadableFile(keyFile)) {
-      return say(
-        "fail",
-        `the key file of the receipts identity "${identity}" is missing or cannot be read: ${keyFile}`,
-        `put the key there, or run 'flair agent add ${identity}' for a new identity`,
-      );
-    }
-    return say(
-      "ok",
-      "set up; doctor checked local files only, bob talk uses the model, Google and Flair",
-    );
+    return say("ok", "set up; doctor checked local files only, bob talk uses the model and Google");
   } catch (err) {
     return say(
       "fail",
@@ -868,15 +854,6 @@ function privateAnswersChecks(o: {
         ? `restore the policy file; without a copy, move it aside, run ${revoke} until it says revoked, run ${setup}`
         : "correct what the message names",
     );
-  }
-}
-
-function isReadableFile(path: string): boolean {
-  try {
-    accessSync(path, constants.R_OK);
-    return statSync(path).isFile();
-  } catch {
-    return false;
   }
 }
 

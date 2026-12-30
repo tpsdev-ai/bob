@@ -1037,7 +1037,6 @@ describe("mail and calendars in the sessions of an agent on duty (#613)", () => 
   time_zone: America/Chicago
   calendars:
     family: ${fake.SHARED_CALENDAR}
-  receipts_identity: receipts-a
 `;
     const { seen, say, registry } = await onDuty(answersBlock, "jarvis", true, compose);
     const asked = PRIVATE_SESSION_TOOLS["google-read"];

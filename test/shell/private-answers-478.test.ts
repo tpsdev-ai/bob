@@ -39,7 +39,6 @@ const BLOCK = `private_answers:
   calendars:
     personal: ${PERSONAL}
     family: ${FAMILY}
-  receipts_identity: receipts-a
 `;
 const MODEL = "http://127.0.0.1:11434/v1/chat/completions";
 const DAY = { start: "2026-12-23T00:00:00-06:00", end: "2026-12-24T00:00:00-06:00" };
@@ -912,7 +911,6 @@ describe("private answers (bob#478)", () => {
       ["family:", "Family:", "calendars"],
       [`family: ${FAMILY}`, "", "calendars"],
       [`family: ${FAMILY}`, "family: other@example.com", "calendars"],
-      ["identity: receipts-a", "identity: ../a", "receipts_identity"],
       ["  model:", "  modle:", "modle"],
     ] as const) {
       const message = refusal({ block: BLOCK.replace(from, to) });
