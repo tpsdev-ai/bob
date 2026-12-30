@@ -154,6 +154,7 @@ export function readPaths(trail: string): Map<number, string> {
 function readFile(path: string, agent: string): TrailFile {
   const boot = basename(path, ".jsonl");
   const lines: TrailLine[] = [];
+  const rowOf = new Map<TrailLine, number>();
   const findings: Finding[] = [];
   const note = (row: number, message: string, fatal = true): void => {
     findings.push({ file: path, row, message, fatal });
@@ -177,6 +178,7 @@ function readFile(path: string, agent: string): TrailFile {
     }
     const { line, hash } = parsed;
     lines.push(line);
+    rowOf.set(line, row);
     const body = `${text.slice(0, -(hash.length + ',"h":""}'.length))}}`;
     if (prev !== undefined && createHash("sha256").update(prev).update(body).digest("hex") !== hash)
       note(row, "changed, or a line before it was changed, added or removed");
@@ -190,6 +192,24 @@ function readFile(path: string, agent: string): TrailFile {
     if (line.k === "stop") stopped = true;
   });
   if (rest !== "") note(rows.length + 1, "a last line without its end", stopped);
+  // Counted after every line is read, because the rows of a set follow it.
+  const written = new Map<string, number>();
+  for (const { k, step } of lines) {
+    if (k !== "set.cap" && k !== "set.tool") continue;
+    written.set(`${k} ${step}`, (written.get(`${k} ${step}`) ?? 0) + 1);
+  }
+  for (const line of lines) {
+    if (line.k !== "set") continue;
+    const caps = written.get(`set.cap ${line.n}`) ?? 0;
+    const tools = written.get(`set.tool ${line.n}`) ?? 0;
+    if (line.caps === caps && line.tools === tools) continue;
+    const count = (value: unknown): number | string =>
+      typeof value === "number" && Number.isFinite(value) ? value : "?";
+    note(
+      rowOf.get(line) ?? 0,
+      `a settings line announces ${count(line.caps)} capabilities and ${count(line.tools)} tools, ${caps} and ${tools} have a line`,
+    );
+  }
   const turns = new Map<number, TrailLine[]>();
   for (const line of lines) {
     if (!isCount(line.turn)) continue;
@@ -452,20 +472,32 @@ function turnText(
 }
 
 /** One `set` line with the names that carry its step. Every part begins with its own word, and
- *  a name holds no space and no comma, so two different sets never read the same. */
+ *  a recorded name holds no space and no comma, so two sets that were recorded whole read the
+ *  same only when their recorded values are the same. When rows are missing it says how many are
+ *  there; two sets that lost different rows can read the same. */
 function settingsText(file: TrailFile, line: TrailLine): string {
   const list = (kind: string): string[] =>
     file.lines
       .filter((entry) => entry.k === kind && entry.step === line.n)
       .map((entry) => String(entry.name));
+  const announced = (value: unknown): number | undefined =>
+    typeof value === "number" && Number.isFinite(value) ? value : undefined;
+  const text = (word: string, names: string[], count: number | undefined): string => {
+    const named = names.length > 0 ? ` ${names.join(", ")}` : "";
+    if (count === names.length) return `${word}${named}`;
+    return `${word}${named} (${names.length} of ${count === undefined ? "?" : count} recorded)`;
+  };
   const parts: string[] = [];
   if (typeof line.role === "string") parts.push(`role ${line.role}`);
   parts.push(`model ${String(line.prov)} ${String(line.model)}`);
   if (typeof line.think === "string") parts.push(`thinking ${line.think}`);
   const caps = list("set.cap");
-  if (caps.length > 0) parts.push(`capabilities ${caps.join(", ")}`);
+  const capCount = announced(line.caps);
+  // A set of no capabilities says nothing of them; one that lost rows says how many.
+  if (capCount !== 0 || caps.length > 0) parts.push(text("capabilities", caps, capCount));
   const tools = list("set.tool");
-  parts.push(tools.length > 0 ? `tools ${tools.join(", ")}` : "no tools");
+  const toolCount = announced(line.tools);
+  parts.push(toolCount === 0 && tools.length === 0 ? "no tools" : text("tools", tools, toolCount));
   return `session: ${parts.join(", ")}`;
 }
 
@@ -521,7 +553,7 @@ export function formatReport(read: AuditRead, from = -Infinity, to = Infinity): 
         // A line of its own, also when it falls inside a turn's time.
         out.push(`${clockOf(line)} ${notTakenText(line)}`);
       } else if (line.k === "set") {
-        // Once for each set of settings this report prints, whichever process wrote it.
+        // Each description once in this report, whichever process wrote the line.
         const text = settingsText(file, line);
         if (!settings.has(text)) {
           settings.add(text);
