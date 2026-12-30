@@ -1,6 +1,6 @@
 // bob#613: the receipts of the broker are lines of the audit trail, not records in
-// Flair. A read has a `read` line before its first request, and a `read.end` or a
-// `read.no` after it; nothing here needs a second identity or a key file.
+// Flair. A `read` line is written before the first request of a read. `read.end` says how
+// a read ended, `read.no` why bob uses nothing of one. No second identity, no key file.
 
 import type { TRAIL_READ_CODES, TRAIL_READ_OPS, TrailRecorder } from "../trail/record.js";
 import type { BrokerReceiptStore } from "./core.js";
