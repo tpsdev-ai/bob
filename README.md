@@ -604,7 +604,8 @@ model of each chat request that bob observes at pi's stream functions. When fewe
 are there than `set` announces, the report says how many (`tools read (1 of 3 recorded)`)
 and `--check` names a fault. The
 text of the soul and of the instructions is not recorded, and `bob talk` has no session,
-so it writes no settings line.
+so it writes no settings line. The names in these lines follow the rule for those in a
+`model` line (below): put no secret and no private path into them.
 
 A `model` line comes before each request that a session or a talk makes of a chat model
 through pi's model runtime, with the names that pi has for the provider and the model. A
