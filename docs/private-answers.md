@@ -52,8 +52,8 @@ private_answers:
 - `program` is the `llama-server` of [llama.cpp](https://github.com/ggml-org/llama.cpp). Ollama's package
   has it, too. `model_file` is a GGUF file that has the model's chat template in it. The account of the
   talk should be able to read both and to change neither. bob does not install or update them.
-- The program runs as long as the talk. It listens on 127.0.0.1 and answers only with a key that this
-  talk has made. The prompt does not wait for it: the model is loaded while you type. A question
+- The program runs as long as the talk. It listens on 127.0.0.1 and takes a question only with a key
+  that this talk has made. The prompt does not wait for it: the model is loaded while you type. A question
   that is faster waits for it, within its 90 seconds.
 - `model` is then only the name that the audit trail shows. Another program that has the same model loaded
   needs the memory a second time.

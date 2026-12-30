@@ -1,6 +1,6 @@
-// bob#613: the talk's own model program, a llama-server that runs as long as the talk. It asks each
-// caller for a key that only this process has, and names its port on a pipe that only this process
-// reads: no other account can ask it or take its place.
+// bob#613: the talk's own model program, a llama-server that runs as long as the talk. It takes a
+// question only with a key that only this process has, and names its port on a pipe that only this
+// process reads: no other account can ask it or take its place.
 
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
