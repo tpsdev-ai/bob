@@ -49,6 +49,7 @@ import {
   parseMailTurnInput,
 } from "../capabilities/tps-mail/prompt.js";
 import { parseTaskBinding, type TaskBinding } from "../capabilities/work/task-binding.js";
+import { AGENT_NAME } from "./agent-name.js";
 import {
   type PrivateAnswersBlock,
   type ProviderFallbackEntry,
@@ -179,10 +180,6 @@ import {
   rejectUnrecoveredEmptyResponse,
   UnrecoveredEmptyResponseError,
 } from "./unrecovered-empty-response.js";
-
-// Same regex as init.ts AGENT_NAME — names are filesystem paths, keep them
-// strict-safe (no `..`, no `/`, no newlines).
-const AGENT_NAME = /^[a-z0-9-]+$/;
 
 // --- Run-log sizing + retention (see issue #146) --------------------------------
 //

@@ -23,6 +23,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, readFileSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { AGENT_NAME } from "./agent-name.js";
 import { readAgentRole, readBobYamlText, readCapabilities, readTools } from "./bob-yaml.js";
 import { lookupCapability } from "./capability-catalog.js";
 import { resolveCapabilities } from "./capability-loader.js";
@@ -62,8 +63,6 @@ import {
 import { loadRole } from "./role-loader.js";
 import { assertProviderRunnable, mapBobProviderToPi, resolveAgentToolPolicy } from "./run.js";
 import type { SessionDeps } from "./session.js";
-
-const AGENT_NAME = /^[a-z0-9-]+$/;
 
 export interface PositionCommonOptions {
   name: string;

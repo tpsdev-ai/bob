@@ -26,13 +26,12 @@ import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { AGENT_NAME } from "./agent-name.js";
 import { PROVIDER_LOGIN_STORE } from "./confined-read.js";
 import { parsePiConfigValueReference } from "./pi-config-value.js";
 import { agentDirFor } from "./position-runtime.js";
 import { resolveRunConfig } from "./run.js";
 import { sessionFolder } from "./session-folder.js";
-
-const AGENT_NAME = /^[a-z0-9-]+$/;
 
 // The SCOPE of the `bob doctor` subscription check — a policy choice, not a
 // limit on `bob login`: login starts pi for any provider, and pi offers both a

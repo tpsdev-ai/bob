@@ -68,6 +68,7 @@ import { validateWebConfig } from "../capabilities/web/config.js";
 import { resolveWebSettings, type WebSettings } from "../capabilities/web/core.js";
 import { isWebFetchError } from "../capabilities/web/errors.js";
 import { admitUrl, WEB_PORTS } from "../capabilities/web/url-admission.js";
+import { AGENT_NAME } from "./agent-name.js";
 import {
   type ProviderLimitsBlock,
   parseBobYamlBlock,
@@ -113,8 +114,6 @@ import {
   residentDroppedWebTools,
   type ToolPolicy,
 } from "./tool-allowlist.js";
-
-const AGENT_NAME = /^[a-z0-9-]+$/;
 
 export type CheckStatus = "ok" | "fail" | "skip" | "warn";
 

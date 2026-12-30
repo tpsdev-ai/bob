@@ -137,6 +137,10 @@ describe("runAgent", () => {
     await expect(
       runAgent({ name: "../../etc", prompt: "hi", agentsRoot, sessionFactory: factory }),
     ).rejects.toThrow(/invalid agent name/);
+    const long = "a".repeat(65);
+    await expect(
+      runAgent({ name: long, prompt: "hi", agentsRoot, sessionFactory: factory }),
+    ).rejects.toThrow(/invalid agent name/);
   });
 
   it("refuses an over-limit cron job name while resolving bob.yaml", () => {

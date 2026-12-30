@@ -16,6 +16,7 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import { AGENT_NAME } from "../agent-name.js";
 import { ensurePrivateDir, entryPresent, GoogleStoreError, writeFileDurable } from "./store.js";
 
 export const GOOGLE_POLICY_VERSION = 3;
@@ -126,7 +127,6 @@ export class GooglePolicyError extends Error {
   }
 }
 
-const AGENT_NAME = /^[a-z0-9-]{1,64}$/;
 const ISSUER = /^[A-Za-z0-9._@-]{1,128}$/;
 const ACCOUNT = /^[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,189}$/;
 const LABEL_ID = /^[A-Za-z0-9_-]{1,128}$/;
@@ -335,7 +335,7 @@ function deepFreeze<T>(value: T): T {
   return value;
 }
 
-/** Whether a policy can name this agent; bob accepts longer agent names than a policy does. */
+/** Whether a policy can name this agent: its name follows bob's rule. */
 export function canHoldGooglePolicy(agent: string): boolean {
   return AGENT_NAME.test(agent);
 }

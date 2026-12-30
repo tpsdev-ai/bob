@@ -581,7 +581,7 @@ describe("the recorder", () => {
   });
 
   it("keeps a line of every kind but `gap` at most 900 bytes, with long names and large numbers", () => {
-    const agent = "a".repeat(255);
+    const agent = "a".repeat(64);
     const tool = "t".repeat(64);
     const job = "j".repeat(64);
     const big = Number.MAX_SAFE_INTEGER - 1;

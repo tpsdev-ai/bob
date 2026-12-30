@@ -18,6 +18,7 @@
 
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
+import { AGENT_NAME } from "./agent-name.js";
 import { type ProviderRegistry, providerRecord } from "./provider-registry.js";
 import { mapBobProviderToPi, type RunSessionConfig, resolveRunConfig } from "./run.js";
 import { runInteractiveSession, SETUP_TOOL_POLICY, type SessionDeps } from "./session.js";
@@ -68,10 +69,7 @@ export interface OnboardResult {
   soulHashAfter: string;
 }
 
-// Mirror of init.ts AGENT_NAME — agent names are filesystem paths AND get
-// embedded in system prompts, so the regex doubles as path-traversal +
-// prompt-injection defense (no `..`, no `/`, no newlines).
-const AGENT_NAME = /^[a-z0-9-]+$/;
+// The name of a role is part of a path and stands in the system prompt, as an agent's name does.
 const ROLE_NAME = /^[a-z0-9-]+$/;
 
 const META_PROMPT = (name: string, role: string, soulPath: string) =>
