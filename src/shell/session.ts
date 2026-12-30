@@ -2193,8 +2193,8 @@ export function createBobRuntimeFactory(input: BobFactoryInput): CreateAgentSess
     }
 
     // bob#625: the checks of this factory have passed; what binds the extensions afterwards
-    // can still refuse the session. A reload writes no line: its audit compares the names of
-    // the active tools with the policy's, nothing else.
+    // can still refuse the session. A reload writes no line, so a capability that does not
+    // load again in one stays named.
     config.trail?.recordSettings({
       role: config.role,
       prov: config.provider,
