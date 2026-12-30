@@ -578,11 +578,19 @@ export function readProviderLimits(
 }
 
 /** bob#478: the `private_answers:` block, which `bob talk` needs. */
+/** bob#613: the program that `bob talk` starts for its model, and the model's file. */
+export interface PrivateModelProgram {
+  program: string;
+  modelFile: string;
+}
+
 export interface PrivateAnswersBlock {
   model: string;
   contextWindow: number;
   timeZone: string;
   calendars: Record<string, string>;
+  /** Without it, the Ollama on this machine answers. */
+  server?: PrivateModelProgram;
 }
 
 function isTimeZone(value: unknown): boolean {
@@ -599,6 +607,17 @@ function isCalendarNames(value: unknown): boolean {
   if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
   return Object.entries(value).every(
     ([name, id]) => /^[a-z][a-z0-9-]{0,31}$/.test(name) && typeof id === "string" && id !== "",
+  );
+}
+
+/** Absent, or the two paths and nothing else. */
+function isModelProgram(value: unknown): boolean {
+  if (value === undefined) return true;
+  if (value === null || typeof value !== "object") return false;
+  const paths = value as Record<string, unknown>;
+  return (
+    Object.keys(paths).sort().join() === "model_file,program" &&
+    Object.values(paths).every((path) => typeof path === "string" && isAbsolute(path))
   );
 }
 
@@ -619,6 +638,7 @@ const PRIVATE_ANSWERS: Record<string, [check: (value: unknown) => boolean, what:
   context_window: [(v) => (positiveTokens(v) ?? 0) >= 8192, "a whole number, 8192 or more"],
   time_zone: [isTimeZone, "an IANA name (for example America/Chicago)"],
   calendars: [isCalendarNames, "a mapping of short lower-case names to calendar ids"],
+  server: [isModelProgram, 'absent, or "program" and "model_file", each with an absolute path'],
 };
 
 /** Read `private_answers:`. Undefined when absent. An error names the setting, not its value. */
@@ -642,11 +662,13 @@ export function readPrivateAnswers(yamlText: string): PrivateAnswersBlock | unde
   for (const [key, [check, what]] of Object.entries(PRIVATE_ANSWERS)) {
     if (!check(raw[key])) throw refuse(key, `"${key}" must be ${what}.`);
   }
+  const server = raw.server as { program: string; model_file: string } | undefined;
   return {
     model: raw.model as string,
     contextWindow: raw.context_window as number,
     timeZone: raw.time_zone as string,
     calendars: raw.calendars as Record<string, string>,
+    ...(server ? { server: { program: server.program, modelFile: server.model_file } } : {}),
   };
 }
 

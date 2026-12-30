@@ -20,6 +20,7 @@ import { needsSignIn } from "./google-broker/read-services.js";
 import { openLocked } from "./google-broker/store.js";
 import type { GoogleEgress } from "./google-broker/transport.js";
 import { type AnswerQuestion, createPrivateAnswers, NO_ANSWER_LINE } from "./private-answers.js";
+import { startPrivateModel } from "./private-model.js";
 import type { ProviderRegistry } from "./provider-registry.js";
 import { resolveRunConfig } from "./run.js";
 import { openTrail, type TrailRecorder, type TrailTurn } from "./trail/record.js";
@@ -36,6 +37,14 @@ export const SIGN_IN_NEEDED = 77;
 export function noAccess(name: string): string {
   return `Google gives bob no access to the mail and calendars of ${name}. To sign in: "bob talk --ssh <login>" on your own computer, or "bob google setup" on the agent's.`;
 }
+
+/** What the talk says when its model program is gone. */
+const programEnded = (name: string, last: string): string =>
+  `The talk's model program has ended. ${last}`.trimEnd() +
+  `\nStart the talk again. If that does not help: "bob doctor ${name}" checks the program's files.`;
+
+/** `converse` sets `end`: the talk says the text and ends with the code. */
+type Ending = { end: (text: string, code: number) => void };
 
 /** Where a talk reads the questions and writes the answers. */
 export interface TalkStreams {
@@ -120,7 +129,14 @@ export async function runTalk(options: TalkOptions): Promise<number> {
   // bob#625: a talk is a process of its own, with one turn for each question.
   const trail = openTrail({ agent: name });
   /** Set by the conversation; until then a sign-in is not needed (or the talk has not begun). */
-  const access = { ended: (): void => {} };
+  const talk: Ending = { end: () => {} };
+  const accessEnded = () => talk.end(noAccess(name), SIGN_IN_NEEDED);
+  // The prompt does not wait for the model either: it is loaded while the first question is typed.
+  const { server: program, contextWindow } = run.privateAnswers ?? {};
+  const server =
+    program &&
+    contextWindow !== undefined &&
+    startPrivateModel(program, contextWindow, (last) => talk.end(programEnded(name, last), 1));
   const answer = (options.answers ?? createPrivateAnswers)({
     google,
     granted,
@@ -130,14 +146,15 @@ export async function runTalk(options: TalkOptions): Promise<number> {
     grantLost: () => {
       current = false;
     },
-    accessEnded: () => access.ended(),
+    accessEnded,
+    ...(server ? { server } : {}),
   });
   // A token in the grant's file that Google refuses ends the talk at once, without a question.
   void needsSignIn(google.hostRoot, granted, options.egress).then(
-    (ended) => ended && access.ended(),
+    (ended) => ended && accessEnded(),
     () => {},
   );
-  return await converse(name, answer, isCurrent, trail, undefined, access);
+  return await converse(name, answer, isCurrent, trail, undefined, talk);
 }
 
 /** The questions-and-answers loop. Exported so a test drives it without a terminal. */
@@ -147,7 +164,7 @@ export async function converse(
   isCurrent: () => boolean,
   trail: TrailRecorder,
   streams: TalkStreams = { input: process.stdin, output: process.stdout },
-  access: { ended: () => void } = { ended: () => {} },
+  talk: Ending = { end: () => {} },
 ): Promise<number> {
   const { input, output } = streams;
   const lines = createInterface({ input, output, prompt: "> ", historySize: 0 });
@@ -185,9 +202,9 @@ export async function converse(
     Object.assign(lines, { prevRows: 0 });
   };
   // Google gives no access: say so, and end the talk so that `bob talk --ssh` can sign in.
-  access.ended = () => {
-    say(noAccess(name));
-    end(SIGN_IN_NEEDED);
+  talk.end = (text, code) => {
+    say(text);
+    end(code);
   };
   const ask = async (question: string): Promise<void> => {
     // One question is one admission: its token is live until the answer has settled.

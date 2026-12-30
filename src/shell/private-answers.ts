@@ -20,6 +20,7 @@ import {
   type PrivateReadServices,
 } from "./google-broker/read-services.js";
 import { assertPrivateSessionTools } from "./private-composition.js";
+import type { PrivateModelServer } from "./private-model.js";
 import { assertPrivateModel, installProvenanceGuard, ProvenanceTag } from "./provenance-guard.js";
 import { DEFAULT_PROVIDER_REGISTRY, type ProviderRegistry } from "./provider-registry.js";
 import { recordModelCalls } from "./trail/model-call.js";
@@ -43,6 +44,8 @@ export interface PrivateAnswersOptions {
   readonly google: { readonly hostRoot: string; readonly agent: string };
   readonly granted: GooglePolicy;
   readonly settings?: PrivateAnswersBlock;
+  /** The talk's own model program. Without it, the registry's local row answers. */
+  readonly server?: Promise<PrivateModelServer>;
   /** Called when a read finds that the grant has changed or ended. */
   readonly grantLost?: () => void;
   /** Called when Google gives no access with the stored credential. */
@@ -421,6 +424,7 @@ async function openPrivateModel(
   registry: Pick<ProviderRegistry, "find">,
   { model: name, contextWindow }: PrivateAnswersBlock,
   trail: TrailRecorder,
+  started?: PrivateModelServer,
 ) {
   // bob#613: a name in Ollama can stand for a model on another host. Asked for with `:local`,
   // Ollama serves the model itself or refuses.
@@ -428,7 +432,8 @@ async function openPrivateModel(
   const row = registry.find(PROVIDER);
   if (row?.endpoint === undefined) throw new NoAnswer("no local model row");
   // The guard takes a loopback address, not a name that has to be resolved.
-  const endpoint = row.endpoint.replace(/^http:\/\/localhost(?=[:/])/, "http://127.0.0.1");
+  const endpoint =
+    started?.endpoint ?? row.endpoint.replace(/^http:\/\/localhost(?=[:/])/, "http://127.0.0.1");
   const runtime = await ModelRuntime.create({
     credentials: new InMemoryCredentialStore(),
     modelsPath: null,
@@ -447,7 +452,7 @@ async function openPrivateModel(
   tag.write("private", "google-read");
   const binding = { rows: [{ runtime: row.runtime, auth: row.auth, endpoint }], ratified: [] };
   const budget = { maxOutputTokens: OUTPUT_TOKENS, reasoning: "off" } as const;
-  installBaseUrlTransport(runtime, PROVIDER, endpoint, row.request, budget);
+  installBaseUrlTransport(runtime, PROVIDER, endpoint, row.request, budget, started?.key);
   recordModelCalls(runtime, trail);
   installProvenanceGuard(runtime, { tag, binding });
   const model = runtime.getModel(PROVIDER, id);
@@ -589,7 +594,8 @@ export function createPrivateAnswers(options: PrivateAnswersOptions): AnswerQues
     /** Ask the model, run the lookups it wants, and return its text. */
     const answer = async (): Promise<string> => {
       const registry = options.registry ?? DEFAULT_PROVIDER_REGISTRY;
-      const local = openPrivateModel(registry, settings, options.trail);
+      const started = options.server && (await within(options.server, signal));
+      const local = openPrivateModel(registry, settings, options.trail, started);
       const { runtime, model } = await within(local.catch(orElse("local model refused")), signal);
       const token = admission.activeAdmission();
       if (token === undefined) throw new NoAnswer("not admitted");

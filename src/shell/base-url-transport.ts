@@ -38,6 +38,8 @@ export function installBaseUrlTransport(
   baseUrl: string,
   rowRequest?: ProviderRequestPolicy,
   budget?: ProviderTurnBudget,
+  /** What the endpoint asks for; the row's server asks for nothing. */
+  key = BASE_URL_PLACEHOLDER,
 ): void {
   const originalAuth = runtime.getAuth.bind(runtime);
   runtime.getAuth = (async (selected, options) => {
@@ -72,7 +74,7 @@ export function installBaseUrlTransport(
         headers: {
           "content-type": "application/json",
           accept: "text/event-stream",
-          authorization: `Bearer ${BASE_URL_PLACEHOLDER}`,
+          authorization: `Bearer ${key}`,
         },
         redirect: "error",
       });
