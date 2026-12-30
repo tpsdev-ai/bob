@@ -2639,6 +2639,11 @@ describe("the reader", () => {
         stream: "stdout" as const,
         text: "bob audit: '/tmp/evil' is not a valid agent name",
       },
+      {
+        args: ["audit", "a".repeat(65)],
+        stream: "stdout" as const,
+        text: `bob audit: '${"a".repeat(65)}' is not a valid agent name`,
+      },
     ];
     for (const c of cases) {
       const res = spawnSync(process.execPath, [cliModule, ...c.args], {
