@@ -53,13 +53,14 @@ describe("sessionFolder (#610)", () => {
   });
 
   it("makes the folder closed from the start", () => {
-    // With this umask bob cannot open the new folder (unless it runs as root), so its mode is the one it was made with.
+    // With this umask bob cannot open the new folder, so its mode is the one it was made with. Root can open it,
+    // and leaves a folder that is closed to others as it is.
     const agentDir = join(root, ".pi-agent");
     mkdirSync(agentDir);
     const oldUmask = process.umask(0o400);
     try {
       const folder = sessionFolder(agentDir);
-      expect(errorSpy).toHaveBeenCalledTimes(1);
+      expect(errorSpy).toHaveBeenCalledTimes(process.getuid?.() === 0 ? 0 : 1);
       expect(statSync(folder).mode & 0o777).toBe(0o300);
     } finally {
       process.umask(oldUmask);
