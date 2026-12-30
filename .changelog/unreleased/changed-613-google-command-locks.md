@@ -1,0 +1,1 @@
+- **On macOS a `bob google` command that was killed no longer blocks the next one (#613).** Its two locks end with its process; before, `lifecycle.lock` or `policy.lock` had to be removed by hand. A killed write leaves at most one file, `policy.json.tmp`, and the next command or talk removes it. On another system the two locks are as before.

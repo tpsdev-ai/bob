@@ -1,7 +1,7 @@
 // bob#613: the policy file is written through one temporary name, and the two
 // Google command locks end with the command on macOS.
 
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { spawnSync } from "node:child_process";
 import {
   chmodSync,
@@ -20,6 +20,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { inspect } from "node:util";
 import {
+  accessTokenFor,
+  clearCachedTokens,
+  fileTokens,
+} from "../../src/shell/google-broker/credentials.js";
+import {
   GoogleKeychainError,
   memoryKeychain,
   Secret,
@@ -35,6 +40,7 @@ import {
   withGooglePolicyLock,
   writeGooglePolicy,
 } from "../../src/shell/google-broker/policy.js";
+import { openPrivateReadServices } from "../../src/shell/google-broker/read-services.js";
 import { revokeGoogleGrant } from "../../src/shell/google-broker/revoke.js";
 import {
   AGENT,
@@ -44,6 +50,7 @@ import {
   REVOKE_URL,
   type SeenFetch,
   TOKEN_URL,
+  writeOAuthClient,
 } from "./google-fake-478.js";
 import { KERNEL_LOCK } from "./google-locks-613.js";
 
@@ -284,15 +291,20 @@ async function revokeFile(
 describe("bob#613 — revoke with the token in the file", () => {
   it("F3 revoke-in-file: the token stays through the first write and is written null, in one write, once Google agrees", async () => {
     withToken(basePolicy());
-    let during: { status?: string; revision?: number; token?: unknown } = {};
+    let during: { status?: string; revision?: number; refreshToken?: unknown } = {};
     const g = googleRevoke(() => {
-      const file = JSON.parse(onDisk().raw) as { status?: string; revision?: number };
+      const file = JSON.parse(onDisk().raw) as {
+        status?: string;
+        revision?: number;
+        refreshToken?: unknown;
+      };
       during = file;
       return { status: 200 };
     });
     const r = await revokeFile(g.egress);
     expect(during.status).toBe("revoking");
     expect(during.revision).toBe(2);
+    expect(during.refreshToken).toBe(TOKEN);
     expect(g.sent).toEqual([TOKEN]);
     expect(r.code).toBe(0);
     const after = JSON.parse(onDisk().raw) as { status?: string; revision?: number };
@@ -341,5 +353,73 @@ describe("bob#613 — revoke with the token in the file", () => {
     expect(g2.sent).toEqual([]);
     expect(broken.text).toContain("myaccount.google.com/connections");
     expect(broken.text).not.toContain(TOKEN);
+  }, 20_000);
+});
+
+describe("bob#613 — the reads use the file token", () => {
+  const NOW = () => new Date("2026-12-01T12:00:00Z");
+
+  it("F6 reads-from-file: both services refresh with the file's token; null re-asks for consent; no key means none", async () => {
+    const ctxFor = (egress: ReturnType<typeof fakeEgress>["egress"]) => ({
+      hostRoot,
+      granted: basePolicy() as never,
+      keychain: fileTokens(hostRoot, AGENT) as never,
+      egress,
+      now: NOW,
+    });
+    writeOAuthClient(hostRoot);
+    withToken(basePolicy());
+    const sent: string[] = [];
+    const e = fakeEgress(async (req: SeenFetch) => {
+      if (req.url === TOKEN_URL) {
+        sent.push(formOf(req).refresh_token ?? "");
+        return { json: { access_token: "ya29.x", expires_in: 3599, token_type: "Bearer" } };
+      }
+      return { status: 404 };
+    });
+    clearCachedTokens(AGENT);
+    for (const service of ["gmail", "calendar"] as const) {
+      const token = await accessTokenFor(ctxFor(e.egress), service);
+      expect(token.reveal()).toBe("ya29.x");
+    }
+    expect(sent).toEqual([TOKEN, TOKEN]);
+
+    withToken(basePolicy(), null);
+    clearCachedTokens(AGENT);
+    expect(fileTokens(hostRoot, AGENT)).toBeDefined();
+    await expect(accessTokenFor(ctxFor(e.egress), "gmail")).rejects.toThrow(
+      "GOOGLE_REAUTH_REQUIRED",
+    );
+
+    writeGooglePolicy(hostRoot, basePolicy(), undefined);
+    expect(fileTokens(hostRoot, AGENT)).toBeUndefined();
+  }, 20_000);
+
+  it("F7 reads-open: with a token in the file the login keychain is not opened", async () => {
+    const keys = await import("../../src/shell/google-broker/keychain.js");
+    const login = spyOn(keys, "openLoginKeychain").mockImplementation(async () => {
+      throw new Error("the login keychain must not be opened");
+    });
+    try {
+      withToken(basePolicy());
+      const services = await openPrivateReadServices({
+        hostRoot,
+        granted: basePolicy() as never,
+        trail: { record: () => 0 } as never,
+      });
+      expect(services.services).toBeDefined();
+      expect(login).not.toHaveBeenCalled();
+
+      writeGooglePolicy(hostRoot, basePolicy(), undefined);
+      await expect(
+        openPrivateReadServices({
+          hostRoot,
+          granted: basePolicy() as never,
+          trail: { record: () => 0 } as never,
+        }),
+      ).rejects.toThrow("the login keychain must not be opened");
+    } finally {
+      login.mockRestore();
+    }
   }, 20_000);
 });
