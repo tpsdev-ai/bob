@@ -64,6 +64,7 @@ import {
   type ProviderRegistry,
 } from "./shell/provider-registry.js";
 import { runAudit } from "./shell/trail/audit.js";
+import { runAuditCopy } from "./shell/trail/copy.js";
 
 function help(): void {
   console.log(`Bob — moldable office-agent shell.
@@ -131,6 +132,8 @@ Commands:
   audit <agent>       Show what the agent did: its starts, stops, turns and tool
                       calls, with holes. Flags: --from <time> --to <time>
                              --json --check
+                      --copy <folder> keeps this machine's copy of the trail
+                      and reports what changed in <folder> since the last copy.
   hire <name>         Hire a NEW agent from a packaged position.
                       Flags: --as <position> --context-window <tokens> (required)
                              --provider <p> --model <m> --no-flair
@@ -815,10 +818,10 @@ async function main(): Promise<number> {
         const agent = args.positional[0];
         if (agent === undefined || args.positional.length > 1) {
           throw new UsageError(
-            "audit takes the agent's name (usage: bob audit <agent> [--from <time>] [--to <time>] [--json] [--check])",
+            "audit takes the agent's name (usage: bob audit <agent> [--from <time>] [--to <time>] [--json] [--check] | --copy <folder>)",
           );
         }
-        const allowed = new Set(["from", "to", "json", "check"]);
+        const allowed = new Set(["from", "to", "json", "check", "copy"]);
         for (const key of Object.keys(args.flags)) {
           if (!allowed.has(key)) throw new UsageError(`bob audit: unknown flag --${key}`);
         }
@@ -826,13 +829,23 @@ async function main(): Promise<number> {
           if (key in args.flags && stringFlag(args.flags, key) === undefined)
             throw new UsageError(`bob audit: --${key} needs a value`);
         }
-        const code = runAudit({
-          agent,
-          from: stringFlag(args.flags, "from"),
-          to: stringFlag(args.flags, "to"),
-          json: boolFlag(args.flags, "json"),
-          check: boolFlag(args.flags, "check"),
-        });
+        const copy = "copy" in args.flags ? stringFlag(args.flags, "copy") : undefined;
+        if ("copy" in args.flags && copy === undefined)
+          throw new UsageError("bob audit: --copy needs a folder");
+        if (copy !== undefined && ["json", "check", "from", "to"].some((k) => k in args.flags))
+          throw new UsageError(
+            "bob audit: --copy cannot be used with --json, --check, --from or --to",
+          );
+        const code =
+          copy !== undefined
+            ? runAuditCopy({ agent, folder: copy })
+            : runAudit({
+                agent,
+                from: stringFlag(args.flags, "from"),
+                to: stringFlag(args.flags, "to"),
+                json: boolFlag(args.flags, "json"),
+                check: boolFlag(args.flags, "check"),
+              });
         // A pipe can take the text later than the write: an exit before that cuts it off.
         return await new Promise<number>((resolve) => {
           process.stdout.on("error", () => resolve(1));

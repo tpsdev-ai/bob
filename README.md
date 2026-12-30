@@ -604,7 +604,8 @@ model of each chat request that bob observes at pi's stream functions. When fewe
 are there than `set` announces, the report says how many (`tools read (1 of 3 recorded)`)
 and `--check` names a fault. The
 text of the soul and of the instructions is not recorded, and `bob talk` has no session,
-so it writes no settings line.
+so it writes no settings line. The names in these lines follow the rule for those in a
+`model` line (below): put no secret and no private path into them.
 
 A `model` line comes before each request that a session or a talk makes of a chat model
 through pi's model runtime, with the names that pi has for the provider and the model. A
@@ -746,7 +747,24 @@ the command; with `--check` it is also 1 when no trail file was found. `--check`
 names a last line without its end. That is a fault only after a stop, because a process may
 be writing it. Apart from the lines that a `set` line announces, bob does not notice lines
 removed from the end of a file. It does not notice a file that is gone or that was written
-anew.
+anew. A copy of the trail on a second machine shows this for the lines
+that it has (below).
+
+`bob audit <agent> --copy <folder>` is for a second machine. There, `<folder>` holds the
+agent's trail as it was fetched just now, and `~/.bob/trail/<agent>` the copy from the
+last time. Each file must still begin with its copy; then bob takes the new whole lines.
+A file that was changed, is gone or cannot be read is named, its copy stays, and the
+exit code is 1, as for a fault that `--check` finds in the copy. The lists of paths
+(`<boot>.files`) are not copied. The second machine runs this every hour:
+
+    rsync -ac --delete --exclude '*.files' <host>:.bob/trail/<agent>/ <folder>/ \
+      && bob audit <agent> --copy <folder>
+
+Without `-c` rsync passes over a changed file whose size and time are the same. When the
+whole trail is gone, rsync fails and nothing is compared, so an exit code other than 0
+always needs a look. A change is found in lines that were copied before it, not in newer
+ones, and the agent's own account can still write a false line. On the second machine
+`bob audit <agent>` reads the copy like any other trail.
 
 ## `run` logs and retention
 
