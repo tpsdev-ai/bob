@@ -93,7 +93,7 @@ describe("a bob.yaml that is indented as a whole (bob#602)", () => {
       expect(read()).toEqual(wanted);
     });
 
-  it("can be adopted by a position and compared with it", () => {
+  it("can be adopted and has an empty diff against its recorded baseline", () => {
     const agentsRoot = join(root, "agents");
     const init = initAgent({
       name: "coder-a",
@@ -164,7 +164,7 @@ describe("a bob.yaml that is indented as a whole (bob#602)", () => {
     ["the tools", NOTE_IN_TOOLS],
     ["the tools, indented", deeper(NOTE_IN_TOOLS)],
   ])(
-    "a file with its role or tools under another key cannot be adopted, and gets no grant: %s",
+    "these nested role or tool declarations prevent adoption and leave no grant (%s)",
     (_what, text) => {
       writeFileSync(join(agentDir, "bob.yaml"), text);
       const hostRoot = join(root, "host");
@@ -213,18 +213,19 @@ describe("a bob.yaml that is indented as a whole (bob#602)", () => {
     },
   );
 
-  it.each(["|", ">-", "|2-", '"', "text", "\u00a0"])(
-    "lines under a header with a value of its own are not its settings: %s",
+  it.each(["|", ">-", "|2-", '"', "text", "\u00a0", "&id", "!!map"])(
+    "Bob rejects settings below these block headers and ignores the following capability item (%s)",
     (value) => {
       const hostRoot = join(root, "host");
       const at = { name, agentsRoot: join(root, "agents"), hostRoot };
       const path = join(agentDir, "bob.yaml");
-      const agent = `agent: ${value}\n  role: coder\ntools:\n  allow: [read]\n`;
+      const agent = `# one\nresident: true\nagent: ${value}\n  # note\n  role: coder\ntools:\n  allow: [read]\n`;
       const mail = `tps-mail: ${value}\n  senders: [agent-c]\n`;
-      const list = `capabilities: ${value}\n  - web\n`;
+      const listValue = value === "!!map" ? "!!seq" : value;
+      const list = `capabilities: ${listValue}\n  - web\n`;
       for (const as of [(text: string) => text, deeper]) {
         writeFileSync(path, as(agent));
-        const said = '"agent:" has a value on its own line';
+        const said = 'line 3: "agent:" has text after the colon';
         expect(() => readAgentToolPolicy(agentDir)).toThrow(said);
         expect(() =>
           adoptAgent({ ...at, positionsRoot: DEFAULT_POSITIONS_ROOT, positionName: "builder" }),
@@ -244,7 +245,7 @@ describe("a bob.yaml that is indented as a whole (bob#602)", () => {
     },
   );
 
-  it("a no-break space at an end of a value is a part of it: no role, tool, capability or flag", () => {
+  it("checks no-break spaces in role, tool, capability and resident values", () => {
     const hostRoot = join(root, "host");
     const at = { name, agentsRoot: join(root, "agents"), hostRoot };
     const path = join(agentDir, "bob.yaml");
@@ -302,9 +303,10 @@ describe("a bob.yaml that is indented as a whole (bob#602)", () => {
       writeFileSync(path, as("resident: \u00a0true\n"));
       expect(() => readResident(readBobYamlText(path))).toThrow("true or false");
     }
+    expect(() => readResident("resident: false\u00a0\n")).toThrow("true or false");
   });
 
-  it("a header may have a comment, and a value of its own when nothing is under it", () => {
+  it("both readers accept header comments and readBlock accepts web: {} alone", () => {
     expect(readBlock("agent: # who\n  role: coder\n", "agent")).toEqual({ role: "coder" });
     expect(readBlock("web: {}\n\n  # none\nagent:\n  role: coder\n", "web")).toEqual({});
     const twice = "web: {}\nweb:\n  port: 1\n";
@@ -340,7 +342,7 @@ describe("a bob.yaml that is indented as a whole (bob#602)", () => {
     }
   });
 
-  it("a key at the start of a line that begins with a no-break space is an error in the settings and ends the list before it", () => {
+  it("the no-break-space sibling causes a line 3 error in tps-mail and ends the capability list", () => {
     const mail = "tps-mail:\n  senders: [agent-b]\n\u00a0# note:\n  senders: [agent-c]\n";
     const capabilities = "capabilities:\n  - flair\n\u00a0# note:\n  - tps-mail\n";
     for (const text of [mail, capabilities]) expect(parseDocument(text).errors).toEqual([]);
@@ -348,7 +350,7 @@ describe("a bob.yaml that is indented as a whole (bob#602)", () => {
     expect(readCapabilities(capabilities)).toEqual(["flair"]);
   });
 
-  it("a line that begins with a no-break space and a # is not skipped as a comment", () => {
+  it("a no-break space followed by # after indentation is not skipped as a comment", () => {
     const mail = "tps-mail:\n  senders: [agent-b]\n  \u00a0# note:\n    senders: [agent-c]\n";
     expect(() => readBlock(mail, "tps-mail")).toThrow('expected "name: value"');
     const capabilities = "capabilities:\n  - flair\n  \u00a0# note:\n    - tps-mail\n";
@@ -379,13 +381,16 @@ describe("a bob.yaml that is indented as a whole (bob#602)", () => {
     "\uFEFF # header",
     "\uFEFF\t# header",
     "\uFEFF",
-  ])("a comment does not count for the common indentation: %j", (header) => {
-    const path = join(agentDir, "bob.yaml");
-    const text = "agent:\n  role: coder\ntools:\n  # note\n\t# note\n\n  allow: [read]\n";
-    writeFileSync(path, `${header}\n${deeper(text)}`);
-    expect(readBobYamlText(path)).toBe(`${header}\n${text}`);
-    expect(readAgentToolPolicy(agentDir).tools).toEqual(["read"]);
-  });
+  ])(
+    "a first-line comment or a byte order mark alone does not determine the common indentation (%j)",
+    (header) => {
+      const path = join(agentDir, "bob.yaml");
+      const text = "agent:\n  role: coder\ntools:\n  # note\n\t# note\n\n  allow: [read]\n";
+      writeFileSync(path, `${header}\n${deeper(text)}`);
+      expect(readBobYamlText(path)).toBe(`${header}\n${text}`);
+      expect(readAgentToolPolicy(agentDir).tools).toEqual(["read"]);
+    },
+  );
 
   it("no .ts file under src/ matches /readFile(Sync)?\\([^;]*yaml/i", () => {
     const src = join(import.meta.dir, "../../src");

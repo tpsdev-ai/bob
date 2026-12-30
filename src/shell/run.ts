@@ -2343,9 +2343,9 @@ export function resolveAgentToolPolicy(
   });
 }
 
-// The policy for an on-disk agent, for a caller that has only its directory. It
-// reads bob.yaml as resolveRunConfig does and fails closed when the file is
-// missing, roleless, or has no allowlist.
+// Resolve tool policy from an agent directory using the same bob.yaml text as
+// resolveRunConfig. Fails closed when the file is missing, roleless, or has no
+// allowlist.
 export function readAgentToolPolicy(agentDir: string): ToolPolicy {
   const yamlPath = join(agentDir, "bob.yaml");
   if (!existsSync(yamlPath)) {

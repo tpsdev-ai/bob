@@ -55,7 +55,7 @@ export function readCapabilities(yamlText: string): string[] {
       // name, not a number (as on main). Other lists still coerce scalars.
       return splitList(inner).map((item) => stripQuotes(item));
     }
-    // Any other value on this line, such as `|`, makes the lines under it no list.
+    // Only an empty remainder starts a block list.
     if (inline !== "") return [];
 
     // Block-sequence form: subsequent `  - item` lines until the next
@@ -69,7 +69,7 @@ export function readCapabilities(yamlText: string): string[] {
       if (/^[A-Za-z0-9_-]+\s*:/.test(l)) break;
       // A literal "-" prefix check on the text without leading spaces and tabs — avoids the
       // polynomial regex `^\s+-\s*(.+?)\s*$` (CodeQL js/polynomial-redos) on adversarial
-      // whitespace. (Column-0 keys are already handled by the break above.)
+      // whitespace.
       if (t.startsWith("-")) {
         items.push(stripQuotes(trimBlanks(t.slice(1))));
       } else {
@@ -1006,13 +1006,6 @@ const SUPPORTED_SHAPES =
 //     `subKey: value` lines indented deeper than its `-`. Every value in a
 //     mapping item is a scalar or an inline-flow list. (Needed by the
 //     observatory capability's `agents`.)
-//
-// Everything else THROWS BobYamlError — notably: a value on the header's own
-// line with further lines under it (`agent: |`), nested mappings (at block
-// level or inside a list item), nested lists, flow mappings (`{a: b}`), an
-// empty `-`, a list whose items mix scalars and mappings, ragged indentation,
-// and any line that isn't recognizable as one of the above. Growing past this
-// grammar means swapping in a real YAML parser, not widening this one.
 export function readBlock(yamlText: string, key: string): Record<string, unknown> | undefined {
   const lines = yamlText.split(/\r?\n/);
   let inBlock = false;
@@ -1025,7 +1018,7 @@ export function readBlock(yamlText: string, key: string): Record<string, unknown
   // The block-sequence list opened by the most recent value-less sub-key, if
   // it's still open. Closed by a sub-key at baseIndent, a column-0 key, or EOF.
   let list: OpenList | undefined;
-  // The line of our header when it has a value of its own, such as `agent: |`.
+  // Remember the header line if text remains after removing its comment.
   let valueLine: number | undefined;
 
   for (let i = 0; i < lines.length; i++) {
@@ -1041,8 +1034,8 @@ export function readBlock(yamlText: string, key: string): Record<string, unknown
       list = undefined;
       if (isOurs) {
         found = true;
-        // Alone, such a value (e.g. `discord: {}`) is ignored; with lines under it, it is
-        // refused below, since they are no settings then.
+        // An inline value alone contributes no settings. Reject subsequent
+        // content in this block after skipping blank lines and comments.
         valueLine = header.rest === "" ? undefined : lineNo;
       }
       continue;
@@ -1055,7 +1048,7 @@ export function readBlock(yamlText: string, key: string): Record<string, unknown
       throw new BobYamlError(
         key,
         valueLine,
-        `"${key}:" has a value on its own line, so the lines under it are not its settings. Leave nothing after the colon but a comment.`,
+        `"${key}:" has text after the colon. To put settings below it, leave the rest of the line blank or add only a comment.`,
       );
     }
     const indent = rawLine.length - rawLine.replace(/^ +/, "").length;
@@ -1332,8 +1325,7 @@ function addCronKv(obj: Record<string, string>, kv: string): void {
   obj[m[1]] = String(coerceScalar(m[2].trim()));
 }
 
-/** A line without the spaces and tabs at its start, the only white space that YAML has within a
- *  line: a no-break space is the first character of the line's text. */
+/** Remove leading spaces and tabs. Preserve a leading no-break space. */
 const unindented = (line: string): string => line.replace(/^[ \t]+/, "");
 
 /** The text without spaces and tabs at both ends. `trim()` takes a no-break space off too. */

@@ -216,7 +216,7 @@ describe("bob CLI", () => {
     ["", "bob.yaml"],
     ["  ", "a bob.yaml that is indented as a whole (bob#602)"],
   ] as const)
-    it(`align refuses a URL that differs from ${which} before opening the setup session`, () => {
+    it(`align reports a mismatched --flair-url for ${which} without printing the alignment start message`, () => {
       const home = scratchDir("bob-align-pin-cli-");
       try {
         const agent = initAgent({

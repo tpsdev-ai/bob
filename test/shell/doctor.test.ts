@@ -112,7 +112,6 @@ describe("runDoctor", () => {
     expect(wanted.some((c) => c.name.startsWith("web"))).toBe(true);
     expect(checks(plain.replace(/^(?=.)/gm, "  "))).toEqual(wanted);
 
-    // A wrong key in provider: is named with its line.
     const wrong = plain.replace("  context_window:", "  context_windw:");
     expect(wrong).not.toBe(plain);
     const line = wrong.split("\n").findIndex((l) => l.includes("context_windw")) + 1;
