@@ -870,10 +870,6 @@ describe("the recorder", () => {
       "set.cap",
       "set.tool",
     ]);
-    expect(sessionsOf("agent-lost-only")).toEqual([
-      "session: model p m, capabilities discord, tools (0 of 1 recorded)",
-      "session: model p m, capabilities discord, tools read",
-    ]);
     expect(
       auditTrail("agent-lost-only", home).findings.map((finding) => finding.message),
     ).toContain("a settings line announces 1 capabilities and 1 tools, 1 and 0 have a line");

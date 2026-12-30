@@ -192,13 +192,16 @@ function readFile(path: string, agent: string): TrailFile {
     if (line.k === "stop") stopped = true;
   });
   if (rest !== "") note(rows.length + 1, "a last line without its end", stopped);
-  // Counted after every line is read: a set's rows follow it, or came before a lost one.
-  const written = (kind: string, step: unknown): number =>
-    lines.filter((entry) => entry.k === kind && entry.step === step).length;
+  // Counted after every line is read, because the rows of a set follow it.
+  const written = new Map<string, number>();
+  for (const { k, step } of lines) {
+    if (k !== "set.cap" && k !== "set.tool") continue;
+    written.set(`${k} ${step}`, (written.get(`${k} ${step}`) ?? 0) + 1);
+  }
   for (const line of lines) {
     if (line.k !== "set") continue;
-    const caps = written("set.cap", line.n);
-    const tools = written("set.tool", line.n);
+    const caps = written.get(`set.cap ${line.n}`) ?? 0;
+    const tools = written.get(`set.tool ${line.n}`) ?? 0;
     if (line.caps === caps && line.tools === tools) continue;
     const count = (value: unknown): number | string =>
       typeof value === "number" && Number.isFinite(value) ? value : "?";
