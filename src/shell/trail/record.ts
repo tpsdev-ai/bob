@@ -143,6 +143,60 @@ export const TRAIL_MEM_OPS = ["search", "get", "list", "write", "delete", "start
 /** How it ended for its caller; `refused` is an answer 401 or 403 that the client could read. */
 export const TRAIL_MEM_RESULTS = ["ok", "not-found", "refused", "failed"] as const;
 export const TRAIL_MEM_VIS = ["private", "shared", "unknown"] as const;
+/** The reads bob makes at Google, by kind. A word stays here when the broker drops it:
+ *  `bob audit` calls a line with a word that is not listed damaged. */
+export const TRAIL_READ_OPS = [
+  "messages.list",
+  "threads.list",
+  "messages.get",
+  "threads.get",
+  "events.list",
+  "events.get",
+  "users.getProfile",
+  "calendarList.get",
+  "users.labels.list",
+  "unknown",
+] as const;
+/** How a read at Google ended: `ok`, a refusal of the broker, or a code of the setup's probes. */
+export const TRAIL_READ_CODES = [
+  "ok",
+  "WRITE_ENDPOINT",
+  "UNKNOWN_OPERATION",
+  "INVALID_PARAMETER",
+  "RESERVED_LABEL",
+  "INBOX_REQUIRED",
+  "QUERY_REFUSED",
+  "NO_GRANT",
+  "ORIGIN_NOT_ADMITTED",
+  "NO_LIVE_ADMISSION",
+  "POLICY_INVALID",
+  "GRANT_STALE",
+  "GRANT_REVOKED",
+  "OPERATION_NOT_GRANTED",
+  "PROBE_NOT_ADMITTED",
+  "SERVICE_MISSING",
+  "UNKNOWN_HANDLE",
+  "UNKNOWN_LABEL",
+  "UNKNOWN_CALENDAR",
+  "CALENDAR_REFUSED",
+  "HOSTILE_CURSOR",
+  "BUDGET_EXHAUSTED",
+  "DAILY_LIMIT",
+  "RECEIPT_UNAVAILABLE",
+  "RECONCILIATION_PENDING",
+  "INVALID_REQUEST",
+  "SERVICE_UNAVAILABLE",
+  "REDIRECT_REFUSED",
+  "RESPONSE_TOO_LARGE",
+  "MALFORMED_RESPONSE",
+  "UPSTREAM_FAILED",
+  "DECODE_REFUSED",
+  "PROBE_NOT_ALLOWED",
+  "PROFILE_FIRST",
+  "SETUP_BUDGET",
+  "LABEL_NOT_FOUND",
+  "LABEL_NOT_USER",
+] as const;
 export const TRAIL_PROGS = [
   "bash",
   "bun",
@@ -276,6 +330,15 @@ export const TRAIL_KINDS: Record<string, TrailKindSpec> = {
   },
   "set.cap": { name: { type: "name" } },
   "set.tool": { name: { type: "name" } },
+  read: { op: enumField(TRAIL_READ_OPS) },
+  "read.end": {
+    op: enumField(TRAIL_READ_OPS),
+    res: enumField(TRAIL_READ_CODES),
+    items: { type: "number" },
+    filtered: { type: "number" },
+    requests: { type: "number" },
+  },
+  "read.no": { op: enumField(TRAIL_READ_OPS), why: enumField(TRAIL_READ_CODES) },
 };
 
 const NAME_RE = /^[A-Za-z0-9._:/-]{1,64}$/;
