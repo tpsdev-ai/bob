@@ -285,7 +285,6 @@ export interface SetupOptions {
   /** The receipt store for an identity (production: Flair, signed as that identity). */
   readonly receipts: (identity: string) => BrokerReceiptStore;
   readonly out: (line: string) => void;
-  readonly now?: () => Date;
   readonly random?: RandomBytes;
   readonly consentTimeoutMs?: number;
   /** Writes the policy (test seam; default writeGooglePolicy). */
@@ -302,7 +301,6 @@ interface GrantRequest {
   readonly calendars: readonly { readonly id: string; readonly role: "own" | "share" }[];
   readonly labels: readonly string[];
   readonly fields: GooglePolicy["fields"];
-  readonly expiresAt: string;
   readonly limits: GooglePolicy["limits"];
   readonly lanModelPins: readonly string[];
 }
@@ -315,15 +313,17 @@ const GRANT_KEYS = [
   "calendars",
   "labels",
   "fields",
-  "expiresAt",
   "limits",
   "lanModelPins",
 ];
 
+/** Who signs the receipts of the setup. The policy does not name them. */
+const ISSUER = /^[A-Za-z0-9._@-]{1,128}$/;
+
 const isRecord = (v: unknown): v is Record<string, unknown> =>
   v !== null && typeof v === "object" && !Array.isArray(v);
 
-function readGrantRequest(path: string, agent: string, now: Date): GrantRequest {
+function readGrantRequest(path: string, agent: string): GrantRequest {
   let parsed: unknown;
   try {
     parsed = JSON.parse(readFileSync(path, "utf8"));
@@ -334,6 +334,10 @@ function readGrantRequest(path: string, agent: string, now: Date): GrantRequest 
   for (const key of Object.keys(parsed)) {
     if (key === "origins")
       throw new SetupRefusal("the grant request has an origins field; a grant names no origins");
+    if (key === "expiresAt")
+      throw new SetupRefusal(
+        "the grant request has an expiresAt field; a grant has no end date: take the field out",
+      );
     if (!GRANT_KEYS.includes(key))
       throw new SetupRefusal(`the grant request has an unknown key "${key}"`);
   }
@@ -341,8 +345,11 @@ function readGrantRequest(path: string, agent: string, now: Date): GrantRequest 
     if (!Object.hasOwn(parsed, key))
       throw new SetupRefusal(`the grant request is missing "${key}"`);
   }
+  const { issuer, ...grant } = parsed;
+  if (typeof issuer !== "string" || !ISSUER.test(issuer))
+    throw new SetupRefusal("the grant request is invalid: issuer is invalid");
   if (parsed.agent !== agent) throw new SetupRefusal("the grant request names another agent");
-  if (parsed.issuer === agent) throw new SetupRefusal("the grant's issuer must not be the agent");
+  if (issuer === agent) throw new SetupRefusal("the grant's issuer must not be the agent");
   const cals = parsed.calendars;
   if (!Array.isArray(cals)) throw new SetupRefusal("the grant request's calendars is not an array");
   for (const cal of cals) {
@@ -362,7 +369,7 @@ function readGrantRequest(path: string, agent: string, now: Date): GrantRequest 
   const candidate = {
     version: GOOGLE_POLICY_VERSION,
     status: "active",
-    ...parsed,
+    ...grant,
     calendars: cals.map((c) => ({
       id: c.id,
       role: c.role,
@@ -374,9 +381,6 @@ function readGrantRequest(path: string, agent: string, now: Date): GrantRequest 
   };
   const problem = googlePolicyProblem(candidate);
   if (problem) throw new SetupRefusal(`the grant request is invalid: ${problem}`);
-  if (!(Date.parse(parsed.expiresAt as string) > now.getTime())) {
-    throw new SetupRefusal("the grant request's expiresAt is not in the future");
-  }
   return parsed as unknown as GrantRequest;
 }
 
@@ -493,8 +497,7 @@ interface Attempt {
 const CALENDAR_PRIMARY_PATH = "/calendar/v3/users/me/calendarList/primary";
 
 async function steps(opts: SetupOptions, attempt: Attempt): Promise<void> {
-  const clock = opts.now ?? (() => new Date());
-  const grant = readGrantRequest(opts.grantPath, opts.agent, clock());
+  const grant = readGrantRequest(opts.grantPath, opts.agent);
   const client = readOAuthClient(opts.hostRoot);
   let prior: GooglePolicy | undefined;
   try {
@@ -609,21 +612,19 @@ async function steps(opts: SetupOptions, attempt: Attempt): Promise<void> {
   const policy: GooglePolicy = {
     version: GOOGLE_POLICY_VERSION,
     status: "active",
-    issuer: grant.issuer,
     agent: opts.agent,
     account: grant.account,
     operations: grant.operations,
     calendars,
     labels,
     fields: grant.fields,
-    expiresAt: grant.expiresAt,
     revision: (prior?.revision ?? 0) + 1,
     limits: grant.limits,
     lanModelPins: grant.lanModelPins,
   };
   // The commit: under the policy lock, only over the policy state setup started
-  // from, with the grant unexpired and both entries still absent; then both
-  // keychain entries, then the policy.
+  // from, with both entries still absent; then both keychain entries, then the
+  // policy.
   const path = await withGooglePolicyLock(opts.hostRoot, opts.agent, async () => {
     let current: GooglePolicy | undefined;
     try {
@@ -640,11 +641,6 @@ async function steps(opts: SetupOptions, attempt: Attempt): Promise<void> {
     if (!unchanged) {
       throw new SetupRefusal(
         "the policy changed while setup ran (a revoke or another setup); no credentials or policy were written",
-      );
-    }
-    if (!(Date.parse(grant.expiresAt) > clock().getTime())) {
-      throw new SetupRefusal(
-        "the grant's expiresAt passed while setup ran; no credentials or policy were written",
       );
     }
     for (const service of CREDENTIAL_SERVICES) {

@@ -913,7 +913,6 @@ describe("private answers (bob#478)", () => {
       [`family: ${FAMILY}`, "", "calendars"],
       [`family: ${FAMILY}`, "family: other@example.com", "calendars"],
       ["identity: receipts-a", "identity: ../a", "receipts_identity"],
-      ["identity: receipts-a", "identity: operator-a", "receipts_identity"],
       ["identity: receipts-a", `identity: ${AGENT}`, "receipts_identity"],
       ["  model:", "  modle:", "modle"],
     ] as const) {

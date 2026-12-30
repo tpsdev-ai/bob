@@ -22,7 +22,6 @@ const { root, port, idleMs, turnMs, mails, title, googleMs, badToken } = JSON.pa
 const hostRoot = join(root, "host");
 
 // Files with which the test changes things during a talk.
-const later = join(root, "later-ms"); // how far the clock is ahead, for a grant's expiry
 const swapPolicy = (file) => {
   if (existsSync(join(root, file))) {
     copyFileSync(join(root, file), googlePolicyPath(hostRoot, fake.AGENT));
@@ -32,8 +31,6 @@ const swapPolicy = (file) => {
 const { setTimeout: timer } = globalThis;
 globalThis.setTimeout = (work, ms, ...rest) =>
   timer(work, ms === 600_000 && idleMs !== undefined ? idleMs : ms, ...rest);
-const now = Date.now;
-Date.now = () => now() + (existsSync(later) ? Number(readFileSync(later, "utf8")) : 0);
 
 const [start, end] = ["15:00", "15:30"].map((t) => ({ dateTime: `2026-12-23T${t}:00Z` }));
 const answer = async (url) => {

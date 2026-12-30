@@ -145,8 +145,8 @@ export interface CredentialContext {
 }
 
 /** Drops the agent's tokens and refuses, unless the grant on disk is the one the tokens are for. */
-function checkGrant({ hostRoot, granted, now }: CredentialContext): void {
-  if (grantIsCurrent(hostRoot, granted, now && (() => now().getTime()))) return;
+function checkGrant({ hostRoot, granted }: CredentialContext): void {
+  if (grantIsCurrent(hostRoot, granted)) return;
   holder.clear(granted.agent);
   throw new GoogleAuthError("GRANT_STALE");
 }

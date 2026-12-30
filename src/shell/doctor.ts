@@ -834,16 +834,11 @@ function privateAnswersChecks(o: {
       return say("skip", "off: bob.yaml has no private_answers block; add one to turn them on");
     }
     sharedNames(policy, settings);
-    const { status, expiresAt } = policy;
-    if (status !== "active" || !(Date.parse(expiresAt) > Date.now())) {
-      const expired = `expired at ${new Date(expiresAt).toISOString()}`;
+    const { status } = policy;
+    if (status !== "active") {
       // Setup refuses while a grant is active or half revoked.
       const again = status === "revoked" ? setup : `${revoke} until it says revoked, then ${setup}`;
-      return say(
-        "fail",
-        `the Google grant ${status === "active" ? expired : `is ${status}`}`,
-        `run ${again}`,
-      );
+      return say("fail", `the Google grant is ${status}`, `run ${again}`);
     }
     if (offeredReadTools(policy.operations).length === 0) {
       return say(

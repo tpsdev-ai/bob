@@ -32,10 +32,8 @@ export interface GoogleCommandIo {
   ) => BrokerReceiptStore;
   readonly out: (line: string) => void;
   readonly err: (line: string) => void;
-  /** Setup seams (tests): the random source, the consent wait, the clock and the policy writer. */
-  readonly setup?: Partial<
-    Pick<SetupOptions, "random" | "consentTimeoutMs" | "now" | "writePolicy">
-  >;
+  /** Setup seams (tests): the random source, the consent wait and the policy writer. */
+  readonly setup?: Partial<Pick<SetupOptions, "random" | "consentTimeoutMs" | "writePolicy">>;
 }
 
 export function productionGoogleIo(): GoogleCommandIo {

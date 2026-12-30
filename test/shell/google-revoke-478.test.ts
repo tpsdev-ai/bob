@@ -207,7 +207,7 @@ describe("bob#478 stage 2 — the policy status", () => {
     }
   });
 
-  it("a policy of version 1 or 2 refuses, naming bob google setup; at version 3 an absent or unknown status refuses", () => {
+  it("a policy of version 1, 2 or 3 refuses, naming bob google setup; at version 4 an absent or unknown status refuses", () => {
     const { status: _status, ...noStatus } = basePolicy() as GooglePolicy;
     const path = googlePolicyPath(hostRoot, AGENT);
     mkdirSync(googlePolicyDir(hostRoot, AGENT), { recursive: true, mode: 0o700 });
@@ -216,6 +216,10 @@ describe("bob#478 stage 2 — the policy status", () => {
     const cases: Array<[unknown, string]> = [
       [{ ...noStatus, version: 1 }, old(1)],
       [{ ...basePolicy(), version: 2, principalId: "1", dmChannelId: "2" }, old(2)],
+      [
+        { ...basePolicy(), version: 3, issuer: "operator-a", expiresAt: "2099-01-01T00:00:00Z" },
+        old(3),
+      ],
       [noStatus, 'is missing "status"'],
       [{ ...noStatus, status: "enabled" }, "status must be active, revoking or revoked"],
       [{ ...noStatus, status: null }, "status must be active, revoking or revoked"],

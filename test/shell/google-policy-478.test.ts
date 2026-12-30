@@ -28,7 +28,6 @@ import {
 import {
   effectiveTaskLimits,
   googlePolicyPath,
-  grantIsCurrent,
   LABEL_NAME_MAX_CHARS,
   RESERVED_LABEL_IDS,
   readGooglePolicy,
@@ -229,18 +228,12 @@ describe("bob#478 policy store", () => {
     expect(refusal({ ...basePolicy(), agent: "agent-b" })).toMatch(/names another agent/);
   });
 
-  it("grantIsCurrent reads the policy file before the clock, and treats expiresAt as expired", () => {
-    const granted = basePolicy();
-    const expiry = Date.parse(granted.expiresAt);
-    writeGooglePolicy(hostRoot, granted);
-    expect(
-      grantIsCurrent(hostRoot, granted, () => {
-        rmSync(googlePolicyPath(hostRoot, AGENT));
-        return expiry - 1;
-      }),
-    ).toBe(true);
-    writeGooglePolicy(hostRoot, granted);
-    expect(grantIsCurrent(hostRoot, granted, () => expiry)).toBe(false);
+  it("policy-keys: a policy that names an issuer or an end date refuses", () => {
+    for (const key of ["issuer", "expiresAt"]) {
+      const message = refusal({ ...basePolicy(), [key]: "2099-01-01T00:00:00Z" });
+      expect(message).toContain("(the policy has an unknown key; it may hold version, ");
+      expect(message).not.toContain(key);
+    }
   });
 });
 

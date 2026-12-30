@@ -3,7 +3,7 @@
 // caller: the origin is the admission's bound one, it must be a question
 // in `bob talk`, and the admission token must be live. Before transport, each
 // request and retry re-reads the policy and re-checks the bound origin, the
-// live token, the grant, expiry, the operation, its parameters and the budgets;
+// live token, the grant, the operation, its parameters and the budgets;
 // the first request does so again after the intent receipt, and a retry writes
 // no other. After transport and before
 // content is published it re-checks the origin, the token and the grant;
@@ -93,7 +93,6 @@ export type BrokerDenial =
   | "POLICY_INVALID"
   | "GRANT_STALE"
   | "GRANT_REVOKED"
-  | "GRANT_EXPIRED"
   | "OPERATION_NOT_GRANTED"
   | "PROBE_NOT_ADMITTED"
   | "SERVICE_MISSING"
@@ -248,8 +247,7 @@ export function openGoogleGrant(opts: {
   turn?: GrantTurn;
 }): GoogleGrant {
   const { turn } = opts;
-  const { now } = opts;
-  if (turn && !grantIsCurrent(opts.hostRoot, turn.policy, now && (() => now().getTime()))) {
+  if (turn && !grantIsCurrent(opts.hostRoot, turn.policy)) {
     turn.lost?.();
     throw new GoogleGrantError("bob: the Google grant has changed or ended");
   }
@@ -494,9 +492,6 @@ function checkPolicy(state: GrantState): Check {
     return { ok: false, code: "GRANT_STALE" };
   }
   if (state.journal.epoch !== state.epoch) return { ok: false, code: "GRANT_STALE" };
-  if (!(Date.parse(policy.expiresAt) > state.now().getTime())) {
-    return { ok: false, code: "GRANT_EXPIRED" };
-  }
   if (state.turn !== undefined && !isDeepStrictEqual(policy, state.turn.policy)) {
     return { ok: false, code: "GRANT_STALE" };
   }

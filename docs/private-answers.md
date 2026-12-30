@@ -33,7 +33,7 @@ private_answers:
 - `calendars`: a short lower-case name for each calendar id. Each calendar the grant shares needs
   one. The agent's own calendar is called `assistant` unless you name it.
 - `receipts_identity`: the Flair agent id that signs the receipts of the Google reads. It must
-  differ from the agent and from the grant's issuer.
+  differ from the agent.
 
 ## What it needs
 
@@ -47,8 +47,9 @@ private_answers:
   `~/.bob/host/google/oauth-client.json`, with mode 0600, in a directory with mode 0700. Without it,
   setup refuses with `GOOGLE_CLIENT_INVALID`. Set the project's app to "In production": while it is in
   "Testing", Google ends a consent after 7 days.
-- Three identities in the Flair that the agent uses, all different: the agent, the grant's issuer (the
-  operator) and the one that signs the receipts.
+- Three different identities in the Flair that the agent uses: the agent, the operator (`issuer` in the
+  grant request, who signs the receipts of the setup) and the one that signs the receipts of the reads.
+  bob refuses the agent for either kind of receipt.
 - The grant request, a JSON file with all of these keys:
 
 ```json
@@ -63,7 +64,6 @@ private_answers:
   ],
   "labels": [],
   "fields": ["summary", "start", "end", "location", "description"],
-  "expiresAt": "2027-06-30T00:00:00Z",
   "limits": {
     "task": {},
     "daily": { "requests": 200, "items": 1000, "decodedBytes": 8388608 }
@@ -75,7 +75,6 @@ private_answers:
 - For calendars, `operations` needs `events.list`, and `events.get` for the details of one event.
   `fields` are what the model sees of an event.
 - A calendar of the agent's own account has the role `own`.
-- `expiresAt` must be in the future.
 - `limits.task` can lower a limit of one question, for example `{ "windowDays": 14 }`.
 - `lanModelPins` is not used by these answers.
 
@@ -183,8 +182,8 @@ and then revokes the Google credentials. Rerun it until it reports `revoked`. Un
 `private_answers` block, `bob doctor` reports the revoked grant as a failure. To start again, run the
 setup command.
 
-To renew an expired grant, revoke it, set a later `expiresAt` in the grant request, run the setup
-command.
+A grant has no end date. When Google has ended the permission, bob has no usable Google token: revoke
+the grant, then run the setup command again.
 
 A policy file that cannot be read stops the start of the agent and of a talk. Restore it. Without a copy, move it aside and run the
 revoke command until it reports `revoked`, before you run the setup command: a revoke that is still

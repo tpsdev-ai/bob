@@ -947,19 +947,6 @@ describe("bob#478 stage 3a — one authority for the whole turn", () => {
       requests: 0,
     },
     {
-      name: "the grant expired",
-      arm: ({ root }) => writeGooglePolicy(root, basePolicy({ expiresAt: "2020-01-01T00:00:00Z" })),
-      requests: 0,
-    },
-    {
-      name: "the expiry passed, the policy unchanged",
-      policy: { expiresAt: "2026-11-01T13:00:00Z" },
-      arm: ({ clock }) => {
-        clock.at = new Date("2026-11-01T13:00:00Z");
-      },
-      requests: 0,
-    },
-    {
       name: "an origin that is not a talk, on a grant without calendars",
       policy: { calendars: [] },
       arm: ({ double }) => {
@@ -1051,16 +1038,15 @@ describe("bob#478 stage 3a — authority that goes while a call runs", () => {
   const own = { ...WEEK, calendar: "assistant" };
 
   it.each(["calendar_events", "calendar_event"] as const)(
-    "expired-in-call: %s returns no content when the grant expires during its last refusal receipt",
+    "revoked-in-call: %s returns no content when the grant is revoked during its last refusal receipt",
     async (name) => {
       let ctx: Context | undefined;
       const receipts = memoryReceipts(undefined, (r) => {
         if (r.kind === "refusal" && ctx !== undefined)
-          ctx.clock.at = new Date("2026-11-01T13:00:00Z");
+          writeGooglePolicy(ctx.root, basePolicy({ status: "revoked" }));
       });
       ctx = await open({
         receipts,
-        policy: { expiresAt: "2026-11-01T13:00:00Z" },
         reply: (req) =>
           path(req).endsWith(`${OWN_CALENDAR}/events`) ? route(req) : { status: 404 },
       });
@@ -1132,12 +1118,6 @@ describe("bob#478 stage 3a — authority that goes while a call runs", () => {
     ["POLICY_INVALID", ({ root }) => writeFileSync(googlePolicyPath(root, AGENT), "{not json")],
     ["GRANT_REVOKED", ({ root }) => writeGooglePolicy(root, basePolicy({ status: "revoked" }))],
     ["GRANT_STALE", ({ root }) => writeGooglePolicy(root, reordered())],
-    [
-      "GRANT_EXPIRED",
-      ({ clock }) => {
-        clock.at = new Date(basePolicy().expiresAt);
-      },
-    ],
     ["NO_LIVE_ADMISSION", live({ token: {} })],
     ["ORIGIN_NOT_ADMITTED", live({ origin: { kind: "voice" } as never })],
   ];

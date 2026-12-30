@@ -467,8 +467,8 @@ export function sharedNames(policy: GooglePolicy, settings: PrivateAnswersBlock,
       `"calendars" must give one name to each calendar the Google grant shares, and to no other.`,
     );
   }
-  if ([policy.agent, policy.issuer, flairId].includes(settings.receiptsIdentity)) {
-    throw refuse(`"receipts_identity" must differ from the agent and from the grant's issuer.`);
+  if ([policy.agent, flairId].includes(settings.receiptsIdentity)) {
+    throw refuse(`"receipts_identity" must differ from the agent.`);
   }
   return names.filter((_, index) => policy.calendars[index]?.role === "share");
 }

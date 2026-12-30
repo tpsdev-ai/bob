@@ -1,0 +1,1 @@
+- **A Google grant has no end date (#613).** It ends with `bob google revoke`, or when Google ends the permission. The grant request has no `expiresAt` key. Its `issuer` names who signs the receipts of the setup and is not saved in the policy. bob refuses a policy file of version 1, 2 or 3 and names the steps to a new one.

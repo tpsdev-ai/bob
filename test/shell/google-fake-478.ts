@@ -15,9 +15,8 @@ export const SHARED_CALENDAR = "team-share@group.calendar.google.com";
 
 export function basePolicy(over: Partial<Record<keyof GooglePolicy, unknown>> = {}): GooglePolicy {
   return {
-    version: 3,
+    version: 4,
     status: "active",
-    issuer: "operator-a",
     agent: AGENT,
     account: ACCOUNT,
     operations: [
@@ -34,7 +33,6 @@ export function basePolicy(over: Partial<Record<keyof GooglePolicy, unknown>> = 
     ],
     labels: [{ id: USER_LABEL_ID, name: "Receipts" }],
     fields: ["from", "to", "subject", "date", "body", "summary", "start", "end"],
-    expiresAt: "2099-01-01T00:00:00Z",
     revision: 1,
     limits: { task: {}, daily: { requests: 1000, items: 10_000, decodedBytes: 64 * 1024 * 1024 } },
     lanModelPins: ["192.168.1.20"],
