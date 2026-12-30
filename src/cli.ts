@@ -6,9 +6,8 @@
 // the type surface + role-template structure before we hand-roll the
 // runtime.
 
-import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { providerBaseUrlRefusal } from "./shell/bob-yaml.js";
+import { providerBaseUrlRefusal, readBobYamlText } from "./shell/bob-yaml.js";
 import { runGoogleCommand } from "./shell/google-command.js";
 import {
   type Args,
@@ -442,7 +441,7 @@ async function align(
 // syncFlairSoul compares it with the operator's --flair-url selection.
 function readFlairBlock(agentDir: string): { url: string; agentId: string; keyFile: string } {
   const yamlPath = join(agentDir, "bob.yaml");
-  const block = readBlock(readFileSync(yamlPath, "utf8"), "flair");
+  const block = readBlock(readBobYamlText(yamlPath), "flair");
   const url = block?.url;
   const agentId = block?.agentId;
   const keyFile = block?.keyFile;
@@ -456,7 +455,7 @@ function readFlairBlock(agentDir: string): { url: string; agentId: string; keyFi
 }
 
 function readAgentRole(agentDir: string): string | undefined {
-  const block = readBlock(readFileSync(join(agentDir, "bob.yaml"), "utf8"), "agent");
+  const block = readBlock(readBobYamlText(join(agentDir, "bob.yaml")), "agent");
   return typeof block?.role === "string" ? block.role : undefined;
 }
 
