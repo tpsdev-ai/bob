@@ -221,13 +221,17 @@ remove() {
     agent=$(cat "$DIR/agent")
     grant=$LIVE/.bob/host/google/$agent/policy.json
     # A sign-in that was killed leaves its token in the .tmp, which the revoke would remove unread.
-    if [ -e "$grant.tmp" ]; then as mv "$grant.tmp" "$grant.cut" || true; fi
-    for file in "$grant" "$grant.cut"; do
-      if [ -e "$file" ] && ! { { [ "$file" = "$grant" ] || as mv "$file" "$grant"; } &&
-        as "$DIR/node" "$DIR/bob/bin/bob" google revoke --agent "$agent"; }; then
-        [ "$1" = --without-revoke ] || stop "Google has not taken bob's access back; the account stays."
-        echo "Take bob's access away yourself: myaccount.google.com/connections"
+    # So each .tmp gets a name of its own first. Then each file is revoked, in the place of $grant.
+    cut=$grant.cut.$(date +%s).$$
+    for file in "$grant.tmp" "$grant" "$grant".cut.* "$cut"; do
+      [ -e "$file" ] || continue
+      if [ "$file" = "$grant.tmp" ]; then
+        as mv "$file" "$cut" && continue
+      elif [ "$file" = "$grant" ] || as mv "$file" "$grant"; then
+        as "$DIR/node" "$DIR/bob/bin/bob" google revoke --agent "$agent" && continue
       fi
+      [ "$1" = --without-revoke ] || stop "Google has not taken bob's access back; the account stays."
+      echo "Take bob's access away yourself: myaccount.google.com/connections"
     done
     temp=$(as getconf DARWIN_USER_DIR 2>/dev/null) || temp= # half an account has none
     if listed entry && there entry; then dseditgroup -o edit -d "$NAME" -t user "$LIST"; fi

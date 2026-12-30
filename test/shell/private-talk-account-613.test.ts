@@ -40,10 +40,10 @@ const run = (command: string[], typed = "") => {
 const asRoot = (command: string, typed = "") =>
   run(["ssh", "here", `sudo sh -c '${command}'`], typed);
 const script = (words: string, typed = "") => asRoot(`sh ${SCRIPT} ${words}`, typed);
-/** Kills the script before its command number `n`, and then says `CUT`. */
+/** Kills the script before its command number `n`, and then says `CUT`; else how many it has run. */
 const cutAt = (n: number, words: string) =>
   asRoot(
-    `exec 9>&1; set -T; n=0; trap "n=\\$((n+1)); [ \\$n -ne ${n} ] || { echo CUT >&9; kill -9 \\$\\$; }" DEBUG; set -- ${words}; . ${SCRIPT}`,
+    `exec 9>&1; set -T; n=0; trap "n=\\$((n+1)); [ \\$n -ne ${n} ] || { echo CUT >&9; kill -9 \\$\\$; }" DEBUG; set -- ${words}; . ${SCRIPT}; echo COMMANDS $n >&9`,
     "y\n",
   );
 /** What the script may change, in words that have no time in them. macOS keeps an empty line for the
@@ -329,9 +329,12 @@ describe.skipIf(process.env.BOB_ACCOUNT_PROOFS !== "1")("private-talk-account.sh
       expect([early.code, early.text]).toEqual([1, expect.stringContaining("the account stays")]);
       expect(await open.ends()).not.toBe(0);
       expect(asRoot("id _bobtalk").code).toBe(0);
-      asRoot(`rm ${LIVE}/offline`);
+      // Then another one is killed. Its token must not take the place of the one before.
+      asRoot(`rm ${LIVE}/offline; cp -p ${grant} ${grant}.tmp`);
       const late = script("remove").text;
-      expect(late.match(/^revoked$/gm)).toHaveLength(2);
+      // A grant that is revoked already says `revoked` again, but has no token.
+      expect(late.match(/^revoked$/gm)).toHaveLength(3);
+      expect(late.match(/token in the policy file: revoked at Google$/gm)).toHaveLength(3);
       expect(late).toContain("\nrevoked\nRemoved: ");
       expect(machine()).toBe(before);
       expect(asRoot(`find /private /Users/Shared -xdev -user ${number} 2>/dev/null`).text).toBe("");
@@ -347,11 +350,20 @@ describe.skipIf(process.env.BOB_ACCOUNT_PROOFS !== "1")("private-talk-account.sh
       run(["tar", "-czf", join(root, "small.tgz"), "-C", join(root, "tar"), "package"]);
       small = folder("small", join(root, "small.tgz"), '[ "$2" != google ]', "exit 0");
       expect(script(small, "y\n")).toMatchObject({ code: 0 });
-      // What a sign-in leaves that was killed before its last step.
+      // What a sign-in leaves that was killed before its last step. In a folder of root the account
+      // cannot move the file aside; in its own the revoke fails.
       const grant = `${LIVE}/.bob/host/google/agent-a`;
       asRoot(`mkdir ${grant}; touch ${grant}/policy.json.tmp`);
-      expect(script("remove").code).toBe(1);
-      expect(asRoot("id _bobtalk").code).toBe(0);
+      for (const owner of ["root", "_bobtalk"]) {
+        asRoot(`chown -R ${owner} ${grant}`);
+        const said = script("remove");
+        expect([owner, said.code, said.text]).toEqual([
+          ...[owner, 1],
+          expect.stringContaining("the account stays"),
+        ]);
+        expect(asRoot("id _bobtalk").code).toBe(0);
+      }
+      asRoot(`mv ${grant}/policy.json ${grant}/policy.json.tmp; chown root ${grant}`);
       expect(script("remove --without-revoke").text).toContain("myaccount.google.com/connections");
       expect(machine()).toBe(before);
     },
@@ -408,14 +420,17 @@ describe.skipIf(process.env.BOB_ACCOUNT_PROOFS !== "1")("private-talk-account.sh
         [small, "remove"],
         ["remove", small],
       ] as const) {
-        for (let n = 4; ; n += 9) {
+        script(start, "y\n");
+        const last = Number(/COMMANDS (\d+)$/m.exec(cutAt(0, action).text)?.[1]);
+        expect(last).toBeGreaterThan(20);
+        // Every ninth command, and each of the last nine of `remove`: there it forgets what it made.
+        const end = action === "remove" ? last - 8 : last;
+        for (let n = 4; n <= last; n = Math.min(n + 9, Math.max(n + 1, end))) {
           script(start, "y\n");
+          // One or two commands more or less: `remove` waits only when something of the account runs.
           const cut = cutAt(n, action);
-          if (!cut.text.includes("CUT")) {
-            expect(cut).toMatchObject({ code: 0 });
-            break;
-          }
-          cuts += 1;
+          if (cut.text.includes("CUT")) cuts += 1;
+          else expect(cut).toMatchObject({ code: 0 });
           if (cuts % 2 === 0) expect(script(small, "y\n")).toMatchObject({ code: 0 });
           expect(script("remove")).toMatchObject({ code: 0 });
           expect(machine()).toBe(before);
