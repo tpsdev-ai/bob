@@ -31,13 +31,19 @@ import {
 } from "../../src/shell/run.js";
 import { assertTrailExtensionLoaded, createBobRuntimeFactory } from "../../src/shell/session.js";
 import { converse } from "../../src/shell/talk.js";
-import { auditTrail, formatReport } from "../../src/shell/trail/audit.js";
+import { auditTrail, formatReport, readPaths } from "../../src/shell/trail/audit.js";
 import { createTrailExtension } from "../../src/shell/trail/extension.js";
 import { TrailRecorder } from "../../src/shell/trail/record.js";
 import { createTurnAdmission } from "../../src/shell/turn-admission.js";
 
 const STUB_PROVIDER = "bob-trail-stub";
+const STUB_PROVIDER_TWO = "bob-trail-stub-other";
 const STUB_API = "bob-trail-stub-api";
+const SETTINGS_KINDS = new Set(["set", "set.cap", "set.tool"]);
+
+function withoutSettings<T extends { k?: unknown }>(lines: readonly T[]): T[] {
+  return lines.filter((line) => !SETTINGS_KINDS.has(String(line.k)));
+}
 
 let root: string;
 const runtimes: Array<{ dispose(): Promise<void> }> = [];
@@ -168,15 +174,15 @@ async function stubRuntime(steps: ScriptStep[], fields: object = {}): Promise<Mo
     authPath: join(root, "testbot", ".pi-agent", "auth.json"),
     modelsPath: null,
   });
-  modelRuntime.registerProvider(STUB_PROVIDER, {
-    name: "Stub",
-    apiKey: "stub-key",
-    api: STUB_API,
-    baseUrl: "http://localhost:0",
-    streamSimple: scriptedSteps(steps),
-    models: [
-      {
-        id: "claude-sonnet-4-6",
+  for (const name of [STUB_PROVIDER, STUB_PROVIDER_TWO])
+    modelRuntime.registerProvider(name, {
+      name: "Stub",
+      apiKey: "stub-key",
+      api: STUB_API,
+      baseUrl: "http://localhost:0",
+      streamSimple: scriptedSteps(steps),
+      models: ["claude-sonnet-4-6", "claude-haiku-4-5"].map((id) => ({
+        id,
         name: "Stub",
         api: STUB_API,
         reasoning: false,
@@ -185,9 +191,8 @@ async function stubRuntime(steps: ScriptStep[], fields: object = {}): Promise<Mo
         contextWindow: 200_000,
         maxTokens: 4096,
         ...fields,
-      },
-    ],
-  });
+      })),
+    });
   return modelRuntime;
 }
 
@@ -267,6 +272,11 @@ describe("a real pi session with a recorder", () => {
     expect(lines.filter((l) => l.k === "start")).toHaveLength(0);
     expect(lines.filter((l) => l.k === "stop")).toHaveLength(0);
     for (const line of [...toolLines, ...ends]) expect(line.turn).toBe(turns[0].n);
+    expect(toolLines.map((line) => line.file)).toEqual([1, 2]);
+    expect([...readPaths(trail.path)]).toEqual([
+      [1, "note.txt"],
+      [2, "42"],
+    ]);
     // The two calls run side by side, so either can end first; in DEFAULT_STEPS, the second fails.
     expect(
       [...ends]
@@ -350,6 +360,396 @@ describe("a real pi session with a recorder", () => {
     ]);
     expect(read.findings).toHaveLength(0);
   }, 30_000);
+
+  it("records a number for a `path` that is text at the top of a tool's checked input, and keeps paths out of the trail", async () => {
+    const clock = Date.UTC(2026, 11, 27, 9, 0, 0);
+    const trail = new TrailRecorder({
+      agent: "testbot",
+      home: root,
+      now: () => new Date(clock),
+      mono: () => 0,
+    });
+    const work = join(root, "testbot", "work");
+    const absNote = join(work, "abs-note.txt");
+    writeFileSync(absNote, "absolute note\n");
+    writeFileSync(join(work, "sk-live-marker123-note.txt"), "marker content\n");
+    const fixture = join(root, "file-tools-fixture.ts");
+    writeFileSync(
+      fixture,
+      [
+        "export default function (pi) {",
+        "  for (const [name, parameters] of [",
+        '    ["no_path", { type: "object", properties: {} }],',
+        '    ["num_path", { type: "object", properties: { path: { type: "number" } } }],',
+        '    ["refused_path", { type: "object", properties: { path: { type: "string" } } }],',
+        '    ["text_path", { type: "object", properties: { path: { type: "string" } } }],',
+        '    ["excluded_path", { type: "object", properties: {} }],',
+        "  ]) {",
+        "    pi.registerTool({",
+        "      name,",
+        "      label: name,",
+        "      description: name,",
+        "      parameters,",
+        "      async execute(_id, params) {",
+        '        const given = { num_path: \'{"path":42}\', text_path: \'{"path":"any.txt"}\' }[name] ?? "{}";',
+        '        if (JSON.stringify(params) !== given) throw new Error("changed");',
+        '        return { content: [{ type: "text", text: "ok" }], details: {} };',
+        "      },",
+        "    });",
+        "  }",
+        '  pi.on("tool_call", (event) => {',
+        '    if (event.toolName === "refused_path") {',
+        '      return { block: true, reason: "Operation aborted" };',
+        "    }",
+        "    return undefined;",
+        "  });",
+        "}",
+      ].join("\n"),
+    );
+    // The work capability itself, with a folder of its own for its jobs.
+    const workFixture = join(root, "work-tools-fixture.ts");
+    const capability = join(import.meta.dir, "../../src/capabilities/work/capability.ts");
+    writeFileSync(
+      workFixture,
+      [
+        `import { wireWork } from ${JSON.stringify(capability)};`,
+        "export default async function (pi) {",
+        `  await wireWork({ pi, stateRoot: ${JSON.stringify(join(root, "jobs"))} }).bootSweep;`,
+        "}",
+      ].join("\n"),
+    );
+    const patch = { path: "nested.patch", sha256: "0".repeat(64) };
+    const { runtime } = await buildLiveSession({
+      trail,
+      launch: true,
+      extraSources: { [fixture]: "file-tools-fixture", [workFixture]: "work-tools-fixture" },
+      tools: [
+        "read",
+        "ls",
+        "no_path",
+        "num_path",
+        "refused_path",
+        "text_path",
+        "apply_patch",
+        "excluded_path",
+      ],
+      excludeTools: ["excluded_path"],
+      steps: [
+        { calls: [{ id: "c1", name: "read", args: { path: "note.txt" } }] },
+        { calls: [{ id: "c2", name: "no_path", args: {} }] },
+        { calls: [{ id: "c3", name: "num_path", args: { path: 42 } }] },
+        { calls: [{ id: "c4", name: "refused_path", args: { path: "refused.txt" } }] },
+        { calls: [{ id: "c5", name: "read", args: { path: "sk-live-marker123-note.txt" } }] },
+        { calls: [{ id: "c6", name: "read", args: { path: absNote } }] },
+        { calls: [{ id: "c7", name: "ls", args: { path: "." } }] },
+        {
+          calls: [
+            {
+              id: "c8",
+              name: "apply_patch",
+              args: { patch_artifact: patch, expected_base: "0".repeat(40) },
+            },
+          ],
+        },
+        { calls: [{ id: "c9", name: "text_path", args: { path: "any.txt" } }] },
+        { text: "DONE" },
+      ],
+    });
+    await runtime.session.prompt("Run file checks.");
+
+    const read = auditTrail("testbot", root);
+    expect(read.findings).toEqual([]);
+    // Every capability and every active tool has a row under this session's set line.
+    const settings = read.files
+      .flatMap((file) => file.lines)
+      .filter((line) => SETTINGS_KINDS.has(String(line.k)));
+    const set = settings.find((line) => line.k === "set");
+    expect(set).toMatchObject({ caps: 2, tools: 7 });
+    const rowsOf = (kind: string) =>
+      settings.filter((line) => line.k === kind).map((line) => [line.name, line.step]);
+    expect(rowsOf("set.cap")).toEqual([
+      ["file-tools-fixture", set?.n],
+      ["work-tools-fixture", set?.n],
+    ]);
+    expect(rowsOf("set.tool")).toEqual([
+      ["apply_patch", set?.n],
+      ["ls", set?.n],
+      ["no_path", set?.n],
+      ["num_path", set?.n],
+      ["read", set?.n],
+      ["refused_path", set?.n],
+      ["text_path", set?.n],
+    ]);
+    const lines = withoutSettings(read.files.flatMap((file) => file.lines));
+    const turn = lines.find((l) => l.k === "turn")?.n as number;
+    expect(lines[0]?.k).toBe("turn");
+    expect(typeof turn).toBe("number");
+    const offset = turn - 1;
+    const line = (n: number, k: string, fields: Record<string, unknown>) => ({
+      v: 1,
+      agent: "testbot",
+      boot: trail.boot,
+      n: offset + n,
+      t: "2026-12-27T09:00:00.000Z",
+      mt: 0,
+      turn,
+      k,
+      ...fields,
+      h: expect.any(String),
+    });
+    expect(lines.filter((l) => l.k === "tool" || l.k === "tool.no")).toEqual([
+      line(4, "tool", { name: "read", file: 1 }),
+      line(8, "tool", { name: "no_path" }),
+      line(12, "tool", { name: "num_path" }),
+      line(16, "tool.no", { name: "refused_path", why: "cut-off" }),
+      line(19, "tool", { name: "read", file: 2 }),
+      line(23, "tool", { name: "read", file: 3 }),
+      line(27, "tool", { name: "ls", file: 4 }),
+      line(31, "tool", { name: "apply_patch" }),
+      line(35, "tool", { name: "text_path", file: 5 }),
+    ]);
+    expect(
+      lines.filter((l) => l.k === "tool.end").map((l) => [l.n, l.step, l.name, l.res]),
+    ).toEqual([
+      [offset + 5, offset + 4, "read", "ok"],
+      [offset + 9, offset + 8, "no_path", "ok"],
+      [offset + 13, offset + 12, "num_path", "ok"],
+      [offset + 20, offset + 19, "read", "ok"],
+      [offset + 24, offset + 23, "read", "ok"],
+      [offset + 28, offset + 27, "ls", "ok"],
+      [offset + 32, offset + 31, "apply_patch", "ok"],
+      [offset + 36, offset + 35, "text_path", "ok"],
+    ]);
+    const fileRows = readFileSync(trail.path.replace(/\.jsonl$/, ".files"), "utf8").split("\n");
+    expect(fileRows.at(-1)).toBe("");
+    expect(fileRows.slice(0, -1).map((row) => JSON.parse(row))).toEqual([
+      [1, "note.txt"],
+      [2, "sk-live-marker123-note.txt"],
+      [3, absNote],
+      [4, "."],
+      [5, "any.txt"],
+    ]);
+    const trailRaw = readFileSync(trail.path, "utf8");
+    expect(trailRaw).not.toContain("sk-live-marker123");
+    expect(trailRaw).not.toContain("abs-note.txt");
+    expect(trailRaw).not.toContain("nested.patch");
+  }, 30_000);
+
+  it("runs a tool as before when the list of paths cannot be made", async () => {
+    const trail = new TrailRecorder({ agent: "testbot", home: root });
+    trail.start({ ver: "1.0.0", pid: process.pid });
+    mkdirSync(trail.path.replace(/\.jsonl$/, ".files"));
+    const { runtime } = await buildLiveSession({
+      trail,
+      launch: true,
+      steps: [
+        { calls: [{ id: "c1", name: "read", args: { path: "note.txt" } }] },
+        { text: "DONE" },
+      ],
+    });
+    const results: unknown[] = [];
+    runtime.session.subscribe((event) => {
+      if (event.type === "tool_execution_end") results.push([event.isError, event.result.content]);
+    });
+    await runtime.session.prompt("Read note.txt.");
+    expect(results).toEqual([[false, [{ type: "text", text: "hello from the file\n" }]]]);
+    const read = auditTrail("testbot", root);
+    expect(read.findings).toEqual([]);
+    const tools = read.files[0].lines.filter((l) => l.k === "tool" || l.k === "tool.end");
+    expect(tools.map((l) => [l.k, l.name, l.res, l.file])).toEqual([
+      ["tool", "read", undefined, undefined],
+      ["tool.end", "read", "ok", undefined],
+    ]);
+  }, 30_000);
+});
+
+describe("the settings a real session reports", () => {
+  it("writes set, a set.cap for each configured capability and a set.tool for each active tool before the first turn", async () => {
+    const trail = new TrailRecorder({ agent: "testbot", home: root });
+    const fixture = join(root, "settings-fixture.ts");
+    writeFileSync(
+      fixture,
+      [
+        "export default function (pi) {",
+        "  pi.registerTool({",
+        '    name: "fixture_tool",',
+        '    label: "fixture_tool",',
+        '    description: "fixture_tool",',
+        '    parameters: { type: "object", properties: {}, additionalProperties: false },',
+        "    async execute() { return { content: [], details: {} }; },",
+        "  });",
+        "}",
+      ].join("\n"),
+    );
+    const unnamed = join(root, "unnamed.ts");
+    writeFileSync(unnamed, "export default function () {}\n");
+    const { runtime } = await buildLiveSession({
+      trail,
+      launch: true,
+      role: "builder",
+      think: "high",
+      extraSources: { [fixture]: "fixture" },
+      unnamedSource: unnamed,
+      tools: ["read", "fixture_tool"],
+      excludeTools: ["fixture_tool"],
+      steps: [{ text: "DONE" }],
+    });
+    await runtime.session.prompt("Hi.");
+    const lines = auditTrail("testbot", root).files.flatMap((file) => file.lines);
+    expect(lines.map((line) => [line.k, line.name])).toEqual([
+      ["set", undefined],
+      ["set.cap", "fixture"],
+      ["set.tool", "read"],
+      ["turn", undefined],
+      ["model", undefined],
+      ["model.end", undefined],
+      ["turn.end", undefined],
+    ]);
+    expect(lines[0]).toMatchObject({
+      role: "builder",
+      prov: STUB_PROVIDER,
+      model: "claude-sonnet-4-6",
+      think: "high",
+    });
+    expect(lines[1].step).toBe(lines[0].n);
+    expect(lines[2].step).toBe(lines[0].n);
+    expect(lines[0].n).toBeLessThan(lines[3].n as number);
+  }, 30_000);
+
+  it("writes settings that were written whole not a second time in a row, and none on a reload", async () => {
+    const trail = new TrailRecorder({ agent: "testbot", home: root });
+    const model = { reasoning: true };
+    const high = await buildLiveSession({ trail, role: "builder", think: "high", model });
+    await buildLiveSession({ trail, role: "builder", think: "high", model });
+    const lines = () => auditTrail("testbot", root).files.flatMap((file) => file.lines);
+    expect(lines().map((line) => [line.k, line.name])).toEqual([
+      ["set", undefined],
+      ["set.tool", "read"],
+    ]);
+
+    await buildLiveSession({ trail, think: "low", model });
+    expect(lines().map((line) => [line.k, line.name])).toEqual([
+      ["set", undefined],
+      ["set.tool", "read"],
+      ["set", undefined],
+      ["set.tool", "read"],
+    ]);
+    const sets = lines().filter((line) => line.k === "set");
+    expect(sets.map((line) => [line.think, Object.hasOwn(line, "role")])).toEqual([
+      ["high", true],
+      ["low", false],
+    ]);
+
+    // Neither another level chosen in the session nor a reload writes a settings line. Its settings are
+    // not the ones written last, so a write would show.
+    expect(high.runtime.session.thinkingLevel).toBe("high");
+    high.runtime.session.setThinkingLevel("low");
+    expect(high.runtime.session.thinkingLevel).toBe("low");
+    await (high.runtime.session as unknown as { reload(): Promise<void> }).reload();
+    expect(lines().map((line) => [line.k, line.name])).toEqual([
+      ["set", undefined],
+      ["set.tool", "read"],
+      ["set", undefined],
+      ["set.tool", "read"],
+    ]);
+    expect(auditTrail("testbot", root).findings).toEqual([]);
+  }, 30_000);
+
+  it("writes the settings of a session made inside a turn under that turn's number", async () => {
+    const trail = new TrailRecorder({ agent: "testbot", home: root });
+    await buildLiveSession({ trail, steps: [{ text: "DONE" }] });
+    const admission = createTurnAdmission({
+      log: () => {},
+      trail,
+      ownSession: async () => {
+        const built = await buildLiveSession({
+          trail,
+          provider: STUB_PROVIDER_TWO,
+          steps: [{ text: "DONE" }],
+        });
+        return { session: built.runtime.session as unknown as RunSession, close: () => {} };
+      },
+    });
+    admission.start();
+    await admission.admitTurn({ kind: "discord", channelId: "1" }, "Hi.");
+    const read = auditTrail("testbot", root);
+    expect(read.findings).toEqual([]);
+    const lines = read.files.flatMap((file) => file.lines);
+    const sets = lines.filter((line) => line.k === "set");
+    expect(sets.map((line) => line.prov)).toEqual([STUB_PROVIDER, STUB_PROVIDER_TWO]);
+    const turn = lines.find((line) => line.k === "turn")?.n;
+    expect(typeof turn).toBe("number");
+    expect(sets[0].turn).toBeUndefined();
+    expect(sets[1].turn).toBe(turn);
+    for (const set of sets) {
+      const rows = lines.filter(
+        (line) => (line.k === "set.cap" || line.k === "set.tool") && line.step === set.n,
+      );
+      expect(rows.map((line) => [line.k, line.name])).toEqual([["set.tool", "read"]]);
+      expect(set).toMatchObject({ caps: 0, tools: 1 });
+    }
+    const report = formatReport(read).filter((text) => text.includes(" session: "));
+    expect(report.map((text) => text.slice(text.indexOf("session:")))).toEqual(
+      [STUB_PROVIDER, STUB_PROVIDER_TWO].map(
+        (name) => `session: model ${name} claude-sonnet-4-6, tools read`,
+      ),
+    );
+  }, 30_000);
+
+  it("keeps the settings rows when a person chooses another model later", async () => {
+    const trail = new TrailRecorder({ agent: "testbot", home: root });
+    const { runtime } = await buildLiveSession({
+      trail,
+      steps: [{ text: "DONE" }, { text: "DONE" }],
+    });
+    const session = runtime.session as unknown as {
+      model?: { id: string };
+      prompt(text: string): Promise<void>;
+      setModel(model: object): Promise<void>;
+    };
+    await session.prompt("Hi.");
+    const lines = () => auditTrail("testbot", root).files.flatMap((file) => file.lines);
+    const settings = () =>
+      lines()
+        .filter((line) => SETTINGS_KINDS.has(String(line.k)))
+        .map((line) => ({ ...line }));
+    const before = settings();
+    expect(before.map((line) => line.k)).toEqual(["set", "set.tool"]);
+    const model = session.model;
+    if (model === undefined) throw new Error("missing session model");
+    await session.setModel({ ...model, id: "claude-haiku-4-5" });
+    expect(session.model?.id).toBe("claude-haiku-4-5");
+    await session.prompt("Again.");
+    expect(settings()).toEqual(before);
+    expect(
+      lines()
+        .filter((line) => line.k === "model")
+        .map((line) => line.model),
+    ).toEqual(["claude-sonnet-4-6", "claude-haiku-4-5"]);
+  }, 30_000);
+
+  it("writes no settings line when a check of the session factory refuses the session", async () => {
+    const missingToolTrail = new TrailRecorder({ agent: "testbot", home: root });
+    await expect(
+      buildLiveSession({ trail: missingToolTrail, tools: ["read", "missing_tool"] }),
+    ).rejects.toThrow(/not active in the session/);
+    expect(auditTrail("testbot", root).files).toHaveLength(0);
+
+    // The last two checks: each needs a method that this session does not have.
+    for (const [method, message] of [
+      ["reload", /no reload\(\)\/bindExtensions\(\)/],
+      ["steer", /does not expose pi's agent stream function/],
+    ] as const) {
+      const trail = new TrailRecorder({ agent: "testbot", home: root });
+      const buildSession: typeof createAgentSessionFromServices = async (args) => {
+        const built = await createAgentSessionFromServices(args);
+        Object.defineProperty(built.session, method, { value: undefined, writable: true });
+        return built;
+      };
+      await expect(buildLiveSession({ trail, buildSession })).rejects.toThrow(message);
+      expect(auditTrail("testbot", root).files).toHaveLength(0);
+    }
+  }, 30_000);
 });
 
 describe("a session that cannot be made before a turn opens", () => {
@@ -420,8 +820,16 @@ interface LiveSessionOptions {
   launch?: boolean;
   setupSoulPath?: string;
   extraSources?: Record<string, string>;
+  /** A source that the configuration has no capability name for. */
+  unnamedSource?: string;
   tools?: string[];
+  excludeTools?: string[];
+  role?: string;
+  think?: "off" | "low" | "high";
+  /** The provider that this session's config names; the stub registers two, each with the same two model ids. */
+  provider?: string;
   exit?: (code: number) => void;
+  buildSession?: typeof createAgentSessionFromServices;
   /** Where the session is saved; in memory when absent. */
   sessions?: SessionManager;
 }
@@ -430,18 +838,24 @@ interface LiveSessionOptions {
 async function buildLiveSession(opts: LiveSessionOptions) {
   const modelRuntime = await stubRuntime(opts.steps ?? DEFAULT_STEPS, opts.model);
   const agentDir = join(root, "testbot");
+  const provider = opts.provider ?? STUB_PROVIDER;
   const config: RunSessionConfig = {
-    provider: STUB_PROVIDER,
+    provider,
     model: "claude-sonnet-4-6",
     appendSystemPrompt: "You are Testbot.",
     cwd: join(agentDir, "work"),
     piAgentDir: join(agentDir, ".pi-agent"),
-    extensionSources: Object.keys(opts.extraSources ?? {}),
+    extensionSources: [
+      ...Object.keys(opts.extraSources ?? {}),
+      ...(opts.unnamedSource !== undefined ? [opts.unnamedSource] : []),
+    ],
     capabilityBySource: opts.extraSources ?? {},
     capabilityEnv: {},
     tools: opts.tools ?? (opts.setupSoulPath !== undefined ? ["read", "write_soul"] : ["read"]),
-    modelLimits: { provider: STUB_PROVIDER, model: "claude-sonnet-4-6", contextWindow: 200_000 },
+    modelLimits: { provider, model: "claude-sonnet-4-6", contextWindow: 200_000 },
     ...(opts.trail && { trail: opts.trail }),
+    ...(opts.role !== undefined ? { role: opts.role } : {}),
+    ...(opts.think !== undefined ? { thinking: opts.think } : {}),
     ...(opts.admission !== undefined ? { turnAdmission: opts.admission } : {}),
     ...(opts.launch === true ? { launch: true } : {}),
     ...(opts.setupSoulPath !== undefined ? { setupSoulPath: opts.setupSoulPath } : {}),
@@ -450,13 +864,13 @@ async function buildLiveSession(opts: LiveSessionOptions) {
     config,
     policy: {
       tools: config.tools,
-      excludeTools: [],
+      excludeTools: opts.excludeTools ?? [],
       resident: false,
       allowResidentShell: false,
     },
     deps: { log: () => {}, exit: opts.exit ?? (() => {}) },
     modelRuntime,
-    buildSession: createAgentSessionFromServices,
+    buildSession: opts.buildSession ?? createAgentSessionFromServices,
   });
   const runtime = await createAgentSessionRuntime(bobFactory, {
     cwd: config.cwd,
@@ -512,16 +926,18 @@ describe("a voice-origin turn through the real session factory", () => {
   it("tells the calls of one message apart, also when they share one id", async () => {
     const trail = new TrailRecorder({ agent: "testbot", home: root });
     const names = ["reachy_say", "mail_send", "sk-marker123", "mail_send", "reachy_say"];
-    const lines = await voiceTurn(names, trail);
+    const lines = withoutSettings(await voiceTurn(names, trail));
+    const turn = lines.find((l) => l.k === "turn")?.n as number;
+    expect(typeof turn).toBe("number");
     const calls = lines.filter((l) => String(l.k).startsWith("tool"));
     expect(calls.map((l) => [l.n, l.k, l.name, l.why ?? l.res, l.step])).toEqual([
-      [4, "tool", "reachy_say", undefined, undefined],
-      [5, "tool.no", "mail_send", "role", undefined],
-      [6, "tool.no", "unlisted", "unknown-tool", undefined],
-      [7, "tool.no", "mail_send", "role", undefined],
-      [8, "tool", "reachy_say", undefined, undefined],
-      [9, "tool.end", "reachy_say", "ok", 4],
-      [10, "tool.end", "reachy_say", "ok", 8],
+      [turn + 3, "tool", "reachy_say", undefined, undefined],
+      [turn + 4, "tool.no", "mail_send", "role", undefined],
+      [turn + 5, "tool.no", "unlisted", "unknown-tool", undefined],
+      [turn + 6, "tool.no", "mail_send", "role", undefined],
+      [turn + 7, "tool", "reachy_say", undefined, undefined],
+      [turn + 8, "tool.end", "reachy_say", "ok", turn + 3],
+      [turn + 9, "tool.end", "reachy_say", "ok", turn + 7],
     ]);
     // One request asked for the calls and one, after them, gave the answer.
     expect(lines.map((l) => l.k).filter((kind) => kind !== "tool")).toEqual([
@@ -570,7 +986,7 @@ describe("an interactive launch records one turn per agent run", () => {
     await (runtime.session as unknown as { prompt(text: string): Promise<void> }).prompt(
       "Read note.txt.",
     );
-    const lines = auditTrail("testbot", root).files.flatMap((file) => file.lines);
+    const lines = withoutSettings(auditTrail("testbot", root).files.flatMap((file) => file.lines));
     expect(lines.map((l) => l.k)).toEqual([
       "turn",
       "model",
@@ -581,7 +997,9 @@ describe("an interactive launch records one turn per agent run", () => {
       "model.end",
       "turn.end",
     ]);
-    expect(lines.slice(1).map((l) => l.turn)).toEqual([1, 1, 1, 1, 1, 1, 1]);
+    expect(lines.filter((l) => l.turn !== undefined).map((l) => l.turn)).toEqual(
+      Array(7).fill(lines.find((l) => l.k === "turn")?.n),
+    );
     expect(lines.at(-1)?.res).toBe("ok");
   }, 30_000);
 
@@ -599,7 +1017,7 @@ describe("an interactive launch records one turn per agent run", () => {
     });
     const session = runtime.session as unknown as { prompt(text: string): Promise<void> };
     for (const prompt of ["One.", "Two.", "Three.", "Four."]) await session.prompt(prompt);
-    const lines = auditTrail("testbot", root).files.flatMap((file) => file.lines);
+    const lines = withoutSettings(auditTrail("testbot", root).files.flatMap((file) => file.lines));
     const ends = lines.filter((l) => l.k === "turn.end").map((l) => l.res);
     expect(ends).toEqual(["failed", "ok", "cut-off", "ok"]);
     const calls = lines.filter((l) => l.k === "model.end").map((l) => l.res);
@@ -1202,16 +1620,18 @@ describe("an interactive launch records one turn per agent run", () => {
     expect(aborting).toBeDefined();
     await aborting;
     const read = auditTrail("testbot", root);
-    const lines = read.files.flatMap((file) => file.lines);
+    const lines = withoutSettings(read.files.flatMap((file) => file.lines));
+    const turn = lines.find((l) => l.k === "turn")?.n as number;
+    expect(typeof turn).toBe("number");
     const others = lines.filter((l) => l.k !== "model" && l.k !== "model.end");
     expect(others.map((l) => [l.n, l.k, l.name, l.why ?? l.res, l.step])).toEqual([
-      [1, "turn", undefined, undefined, undefined],
-      [4, "tool", "read", undefined, undefined],
-      [5, "tool.no", "read", "cut-off", undefined],
-      [6, "tool.end", "read", "failed", 4],
-      [9, "turn.end", undefined, "cut-off", undefined],
+      [turn, "turn", undefined, undefined, undefined],
+      [turn + 3, "tool", "read", undefined, undefined],
+      [turn + 4, "tool.no", "read", "cut-off", undefined],
+      [turn + 5, "tool.end", "read", "failed", turn + 3],
+      [turn + 8, "turn.end", undefined, "cut-off", undefined],
     ]);
-    for (const line of lines.slice(1)) expect(line.turn).toBe(1);
+    for (const line of lines.slice(1)) expect(line.turn).toBe(turn);
     expect(read.findings).toHaveLength(0);
   }, 30_000);
 });
@@ -1304,12 +1724,13 @@ describe("runAgent keeps one turn across its own re-prompts", () => {
       timer,
     });
     expect(res.exitCode).toBe(1);
-    const lines = auditTrail("testbot", root).files.flatMap((file) => file.lines);
+    const lines = withoutSettings(auditTrail("testbot", root).files.flatMap((file) => file.lines));
+    const turn = lines.find((l) => l.k === "turn")?.n;
     expect(lines.map((l) => [l.k, l.turn, l.res])).toEqual([
       ["turn", undefined, undefined],
-      ["model", 1, undefined],
-      ["model.end", 1, "cut-off"],
-      ["turn.end", 1, "timeout"],
+      ["model", turn, undefined],
+      ["model.end", turn, "cut-off"],
+      ["turn.end", turn, "timeout"],
     ]);
   }, 30_000);
 
@@ -1432,6 +1853,7 @@ describe("a terminal session writes stop when the mode exits the process", () =>
       writeFileSync(
         script,
         [
+          `import { readFileSync, writeFileSync } from "node:fs";`,
           `import { join } from "node:path";`,
           `import { initAgent } from ${initMod};`,
           `import { resolveRunConfig } from ${runMod};`,
@@ -1450,6 +1872,9 @@ describe("a terminal session writes stop when the mode exits the process", () =>
           `  flairKeysDir: join(agentsRootArg, ".flair", "keys"),`,
           `  skipFlair: true,`,
           `});`,
+          // The same role, in quotes and with spaces, as a person may write it.
+          `const yaml = join(agentsRootArg, agent, "bob.yaml");`,
+          `writeFileSync(yaml, readFileSync(yaml, "utf8").replace("role: ea", 'role: " ea "'));`,
           `const resolved = resolveRunConfig({ name: agent, agentsRoot: agentsRootArg });`,
           `const trail = openTrail({ agent });`,
           `const isSetup = modeKind === "setup";`,
@@ -1482,8 +1907,15 @@ describe("a terminal session writes stop when the mode exits the process", () =>
       const read = auditTrail("terminal-bot");
       expect(read.findings).toHaveLength(0);
       const lines = read.files.flatMap((file) => file.lines);
-      expect(lines.map((l) => l.k)).toEqual(["start", "stop"]);
-      expect(lines[1].rc).toBe(0);
+      expect(lines.filter((l) => l.k === "start" || l.k === "stop").map((l) => l.k)).toEqual([
+        "start",
+        "stop",
+      ]);
+      expect(lines.at(-1)?.rc).toBe(0);
+      const sets = lines.filter((l) => l.k === "set");
+      expect(sets).toHaveLength(1);
+      expect(sets[0]).toMatchObject({ role: "ea", prov: "ollama", model: "m" });
+      expect(Object.hasOwn(sets[0], "think")).toBe(false);
     }, 30_000);
   }
 });

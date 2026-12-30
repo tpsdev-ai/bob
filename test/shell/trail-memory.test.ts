@@ -1402,7 +1402,7 @@ describe("the report's memory clause", () => {
           `${clock} memory: 1 held back`,
           `${clock} stop, exit code 0`,
           "No faults found in the files.",
-          "Not recorded yet: files; which lookups a talk makes.",
+          "What a program does that a tool starts is not recorded.",
           "The agent's own account writes these files.",
         ]);
       },

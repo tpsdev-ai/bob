@@ -255,21 +255,22 @@ describe("bob talk: questions and answers (bob#613)", () => {
       const places = all.filter((l) => l.k === "conn").map((l) => l.host);
       expect(new Set(places)).toEqual(new Set(["127.0.0.1"]));
       expect(path.startsWith(`${join(home, ".bob", "trail", AGENT)}${sep}`)).toBe(true);
-      // The model is asked twice for each question.
+      // The model is asked twice for each question, with one lookup between.
       const call = ["model", "req", "model.end"];
-      const calls = [...call, ...call];
+      const calls = [...call, "tool", "tool.end", ...call];
       const question = ["turn", ...calls, "turn.end"];
       expect(lines.map((l) => l.k)).toEqual(["start", ...question, ...question, "stop"]);
-      for (const turn of [lines[1], lines[9]]) {
+      for (const turn of [lines[1], lines[11]]) {
         const own = lines.filter((l) => l.turn === turn.n);
         expect([turn.org, ...own.map((l) => l.k)]).toEqual(["talk", ...calls, "turn.end"]);
         expect(own.filter((l) => l.res !== undefined).map((l) => l.res)).toEqual([
           "ok",
           "ok",
           "ok",
+          "ok",
         ]);
       }
-      expect(lines[17].rc).toBe(0);
+      expect(lines[21].rc).toBe(0);
       const raw = readFileSync(path, "utf8");
       expect(raw).not.toContain(one);
       expect(raw).not.toContain(two);
@@ -319,6 +320,25 @@ describe("bob talk: questions and answers (bob#613)", () => {
         const held = readFileSync(file, "utf8");
         for (const mark of marks) expect(held.includes(mark), `${mark} in ${file}`).toBe(false);
       }
+    },
+    LIMIT,
+  );
+
+  it(
+    "no-trail: when the trail folder cannot be written, no lookup is made and no answer is given",
+    async () => {
+      const t = setUp();
+      mkdirSync(join(t.root, "home", ".bob"), { recursive: true });
+      writeFileSync(join(t.root, "home", ".bob", "trail"), "not a folder");
+      const talk = t.open();
+      talk.type("what is on tomorrow?\r");
+      await talk.shows(
+        `${SHOW}  ${NO_ANSWER_LINE}\r\n\u001B[?7h${SHOW}  (no audit trail)\r\n${SHOWN}`,
+      );
+      talk.type("exit\r");
+      expect(await talk.ends()).toBe(0);
+      expect(t.requests).toHaveLength(1);
+      expect(seenBy(t).asked).toEqual([]);
     },
     LIMIT,
   );
@@ -593,6 +613,36 @@ describe("bob talk: the end and the locks (bob#613)", () => {
       LIMIT,
     );
   }
+
+  it.each([
+    ["exit", "exit\r"],
+    ["Ctrl-C", "\u0003"],
+  ])(
+    "cut-short: a lookup during which %s ends the talk has no end in the trail, and the call after it no line",
+    async (_what, typed) => {
+      const calls = [...(LOOKUP.calls ?? []), ["mail_search", { query: "plan" }]] as Said["calls"];
+      const operations = ["events.list", "events.get", "messages.list", "messages.get"];
+      const t = setUp({ policy: { operations }, say: () => ({ calls }) });
+      const talk = t.open({ googleMs: 3 * WAIT_MS });
+      talk.type("one\r");
+      await until(
+        () => existsSync(join(t.root, "asked-google")),
+        () => talk.screen(),
+      );
+      talk.type(typed);
+      expect(await talk.ends()).toBe(0);
+      const read = auditTrail(AGENT, join(t.root, "home"));
+      expect(read.findings).toEqual([]);
+      const lines = read.files[0]?.lines ?? [];
+      const from = lines.findIndex((l) => l.k === "tool");
+      expect(lines.slice(from).filter((l) => !/^(conn|req)/.test(l.k))).toMatchObject([
+        { k: "tool", name: "calendar_events" },
+        { k: "turn.end", res: "cut-off" },
+        { k: "stop" },
+      ]);
+    },
+    LIMIT,
+  );
 
   it(
     "ctrl-z: the talk goes on, and Ctrl-C still ends it",

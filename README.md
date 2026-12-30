@@ -158,7 +158,7 @@ The divergence read remains signed with the agent's key. Only local onboarding a
 
 Each Discord channel, thread and direct message that bob answers has a conversation of its own. What somebody tells the agent in one of them is not in the prompt of a turn from another one, on the primary or on a fallback provider.
 
-A running agent keeps at most sixteen conversations. When a turn needs one more, the one idle longest that no waiting turn is for goes; if there is none, the one idle longest. When none is idle, that turn waits. A conversation that went starts without its chat history when somebody writes there again; the posts of [scheduled jobs](#scheduled-jobs) that bob still keeps for its channel are offered to it again. After a restart all of them start without their chat history.
+A running agent keeps at most sixteen conversations. When a turn needs one more, an idle one without a session goes first, then the one idle longest that no waiting turn is for; if there is none, the one idle longest. When none is idle, that turn waits. A conversation that went starts without its chat history when somebody writes there again; the posts of [scheduled jobs](#scheduled-jobs) that bob still keeps for its channel are offered to it again. After a restart all of them start without their chat history.
 
 A server channel's or thread's session on the primary provider has a file under `.pi-agent/sessions` once a message is recorded in it, and bob does not delete these files. For a direct message, and for a channel's session on a fallback provider, bob keeps the history in memory and writes no session file.
 
@@ -545,19 +545,19 @@ change one, the named test is what tells you.
 ## What an agent did
 
 Each process in which an agent works (a one-shot run, the resident runtime, a setup
-session, a talk, an interactive launch) writes one file,
+session, a talk, an interactive launch) writes one chained file,
 `~/.bob/trail/<agent>/<YYYY-MM>/<boot>.jsonl`, or `<BOB_STATE_DIR>/trail/…` when that
 variable holds an absolute path. The month is the one of its start, in UTC. New folders
-are `0700` and new files `0600`. One line per step: `start`, `stop`, `turn`, `turn.end`,
-`tool`, `tool.end`, `tool.no` (a call that was stopped before bob let it through),
-`in.no` (an arrival that became no turn), `mem`, `mem.row`, `mem.held`, `model`,
-`model.end`, `conn`, `conn.end`, `req`, `proc`, `proc.end` and `gap` (steps whose lines
-could not be written). Each line has a number, the time, the milliseconds since the
-process opened its trail and a SHA-256 over the hash of the line before and its own text
-without that hash. Lines hold no message, answer, argument or error text: each kind has
-a fixed table of fields, and a value that does not fit is replaced: by `unlisted` when
-it should name a tool of the session or a job of `bob.yaml`, by `unknown` for a
-`parent`, by `another name` for the owner of a memory, else by `other`.
+are `0700` and new files `0600`. One line per step: `start`, `stop`, `set`, `set.cap`,
+`set.tool`, `turn`, `turn.end`, `tool`, `tool.end`, `tool.no` (a call that was stopped
+before bob let it through), `in.no` (an arrival that became no turn), `mem`, `mem.row`,
+`mem.held`, `model`, `model.end`, `conn`, `conn.end`, `req`, `proc`, `proc.end` and
+`gap` (steps whose lines could not be written). Each line has a number, the time, the
+milliseconds since the process opened its trail and a SHA-256 over the hash of the line
+before and its own text without that hash. Lines hold no message, answer, argument or
+error text: each kind has a fixed table of fields, and a value that does not fit is
+replaced: by `unlisted` for the tool of a call and for a job of `bob.yaml`, by `unknown`
+for a `parent`, by `another name` for the owner of a memory, else by `other`.
 
 A `tool` line means that bob let the call through; pi runs it after that. When the turn
 is cancelled in between, the tool did not run; its end then says `failed`. `stop` is
@@ -565,6 +565,46 @@ written when the process exits, with its exit code. There is none when a signal 
 process and bob does not handle it (always for `kill -9`), when the line cannot be
 written, or when the file was removed and is still gone at the exit; a later step can
 make a removed file again, without the lines before it. bob deletes no trail file.
+
+In a talk, a lookup in the calendar or the mail has a `tool` line before it is made. Its
+`tool.end` says how it ended and, when it was answered or refused, how many entries it
+gave bob, after bob's own filters (`got`), how many of them are in the text for the model
+(`rows`) and how many bytes that text has (`bytes`). bob includes that text in the next
+model request it prepares, if any. A call that bob skips has a `tool.no`:
+`unknown-tool`, `repeated`, `limit`, or `given-up` when the question ended without an
+answer before bob came to it. When the talk itself ends during a lookup, that lookup has
+no end, and the calls after it have no line. The lines hold no question, no search word
+and nothing from an entry. When the `tool` line cannot be written, the lookup is not made
+and the question gets no answer; the trail has a hole there once a line can be written.
+
+When pi lets a tool run whose input, as pi checked it, has a `path` at its top level that is
+text and not empty, the `tool` line has a number in `file`. The list `<boot>.files` beside
+the trail has the path for each number, as it stands in that input. bob does not find out
+whether the tool uses it, or for which file: pi's file tools take a relative path from the
+session's working directory and know `~` and `file://`. Other fields are not looked at,
+such as the `patch_artifact` of `apply_patch`, and neither is what a program reads or
+writes that a tool starts.
+
+The list is a file of its own because a path is text. It is not part of the chain, so
+`--check` does not notice a change in it. The process makes it when it is first needed
+and does not write to a file or a link that is there already. It has at most 10,000
+paths, and none longer than 4,096 UTF-16 units. A path that cannot be added to it gets no
+number; one that has a number keeps it. `bob audit` prints up to ten paths for a turn, and
+`file 7` for a number whose path it does not find.
+
+`set` says what a session is made of, written when the checks at its creation have passed:
+its role when bob.yaml names one, the provider and model, the thinking level when one is
+configured, and in `caps` and `tools` how many lines follow: a `set.cap` line for each
+configured capability and a `set.tool` line for each active tool, each with that `set`
+line in `step`. Binding the extensions afterwards can still refuse the session; its lines
+stay. A process does not write the same settings twice in a row, unless a line of them was
+lost. A reload writes none. They keep the values from the creation, also when a person
+chooses another model or thinking level later in the terminal; the `model` lines name the
+model of each chat request that bob observes at pi's stream functions. When fewer lines
+are there than `set` announces, the report says how many (`tools read (1 of 3 recorded)`)
+and `--check` names a fault. The
+text of the soul and of the instructions is not recorded, and `bob talk` has no session,
+so it writes no settings line.
 
 A `model` line comes before each request that a session or a talk makes of a chat model
 through pi's model runtime, with the names that pi has for the provider and the model. A
@@ -644,7 +684,9 @@ for and the port when it got that far, or `unix` for a local socket. When code a
 lookup of a name itself, at once, the line has the address instead of the name: the last
 one it gave, until one is tried. A connection that ends before Node has told of a lookup
 or has tried an address has no line. One that stood has a `conn.end` when it closes, with
-the bytes read and written; one that is still open when the process ends has none.
+the bytes read and written, and `err` when bob had seen an error by then; `bob audit`
+counts only a `conn` line with an error as a failed connection. One that is still open
+when the process ends has none.
 
 A `req` line is an HTTP request by `fetch`, `undici`, `node:http` or `node:https`, with
 the method that its client names and the answer's status, written when the answer begins,
@@ -659,8 +701,8 @@ can be the proxy, and there is none when bob does not know the connection, as in
 proxy's tunnel. Connections and requests stand side by side: no request says which
 connection it used. A request by which `fetch` or `undici` changes the protocol, as for a
 WebSocket of Node's own, may have only the connection's lines, and one by `node:http2` has
-only those. UDP, the questions to a name server and what a worker thread does have no
-line.
+only those. UDP, the questions to a name server, what a worker thread does and a signal to
+another program have no line.
 
 A `proc` line is a program that this process has started or, with `spawnSync`,
 `execFileSync` and `execSync`, is about to start, by name when it is one of a fixed list,
@@ -681,24 +723,30 @@ the process's own account of what it does: code that runs in it can keep somethi
 them.
 
 `bob audit <agent> [--from <time>] [--to <time>] [--json] [--check]` prints the starts and
-stops, the arrivals that became no turn, the turns with their tools, refusals, model
-calls, requests, failed connections, programs and memory use, the model calls, memory use,
-connections, requests and programs outside a turn and, without `--from` and `--to`, how
-each process stands whose file has a whole line and no stop line. A time is `HH:MM`
-(today), `YYYY-MM-DD` or `YYYY-MM-DDTHH:MM`, on this computer's clock. The report ends by
-naming what is not recorded yet (files, which lookups a talk makes), and that the agent's
-own account writes the files. `--json` prints the whole lines themselves, with or without
-`--check`; with a time range only those within it, both ends included, so the end of a
-turn can be missing there. The report takes the turns that began in the range and sums up
-what is listed above from the whole file, also what came after `--to`.
+stops, the settings that each `set` line in the time range stands for, the same description
+only once, the arrivals that became no turn, the turns with
+their tools, files, refusals, model calls, requests, failed connections, programs and
+memory use, the model calls, memory use, connections, requests and programs outside a turn
+and, without `--from` and `--to`, how each process stands whose file has a whole line and
+no stop line. A time is `HH:MM` (today), `YYYY-MM-DD` or `YYYY-MM-DDTHH:MM`, on this
+computer's clock. The report ends by saying that what a program does that a tool starts is
+not recorded, and that the agent's own account writes the files. `--json` prints the whole
+lines themselves, with or without `--check`; with a time range only those within it, both
+ends included, so the end of a turn can be missing there. The report takes the turns that
+began in the range and sums up what they did from the whole file, also what came after
+`--to`. It takes a `set` line by the time of that line, with the names that the whole file
+has for it. Two sets that lost different names can have the same description; `--check`
+names a fault for each.
 
 `--check` alone prints what is wrong with the files instead of the report: a line that
 is not whole or was changed, one that was removed or added between two others, a hole, a
-line after the stop, or a file or folder that cannot be read. Any of these makes the
-exit code 1, in every form of the command; with `--check` it is also 1 when no trail
-file was found. `--check` alone also names a last line without its end. That is a fault
-only after a stop, because a process may be writing it. bob does not notice lines
-removed from the end of a file, a file that is gone, or a file that was written anew.
+line after the stop, a `set` line that announces another number of lines than there are, or
+a file or folder that cannot be read. Any of these makes the exit code 1, in every form of
+the command; with `--check` it is also 1 when no trail file was found. `--check` alone also
+names a last line without its end. That is a fault only after a stop, because a process may
+be writing it. Apart from the lines that a `set` line announces, bob does not notice lines
+removed from the end of a file. It does not notice a file that is gone or that was written
+anew.
 
 ## `run` logs and retention
 

@@ -226,7 +226,7 @@ function watchWaiting(name: "spawnSync" | "execFileSync" | "execSync"): void {
     const step = trail.record("proc", { prog });
     return (ended: Ended) => endProgram(prog, begun, ended, step);
   };
-  table[name] = (...args) => {
+  const waiting = (...args: unknown[]): unknown => {
     const end = quietly(() => start(args[0]));
     let ended: Ended = {};
     try {
@@ -240,6 +240,11 @@ function watchWaiting(name: "spawnSync" | "execFileSync" | "execSync"): void {
       quietly(() => end?.(ended));
     }
   };
+  const { length } = original;
+  table[name] = Object.defineProperties(waiting, {
+    name: { value: name },
+    length: { value: length },
+  });
 }
 
 /** Write what this process connects to, requests and starts from now on into `recorder`. */

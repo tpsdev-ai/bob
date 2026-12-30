@@ -18,7 +18,7 @@ import {
 } from "../../src/shell/provider-refusal.js";
 import { loadProviderRegistry, type ProviderRegistry } from "../../src/shell/provider-registry.js";
 import type { RunSession } from "../../src/shell/run.js";
-import { auditTrail } from "../../src/shell/trail/audit.js";
+import { auditTrail, formatReport } from "../../src/shell/trail/audit.js";
 import { createBoundAdmission as createTurnAdmission } from "./bound-admission.js";
 
 const PRIMARY = "agent-a";
@@ -278,6 +278,52 @@ describe("a refused turn runs on the next listed provider (#579 slice 4)", () =>
       expect(ends.map((line) => [line.prov, line.model, line.res])).toEqual([
         ["agent-a-runtime", "model-a", "limit"],
         ["agent-b-runtime", "model-b", "ok"],
+      ]);
+      // bob#625: and the settings of the session that the turn opened on the second provider.
+      const settings = lines.filter((line) => String(line.k).startsWith("set"));
+      const sets = settings.filter((line) => line.k === "set");
+      expect(
+        settings.map((l) => [
+          l.k,
+          l.role,
+          l.prov,
+          l.model,
+          l.caps,
+          l.tools,
+          l.name,
+          l.step,
+          l.turn,
+        ]),
+      ).toEqual([
+        ["set", "coder", "agent-a-runtime", "model-a", 0, 1, undefined, undefined, undefined],
+        [
+          "set.tool",
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          "read",
+          sets[0]?.n,
+          undefined,
+        ],
+        ["set", "coder", "agent-b-runtime", "model-b", 0, 1, undefined, undefined, turn],
+        [
+          "set.tool",
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          "read",
+          sets[1]?.n,
+          turn,
+        ],
+      ]);
+      const report = formatReport(auditTrail("agent-a")).filter((m) => m.includes(" session: "));
+      expect(report.map((m) => m.slice(m.indexOf("session:")))).toEqual([
+        "session: role coder, model agent-a-runtime model-a, tools read",
+        "session: role coder, model agent-b-runtime model-b, tools read",
       ]);
 
       // After the reset, exactly one request reaches the primary; the refused
@@ -1194,50 +1240,99 @@ describe("a stop during the switch (#579 slice 4)", () => {
     };
   }
 
-  it("during a session build: the built session gets no prompt", async () => {
-    const resident = treeSession(
-      [{ id: "u1", type: "message", message: { role: "user" } }],
-      true,
-      [],
-    );
-    const fallback = residentStub();
-    fallback.sessionTree = {
-      leafId: () => null,
-      branch: () => [],
-      async navigate() {
-        return { cancelled: false };
-      },
-    };
-    let release!: () => void;
-    const gate = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    const built: string[] = [];
-    const admission = createTurnAdmission({
-      log: () => {},
-      providers: switchService(async () => {
-        built.push("build");
-        await gate;
-        return fallback;
-      }),
-    });
-    admission.bind(resident);
-    try {
-      const turn = admission.admitTurn(CHANNEL, "do the thing").catch((reason: unknown) => reason);
-      // Let the refused primary settle and the build start.
-      for (let i = 0; i < 50 && built.length === 0; i += 1)
-        await new Promise((r) => setTimeout(r, 2));
-      expect(built).toEqual(["build"]);
-      admission.close();
-      release();
-      const err = await turn;
-      expect(err).toBeInstanceOf(ProviderRefusedError);
-    } finally {
-      admission.close();
+  it.each(["during a session build", "between a session build and the prompt"])(
+    "%s, after a refusal: no prompt, and the refusal is the reason",
+    async (when) => {
+      const resident = treeSession(
+        [{ id: "u1", type: "message", message: { role: "user" } }],
+        true,
+        [],
+      );
+      const fallback = residentStub();
+      const tree = {
+        leafId: () => null,
+        branch: () => [],
+        async navigate() {
+          return { cancelled: false };
+        },
+      };
+      // The turn reads the tree when the build has ended and before it sends the prompt.
+      Object.defineProperty(fallback, "sessionTree", {
+        get: () => {
+          admission.close();
+          return tree;
+        },
+      });
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const built: string[] = [];
+      const admission = createTurnAdmission({
+        log: () => {},
+        providers: switchService(async () => {
+          built.push("build");
+          await gate;
+          return fallback;
+        }),
+      });
+      admission.bind(resident);
+      try {
+        const turn = admission
+          .admitTurn(CHANNEL, "do the thing")
+          .catch((reason: unknown) => reason);
+        // Let the refused primary settle and the build start.
+        for (let i = 0; i < 50 && built.length === 0; i += 1)
+          await new Promise((r) => setTimeout(r, 2));
+        expect(built).toEqual(["build"]);
+        if (when === "during a session build") admission.close();
+        release();
+        const err = await turn;
+        expect(err).toBeInstanceOf(ProviderRefusedError);
+        const { class: cls, provider, model } = err as ProviderRefusedError;
+        expect([cls, provider, model]).toEqual(["limit", "agent-a", "model-a"]);
+      } finally {
+        admission.close();
+        await admission.drain();
+      }
+      expect(fallback.prompts).toBe(0);
+    },
+    20_000,
+  );
+
+  it.each([
+    "while the first session is built",
+    "as the first session's build fails",
+    "between that build and the prompt",
+  ])(
+    "%s, before any refusal: the turn ends as closed, not as a refusal",
+    async (when) => {
+      const own = residentStub(); // It keeps no session tree, which would end the turn as not sent.
+      if (when === "between that build and the prompt")
+        Object.defineProperty(own, "sessionTree", {
+          get: () => {
+            admission.close();
+            return { leafId: () => null, branch: () => [], navigate: async () => ({}) };
+          },
+        });
+      const admission = createTurnAdmission({
+        log: () => {},
+        providers: switchService(async () => residentStub()),
+        ownSession: async () => {
+          if (when !== "between that build and the prompt") admission.close();
+          if (when === "as the first session's build fails") throw new Error("no");
+          return { session: own, close: () => {} };
+        },
+      });
+      admission.bind(residentStub());
+      await expect(admission.admitTurn(CHANNEL, "do the thing")).rejects.toThrow(
+        "turn admission is closed",
+      );
       await admission.drain();
-    }
-    expect(fallback.prompts).toBe(0);
-  }, 20_000);
+      expect(own.prompts).toBe(0);
+    },
+    20_000,
+  );
 
   it("during the move back: the next provider gets no prompt", async () => {
     const log: string[] = [];
@@ -1401,9 +1496,28 @@ describe("one turn over two sessions (#579 slice 4)", () => {
       };
       const result = await turn();
       expect(log).toEqual(stop ? ["idle"] : ["idle", "prompt"]);
-      if (stop) expect(result).toBeInstanceOf(ProviderRefusedError);
+      if (stop) expect((result as Error).message).toBe("bob: turn admission is closed");
     });
   }
+
+  it("a fallback chosen first whose session cannot be built as the agent stops: the turn ends as closed, and the fallback is not marked", async () => {
+    const refused: number[] = [];
+    let close = (): void => {};
+    const { admission, turn } = await admit(
+      {
+        choose: onlyFallback,
+        session: async () => {
+          close();
+          throw new Error("no");
+        },
+        turnRefused: (index: number) => void refused.push(index),
+      },
+      treeSession([], false, []),
+    );
+    close = () => admission.close();
+    expect(((await turn()) as Error).message).toBe("bob: turn admission is closed");
+    expect(refused).toEqual([]);
+  });
 
   for (const last of [false, true]) {
     it(`a fallback whose stopped prompt does not end within 30 s counts as down${last ? "; the turn fails and the next one runs" : ", and the next one takes the turn"}`, async () => {
@@ -1611,7 +1725,8 @@ describe("one turn over two sessions (#579 slice 4)", () => {
       },
       treeSession([], true, log),
     );
-    expect(((await sent.turn()) as ProviderRefusedError).class).toBe("limit");
+    const { class: cls, provider, model } = (await sent.turn()) as ProviderRefusedError;
+    expect([cls, provider, model]).toEqual(["limit", "agent-a", "model-a"]);
     expect(log).toEqual(["prompt"]);
     expect(refused).toEqual([0]);
   });

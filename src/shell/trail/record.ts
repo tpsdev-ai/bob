@@ -1,12 +1,14 @@
 // record.ts — the audit trail recorder (bob#625, step A).
 //
-// One process writes one file, <trail>/<agent>/<YYYY-MM>/<boot>.jsonl, where the
-// month is that of its start. One JSON line per step, chained by SHA-256. A step
+// One process writes one chained file, <trail>/<agent>/<YYYY-MM>/<boot>.jsonl, where the
+// month is that of its start, and at most one list of paths beside it, <boot>.files. The
+// chained file has one JSON line per step, chained by SHA-256. A step
 // is counted even when its line cannot be written; a `gap` line then comes before
 // the next line that can be. No line holds a message, an answer, an argument or an error's
 // text: each kind has a fixed table of fields, and each field a value of its type or the
-// word that stands for one that does not fit: `unlisted` for a tool or a job, `unknown` for a
-// parent, `another name` for the owner of a memory, else `other`. The recorder deletes no file and no folder.
+// word that stands for one that does not fit: `unlisted` for the tool of a call or a job,
+// `unknown` for a parent, `another name` for the owner of a memory, else `other`. The recorder
+// deletes no file and no folder.
 
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomBytes } from "node:crypto";
@@ -24,6 +26,7 @@ import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { AGENT_NAME } from "../agent-name.js";
 import { readBuildInfo } from "../build-info.js";
+import { THINKING_SETTINGS } from "../session-budget.js";
 import { observe } from "./observe.js";
 
 /** `tool` and `job` are names that must be known: a tool of the session, a job of
@@ -72,6 +75,8 @@ export const TRAIL_TOOL_WHY = [
   "role",
   "bad-arguments",
   "unknown-tool",
+  "repeated",
+  "limit",
   "cut-off",
   "given-up",
   "other",
@@ -181,10 +186,12 @@ export const TRAIL_KINDS: Record<string, TrailKindSpec> = {
     res: enumField(TRAIL_RESULTS),
     ms: { type: "number" },
   },
-  tool: { name: { type: "tool" }, bytes: { type: "number" } },
+  tool: { name: { type: "tool" }, bytes: { type: "number" }, file: { type: "number" } },
   "tool.end": {
     name: { type: "tool" },
     bytes: { type: "number" },
+    got: { type: "number" },
+    rows: { type: "number" },
     res: enumField(TRAIL_RESULTS),
     ms: { type: "number" },
   },
@@ -259,6 +266,16 @@ export const TRAIL_KINDS: Record<string, TrailKindSpec> = {
     vis: enumField(TRAIL_MEM_VIS),
   },
   "mem.held": { rows: { type: "number" } },
+  set: {
+    role: { type: "name" },
+    prov: { type: "name" },
+    model: { type: "name" },
+    think: enumField(THINKING_SETTINGS),
+    caps: { type: "number" },
+    tools: { type: "number" },
+  },
+  "set.cap": { name: { type: "name" } },
+  "set.tool": { name: { type: "name" } },
 };
 
 const NAME_RE = /^[A-Za-z0-9._:/-]{1,64}$/;
@@ -354,6 +371,16 @@ export interface TrailTurn {
   over?: true;
 }
 
+/** What a session is made of: the fields of its `set` line, and its capabilities and tools. */
+export interface TrailSettings {
+  role?: string | undefined;
+  prov: string;
+  model: string;
+  think?: string | undefined;
+  caps: readonly string[];
+  tools: readonly string[];
+}
+
 function monthKey(now: Date): string {
   const y = now.getUTCFullYear().toString().padStart(4, "0");
   const m = (now.getUTCMonth() + 1).toString().padStart(2, "0");
@@ -375,6 +402,10 @@ function classifyWriteError(err: unknown): string {
   return "other";
 }
 
+/** The limits of the list of paths: rows, and UTF-16 units in one path. */
+export const MAX_PATHS = 10_000;
+export const MAX_PATH_LENGTH = 4096;
+
 /**
  * One process's recorder. After construction it never throws into its caller: a
  * step that cannot be written is counted, and named by a `gap` line when a later one can be.
@@ -383,6 +414,7 @@ export class TrailRecorder {
   readonly agent: string;
   readonly boot: string;
   readonly path: string;
+  private readonly filesPath: string;
   private readonly folders: readonly string[];
   private readonly now: () => Date;
   private readonly mono: () => number;
@@ -390,6 +422,10 @@ export class TrailRecorder {
   private readonly startedAt: number;
   private readonly turnContext = new AsyncLocalStorage<TrailTurn>();
   private readonly names: TrailNames;
+  private readonly files = new Map<string, number>();
+  /** The open list of paths, and whether it gets no more rows. */
+  private list?: number;
+  private listOver = false;
   /** The open turn of a terminal session; extension.ts sets it, no admission does. */
   sessionTurn?: TrailTurn;
   private n = 0;
@@ -398,6 +434,8 @@ export class TrailRecorder {
   private owed: { from: number; why: string } | undefined;
   private stopped = false;
   private made = false;
+  /** The settings of the session before, when all their lines were written. */
+  private lastSettings: string | undefined;
   private stopping = false;
 
   constructor(opts: RecorderOptions) {
@@ -415,11 +453,33 @@ export class TrailRecorder {
     const month = join(base, opts.agent, monthKey(this.now()));
     this.folders = [base, join(base, opts.agent), month];
     this.path = join(month, `${this.boot}.jsonl`);
+    this.filesPath = join(month, `${this.boot}.files`);
   }
 
   /** The names of the tools registered in this session, as pi declares them. */
   setRegisteredTools(names: readonly string[]): void {
     this.names.tool = new Set(names);
+  }
+
+  /** Write what this session is made of, a line for each name, unless the session before it in
+   *  this process had the same settings and all their lines were written. */
+  recordSettings({ caps, tools, ...set }: TrailSettings): void {
+    const rows = (kind: string, names: readonly string[]) =>
+      names
+        .map((name) => String(cleanFields(kind, { name }, this.names).name))
+        .sort()
+        .map((name) => ({ kind, name }));
+    const capRows = rows("set.cap", caps);
+    const toolRows = rows("set.tool", tools);
+    const lists = [...capRows, ...toolRows];
+    const counts = { caps: capRows.length, tools: toolRows.length };
+    const settings = JSON.stringify([cleanFields("set", { ...set, ...counts }, this.names), lists]);
+    if (settings === this.lastSettings) return;
+    this.lastSettings = undefined;
+    const step = this.record("set", { ...set, ...counts });
+    if (step === undefined) return;
+    const written = lists.map(({ kind, name }) => this.record(kind, { name }, { step }));
+    if (!written.includes(undefined)) this.lastSettings = settings;
   }
 
   /** Milliseconds since the recorder was made, from the monotonic clock. */
@@ -455,6 +515,12 @@ export class TrailRecorder {
     this.stopping = true;
     const n = this.record("stop", { rc });
     this.stopped = true;
+    const { list } = this;
+    // Forgotten before it is closed: its number can soon stand for another file.
+    this.list = undefined;
+    try {
+      if (list !== undefined) closeSync(list);
+    } catch {}
     return n;
   }
 
@@ -480,6 +546,41 @@ export class TrailRecorder {
     if (why === undefined) return this.n;
     this.owed = { from: this.n, why };
     return undefined;
+  }
+
+  /** The number of a path in this process, from 1. A new path first gets its row in
+   *  `<boot>.files`; without that row it has no number. */
+  fileNumber(path: string): number | undefined {
+    if (this.stopped || path.length > MAX_PATH_LENGTH) return undefined;
+    const known = this.files.get(path);
+    if (known !== undefined) return known;
+    if (this.listOver || this.files.size >= MAX_PATHS) return undefined;
+    const n = this.files.size + 1;
+    if (!this.addRow(JSON.stringify([n, path]))) return undefined;
+    this.files.set(path, n);
+    return n;
+  }
+
+  /** Append one row to the list of paths. This process makes that file itself and keeps it open,
+   *  so nothing is written to a file or a link that stands in its place. */
+  private addRow(row: string): boolean {
+    try {
+      if (this.list === undefined) {
+        this.checkFolders();
+        const { O_APPEND, O_CREAT, O_EXCL, O_WRONLY } = fsConstants;
+        this.list = openSync(this.filesPath, O_APPEND | O_CREAT | O_EXCL | O_WRONLY, 0o600);
+      }
+      const data = Buffer.from(`${row}\n`, "utf8");
+      const { size } = fstatSync(this.list);
+      try {
+        if (this.sink(this.list, data) === data.length) return true;
+      } catch {}
+      // The next row needs a line of its own: when the part cannot be taken back, there is none.
+      this.listOver = true;
+      ftruncateSync(this.list, size);
+      this.listOver = false;
+    } catch {}
+    return false;
   }
 
   /** Whether a folder or file that is not there is made. */

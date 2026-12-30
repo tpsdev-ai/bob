@@ -5,10 +5,19 @@
 // itself: numbers, turns and tools of two processes never meet.
 
 import { createHash } from "node:crypto";
-import { lstatSync, readdirSync, readFileSync } from "node:fs";
+import {
+  closeSync,
+  constants,
+  fstatSync,
+  lstatSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  readSync,
+} from "node:fs";
 import { basename, join } from "node:path";
 import { AGENT_NAME } from "../agent-name.js";
-import { canHold, TRAIL_KINDS, trailBase } from "./record.js";
+import { canHold, MAX_PATH_LENGTH, MAX_PATHS, TRAIL_KINDS, trailBase } from "./record.js";
 
 export type TrailLine = Record<string, unknown>;
 
@@ -39,6 +48,12 @@ export interface AuditRead {
 /** The recorder writes printable ASCII without a backslash, so no value that is printed from a
  *  row can move the cursor of a terminal. */
 const ROW = /^[ -[\]-~]+,"h":"([0-9a-f]{64})"\}$/;
+
+/** A path as JSON, with control, format, line- and paragraph-separator characters escaped. */
+const escaped = (path: string): string =>
+  JSON.stringify(path).replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, (char) =>
+    char.replace(/[\s\S]/g, (unit) => `\\u${unit.charCodeAt(0).toString(16).padStart(4, "0")}`),
+  );
 
 const isCount = (value: unknown): value is number =>
   Number.isSafeInteger(value) && Number(value) > 0;
@@ -80,9 +95,66 @@ function parseRow(
   return { line, hash };
 }
 
+/** No row of the recorder has more bytes: six for each unit of a path, and some for its number. */
+const MAX_ROW = 6 * MAX_PATH_LENGTH + 16;
+
+/** The paths of one process by their numbers. A row that is no such pair in UTF-8, or is over
+ *  the recorder's limits, is passed over. When opening, reading or closing the list fails,
+ *  it has none. */
+export function readPaths(trail: string): Map<number, string> {
+  const paths = new Map<number, string>();
+  const utf8 = new TextDecoder("utf-8", { fatal: true });
+  const take = (row: Buffer): void => {
+    try {
+      const pair: unknown = JSON.parse(utf8.decode(row));
+      if (!Array.isArray(pair) || pair.length !== 2) return;
+      const [n, path] = pair;
+      if (!isCount(n) || n > MAX_PATHS || typeof path !== "string" || path === "") return;
+      if (path.length <= MAX_PATH_LENGTH) paths.set(n, path);
+    } catch {}
+  };
+  const readAll = (fd: number): void => {
+    if (!fstatSync(fd).isFile()) return;
+    const chunk = Buffer.alloc(1 << 16);
+    /** The row that is not at its end yet, or undefined when it is too long already. */
+    let row: Buffer | undefined = Buffer.alloc(0);
+    const add = (part: Buffer): void => {
+      if (row !== undefined)
+        row = row.length + part.length > MAX_ROW ? undefined : Buffer.concat([row, part]);
+    };
+    // A list of the recorder has fewer bytes than this.
+    for (let left = MAX_PATHS * MAX_ROW; left > 0; ) {
+      const got = readSync(fd, chunk, 0, Math.min(chunk.length, left), null);
+      if (got === 0) break;
+      left -= got;
+      let from = 0;
+      for (let end = chunk.indexOf(10); end !== -1 && end < got; end = chunk.indexOf(10, from)) {
+        add(chunk.subarray(from, end));
+        if (row !== undefined) take(row);
+        row = Buffer.alloc(0);
+        from = end + 1;
+      }
+      add(chunk.subarray(from, got));
+    }
+  };
+  try {
+    const { O_NOFOLLOW, O_NONBLOCK, O_RDONLY } = constants;
+    const fd = openSync(trail.replace(/\.jsonl$/, ".files"), O_NOFOLLOW | O_NONBLOCK | O_RDONLY);
+    try {
+      readAll(fd);
+    } finally {
+      closeSync(fd);
+    }
+  } catch {
+    paths.clear();
+  }
+  return paths;
+}
+
 function readFile(path: string, agent: string): TrailFile {
   const boot = basename(path, ".jsonl");
   const lines: TrailLine[] = [];
+  const rowOf = new Map<TrailLine, number>();
   const findings: Finding[] = [];
   const note = (row: number, message: string, fatal = true): void => {
     findings.push({ file: path, row, message, fatal });
@@ -106,6 +178,7 @@ function readFile(path: string, agent: string): TrailFile {
     }
     const { line, hash } = parsed;
     lines.push(line);
+    rowOf.set(line, row);
     const body = `${text.slice(0, -(hash.length + ',"h":""}'.length))}}`;
     if (prev !== undefined && createHash("sha256").update(prev).update(body).digest("hex") !== hash)
       note(row, "changed, or a line before it was changed, added or removed");
@@ -119,6 +192,24 @@ function readFile(path: string, agent: string): TrailFile {
     if (line.k === "stop") stopped = true;
   });
   if (rest !== "") note(rows.length + 1, "a last line without its end", stopped);
+  // Counted after every line is read, because the rows of a set follow it.
+  const written = new Map<string, number>();
+  for (const { k, step } of lines) {
+    if (k !== "set.cap" && k !== "set.tool") continue;
+    written.set(`${k} ${step}`, (written.get(`${k} ${step}`) ?? 0) + 1);
+  }
+  for (const line of lines) {
+    if (line.k !== "set") continue;
+    const caps = written.get(`set.cap ${line.n}`) ?? 0;
+    const tools = written.get(`set.tool ${line.n}`) ?? 0;
+    if (line.caps === caps && line.tools === tools) continue;
+    const count = (value: unknown): number | string =>
+      typeof value === "number" && Number.isFinite(value) ? value : "?";
+    note(
+      rowOf.get(line) ?? 0,
+      `a settings line announces ${count(line.caps)} capabilities and ${count(line.tools)} tools, ${caps} and ${tools} have a line`,
+    );
+  }
   const turns = new Map<number, TrailLine[]>();
   for (const line of lines) {
     if (!isCount(line.turn)) continue;
@@ -276,7 +367,7 @@ function memoryText(lines: readonly TrailLine[]): string | undefined {
 /** A step that belongs to no turn. A model call or a program that has an end is told there. */
 function loneText(
   line: TrailLine,
-  lines: readonly TrailLine[],
+  rows: ReadonlyMap<unknown, readonly TrailLine[]>,
   open: ReadonlySet<TrailLine>,
 ): string | undefined {
   const known = [line.host, line.port].filter((part) => part !== undefined).join(":");
@@ -287,10 +378,7 @@ function loneText(
       if (line.k === "model" && !open.has(line)) return undefined;
       return `outside a turn: ${modelText([line])}`;
     case "mem":
-      return memoryText([
-        line,
-        ...lines.filter((row) => row.k === "mem.row" && row.step === line.n),
-      ]);
+      return memoryText([line, ...(rows.get(line.n) ?? [])]);
     case "mem.held":
       return memoryText([line]);
     case "conn": {
@@ -310,17 +398,54 @@ function loneText(
   return undefined;
 }
 
+/** "2 tools (read 2)", or with rows: "2 tools (calendar_events 2: 7 got, 5 for the model)". */
+function toolText(ended: readonly TrailLine[]): string {
+  const counts = new Map<string, { n: number; got: number; rows: number; has: boolean }>();
+  const num = (value: unknown): number => (typeof value === "number" ? value : 0);
+  for (const line of ended) {
+    const name = String(line.name);
+    const cur = counts.get(name) ?? { n: 0, got: 0, rows: 0, has: false };
+    const has = typeof line.got === "number" || typeof line.rows === "number";
+    counts.set(name, {
+      n: cur.n + 1,
+      got: cur.got + num(line.got),
+      rows: cur.rows + num(line.rows),
+      has: cur.has || has,
+    });
+  }
+  const sep = [...counts.values()].some((t) => t.has) ? "; " : ", ";
+  const text = [...counts].map(([name, t]) =>
+    t.has ? `${name} ${t.n}: ${t.got} got, ${t.rows} for the model` : `${name} ${t.n}`,
+  );
+  return `${ended.length} tools (${text.join(sep)})`;
+}
+
 /** One turn with everything that names it, wherever it stands in the process's file. */
-function turnText(file: TrailFile, turn: TrailLine): string {
+function turnText(
+  file: TrailFile,
+  turn: TrailLine,
+  pathOf: (n: number) => string | undefined,
+): string {
   const own = file.turns.get(turn.n as number) ?? [];
   const kind = (k: string): TrailLine[] => own.filter((line) => line.k === k);
   const ended = kind("tool.end");
   const open = openOf(own, "tool");
   const refused = kind("tool.no");
   const bits: string[] = [];
-  if (ended.length > 0) bits.push(`${ended.length} tools (${countNames(ended)})`);
+  if (ended.length > 0) bits.push(toolText(ended));
   if (refused.length > 0) bits.push(`${refused.length} not run (${countNames(refused)})`);
   if (open.length > 0) bits.push(`${open.length} without an end (${countNames(open)})`);
+  const seen = [
+    ...new Set(kind("tool").flatMap(({ file: n }) => (typeof n === "number" ? n : []))),
+  ];
+  if (seen.length > 0) {
+    const names = seen.slice(0, 10).map((n) => {
+      const path = pathOf(n);
+      return path === undefined ? `file ${n}` : escaped(path);
+    });
+    const more = seen.length > 10 ? ` and ${seen.length - 10} more` : "";
+    bits[bits.length - 1] += `; files: ${names.join(", ")}${more}`;
+  }
   const calls = [...kind("model.end"), ...openOf(own, "model")];
   if (calls.length > 0) bits.push(modelText(calls));
   const requests = kind("req");
@@ -346,6 +471,36 @@ function turnText(file: TrailFile, turn: TrailLine): string {
   return `turn ${String(turn.org)}${job}: ${res}${bits.length > 0 ? ` — ${bits.join(", ")}` : ""}`;
 }
 
+/** One `set` line with the names that carry its step. Every part begins with its own word, and
+ *  a recorded name holds no space and no comma, so two sets that were recorded whole read the
+ *  same only when their recorded values are the same. When rows are missing it says how many are
+ *  there; two sets that lost different rows can read the same. */
+function settingsText(file: TrailFile, line: TrailLine): string {
+  const list = (kind: string): string[] =>
+    file.lines
+      .filter((entry) => entry.k === kind && entry.step === line.n)
+      .map((entry) => String(entry.name));
+  const announced = (value: unknown): number | undefined =>
+    typeof value === "number" && Number.isFinite(value) ? value : undefined;
+  const text = (word: string, names: string[], count: number | undefined): string => {
+    const named = names.length > 0 ? ` ${names.join(", ")}` : "";
+    if (count === names.length) return `${word}${named}`;
+    return `${word}${named} (${names.length} of ${count === undefined ? "?" : count} recorded)`;
+  };
+  const parts: string[] = [];
+  if (typeof line.role === "string") parts.push(`role ${line.role}`);
+  parts.push(`model ${String(line.prov)} ${String(line.model)}`);
+  if (typeof line.think === "string") parts.push(`thinking ${line.think}`);
+  const caps = list("set.cap");
+  const capCount = announced(line.caps);
+  // A set of no capabilities says nothing of them; one that lost rows says how many.
+  if (capCount !== 0 || caps.length > 0) parts.push(text("capabilities", caps, capCount));
+  const tools = list("set.tool");
+  const toolCount = announced(line.tools);
+  parts.push(toolCount === 0 && tools.length === 0 ? "no tools" : text("tools", tools, toolCount));
+  return `session: ${parts.join(", ")}`;
+}
+
 /** How a process without a `stop` line stands. */
 function endText(file: TrailFile): string {
   const start = file.lines.find((line) => line.k === "start");
@@ -364,10 +519,24 @@ function endText(file: TrailFile): string {
  *  file has a whole line and no stop line. */
 export function formatReport(read: AuditRead, from = -Infinity, to = Infinity): string[] {
   const out: string[] = [];
+  const settings = new Set<string>();
   for (const file of read.files) {
     const within = file.lines.filter((line) => !(lineTime(line) < from || lineTime(line) > to));
     // Outside a turn, one that begins in the time range and ends after it is told as open.
     const open = new Set(["model", "proc"].flatMap((kind) => openOf(within, kind)));
+    // From the whole file: a use at the end of the time range can have rows after it.
+    const rows = new Map<unknown, TrailLine[]>();
+    for (const line of file.lines) {
+      if (line.k !== "mem.row") continue;
+      const same = rows.get(line.step);
+      if (same === undefined) rows.set(line.step, [line]);
+      else same.push(line);
+    }
+    let paths: Map<number, string> | undefined;
+    const pathOf = (n: number): string | undefined => {
+      paths ??= readPaths(file.path);
+      return paths.get(n);
+    };
     for (const line of within) {
       if (line.k === "start") {
         const parent = typeof line.parent === "string" ? `, parent ${line.parent}` : "";
@@ -376,15 +545,22 @@ export function formatReport(read: AuditRead, from = -Infinity, to = Infinity): 
       } else if (line.k === "stop") {
         out.push(`${clockOf(line)} stop, exit code ${String(line.rc)}`);
       } else if (line.k === "turn") {
-        out.push(`${clockOf(line)} ${turnText(file, line)}`);
+        out.push(`${clockOf(line)} ${turnText(file, line, pathOf)}`);
       } else if (line.k === "gap") {
         const steps = `${String(line.from)} to ${String(line.to)}`;
         out.push(`${clockOf(line)} hole: steps ${steps} have no line (${String(line.why)})`);
       } else if (line.k === "in.no") {
         // A line of its own, also when it falls inside a turn's time.
         out.push(`${clockOf(line)} ${notTakenText(line)}`);
+      } else if (line.k === "set") {
+        // Each description once in this report, whichever process wrote the line.
+        const text = settingsText(file, line);
+        if (!settings.has(text)) {
+          settings.add(text);
+          out.push(`${clockOf(line)} ${text}`);
+        }
       } else if (line.turn === undefined) {
-        const text = loneText(line, file.lines, open);
+        const text = loneText(line, rows, open);
         if (text !== undefined) out.push(`${clockOf(line)} ${text}`);
       }
     }
@@ -399,7 +575,7 @@ export function formatReport(read: AuditRead, from = -Infinity, to = Infinity): 
       ? "No faults found in the files."
       : `The files have ${faults} fault(s); --check lists them.`,
   );
-  out.push("Not recorded yet: files; which lookups a talk makes.");
+  out.push("What a program does that a tool starts is not recorded.");
   out.push("The agent's own account writes these files.");
   return out;
 }
