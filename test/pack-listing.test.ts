@@ -1,7 +1,5 @@
-// The listing a tarball check reads must be the whole listing. A bundle's is
-// larger than a megabyte, and execFileSync throws ENOBUFS at that size, so a
-// check that caught the error and returned err.stdout would see only a part of
-// the list.
+// A bundled tarball's listing can exceed Node's default 1 MiB buffer. Refuse a
+// failed listing.
 import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -53,7 +51,7 @@ test("a path that does not exist throws", () => {
   }
 });
 
-test("a file that is no gzip throws", () => {
+test("a plain-text file fails the tar listing", () => {
   const root = mkdtempSync(join(tmpdir(), "bob-pack-listing-"));
   try {
     const file = join(root, "not-a-tarball.tgz");

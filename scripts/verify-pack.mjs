@@ -1,25 +1,8 @@
 #!/usr/bin/env node
 // scripts/verify-pack.mjs
 //
-// Proves the PUBLISHED artifact works, by building one and using it.
-//
-// Every defect this repo has hit around packaging (an uninstallable
-// `workspace:` spec, a capability catalog pointing at a path that only exists
-// in a checkout, capability packages resolved through a name that would never
-// be published) shared one property: the monorepo was green the whole time.
-// The only thing that catches that class is packing a tarball, installing it
-// somewhere with nothing else in it, and running the result. So this script
-// does exactly that, and CI runs it for a pull request to main.
-//
-//   stage-package →  npm install the tarball into a scratch dir  →
-//   run the installed `bob` binary  →  resolve + LOAD the capabilities named below
-//   through the installed package  →  assert the tools are registered  →
-//   break the install on purpose and assert the failure is a named, clean,
-//   exit-1 error rather than a silent under-equipped agent.
-//
-// npm, not bun, on purpose: npm is what a user runs and what the release
-// pipeline publishes with, and npm is the one that does NOT rewrite specs when
-// it builds a tarball. A bun-based check passes on artifacts npm would break.
+// Check a staged or supplied tarball in a scratch npm install. Run the installed
+// CLI and exercise the capabilities listed below.
 //
 // Usage: node scripts/verify-pack.mjs [--tarball <path>] [--keep]
 //   --tarball  check this tarball instead of staging a new one
@@ -236,7 +219,7 @@ try {
       return `${packedManifest.bundleDependencies.length} bundled package(s)`;
     },
   );
-  check("the tarball carries no npm config, environment file or stray path", () => {
+  check("the listing passes the package path, .npmrc and .env checks", () => {
     const listing = tarballListing(tarball);
     const problems = tarballProblems(listing);
     if (problems.length) throw new Error(problems.join("\n"));
@@ -257,8 +240,6 @@ try {
       installDir: install,
       env: ENV,
       now: NOW,
-      // The check above refuses a tarball whose bundleDependencies are not its
-      // dependencies, so the install here is always from a bundle.
       bundled: true,
     });
   } catch (err) {
@@ -420,8 +401,7 @@ try {
   // agent comes up with none of its tools and exit code 0. Drive pi's real
   // resource loader against the INSTALLED package and assert the tools exist.
   console.log("\ncapabilities, loaded from the installed package");
-  // Inside the installed package, so the bare `@earendil-works/...` import
-  // resolves to the copy the package carries (bundled or hoisted).
+  // Put the probe inside Bob so its bare imports can find bundled dependencies.
   const probe = join(install, "node_modules", "@tpsdev-ai", "bob", "probe.mjs");
   writeFileSync(
     probe,

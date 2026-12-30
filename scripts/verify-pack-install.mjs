@@ -1,12 +1,5 @@
-// Resolve a packed tarball's dependency tree, verify every resolved registry
-// version against the release-age cutoff, then install from that lock.
-//
-// npm's `before` config filters resolution, but its selector accepts a version
-// whose publish time is absent, and an exclusion inherited from npm config can
-// exempt a package. This module therefore does not trust resolution: it reads
-// the lock, looks every registry version up in the registry metadata, and
-// refuses a missing publish time or a version published after the cutoff
-// before the install.
+// Check the registry versions in npm's initial lock before installation. Bundled
+// installs also require checks of the resulting lock and installed packages.
 
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, realpathSync } from "node:fs";
@@ -271,7 +264,7 @@ async function assertLockReleaseAge({
   return versions;
 }
 
-/** The packages in `lock` that npm did not take out of `tarball`. */
+/** Dependency entries in the lock that lack `inBundle: true`. */
 function packagesOutsideBundle(lock, { installDir, tarball }) {
   return Object.entries(lock.packages ?? {})
     .filter(([key, entry]) => key !== "" && entry.inBundle !== true)
@@ -280,12 +273,11 @@ function packagesOutsideBundle(lock, { installDir, tarball }) {
 }
 
 /**
- * Resolve `tarball`'s dependencies with npm into a lock, verify every resolved
- * registry version's publish time against `now`'s cutoff, then install from
- * that lock: with `npm ci`, or for a `bundled` tarball with
- * `npm install --ignore-scripts`. After the install of a `bundled` tarball, a
- * package that npm did not take out of the tarball is an error, and so is one
- * that was not in the lock whose release age was checked. Returns
+ * Check the registry versions in npm's initial lock before installation: with
+ * `npm ci` after that, or for a `bundled` tarball with
+ * `npm install --ignore-scripts`. For a bundle, check the final lock's bundle
+ * markers and require the dependency versions in that lock and those found by
+ * the filesystem walk to have passed the age check. Returns
  * `{ cutoff, checked }`.
  *
  * `registry` is for tests only: verify-pack passes none and npm uses its
@@ -319,8 +311,8 @@ export async function installVerifiedTarball({
   // scratch install tree, so removing the tree removes them too.
   const tmpDir = join(installDir, ".tmp");
   const compileCache = join(installDir, ".node-compile-cache");
-  // npm unpacks a tarball in its cache to see what it carries. With a link in the path of the
-  // cache, as in the temporary folder of macOS, the first lock lacks those packages.
+  // A symlink in npm's cache path can cause bundled entries to disappear from the
+  // initial lock.
   const cache = env.npm_config_cache ?? join(home, ".npm");
   for (const dir of [tmpDir, compileCache, cache]) mkdirSync(dir, { recursive: true });
   const installEnv = {
@@ -377,9 +369,6 @@ export async function installVerifiedTarball({
     concurrency,
   });
 
-  // `npm ci` refuses the lock that npm writes for bob's own tarball: ranges that
-  // some of its bundled packages declare are not entries in it. So a bundled
-  // tarball is installed with `npm install`.
   const installed = bundled
     ? await run(
         "npm",
@@ -404,9 +393,6 @@ export async function installVerifiedTarball({
     throw error;
   }
   if (bundled) {
-    // Only the lock that the install writes shows this: the one from
-    // `--package-lock-only` can leave out a package that the tarball lacks, and
-    // npm then downloads it.
     const installedLock = JSON.parse(readFileSync(join(installDir, "package-lock.json"), "utf8"));
     const outside = packagesOutsideBundle(installedLock, { installDir, tarball });
     if (outside.length > 0) {

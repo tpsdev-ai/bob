@@ -1,1 +1,1 @@
-- **The published package carries its production dependencies in the versions of this repository's `bun.lock`.** The check of the package refuses a version that the lock does not have.
+- **The published package carries its production dependencies in the versions of this repository's `bun.lock`.**

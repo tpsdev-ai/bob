@@ -4,20 +4,6 @@
 // Build the tarball bob publishes: the built output, plus its production
 // dependencies inside the package.
 //
-// npm and Bun apply a dependency's `overrides` only when it is the root of the
-// install. A consumer installing bob therefore resolves each dependency's own
-// declared range, which is how a pinned package can still arrive at another
-// version. `bundleDependencies` carries the dependencies in the tarball, in the
-// versions that this repository's lock and `overrides` selected.
-//
-// Those versions come from this repository's `bun.lock`: the unpacked package
-// is installed with Bun from that lockfile, so the tarball carries exactly the
-// versions the repository builds and tests with, never a newer one that the
-// registry resolves on the day of the release. The age check in
-// scripts/check-lockfile-release-age.mjs covers every registry version in
-// bun.lock except the names in bunfig.toml's `minimumReleaseAgeExcludes`;
-// scripts/verify-pack-install.mjs applies no exclusions to the packed install.
-//
 // Usage: node scripts/stage-package.mjs <out-dir>
 //   Prints the path of the tarball as its last line. The repository's own
 //   package.json is never written.
@@ -120,12 +106,8 @@ export async function stagePackage({ outDir, repo = REPO }) {
       copyFileSync(join(repo, name), join(packageDir, name));
     }
 
-    // The package.json stays as packed for this install: a frozen install
-    // compares the package.json with the whole lockfile, devDependencies
-    // included. `copyfile` keeps every installed file its own inode: Bun's hard
-    // links (its default on Linux) become tar hard-link entries in the packed
-    // tarball, and for a bundled copy whose package.json is one of them npm
-    // records no version at all.
+    // Keep devDependencies until the frozen install finishes. Use copyfile to
+    // avoid hard-linked package manifests in the bundle.
     console.log("stage-package: installing dependencies from bun.lock");
     await runOk(
       "bun",

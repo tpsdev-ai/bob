@@ -14,10 +14,8 @@ name: Release — stage-publish (OIDC) + GitHub release
 #   git tag v0.3.0 && git push origin v0.3.0
 # The tag push triggers this workflow. (workflow_dispatch is a manual fallback.)
 #
-# WHAT SHIPS: one package — @tpsdev-ai/bob, from the repo root. The CLI, the
-# shell runtime, the role templates and every implemented capability are
-# modules inside it. There is no dependency ordering to get right, no second package
-# whose version has to match, and no way to approve half a release.
+# WHAT SHIPS: The release stages one npm package, `@tpsdev-ai/bob`, containing the
+# CLI, shell runtime, role templates and built capabilities.
 #
 # ONE-TIME SETUP REQUIRED BEFORE THE FIRST TAG (a human with npm org-owner
 # rights must do this — CI cannot):
@@ -26,9 +24,12 @@ name: Release — stage-publish (OIDC) + GitHub release
 #      publish` additionally requires it (`npm help stage`: "Package must
 #      exist"). So it needs one manual bootstrap publish from a 2FA-logged-in
 #      machine. The first manual publish must carry the bundle too:
-#        npm run build
-#        node scripts/stage-package.mjs <out-dir>
-#        npm publish <the tarball it prints> --access public
+#        out="$(mktemp -d)" &&
+#        npm run build &&
+#        node scripts/stage-package.mjs "$out" &&
+#        tarball="$(ls "$out"/*.tgz)" && test -f "$tarball" &&
+#        node scripts/verify-pack.mjs --tarball "$tarball" &&
+#        npm publish "$tarball" --access public
 #   2. Then on npmjs.com → package → Settings → Trusted Publisher:
 #        Provider=GitHub Actions, Organization=tpsdev-ai, Repository=bob,
 #        Workflow=release-publish.yml, Environment=release,
@@ -174,27 +175,8 @@ jobs:
         run: bun run build
 
       - name: Preflight — stage the tarball, install and run it
-        # stage-package.mjs makes the tarball once: the build output with its
-        # production dependencies inside the package, installed in a scratch
-        # folder from this repository's `bun.lock` (the versions this repository
-        # builds and tests with). The publish step sends that file with
-        # `npm stage publish "$BOB_TARBALL"` instead of packing again, so
-        # verify-pack installs THAT tarball into a scratch dir with an isolated
-        # HOME and npm cache, runs the installed `bob`, loads the capabilities
-        # that verify-pack names through the installed package, and asserts a
-        # missing capability is still a clean exit-1 error. CI's Published
-        # Artifact job runs the same script for a pull request to main, after
-        # Build passed.
-        #
-        # A plain `npm pack` would be the wrong preflight for this workflow: it
-        # leaves the dependencies out of the tarball, so the artifact installed
-        # here would not be the artifact published.
-        #
-        # This subsumes the old per-package `workspace:` guard (npm does not
-        # rewrite `workspace:` specs on publish, unlike bun — which is what made
-        # that class of breakage invisible in local dev). The guard is still in
-        # there; it just no longer needs six iterations, because there is one
-        # package and it has no internal dependencies left to get wrong.
+        # Stage the final tarball, verify it and pass its path to the publish step.
+        # CI's Published Artifact job runs the same verifier after Build succeeds.
         run: |
           set -euo pipefail
           out="$RUNNER_TEMP/bob-package"

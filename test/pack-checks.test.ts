@@ -45,7 +45,7 @@ function withTree(fn: (root: string) => void) {
   }
 }
 
-test("the lock's versions pass at every depth", () => {
+test("locked versions pass at the top level and one level below", () => {
   withTree((root) => {
     packageAt(root, "node_modules/a", "a", "1.0.0");
     packageAt(root, "node_modules/a/node_modules/cross-spawn", "cross-spawn", "7.1.1");
@@ -155,7 +155,7 @@ test("a scope package the lock does not know fails", () => {
   });
 });
 
-test("only bob's own folder is skipped: a nested bob and another scope's bob are compared", () => {
+test("a nested bob and another scope's bob are compared", () => {
   withTree((root) => {
     packageAt(root, "node_modules/@tpsdev-ai/bob", "@tpsdev-ai/bob", "9.9.9");
     packageAt(root, "node_modules/a", "a", "1.0.0");
@@ -169,7 +169,7 @@ test("only bob's own folder is skipped: a nested bob and another scope's bob are
   });
 });
 
-test("a scope folder with a package.json of its own hides nothing", () => {
+test("a scope's own package.json does not hide a child's version mismatch", () => {
   withTree((root) => {
     packageAt(root, "node_modules/@scope-a", "@scope-a", "1.0.0");
     packageAt(root, "node_modules/@scope-a/lib", "@scope-a/lib", "1.1.0");
@@ -241,7 +241,7 @@ test("a file, a link, a folder without a package.json and one without a name or 
   });
 });
 
-test("a folder that cannot be read is a problem that names its path", () => {
+test("a file in place of a nested node_modules directory reports its path", () => {
   withTree((root) => {
     packageAt(root, "node_modules/ws", "ws", "8.23.1");
     // A file where a folder is expected: reading it as a folder fails for every user.
@@ -301,14 +301,14 @@ test("a tarball entry outside package/ fails", () => {
   expect(problems[0]).toContain("secrets/token");
 });
 
-test("a member that is only a slash or a dot fails, and an empty line is no member", () => {
+test("the entries / and ./ fail and an empty listing line is ignored", () => {
   expect(tarballProblems(["", "/", "./"])).toEqual([
     "/ is outside package/",
     "./ is outside package/",
   ]);
 });
 
-test("a tarball with only package/ members passes", () => {
+test("package/, package/package.json and package/dist/cli.js pass the listing check", () => {
   expect(tarballProblems(["package/", "package/package.json", "package/dist/cli.js"])).toEqual([]);
 });
 
@@ -341,7 +341,7 @@ test("a .env name in a directory segment fails", () => {
   expect(problems[0]).toContain("package/.env.local/token");
 });
 
-test("a bundle that names exactly its dependencies passes", () => {
+test("matching dependency names and both direct manifests pass the bundle check", () => {
   expect(
     bundleProblems({
       manifest: { dependencies: { a: "^1.0.0", b: "^2.0.0" }, bundleDependencies: ["a", "b"] },
@@ -378,7 +378,7 @@ test("an empty bundleDependencies fails", () => {
   expect(problems[0]).toContain("bundleDependencies names no package");
 });
 
-test("a bundled package missing from the tarball fails", () => {
+test("a missing direct dependency manifest fails the bundle check", () => {
   const problems = bundleProblems({
     manifest: { dependencies: { a: "^1.0.0", b: "^2.0.0" }, bundleDependencies: ["a", "b"] },
     listing: ["package/node_modules/a/package.json"],

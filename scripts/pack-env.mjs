@@ -1,12 +1,5 @@
-// The isolated environment for npm commands that pack or install bob.
-//
-// npm does not read bunfig.toml. npm's `before` config filters what npm
-// resolves; scripts/verify-pack-install.mjs checks the publish times apart from
-// that. This module builds the environment once: a scratch HOME, npm cache and
-// user/global config, TMPDIR and compile cache under `root`, and the `before`
-// cutoff from scripts/release-age-env.mjs. Callers pass the result to every npm command
-// they run, so the cutoff cannot be applied to one command and forgotten on
-// the next.
+// Create scratch npm configuration and cache paths and set the release-age cutoff
+// for packing or installation.
 
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";

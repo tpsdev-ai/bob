@@ -212,7 +212,7 @@ test("the staged dependency is the lock's version, not the registry's newer one"
   });
 }, 180_000);
 
-test("the staged manifest bundles every dependency and drops devDependencies and scripts", async () => {
+test("the staged manifest bundles fixture-dep and drops devDependencies and scripts", async () => {
   await withFixture(async ({ repo, outDir }) => {
     const before = readFileSync(join(repo, "package.json"));
     const tarball = await stagePackage({ outDir, repo });
@@ -227,13 +227,13 @@ test("the staged manifest bundles every dependency and drops devDependencies and
   });
 }, 180_000);
 
-test("no install or prepack script runs, and no lock or bunfig reaches the tarball", async () => {
+test("the fixture install and prepack markers stay absent and the tarball omits package/bun.lock and package/bunfig.toml", async () => {
   await withFixture(
     async ({ repo, outDir, root }) => {
       const depMarker = join(root, "dep-install.marker");
       const packMarker = join(root, "repo-prepack.marker");
-      // Bun runs a dependency's install script only when the installing
-      // package trusts it, so the marker is proof only with this declaration.
+      // Trust the fixture dependency so its install marker can detect removal of
+      // --ignore-scripts.
       const manifestPath = join(repo, "package.json");
       const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
       writeFileSync(

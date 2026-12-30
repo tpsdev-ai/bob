@@ -3,9 +3,7 @@
 // with no publish time. `installVerifiedTarball` therefore verifies every resolved
 // registry version in the lock against its publish time before the install, and
 // refuses inherited npm config that could relax the cutoff. A refused version
-// is named in that error. ETARGET, ENOVERSIONS and "No matching version" errors
-// get resolution-failed-under-cutoff guidance; registry metadata lookup failures
-// are reported separately.
+// is named in that error.
 import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -240,14 +238,11 @@ test("an inherited exclusion is refused before npm runs", () => {
   ).toThrow(/npm_config_min_release_age_exclude/);
 });
 
-test("verify-pack builds its install environment, installs through the verified helper and compares the tree with bun.lock", () => {
+test("verify-pack source names the environment and install helpers and prints a cutoff label", () => {
   const source = readFileSync(VERIFY_PACK, "utf8");
   expect(source).toContain("createPackEnv(");
   expect(source).toContain("installVerifiedTarball(");
   expect(source).toContain("release-age cutoff:");
-  expect(source).toMatch(
-    /^ {2}check\(\n {4}"each package found in the installed tree is a version bun\.lock has \(bob itself excepted\)",\n {4}\(\) => \{\n {6}const compared = requireLockVersions\(\{ root: install, lock: join\(REPO, "bun\.lock"\) \}\);\n {6}return `\$\{compared\} package\(s\) compared`;\n {4}\},\n {2}\);\n {2}if \(failures > failuresBeforeInstalledTree\) throw REFUSAL;$/m,
-  );
 });
 
 test.each([
@@ -367,7 +362,7 @@ async function installBundle(
 const OLD = "2020-01-01T00:00:00.000Z";
 const YOUNG = new Date(NOW - 60 * 60 * 1000).toISOString();
 
-test("a complete bundle installs, and no install script runs", async () => {
+test("the complete bundle installs without running the fixture application's install hook", async () => {
   const { result, error, scriptRan } = await installBundle(
     [{ name: "fixture-lib", version: "1.0.0", published: OLD }],
     { version: "1.0.0" },
@@ -424,7 +419,7 @@ case "$*" in *--package-lock-only*) cp "$BOB_NPM/first.json" package-lock.json ;
   }
 }
 
-test("an install that brings a version which the checked lock did not have is refused", async () => {
+test("the final lock is refused for a new version and a missing version", async () => {
   expect((await installWithStandIn({})).result?.checked).toBe(1);
   const { error } = await installWithStandIn({
     "node_modules/late": { version: "2.0.0", inBundle: true },
@@ -436,14 +431,14 @@ test("an install that brings a version which the checked lock did not have is re
   expect(error?.message).not.toContain("fixture-lib");
 }, 120_000);
 
-test("a failed install of a bundle is an error that carries npm's output", async () => {
+test("a failed bundled install preserves the stand-in's stderr", async () => {
   const { error } = await installWithStandIn({}, "echo no room >&2; exit 3");
   expect(error?.name).toBe("InstallFailed");
   expect(error?.message).toBe("npm install failed after the release-age check: exit 3");
   expect((error as Error & { output?: string }).output).toContain("no room");
 }, 120_000);
 
-test("a package that npm has to fetch because the bundle does not carry it is refused", async () => {
+test("BundleIncomplete names fixture-indirect when the bundle omits it", async () => {
   const { error } = await installBundle(
     [
       { name: "fixture-lib", version: "1.0.0", published: OLD },
@@ -539,7 +534,7 @@ async function verifyPack(
     oversized?: "stamp" | "manifest";
     stdoutDelayMs?: number;
     stderrDelayMs?: number;
-    /** A shell command that stands in for the installs; without it they fail. */
+    /** Shell code for the npm install calls. The default fails the initial lockfile request. */
     install?: string;
   } = {},
 ) {
@@ -595,7 +590,7 @@ async function verifyPack(
         '  cd "$BOB_PACK_FIXTURE" || exit 1',
         `  exec ${JSON.stringify(realNpm)} "$@"`,
         "fi",
-        // The consumer install is made to fail here, unless the test has its own.
+        // Shell code for the npm install calls. The default fails the initial lockfile request.
         ...(options.install !== undefined
           ? [options.install]
           : [
@@ -661,7 +656,6 @@ test("an install refusal removes scratch without --keep", async () => {
 
 test("an installed package that bun.lock does not have stops the check before the installed CLI runs", async () => {
   const result = await verifyPack(packedVersion, {
-    // The CLI that this install brings would be seen in the output.
     install: `mkdir -p node_modules/.bin node_modules/fixture-lib
 echo '{"packages":{}}' > package-lock.json
 echo '{"name":"fixture-lib","version":"1.0.0"}' > node_modules/fixture-lib/package.json

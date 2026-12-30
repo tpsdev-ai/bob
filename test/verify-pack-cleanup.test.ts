@@ -7,7 +7,7 @@ import { join } from "node:path";
 const REPO = join(import.meta.dir, "..");
 const VERIFY_PACK = join(REPO, "scripts", "verify-pack.mjs");
 
-/** Run verify-pack with `args` and a scratch TMPDIR; it must leave nothing of its own there. */
+/** Run verify-pack with a scratch TMPDIR and check for leftover bob-prefixed entries. */
 function verifyPack(root: string, args: string[]) {
   const env = Object.fromEntries(
     Object.entries(process.env).filter(([key]) => !/^npm_config_/i.test(key)),
@@ -31,7 +31,7 @@ test.each([
   [["--tarball", "a.tgz", "--tarball", "b.tgz"], "--tarball needs one path"],
   [["--tarball", "a.tgz", "b.tgz"], "b.tgz"],
   [["--tarbal", "a.tgz"], "--tarbal"],
-])("a command line that names no single package ends before any work: %j", (args, message) => {
+])("invalid tarball arguments exit 1 with a diagnostic and empty stdout — %j", (args, message) => {
   const root = mkdtempSync(join(tmpdir(), "pack-options-"));
   try {
     const result = verifyPack(root, args);
@@ -45,7 +45,7 @@ test.each([
 });
 
 test.each([["--tarball", "missing.tgz"], ["--tarball=missing.tgz"]])(
-  "a --tarball that does not exist is refused, and no other package is checked: %s",
+  "a missing tarball is refused without reporting a successful tarball check — %s",
   (...args) => {
     const root = mkdtempSync(join(tmpdir(), "pack-missing-"));
     try {
@@ -59,7 +59,7 @@ test.each([["--tarball", "missing.tgz"], ["--tarball=missing.tgz"]])(
   },
 );
 
-test("--tarball checks the given file, and a bundle or stray-file problem stops it before the install", () => {
+test("--tarball reports both the missing bundle declaration and package/.env without printing the install heading", () => {
   const root = mkdtempSync(join(tmpdir(), "pack-given-"));
   try {
     const files = {
