@@ -1268,8 +1268,6 @@ describe("bob#478 stage 2 — the setup closure", () => {
     const c = createSetupClosure({
       services: fake.services,
       receipts: receipts.store,
-      issuer: "operator-a",
-      agent: AGENT,
       account: ACCOUNT,
       labels: [],
       calendars,
@@ -1411,8 +1409,6 @@ describe("bob#478 stage 2 — the setup closure", () => {
       createSetupClosure({
         services: fake.services,
         receipts: memoryReceipts().store,
-        issuer: "operator-a",
-        agent: AGENT,
         account: ACCOUNT,
         labels,
         calendars: 1,
@@ -1515,7 +1511,6 @@ describe("bob#478 stage 2 — bob google setup (CLI glue) and receipts", () => {
         hostRoot,
         egress: google.egress,
         keychain,
-        receipts: memoryReceipts().store,
         out: (l: string) => out.push(l),
         err: (l: string) => err.push(l),
       },
@@ -1740,7 +1735,6 @@ describe("bob#478 stage 2 — the canary", () => {
       hostRoot: root,
       egress: google.egress,
       keychain: async () => keychain,
-      receipts: receipts.store,
       out: term.out,
       err: (l: string) => err.push(l),
       setup: { random, now, consentTimeoutMs: 5_000 },

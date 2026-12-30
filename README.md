@@ -582,14 +582,14 @@ Each read that such a lookup makes at Google, and each check that `bob google se
 there, has a `read` line before its first request, with its kind in `op`, such as
 `events.list`. `read.end` says how it ended, `ok` or a code of a fixed list, with the
 entries it had (`items`), how many of them a filter of bob took out (`filtered`), and in
-`requests` how many requests the question had made by then. `read.no` is a read of which
-bob uses nothing, with the code in `why`: bob refused it before or after the request, or
-Google did not answer it. It does not name its `read` line. When the `read` line cannot be
-written, no request is made, and the question gets no answer or the setup stops. A
-`read.end` or `read.no` that could not be written comes when it can be, as a rule with the
-next question: the `read.end` without a turn, the `read.no` with the turn that is open
-then. bob does not wait until a line is on the disk: a power cut can take the last lines
-of a trail, also those of reads that were made.
+`requests` how many requests the question had made by then, or 1 for a check of the setup.
+`read.no` is a read of which bob uses nothing, with the code in `why`: bob refused it
+before or after the request, or Google did not answer it. It does not name its `read`
+line. When the `read` line cannot be written, no request is made, and the question gets no
+answer or the setup stops. In a talk, a `read.end` or `read.no` that could not be written
+can still come with a later question: the `read.end` without a turn, the `read.no` with
+the turn that is open then. bob does not wait until a line is on the disk: a power cut can
+take the last lines of a trail, also those of reads that were made.
 
 When pi lets a tool run whose input, as pi checked it, has a `path` at its top level that is
 text and not empty, the `tool` line has a number in `file`. The list `<boot>.files` beside
@@ -740,9 +740,9 @@ them.
 `bob audit <agent> [--from <time>] [--to <time>] [--json] [--check]` prints the starts and
 stops, the settings that each `set` line in the time range stands for, the same description
 only once, the arrivals that became no turn, the turns with
-their tools, files, refusals, Google reads, model calls, requests, failed connections, programs and
-memory use, the model calls, memory use, connections, requests and programs outside a turn
-and, without `--from` and `--to`, how each process stands whose file has a whole line and
+their tools, files, refusals, Google reads, model calls, requests, failed connections,
+programs and memory use, the Google reads, model calls, memory use, connections, requests
+and programs outside a turn and, without `--from` and `--to`, how each process stands whose file has a whole line and
 no stop line. Where a process's report has only connections and requests in a row, equal
 ones take one line, where the first one was, with their number and the last one's time. A
 time is `HH:MM` (today), `YYYY-MM-DD` or `YYYY-MM-DDTHH:MM`, on this computer's clock. The

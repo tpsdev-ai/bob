@@ -258,6 +258,45 @@ describe("bob#613 — the receipts of the broker in the audit trail", () => {
     expect(after).toHaveLength(1);
   });
 
+  it("read-no-late: a read.no that cannot be written comes with a later question and has its turn", async () => {
+    let failNo = true;
+    const trail = new TrailRecorder({
+      agent: AGENT,
+      home,
+      write: (fd, data) => (failNo && data.includes('"k":"read.no",') ? 0 : writeSync(fd, data)),
+    });
+    const google = fakeGoogle(() => LIST_PAGE);
+    const ask = async (operation: BrokerOperation) => {
+      const turn: TrailTurn = { n: trail.record("turn", { org: "talk" }) };
+      const result = await trail.runInTurn(turn, async () => {
+        const grant = openGoogleGrant({
+          hostRoot,
+          agent: AGENT,
+          services: google.services,
+          receipts: trailReceiptStore(trail),
+        });
+        try {
+          return await admittedDispatch(admissionDouble(talkOrigin()).admission, grant, operation);
+        } finally {
+          closeGoogleGrant(grant);
+        }
+      });
+      trail.endTurn(turn, { org: "talk", res: "ok" });
+      return { turn: turn.n, result };
+    };
+    const first = await ask(WRITE);
+    expect(first.result).toEqual({ status: "denied", code: "WRITE_ENDPOINT" });
+    expect(lines().filter((line) => line.k === "read.no")).toEqual([]);
+    failNo = false;
+    const second = await ask(INBOX());
+    expect(second.result.status).toBe("ok");
+    expect(second.turn).not.toBe(first.turn);
+    const none = lines().filter((line) => line.k === "read.no");
+    expect(none.map(held)).toEqual([
+      { k: "read.no", op: "unknown", why: "WRITE_ENDPOINT", turn: second.turn },
+    ]);
+  });
+
   it("read-words: the report names the two turns and the late read", async () => {
     await late();
     const text = formatReport(auditTrail(AGENT, home))

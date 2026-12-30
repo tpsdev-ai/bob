@@ -1760,6 +1760,20 @@ describe("private answers check (bob#478)", () => {
     });
   }
 
+  it("an agent whose bob.yaml has a receipts_identity line does not start", () => {
+    const start = (row: Row) => {
+      look({ ...row, capabilities: "[]" });
+      const agentsRoot = join(home, "agents");
+      return resolveRunConfig({
+        name: fake.AGENT,
+        agentsRoot,
+        hostRoot: join(home, ".bob", "host"),
+      });
+    };
+    expect(() => start(STATES["a receipts_identity line"] as Row)).toThrow(GONE);
+    expect(start(STATES["everything present"] as Row).privateAnswers?.model).toBe("local-a");
+  });
+
   it("docs/private-answers.md: setup accepts the grant request, and the settings fit it", async () => {
     const page = readFileSync(join(import.meta.dir, "../../docs/private-answers.md"), "utf8");
     const example = (language: string) =>
