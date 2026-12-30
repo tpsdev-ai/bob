@@ -1,0 +1,1 @@
+- **The published package carries its production dependencies in the versions of this repository's `bun.lock`.**

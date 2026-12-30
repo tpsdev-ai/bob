@@ -1,12 +1,9 @@
-// verify-pack installs a packed tarball with npm, which resolves the tarball's
-// dependency ranges from the registry and does not read bunfig.toml. npm's
-// `before` config is not fail-closed: it accepts a version with no publish
-// time. `installVerifiedTarball` therefore verifies every resolved registry
-// version in the lock against its publish time before it runs `npm ci`, and
+// verify-pack installs a packed tarball with npm, which reads neither bun.lock
+// nor bunfig.toml. npm's `before` config is not fail-closed: it accepts a version
+// with no publish time. `installVerifiedTarball` therefore verifies every resolved
+// registry version in the lock against its publish time before the install, and
 // refuses inherited npm config that could relax the cutoff. A refused version
-// is named in that error. ETARGET, ENOVERSIONS and "No matching version" errors
-// get resolution-failed-under-cutoff guidance; registry metadata lookup failures
-// are reported separately.
+// is named in that error.
 import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -17,6 +14,7 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { createServer } from "node:http";
@@ -50,6 +48,7 @@ function makeTarball(
   writeFileSync(join(packageDir, "package.json"), `${JSON.stringify(pkg, null, 2)}\n`);
   writeFileSync(join(packageDir, "index.js"), "module.exports = 1;\n");
   for (const [name, content] of Object.entries(files)) {
+    mkdirSync(dirname(join(packageDir, name)), { recursive: true });
     writeFileSync(join(packageDir, name), content);
   }
   const tarball = join(root, `${dir}.tgz`);
@@ -68,39 +67,58 @@ async function startRegistry(
   tarballs: Map<string, { bytes: Buffer; integrity: string }>,
 ): Promise<Registry> {
   const requests: string[] = [];
+  const byName = new Map<string, Fixture[]>();
+  const tarballRoutes = new Map<string, string>();
+  for (const fixture of fixtures) {
+    const list = byName.get(fixture.name) ?? [];
+    list.push(fixture);
+    byName.set(fixture.name, list);
+    tarballRoutes.set(
+      `/${fixture.name}/-/${fixture.name}-${fixture.version}.tgz`,
+      `${fixture.name}@${fixture.version}`,
+    );
+  }
   let base = "";
   const server = createServer((request, response) => {
     const url = request.url ?? "";
     requests.push(url);
-    const fixture = fixtures.find((candidate) => url === `/${candidate.name}`);
-    if (fixture) {
-      const tarball = tarballs.get(fixture.name);
-      if (!tarball) throw new Error(`no tarball fixture for ${fixture.name}`);
+    const versions = byName.get(url.slice(1));
+    if (versions) {
+      const entries = versions.map((fixture) => {
+        const tarball = tarballs.get(`${fixture.name}@${fixture.version}`);
+        if (!tarball) throw new Error(`no tarball fixture for ${fixture.name}@${fixture.version}`);
+        return [fixture.version, fixture, tarball] as const;
+      });
       const body = {
-        name: fixture.name,
-        "dist-tags": { latest: fixture.version },
-        versions: {
-          [fixture.version]: {
-            name: fixture.name,
-            version: fixture.version,
-            dist: {
-              tarball: `${base}/${fixture.name}/-/${fixture.name}-${fixture.version}.tgz`,
-              integrity: tarball.integrity,
+        name: versions[0].name,
+        "dist-tags": { latest: versions[versions.length - 1].version },
+        versions: Object.fromEntries(
+          entries.map(([version, fixture, tarball]) => [
+            version,
+            {
+              name: fixture.name,
+              version,
+              dist: {
+                tarball: `${base}/${fixture.name}/-/${fixture.name}-${version}.tgz`,
+                integrity: tarball.integrity,
+              },
             },
-          },
-        },
-        time: fixture.published === undefined ? {} : { [fixture.version]: fixture.published },
+          ]),
+        ),
+        time: Object.fromEntries(
+          versions
+            .filter((fixture) => fixture.published !== undefined)
+            .map((fixture) => [fixture.version, fixture.published]),
+        ),
       };
       response.writeHead(200, { "content-type": "application/json" });
       response.end(JSON.stringify(body));
       return;
     }
-    const tarballFixture = fixtures.find(
-      (candidate) => url === `/${candidate.name}/-/${candidate.name}-${candidate.version}.tgz`,
-    );
+    const tarballFixture = tarballRoutes.get(url);
     if (tarballFixture) {
       response.writeHead(200, { "content-type": "application/octet-stream" });
-      response.end(tarballs.get(tarballFixture.name)?.bytes);
+      response.end(tarballs.get(tarballFixture)?.bytes);
       return;
     }
     response.writeHead(404);
@@ -185,7 +203,7 @@ async function runInstall(
 ) {
   const tarball = options.tarball ?? appFixture(root, fixture.name);
   const tarballs = new Map([
-    [fixture.name, { bytes: tarball.bytes, integrity: tarball.integrity }],
+    [`${fixture.name}@${fixture.version}`, { bytes: tarball.bytes, integrity: tarball.integrity }],
   ]);
   const registry = await startRegistry([fixture], tarballs);
   const installDir = newInstallDir(root);
@@ -239,9 +257,9 @@ test("an inherited exclusion is refused before npm runs", () => {
   ).toThrow(/npm_config_min_release_age_exclude/);
 });
 
-test("verify-pack builds its install environment and installs through the verified helper", () => {
+test("verify-pack source names the environment and install helpers and prints a cutoff label", () => {
   const source = readFileSync(VERIFY_PACK, "utf8");
-  expect(source).toContain("releaseAgeInstallEnv(");
+  expect(source).toContain("createPackEnv(");
   expect(source).toContain("installVerifiedTarball(");
   expect(source).toContain("release-age cutoff:");
 });
@@ -309,12 +327,261 @@ test("a version with no publish time is refused and no install script runs", asy
   }
 }, 120_000);
 
+/** Install a tarball that carries `carried`, the way verify-pack.mjs does. */
+async function installBundle(
+  registryPackages: Fixture[],
+  carried: { version: string; dependencies?: Record<string, string> },
+  { linked = false, env = {} }: { linked?: boolean; env?: Record<string, string> } = {},
+) {
+  const scratch = mkdtempSync(join(tmpdir(), "bob-pack-bundle-"));
+  const root = join(scratch, "root");
+  mkdirSync(join(scratch, "real"));
+  if (linked) symlinkSync(join(scratch, "real"), root);
+  else mkdirSync(root);
+  const lib = makeTarball(root, "lib", { name: "fixture-lib", version: "1.0.0" });
+  const app = makeTarball(
+    root,
+    "app",
+    {
+      name: "@tpsdev-ai/bob",
+      version: "1.0.0",
+      dependencies: { "fixture-lib": "^1.0.0" },
+      bundleDependencies: ["fixture-lib"],
+      scripts: { install: "node install.cjs" },
+    },
+    {
+      "install.cjs": 'require("node:fs").writeFileSync(process.env.BOB_AGE_MARKER, "ran");\n',
+      "node_modules/fixture-lib/package.json": JSON.stringify({ name: "fixture-lib", ...carried }),
+    },
+  );
+  const registry = await startRegistry(
+    registryPackages,
+    new Map(registryPackages.map(({ name, version }) => [`${name}@${version}`, lib])),
+  );
+  const marker = join(root, "install-script.marker");
+  try {
+    const result = await installVerifiedTarball({
+      tarball: app.tarball,
+      installDir: newInstallDir(root),
+      env: { ...installEnv(root), BOB_AGE_MARKER: marker, ...env },
+      now: NOW,
+      registry: registry.url,
+      timeoutMs: 5_000,
+      bundled: true,
+    });
+    return { result, error: undefined, scriptRan: existsSync(marker) };
+  } catch (error) {
+    return { result: undefined, error: error as Error, scriptRan: existsSync(marker) };
+  } finally {
+    await registry.close();
+    rmSync(scratch, { recursive: true, force: true });
+  }
+}
+
+const OLD = "2020-01-01T00:00:00.000Z";
+const YOUNG = new Date(NOW - 60 * 60 * 1000).toISOString();
+
+test("the complete bundle installs without running the fixture application's install hook", async () => {
+  const { result, error, scriptRan } = await installBundle(
+    [{ name: "fixture-lib", version: "1.0.0", published: OLD }],
+    { version: "1.0.0" },
+  );
+  expect(error).toBeUndefined();
+  expect(result?.checked).toBe(1);
+  expect(scriptRan).toBe(false);
+}, 120_000);
+
+test("a young version inside the bundle is refused", async () => {
+  const { error } = await installBundle(
+    [{ name: "fixture-lib", version: "1.0.1", published: YOUNG }],
+    { version: "1.0.1" },
+  );
+  expect(error?.name).toBe("ReleaseAgeRefused");
+  expect(error?.message).toContain("fixture-lib@1.0.1");
+}, 120_000);
+
+test("the versions in the bundle are checked when the path of npm's cache has a link in it", async () => {
+  const old = { name: "fixture-lib", version: "1.0.0", published: OLD };
+  const { result } = await installBundle([old], { version: "1.0.0" }, { linked: true });
+  expect(result?.checked).toBe(1);
+  const young = { name: "fixture-lib", version: "1.0.1", published: YOUNG };
+  const { error } = await installBundle([young], { version: "1.0.1" }, { linked: true });
+  expect(error?.name).toBe("ReleaseAgeRefused");
+}, 120_000);
+
+/** Runs `installBundle` with a stand-in for npm: `install` is the shell command of its second call. */
+async function installWithStandIn(
+  second: object,
+  install = 'mkdir -p node_modules/@tpsdev-ai/bob/node_modules/fixture-lib && echo \'{"name":"fixture-lib","version":"1.0.0"}\' > node_modules/@tpsdev-ai/bob/node_modules/fixture-lib/package.json && cp "$BOB_NPM/second.json" package-lock.json',
+) {
+  const bin = mkdtempSync(join(tmpdir(), "bob-pack-npm-"));
+  const lib = "node_modules/@tpsdev-ai/bob/node_modules/fixture-lib";
+  const lock = (more: object) =>
+    JSON.stringify({ packages: { [lib]: { version: "1.0.0", inBundle: true }, ...more } });
+  writeFileSync(join(bin, "first.json"), lock({}));
+  writeFileSync(join(bin, "second.json"), lock(second));
+  writeFileSync(
+    join(bin, "npm"),
+    `#!/bin/sh
+case "$*" in *--package-lock-only*) cp "$BOB_NPM/first.json" package-lock.json ;; *) ${install} ;; esac
+`,
+    { mode: 0o755 },
+  );
+  try {
+    return await installBundle(
+      [{ name: "fixture-lib", version: "1.0.0", published: OLD }],
+      { version: "1.0.0" },
+      { env: { PATH: `${bin}:${process.env.PATH}`, BOB_NPM: bin } },
+    );
+  } finally {
+    rmSync(bin, { recursive: true, force: true });
+  }
+}
+
+test("the final lock is refused for a new version and a missing version", async () => {
+  expect((await installWithStandIn({})).result?.checked).toBe(1);
+  const { error } = await installWithStandIn({
+    "node_modules/late": { version: "2.0.0", inBundle: true },
+    "node_modules/unnamed": { inBundle: true },
+  });
+  expect(error?.name).toBe("ReleaseAgeUnchecked");
+  expect(error?.message).toContain("late@2.0.0");
+  expect(error?.message).toContain("unnamed: no name/version");
+  expect(error?.message).not.toContain("fixture-lib");
+}, 120_000);
+
+test("a folder version that both locks leave out is refused", async () => {
+  const lib = "node_modules/@tpsdev-ai/bob/node_modules/fixture-lib";
+  const { error } = await installWithStandIn(
+    {},
+    `mkdir -p ${lib} && echo '{"name":"fixture-lib","version":"1.0.1"}' > ${lib}/package.json && cp "$BOB_NPM/second.json" package-lock.json`,
+  );
+  expect(error?.name).toBe("ReleaseAgeUnchecked");
+  expect(error?.message).toContain(`${lib}: fixture-lib@1.0.1`);
+}, 120_000);
+
+/**
+ * Installs a bundle with `fixture-parent@1.0.1` and `fixture-lib@1.0.0` side by side. The
+ * parent carries `fixture-lib@1.0.1`; `nested` supplies that version's publication time. When
+ * `notes` is true, a regular file named `@notes` sits beside the nested library.
+ */
+async function installNestedBundle({ notes, nested }: { notes: boolean; nested: string }) {
+  const scratch = mkdtempSync(join(tmpdir(), "bob-pack-nested-"));
+  const root = join(scratch, "root");
+  mkdirSync(root);
+  const parent = makeTarball(root, "parent", {
+    name: "fixture-parent",
+    version: "1.0.1",
+    dependencies: { "fixture-lib": "*" },
+  });
+  const lib = makeTarball(root, "lib", { name: "fixture-lib", version: "1.0.0" });
+  const nestedLib = makeTarball(root, "nested", { name: "fixture-lib", version: "1.0.1" });
+  const app = makeTarball(
+    root,
+    "app",
+    {
+      name: "@tpsdev-ai/bob",
+      version: "1.0.0",
+      dependencies: { "fixture-parent": "^1.0.0" },
+      bundleDependencies: ["fixture-parent", "fixture-lib"],
+    },
+    {
+      "node_modules/fixture-lib/package.json": JSON.stringify({
+        name: "fixture-lib",
+        version: "1.0.0",
+      }),
+      "node_modules/fixture-parent/package.json": JSON.stringify({
+        name: "fixture-parent",
+        version: "1.0.1",
+        dependencies: { "fixture-lib": "*" },
+      }),
+      "node_modules/fixture-parent/node_modules/fixture-lib/package.json": JSON.stringify({
+        name: "fixture-lib",
+        version: "1.0.1",
+      }),
+      ...(notes ? { "node_modules/fixture-parent/node_modules/@notes": "not a package\n" } : {}),
+    },
+  );
+  const registry = await startRegistry(
+    [
+      { name: "fixture-parent", version: "1.0.1", published: OLD },
+      { name: "fixture-lib", version: "1.0.0", published: OLD },
+      { name: "fixture-lib", version: "1.0.1", published: nested },
+    ],
+    new Map([
+      ["fixture-parent@1.0.1", parent],
+      ["fixture-lib@1.0.0", lib],
+      ["fixture-lib@1.0.1", nestedLib],
+    ]),
+  );
+  try {
+    const result = await installVerifiedTarball({
+      tarball: app.tarball,
+      installDir: newInstallDir(root),
+      env: installEnv(root),
+      now: NOW,
+      registry: registry.url,
+      timeoutMs: 5_000,
+      bundled: true,
+    });
+    return { result, error: undefined };
+  } catch (error) {
+    return { result: undefined, error: error as Error };
+  } finally {
+    await registry.close();
+    rmSync(scratch, { recursive: true, force: true });
+  }
+}
+
+test("a bundle whose nested folder npm leaves out of both locks is refused", async () => {
+  const { error } = await installNestedBundle({ notes: true, nested: YOUNG });
+  expect(error?.name).toBe("ReleaseAgeUnchecked");
+  expect(error?.message).toContain(
+    "node_modules/@tpsdev-ai/bob/node_modules/fixture-parent/node_modules/fixture-lib: fixture-lib@1.0.1",
+  );
+}, 120_000);
+
+test("the same bundle without the file is refused for a version published after the cutoff", async () => {
+  const { error } = await installNestedBundle({ notes: false, nested: YOUNG });
+  expect(error?.name).toBe("ReleaseAgeRefused");
+  expect(error?.message).toContain("fixture-lib@1.0.1");
+  expect(error?.message).toContain("after the release-age cutoff");
+}, 120_000);
+
+test("without the file, two old versions install", async () => {
+  const { result, error } = await installNestedBundle({ notes: false, nested: OLD });
+  expect(error).toBeUndefined();
+  expect(result?.checked).toBeGreaterThan(0);
+}, 120_000);
+
+test("a failed bundled install preserves the stand-in's stderr", async () => {
+  const { error } = await installWithStandIn({}, "echo no room >&2; exit 3");
+  expect(error?.name).toBe("InstallFailed");
+  expect(error?.message).toBe("npm install failed after the release-age check: exit 3");
+  expect((error as Error & { output?: string }).output).toContain("no room");
+}, 120_000);
+
+test("BundleIncomplete names fixture-indirect when the bundle omits it", async () => {
+  const { error } = await installBundle(
+    [
+      { name: "fixture-lib", version: "1.0.0", published: OLD },
+      { name: "fixture-indirect", version: "1.0.0", published: OLD },
+    ],
+    { version: "1.0.0", dependencies: { "fixture-indirect": "1.0.0" } },
+  );
+  expect(error?.name).toBe("BundleIncomplete");
+  expect(error?.message).toContain("fixture-indirect@1.0.0");
+  expect(error?.message).not.toContain("fixture-lib");
+}, 120_000);
+
 test("an inherited exclusion is refused before resolving against the registry", async () => {
   const root = mkdtempSync(join(tmpdir(), "bob-pack-age-exclude-"));
   const tarball = appFixture(root, "fixture-excluded-lib");
   const registry = await startRegistry(
     [{ name: "fixture-excluded-lib", version: "1.0.0", published: "2020-01-01T00:00:00.000Z" }],
-    new Map([["fixture-excluded-lib", { bytes: tarball.bytes, integrity: tarball.integrity }]]),
+    new Map([
+      ["fixture-excluded-lib@1.0.0", { bytes: tarball.bytes, integrity: tarball.integrity }],
+    ]),
   );
   try {
     const installDir = newInstallDir(root);
@@ -392,6 +659,10 @@ async function verifyPack(
     oversized?: "stamp" | "manifest";
     stdoutDelayMs?: number;
     stderrDelayMs?: number;
+    /** Modules to preload into the verify-pack process. */
+    preload?: string[];
+    /** Shell code for the npm install calls. The default fails the initial lockfile request. */
+    install?: string;
   } = {},
 ) {
   const { manifestVersion = packedVersion, oversized, stdoutDelayMs, stderrDelayMs } = options;
@@ -410,11 +681,18 @@ async function verifyPack(
       mkdirSync(dirname(join(fixture, file)), { recursive: true });
       writeFileSync(join(fixture, file), "");
     }
+    mkdirSync(join(fixture, "node_modules", "fixture-lib"), { recursive: true });
+    writeFileSync(
+      join(fixture, "node_modules", "fixture-lib", "package.json"),
+      JSON.stringify({ name: "fixture-lib", version: "1.0.0" }),
+    );
     writeFileSync(
       join(fixture, "package.json"),
       JSON.stringify({
         name: "pack-fixture",
         version: manifestVersion,
+        dependencies: { "fixture-lib": "^1.0.0" },
+        bundleDependencies: ["fixture-lib"],
         padding: oversized === "manifest" ? padding : undefined,
       }),
     );
@@ -429,6 +707,8 @@ async function verifyPack(
     mkdirSync(bin);
     const realNpm = spawnSync("which", ["npm"], { encoding: "utf8" }).stdout.trim();
     expect(realNpm).toMatch(/npm$/);
+    const realBun = spawnSync("which", ["bun"], { encoding: "utf8" }).stdout.trim();
+    expect(realBun).toMatch(/bun$/);
     writeFileSync(
       join(bin, "npm"),
       [
@@ -437,9 +717,29 @@ async function verifyPack(
         '  cd "$BOB_PACK_FIXTURE" || exit 1',
         `  exec ${JSON.stringify(realNpm)} "$@"`,
         "fi",
-        'echo "npm error code ETARGET" >&2',
-        'echo "npm error notarget No matching version found for fixture-lib@^1.0.0." >&2',
-        "exit 1",
+        // Shell code for the npm install calls. The default fails the initial lockfile request.
+        ...(options.install !== undefined
+          ? [options.install]
+          : [
+              'echo "npm error code ETARGET" >&2',
+              'echo "npm error notarget No matching version found for fixture-lib@^1.0.0." >&2',
+              "exit 1",
+            ]),
+        "",
+      ].join("\n"),
+      { mode: 0o755 },
+    );
+    writeFileSync(
+      join(bin, "bun"),
+      [
+        "#!/bin/sh",
+        // stage-package.mjs's own Bun install in its scratch folder is not part
+        // of what this test measures, so it succeeds without touching a
+        // registry.
+        'case "$PWD" in',
+        "  */bob-stage-package-*) exit 0 ;;",
+        "esac",
+        `exec ${JSON.stringify(realBun)} "$@"`,
         "",
       ].join("\n"),
       { mode: 0o755 },
@@ -448,17 +748,25 @@ async function verifyPack(
     env.BOB_PACK_FIXTURE = fixture;
     env.TMPDIR = root;
     env.PATH = `${bin}:${process.env.PATH ?? ""}`;
-    const preload = stdoutDelayMs
-      ? ["--import", 'data:text/javascript,process.stdout.write("o".repeat(900 * 1024))']
-      : [];
-    const child = Bun.spawn(["node", ...preload, VERIFY_PACK], {
-      cwd: join(import.meta.dir, ".."),
-      env,
-      stdout: "pipe",
-      stderr: "pipe",
-      lazy: true,
-      timeout: 120_000,
-    });
+    const marker = join(root, "cli.marker");
+    env.BOB_CLI_MARKER = marker;
+    const preloads = [
+      ...(options.preload ?? []),
+      ...(stdoutDelayMs
+        ? ['data:text/javascript,process.stdout.write("o".repeat(900 * 1024))']
+        : []),
+    ];
+    const child = Bun.spawn(
+      ["node", ...preloads.flatMap((module) => ["--import", module]), VERIFY_PACK],
+      {
+        cwd: join(import.meta.dir, ".."),
+        env,
+        stdout: "pipe",
+        stderr: "pipe",
+        lazy: true,
+        timeout: 120_000,
+      },
+    );
     async function read(stream: "stdout" | "stderr", delayMs?: number) {
       if (delayMs) await Bun.sleep(delayMs);
       return new Response(child[stream]).text();
@@ -469,7 +777,7 @@ async function verifyPack(
       read("stderr", stderrDelayMs),
     ]);
     expect(readdirSync(root).filter((name) => name.startsWith("bob-verify-pack-"))).toEqual([]);
-    return { status, stdout, stderr };
+    return { status, stdout, stderr, cliRan: existsSync(marker) };
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -479,6 +787,28 @@ test("an install refusal removes scratch without --keep", async () => {
   const result = await verifyPack(packedVersion);
   expect(result.status).toBe(1);
   expect(result.stderr).toContain("npm dependency resolution failed under the release-age cutoff");
+}, 180_000);
+
+test("an installed package that bun.lock does not have stops the check before the installed CLI runs", async () => {
+  const publishTime = Buffer.from(
+    'globalThis.fetch=async()=>new Response(JSON.stringify({time:{"1.0.0":"2020-01-01T00:00:00.000Z"}}),{status:200});',
+  ).toString("base64");
+  const result = await verifyPack(packedVersion, {
+    preload: [`data:text/javascript;base64,${publishTime}`],
+    install: `mkdir -p node_modules/.bin node_modules/fixture-lib
+echo '{"packages":{"node_modules/fixture-lib":{"version":"1.0.0","inBundle":true}}}' > package-lock.json
+echo '{"name":"fixture-lib","version":"1.0.0"}' > node_modules/fixture-lib/package.json
+printf '#!/bin/sh\\n: > "$BOB_CLI_MARKER"\\n' > node_modules/.bin/bob
+chmod +x node_modules/.bin/bob`,
+  });
+  expect(result.status).toBe(1);
+  expect(result.cliRan).toBe(false);
+  expect(result.stderr.split("\n")).toEqual([
+    "  FAIL  each package found in the installed tree is a version bun.lock has (bob itself excepted)",
+    "        node_modules/fixture-lib: fixture-lib@1.0.0 is not in bun.lock (bun.lock has none)",
+    "",
+  ]);
+  expect(result.stdout.endsWith("\nthe installed tree\n")).toBe(true);
 }, 180_000);
 
 test("matching packed versions pass the stamp check despite a different checkout version", async () => {

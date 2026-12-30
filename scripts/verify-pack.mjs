@@ -1,28 +1,12 @@
 #!/usr/bin/env node
 // scripts/verify-pack.mjs
 //
-// Proves the PUBLISHED artifact works, by building one and using it.
+// Check a staged or supplied tarball in a scratch npm install. Run the installed
+// CLI and exercise the capabilities listed below.
 //
-// Every defect this repo has hit around packaging (an uninstallable
-// `workspace:` spec, a capability catalog pointing at a path that only exists
-// in a checkout, capability packages resolved through a name that would never
-// be published) shared one property: the monorepo was green the whole time.
-// The only thing that catches that class is packing a tarball, installing it
-// somewhere with nothing else in it, and running the result. So this script
-// does exactly that, and CI runs it on every PR.
-//
-//   npm pack  →  npm install the tarball into a scratch dir  →
-//   run the installed `bob` binary  →  resolve + LOAD every blessed capability
-//   through the installed package  →  assert the tools are registered  →
-//   break the install on purpose and assert the failure is a named, clean,
-//   exit-1 error rather than a silent under-equipped agent.
-//
-// npm, not bun, on purpose: npm is what a user runs and what the release
-// pipeline publishes with, and npm is the one that does NOT rewrite specs when
-// it builds a tarball. A bun-based check passes on artifacts npm would break.
-//
-// Usage: node scripts/verify-pack.mjs [--keep]
-//   --keep   leave the scratch dir in place for inspection
+// Usage: node scripts/verify-pack.mjs [--tarball <path>] [--keep]
+//   --tarball  check this tarball instead of staging a new one
+//   --keep     leave the scratch dir in place for inspection
 
 import { execFileSync } from "node:child_process";
 import {
@@ -36,14 +20,38 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { parseArgs } from "node:util";
+import { bundleProblems, requireLockVersions, tarballProblems } from "./pack-checks.mjs";
+import { createPackEnv } from "./pack-env.mjs";
+import { tarballListing } from "./pack-listing.mjs";
 import { stampVersionProblem } from "./pack-stamp.mjs";
-import { isResolutionFailure, releaseAgeCutoff, releaseAgeInstallEnv } from "./release-age-env.mjs";
+import { isResolutionFailure } from "./release-age-env.mjs";
 import { installVerifiedTarball } from "./verify-pack-install.mjs";
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), "..");
-const KEEP = process.argv.includes("--keep");
+const STAGE_PACKAGE = join(REPO, "scripts", "stage-package.mjs");
+const { KEEP, TARBALL_OPTION } = readOptions();
+
+/**
+ * The command line. An argument that this script does not know, or a second
+ * --tarball, ends it: otherwise it could check another package than the one
+ * that was named.
+ */
+function readOptions() {
+  try {
+    const { values } = parseArgs({
+      options: { keep: { type: "boolean" }, tarball: { type: "string", multiple: true } },
+    });
+    const paths = values.tarball ?? [];
+    if (paths.length > 1 || paths[0] === "") throw new Error("--tarball needs one path");
+    return { KEEP: values.keep === true, TARBALL_OPTION: paths[0] };
+  } catch (err) {
+    console.error(`verify-pack: ${err.message}`);
+    process.exit(1);
+  }
+}
 
 // Capability → a tool it must register once loaded. The point of the whole
 // exercise: resolving is not loading, and loading is not registering.
@@ -88,46 +96,20 @@ function run(cmd, args, opts = {}) {
 }
 
 const scratch = mkdtempSync(join(tmpdir(), "bob-verify-pack-"));
-const home = join(scratch, "home");
-const cache = join(scratch, "npm-cache");
-const config = join(scratch, "npm-config");
 const install = join(scratch, "install");
-const tmp = join(scratch, "tmp");
-const compileCache = join(scratch, "node-compile-cache");
-const agents = join(home, "agents");
-for (const d of [home, cache, config, install, tmp, compileCache, agents])
-  mkdirSync(d, { recursive: true });
-// npm reads the project .npmrc (the scratch install dir), the user .npmrc
-// (HOME), and the global one (prefix/etc). Point user and global config at
-// empty files in the scratch tree, and the module refuses a .npmrc in either
-// scratch directory. The controlled npm_config_* settings are cache, user/global
-// config paths, audit/fund/update-notifier and before; other environment variables remain.
-const userConfig = join(config, "user.npmrc");
-const globalConfig = join(config, "global.npmrc");
-writeFileSync(userConfig, "");
-writeFileSync(globalConfig, "");
-
-// npm resolves the tarball's dependency ranges from the registry, not from
-// bun.lock, and npm does not read bunfig.toml. `npm_config_before` filters
-// resolution, but npm accepts a version with no publish time; the install
-// helper verifies every resolved version against the registry's publish times
-// before it runs `npm ci`.
-const NOW = Date.now();
-const CUTOFF = releaseAgeCutoff(NOW);
 let ENV;
+let CUTOFF;
+let home;
+const NOW = Date.now();
 try {
-  ENV = releaseAgeInstallEnv({ ...process.env, HOME: home }, NOW, {
-    npm_config_cache: cache,
-    npm_config_userconfig: userConfig,
-    npm_config_globalconfig: globalConfig,
-    TMPDIR: tmp,
-    NODE_COMPILE_CACHE: compileCache,
-  });
+  ({ env: ENV, cutoff: CUTOFF, home } = createPackEnv(scratch, { now: NOW }));
 } catch (err) {
   rmSync(scratch, { recursive: true, force: true });
   console.error(`verify-pack: ${err.name}: ${err.message}`);
   process.exit(1);
 }
+const agents = join(home, "agents");
+for (const d of [install, agents]) mkdirSync(d, { recursive: true });
 // This sandbox has no Flair instance, so it must carry no Flair credential
 // either. Otherwise the "refuses to half-provision" check below would pass or
 // fail on the RUNNER's ambient environment rather than on bob's behaviour —
@@ -141,18 +123,26 @@ try {
 
   // ---------------------------------------------------------------- pack ---
   console.log("pack");
-  const packed = run("npm", ["pack", "--silent", "--pack-destination", scratch], {
-    cwd: REPO,
-    env: ENV,
-  });
-  if (packed.status !== 0) {
-    console.error(packed.stderr);
-    failures++;
-    throw REFUSAL;
+  let tarball;
+  if (TARBALL_OPTION) {
+    tarball = resolve(TARBALL_OPTION);
+    if (!existsSync(tarball)) {
+      console.error(`--tarball ${TARBALL_OPTION} does not exist`);
+      failures++;
+      throw REFUSAL;
+    }
+  } else {
+    const out = join(scratch, "staged");
+    const staged = run("node", [STAGE_PACKAGE, out], { cwd: REPO, env: process.env });
+    if (staged.status !== 0) {
+      console.error(staged.stderr || staged.stdout);
+      failures++;
+      throw REFUSAL;
+    }
+    tarball = resolve(staged.stdout.trim().split("\n").pop().trim());
   }
-  const tarball = join(scratch, packed.stdout.trim().split("\n").pop().trim());
   const bytes = run("wc", ["-c", tarball]).stdout.trim().split(/\s+/)[0];
-  console.log(`  ok    npm pack — ${tarball.split("/").pop()} (${bytes} bytes)`);
+  console.log(`  ok    tarball — ${tarball.split("/").pop()} (${bytes} bytes)`);
 
   // Exactly one tarball. If a second package ever reappears, this script is
   // the wrong shape and should be failing loudly rather than testing half of it.
@@ -181,7 +171,7 @@ try {
   });
 
   check("the tarball carries the bin shim, the roles and every capability", () => {
-    const listing = run("tar", ["-tzf", tarball]).stdout.split("\n");
+    const listing = tarballListing(tarball);
     const required = [
       "package/bin/bob",
       "package/dist/cli.js",
@@ -216,6 +206,27 @@ try {
   });
   if (failures > failuresBeforeStamp) throw REFUSAL;
 
+  const packedManifest = JSON.parse(run("tar", ["-xzOf", tarball, "package/package.json"]).stdout);
+  const failuresBeforeBundle = failures;
+  check(
+    "bundleDependencies are the dependencies, and the tarball has a package.json for each",
+    () => {
+      const problems = bundleProblems({
+        manifest: packedManifest,
+        listing: tarballListing(tarball),
+      });
+      if (problems.length) throw new Error(problems.join("\n"));
+      return `${packedManifest.bundleDependencies.length} bundled package(s)`;
+    },
+  );
+  check("the listing passes the package path, .npmrc and .env checks", () => {
+    const listing = tarballListing(tarball);
+    const problems = tarballProblems(listing);
+    if (problems.length) throw new Error(problems.join("\n"));
+    return `${listing.filter(Boolean).length} entries under package/`;
+  });
+  if (failures > failuresBeforeBundle) throw REFUSAL;
+
   // ------------------------------------------------------------- install ---
   console.log("\ninstall (clean dir, isolated HOME + npm cache)");
   writeFileSync(
@@ -224,7 +235,13 @@ try {
   );
   let verified;
   try {
-    verified = await installVerifiedTarball({ tarball, installDir: install, env: ENV, now: NOW });
+    verified = await installVerifiedTarball({
+      tarball,
+      installDir: install,
+      env: ENV,
+      now: NOW,
+      bundled: true,
+    });
   } catch (err) {
     if (err.output) console.error(err.output);
     console.error(`\n${err.name}: ${err.message}`);
@@ -239,6 +256,21 @@ try {
   console.log(
     `  ok    npm install <tarball> — exit 0 (${verified.checked} registry version(s) verified)`,
   );
+
+  // ------------------------------------------------- the published graph ---
+  // The tarball carries its dependencies itself, so each package that
+  // lockVersionProblems finds must be a name@version that bun.lock has.
+  console.log("\nthe installed tree");
+
+  const failuresBeforeInstalledTree = failures;
+  check(
+    "each package found in the installed tree is a version bun.lock has (bob itself excepted)",
+    () => {
+      const compared = requireLockVersions({ root: install, lock: join(REPO, "bun.lock") });
+      return `${compared} package(s) compared`;
+    },
+  );
+  if (failures > failuresBeforeInstalledTree) throw REFUSAL;
 
   check("the `bob` bin shim is on PATH and executable", () => {
     if (!existsSync(bob)) throw new Error(`no ${bob}`);
@@ -369,7 +401,8 @@ try {
   // agent comes up with none of its tools and exit code 0. Drive pi's real
   // resource loader against the INSTALLED package and assert the tools exist.
   console.log("\ncapabilities, loaded from the installed package");
-  const probe = join(install, "probe.mjs");
+  // Put the probe inside Bob so its bare imports can find bundled dependencies.
+  const probe = join(install, "node_modules", "@tpsdev-ai", "bob", "probe.mjs");
   writeFileSync(
     probe,
     `import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
