@@ -1,16 +1,10 @@
-// Resolve a packed tarball's dependency tree, verify every resolved registry
-// version against the release-age cutoff, then install from that lock.
-//
-// npm's `before` config filters resolution, but its selector accepts a version
-// whose publish time is absent, and an exclusion inherited from npm config can
-// exempt a package. This module therefore does not trust resolution: it reads
-// the lock, looks every registry version up in the registry metadata, and
-// refuses a missing publish time or a version published after the cutoff
-// before `npm ci` can run an install script.
+// Check the registry versions in npm's initial lock before installation. Bundled
+// installs also require checks of the resulting lock and installed packages.
 
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, realpathSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { installedPackages } from "./pack-checks.mjs";
 import { RELEASE_AGE_MS, releaseAgeCutoff } from "./release-age-env.mjs";
 
 const DEFAULT_REGISTRY = "https://registry.npmjs.org";
@@ -233,9 +227,59 @@ async function assertPublishTimes(
 }
 
 /**
- * Resolve `tarball`'s dependencies with npm into a lock, verify every resolved
- * registry version's publish time against `now`'s cutoff, then `npm ci` from
- * that lock. Returns `{ cutoff, checked }`.
+ * Refuse a lock whose registry versions are unsupported or published after
+ * `now`'s cutoff, and return the versions that were checked.
+ */
+async function assertLockReleaseAge({
+  lock,
+  installDir,
+  tarball,
+  registry = DEFAULT_REGISTRY,
+  now = Date.now(),
+  fetchImpl = globalThis.fetch,
+  timeoutMs = DEFAULT_TIMEOUT_MS,
+  concurrency = DEFAULT_CONCURRENCY,
+}) {
+  positiveInteger(timeoutMs, "timeoutMs");
+  positiveInteger(concurrency, "concurrency");
+  if (typeof fetchImpl !== "function") throw new Error("no fetch implementation available");
+  const baseRegistry = registry.replace(/\/+$/, "");
+  const { versions, problems } = lockRegistryVersions(lock, {
+    installDir,
+    tarball,
+    registry: baseRegistry,
+  });
+  if (problems.length > 0) {
+    throw namedError(
+      "UnsupportedResolution",
+      `refusing ${problems.length} lock entr(ies) that cannot be verified:\n  ${problems.join("\n  ")}`,
+    );
+  }
+  await assertPublishTimes(versions, {
+    registry: baseRegistry,
+    cutoffMs: now - RELEASE_AGE_MS,
+    fetchImpl,
+    timeoutMs,
+    concurrency,
+  });
+  return versions;
+}
+
+/** Dependency entries in the lock that lack `inBundle: true`. */
+function packagesOutsideBundle(lock, { installDir, tarball }) {
+  return Object.entries(lock.packages ?? {})
+    .filter(([key, entry]) => key !== "" && entry.inBundle !== true)
+    .filter(([, entry]) => !isPackedTarball(entry.resolved, installDir, tarball))
+    .map(([key, entry]) => `${lockEntryName(key, entry) ?? key}@${entry.version}`);
+}
+
+/**
+ * Check the registry versions in npm's initial lock before installation: with
+ * `npm ci` after that, or for a `bundled` tarball with
+ * `npm install --ignore-scripts`. For a bundle, check the final lock's bundle
+ * markers and require the dependency versions in that lock and those found by
+ * the filesystem walk to have passed the age check. Returns
+ * `{ cutoff, checked }`.
  *
  * `registry` is for tests only: verify-pack passes none and npm uses its
  * default. A local test registry must be enabled by the caller.
@@ -250,6 +294,7 @@ export async function installVerifiedTarball({
   timeoutMs = DEFAULT_TIMEOUT_MS,
   concurrency = DEFAULT_CONCURRENCY,
   commandTimeoutMs = DEFAULT_COMMAND_TIMEOUT_MS,
+  bundled = false,
 }) {
   positiveInteger(timeoutMs, "timeoutMs");
   positiveInteger(concurrency, "concurrency");
@@ -257,7 +302,6 @@ export async function installVerifiedTarball({
   if (typeof fetchImpl !== "function") throw new Error("no fetch implementation available");
   const baseRegistry = registry.replace(/\/+$/, "");
   const cutoff = releaseAgeCutoff(now);
-  const cutoffMs = now - RELEASE_AGE_MS;
   const home = env.HOME;
   if (typeof home !== "string" || home === "") {
     throw namedError("UnisolatedHome", "the install environment has no scratch HOME");
@@ -268,11 +312,14 @@ export async function installVerifiedTarball({
   // scratch install tree, so removing the tree removes them too.
   const tmpDir = join(installDir, ".tmp");
   const compileCache = join(installDir, ".node-compile-cache");
-  mkdirSync(tmpDir, { recursive: true });
-  mkdirSync(compileCache, { recursive: true });
+  // A symlink in npm's cache path can cause bundled entries to disappear from the
+  // initial lock.
+  const cache = env.npm_config_cache ?? join(home, ".npm");
+  for (const dir of [tmpDir, compileCache, cache]) mkdirSync(dir, { recursive: true });
   const installEnv = {
     ...env,
     npm_config_before: cutoff,
+    npm_config_cache: realpathSync(cache),
     TMPDIR: tmpDir,
     NODE_COMPILE_CACHE: compileCache,
   };
@@ -312,35 +359,71 @@ export async function installVerifiedTarball({
   }
 
   const lock = JSON.parse(readFileSync(join(installDir, "package-lock.json"), "utf8"));
-  const { versions, problems } = lockRegistryVersions(lock, {
+  const checked = await assertLockReleaseAge({
+    lock,
     installDir,
     tarball,
     registry: baseRegistry,
-  });
-  if (problems.length > 0) {
-    throw namedError(
-      "UnsupportedResolution",
-      `refusing ${problems.length} lock entr(ies) that cannot be verified:\n  ${problems.join("\n  ")}`,
-    );
-  }
-  await assertPublishTimes(versions, {
-    registry: baseRegistry,
-    cutoffMs,
+    now,
     fetchImpl,
     timeoutMs,
     concurrency,
   });
 
-  const installed = await run("npm", ["ci", "--no-audit", "--no-fund", ...registryArgs], {
-    cwd: installDir,
-    env: installEnv,
-    timeoutMs: commandTimeoutMs,
-  });
+  const installed = bundled
+    ? await run(
+        "npm",
+        ["install", "--ignore-scripts", "--no-audit", "--no-fund", ...registryArgs],
+        {
+          cwd: installDir,
+          env: installEnv,
+          timeoutMs: commandTimeoutMs,
+        },
+      )
+    : await run("npm", ["ci", "--no-audit", "--no-fund", ...registryArgs], {
+        cwd: installDir,
+        env: installEnv,
+        timeoutMs: commandTimeoutMs,
+      });
   if (installed.code !== 0) {
-    throw namedError(
+    const error = namedError(
       "InstallFailed",
-      `npm ci failed after the release-age check: ${installed.timedOut ? "timed out" : `exit ${installed.code}`}`,
+      `npm ${bundled ? "install" : "ci"} failed after the release-age check: ${installed.timedOut ? "timed out" : `exit ${installed.code}`}`,
     );
+    error.output = installed.stderr || installed.stdout;
+    throw error;
   }
-  return { cutoff, checked: versions.length };
+  if (bundled) {
+    const installedLock = JSON.parse(readFileSync(join(installDir, "package-lock.json"), "utf8"));
+    const outside = packagesOutsideBundle(installedLock, { installDir, tarball });
+    if (outside.length > 0) {
+      throw namedError(
+        "BundleIncomplete",
+        `the tarball does not carry ${outside.length} package(s) that its install needs:\n  ${outside.join("\n  ")}`,
+      );
+    }
+    const known = new Set(checked.map(({ name, version }) => `${name}@${version}`));
+    const { versions, problems } = lockRegistryVersions(installedLock, {
+      installDir,
+      tarball,
+      registry: baseRegistry,
+    });
+    const unchecked = versions
+      .map(({ name, version }) => `${name}@${version}`)
+      .filter((id) => !known.has(id))
+      .concat(problems);
+    const walk = installedPackages({ root: installDir });
+    for (const { path, name, version } of walk.packages) {
+      const id = `${name}@${version}`;
+      if (!known.has(id)) unchecked.push(`${path}: ${id}`);
+    }
+    unchecked.push(...walk.problems);
+    if (unchecked.length > 0) {
+      throw namedError(
+        "ReleaseAgeUnchecked",
+        `Dependency release-age verification failed.\n  ${unchecked.join("\n  ")}`,
+      );
+    }
+  }
+  return { cutoff, checked: checked.length };
 }

@@ -24,12 +24,13 @@ import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { PROVIDER_LOGIN_STORE } from "./confined-read.js";
 import { parsePiConfigValueReference } from "./pi-config-value.js";
 import { agentDirFor } from "./position-runtime.js";
 import { resolveRunConfig } from "./run.js";
+import { sessionFolder } from "./session-folder.js";
 
 const AGENT_NAME = /^[a-z0-9-]+$/;
 
@@ -414,12 +415,14 @@ function requireInteractive(verb: string, deps: LoginDeps): void {
 function runPi(input: {
   piBin: string;
   cwd: string;
-  env: NodeJS.ProcessEnv;
+  piAgentDir: string;
   spawnFn: typeof spawn;
 }): Promise<{ code: number | null; signal: NodeJS.Signals | null }> {
+  const piAgentDir = resolve(input.piAgentDir);
+  sessionFolder(piAgentDir);
   const child = input.spawnFn(input.piBin, [], {
     cwd: input.cwd,
-    env: input.env,
+    env: loginChildEnv(piAgentDir),
     stdio: "inherit",
   });
   return new Promise((resolve, reject) => {
@@ -475,7 +478,7 @@ export async function runLogin(
   const exit = await runPi({
     piBin: opts.piBin ?? resolvePiBin(),
     cwd: agentDir,
-    env: loginChildEnv(piAgentDir),
+    piAgentDir,
     spawnFn: opts.spawnFn ?? spawn,
   });
   if (exit.code !== 0) {
@@ -542,7 +545,7 @@ export async function runLogout(opts: { name: string } & LoginDeps): Promise<num
   const exit = await runPi({
     piBin: opts.piBin ?? resolvePiBin(),
     cwd: agentDir,
-    env: loginChildEnv(piAgentDir),
+    piAgentDir,
     spawnFn: opts.spawnFn ?? spawn,
   });
   if (exit.code !== 0) {

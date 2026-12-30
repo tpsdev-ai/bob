@@ -125,16 +125,20 @@
           "run": "set -euo pipefail\nname=\"$(node -p \"require('./package.json').name\")\"\npv=\"$(node -p \"require('./package.json').version\")\"\nif [ \"$pv\" != \"$VERSION\" ]; then\n  echo \"::error::$name is at $pv, expected $VERSION. Release the version the package declares, or merge a release PR that sets it to $VERSION first.\"\n  exit 1\nfi\necho \"  ok $name @ $pv\"\n"
         },
         {
+          "name": "Dependency audit",
+          "run": "bun --no-install scripts/check-audit.mjs"
+        },
+        {
           "name": "Build",
           "run": "bun run build"
         },
         {
-          "name": "Preflight — pack, install and run the artifact this will stage",
-          "run": "sfw node scripts/verify-pack.mjs"
+          "name": "Preflight — stage the tarball, install and run it",
+          "run": "set -euo pipefail\nout=\"$RUNNER_TEMP/bob-package\"\nsfw node scripts/stage-package.mjs \"$out\"\ntarball=\"$(ls \"$out\"/*.tgz)\"\ntest -f \"$tarball\" || { echo \"stage-package produced no tarball in $out\" >&2; exit 1; }\nsfw node scripts/verify-pack.mjs --tarball \"$tarball\"\necho \"BOB_TARBALL=$tarball\" >> \"$GITHUB_ENV\"\n"
         },
         {
           "name": "Stage-publish",
-          "run": "set -euo pipefail\nname=\"$(node -p \"require('./package.json').name\")\"\necho \"::group::npm stage publish — $name\"\nv=$(npm --version) || { echo \"npm --version failed\" >&2; exit 1; }; test \"$v\" = \"11.21.1\" || { echo \"npm is $v, expected the pinned 11.21.1\" >&2; exit 1; }\nnpm stage publish\necho \"::endgroup::\"\n"
+          "run": "set -euo pipefail\nname=\"$(node -p \"require('./package.json').name\")\"\necho \"::group::npm stage publish — $name\"\nv=$(npm --version) || { echo \"npm --version failed\" >&2; exit 1; }; test \"$v\" = \"11.21.1\" || { echo \"npm is $v, expected the pinned 11.21.1\" >&2; exit 1; }\nnpm stage publish \"$BOB_TARBALL\"\necho \"::endgroup::\"\n"
         },
         {
           "env": {

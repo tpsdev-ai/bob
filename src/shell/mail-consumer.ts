@@ -90,7 +90,7 @@ import {
   type ReplySender,
   tpsCliReplySender,
 } from "../capabilities/tps-mail/reply.js";
-import { readBlock } from "./bob-yaml.js";
+import { readBlock, readBobYamlText } from "./bob-yaml.js";
 import { ORIGIN_FIELD_LIMITS } from "./origin-limits.js";
 import { type GroupOps, NODE_GROUP_OPS } from "./process-group.js";
 import type { TRAIL_IN_NO_WHY } from "./trail/record.js";
@@ -1376,7 +1376,7 @@ export interface TpsMailRuntimeOptions {
 export function createTpsMailConsumer(opts: TpsMailRuntimeOptions): MailConsumer {
   const home = opts.home ?? homedir();
   const config: TpsMailCapabilityConfig = validateTpsMailConfig(opts.config);
-  const identity = readTpsMailIdentity(readFileSync(join(opts.agentDir, "bob.yaml"), "utf8"));
+  const identity = readTpsMailIdentity(readBobYamlText(join(opts.agentDir, "bob.yaml")));
   return new MailConsumer({
     name: opts.name,
     identity: identity.agentId,

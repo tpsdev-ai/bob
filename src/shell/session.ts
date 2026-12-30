@@ -56,7 +56,7 @@ import {
 import { TASK_BINDING_ENV } from "../capabilities/work/task-binding.js";
 import { installBaseUrlTransport } from "./base-url-transport.js";
 import { bobEditCustomTools } from "./bob-edit-tools.js";
-import { readProviderLimits } from "./bob-yaml.js";
+import { readBobYamlText, readProviderLimits } from "./bob-yaml.js";
 import { confinedReadCustomTools } from "./confined-read.js";
 import {
   assertWebComposition,
@@ -120,6 +120,7 @@ import {
   unsupportedPiProvider,
 } from "./provider-registry.js";
 import type { RunSession, RunSessionConfig } from "./run.js";
+import { sessionFolder } from "./session-folder.js";
 import {
   appendContractOverride,
   buildContractBlock,
@@ -1830,7 +1831,7 @@ export function createBobRuntimeFactory(input: BobFactoryInput): CreateAgentSess
         ? undefined
         : (config.baseUrl ??
           (existsSync(yamlPath)
-            ? readProviderLimits(readFileSync(yamlPath, "utf8"), input.registry).baseUrl
+            ? readProviderLimits(readBobYamlText(yamlPath), input.registry).baseUrl
             : undefined));
     if (baseUrl !== undefined) {
       const effective = modelRuntime.getModel(config.provider, config.model);
@@ -2328,7 +2329,7 @@ export async function runInteractiveSession(input: InteractiveRunInput): Promise
     {
       cwd: config.cwd,
       agentDir: config.piAgentDir,
-      sessionManager: SessionManager.create(config.cwd, join(config.piAgentDir, "sessions")),
+      sessionManager: SessionManager.create(config.cwd, sessionFolder(config.piAgentDir)),
     },
   );
   const mode = input.modeFactory
