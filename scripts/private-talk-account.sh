@@ -12,6 +12,8 @@
 set -eu
 umask 022
 export PATH=/usr/bin:/bin:/usr/sbin:/sbin
+# Elsewhere `[a-z]` has capital letters in it, and names sort in another order than sshd's.
+export LC_ALL=C
 cd /
 
 NAME=_bobtalk
@@ -29,7 +31,7 @@ stop() {
 }
 as() { sudo -H -u "$NAME" -- "$@"; }
 ours() {
-  [ -d "$DIR" ] && [ ! -L "$DIR" ] && [ -f "$DIR/made" ] && [ ! -L "$DIR/made" ] &&
+  [ -d "$DIR" ] && [ ! -L "$DIR" ] && [ -f "$DIR/made" ] &&
     [ "$(stat -f %u "$DIR" "$DIR/made" | sort -u)" = 0 ] && [ "$(head -n 1 "$DIR/made")" = "$MARK" ]
 }
 listed() { grep -qsx "$1" "$DIR/made"; }
@@ -94,7 +96,7 @@ rule_holds() {
 # line changes one of its values for the account, wherever a login comes from.
 rule_first() {
   [ "$(awk '!/^[[:space:]]*(#|$)/ { print tolower($1), $2; exit }' "$SSHD")" = "include $SSHD.d/*" ] &&
-    [ "$(find "$1" -mindepth 1 -maxdepth 1 ! -name '.*' | LC_ALL=C sort | head -n 1)" = "$1/${RULE##*/}" ]
+    [ "$(find "$1" -mindepth 1 -maxdepth 1 ! -name '.*' | sort | head -n 1)" = "$1/${RULE##*/}" ]
 }
 # What sshd starts for each login of the account, whatever the client asks for.
 login() {

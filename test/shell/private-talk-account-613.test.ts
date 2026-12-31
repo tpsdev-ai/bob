@@ -47,7 +47,8 @@ const asRoot = (command: string, typed = "") =>
 /** The same as the account of the talk; the command has no double quote in it either. */
 const asAccount = (command: string, typed = "") =>
   asRoot(`sudo -H -u _bobtalk sh -c "${command}"`, typed);
-const script = (words: string, typed = "") => asRoot(`sh ${SCRIPT} ${words}`, typed);
+const script = (words: string, typed = "") =>
+  asRoot(`LC_ALL=en_US.UTF-8 sh ${SCRIPT} ${words}`, typed);
 /** The script in a shell that has run `first`; at its own end it says how many commands were counted. */
 const after = (first: string, words: string) =>
   asRoot(`exec 9>&1; ${first}; set -- ${words}; . ${SCRIPT}; echo COMMANDS \${n:-0} >&9`, "y\n");
@@ -194,6 +195,7 @@ describe.skipIf(process.env.BOB_ACCOUNT_PROOFS !== "1")("private-talk-account.sh
   beforeAll(laptop);
   afterAll(async () => {
     for (const cleanup of cleanups) await cleanup();
+    asRoot(`rm -rf ${root}/good`);
     rmSync(root, { recursive: true, force: true });
   });
   const openTalk = async () => {
@@ -261,7 +263,10 @@ describe.skipIf(process.env.BOB_ACCOUNT_PROOFS !== "1")("private-talk-account.sh
       for (const [make, unmake] of [
         [`mkdir ${DIR}`, `rmdir ${DIR}`],
         [`mkdir ${DIR}; echo home > ${DIR}/made`, `rm -r ${DIR}`],
-        [`ln -s /Users/Shared ${DIR}`, `rm ${DIR}`],
+        [
+          `mkdir ${DIR}2; echo "private-talk-account.sh made this folder and:" > ${DIR}2/made; ln -s ${DIR}2 ${DIR}`,
+          `rm -r ${DIR} ${DIR}2`,
+        ],
         ["dscl . -create /Users/_bobtalk", "dscl . -delete /Users/_bobtalk"],
         [`mkdir ${LIVE}`, `rmdir ${LIVE}`],
         [`echo "# of others" > ${RULE}`, `rm ${RULE}`],
