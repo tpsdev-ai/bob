@@ -149,7 +149,7 @@ The divergence read remains signed with the agent's key. Only local onboarding a
 | `bob login <name> [provider]` | Start pi from the agent's own directory (its config dir set); type `/login [provider]` at the prompt to sign in. Run it in a terminal |
 | `bob logout <name>` | Start pi and type `/logout` (an interactive selector over any stored credential — takes no provider) |
 | `bob talk <name>` | Ask about mail and calendars in this terminal, on macOS. The agent needs a Google grant and need not run: [docs/private-answers.md](docs/private-answers.md#ask-in-a-terminal) |
-| `bob talk --ssh <login>` | The same from your own computer, with the sign-in at Google when it is needed: [docs/private-answers.md](docs/private-answers.md#from-your-own-computer) |
+| `bob talk --ssh <login>` | The same from your own computer. When that talk needs a sign-in at Google, bob tries it in your browser and opens the talk again: [docs/private-answers.md](docs/private-answers.md#from-your-own-computer) |
 | `bob hire <name> --as <position> --context-window <tokens>` | Hire a NEW agent from a packaged position: scaffold it, ratify the host grant, store the diff baseline and initialize the override repository. Without `--context-window` it refuses before writing anything |
 | `bob position adopt <name> --as <position>` | Bind an EXISTING agent to a position without changing its config or soul |
 | `bob position diff <name>` | Show the host-ratified baseline against the current effective configuration |
@@ -549,7 +549,8 @@ Each process in which an agent works (a one-shot run, the resident runtime, a se
 session, a talk, `bob google setup`, an interactive launch) writes one chained file,
 `~/.bob/trail/<agent>/<YYYY-MM>/<boot>.jsonl`, or `<BOB_STATE_DIR>/trail/…` when that
 variable holds an absolute path. The month is the one of its start, in UTC. New folders
-are `0700` and new files `0600`. `bob google setup` that finds no login keychain ends before it opens one. One line per step: `start`, `stop`, `set`, `set.cap`,
+are `0700` and new files `0600`. `bob google setup` writes no such file when
+its flags are wrong or it finds no login keychain. One line per step: `start`, `stop`, `set`, `set.cap`,
 `set.tool`, `turn`, `turn.end`, `tool`, `tool.end`, `tool.no` (a call that was stopped
 before bob let it through), `read`, `read.end`, `read.no` (the reads bob makes at Google),
 `in.no` (an arrival that became no turn), `mem`, `mem.row`,
@@ -587,7 +588,7 @@ entries it had (`items`), how many of them a filter of bob took out (`filtered`)
 `read.no` is a read of which bob uses nothing, with the code in `why`: bob refused it
 before or after the request, or Google did not answer it. It does not name its `read`
 line. When the `read` line cannot be written, no request is made for that read or check, and the
-question gets no answer or the setup stops; a setup then still asks Google to revoke the
+question gets no answer or the setup stops; a setup then still asks Google to revoke every
 token it got. In a talk, a `read.end` or `read.no` that could not be written
 can still come with a later question: the `read.end` without a turn, the `read.no` with
 the turn that is open then. So `bob audit` counts the `read.no` lines of a turn as refusals of

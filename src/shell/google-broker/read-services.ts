@@ -35,8 +35,9 @@ export async function openPrivateReadServices(input: {
 }
 
 /**
- * Whether the grant needs a sign-in: it has no token, or Google refuses it. Only a grant that keeps
- * its token in its own file is asked, never the keychain.
+ * Whether the grant needs a sign-in: its refresh token is missing, or Google refuses it. Only a grant
+ * that keeps the token in its own file is looked at; for another one this is false, and the keychain
+ * is not asked.
  */
 export async function needsSignIn(
   hostRoot: string,

@@ -15,8 +15,9 @@
 // calendar, the keychain's; (6) delete a keychain entry only once Google revoked
 // its token, so a pending service keeps the entry a rerun needs. (7) The policy
 // becomes `revoked` only when the epoch and every pinned token are done; a token
-// key in the file is then written `null`. A keychain that cannot be read stops
-// only a grant that keeps its tokens there. A rerun, once the
+// key in the file is then written `null`. A keychain entry that cannot be read
+// for the pin stops only a grant that keeps its tokens there; one that was
+// pinned and cannot be read again stops any grant. A rerun, once the
 // cause of a failure is resolved, completes whatever remains. Revoke needs no
 // Flair and no readable policy to revoke credentials.
 
@@ -79,6 +80,8 @@ interface Pin {
   readonly tokens: ReadonlyMap<GoogleCredentialService, PinnedToken>;
   /** The token the policy file held, for a grant that keeps it there. */
   readonly fileToken: FileToken;
+  /** The file is damaged, and can have held a token that nobody can read. */
+  readonly tokenUnknown: boolean;
 }
 
 async function readToken(
@@ -102,6 +105,7 @@ async function disableAndPin(opts: RevokeOptions): Promise<Pin> {
     let policy: PolicyStep;
     let current: GooglePolicy | undefined;
     let fileToken: FileToken;
+    let tokenUnknown = false;
     try {
       const grant = readGoogleGrant(opts.hostRoot, opts.agent);
       current = grant?.policy;
@@ -109,7 +113,9 @@ async function disableAndPin(opts: RevokeOptions): Promise<Pin> {
       policy = { kind: "absent" };
     } catch (err) {
       policy = { kind: "unreadable", reason: message(err) };
-      fileToken = salvageRefreshToken(opts.hostRoot, opts.agent);
+      const { refreshToken, unknown } = salvageRefreshToken(opts.hostRoot, opts.agent);
+      fileToken = refreshToken;
+      tokenUnknown = unknown;
     }
     if (current !== undefined) {
       const revision = current.revision + 1;
@@ -126,7 +132,7 @@ async function disableAndPin(opts: RevokeOptions): Promise<Pin> {
         tokens.set(service, token);
       }
     }
-    return { policy, tokens, fileToken };
+    return { policy, tokens, fileToken, tokenUnknown };
   });
 }
 
@@ -305,7 +311,7 @@ export async function revokeGoogleGrant(opts: RevokeOptions): Promise<number> {
     out(`  policy: none at ${path}`);
   } else {
     out(`  policy: unreadable, left in place: ${policy.reason}`);
-    if (pin.fileToken === undefined) {
+    if (pin.tokenUnknown) {
       out(
         "  no token was found in that file; if a sign-in made it, remove bob's access on the Google account's third-party connections page (myaccount.google.com/connections)",
       );
@@ -339,7 +345,7 @@ export async function revokeGoogleGrant(opts: RevokeOptions): Promise<number> {
       out(`  ${onDisk.line}`);
       out(
         onDisk.kind === "unreadable"
-          ? `restore or remove ${path}, then rerun bob google revoke`
+          ? `restore ${path} if you can, then rerun bob google revoke; remove it only when that says so`
           : "rerun bob google revoke once the error above is resolved",
       );
       return 1;
@@ -354,8 +360,11 @@ export async function revokeGoogleGrant(opts: RevokeOptions): Promise<number> {
         pending.push("token revocation");
       }
     }
-    if (pin.tokens.size < CREDENTIAL_SERVICES.length) {
-      out("  keychain: could not be read; this grant keeps its token in the policy file");
+    const unread = CREDENTIAL_SERVICES.filter((service) => !pin.tokens.has(service));
+    if (unread.length > 0) {
+      out(
+        `  keychain: ${unread.join(" and ")} could not be checked; this grant does not keep its token there`,
+      );
     }
     for (const [service, token] of pin.tokens) {
       const result = await revokeService(opts, service, token);
@@ -372,9 +381,9 @@ export async function revokeGoogleGrant(opts: RevokeOptions): Promise<number> {
     }
     if (policy.kind === "unreadable") {
       return fail(
-        pin.fileToken instanceof Secret
-          ? "revoked; the policy is unreadable: remove it"
-          : "credentials revoked and deleted; the policy is unreadable: restore or remove it",
+        pin.tokenUnknown
+          ? "no credential is left in the keychain, but the unreadable policy can have held one: restore it and rerun bob google revoke, or remove bob's access at Google as said above and then remove the file"
+          : `${pin.fileToken instanceof Secret ? "revoked" : "no credential of this grant remains"}; the policy is unreadable: remove it`,
       );
     }
     if (policy.kind === "absent") {

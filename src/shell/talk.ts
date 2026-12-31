@@ -29,12 +29,12 @@ const IDLE_MS = 10 * 60_000;
 /** How often a dot shows that the answer is on its way. */
 const DOT_MS = 8_000;
 
-/** The exit code of a talk that finds Google gives bob no access; `bob talk --ssh` signs in then. */
+/** The exit code of a talk that needs a sign-in at Google; `bob talk --ssh` tries one then. */
 export const SIGN_IN_NEEDED = 77;
 
-/** What a talk says when Google gives bob no access to the person's mail and calendars. */
+/** What a talk says when there is no grant, or a token that a read needs is missing or refused. */
 export function noAccess(name: string): string {
-  return `Google gives bob no access to the mail and calendars of ${name}. To sign in: "bob talk --ssh <login>" on your own computer, or "bob google setup" on the agent's.`;
+  return `bob needs a sign-in at Google for the mail and calendars of ${name}: "bob talk --ssh <login>" on your own computer, or "bob google setup" on the agent's.`;
 }
 
 /** Where a talk reads the questions and writes the answers. */
@@ -140,7 +140,7 @@ export async function runTalk(options: TalkOptions): Promise<number> {
     },
     accessEnded: () => access.ended(),
   });
-  // A token in the grant's file that Google refuses ends the talk at once, without a question.
+  // Without a token in the grant's file, or when Google refuses it, the talk ends without a question.
   void needsSignIn(google.hostRoot, granted, options.egress).then(
     (ended) => ended && access.ended(),
     () => {},
@@ -192,8 +192,14 @@ export async function converse(
     // readline would go up by the rows of what was typed before, over the text.
     Object.assign(lines, { prevRows: 0 });
   };
-  // Google gives no access: say so, and end the talk so that `bob talk --ssh` can sign in.
+  const lapsed = (): void => {
+    say("The Google grant has changed or ended: the talk ends.");
+    end(1);
+  };
+  // A sign-in is needed: say so, and end the talk so that `bob talk --ssh` can try one. But not over
+  // a revoke that began in the meantime, whose own request can be why Google refuses the token.
   access.ended = () => {
+    if (!isCurrent()) return lapsed();
     say(noAccess(name));
     end(SIGN_IN_NEEDED);
   };
@@ -249,10 +255,7 @@ export async function converse(
       if (question !== "" && !over) {
         clearTimeout(idle);
         if (isCurrent()) await ask(question);
-        if (!isCurrent()) {
-          say("The Google grant has changed or ended: the talk ends.");
-          end(1);
-        }
+        if (!isCurrent()) lapsed();
         wait();
       }
       if (over) break;

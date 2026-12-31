@@ -30,7 +30,7 @@ import {
   writeGooglePolicy,
 } from "../../src/shell/google-broker/policy.js";
 import { NO_ANSWER_LINE } from "../../src/shell/private-answers.js";
-import { terminalText } from "../../src/shell/talk.js";
+import { noAccess, terminalText } from "../../src/shell/talk.js";
 import { auditTrail } from "../../src/shell/trail/audit.js";
 import { approvedOrigin, originLabel, type TurnOrigin } from "../../src/shell/turn-origin.js";
 import { createBoundAdmission } from "./bound-admission.js";
@@ -358,7 +358,7 @@ describe("bob talk: questions and answers (bob#613)", () => {
   const TOKEN = "/token";
   const EVENTS = `/calendar/v3/calendars/${encodeURIComponent(PERSONAL)}/events`;
   const UNREAD = `${SHOW}  I couldn't check that. Please try again.\r\n\u001B[?7h${SHOW}  (reads unavailable)\r\n${SHOWN}`;
-  const NO_ACCESS = "Google gives bob no access";
+  const NO_ACCESS = noAccess(AGENT).slice(0, 34);
   for (const [badToken, asked] of [
     ["missing", []],
     // The calendar has been read by then.
@@ -382,6 +382,33 @@ describe("bob talk: questions and answers (bob#613)", () => {
         expect(seenBy(t).asked).toEqual([...asked]);
         expect(talk.screen()).not.toContain("(reads unavailable)");
         expect(talk.screen().split(NO_ACCESS).length - 1).toBe(1);
+        // What to do then, in full.
+        const flat = talk.screen().replaceAll("\r\n  ", " ");
+        expect(flat).toContain(noAccess(AGENT));
+      },
+      LIMIT,
+    );
+  }
+
+  // A revoke that began while Google had the request: its own request can be why Google says no.
+  for (const [when, setup, question] of [
+    ["at the start", { token: "1//fixture" }, false],
+    ["at a question", {}, true],
+  ] as const) {
+    it(
+      `revoke-meanwhile: a token refused ${when} during a revoke ends the talk with 1, not with 77`,
+      async () => {
+        const t = setUp({ ...setup, badToken: "refused", tokenHeld: true });
+        const revoking = { ...t.policy, status: "revoking", revision: t.policy.revision + 1 };
+        writeFileSync(join(t.root, "policy-at-answer.json"), JSON.stringify(revoking));
+        const talk = t.open();
+        await talk.shows(PROMPT);
+        if (question) talk.type("one\r");
+        writeFileSync(join(t.root, "token-go"), "");
+        await talk.shows("The Google grant has changed or ended");
+        expect(await talk.ends()).toBe(1);
+        expect(talk.screen()).not.toContain(NO_ACCESS);
+        expect(readGooglePolicy(t.hostRoot, AGENT)?.status).toBe("revoking");
       },
       LIMIT,
     );
@@ -420,7 +447,7 @@ describe("bob talk: questions and answers (bob#613)", () => {
   );
 
   it(
-    "goes-on: a token request that fails at the start does not end the talk",
+    "goes-on: a token request at the start that Google answers with 500 does not end the talk",
     async () => {
       const t = setUp({ token: "1//fixture", badToken: "answered with 500" });
       const talk = t.open();
@@ -434,7 +461,7 @@ describe("bob talk: questions and answers (bob#613)", () => {
   );
 
   it(
-    "goes-on: a token in the grant's file that Google answers is asked for once",
+    "goes-on: an access token got at the start is the one of the first calendar question, too",
     async () => {
       const t = setUp({ token: "1//fixture" });
       const talk = t.open();
@@ -953,7 +980,7 @@ describe("bob talk: the command (bob#613)", () => {
         [[AGENT, "what", "is", "on"], 2, "the questions are typed in the talk"],
         [[AGENT, "--model", "x"], 2, "talk takes the agent's name"],
         // The home of this test has no policy.
-        [[AGENT, "--agents-root", "agents"], 77, "Google gives bob no access"],
+        [[AGENT, "--agents-root", "agents"], 77, "bob needs a sign-in at Google"],
         [[long, "--agents-root", "agents"], 1, `the name "${long}" can have no Google grant`],
       ] as const) {
         const talk = t.open({}, ["node", BOB, "talk", ...rest]);
@@ -966,7 +993,7 @@ describe("bob talk: the command (bob#613)", () => {
 
   for (const [status, said, code] of [
     ["active", process.platform === "darwin" ? PROMPT : "bob: bob talk runs on macOS", 1],
-    ["revoked", "Google gives bob no access", 77],
+    ["revoked", "bob needs a sign-in at Google", 77],
     ["revoking", "finish it with bob google revoke", 1],
   ] as const) {
     it(

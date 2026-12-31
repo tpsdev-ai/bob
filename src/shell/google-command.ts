@@ -31,7 +31,7 @@ export interface GoogleCommandIo {
   /** The lines the other program sends `bob google sign-in` (production: process.stdin). */
   readonly input: GoogleSignInOptions["input"];
   /** Sign-in seams (tests): the random source, the wait and the tool of Time Machine. */
-  readonly signIn?: Partial<Pick<GoogleSignInOptions, "random" | "timeoutMs" | "tmutil">>;
+  readonly signIn?: Partial<Pick<GoogleSignInOptions, "random" | "timeoutMs">>;
 }
 
 export function productionGoogleIo(): GoogleCommandIo {
@@ -167,7 +167,7 @@ async function inTrail(
   }
 }
 
-// `bob google sign-in`: one JSON line in, one out, the token in the grant's file.
+// `bob google sign-in`: JSON lines in both directions, the token in the grant's file.
 async function signIn(
   agent: string,
   flags: Readonly<Record<string, string | boolean>>,

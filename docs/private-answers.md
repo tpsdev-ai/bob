@@ -124,14 +124,18 @@ the same version.
 ```
 $ bob talk --ssh my-agent
 ...
-Google asks for a sign-in; your browser opens. Sign in as agent-a@example.com, not with your own account, and tick both boxes. Ctrl-C stops this.
+bob starts your browser for a sign-in at Google. Sign in as agent-a@example.com, not with your own account, and tick both boxes. Ctrl-C ends the wait here.
 Signed in as agent-a@example.com. Calendars: 2.
 Private talk with agent-a (bob 0.2.0). ...
 >
 ```
 
-- The sign-in comes only when the agent has no active grant or no token, or when Google refuses the token.
-  On any other day the same command goes straight to the talk.
+- A sign-in is tried when the talk ends with exit code 77: there is no grant or a revoked one, a token
+  that a read needs is missing, or Google refuses it. On any other day the command is only the talk.
+- No sign-in goes over an unfinished revoke or a grant from `bob google setup`: [revoke](#stop) first, until
+  bob reports `revoked`.
+- When the browser does not start, bob shows the address, and you open it on the same computer. Ctrl-C
+  ends the wait there; a code that was already sent can still become a sign-in.
 - Your own computer can be a Mac or run Linux; `bob talk` on the agent's machine needs macOS. `my-agent`
   is a name from your `~/.ssh/config`, a host name or `user@host`: 1 to 128 characters of `A-Za-z0-9_.@-`, the
   first one of `A-Za-z0-9_`.
@@ -145,11 +149,11 @@ if [ -t 0 ]; then exec bob talk agent-a; fi
 exec bob google sign-in --agent agent-a --grant "$HOME/grant.json"
 ```
 
-- When you leave a box empty or sign in with another account, bob keeps nothing, and a grant from before
-  goes on. A grant from `bob google setup` has to be [revoked](#stop) first.
+- When you leave a box empty or sign in with another account, bob stores no new token, and the policy
+  from before stays as it was. The audit trail keeps its lines, and Google can still list the permission.
 - The token stays in the agent's account, in `~/.bob/host/google/agent-a/policy.json` (mode 0600); on
-  macOS bob takes that folder out of Time Machine. Your computer keeps only the id of the app at Google,
-  in `~/.bob/host/sign-ins/my-agent`, and opens no page for another app.
+  macOS bob takes that folder out of Time Machine. On your computer bob keeps only the id of the app at
+  Google, in `~/.bob/host/sign-ins/my-agent`, and opens no page for another app.
 - A new sign-in revokes nothing at Google; [`bob google revoke`](#stop) does.
 
 ## When there is no answer
@@ -164,7 +168,8 @@ While the grant holds, bob shows `I couldn't check that. Please try again.` and 
 - `(output limit)`: the model stopped at its output limit. bob asks for at most 900 tokens.
 - `(time limit)`, `(model call limit)` or `(lookup limit)`: see [Limits](#limits).
 
-When Google gives bob no access any more, the talk says so and ends with exit code 77. `bob talk --ssh` then starts the sign-in.
+When a token that a read needs is missing, or Google refuses it, the talk says that bob needs a sign-in
+and ends with exit code 77. `bob talk --ssh` then tries one.
 
 On macOS: when the file `~/.bob/host/google/agent-a/journal/writer.lock` has something in it, end every bob of
 this agent, then remove the file.
@@ -218,8 +223,9 @@ and then revokes the Google credentials. Rerun it until it reports `revoked`. Un
 setup command.
 
 bob sets no end date for a grant. When Google withdraws its permission, the reads that need it fail and
-the grant stays active: `bob talk --ssh` signs in again; a grant from `bob google setup` is revoked first
-and made again.
+the grant stays active: `bob talk --ssh` tries a new sign-in. A grant from `bob google setup` has to be
+revoked first, and then made again.
 
-A policy file that cannot be read stops the start of the agent and of a talk. Do what the message says;
-else revoke, then remove the file: a revoke that is still unfinished would end the new grant.
+A policy file that cannot be read stops the start of the agent and of a talk. Do what the message says.
+When that does not help, run `bob google revoke`, and remove the file only when it says so: the file can
+hold the one copy of the token.

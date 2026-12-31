@@ -53,9 +53,11 @@ let issued = 0;
 const google = fake.fakeEgress(async ({ url, headers }) => {
   if (url === fake.TOKEN_URL) {
     while (tokenHeld && !existsSync(join(root, "token-go"))) await sleep(20);
+    // What a revoke does while Google has the request.
+    swapPolicy("policy-at-answer.json");
     issued += 1;
     const json = { access_token: `access-${issued}`, expires_in: 3599 };
-    // The test waits for the answer before it types, so the token the talk holds is the cached one.
+    // The answer is on its way; the talk has not cached its token yet.
     writeFileSync(join(root, "token-answered"), "");
     return BAD_TOKENS[badToken] ?? { json };
   }
