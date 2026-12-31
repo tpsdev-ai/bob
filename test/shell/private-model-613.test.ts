@@ -1,5 +1,5 @@
-// bob#613: what bob keeps of the lines of the talk's own model program. The rest of it is in
-// talk-613.test.ts, with the built talk in a terminal.
+// bob#613: what bob keeps of the lines of the talk's own model program, and a start with no file left
+// to open. The rest of it is in talk-613.test.ts, with the built talk in a terminal.
 
 import { afterEach, expect, it, spyOn } from "bun:test";
 import * as childProcess from "node:child_process";
@@ -64,6 +64,31 @@ until [ -e '${root}/end' ]; do /bin/sleep 0.02; done
   expect(ended).toEqual([""]);
 });
 
+/** What a process of its own prints that starts `program` with the built code, under Node. With
+ *  `noFileLeft`, it has all the files open then that it may open. */
+function underNode(program: string, noFileLeft = false) {
+  const script = `
+import { closeSync, openSync } from "node:fs";
+import { startPrivateModel } from ${JSON.stringify(BUILT)};
+const [, program, noFileLeft] = process.argv;
+const say = (what) => console.log(JSON.stringify(what));
+const held = [];
+try {
+  while (noFileLeft) held.push(openSync("/dev/null"));
+} catch {}
+const paths = { program, modelFile: "/model.gguf" };
+const server = startPrivateModel(paths, 8192, (last) => say({ last }));
+for (const file of held) closeSync(file);
+server.then(say);
+`;
+  // A small limit: all these files are open soon.
+  const command = 'ulimit -n 256; exec node --input-type=module -e "$0" "$@"';
+  const args = [script, program, ...(noFileLeft ? ["yes"] : [])];
+  const node = Bun.spawnSync(["sh", "-c", command, ...args], { timeout: WAIT_MS });
+  const lines = node.stdout.toString().split("\n").filter(Boolean);
+  return { out: lines.map((line) => JSON.parse(line)), err: node.stderr.toString() };
+}
+
 it("own-model-lines: under Node, a line that came together with the one that names the port is not told", () => {
   const root = mkdtempSync(join(tmpdir(), "bob-613-model-"));
   cleanups.push(() => rmSync(root, { recursive: true, force: true }));
@@ -71,17 +96,14 @@ it("own-model-lines: under Node, a line that came together with the one that nam
   // One write for both lines, and then the end.
   const both = "listening on http://localhost:4242\\nmark-text\\n";
   writeFileSync(program, `#!/bin/sh\nprintf '${both}'\n`, { mode: 0o755 });
-  const start = `
-import { startPrivateModel } from ${JSON.stringify(BUILT)};
-const [, program] = process.argv;
-const say = (what) => console.log(JSON.stringify(what));
-const server = await startPrivateModel({ program, modelFile: "/model.gguf" }, 8192, (last) => say({ last }));
-say(server.endpoint);
-`;
-  const node = Bun.spawnSync(["node", "--input-type=module", "-e", start, program], {
-    timeout: WAIT_MS,
-  });
-  expect(node.stderr.toString()).toBe("");
-  expect(node.stdout.toString()).toBe('"http://127.0.0.1:4242/v1"\n{"last":""}\n');
-  expect(node.exitCode).toBe(0);
+  const { out, err } = underNode(program);
+  expect(err).toBe("");
+  const key = expect.stringMatching(/^[0-9a-f]{64}$/);
+  expect(out).toEqual([{ endpoint: "http://127.0.0.1:4242/v1", key }, { last: "" }]);
+});
+
+it("own-model-lines: under Node, a start with no file left to open is told once, with its reason", () => {
+  const { out, err } = underNode("/bin/echo", true);
+  expect(err).toBe("");
+  expect(out).toEqual([{ last: "spawn /bin/sh EMFILE" }]);
 });
