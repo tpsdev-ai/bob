@@ -33,7 +33,7 @@ const DOT_MS = 8_000;
 /** The exit code of a talk that needs a sign-in at Google; `bob talk --ssh` tries one then. */
 export const SIGN_IN_NEEDED = 77;
 
-/** What a talk says when there is no grant, or a refresh token that a read needs is missing or refused. */
+/** What a talk says when it starts without an active grant, or finds that the refresh token is missing or refused. */
 export function noAccess(name: string): string {
   return `bob needs a sign-in at Google for the mail and calendars of ${name}: "bob talk --ssh <login>" on your own computer, or "bob google setup" on the agent's.`;
 }
@@ -163,7 +163,7 @@ export async function runTalk(options: TalkOptions): Promise<number> {
     ...(server ? { server } : {}),
   });
   // A token in the grant's file is tried at Google now, while the prompt is up already. A grant with
-  // its tokens in the keychain is not tried: that shows at the first question.
+  // its tokens in the keychain is not tried: that shows when a question first needs one.
   void needsSignIn(google.hostRoot, granted, options.egress).then(
     (ended) => ended && accessEnded(),
     () => {},

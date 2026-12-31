@@ -67,6 +67,9 @@ const BAD_TOKENS = {
   refused: { status: 400, json: { error: "invalid_grant" } },
   "answered with 401": { status: 401 },
   "answered with 500": { status: 500 },
+  // Only both together say that the refresh token is of no use any more.
+  "answered with 400 and another error": { status: 400, json: { error: "invalid_request" } },
+  "answered with 500 and invalid_grant": { status: 500, json: { error: "invalid_grant" } },
   "answered with nonsense": { json: { access_token: 5 } },
 };
 let issued = 0;

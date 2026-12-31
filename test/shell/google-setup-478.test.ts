@@ -590,7 +590,7 @@ describe("bob#478 stage 2 — bob google setup", () => {
     const refused = await drive({ keychain });
     expect(refused.code).toBe(1);
     expect(refused.text).toContain(
-      "policy version 3 is not supported any more; once this file is removed, bob google setup writes a new one",
+      "policy version 3 is no longer supported; once this file may be removed, bob google setup can write a new one on macOS with a usable login keychain",
     );
     expect(refused.google.seen).toEqual([]);
     expect(keychain.entries.size).toBe(2);

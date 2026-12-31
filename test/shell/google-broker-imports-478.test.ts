@@ -357,7 +357,7 @@ describe("bob#478 — import boundaries", () => {
   it("no source file outside the broker names a function that hands out the token of a policy file", () => {
     const names: ReadonlyArray<readonly [string, RegExp]> = [
       ["readGoogleGrant", /\breadGoogleGrant\b/],
-      ["salvageRefreshToken", /\bsalvageRefreshToken\b/],
+      ["salvageGoogleGrant", /\bsalvageGoogleGrant\b/],
       ["fileTokens", /\bfileTokens\b/],
     ];
     const files = sourceTree();

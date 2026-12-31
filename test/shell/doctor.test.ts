@@ -1604,7 +1604,7 @@ describe("private answers check (bob#478)", () => {
     'bob: the Google policy for "agent-a" at ~/.bob/host/google/agent-a/policy.json is malformed (the policy has an unknown key; it may hold version, status, agent, account, operations, calendars, labels, fields, revision, limits, lanModelPins); refusing. Restore the file, or run bob google revoke and remove the file only when that says so.';
   const WRONG_ROLE =
     'bob: the Google policy for "agent-a" at ~/.bob/host/google/agent-a/policy.json is malformed (a share calendar entry must be reader); refusing. Restore the file, or run bob google revoke and remove the file only when that says so.';
-  const POLICY_FIX = `do what the message says; the command is ${REVOKE}. Once the file is gone, run ${SETUP}`;
+  const POLICY_FIX = `do what the message says; the revoke command is ${REVOKE}. Once the file may be removed and the revoke is complete, run ${SETUP} on macOS with a usable login keychain`;
   interface Row {
     block?: string;
     /** What the policy says instead of the set-up one's values, its raw text, or no policy. */

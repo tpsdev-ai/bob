@@ -23,7 +23,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { PassThrough } from "node:stream";
-import { isDeepStrictEqual } from "node:util";
+import { inspect, isDeepStrictEqual } from "node:util";
 import type { BrokerReceiptStore } from "../../src/shell/google-broker/core.js";
 import { memoryKeychain, Secret } from "../../src/shell/google-broker/keychain.js";
 import {
@@ -318,6 +318,7 @@ async function run(over: RunOptions = {}) {
   const text = lines.join("\n");
   const verifier = Buffer.alloc(32, 1).toString("base64url");
   noSecret(text, verifier, over.googleOver?.access ?? NEW_ACCESS);
+  for (const line of lines.slice(0, -1)) expect(Object.keys(JSON.parse(line))).toEqual(["open"]);
   if (code !== 0) {
     const kind = last(lines).unconfirmed === undefined ? "refused" : "unconfirmed";
     expect(Object.keys(last(lines))).toEqual([kind, "now"]);
@@ -374,6 +375,10 @@ describe("bob#613 — bob google sign-in", () => {
     const url = new URL((JSON.parse(r.lines[0] ?? "{}") as { open: string }).open);
     expect(`${url.origin}${url.pathname}`).toBe("https://accounts.google.com/o/oauth2/v2/auth");
     const q = Object.fromEntries(url.searchParams);
+    expect([...url.searchParams.keys()].sort()).toEqual([
+      ...["access_type", "client_id", "code_challenge", "code_challenge_method", "login_hint"],
+      ...["prompt", "redirect_uri", "response_type", "scope", "state"],
+    ]);
     expect(q.client_id).toBe(CLIENT_ID);
     expect(q.redirect_uri).toBe(`http://127.0.0.1:${PORT}`);
     expect(q.response_type).toBe("code");
@@ -557,7 +562,7 @@ describe("bob#613 — bob google sign-in", () => {
       ],
       [
         () => writeFileSync(path, JSON.stringify({ ...basePolicy(), version: 3 })),
-        `bob: the Google policy for "${AGENT}" at ${path} is malformed (policy version 3 is not supported any more; once this file is removed, bob google setup writes a new one); refusing.`,
+        `bob: the Google policy for "${AGENT}" at ${path} is malformed (policy version 3 is no longer supported; once this file may be removed, bob google setup can write a new one on macOS with a usable login keychain); refusing.`,
       ],
     ] as const) {
       // The file is spoiled once the run has read it as its before image.
@@ -621,17 +626,17 @@ describe("bob#613 — bob google sign-in", () => {
     [
       "the box for calendars",
       { googleOver: { scope: MAIL_SCOPE } },
-      "Google gave no permission to read calendars; sign in again and tick both boxes",
+      "Google's answer did not confirm permission to read calendars; sign in again and tick both boxes",
     ],
     [
       "the box for mail",
       { googleOver: { scope: CALENDAR_SCOPE } },
-      "Google gave no permission to read mail; sign in again and tick both boxes",
+      "Google's answer did not confirm permission to read mail; sign in again and tick both boxes",
     ],
     [
       "no scope",
       { googleOver: { scope: null } },
-      "Google gave no permission to read mail and calendars; sign in again and tick both boxes",
+      "Google's answer did not confirm permission to read mail and calendars; sign in again and tick both boxes",
     ],
     [
       "a third scope",
@@ -641,17 +646,17 @@ describe("bob#613 — bob google sign-in", () => {
     [
       "no refresh token",
       { googleOver: { refresh: null } },
-      "Google gave no usable tokens (TOKEN_RESPONSE_INCOMPLETE)",
+      "Google did not return both usable tokens (TOKEN_RESPONSE_INCOMPLETE)",
     ],
     [
       "no access token",
       { googleOver: { access: null } },
-      "Google gave no usable tokens (TOKEN_RESPONSE_INCOMPLETE)",
+      "Google did not return both usable tokens (TOKEN_RESPONSE_INCOMPLETE)",
     ],
     [
       "an access token with a space",
       { googleOver: { access: "ya29 new" } },
-      "Google gave no usable tokens (TOKEN_RESPONSE_INCOMPLETE)",
+      "Google did not return both usable tokens (TOKEN_RESPONSE_INCOMPLETE)",
     ],
     [
       "400 for the code",
@@ -709,7 +714,12 @@ describe("bob#613 — bob google sign-in", () => {
     [
       "the tokens are in the keychain",
       { tokenInFile: "none" },
-      "the tokens of the agent's Google grant are in the keychain; run bob google revoke first",
+      "the agent's Google grant uses keychain storage; run bob google revoke first",
+    ],
+    [
+      "a revoke of such a grant that has begun",
+      { tokenInFile: "none", status: "revoking" },
+      "the agent's Google grant is revoking; finish it with bob google revoke first",
     ],
     [
       "an unfinished revoke",
@@ -782,14 +792,14 @@ describe("bob#613 — bob google sign-in", () => {
     [
       "a port as text",
       { before: (i) => i.write('{"port":"51234"}\n') },
-      "the first line of the other program has no port",
+      "the first line of the other program has no valid port",
     ],
     ...[0, 1.5, -1, 65_536].map(
       (port) =>
         [
           `the port ${port}`,
           { before: (i: PassThrough) => i.write(`${JSON.stringify({ port })}\n`) },
-          "the first line of the other program has no port",
+          "the first line of the other program has no valid port",
         ] as const,
     ),
     [
@@ -838,7 +848,12 @@ describe("bob#613 — bob google sign-in", () => {
     [
       "error",
       { onOpen: (_u, i) => i.write(`${JSON.stringify({ error: "access_denied" })}\n`) },
-      "the consent was not given at Google",
+      "the other program reported an error of the consent at Google",
+    ],
+    [
+      "an error that is no refusal",
+      { onOpen: (_u, i) => i.write(`${JSON.stringify({ error: "server_error" })}\n`) },
+      "the other program reported an error of the consent at Google",
     ],
     [
       "another state",
@@ -862,7 +877,7 @@ describe("bob#613 — bob google sign-in", () => {
         onOpen: (u, i) =>
           i.write(`${JSON.stringify({ ...JSON.parse(answer(u)), error: "access_denied" })}\n`),
       },
-      "the consent was not given at Google",
+      "the other program reported an error of the consent at Google",
     ],
     [
       "no state",
@@ -875,7 +890,7 @@ describe("bob#613 — bob google sign-in", () => {
         onOpen: (u, i) =>
           i.write(`${JSON.stringify({ code: "a b", state: u.searchParams.get("state") })}\n`),
       },
-      "the answer has no code",
+      "the answer has no valid code",
     ],
   ];
 
@@ -919,16 +934,33 @@ describe("bob#613 — bob google sign-in", () => {
     expect(readGoogleGrant(hostRoot, AGENT)?.refreshToken?.reveal()).toBe(NEW_REFRESH);
   });
 
-  it("A8 trail: one setup turn with four reads, no address in it, and the token only in policy.json", async () => {
+  /** The PKCE verifier: the first draw of the runs here. */
+  const VERIFIER = Buffer.alloc(32, 1).toString("base64url");
+
+  /** The whole command, with a real audit trail; `over` is what Google answers. */
+  async function command(over: GoogleOver = {}) {
     writeOAuthClient(hostRoot);
     writeFileSync(grantPath(), JSON.stringify(grantRequest()));
     writeGooglePolicy(hostRoot, basePolicy({ revision: 4 }), new Secret(OLD_TOKEN));
-    const g = google();
+    const g = google(over);
     const input = new PassThrough();
     const out: string[] = [];
     const err: string[] = [];
     input.write(`${JSON.stringify({ port: PORT })}\n`);
+    let draws = 0;
     const undo = playSystem("darwin", []);
+    // What goes past `io` to the terminal is an error line, too.
+    const past = [
+      ...(["log", "warn", "error"] as const).map((name) =>
+        spyOn(console, name).mockImplementation((...args) => void err.push(inspect(args))),
+      ),
+      ...[process.stdout, process.stderr].map((stream) =>
+        spyOn(stream, "write").mockImplementation((text) => {
+          err.push(String(text));
+          return true;
+        }),
+      ),
+    ];
     const code = await runGoogleCommand(
       ["sign-in"],
       { agent: AGENT, grant: grantPath() },
@@ -949,12 +981,23 @@ describe("bob#613 — bob google sign-in", () => {
         },
         err: (line) => err.push(line),
         input,
+        signIn: { random: (size) => Buffer.alloc(size, ++draws) },
       },
-    ).finally(undo);
-    expect(code, out.join("\n")).toBe(0);
-    expect(err).toEqual([]);
+    ).finally(() => {
+      undo();
+      for (const spy of past) spy.mockRestore();
+    });
     const file = auditTrail(AGENT).files.at(-1);
     const lines = (file?.lines ?? []).filter((l) => l.k !== "start");
+    const trail = readFileSync(file?.path ?? "", "utf8");
+    noSecret([...out, ...err, trail].join("\n"), CODE_VALUE, VERIFIER);
+    return { code, out, err, lines, trail };
+  }
+
+  it("A8 trail: one setup turn with four reads, no address in it, and the token only in policy.json", async () => {
+    const { code, out, err, lines, trail: text } = await command();
+    expect(code, out.join("\n")).toBe(0);
+    expect(err).toEqual([]);
     expect(lines[0]).toMatchObject({ k: "turn", org: "setup" });
     expect(lines.filter((l) => l.k === "read").map((l) => l.op)).toEqual([
       "users.getProfile",
@@ -963,8 +1006,6 @@ describe("bob#613 — bob google sign-in", () => {
       "calendarList.get",
     ]);
     expect(lines.at(-1)).toMatchObject({ k: "turn.end", res: "ok" });
-    const text = readFileSync(file?.path ?? "", "utf8");
-    noSecret([...out, text].join("\n"));
     expect(text).not.toContain(ACCOUNT);
     expect(text).not.toContain(OWN_CALENDAR);
     expect(text).not.toContain("Receipts");
@@ -983,6 +1024,23 @@ describe("bob#613 — bob google sign-in", () => {
       });
     expect(holders).toEqual([googlePolicyPath(hostRoot, AGENT)]);
   });
+
+  it.each([
+    ["one permission", { scope: MAIL_SCOPE }],
+    ["another account", { account: "other-a@example.com" }],
+    ["no refresh token", { refresh: null }],
+  ] as const)(
+    "A20 no-secret: a sign-in that is refused after the code (%s) leaves no secret on a line, in the errors or in the trail",
+    async (_name, over) => {
+      const r = await command(over);
+      expect(r.code).toBe(1);
+      expect(refusal(r.out)).toEndWith(LISTED);
+      expect(r.err).toEqual([]);
+      expect(r.lines[0]).toMatchObject({ k: "turn", org: "setup" });
+      expect(r.lines.at(-1)).toMatchObject({ k: "turn.end", res: "failed" });
+      expect(readGoogleGrant(hostRoot, AGENT)?.refreshToken?.reveal()).toBe(OLD_TOKEN);
+    },
+  );
 
   it("A9 no-trail: a trail that cannot take the turn prints one refused line and asks nothing", async () => {
     writeOAuthClient(hostRoot);
