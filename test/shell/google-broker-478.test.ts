@@ -995,14 +995,6 @@ describe("bob#478 broker — revocation, account, calendars, expiry", () => {
     expect(t.google.seen).toEqual([]);
   });
 
-  it("an expired grant denies", async () => {
-    const t = setup({ policy: { expiresAt: "2020-01-01T00:00:00Z" } });
-    expect(await admittedDispatch(t.admission, t.grant, inbox())).toEqual({
-      status: "denied",
-      code: "GRANT_EXPIRED",
-    });
-  });
-
   it("wrong calendar, ACL upgrades, freeBusyReader and deleted shares deny before any event call", async () => {
     const t = setup({ reply: () => ({ json: { items: [{ id: "ev1", summary: "standup" }] } }) });
     expect(await admittedDispatch(t.admission, t.grant, eventsListOp("calendar9"))).toEqual({

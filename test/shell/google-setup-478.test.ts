@@ -6,7 +6,15 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { createHash, generateKeyPairSync, verify } from "node:crypto";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { get } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -59,7 +67,7 @@ import {
   type SetupProbeRequest,
 } from "../../src/shell/google-broker/setup.js";
 import { entryPresent } from "../../src/shell/google-broker/store.js";
-import { runGoogleCommand } from "../../src/shell/google-command.js";
+import { productionGoogleIo, runGoogleCommand } from "../../src/shell/google-command.js";
 import {
   ACCOUNT,
   AGENT,
@@ -119,7 +127,6 @@ function grantRequest(over: Record<string, unknown> = {}): Record<string, unknow
     ],
     labels: ["Receipts"],
     fields: ["from", "to", "subject", "date", "body", "summary", "start", "end"],
-    expiresAt: "2099-01-01T00:00:00Z",
     limits: { task: {}, daily: { requests: 1000, items: 10_000, decodedBytes: 64 * 1024 * 1024 } },
     lanModelPins: ["192.168.1.20"],
     ...over,
@@ -267,7 +274,6 @@ async function drive(
     consentTimeoutMs?: number;
     writePolicy?: (hostRoot: string, policy: never) => string;
     client?: unknown;
-    now?: () => Date;
     /** Output that throws for the lines it matches (a closed pipe). */
     outThrows?: (line: string) => boolean;
   } = {},
@@ -288,7 +294,6 @@ async function drive(
       term.out(line);
       if (opts.outThrows?.(line)) throw new Error("output closed");
     },
-    now: opts.now ?? now,
     consentTimeoutMs: opts.consentTimeoutMs ?? 5_000,
     ...(opts.writePolicy !== undefined ? { writePolicy: opts.writePolicy } : {}),
   });
@@ -351,7 +356,7 @@ describe("bob#478 stage 2 — bob google setup", () => {
     expect(r.keychain.entries.get(`bob/${AGENT}/gmail`)?.reveal()).toBe("1//gmail-refresh");
     expect(r.keychain.entries.get(`bob/${AGENT}/calendar`)?.reveal()).toBe("1//calendar-refresh");
     const policy = readGooglePolicy(hostRoot, AGENT);
-    expect([policy?.status, policy?.revision, policy?.version]).toEqual(["active", 1, 3]);
+    expect([policy?.status, policy?.revision, policy?.version]).toEqual(["active", 1, 4]);
     expect(policy?.labels).toEqual([{ id: USER_LABEL_ID, name: "Receipts" }]);
     expect(policy?.calendars).toEqual([
       { id: OWN_CALENDAR, role: "own", accessRole: "owner", deleted: false },
@@ -580,6 +585,67 @@ describe("bob#478 stage 2 — bob google setup", () => {
       expect(r.google.seen).toEqual([]);
       expect(k.entries.get(`bob/${AGENT}/${service}`)?.reveal()).toBe("1//left-behind");
     }
+  });
+
+  it("grant-request: an end date, or an issuer that is missing, malformed or the agent, refuses and requests nothing", async () => {
+    for (const [grant, why] of [
+      [
+        { expiresAt: "2099-01-01T00:00:00Z" },
+        "the grant request has an expiresAt field; a grant has no end date: take the field out",
+      ],
+      [{ issuer: undefined }, 'the grant request is missing "issuer"'],
+      [{ issuer: "operator a" }, "the grant request is invalid: issuer is invalid"],
+      [{ issuer: 7 }, "the grant request is invalid: issuer is invalid"],
+      [{ issuer: AGENT }, "the grant's issuer must not be the agent"],
+    ] as const) {
+      const r = await drive({ grant });
+      expect(r.code, why).toBe(1);
+      expect(r.lines).toContain(`setup refused: ${why}`);
+      expect(r.google.seen).toEqual([]);
+      expect(r.urls).toEqual([]);
+      expect(entryPresent(googlePolicyPath(hostRoot, AGENT))).toBe(false);
+    }
+  });
+
+  it("old-policy: over a version 3 policy setup refuses and names the steps, and these steps lead to a version 4 grant", async () => {
+    const path = googlePolicyPath(hostRoot, AGENT);
+    mkdirSync(googlePolicyDir(hostRoot, AGENT), { recursive: true, mode: 0o700 });
+    const old = {
+      ...basePolicy(),
+      version: 3,
+      issuer: "operator-a",
+      expiresAt: "2099-01-01T00:00:00Z",
+    };
+    writeFileSync(path, JSON.stringify(old), { mode: 0o600 });
+    const keychain = memoryKeychain();
+    for (const service of ["gmail", "calendar"] as const) {
+      await keychain.store.write(AGENT, service, new Secret(`1//old-${service}`));
+    }
+    const refused = await drive({ keychain });
+    expect(refused.code).toBe(1);
+    expect(refused.text).toContain(
+      "policy version 3 is not supported: revoke any remaining credentials with bob google revoke, move the unsupported policy file aside, then rerun bob google setup",
+    );
+    expect(refused.google.seen).toEqual([]);
+    expect(keychain.entries.size).toBe(2);
+    const google = setupGoogle();
+    const lines: string[] = [];
+    const out = (line: string) => void lines.push(line);
+    const target = { hostRoot, agent: AGENT, keychain: keychain.store, egress: google.egress, out };
+    expect(await revokeGoogleGrant(target)).toBe(1);
+    expect(lines).toContain(
+      "credentials revoked and deleted; the policy is unreadable: restore or remove it",
+    );
+    expect(google.seen.map((s) => formOf(s).token)).toEqual(["1//old-gmail", "1//old-calendar"]);
+    expect(keychain.entries.size).toBe(0);
+    expect(JSON.parse(readFileSync(path, "utf8"))).toEqual(old);
+    renameSync(path, `${path}.old`);
+    expect((await drive({ keychain })).code).toBe(0);
+    expect(readGooglePolicy(hostRoot, AGENT)).toMatchObject({
+      version: 4,
+      status: "active",
+      revision: 1,
+    });
   });
 
   it("setup over a revoked policy writes revision prior+1", async () => {
@@ -843,27 +909,6 @@ describe("bob#478 stage 2 round 2 — the commit and its rollback", () => {
     expect(entryPresent(googlePolicyPath(hostRoot, AGENT))).toBe(false);
   });
 
-  it("(8) a grant whose expiresAt passes during consent refuses at the commit and rolls back", async () => {
-    let t = Date.parse("2026-11-01T12:00:00Z");
-    const r = await drive({
-      grant: { expiresAt: "2026-11-01T12:30:00Z" },
-      now: () => new Date(t),
-      act: (auth) => {
-        if (auth.searchParams.get("scope") === GOOGLE_SCOPES.calendar) {
-          t = Date.parse("2026-11-01T13:00:00Z");
-        }
-        return undefined;
-      },
-    });
-    expect(r.code).toBe(1);
-    expect(r.text).toContain(
-      "the grant's expiresAt passed while setup ran; no credentials or policy were written",
-    );
-    expect(r.keychain.entries.size).toBe(0);
-    expect(entryPresent(googlePolicyPath(hostRoot, AGENT))).toBe(false);
-    expect(revokedTokens(r.google.seen)).toHaveLength(2);
-  });
-
   it("(4) a setup paused before its commit while another writer commits refuses without overwriting or deleting the live entries, and revokes only what it minted", async () => {
     const g = gate();
     const k = memoryKeychain();
@@ -894,7 +939,7 @@ describe("bob#478 stage 2 round 3 — setup's commit check and its rollback when
     const edited = basePolicy({
       status: "revoked",
       revision: 3,
-      expiresAt: "2098-06-01T00:00:00Z",
+      fields: ["summary"],
     });
     const g = gate();
     const k = memoryKeychain();
@@ -1129,7 +1174,6 @@ describe("bob#478 stage 2 round 2 — the lifecycle lock (setup)", () => {
         egress: google2.egress,
         receipts: () => memoryReceipts("operator-a").store,
         out: term2.out,
-        now,
         consentTimeoutMs: 5_000,
       });
     } finally {
@@ -1564,6 +1608,75 @@ describe("bob#478 stage 2 — bob google setup (CLI glue) and receipts", () => {
       });
       expect(await runGoogleCommand(["setup"], flags, t.io)).toBe(2);
       expect(t.err.join("\n")).toContain(why);
+    }
+  });
+
+  it("setup signs its receipts as the issuer that the grant request names: over the production receipt store, ten signed PUTs under that name", async () => {
+    const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+    const keyFile = join(hostRoot, "second-operator.key");
+    writeFileSync(keyFile, privateKey.export({ type: "pkcs8", format: "pem" }), { mode: 0o600 });
+    const puts: Array<{ method: string; path: string; signed: string; agentId: unknown }> = [];
+    const flair = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(req) {
+        const body = parsedOrNull(await req.text());
+        puts.push({
+          method: req.method,
+          path: new URL(req.url).pathname,
+          signed: req.headers.get("authorization") ?? "",
+          agentId: body?.agentId,
+        });
+        return new Response("{}");
+      },
+    });
+    writeOAuthClient(hostRoot);
+    const google = setupGoogle();
+    const term = terminal(google.consents);
+    const err: string[] = [];
+    try {
+      const code = await runGoogleCommand(
+        ["setup"],
+        {
+          agent: AGENT,
+          grant: writeGrant({ issuer: "second-operator" }),
+          "operator-key": keyFile,
+          "flair-url": `http://127.0.0.1:${flair.port}`,
+        },
+        {
+          ...productionGoogleIo(),
+          hostRoot,
+          egress: google.egress,
+          keychain: async () => memoryKeychain().store,
+          out: term.out,
+          err: (l: string) => err.push(l),
+          setup: { consentTimeoutMs: 5_000 },
+        },
+      );
+      expect(code, [...term.lines, ...err].join("\n")).toBe(0);
+    } finally {
+      await flair.stop(true);
+    }
+    // Five probes, each with an intent and a result.
+    expect(puts).toHaveLength(10);
+    for (const put of puts) {
+      const [scheme, fields] = put.signed.split(" ");
+      const [agentId, ts, nonce, sig] = (fields ?? "").split(":");
+      expect([put.method, put.agentId, scheme, agentId]).toEqual([
+        "PUT",
+        "second-operator",
+        "TPS-Ed25519",
+        "second-operator",
+      ]);
+      expect(
+        verify(
+          null,
+          Buffer.from(`${agentId}:${ts}:${nonce}:PUT:${put.path}`),
+          publicKey,
+          Buffer.from(sig ?? "", "base64"),
+        ),
+        put.path,
+      ).toBe(true);
     }
   });
 

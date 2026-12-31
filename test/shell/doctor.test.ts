@@ -1600,7 +1600,7 @@ describe("private answers check (bob#478)", () => {
   const NOT_JSON =
     'bob: the Google policy for "agent-a" at ~/.bob/host/google/agent-a/policy.json is not JSON; refusing.';
   const UNKNOWN_KEY =
-    'bob: the Google policy for "agent-a" at ~/.bob/host/google/agent-a/policy.json is malformed (the policy has an unknown key; it may hold version, status, issuer, agent, account, operations, calendars, labels, fields, expiresAt, revision, limits, lanModelPins); refusing.';
+    'bob: the Google policy for "agent-a" at ~/.bob/host/google/agent-a/policy.json is malformed (the policy has an unknown key; it may hold version, status, agent, account, operations, calendars, labels, fields, revision, limits, lanModelPins); refusing.';
   const WRONG_ROLE =
     'bob: the Google policy for "agent-a" at ~/.bob/host/google/agent-a/policy.json is malformed (a share calendar entry must be reader); refusing.';
   const POLICY_FIX = `restore the policy file; without a copy, move it aside, run ${REVOKE} until it says revoked, run ${SETUP}`;
@@ -1656,7 +1656,7 @@ describe("private answers check (bob#478)", () => {
       start: NOT_JSON,
     },
     "a policy with a key it may not hold": {
-      policy: JSON.stringify({ version: 3, [OWNER]: true }),
+      policy: JSON.stringify({ version: 4, [OWNER]: true }),
       line: { status: "fail", detail: UNKNOWN_KEY, fix: POLICY_FIX },
       start: UNKNOWN_KEY,
     },
@@ -1682,15 +1682,6 @@ describe("private answers check (bob#478)", () => {
       line: {
         status: "fail",
         detail: "the Google grant is revoking",
-        fix: `run ${REVOKE} until it says revoked, then ${SETUP}`,
-      },
-      start: `${OFF}the Google grant is not active`,
-    },
-    "an expired grant": {
-      policy: { expiresAt: "2026-01-01T00:00:00Z" },
-      line: {
-        status: "fail",
-        detail: "the Google grant expired at 2026-01-01T00:00:00.000Z",
         fix: `run ${REVOKE} until it says revoked, then ${SETUP}`,
       },
       start: `${OFF}the Google grant is not active`,
@@ -1798,19 +1789,16 @@ describe("private answers check (bob#478)", () => {
       agent: "agent-a",
       grantPath,
       out: (line) => lines.push(line),
-      now: () => new Date("2027-01-01T00:00:00Z"),
     } as never);
     expect(lines).toContain(
       "setup refused: GOOGLE_CLIENT_INVALID: the OAuth client file is missing or invalid",
     );
 
-    const grant = JSON.parse(example("json"));
+    const { issuer: _issuer, ...grant } = JSON.parse(example("json"));
     const calendars = grant.calendars.map((entry: object) => {
       return { ...entry, accessRole: "reader", deleted: false };
     });
-    // The start reads the real clock: the example's date may pass, the test must not turn on it.
-    const expiresAt = "2099-01-01T00:00:00Z";
-    const granted = { ...grant, version: 3, status: "active", revision: 1, calendars, expiresAt };
+    const granted = { ...grant, version: 4, status: "active", revision: 1, calendars };
     writeGooglePolicy(hostRoot, granted);
     const google = { hostRoot, agent: "agent-a" };
     const settings = readPrivateAnswers(example("yaml"));

@@ -456,8 +456,6 @@ describe("bob talk: the grant (bob#613)", () => {
     ["changes", (t) => change(t, { fields: ["summary", "start"] })],
     ["is revoked", (t) => change(t, { status: "revoked" })],
     ["cannot be read", (t) => writeFileSync(googlePolicyPath(t.hostRoot, AGENT), "{")],
-    // The fixture's grant ends in 2099.
-    ["expires", (t) => writeFileSync(join(t.root, "later-ms"), String(80 * 365 * 86_400_000))],
   ];
   for (const [what, lapse] of lapses) {
     it(
