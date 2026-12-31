@@ -394,7 +394,7 @@ function keepsTokensInKeychain(file: Record<string, unknown>): boolean {
 }
 
 export interface DamagedGoogleGrant {
-  /** The token, null when the file says that it is gone, undefined when there is no such key. */
+  /** The token; null when the file says that it is gone; undefined when bob can take none from it. */
   readonly refreshToken: FileToken;
   /** The file can hold, or have held, a token that nobody can tell from the rest. */
   readonly unknown: boolean;

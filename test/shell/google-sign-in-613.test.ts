@@ -929,6 +929,9 @@ describe("bob#613 — bob google sign-in", () => {
     expect(readGoogleGrant(hostRoot, AGENT)?.refreshToken?.reveal()).toBe(NEW_REFRESH);
   });
 
+  /** The PKCE verifier: the first draw of the runs here. */
+  const VERIFIER = Buffer.alloc(32, 1).toString("base64url");
+
   /** The whole command, with a real audit trail; `over` is what Google answers. */
   async function command(over: GoogleOver = {}) {
     writeOAuthClient(hostRoot);
@@ -939,6 +942,7 @@ describe("bob#613 — bob google sign-in", () => {
     const out: string[] = [];
     const err: string[] = [];
     input.write(`${JSON.stringify({ port: PORT })}\n`);
+    let draws = 0;
     const undo = playSystem("darwin", []);
     // What goes past `io` to the terminal is an error line, too.
     const past = [
@@ -972,6 +976,7 @@ describe("bob#613 — bob google sign-in", () => {
         },
         err: (line) => err.push(line),
         input,
+        signIn: { random: (size) => Buffer.alloc(size, ++draws) },
       },
     ).finally(() => {
       undo();
@@ -979,7 +984,9 @@ describe("bob#613 — bob google sign-in", () => {
     });
     const file = auditTrail(AGENT).files.at(-1);
     const lines = (file?.lines ?? []).filter((l) => l.k !== "start");
-    return { code, out, err, lines, trail: readFileSync(file?.path ?? "", "utf8") };
+    const trail = readFileSync(file?.path ?? "", "utf8");
+    noSecret([...out, ...err, trail].join("\n"), CODE_VALUE, VERIFIER);
+    return { code, out, err, lines, trail };
   }
 
   it("A8 trail: one setup turn with four reads, no address in it, and the token only in policy.json", async () => {
@@ -994,7 +1001,6 @@ describe("bob#613 — bob google sign-in", () => {
       "calendarList.get",
     ]);
     expect(lines.at(-1)).toMatchObject({ k: "turn.end", res: "ok" });
-    noSecret([...out, text].join("\n"));
     expect(text).not.toContain(ACCOUNT);
     expect(text).not.toContain(OWN_CALENDAR);
     expect(text).not.toContain("Receipts");
@@ -1027,7 +1033,6 @@ describe("bob#613 — bob google sign-in", () => {
       expect(r.err).toEqual([]);
       expect(r.lines[0]).toMatchObject({ k: "turn", org: "setup" });
       expect(r.lines.at(-1)).toMatchObject({ k: "turn.end", res: "failed" });
-      noSecret([...r.out, ...r.err, r.trail].join("\n"), CODE_VALUE);
       expect(readGoogleGrant(hostRoot, AGENT)?.refreshToken?.reveal()).toBe(OLD_TOKEN);
     },
   );

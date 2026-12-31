@@ -18,9 +18,9 @@
 // key in the file is then written `null`. A keychain entry that cannot be read
 // for the pin stops a grant unless its file holds a token or `null`; one that
 // was pinned and cannot be read again stops any grant. For a policy already
-// damaged at the pin, a run that gets past the locks says whether the file is to
-// be kept, restored or removed, and compares its content twice: before any
-// remote work, and before it says so. A rerun, once the cause of a failure is
+// damaged at the pin, its content is compared before any remote work; a run that
+// passes that comparison says whether the file is to be kept, restored or
+// removed, after comparing it once more. A rerun, once the cause of a failure is
 // resolved, completes whatever remains. Revoke needs no Flair, and no readable
 // policy to revoke what the keychain has; a token in the file only while the
 // file can still be parsed.
