@@ -43,7 +43,7 @@ from other programs. For a while the disk needs room for the model twice.
 ```
 
 - `grant.json` and `oauth-client.json`: see [What it needs](private-answers.md#what-it-needs). Move the
-  client here, so that the agent's account keeps no copy.
+  client here, so that the account that runs the agent keeps no copy.
 
 Then, in the folder:
 
@@ -80,9 +80,9 @@ it, compares them, and lets bob read `bob.yaml`: `server` has to name the progra
 Then it shows the key and waits for `y`. It tries the rule for sshd in a copy of the configuration.
 Among matching `Match` blocks, sshd uses the first value for each of these settings. So the script's file has
 to be the first one in `/etc/ssh/sshd_config.d`, and the `Include` of that folder the first line of
-`/etc/ssh/sshd_config` that is not empty and no comment, as macOS has it. Otherwise `setup` stops. Up to here the account, its home and the
-rule for sshd are as before. Now it makes them, and ends with the lines of `check` and
-`Ready: ssh _bobtalk@<name>`.
+`/etc/ssh/sshd_config` that is not empty and no comment, as macOS has it. Otherwise `setup` stops. Up to
+here the account, its home and the rule for sshd are as before. Now it makes them, and ends with the lines
+of `check` and `Ready: ssh _bobtalk@<name>`.
 
 Then take `oauth-client.json` and the model out of the folder; a later `setup` needs the client again, but
 not the model while the installed one has the right sum. `bob talk --ssh my-agent` on your own computer asks
