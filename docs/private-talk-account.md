@@ -20,7 +20,7 @@ with Remote Login on (System Settings, General, Sharing). It is tested on macOS 
 
 `/Library/bob-talk/made` is the script's record. It says how the script knows the account, its home and the
 rule again. When the folder or one of these is there and the script does not know it as its own, `setup`
-stops and names it, and `remove` does not touch it.
+stops and names it, and `remove` does not touch it. A home that you move away can still hold a grant.
 
 ## Prepare a folder
 
@@ -113,9 +113,12 @@ bob's access away yourself, signed in as the agent's account, at <https://myacco
 Without a grant there is nothing to revoke.
 
 Then it removes the account, the rule, the home and at last `/Library/bob-talk`, and says which of them it
-has removed. When macOS does not say whether the account, its home or its Remote Login entry is there,
-`remove` stops. Without `--without-revoke` it also stops when the home cannot be searched for a grant, or
-when a file that could hold one is not in the folder of this agent.
-If macOS does not name the account's temporary folder or does not let it go, that folder stays.
+has removed. When macOS does not say whether the account, its home or its Remote Login entry is there, or
+which numbers are taken, `remove` stops. Without `--without-revoke` it also stops when the home cannot be
+searched for a grant, or when a file that could hold one is not where bob writes the one of this agent. A
+name that differs only in capital letters or in its ending is such a case, and so is a link in the place of a
+folder on the way there.
+A temporary folder of the account that the script has never recorded, because macOS did not name it, stays; so
+does one that macOS does not let go.
 
 `setup` for another agent needs `remove` first.

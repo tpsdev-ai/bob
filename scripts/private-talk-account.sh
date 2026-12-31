@@ -76,7 +76,14 @@ known_again() {
       [ -n "$mark" ] || return 1
       case $name in *"($mark)") ;; *) return 1 ;; esac
       ;;
-    home) [ -d "$LIVE" ] && [ ! -L "$LIVE" ] && listed "number $(stat -f %u "$LIVE")" ;;
+    home)
+      if [ ! -d "$LIVE" ] || [ -L "$LIVE" ]; then return 1; fi
+      of=$(stat -f %u "$LIVE")
+      listed "number $of" || return 1
+      # When the account is gone, another one can get its number, and a home of its own in this place.
+      numbers=$(dscl . -list /Users UniqueID) || stop "macOS does not say which numbers are taken."
+      printf '%s\n' "$numbers" | awk -v name="$NAME" -v of="$of" '$2 == of { if ($1 == name) own = 1; else other = 1 } END { exit other && !own }'
+      ;;
     rule) [ ! -L "$RULE" ] && listed "rule $(shasum -a 256 <"$RULE")" ;;
   esac
 }
@@ -92,12 +99,14 @@ only_ours() {
 number() {
   numbers=$(dscl . -list /Users UniqueID) || stop "macOS does not say which numbers are taken."
   id=$(printf '%s\n' "$numbers" | awk -v name="$NAME" '$1 == name { print $2 }')
-  [ -z "$id" ] || return 0
-  # A number under 500 is hidden at the login screen. macOS takes new ones from below.
-  id=499
-  while printf '%s\n' "$numbers" | awk '{ print $2 }' | grep -qx "$id"; do id=$((id - 1)); done
+  if [ -z "$id" ]; then
+    # A number under 500 is hidden at the login screen. macOS takes new ones from below.
+    id=499
+    while printf '%s\n' "$numbers" | awk '{ print $2 }' | grep -qx "$id"; do id=$((id - 1)); done
+    dscl . -create "/Users/$NAME" UniqueID "$id"
+  fi
+  # The home is known by this number, so it is written down only when the account has it.
   listed "number $id" || echo "number $id" >>"$DIR/made"
-  dscl . -create "/Users/$NAME" UniqueID "$id"
 }
 # Runs a `pkill`. It says 1 when there is nothing to end.
 end_all() {
@@ -346,7 +355,7 @@ check() {
   must "the account is hidden and has no password" \
     [ "$(dscl . -read "/Users/$NAME" IsHidden Password 2>/dev/null |
       grep -cE '(IsHidden: 1|Password: \*)$')" = 2 ]
-  must "the key file has one key: a terminal for the talk, a login without one for the sign-in, no forwards" one_key
+  must "the key file has one key, and it says restrict,pty: a terminal, and no forwards" one_key
   must "the account can run the login file, and it is what this script writes" starts_bob
   must "the rule's file is the first that sshd reads, and a login from this Mac gets its nine values" whole_rule
   if known /Groups "$LIST"; then
@@ -358,11 +367,13 @@ check() {
   echo "Ready: ssh $NAME@$(hostname)"
 }
 
-# Sets `left`: each file in the home that can hold a grant, one to a line. Without a home there is
-# none. bob's locks and its journal have other names.
+# Sets `left`: each file in the home that can hold a grant, one to a line, also in other letters, and
+# each link in the place of a folder on the way there: `find` does not look behind it. bob makes none.
+# Without a home there is none. bob's locks and its journal have other names.
 grants() {
   left=
-  ! there home || left=$(find "$LIVE" -path "*/.bob/host/google/*/policy.json*")
+  ! there home || left=$(find "$LIVE" -ipath "*/.bob/host/google/*/policy.json*" -o -type l \
+    \( -ipath "$LIVE/.bob" -o -ipath "$LIVE/.bob/host" -o -ipath "$LIVE/.bob/host/google*" \))
 }
 # With the account there: a failed search, a file in an unexpected place, a failed move and a failed revoke
 # get a line. They stop `remove`, except with `--without-revoke`.
@@ -394,19 +405,24 @@ remove() {
 '
     set -f
     tmp=
+    known=
     for file in $left; do
-      case $file in
-        "$grant.tmp") tmp=$file ;;
-        "${grant%/*}/"*) ;;
-        *) unrevoked "$file could hold a grant, and it is not in the folder of $agent" ;;
-      esac
+      # Letter by letter the names that bob and this script give.
+      if ! printf '%s\n' "${file#"$grant"}" | grep -qxE '(\.tmp|\.cut\.[0-9]+\.[0-9]+)?'; then
+        unrevoked "$file could hold a grant, and that is not where bob writes the one of $agent"
+      elif [ "$file" = "$grant.tmp" ]; then
+        tmp=$file
+      else
+        known="$known
+$file"
+      fi
     done
     # A sign-in that was killed can leave its token in the .tmp, which the revoke would remove unread.
     # So a .tmp gets a name of its own first.
     if [ "$tmp" ]; then
       cut=$grant.cut.$(date +%s).$$
       if as mv "$tmp" "$cut"; then
-        left="$left
+        known="$known
 $cut"
       else
         unrevoked "$tmp could not be moved, and nothing was asked of Google for it"
@@ -414,9 +430,8 @@ $cut"
     fi
     # Then one file after the other is revoked, in the place of $grant. Without `--without-revoke` the
     # first that fails stops it.
-    left=$(printf '%s\n' "$left" | sort)
-    for file in $left; do
-      case $file in "$grant.tmp") continue ;; "${grant%/*}/"*) ;; *) continue ;; esac
+    known=$(printf '%s\n' "$known" | sort)
+    for file in $known; do
       if [ "$file" != "$grant" ] && ! as mv "$file" "$grant"; then
         unrevoked "$file could not be moved, and nothing was asked of Google for it"
       elif ! as "$DIR/node" "$DIR/bob/bin/bob" google revoke --agent "$agent"; then
