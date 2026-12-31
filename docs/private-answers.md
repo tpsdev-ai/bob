@@ -130,14 +130,14 @@ Private talk with agent-a (bob 0.2.0). ...
 >
 ```
 
-- A sign-in is tried when the talk ends with exit code 77: it started without a grant or with a revoked
-  one, or it found that the refresh token is missing or that Google refuses it. On any other day the
-  command is only the talk.
+- A sign-in is tried when the talk ends with exit code 77. For an agent that can have a grant, it does so
+  when there is none or a revoked one, and when it finds that the refresh token is missing or that Google
+  refuses it, while the grant has not changed. On any other day the command is only the talk.
 - No sign-in goes over an unfinished revoke or a grant from `bob google setup`: [revoke](#stop) first, until
   bob reports `revoked`.
 - When the program that opens the browser does not start, or ends with an error while bob waits for
-  Google's answer, bob shows the address, and you open it on the same computer. Ctrl-C ends the wait there; a code that was already sent can
-  still become a sign-in.
+  Google's answer, bob shows the address, and you open it on the same computer. Ctrl-C ends the wait
+  there; a code that was already sent can still become a sign-in.
 - Your own computer can be a Mac or run Linux; `bob talk` on the agent's machine needs macOS. `my-agent`
   is a name from your `~/.ssh/config`, a host name or `user@host`: 1 to 128 characters of `A-Za-z0-9_.@-`, the
   first one of `A-Za-z0-9_`.
