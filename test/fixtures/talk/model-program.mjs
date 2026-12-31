@@ -8,7 +8,11 @@ import { setTimeout as sleep } from "node:timers/promises";
 const [root, mode, ...args] = process.argv.slice(2);
 /** Waits when the pipe is full, as the real program does. */
 const say = (line) => writeSync(1, `${line}\n`);
-if (mode === "stubborn") for (const signal of ["SIGTERM", "SIGHUP"]) process.on(signal, () => {});
+process.on("SIGTERM", () => {
+  writeFileSync(join(root, "program-told"), "to end");
+  if (mode !== "stubborn") process.exit(0);
+});
+if (mode === "stubborn") process.on("SIGHUP", () => {});
 if (mode === "no model") {
   console.error("error: no such model");
   process.exit(1);

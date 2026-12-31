@@ -1183,6 +1183,8 @@ describe("bob talk: a model program of its own (bob#613)", () => {
         else process.kill(bob, "SIGKILL");
         await talk.shows("back");
         await gone();
+        // It is asked first, and has five seconds for its end.
+        expect(existsSync(join(t.root, "program-told"))).toBe(true);
         expect(talk.child.exitCode).toBeNull();
       },
       LIMIT,
@@ -1199,6 +1201,8 @@ describe("bob talk: a model program of its own (bob#613)", () => {
         await talk.shows(PROMPT);
         talk.child.terminal?.close();
         await gone();
+        // The system tells the other one by itself that the terminal is closed.
+        if (program === "stubborn") expect(existsSync(join(t.root, "program-told"))).toBe(true);
       },
       LIMIT,
     );
