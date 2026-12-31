@@ -104,20 +104,23 @@ A run that is cut can leave a folder `bob-talk.*` in `/var/tmp`, with at most th
 sudo sh private-talk-account.sh remove
 ```
 
-It lets the key in no more until the next `setup`, and ends the talk. Then it runs `bob google revoke` for
-one grant after the other that is in the home, also for one that a killed sign-in has left, up to the first
-that fails. In that case, and when such a file cannot be read or moved, the account stays: read bob's lines
-and run it again. The `.tmp` file of a killed sign-in is gone, though, when another talk has got as far as
-the lock of the policy since: bob removes it then. `remove --without-revoke` goes on all the same; then take
-bob's access away yourself, signed in as the agent's account, at <https://myaccount.google.com/connections>.
-Without a grant there is nothing to revoke.
+When it knows the account again and has read its number, it empties the key file, so that the key does not
+get in until the next `setup`, and ends the talk. If it stops before that, the key can still work. Then it
+runs `bob google revoke` for one grant after the other that is in the home, also for one that a killed
+sign-in has left, up to the first that fails. In that case, and when such a file cannot be read or moved,
+the account stays: read bob's lines and run it again. The `.tmp` file of a killed sign-in is gone, though,
+when another talk has got as far as the lock of the policy since: bob removes it then.
+`remove --without-revoke` goes on all the same; then take bob's access away yourself, signed in as the agent's
+account, at <https://myaccount.google.com/connections>. Without a grant there is nothing to revoke.
 
 Then it removes the account, the rule, the home and at last `/Library/bob-talk`, and says which of them it
 has removed. When macOS does not say whether the account, its home or its Remote Login entry is there, or
-which numbers are taken, `remove` stops. Without `--without-revoke` it also stops when the home cannot be
-searched for a grant, or when a file that could hold one is not where bob writes the one of this agent. A
-name that differs only in capital letters or in its ending is such a case, and so is a link in the place of a
-folder on the way there.
+which numbers are taken, or when another account has the same number, `remove` stops. Without
+`--without-revoke` it also stops when the home cannot be searched for a grant, or when a file that could hold
+one is not where bob writes the one of this agent. It knows such a file by bob's name for it, `policy.json`,
+in any letters and with any ending. A link in the place of a folder on the way there stops it, too. It does
+not find a grant that somebody has given another name by hand.
+
 A temporary folder of the account that the script has never recorded, because macOS did not name it, stays; so
 does one that macOS does not let go.
 

@@ -26,6 +26,8 @@ RULE=/private/etc/ssh/sshd_config.d/000-bob-talk.conf
 LIST=com.apple.access_ssh
 MARK="private-talk-account.sh made this folder and:"
 AS_BEFORE="The account, its home and the rule for sshd are as before."
+BREAK='
+'
 
 stop() {
   echo "Stopped: $*" >&2
@@ -82,7 +84,7 @@ known_again() {
       listed "number $of" || return 1
       # When the account is gone, another one can get its number, and a home of its own in this place.
       numbers=$(dscl . -list /Users UniqueID) || stop "macOS does not say which numbers are taken."
-      printf '%s\n' "$numbers" | awk -v name="$NAME" -v of="$of" '$2 == of { if ($1 == name) own = 1; else other = 1 } END { exit other && !own }'
+      ! other_has "$of" || [ "$(own)" = "$of" ]
       ;;
     rule) [ ! -L "$RULE" ] && listed "rule $(shasum -a 256 <"$RULE")" ;;
   esac
@@ -95,16 +97,24 @@ only_ours() {
     fi
   done
 }
+# From `numbers`, the accounts of this Mac: the number of the script's own, and whether another one has `$1`.
+own() { printf '%s\n' "$numbers" | awk -v name="$NAME" '$1 == name { print $2 }'; }
+other_has() {
+  printf '%s\n' "$numbers" | awk -v name="$NAME" -v of="$1" '$2 == of && $1 != name { n = 1 } END { exit !n }'
+}
 # Sets `id`, the number of the account. One without gets it here: a run can be cut before that.
 number() {
   numbers=$(dscl . -list /Users UniqueID) || stop "macOS does not say which numbers are taken."
-  id=$(printf '%s\n' "$numbers" | awk -v name="$NAME" '$1 == name { print $2 }')
+  id=$(own)
   if [ -z "$id" ]; then
     # A number under 500 is hidden at the login screen. macOS takes new ones from below.
     id=499
     while printf '%s\n' "$numbers" | awk '{ print $2 }' | grep -qx "$id"; do id=$((id - 1)); done
     dscl . -create "/Users/$NAME" UniqueID "$id"
   fi
+  # To macOS both would be one: the same files, and one end for the programs of both.
+  ! other_has "$id" ||
+    stop "another account has the number of $NAME, too: $id. Give that one a number of its own, leave the home where it is, and run this again."
   # The home is known by this number, so it is written down only when the account has it.
   listed "number $id" || echo "number $id" >>"$DIR/made"
 }
@@ -341,6 +351,7 @@ check() {
     [ "$(grep -c . "$DIR/keys")" = 1 ] && grep -q '^restrict,pty ' "$DIR/keys" && ssh-keygen -lf "$DIR/keys"
   }
   starts_bob() { as test -x "$DIR/login" && login | cmp -s - "$DIR/login"; }
+  number_alone() { numbers=$(dscl . -list /Users UniqueID) && [ "$(own)" ] && ! other_has "$(own)"; }
   whole_rule() { rule_first "${RULE%/*}" && rule_holds "$SSHD"; }
   if ! ours || [ ! -s "$DIR/agent" ]; then stop "there is no account of this script."; fi
   agent=$(cat "$DIR/agent")
@@ -355,6 +366,7 @@ check() {
   must "the account is hidden and has no password" \
     [ "$(dscl . -read "/Users/$NAME" IsHidden Password 2>/dev/null |
       grep -cE '(IsHidden: 1|Password: \*)$')" = 2 ]
+  must "no other account has its number" number_alone
   must "the key file has one key, and it says restrict,pty: a terminal, and no forwards" one_key
   must "the account can run the login file, and it is what this script writes" starts_bob
   must "the rule's file is the first that sshd reads, and a login from this Mac gets its nine values" whole_rule
@@ -367,12 +379,15 @@ check() {
   echo "Ready: ssh $NAME@$(hostname)"
 }
 
-# Sets `left`: each file in the home that can hold a grant, one to a line, also in other letters, and
-# each link in the place of a folder on the way there: `find` does not look behind it. bob makes none.
-# Without a home there is none. bob's locks and its journal have other names.
+# Sets `left`: what can hold a grant, one to a line. That is each file in the home with the name that bob
+# gives one, `policy.json`, in any letters and with any ending, and each link in the place of a folder on
+# the way there: `find` does not look behind it, and bob makes none. bob's locks and its journal have other
+# names. A name with a line break would look like two.
 grants() {
   left=
-  ! there home || left=$(find "$LIVE" -ipath "*/.bob/host/google/*/policy.json*" -o -type l \
+  there home || return 0
+  [ -z "$(find "$LIVE" -path "*$BREAK*" -iname "policy.json*")" ] || return 1
+  left=$(find "$LIVE" -iname "policy.json*" -o -type l \
     \( -ipath "$LIVE/.bob" -o -ipath "$LIVE/.bob/host" -o -ipath "$LIVE/.bob/host/google*" \))
 }
 # With the account there: a failed search, a file in an unexpected place, a failed move and a failed revoke
@@ -401,8 +416,7 @@ remove() {
     grant=$LIVE/.bob/host/google/$agent/policy.json
     grants || unrevoked "$LIVE could not be searched for a grant"
     # One name to a line. No here-document: where sh cannot write one, it leaves out the loop and goes on.
-    IFS='
-'
+    IFS=$BREAK
     set -f
     tmp=
     known=
@@ -413,8 +427,7 @@ remove() {
       elif [ "$file" = "$grant.tmp" ]; then
         tmp=$file
       else
-        known="$known
-$file"
+        known=$known$BREAK$file
       fi
     done
     # A sign-in that was killed can leave its token in the .tmp, which the revoke would remove unread.
@@ -422,8 +435,7 @@ $file"
     if [ "$tmp" ]; then
       cut=$grant.cut.$(date +%s).$$
       if as mv "$tmp" "$cut"; then
-        known="$known
-$cut"
+        known=$known$BREAK$cut
       else
         unrevoked "$tmp could not be moved, and nothing was asked of Google for it"
       fi
