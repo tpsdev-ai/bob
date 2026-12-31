@@ -88,7 +88,7 @@ Then take `oauth-client.json` and the model out of the folder; a later `setup` n
 
 | | A second run |
 |---|---|
-| `setup` | Repairs the folder, the account, its home and the rule, also after a cut run. A folder above them and other files of sshd it leaves alone; `check` names them. `node`, `bob.tgz`, `llama-server` and `model.gguf` are not read from the folder again when the installed one has the right sum. The settings, the grant request, the client and the key are written anew. The token stays. End the talk first. For another key, change `key.pub`; for another file, the folder and its sums |
+| `setup` | Repairs the folder, the account, its home and the rule, also after a cut run. A folder above them and other files of sshd it leaves alone; `check` names them. `node`, `bob.tgz`, `llama-server` and `model.gguf` are not read from the folder again when the installed one has the right sum; bob is unpacked again. The settings, the grant request, the client and the key are written anew. The token stays. End the talk first. For another key, change `key.pub`; for another file, the folder and its sums |
 | `check` | Changes nothing. Run it after each update of macOS. It starts node, `llama-server` and bob with `--version` only, and it asks sshd for the rule but does not log in |
 | `remove` | Goes on where a cut run stopped. With nothing left it says so |
 
