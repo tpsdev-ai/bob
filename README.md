@@ -548,7 +548,8 @@ Each process in which an agent works (a one-shot run, the resident runtime, a se
 session, a talk, `bob google setup`, an interactive launch) writes one chained file,
 `~/.bob/trail/<agent>/<YYYY-MM>/<boot>.jsonl`, or `<BOB_STATE_DIR>/trail/…` when that
 variable holds an absolute path. The month is the one of its start, in UTC. New folders
-are `0700` and new files `0600`. `bob google setup` that finds no login keychain ends before it opens one. One line per step: `start`, `stop`, `set`, `set.cap`,
+are `0700` and new files `0600`. `bob google setup` writes no such file when
+its flags are wrong or it finds no login keychain. One line per step: `start`, `stop`, `set`, `set.cap`,
 `set.tool`, `turn`, `turn.end`, `tool`, `tool.end`, `tool.no` (a call that was stopped
 before bob let it through), `read`, `read.end`, `read.no` (the reads bob makes at Google),
 `in.no` (an arrival that became no turn), `mem`, `mem.row`,
@@ -586,7 +587,7 @@ entries it had (`items`), how many of them a filter of bob took out (`filtered`)
 `read.no` is a read of which bob uses nothing, with the code in `why`: bob refused it
 before or after the request, or Google did not answer it. It does not name its `read`
 line. When the `read` line cannot be written, no request is made for that read or check, and the
-question gets no answer or the setup stops; a setup then still asks Google to revoke the
+question gets no answer or the setup stops; a setup then still asks Google to revoke every
 token it got. In a talk, a `read.end` or `read.no` that could not be written
 can still come with a later question: the `read.end` without a turn, the `read.no` with
 the turn that is open then. So `bob audit` counts the `read.no` lines of a turn as refusals of
