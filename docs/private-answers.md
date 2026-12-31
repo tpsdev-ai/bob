@@ -53,10 +53,10 @@ private_answers:
   has it, too. `model_file` is a GGUF file that has the model's chat template in it. The account of the
   talk should be able to run the program and to read the model file. Only the administrator should be able to
   change them or a folder above them. bob does not install or update them.
-- The talk starts the program. When the talk ends, also by a closed terminal or a killed bob, the program
-  is asked to stop. If it is still running after five seconds, it is killed. It listens on 127.0.0.1 and
-  takes a question only with a key that this talk has made. The prompt does not wait for it: the model is
-  loaded while you type. A question that is faster waits for it, within its 90 seconds.
+- The talk starts the program. When the talk ends, also by a killed bob, the program is asked to stop; a
+  closed terminal may end it at once. If it is still running after five seconds, it is killed. It listens
+  on 127.0.0.1 and takes a question only with a key that this talk has made. The prompt does not wait for
+  it: the model is loaded while you type. A question that is faster waits for it, within its 90 seconds.
 - The program loads `model_file`, whatever `model` says. `model` is still required and cannot be an Ollama
   cloud model. It is also the name in the audit trail: bob appends `:local` unless the name already ends
   in it, ignoring case. When the resulting name is longer than 64 characters or has others than

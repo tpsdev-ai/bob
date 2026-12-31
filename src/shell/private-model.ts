@@ -67,7 +67,8 @@ export async function startPrivateModel(
     const lines = createInterface({ input: stdout });
     const onLine = (line: string): void => {
       last = line;
-      const port = /listening on http:\/\/[^\s:]+:(\d+)$/.exec(line)?.[1];
+      // Older versions of llama.cpp write more behind the port.
+      const port = /listening on http:\/\/[^\s:]+:(\d+)/.exec(line)?.[1];
       if (port === undefined) return;
       // From here on no line is kept. The handler goes first: after `close`, Node still hands out the
       // lines that it read together with this one. The pipe is emptied: the program must not stop at a
