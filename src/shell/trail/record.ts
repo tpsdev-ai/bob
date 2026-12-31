@@ -144,7 +144,8 @@ export const TRAIL_MEM_OPS = ["search", "get", "list", "write", "delete", "start
 export const TRAIL_MEM_RESULTS = ["ok", "not-found", "refused", "failed"] as const;
 export const TRAIL_MEM_VIS = ["private", "shared", "unknown"] as const;
 /** The reads bob makes at Google, by kind. A word stays here when the broker drops it:
- *  `bob audit` calls a line with a word that is not listed damaged. */
+ *  `bob audit` calls a line with a word that is not listed damaged. The one exception is
+ *  `other`, which the recorder writes for a value that does not fit. */
 export const TRAIL_READ_OPS = [
   "messages.list",
   "threads.list",

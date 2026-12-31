@@ -55,7 +55,7 @@ const FLAGS: Readonly<Record<string, readonly string[]>> = {
 
 /** The sentence for a trail that cannot take the turn. */
 const NO_TRAIL =
-  "the audit trail cannot be written; nothing was requested from Google and nothing was stored";
+  "the audit trail cannot be written; nothing was requested from Google, and no credential and no policy was stored";
 
 /** `bob google <subcommand>`. Returns the exit code. */
 export async function runGoogleCommand(

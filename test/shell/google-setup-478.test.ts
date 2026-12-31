@@ -14,6 +14,7 @@ import {
   renameSync,
   rmSync,
   writeFileSync,
+  writeSync,
 } from "node:fs";
 import { get } from "node:http";
 import { tmpdir } from "node:os";
@@ -1610,25 +1611,90 @@ describe("bob#478 stage 2 — bob google setup (CLI glue) and receipts", () => {
     expect(failed[1]).toMatchObject({ k: "turn.end", res: "failed" });
   });
 
-  it("setup-no-trail: when the turn line cannot be written, setup exits 1 and nothing is asked or stored", async () => {
+  it("setup-no-trail: when the turn line cannot be written, setup exits 1 before a consent link, with no request to Google, no credential and no policy", async () => {
     writeOAuthClient(hostRoot);
     const grant = writeGrant();
     const trail = spyOn(record, "openTrail").mockImplementation(
       (opts) => new record.TrailRecorder({ ...opts, write: () => 0 }),
     );
     try {
-      const t = io(async () => memoryKeychain().store as never);
+      const keychain = memoryKeychain();
+      const t = io(async () => keychain.store as never);
       const code = await runGoogleCommand(["setup"], { agent: AGENT, grant }, t.io);
       expect(code).toBe(1);
       expect(t.err.join("\n")).toContain(
-        "bob google setup: the audit trail cannot be written; nothing was requested from Google and nothing was stored",
+        "bob google setup: the audit trail cannot be written; nothing was requested from Google, and no credential and no policy was stored",
       );
+      expect(keychain.entries.size).toBe(0);
       expect(t.google.seen).toEqual([]);
       expect(t.out.filter((l) => l.startsWith(GOOGLE_AUTH_ENDPOINT))).toEqual([]);
     } finally {
       trail.mockRestore();
     }
     expect(entryPresent(googlePolicyPath(hostRoot, AGENT))).toBe(false);
+  });
+
+  it("setup-no-read-line: when the read line of the first check cannot be written, setup makes no check, revokes the token it got and stores no credential and no policy", async () => {
+    writeOAuthClient(hostRoot);
+    const grant = writeGrant();
+    const trail = spyOn(record, "openTrail").mockImplementation(
+      (opts) =>
+        new record.TrailRecorder({
+          ...opts,
+          write: (fd, data) => (data.includes('"k":"read",') ? 0 : writeSync(fd, data)),
+        }),
+    );
+    const google = setupGoogle();
+    const term = terminal(google.consents);
+    const keychain = memoryKeychain();
+    try {
+      const code = await runGoogleCommand(
+        ["setup"],
+        { agent: AGENT, grant },
+        {
+          hostRoot,
+          egress: google.egress,
+          keychain: async () => keychain.store,
+          out: term.out,
+          err: term.out,
+          setup: { consentTimeoutMs: 5_000 },
+        },
+      );
+      expect(code, term.lines.join("\n")).toBe(1);
+    } finally {
+      trail.mockRestore();
+    }
+    expect(term.urls).toHaveLength(1);
+    expect(apiPaths(google.seen)).toEqual(["token:authorization_code", "revoke"]);
+    expect(keychain.entries.size).toBe(0);
+    expect(entryPresent(googlePolicyPath(hostRoot, AGENT))).toBe(false);
+  });
+
+  it("setup-failed-check: the read.end of a check that found no such label has its code and its counts", async () => {
+    writeOAuthClient(hostRoot);
+    const google = setupGoogle({ labels: () => ({ json: { labels: [] } }) });
+    const term = terminal(google.consents);
+    const code = await runGoogleCommand(
+      ["setup"],
+      { agent: AGENT, grant: writeGrant() },
+      {
+        hostRoot,
+        egress: google.egress,
+        keychain: async () => memoryKeychain().store,
+        out: term.out,
+        err: term.out,
+        setup: { consentTimeoutMs: 5_000 },
+      },
+    );
+    expect(code).toBe(1);
+    const ended = (auditTrail(AGENT).files[0]?.lines ?? []).filter((l) => l.k === "read.end");
+    expect(ended.at(-1)).toMatchObject({
+      op: "users.labels.list",
+      res: "LABEL_NOT_FOUND",
+      items: 0,
+      filtered: 0,
+      requests: 1,
+    });
   });
 
   it("usage errors exit 2: a missing --grant, an --operator-key or --flair-url, or another flag", async () => {

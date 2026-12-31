@@ -47,7 +47,7 @@ const WS = {
   cvss: { score: 7.5, vectorString: "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H" },
 };
 
-// bun audit's report for the checked-in entry (2026-12-30).
+// bun audit's reports for the checked-in entries (2026-12-30 and 2026-12-31).
 const MINIMATCH = {
   id: 1255162,
   url: "https://github.com/advisories/GHSA-p9q2-3w37-w9wr",
@@ -56,6 +56,34 @@ const MINIMATCH = {
   severity: "moderate",
   vulnerable_versions: ">=11.0.0 <11.0.25",
   cwe: ["CWE-407"],
+  cvss: {
+    score: 5.9,
+    vectorString: "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:N/I:N/A:H",
+  },
+};
+
+const MINIMATCH_CACHE = {
+  id: 1255223,
+  url: "https://github.com/advisories/GHSA-69rp-mmxg-f33g",
+  title:
+    "minimatch: DFA cache eviction bypass causes excessive memory retention in minimatch with fixed patterns",
+  severity: "moderate",
+  vulnerable_versions: ">=11.0.0 <=11.0.22",
+  cwe: ["CWE-770"],
+  cvss: {
+    score: 5.9,
+    vectorString: "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:N/I:N/A:H",
+  },
+};
+
+const GLOB_MATCH_CACHE = {
+  id: 1255222,
+  url: "https://github.com/advisories/GHSA-69rp-mmxg-f33g",
+  title:
+    "minimatch: DFA cache eviction bypass causes excessive memory retention in minimatch with fixed patterns",
+  severity: "moderate",
+  vulnerable_versions: ">=1.0.1 <=1.1.10",
+  cwe: ["CWE-770"],
   cvss: {
     score: 5.9,
     vectorString: "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:N/I:N/A:H",
@@ -187,18 +215,24 @@ test("the checked-in exception list has no cross-spawn entry", () => {
   expect(entries.filter((entry) => entry.package === "cross-spawn")).toEqual([]);
 });
 
-test("the checked-in minimatch exception is ignored through 2027-01-02 and fails from 2027-01-03 (UTC)", () => {
-  const lastDay = stubAudit({ minimatch: [MINIMATCH] }, 0);
+test("the checked-in minimatch exceptions are ignored through 2027-01-02 and fail from 2027-01-03 (UTC)", () => {
+  const report = {
+    minimatch: [MINIMATCH, MINIMATCH_CACHE],
+    "@isaacs/nonrecursive-glob-match": [GLOB_MATCH_CACHE],
+  };
+  const lastDay = stubAudit(report, 0);
   const pass = checkAudit({
     root: REPO,
     now: Date.parse("2027-01-02T23:59:59Z"),
     runAudit: lastDay.runAudit,
   });
-  expect(lastDay.calls).toEqual([["audit", "--json", "--ignore=GHSA-p9q2-3w37-w9wr"]]);
+  expect(lastDay.calls).toEqual([
+    ["audit", "--json", "--ignore=GHSA-p9q2-3w37-w9wr", "--ignore=GHSA-69rp-mmxg-f33g"],
+  ]);
   expect(pass.problems).toEqual([]);
   expect(pass.ok).toBe(true);
 
-  const dayAfter = stubAudit({ minimatch: [MINIMATCH] }, 1);
+  const dayAfter = stubAudit(report, 1);
   const fail = checkAudit({
     root: REPO,
     now: Date.parse("2027-01-03T00:00:00Z"),
@@ -207,6 +241,8 @@ test("the checked-in minimatch exception is ignored through 2027-01-02 and fails
   expect(dayAfter.calls).toEqual([["audit", "--json"]]);
   expect(fail.problems).toEqual([
     "GHSA-p9q2-3w37-w9wr (minimatch): the exception expired after 2027-01-02",
+    "GHSA-69rp-mmxg-f33g (minimatch): the exception expired after 2027-01-02",
+    "GHSA-69rp-mmxg-f33g (@isaacs/nonrecursive-glob-match): the exception expired after 2027-01-02",
     "bun audit exited 1",
   ]);
   expect(fail.ok).toBe(false);

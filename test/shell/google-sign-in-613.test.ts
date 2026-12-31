@@ -283,7 +283,7 @@ const last = (lines: readonly string[]) => JSON.parse(lines.at(-1) ?? "{}");
 const refusal = (lines: readonly string[]) => last(lines).refused as string;
 
 const NO_TRAIL =
-  "the audit trail cannot be written; nothing was requested from Google and nothing was stored";
+  "the audit trail cannot be written; nothing was requested from Google, and no credential and no policy was stored";
 
 const googlePath = (id: string) => `/calendar/v3/users/me/calendarList/${encodeURIComponent(id)}`;
 
