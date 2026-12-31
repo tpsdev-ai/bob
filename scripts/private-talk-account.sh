@@ -38,14 +38,37 @@ ours() {
   [ -d "$DIR" ] && [ ! -L "$DIR" ] && [ -f "$DIR/made" ] &&
     [ "$(stat -f %u "$DIR" "$DIR/made" | sort -u)" = 0 ] && [ "$(head -n 1 "$DIR/made")" = "$MARK" ]
 }
-listed() { grep -qsx "$1" "$DIR/made"; }
+# Whether $2 is one of the lines of $1. The shell compares: a program that fails here would say no.
+has() { case $BREAK$1$BREAK in *"$BREAK$2$BREAK"*) ;; *) return 1 ;; esac; }
+# Whether the record has the line $1.
+listed() {
+  [ -e "$DIR/made" ] || return 1
+  record=$(cat "$DIR/made") || stop "the record in $DIR cannot be read."
+  has "$record" "$1"
+}
 # What the record says after the word $1.
 made() { [ ! -e "$DIR/made" ] || sed -n "s/^$1 //p" "$DIR/made"; }
 # Whether macOS has the name $2 in $1. No answer is not a no: it stops the script.
 known() {
   names=$(dscl . -list "$1") || stop "macOS does not say which names $1 has."
-  printf '%s\n' "$names" | grep -qx "$2"
+  has "$names" "$2"
 }
+# Sets `own`, the number of the script's account, if it has one, and `others`, the lines of all others.
+numbers() {
+  lines=$(dscl . -list /Users UniqueID) || stop "macOS does not say which numbers are taken."
+  own=
+  others=$BREAK$lines$BREAK
+  case $others in
+    *"$BREAK$NAME "*)
+      own=${others#*"$BREAK$NAME "}
+      others=${others%%"$BREAK$NAME "*}$BREAK${own#*"$BREAK"}
+      own=${own%%"$BREAK"*}
+      own=${own##* }
+      ;;
+  esac
+}
+# Whether one of the others has the number $1.
+taken() { case $others in *" $1$BREAK"*) ;; *) return 1 ;; esac; }
 there() {
   case $1 in
     account) known /Users "$NAME" ;;
@@ -77,14 +100,19 @@ known_again() {
       mark=$(made account)
       [ -n "$mark" ] || return 1
       case $name in *"($mark)") ;; *) return 1 ;; esac
+      # To macOS two accounts with one number are one: the same files, and one end for all their programs.
+      numbers
+      if [ "$own" ] && taken "$own"; then
+        stop "another account has the number of $NAME, too: $own. Nothing was changed. Give that one a number of its own, and leave the home where it is."
+      fi
       ;;
     home)
       if [ ! -d "$LIVE" ] || [ -L "$LIVE" ]; then return 1; fi
       of=$(stat -f %u "$LIVE")
       listed "number $of" || return 1
       # When the account is gone, another one can get its number, and a home of its own in this place.
-      numbers=$(dscl . -list /Users UniqueID) || stop "macOS does not say which numbers are taken."
-      ! other_has "$of" || [ "$(own)" = "$of" ]
+      numbers
+      ! taken "$of"
       ;;
     rule) [ ! -L "$RULE" ] && listed "rule $(shasum -a 256 <"$RULE")" ;;
   esac
@@ -97,24 +125,16 @@ only_ours() {
     fi
   done
 }
-# From `numbers`, the accounts of this Mac: the number of the script's own, and whether another one has `$1`.
-own() { printf '%s\n' "$numbers" | awk -v name="$NAME" '$1 == name { print $2 }'; }
-other_has() {
-  printf '%s\n' "$numbers" | awk -v name="$NAME" -v of="$1" '$2 == of && $1 != name { n = 1 } END { exit !n }'
-}
 # Sets `id`, the number of the account. One without gets it here: a run can be cut before that.
 number() {
-  numbers=$(dscl . -list /Users UniqueID) || stop "macOS does not say which numbers are taken."
-  id=$(own)
+  numbers
+  id=$own
   if [ -z "$id" ]; then
     # A number under 500 is hidden at the login screen. macOS takes new ones from below.
     id=499
-    while printf '%s\n' "$numbers" | awk '{ print $2 }' | grep -qx "$id"; do id=$((id - 1)); done
+    while taken "$id"; do id=$((id - 1)); done
     dscl . -create "/Users/$NAME" UniqueID "$id"
   fi
-  # To macOS both would be one: the same files, and one end for the programs of both.
-  ! other_has "$id" ||
-    stop "another account has the number of $NAME, too: $id. Give that one a number of its own, leave the home where it is, and run this again."
   # The home is known by this number, so it is written down only when the account has it.
   listed "number $id" || echo "number $id" >>"$DIR/made"
 }
@@ -351,7 +371,7 @@ check() {
     [ "$(grep -c . "$DIR/keys")" = 1 ] && grep -q '^restrict,pty ' "$DIR/keys" && ssh-keygen -lf "$DIR/keys"
   }
   starts_bob() { as test -x "$DIR/login" && login | cmp -s - "$DIR/login"; }
-  number_alone() { numbers=$(dscl . -list /Users UniqueID) && [ "$(own)" ] && ! other_has "$(own)"; }
+  number_alone() { numbers && [ "$own" ] && ! taken "$own"; }
   whole_rule() { rule_first "${RULE%/*}" && rule_holds "$SSHD"; }
   if ! ours || [ ! -s "$DIR/agent" ]; then stop "there is no account of this script."; fi
   agent=$(cat "$DIR/agent")
@@ -361,7 +381,7 @@ check() {
   must "the account can read the model" as test -r "$DIR/model.gguf"
   must "bob starts for the account (--version)" as "$DIR/node" "$DIR/bob/bin/bob" --version
   must "bob reads this llama-server and this model in the settings" settings
-  must "other ordinary accounts cannot open the account's home" \
+  must "the account's home belongs to it, with mode 0700 and no ACL" \
     [ "$(find "$LIVE" -maxdepth 0 -user "$NAME" -perm 700 ! -acl 2>/dev/null)" ]
   must "the account is hidden and has no password" \
     [ "$(dscl . -read "/Users/$NAME" IsHidden Password 2>/dev/null |
@@ -386,7 +406,8 @@ check() {
 grants() {
   left=
   there home || return 0
-  [ -z "$(find "$LIVE" -path "*$BREAK*" -iname "policy.json*")" ] || return 1
+  broken=$(find "$LIVE" -path "*$BREAK*" -iname "policy.json*") || return 1
+  [ -z "$broken" ] || return 1
   left=$(find "$LIVE" -iname "policy.json*" -o -type l \
     \( -ipath "$LIVE/.bob" -o -ipath "$LIVE/.bob/host" -o -ipath "$LIVE/.bob/host/google*" \))
 }
