@@ -49,7 +49,7 @@ import {
   readGrantRequest,
   SetupRefusal,
 } from "./setup.js";
-import { UnconfirmedWriteError } from "./store.js";
+import { GoogleStoreError, UnconfirmedWriteError } from "./store.js";
 import { bearerTransport, GoogleAuthError, type GoogleEgress, refuseProxy } from "./transport.js";
 
 /** How long the sign-in waits for the lines of the other program, in all. */
@@ -126,14 +126,7 @@ function reader(opts: GoogleSignInOptions) {
 
 /** The grant on disk; refuses one that a sign-in may not replace. */
 function replaceable(opts: GoogleSignInOptions, grant: GrantRequest): GoogleGrantFile | undefined {
-  let prior: GoogleGrantFile | undefined;
-  try {
-    prior = readGoogleGrant(opts.hostRoot, opts.agent);
-  } catch (err) {
-    throw new SetupRefusal(
-      `${(err as Error).message} Run bob google revoke, and remove that file only when it says so.`,
-    );
-  }
+  const prior = readGoogleGrant(opts.hostRoot, opts.agent);
   if (prior === undefined || prior.policy.status === "revoked") return prior;
   if (prior.refreshToken === undefined) {
     throw new SetupRefusal(
@@ -281,12 +274,14 @@ export async function runGoogleSignIn(opts: GoogleSignInOptions): Promise<number
     const known =
       err instanceof SetupRefusal ||
       err instanceof GoogleAuthError ||
-      err instanceof GooglePolicyError;
+      err instanceof GooglePolicyError ||
+      err instanceof GoogleStoreError;
     const left = asked
-      ? ". Google may list the permission of this sign-in (myaccount.google.com/connections); to remove it there also ends every other grant of bob for that Google account and the same app"
+      ? " Google may list the permission of this sign-in (myaccount.google.com/connections); to remove it there also ends every other grant of bob for that Google account and the same app"
       : "";
+    const why = known ? (err as Error).message : "an unexpected error";
     say({
-      refused: `${known ? (err as Error).message : "an unexpected error"}${left}`,
+      refused: `${why}${asked && !why.endsWith(".") ? "." : ""}${left}`,
       now: await describeGooglePolicyOnDisk(hostRoot, agent),
     });
     return 1;

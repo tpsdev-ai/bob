@@ -79,6 +79,9 @@ describe("help matches dispatch (#161)", () => {
   it("the help has google setup and google revoke, and not google sign-in (#613)", () => {
     expect(help).toMatch(/^ {2}google setup /m);
     expect(help).toMatch(/^ {2}google revoke /m);
+    expect(help.replace(/\s+/g, " ")).toContain(
+      'Rerun it until it reports "revoked"; if it reports the policy unreadable, it also says when to remove that file.',
+    );
     expect(help).not.toContain("sign-in");
   });
 
