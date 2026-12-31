@@ -7,10 +7,11 @@
 // | in | {"code":"...","state":"..."} or {"error":"..."}: what the redirect carried |
 // | out, exit 0 | {"done":true,"account":"...","calendars":2}, and "days":7 when Google says that the permission ends by itself |
 // | out, exit 1 | {"refused":"...","now":"policy on disk: ..."}; without a trail only refused |
+// | out, exit 1 | {"unconfirmed":"...","now":"..."}: the new grant is in place, but not surely on the disk |
 //
 // The PKCE verifier and the tokens never go to the other program, so a code that is seen on its
-// way is of no use. Until the one rename the old grant stays. Nothing is revoked here: at
-// Google that ends every token of the account and the project.
+// way is of no use. Until the one rename the old grant stays, and `refused` is only said before
+// it. Nothing is revoked here: at Google that ends every token of the account and the project.
 
 import { execFile } from "node:child_process";
 import { isDeepStrictEqual, promisify } from "node:util";
@@ -48,6 +49,7 @@ import {
   readGrantRequest,
   SetupRefusal,
 } from "./setup.js";
+import { GoogleStoreError, UnconfirmedWriteError } from "./store.js";
 import { bearerTransport, GoogleAuthError, type GoogleEgress, refuseProxy } from "./transport.js";
 
 /** How long the sign-in waits for the lines of the other program, in all. */
@@ -70,35 +72,34 @@ export interface GoogleSignInOptions {
   // Test seams.
   readonly random?: RandomBytes;
   readonly timeoutMs?: number;
-  readonly tmutil?: Tmutil;
 }
 
-type Tmutil = (verb: "isexcluded" | "addexclusion", dir: string) => Promise<{ stdout: string }>;
-
-/** The tool of Time Machine; there is none but on macOS. */
-const TMUTIL: Tmutil | undefined =
-  process.platform === "darwin"
-    ? (verb, dir) => promisify(execFile)("/usr/bin/tmutil", [verb, dir], { timeout: 60_000 })
-    : undefined;
-
-/** Takes the folder out of Time Machine, before a token is in it. That can take 11 s, the question
- * whether it is out already does not. */
-async function outOfTimeMachine(dir: string, tmutil: Tmutil): Promise<void> {
-  const { stdout } = await tmutil("isexcluded", dir);
-  if (!stdout.startsWith("[Excluded]")) await tmutil("addexclusion", dir);
+/** On macOS: takes the folder out of Time Machine, before the address is shown and before the new
+ * token is written. `addexclusion` can take 11 s, so it is asked first whether the folder is out. */
+async function outOfTimeMachine(dir: string): Promise<void> {
+  if (process.platform !== "darwin") return;
+  const tmutil = (verb: string) =>
+    promisify(execFile)("/usr/bin/tmutil", [verb, dir], { timeout: 60_000 });
+  const { stdout } = await tmutil("isexcluded");
+  if (!stdout.startsWith("[Excluded]")) await tmutil("addexclusion");
 }
 
-export async function* linesOf(input: GoogleSignInOptions["input"]): AsyncGenerator<string> {
+/** The lines of `input`. The end gives what was read and not given as a line: what came after the last
+ * line break, or all that is held once a line is too long. */
+export async function* linesOf(
+  input: GoogleSignInOptions["input"],
+): AsyncGenerator<string, string> {
   let held = "";
   for await (const chunk of input) {
     held += typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("latin1");
     for (let end = held.indexOf("\n"); end >= 0; end = held.indexOf("\n")) {
-      if (end > MAX_LINE_CHARS) return;
+      if (end > MAX_LINE_CHARS) return held;
       yield held.slice(0, end);
       held = held.slice(end + 1);
     }
-    if (held.length > MAX_LINE_CHARS) return;
+    if (held.length > MAX_LINE_CHARS) return held;
   }
+  return held;
 }
 
 /** Reads the next line as an object. The deadline is one for all lines. */
@@ -113,7 +114,9 @@ function reader(opts: GoogleSignInOptions) {
       const line = await Promise.race([lines.next().catch(() => undefined), late]);
       if (line === "late") throw new SetupRefusal("no answer from Google arrived in time");
       if (line === undefined || line.done) {
-        throw new SetupRefusal("the connection ended before Google's answer");
+        throw new SetupRefusal(
+          "the input from the other program ended, failed or exceeded the line limit",
+        );
       }
       let value: unknown;
       try {
@@ -132,18 +135,16 @@ function reader(opts: GoogleSignInOptions) {
 
 /** The grant on disk; refuses one that a sign-in may not replace. */
 function replaceable(opts: GoogleSignInOptions, grant: GrantRequest): GoogleGrantFile | undefined {
-  let prior: GoogleGrantFile | undefined;
-  try {
-    prior = readGoogleGrant(opts.hostRoot, opts.agent);
-  } catch (err) {
+  const prior = readGoogleGrant(opts.hostRoot, opts.agent);
+  if (prior === undefined || prior.policy.status === "revoked") return prior;
+  if (prior.policy.status === "revoking") {
     throw new SetupRefusal(
-      `${(err as Error).message} Run bob google revoke, then remove that file.`,
+      "the agent's Google grant is revoking; finish it with bob google revoke first",
     );
   }
-  if (prior === undefined || prior.policy.status === "revoked") return prior;
   if (prior.refreshToken === undefined) {
     throw new SetupRefusal(
-      "the tokens of the agent's Google grant are in the keychain; run bob google revoke first",
+      "the agent's Google grant uses keychain storage; run bob google revoke first",
     );
   }
   if (!sameGoogleAccount(prior.policy.account, grant.account)) {
@@ -161,14 +162,14 @@ function usable({ scope, accessToken, refreshToken }: ExchangedTokens) {
   if (missing.length > 0) {
     const names = missing.map((s) => (s === "gmail" ? "mail" : "calendars")).join(" and ");
     throw new SetupRefusal(
-      `Google gave no permission to read ${names}; sign in again and tick both boxes`,
+      `Google's answer did not confirm permission to read ${names}; sign in again and tick both boxes`,
     );
   }
   if (given.size !== SCOPES.length) {
     throw new SetupRefusal("Google gave more than the two permissions to read");
   }
   if (accessToken === undefined || refreshToken === undefined) {
-    throw new SetupRefusal("Google gave no usable tokens (TOKEN_RESPONSE_INCOMPLETE)");
+    throw new SetupRefusal("Google did not return both usable tokens (TOKEN_RESPONSE_INCOMPLETE)");
   }
   return { accessToken, refreshToken };
 }
@@ -183,16 +184,15 @@ async function signIn(
   const client = readOAuthClient(opts.hostRoot);
   const prior = replaceable(opts, grant);
   refuseProxy(opts.egress);
-  const tmutil = opts.tmutil ?? TMUTIL;
   try {
-    if (tmutil) await outOfTimeMachine(googlePolicyDir(opts.hostRoot, opts.agent), tmutil);
+    await outOfTimeMachine(googlePolicyDir(opts.hostRoot, opts.agent));
   } catch {
     throw new SetupRefusal("the folder of the grant could not be taken out of Time Machine");
   }
 
   const { port } = await read();
   if (typeof port !== "number" || !Number.isInteger(port) || port < 1 || port > 65_535) {
-    throw new SetupRefusal("the first line of the other program has no port");
+    throw new SetupRefusal("the first line of the other program has no valid port");
   }
   const redirectUri = `http://127.0.0.1:${port}`;
   const pkce = newPkce(opts.random);
@@ -208,12 +208,13 @@ async function signIn(
   say({ open });
 
   const answer = await read();
-  if (answer.error !== undefined) throw new SetupRefusal("the consent was not given at Google");
+  if (answer.error !== undefined)
+    throw new SetupRefusal("the other program reported an error of the consent at Google");
   if (typeof answer.state !== "string" || !stateMatches(answer.state, state)) {
     throw new SetupRefusal("the answer does not belong to this sign-in; no code was used");
   }
   if (typeof answer.code !== "string" || !CODE.test(answer.code)) {
-    throw new SetupRefusal("the answer has no code");
+    throw new SetupRefusal("the answer has no valid code");
   }
   asked();
   const code = new Secret(answer.code);
@@ -266,7 +267,7 @@ export async function runGoogleSignIn(opts: GoogleSignInOptions): Promise<number
       // nobody reads it
     }
   };
-  /** Whether a code went to Google: then a permission can be there that nothing here uses. */
+  /** Whether the exchange of a code was begun: then Google can have a permission that nothing here uses. */
   let asked = false;
   let lease: ReturnType<typeof takeGoogleLifecycleLock> | undefined;
   try {
@@ -277,15 +278,25 @@ export async function runGoogleSignIn(opts: GoogleSignInOptions): Promise<number
     say(done);
     return 0;
   } catch (err) {
+    if (err instanceof UnconfirmedWriteError) {
+      say({
+        unconfirmed:
+          "the new sign-in is in place, but the disk did not confirm it; a power cut can undo it",
+        now: await describeGooglePolicyOnDisk(hostRoot, agent),
+      });
+      return 1;
+    }
     const known =
       err instanceof SetupRefusal ||
       err instanceof GoogleAuthError ||
-      err instanceof GooglePolicyError;
+      err instanceof GooglePolicyError ||
+      err instanceof GoogleStoreError;
     const left = asked
-      ? ". Google may list the permission of this sign-in (myaccount.google.com/connections); to remove it there ends every sign-in of bob with that account"
+      ? " Google may list the permission of this sign-in (myaccount.google.com/connections); to remove it there also ends every other grant of bob for that Google account and the same app"
       : "";
+    const why = known ? (err as Error).message : "an unexpected error";
     say({
-      refused: `${known ? (err as Error).message : "an unexpected error"}${left}`,
+      refused: `${why}${asked && !why.endsWith(".") ? "." : ""}${left}`,
       now: await describeGooglePolicyOnDisk(hostRoot, agent),
     });
     return 1;

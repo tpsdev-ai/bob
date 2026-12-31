@@ -168,10 +168,18 @@ export interface Args {
   flags: Record<string, string | boolean>;
 }
 
+/** The flags that a second value must not replace. */
+const ONCE_FLAGS: ReadonlySet<string> = new Set(["ssh"]);
+
 export function parseArgs(argv: string[]): Args {
   const [command = "help", ...rest] = argv;
   const positional: string[] = [];
   const flags: Record<string, string | boolean> = {};
+  const once = (key: string): void => {
+    if (ONCE_FLAGS.has(key) && Object.hasOwn(flags, key)) {
+      throw new UsageError(`--${key} can be given once`);
+    }
+  };
   for (let i = 0; i < rest.length; i++) {
     const tok = rest[i];
     if (tok === "--") {
@@ -190,6 +198,7 @@ export function parseArgs(argv: string[]): Args {
         // and the empty `--model=` form is "not given" for stringFlag.
         const key = tok.slice(2, eq);
         const value = tok.slice(eq + 1);
+        once(key);
         if (BOOLEAN_FLAGS.has(key)) {
           flags[key] = boolValue(key, value);
         } else {
@@ -199,6 +208,7 @@ export function parseArgs(argv: string[]): Args {
       } else {
         const key = tok.slice(2);
         const next = rest[i + 1];
+        once(key);
         if (BOOLEAN_FLAGS.has(key)) {
           // A boolean flag never takes the next token as its value: the bare
           // form is `true`, and `bob onboard --dry-run testbot` keeps `testbot`.

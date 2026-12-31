@@ -30,8 +30,8 @@ export interface GoogleCommandIo {
   readonly setup?: Partial<Pick<SetupOptions, "random" | "consentTimeoutMs" | "writePolicy">>;
   /** The lines the other program sends `bob google sign-in` (production: process.stdin). */
   readonly input: GoogleSignInOptions["input"];
-  /** Sign-in seams (tests): the random source, the wait and the tool of Time Machine. */
-  readonly signIn?: Partial<Pick<GoogleSignInOptions, "random" | "timeoutMs" | "tmutil">>;
+  /** Sign-in seams (tests): the random source and the wait. */
+  readonly signIn?: Partial<Pick<GoogleSignInOptions, "random" | "timeoutMs">>;
 }
 
 export function productionGoogleIo(): GoogleCommandIo {
@@ -55,7 +55,7 @@ const FLAGS: Readonly<Record<string, readonly string[]>> = {
 
 /** The sentence for a trail that cannot take the turn. */
 const NO_TRAIL =
-  "the audit trail cannot be written; nothing was requested from Google and nothing was stored";
+  "the audit trail cannot be written; nothing was requested from Google, and no credential and no policy was stored";
 
 /** `bob google <subcommand>`. Returns the exit code. */
 export async function runGoogleCommand(
@@ -167,7 +167,7 @@ async function inTrail(
   }
 }
 
-// `bob google sign-in`: one JSON line in, one out, the token in the grant's file.
+// `bob google sign-in`: JSON lines in both directions, the token in the grant's file.
 async function signIn(
   agent: string,
   flags: Readonly<Record<string, string | boolean>>,

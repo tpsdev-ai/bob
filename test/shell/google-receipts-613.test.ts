@@ -26,6 +26,8 @@ import {
   basePolicy,
   type FakeReply,
   fakeGoogle,
+  getOp,
+  gmailMessage,
   listOp,
   talkOrigin,
 } from "./google-fake-478.js";
@@ -119,12 +121,88 @@ async function late() {
   const turn2: TrailTurn = { n: trail.record("turn", { org: "talk" }) };
   const grant2 = await grantFor(turn2);
   opened.push(grant2);
-  expect(await reconcileReceipts(grant2)).toEqual({ remaining: 0 });
+  // Inside the new turn, as a talk does it.
+  expect(await trail.runInTurn(turn2, () => reconcileReceipts(grant2))).toEqual({ remaining: 0 });
   const again = await trail.runInTurn(turn2, () =>
     admittedDispatch(admissionDouble(talkOrigin()).admission, grant2, INBOX()),
   );
   trail.endTurn(turn2, { org: "talk", res: "ok" });
   return { turn2, again, lines: () => auditTrail(AGENT, home).files[0]?.lines ?? [] };
+}
+
+/** One question with two reads: a list of one message, then that message, now in the trash. */
+async function listAndFilteredGet() {
+  const google = fakeGoogle((req) =>
+    req.url.pathname.endsWith("/messages")
+      ? { json: { messages: [{ id: "m1" }] } }
+      : { json: gmailMessage("m1", ["INBOX", "TRASH"]) },
+  );
+  const turn: TrailTurn = { n: recorder.record("turn", { org: "talk" }) };
+  await recorder.runInTurn(turn, async () => {
+    const grant = openGoogleGrant({
+      hostRoot,
+      agent: AGENT,
+      services: google.services,
+      receipts: trailReceiptStore(recorder),
+    });
+    const { admission } = admissionDouble(talkOrigin());
+    const listed = await admittedDispatch(admission, grant, INBOX());
+    if (listed.status !== "ok") throw new Error("list failed");
+    const got = await admittedDispatch(admission, grant, getOp(listed.handles[0] as string));
+    closeGoogleGrant(grant);
+    expect(got).toMatchObject({ status: "ok", handles: [] });
+  });
+  recorder.endTurn(turn, { org: "talk", res: "ok" });
+  const reads = lines().filter((line) => line.k === "read");
+  return { turn: turn.n, reads: reads.map((line) => line.n) };
+}
+
+/** A question whose read.no cannot be written, then one whose read succeeds. Returns the second. */
+async function lateRefusal() {
+  let failNo = true;
+  const trail = new TrailRecorder({
+    agent: AGENT,
+    home,
+    write: (fd, data) => (failNo && data.includes('"k":"read.no",') ? 0 : writeSync(fd, data)),
+  });
+  const google = fakeGoogle(() => LIST_PAGE);
+  const ask = async (operation: BrokerOperation) => {
+    const turn: TrailTurn = { n: trail.record("turn", { org: "talk" }) };
+    const result = await trail.runInTurn(turn, async () => {
+      const grant = openGoogleGrant({
+        hostRoot,
+        agent: AGENT,
+        services: google.services,
+        receipts: trailReceiptStore(trail),
+      });
+      try {
+        return await admittedDispatch(admissionDouble(talkOrigin()).admission, grant, operation);
+      } finally {
+        closeGoogleGrant(grant);
+      }
+    });
+    trail.endTurn(turn, { org: "talk", res: "ok" });
+    return { turn: turn.n, result };
+  };
+  const first = await ask(WRITE);
+  expect(first.result).toEqual({ status: "denied", code: "WRITE_ENDPOINT" });
+  expect(lines().filter((line) => line.k === "read.no")).toEqual([]);
+  failNo = false;
+  const second = await ask(INBOX());
+  expect(second.result.status).toBe("ok");
+  expect(second.turn).not.toBe(first.turn);
+  return second;
+}
+
+/** The report's lines on the steps, without their times. */
+function report(): string[] {
+  return formatReport(auditTrail(AGENT, home))
+    .filter(
+      (line) =>
+        !/^(The files have|No faults|What a program|The agent's own account)/.test(line) &&
+        !line.includes("last line;"),
+    )
+    .map((line) => line.slice(20));
 }
 
 describe("bob#613 — the receipts of the broker in the audit trail", () => {
@@ -153,10 +231,8 @@ describe("bob#613 — the receipts of the broker in the audit trail", () => {
     );
     expect(refused).toEqual({ status: "denied", code: "WRITE_ENDPOINT" });
 
-    const all = lines();
-    const reads = all.filter(
-      (line) => line.k === "read" || line.k === "read.end" || line.k === "read.no",
-    );
+    // Every line but the turn's own.
+    const reads = lines().filter((line) => line.n !== turn.n);
     expect(reads.map(held)).toEqual([
       { k: "read", op: "messages.list", turn: turn.n },
       {
@@ -259,56 +335,75 @@ describe("bob#613 — the receipts of the broker in the audit trail", () => {
     expect(after).toHaveLength(1);
   });
 
+  it("read-no-then-ok: a late refusal in a turn whose own read succeeded is not reported as that read's failure", async () => {
+    await lateRefusal();
+    expect(report()).toContain(
+      "turn talk: ok — 1 Google reads (messages.list 1), 1 refusals of this or an earlier question (WRITE_ENDPOINT 1)",
+    );
+  });
+
   it("read-no-late: a read.no that cannot be written comes with a later question and has its turn", async () => {
-    let failNo = true;
-    const trail = new TrailRecorder({
-      agent: AGENT,
-      home,
-      write: (fd, data) => (failNo && data.includes('"k":"read.no",') ? 0 : writeSync(fd, data)),
-    });
-    const google = fakeGoogle(() => LIST_PAGE);
-    const ask = async (operation: BrokerOperation) => {
-      const turn: TrailTurn = { n: trail.record("turn", { org: "talk" }) };
-      const result = await trail.runInTurn(turn, async () => {
-        const grant = openGoogleGrant({
-          hostRoot,
-          agent: AGENT,
-          services: google.services,
-          receipts: trailReceiptStore(trail),
-        });
-        try {
-          return await admittedDispatch(admissionDouble(talkOrigin()).admission, grant, operation);
-        } finally {
-          closeGoogleGrant(grant);
-        }
-      });
-      trail.endTurn(turn, { org: "talk", res: "ok" });
-      return { turn: turn.n, result };
-    };
-    const first = await ask(WRITE);
-    expect(first.result).toEqual({ status: "denied", code: "WRITE_ENDPOINT" });
-    expect(lines().filter((line) => line.k === "read.no")).toEqual([]);
-    failNo = false;
-    const second = await ask(INBOX());
-    expect(second.result.status).toBe("ok");
-    expect(second.turn).not.toBe(first.turn);
+    const second = await lateRefusal();
     const none = lines().filter((line) => line.k === "read.no");
     expect(none.map(held)).toEqual([
       { k: "read.no", op: "unknown", why: "WRITE_ENDPOINT", turn: second.turn },
     ]);
   });
 
+  it("read-counts: a second read of a question that a filter empties says so, with the requests of both", async () => {
+    const r = await listAndFilteredGet();
+    const ended = lines().filter((line) => line.k === "read.end");
+    expect(ended.map(held)).toEqual([
+      {
+        k: "read.end",
+        op: "messages.list",
+        res: "ok",
+        items: 1,
+        filtered: 0,
+        requests: 1,
+        step: r.reads[0],
+        turn: r.turn,
+      },
+      {
+        k: "read.end",
+        op: "messages.get",
+        res: "ok",
+        items: 1,
+        filtered: 1,
+        requests: 2,
+        step: r.reads[1],
+        turn: r.turn,
+      },
+    ]);
+  });
+
+  it("read-report: the report counts each kind of read of a turn, and has a line for a read and for a refusal outside a turn", async () => {
+    await listAndFilteredGet();
+    const google = fakeGoogle(() => LIST_PAGE);
+    const grant = openGoogleGrant({
+      hostRoot,
+      agent: AGENT,
+      services: google.services,
+      receipts: trailReceiptStore(recorder),
+    });
+    opened.push(grant);
+    const { admission } = admissionDouble(talkOrigin());
+    expect((await admittedDispatch(admission, grant, INBOX())).status).toBe("ok");
+    expect(await admittedDispatch(admission, grant, WRITE)).toEqual({
+      status: "denied",
+      code: "WRITE_ENDPOINT",
+    });
+    expect(report()).toEqual([
+      "turn talk: ok — 2 Google reads (messages.list 1, messages.get 1)",
+      "Google read messages.list",
+      "Google read unknown: WRITE_ENDPOINT",
+    ]);
+  });
+
   it("read-words: the report names the two turns and the late read", async () => {
     await late();
-    const text = formatReport(auditTrail(AGENT, home))
-      .filter(
-        (line) =>
-          !/^(The files have|No faults|What a program|The agent's own account)/.test(line) &&
-          !line.includes("last line;"),
-      )
-      .map((line) => line.slice(20));
-    expect(text).toEqual([
-      "turn talk: failed — 1 Google reads (messages.list 1), 1 without a result (RECONCILIATION_PENDING 1)",
+    expect(report()).toEqual([
+      "turn talk: failed — 1 Google reads (messages.list 1), 1 refusals of this or an earlier question (RECONCILIATION_PENDING 1)",
       "hole: steps 3 to 3 have no line (disk-full)",
       "turn talk: ok — 1 Google reads (messages.list 1)",
       "Google read messages.list of an earlier question: ok",

@@ -66,6 +66,10 @@ const [SHOW, SHOWN] = ["\r\u001B[J\u001B[?7l", `\u001B[?7h${PROMPT}`];
 const LIMIT = 90_000;
 const onMac = it.skipIf(process.platform !== "darwin");
 
+/** What the owner can do without access; the first words are on one row of the terminal. */
+const NO_ACCESS = "bob needs a sign-in at Google for";
+const REMEDY = `${NO_ACCESS} the mail and calendars of ${AGENT}: "bob talk --ssh <login>" on your own computer, or "bob google setup" on the agent's.`;
+
 const cleanups: Array<() => unknown> = [];
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
@@ -127,7 +131,19 @@ interface Settings {
   /** What is wrong with bob's Google token. */
   badToken?: string;
   /** The talk's own model program, a stand-in that behaves so. */
-  program?: "answers" | "late" | "never ready" | "no model" | "dies" | "missing";
+  program?:
+    | "answers"
+    | "late"
+    | "never ready"
+    | "no model"
+    | "dies"
+    | "ready and gone"
+    | "missing"
+    | "stubborn"
+    | "too long"
+    | "no file left";
+  /** The program is started while the talk can open no more files. */
+  noFileLeft?: boolean;
   /** Google answers for a token only when the test writes the file `token-go`. */
   tokenHeld?: boolean;
 }
@@ -138,6 +154,9 @@ interface Setup extends Settings {
   policy?: object;
   /** The refresh token in the grant's own file; `null` writes that field as null. */
   token?: string | null;
+  /** The model's name and context window in bob.yaml. */
+  model?: string;
+  contextWindow?: number;
 }
 
 /** An agent with a grant, and a way to open talks with it. */
@@ -147,6 +166,8 @@ function setUp({
   policy: over = {},
   token,
   program,
+  model: name = "local-a",
+  contextWindow = 16384,
   ...settings
 }: Setup = {}) {
   const root = mkdtempSync(join(tmpdir(), "bob-613-"));
@@ -155,9 +176,15 @@ function setUp({
     mkdirSync(join(root, name), { recursive: true });
   }
   const paths = { program: join(root, "program"), model_file: join(root, "model.gguf") };
+  // Too long for the arguments of a program: its start fails at once, with E2BIG.
+  if (program === "too long") paths.program = `/${"a".repeat(3_000_000)}`;
   const own = program && `  server: ${JSON.stringify(paths)}\n`;
-  writeFileSync(join(root, "agents", AGENT, "bob.yaml"), `${YAML}${own ?? ""}`);
-  if (program !== undefined && program !== "missing") {
+  const yaml = YAML.replace("model: local-a", `model: ${name}`).replace(
+    "16384",
+    `${contextWindow}`,
+  );
+  writeFileSync(join(root, "agents", AGENT, "bob.yaml"), `${yaml}${own ?? ""}`);
+  if (program !== undefined && program !== "missing" && program !== "too long") {
     const command = [Bun.which("node"), MODEL_PROGRAM, root, program];
     writeFileSync(paths.program, `#!/bin/sh\nexec '${command.join("' '")}' "$@"\n`);
     chmodSync(paths.program, 0o755);
@@ -273,6 +300,24 @@ describe("bob talk: questions and answers (bob#613)", () => {
   );
 
   it(
+    "nothing-saved: with a program of the talk's own, no file holds a word of the question, the calendar or the answer",
+    async () => {
+      const t = setUp({ program: "answers", title: "mark-title" });
+      const talk = t.open();
+      talk.type("mark-question\r");
+      await talk.shows("own: mark-question");
+      talk.type("exit\r");
+      expect(await talk.ends()).toBe(0);
+      const files = (readdirSync(t.root, { recursive: true }) as string[])
+        .map((file) => join(t.root, file))
+        .filter((file) => statSync(file).isFile());
+      expect(files).toContain(join(t.root, "program-asked"));
+      for (const file of files) expect(readFileSync(file, "utf8")).not.toMatch(/mark-/);
+    },
+    LIMIT,
+  );
+
+  it(
     "nothing-saved: no file holds a word of the question, the mail or the answer",
     async () => {
       const marks = ["mark-question", "mark-title", "mark-mail", "mark-answer"];
@@ -377,7 +422,8 @@ describe("bob talk: questions and answers (bob#613)", () => {
   const TOKEN = "/token";
   const EVENTS = `/calendar/v3/calendars/${encodeURIComponent(PERSONAL)}/events`;
   const UNREAD = `${SHOW}  I couldn't check that. Please try again.\r\n\u001B[?7h${SHOW}  (reads unavailable)\r\n${SHOWN}`;
-  const NO_ACCESS = "Google gives bob no access";
+  /** The screen with the rows of a text joined again. */
+  const unwrapped = (screen: string): string => screen.replaceAll("\r\n  ", " ");
   for (const [badToken, asked] of [
     ["missing", []],
     // The calendar has been read by then.
@@ -401,6 +447,31 @@ describe("bob talk: questions and answers (bob#613)", () => {
         expect(seenBy(t).asked).toEqual([...asked]);
         expect(talk.screen()).not.toContain("(reads unavailable)");
         expect(talk.screen().split(NO_ACCESS).length - 1).toBe(1);
+        expect(unwrapped(talk.screen())).toContain(REMEDY);
+      },
+      LIMIT,
+    );
+  }
+
+  // A revoke that began while Google had the request: its own request can be why Google says no.
+  for (const [when, setup, question] of [
+    ["at the start", { token: "1//fixture" }, false],
+    ["at a question", {}, true],
+  ] as const) {
+    it(
+      `revoke-meanwhile: a token refused ${when} during a revoke ends the talk with 1, not with 77`,
+      async () => {
+        const t = setUp({ ...setup, badToken: "refused", tokenHeld: true });
+        const revoking = { ...t.policy, status: "revoking", revision: t.policy.revision + 1 };
+        writeFileSync(join(t.root, "policy-at-answer.json"), JSON.stringify(revoking));
+        const talk = t.open();
+        await talk.shows(PROMPT);
+        if (question) talk.type("one\r");
+        writeFileSync(join(t.root, "token-go"), "");
+        await talk.shows("The Google grant has changed or ended");
+        expect(await talk.ends()).toBe(1);
+        expect(talk.screen()).not.toContain(NO_ACCESS);
+        expect(readGooglePolicy(t.hostRoot, AGENT)?.status).toBe("revoking");
       },
       LIMIT,
     );
@@ -419,6 +490,7 @@ describe("bob talk: questions and answers (bob#613)", () => {
         expect(await talk.ends()).toBe(77);
         expect(t.requests).toHaveLength(0);
         expect(talk.screen().split(NO_ACCESS).length - 1).toBe(1);
+        expect(unwrapped(talk.screen())).toContain(REMEDY);
       },
       LIMIT,
     );
@@ -438,22 +510,37 @@ describe("bob talk: questions and answers (bob#613)", () => {
     LIMIT,
   );
 
-  it(
-    "goes-on: a token request that fails at the start does not end the talk",
-    async () => {
-      const t = setUp({ token: "1//fixture", badToken: "answered with 500" });
-      const talk = t.open();
-      await talk.shows(PROMPT);
-      talk.type("one\r");
-      await talk.shows(UNREAD);
-      talk.type("exit\r");
-      expect(await talk.ends()).toBe(0);
-    },
-    LIMIT,
-  );
+  for (const badToken of [
+    "answered with 500",
+    "answered with 400 and another error",
+    "answered with 500 and invalid_grant",
+  ]) {
+    it(
+      `goes-on: a token request at the start that is ${badToken} neither ends the talk nor says anything`,
+      async () => {
+        const t = setUp({ token: "1//fixture", badToken, tokenHeld: true });
+        const talk = t.open();
+        await talk.shows(PROMPT);
+        const before = talk.screen();
+        writeFileSync(join(t.root, "token-go"), "");
+        await until(
+          () => existsSync(join(t.root, "token-answered")),
+          () => talk.screen(),
+        );
+        // The answer is on its way then; what the talk made of it would be on the screen by now.
+        await Bun.sleep(500);
+        expect(talk.screen()).toBe(before);
+        talk.type("one\r");
+        await talk.shows(UNREAD);
+        talk.type("exit\r");
+        expect(await talk.ends()).toBe(0);
+      },
+      LIMIT,
+    );
+  }
 
   it(
-    "goes-on: a token in the grant's file that Google answers is asked for once",
+    "goes-on: an access token got at the start is the one of the first calendar question, too",
     async () => {
       const t = setUp({ token: "1//fixture" });
       const talk = t.open();
@@ -475,6 +562,8 @@ describe("bob talk: questions and answers (bob#613)", () => {
     ["unreadable", []],
     ["answered with 401", [TOKEN]],
     ["answered with 500", [TOKEN]],
+    ["answered with 400 and another error", [TOKEN]],
+    ["answered with 500 and invalid_grant", [TOKEN]],
     ["answered with nonsense", [TOKEN]],
     // There is no file with the OAuth client.
     ["without a client", []],
@@ -985,9 +1074,9 @@ describe("bob talk: a model program of its own (bob#613)", () => {
   };
 
   it(
-    "own-model: the talk's program answers and nobody else can ask it; it ends with the talk",
+    "own-model: the talk's program answers, and refuses bob's placeholder in place of its key; it ends with the talk",
     async () => {
-      const t = setUp({ program: "answers" });
+      const t = setUp({ program: "answers", contextWindow: 12_288 });
       const talk = t.open();
       const program = await started(t);
       talk.type("one\r");
@@ -995,10 +1084,14 @@ describe("bob talk: a model program of its own (bob#613)", () => {
       const file = ["--model", join(t.root, "model.gguf")];
       expect(program.args).toEqual([
         ...[...file, "--host", "127.0.0.1", "--port", "0", "--offline", "--no-ui", "--no-slots"],
-        ...["--parallel", "1", "--cache-ram", "0", "--ctx-size", "16384"],
+        ...["--parallel", "1", "--cache-ram", "0", "--ctx-size", "12288"],
       ]);
       expect(program.key).toMatch(/^[0-9a-f]{64}$/);
-      expect(program.env).not.toContain("LLAMA_ARG_LOG_FILE");
+      // What a shell sets by itself, and macOS for each program.
+      const byItself = ["PWD", "OLDPWD", "SHLVL", "_", "__CF_USER_TEXT_ENCODING"];
+      expect(program.env.filter((name: string) => !byItself.includes(name))).toEqual([
+        "LLAMA_API_KEY",
+      ]);
       expect(program.cwd).toBe("/");
       const headers = { authorization: "Bearer bob-base-url-placeholder-not-a-secret" };
       const url = `http://127.0.0.1:${program.port}/v1/chat/completions`;
@@ -1045,16 +1138,46 @@ describe("bob talk: a model program of its own (bob#613)", () => {
     LIMIT,
   );
 
+  // A line of the trail keeps a name of at most 64 characters of its own. bob adds `:local` to a name
+  // that does not end in it, in small letters or in capitals.
+  for (const [model, kept] of [
+    ["local-a", "local-a:local"],
+    ["local-a:LOCAL", "local-a:LOCAL"],
+    [`local-${"a".repeat(53)}`, "other"],
+  ] as const) {
+    it(
+      `own-model-trail: the calls of a model with a name of ${model.length} characters stand in the trail as ${kept}`,
+      async () => {
+        const t = setUp({ program: "answers", model });
+        const talk = t.open();
+        talk.type("one\r");
+        await talk.shows("own: one");
+        talk.type("exit\r");
+        expect(await talk.ends()).toBe(0);
+        const [file] = auditTrail(AGENT, join(t.root, "home")).files;
+        const lines = file?.lines.filter((l) => l.k === "model" || l.k === "model.end") ?? [];
+        expect(lines.map((l) => l.k)).toEqual(["model", "model.end", "model", "model.end"]);
+        expect(lines.map((l) => l.model)).toEqual([kept, kept, kept, kept]);
+      },
+      LIMIT,
+    );
+  }
+
   for (const [program, asks, said] of [
     ["no model", false, /has ended\. error: no such model/],
+    ["too long", false, /has ended\. spawn E2BIG/],
     ["missing", false, /has ended\. .*(not found|no such file)/i],
     ["dies", true, /has ended\. Start/],
+    ["ready and gone", false, /has ended\. Start/],
+    ["no file left", true, /has ended\. spawn \/bin\/sh EMFILE Start/],
   ] as const) {
     it(
       `own-model-ends: with a program that is or does "${program}", the talk says so and ends`,
       async () => {
         const t = setUp({ program });
-        const talk = t.open();
+        // A small limit: the harness has all these files open soon.
+        const few = ["sh", "-c", `ulimit -n 256; exec node '${HARNESS}'`];
+        const talk = program === "no file left" ? t.open({ noFileLeft: true }, few) : t.open();
         if (asks) talk.type("a secret\r");
         expect(await talk.ends()).toBe(1);
         const text = talk
@@ -1063,7 +1186,11 @@ describe("bob talk: a model program of its own (bob#613)", () => {
           .replaceAll("\r\n", " ")
           .replaceAll(/ {2,}/g, " ");
         expect(text).toMatch(said);
-        expect(text).toContain(`"bob doctor ${AGENT}" checks the program's files.`);
+        expect(text).toContain(`"bob doctor ${AGENT}" checks the setup.`);
+        // No stack trace, and no line that came with or after the one that names the port.
+        expect(text).not.toContain("node:");
+        expect(text).not.toContain("I srv");
+        expect(talk.screen().split("has ended.")).toHaveLength(2);
         expect(t.requests).toEqual([]);
       },
       LIMIT,
@@ -1071,19 +1198,46 @@ describe("bob talk: a model program of its own (bob#613)", () => {
   }
 
   // Without a shell around it, the end of bob would also be the end of the terminal.
-  for (const how of ["exit", "SIGKILL"]) {
+  for (const [how, program] of [
+    ["exit", "answers"],
+    ["Ctrl-C", "answers"],
+    ["SIGKILL", "answers"],
+    ["exit", "stubborn"],
+  ] as const) {
     it(
-      `own-model-gone: a talk that ends by ${how} takes its program along`,
+      `own-model-gone: a talk that ends by ${how} takes its program along (${program})`,
       async () => {
-        const t = setUp({ program: "answers" });
+        const t = setUp({ program });
         const talk = t.open({}, ["sh", "-c", `node '${HARNESS}'; echo back; sleep 60`]);
         const { bob, gone } = await started(t);
         await talk.shows(PROMPT);
         if (how === "exit") talk.type("exit\r");
+        else if (how === "Ctrl-C") talk.type("\u0003");
         else process.kill(bob, "SIGKILL");
         await talk.shows("back");
+        const over = Date.now();
         await gone();
+        // It is asked to stop. Only when it is still running after five seconds, it is killed.
+        expect(existsSync(join(t.root, "program-told"))).toBe(true);
+        if (program === "stubborn") expect(Date.now() - over).toBeGreaterThan(4_700);
         expect(talk.child.exitCode).toBeNull();
+      },
+      LIMIT,
+    );
+  }
+
+  for (const program of ["answers", "stubborn"] as const) {
+    it(
+      `own-model-gone: a closed terminal takes the program along (${program})`,
+      async () => {
+        const t = setUp({ program });
+        const talk = t.open();
+        const { gone } = await started(t);
+        await talk.shows(PROMPT);
+        talk.child.terminal?.close();
+        await gone();
+        // The system tells the other one by itself that the terminal is closed.
+        if (program === "stubborn") expect(existsSync(join(t.root, "program-told"))).toBe(true);
       },
       LIMIT,
     );
@@ -1102,7 +1256,7 @@ describe("bob talk: the command (bob#613)", () => {
         [[AGENT, "what", "is", "on"], 2, "the questions are typed in the talk"],
         [[AGENT, "--model", "x"], 2, "talk takes the agent's name"],
         // The home of this test has no policy.
-        [[AGENT, "--agents-root", "agents"], 77, "Google gives bob no access"],
+        [[AGENT, "--agents-root", "agents"], 77, REMEDY],
         [[long, "--agents-root", "agents"], 1, `the name "${long}" can have no Google grant`],
       ] as const) {
         const talk = t.open({}, ["node", BOB, "talk", ...rest]);
@@ -1115,7 +1269,7 @@ describe("bob talk: the command (bob#613)", () => {
 
   for (const [status, said, code] of [
     ["active", process.platform === "darwin" ? PROMPT : "bob: bob talk runs on macOS", 1],
-    ["revoked", "Google gives bob no access", 77],
+    ["revoked", REMEDY, 77],
     ["revoking", "finish it with bob google revoke", 1],
   ] as const) {
     it(

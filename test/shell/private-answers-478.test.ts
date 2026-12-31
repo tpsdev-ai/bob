@@ -1538,7 +1538,7 @@ describe("private answers (bob#478)", () => {
     expect(of(c.fetched, fake.TOKEN_URL)).toHaveLength(2);
     expect(of(c.fetched, "https://www.googleapis.com/calendar/")).toHaveLength(1);
 
-    // Google's own no: the talk is told once that a sign-in is needed, and nothing else changes.
+    // Google's own no: the callback is called once, and the question fails as before.
     const d = await start([{ calls: [LOOKUP] }], {
       tokenStatus: () => 400,
       tokenBody: () => ({ error: "invalid_grant" }),

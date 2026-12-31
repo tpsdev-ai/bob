@@ -14,6 +14,7 @@ import {
   renameSync,
   rmSync,
   writeFileSync,
+  writeSync,
 } from "node:fs";
 import { get } from "node:http";
 import { tmpdir } from "node:os";
@@ -589,7 +590,7 @@ describe("bob#478 stage 2 — bob google setup", () => {
     const refused = await drive({ keychain });
     expect(refused.code).toBe(1);
     expect(refused.text).toContain(
-      "policy version 3 is not supported: revoke any remaining credentials with bob google revoke, move the unsupported policy file aside, then rerun bob google setup",
+      "policy version 3 is no longer supported; once this file may be removed, bob google setup can write a new one on macOS with a usable login keychain",
     );
     expect(refused.google.seen).toEqual([]);
     expect(keychain.entries.size).toBe(2);
@@ -599,7 +600,7 @@ describe("bob#478 stage 2 — bob google setup", () => {
     const target = { hostRoot, agent: AGENT, keychain: keychain.store, egress: google.egress, out };
     expect(await revokeGoogleGrant(target)).toBe(1);
     expect(lines).toContain(
-      "credentials revoked and deleted; the policy is unreadable: restore or remove it",
+      "no credential of this grant remains; the policy is unreadable: remove it",
     );
     expect(google.seen.map((s) => formOf(s).token)).toEqual(["1//old-gmail", "1//old-calendar"]);
     expect(keychain.entries.size).toBe(0);
@@ -1542,7 +1543,7 @@ describe("bob#478 stage 2 — bob google setup (CLI glue) and receipts", () => {
     expect(auditTrail(AGENT).files).toEqual([]);
   });
 
-  it("setup-trail: a setup writes its turn and one read pair per probe, and a second setup writes only a failed turn", async () => {
+  it("setup-trail: a setup writes its turn and one read pair per probe, and a second setup writes a failed turn and no read", async () => {
     writeOAuthClient(hostRoot);
     const grant = writeGrant();
     const google = setupGoogle();
@@ -1610,19 +1611,21 @@ describe("bob#478 stage 2 — bob google setup (CLI glue) and receipts", () => {
     expect(failed[1]).toMatchObject({ k: "turn.end", res: "failed" });
   });
 
-  it("setup-no-trail: when the turn line cannot be written, setup exits 1 and nothing is asked or stored", async () => {
+  it("setup-no-trail: when the turn line cannot be written, setup exits 1 before a consent link, with no request to Google, no credential and no policy", async () => {
     writeOAuthClient(hostRoot);
     const grant = writeGrant();
     const trail = spyOn(record, "openTrail").mockImplementation(
       (opts) => new record.TrailRecorder({ ...opts, write: () => 0 }),
     );
     try {
-      const t = io(async () => memoryKeychain().store as never);
+      const keychain = memoryKeychain();
+      const t = io(async () => keychain.store as never);
       const code = await runGoogleCommand(["setup"], { agent: AGENT, grant }, t.io);
       expect(code).toBe(1);
       expect(t.err.join("\n")).toContain(
-        "bob google setup: the audit trail cannot be written; nothing was requested from Google and nothing was stored",
+        "bob google setup: the audit trail cannot be written; nothing was requested from Google, and no credential and no policy was stored",
       );
+      expect(keychain.entries.size).toBe(0);
       expect(t.google.seen).toEqual([]);
       expect(t.out.filter((l) => l.startsWith(GOOGLE_AUTH_ENDPOINT))).toEqual([]);
     } finally {
@@ -1631,7 +1634,85 @@ describe("bob#478 stage 2 — bob google setup (CLI glue) and receipts", () => {
     expect(entryPresent(googlePolicyPath(hostRoot, AGENT))).toBe(false);
   });
 
-  it("usage errors exit 2: a missing --grant, an --operator-key or --flair-url, or another flag", async () => {
+  it("setup-no-read-line: when the read line of a check cannot be written, setup does not make that check, revokes every token it got and stores no credential and no policy", async () => {
+    const exchange = "token:authorization_code";
+    for (const [op, links, paths] of [
+      ["users.getProfile", 1, [exchange, "revoke"]],
+      ["calendarList.get", 2, [exchange, PROFILE, LABELS, exchange, "revoke", "revoke"]],
+    ] as const) {
+      writeOAuthClient(hostRoot);
+      const grant = writeGrant();
+      const line = `"k":"read","op":"${op}"`;
+      let refused = 0;
+      const trail = spyOn(record, "openTrail").mockImplementation(
+        (opts) =>
+          new record.TrailRecorder({
+            ...opts,
+            write: (fd, data) => {
+              if (!data.includes(line)) return writeSync(fd, data);
+              refused += 1;
+              return 0;
+            },
+          }),
+      );
+      const google = setupGoogle();
+      const term = terminal(google.consents);
+      const keychain = memoryKeychain();
+      try {
+        const code = await runGoogleCommand(
+          ["setup"],
+          { agent: AGENT, grant },
+          {
+            hostRoot,
+            egress: google.egress,
+            keychain: async () => keychain.store,
+            out: term.out,
+            err: term.out,
+            setup: { consentTimeoutMs: 5_000 },
+          },
+        );
+        expect(code, term.lines.join("\n")).toBe(1);
+      } finally {
+        trail.mockRestore();
+      }
+      expect(refused, op).toBe(1);
+      expect(term.urls, op).toHaveLength(links);
+      expect(apiPaths(google.seen), op).toEqual([...paths]);
+      const revoked = google.seen.filter((x) => x.url === REVOKE_URL).map((x) => formOf(x).token);
+      expect(new Set(revoked).size, op).toBe(links);
+      expect(keychain.entries.size, op).toBe(0);
+      expect(entryPresent(googlePolicyPath(hostRoot, AGENT)), op).toBe(false);
+    }
+  });
+
+  it("setup-failed-check: the read.end of a check that found no such label has its code and its counts", async () => {
+    writeOAuthClient(hostRoot);
+    const google = setupGoogle({ labels: () => ({ json: { labels: [] } }) });
+    const term = terminal(google.consents);
+    const code = await runGoogleCommand(
+      ["setup"],
+      { agent: AGENT, grant: writeGrant() },
+      {
+        hostRoot,
+        egress: google.egress,
+        keychain: async () => memoryKeychain().store,
+        out: term.out,
+        err: term.out,
+        setup: { consentTimeoutMs: 5_000 },
+      },
+    );
+    expect(code).toBe(1);
+    const ended = (auditTrail(AGENT).files[0]?.lines ?? []).filter((l) => l.k === "read.end");
+    expect(ended.at(-1)).toMatchObject({
+      op: "users.labels.list",
+      res: "LABEL_NOT_FOUND",
+      items: 0,
+      filtered: 0,
+      requests: 1,
+    });
+  });
+
+  it("usage errors exit 2 and write no trail file: a missing --grant, an --operator-key or --flair-url, or another flag", async () => {
     for (const [flags, why] of [
       [{ agent: AGENT }, "bob google setup: missing --grant <file>"],
       [
@@ -1652,6 +1733,7 @@ describe("bob#478 stage 2 — bob google setup (CLI glue) and receipts", () => {
       });
       expect(await runGoogleCommand(["setup"], flags, t.io)).toBe(2);
       expect(t.err.join("\n")).toContain(why);
+      expect(auditTrail(AGENT).files, why).toEqual([]);
     }
   });
 

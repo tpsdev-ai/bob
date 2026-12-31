@@ -15,10 +15,16 @@
 // calendar, the keychain's; (6) delete a keychain entry only once Google revoked
 // its token, so a pending service keeps the entry a rerun needs. (7) The policy
 // becomes `revoked` only when the epoch and every pinned token are done; a token
-// key in the file is then written `null`. A keychain that cannot be read stops
-// only a grant that keeps its tokens there. A rerun, once the
-// cause of a failure is resolved, completes whatever remains. Revoke needs no
-// Flair and no readable policy to revoke credentials.
+// key in the file is then written `null`. A keychain entry that cannot be read
+// for the pin stops a grant unless its file holds a token or `null`; one that
+// was pinned and cannot be read again stops any grant. For a policy already
+// damaged at the pin, its content is compared before any remote work (one that
+// could not be read then and still cannot counts as unchanged); once the file
+// and keychain checks pass, revoke compares the content once more and says
+// whether the file is to be kept, restored or removed. A rerun, once the cause
+// of a failure is resolved, completes whatever remains. Revoke needs no Flair,
+// and no readable policy to revoke what the keychain has; a token in the file
+// only while the file can still be parsed.
 
 import { readdirSync } from "node:fs";
 import { join } from "node:path";
@@ -40,9 +46,10 @@ import {
   inspectGooglePolicyOnDisk,
   readGoogleGrant,
   readGooglePolicy,
-  salvageRefreshToken,
+  salvageGoogleGrant,
   sameGoogleAccount,
   takeGoogleLifecycleLock,
+  UnusablePolicyError,
   withGooglePolicyLock,
   writeGooglePolicy,
 } from "./policy.js";
@@ -79,6 +86,10 @@ interface Pin {
   readonly tokens: ReadonlyMap<GoogleCredentialService, PinnedToken>;
   /** The token the policy file held, for a grant that keeps it there. */
   readonly fileToken: FileToken;
+  /** The file is damaged, and can have held a token that nobody can read. */
+  readonly tokenUnknown: boolean;
+  /** The content of a damaged file; undefined when it cannot be read, or is not damaged. */
+  readonly digest: string | undefined;
 }
 
 async function readToken(
@@ -102,14 +113,20 @@ async function disableAndPin(opts: RevokeOptions): Promise<Pin> {
     let policy: PolicyStep;
     let current: GooglePolicy | undefined;
     let fileToken: FileToken;
+    let tokenUnknown = false;
+    let digest: string | undefined;
     try {
       const grant = readGoogleGrant(opts.hostRoot, opts.agent);
       current = grant?.policy;
       fileToken = grant?.refreshToken;
       policy = { kind: "absent" };
     } catch (err) {
-      policy = { kind: "unreadable", reason: message(err) };
-      fileToken = salvageRefreshToken(opts.hostRoot, opts.agent);
+      const reason = err instanceof UnusablePolicyError ? err.problem : message(err);
+      policy = { kind: "unreadable", reason };
+      const found = salvageGoogleGrant(opts.hostRoot, opts.agent);
+      fileToken = found.refreshToken;
+      tokenUnknown = found.unknown;
+      digest = found.digest;
     }
     if (current !== undefined) {
       const revision = current.revision + 1;
@@ -126,23 +143,24 @@ async function disableAndPin(opts: RevokeOptions): Promise<Pin> {
         tokens.set(service, token);
       }
     }
-    return { policy, tokens, fileToken };
+    return { policy, tokens, fileToken, tokenUnknown, digest };
   });
 }
 
-// The grant as it is now against the pin: the policy re-read under the policy
-// lock, then each keychain entry. Any difference means the grant changed after
-// the pin. A keychain re-read that fails is not a match: it
-// returns the line naming the entry, and revoke aborts. A service whose pin is
-// itself a keychain error is not compared: revoke neither sends nor deletes
-// anything for it.
-async function grantChanged(opts: RevokeOptions, pin: Pin): Promise<boolean | string> {
-  const policyChanged = await withGooglePolicyLock(opts.hostRoot, opts.agent, () => {
+// Whether the policy file is another one than at the pin, read under the policy
+// lock: a damaged one by its content. One that could not be read then and cannot
+// be read now counts as the same: nothing was taken from it, and no line calls it
+// removable while bob's access at Google is there.
+async function policyChanged(opts: RevokeOptions, pin: Pin): Promise<boolean> {
+  return withGooglePolicyLock(opts.hostRoot, opts.agent, () => {
     let current: GooglePolicy | undefined;
     try {
       current = readGooglePolicy(opts.hostRoot, opts.agent);
     } catch {
-      return pin.policy.kind !== "unreadable";
+      return (
+        pin.policy.kind !== "unreadable" ||
+        salvageGoogleGrant(opts.hostRoot, opts.agent).digest !== pin.digest
+      );
     }
     if (pin.policy.kind === "disabled") {
       return current?.status !== "revoking" || current.revision !== pin.policy.revision;
@@ -150,7 +168,15 @@ async function grantChanged(opts: RevokeOptions, pin: Pin): Promise<boolean | st
     if (pin.policy.kind === "absent") return current !== undefined;
     return true;
   });
-  if (policyChanged) return true;
+}
+
+// The grant as it is now against the pin: the policy, then each keychain entry. Any difference means the grant changed after
+// the pin. A keychain re-read that fails is not a match: it
+// returns the line naming the entry, and revoke aborts. A service whose pin is
+// itself a keychain error is not compared: revoke neither sends nor deletes
+// anything for it.
+async function grantChanged(opts: RevokeOptions, pin: Pin): Promise<boolean | string> {
+  if (await policyChanged(opts, pin)) return true;
   for (const [service, pinned] of pin.tokens) {
     if (pinned instanceof GoogleKeychainError) continue;
     const now = await readToken(opts, service);
@@ -305,7 +331,7 @@ export async function revokeGoogleGrant(opts: RevokeOptions): Promise<number> {
     out(`  policy: none at ${path}`);
   } else {
     out(`  policy: unreadable, left in place: ${policy.reason}`);
-    if (pin.fileToken === undefined) {
+    if (pin.tokenUnknown) {
       out(
         "  no token was found in that file; if a sign-in made it, remove bob's access on the Google account's third-party connections page (myaccount.google.com/connections)",
       );
@@ -332,14 +358,15 @@ export async function revokeGoogleGrant(opts: RevokeOptions): Promise<number> {
     }
     if (changed !== false) {
       // The remedy depends on what the on-disk line reports: a rerun leaves an
-      // unreadable policy unreadable, so that one is restored or removed first.
+      // unreadable policy unreadable, so that one is restored if possible, and
+      // removed only when a rerun says so.
       if (typeof changed === "string") out(changed);
       out("the grant changed or could not be compared while revoke ran");
       const onDisk = await inspectGooglePolicyOnDisk(opts.hostRoot, opts.agent);
       out(`  ${onDisk.line}`);
       out(
         onDisk.kind === "unreadable"
-          ? `restore or remove ${path}, then rerun bob google revoke`
+          ? `restore ${path} if you can, then rerun bob google revoke; remove it only when that says so`
           : "rerun bob google revoke once the error above is resolved",
       );
       return 1;
@@ -354,16 +381,36 @@ export async function revokeGoogleGrant(opts: RevokeOptions): Promise<number> {
         pending.push("token revocation");
       }
     }
-    if (pin.tokens.size < CREDENTIAL_SERVICES.length) {
-      out("  keychain: could not be read; this grant keeps its token in the policy file");
+    const unread = CREDENTIAL_SERVICES.filter((service) => !pin.tokens.has(service));
+    if (unread.length > 0) {
+      out(
+        `  keychain: ${unread.join(" and ")} could not be checked; this grant does not keep its token there`,
+      );
     }
     for (const [service, token] of pin.tokens) {
       const result = await revokeService(opts, service, token);
       out(`  ${service}: ${result.line}`);
       if (!result.done) pending.push(`${service} revocation`);
     }
+    // Whatever else is pending: nobody should remove the only copy of a token, or wait for a rerun
+    // that cannot read one. And what is said of a damaged file is about the one that was pinned.
+    const other =
+      policy.kind === "unreadable" && (await policyChanged(opts, pin).catch(() => true))
+        ? "changed or could not be compared while revoke ran: keep it and rerun bob google revoke"
+        : undefined;
+    const restore =
+      "restore it and rerun bob google revoke, or remove bob's access at Google as said above and then remove the file";
     if (pending.length > 0) {
+      const file =
+        other !== undefined
+          ? `it ${other}`
+          : pin.tokenUnknown
+            ? `the damaged file can have held a token: ${restore}`
+            : pending.includes("token revocation")
+              ? "keep the damaged file: the token in it is still to be revoked"
+              : `remove the damaged file: ${pin.fileToken instanceof Secret ? "the token in it is revoked" : "no token is in it"}`;
       return fail(
+        ...(policy.kind === "unreadable" ? [`  policy: ${file}`] : []),
         `pending: ${pending.join(", ")}`,
         pending.some((p) => p !== "journal epoch bump")
           ? "remote revocation pending: rerun bob google revoke"
@@ -372,9 +419,11 @@ export async function revokeGoogleGrant(opts: RevokeOptions): Promise<number> {
     }
     if (policy.kind === "unreadable") {
       return fail(
-        pin.fileToken instanceof Secret
-          ? "revoked; the policy is unreadable: remove it"
-          : "credentials revoked and deleted; the policy is unreadable: restore or remove it",
+        other !== undefined
+          ? `the policy ${other}`
+          : pin.tokenUnknown
+            ? `no credential is left in the keychain, but the unreadable policy can have held one: ${restore}`
+            : `${pin.fileToken instanceof Secret ? "revoked" : "no credential of this grant remains"}; the policy is unreadable: remove it`,
       );
     }
     if (policy.kind === "absent") {

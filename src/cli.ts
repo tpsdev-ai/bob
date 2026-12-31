@@ -132,8 +132,8 @@ Commands:
                       agent needs a Google grant and need not run.
                       Flags: --agents-root <dir>
   talk --ssh <login>  The same from your own computer: ssh opens the talk of an
-                      agent whose account starts bob at the login. When Google
-                      asks for a sign-in, the browser opens here first.
+                      agent whose account starts bob at the login. When that
+                      talk needs a sign-in at Google, bob tries it here.
   audit <agent>       Show what the agent did: its starts, stops, turns and tool
                       calls, with holes. Flags: --from <time> --to <time>
                              --json --check
@@ -153,8 +153,8 @@ Commands:
                       Flags: --agent <id> --grant <file>
   google revoke       Disable an agent's Google read grant, then revoke its Google
                       credentials and delete their keychain entries. Rerun it
-                      until it reports "revoked"; if it reports the policy
-                      unreadable, restore or remove the policy file first.
+                      until it reports "revoked". If the policy is unreadable,
+                      keep the file until revoke says that it may be removed.
                       Flags: --agent <id>
   launch <name>       The agent's session, with its resolved role tool
                       allowlist. This is what bin/<name> runs.

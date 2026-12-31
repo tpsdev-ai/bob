@@ -153,11 +153,11 @@ export interface CredentialContext {
   readonly keychain: RefreshTokens;
   readonly egress: GoogleEgress;
   readonly now?: () => Date;
-  /** Called when no token is stored, or Google refuses it. */
+  /** Called when the service's refresh token is missing, or Google refuses it. */
   readonly accessEnded?: () => void;
 }
 
-/** No token is stored, or Google refuses it: only a sign-in gives access again. */
+/** The service's refresh token is missing, or Google refuses it: that service needs a sign-in. */
 export function isReauth(err: unknown): boolean {
   return err instanceof GoogleAuthError && err.code === "GOOGLE_REAUTH_REQUIRED";
 }
@@ -256,7 +256,7 @@ export function googleBrokerServices(ctx: CredentialContext): BrokerServices {
   return Object.freeze({ gmail: transport("gmail"), calendar: transport("calendar") });
 }
 
-/** Whether the grant has no token or Google refuses it; false after any other failure. */
+/** Whether the calendar's refresh token is missing or Google refuses it; false after any other failure. */
 export async function googleSaysNo(ctx: CredentialContext): Promise<boolean> {
   return accessTokenFor(ctx, "calendar").then(
     () => false,

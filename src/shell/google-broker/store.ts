@@ -13,6 +13,7 @@ import {
   readFileSync,
   renameSync,
   rmSync,
+  statSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -22,6 +23,17 @@ export class GoogleStoreError extends Error {
   constructor(message: string) {
     super(message);
     this.name = "GoogleStoreError";
+  }
+}
+
+/**
+ * The new file is in place, but the disk did not confirm its folder: a power cut can undo the write.
+ * Every other failure of a write leaves what was there.
+ */
+export class UnconfirmedWriteError extends GoogleStoreError {
+  constructor(path: string) {
+    super(`bob: ${path} was replaced, but the disk did not confirm it`);
+    this.name = "UnconfirmedWriteError";
   }
 }
 
@@ -40,12 +52,33 @@ export function ensurePrivateDir(path: string): void {
 /** The one name of the temporary file for `path`: a killed write leaves at most this file. */
 const temporary = (path: string): string => `${path}.tmp`;
 
-/** Removes what a killed write of `path` left. Only for the one writer of `path`. */
+/** Removes what a killed write of `path` left. Only for the one writer of `path`. Refuses when `path`
+ * is a link that leads to that file: then it is what `path` holds. */
 export function clearTemporary(path: string): void {
+  if (leadsTo(path, temporary(path))) {
+    throw new GoogleStoreError(
+      `bob: ${path} is a link to ${temporary(path)}, a name that bob clears; put the file itself in the place of the link`,
+    );
+  }
   rmSync(temporary(path), { force: true });
 }
 
-/** Whether this platform's kernel can hold a lock on a file, as macOS does. */
+/** Whether `path` is a link to the file `other`. A link to nothing, or in a circle, is not. */
+function leadsTo(path: string, other: string): boolean {
+  try {
+    if (!lstatSync(path).isSymbolicLink()) return false;
+    const [one, two] = [statSync(path), statSync(other)];
+    return one.dev === two.dev && one.ino === two.ino;
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException)?.code;
+    if (code === "ENOENT" || code === "ELOOP") return false;
+    throw new GoogleStoreError(
+      `bob: it cannot be seen whether ${path} is a link to its temporary file (${code})`,
+    );
+  }
+}
+
+/** Whether bob lets the kernel hold its locks: on macOS, where open() can take one. */
 export const KERNEL_LOCK = process.platform === "darwin";
 
 /**
@@ -78,8 +111,13 @@ export function takeLock(path: string): (() => void) | undefined {
   let held = true;
   if (KERNEL_LOCK) {
     return () => {
-      if (held) closeSync(fd);
+      if (!held) return;
       held = false;
+      try {
+        closeSync(fd);
+      } catch {
+        // What the lock was for is done; the kernel gives it back at the latest with the process.
+      }
     };
   }
   try {
@@ -103,8 +141,8 @@ export function takeLock(path: string): (() => void) | undefined {
 
 /**
  * Replace `path` with `data` through its temporary file (mode 0600 requested), renamed over it.
- * One writer at a time: every caller holds the lock of its folder. A write that fails removes its
- * temporary file.
+ * One writer at a time: bob's commands hold the lock of the folder. A write that fails tries to
+ * remove its temporary file. Throws UnconfirmedWriteError when only the folder could not be synced.
  */
 export function writeFileDurable(path: string, data: string): void {
   clearTemporary(path);
@@ -126,11 +164,15 @@ export function writeFileDurable(path: string, data: string): void {
     }
     throw err;
   }
-  const dirFd = openSync(dirname(path), O_RDONLY | O_DIRECTORY);
   try {
-    fsyncSync(dirFd);
-  } finally {
-    closeSync(dirFd);
+    const dirFd = openSync(dirname(path), O_RDONLY | O_DIRECTORY);
+    try {
+      fsyncSync(dirFd);
+    } finally {
+      closeSync(dirFd);
+    }
+  } catch {
+    throw new UnconfirmedWriteError(path);
   }
 }
 

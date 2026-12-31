@@ -30,18 +30,21 @@ const IDLE_MS = 10 * 60_000;
 /** How often a dot shows that the answer is on its way. */
 const DOT_MS = 8_000;
 
-/** The exit code of a talk that finds Google gives bob no access; `bob talk --ssh` signs in then. */
+/** The exit code of a talk that needs a sign-in at Google; `bob talk --ssh` tries one then. */
 export const SIGN_IN_NEEDED = 77;
 
-/** What a talk says when Google gives bob no access to the person's mail and calendars. */
+/** What a talk says when it starts without a grant or with a revoked one, for an agent that can have one,
+ * or finds that the refresh token is missing or refused while the grant is still the one from the start. */
 export function noAccess(name: string): string {
-  return `Google gives bob no access to the mail and calendars of ${name}. To sign in: "bob talk --ssh <login>" on your own computer, or "bob google setup" on the agent's.`;
+  return `bob needs a sign-in at Google for the mail and calendars of ${name}: "bob talk --ssh <login>" on your own computer, or "bob google setup" on the agent's.`;
 }
 
 /** What the talk says when its model program is gone. */
 const programEnded = (name: string, last: string): string =>
   `The talk's model program has ended. ${last}`.trimEnd() +
-  `\nStart the talk again. If that does not help: "bob doctor ${name}" checks the program's files.`;
+  `\nStart the talk again. If that does not help: "bob doctor ${name}" checks the setup.`;
+
+const LAPSED = "The Google grant has changed or ended: the talk ends.";
 
 /** `converse` sets `end`: the talk says the text and ends with the code. */
 type Ending = { end: (text: string, code: number) => void };
@@ -132,13 +135,16 @@ export async function runTalk(options: TalkOptions): Promise<number> {
     return current;
   };
   (options.lock ?? lockTalk)(join(googlePolicyDir(google.hostRoot, name), "talk.lock"));
-  // Taking this lock removes what a killed sign-in or revoke left: a file with a token.
+  // Taking this lock removes what a killed sign-in or revoke left: a file that can hold a token.
   await withGooglePolicyLock(google.hostRoot, name, () => {});
   // bob#625: a talk is a process of its own, with one turn for each question.
   const trail = openTrail({ agent: name });
   /** `converse` sets `end`. What calls it comes later: Google's answer, or the end of the program. */
   const talk: Ending = { end: () => {} };
-  const accessEnded = () => talk.end(noAccess(name), SIGN_IN_NEEDED);
+  // `bob talk --ssh` tries a sign-in after 77. But not over a revoke that began in the meantime, whose
+  // own request can be why Google refuses the token.
+  const accessEnded = () =>
+    isCurrent() ? talk.end(noAccess(name), SIGN_IN_NEEDED) : talk.end(LAPSED, 1);
   // The prompt does not wait for the model either: it is loaded while the first question is typed.
   const { server: program, contextWindow } = run.privateAnswers ?? {};
   const server =
@@ -157,7 +163,8 @@ export async function runTalk(options: TalkOptions): Promise<number> {
     accessEnded,
     ...(server ? { server } : {}),
   });
-  // A token in the grant's file that Google refuses ends the talk at once, without a question.
+  // A token in the grant's file is tried at Google now, while the prompt is up already. A grant with
+  // its tokens in the keychain is not tried: that shows when a question first needs one.
   void needsSignIn(google.hostRoot, granted, options.egress).then(
     (ended) => ended && accessEnded(),
     () => {},
@@ -209,7 +216,7 @@ export async function converse(
     // readline would go up by the rows of what was typed before, over the text.
     Object.assign(lines, { prevRows: 0 });
   };
-  // From outside the questions: Google gives no access, or the talk's model program is gone.
+  // A sign-in is needed, the grant has changed or ended, or the talk's model program is gone.
   talk.end = (text, code) => {
     say(text);
     end(code);
@@ -266,10 +273,7 @@ export async function converse(
       if (question !== "" && !over) {
         clearTimeout(idle);
         if (isCurrent()) await ask(question);
-        if (!isCurrent()) {
-          say("The Google grant has changed or ended: the talk ends.");
-          end(1);
-        }
+        if (!isCurrent()) talk.end(LAPSED, 1);
         wait();
       }
       if (over) break;
