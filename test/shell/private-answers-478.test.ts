@@ -850,7 +850,7 @@ describe("private answers (bob#478)", () => {
     const list = eager(LOOKUP, day);
     const next = { start: DAY.end, end: "2026-12-25T00:00:00-06:00", calendar: "personal" };
     const tomorrow: Call = ["calendar_events", next];
-    const event = (body: Body): Call => [
+    const firstEvent = (body: Body): Call => [
       "calendar_event",
       { handle: results(body)[0]?.events[0]?.handle },
     ];
@@ -868,10 +868,20 @@ describe("private answers (bob#478)", () => {
         const [format, q] = ["format", "q"].map((name) => req.url.searchParams.get(name));
         return lost.test(`${req.url.pathname} ${format} ${q}`) ? { status: 404 } : reply(req);
       };
+    const refused = "Not looked up. Use a handle from a result to this message.";
+    // Google has no further page of these, and bob has no room for all of them.
+    const events = Array.from({ length: 40 }, (_, i) => event(`e${i}`, "x".repeat(200)));
+    const mails = ["m1", "m2", "m3", "m4", "m5"].map((id) => ({ id, subject: '"'.repeat(200) }));
+    const many = (req: fake.SeenRequest) =>
+      req.url.pathname.startsWith("/gmail/") ? withMail(mails)(req) : { json: { items: events } };
+    const full = eager(LOOKUP, ["mail_search", { query: "plan", limit: 5 }]);
+    const small = { ...mail(many), block: BLOCK.replace("16384", "8192") };
+    const more = ["events", "messages"].map((rows) => `There are more ${rows} than these.`);
     for (const [about, step, setup, writes, held = []] of [
-      ["all read", list, {}, true, ["dentist", "school play"]],
+      ["all read", list, {}, true, ["dentist", "school play", refused]],
       ["the same again", eager(...Array(7).fill(LOOKUP)), {}, true],
       ["mail, all read", search, mail(), true, ["dentist", "text of m1", "text of m2"]],
+      ["no room for all rows", full, small, true, more],
       ["a limit on searches", eager(plan, other("a"), other("b"), other("c")), mail(), true],
       ["one tool that is none", eager(["web_fetch", {}], LOOKUP), {}, true],
       ["only a tool that is none", eager(...Array(7).fill(["web_fetch", {}])), {}, false],
@@ -881,7 +891,7 @@ describe("private answers (bob#478)", () => {
       ["a further look, by a limit", eager(LOOKUP, tomorrow), pages(1), true],
       ["a calendar, by a limit", eager(plan, day), mail(inbox, { requests: 4 }), false],
       ["all calendars, by a limit", eager(plan, day), mail(inbox, { requests: 3 }), false],
-      ["an event, by a limit", eager(LOOKUP, event), mail(inbox, { requests: 1 }), false],
+      ["an event, by a limit", eager(LOOKUP, firstEvent), mail(inbox, { requests: 1 }), false],
       ["the search", search, mail(without(/\/messages /)), false],
       ["the search, by a limit", search, mail(inbox, { requests: 1 }), false],
       ["the first message", search, mail(without(/\/m1 /)), false],
