@@ -7,8 +7,8 @@
 #
 # It makes five things: the folder $DIR, the account, its home, one file for sshd and, where macOS
 # has a list of the accounts that may log in with ssh, an entry there. $DIR comes with the record
-# `made` in it, and each of the others is named there before it is made. `remove` takes away what is
-# named there, also after a cut run.
+# `made` in it. Before the script makes one of the others, it writes there how to know it again.
+# `remove` takes away what it knows again, also after a cut run.
 set -eu
 umask 022
 export PATH=/usr/bin:/bin:/usr/sbin:/sbin
@@ -24,6 +24,7 @@ SSHD=/etc/ssh/sshd_config
 RULE=/private/etc/ssh/sshd_config.d/000-bob-talk.conf
 LIST=com.apple.access_ssh
 MARK="private-talk-account.sh made this folder and:"
+AS_BEFORE="The account, its home and the rule for sshd are as before."
 
 stop() {
   echo "Stopped: $*" >&2
@@ -35,6 +36,8 @@ ours() {
     [ "$(stat -f %u "$DIR" "$DIR/made" | sort -u)" = 0 ] && [ "$(head -n 1 "$DIR/made")" = "$MARK" ]
 }
 listed() { grep -qsx "$1" "$DIR/made"; }
+# What the record says after the word $1.
+made() { sed -n "s/^$1 //p" "$DIR/made" 2>/dev/null || true; }
 # Whether macOS has the name $2 in $1. No answer is not a no: it stops the script.
 known() {
   names=$(dscl . -list "$1") || stop "macOS does not say which names $1 has."
@@ -55,6 +58,27 @@ there() {
       ;;
   esac
 }
+# Whether the account, the home or the rule that is there is this script's. That the script wanted to
+# make one is no proof: after a cut run somebody else can have made a thing of that name.
+known_again() {
+  case $1 in
+    account)
+      name=$(dscl . -read "/Users/$NAME" RealName) || stop "macOS does not say whose account $NAME is."
+      mark=$(made account)
+      case $name in *"(${mark:-none})") ;; *) return 1 ;; esac
+      ;;
+    home) [ -d "$LIVE" ] && [ ! -L "$LIVE" ] && listed "number $(stat -f %u "$LIVE")" ;;
+    rule) [ ! -L "$RULE" ] && listed "rule $(shasum -a 256 <"$RULE")" ;;
+  esac
+}
+only_ours() {
+  for thing in account home rule; do
+    case $thing in account) what="account $NAME" ;; home) what="home $LIVE" ;; rule) what="file $RULE" ;; esac
+    if there "$thing" && ! known_again "$thing"; then
+      stop "the $what is there, but not from this script. Nothing was changed. Move it away first."
+    fi
+  done
+}
 # Sets `id`, the number of the account. One without gets it here: a run can be cut before that.
 number() {
   numbers=$(dscl . -list /Users UniqueID) || stop "macOS does not say which numbers are taken."
@@ -63,6 +87,7 @@ number() {
   # A number under 500 is hidden at the login screen. macOS takes new ones from below.
   id=499
   while printf '%s\n' "$numbers" | awk '{ print $2 }' | grep -qx "$id"; do id=$((id - 1)); done
+  listed "number $id" || echo "number $id" >>"$DIR/made"
   dscl . -create "/Users/$NAME" UniqueID "$id"
 }
 # Runs a `pkill`. It says 1 when there is nothing to end.
@@ -73,7 +98,7 @@ end_all() {
 }
 has_sum() { echo "$1  $2" | shasum -a 256 -c >/dev/null 2>&1; }
 
-# What sshd has to say for a login of the account. The two with `none` can let other keys in.
+# What sshd has to say for a login of the account. The two `none` switch off other sources of keys.
 rule() {
   cat <<END
 AuthorizedKeysFile $DIR/keys
@@ -92,8 +117,8 @@ rule_holds() {
   said=$(/usr/sbin/sshd -T -f "$1" -C "user=$NAME,host=localhost,addr=127.0.0.1") &&
     rule | while read -r line; do printf '%s\n' "$said" | grep -qixF "$line" || exit 1; done
 }
-# Whether sshd reads the rule before all else, with its other files in the folder $1. Then no later
-# line changes one of its values for the account, wherever a login comes from.
+# Whether the Include is the first directive, and the rule's file the first one in the folder $1. What
+# then holds for a login, `rule_holds` asks for one connection.
 rule_first() {
   [ "$(awk '!/^[[:space:]]*(#|$)/ { print tolower($1), $2; exit }' "$SSHD")" = "include $SSHD.d/*" ] &&
     [ "$(find "$1" -mindepth 1 -maxdepth 1 ! -name '.*' | sort | head -n 1)" = "$1/${RULE##*/}" ]
@@ -110,12 +135,13 @@ exec "$DIR/node" "$DIR/bob/bin/bob" google sign-in --agent "$agent" --grant "\$H
 END
 }
 
-# Reads a file of the folder as the folder's owner, not as root: a link there opens nothing more.
+# Reads a file of the folder with the rights of the folder's owner, who can also be root.
 fetch() {
   (umask 077 && sudo -u "$owner" cat "$folder/$1" </dev/null >"$DIR/new/$1") ||
-    stop "$folder/$1 cannot be read. Nothing was changed outside $DIR."
+    stop "$folder/$1 cannot be read. $AS_BEFORE"
 }
-# The same for a file that SHA256SUMS lists. One that is in $DIR already is not read again.
+# The same for a file that SHA256SUMS lists. When the one in $DIR has the right sum, no new copy is
+# made.
 take() {
   sum=$(awk -v f="$1" '$2 == f { print $1 }' "$DIR/new/SHA256SUMS")
   if has_sum "$sum" "$DIR/$1"; then return; fi
@@ -160,7 +186,8 @@ swap_back() {
     fi
   done
 }
-# Writes a file into the account's home, as that account: a new one, that nobody else can read.
+# Writes a file into the account's home, as that account: a new one, that other ordinary accounts
+# cannot read.
 give() {
   as sh -c 'umask 077 && mkdir -p "${1%/*}" && rm -f "$1.new" && cat >"$1.new" && mv -f "$1.new" "$1"' \
     sh "$LIVE/$2" <"$DIR/new/$1"
@@ -180,11 +207,7 @@ setup() {
       stop "$NAME belongs to $(cat "$DIR/agent"). Use remove first."
     fi
   fi
-  for thing in account home rule; do
-    if there "$thing" && ! listed "$thing"; then
-      stop "the $thing of $NAME is there, but not from this script. Nothing was changed."
-    fi
-  done
+  only_ours
   if [ ! -e "$DIR" ]; then
     # It gets its name with the record in it: so no run leaves a folder there that nobody knows.
     new=$(mktemp -d /private/var/tmp/bob-talk.XXXXXX)
@@ -209,24 +232,26 @@ setup() {
   tar -xzf "$(at bob.tgz)" -C "$DIR/new/bob" --strip-components 1 --no-same-owner
   chmod -R u=rwX,go=rX "$DIR/new/bob"
   names_ours "$(at node)" "$DIR/new/bob" <"$DIR/new/bob.yaml" ||
-    stop "in bob.yaml, private_answers.server has to name $DIR/llama-server and $DIR/model.gguf. Nothing was changed outside $DIR."
+    stop "in bob.yaml, private_answers.server has to name $DIR/llama-server and $DIR/model.gguf. $AS_BEFORE"
   fetch key.pub
   head -n 1 "$DIR/new/key.pub" >"$DIR/new/key"
   echo "This makes the account $NAME. The key that may log in:"
   ssh-keygen -lf "$DIR/new/key"
   printf 'Does your own computer show the same SHA256 for its key? [y/n] '
   read -r answer || answer=
-  [ "$answer" = y ] || stop "Nothing was changed outside $DIR."
+  [ "$answer" = y ] || stop "$AS_BEFORE"
 
   # sshd's rule: tried first in a copy of the configuration, in the place that it will have.
   cp -RL "$SSHD.d" "$DIR/new/sshd_config.d"
   sed "s|[^[:space:]\"=]*sshd_config\.d|$DIR/new/sshd_config.d|g" "$SSHD" >"$DIR/new/config"
   { echo "Match User $NAME" && rule | sed 's/^/  /'; } >"$DIR/new/sshd_config.d/${RULE##*/}"
   { rule_first "$DIR/new/sshd_config.d" && rule_holds "$DIR/new/config"; } ||
-    stop "sshd would not take the rule first and whole, because of $SSHD or a file in $SSHD.d. Nothing was changed outside $DIR."
+    stop "sshd would not take the rule first and whole, because of $SSHD or a file in $SSHD.d. $AS_BEFORE"
 
   # From here on the system changes. The programs and the login rule come before the account.
-  for thing in account home rule; do listed "$thing" || echo "$thing" >>"$DIR/made"; done
+  [ -n "$(made account)" ] || echo "account $(uuidgen)" >>"$DIR/made"
+  sum="rule $(shasum -a 256 <"$DIR/new/sshd_config.d/${RULE##*/}")"
+  listed "$sum" || echo "$sum" >>"$DIR/made"
   echo "$agent" >"$DIR/new/agent"
   echo "restrict,pty $(cat "$DIR/new/key")" >"$DIR/new/keys"
   login >"$DIR/new/login"
@@ -240,15 +265,20 @@ setup() {
   swap agents
   mv "$DIR/new/sshd_config.d/${RULE##*/}" "$RULE"
 
-  there account || dscl . -create "/Users/$NAME"
+  # One command makes the account and writes into it how to know it again.
+  there account || dscl . -create "/Users/$NAME" RealName "Private talk with $agent ($(made account))"
   number
   dscl . -create "/Users/$NAME" PrimaryGroupID 20
-  dscl . -create "/Users/$NAME" RealName "Private talk with $agent"
   dscl . -create "/Users/$NAME" NFSHomeDirectory "$LIVE"
   dscl . -create "/Users/$NAME" UserShell /bin/sh
   dscl . -create "/Users/$NAME" Password '*'
   dscl . -create "/Users/$NAME" IsHidden 1
-  if ! there home; then mkdir -m 700 "$LIVE"; fi
+  if ! there home; then
+    # It gets its name when it belongs to the account already.
+    mkdir -m 700 "$DIR/new/home"
+    chown "$NAME:staff" "$DIR/new/home"
+    mv "$DIR/new/home" "$LIVE"
+  fi
   chown "$NAME:staff" "$LIVE"
   chmod -N "$LIVE"
   chmod 700 "$LIVE"
@@ -298,19 +328,19 @@ check() {
   must "the account can read the model" as test -r "$DIR/model.gguf"
   must "bob starts for the account (--version)" as "$DIR/node" "$DIR/bob/bin/bob" --version
   must "bob reads this llama-server and this model in the settings" settings
-  must "nobody else can open the account's home" \
+  must "other ordinary accounts cannot open the account's home" \
     [ "$(find "$LIVE" -maxdepth 0 -user "$NAME" -perm 700 ! -acl 2>/dev/null)" ]
   must "the account is hidden and has no password" \
     [ "$(dscl . -read "/Users/$NAME" IsHidden Password 2>/dev/null |
       grep -cE '(IsHidden: 1|Password: \*)$')" = 2 ]
-  must "sshd takes one key for the account, and the key gets a terminal only" one_key
-  must "sshd starts bob for a login of the account" starts_bob
-  must "sshd reads this script's rule for the account first, and all of it holds" whole_rule
+  must "the key file has one key: a terminal for the talk, a login without one for the sign-in, no forwards" one_key
+  must "the account can run the login file, and it is what this script writes" starts_bob
+  must "the rule's file is the first that sshd reads, and a login from this Mac gets its nine values" whole_rule
   if known /Groups "$LIST"; then
     must "the account is in macOS's list for Remote Login" there entry
   fi
   [ "$wrong" = 0 ] ||
-    stop "see WRONG above. The same setup again repairs what is this script's own; a folder above or another file of sshd it leaves alone."
+    stop "see WRONG above. The same setup again can repair what this script has made and knows again. The folders above and other files of sshd it leaves alone."
   echo "The key that may log in: $(ssh-keygen -lf "$DIR/keys")"
   echo "Ready: ssh $NAME@$(hostname)"
 }
@@ -321,9 +351,10 @@ remove() {
     return
   fi
   ours || stop "$DIR is not from this script. Nothing was changed."
+  only_ours
   swap_back
   gone=
-  if listed account && there account; then
+  if there account; then
     number
     # From here on no key logs in: a new sign-in would leave a token that nobody revokes.
     : >"$DIR/keys"
@@ -332,17 +363,21 @@ remove() {
     agent=$(cat "$DIR/agent")
     grant=$LIVE/.bob/host/google/$agent/policy.json
     # A sign-in that was killed can leave its token in the .tmp, which the revoke would remove unread.
-    # So each .tmp gets a name of its own first. Then each file is revoked, in the place of $grant.
+    # So a .tmp gets a name of its own first. Then one file after the other is revoked, in the place of
+    # $grant, up to the first that fails.
     cut=$grant.cut.$(date +%s).$$
     for file in "$grant.tmp" "$grant" "$grant".cut.* "$cut"; do
       [ -e "$file" ] || continue
-      if [ "$file" = "$grant.tmp" ]; then
-        as mv "$file" "$cut" && continue
-      elif [ "$file" = "$grant" ] || as mv "$file" "$grant"; then
-        as "$DIR/node" "$DIR/bob/bin/bob" google revoke --agent "$agent" && continue
+      if [ "$file" = "$grant.tmp" ]; then to=$cut; else to=$grant; fi
+      if [ "$file" != "$to" ] && ! as mv "$file" "$to"; then
+        failed="$file could not be moved, and nothing was asked of Google for it"
+      elif [ "$to" = "$cut" ] || as "$DIR/node" "$DIR/bob/bin/bob" google revoke --agent "$agent"; then
+        continue
+      else
+        failed="the revoke or its cleanup did not finish: see bob's lines above"
       fi
-      [ "$1" = --without-revoke ] || stop "Google has not taken bob's access back; the account stays."
-      echo "Take bob's access away yourself: myaccount.google.com/connections"
+      [ "$1" = --without-revoke ] || stop "$failed. The account stays."
+      echo "$failed. Take bob's access away yourself: myaccount.google.com/connections"
     done
     # A run that is cut after this has nothing more to revoke.
     [ ! -e "${grant%/*}" ] || as rm -rf "${grant%/*}" || [ "$1" = --without-revoke ] ||
@@ -357,16 +392,18 @@ remove() {
     end_all pkill -KILL -U "$id"
     dscl . -delete "/Users/$NAME"
     gone="${gone}the account $NAME, "
-  elif [ "$1" != --without-revoke ] && listed home &&
-    [ -n "$(find "$LIVE" -path "*/.bob/host/google/*/policy.json*" 2>/dev/null)" ]; then
-    stop "the account $NAME is gone, but its home still has a grant of bob's at Google. The same setup again makes the account, and remove then gives the access back; or use --without-revoke."
+  elif [ "$1" != --without-revoke ] && there home; then
+    left=$(find "$LIVE" -path "*/.bob/host/google/*/policy.json*") ||
+      stop "the account $NAME is gone, and $LIVE could not be searched for a grant. It stays."
+    [ -z "$left" ] ||
+      stop "the account $NAME is gone, but there can be a grant in $left. The same setup makes the account again; then try remove again. Or use --without-revoke."
   fi
   # Only now: without the rule, sshd would look for keys in the home.
-  if listed rule && there rule; then
+  if there rule; then
     rm -f "$RULE"
     gone="${gone}its login rule, "
   fi
-  if listed home && there home; then
+  if there home; then
     rm -rf "$LIVE"
     gone="${gone}its home, "
   fi
