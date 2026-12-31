@@ -34,12 +34,18 @@ stop() {
   exit 1
 }
 as() { sudo -H -u "$NAME" -- "$@"; }
+# A command can print a part of its answer and then fail. So what decides something is read first, with a
+# look at whether that worked, and then the shell compares. A `$(...)` in a condition, or a pipeline, would
+# lose the failure.
 ours() {
-  [ -d "$DIR" ] && [ ! -L "$DIR" ] && [ -f "$DIR/made" ] &&
-    [ "$(stat -f %u "$DIR" "$DIR/made" | sort -u)" = 0 ] && [ "$(head -n 1 "$DIR/made")" = "$MARK" ]
+  if [ ! -d "$DIR" ] || [ -L "$DIR" ] || [ ! -f "$DIR/made" ]; then return 1; fi
+  owners=$(stat -f %u "$DIR" "$DIR/made") || stop "macOS does not say whose $DIR is."
+  first=$(head -n 1 "$DIR/made") || stop "the record in $DIR cannot be read."
+  [ "$owners" = "0${BREAK}0" ] && [ "$first" = "$MARK" ]
 }
-# Whether $2 is one of the lines of $1. The shell compares: a program that fails here would say no.
+# Whether $2 is one of the lines of $1, and whether one of them ends with it.
 has() { case $BREAK$1$BREAK in *"$BREAK$2$BREAK"*) ;; *) return 1 ;; esac; }
+ends() { case $1$BREAK in *"$2$BREAK"*) ;; *) return 1 ;; esac; }
 # Whether the record has the line $1.
 listed() {
   [ -e "$DIR/made" ] || return 1
@@ -68,24 +74,27 @@ numbers() {
   esac
 }
 # Whether one of the others has the number $1.
-taken() { case $others in *" $1$BREAK"*) ;; *) return 1 ;; esac; }
+taken() { ends "$others" " $1"; }
+# Whether something is at $1. On a case-insensitive volume `-e` also finds the name in other letters
+# (_BobTalk). But its no can be an error, so `find` has to agree with it.
+exists() {
+  if [ -e "$1" ] || [ -L "$1" ]; then return 0; fi
+  { seen=$(find "${1%/*}" -maxdepth 1 -iname "${1##*/}") && [ -z "$seen" ]; } ||
+    stop "macOS does not say whether $1 is there."
+  return 1
+}
 there() {
   case $1 in
     account) known /Users "$NAME" ;;
-    home)
-      # On a case-insensitive volume `-e` also finds the name in other letters (_BobTalk). But its no can
-      # be an error, so `find` has to agree with it.
-      if [ -e "$LIVE" ] || [ -L "$LIVE" ]; then return 0; fi
-      { seen=$(find "${LIVE%/*}" -maxdepth 1 -iname "${LIVE##*/}") && [ -z "$seen" ]; } ||
-        stop "macOS does not say whether $LIVE is there."
-      return 1
-      ;;
-    rule) [ -e "$RULE" ] || [ -L "$RULE" ] ;;
+    home) exists "$LIVE" ;;
+    rule) exists "$RULE" ;;
     entry)
       known /Groups "$LIST" || return 1
-      case $(dseditgroup -o checkmember -m "$NAME" "$LIST" 2>&1) in
+      # It fails with its no, too. So a no is only the whole sentence.
+      said=$(dseditgroup -o checkmember -m "$NAME" "$LIST" 2>&1) || said="failed: $said"
+      case $said in
         yes*) ;;
-        no*) return 1 ;;
+        *"no $NAME is NOT a member of $LIST") return 1 ;;
         *) stop "macOS does not say whether $NAME is in $LIST." ;;
       esac
       ;;
@@ -97,7 +106,7 @@ known_again() {
   case $1 in
     account)
       name=$(dscl . -read "/Users/$NAME" RealName) || stop "macOS does not say whose account $NAME is."
-      mark=$(made account)
+      mark=$(made account) || stop "the record in $DIR cannot be read."
       [ -n "$mark" ] || return 1
       case $name in *"($mark)") ;; *) return 1 ;; esac
       # To macOS two accounts with one number are one: the same files, and one end for all their programs.
@@ -108,13 +117,17 @@ known_again() {
       ;;
     home)
       if [ ! -d "$LIVE" ] || [ -L "$LIVE" ]; then return 1; fi
-      of=$(stat -f %u "$LIVE")
+      of=$(stat -f %u "$LIVE") || stop "macOS does not say whose $LIVE is."
       listed "number $of" || return 1
       # When the account is gone, another one can get its number, and a home of its own in this place.
       numbers
       ! taken "$of"
       ;;
-    rule) [ ! -L "$RULE" ] && listed "rule $(shasum -a 256 <"$RULE")" ;;
+    rule)
+      [ ! -L "$RULE" ] || return 1
+      sum=$(shasum -a 256 <"$RULE") || stop "$RULE cannot be read."
+      listed "rule $sum"
+      ;;
   esac
 }
 only_ours() {
@@ -146,29 +159,29 @@ end_all() {
 }
 has_sum() { echo "$1  $2" | shasum -a 256 -c >/dev/null 2>&1; }
 
-# What sshd has to say for a login of the account. The two `none` switch off other sources of keys. No
-# here-document: where sh cannot write one, nothing would be left to compare.
-rule() {
-  echo "AuthorizedKeysFile $DIR/keys
-AuthorizedKeysCommand none
-TrustedUserCAKeys none
-AuthenticationMethods publickey
-ForceCommand $DIR/login
-DisableForwarding yes
-PermitUserRC no
-ClientAliveInterval 15
-ClientAliveCountMax 3"
-}
+# What sshd has to say for a login of the account. The two `none` switch off other sources of keys.
+VALUES="  AuthorizedKeysFile $DIR/keys
+  AuthorizedKeysCommand none
+  TrustedUserCAKeys none
+  AuthenticationMethods publickey
+  ForceCommand $DIR/login
+  DisableForwarding yes
+  PermitUserRC no
+  ClientAliveInterval 15
+  ClientAliveCountMax 3"
 # Whether sshd with the configuration file $1 says all of that.
-rule_holds() {
-  said=$(/usr/sbin/sshd -T -f "$1" -C "user=$NAME,host=localhost,addr=127.0.0.1") &&
-    rule | while read -r line; do printf '%s\n' "$said" | grep -qixF "$line" || exit 1; done
-}
+rule_holds() (
+  said=$(/usr/sbin/sshd -T -f "$1" -C "user=$NAME,host=localhost,addr=127.0.0.1") || exit 1
+  IFS=$BREAK
+  for line in $VALUES; do printf '%s\n' "$said" | grep -qixF "${line#  }" || exit 1; done
+)
 # Whether the Include is the first directive, and the rule's file the first one in the folder $1. What
 # then holds for a login, `rule_holds` asks for one connection.
 rule_first() {
-  [ "$(awk '!/^[[:space:]]*(#|$)/ { print tolower($1), $2; exit }' "$SSHD")" = "include $SSHD.d/*" ] &&
-    [ "$(find "$1" -mindepth 1 -maxdepth 1 ! -name '.*' | sort | head -n 1)" = "$1/${RULE##*/}" ]
+  line=$(awk '!/^[[:space:]]*(#|$)/ { print tolower($1), $2; exit }' "$SSHD") || return 1
+  where=$1
+  set -- "$where"/*
+  [ "$line" = "include $SSHD.d/*" ] && [ "$1" = "$where/${RULE##*/}" ]
 }
 # What sshd starts for each login of the account, whatever the client asks for.
 login() {
@@ -248,10 +261,11 @@ setup() {
   [ ${#agent} -le 64 ] || stop "an agent's name has 64 characters at most."
   case $folder in /*) ;; *) stop "give the whole path of the folder, from / on." ;; esac
   owner=$(stat -f %Su "$folder")
-  if [ -e "$DIR" ] || [ -L "$DIR" ]; then
+  if exists "$DIR"; then
     ours || stop "$DIR is there, but not from this script. Nothing was changed."
-    if [ -s "$DIR/agent" ] && [ "$(cat "$DIR/agent")" != "$agent" ]; then
-      stop "$NAME belongs to $(cat "$DIR/agent"). Use remove first."
+    if [ -s "$DIR/agent" ]; then
+      before=$(cat "$DIR/agent") || stop "$DIR/agent cannot be read."
+      [ "$before" = "$agent" ] || stop "$NAME belongs to $before. Use remove first."
     fi
   fi
   only_ours
@@ -291,7 +305,7 @@ setup() {
   # sshd's rule: tried first in a copy of the configuration, in the place that it will have.
   cp -RL "$SSHD.d" "$DIR/new/sshd_config.d"
   sed "s|[^[:space:]\"=]*sshd_config\.d|$DIR/new/sshd_config.d|g" "$SSHD" >"$DIR/new/config"
-  { echo "Match User $NAME" && rule | sed 's/^/  /'; } >"$DIR/new/sshd_config.d/${RULE##*/}"
+  echo "Match User $NAME$BREAK$VALUES" >"$DIR/new/sshd_config.d/${RULE##*/}"
   { rule_first "$DIR/new/sshd_config.d" && rule_holds "$DIR/new/config"; } ||
     stop "sshd would not take the rule first and whole, because of $SSHD or a file in $SSHD.d. $AS_BEFORE"
 
@@ -367,10 +381,18 @@ check() {
       (subpath "/usr/local") (subpath "/Volumes") (subpath "/Users"))' "$DIR/$1" --version
   }
   settings() { names_ours "$DIR/node" "$DIR/bob" <"$DIR/agents/$agent/bob.yaml"; }
-  one_key() {
-    [ "$(grep -c . "$DIR/keys")" = 1 ] && grep -q '^restrict,pty ' "$DIR/keys" && ssh-keygen -lf "$DIR/keys"
+  home() { found=$(find "$LIVE" -maxdepth 0 -user "$NAME" -perm 700 ! -acl) && [ "$found" ]; }
+  hidden() {
+    said=$(dscl . -read "/Users/$NAME" IsHidden Password) &&
+      ends "$said" "IsHidden: 1" && ends "$said" "Password: *"
   }
-  starts_bob() { as test -x "$DIR/login" && login | cmp -s - "$DIR/login"; }
+  one_key() {
+    line=$(cat "$DIR/keys") || return 1
+    case $line in *"$BREAK"*) return 1 ;; "restrict,pty "*) ssh-keygen -lf "$DIR/keys" ;; *) return 1 ;; esac
+  }
+  starts_bob() {
+    as test -x "$DIR/login" && file=$(cat "$DIR/login") && text=$(login) && [ "$file" = "$text" ]
+  }
   number_alone() { numbers && [ "$own" ] && ! taken "$own"; }
   whole_rule() { rule_first "${RULE%/*}" && rule_holds "$SSHD"; }
   if ! ours || [ ! -s "$DIR/agent" ]; then stop "there is no account of this script."; fi
@@ -381,11 +403,8 @@ check() {
   must "the account can read the model" as test -r "$DIR/model.gguf"
   must "bob starts for the account (--version)" as "$DIR/node" "$DIR/bob/bin/bob" --version
   must "bob reads this llama-server and this model in the settings" settings
-  must "the account's home belongs to it, with mode 0700 and no ACL" \
-    [ "$(find "$LIVE" -maxdepth 0 -user "$NAME" -perm 700 ! -acl 2>/dev/null)" ]
-  must "the account is hidden and has no password" \
-    [ "$(dscl . -read "/Users/$NAME" IsHidden Password 2>/dev/null |
-      grep -cE '(IsHidden: 1|Password: \*)$')" = 2 ]
+  must "the account's home belongs to it, with mode 0700 and no ACL" home
+  must "the account is hidden and has no password" hidden
   must "no other account has its number" number_alone
   must "the key file has one key, and it says restrict,pty: a terminal, and no forwards" one_key
   must "the account can run the login file, and it is what this script writes" starts_bob
@@ -419,7 +438,7 @@ unrevoked() {
 }
 remove() {
   mode=$1
-  if [ ! -e "$DIR" ] && [ ! -L "$DIR" ]; then
+  if ! exists "$DIR"; then
     echo "There is nothing of this script to remove."
     return
   fi
@@ -447,6 +466,8 @@ remove() {
         unrevoked "$file could hold a grant, and that is not where bob writes the one of $agent"
       elif [ "$file" = "$grant.tmp" ]; then
         tmp=$file
+      elif [ "$file" = "$grant" ]; then
+        known=$file$known
       else
         known=$known$BREAK$file
       fi
@@ -461,9 +482,8 @@ remove() {
         unrevoked "$tmp could not be moved, and nothing was asked of Google for it"
       fi
     fi
-    # Then one file after the other is revoked, in the place of $grant. Without `--without-revoke` the
-    # first that fails stops it.
-    known=$(printf '%s\n' "$known" | sort)
+    # Then one file after the other is revoked, in the place of $grant, which comes first. Without
+    # `--without-revoke` the first that fails stops it.
     for file in $known; do
       if [ "$file" != "$grant" ] && ! as mv "$file" "$grant"; then
         unrevoked "$file could not be moved, and nothing was asked of Google for it"
@@ -501,9 +521,9 @@ remove() {
     rm -rf "$LIVE"
     gone="${gone}its home, "
   fi
-  sed -nE 's|^temp (/var/folders/[A-Za-z0-9_+]+/[A-Za-z0-9_+]+)$|\1|p' "$DIR/made" | while read -r temp; do
-    rm -rf "$temp" || echo "macOS keeps $temp"
-  done
+  temps=$(sed -nE 's|^temp (/var/folders/[A-Za-z0-9_+]+/[A-Za-z0-9_+]+)$|\1|p' "$DIR/made") ||
+    stop "the record in $DIR cannot be read. Run remove again."
+  for temp in $temps; do rm -rf "$temp" || echo "macOS keeps $temp"; done
   find "$DIR" -mindepth 1 -maxdepth 1 ! -name made -exec rm -rf {} +
   # It loses its name with the record in it, as it got it.
   old=$(mktemp -d /private/var/tmp/bob-talk.XXXXXX)

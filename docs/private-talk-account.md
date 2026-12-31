@@ -104,13 +104,13 @@ A run that is cut can leave a folder `bob-talk.*` in `/var/tmp`, with at most th
 sudo sh private-talk-account.sh remove
 ```
 
-When it knows the account again, has read its number and no other account has that number, it empties the
-key file, so that the key does not get in until the next `setup`, and ends the talk. If it stops before
-that, the key can still work. Then it runs `bob google revoke` for one grant after the other that is in the
-home, also for one that a killed sign-in has left, up to the first that fails. In that case, and when such a
-file cannot be read or moved, the account stays: read bob's lines and run it again. The `.tmp` file of a
-killed sign-in is gone, though, when another talk has got as far as the lock of the policy since: bob
-removes it then.
+It first makes sure that the account is its own, and also the home and the rule if they are there, and that
+no other account has the account's number. Only then does it empty the key file, so that the key does not
+get in until the next `setup`, and end the talk. If it stops before that, the key can still work. Then it
+runs `bob google revoke` for one grant after the other that is in the home, also for one that a killed
+sign-in has left, up to the first that fails. In that case, and when such a file cannot be read or moved,
+the account stays: read bob's lines and run it again. The `.tmp` file of a killed sign-in is gone, though,
+when another talk has got as far as the lock of the policy since: bob removes it then.
 `remove --without-revoke` goes on all the same; then take bob's access away yourself, signed in as the agent's
 account, at <https://myaccount.google.com/connections>. Without a grant there is nothing to revoke.
 
