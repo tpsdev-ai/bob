@@ -81,6 +81,11 @@ interface Options {
   question?: boolean;
   /** The app that another sign-in keeps while the browser is open here. */
   meanwhile?: string;
+  /** The same, but before the other machine names its address. */
+  earlier?: string;
+  /** What the other machine writes after its last line, and the exit code of its command. */
+  after?: string;
+  exit?: number;
 }
 
 /** What the stand-in logs: its arguments, what the talk has as its terminal, a line of the sign-in. */
@@ -133,6 +138,9 @@ function setUp(options: Options = {}) {
     delayMs: options.delayMs,
     question: options.question,
     meanwhile: options.meanwhile && { file: signIns, text: options.meanwhile },
+    earlier: options.earlier && { file: signIns, text: options.earlier },
+    after: options.after,
+    exit: options.exit,
   };
   writeFileSync(join(state, "codes.json"), JSON.stringify(options.codes ?? [0]));
   const env = {
@@ -241,6 +249,9 @@ describe("bob talk --ssh: the sign-in (bob#613)", () => {
       const screen = talk.screen();
       expect(screen).toContain(`Signed in as ${ACCOUNT}. Calendars: 2.`);
       expect(screen).toContain("Google ends this access in 7 days.");
+      // The stand-in for one of the two programs that open a page.
+      const opener = process.platform === "darwin" ? "open" : "xdg-open";
+      expect(browserCalls(t).map(({ role }) => role)).toEqual([opener]);
       expect(readFileSync(join(t.state, "port-after"), "utf8")).toBe("closed");
       const calls = sshCalls(t).map(({ argv }) => argv);
       expect(calls).toEqual([TALK_ARGS, ["-T", ...SSH_ARGS, LOGIN], TALK_ARGS]);
@@ -254,6 +265,24 @@ describe("bob talk --ssh: the sign-in (bob#613)", () => {
     },
     LIMIT,
   );
+
+  for (const [platform, opener] of [
+    ["darwin", "open"],
+    ["linux", "xdg-open"],
+  ] as const) {
+    it(
+      `opener: on ${platform} the program is ${opener}`,
+      async () => {
+        const refusedLine = { done: true, account: ACCOUNT, calendars: 2 };
+        const t = setUp({ codes: [77, 0], mode: "refused-line", browser: "ok", refusedLine });
+        const as = `Object.defineProperty(process,'platform',{value:'${platform}'})`;
+        t.env.NODE_OPTIONS = `--import=data:text/javascript,${encodeURIComponent(as)}`;
+        expect(await t.open().ends()).toBe(0);
+        expect(browserCalls(t).map(({ role }) => role)).toEqual([opener]);
+      },
+      LIMIT,
+    );
+  }
 
   const tampered = [
     "site",
@@ -307,6 +336,22 @@ describe("bob talk --ssh: the sign-in (bob#613)", () => {
   );
 
   it(
+    "other-app: another first sign-in that ends before the address comes decides, too",
+    async () => {
+      const earlier = "another-client.apps.example.com";
+      const t = setUp({ codes: [77, 0], mode: "signin", browser: "ok", earlier });
+      mkdirSync(join(t.home, ".bob", "host", "sign-ins"), { recursive: true });
+      const talk = t.open();
+      expect(await talk.ends()).toBe(1);
+      expect(talk.screen()).toContain("another app at Google");
+      expect(browserCalls(t)).toEqual([]);
+      expect(readFileSync(t.signIns, "utf8")).toBe(earlier);
+      expect(existsSync(join(t.host, "google", AGENT, "policy.json"))).toBe(false);
+    },
+    LIMIT,
+  );
+
+  it(
     "other-app: the same client id goes on",
     async () => {
       const t = setUp({ codes: [77, 0], mode: "signin", browser: "ok" });
@@ -315,6 +360,28 @@ describe("bob talk --ssh: the sign-in (bob#613)", () => {
       const talk = t.open();
       expect(await talk.ends()).toBe(0);
       expect(talk.screen()).toContain("Signed in as");
+      // Google named no end of the access.
+      expect(talk.screen()).not.toContain("Google ends this access");
+    },
+    LIMIT,
+  );
+
+  it(
+    "kept-app: a file that a killed sign-in left with the same process id stays as it is",
+    async () => {
+      const t = setUp({ codes: [77, 0], mode: "signin", browser: "ok" });
+      const folder = join(t.home, ".bob", "host", "sign-ins");
+      mkdirSync(folder, { recursive: true });
+      writeFileSync(join(folder, "other-login"), "another-client.apps.example.com");
+      // The shell's process id becomes the one of bob.
+      const run = `ln "${folder}/other-login" "${folder}/.$$"; exec node "${BOB}" talk --ssh ${LOGIN}`;
+      const talk = terminal(cleanups, ["sh", "-c", run], t.env, t.root);
+      expect(await talk.ends()).toBe(0);
+      expect(readFileSync(join(folder, "other-login"), "utf8")).toBe(
+        "another-client.apps.example.com",
+      );
+      expect(readFileSync(t.signIns, "utf8")).toBe(CLIENT_ID);
+      expect(keptFiles(t).filter((name) => name.startsWith("."))).toHaveLength(1);
     },
     LIMIT,
   );
@@ -436,18 +503,25 @@ describe("bob talk --ssh: the sign-in (bob#613)", () => {
   }
 
   const DONE = { done: true, account: ACCOUNT, calendars: 2 };
-  for (const [what, mode, refusedLine] of [
+  const UNCONFIRMED = JSON.stringify({ unconfirmed: "the disk did not confirm it", now: "x" });
+  for (const [what, mode, refusedLine, more] of [
     ["to which the code could not be written", "deaf", DONE],
     ["that names no account", "refused-line", { done: true, calendars: 2 }],
     ["that names another account", "refused-line", { ...DONE, account: "other-a@example.com" }],
     ["that names no calendars", "refused-line", { done: true, account: ACCOUNT }],
     ["whose number of days is a text", "refused-line", { ...DONE, days: "7" }],
     ["that ends with another line", "refused-line", { now: "policy on disk: active" }],
-  ] as const) {
+    ["that is not done", "refused-line", { ...DONE, done: false }],
+    ["that says more", "refused-line", DONE, { after: `${UNCONFIRMED}\n` }],
+    ["that says more, cut off", "refused-line", DONE, { after: UNCONFIRMED.slice(0, 9) }],
+    ["that says more than a line can hold", "refused-line", DONE, { after: "x".repeat(9000) }],
+    ["whose command ends with 1", "refused-line", DONE, { exit: 1 }],
+    ["whose command does not end", "refused-line", DONE, { stay: true }],
+  ] as ReadonlyArray<readonly [string, string, object, Options?]>) {
     it(
       `not-done: a machine ${what} has not confirmed the sign-in`,
       async () => {
-        const t = setUp({ codes: [77, 0], mode, browser: "ok", refusedLine });
+        const t = setUp({ codes: [77, 0], mode, browser: "ok", refusedLine, ...more });
         const talk = t.open();
         expect(await talk.ends()).toBe(1);
         expect(talk.screen()).not.toContain("Signed in as");
@@ -497,11 +571,14 @@ describe("bob talk --ssh: the sign-in (bob#613)", () => {
         codes: [77, 0],
         mode: "refused-line",
         browser: "ok",
-        refusedLine: { refused: "first\nsecond\u001B[31mred\u001B[0m" },
+        refusedLine: { refused: `first\nsecond\u001B[31mred\u001B[0m${"x".repeat(980)}` },
       });
       const talk = t.open();
       expect(await talk.ends()).toBe(1);
       const screen = talk.screen();
+      // One thousand characters of it, and no more.
+      const shown = /Not signed in: ([^\r\n]*)/.exec(screen)?.[1] ?? "";
+      expect(shown).toBe(`first second [31mred [0m${"x".repeat(976)}`);
       expect(screen).toContain("Not signed in: first second");
       expect(screen).not.toContain("\u001B[31m");
       const lines = screen.split(/\r?\n/).filter((line) => line.includes("Not signed in"));
@@ -595,7 +672,7 @@ describe("bob talk --ssh: the sign-in (bob#613)", () => {
       const t = setUp({ codes: [77, 77], mode: "signin", browser: "ok" });
       const talk = t.open();
       expect(await talk.ends()).toBe(1);
-      expect(talk.screen()).toContain("Google took the sign-in, but gives no access yet");
+      expect(talk.screen()).toContain("The sign-in worked, but the talk asks for another one.");
       expect(sshCalls(t)).toHaveLength(3);
     },
     LIMIT,
@@ -725,7 +802,7 @@ describe("bob talk --ssh: arguments (bob#613)", () => {
     );
   }
 
-  for (const login of ["_a", "a".repeat(128), "user@host.example", "A-1_b.c"]) {
+  for (const login of ["7", "_a", "a".repeat(128), "user@host.example", "A-1_b.c"]) {
     it(
       `arguments: ssh gets the login ${login.slice(0, 20)} as it is`,
       async () => {

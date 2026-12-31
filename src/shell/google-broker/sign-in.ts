@@ -84,17 +84,21 @@ async function outOfTimeMachine(dir: string): Promise<void> {
   if (!stdout.startsWith("[Excluded]")) await tmutil("addexclusion");
 }
 
-export async function* linesOf(input: GoogleSignInOptions["input"]): AsyncGenerator<string> {
+/** The lines of `input`; the end gives what came after the last line break. */
+export async function* linesOf(
+  input: GoogleSignInOptions["input"],
+): AsyncGenerator<string, string> {
   let held = "";
   for await (const chunk of input) {
     held += typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("latin1");
     for (let end = held.indexOf("\n"); end >= 0; end = held.indexOf("\n")) {
-      if (end > MAX_LINE_CHARS) return;
+      if (end > MAX_LINE_CHARS) return held;
       yield held.slice(0, end);
       held = held.slice(end + 1);
     }
-    if (held.length > MAX_LINE_CHARS) return;
+    if (held.length > MAX_LINE_CHARS) return held;
   }
+  return held;
 }
 
 /** Reads the next line as an object. The deadline is one for all lines. */
