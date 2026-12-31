@@ -668,6 +668,38 @@ describe("bob talk --ssh: the sign-in (bob#613)", () => {
   );
 
   it(
+    "no-browser: when the browser program cannot start, the address is shown once, and opening it by hand signs in",
+    async () => {
+      const t = setUp({ codes: [77, 0], mode: "signin", browser: "ok" });
+      const usual = { ...t.env };
+      // Only the stand-in ssh and node: a search that goes on would find the real browser program.
+      for (const opener of ["open", "xdg-open"]) rmSync(join(t.bin, opener));
+      symlinkSync(Bun.which("node") ?? "", join(t.bin, "node"));
+      t.env.PATH = t.bin;
+      const talk = t.open();
+      await talk.shows("on this computer:");
+      await until(
+        () => talk.screen().includes(`${askedFor(t)}\r\n`),
+        () => talk.screen(),
+      );
+      expect(browserCalls(t)).toEqual([]);
+      const byHand = spawnSync("node", [FIXTURE, String(askedFor(t))], {
+        env: { ...usual, BOB_REMOTE_SSH_ROLE: "open" },
+        timeout: 20_000,
+      });
+      expect(byHand.status).toBe(0);
+      expect(await talk.ends()).toBe(0);
+      const screen = talk.screen();
+      expect(
+        screen.split("The browser program did not start or ended with an error."),
+      ).toHaveLength(2);
+      expect(screen.split(`on this computer:\r\n${askedFor(t)}\r\n`)).toHaveLength(2);
+      expect(screen).toContain("Signed in as");
+    },
+    LIMIT,
+  );
+
+  it(
     "once: a talk that ends with 77 again after the sign-in ends with 1, and never signs in twice",
     async () => {
       const t = setUp({ codes: [77, 77], mode: "signin", browser: "ok" });
