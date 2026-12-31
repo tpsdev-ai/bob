@@ -153,8 +153,8 @@ Commands:
                       Flags: --agent <id> --grant <file>
   google revoke       Disable an agent's Google read grant, then revoke its Google
                       credentials and delete their keychain entries. Rerun it
-                      until it reports "revoked"; if it reports the policy
-                      unreadable, it also says when to remove that file.
+                      until it reports "revoked". If the policy is unreadable,
+                      keep the file until revoke says that it may be removed.
                       Flags: --agent <id>
   launch <name>       The agent's session, with its resolved role tool
                       allowlist. This is what bin/<name> runs.

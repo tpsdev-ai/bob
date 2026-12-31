@@ -63,7 +63,7 @@ import {
   TOKEN_URL,
   writeOAuthClient,
 } from "./google-fake-478.js";
-import { watchWrites } from "./google-locks-613.js";
+import { holdLock, watchWrites } from "./google-locks-613.js";
 
 let hostRoot: string;
 
@@ -461,8 +461,11 @@ describe("bob#613 — revoke with the token in the file", () => {
     expect(onDisk().raw).toContain(TOKEN);
 
     // The file says that there is no token any more, or never had one.
-    for (const refreshToken of [null, undefined]) {
-      handWritten({ ...basePolicy(), extra: "one", refreshToken });
+    for (const body of [
+      { ...basePolicy(), extra: "one", refreshToken: null },
+      { ...basePolicy(), status: "paused" },
+    ]) {
+      handWritten(body);
       const none = await revokeFile(googleRevoke(() => ({ status: 200 })).egress, emptyKeychain());
       expect(none.code).toBe(1);
       expect(none.lines).toContain(
@@ -471,8 +474,16 @@ describe("bob#613 — revoke with the token in the file", () => {
       expect(none.text).not.toContain("myaccount.google.com/connections");
     }
 
-    // A broken file, or one with a token that is none: nobody knows whether it held one.
-    for (const body of ["{", "[]", { ...basePolicy(), refreshToken: "a b" }]) {
+    // A broken file, one with a token that is none, or one with a key or a version that bob does
+    // not know: nobody knows whether it held one.
+    for (const body of [
+      ...["{", "[]", { ...basePolicy(), refreshToken: "a b" }],
+      ...[
+        { ...basePolicy(), refreshTokeN: TOKEN },
+        { ...basePolicy(), version: 5 },
+      ],
+      { ...basePolicy(), version: 3, refreshTokeN: TOKEN },
+    ]) {
       handWritten(body);
       const g2 = googleRevoke(() => ({ status: 200 }));
       const broken = await revokeFile(g2.egress, emptyKeychain());
@@ -500,8 +511,11 @@ describe("bob#613 — revoke with the token in the file", () => {
       for (const [body, line] of [
         ["{", restore],
         [{ ...basePolicy(), refreshToken: "a b" }, restore],
-        // A version that kept its tokens in the keychain only.
-        [{ ...basePolicy(), version: 3 }, none],
+        [{ ...basePolicy(), refreshTokeN: TOKEN }, restore],
+        // The versions that kept their tokens in the keychain only, with the keys they had.
+        [{ ...basePolicy(), version: 3, issuer: "a", expiresAt: "b" }, none],
+        [{ ...basePolicy(), version: 2, principalId: "1", dmChannelId: "2" }, none],
+        [{ ...basePolicy(), version: 1 }, none],
       ] as const) {
         handWritten(body);
         const r = await revokeFile(yes(), keychain);
@@ -562,6 +576,99 @@ describe("bob#613 — revoke with the token in the file", () => {
     expect(r.code).toBe(1);
     expect(r.lines).toContain("the policy changed while revoke ran; rerun bob google revoke");
     expect(onDisk().raw).toBe(other);
+  });
+
+  const DAMAGED = { ...basePolicy({ revision: 4 }), extra: "one", refreshToken: TOKEN };
+  const ANOTHER = { ...basePolicy({ revision: 9 }), extra: "one", refreshToken: "1//another" };
+
+  it.each([
+    ["another damaged file", () => handWritten(ANOTHER)],
+    ["a valid grant", () => void withToken(basePolicy({ revision: 8 }), "1//another")],
+    ["no file", () => rmSync(policyPath())],
+  ])(
+    "F17 damaged-compared: %s in the place of a damaged one after `use disabled`: nothing is revoked or deleted",
+    async (_name, change) => {
+      handWritten(DAMAGED);
+      const k = memoryKeychain();
+      await k.store.write(AGENT, "gmail", new Secret("1//left-gmail"));
+      const g = googleRevoke(() => ({ status: 200 }));
+      const now = () => (existsSync(policyPath()) ? onDisk().raw : undefined);
+      let other: string | undefined;
+      const r = await revokeFile(g.egress, k.store, (line) => {
+        if (line !== "use disabled") return;
+        change();
+        other = now();
+      });
+      expect(r.code).toBe(1);
+      expect(r.lines).toContain("the grant changed or could not be compared while revoke ran");
+      expect(g.seen()).toBe(0);
+      expect(k.entries.size).toBe(1);
+      expect(now()).toBe(other);
+    },
+  );
+
+  it.each([
+    ["another damaged file", () => handWritten(ANOTHER)],
+    [
+      "a valid grant for another account",
+      () => void withToken(basePolicy({ revision: 8, account: "b@example.com" }), "1//another"),
+    ],
+  ])(
+    "F18 damaged-kept: %s in the place of a damaged one while Google revokes is to be kept",
+    async (_name, change) => {
+      const changed = "changed or could not be compared while revoke ran: keep it and rerun bob";
+      for (const pending of [false, true]) {
+        handWritten(DAMAGED);
+        let other = "";
+        const g = googleRevoke(() => {
+          change();
+          other = onDisk().raw;
+          return { status: 200 };
+        });
+        const held = pending ? GrantJournal.open(join(dir(), "journal")) : undefined;
+        const r = await revokeFile(g.egress);
+        held?.close();
+        expect(r.code).toBe(1);
+        expect(g.sent).toEqual([TOKEN]);
+        expect(r.lines).toContain(
+          pending ? `  policy: it ${changed} google revoke` : `the policy ${changed} google revoke`,
+        );
+        expect(r.text).not.toContain("remove");
+        expect(onDisk().raw).toBe(other);
+      }
+    },
+  );
+
+  it("F19 damaged-uncompared: a lock that is held at the last look leaves the file, and says so", async () => {
+    handWritten(DAMAGED);
+    let free = () => {};
+    const g = googleRevoke(() => {
+      free = holdLock(join(dir(), "policy.lock"));
+      return { status: 200 };
+    });
+    const line =
+      "the policy changed or could not be compared while revoke ran: keep it and rerun bob google revoke";
+    const r = await revokeFile(g.egress, undefined, (said) => {
+      if (said === line) free();
+    });
+    expect(r.code).toBe(1);
+    expect(r.lines).toContain(line);
+    expect(r.text).not.toContain("remove");
+  }, 30_000);
+
+  it("F20 damaged-unread: a file that cannot be read at all stops nothing in the keychain, and is not called removable", async () => {
+    mkdirSync(dir(), { recursive: true, mode: 0o700 });
+    symlinkSync(policyPath(), policyPath());
+    const k = memoryKeychain();
+    await k.store.write(AGENT, "gmail", new Secret("1//left-gmail"));
+    const g = googleRevoke(() => ({ status: 200 }));
+    const r = await revokeFile(g.egress, k.store);
+    expect(r.code).toBe(1);
+    expect(g.sent).toEqual(["1//left-gmail"]);
+    expect(k.entries.size).toBe(0);
+    expect(r.lines).toContain(
+      "no credential is left in the keychain, but the unreadable policy can have held one: restore it and rerun bob google revoke, or remove bob's access at Google as said above and then remove the file",
+    );
   });
 
   it("F13 one-readable: a keychain that gives one of two entries has that one revoked, and the grant ends", async () => {
