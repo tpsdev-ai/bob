@@ -1182,9 +1182,11 @@ describe("bob talk: a model program of its own (bob#613)", () => {
         else if (how === "Ctrl-C") talk.type("\u0003");
         else process.kill(bob, "SIGKILL");
         await talk.shows("back");
+        const over = Date.now();
         await gone();
         // It is asked first, and has five seconds for its end.
         expect(existsSync(join(t.root, "program-told"))).toBe(true);
+        if (program === "stubborn") expect(Date.now() - over).toBeGreaterThan(3_500);
         expect(talk.child.exitCode).toBeNull();
       },
       LIMIT,
