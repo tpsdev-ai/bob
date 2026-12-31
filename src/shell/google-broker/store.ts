@@ -25,6 +25,17 @@ export class GoogleStoreError extends Error {
   }
 }
 
+/**
+ * The new file is in place, but the disk did not confirm its folder: after a power cut the old one
+ * can be back. Every other failure of a write leaves the old file.
+ */
+export class UnconfirmedWriteError extends GoogleStoreError {
+  constructor(path: string) {
+    super(`bob: ${path} was replaced, but the disk did not confirm it`);
+    this.name = "UnconfirmedWriteError";
+  }
+}
+
 /** Create a directory (mode 0700 requested), or accept one that exists with no group or other bits. */
 export function ensurePrivateDir(path: string): void {
   mkdirSync(path, { recursive: true, mode: 0o700 });
@@ -45,7 +56,7 @@ export function clearTemporary(path: string): void {
   rmSync(temporary(path), { force: true });
 }
 
-/** Whether this platform's kernel can hold a lock on a file, as macOS does. */
+/** Whether bob lets the kernel hold its locks: on macOS, where open() can take one. */
 export const KERNEL_LOCK = process.platform === "darwin";
 
 /**
@@ -103,8 +114,8 @@ export function takeLock(path: string): (() => void) | undefined {
 
 /**
  * Replace `path` with `data` through its temporary file (mode 0600 requested), renamed over it.
- * One writer at a time: every caller holds the lock of its folder. A write that fails removes its
- * temporary file.
+ * One writer at a time: every caller holds the lock of its folder. A write that fails tries to
+ * remove its temporary file. Throws UnconfirmedWriteError when only the folder could not be synced.
  */
 export function writeFileDurable(path: string, data: string): void {
   clearTemporary(path);
@@ -126,11 +137,15 @@ export function writeFileDurable(path: string, data: string): void {
     }
     throw err;
   }
-  const dirFd = openSync(dirname(path), O_RDONLY | O_DIRECTORY);
   try {
-    fsyncSync(dirFd);
-  } finally {
-    closeSync(dirFd);
+    const dirFd = openSync(dirname(path), O_RDONLY | O_DIRECTORY);
+    try {
+      fsyncSync(dirFd);
+    } finally {
+      closeSync(dirFd);
+    }
+  } catch {
+    throw new UnconfirmedWriteError(path);
   }
 }
 

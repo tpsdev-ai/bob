@@ -600,7 +600,7 @@ describe("bob#478 stage 2 — bob google setup", () => {
     const target = { hostRoot, agent: AGENT, keychain: keychain.store, egress: google.egress, out };
     expect(await revokeGoogleGrant(target)).toBe(1);
     expect(lines).toContain(
-      "credentials revoked and deleted; the policy is unreadable: restore or remove it",
+      "no credential of this grant remains; the policy is unreadable: remove it",
     );
     expect(google.seen.map((s) => formOf(s).token)).toEqual(["1//old-gmail", "1//old-calendar"]);
     expect(keychain.entries.size).toBe(0);

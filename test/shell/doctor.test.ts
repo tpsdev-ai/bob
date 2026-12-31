@@ -1602,7 +1602,7 @@ describe("private answers check (bob#478)", () => {
     'bob: the Google policy for "agent-a" at ~/.bob/host/google/agent-a/policy.json is malformed (the policy has an unknown key; it may hold version, status, agent, account, operations, calendars, labels, fields, revision, limits, lanModelPins); refusing.';
   const WRONG_ROLE =
     'bob: the Google policy for "agent-a" at ~/.bob/host/google/agent-a/policy.json is malformed (a share calendar entry must be reader); refusing.';
-  const POLICY_FIX = `do what the message says; if nothing helps, run ${REVOKE}, remove the policy file, run ${SETUP}`;
+  const POLICY_FIX = `do what the message says; if nothing helps, run ${REVOKE}, remove the policy file only when that says so, then run ${SETUP}`;
   interface Row {
     block?: string;
     /** What the policy says instead of the set-up one's values, its raw text, or no policy. */
