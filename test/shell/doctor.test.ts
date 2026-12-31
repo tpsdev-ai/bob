@@ -1739,6 +1739,16 @@ describe("private answers check (bob#478)", () => {
       },
       start: "on",
     },
+    "a model program and a model file that are not there": {
+      block: `${BLOCK}  server:\n    program: /nowhere/program\n    model_file: /nowhere/model.gguf\n`,
+      line: {
+        status: "fail",
+        detail:
+          'private_answers.server: the file of "program" is not there, or this account may not use it',
+        fix: "correct the path in bob.yaml or the file",
+      },
+      start: "on",
+    },
     "a folder in place of the model program": {
       block: `${BLOCK}  server:\n    program: /bin\n    model_file: /etc/hosts\n`,
       line: {
