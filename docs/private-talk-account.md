@@ -100,11 +100,13 @@ A run that is cut can leave a folder `bob-talk.*` in `/var/tmp`, with nothing bu
 sudo sh private-talk-account.sh remove
 ```
 
-It ends the talk. For each grant that is in the home, also one that a killed sign-in has left, it runs `bob
-google revoke`. While one of them fails, or its file cannot be read, the account stays: run it again.
-`remove --without-revoke` goes on all the same; then take bob's access away yourself, signed in as the agent's
-account, at <https://myaccount.google.com/connections>. Without a grant there is nothing to revoke. Then it
-removes the account, the rule, the home and at last `/Library/bob-talk`, and says which of them it has removed.
-When macOS does not answer a question about the account, `remove` stops and does not take that for a no.
+It ends the talk; after that the key does not log in until the next `setup`. For each grant that is in the
+home, also one that a killed sign-in has left, it runs `bob google revoke`. While one of them fails, or its
+file cannot be read, the account stays: run it again. The `.tmp` file of a killed sign-in is gone, though,
+when another talk has started since: bob removes it then. `remove --without-revoke` goes on all the same;
+then take bob's access away yourself, signed in as the agent's account, at
+<https://myaccount.google.com/connections>. Without a grant there is nothing to revoke. Then it removes the
+account, the rule, the home and at last `/Library/bob-talk`, and says which of them it has removed. When
+macOS does not answer a question about the account, `remove` stops and does not take that for a no.
 
 `setup` for another agent needs `remove` first.

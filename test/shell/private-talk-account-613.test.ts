@@ -348,6 +348,8 @@ describe.skipIf(process.env.BOB_ACCOUNT_PROOFS !== "1")("private-talk-account.sh
       const yes = done(words);
       expect(yes).toContain("Ready: ssh _bobtalk@");
       expect(yes).toContain(`The key that may log in: 256 ${sum} `);
+      const files = "agent agents bob bob.tgz keys llama-server login made model.gguf node";
+      expect(asRoot(`ls ${DIR}`).text.trim().split("\n").join(" ")).toBe(files);
       ready = machine();
       expect(administrator()).toBe(administratorBefore);
       const number = asRoot("id -u _bobtalk").text.trim();
@@ -565,6 +567,9 @@ describe.skipIf(process.env.BOB_ACCOUNT_PROOFS !== "1")("private-talk-account.sh
         ["dscl() { return 70; }", "check", says],
         [numbers, "remove", says],
         ["pkill() { return 3; }", "remove", "could not be ended"],
+        ...(hasList
+          ? [["dseditgroup() { return 70; }", "check", "WRONG  the account is in"] as const]
+          : []),
       ] as const) {
         const { code, text } = after(broken, then);
         expect([broken, then, code, text]).toEqual([
@@ -629,6 +634,10 @@ describe.skipIf(process.env.BOB_ACCOUNT_PROOFS !== "1")("private-talk-account.sh
       const open = await openTalk();
       const number = asRoot("id -u _bobtalk").text.trim();
       const temp = temporary();
+      // A program that does not end when it is asked to.
+      const loop = "n=0; while [ $n -lt 600 ]; do n=$((n+1)); sleep 1; done >/dev/null 2>&1 &";
+      const deaf = asAccount("sh", `trap "" TERM\n${loop}\necho $!\n`).text.trim();
+      expect(asRoot(`ps -p ${deaf}`).code).toBe(0);
       // What a second sign-in leaves that was killed before its last step: the new token is in the .tmp.
       const killed = (token: string) =>
         asAccount(
@@ -640,6 +649,7 @@ describe.skipIf(process.env.BOB_ACCOUNT_PROOFS !== "1")("private-talk-account.sh
       expect([early.code, early.text]).toEqual([1, expect.stringContaining("the account stays")]);
       expect(await open.ends()).not.toBe(0);
       expect(asRoot("id _bobtalk").code).toBe(0);
+      expect(run(["ssh", "talk", "id"]).text).toContain("Permission denied (publickey).");
       expect(revoked()).toEqual([]);
       // Then another one is killed. Its token must not take the place of the ones before.
       asRoot(`rm ${LIVE}/offline`);
@@ -654,6 +664,7 @@ describe.skipIf(process.env.BOB_ACCOUNT_PROOFS !== "1")("private-talk-account.sh
       expect(revoked()).toEqual(["1//refresh-1", "1//refresh-2", "1//refresh-3"]);
       expect(machine()).toBe(before);
       isGone(temp);
+      expect(asRoot(`ps -p ${deaf}`).code).toBe(1);
       expect(asRoot(`find /private /Users/Shared -xdev -user ${number} 2>/dev/null`).text).toBe("");
       expect(script("remove").text).toBe("There is nothing of this script to remove.\n");
     },
@@ -670,7 +681,7 @@ describe.skipIf(process.env.BOB_ACCOUNT_PROOFS !== "1")("private-talk-account.sh
         ["as*google*revoke*", ["1//refresh-1"]],
         ["as*rm*-rf*grant*", ["1//refresh-1"]],
         ["dscl*-delete*", ["1//refresh-1"]],
-        ["rm*-f*RULE*", ["1//refresh-1"]],
+        ["gone=*account*", ["1//refresh-1"]],
       ] as const) {
         done(words);
         write("policy.json", signedIn);
@@ -687,6 +698,18 @@ describe.skipIf(process.env.BOB_ACCOUNT_PROOFS !== "1")("private-talk-account.sh
       expect(script("remove")).toMatchObject({ code: 0 });
       expect(revoked()).toEqual(["1//refresh-4"]);
       expect(machine()).toBe(before);
+      // While one cannot be moved into its place, the account stays.
+      done(words);
+      write("policy.json.cut.1.1", signedIn);
+      asRoot(`chflags uchg ${GRANT}/policy.json.cut.1.1`);
+      const fixed = script("remove");
+      expect([fixed.code, fixed.text]).toEqual([
+        1,
+        expect.stringContaining("Google has not taken bob's access back"),
+      ]);
+      asRoot(`chflags nouchg ${GRANT}/policy.json.cut.1.1`);
+      expect(script("remove")).toMatchObject({ code: 0 });
+      expect(revoked()).toEqual(["1//refresh-1"]);
       done(words);
       write("policy.json.tmp", signedIn.slice(0, 40));
       for (const _ of [1, 2]) {
@@ -783,6 +806,13 @@ describe.skipIf(process.env.BOB_ACCOUNT_PROOFS !== "1")("private-talk-account.sh
   it(
     "is cut before the steps of a list and before every so many commands: the next run finishes",
     () => {
+      // Before each command: where the folder is, the record is in it.
+      const look = `if [ -e ${DIR} ]; then read -r l 2>/dev/null <${DIR}/made || l=; case \\$l in private-talk-account.sh*) ;; *) echo NOBODYS >&9;; esac; fi`;
+      for (const action of [small, "remove"]) {
+        const { code, text } = after(`set -T; trap "${look}" DEBUG`, action);
+        expect([code, text]).toEqual([0, expect.not.stringContaining("NOBODYS")]);
+        expect(text).toContain("COMMANDS 0");
+      }
       const cut = (start: string, action: string, command: string, next: string, time = 1) => {
         script(start, "y\n");
         const temp = action === "remove" ? temporary() : undefined;
@@ -809,7 +839,9 @@ describe.skipIf(process.env.BOB_ACCOUNT_PROOFS !== "1")("private-talk-account.sh
         ] as const) {
           cut("remove", small, command, next, time);
         }
-        if (hasList) cut("remove", small, "dseditgroup*-a*", next);
+        for (const command of hasList ? ["echo*entry*made?", "dseditgroup*-a*"] : []) {
+          cut("remove", small, command, next);
+        }
       }
       for (const command of ["end_all*KILL*", "rm*-f*RULE?", "rm*-rf*temp?", "mv*DIR*old/?"]) {
         cut(small, "remove", command, "remove");

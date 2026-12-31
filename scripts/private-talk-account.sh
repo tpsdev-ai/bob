@@ -324,6 +324,8 @@ remove() {
   gone=
   if listed account && there account; then
     number
+    # From here on no key logs in: a new sign-in would leave a token that nobody revokes.
+    : >"$DIR/keys"
     # A read that is under way holds a lock that the revoke needs.
     end_all pkill -U "$id"
     agent=$(cat "$DIR/agent")
