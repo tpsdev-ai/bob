@@ -115,12 +115,13 @@ when another talk has got as far as the lock of the policy since: bob removes it
 account, at <https://myaccount.google.com/connections>. Without a grant there is nothing to revoke.
 
 Then it removes the account, the rule, the home and at last `/Library/bob-talk`, and says which of them it
-has removed. When macOS does not say whether the account, its home or its Remote Login entry is there, or
-which numbers are taken, or when another account has the same number, `remove` stops. Without
-`--without-revoke` it also stops when the home cannot be searched for a grant, or when a file that could hold
-one is not where bob writes the one of this agent. It knows such a file by bob's name for it, `policy.json`,
-in any letters and with any ending. A link in the place of a folder on the way there stops it, too. It does
-not find a grant that somebody has given another name by hand.
+has removed. When macOS does not say whether the account, its home, the rule, the Remote Login entry or
+`/Library/bob-talk` is there, whose the home or `/Library/bob-talk` is, or which numbers are taken, when the
+record or the rule cannot be read, or when another account has the same number, `remove` stops. Without
+`--without-revoke` it also stops when the home cannot be searched for a grant, or when a file that could
+hold one is not where bob writes the one of this agent. It knows such a file by bob's name for it,
+`policy.json`, in any letters and with any ending. A link in the place of a folder on the way there stops
+it, too. It does not find a grant that somebody has given another name by hand.
 
 A temporary folder of the account that the script has never recorded, because macOS did not name it, stays; so
 does one that macOS does not let go.
