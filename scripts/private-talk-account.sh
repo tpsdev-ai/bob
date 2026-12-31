@@ -20,7 +20,8 @@ NAME=_bobtalk
 DIR=/Library/bob-talk
 LIVE=/Users/$NAME
 SSHD=/etc/ssh/sshd_config
-# sshd takes the first value that it reads, so this has to be the first file in its folder.
+# Among matching `Match` blocks sshd uses the first value for each of these settings, so this has to be
+# the first file in its folder.
 RULE=/private/etc/ssh/sshd_config.d/000-bob-talk.conf
 LIST=com.apple.access_ssh
 MARK="private-talk-account.sh made this folder and:"
@@ -37,7 +38,7 @@ ours() {
 }
 listed() { grep -qsx "$1" "$DIR/made"; }
 # What the record says after the word $1.
-made() { sed -n "s/^$1 //p" "$DIR/made" 2>/dev/null || true; }
+made() { [ ! -e "$DIR/made" ] || sed -n "s/^$1 //p" "$DIR/made"; }
 # Whether macOS has the name $2 in $1. No answer is not a no: it stops the script.
 known() {
   names=$(dscl . -list "$1") || stop "macOS does not say which names $1 has."
@@ -46,7 +47,14 @@ known() {
 there() {
   case $1 in
     account) known /Users "$NAME" ;;
-    home) [ -e "$LIVE" ] || [ -L "$LIVE" ] ;;
+    home)
+      # On a case-insensitive volume `-e` also finds the name in other letters (_BobTalk). But its no can
+      # be an error, so `find` has to agree with it.
+      if [ -e "$LIVE" ] || [ -L "$LIVE" ]; then return 0; fi
+      { seen=$(find "${LIVE%/*}" -maxdepth 1 -iname "${LIVE##*/}") && [ -z "$seen" ]; } ||
+        stop "macOS does not say whether $LIVE is there."
+      return 1
+      ;;
     rule) [ -e "$RULE" ] || [ -L "$RULE" ] ;;
     entry)
       known /Groups "$LIST" || return 1
@@ -99,10 +107,10 @@ end_all() {
 }
 has_sum() { echo "$1  $2" | shasum -a 256 -c >/dev/null 2>&1; }
 
-# What sshd has to say for a login of the account. The two `none` switch off other sources of keys.
+# What sshd has to say for a login of the account. The two `none` switch off other sources of keys. No
+# here-document: where sh cannot write one, nothing would be left to compare.
 rule() {
-  cat <<END
-AuthorizedKeysFile $DIR/keys
+  echo "AuthorizedKeysFile $DIR/keys
 AuthorizedKeysCommand none
 TrustedUserCAKeys none
 AuthenticationMethods publickey
@@ -110,8 +118,7 @@ ForceCommand $DIR/login
 DisableForwarding yes
 PermitUserRC no
 ClientAliveInterval 15
-ClientAliveCountMax 3
-END
+ClientAliveCountMax 3"
 }
 # Whether sshd with the configuration file $1 says all of that.
 rule_holds() {
@@ -251,7 +258,8 @@ setup() {
 
   # Up to here the account, its home and the live rule for sshd are as before; $DIR with the staged
   # files is there already. The programs and the login rule come before the account.
-  if [ -z "$(made account)" ]; then
+  mark=$(made account) || stop "the record in $DIR cannot be read. $AS_BEFORE"
+  if [ -z "$mark" ]; then
     { mark=$(uuidgen) && [ -n "$mark" ]; } || stop "macOS gives no id for the account. $AS_BEFORE"
     echo "account $mark" >>"$DIR/made"
   fi
@@ -271,7 +279,7 @@ setup() {
   mv "$DIR/new/sshd_config.d/${RULE##*/}" "$RULE"
 
   # One command makes the account and writes into it how to know it again.
-  there account || dscl . -create "/Users/$NAME" RealName "Private talk with $agent ($(made account))"
+  there account || dscl . -create "/Users/$NAME" RealName "Private talk with $agent ($mark)"
   number
   dscl . -create "/Users/$NAME" PrimaryGroupID 20
   dscl . -create "/Users/$NAME" NFSHomeDirectory "$LIVE"
@@ -356,7 +364,8 @@ grants() {
   left=
   ! there home || left=$(find "$LIVE" -path "*/.bob/host/google/*/policy.json*")
 }
-# A grant that is not revoked stops `remove`, or gets a line with `--without-revoke`.
+# With the account there: a failed search, a file in an unexpected place, a failed move and a failed revoke
+# get a line. They stop `remove`, except with `--without-revoke`.
 unrevoked() {
   [ "$mode" = --without-revoke ] || stop "$1. The account stays."
   echo "$1. Take bob's access away yourself: myaccount.google.com/connections"
@@ -380,16 +389,18 @@ remove() {
     agent=$(cat "$DIR/agent")
     grant=$LIVE/.bob/host/google/$agent/policy.json
     grants || unrevoked "$LIVE could not be searched for a grant"
+    # One name to a line. No here-document: where sh cannot write one, it leaves out the loop and goes on.
+    IFS='
+'
+    set -f
     tmp=
-    while IFS= read -r file <&3; do
+    for file in $left; do
       case $file in
         "$grant.tmp") tmp=$file ;;
-        "" | "${grant%/*}/"*) ;;
-        *) unrevoked "$file is a grant of another agent" ;;
+        "${grant%/*}/"*) ;;
+        *) unrevoked "$file could hold a grant, and it is not in the folder of $agent" ;;
       esac
-    done 3<<END
-$left
-END
+    done
     # A sign-in that was killed can leave its token in the .tmp, which the revoke would remove unread.
     # So a .tmp gets a name of its own first.
     if [ "$tmp" ]; then
@@ -404,17 +415,18 @@ $cut"
     # Then one file after the other is revoked, in the place of $grant. Without `--without-revoke` the
     # first that fails stops it.
     left=$(printf '%s\n' "$left" | sort)
-    while IFS= read -r file <&3; do
+    for file in $left; do
       case $file in "$grant.tmp") continue ;; "${grant%/*}/"*) ;; *) continue ;; esac
       if [ "$file" != "$grant" ] && ! as mv "$file" "$grant"; then
         unrevoked "$file could not be moved, and nothing was asked of Google for it"
       elif ! as "$DIR/node" "$DIR/bob/bin/bob" google revoke --agent "$agent"; then
         unrevoked "the revoke or its cleanup did not finish: see bob's lines above"
       fi
-    done 3<<END
-$left
-END
-    # A run that is cut after this has nothing more to revoke.
+    done
+    unset IFS
+    set +f
+    # After an ordinary pass each grant that was found has been processed. With `--without-revoke`, some can
+    # remain unrevoked.
     [ ! -e "${grant%/*}" ] || as rm -rf "${grant%/*}" || [ "$1" = --without-revoke ] ||
       stop "${grant%/*} cannot be removed."
     # The folder that macOS makes for each account's temporary files. Half an account has none.

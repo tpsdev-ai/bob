@@ -52,6 +52,9 @@ const script = (words: string, typed = "") =>
 /** The script in a shell that has run `first`; at its own end it says how many commands were counted. */
 const after = (first: string, words: string) =>
   asRoot(`exec 9>&1; ${first}; set -- ${words}; . ${SCRIPT}; echo COMMANDS \${n:-0} >&9`, "y\n");
+/** A `find` that fails in one place and works in the others. */
+const blindFor = (place: string) =>
+  `find() { [ "$1" != ${place} ] || return 70; command find "$@"; }`;
 const KILL = "{ echo CUT >&9; kill -9 \\$\\$; }";
 /** Says `CUT` and kills the script before its command number `n`. */
 const cutAt = (n: number, words: string) =>
@@ -290,6 +293,8 @@ describe.skipIf(process.env.BOB_ACCOUNT_PROOFS !== "1")("private-talk-account.sh
           `rm -r ${DIR}; dscl . -delete /Users/_bobtalk`,
         ],
         [`mkdir ${LIVE}`, `rmdir ${LIVE}`],
+        // On a case-insensitive volume that is the same name.
+        [`mkdir ${dirname(LIVE)}/_BobTalk`, `rmdir ${dirname(LIVE)}/_BobTalk`],
         [`echo "# of others" > ${RULE}`, `rm ${RULE}`],
       ] as const) {
         asRoot(make);
@@ -631,7 +636,7 @@ describe.skipIf(process.env.BOB_ACCOUNT_PROOFS !== "1")("private-talk-account.sh
       expect([code, text]).toEqual([1, expect.stringContaining("there can be a grant in")]);
       // A search that fails has found out nothing.
       const record = asRoot(`cat ${DIR}/made`).text;
-      const blind = after("find() { return 70; }", "remove");
+      const blind = after(blindFor(LIVE), "remove");
       expect([blind.code, blind.text]).toEqual([
         1,
         expect.stringContaining("could not be searched"),
@@ -708,26 +713,52 @@ describe.skipIf(process.env.BOB_ACCOUNT_PROOFS !== "1")("private-talk-account.sh
       asRoot(`rm ${LIVE}/offline`);
       killed("refresh-3");
       // Three grants now: the ordinary one, the one that was aside, the .tmp. A search that fails has
-      // found out nothing, and a grant of another agent is nothing that this bob can revoke.
+      // found out nothing. What could be a grant in the folder of another agent is not for this bob to
+      // revoke.
       const grants = () => asRoot(`grep -H "" ${GRANT}/policy.json*`).text;
       const three = grants();
       for (const n of [1, 2, 3]) expect(three).toContain(`refresh-${n}`);
-      const blind = after("find() { return 70; }", "remove");
+      const blind = after(blindFor(LIVE), "remove");
       expect([blind.code, blind.text]).toEqual([
         1,
         expect.stringContaining("could not be searched for a grant. The account stays."),
       ]);
+      expect(grants()).toBe(three);
+      expect(revoked()).toEqual([]);
+      // Nobody sees the home, and the search in /Users fails, names it all the same, or finds it in
+      // other letters.
+      const names = `find() { if [ "$1" = ${dirname(LIVE)} ]; then echo ${LIVE}; else command find "$@"; fi; }`;
+      const others = asRoot("mktemp -d").text.trim();
+      asRoot(`mkdir ${others}/_BobTalk`);
+      const letters = `find() { [ "$1" != ${dirname(LIVE)} ] || { shift; set -- ${others} "$@"; }; command find "$@"; }`;
+      for (const broken of [blindFor(dirname(LIVE)), names, letters]) {
+        asRoot(`mv ${LIVE} ${LIVE}-away`);
+        const { code, text } = after(broken, "remove");
+        asRoot(`mv ${LIVE}-away ${LIVE}`);
+        const said = expect.stringContaining(`macOS does not say whether ${LIVE} is there`);
+        expect([broken, code, text]).toEqual([broken, 1, said]);
+        expect(grants()).toBe(three);
+        expect(revoked()).toEqual([]);
+      }
+      asRoot(`rm -r ${others}`);
       const agentB = `${dirname(GRANT)}/agent-b`;
       asAccount(`umask 077; mkdir ${agentB}; cat > ${agentB}/policy.json`, signedIn);
       const stranger = script("remove");
       expect([stranger.code, stranger.text]).toEqual([
         1,
-        expect.stringContaining(`${agentB}/policy.json is a grant of another agent`),
+        expect.stringContaining(
+          `${agentB}/policy.json could hold a grant, and it is not in the folder of agent-a`,
+        ),
       ]);
       expect(asRoot(`cat ${agentB}/policy.json`).text).toBe(signedIn);
       expect(grants()).toBe(three);
       expect(revoked()).toEqual([]);
       asRoot(`rm -r ${agentB}`);
+      // On a case-insensitive volume, a home whose name has got other letters is still the home.
+      const users = dirname(LIVE);
+      expect(
+        asRoot(`mv ${LIVE} ${users}/_BobTalk && find ${users} -maxdepth 1 -name _BobTalk`),
+      ).toMatchObject({ code: 0, text: `${users}/_BobTalk\n` });
       const late = script("remove");
       expect([late.code, late.text]).toEqual([
         0,
@@ -843,20 +874,29 @@ describe.skipIf(process.env.BOB_ACCOUNT_PROOFS !== "1")("private-talk-account.sh
       );
       expect([kept.code, kept.text]).toEqual([0, expect.stringContaining(`macOS keeps ${temp}`)]);
       expect(kept.text).toContain("myaccount.google.com/connections");
-      expect(kept.text).toContain(`${agentB} is a grant of another agent`);
+      expect(kept.text).toContain(`${agentB} could hold a grant, and it is not in the folder of`);
       expect(kept.text).toContain("Removed: ");
       expect(asRoot(`ls -d ${DIR}`).code).not.toBe(0);
       expect(asRoot(`ls -d ${temp}`).code).toBe(0);
       asRoot(`rm -rf ${temp}`);
       expect(machine()).toBe(before);
+      done(small);
       if (hasList) {
-        done(small);
         const { code, text } = after("dseditgroup() { return 70; }", "remove");
         expect([code, text]).toEqual([1, expect.stringContaining("macOS does not say")]);
         expect(asRoot("id _bobtalk").code).toBe(0);
-        expect(script("remove")).toMatchObject({ code: 0 });
-        expect(machine()).toBe(before);
       }
+      // It also goes on when nobody can say whether there is a grant.
+      asRoot(`mkdir -p ${GRANT}; touch ${GRANT}/policy.json`);
+      const blind = after(blindFor(LIVE), "remove --without-revoke");
+      expect([blind.code, blind.text]).toEqual([
+        0,
+        expect.stringMatching(
+          /could not be searched for a grant\..* myaccount\.google\.com\/connections/,
+        ),
+      ]);
+      expect(blind.text).toContain("Removed: ");
+      expect(machine()).toBe(before);
     },
     LIMIT,
   );
@@ -904,12 +944,18 @@ describe.skipIf(process.env.BOB_ACCOUNT_PROOFS !== "1")("private-talk-account.sh
       ]);
       expect(outside()).toBe(then);
       // Without an id for the account there is no account, and no record of one.
-      for (const uuidgen of ["return 1", ":"]) {
-        const { code, text } = after(`uuidgen() { ${uuidgen}; }`, small);
-        expect([uuidgen, code, text]).toEqual([
-          ...[uuidgen, 1],
-          expect.stringContaining("macOS gives no id for the account"),
-        ]);
+      const noId = "macOS gives no id for the account";
+      for (const [broken, said] of [
+        ["uuidgen() { return 1; }", noId],
+        ["uuidgen() { :; }", noId],
+        ["uuidgen() { echo 1234; return 1; }", noId],
+        [
+          `sed() { case "$*" in *"^account"*) return 70;; esac; command sed "$@"; }`,
+          `the record in ${DIR} cannot be read`,
+        ],
+      ] as const) {
+        const { code, text } = after(broken, small);
+        expect([broken, code, text]).toEqual([broken, 1, expect.stringContaining(said)]);
         expect(outside()).toBe(then);
         expect(asRoot(`cat ${DIR}/made`).text).not.toMatch(/^account/m);
       }
@@ -953,10 +999,17 @@ describe.skipIf(process.env.BOB_ACCOUNT_PROOFS !== "1")("private-talk-account.sh
           `mkdir ${LIVE}; echo mine > ${LIVE}/letter`,
           `rm -r ${LIVE}`,
         ],
+        [
+          "mv*new/home*LIVE?",
+          `the home ${LIVE}`,
+          `mkdir ${dirname(LIVE)}/_BobTalk; echo mine > ${dirname(LIVE)}/_BobTalk/letter`,
+          `rm -r ${dirname(LIVE)}/_BobTalk`,
+        ],
       ] as const) {
         isCut(command, cutBefore(command, small));
         asRoot(make);
-        const all = () => `${machine()}${asRoot(`cat ${DIR}/made ${LIVE}/letter`).text}`;
+        const all = () =>
+          `${machine()}${asRoot(`cat ${DIR}/made ${LIVE}/letter; ls ${LIVE}`).text}`;
         const other = all();
         for (const next of [small, "remove", "remove --without-revoke"]) {
           const { code, text } = script(next, "y\n");
