@@ -697,13 +697,14 @@ describe("runDoctor", () => {
     expect(mail?.status).toBe("warn");
   });
 
-  it("rejects path-traversal in name", () => {
+  it("rejects path-traversal in name, and a name of 65 characters", () => {
     expect(() =>
       runDoctor({
         name: "../../etc",
         homeDir: home,
       }),
     ).toThrow(/invalid agent name/);
+    expect(() => runDoctor({ name: "a".repeat(65), homeDir: home })).toThrow(/invalid agent name/);
   });
 
   it("counts mail items in new + cur", () => {
