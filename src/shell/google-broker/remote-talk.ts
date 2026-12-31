@@ -188,7 +188,7 @@ const isDone = (end: Record<string, unknown> | undefined, account: string): bool
   Number.isSafeInteger(end.calendars) &&
   (end.days === undefined || Number.isSafeInteger(end.days));
 
-/** One sign-in; whether the other machine has confirmed it. */
+/** One sign-in; true only when the other machine has confirmed it and the id of its app is kept here. */
 async function signIn({ login, hostRoot }: Options): Promise<boolean> {
   const no = (why: string): false => {
     say(`Not signed in: ${why}`);
