@@ -34,9 +34,8 @@ stop() {
   exit 1
 }
 as() { sudo -H -u "$NAME" -- "$@"; }
-# A command can print a matching answer and then fail. So what decides something is read first, with a
-# look at the status, and then the shell compares. A `$(...)` inside `[ ... ]` hides the status, and a
-# pipeline has only the one of its last command.
+# A command can print a matching answer and then fail. A `$(...)` inside `[ ... ]` hides that, and a
+# pipeline has only the status of its last command.
 ours() {
   if [ ! -d "$DIR" ] || [ -L "$DIR" ] || [ ! -f "$DIR/made" ]; then return 1; fi
   owners=$(stat -f %u "$DIR" "$DIR/made") || stop "macOS does not say whose $DIR is."
@@ -90,7 +89,7 @@ there() {
     rule) exists "$RULE" ;;
     entry)
       known /Groups "$LIST" || return 1
-      # macOS says no with status 67. Another status is an error, also with the same words.
+      # macOS says no with status 67. The same words with another status are an error.
       rc=0
       said=$(dseditgroup -o checkmember -m "$NAME" "$LIST" 2>&1) || rc=$?
       case $rc:$said in
@@ -392,7 +391,9 @@ check() {
     case $line in *"$BREAK"*) return 1 ;; "restrict,pty "*) ssh-keygen -lf "$DIR/keys" ;; *) return 1 ;; esac
   }
   starts_bob() {
-    as test -x "$DIR/login" && text=$(login) && printf '%s\n' "$text" | cmp -s - "$DIR/login"
+    as test -x "$DIR/login" && text=$(login) && cmp -s - "$DIR/login" <<END
+$text
+END
   }
   number_alone() { numbers && [ "$own" ] && ! taken "$own"; }
   whole_rule() { rule_first "${RULE%/*}" && rule_holds "$SSHD"; }

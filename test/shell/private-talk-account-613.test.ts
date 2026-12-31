@@ -545,6 +545,11 @@ describe.skipIf(process.env.BOB_ACCOUNT_PROOFS !== "1")("private-talk-account.sh
         }
         asRoot(`chmod 755 ${DIR}/login`);
       }
+      // A login file that ends early, and a writer that fails at the same place.
+      asRoot(`head -n 5 ${root}/good/login > ${DIR}/login`);
+      const early = after(half("printf", '*"google sign-in"*', 5), "check");
+      expect([early.code, early.text]).toEqual([1, expect.stringContaining(`WRONG  ${starts}`)]);
+      back("login");
       // Each line of the rule, with another value.
       for (const [line, value] of [
         ["AuthorizedKeysFile", "/etc/other"],
@@ -1012,7 +1017,10 @@ describe.skipIf(process.env.BOB_ACCOUNT_PROOFS !== "1")("private-talk-account.sh
       if (hasList) {
         const full = machine();
         const no = "echo no _bobtalk is NOT a member of com.apple.access_ssh; return";
-        for (const answer of ["echo no; return 70", `${no} 70`, `echo error; ${no} 67`]) {
+        for (const answer of [
+          ...["echo no; return 70", "echo no; return 67", "return 0"],
+          ...[`${no} 0`, `${no} 70`, `echo error; ${no} 67`],
+        ]) {
           const { code, text } = after(`dseditgroup() { ${answer}; }`, "remove");
           const said = expect.stringContaining("macOS does not say");
           expect([answer, code, text]).toEqual([answer, 1, said]);
