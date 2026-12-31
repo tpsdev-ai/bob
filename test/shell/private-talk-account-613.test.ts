@@ -607,7 +607,8 @@ describe.skipIf(process.env.BOB_ACCOUNT_PROOFS !== "1")("private-talk-account.sh
       expect(run(["ssh", "talk", "id"]).text).toContain("Permission denied (publickey).");
       expect(machine()).toBe(ready);
       expect(policy()).toBe(signedIn);
-      // Without the account nothing can revoke. So its home stays, until `setup` has made it again.
+      // Without the account nothing can revoke. So `remove` without `--without-revoke` keeps a home that
+      // holds a grant, until `setup` has made the account again.
       if (hasList) asRoot("dseditgroup -o edit -d _bobtalk -t user com.apple.access_ssh");
       const temp = temporary();
       asRoot("dscl . -delete /Users/_bobtalk");
@@ -797,7 +798,18 @@ describe.skipIf(process.env.BOB_ACCOUNT_PROOFS !== "1")("private-talk-account.sh
         expect(asRoot("id _bobtalk").code).toBe(0);
       }
       asRoot(`mv ${GRANT}/policy.json ${GRANT}/policy.json.tmp; chown root ${GRANT}`);
-      expect(script("remove --without-revoke").text).toContain("myaccount.google.com/connections");
+      // A folder for temporary files that macOS does not let go stays, and `remove` goes on.
+      const temp = temporary();
+      const kept = after(
+        `rm() { case "$*" in "-rf /var/folders/"*) return 1;; esac; command rm "$@"; }`,
+        "remove --without-revoke",
+      );
+      expect([kept.code, kept.text]).toEqual([0, expect.stringContaining(`macOS keeps ${temp}`)]);
+      expect(kept.text).toContain("myaccount.google.com/connections");
+      expect(kept.text).toContain("Removed: ");
+      expect(asRoot(`ls -d ${DIR}`).code).not.toBe(0);
+      expect(asRoot(`ls -d ${temp}`).code).toBe(0);
+      asRoot(`rm -rf ${temp}`);
       expect(machine()).toBe(before);
       if (hasList) {
         done(small);
