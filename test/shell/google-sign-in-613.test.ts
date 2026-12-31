@@ -69,12 +69,15 @@ const CALENDAR_SCOPE = "https://www.googleapis.com/auth/calendar.readonly";
 const SCOPES = `${MAIL_SCOPE} ${CALENDAR_SCOPE}`;
 
 let hostRoot: string;
+/** The built commands that a test started. */
+const children: ReturnType<typeof spawn>[] = [];
 
 beforeEach(() => {
   hostRoot = mkdtempSync(join(tmpdir(), "bob-613-signin-"));
 });
 
 afterEach(() => {
+  for (const c of children.splice(0)) c.kill("SIGKILL");
   rmSync(hostRoot, { recursive: true, force: true });
 });
 
@@ -1129,6 +1132,7 @@ describe("bob#613 — bob google sign-in", () => {
         [CLI, "google", "sign-in", "--agent", AGENT, "--grant", gp],
         { env, stdio: ["pipe", "pipe", "pipe"] },
       );
+      children.push(c);
       const lines: string[] = [];
       let stderr = "";
       createInterface({ input: c.stdout }).on("line", (line) => lines.push(line));
@@ -1163,10 +1167,11 @@ describe("bob#613 — bob google sign-in", () => {
     );
     expect(second.stderr()).toBe("");
     expect(existsSync(googlePolicyPath(root, AGENT))).toBe(false);
-  }, 30_000);
+  }, 120_000);
 });
 
-async function waitFor(pred: () => boolean, what: string, ms = 10_000): Promise<void> {
+/** A first `tmutil addexclusion` can take more than ten seconds, and the address comes after it. */
+async function waitFor(pred: () => boolean, what: string, ms = 60_000): Promise<void> {
   const end = Date.now() + ms;
   while (Date.now() < end) {
     if (pred()) return;
