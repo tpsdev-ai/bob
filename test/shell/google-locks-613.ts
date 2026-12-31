@@ -37,9 +37,10 @@ export interface SyncSeen {
 
 /**
  * Watches the durable writes of `path`: each syncs its temporary file, renames it over `path` and
- * syncs the folder. `fail` makes one of the two syncs fail. The function `stop` ends the watch.
+ * syncs the folder. `fail` makes one of the two syncs fail; `atRename` runs just before the rename.
+ * The function `stop` ends the watch.
  */
-export function watchWrites(path: string, fail?: "file" | "folder") {
+export function watchWrites(path: string, fail?: "file" | "folder", atRename?: () => void) {
   const seen: SyncSeen[] = [];
   const real = fs.fsyncSync;
   const held = (name: string) => (fs.existsSync(name) ? fs.readFileSync(name, "utf8") : undefined);
@@ -49,7 +50,10 @@ export function watchWrites(path: string, fail?: "file" | "folder") {
     void seen.push({ at, file: held(path), tmp: held(`${path}.tmp`) });
   const rename = fs.renameSync;
   const renames = spyOn(fs, "renameSync").mockImplementation((from, to) => {
-    if (from === `${path}.tmp` && to === path) note("rename");
+    if (from === `${path}.tmp` && to === path) {
+      note("rename");
+      atRename?.();
+    }
     rename(from, to);
   });
   const syncs = spyOn(fs, "fsyncSync").mockImplementation((fd: number) => {
@@ -63,4 +67,18 @@ export function watchWrites(path: string, fail?: "file" | "folder") {
     syncs.mockRestore();
   };
   return { seen, stop };
+}
+
+/**
+ * macOS: closing the lock file `path` closes it and then fails, as a disk with an error can. The
+ * function ends that.
+ */
+export function failClose(path: string): () => void {
+  const real = fs.closeSync;
+  const closes = spyOn(fs, "closeSync").mockImplementation((fd: number) => {
+    const lock = fs.existsSync(path) && fs.fstatSync(fd).ino === fs.statSync(path).ino;
+    real(fd);
+    if (lock) throw Object.assign(new Error("EIO"), { code: "EIO" });
+  });
+  return () => closes.mockRestore();
 }

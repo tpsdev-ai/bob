@@ -1,7 +1,7 @@
 // bob#613: `bob google sign-in` takes a sign-in from a browser on another computer, and the
 // token stays in the grant's own file. The other program is a PassThrough here; Google is a
 // fake that takes the one code only from bob's app, for the address's own PKCE challenge and
-// redirect, and answers a check only with the access token it gave for it.
+// redirect, and answers a check only with the access token that it gave out for that code.
 
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import * as childProcess from "node:child_process";
@@ -13,8 +13,10 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -54,7 +56,7 @@ import {
   USER_LABEL_ID,
   writeOAuthClient,
 } from "./google-fake-478.js";
-import { holdLock, isHeld, watchWrites } from "./google-locks-613.js";
+import { failClose, holdLock, isHeld, watchWrites } from "./google-locks-613.js";
 
 const OLD_TOKEN = "1//old-refresh";
 const NEW_ACCESS = "ya29.new-access";
@@ -122,6 +124,7 @@ interface GoogleOver {
 function google(over: GoogleOver = {}) {
   let challenge = "";
   let redirectUri = "";
+  let issued: unknown;
   const g = fakeEgress(async (req: SeenFetch): Promise<FakeReply> => {
     if (req.url === TOKEN_URL) {
       over.onToken?.();
@@ -150,11 +153,12 @@ function google(over: GoogleOver = {}) {
       if (over.refreshExpiresIn !== undefined) {
         json.refresh_token_expires_in = over.refreshExpiresIn;
       }
+      issued = json.access_token;
       return { json };
     }
     if (req.url === REVOKE_URL) return { status: 200, json: {} };
     const bearer = new Headers(req.headers).get("authorization");
-    if (bearer !== `Bearer ${NEW_ACCESS}`) return { status: 401, json: {} };
+    if (issued === undefined || bearer !== `Bearer ${issued}`) return { status: 401, json: {} };
     const path = new URL(req.url).pathname;
     if (path === "/gmail/v1/users/me/profile") {
       return { json: { emailAddress: over.account ?? ACCOUNT } };
@@ -208,6 +212,8 @@ interface RunOptions {
   tmutil?: Tmutil;
   /** The sync of the policy's write that fails. */
   failSync?: "file" | "folder";
+  /** Runs just before the new policy takes its name. */
+  atRename?: () => void;
   timeoutMs?: number;
   /** Lines for the other program, before the run. */
   before?: (input: PassThrough) => void;
@@ -287,7 +293,7 @@ async function run(over: RunOptions = {}) {
     }
     if (over.outThrows?.(line)) throw new Error("output closed");
   };
-  const writes = watchWrites(path, over.failSync);
+  const writes = watchWrites(path, over.failSync, over.atRename);
   const undo = playSystem(over.platform ?? "darwin", order, over.tmutil);
   let code: number;
   try {
@@ -310,17 +316,20 @@ async function run(over: RunOptions = {}) {
     writes.stop();
   }
   const text = lines.join("\n");
-  return {
-    code,
-    lines,
-    text,
-    google: g,
-    input,
-    before,
-    order,
-    writes: writes.seen,
-    verifier: Buffer.alloc(32, 1).toString("base64url"),
-  };
+  const verifier = Buffer.alloc(32, 1).toString("base64url");
+  noSecret(text, verifier, over.googleOver?.access ?? NEW_ACCESS);
+  if (code !== 0) {
+    const kind = last(lines).unconfirmed === undefined ? "refused" : "unconfirmed";
+    expect(Object.keys(last(lines))).toEqual([kind, "now"]);
+  }
+  return { code, lines, text, google: g, input, before, order, writes: writes.seen, verifier };
+}
+
+/** What the other program and the trail must not get, in any run. */
+function noSecret(text: string, ...more: string[]): void {
+  for (const secret of [OLD_TOKEN, NEW_REFRESH, NEW_ACCESS, CLIENT_SECRET, ...more]) {
+    expect(text).not.toContain(secret);
+  }
 }
 
 const answer = (url: URL) =>
@@ -330,6 +339,13 @@ const answer = (url: URL) =>
 const last = (lines: readonly string[]) => JSON.parse(lines.at(-1) ?? "{}");
 
 const refusal = (lines: readonly string[]) => last(lines).refused as string;
+
+/** The end of a refusal once the code was sent to Google. */
+const LISTED =
+  " Google may list the permission of this sign-in (myaccount.google.com/connections); to remove it there also ends every other grant of bob for that Google account and the same app";
+/** What bob says of a policy file that it cannot use. */
+const KEEP =
+  " Restore the file, or run bob google revoke and remove the file only when that says so.";
 
 const NO_TRAIL =
   "the audit trail cannot be written; nothing was requested from Google, and no credential and no policy was stored";
@@ -401,13 +417,6 @@ describe("bob#613 — bob google sign-in", () => {
       googlePath(OWN_CALENDAR),
       googlePath(SHARED_CALENDAR),
     ]);
-    for (const line of r.lines) {
-      expect(line).not.toContain(r.verifier);
-      expect(line).not.toContain(NEW_ACCESS);
-      expect(line).not.toContain(NEW_REFRESH);
-      expect(line).not.toContain(OLD_TOKEN);
-      expect(line).not.toContain(CLIENT_SECRET);
-    }
     expect(isHeld(googleLifecycleLockPath(hostRoot, AGENT))).toBe(false);
   });
 
@@ -420,6 +429,11 @@ describe("bob#613 — bob google sign-in", () => {
     expect(grant?.policy).toMatchObject({ status: "active", revision: 1 });
     expect(grant?.refreshToken?.reveal()).toBe(NEW_REFRESH);
     expect(statSync(googlePolicyPath(hostRoot, AGENT)).mode & 0o777).toBe(0o600);
+  });
+
+  it("A12 first: the checks are made with the access token of this sign-in", async () => {
+    const r = await run({ googleOver: { access: "ya29.another" } });
+    expect(r.code, r.text).toBe(0);
   });
 
   it("A13 elsewhere: a system without Time Machine starts no program", async () => {
@@ -449,47 +463,159 @@ describe("bob#613 — bob google sign-in", () => {
     expect(r.writes.map((w) => w.at)).toEqual(["file", "rename", "folder"]);
   });
 
-  it("A16 alone: no other command gets in from the exchange to the write, and the write waits for the policy lock", async () => {
+  /** Holds the policy lock from the last answer before the write on; `then` runs before its end. */
+  const holdPolicy = (then: () => void): GoogleOver => ({
+    calendar: (id) => {
+      if (id === SHARED_CALENDAR) {
+        const release = holdLock(join(googlePolicyDir(hostRoot, AGENT), "policy.lock"));
+        setTimeout(() => {
+          then();
+          release();
+        }, 200);
+      }
+      return { json: { id, accessRole: id === OWN_CALENDAR ? "owner" : "reader" } };
+    },
+  });
+
+  it("A16 locks: the write waits for the policy lock; the lifecycle lock is held from the exchange on, and both at the rename", async () => {
     const lifecycle = googleLifecycleLockPath(hostRoot, AGENT);
+    const lock = join(googlePolicyDir(hostRoot, AGENT), "policy.lock");
     const policy = googlePolicyPath(hostRoot, AGENT);
     const held: boolean[] = [];
     let waited: { file: Buffer; tmp: boolean } | undefined;
     const r = await run({
       googleOver: {
+        ...holdPolicy(() => {
+          waited = { file: readFileSync(policy), tmp: existsSync(`${policy}.tmp`) };
+        }),
         onToken: () => held.push(isHeld(lifecycle)),
-        // The last answer before the write.
-        calendar: (id) => {
-          if (id === SHARED_CALENDAR) {
-            held.push(isHeld(lifecycle));
-            const release = holdLock(join(googlePolicyDir(hostRoot, AGENT), "policy.lock"));
-            setTimeout(() => {
-              waited = { file: readFileSync(policy), tmp: existsSync(`${policy}.tmp`) };
-              release();
-            }, 200);
-          }
-          return { json: { id, accessRole: id === OWN_CALENDAR ? "owner" : "reader" } };
-        },
       },
+      atRename: () => held.push(isHeld(lifecycle), isHeld(lock)),
     });
     expect(r.code, r.text).toBe(0);
-    expect(held).toEqual([true, true]);
+    expect(held).toEqual([true, true, true]);
     expect(waited).toEqual({ file: r.before, tmp: false });
     expect(readGoogleGrant(hostRoot, AGENT)?.policy.revision).toBe(5);
   });
 
   it.each([
-    ["active", "token"],
-    ["revoked", "null"],
-  ] as const)("A2 replaces: a %s grant of an earlier sign-in", async (status, tokenInFile) => {
-    const r = await run({ status, tokenInFile, googleOver: { refreshExpiresIn: 604799 } });
-    expect(r.code, r.text).toBe(0);
-    expect(last(r.lines)).toEqual({ done: true, account: ACCOUNT, calendars: 2, days: 7 });
-    const grant = readGoogleGrant(hostRoot, AGENT);
-    expect(grant?.policy.status).toBe("active");
-    expect(grant?.policy.revision).toBe(5);
-    expect(grant?.refreshToken?.reveal()).toBe(NEW_REFRESH);
-    expect(r.google.seen.some((s) => s.url === REVOKE_URL)).toBe(false);
+    ["a higher revision", { revision: 5 }, new Secret("1//other-token")],
+    ["a revoke that has begun, with its tokens in the keychain", { status: "revoking" }, undefined],
+  ] as const)(
+    "A16 locks: a grant that gets %s while the write waits is refused, and that file stays",
+    async (_name, over, token) => {
+      const path = googlePolicyPath(hostRoot, AGENT);
+      let other = Buffer.alloc(0);
+      const r = await run({
+        googleOver: holdPolicy(() => {
+          writeGooglePolicy(hostRoot, basePolicy({ revision: 4, ...over }), token);
+          other = readFileSync(path);
+        }),
+      });
+      expect(r.code).toBe(1);
+      expect(refusal(r.lines)).toBe(`the grant changed while the sign-in ran.${LISTED}`);
+      expect(readFileSync(path).equals(other)).toBe(true);
+      expect(other.equals(r.before)).toBe(false);
+    },
+  );
+
+  // Not on macOS a lock is a file, and nothing is closed at its end.
+  it.skipIf(process.platform !== "darwin").each([
+    ["policy.lock", undefined, 0, "done"],
+    ["policy.lock", "folder", 1, "unconfirmed"],
+    ["policy.lock", "file", 1, "refused"],
+    ["lifecycle.lock", undefined, 0, "done"],
+  ] as const)(
+    "A17 close: an error at the end of %s, with a failed sync of %s, changes neither the exit code %i nor `%s`",
+    async (name, failSync, code, kind) => {
+      const lock = join(googlePolicyDir(hostRoot, AGENT), name);
+      let undo = () => {};
+      const r = await run({
+        ...(failSync === undefined ? {} : { failSync }),
+        googleOver: {
+          onToken: () => {
+            undo = failClose(lock);
+          },
+        },
+      }).finally(() => undo());
+      expect([r.code, Object.keys(last(r.lines))[0]]).toEqual([code, kind]);
+      const token = readGoogleGrant(hostRoot, AGENT)?.refreshToken?.reveal();
+      expect(token).toBe(kind === "refused" ? OLD_TOKEN : NEW_REFRESH);
+      expect(isHeld(lock)).toBe(false);
+    },
+  );
+
+  it("A18 unusable: a policy file that cannot be read, or is of an old version, is to be kept until revoke says so", async () => {
+    const path = googlePolicyPath(hostRoot, AGENT);
+    for (const [spoil, problem] of [
+      [
+        () => {
+          rmSync(path);
+          symlinkSync(path, path);
+        },
+        `bob: the Google policy for "${AGENT}" at ${path} is unreadable; refusing.`,
+      ],
+      [
+        () => writeFileSync(path, JSON.stringify({ ...basePolicy(), version: 3 })),
+        `bob: the Google policy for "${AGENT}" at ${path} is malformed (policy version 3 is not supported any more; bob google setup writes a new one); refusing.`,
+      ],
+    ] as const) {
+      // The file is spoiled once the run has read it as its before image.
+      const r = await run({
+        before: (input) => {
+          spoil();
+          input.write(`${JSON.stringify({ port: PORT })}\n`);
+        },
+      });
+      expect(r.lines).toHaveLength(1);
+      expect(refusal(r.lines)).toBe(`${problem}${KEEP}`);
+      expect(r.google.seen).toEqual([]);
+      rmSync(path);
+    }
   });
+
+  it("A18 unusable: the same when the file is damaged while the code is exchanged", async () => {
+    const path = googlePolicyPath(hostRoot, AGENT);
+    const r = await run({ googleOver: { onToken: () => writeFileSync(path, "{") } });
+    expect(r.code).toBe(1);
+    expect(refusal(r.lines)).toBe(
+      `bob: the Google policy for "${AGENT}" at ${path} is not JSON; refusing.${KEEP}${LISTED}`,
+    );
+    expect(readFileSync(path, "utf8")).toBe("{");
+  });
+
+  it("A19 link: a policy file that is a link to its temporary file is not cleared by a refusal", async () => {
+    const path = googlePolicyPath(hostRoot, AGENT);
+    const r = await run({
+      afterPolicy: () => {
+        renameSync(path, `${path}.tmp`);
+        symlinkSync(`${path}.tmp`, path);
+      },
+      onOpen: (_u, i) => i.write(`${JSON.stringify({ code: CODE_VALUE, state: "wrong" })}\n`),
+    });
+    expect(r.code).toBe(1);
+    expect(last(r.lines).now).toContain(`${path} is a link to ${path}.tmp`);
+    expect(readFileSync(path).equals(r.before)).toBe(true);
+    expect(readGoogleGrant(hostRoot, AGENT)?.refreshToken?.reveal()).toBe(OLD_TOKEN);
+  });
+
+  it.each([
+    ["active", "token", 604_799, 7],
+    ["active", "token", 129_600, 2],
+    ["revoked", "null", 86_400, 1],
+  ] as const)(
+    "A2 replaces: a %s grant of an earlier sign-in",
+    async (status, tokenInFile, refreshExpiresIn, days) => {
+      const r = await run({ status, tokenInFile, googleOver: { refreshExpiresIn } });
+      expect(r.code, r.text).toBe(0);
+      expect(last(r.lines)).toEqual({ done: true, account: ACCOUNT, calendars: 2, days });
+      const grant = readGoogleGrant(hostRoot, AGENT);
+      expect(grant?.policy.status).toBe("active");
+      expect(grant?.policy.revision).toBe(5);
+      expect(grant?.refreshToken?.reveal()).toBe(NEW_REFRESH);
+      expect(r.google.seen.some((s) => s.url === REVOKE_URL)).toBe(false);
+    },
+  );
 
   const KEEPS: ReadonlyArray<readonly [string, RunOptions, string]> = [
     [
@@ -567,11 +693,9 @@ describe("bob#613 — bob google sign-in", () => {
     expect(r.code).toBe(1);
     expect(r.lines).toHaveLength(2);
     expect(refusal(r.lines)).toContain(expected);
-    expect(refusal(r.lines)).toContain(
-      "Google may list the permission of this sign-in (myaccount.google.com/connections)",
-    );
+    expect(refusal(r.lines)).toEndWith(`.${LISTED}`);
+    expect(refusal(r.lines)).not.toContain("..");
     expect(String(last(r.lines).now)).toContain("revision 4");
-    expect(r.text).not.toContain(NEW_REFRESH);
     expect(readFileSync(googlePolicyPath(hostRoot, AGENT)).equals(r.before)).toBe(true);
     expect(r.writes).toEqual([]);
     expect(r.google.seen.some((s) => s.url === REVOKE_URL)).toBe(false);
@@ -604,7 +728,7 @@ describe("bob#613 — bob google sign-in", () => {
           writeFileSync(googlePolicyPath(hostRoot, AGENT), "{");
         },
       },
-      "is not JSON; refusing. Run bob google revoke, and remove that file only when it says so.",
+      `is not JSON; refusing.${KEEP}`,
     ],
     [
       "no client file",
@@ -722,6 +846,25 @@ describe("bob#613 — bob google sign-in", () => {
       "the answer does not belong to this sign-in; no code was used",
     ],
     [
+      "a state with one other character",
+      {
+        onOpen: (u, i) => {
+          const state = u.searchParams.get("state") ?? "";
+          const other = `${state[0] === "A" ? "B" : "A"}${state.slice(1)}`;
+          i.write(`${JSON.stringify({ code: CODE_VALUE, state: other })}\n`);
+        },
+      },
+      "the answer does not belong to this sign-in; no code was used",
+    ],
+    [
+      "an error with the right code and state",
+      {
+        onOpen: (u, i) =>
+          i.write(`${JSON.stringify({ ...JSON.parse(answer(u)), error: "access_denied" })}\n`),
+      },
+      "the consent was not given at Google",
+    ],
+    [
       "no state",
       { onOpen: (_u, i) => i.write(`${JSON.stringify({ code: CODE_VALUE })}\n`) },
       "the answer does not belong to this sign-in; no code was used",
@@ -757,8 +900,7 @@ describe("bob#613 — bob google sign-in", () => {
       },
     });
     expect(r.code).toBe(1);
-    expect(refusal(r.lines)).toContain("the grant changed while the sign-in ran");
-    expect(refusal(r.lines)).toContain("Google may list the permission");
+    expect(refusal(r.lines)).toBe(`the grant changed while the sign-in ran.${LISTED}`);
     const grant = readGoogleGrant(hostRoot, AGENT);
     expect(grant?.policy.status).toBe("revoking");
     expect(grant?.policy.revision).toBe(5);
@@ -822,6 +964,7 @@ describe("bob#613 — bob google sign-in", () => {
     ]);
     expect(lines.at(-1)).toMatchObject({ k: "turn.end", res: "ok" });
     const text = readFileSync(file?.path ?? "", "utf8");
+    noSecret([...out, text].join("\n"));
     expect(text).not.toContain(ACCOUNT);
     expect(text).not.toContain(OWN_CALENDAR);
     expect(text).not.toContain("Receipts");

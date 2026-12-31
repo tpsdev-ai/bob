@@ -5,9 +5,10 @@
 // argv: it is written as hex on the stdin of `security -i` and read from the
 // child's stdout; neither stream is logged or put in an error. On a read or a
 // delete, item-not-found is `absent`; every other failure, and any failure of a
-// write, is GOOGLE_KEYCHAIN_UNAVAILABLE. The only other place is the grant's own
-// policy file (policy.ts). The keychain protects a token at rest; it does not
-// isolate it from a process running as the same user.
+// write, is GOOGLE_KEYCHAIN_UNAVAILABLE. The other place where bob keeps one is
+// the grant's own policy file (policy.ts), with its temporary copy. The keychain
+// protects a token at rest; it does not isolate it from a process running as the
+// same user.
 
 import { execFile } from "node:child_process";
 import { lstatSync } from "node:fs";

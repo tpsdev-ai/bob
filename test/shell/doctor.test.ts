@@ -1599,12 +1599,12 @@ describe("private answers check (bob#478)", () => {
   const FIT =
     'bob.yaml "private_answers:" block: "calendars" must give one name to each calendar the Google grant shares, and to no other.';
   const NOT_JSON =
-    'bob: the Google policy for "agent-a" at ~/.bob/host/google/agent-a/policy.json is not JSON; refusing.';
+    'bob: the Google policy for "agent-a" at ~/.bob/host/google/agent-a/policy.json is not JSON; refusing. Restore the file, or run bob google revoke and remove the file only when that says so.';
   const UNKNOWN_KEY =
-    'bob: the Google policy for "agent-a" at ~/.bob/host/google/agent-a/policy.json is malformed (the policy has an unknown key; it may hold version, status, agent, account, operations, calendars, labels, fields, revision, limits, lanModelPins); refusing.';
+    'bob: the Google policy for "agent-a" at ~/.bob/host/google/agent-a/policy.json is malformed (the policy has an unknown key; it may hold version, status, agent, account, operations, calendars, labels, fields, revision, limits, lanModelPins); refusing. Restore the file, or run bob google revoke and remove the file only when that says so.';
   const WRONG_ROLE =
-    'bob: the Google policy for "agent-a" at ~/.bob/host/google/agent-a/policy.json is malformed (a share calendar entry must be reader); refusing.';
-  const POLICY_FIX = `do what the message says; if nothing helps, run ${REVOKE}, remove the policy file only when that says so, then run ${SETUP}`;
+    'bob: the Google policy for "agent-a" at ~/.bob/host/google/agent-a/policy.json is malformed (a share calendar entry must be reader); refusing. Restore the file, or run bob google revoke and remove the file only when that says so.';
+  const POLICY_FIX = `do what the message says; the command is ${REVOKE}. Once the file is gone, run ${SETUP}`;
   interface Row {
     block?: string;
     /** What the policy says instead of the set-up one's values, its raw text, or no policy. */
