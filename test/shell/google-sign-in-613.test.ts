@@ -615,8 +615,7 @@ describe("bob#613 — bob google sign-in", () => {
 
   it.each([
     ["active", "token", 604_799, 7],
-    ["revoking", "token", 129_600, 2],
-    ["revoked", "null", 86_400, 1],
+    ["revoked", "null", 129_600, 2],
   ] as const)(
     "A2 replaces: a %s grant of an earlier sign-in",
     async (status, tokenInFile, refreshExpiresIn, days) => {
@@ -728,7 +727,12 @@ describe("bob#613 — bob google sign-in", () => {
     [
       "a revoke of such a grant that has begun",
       { tokenInFile: "none", status: "revoking" },
-      "the agent's Google grant uses keychain storage; run bob google revoke first",
+      "the agent's Google grant is revoking; run bob google revoke first",
+    ],
+    [
+      "a revoke that has begun, with the token in the file",
+      { status: "revoking" },
+      "the agent's Google grant is revoking; run bob google revoke first",
     ],
     [
       "a grant for another account",

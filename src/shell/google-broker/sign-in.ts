@@ -130,6 +130,10 @@ function reader(opts: GoogleSignInOptions) {
 function replaceable(opts: GoogleSignInOptions, grant: GrantRequest): GoogleGrantFile | undefined {
   const prior = readGoogleGrant(opts.hostRoot, opts.agent);
   if (prior === undefined || prior.policy.status === "revoked") return prior;
+  // A rerun of the revoke needs the token in this file.
+  if (prior.policy.status === "revoking") {
+    throw new SetupRefusal("the agent's Google grant is revoking; run bob google revoke first");
+  }
   if (prior.refreshToken === undefined) {
     throw new SetupRefusal(
       "the agent's Google grant uses keychain storage; run bob google revoke first",
