@@ -115,7 +115,8 @@ Without a grant there is nothing to revoke.
 Then it removes the account, the rule, the home and at last `/Library/bob-talk`, and says which of them it
 has removed. When macOS does not say whether the account, its home or its Remote Login entry is there,
 `remove` stops. Without `--without-revoke` it also stops when the home cannot be searched for a grant, or
-when a file that could hold one is not in the folder of this agent.
+when a file that could hold one is not where bob writes the one of this agent. A name that differs only in
+capital letters is such a case.
 If macOS does not name the account's temporary folder or does not let it go, that folder stays.
 
 `setup` for another agent needs `remove` first.

@@ -747,13 +747,27 @@ describe.skipIf(process.env.BOB_ACCOUNT_PROOFS !== "1")("private-talk-account.sh
       expect([stranger.code, stranger.text]).toEqual([
         1,
         expect.stringContaining(
-          `${agentB}/policy.json could hold a grant, and it is not in the folder of agent-a`,
+          `${agentB}/policy.json could hold a grant, and that is not where bob writes the one of agent-a`,
         ),
       ]);
       expect(asRoot(`cat ${agentB}/policy.json`).text).toBe(signedIn);
       expect(grants()).toBe(three);
       expect(revoked()).toEqual([]);
       asRoot(`rm -r ${agentB}`);
+      // The names of bob in other letters: on a case-insensitive volume a revoke would take or lose them.
+      for (const [from, to] of [
+        [`${LIVE}/.bob`, `${LIVE}/.Bob`],
+        [`${GRANT}/policy.json`, `${GRANT}/Policy.json`],
+        [`${GRANT}/policy.json.tmp`, `${GRANT}/policy.json.TMP`],
+      ] as const) {
+        expect(asRoot(`mv ${from} ${to}`).code).toBe(0);
+        const { code, text } = script("remove");
+        const said = expect.stringContaining("that is not where bob writes the one of agent-a");
+        expect([to, code, text]).toEqual([to, 1, said]);
+        expect(asRoot(`mv ${to} ${from}`).code).toBe(0);
+        expect(grants()).toBe(three);
+        expect(revoked()).toEqual([]);
+      }
       // On a case-insensitive volume, a home whose name has got other letters is still the home.
       const users = dirname(LIVE);
       expect(
@@ -874,7 +888,7 @@ describe.skipIf(process.env.BOB_ACCOUNT_PROOFS !== "1")("private-talk-account.sh
       );
       expect([kept.code, kept.text]).toEqual([0, expect.stringContaining(`macOS keeps ${temp}`)]);
       expect(kept.text).toContain("myaccount.google.com/connections");
-      expect(kept.text).toContain(`${agentB} could hold a grant, and it is not in the folder of`);
+      expect(kept.text).toContain(`${agentB} could hold a grant, and that is not where bob writes`);
       expect(kept.text).toContain("Removed: ");
       expect(asRoot(`ls -d ${DIR}`).code).not.toBe(0);
       expect(asRoot(`ls -d ${temp}`).code).toBe(0);
@@ -980,6 +994,21 @@ describe.skipIf(process.env.BOB_ACCOUNT_PROOFS !== "1")("private-talk-account.sh
     "leaves alone what somebody else has made after a cut run, although the record names it",
     () => {
       // Each `setup` goes on where the one before was cut.
+      const refused = (command: string, what: string, make: string, unmake: string) => {
+        expect([command, asRoot(make).code]).toEqual([command, 0]);
+        const all = () =>
+          `${machine()}${asRoot(`cat ${DIR}/made ${LIVE}/letter; ls ${LIVE}`).text}`;
+        const other = all();
+        for (const next of [small, "remove", "remove --without-revoke"]) {
+          const { code, text } = script(next, "y\n");
+          expect([command, next, code, text]).toEqual([
+            ...[command, next, 1],
+            expect.stringContaining(`${what} is there, but not from this script`),
+          ]);
+          expect(all()).toBe(other);
+        }
+        asRoot(unmake);
+      };
       for (const [command, what, make, unmake] of [
         [
           "mv*sshd_config.d*RULE?",
@@ -1015,20 +1044,22 @@ describe.skipIf(process.env.BOB_ACCOUNT_PROOFS !== "1")("private-talk-account.sh
         ],
       ] as const) {
         isCut(command, cutBefore(command, small));
-        asRoot(make);
-        const all = () =>
-          `${machine()}${asRoot(`cat ${DIR}/made ${LIVE}/letter; ls ${LIVE}`).text}`;
-        const other = all();
-        for (const next of [small, "remove", "remove --without-revoke"]) {
-          const { code, text } = script(next, "y\n");
-          expect([command, next, code, text]).toEqual([
-            ...[command, next, 1],
-            expect.stringContaining(`${what} is there, but not from this script`),
-          ]);
-          expect(all()).toBe(other);
-        }
-        asRoot(unmake);
+        refused(command, what, make, unmake);
       }
+      expect(script("remove")).toMatchObject({ code: 0 });
+      expect(machine()).toBe(before);
+      // `remove` is cut when the account and its home are gone. Another account gets the number, and a
+      // home in this place.
+      done(small);
+      const number = asRoot("id -u _bobtalk").text.trim();
+      const late = "find*DIR*exec*";
+      isCut(late, cutBefore(late, "remove"));
+      refused(
+        late,
+        `the home ${LIVE}`,
+        `dscl . -create /Users/_other UniqueID ${number}; mkdir ${LIVE}; echo mine > ${LIVE}/letter; chown ${number} ${LIVE}`,
+        `dscl . -delete /Users/_other; rm -r ${LIVE}`,
+      );
       expect(script("remove")).toMatchObject({ code: 0 });
       expect(machine()).toBe(before);
     },

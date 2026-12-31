@@ -76,7 +76,14 @@ known_again() {
       [ -n "$mark" ] || return 1
       case $name in *"($mark)") ;; *) return 1 ;; esac
       ;;
-    home) [ -d "$LIVE" ] && [ ! -L "$LIVE" ] && listed "number $(stat -f %u "$LIVE")" ;;
+    home)
+      if [ ! -d "$LIVE" ] || [ -L "$LIVE" ]; then return 1; fi
+      of=$(stat -f %u "$LIVE")
+      listed "number $of" || return 1
+      # When the account is gone, another one can get its number, and a home of its own in this place.
+      numbers=$(dscl . -list /Users UniqueID) || stop "macOS does not say which numbers are taken."
+      printf '%s\n' "$numbers" | awk -v name="$NAME" -v of="$of" '$2 == of && $1 != name { other = 1 } END { exit other }'
+      ;;
     rule) [ ! -L "$RULE" ] && listed "rule $(shasum -a 256 <"$RULE")" ;;
   esac
 }
@@ -360,11 +367,11 @@ check() {
   echo "Ready: ssh $NAME@$(hostname)"
 }
 
-# Sets `left`: each file in the home that can hold a grant, one to a line. Without a home there is
-# none. bob's locks and its journal have other names.
+# Sets `left`: each file in the home that can hold a grant, one to a line, also in other letters.
+# Without a home there is none. bob's locks and its journal have other names.
 grants() {
   left=
-  ! there home || left=$(find "$LIVE" -path "*/.bob/host/google/*/policy.json*")
+  ! there home || left=$(find "$LIVE" -ipath "*/.bob/host/google/*/policy.json*")
 }
 # With the account there: a failed search, a file in an unexpected place, a failed move and a failed revoke
 # get a line. They stop `remove`, except with `--without-revoke`.
@@ -398,10 +405,14 @@ remove() {
     tmp=
     for file in $left; do
       case $file in
-        "$grant.tmp") tmp=$file ;;
-        "${grant%/*}/"*) ;;
-        *) unrevoked "$file could hold a grant, and it is not in the folder of $agent" ;;
+        "$grant.tmp")
+          tmp=$file
+          continue
+          ;;
+        "$grant".[Tt][Mm][Pp]) ;;
+        "$grant"*) continue ;;
       esac
+      unrevoked "$file could hold a grant, and that is not where bob writes the one of $agent"
     done
     # A sign-in that was killed can leave its token in the .tmp, which the revoke would remove unread.
     # So a .tmp gets a name of its own first.
@@ -418,7 +429,7 @@ $cut"
     # first that fails stops it.
     left=$(printf '%s\n' "$left" | sort)
     for file in $left; do
-      case $file in "$grant.tmp") continue ;; "${grant%/*}/"*) ;; *) continue ;; esac
+      case $file in "$grant.tmp") continue ;; "$grant"*) ;; *) continue ;; esac
       if [ "$file" != "$grant" ] && ! as mv "$file" "$grant"; then
         unrevoked "$file could not be moved, and nothing was asked of Google for it"
       elif ! as "$DIR/node" "$DIR/bob/bin/bob" google revoke --agent "$agent"; then
