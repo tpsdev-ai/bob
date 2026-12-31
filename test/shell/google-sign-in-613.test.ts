@@ -809,7 +809,7 @@ describe("bob#613 — bob google sign-in", () => {
       "a line of the other program is not a JSON object",
     ],
     [
-      "9000 characters without an end",
+      "more than 9000 characters without an end",
       {
         before: (i) => {
           i.write(`${JSON.stringify({ port: PORT })}\n`);
@@ -822,7 +822,7 @@ describe("bob#613 — bob google sign-in", () => {
       "the input from the other program ended, failed or exceeded the line limit",
     ],
     [
-      "9000 characters in one line",
+      "one line of more than 9000 characters",
       { before: (i) => i.write(`${JSON.stringify({ port: PORT, more: "x".repeat(9000) })}\n`) },
       "the input from the other program ended, failed or exceeded the line limit",
     ],
@@ -837,7 +837,7 @@ describe("bob#613 — bob google sign-in", () => {
       "the input from the other program ended, failed or exceeded the line limit",
     ],
     [
-      "the right answer in a line of 9000 characters",
+      "the right answer in a line of more than 9000 characters",
       { onOpen: (u, i) => i.write(`${" ".repeat(9000)}${answer(u)}`) },
       "the input from the other program ended, failed or exceeded the line limit",
     ],
@@ -1102,7 +1102,7 @@ describe("bob#613 — bob google sign-in", () => {
     expect(existsSync(googlePolicyPath(hostRoot, AGENT))).toBe(false);
   });
 
-  it("A11 built: the built command prints the address, and a killed one leaves its lock file; the next reads its port and says the connection ended", async () => {
+  it("A11 built: the built command prints the address, and a killed one leaves its lock file; the next reads its port and refuses when its input ends", async () => {
     const CLI = join(import.meta.dir, "..", "..", "dist", "cli.js");
     expect(existsSync(CLI), `${CLI} is missing: run bun run build`).toBe(true);
     const home = join(hostRoot, "home");
