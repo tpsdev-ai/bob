@@ -84,7 +84,8 @@ async function outOfTimeMachine(dir: string): Promise<void> {
   if (!stdout.startsWith("[Excluded]")) await tmutil("addexclusion");
 }
 
-/** The lines of `input`; the end gives what came after the last line break. */
+/** The lines of `input`. The end gives what was read and not given as a line: what came after the last
+ * line break, or all that is held once a line is too long. */
 export async function* linesOf(
   input: GoogleSignInOptions["input"],
 ): AsyncGenerator<string, string> {

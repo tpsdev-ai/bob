@@ -513,6 +513,7 @@ describe("bob talk --ssh: the sign-in (bob#613)", () => {
     ["that ends with another line", "refused-line", { now: "policy on disk: active" }],
     ["that is not done", "refused-line", { ...DONE, done: false }],
     ["that says more", "refused-line", DONE, { after: `${UNCONFIRMED}\n` }],
+    ["that says more after an empty line", "refused-line", DONE, { after: `\n${UNCONFIRMED}\n` }],
     ["that says more, cut off", "refused-line", DONE, { after: UNCONFIRMED.slice(0, 9) }],
     ["that says more than a line can hold", "refused-line", DONE, { after: "x".repeat(9000) }],
     ["whose command ends with 1", "refused-line", DONE, { exit: 1 }],
