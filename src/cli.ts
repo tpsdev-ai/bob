@@ -142,8 +142,7 @@ Commands:
   google setup        Prepare an agent's read-only Gmail and Calendar grant: two
                       consents in a browser, then probes that check the account,
                       labels and calendars; refresh tokens go to the login keychain.
-                      Flags: --agent <id> --grant <file> --operator-key <file>
-                             --flair-url <url>
+                      Flags: --agent <id> --grant <file>
   google revoke       Disable an agent's Google read grant, then revoke its Google
                       credentials and delete their keychain entries. Rerun it
                       until it reports "revoked"; if it reports the policy

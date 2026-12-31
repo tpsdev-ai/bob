@@ -1125,10 +1125,7 @@ describe("bob#478 broker — revocation, account, calendars, expiry", () => {
 describe("bob#478 broker — review round 4", () => {
   it("a queued refusal is replayed once when two reads succeed at the same time", async () => {
     // Each write yields to the timer queue, so the two reads' drains overlap.
-    const receipts = memoryReceipts(
-      undefined,
-      () => new Promise((resolve) => setTimeout(resolve, 2)),
-    );
+    const receipts = memoryReceipts(() => new Promise((resolve) => setTimeout(resolve, 2)));
     const t = setup({ receipts });
     receipts.state.down = true;
     t.live.origin = { kind: "run" };
@@ -1217,7 +1214,7 @@ describe("bob#478 broker — review round 4", () => {
 
   it("a same-revision policy rewrite while the intent receipt is written governs the request", async () => {
     let rewrite: GooglePolicy | undefined;
-    const receipts = memoryReceipts(undefined, (r) => {
+    const receipts = memoryReceipts((r) => {
       if (r.kind === "intent" && rewrite !== undefined) {
         writeGooglePolicy(hostRoot, rewrite);
         rewrite = undefined;
@@ -1245,7 +1242,7 @@ describe("bob#478 broker — review round 4", () => {
     });
     let holdNext = true;
     let intentWaiting = false;
-    const receipts = memoryReceipts(undefined, async (r) => {
+    const receipts = memoryReceipts(async (r) => {
       if (r.kind === "intent" && holdNext) {
         holdNext = false;
         intentWaiting = true;
@@ -1287,7 +1284,7 @@ describe("bob#478 broker — review round 4", () => {
       release = resolve;
     });
     let resultWaiting = false;
-    const receipts = memoryReceipts(undefined, async (r) => {
+    const receipts = memoryReceipts(async (r) => {
       if (r.kind === "result") {
         resultWaiting = true;
         await gate;
@@ -1423,7 +1420,7 @@ describe("bob#478 broker — review round 4", () => {
     });
     let holdNext = false;
     let olderWaiting = false;
-    const receipts = memoryReceipts(undefined, async (r) => {
+    const receipts = memoryReceipts(async (r) => {
       if (r.kind === "result" && holdNext) {
         holdNext = false;
         olderWaiting = true;
@@ -1507,7 +1504,7 @@ describe("bob#478 broker — review round 6", () => {
     });
     let holdNext = false;
     let olderWaiting = false;
-    const receipts = memoryReceipts(undefined, async (r) => {
+    const receipts = memoryReceipts(async (r) => {
       if (r.kind === "result" && holdNext) {
         holdNext = false;
         olderWaiting = true;
@@ -1545,7 +1542,7 @@ describe("bob#478 broker — review round 6", () => {
 
   it("content staged under a field or label the policy then drops is not published", async () => {
     let rewrite: GooglePolicy | undefined;
-    const receipts = memoryReceipts(undefined, (r) => {
+    const receipts = memoryReceipts((r) => {
       if (r.kind === "result" && rewrite !== undefined) {
         writeGooglePolicy(hostRoot, rewrite);
         rewrite = undefined;
@@ -1595,7 +1592,7 @@ describe("bob#478 broker — review round 6", () => {
 
   it("an event read whose calendar is remapped, or whose operation is dropped, while its result receipt is written publishes nothing", async () => {
     let rewrite: GooglePolicy | undefined;
-    const receipts = memoryReceipts(undefined, (r) => {
+    const receipts = memoryReceipts((r) => {
       if (r.kind === "result" && rewrite !== undefined) {
         writeGooglePolicy(hostRoot, rewrite);
         rewrite = undefined;
@@ -1646,7 +1643,7 @@ describe("bob#478 broker — review round 6", () => {
       rmSync(hostRoot, { recursive: true, force: true });
       hostRoot = mkdtempSync(join(tmpdir(), "bob-478-broker-"));
       let rewrite: GooglePolicy | undefined;
-      const receipts = memoryReceipts(undefined, (r) => {
+      const receipts = memoryReceipts((r) => {
         if (r.kind === "result" && rewrite !== undefined) {
           writeGooglePolicy(hostRoot, rewrite);
           rewrite = undefined;
@@ -2036,7 +2033,7 @@ describe("bob#478 broker — receipts", () => {
   it("the broker's own pending result and queued refusal survive a reopen, and reconciliation writes exactly those receipts", async () => {
     type Receipt = Parameters<ReturnType<typeof memoryReceipts>["store"]["write"]>[0];
     const attempted: Receipt[] = [];
-    const first = memoryReceipts(undefined, (r) => {
+    const first = memoryReceipts((r) => {
       attempted.push(r);
     });
     const t = setup({
@@ -2094,18 +2091,6 @@ describe("bob#478 broker — receipts", () => {
     // Both were refused at the origin, before the operation was classified.
     expect(refusals.map((r) => r.status)).toEqual(["ORIGIN_NOT_ADMITTED", "ORIGIN_NOT_ADMITTED"]);
     expect(refusals.map((r) => r.operation)).toEqual(["messages.list", "unknown"]);
-  });
-
-  it("the injected receipt store must declare an identity other than the agent's", () => {
-    writeGooglePolicy(hostRoot, basePolicy());
-    expect(() =>
-      openGoogleGrant({
-        hostRoot,
-        agent: AGENT,
-        services: {},
-        receipts: memoryReceipts(AGENT).store,
-      }),
-    ).toThrow(/identity other than the agent's/);
   });
 
   it("an intent, then a result, per read; each holds operation, counts and handles only", async () => {

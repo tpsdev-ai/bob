@@ -326,7 +326,7 @@ export async function openPrivateReads(options: PrivateReadsOptions): Promise<Pr
   if (reconciled.remaining > 0) {
     closeGoogleGrant(grant);
     throw new Error(
-      "bob: reconciliation is pending: a receipt from an earlier turn could not be written; try again when the memory service answers",
+      "bob: reconciliation is pending: a receipt from an earlier turn could not be written; try again when the audit trail can be written",
     );
   }
   const offered = offeredReadTools(policy.operations);

@@ -394,6 +394,13 @@ function loneText(
       return open.has(line) ? `program ${String(line.prog)}: open` : undefined;
     case "proc.end":
       return `program ${String(line.prog)}: ${String(line.res)}`;
+    case "read":
+      return `Google read ${String(line.op)}`;
+    case "read.no":
+      return `Google read ${String(line.op)}: ${String(line.why)}`;
+    case "read.end":
+      if (line.step !== undefined) return undefined;
+      return `Google read ${String(line.op)} of an earlier question: ${String(line.res)}`;
   }
   return undefined;
 }
@@ -446,6 +453,16 @@ function turnText(
     const more = seen.length > 10 ? ` and ${seen.length - 10} more` : "";
     bits[bits.length - 1] += `; files: ${names.join(", ")}${more}`;
   }
+  const reads = kind("read");
+  if (reads.length > 0)
+    bits.push(`${reads.length} Google reads (${countNames(reads, (line) => String(line.op))})`);
+  const none = kind("read.no");
+  if (none.length > 0)
+    // Such a line can have come late, from an earlier question, and names no `read` line: it
+    // says nothing of the reads counted before it.
+    bits.push(
+      `${none.length} refusals of this or an earlier question (${countNames(none, (line) => String(line.why))})`,
+    );
   const calls = [...kind("model.end"), ...openOf(own, "model")];
   if (calls.length > 0) bits.push(modelText(calls));
   const requests = kind("req");

@@ -631,7 +631,6 @@ describe("every bob.yaml reader takes a comment off the line (#619)", () => {
       "  time_zone: America/Chicago # a note",
       "  calendars:",
       "    work: cal-1 # a note",
-      "  receipts_identity: agent-one # a note",
       "",
     ].join("\n");
     expect(readPrivateAnswers(yaml)).toEqual({
@@ -639,8 +638,23 @@ describe("every bob.yaml reader takes a comment off the line (#619)", () => {
       contextWindow: 16384,
       timeZone: "America/Chicago",
       calendars: { work: "cal-1" },
-      receiptsIdentity: "agent-one",
     });
+  });
+
+  it("readPrivateAnswers refuses a receipts_identity line", () => {
+    const yaml = [
+      "private_answers:",
+      "  model: llama3",
+      "  context_window: 16384",
+      "  time_zone: America/Chicago",
+      "  calendars:",
+      "    work: cal-1",
+      "  receipts_identity: agent-one",
+      "",
+    ].join("\n");
+    expect(() => readPrivateAnswers(yaml)).toThrow(
+      '"receipts_identity" is not a setting any more: bob writes its receipts into the audit trail. Take the line out.',
+    );
   });
 
   it("readProviderLimits and readProviderField (not line based)", () => {

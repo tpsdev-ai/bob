@@ -1003,7 +1003,7 @@ describe("mail and calendars in the sessions of an agent on duty (#613)", () => 
     type Admission = Parameters<typeof admittedDispatch>[0];
     /** The broker's answer to a read that the grant allows. */
     const read = async (admission: Admission) => {
-      const receipts = fake.memoryReceipts("receipts-a").store;
+      const receipts = fake.memoryReceipts().store;
       const grant = openGoogleGrant({ hostRoot, agent: AGENT, services, receipts });
       const answer = await admittedDispatch(admission, grant, fake.eventsListOp("calendar2"));
       closeGoogleGrant(grant);
@@ -1037,7 +1037,6 @@ describe("mail and calendars in the sessions of an agent on duty (#613)", () => 
   time_zone: America/Chicago
   calendars:
     family: ${fake.SHARED_CALENDAR}
-  receipts_identity: receipts-a
 `;
     const { seen, say, registry } = await onDuty(answersBlock, "jarvis", true, compose);
     const asked = PRIVATE_SESSION_TOOLS["google-read"];

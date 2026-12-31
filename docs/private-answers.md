@@ -10,7 +10,7 @@ standing contract tells it to say so when somebody asks.
 
 ## Settings
 
-All five are required, in `bob.yaml`:
+All four are required, in `bob.yaml`:
 
 ```yaml
 private_answers:
@@ -20,7 +20,6 @@ private_answers:
   calendars:
     personal: owner-a@example.com
     family: family-a@group.calendar.google.com
-  receipts_identity: agent-a-receipts
 ```
 
 - `model`: a model id on the local Ollama (the `ollama` provider row, whose endpoint must be a
@@ -32,8 +31,6 @@ private_answers:
 - `time_zone`: an IANA name. The model is given the date and the event times in it.
 - `calendars`: a short lower-case name for each calendar id. Each calendar the grant shares needs
   one. The agent's own calendar is called `assistant` unless you name it.
-- `receipts_identity`: the Flair agent id that signs the receipts of the Google reads. It must
-  differ from the agent.
 
 ## What it needs
 
@@ -47,14 +44,10 @@ private_answers:
   `~/.bob/host/google/oauth-client.json`, with mode 0600, in a directory with mode 0700. Without it,
   setup refuses with `GOOGLE_CLIENT_INVALID`. Set the project's app to "In production": while it is in
   "Testing", Google ends a consent after 7 days.
-- Three different identities in the Flair that the agent uses: the agent, the operator (`issuer` in the
-  grant request, who signs the receipts of the setup) and the one that signs the receipts of the reads.
-  bob refuses the agent for either kind of receipt.
 - The grant request, a JSON file with all of these keys:
 
 ```json
 {
-  "issuer": "operator-a",
   "agent": "agent-a",
   "account": "agent-a@example.com",
   "operations": ["events.list", "events.get"],
@@ -88,20 +81,16 @@ For mail, add to the grant request:
 
 ## Set it up
 
-1. Make the identity for the receipts: `flair agent add agent-a-receipts`. Its key file must be
-   `~/.flair/keys/agent-a-receipts.key` for the user that runs the agent.
-2. Add the `private_answers` block.
-3. An agent with a Google policy does not start with web or a resident shell. If its role has them:
+1. Add the `private_answers` block.
+2. An agent with a Google policy does not start with web or a resident shell. If its role has them:
    take `web` out of `capabilities`, set `tools.allowResidentWeb: false` and
    `tools.allowResidentShell: false`, and take their tools out of `tools.allow`. Then run
    `bob restart agent-a`. An agent that you started with `bob run agent-a` yourself has to be stopped
    and started again.
-4. If the agent has a grant that is active or half revoked, revoke it first (see [Stop](#stop)).
-5. Run `bob google setup --agent agent-a --grant <file> --operator-key <file>`, with the grant request
-   and the key file of the issuer. It does not read `bob.yaml`: when `flair.url` there is not
-   `http://127.0.0.1:19926`, add `--flair-url` with the same address. It prints two links, one for Gmail and one for Calendar. Open each
-   within 5 minutes in a browser on this machine that is signed in to the agent's account.
-6. Run `bob doctor agent-a`. Its `private answers` line reads local files only.
+3. If the agent has a grant that is active or half revoked, revoke it first (see [Stop](#stop)).
+4. Run `bob google setup --agent agent-a --grant <file>` with the grant request. It prints a link for Gmail and, when
+   the checks of Gmail have passed, one for Calendar. Open each within 5 minutes in a browser on this machine that is signed in to the agent's account.
+5. Run `bob doctor agent-a`. Its `private answers` line reads local files only.
 
 ## Ask in a terminal
 
@@ -133,14 +122,23 @@ While the grant holds, bob shows `I couldn't check that. Please try again.` and 
 
 - `(model error)`: for example, Ollama is not running, is older than 0.18.0 or does not have the model
   itself.
-- `(reads unavailable)`: for example, bob has no usable Google token, Flair did not answer, or another
-  bob process is using the grant's journal. Without a token there is one attempt and no guess from the
+- `(reads unavailable)`: for example, bob has no usable Google token, bob could not write the line
+  of a read to its audit trail, or another bob process is using the grant's journal. Without a token there is one attempt and no guess from the
   model; the next question that needs one tries again.
+- `(no audit trail)`: bob could not write the line of a lookup to its audit trail.
 - `(output limit)`: the model stopped at its output limit. bob asks for at most 900 tokens.
 - `(time limit)`, `(model call limit)` or `(lookup limit)`: see [Limits](#limits).
 
 On macOS: when the file `~/.bob/host/google/agent-a/journal/writer.lock` has something in it, end every bob of
 this agent, then remove the file.
+
+## What is recorded
+
+Before its first request, each read at Google, for a question or for `bob google setup`, gets a line in
+the agent's audit trail on this machine. When that line cannot be written, the read is not made. Lines
+after it say how the read ended, as far as bob came to write them. None of these lines holds a question,
+a search word, an address or anything from an event or a mail. `bob audit agent-a` counts the reads of
+each question that the trail has; the README has the details.
 
 ## Limits
 

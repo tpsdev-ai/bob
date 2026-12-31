@@ -583,8 +583,6 @@ export interface PrivateAnswersBlock {
   contextWindow: number;
   timeZone: string;
   calendars: Record<string, string>;
-  /** The Flair identity that signs the read receipts; not the agent's own. */
-  receiptsIdentity: string;
 }
 
 function isTimeZone(value: unknown): boolean {
@@ -621,10 +619,6 @@ const PRIVATE_ANSWERS: Record<string, [check: (value: unknown) => boolean, what:
   context_window: [(v) => (positiveTokens(v) ?? 0) >= 8192, "a whole number, 8192 or more"],
   time_zone: [isTimeZone, "an IANA name (for example America/Chicago)"],
   calendars: [isCalendarNames, "a mapping of short lower-case names to calendar ids"],
-  receipts_identity: [
-    (v) => typeof v === "string" && /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(v),
-    "a Flair agent id",
-  ],
 };
 
 /** Read `private_answers:`. Undefined when absent. An error names the setting, not its value. */
@@ -637,6 +631,11 @@ export function readPrivateAnswers(yamlText: string): PrivateAnswersBlock | unde
     new BobYamlError(block, lineOfKey(yamlText, block, key), detail);
   const known = Object.keys(PRIVATE_ANSWERS);
   for (const key of Object.keys(raw).filter((k) => !known.includes(k))) {
+    if (key === "receipts_identity")
+      throw refuse(
+        key,
+        '"receipts_identity" is not a setting any more: bob writes its receipts into the audit trail. Take the line out.',
+      );
     const named = /^[a-z_]{1,40}$/.test(key) ? `unknown key "${key}"` : "an unknown key";
     throw refuse(key, `${named} — supported keys are ${known.join(", ")}.`);
   }
@@ -648,7 +647,6 @@ export function readPrivateAnswers(yamlText: string): PrivateAnswersBlock | unde
     contextWindow: raw.context_window as number,
     timeZone: raw.time_zone as string,
     calendars: raw.calendars as Record<string, string>,
-    receiptsIdentity: raw.receipts_identity as string,
   };
 }
 

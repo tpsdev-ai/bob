@@ -545,12 +545,14 @@ change one, the named test is what tells you.
 ## What an agent did
 
 Each process in which an agent works (a one-shot run, the resident runtime, a setup
-session, a talk, an interactive launch) writes one chained file,
+session, a talk, `bob google setup`, an interactive launch) writes one chained file,
 `~/.bob/trail/<agent>/<YYYY-MM>/<boot>.jsonl`, or `<BOB_STATE_DIR>/trail/…` when that
 variable holds an absolute path. The month is the one of its start, in UTC. New folders
-are `0700` and new files `0600`. One line per step: `start`, `stop`, `set`, `set.cap`,
+are `0700` and new files `0600`. `bob google setup` writes no such file when
+its flags are wrong or it finds no login keychain. One line per step: `start`, `stop`, `set`, `set.cap`,
 `set.tool`, `turn`, `turn.end`, `tool`, `tool.end`, `tool.no` (a call that was stopped
-before bob let it through), `in.no` (an arrival that became no turn), `mem`, `mem.row`,
+before bob let it through), `read`, `read.end`, `read.no` (the reads bob makes at Google),
+`in.no` (an arrival that became no turn), `mem`, `mem.row`,
 `mem.held`, `model`, `model.end`, `conn`, `conn.end`, `req`, `proc`, `proc.end` and
 `gap` (steps whose lines could not be written). Each line has a number, the time, the
 milliseconds since the process opened its trail and a SHA-256 over the hash of the line
@@ -576,6 +578,21 @@ answer before bob came to it. When the talk itself ends during a lookup, that lo
 no end, and the calls after it have no line. The lines hold no question, no search word
 and nothing from an entry. When the `tool` line cannot be written, the lookup is not made
 and the question gets no answer; the trail has a hole there once a line can be written.
+
+Each read that such a lookup makes at Google, and each check that `bob google setup` makes
+there, has a `read` line before its first request, with its kind in `op`, such as
+`events.list`. `read.end` says how it ended, `ok` or a code of a fixed list, with the
+entries it had (`items`), how many of them a filter of bob took out (`filtered`), and in
+`requests` how many requests the question had made by then, or 1 for a check of the setup.
+`read.no` is a read of which bob uses nothing, with the code in `why`: bob refused it
+before or after the request, or Google did not answer it. It does not name its `read`
+line. When the `read` line cannot be written, no request is made for that read or check, and the
+question gets no answer or the setup stops; a setup then still asks Google to revoke every
+token it got. In a talk, a `read.end` or `read.no` that could not be written
+can still come with a later question: the `read.end` without a turn, the `read.no` with
+the turn that is open then. So `bob audit` counts the `read.no` lines of a turn as refusals of
+this or an earlier question. bob does not wait until a line is on the disk: a power cut can
+take the last lines of a trail, also those of reads that were made.
 
 When pi lets a tool run whose input, as pi checked it, has a `path` at its top level that is
 text and not empty, the `tool` line has a number in `file`. The list `<boot>.files` beside
@@ -726,9 +743,9 @@ them.
 `bob audit <agent> [--from <time>] [--to <time>] [--json] [--check]` prints the starts and
 stops, the settings that each `set` line in the time range stands for, the same description
 only once, the arrivals that became no turn, the turns with
-their tools, files, refusals, model calls, requests, failed connections, programs and
-memory use, the model calls, memory use, connections, requests and programs outside a turn
-and, without `--from` and `--to`, how each process stands whose file has a whole line and
+their tools, files, refusals, Google reads, model calls, requests, failed connections,
+programs and memory use, the Google reads, model calls, memory use, connections, requests
+and programs outside a turn and, without `--from` and `--to`, how each process stands whose file has a whole line and
 no stop line. Where a process's report has only connections and requests in a row, equal
 ones take one line, where the first one was, with their number and the last one's time. A
 time is `HH:MM` (today), `YYYY-MM-DD` or `YYYY-MM-DDTHH:MM`, on this computer's clock. The
