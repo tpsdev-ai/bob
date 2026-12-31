@@ -179,8 +179,8 @@ and then revokes the Google credentials. Rerun it until it reports `revoked`. Un
 `private_answers` block, `bob doctor` reports the revoked grant as a failure. To start again, run the
 setup command.
 
-A grant has no end date. When Google has ended the permission, bob has no usable Google token: revoke
-the grant, then run the setup command again.
+bob sets no end date for a grant. When Google withdraws its permission, the reads that need it fail and
+the grant stays active: revoke it, then run the setup command again.
 
 A policy file that cannot be read stops the start of the agent and of a talk. Restore it. Without a copy, move it aside and run the
 revoke command until it reports `revoked`, before you run the setup command: a revoke that is still
