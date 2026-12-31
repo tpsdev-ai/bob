@@ -508,8 +508,8 @@ const heldMessage = (lock: string): string =>
   `bob: another bob command for this agent holds ${lock}; rerun once it has finished`;
 
 /**
- * Run `fn` holding the agent's policy lock (`policy.lock`, created
- * exclusively). Setup, sign-in and revoke, the policy's only writers, take it to
+ * Run `fn` holding the agent's policy lock (`policy.lock`, taken with takeLock
+ * in store.ts). Setup, sign-in and revoke, the policy's only writers, take it to
  * read and replace the policy, so each command's locked read-and-replace section
  * runs alone. Setup reads the policy before it takes the lock and, under the
  * lock, compares that earlier read with the policy on disk before it writes;
