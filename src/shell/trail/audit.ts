@@ -458,7 +458,11 @@ function turnText(
     bits.push(`${reads.length} Google reads (${countNames(reads, (line) => String(line.op))})`);
   const none = kind("read.no");
   if (none.length > 0)
-    bits.push(`${none.length} without a result (${countNames(none, (line) => String(line.why))})`);
+    // Such a line can have come late, from an earlier question, and names no `read` line: it
+    // says nothing of the reads counted before it.
+    bits.push(
+      `${none.length} refusals of this or an earlier question (${countNames(none, (line) => String(line.why))})`,
+    );
   const calls = [...kind("model.end"), ...openOf(own, "model")];
   if (calls.length > 0) bits.push(modelText(calls));
   const requests = kind("req");

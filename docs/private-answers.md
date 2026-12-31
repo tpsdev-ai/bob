@@ -88,8 +88,8 @@ For mail, add to the grant request:
    `bob restart agent-a`. An agent that you started with `bob run agent-a` yourself has to be stopped
    and started again.
 3. If the agent has a grant that is active or half revoked, revoke it first (see [Stop](#stop)).
-4. Run `bob google setup --agent agent-a --grant <file>` with the grant request. It prints two links, one for Gmail and one for Calendar. Open each
-   within 5 minutes in a browser on this machine that is signed in to the agent's account.
+4. Run `bob google setup --agent agent-a --grant <file>` with the grant request. It prints a link for Gmail and, when
+   the checks of Gmail have passed, one for Calendar. Open each within 5 minutes in a browser on this machine that is signed in to the agent's account.
 5. Run `bob doctor agent-a`. Its `private answers` line reads local files only.
 
 ## Ask in a terminal
@@ -158,8 +158,9 @@ While the grant holds, bob shows `I couldn't check that. Please try again.` and 
 
 - `(model error)`: for example, Ollama is not running, is older than 0.18.0 or does not have the model
   itself.
-- `(reads unavailable)`: for example, bob could not write its audit trail, or another bob process is
-  using the grant's journal.
+- `(reads unavailable)`: for example, bob could not write the line of a read to its audit trail, or
+  another bob process is using the grant's journal.
+- `(no audit trail)`: bob could not write the line of a lookup to its audit trail.
 - `(output limit)`: the model stopped at its output limit. bob asks for at most 900 tokens.
 - `(time limit)`, `(model call limit)` or `(lookup limit)`: see [Limits](#limits).
 
@@ -174,7 +175,7 @@ Before its first request, each read at Google, for a question or for `bob google
 the agent's audit trail on this machine. When that line cannot be written, the read is not made. Lines
 after it say how the read ended, as far as bob came to write them. None of these lines holds a question,
 a search word, an address or anything from an event or a mail. `bob audit agent-a` counts the reads of
-each question; the README has the details.
+each question that the trail has; the README has the details.
 
 ## Limits
 
@@ -216,8 +217,9 @@ and then revokes the Google credentials. Rerun it until it reports `revoked`. Un
 `private_answers` block, `bob doctor` reports the revoked grant as a failure. To start again, run the
 setup command.
 
-A grant has no end date. After Google has ended the access, `bob talk --ssh` signs in again; a grant
-from `bob google setup` is revoked first and made again.
+bob sets no end date for a grant. When Google withdraws its permission, the reads that need it fail and
+the grant stays active: `bob talk --ssh` signs in again; a grant from `bob google setup` is revoked first
+and made again.
 
 A policy file that cannot be read stops the start of the agent and of a talk. Do what the message says;
 else revoke, then remove the file: a revoke that is still unfinished would end the new grant.
