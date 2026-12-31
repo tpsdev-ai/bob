@@ -28,8 +28,8 @@ Any account can do this. Keep the folder out of Desktop, Documents and Downloads
 from other programs. For a while the disk needs room for the model twice.
 
 - `node`: the program from the macOS archive at [nodejs.org](https://nodejs.org/en/download), compared with
-  its `SHASUMS256.txt`. One that loads libraries from `/opt` or `/usr/local`, as Homebrew's does, does not
-  pass `check`: another account can change those folders.
+  its `SHASUMS256.txt`. One that needs libraries from `/opt` or `/usr/local` to start with `--version`, as
+  Homebrew's does, fails `check`: another account can change those folders.
 - `bob.tgz`: bob's package. In this repository, run `bun run build` and then
   `node scripts/stage-package.mjs <folder>`. It prints the path of the package: rename that file to `bob.tgz`.
 - `llama-server` and `model.gguf`: see
@@ -77,10 +77,10 @@ sudo sh private-talk-account.sh setup agent-a /path/to/folder <sha256 of SHA256S
 
 It makes `/Library/bob-talk`, first under `/private/var/tmp` and then in its place. It copies the files into
 it, compares them, and lets bob read `bob.yaml`: `server` has to name the program and the model from above.
-Then it shows the key and waits for `y`. It tries the rule for sshd in a copy of the configuration. sshd
-takes the first value that it reads, so the script's file has to be the first one in
-`/etc/ssh/sshd_config.d`, and the `Include` of that folder the first line of `/etc/ssh/sshd_config` that is
-not empty and no comment, as macOS has it. Otherwise `setup` stops. Up to here the account, its home and the
+Then it shows the key and waits for `y`. It tries the rule for sshd in a copy of the configuration.
+Among matching `Match` blocks, sshd uses the first value for each of these settings. So the script's file has
+to be the first one in `/etc/ssh/sshd_config.d`, and the `Include` of that folder the first line of
+`/etc/ssh/sshd_config` that is not empty and no comment, as macOS has it. Otherwise `setup` stops. Up to here the account, its home and the
 rule for sshd are as before. Now it makes them, and ends with the lines of `check` and
 `Ready: ssh _bobtalk@<name>`.
 
@@ -93,7 +93,7 @@ for the sign-in at Google and opens the talk.
 | | A second run |
 |---|---|
 | `setup` | Repairs the folder, the account, its home and the rule, also after a cut run, when it knows them again from its record and has all it needs in the folder that you give it. Without a record that it knows it stops. A rule file that somebody has changed it does not know again: move that away first. The folders above and other files of sshd it leaves alone. `node`, `bob.tgz`, `llama-server` and `model.gguf` are not read from the folder again when the installed one has the right sum; bob is unpacked again. The settings, the grant request, the client and the key are written anew. The token stays. End the talk first. For another key, change `key.pub`; for another file, the folder and its sums |
-| `check` | Changes nothing. Run it after each update of macOS. It looks at the script's own files, the folders above, `sshd_config`, the order of sshd's files, and the values that a login from this Mac gets. It has sshd read its whole configuration, so a line that sshd refuses in any of its files gives WRONG, too. It does not check who may change those other files, and a WRONG line does not name the folder or file. It starts node, `llama-server` and bob with `--version`, and node once more to let bob read the settings. It does not log in |
+| `check` | Changes nothing. Run it after each update of macOS. It looks at the script's own files, the folders above, `sshd_config`, the order of sshd's files, and the values that a login from this Mac gets. When the script's rule comes first, it also asks sshd to read its configuration, and one that sshd refuses gives WRONG. It does not check who may change those other files. A WRONG line names the check that failed, not always the file. It starts node, `llama-server` and bob with `--version`, and node once more to let bob read the settings. It does not log in |
 | `remove` | Goes on where a cut run stopped. With nothing left it says so |
 
 A run that is cut can leave a folder `bob-talk.*` in `/var/tmp`, with at most the script's record in it.
@@ -113,9 +113,9 @@ bob's access away yourself, signed in as the agent's account, at <https://myacco
 Without a grant there is nothing to revoke.
 
 Then it removes the account, the rule, the home and at last `/Library/bob-talk`, and says which of them it
-has removed. When macOS does not say whether the account or its Remote Login entry is there, `remove` stops.
-Without `--without-revoke` it also stops when the home cannot be searched for a grant, or holds a grant of
-another agent.
+has removed. When macOS does not say whether the account, its home or its Remote Login entry is there,
+`remove` stops. Without `--without-revoke` it also stops when the home cannot be searched for a grant, or
+when a file that could hold one is not in the folder of this agent.
 If macOS does not name the account's temporary folder or does not let it go, that folder stays.
 
 `setup` for another agent needs `remove` first.
