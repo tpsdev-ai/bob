@@ -81,7 +81,7 @@ jobs:
           node-version: "24"
       - run: bun install --frozen-lockfile
       - run: bun run build
-      # The package that npm gets, and beside it what stands in for Google and for the model.
+      # The staged package, packed again with node and with what stands in for Google and the model.
       - name: The package
         run: |
           set -eu

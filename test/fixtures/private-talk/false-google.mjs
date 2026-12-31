@@ -1,8 +1,10 @@
 // bob#613: Google's place in the rehearsal of private-talk-account.sh. Node loads it before bob.
-// Only 127.0.0.1 is really asked; a file `offline` in the home cuts the connection.
-import { existsSync } from "node:fs";
+// Only 127.0.0.1 is really asked; a file `offline` in the home cuts the connection. What bob asks
+// to revoke stands in a file outside the home, which outlives the account.
+import { appendFileSync, existsSync } from "node:fs";
 
 const real = globalThis.fetch;
+const REVOKED = "/private/tmp/bob-613-revoked";
 const API = "https://www.googleapis.com/auth/";
 const at = (time) => ({ dateTime: `2026-12-23T${time}:00Z` });
 const ANSWERS = [
@@ -13,7 +15,13 @@ const ANSWERS = [
       scope: `${API}gmail.readonly ${API}calendar.readonly`,
     }),
   ],
-  [/\/revoke$/, () => ({})],
+  [
+    /\/revoke$/,
+    ({ body }) => {
+      appendFileSync(REVOKED, `${body}\n`);
+      return {};
+    },
+  ],
   [/\/profile$/, () => ({ emailAddress: "agent-a@example.com" })],
   [/\/labels$/, () => ({ labels: [{ id: "INBOX", name: "INBOX", type: "system" }] })],
   [/\/calendarList\//, () => ({ id: "owner-a@example.com", accessRole: "reader" })],
@@ -28,5 +36,5 @@ globalThis.fetch = async (address, init) => {
   if (hostname === "127.0.0.1") return await real(address, init);
   if (existsSync(`${process.env.HOME}/offline`)) throw new TypeError("fetch failed");
   const answer = ANSWERS.find(([path]) => path.test(pathname))?.[1];
-  return answer ? Response.json(answer()) : new Response("{}", { status: 404 });
+  return answer ? Response.json(answer(init)) : new Response("{}", { status: 404 });
 };
