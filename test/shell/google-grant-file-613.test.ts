@@ -310,8 +310,11 @@ describe("bob#613 — revoke with the token in the file", () => {
     });
     const writes = watchWrites(policyPath());
     const r = await revokeFile(g.egress).finally(writes.stop);
-    // Two writes, one before Google is asked and one after: each syncs its file and the folder.
-    expect(writes.seen.map((w) => w.at)).toEqual(["file", "folder", "file", "folder"]);
+    // Two writes, one before Google is asked and one after: each syncs its file, renames it and syncs the folder.
+    expect(writes.seen.map((w) => w.at)).toEqual([
+      ...["file", "rename", "folder"],
+      ...["file", "rename", "folder"],
+    ]);
     expect(during.status).toBe("revoking");
     expect(during.revision).toBe(2);
     expect(during.refreshToken).toBe(TOKEN);
