@@ -48,8 +48,8 @@ there() {
   case $1 in
     account) known /Users "$NAME" ;;
     home)
-      # `-e` also finds the name in other letters (_BobTalk). But its no can be an error, so `find` has to
-      # agree with it.
+      # On a case-insensitive volume `-e` also finds the name in other letters (_BobTalk). But its no can
+      # be an error, so `find` has to agree with it.
       if [ -e "$LIVE" ] || [ -L "$LIVE" ]; then return 0; fi
       { seen=$(find "${LIVE%/*}" -maxdepth 1 -iname "${LIVE##*/}") && [ -z "$seen" ]; } ||
         stop "macOS does not say whether $LIVE is there."

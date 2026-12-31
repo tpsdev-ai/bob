@@ -293,7 +293,7 @@ describe.skipIf(process.env.BOB_ACCOUNT_PROOFS !== "1")("private-talk-account.sh
           `rm -r ${DIR}; dscl . -delete /Users/_bobtalk`,
         ],
         [`mkdir ${LIVE}`, `rmdir ${LIVE}`],
-        // For macOS that is the same name.
+        // On a case-insensitive volume that is the same name.
         [`mkdir ${dirname(LIVE)}/_BobTalk`, `rmdir ${dirname(LIVE)}/_BobTalk`],
         [`echo "# of others" > ${RULE}`, `rm ${RULE}`],
       ] as const) {
@@ -725,9 +725,13 @@ describe.skipIf(process.env.BOB_ACCOUNT_PROOFS !== "1")("private-talk-account.sh
       ]);
       expect(grants()).toBe(three);
       expect(revoked()).toEqual([]);
-      // Nobody sees the home, and the search in /Users fails, or names it all the same.
+      // Nobody sees the home, and the search in /Users fails, names it all the same, or finds it in
+      // other letters.
       const names = `find() { if [ "$1" = ${dirname(LIVE)} ]; then echo ${LIVE}; else command find "$@"; fi; }`;
-      for (const broken of [blindFor(dirname(LIVE)), names]) {
+      const others = asRoot("mktemp -d").text.trim();
+      asRoot(`mkdir ${others}/_BobTalk`);
+      const letters = `find() { [ "$1" != ${dirname(LIVE)} ] || { shift; set -- ${others} "$@"; }; command find "$@"; }`;
+      for (const broken of [blindFor(dirname(LIVE)), names, letters]) {
         asRoot(`mv ${LIVE} ${LIVE}-away`);
         const { code, text } = after(broken, "remove");
         asRoot(`mv ${LIVE}-away ${LIVE}`);
@@ -736,6 +740,7 @@ describe.skipIf(process.env.BOB_ACCOUNT_PROOFS !== "1")("private-talk-account.sh
         expect(grants()).toBe(three);
         expect(revoked()).toEqual([]);
       }
+      asRoot(`rm -r ${others}`);
       const agentB = `${dirname(GRANT)}/agent-b`;
       asAccount(`umask 077; mkdir ${agentB}; cat > ${agentB}/policy.json`, signedIn);
       const stranger = script("remove");
@@ -749,8 +754,11 @@ describe.skipIf(process.env.BOB_ACCOUNT_PROOFS !== "1")("private-talk-account.sh
       expect(grants()).toBe(three);
       expect(revoked()).toEqual([]);
       asRoot(`rm -r ${agentB}`);
-      // A home whose name has got other letters is still the home.
-      asRoot(`mv ${LIVE} ${dirname(LIVE)}/_BobTalk`);
+      // On a case-insensitive volume, a home whose name has got other letters is still the home.
+      const users = dirname(LIVE);
+      expect(
+        asRoot(`mv ${LIVE} ${users}/_BobTalk && find ${users} -maxdepth 1 -name _BobTalk`),
+      ).toMatchObject({ code: 0, text: `${users}/_BobTalk\n` });
       const late = script("remove");
       expect([late.code, late.text]).toEqual([
         0,
@@ -991,10 +999,17 @@ describe.skipIf(process.env.BOB_ACCOUNT_PROOFS !== "1")("private-talk-account.sh
           `mkdir ${LIVE}; echo mine > ${LIVE}/letter`,
           `rm -r ${LIVE}`,
         ],
+        [
+          "mv*new/home*LIVE?",
+          `the home ${LIVE}`,
+          `mkdir ${dirname(LIVE)}/_BobTalk; echo mine > ${dirname(LIVE)}/_BobTalk/letter`,
+          `rm -r ${dirname(LIVE)}/_BobTalk`,
+        ],
       ] as const) {
         isCut(command, cutBefore(command, small));
         asRoot(make);
-        const all = () => `${machine()}${asRoot(`cat ${DIR}/made ${LIVE}/letter`).text}`;
+        const all = () =>
+          `${machine()}${asRoot(`cat ${DIR}/made ${LIVE}/letter; ls ${LIVE}`).text}`;
         const other = all();
         for (const next of [small, "remove", "remove --without-revoke"]) {
           const { code, text } = script(next, "y\n");
