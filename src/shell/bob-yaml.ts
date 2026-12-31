@@ -577,14 +577,20 @@ export function readProviderLimits(
   return out;
 }
 
+/** bob#613: the program that `bob talk` starts for its model, and the model's file. */
+export interface PrivateModelProgram {
+  program: string;
+  modelFile: string;
+}
+
 /** bob#478: the `private_answers:` block, which `bob talk` needs. */
 export interface PrivateAnswersBlock {
   model: string;
   contextWindow: number;
   timeZone: string;
   calendars: Record<string, string>;
-  /** The Flair identity that signs the read receipts; not the agent's own. */
-  receiptsIdentity: string;
+  /** Without it, the Ollama on this machine answers. */
+  server?: PrivateModelProgram;
 }
 
 function isTimeZone(value: unknown): boolean {
@@ -604,6 +610,17 @@ function isCalendarNames(value: unknown): boolean {
   );
 }
 
+/** Absent, or the two paths and nothing else. */
+function isModelProgram(value: unknown): boolean {
+  if (value === undefined) return true;
+  if (value === null || typeof value !== "object" || Object.keys(value).length !== 2) return false;
+  const paths = value as Record<string, unknown>;
+  return ["program", "model_file"].every((key) => {
+    const path = Object.hasOwn(paths, key) ? paths[key] : undefined;
+    return typeof path === "string" && isAbsolute(path) && !path.includes("\0");
+  });
+}
+
 /** Whether `value` names a model that the Ollama server runs itself. It passes one with the tag
  *  `cloud`, or a tag that ends in `-cloud`, on to ollama.com. */
 export function isOwnServerModel(value: unknown): boolean {
@@ -621,10 +638,7 @@ const PRIVATE_ANSWERS: Record<string, [check: (value: unknown) => boolean, what:
   context_window: [(v) => (positiveTokens(v) ?? 0) >= 8192, "a whole number, 8192 or more"],
   time_zone: [isTimeZone, "an IANA name (for example America/Chicago)"],
   calendars: [isCalendarNames, "a mapping of short lower-case names to calendar ids"],
-  receipts_identity: [
-    (v) => typeof v === "string" && /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(v),
-    "a Flair agent id",
-  ],
+  server: [isModelProgram, 'absent, or "program" and "model_file", each with an absolute path'],
 };
 
 /** Read `private_answers:`. Undefined when absent. An error names the setting, not its value. */
@@ -637,18 +651,24 @@ export function readPrivateAnswers(yamlText: string): PrivateAnswersBlock | unde
     new BobYamlError(block, lineOfKey(yamlText, block, key), detail);
   const known = Object.keys(PRIVATE_ANSWERS);
   for (const key of Object.keys(raw).filter((k) => !known.includes(k))) {
+    if (key === "receipts_identity")
+      throw refuse(
+        key,
+        '"receipts_identity" is not a setting any more: bob writes its receipts into the audit trail. Take the line out.',
+      );
     const named = /^[a-z_]{1,40}$/.test(key) ? `unknown key "${key}"` : "an unknown key";
     throw refuse(key, `${named} — supported keys are ${known.join(", ")}.`);
   }
   for (const [key, [check, what]] of Object.entries(PRIVATE_ANSWERS)) {
     if (!check(raw[key])) throw refuse(key, `"${key}" must be ${what}.`);
   }
+  const server = raw.server as { program: string; model_file: string } | undefined;
   return {
     model: raw.model as string,
     contextWindow: raw.context_window as number,
     timeZone: raw.time_zone as string,
     calendars: raw.calendars as Record<string, string>,
-    receiptsIdentity: raw.receipts_identity as string,
+    ...(server ? { server: { program: server.program, modelFile: server.model_file } } : {}),
   };
 }
 

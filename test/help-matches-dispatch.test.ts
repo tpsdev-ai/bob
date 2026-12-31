@@ -75,6 +75,16 @@ describe("help matches dispatch (#161)", () => {
     expect(probe.ok).toBe(true);
   });
 
+  it("the help has both halves of the talk from another computer (#613)", () => {
+    expect(help).toMatch(/^ {2}google setup /m);
+    expect(help).toMatch(/^ {2}google revoke /m);
+    expect(help).toMatch(/^ {2}google sign-in /m);
+    expect(help).toMatch(/^ {2}talk --ssh <login> /m);
+    expect(help.replace(/\s+/g, " ")).toContain(
+      'Rerun it until it reports "revoked". If the policy is unreadable, keep the file until revoke says that it may be removed.',
+    );
+  });
+
   // Guard against a vacuous pass: if the parser found nothing, every
   // per-command case below would be skipped and the test would appear green.
   it("the help lists a non-trivial set of commands", () => {

@@ -1,0 +1,1 @@
+- **`bob talk` can start a model program of its own (#613).** With `server` under `private_answers` (a `llama-server` and a GGUF file), the talk starts that program and has it stopped when the talk ends. The program takes a question only with this talk's key. Without the setting, Ollama answers as before: docs/private-answers.md.

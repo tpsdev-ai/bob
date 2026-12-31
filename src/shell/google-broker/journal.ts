@@ -20,7 +20,13 @@ import {
 import { join } from "node:path";
 import { PROBE_OPERATIONS } from "./operations.js";
 import { type DailyLimits, READ_OPERATIONS } from "./policy.js";
-import { ensurePrivateDir, GoogleStoreError, writeFileDurable } from "./store.js";
+import {
+  ensurePrivateDir,
+  GoogleStoreError,
+  KERNEL_LOCK,
+  openLocked,
+  writeFileDurable,
+} from "./store.js";
 
 /** A content-free receipt: operation, counts and broker handles only. */
 export interface BrokerReceipt {
@@ -176,7 +182,6 @@ export const REFUSAL_STATUSES = Object.freeze([
   "POLICY_INVALID",
   "GRANT_STALE",
   "GRANT_REVOKED",
-  "GRANT_EXPIRED",
   "OPERATION_NOT_GRANTED",
   "PROBE_NOT_ADMITTED",
   "SERVICE_MISSING",
@@ -235,18 +240,6 @@ function isReceipt(value: unknown, kind: "result" | "refusal"): boolean {
     Object.keys(c).length === 3 &&
     ["filtered", "items", "requests"].every((k) => Object.hasOwn(c, k) && isCount(c[k]))
   );
-}
-
-const KERNEL_LOCK = process.platform === "darwin";
-
-/**
- * macOS: opens the file with the kernel's exclusive lock; EAGAIN while another open has it. The
- * lock ends when this descriptor closes, at the latest with the process; no child inherits it.
- */
-export function openLocked(path: string): number {
-  const { O_CREAT, O_RDWR, O_NOFOLLOW, O_NONBLOCK } = fsConstants;
-  const O_EXLOCK = 0x20;
-  return openSync(path, O_CREAT | O_RDWR | O_NOFOLLOW | O_NONBLOCK | O_EXLOCK, 0o600);
 }
 
 export class GrantJournal {

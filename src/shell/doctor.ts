@@ -639,7 +639,7 @@ export function runDoctor(opts: DoctorOptions): DoctorReport {
 
   checks.push(
     ...privateAnswersChecks({
-      ...{ name: opts.name, yamlText, hostRoot, flairKeysDir },
+      ...{ name: opts.name, yamlText, hostRoot },
     }),
   );
 
@@ -827,35 +827,36 @@ function privateAnswersChecks(o: {
   name: string;
   yamlText: string | undefined;
   hostRoot: string;
-  flairKeysDir: string;
 }): DoctorCheck[] {
   const say = (status: CheckStatus, detail: string, fix?: string): DoctorCheck[] => [
     { name: "private answers", status, detail, ...(fix !== undefined ? { fix } : {}) },
   ];
-  const setup = `'bob google setup --agent ${o.name} --grant <file> --operator-key <file>'`;
+  const onTheMac = `'bob google setup --agent ${o.name} --grant <file>'`;
+  const fromYours = "or, on your own computer, 'bob talk --ssh <login>'";
+  const setup = `${onTheMac} ${fromYours}`;
   const revoke = `'bob google revoke --agent ${o.name}'`;
   const { yamlText } = o;
   if (yamlText === undefined) return [];
   try {
     const settings = readPrivateAnswers(yamlText);
-    const policy = canHoldGooglePolicy(o.name) ? readGooglePolicy(o.hostRoot, o.name) : undefined;
+    if (!canHoldGooglePolicy(o.name)) {
+      return settings ? say("skip", "off: an agent with this name can have no Google grant") : [];
+    }
+    const policy = readGooglePolicy(o.hostRoot, o.name);
     if (policy === undefined) {
-      return settings ? say("skip", `off: the agent has no Google policy; ${setup} adds it`) : [];
+      return settings
+        ? say("skip", `off: the agent has no Google policy; ${setup} can add it`)
+        : [];
     }
     if (settings === undefined) {
       return say("skip", "off: bob.yaml has no private_answers block; add one to turn them on");
     }
     sharedNames(policy, settings);
-    const { status, expiresAt } = policy;
-    if (status !== "active" || !(Date.parse(expiresAt) > Date.now())) {
-      const expired = `expired at ${new Date(expiresAt).toISOString()}`;
+    const { status } = policy;
+    if (status !== "active") {
       // Setup refuses while a grant is active or half revoked.
       const again = status === "revoked" ? setup : `${revoke} until it says revoked, then ${setup}`;
-      return say(
-        "fail",
-        `the Google grant ${status === "active" ? expired : `is ${status}`}`,
-        `run ${again}`,
-      );
+      return say("fail", `the Google grant is ${status}`, `run ${again}`);
     }
     if (offeredReadTools(policy.operations).length === 0) {
       return say(
@@ -864,36 +865,29 @@ function privateAnswersChecks(o: {
         `run ${revoke} until it says revoked, add the operations to the grant, run ${setup}`,
       );
     }
-    const identity = settings.receiptsIdentity;
-    const keyFile = join(o.flairKeysDir, `${identity}.key`);
-    if (!isReadableFile(keyFile)) {
-      return say(
-        "fail",
-        `the key file of the receipts identity "${identity}" is missing or cannot be read: ${keyFile}`,
-        `put the key there, or run 'flair agent add ${identity}' for a new identity`,
-      );
+    const { program, modelFile } = settings.server ?? {};
+    for (const [key, path, mode] of [
+      ["program", program, constants.X_OK],
+      ["model_file", modelFile, constants.R_OK],
+    ] as const) {
+      if (path === undefined) continue;
+      try {
+        if (!statSync(path).isFile()) throw new Error("not a file");
+        accessSync(path, mode);
+      } catch {
+        const why = `private_answers.server: the file of "${key}" is not there, or this account may not use it`;
+        return say("fail", why, "correct the path in bob.yaml or the file");
+      }
     }
-    return say(
-      "ok",
-      "set up; doctor checked local files only, bob talk uses the model, Google and Flair",
-    );
+    return say("ok", "set up; doctor checked local files only, bob talk uses the model and Google");
   } catch (err) {
     return say(
       "fail",
       err instanceof Error ? err.message : String(err),
       err instanceof GooglePolicyError
-        ? `restore the policy file; without a copy, move it aside, run ${revoke} until it says revoked, run ${setup}`
+        ? `do what the message says; the revoke command is ${revoke}. Once the file may be removed and the revoke is complete, run ${onTheMac} on macOS with a usable login keychain ${fromYours}`
         : "correct what the message names",
     );
-  }
-}
-
-function isReadableFile(path: string): boolean {
-  try {
-    accessSync(path, constants.R_OK);
-    return statSync(path).isFile();
-  } catch {
-    return false;
   }
 }
 

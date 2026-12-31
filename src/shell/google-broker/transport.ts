@@ -26,7 +26,7 @@ const MESSAGES = Object.freeze({
     "the request's URL, method, redirect setting or bearer placement is not allowed",
   GOOGLE_REQUEST_FAILED: "the request to Google failed",
   GOOGLE_REDIRECT_REFUSED: "Google answered with a redirect, which bob does not follow",
-  GOOGLE_REAUTH_REQUIRED: "Google refused the stored credential; rerun bob google setup",
+  GOOGLE_REAUTH_REQUIRED: "a refresh token is missing, or Google refuses it; sign in again",
   GOOGLE_TOKEN_FAILED: "the Google token request failed or returned no usable access token",
   GOOGLE_CLIENT_INVALID: "the OAuth client file is missing or invalid",
   GRANT_STALE: "the agent's Google grant has changed or ended",
@@ -80,6 +80,14 @@ function isApiUrl(url: string): boolean {
   return API_ORIGINS.some((origin) => url.startsWith(`${origin}/`));
 }
 
+/** Refuse in this process while a proxy variable is set (the guard's variables and presence rule). */
+export function refuseProxy(egress: GoogleEgress): void {
+  const env = (egress.env ?? (() => process.env))();
+  if (PROXY_VARIABLES.some((name) => env[name] !== undefined)) {
+    throw new GoogleAuthError("GOOGLE_TRANSPORT_PROXY_REFUSED");
+  }
+}
+
 /**
  * Send one request to Google. Refuses before any request while a proxy
  * variable is set, for a URL other than the token or revoke endpoint or an API
@@ -94,10 +102,7 @@ export async function sendToGoogle(
     readonly form?: URLSearchParams;
   },
 ): Promise<TransportResponse> {
-  const env = (egress.env ?? (() => process.env))();
-  if (PROXY_VARIABLES.some((name) => env[name] !== undefined)) {
-    throw new GoogleAuthError("GOOGLE_TRANSPORT_PROXY_REFUSED");
-  }
+  refuseProxy(egress);
   const api = isApiUrl(request.url);
   const auth = request.url === GOOGLE_TOKEN_ENDPOINT || request.url === GOOGLE_REVOKE_ENDPOINT;
   if ((!api && !auth) || (request.bearer !== undefined && !api)) {

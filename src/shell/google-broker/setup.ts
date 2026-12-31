@@ -5,9 +5,8 @@
 // transport. getProfile goes first and
 // must match the grant's account before any other probe; a fixed budget
 // counts every probe sent; each probe is sent through authorizeAndDispatch
-// with an intent receipt before it and a result receipt after, under the
-// operator's identity (the grant's issuer); the result receipt is attempted
-// after the probe. A receipt holds its kind, its receiptId, the operation, an
+// with an intent receipt before it and a result receipt after; the result receipt is
+// attempted after the probe. A receipt holds its kind, its receiptId, the operation, an
 // optional status and counts, never provider content. It returns to setup a yes/no match,
 // the IDs of the operator-named labels, or a calendar's id, accessRole and
 // deleted flag, never message, profile or event content.
@@ -46,7 +45,7 @@ import {
   type DispatchOutcome,
   type GoogleService,
 } from "./dispatch.js";
-import type { BrokerReceipt } from "./journal.js";
+import type { BrokerReceipt, RefusalStatus } from "./journal.js";
 import {
   CREDENTIAL_SERVICES,
   type GoogleCredentialService,
@@ -68,6 +67,7 @@ import { PROBE_OPERATIONS, type ProbeOperationName } from "./operations.js";
 import {
   calendarEntryProblem,
   describeGooglePolicyOnDisk,
+  type FileToken,
   GOOGLE_POLICY_VERSION,
   type GoogleCalendarEntry,
   type GoogleLabel,
@@ -101,6 +101,15 @@ export interface SetupProbeRequest {
   readonly path: string;
 }
 
+/** Why a probe has no result: a code of the broker, or one that only the setup has. */
+export type SetupProbeCode =
+  | RefusalStatus
+  | "PROBE_NOT_ALLOWED"
+  | "PROFILE_FIRST"
+  | "SETUP_BUDGET"
+  | "LABEL_NOT_FOUND"
+  | "LABEL_NOT_USER";
+
 export type SetupProbeResult =
   | { readonly ok: true; readonly name: "users.getProfile"; readonly matches: boolean }
   | {
@@ -116,7 +125,7 @@ export type SetupProbeResult =
       readonly accessRole: string;
       readonly deleted: boolean;
     }
-  | { readonly ok: false; readonly code: string; readonly label?: string };
+  | { readonly ok: false; readonly code: SetupProbeCode; readonly label?: string };
 
 export interface SetupClosure {
   probe(request: SetupProbeRequest): Promise<SetupProbeResult>;
@@ -125,10 +134,8 @@ export interface SetupClosure {
 export interface SetupClosureOptions {
   /** Each service's transport, read at every probe (calendar is added after its consent). */
   readonly services: Readonly<Partial<Record<GoogleService, () => BrokerTransport>>>;
-  /** The operator's receipt store: its identity is the grant's issuer, never the agent. */
+  /** The receipt store: the lines the audit trail keeps for the probes of this setup. */
   readonly receipts: BrokerReceiptStore;
-  readonly issuer: string;
-  readonly agent: string;
   readonly account: string;
   /** The operator-named user labels to resolve. */
   readonly labels: readonly string[];
@@ -143,15 +150,6 @@ const known = (name: unknown): string =>
 
 /** Build the setup closure. Only `bob google setup` builds one. */
 export function createSetupClosure(opts: SetupClosureOptions): SetupClosure {
-  if (
-    typeof opts.receipts?.identity !== "string" ||
-    opts.receipts.identity !== opts.issuer ||
-    opts.receipts.identity === opts.agent
-  ) {
-    throw new GooglePolicyError(
-      "bob: setup receipts must be written under the grant's issuer, an identity other than the agent's",
-    );
-  }
   const budget: Record<ProbeOperationName, number> = {
     "users.getProfile": 1,
     "users.labels.list": 1,
@@ -173,7 +171,7 @@ export function createSetupClosure(opts: SetupClosureOptions): SetupClosure {
       return false;
     }
   };
-  const refuse = async (operation: string, code: string): Promise<SetupProbeResult> => {
+  const refuse = async (operation: string, code: SetupProbeCode): Promise<SetupProbeResult> => {
     // A refusal is receipted best-effort; it stands either way.
     await write({ kind: "refusal", receiptId: newReceiptId(), operation, status: code });
     return { ok: false, code };
@@ -282,40 +280,39 @@ export interface SetupOptions {
   readonly grantPath: string;
   readonly keychain: RefreshTokenStore;
   readonly egress: GoogleEgress;
-  /** The receipt store for an identity (production: Flair, signed as that identity). */
-  readonly receipts: (identity: string) => BrokerReceiptStore;
+  /** The receipt store: the lines the audit trail keeps for the probes of this setup. */
+  readonly receipts: BrokerReceiptStore;
   readonly out: (line: string) => void;
-  readonly now?: () => Date;
   readonly random?: RandomBytes;
   readonly consentTimeoutMs?: number;
   /** Writes the policy (test seam; default writeGooglePolicy). */
-  readonly writePolicy?: (hostRoot: string, policy: GooglePolicy) => string;
+  readonly writePolicy?: (
+    hostRoot: string,
+    policy: GooglePolicy,
+    refreshToken?: FileToken,
+  ) => string;
 }
 
 /** A refusal setup reports as is: its message names no token. */
-class SetupRefusal extends Error {}
+export class SetupRefusal extends Error {}
 
-interface GrantRequest {
-  readonly issuer: string;
+export interface GrantRequest {
   readonly account: string;
   readonly operations: GooglePolicy["operations"];
   readonly calendars: readonly { readonly id: string; readonly role: "own" | "share" }[];
   readonly labels: readonly string[];
   readonly fields: GooglePolicy["fields"];
-  readonly expiresAt: string;
   readonly limits: GooglePolicy["limits"];
   readonly lanModelPins: readonly string[];
 }
 
 const GRANT_KEYS = [
-  "issuer",
   "agent",
   "account",
   "operations",
   "calendars",
   "labels",
   "fields",
-  "expiresAt",
   "limits",
   "lanModelPins",
 ];
@@ -323,7 +320,7 @@ const GRANT_KEYS = [
 const isRecord = (v: unknown): v is Record<string, unknown> =>
   v !== null && typeof v === "object" && !Array.isArray(v);
 
-function readGrantRequest(path: string, agent: string, now: Date): GrantRequest {
+export function readGrantRequest(path: string, agent: string): GrantRequest {
   let parsed: unknown;
   try {
     parsed = JSON.parse(readFileSync(path, "utf8"));
@@ -334,6 +331,14 @@ function readGrantRequest(path: string, agent: string, now: Date): GrantRequest 
   for (const key of Object.keys(parsed)) {
     if (key === "origins")
       throw new SetupRefusal("the grant request has an origins field; a grant names no origins");
+    if (key === "expiresAt")
+      throw new SetupRefusal(
+        "the grant request has an expiresAt field; a grant has no end date: take the field out",
+      );
+    if (key === "issuer")
+      throw new SetupRefusal(
+        "the grant request has an issuer field; bob writes its receipts into the audit trail, which needs no issuer: take the field out",
+      );
     if (!GRANT_KEYS.includes(key))
       throw new SetupRefusal(`the grant request has an unknown key "${key}"`);
   }
@@ -342,7 +347,6 @@ function readGrantRequest(path: string, agent: string, now: Date): GrantRequest 
       throw new SetupRefusal(`the grant request is missing "${key}"`);
   }
   if (parsed.agent !== agent) throw new SetupRefusal("the grant request names another agent");
-  if (parsed.issuer === agent) throw new SetupRefusal("the grant's issuer must not be the agent");
   const cals = parsed.calendars;
   if (!Array.isArray(cals)) throw new SetupRefusal("the grant request's calendars is not an array");
   for (const cal of cals) {
@@ -374,9 +378,6 @@ function readGrantRequest(path: string, agent: string, now: Date): GrantRequest 
   };
   const problem = googlePolicyProblem(candidate);
   if (problem) throw new SetupRefusal(`the grant request is invalid: ${problem}`);
-  if (!(Date.parse(parsed.expiresAt as string) > now.getTime())) {
-    throw new SetupRefusal("the grant request's expiresAt is not in the future");
-  }
   return parsed as unknown as GrantRequest;
 }
 
@@ -403,7 +404,7 @@ async function consent(
       authorizationUrl({
         clientId: client.clientId,
         redirectUri: listener.redirectUri,
-        service,
+        scope: GOOGLE_SCOPES[service],
         state,
         challenge: pkce.challenge,
       }),
@@ -492,9 +493,97 @@ interface Attempt {
 
 const CALENDAR_PRIMARY_PATH = "/calendar/v3/users/me/calendarList/primary";
 
+/** The profile and label probes, from `users.getProfile` to "labels resolved". */
+export async function checkMailbox(
+  closure: SetupClosure,
+  out: (line: string) => void,
+): Promise<readonly GoogleLabel[]> {
+  const profile = await closure.probe({
+    method: "GET",
+    name: "users.getProfile",
+    path: "/gmail/v1/users/me/profile",
+  });
+  if (!profile.ok) throw new SetupRefusal(`the users.getProfile probe failed (${profile.code})`);
+  if (profile.name !== "users.getProfile" || !profile.matches) {
+    throw new SetupRefusal("the signed-in Google account is not the grant's account");
+  }
+  out("  account matches the grant: yes");
+  const listed = await closure.probe({
+    method: "GET",
+    name: "users.labels.list",
+    path: "/gmail/v1/users/me/labels",
+  });
+  if (!listed.ok) {
+    throw new SetupRefusal(
+      listed.label !== undefined
+        ? `the grant's label "${listed.label}" is not one user label of the account (${listed.code})`
+        : `the users.labels.list probe failed (${listed.code})`,
+    );
+  }
+  if (listed.name !== "users.labels.list") throw new SetupRefusal("the labels probe failed");
+  const labels = listed.labels;
+  out(`  labels resolved: ${labels.length}`);
+  return labels;
+}
+
+/** One calendarList.get per grant calendar, to "calendars verified". */
+export async function checkCalendars(
+  closure: SetupClosure,
+  grant: GrantRequest,
+  out: (line: string) => void,
+): Promise<readonly GoogleCalendarEntry[]> {
+  const calendars: GoogleCalendarEntry[] = [];
+  for (const [i, cal] of grant.calendars.entries()) {
+    const got = await closure.probe({
+      method: "GET",
+      name: "calendarList.get",
+      path: `/calendar/v3/users/me/calendarList/${encodeURIComponent(cal.id)}`,
+    });
+    if (!got.ok) {
+      // Google does not put a shared calendar into the account's calendar list by itself.
+      const hint =
+        got.code === "UPSTREAM_FAILED" && cal.role === "share"
+          ? `. If it is shared with "${grant.account}" but not in that account's calendar list, sign in to Google as the account, open the link in the e-mail about the share, then try again`
+          : "";
+      throw new SetupRefusal(
+        `the calendarList.get probe for grant calendar ${i + 1} failed (${got.code})${hint}`,
+      );
+    }
+    if (got.name !== "calendarList.get") throw new SetupRefusal("the calendar probe failed");
+    const entry = { id: cal.id, role: cal.role, accessRole: got.accessRole, deleted: got.deleted };
+    const problem = calendarEntryProblem(entry);
+    if (problem !== undefined) throw new SetupRefusal(`grant calendar ${i + 1}: ${problem}`);
+    calendars.push(entry);
+  }
+  out(`  calendars verified: ${calendars.length}`);
+  return calendars;
+}
+
+/** The active policy a consent grants, one revision over the one it replaces. */
+export function grantedPolicy(
+  agent: string,
+  grant: GrantRequest,
+  labels: readonly GoogleLabel[],
+  calendars: readonly GoogleCalendarEntry[],
+  prior: GooglePolicy | undefined,
+): GooglePolicy {
+  return {
+    version: GOOGLE_POLICY_VERSION,
+    status: "active",
+    agent,
+    account: grant.account,
+    operations: grant.operations,
+    calendars,
+    labels,
+    fields: grant.fields,
+    revision: (prior?.revision ?? 0) + 1,
+    limits: grant.limits,
+    lanModelPins: grant.lanModelPins,
+  };
+}
+
 async function steps(opts: SetupOptions, attempt: Attempt): Promise<void> {
-  const clock = opts.now ?? (() => new Date());
-  const grant = readGrantRequest(opts.grantPath, opts.agent, clock());
+  const grant = readGrantRequest(opts.grantPath, opts.agent);
   const client = readOAuthClient(opts.hostRoot);
   let prior: GooglePolicy | undefined;
   try {
@@ -522,9 +611,7 @@ async function steps(opts: SetupOptions, attempt: Attempt): Promise<void> {
   const services: Partial<Record<GoogleService, () => BrokerTransport>> = {};
   const closure = createSetupClosure({
     services,
-    receipts: opts.receipts(grant.issuer),
-    issuer: grant.issuer,
-    agent: opts.agent,
+    receipts: opts.receipts,
     account: grant.account,
     labels: grant.labels,
     calendars: grant.calendars.length,
@@ -532,31 +619,7 @@ async function steps(opts: SetupOptions, attempt: Attempt): Promise<void> {
 
   const gmail = await consent(opts, client, "gmail", attempt.minted);
   services.gmail = () => bearerTransport(opts.egress, async () => gmail.access);
-  const profile = await closure.probe({
-    method: "GET",
-    name: "users.getProfile",
-    path: "/gmail/v1/users/me/profile",
-  });
-  if (!profile.ok) throw new SetupRefusal(`the users.getProfile probe failed (${profile.code})`);
-  if (profile.name !== "users.getProfile" || !profile.matches) {
-    throw new SetupRefusal("the signed-in Google account is not the grant's account");
-  }
-  opts.out("  account matches the grant: yes");
-  const listed = await closure.probe({
-    method: "GET",
-    name: "users.labels.list",
-    path: "/gmail/v1/users/me/labels",
-  });
-  if (!listed.ok) {
-    throw new SetupRefusal(
-      listed.label !== undefined
-        ? `the grant's label "${listed.label}" is not one user label of the account (${listed.code})`
-        : `the users.labels.list probe failed (${listed.code})`,
-    );
-  }
-  if (listed.name !== "users.labels.list") throw new SetupRefusal("the labels probe failed");
-  const labels = listed.labels;
-  opts.out(`  labels resolved: ${labels.length}`);
+  const labels = await checkMailbox(closure, opts.out);
 
   const calendar = await consent(opts, client, "calendar", attempt.minted);
   services.calendar = () => bearerTransport(opts.egress, async () => calendar.access);
@@ -577,53 +640,16 @@ async function steps(opts: SetupOptions, attempt: Attempt): Promise<void> {
     );
   }
   opts.out("  calendar account matches the grant: yes");
-  const calendars: GoogleCalendarEntry[] = [];
-  for (const [i, cal] of grant.calendars.entries()) {
-    const got = await closure.probe({
-      method: "GET",
-      name: "calendarList.get",
-      path: `/calendar/v3/users/me/calendarList/${encodeURIComponent(cal.id)}`,
-    });
-    if (!got.ok) {
-      // Google does not put a shared calendar into the account's calendar list by itself.
-      const hint =
-        got.code === "UPSTREAM_FAILED" && cal.role === "share"
-          ? `. If it is shared with "${grant.account}" but not in that account's calendar list, sign in to Google as the account, open the link in the e-mail about the share, then run setup again`
-          : "";
-      throw new SetupRefusal(
-        `the calendarList.get probe for grant calendar ${i + 1} failed (${got.code})${hint}`,
-      );
-    }
-    if (got.name !== "calendarList.get") throw new SetupRefusal("the calendar probe failed");
-    const entry = { id: cal.id, role: cal.role, accessRole: got.accessRole, deleted: got.deleted };
-    const problem = calendarEntryProblem(entry);
-    if (problem !== undefined) throw new SetupRefusal(`grant calendar ${i + 1}: ${problem}`);
-    calendars.push(entry);
-  }
-  opts.out(`  calendars verified: ${calendars.length}`);
+  const calendars = await checkCalendars(closure, grant, opts.out);
 
   const tokens: ReadonlyArray<readonly [GoogleCredentialService, Secret]> = [
     ["gmail", gmail.refresh],
     ["calendar", calendar.refresh],
   ];
-  const policy: GooglePolicy = {
-    version: GOOGLE_POLICY_VERSION,
-    status: "active",
-    issuer: grant.issuer,
-    agent: opts.agent,
-    account: grant.account,
-    operations: grant.operations,
-    calendars,
-    labels,
-    fields: grant.fields,
-    expiresAt: grant.expiresAt,
-    revision: (prior?.revision ?? 0) + 1,
-    limits: grant.limits,
-    lanModelPins: grant.lanModelPins,
-  };
+  const policy = grantedPolicy(opts.agent, grant, labels, calendars, prior);
   // The commit: under the policy lock, only over the policy state setup started
-  // from, with the grant unexpired and both entries still absent; then both
-  // keychain entries, then the policy.
+  // from, with both entries still absent; then both keychain entries, then the
+  // policy.
   const path = await withGooglePolicyLock(opts.hostRoot, opts.agent, async () => {
     let current: GooglePolicy | undefined;
     try {
@@ -642,11 +668,6 @@ async function steps(opts: SetupOptions, attempt: Attempt): Promise<void> {
         "the policy changed while setup ran (a revoke or another setup); no credentials or policy were written",
       );
     }
-    if (!(Date.parse(grant.expiresAt) > clock().getTime())) {
-      throw new SetupRefusal(
-        "the grant's expiresAt passed while setup ran; no credentials or policy were written",
-      );
-    }
     for (const service of CREDENTIAL_SERVICES) {
       if ((await opts.keychain.read(opts.agent, service)) !== undefined) {
         throw new SetupRefusal(
@@ -659,7 +680,7 @@ async function steps(opts: SetupOptions, attempt: Attempt): Promise<void> {
       await opts.keychain.write(opts.agent, service, token);
     }
     attempt.committing = policy.revision;
-    return (opts.writePolicy ?? writeGooglePolicy)(opts.hostRoot, policy);
+    return (opts.writePolicy ?? writeGooglePolicy)(opts.hostRoot, policy, undefined);
   });
   opts.out(`  policy: ${path} (status active, revision ${policy.revision})`);
 }
@@ -708,7 +729,11 @@ async function rollBack(
           return "active-other" as const;
         }
         disabled = committing + 1;
-        writeGooglePolicy(opts.hostRoot, { ...current, status: "revoking", revision: disabled });
+        writeGooglePolicy(
+          opts.hostRoot,
+          { ...current, status: "revoking", revision: disabled },
+          undefined,
+        );
         return "disabled" as const;
       });
     } catch (err) {
@@ -781,7 +806,11 @@ async function rollBack(
           return false;
         }
         if (current?.status !== "revoking" || current.revision !== revision) return false;
-        writeGooglePolicy(opts.hostRoot, { ...current, status: "revoked", revision: revision + 1 });
+        writeGooglePolicy(
+          opts.hostRoot,
+          { ...current, status: "revoked", revision: revision + 1 },
+          undefined,
+        );
         return true;
       });
     } catch {

@@ -2,9 +2,10 @@
 // (agent, service). Every request for a token asks whether the grant on disk is
 // still the one the tokens are for; if not, all of the agent's cached tokens are
 // cleared and the request is refused. An expired token is dropped and refreshed:
-// that reads the refresh token from the keychain and posts it to the fixed token
-// endpoint. The grant is checked again once the keychain has answered, also without
-// an entry, and after a successful refresh, before the token is held or returned.
+// that reads the refresh token from where the grant keeps it, the keychain or the
+// grant's own file, and posts it to the fixed token endpoint. The grant is checked
+// again after that read, also when there was no token, and after a successful
+// refresh, before the token is held or returned.
 // Google's invalid_grant is GOOGLE_REAUTH_REQUIRED: nothing here starts a consent,
 // opens a listener or prints an authorization URL.
 
@@ -13,7 +14,7 @@ import { join } from "node:path";
 import { inspect } from "node:util";
 import type { BrokerServices } from "./dispatch.js";
 import { type GoogleCredentialService, type RefreshTokenStore, Secret } from "./keychain.js";
-import { type GooglePolicy, grantIsCurrent } from "./policy.js";
+import { type GooglePolicy, grantIsCurrent, readGoogleGrant } from "./policy.js";
 import { ensurePrivateDir } from "./store.js";
 import {
   bearerTransport,
@@ -30,7 +31,8 @@ export interface OAuthClient {
   readonly clientSecret: Secret;
 }
 
-const CLIENT_ID = /^[A-Za-z0-9._-]{1,256}$/;
+/** The id of an app at Google. */
+export const CLIENT_ID = /^[A-Za-z0-9._-]{1,256}$/;
 const CLIENT_SECRET = /^[A-Za-z0-9._~+/=-]{1,256}$/;
 const ACCESS_TOKEN = /^[A-Za-z0-9._~+/=-]{1,4096}$/;
 
@@ -135,18 +137,34 @@ export function cachedTokenCount(agent: string): number {
   return holder.size(agent);
 }
 
+/** Where a refresh reads the token: the keychain, or the grant's own file. */
+export type RefreshTokens = Pick<RefreshTokenStore, "read">;
+
+/** Reads the token from the grant's own file, for both services; undefined when it has no such key. */
+export function fileTokens(hostRoot: string, agent: string): RefreshTokens | undefined {
+  const token = () => readGoogleGrant(hostRoot, agent)?.refreshToken;
+  return token() === undefined ? undefined : { read: async () => token() ?? undefined };
+}
+
 export interface CredentialContext {
   readonly hostRoot: string;
   /** The grant that the tokens are for. */
   readonly granted: GooglePolicy;
-  readonly keychain: RefreshTokenStore;
+  readonly keychain: RefreshTokens;
   readonly egress: GoogleEgress;
   readonly now?: () => Date;
+  /** Called when the service's refresh token is missing, or Google refuses it. */
+  readonly accessEnded?: () => void;
+}
+
+/** The service's refresh token is missing, or Google refuses it: that service needs a sign-in. */
+export function isReauth(err: unknown): boolean {
+  return err instanceof GoogleAuthError && err.code === "GOOGLE_REAUTH_REQUIRED";
 }
 
 /** Drops the agent's tokens and refuses, unless the grant on disk is the one the tokens are for. */
-function checkGrant({ hostRoot, granted, now }: CredentialContext): void {
-  if (grantIsCurrent(hostRoot, granted, now && (() => now().getTime()))) return;
+function checkGrant({ hostRoot, granted }: CredentialContext): void {
+  if (grantIsCurrent(hostRoot, granted)) return;
   holder.clear(granted.agent);
   throw new GoogleAuthError("GRANT_STALE");
 }
@@ -225,11 +243,23 @@ export async function accessTokenFor(
  * and after a 401 the held token is dropped.
  */
 export function googleBrokerServices(ctx: CredentialContext): BrokerServices {
+  const token = (service: GoogleCredentialService) => async (): Promise<Secret> => {
+    try {
+      return await accessTokenFor(ctx, service);
+    } catch (err) {
+      if (isReauth(err)) ctx.accessEnded?.();
+      throw err;
+    }
+  };
   const transport = (service: GoogleCredentialService) => () =>
-    bearerTransport(
-      ctx.egress,
-      () => accessTokenFor(ctx, service),
-      () => holder.delete(ctx.granted.agent, service),
-    );
+    bearerTransport(ctx.egress, token(service), () => holder.delete(ctx.granted.agent, service));
   return Object.freeze({ gmail: transport("gmail"), calendar: transport("calendar") });
+}
+
+/** Whether the calendar's refresh token is missing or Google refuses it; false after any other failure. */
+export async function googleSaysNo(ctx: CredentialContext): Promise<boolean> {
+  return accessTokenFor(ctx, "calendar").then(
+    () => false,
+    (err: unknown) => isReauth(err),
+  );
 }

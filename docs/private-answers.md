@@ -10,7 +10,7 @@ standing contract tells it to say so when somebody asks.
 
 ## Settings
 
-All five are required, in `bob.yaml`:
+These four are required, in `bob.yaml`:
 
 ```yaml
 private_answers:
@@ -20,7 +20,6 @@ private_answers:
   calendars:
     personal: owner-a@example.com
     family: family-a@group.calendar.google.com
-  receipts_identity: agent-a-receipts
 ```
 
 - `model`: a model id on the local Ollama (the `ollama` provider row, whose endpoint must be a
@@ -32,8 +31,37 @@ private_answers:
 - `time_zone`: an IANA name. The model is given the date and the event times in it.
 - `calendars`: a short lower-case name for each calendar id. Each calendar the grant shares needs
   one. The agent's own calendar is called `assistant` unless you name it.
-- `receipts_identity`: the Flair agent id that signs the receipts of the Google reads. It must
-  differ from the agent and from the grant's issuer.
+
+Ollama 0.40.22 and later keep conversations with MLX models on disk, for a day unless you set another
+time. `OLLAMA_KV_CACHE_DISK_SIZE=0` in the environment of Ollama turns that off.
+
+### A model program of the talk's own
+
+Whoever runs that Ollama can read the questions, the mails and the answers, and other programs on the
+machine can use it, too. For an agent in [an account of its own](#from-your-own-computer), let the talk
+start its own program. This goes under `private_answers`, below the other four:
+
+```yaml
+private_answers:
+  # model, context_window, time_zone and calendars as above
+  server:
+    program: /opt/private-talk/llama-server
+    model_file: /opt/private-talk/model.gguf
+```
+
+- `program` is the `llama-server` of [llama.cpp](https://github.com/ggml-org/llama.cpp). Ollama's package
+  has it, too. `model_file` is a GGUF file that has the model's chat template in it. The account of the
+  talk should be able to run the program and to read the model file. Only the administrator should be able to
+  change them or a folder above them. bob does not install or update them.
+- The talk starts the program. When the talk ends, also by a killed bob, the program is asked to stop; a
+  closed terminal may end it at once. If it is still running after five seconds, it is killed. It listens
+  on 127.0.0.1 and takes a question only with a key that this talk has made. The prompt does not wait for
+  it: the model is loaded while you type. A question that is faster waits for it, within its 90 seconds.
+- The program loads `model_file`, whatever `model` says. `model` is still required and cannot be an Ollama
+  cloud model. It is also the name in the audit trail: bob appends `:local` unless the name already ends
+  in it, ignoring case. When the resulting name is longer than 64 characters or has others than
+  `A-Za-z0-9._:/-`, the trail has `other`. Plan the memory for this model in addition to what other
+  programs have loaded.
 
 ## What it needs
 
@@ -47,13 +75,10 @@ private_answers:
   `~/.bob/host/google/oauth-client.json`, with mode 0600, in a directory with mode 0700. Without it,
   setup refuses with `GOOGLE_CLIENT_INVALID`. Set the project's app to "In production": while it is in
   "Testing", Google ends a consent after 7 days.
-- Three identities in the Flair that the agent uses, all different: the agent, the grant's issuer (the
-  operator) and the one that signs the receipts.
 - The grant request, a JSON file with all of these keys:
 
 ```json
 {
-  "issuer": "operator-a",
   "agent": "agent-a",
   "account": "agent-a@example.com",
   "operations": ["events.list", "events.get"],
@@ -63,7 +88,6 @@ private_answers:
   ],
   "labels": [],
   "fields": ["summary", "start", "end", "location", "description"],
-  "expiresAt": "2027-06-30T00:00:00Z",
   "limits": {
     "task": {},
     "daily": { "requests": 200, "items": 1000, "decodedBytes": 8388608 }
@@ -75,7 +99,6 @@ private_answers:
 - For calendars, `operations` needs `events.list`, and `events.get` for the details of one event.
   `fields` are what the model sees of an event.
 - A calendar of the agent's own account has the role `own`.
-- `expiresAt` must be in the future.
 - `limits.task` can lower a limit of one question, for example `{ "windowDays": 14 }`.
 - `lanModelPins` is not used by these answers.
 
@@ -89,20 +112,16 @@ For mail, add to the grant request:
 
 ## Set it up
 
-1. Make the identity for the receipts: `flair agent add agent-a-receipts`. Its key file must be
-   `~/.flair/keys/agent-a-receipts.key` for the user that runs the agent.
-2. Add the `private_answers` block.
-3. An agent with a Google policy does not start with web or a resident shell. If its role has them:
+1. Add the `private_answers` block.
+2. An agent with a Google policy does not start with web or a resident shell. If its role has them:
    take `web` out of `capabilities`, set `tools.allowResidentWeb: false` and
    `tools.allowResidentShell: false`, and take their tools out of `tools.allow`. Then run
    `bob restart agent-a`. An agent that you started with `bob run agent-a` yourself has to be stopped
    and started again.
-4. If the agent has a grant that is active or half revoked, revoke it first (see [Stop](#stop)).
-5. Run `bob google setup --agent agent-a --grant <file> --operator-key <file>`, with the grant request
-   and the key file of the issuer. It does not read `bob.yaml`: when `flair.url` there is not
-   `http://127.0.0.1:19926`, add `--flair-url` with the same address. It prints two links, one for Gmail and one for Calendar. Open each
-   within 5 minutes in a browser on this machine that is signed in to the agent's account.
-6. Run `bob doctor agent-a`. Its `private answers` line reads local files only.
+3. If the agent has a grant that is active or half revoked, revoke it first (see [Stop](#stop)).
+4. Run `bob google setup --agent agent-a --grant <file>` with the grant request. It prints a link for Gmail and, when
+   the checks of Gmail have passed, one for Calendar. Open each within 5 minutes in a browser on this machine that is signed in to the agent's account.
+5. Run `bob doctor agent-a`. Its `private answers` line reads local files only.
 
 ## Ask in a terminal
 
@@ -128,20 +147,82 @@ Private talk with agent-a (bob 0.2.0). bob saves no question and no answer. A qu
   that a terminal makes no link of most addresses, it adds a space after a colon between a letter and a
   character that is not a space, and after a dot before two letters.
 
+## From your own computer
+
+For an agent in an account of its own that you reach with ssh. bob is installed on both machines, in
+the same version. On a Mac, [a script makes that account](private-talk-account.md).
+
+```
+$ bob talk --ssh my-agent
+...
+bob tries to open your browser for a sign-in at Google. Sign in as agent-a@example.com, not with your own account, and tick both boxes. Ctrl-C ends the wait here.
+Signed in as agent-a@example.com. Calendars: 2.
+Private talk with agent-a (bob 0.2.0). ...
+>
+```
+
+- A sign-in is tried when the first talk ends with exit code 77. For an agent that can have a grant, a talk
+  ends so when it starts without one or with a revoked one, and when it finds that the refresh token is
+  missing or that Google refuses it, while the grant is still the one from the start. On any other day the
+  command is only the talk.
+- No sign-in goes over an unfinished revoke or a grant from `bob google setup`: [revoke](#stop) first, until
+  bob reports `revoked`.
+- When the program that opens the browser does not start, or ends with an error while bob waits for
+  Google's answer, bob shows the address, and you open it on the same computer. Ctrl-C ends the wait
+  there; a code that was already sent can still become a sign-in.
+- Your own computer can be a Mac or run Linux; `bob talk` on the agent's machine needs macOS. `my-agent`
+  is a name from your `~/.ssh/config`, a host name or `user@host`: 1 to 128 characters of `A-Za-z0-9_.@-`, the
+  first one of `A-Za-z0-9_`.
+- The login of that account has to start bob, whatever the client asks for: the talk with a terminal, the
+  sign-in without one. For example, a `ForceCommand` in the configuration of sshd can name this script:
+
+```sh
+#!/bin/sh
+PATH=/usr/local/bin:$PATH # where node and bob are: sshd gives a short one
+if [ -t 0 ]; then exec bob talk agent-a; fi
+exec bob google sign-in --agent agent-a --grant "$HOME/grant.json"
+```
+
+- When you leave a box empty or sign in with another account, bob stores no new token and writes no
+  policy. The audit trail keeps its lines, and Google can still list the permission.
+- The token stays in the agent's account, in `~/.bob/host/google/agent-a/policy.json` (bob asks for mode 0600); on
+  macOS bob takes that folder out of Time Machine. On your computer bob keeps only the id of the app at
+  Google, in `~/.bob/host/sign-ins/my-agent`, and from then on opens no page for another app.
+- While a sign-in for the agent runs, its machine refuses a second one, and no page opens for that.
+- A new sign-in revokes nothing at Google; [`bob google revoke`](#stop) does.
+
 ## When there is no answer
 
 While the grant holds, bob shows `I couldn't check that. Please try again.` and a reason, for example:
 
 - `(model error)`: for example, Ollama is not running, is older than 0.18.0 or does not have the model
   itself.
-- `(reads unavailable)`: for example, bob has no usable Google token, Flair did not answer, or another
-  bob process is using the grant's journal. Without a token there is one attempt and no guess from the
-  model; the next question that needs one tries again.
+- `(reads unavailable)`: for example, bob could not write the line of a read to its audit trail, or
+  another bob process is using the grant's journal.
+- `(no audit trail)`: bob could not write the line of a lookup to its audit trail.
 - `(output limit)`: the model stopped at its output limit. bob asks for at most 900 tokens.
 - `(time limit)`, `(model call limit)` or `(lookup limit)`: see [Limits](#limits).
 
+When the talk finds that the refresh token is missing or that Google refuses it, it says that bob needs a
+sign-in and ends with exit code 77. `bob talk --ssh` then tries one. When the grant has changed since the
+talk began, as during a revoke, the talk ends with 1 instead.
+
+`The talk's model program has ended.` comes before the end of the talk, with exit code 1. When the program
+ended before the model was loaded, its last line stands there, too. After the settings and grant checks
+pass, `bob doctor agent-a` checks that the program is an executable regular file and the model file is a
+readable regular file, stopping at the first failure. To see what the program says when it starts, run
+`<program> --model <model_file> --host 127.0.0.1`.
+
 On macOS: when the file `~/.bob/host/google/agent-a/journal/writer.lock` has something in it, end every bob of
 this agent, then remove the file.
+
+## What is recorded
+
+Before its first request, each read at Google, for a question or for `bob google setup`, gets a line in
+the agent's audit trail on this machine. When that line cannot be written, the read is not made. Lines
+after it say how the read ended, as far as bob came to write them. None of these lines holds a question,
+a search word, an address or anything from an event or a mail. `bob audit agent-a` counts the reads of
+each question that the trail has; the README has the details.
 
 ## Limits
 
@@ -174,7 +255,9 @@ to it.
 - Text that others wrote into an event or a mail can influence the wording of an answer, not where it goes:
   an answer goes to the terminal that asked.
 - The model runs on the same machine as the agent, and that machine is trusted with the text of
-  events and mail.
+  events and mail. [A model program of its own](#a-model-program-of-the-talks-own) takes a question only
+  with the talk's key. That keeps other accounts out as long as the talk has an account of its own and
+  the key stays there; the administrator can read everything.
 
 ## Stop
 
@@ -183,9 +266,9 @@ and then revokes the Google credentials. Rerun it until it reports `revoked`. Un
 `private_answers` block, `bob doctor` reports the revoked grant as a failure. To start again, run the
 setup command.
 
-To renew an expired grant, revoke it, set a later `expiresAt` in the grant request, run the setup
-command.
+bob sets no end date for a grant. When Google refuses the refresh token, the reads that need it fail and
+the grant stays active: `bob talk --ssh` tries a new sign-in. A grant from `bob google setup` has to be
+revoked first, and then made again.
 
-A policy file that cannot be read stops the start of the agent and of a talk. Restore it. Without a copy, move it aside and run the
-revoke command until it reports `revoked`, before you run the setup command: a revoke that is still
-unfinished would end the new grant.
+A policy file that bob cannot use stops the start of the agent and of a talk. Restore the file, or run
+`bob google revoke` and remove the file only when that says so: it can hold the one copy of the token.

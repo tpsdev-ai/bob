@@ -15,9 +15,8 @@ export const SHARED_CALENDAR = "team-share@group.calendar.google.com";
 
 export function basePolicy(over: Partial<Record<keyof GooglePolicy, unknown>> = {}): GooglePolicy {
   return {
-    version: 3,
+    version: 4,
     status: "active",
-    issuer: "operator-a",
     agent: AGENT,
     account: ACCOUNT,
     operations: [
@@ -34,7 +33,6 @@ export function basePolicy(over: Partial<Record<keyof GooglePolicy, unknown>> = 
     ],
     labels: [{ id: USER_LABEL_ID, name: "Receipts" }],
     fields: ["from", "to", "subject", "date", "body", "summary", "start", "end"],
-    expiresAt: "2099-01-01T00:00:00Z",
     revision: 1,
     limits: { task: {}, daily: { requests: 1000, items: 10_000, decodedBytes: 64 * 1024 * 1024 } },
     lanModelPins: ["192.168.1.20"],
@@ -85,7 +83,6 @@ export function fakeGoogle(reply: (req: SeenRequest) => FakeReply | Promise<Fake
 
 /** A receipt store the test can take down and bring back. */
 export function memoryReceipts(
-  identity = "bob-google-broker",
   // Runs before each write (it may wait, or throw to fail the write).
   hook?: (receipt: BrokerReceipt) => void | Promise<void>,
 ) {
@@ -93,7 +90,6 @@ export function memoryReceipts(
   const state = { down: false, failKinds: new Set<string>() };
   return {
     store: {
-      identity,
       async write(receipt: BrokerReceipt) {
         if (hook !== undefined) await hook(receipt);
         if (state.down || state.failKinds.has(receipt.kind)) throw new Error("receipt store down");

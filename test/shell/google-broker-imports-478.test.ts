@@ -43,7 +43,8 @@ const CREDENTIAL_MODULES: ReadonlyArray<readonly [string, string]> = [
   [`${BROKER}/revoke.ts`, "revokeGoogleGrant"],
   [`${BROKER}/oauth.ts`, "listenForCallback"],
   [`${BROKER}/setup.ts`, "runGoogleSetup"],
-  [`${BROKER}/receipts.ts`, "flairReceiptStore"],
+  [`${BROKER}/sign-in.ts`, "runGoogleSignIn"],
+  [`${BROKER}/receipts.ts`, "trailReceiptStore"],
 ];
 
 // The scan reads each file through Bun's transpiler: a real lexer removes
@@ -351,6 +352,21 @@ describe("bob#478 — import boundaries", () => {
     expect(importedModules("src/cli.ts", readFileSync(join(ROOT, "src/cli.ts"), "utf8"))).toContain(
       GLUE,
     );
+  });
+
+  it("no source file outside the broker names a function that hands out the token of a policy file", () => {
+    const names: ReadonlyArray<readonly [string, RegExp]> = [
+      ["readGoogleGrant", /\breadGoogleGrant\b/],
+      ["salvageGoogleGrant", /\bsalvageGoogleGrant\b/],
+      ["fileTokens", /\bfileTokens\b/],
+    ];
+    const files = sourceTree();
+    const naming = files.filter(({ file, source }) => {
+      const code = transpiled(file, source);
+      return names.some(([, pattern]) => pattern.test(code));
+    });
+    expect(naming.filter(({ file }) => !inBroker(file)).map(({ file }) => file)).toEqual([]);
+    expect(naming.length).toBeGreaterThanOrEqual(3);
   });
 
   it("the package export map reaches no shell module", () => {

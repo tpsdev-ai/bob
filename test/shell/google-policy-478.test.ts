@@ -20,22 +20,17 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import {
-  GrantJournal,
-  MAX_DAILY_DATES,
-  openLocked,
-} from "../../src/shell/google-broker/journal.js";
+import { GrantJournal, MAX_DAILY_DATES } from "../../src/shell/google-broker/journal.js";
 import {
   effectiveTaskLimits,
   googlePolicyPath,
-  grantIsCurrent,
   LABEL_NAME_MAX_CHARS,
   RESERVED_LABEL_IDS,
   readGooglePolicy,
   TASK_MAXIMA,
   writeGooglePolicy,
 } from "../../src/shell/google-broker/policy.js";
-import { writeFileDurable } from "../../src/shell/google-broker/store.js";
+import { openLocked, writeFileDurable } from "../../src/shell/google-broker/store.js";
 import { AGENT, basePolicy, SHARED_CALENDAR } from "./google-fake-478.js";
 
 // A receipt ID, a handle and a cursor in the formats the broker mints.
@@ -229,18 +224,12 @@ describe("bob#478 policy store", () => {
     expect(refusal({ ...basePolicy(), agent: "agent-b" })).toMatch(/names another agent/);
   });
 
-  it("grantIsCurrent reads the policy file before the clock, and treats expiresAt as expired", () => {
-    const granted = basePolicy();
-    const expiry = Date.parse(granted.expiresAt);
-    writeGooglePolicy(hostRoot, granted);
-    expect(
-      grantIsCurrent(hostRoot, granted, () => {
-        rmSync(googlePolicyPath(hostRoot, AGENT));
-        return expiry - 1;
-      }),
-    ).toBe(true);
-    writeGooglePolicy(hostRoot, granted);
-    expect(grantIsCurrent(hostRoot, granted, () => expiry)).toBe(false);
+  it("policy-keys: a policy that names an issuer or an end date refuses", () => {
+    for (const key of ["issuer", "expiresAt"]) {
+      const message = refusal({ ...basePolicy(), [key]: "2099-01-01T00:00:00Z" });
+      expect(message).toContain("(the policy has an unknown key; it may hold version, ");
+      expect(message).not.toContain(key);
+    }
   });
 });
 
@@ -423,6 +412,8 @@ describe("bob#478 journal", () => {
       { pending: [], refusals: [{ ...refusal, counts: result.counts }] },
       { pending: [], refusals: [{ ...refusal, handles: [] }] },
       { pending: [], refusals: [{ ...refusal, status: "SOMETHING_ELSE" }] },
+      // The code of a grant's end date, which an earlier version queued.
+      { pending: [], refusals: [{ ...refusal, status: "GRANT_EXPIRED" }] },
       // A receipt ID or handle in a format the broker does not mint.
       { pending: [{ ...result, receiptId: "r1" }], refusals: [] },
       { pending: [{ ...result, receiptId: `x${RID.slice(1)}` }], refusals: [] },
