@@ -273,6 +273,7 @@ describe.skipIf(process.env.BOB_ACCOUNT_PROOFS !== "1")("private-talk-account.sh
       const all = () =>
         `${machine()}${asRoot(`dscl . -read /Users/_bobtalk ${keys} 2>&1 | sort`).text}`;
       const none = `dscl . -create /Users/_bobtalk RealName "Other (none)"`;
+      const empty = `dscl . -create /Users/_bobtalk RealName "Other ()"`;
       for (const [make, unmake] of [
         [`mkdir ${DIR}`, `rmdir ${DIR}`],
         [`mkdir ${DIR}; echo home > ${DIR}/made`, `rm -r ${DIR}`],
@@ -283,6 +284,7 @@ describe.skipIf(process.env.BOB_ACCOUNT_PROOFS !== "1")("private-talk-account.sh
         ["dscl . -create /Users/_bobtalk", "dscl . -delete /Users/_bobtalk"],
         // Without a record, or with one that names no account, no account is the script's.
         [none, "dscl . -delete /Users/_bobtalk"],
+        [empty, "dscl . -delete /Users/_bobtalk"],
         [
           `mkdir ${DIR}; echo "private-talk-account.sh made this folder and:" > ${DIR}/made; ${none}`,
           `rm -r ${DIR}; dscl . -delete /Users/_bobtalk`,

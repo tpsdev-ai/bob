@@ -401,7 +401,8 @@ $cut"
         unrevoked "$tmp could not be moved, and nothing was asked of Google for it"
       fi
     fi
-    # Then one file after the other is revoked, in the place of $grant, up to the first that fails.
+    # Then one file after the other is revoked, in the place of $grant. Without `--without-revoke` the
+    # first that fails stops it.
     left=$(printf '%s\n' "$left" | sort)
     while IFS= read -r file <&3; do
       case $file in "$grant.tmp") continue ;; "${grant%/*}/"*) ;; *) continue ;; esac
