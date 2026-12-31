@@ -576,12 +576,16 @@ describe.skipIf(process.env.BOB_ACCOUNT_PROOFS !== "1")("private-talk-account.sh
       }
       // Without the account nothing can revoke. So its home stays, until `setup` has made it again.
       if (hasList) asRoot("dseditgroup -o edit -d _bobtalk -t user com.apple.access_ssh");
+      const temp = temporary();
       asRoot("dscl . -delete /Users/_bobtalk");
       const orphan = machine();
       const { code, text } = script("remove");
       expect([code, text]).toEqual([1, expect.stringContaining("still has a grant")]);
       expect(machine()).toBe(orphan);
       done(words);
+      // To macOS this is another account: with its own id, and with its own folder for temporary files.
+      ready = machine();
+      asRoot(`rm -rf ${temp}`);
       expect(policy()).toBe(signedIn);
       expect(revoked()).toEqual([]);
     },

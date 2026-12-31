@@ -18,8 +18,8 @@ administrator, with Remote Login on (System Settings, General, Sharing). It is t
 | `/etc/ssh/sshd_config.d/000-bob-talk.conf` | a login of this account starts bob, without forwards. Other accounts log in as before |
 | an entry in the list of Remote Login | only when "Only these users" is chosen there |
 
-`/Library/bob-talk/made` lists what the script has made. When one of these is there already and the script
-has not made it, `setup` stops.
+`/Library/bob-talk/made` lists what the script has made. When the folder, the account, its home or the rule is
+there already and the script has not made it, `setup` stops.
 
 ## Prepare a folder
 
