@@ -809,7 +809,7 @@ describe("bob#613 — bob google sign-in", () => {
       "a line of the other program is not a JSON object",
     ],
     [
-      "more than 9000 characters without an end",
+      "9000 characters without an end",
       {
         before: (i) => {
           i.write(`${JSON.stringify({ port: PORT })}\n`);
