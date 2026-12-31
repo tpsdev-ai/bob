@@ -456,17 +456,23 @@ describe("bob#613 — bob google sign-in", () => {
     expect(existsSync(`${googlePolicyPath(hostRoot, AGENT)}.tmp`)).toBe(false);
   });
 
-  it("A15 unconfirmed: a new grant in place, whose folder the disk did not confirm, is not called refused", async () => {
-    const r = await run({ failSync: "folder" });
-    expect(r.code).toBe(1);
-    expect(last(r.lines)).toEqual({
-      unconfirmed:
-        "the new sign-in is in place, but the disk did not confirm it; after a power cut the old one can be back",
-      now: `policy on disk: status active, revision 5 (${googlePolicyPath(hostRoot, AGENT)})`,
-    });
-    expect(readGoogleGrant(hostRoot, AGENT)?.refreshToken?.reveal()).toBe(NEW_REFRESH);
-    expect(r.writes.map((w) => w.at)).toEqual(["file", "rename", "folder"]);
-  });
+  it.each([
+    ["in the place of an old one", "token", 5],
+    ["that is the first one", "no file", 1],
+  ] as const)(
+    "A15 unconfirmed: a new grant %s, whose folder the disk did not confirm, is not called refused",
+    async (_name, tokenInFile, revision) => {
+      const r = await run({ failSync: "folder", tokenInFile });
+      expect(r.code).toBe(1);
+      expect(last(r.lines)).toEqual({
+        unconfirmed:
+          "the new sign-in is in place, but the disk did not confirm it; a power cut can undo it",
+        now: `policy on disk: status active, revision ${revision} (${googlePolicyPath(hostRoot, AGENT)})`,
+      });
+      expect(readGoogleGrant(hostRoot, AGENT)?.refreshToken?.reveal()).toBe(NEW_REFRESH);
+      expect(r.writes.map((w) => w.at)).toEqual(["file", "rename", "folder"]);
+    },
+  );
 
   /** Holds the policy lock from the last answer before the write on; `then` runs before its end. */
   const holdPolicy = (then: () => void): GoogleOver => ({
@@ -531,7 +537,7 @@ describe("bob#613 — bob google sign-in", () => {
     ["policy.lock", "file", 1, "refused"],
     ["lifecycle.lock", undefined, 0, "done"],
   ] as const)(
-    "A17 close: an error at the end of %s, with a failed sync of %s, changes neither the exit code %i nor `%s`",
+    "A17 close: an error at the end of %s (failed sync: %s) leaves the exit code %i and `%s`",
     async (name, failSync, code, kind) => {
       const lock = join(googlePolicyDir(hostRoot, AGENT), name);
       let undo = () => {};
@@ -813,22 +819,27 @@ describe("bob#613 — bob google sign-in", () => {
         onOpen: () => {},
         timeoutMs: 5_000,
       },
-      "the connection ended before Google's answer",
+      "the input from the other program ended, failed or exceeded the line limit",
     ],
     [
       "9000 characters in one line",
       { before: (i) => i.write(`${JSON.stringify({ port: PORT, more: "x".repeat(9000) })}\n`) },
-      "the connection ended before Google's answer",
+      "the input from the other program ended, failed or exceeded the line limit",
     ],
     [
       "the end before the port",
       { before: (i) => i.end() },
-      "the connection ended before Google's answer",
+      "the input from the other program ended, failed or exceeded the line limit",
     ],
     [
       "the end before the code",
       { onOpen: (_u, i) => i.end() },
-      "the connection ended before Google's answer",
+      "the input from the other program ended, failed or exceeded the line limit",
+    ],
+    [
+      "the right answer in a line of 9000 characters",
+      { onOpen: (u, i) => i.write(`${" ".repeat(9000)}${answer(u)}`) },
+      "the input from the other program ended, failed or exceeded the line limit",
     ],
     ["no answer", { onOpen: () => {}, timeoutMs: 50 }, "no answer from Google arrived in time"],
     [
@@ -1143,7 +1154,7 @@ describe("bob#613 — bob google sign-in", () => {
     expect(second.lines).toHaveLength(2);
     expect(JSON.parse(second.lines[0] ?? "{}").open).toContain("accounts.google.com");
     expect(String(JSON.parse(second.lines[1] ?? "{}").refused)).toContain(
-      "the connection ended before Google's answer",
+      "the input from the other program ended, failed or exceeded the line limit",
     );
     expect(second.stderr()).toBe("");
     expect(existsSync(googlePolicyPath(root, AGENT))).toBe(false);
