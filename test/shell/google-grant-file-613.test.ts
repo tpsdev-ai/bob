@@ -147,7 +147,9 @@ describe("bob#613 — a policy file that is a link to its temporary file", () =>
     }) as never);
     const blind = await revokeFile(g.egress).finally(() => stats.mockRestore());
     expect(blind.code).toBe(1);
-    expect(blind.text).toContain(`${path} is a link, and bob cannot see where it leads (EIO)`);
+    expect(blind.text).toContain(
+      `it cannot be seen whether ${path} is a link to its temporary file (EIO)`,
+    );
     expect(existsSync(`${path}.tmp`)).toBe(true);
     expect((await revokeFile(g.egress)).code).toBe(0);
     expect(g.sent).toEqual([TOKEN]);

@@ -557,7 +557,7 @@ describe("bob#613 — bob google sign-in", () => {
       ],
       [
         () => writeFileSync(path, JSON.stringify({ ...basePolicy(), version: 3 })),
-        `bob: the Google policy for "${AGENT}" at ${path} is malformed (policy version 3 is not supported any more; bob google setup writes a new one); refusing.`,
+        `bob: the Google policy for "${AGENT}" at ${path} is malformed (policy version 3 is not supported any more; once this file is removed, bob google setup writes a new one); refusing.`,
       ],
     ] as const) {
       // The file is spoiled once the run has read it as its before image.
