@@ -80,6 +80,9 @@ describe("help matches dispatch (#161)", () => {
     expect(help).toMatch(/^ {2}google revoke /m);
     expect(help).toMatch(/^ {2}google sign-in /m);
     expect(help).toMatch(/^ {2}talk --ssh <login> /m);
+    expect(help.replace(/\s+/g, " ")).toContain(
+      'Rerun it until it reports "revoked". If the policy is unreadable, keep the file until revoke says that it may be removed.',
+    );
   });
 
   // Guard against a vacuous pass: if the parser found nothing, every

@@ -33,7 +33,8 @@ const DOT_MS = 8_000;
 /** The exit code of a talk that needs a sign-in at Google; `bob talk --ssh` tries one then. */
 export const SIGN_IN_NEEDED = 77;
 
-/** What a talk says when there is no grant, or a token that a read needs is missing or refused. */
+/** What a talk says when it starts without a grant or with a revoked one, for an agent that can have one,
+ * or finds that the refresh token is missing or refused while the grant is still the one from the start. */
 export function noAccess(name: string): string {
   return `bob needs a sign-in at Google for the mail and calendars of ${name}: "bob talk --ssh <login>" on your own computer, or "bob google setup" on the agent's.`;
 }
@@ -41,7 +42,7 @@ export function noAccess(name: string): string {
 /** What the talk says when its model program is gone. */
 const programEnded = (name: string, last: string): string =>
   `The talk's model program has ended. ${last}`.trimEnd() +
-  `\nStart the talk again. If that does not help: "bob doctor ${name}" looks at the program's files.`;
+  `\nStart the talk again. If that does not help: "bob doctor ${name}" checks the setup.`;
 
 const LAPSED = "The Google grant has changed or ended: the talk ends.";
 
@@ -134,7 +135,7 @@ export async function runTalk(options: TalkOptions): Promise<number> {
     return current;
   };
   (options.lock ?? lockTalk)(join(googlePolicyDir(google.hostRoot, name), "talk.lock"));
-  // Taking this lock removes what a killed sign-in or revoke left: a file with a token.
+  // Taking this lock removes what a killed sign-in or revoke left: a file that can hold a token.
   await withGooglePolicyLock(google.hostRoot, name, () => {});
   // bob#625: a talk is a process of its own, with one turn for each question.
   const trail = openTrail({ agent: name });
@@ -162,7 +163,8 @@ export async function runTalk(options: TalkOptions): Promise<number> {
     accessEnded,
     ...(server ? { server } : {}),
   });
-  // Without a token in the grant's file, or when Google refuses it, the talk ends without a question.
+  // A token in the grant's file is tried at Google now, while the prompt is up already. A grant with
+  // its tokens in the keychain is not tried: that shows when a question first needs one.
   void needsSignIn(google.hostRoot, granted, options.egress).then(
     (ended) => ended && accessEnded(),
     () => {},
@@ -214,7 +216,7 @@ export async function converse(
     // readline would go up by the rows of what was typed before, over the text.
     Object.assign(lines, { prevRows: 0 });
   };
-  // From outside the questions: a sign-in is needed, or the talk's model program is gone.
+  // A sign-in is needed, the grant has changed or ended, or the talk's model program is gone.
   talk.end = (text, code) => {
     say(text);
     end(code);

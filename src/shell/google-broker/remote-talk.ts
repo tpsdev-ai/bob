@@ -1,14 +1,17 @@
 // bob#613: `bob talk --ssh <login>`, on the owner's own computer. ssh has the terminal, and only its
 // exit code comes back here. When that says that a sign-in is needed, a second ssh starts
-// `bob google sign-in`, bob starts the browser here, and what Google's redirect brings is passed on.
+// `bob google sign-in`, bob tries to start the browser here, and what Google's redirect brings is passed on.
 // The verifier and the tokens never come here; the code is of no use without the verifier.
 
 import { spawn, spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import {
   accessSync,
+  closeSync,
   constants,
   linkSync,
   mkdirSync,
+  openSync,
   readFileSync,
   rmSync,
   writeFileSync,
@@ -35,6 +38,8 @@ const SSH = [
 const LOGIN = /^[A-Za-z0-9_][A-Za-z0-9_.@-]{0,127}$/;
 /** A state or a challenge: 32 bytes in base64url, whose last character has only four bits. */
 const BYTES_32 = /^[\w-]{42}[AEIMQUYcgkosw048]$/;
+/** How long the other machine has to end its command after its last line. */
+const END_MS = 5_000;
 const PAGE = "bob has Google's answer. You can close this window and go back to the terminal.\n";
 
 type Options = { readonly login: string; readonly hostRoot: string };
@@ -65,7 +70,7 @@ export async function talkOverSsh(opts: Options): Promise<number> {
   const second = talk(opts.login);
   if (second !== SIGN_IN_NEEDED) return second;
   say(
-    "Google took the sign-in, but gives no access yet. Run the same command again in a few minutes.",
+    "The sign-in worked, but the talk asks for another one. Run the same command again in a few minutes.",
   );
   return 1;
 }
@@ -159,9 +164,14 @@ function keptApp(file: string): string | undefined {
 
 /** Keeps the app of a first sign-in, whole and never over one that is there; returns the one kept. */
 function keepApp(file: string, clientId: string): string | undefined {
-  const own = join(dirname(file), `.${process.pid}`); // no login starts with a dot
+  const own = join(dirname(file), `.${randomUUID()}`); // no login starts with a dot
+  const fd = openSync(own, "wx", 0o600);
   try {
-    writeFileSync(own, clientId, { mode: 0o600 });
+    try {
+      writeFileSync(fd, clientId);
+    } finally {
+      closeSync(fd);
+    }
     linkSync(own, file);
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
@@ -185,20 +195,22 @@ async function signIn({ login, hostRoot }: Options): Promise<boolean> {
     return false;
   };
   // The first sign-in decides which app at Google this login has. That is read, and the folder
-  // tried, before anything is asked at Google.
+  // tried, before anything is asked at Google; and read again just before the page opens.
   const file = join(hostRoot, "sign-ins", login);
-  let known: string | undefined;
+  const unusable = (err: unknown): false =>
+    no(`${file} cannot be used, so no page opened: ${plain((err as Error).message)}`);
   try {
     mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
     accessSync(dirname(file), constants.W_OK | constants.X_OK);
-    known = keptApp(file);
+    keptApp(file);
   } catch (err) {
-    return no(`${file} cannot be used, so no page opened: ${plain((err as Error).message)}`);
+    return unusable(err);
   }
   const listener = await listen();
   const ssh = spawn("ssh", ["-T", ...SSH, login], { stdio: ["pipe", "pipe", "inherit"] });
   // A connection that ends is seen at its last line.
   ssh.on("error", () => {});
+  const ended = new Promise<number | null>((resolve) => ssh.on("close", resolve));
   ssh.stdin.on("error", () => {});
   /** Whether ssh took the line. */
   const send = (value: object): Promise<boolean> =>
@@ -215,6 +227,22 @@ async function signIn({ login, hostRoot }: Options): Promise<boolean> {
       return undefined;
     }
   };
+  /** Whether the other machine says nothing more, and its command ends with 0 in time. */
+  const over = async (): Promise<boolean> => {
+    ssh.stdin.end();
+    // A busy computer can run the timer late, so the clock decides too.
+    const latest = performance.now() + END_MS;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<false>((resolve) => {
+      timer = setTimeout(() => resolve(false), END_MS);
+    });
+    const clean = async (): Promise<boolean> => {
+      const rest = await lines.next().catch(() => undefined);
+      const ok = rest?.done === true && rest.value === "" && (await ended) === 0;
+      return ok && performance.now() <= latest;
+    };
+    return await Promise.race([clean(), late]).finally(() => clearTimeout(timer));
+  };
   try {
     void send({ port: listener.port });
     const first = await next();
@@ -228,6 +256,12 @@ async function signIn({ login, hostRoot }: Options): Promise<boolean> {
         "the other machine asked for another page than Google's sign-in for bob, so none opened; is bob the same version on both?",
       );
     }
+    let known: string | undefined;
+    try {
+      known = keptApp(file);
+    } catch (err) {
+      return unusable(err);
+    }
     if (known !== undefined && known !== sign.clientId) {
       return no(
         `the other machine names another app at Google than at its first sign-in, so no page opened; if you changed the app, remove ${file}`,
@@ -235,7 +269,7 @@ async function signIn({ login, hostRoot }: Options): Promise<boolean> {
     }
     listener.expect(sign.state);
     say(
-      `bob starts your browser for a sign-in at Google. Sign in as ${plain(sign.account)}, not with your own account, and tick both boxes. Ctrl-C ends the wait here.`,
+      `bob tries to open your browser for a sign-in at Google. Sign in as ${plain(sign.account)}, not with your own account, and tick both boxes. Ctrl-C ends the wait here.`,
     );
     openBrowser(sign.address);
     const last = next();
@@ -253,7 +287,7 @@ async function signIn({ login, hostRoot }: Options): Promise<boolean> {
       say(`Not confirmed: ${plain(end.unconfirmed)}. Run the same command again.`);
       return false;
     }
-    if (!isDone(end, sign.account)) {
+    if (!isDone(end, sign.account) || !(await over())) {
       return no(
         "the other machine did not confirm it after Google's code was sent, so it may have worked all the same. Run the same command again.",
       );

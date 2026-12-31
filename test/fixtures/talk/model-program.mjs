@@ -54,5 +54,11 @@ server.listen(0, "127.0.0.1", async () => {
   if (mode === "late") await sleep(1_500);
   if (mode === "never ready") return;
   say("0.1 I srv load_model: loading model");
-  say(`0.2 I srv server_on_li: listening on http://localhost:${port}`);
+  const ready = `0.2 I srv server_on_li: listening on http://localhost:${port}`;
+  if (mode === "ready and gone") {
+    // In one write: bob reads both lines together.
+    say(`${ready}\n0.3 I srv a line behind it`);
+    process.exit(1);
+  }
+  say(ready);
 });

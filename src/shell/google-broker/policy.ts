@@ -6,6 +6,7 @@
 // entries must be live and hold exactly the role the grant ratified. No read of
 // this file makes a Google call.
 
+import { createHash } from "node:crypto";
 import { closeSync, fstatSync, openSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -126,6 +127,16 @@ export class GooglePolicyError extends Error {
   }
 }
 
+/** The policy file is there, but not usable: `problem` says why, and the message also what to do. The
+ * file can hold the only copy of the token. */
+export class UnusablePolicyError extends GooglePolicyError {
+  constructor(readonly problem: string) {
+    super(
+      `${problem} Restore the file, or run bob google revoke and remove the file only when that says so.`,
+    );
+  }
+}
+
 const AGENT_NAME = /^[a-z0-9-]{1,64}$/;
 /** The address of a Google account. */
 export const ACCOUNT = /^[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,189}$/;
@@ -227,7 +238,7 @@ export function lanModelPinProblem(pin: unknown): string | undefined {
 export function googlePolicyProblem(value: unknown): string | undefined {
   if (!isRecord(value)) return "the policy is not an object";
   if (value.version === 1 || value.version === 2 || value.version === 3) {
-    return `policy version ${value.version} is not supported: revoke any remaining credentials with bob google revoke, move the unsupported policy file aside, then rerun bob google setup`;
+    return `policy version ${value.version} is no longer supported; once this file may be removed, bob google setup can write a new one on macOS with a usable login keychain`;
   }
   if (value.version !== GOOGLE_POLICY_VERSION) return "the policy version is not supported";
   const top = exactKeys(value, TOP_KEYS, "the policy");
@@ -346,7 +357,8 @@ export function googlePolicyPath(hostRoot: string, agent: string): string {
 
 /**
  * What a policy file can hold beside the policy: the grant's one refresh token, put there by a
- * sign-in. null: the token was here and is gone. No such key: the tokens are in the keychain.
+ * sign-in. null: the token was here and is gone. No such key: the grant keeps its tokens in the
+ * keychain; they can be deleted there already.
  */
 export type FileToken = Secret | null | undefined;
 
@@ -368,23 +380,48 @@ function splitToken(parsed: unknown): { rest: unknown; refreshToken: FileToken; 
   return { rest, refreshToken: new Secret(value), bad: false };
 }
 
-/** What a file whose policy is refused says of its token, for `bob google revoke`: the token, null
- * when it is gone, undefined when there is no such key. `unknown`: it can have held one that cannot
- * be read. */
-export function salvageRefreshToken(
-  hostRoot: string,
-  agent: string,
-): { readonly refreshToken: FileToken; readonly unknown: boolean } {
+/** The keys that only versions 1 to 3 had. Those versions kept every token in the keychain. */
+const OLD_KEYS = ["issuer", "principalId", "dmChannelId", "expiresAt"];
+
+/** Whether a file without a `refreshToken` counts as one that never had it: its version is one of 1
+ * to 4, and each top-level key is one that one of them had. Any other name can be the damaged one of
+ * the token, and `refreshToken` itself is there with a value that is none. */
+function keepsTokensInKeychain(file: Record<string, unknown>): boolean {
+  const known: readonly string[] = [...TOP_KEYS, ...OLD_KEYS];
+  return (
+    [1, 2, 3, GOOGLE_POLICY_VERSION].includes(file.version as number) &&
+    Object.keys(file).every((key) => known.includes(key))
+  );
+}
+
+export interface DamagedGoogleGrant {
+  /** The token; null when the file says that it is gone; undefined when bob can take none from it. */
+  readonly refreshToken: FileToken;
+  /** The file can hold, or have held, a token that nobody can tell from the rest. */
+  readonly unknown: boolean;
+  /** Tells this content from another; undefined when the file cannot be read. */
+  readonly digest: string | undefined;
+}
+
+/** What `bob google revoke` can still take from a file whose policy is refused. */
+export function salvageGoogleGrant(hostRoot: string, agent: string): DamagedGoogleGrant {
+  let raw: Buffer;
   try {
-    const value: unknown = JSON.parse(readFileSync(googlePolicyPath(hostRoot, agent), "utf8"));
-    if (isRecord(value)) {
-      const { refreshToken, bad } = splitToken(value);
-      return { refreshToken, unknown: bad };
-    }
+    raw = readFileSync(googlePolicyPath(hostRoot, agent));
   } catch {
-    // unknown, as below
+    return { refreshToken: undefined, unknown: true, digest: undefined };
   }
-  return { refreshToken: undefined, unknown: true };
+  const digest = createHash("sha256").update(raw).digest("hex");
+  let value: unknown;
+  try {
+    value = JSON.parse(raw.toString("utf8"));
+  } catch {
+    value = undefined;
+  }
+  if (!isRecord(value)) return { refreshToken: undefined, unknown: true, digest };
+  const { refreshToken } = splitToken(value);
+  const unknown = refreshToken === undefined && !keepsTokensInKeychain(value);
+  return { refreshToken, unknown, digest };
 }
 
 /**
@@ -407,15 +444,15 @@ export function readGoogleGrant(hostRoot: string, agent: string): GoogleGrantFil
   } catch (err) {
     const code = (err as NodeJS.ErrnoException)?.code;
     if (code === "ENOENT" && !entryPresent(path)) return undefined;
-    throw new GooglePolicyError(
-      `bob: the Google policy for "${agent}" at ${path} is unreadable; refusing. Restore it or remove the entry.`,
+    throw new UnusablePolicyError(
+      `bob: the Google policy for "${agent}" at ${path} is unreadable; refusing.`,
     );
   }
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
   } catch {
-    throw new GooglePolicyError(
+    throw new UnusablePolicyError(
       `bob: the Google policy for "${agent}" at ${path} is not JSON; refusing.`,
     );
   }
@@ -427,13 +464,15 @@ export function readGoogleGrant(hostRoot: string, agent: string): GoogleGrantFil
       ? "it holds a token and has group or other permission bits; set it to 0600 (chmod 600)"
       : undefined);
   if (problem !== undefined) {
-    throw new GooglePolicyError(
+    throw new UnusablePolicyError(
       `bob: the Google policy for "${agent}" at ${path} is malformed (${problem}); refusing.`,
     );
   }
   const policy = rest as GooglePolicy;
   if (policy.agent !== agent) {
-    throw new GooglePolicyError(`bob: the Google policy at ${path} names another agent; refusing.`);
+    throw new UnusablePolicyError(
+      `bob: the Google policy at ${path} names another agent; refusing.`,
+    );
   }
   return { policy: deepFreeze(policy), refreshToken };
 }
@@ -497,9 +536,9 @@ const heldMessage = (lock: string): string =>
   `bob: another bob command for this agent holds ${lock}; rerun once it has finished`;
 
 /**
- * Run `fn` holding the agent's policy lock (`policy.lock`, created
- * exclusively). Setup and revoke, the policy's only writers, take it to read
- * and replace the policy, so each command's locked read-and-replace section
+ * Run `fn` holding the agent's policy lock (`policy.lock`, taken with takeLock
+ * in store.ts). Setup, sign-in and revoke, the policy's only writers, take it to
+ * read and replace the policy, so each command's locked read-and-replace section
  * runs alone. Setup reads the policy before it takes the lock and, under the
  * lock, compares that earlier read with the policy on disk before it writes;
  * revoke disables the current readable policy, including one setup wrote, and
@@ -633,7 +672,7 @@ export async function inspectGooglePolicyOnDisk(
   }
 }
 
-/** `<hostRoot>/google/<agent>/lifecycle.lock`: held by setup and revoke, never by the broker. */
+/** `<hostRoot>/google/<agent>/lifecycle.lock`: held by setup, sign-in and revoke, never by the broker. */
 export function googleLifecycleLockPath(hostRoot: string, agent: string): string {
   return join(googlePolicyDir(hostRoot, agent), "lifecycle.lock");
 }

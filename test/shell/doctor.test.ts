@@ -1599,17 +1599,17 @@ describe("private answers check (bob#478)", () => {
   const FIT =
     'bob.yaml "private_answers:" block: "calendars" must give one name to each calendar the Google grant shares, and to no other.';
   const NOT_JSON =
-    'bob: the Google policy for "agent-a" at ~/.bob/host/google/agent-a/policy.json is not JSON; refusing.';
+    'bob: the Google policy for "agent-a" at ~/.bob/host/google/agent-a/policy.json is not JSON; refusing. Restore the file, or run bob google revoke and remove the file only when that says so.';
   const UNKNOWN_KEY =
-    'bob: the Google policy for "agent-a" at ~/.bob/host/google/agent-a/policy.json is malformed (the policy has an unknown key; it may hold version, status, agent, account, operations, calendars, labels, fields, revision, limits, lanModelPins); refusing.';
+    'bob: the Google policy for "agent-a" at ~/.bob/host/google/agent-a/policy.json is malformed (the policy has an unknown key; it may hold version, status, agent, account, operations, calendars, labels, fields, revision, limits, lanModelPins); refusing. Restore the file, or run bob google revoke and remove the file only when that says so.';
   const WRONG_ROLE =
-    'bob: the Google policy for "agent-a" at ~/.bob/host/google/agent-a/policy.json is malformed (a share calendar entry must be reader); refusing.';
-  const POLICY_FIX = `do what the message says; if nothing helps, run ${REVOKE}, remove the policy file only when that says so, then run ${SETUP}`;
+    'bob: the Google policy for "agent-a" at ~/.bob/host/google/agent-a/policy.json is malformed (a share calendar entry must be reader); refusing. Restore the file, or run bob google revoke and remove the file only when that says so.';
+  const POLICY_FIX = `do what the message says; the revoke command is ${REVOKE}. Once the file may be removed and the revoke is complete, run 'bob google setup --agent agent-a --grant <file>' on macOS with a usable login keychain or, on your own computer, 'bob talk --ssh <login>'`;
   interface Row {
     block?: string;
     /** What the policy says instead of the set-up one's values, its raw text, or no policy. */
     policy?: object | string | null;
-    /** The token that the policy file holds; none: the tokens are in the keychain. */
+    /** The token that the policy file holds; left out for a grant that keeps its tokens in the keychain. */
     token?: string;
     capabilities?: string;
     line?: { status: string; detail: string; fix?: string };
@@ -1684,6 +1684,17 @@ describe("private answers check (bob#478)", () => {
       start: `${OFF}the Google grant is not active`,
     },
     "a grant that can look nothing up": {
+      policy: { operations: ["messages.get"] },
+      line: {
+        status: "fail",
+        detail:
+          "the Google grant allows neither events.list nor messages.list with messages.get, so there is nothing to look up",
+        fix: `run ${REVOKE} until it says revoked, add the operations to the grant, run ${SETUP}`,
+      },
+      start: "on",
+    },
+    "a grant that can look nothing up, with a model file that is not there": {
+      block: `${BLOCK}  server:\n    program: /bin/sh\n    model_file: /nowhere/model.gguf\n`,
       policy: { operations: ["messages.get"] },
       line: {
         status: "fail",

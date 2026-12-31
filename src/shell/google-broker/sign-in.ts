@@ -49,7 +49,7 @@ import {
   readGrantRequest,
   SetupRefusal,
 } from "./setup.js";
-import { UnconfirmedWriteError } from "./store.js";
+import { GoogleStoreError, UnconfirmedWriteError } from "./store.js";
 import { bearerTransport, GoogleAuthError, type GoogleEgress, refuseProxy } from "./transport.js";
 
 /** How long the sign-in waits for the lines of the other program, in all. */
@@ -84,17 +84,22 @@ async function outOfTimeMachine(dir: string): Promise<void> {
   if (!stdout.startsWith("[Excluded]")) await tmutil("addexclusion");
 }
 
-export async function* linesOf(input: GoogleSignInOptions["input"]): AsyncGenerator<string> {
+/** The lines of `input`. The end gives what was read and not given as a line: what came after the last
+ * line break, or all that is held once a line is too long. */
+export async function* linesOf(
+  input: GoogleSignInOptions["input"],
+): AsyncGenerator<string, string> {
   let held = "";
   for await (const chunk of input) {
     held += typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("latin1");
     for (let end = held.indexOf("\n"); end >= 0; end = held.indexOf("\n")) {
-      if (end > MAX_LINE_CHARS) return;
+      if (end > MAX_LINE_CHARS) return held;
       yield held.slice(0, end);
       held = held.slice(end + 1);
     }
-    if (held.length > MAX_LINE_CHARS) return;
+    if (held.length > MAX_LINE_CHARS) return held;
   }
+  return held;
 }
 
 /** Reads the next line as an object. The deadline is one for all lines. */
@@ -109,7 +114,9 @@ function reader(opts: GoogleSignInOptions) {
       const line = await Promise.race([lines.next().catch(() => undefined), late]);
       if (line === "late") throw new SetupRefusal("no answer from Google arrived in time");
       if (line === undefined || line.done) {
-        throw new SetupRefusal("the connection ended before Google's answer");
+        throw new SetupRefusal(
+          "the input from the other program ended, failed or exceeded the line limit",
+        );
       }
       let value: unknown;
       try {
@@ -128,14 +135,7 @@ function reader(opts: GoogleSignInOptions) {
 
 /** The grant on disk; refuses one that a sign-in may not replace. */
 function replaceable(opts: GoogleSignInOptions, grant: GrantRequest): GoogleGrantFile | undefined {
-  let prior: GoogleGrantFile | undefined;
-  try {
-    prior = readGoogleGrant(opts.hostRoot, opts.agent);
-  } catch (err) {
-    throw new SetupRefusal(
-      `${(err as Error).message} Run bob google revoke, and remove that file only when it says so.`,
-    );
-  }
+  const prior = readGoogleGrant(opts.hostRoot, opts.agent);
   if (prior === undefined || prior.policy.status === "revoked") return prior;
   if (prior.policy.status === "revoking") {
     throw new SetupRefusal(
@@ -144,7 +144,7 @@ function replaceable(opts: GoogleSignInOptions, grant: GrantRequest): GoogleGran
   }
   if (prior.refreshToken === undefined) {
     throw new SetupRefusal(
-      "the tokens of the agent's Google grant are in the keychain; run bob google revoke first",
+      "the agent's Google grant uses keychain storage; run bob google revoke first",
     );
   }
   if (!sameGoogleAccount(prior.policy.account, grant.account)) {
@@ -162,14 +162,14 @@ function usable({ scope, accessToken, refreshToken }: ExchangedTokens) {
   if (missing.length > 0) {
     const names = missing.map((s) => (s === "gmail" ? "mail" : "calendars")).join(" and ");
     throw new SetupRefusal(
-      `Google gave no permission to read ${names}; sign in again and tick both boxes`,
+      `Google's answer did not confirm permission to read ${names}; sign in again and tick both boxes`,
     );
   }
   if (given.size !== SCOPES.length) {
     throw new SetupRefusal("Google gave more than the two permissions to read");
   }
   if (accessToken === undefined || refreshToken === undefined) {
-    throw new SetupRefusal("Google gave no usable tokens (TOKEN_RESPONSE_INCOMPLETE)");
+    throw new SetupRefusal("Google did not return both usable tokens (TOKEN_RESPONSE_INCOMPLETE)");
   }
   return { accessToken, refreshToken };
 }
@@ -192,7 +192,7 @@ async function signIn(
 
   const { port } = await read();
   if (typeof port !== "number" || !Number.isInteger(port) || port < 1 || port > 65_535) {
-    throw new SetupRefusal("the first line of the other program has no port");
+    throw new SetupRefusal("the first line of the other program has no valid port");
   }
   const redirectUri = `http://127.0.0.1:${port}`;
   const pkce = newPkce(opts.random);
@@ -208,12 +208,13 @@ async function signIn(
   say({ open });
 
   const answer = await read();
-  if (answer.error !== undefined) throw new SetupRefusal("the consent was not given at Google");
+  if (answer.error !== undefined)
+    throw new SetupRefusal("the other program reported an error of the consent at Google");
   if (typeof answer.state !== "string" || !stateMatches(answer.state, state)) {
     throw new SetupRefusal("the answer does not belong to this sign-in; no code was used");
   }
   if (typeof answer.code !== "string" || !CODE.test(answer.code)) {
-    throw new SetupRefusal("the answer has no code");
+    throw new SetupRefusal("the answer has no valid code");
   }
   asked();
   const code = new Secret(answer.code);
@@ -280,7 +281,7 @@ export async function runGoogleSignIn(opts: GoogleSignInOptions): Promise<number
     if (err instanceof UnconfirmedWriteError) {
       say({
         unconfirmed:
-          "the new sign-in is in place, but the disk did not confirm it; after a power cut the old one can be back",
+          "the new sign-in is in place, but the disk did not confirm it; a power cut can undo it",
         now: await describeGooglePolicyOnDisk(hostRoot, agent),
       });
       return 1;
@@ -288,12 +289,14 @@ export async function runGoogleSignIn(opts: GoogleSignInOptions): Promise<number
     const known =
       err instanceof SetupRefusal ||
       err instanceof GoogleAuthError ||
-      err instanceof GooglePolicyError;
+      err instanceof GooglePolicyError ||
+      err instanceof GoogleStoreError;
     const left = asked
-      ? ". Google may list the permission of this sign-in (myaccount.google.com/connections); to remove it there also ends every other grant of bob for that Google account and the same app"
+      ? " Google may list the permission of this sign-in (myaccount.google.com/connections); to remove it there also ends every other grant of bob for that Google account and the same app"
       : "";
+    const why = known ? (err as Error).message : "an unexpected error";
     say({
-      refused: `${known ? (err as Error).message : "an unexpected error"}${left}`,
+      refused: `${why}${asked && !why.endsWith(".") ? "." : ""}${left}`,
       now: await describeGooglePolicyOnDisk(hostRoot, agent),
     });
     return 1;

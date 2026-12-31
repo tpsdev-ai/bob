@@ -1,11 +1,10 @@
-// bob#613: the talk's own model program, a llama-server that is told to end when the talk is over. It
+// bob#613: the talk's own model program, a llama-server that is asked to stop when the talk ends. It
 // takes a question only with a random key, which it gets in its environment, and names its port on a
 // pipe that only bob reads.
 
-import { type ChildProcessByStdio, spawn } from "node:child_process";
+import { type ChildProcess, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { createInterface } from "node:readline";
-import type { Readable, Writable } from "node:stream";
 import type { PrivateModelProgram } from "./bob-yaml.js";
 
 /** Where the talk's own model answers, and the key it asks for. */
@@ -14,8 +13,9 @@ export interface PrivateModelServer {
   readonly key: string;
 }
 
-/** The part in brackets waits until the pipe from bob closes, also after a SIGKILL of bob. It asks the
- *  program, which is `$$`, to end, and after five seconds ends it. A closed terminal does not stop it. */
+/** The part in brackets waits until the pipe from bob closes, also after a SIGKILL of bob. Then it asks
+ *  the program, which is `$$`, to stop. If that is still running after five seconds, it is killed. A
+ *  closed terminal does not stop the part in brackets. */
 const WITH_BOB = [
   "exec 3<&0 2>&1;",
   '(trap "" HUP INT TERM; read -r _ <&3; kill $$;',
@@ -44,7 +44,7 @@ export async function startPrivateModel(
       if (!over) ended(why);
       over = true;
     };
-    let child: ChildProcessByStdio<Writable, Readable, null>;
+    let child: ChildProcess;
     try {
       child = spawn("/bin/sh", ["-c", WITH_BOB, program, ...flags], {
         stdio: ["pipe", "pipe", "ignore"],
@@ -59,18 +59,25 @@ export async function startPrivateModel(
       setImmediate(end, (err as Error).message);
       return;
     }
-    const lines = createInterface({ input: child.stdout });
-    lines.on("line", (line) => {
+    child.on("error", (err) => end(err.message));
+    child.on("close", () => end(last));
+    const { stdout } = child;
+    // When bob can open no more files, Node gives a child without a pipe and tells the error later.
+    if (!stdout) return;
+    const lines = createInterface({ input: stdout });
+    const onLine = (line: string): void => {
       last = line;
       const port = /listening on http:\/\/[^\s:]+:(\d+)$/.exec(line)?.[1];
       if (port === undefined) return;
-      // From here on no text is kept, but the pipe is emptied: the program must not stop at a full one.
+      // From here on no line is kept. The handler goes first: after `close`, Node still hands out the
+      // lines that it read together with this one. The pipe is emptied: the program must not stop at a
+      // full one.
       last = "";
+      lines.off("line", onLine);
       lines.close();
-      child.stdout.resume();
+      stdout.resume();
       resolve({ endpoint: `http://127.0.0.1:${port}/v1`, key });
-    });
-    child.on("error", (err) => end(err.message));
-    child.on("close", () => end(last));
+    };
+    lines.on("line", onLine);
   });
 }
