@@ -293,6 +293,8 @@ describe.skipIf(process.env.BOB_ACCOUNT_PROOFS !== "1")("private-talk-account.sh
           `rm -r ${DIR}; dscl . -delete /Users/_bobtalk`,
         ],
         [`mkdir ${LIVE}`, `rmdir ${LIVE}`],
+        // For macOS that is the same name.
+        [`mkdir ${dirname(LIVE)}/_BobTalk`, `rmdir ${dirname(LIVE)}/_BobTalk`],
         [`echo "# of others" > ${RULE}`, `rm ${RULE}`],
       ] as const) {
         asRoot(make);
@@ -711,17 +713,26 @@ describe.skipIf(process.env.BOB_ACCOUNT_PROOFS !== "1")("private-talk-account.sh
       asRoot(`rm ${LIVE}/offline`);
       killed("refresh-3");
       // Three grants now: the ordinary one, the one that was aside, the .tmp. A search that fails has
-      // found out nothing, for the home and in it. What could be a grant in the folder of another agent
-      // is not for this bob to revoke.
+      // found out nothing. What could be a grant in the folder of another agent is not for this bob to
+      // revoke.
       const grants = () => asRoot(`grep -H "" ${GRANT}/policy.json*`).text;
       const three = grants();
       for (const n of [1, 2, 3]) expect(three).toContain(`refresh-${n}`);
-      for (const [place, said] of [
-        [dirname(LIVE), `macOS does not say whether ${LIVE} is there`],
-        [LIVE, "could not be searched for a grant. The account stays."],
-      ] as const) {
-        const { code, text } = after(blindFor(place), "remove");
-        expect([place, code, text]).toEqual([place, 1, expect.stringContaining(said)]);
+      const blind = after(blindFor(LIVE), "remove");
+      expect([blind.code, blind.text]).toEqual([
+        1,
+        expect.stringContaining("could not be searched for a grant. The account stays."),
+      ]);
+      expect(grants()).toBe(three);
+      expect(revoked()).toEqual([]);
+      // Nobody sees the home, and the search in /Users fails, or names it all the same.
+      const names = `find() { if [ "$1" = ${dirname(LIVE)} ]; then echo ${LIVE}; else command find "$@"; fi; }`;
+      for (const broken of [blindFor(dirname(LIVE)), names]) {
+        asRoot(`mv ${LIVE} ${LIVE}-away`);
+        const { code, text } = after(broken, "remove");
+        asRoot(`mv ${LIVE}-away ${LIVE}`);
+        const said = expect.stringContaining(`macOS does not say whether ${LIVE} is there`);
+        expect([broken, code, text]).toEqual([broken, 1, said]);
         expect(grants()).toBe(three);
         expect(revoked()).toEqual([]);
       }
@@ -738,6 +749,8 @@ describe.skipIf(process.env.BOB_ACCOUNT_PROOFS !== "1")("private-talk-account.sh
       expect(grants()).toBe(three);
       expect(revoked()).toEqual([]);
       asRoot(`rm -r ${agentB}`);
+      // A home whose name has got other letters is still the home.
+      asRoot(`mv ${LIVE} ${dirname(LIVE)}/_BobTalk`);
       const late = script("remove");
       expect([late.code, late.text]).toEqual([
         0,
