@@ -177,11 +177,12 @@ function changed(name: string, change: Record<string, string>, then: (words: str
 
 describe.skipIf(process.env.BOB_ACCOUNT_PROOFS !== "1")("private-talk-account.sh (bob#613)", () => {
   // The stand-in for node finds the real one beside bob: in $DIR, or where `setup` has just put it.
+  // Neither of the two runs as root.
   const whole = () =>
     folder(
       "whole",
       process.env.BOB_ACCOUNT_PACKAGE ?? "",
-      `d=\${0%/*}/bob; [ -e $d/real-node ] || d=\${0%/*}/new/bob; exec $d/real-node --import $d/false-google.mjs "$@"`,
+      `[ "$(id -u)" != 0 ] || exit 1; d=\${0%/*}/bob; [ -e $d/real-node ] || d=\${0%/*}/new/bob; exec $d/real-node --import $d/false-google.mjs "$@"`,
       `[ "$1" = --version ] || exec ${DIR}/node ${DIR}/bob/model-program.mjs ${LIVE} answers "$@"`,
     );
   /** A package that is quick to unpack, and whose bob cannot revoke. */
@@ -189,7 +190,12 @@ describe.skipIf(process.env.BOB_ACCOUNT_PROOFS !== "1")("private-talk-account.sh
     mkdirSync(join(root, "tar/package/bin"), { recursive: true });
     writeFileSync(join(root, "tar/package/bin/bob"), "");
     run(["tar", "-czf", join(root, "small.tgz"), "-C", join(root, "tar"), "package"]);
-    return folder("small", join(root, "small.tgz"), '[ "$2" != google ]', "exit 0");
+    return folder(
+      "small",
+      join(root, "small.tgz"),
+      '[ "$(id -u)" != 0 ] && [ "$2" != google ]',
+      "exit 0",
+    );
   };
   const cleanups: Array<() => unknown> = [];
   beforeAll(laptop);
@@ -404,7 +410,7 @@ describe.skipIf(process.env.BOB_ACCOUNT_PROOFS !== "1")("private-talk-account.sh
       const keyless = run(["ssh", "-o", "PubkeyAuthentication=no", "talk", "id"]);
       expect(keyless.text).toContain("Permission denied (publickey).");
       expect(run(["ssh", "talk", "id"]).text).toContain(
-        "the connection ended before Google's answer",
+        "the input from the other program ended, failed or exceeded",
       );
       expect(asRoot(`ls ${LIVE}/ran`).code).not.toBe(0);
       const forward = ["-o", "ExitOnForwardFailure=yes", "-N", "-R", "0:127.0.0.1:9", "talk"];
@@ -441,6 +447,7 @@ describe.skipIf(process.env.BOB_ACCOUNT_PROOFS !== "1")("private-talk-account.sh
         [`chmod +a "everyone allow write" ${DIR}/made`, programs],
         [`chown _bobtalk ${DIR}/model.gguf`, programs],
         [`chown _bobtalk ${yaml}`, programs],
+        [`ln -s /private/tmp/x ${DIR}/bob/x`, programs],
         [`rm ${DIR}/keys`, programs],
         [`rm ${DIR}/login`, programs],
         [`chmod 600 ${DIR}/model.gguf`, "the account can read the model"],
@@ -458,7 +465,17 @@ describe.skipIf(process.env.BOB_ACCOUNT_PROOFS !== "1")("private-talk-account.sh
         saysWrong(change, wrong);
         done(words);
       }
+      // The account can look into these folders: only the sandbox of `check` closes them.
+      const closed = ["/opt", "/usr/local", "/Volumes"];
+      expect(asAccount(`ls ${closed.join(" ")} >/dev/null`).code).toBe(0);
       for (const [change, wrong] of [
+        ...closed.map(
+          (one) =>
+            [
+              `printf "#!/bin/sh\\nls ${one}" > ${DIR}/node`,
+              "node starts for the account",
+            ] as const,
+        ),
         // A program that needs a file from a folder where others can put one.
         [`printf "#!/bin/sh\\ncat /Users/.localized" > ${DIR}/node`, "node starts for the account"],
         [
@@ -511,6 +528,8 @@ describe.skipIf(process.env.BOB_ACCOUNT_PROOFS !== "1")("private-talk-account.sh
       saysWrong("true", programs);
       expect(machine()).toBe(loose);
       asRoot(`chmod g-w ${dirname(RULE)}; chmod 755 ${DIR}`);
+      saysWrong(`chmod g+w ${SSHD}`, programs);
+      asRoot(`chmod g-w ${SSHD}`);
       const other = script(words.replace("agent-a", "agent-b"), "y\n");
       expect(other.text).toContain("belongs to agent-a");
       const well = script("check");
@@ -527,7 +546,7 @@ describe.skipIf(process.env.BOB_ACCOUNT_PROOFS !== "1")("private-talk-account.sh
     "changes: another key, client and grant request take the place of the old ones, and the token stays",
     () => {
       const client = `${LIVE}/.bob/host/google/oauth-client.json`;
-      const answer = "the connection ended before Google's answer";
+      const answer = "the input from the other program ended, failed or exceeded";
       const other = {
         "key.pub": readFileSync(join(root, "keys/second.pub"), "utf8"),
         "oauth-client.json": readFileSync(join(root, "whole/oauth-client.json"), "utf8").replace(
@@ -692,6 +711,17 @@ describe.skipIf(process.env.BOB_ACCOUNT_PROOFS !== "1")("private-talk-account.sh
         expect(machine()).toBe(before);
         isGone(temp);
       }
+      // A second `setup` that was cut while the old bob was aside: `remove` puts it back and revokes.
+      done(words);
+      write("policy.json", signedIn);
+      const node = readFileSync(join(root, "whole/node"), "utf8");
+      changed("whole", { node: `${node}# another one\n` }, (seal) => {
+        isCut("the old bob is aside", cutBefore("mv*new/?1*DIR/?1?", seal));
+      });
+      expect(asRoot(`ls ${DIR}/bob`).code).not.toBe(0);
+      expect(script("remove")).toMatchObject({ code: 0 });
+      expect(revoked()).toEqual(["1//refresh-1"]);
+      expect(machine()).toBe(before);
       // A killed sign-in can leave a .tmp alone, and also half of one: bob finds no token in that.
       done(words);
       write("policy.json.tmp", signedIn.replace("refresh-1", "refresh-4"));

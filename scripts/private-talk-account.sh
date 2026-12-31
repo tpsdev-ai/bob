@@ -275,10 +275,11 @@ check() {
     loose='( ! -user root -o -perm +022 -o -acl -o -type l )'
     # `find` fails for a file that is not there.
     # shellcheck disable=SC2086
-    found=$(find / /Library /private /private/etc /private/etc/ssh "${RULE%/*}" -maxdepth 0 $loose &&
+    found=$(find / /Library /private /private/etc /private/etc/ssh /private/etc/ssh/sshd_config \
+      "${RULE%/*}" -maxdepth 0 $loose &&
       find "$DIR" "$DIR/keys" "$DIR/login" "$RULE" $loose) && [ -z "$found" ]
   }
-  # Started without a way to the folders where other accounts can put a library.
+  # Started with /opt, /usr/local, /Volumes and /Users closed.
   alone() {
     as sandbox-exec -p '(version 1)(allow default)(deny file-read* (subpath "/opt")
       (subpath "/usr/local") (subpath "/Volumes") (subpath "/Users"))' "$DIR/$1" --version
