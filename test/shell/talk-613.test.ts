@@ -31,7 +31,7 @@ import {
   writeGooglePolicy,
 } from "../../src/shell/google-broker/policy.js";
 import { NO_ANSWER_LINE } from "../../src/shell/private-answers.js";
-import { noAccess, terminalText } from "../../src/shell/talk.js";
+import { terminalText } from "../../src/shell/talk.js";
 import { auditTrail } from "../../src/shell/trail/audit.js";
 import { approvedOrigin, originLabel, type TurnOrigin } from "../../src/shell/turn-origin.js";
 import { createBoundAdmission } from "./bound-admission.js";
@@ -65,6 +65,10 @@ const PROMPT = "\u001B[1G\u001B[0J> \u001B[3G";
 const [SHOW, SHOWN] = ["\r\u001B[J\u001B[?7l", `\u001B[?7h${PROMPT}`];
 const LIMIT = 90_000;
 const onMac = it.skipIf(process.platform !== "darwin");
+
+/** What the owner can do without access; the first words are on one row of the terminal. */
+const NO_ACCESS = "bob needs a sign-in at Google for";
+const REMEDY = `${NO_ACCESS} the mail and calendars of ${AGENT}: "bob talk --ssh <login>" on your own computer, or "bob google setup" on the agent's.`;
 
 const cleanups: Array<() => unknown> = [];
 afterEach(async () => {
@@ -414,7 +418,8 @@ describe("bob talk: questions and answers (bob#613)", () => {
   const TOKEN = "/token";
   const EVENTS = `/calendar/v3/calendars/${encodeURIComponent(PERSONAL)}/events`;
   const UNREAD = `${SHOW}  I couldn't check that. Please try again.\r\n\u001B[?7h${SHOW}  (reads unavailable)\r\n${SHOWN}`;
-  const NO_ACCESS = noAccess(AGENT).slice(0, 34);
+  /** The screen with the rows of a text joined again. */
+  const unwrapped = (screen: string): string => screen.replaceAll("\r\n  ", " ");
   for (const [badToken, asked] of [
     ["missing", []],
     // The calendar has been read by then.
@@ -438,9 +443,7 @@ describe("bob talk: questions and answers (bob#613)", () => {
         expect(seenBy(t).asked).toEqual([...asked]);
         expect(talk.screen()).not.toContain("(reads unavailable)");
         expect(talk.screen().split(NO_ACCESS).length - 1).toBe(1);
-        // What to do then, in full.
-        const flat = talk.screen().replaceAll("\r\n  ", " ");
-        expect(flat).toContain(noAccess(AGENT));
+        expect(unwrapped(talk.screen())).toContain(REMEDY);
       },
       LIMIT,
     );
@@ -483,6 +486,7 @@ describe("bob talk: questions and answers (bob#613)", () => {
         expect(await talk.ends()).toBe(77);
         expect(t.requests).toHaveLength(0);
         expect(talk.screen().split(NO_ACCESS).length - 1).toBe(1);
+        expect(unwrapped(talk.screen())).toContain(REMEDY);
       },
       LIMIT,
     );
@@ -1223,7 +1227,7 @@ describe("bob talk: the command (bob#613)", () => {
         [[AGENT, "what", "is", "on"], 2, "the questions are typed in the talk"],
         [[AGENT, "--model", "x"], 2, "talk takes the agent's name"],
         // The home of this test has no policy.
-        [[AGENT, "--agents-root", "agents"], 77, "bob needs a sign-in at Google"],
+        [[AGENT, "--agents-root", "agents"], 77, REMEDY],
         [[long, "--agents-root", "agents"], 1, `the name "${long}" can have no Google grant`],
       ] as const) {
         const talk = t.open({}, ["node", BOB, "talk", ...rest]);
@@ -1236,7 +1240,7 @@ describe("bob talk: the command (bob#613)", () => {
 
   for (const [status, said, code] of [
     ["active", process.platform === "darwin" ? PROMPT : "bob: bob talk runs on macOS", 1],
-    ["revoked", "bob needs a sign-in at Google", 77],
+    ["revoked", REMEDY, 77],
     ["revoking", "finish it with bob google revoke", 1],
   ] as const) {
     it(

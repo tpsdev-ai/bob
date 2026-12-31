@@ -167,15 +167,20 @@ async function signIn() {
     await firstLine();
     if (conf.mode === "refused-line") {
       process.stdout.write(`${JSON.stringify(conf.refusedLine ?? { refused: "no" })}\n`);
+      process.stdout.write(conf.after ?? "");
+      if (conf.stay === true) await sleep(60_000);
+      process.exitCode = conf.exit ?? 0;
     }
     return;
   }
-  // The real `bob google sign-in`.
+  // The built function of `bob google sign-in`.
   const state = { challenge: "", redirectUri: "" };
   const out = (line) => {
     const parsed = JSON.parse(line);
     log({ role: "out", line: parsed });
     if (typeof parsed.open === "string") {
+      // Another first sign-in ends before this one names its address.
+      if (conf.earlier) writeFileSync(conf.earlier.file, conf.earlier.text);
       const url = new URL(parsed.open);
       state.challenge = url.searchParams.get("code_challenge") ?? "";
       state.redirectUri = url.searchParams.get("redirect_uri") ?? "";
@@ -303,7 +308,8 @@ function google(state) {
         refresh_token: "1//remote-refresh",
         expires_in: 3599,
         scope: SCOPE,
-        refresh_token_expires_in: (conf.days ?? 7) * 86_400,
+        // Google leaves it out when the access has no end.
+        ...(conf.days ? { refresh_token_expires_in: conf.days * 86_400 } : {}),
       });
     }
     const path = new URL(url).pathname;

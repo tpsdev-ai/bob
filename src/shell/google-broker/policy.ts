@@ -126,6 +126,16 @@ export class GooglePolicyError extends Error {
   }
 }
 
+/** The policy file is there, but not usable: `problem` says why, and the message also what to do. The
+ * file can hold the only copy of the token. */
+export class UnusablePolicyError extends GooglePolicyError {
+  constructor(readonly problem: string) {
+    super(
+      `${problem} Restore the file, or run bob google revoke and remove the file only when that says so.`,
+    );
+  }
+}
+
 const AGENT_NAME = /^[a-z0-9-]{1,64}$/;
 /** The address of a Google account. */
 export const ACCOUNT = /^[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,189}$/;
@@ -227,7 +237,7 @@ export function lanModelPinProblem(pin: unknown): string | undefined {
 export function googlePolicyProblem(value: unknown): string | undefined {
   if (!isRecord(value)) return "the policy is not an object";
   if (value.version === 1 || value.version === 2 || value.version === 3) {
-    return `policy version ${value.version} is not supported: revoke any remaining credentials with bob google revoke, move the unsupported policy file aside, then rerun bob google setup`;
+    return `policy version ${value.version} is not supported any more; once this file is removed, bob google setup writes a new one`;
   }
   if (value.version !== GOOGLE_POLICY_VERSION) return "the policy version is not supported";
   const top = exactKeys(value, TOP_KEYS, "the policy");
@@ -407,15 +417,15 @@ export function readGoogleGrant(hostRoot: string, agent: string): GoogleGrantFil
   } catch (err) {
     const code = (err as NodeJS.ErrnoException)?.code;
     if (code === "ENOENT" && !entryPresent(path)) return undefined;
-    throw new GooglePolicyError(
-      `bob: the Google policy for "${agent}" at ${path} is unreadable; refusing. Restore it or remove the entry.`,
+    throw new UnusablePolicyError(
+      `bob: the Google policy for "${agent}" at ${path} is unreadable; refusing.`,
     );
   }
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
   } catch {
-    throw new GooglePolicyError(
+    throw new UnusablePolicyError(
       `bob: the Google policy for "${agent}" at ${path} is not JSON; refusing.`,
     );
   }
@@ -427,13 +437,15 @@ export function readGoogleGrant(hostRoot: string, agent: string): GoogleGrantFil
       ? "it holds a token and has group or other permission bits; set it to 0600 (chmod 600)"
       : undefined);
   if (problem !== undefined) {
-    throw new GooglePolicyError(
+    throw new UnusablePolicyError(
       `bob: the Google policy for "${agent}" at ${path} is malformed (${problem}); refusing.`,
     );
   }
   const policy = rest as GooglePolicy;
   if (policy.agent !== agent) {
-    throw new GooglePolicyError(`bob: the Google policy at ${path} names another agent; refusing.`);
+    throw new UnusablePolicyError(
+      `bob: the Google policy at ${path} names another agent; refusing.`,
+    );
   }
   return { policy: deepFreeze(policy), refreshToken };
 }
@@ -498,8 +510,8 @@ const heldMessage = (lock: string): string =>
 
 /**
  * Run `fn` holding the agent's policy lock (`policy.lock`, created
- * exclusively). Setup and revoke, the policy's only writers, take it to read
- * and replace the policy, so each command's locked read-and-replace section
+ * exclusively). Setup, sign-in and revoke, the policy's only writers, take it to
+ * read and replace the policy, so each command's locked read-and-replace section
  * runs alone. Setup reads the policy before it takes the lock and, under the
  * lock, compares that earlier read with the policy on disk before it writes;
  * revoke disables the current readable policy, including one setup wrote, and
@@ -633,7 +645,7 @@ export async function inspectGooglePolicyOnDisk(
   }
 }
 
-/** `<hostRoot>/google/<agent>/lifecycle.lock`: held by setup and revoke, never by the broker. */
+/** `<hostRoot>/google/<agent>/lifecycle.lock`: held by setup, sign-in and revoke, never by the broker. */
 export function googleLifecycleLockPath(hostRoot: string, agent: string): string {
   return join(googlePolicyDir(hostRoot, agent), "lifecycle.lock");
 }

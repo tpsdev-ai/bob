@@ -871,7 +871,7 @@ function privateAnswersChecks(o: {
       "fail",
       err instanceof Error ? err.message : String(err),
       err instanceof GooglePolicyError
-        ? `do what the message says; if nothing helps, run ${revoke}, remove the policy file only when that says so, then run ${setup}`
+        ? `do what the message says; the command is ${revoke}. Once the file is gone, run ${setup}`
         : "correct what the message names",
     );
   }
