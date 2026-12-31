@@ -213,7 +213,7 @@ describe("bob#478 stage 2 — the policy status", () => {
     const path = googlePolicyPath(hostRoot, AGENT);
     mkdirSync(googlePolicyDir(hostRoot, AGENT), { recursive: true, mode: 0o700 });
     const old = (version: number) =>
-      `bob: the Google policy for "agent-a" at ${path} is malformed (policy version ${version} is not supported any more; bob google setup writes a new one)`;
+      `bob: the Google policy for "agent-a" at ${path} is malformed (policy version ${version} is not supported any more; once this file is removed, bob google setup writes a new one)`;
     const cases: Array<[unknown, string]> = [
       [{ ...noStatus, version: 1 }, old(1)],
       [{ ...basePolicy(), version: 2, principalId: "1", dmChannelId: "2" }, old(2)],

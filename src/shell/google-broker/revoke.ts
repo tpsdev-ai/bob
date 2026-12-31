@@ -16,11 +16,12 @@
 // its token, so a pending service keeps the entry a rerun needs. (7) The policy
 // becomes `revoked` only when the epoch and every pinned token are done; a token
 // key in the file is then written `null`. A keychain entry that cannot be read
-// for the pin stops a grant without a readable token in its file; one that was
-// pinned and cannot be read again stops any grant. For a damaged policy file
-// each run says whether it is to be kept, restored or removed. A rerun, once the
-// cause of a failure is resolved, completes whatever remains. Revoke needs no
-// Flair and no readable policy to revoke credentials.
+// for the pin stops a grant unless its file holds a token or `null`; one that
+// was pinned and cannot be read again stops any grant. A run that gets past the
+// locks and the comparison says of a damaged policy file whether it is to be
+// kept, restored or removed. A rerun, once the cause of a failure is resolved,
+// completes whatever remains. Revoke needs no Flair and no readable policy to
+// revoke credentials.
 
 import { readdirSync } from "node:fs";
 import { join } from "node:path";

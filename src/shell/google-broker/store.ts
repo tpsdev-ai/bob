@@ -73,7 +73,7 @@ function leadsTo(path: string, other: string): boolean {
     const code = (err as NodeJS.ErrnoException)?.code;
     if (code === "ENOENT" || code === "ELOOP") return false;
     throw new GoogleStoreError(
-      `bob: ${path} is a link, and bob cannot see where it leads (${code})`,
+      `bob: it cannot be seen whether ${path} is a link to its temporary file (${code})`,
     );
   }
 }
