@@ -450,19 +450,34 @@ describe("bob talk: questions and answers (bob#613)", () => {
     LIMIT,
   );
 
-  it(
-    "goes-on: a token request at the start that Google answers with 500 does not end the talk",
-    async () => {
-      const t = setUp({ token: "1//fixture", badToken: "answered with 500" });
-      const talk = t.open();
-      await talk.shows(PROMPT);
-      talk.type("one\r");
-      await talk.shows(UNREAD);
-      talk.type("exit\r");
-      expect(await talk.ends()).toBe(0);
-    },
-    LIMIT,
-  );
+  for (const badToken of [
+    "answered with 500",
+    "answered with 400 and another error",
+    "answered with 500 and invalid_grant",
+  ]) {
+    it(
+      `goes-on: a token request at the start that is ${badToken} neither ends the talk nor says anything`,
+      async () => {
+        const t = setUp({ token: "1//fixture", badToken, tokenHeld: true });
+        const talk = t.open();
+        await talk.shows(PROMPT);
+        const before = talk.screen();
+        writeFileSync(join(t.root, "token-go"), "");
+        await until(
+          () => existsSync(join(t.root, "token-answered")),
+          () => talk.screen(),
+        );
+        // The answer is on its way then; what the talk made of it would be on the screen by now.
+        await Bun.sleep(500);
+        expect(talk.screen()).toBe(before);
+        talk.type("one\r");
+        await talk.shows(UNREAD);
+        talk.type("exit\r");
+        expect(await talk.ends()).toBe(0);
+      },
+      LIMIT,
+    );
+  }
 
   it(
     "goes-on: an access token got at the start is the one of the first calendar question, too",
@@ -487,6 +502,8 @@ describe("bob talk: questions and answers (bob#613)", () => {
     ["unreadable", []],
     ["answered with 401", [TOKEN]],
     ["answered with 500", [TOKEN]],
+    ["answered with 400 and another error", [TOKEN]],
+    ["answered with 500 and invalid_grant", [TOKEN]],
     ["answered with nonsense", [TOKEN]],
     // There is no file with the OAuth client.
     ["without a client", []],

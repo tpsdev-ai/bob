@@ -719,7 +719,7 @@ describe("bob#613 — bob google sign-in", () => {
     [
       "a revoke of such a grant that has begun",
       { tokenInFile: "none", status: "revoking" },
-      "the agent's Google grant uses keychain storage; run bob google revoke first",
+      "the agent's Google grant is revoking; finish it with bob google revoke first",
     ],
     [
       "an unfinished revoke",

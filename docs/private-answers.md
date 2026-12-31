@@ -130,13 +130,13 @@ Private talk with agent-a (bob 0.2.0). ...
 >
 ```
 
-- A sign-in is tried when the talk ends with exit code 77: there is no grant or a revoked one, a
-  refresh token that a read needs is missing, or Google refuses it. On any other day the command is
-  only the talk.
+- A sign-in is tried when the talk ends with exit code 77: it started without a grant or with a revoked
+  one, or it found that the refresh token is missing or that Google refuses it. On any other day the
+  command is only the talk.
 - No sign-in goes over an unfinished revoke or a grant from `bob google setup`: [revoke](#stop) first, until
   bob reports `revoked`.
-- When the program that opens the browser does not start or ends with an error, bob shows the address,
-  and you open it on the same computer. Ctrl-C ends the wait there; a code that was already sent can
+- When the program that opens the browser does not start, or ends with an error while bob waits for
+  Google's answer, bob shows the address, and you open it on the same computer. Ctrl-C ends the wait there; a code that was already sent can
   still become a sign-in.
 - Your own computer can be a Mac or run Linux; `bob talk` on the agent's machine needs macOS. `my-agent`
   is a name from your `~/.ssh/config`, a host name or `user@host`: 1 to 128 characters of `A-Za-z0-9_.@-`, the
@@ -171,9 +171,9 @@ While the grant holds, bob shows `I couldn't check that. Please try again.` and 
 - `(output limit)`: the model stopped at its output limit. bob asks for at most 900 tokens.
 - `(time limit)`, `(model call limit)` or `(lookup limit)`: see [Limits](#limits).
 
-When a refresh token that a read needs is missing, or Google refuses it, the talk says that bob needs a
-sign-in and ends with exit code 77. `bob talk --ssh` then tries one. During an unfinished revoke the talk
-ends with 1 instead.
+When the talk finds that the refresh token is missing or that Google refuses it, it says that bob needs a
+sign-in and ends with exit code 77. `bob talk --ssh` then tries one. When the grant has changed since the
+talk began, as during a revoke, the talk ends with 1 instead.
 
 On macOS: when the file `~/.bob/host/google/agent-a/journal/writer.lock` has something in it, end every bob of
 this agent, then remove the file.

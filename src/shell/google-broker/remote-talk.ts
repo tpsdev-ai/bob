@@ -227,12 +227,18 @@ async function signIn({ login, hostRoot }: Options): Promise<boolean> {
       return undefined;
     }
   };
-  /** Whether the other machine says nothing more, and its command ends with 0. */
+  /** Whether the other machine says nothing more, and its command ends with 0 in time. */
   const over = async (): Promise<boolean> => {
     ssh.stdin.end();
-    setTimeout(() => ssh.kill(), END_MS).unref();
-    const rest = await lines.next().catch(() => undefined);
-    return rest?.done === true && rest.value === "" && (await ended) === 0;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<false>((resolve) => {
+      timer = setTimeout(() => resolve(false), END_MS);
+    });
+    const clean = async (): Promise<boolean> => {
+      const rest = await lines.next().catch(() => undefined);
+      return rest?.done === true && rest.value === "" && (await ended) === 0;
+    };
+    return await Promise.race([clean(), late]).finally(() => clearTimeout(timer));
   };
   try {
     void send({ port: listener.port });

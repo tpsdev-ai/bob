@@ -5,7 +5,14 @@
 // Google and a receipt store that keeps nothing, or plays another machine from a script (`mode`).
 import childProcess from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { appendFileSync, closeSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  closeSync,
+  existsSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { request } from "node:http";
 import { syncBuiltinESMExports } from "node:module";
 import { connect } from "node:net";
@@ -89,6 +96,7 @@ async function browser(address) {
   const port = Number(target.port);
   const state = auth.searchParams.get("state") ?? "";
   writeFileSync(join(dir, "port"), String(port));
+  if (conf.browser === "exit1") process.exit(1);
   if (conf.browser === "delay") {
     await sleep(conf.delayMs ?? 60_000);
     return;
@@ -119,9 +127,13 @@ async function browser(address) {
     return;
   }
   if (conf.meanwhile !== undefined) writeFileSync(conf.meanwhile.file, conf.meanwhile.text);
+  if (conf.spoil !== undefined) {
+    // The folder that takes the app's id is a file from now on.
+    rmSync(conf.spoil, { recursive: true });
+    writeFileSync(conf.spoil, "");
+  }
   await hit(port, `/?code=${CODE}&state=${encodeURIComponent(state)}`);
   writeFileSync(join(dir, "browser-done"), "1");
-  if (conf.browser === "exit1") process.exit(1);
 }
 
 function hit(port, path, method = "GET") {
@@ -169,6 +181,11 @@ async function signIn() {
       process.stdout.write(`${JSON.stringify(conf.refusedLine ?? { refused: "no" })}\n`);
       process.stdout.write(conf.after ?? "");
       if (conf.stay === true) await sleep(60_000);
+      if (conf.lateMs !== undefined) {
+        // It does not listen when it is told to end, and ends well, but late.
+        process.on("SIGTERM", () => {});
+        await sleep(conf.lateMs);
+      }
       process.exitCode = conf.exit ?? 0;
     }
     return;
@@ -282,6 +299,9 @@ function tampered(openPort) {
     case "no-hint":
       q.delete("login_hint");
       break;
+    case "capitals":
+      // The same page for a browser, but not to the letter: `URL` would write it small.
+      return url.toString().replace("accounts.google.com", "ACCOUNTS.google.com");
     case "number":
       return 7;
     default:

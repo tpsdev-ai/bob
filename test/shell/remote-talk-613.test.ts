@@ -18,7 +18,7 @@ import {
 } from "node:fs";
 import { connect } from "node:net";
 import { tmpdir, userInfo } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Secret } from "../../src/shell/google-broker/keychain.js";
 import { readGoogleGrant, writeGooglePolicy } from "../../src/shell/google-broker/policy.js";
@@ -86,6 +86,10 @@ interface Options {
   /** What the other machine writes after its last line, and the exit code of its command. */
   after?: string;
   exit?: number;
+  /** How long after its last line the command there ends, whatever it is told. */
+  lateMs?: number;
+  /** The browser makes the folder for the app's id unusable before it passes on the code. */
+  spoil?: boolean;
 }
 
 /** What the stand-in logs: its arguments, what the talk has as its terminal, a line of the sign-in. */
@@ -141,6 +145,8 @@ function setUp(options: Options = {}) {
     earlier: options.earlier && { file: signIns, text: options.earlier },
     after: options.after,
     exit: options.exit,
+    lateMs: options.lateMs,
+    spoil: options.spoil && dirname(signIns),
   };
   writeFileSync(join(state, "codes.json"), JSON.stringify(options.codes ?? [0]));
   const env = {
@@ -299,6 +305,7 @@ describe("bob talk --ssh: the sign-in (bob#613)", () => {
     "app-of-two-lines",
     "text-as-account",
     "no-hint",
+    "capitals",
     "number",
   ];
   for (const tamper of tampered) {
@@ -451,12 +458,28 @@ describe("bob talk --ssh: the sign-in (bob#613)", () => {
     );
   }
 
+  it(
+    "kept-app: a folder that becomes unusable while the page is open: the sign-in is there, its app is not kept, and no talk opens",
+    async () => {
+      const t = setUp({ codes: [77, 0], mode: "signin", browser: "ok", spoil: true });
+      const talk = t.open();
+      expect(await talk.ends()).toBe(1);
+      expect(talk.screen()).toContain(`Signed in as ${ACCOUNT}. Calendars: 2.`);
+      expect(talk.screen()).toContain(`The app at Google could not be kept in ${t.signIns}: `);
+      expect(readGoogleGrant(t.host, AGENT)?.policy.status).toBe("active");
+      expect(sshCalls(t)).toHaveLength(2);
+      expect(readFileSync(dirname(t.signIns), "utf8")).toBe("");
+      expect(readdirSync(dirname(dirname(t.signIns)))).toEqual(["sign-ins"]);
+    },
+    LIMIT,
+  );
+
   for (const [what, policy, token, said] of [
     [
       "with its tokens in the keychain",
       {},
       undefined,
-      "the tokens of the agent's Google grant are in",
+      "the agent's Google grant uses keychain storage",
     ],
     [
       "with an unfinished revoke",
@@ -518,6 +541,7 @@ describe("bob talk --ssh: the sign-in (bob#613)", () => {
     ["that says more than a line can hold", "refused-line", DONE, { after: "x".repeat(9000) }],
     ["whose command ends with 1", "refused-line", DONE, { exit: 1 }],
     ["whose command does not end", "refused-line", DONE, { stay: true }],
+    ["whose command ends with 0 after five seconds", "refused-line", DONE, { lateMs: 5_500 }],
   ] as ReadonlyArray<readonly [string, string, object, Options?]>) {
     it(
       `not-done: a machine ${what} has not confirmed the sign-in`,
@@ -558,7 +582,9 @@ describe("bob talk --ssh: the sign-in (bob#613)", () => {
       const t = setUp({ codes: [77, 0], mode: "signin", browser: "deny" });
       const talk = t.open();
       expect(await talk.ends()).toBe(1);
-      expect(talk.screen()).toContain("Not signed in: the consent was not given at Google");
+      expect(talk.screen()).toContain(
+        "Not signed in: the other program reported an error of the consent at Google",
+      );
       expect(sshCalls(t)).toHaveLength(2);
       expect(existsSync(t.signIns)).toBe(false);
     },
@@ -651,53 +677,50 @@ describe("bob talk --ssh: the sign-in (bob#613)", () => {
     LIMIT,
   );
 
-  it(
-    "no-browser: a browser program that ends with 1 can have opened the page: the address is shown once, and the sign-in goes on",
-    async () => {
-      const t = setUp({ codes: [77, 0], mode: "signin", browser: "exit1" });
-      const talk = t.open();
-      expect(await talk.ends()).toBe(0);
-      const screen = talk.screen();
-      expect(
-        screen.split("The browser program did not start or ended with an error."),
-      ).toHaveLength(2);
-      expect(screen.split(`on this computer:\r\n${askedFor(t)}\r\n`)).toHaveLength(2);
-      expect(screen).toContain("Signed in as");
-    },
-    LIMIT,
-  );
-
-  it(
-    "no-browser: when the browser program cannot start, the address is shown once, and opening it by hand signs in",
-    async () => {
-      const t = setUp({ codes: [77, 0], mode: "signin", browser: "ok" });
-      const usual = { ...t.env };
-      // Only the stand-in ssh and node: a search that goes on would find the real browser program.
-      for (const opener of ["open", "xdg-open"]) rmSync(join(t.bin, opener));
-      symlinkSync(Bun.which("node") ?? "", join(t.bin, "node"));
-      t.env.PATH = t.bin;
-      const talk = t.open();
-      await talk.shows("on this computer:");
-      await until(
-        () => talk.screen().includes(`${askedFor(t)}\r\n`),
-        () => talk.screen(),
-      );
-      expect(browserCalls(t)).toEqual([]);
-      const byHand = spawnSync("node", [FIXTURE, String(askedFor(t))], {
-        env: { ...usual, BOB_REMOTE_SSH_ROLE: "open" },
-        timeout: 20_000,
-      });
-      expect(byHand.status).toBe(0);
-      expect(await talk.ends()).toBe(0);
-      const screen = talk.screen();
-      expect(
-        screen.split("The browser program did not start or ended with an error."),
-      ).toHaveLength(2);
-      expect(screen.split(`on this computer:\r\n${askedFor(t)}\r\n`)).toHaveLength(2);
-      expect(screen).toContain("Signed in as");
-    },
-    LIMIT,
-  );
+  for (const [what, browser] of [
+    ["cannot start", "ok"],
+    ["ends with 1", "exit1"],
+  ] as const) {
+    it(
+      `no-browser: when the browser program ${what}, the address is shown once, and opening it by hand signs in`,
+      async () => {
+        const t = setUp({ codes: [77, 0], mode: "signin", browser });
+        const byHand = {
+          ...t.env,
+          BOB_REMOTE_SSH_ROLE: "open",
+          BOB_REMOTE_SSH_JSON: JSON.stringify({
+            ...JSON.parse(t.env.BOB_REMOTE_SSH_JSON),
+            browser: "ok",
+          }),
+        };
+        if (browser === "ok") {
+          // Only the stand-in ssh and node: a search that goes on would find the real browser program.
+          for (const opener of ["open", "xdg-open"]) rmSync(join(t.bin, opener));
+          symlinkSync(Bun.which("node") ?? "", join(t.bin, "node"));
+          t.env.PATH = t.bin;
+        }
+        const talk = t.open();
+        await until(
+          () => talk.screen().includes(`on this computer:\r\n${askedFor(t)}\r\n`),
+          () => talk.screen(),
+        );
+        expect(browserCalls(t)).toHaveLength(browser === "ok" ? 0 : 1);
+        const opened = spawnSync("node", [FIXTURE, String(askedFor(t))], {
+          env: byHand,
+          timeout: 20_000,
+        });
+        expect(opened.status).toBe(0);
+        expect(await talk.ends()).toBe(0);
+        const screen = talk.screen();
+        expect(
+          screen.split("The browser program did not start or ended with an error."),
+        ).toHaveLength(2);
+        expect(screen.split(String(askedFor(t)))).toHaveLength(2);
+        expect(screen).toContain("Signed in as");
+      },
+      LIMIT,
+    );
+  }
 
   it(
     "once: a talk that ends with 77 again after the sign-in ends with 1, and never signs in twice",

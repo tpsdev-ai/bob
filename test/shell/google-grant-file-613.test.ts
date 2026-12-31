@@ -779,6 +779,15 @@ describe("bob#613 — revoke with the token in the file", () => {
       writeOAuthClient(hostRoot);
       expect(await needsSignIn(hostRoot, basePolicy(), g.egress)).toBe(true);
       expect(g.seen.map(({ url }) => url)).toEqual([TOKEN_URL]);
+      // One half of that answer is not enough.
+      for (const [status, error] of [
+        [400, "invalid_request"],
+        [500, "invalid_grant"],
+      ] as const) {
+        const other = fakeEgress(() => ({ status, json: { error } }));
+        expect(await needsSignIn(hostRoot, basePolicy(), other.egress)).toBe(false);
+        expect(other.seen).toHaveLength(1);
+      }
     } finally {
       opened.mockRestore();
     }
