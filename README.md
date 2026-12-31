@@ -548,7 +548,7 @@ Each process in which an agent works (a one-shot run, the resident runtime, a se
 session, a talk, `bob google setup`, an interactive launch) writes one chained file,
 `~/.bob/trail/<agent>/<YYYY-MM>/<boot>.jsonl`, or `<BOB_STATE_DIR>/trail/…` when that
 variable holds an absolute path. The month is the one of its start, in UTC. New folders
-are `0700` and new files `0600`. One line per step: `start`, `stop`, `set`, `set.cap`,
+are `0700` and new files `0600`. `bob google setup` that finds no login keychain ends before it opens one. One line per step: `start`, `stop`, `set`, `set.cap`,
 `set.tool`, `turn`, `turn.end`, `tool`, `tool.end`, `tool.no` (a call that was stopped
 before bob let it through), `read`, `read.end`, `read.no` (the reads bob makes at Google),
 `in.no` (an arrival that became no turn), `mem`, `mem.row`,
@@ -585,10 +585,12 @@ entries it had (`items`), how many of them a filter of bob took out (`filtered`)
 `requests` how many requests the question had made by then, or 1 for a check of the setup.
 `read.no` is a read of which bob uses nothing, with the code in `why`: bob refused it
 before or after the request, or Google did not answer it. It does not name its `read`
-line. When the `read` line cannot be written, no request is made, and the question gets no
-answer or the setup stops. In a talk, a `read.end` or `read.no` that could not be written
+line. When the `read` line cannot be written, no request is made for that read or check, and the
+question gets no answer or the setup stops; a setup then still asks Google to revoke the
+token it got. In a talk, a `read.end` or `read.no` that could not be written
 can still come with a later question: the `read.end` without a turn, the `read.no` with
-the turn that is open then. bob does not wait until a line is on the disk: a power cut can
+the turn that is open then. So `bob audit` counts the `read.no` lines of a turn as refusals of
+this or an earlier question. bob does not wait until a line is on the disk: a power cut can
 take the last lines of a trail, also those of reads that were made.
 
 When pi lets a tool run whose input, as pi checked it, has a `path` at its top level that is
