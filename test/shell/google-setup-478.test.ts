@@ -1701,7 +1701,7 @@ describe("bob#478 stage 2 — bob google setup (CLI glue) and receipts", () => {
     });
   });
 
-  it("usage errors exit 2: a missing --grant, an --operator-key or --flair-url, or another flag", async () => {
+  it("usage errors exit 2 and write no trail file: a missing --grant, an --operator-key or --flair-url, or another flag", async () => {
     for (const [flags, why] of [
       [{ agent: AGENT }, "bob google setup: missing --grant <file>"],
       [
@@ -1722,6 +1722,7 @@ describe("bob#478 stage 2 — bob google setup (CLI glue) and receipts", () => {
       });
       expect(await runGoogleCommand(["setup"], flags, t.io)).toBe(2);
       expect(t.err.join("\n")).toContain(why);
+      expect(auditTrail(AGENT).files, why).toEqual([]);
     }
   });
 
