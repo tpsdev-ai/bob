@@ -631,6 +631,18 @@ describe("bob#613 — bob google sign-in", () => {
     },
   );
 
+  it.each([
+    ["from bob google setup", { tokenInFile: "none" }],
+    ["for another account", { tokenInFile: "null", account: "other-a@example.com" }],
+  ] as const)("A2 replaces: a revoked grant %s", async (_name, over) => {
+    const r = await run({ ...over, status: "revoked" });
+    expect(r.code, r.text).toBe(0);
+    const grant = readGoogleGrant(hostRoot, AGENT);
+    expect([grant?.policy.status, grant?.policy.revision]).toEqual(["active", 5]);
+    expect(grant?.policy.account).toBe(ACCOUNT);
+    expect(grant?.refreshToken?.reveal()).toBe(NEW_REFRESH);
+  });
+
   const KEEPS: ReadonlyArray<readonly [string, RunOptions, string]> = [
     [
       "the box for calendars",
