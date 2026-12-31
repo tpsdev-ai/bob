@@ -123,7 +123,7 @@ async function setup(
   const turn: TrailTurn = { n: trail.record("turn", { org: "setup" }) };
   if (turn.n === undefined) {
     io.err(
-      "bob google setup: the audit trail cannot be written; nothing was requested from Google and nothing was stored",
+      "bob google setup: the audit trail cannot be written; nothing was requested from Google, and no credential and no policy was stored",
     );
     return 1;
   }

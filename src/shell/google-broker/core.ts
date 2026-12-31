@@ -52,13 +52,13 @@ import {
  * again), and a queued one is written only by a later write or a reconciliation. When a journal
  * clear fails before its rename after the store accepted a receipt, the entry stays in
  * `state.json` and a later replay or reconciliation, including one from a replacement grant,
- * writes it again. A repeated receipt is a second line in the trail, so a reader counts the
- * `read` lines rather than the receipts. This interface does not deduplicate.
+ * can write it again. Each delivery that succeeds is a line of its own in the trail, so a reader
+ * counts the `read` lines rather than the receipts. This interface does not deduplicate.
  */
 export interface BrokerReceiptStore {
   /**
    * Write one receipt. A (kind, `receiptId`) may arrive again, after a
-   * journal clear fails; the trail store writes a line for it each time.
+   * journal clear fails; the trail store writes a line for each delivery that succeeds.
    */
   write(receipt: BrokerReceipt): Promise<void>;
 }
