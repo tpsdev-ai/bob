@@ -130,7 +130,7 @@ function replaceable(opts: GoogleSignInOptions, grant: GrantRequest): GoogleGran
   if (prior === undefined || prior.policy.status === "revoked") return prior;
   if (prior.refreshToken === undefined) {
     throw new SetupRefusal(
-      "the tokens of the agent's Google grant are in the keychain; run bob google revoke first",
+      "the agent's Google grant uses keychain storage; run bob google revoke first",
     );
   }
   if (!sameGoogleAccount(prior.policy.account, grant.account)) {
@@ -148,14 +148,14 @@ function usable({ scope, accessToken, refreshToken }: ExchangedTokens) {
   if (missing.length > 0) {
     const names = missing.map((s) => (s === "gmail" ? "mail" : "calendars")).join(" and ");
     throw new SetupRefusal(
-      `Google gave no permission to read ${names}; sign in again and tick both boxes`,
+      `Google's answer did not confirm permission to read ${names}; sign in again and tick both boxes`,
     );
   }
   if (given.size !== SCOPES.length) {
     throw new SetupRefusal("Google gave more than the two permissions to read");
   }
   if (accessToken === undefined || refreshToken === undefined) {
-    throw new SetupRefusal("Google gave no usable tokens (TOKEN_RESPONSE_INCOMPLETE)");
+    throw new SetupRefusal("Google did not return both usable tokens (TOKEN_RESPONSE_INCOMPLETE)");
   }
   return { accessToken, refreshToken };
 }
@@ -178,7 +178,7 @@ async function signIn(
 
   const { port } = await read();
   if (typeof port !== "number" || !Number.isInteger(port) || port < 1 || port > 65_535) {
-    throw new SetupRefusal("the first line of the other program has no port");
+    throw new SetupRefusal("the first line of the other program has no valid port");
   }
   const redirectUri = `http://127.0.0.1:${port}`;
   const pkce = newPkce(opts.random);
@@ -194,12 +194,13 @@ async function signIn(
   say({ open });
 
   const answer = await read();
-  if (answer.error !== undefined) throw new SetupRefusal("the consent was not given at Google");
+  if (answer.error !== undefined)
+    throw new SetupRefusal("the other program reported an error of the consent at Google");
   if (typeof answer.state !== "string" || !stateMatches(answer.state, state)) {
     throw new SetupRefusal("the answer does not belong to this sign-in; no code was used");
   }
   if (typeof answer.code !== "string" || !CODE.test(answer.code)) {
-    throw new SetupRefusal("the answer has no code");
+    throw new SetupRefusal("the answer has no valid code");
   }
   asked();
   const code = new Secret(answer.code);

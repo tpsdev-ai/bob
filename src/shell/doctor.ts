@@ -851,7 +851,7 @@ function privateAnswersChecks(o: {
       "fail",
       err instanceof Error ? err.message : String(err),
       err instanceof GooglePolicyError
-        ? `do what the message says; the command is ${revoke}. Once the file is gone, run ${setup}`
+        ? `do what the message says; the revoke command is ${revoke}. Once the file may be removed and the revoke is complete, run ${setup} on macOS with a usable login keychain`
         : "correct what the message names",
     );
   }

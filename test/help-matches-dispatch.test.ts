@@ -80,7 +80,7 @@ describe("help matches dispatch (#161)", () => {
     expect(help).toMatch(/^ {2}google setup /m);
     expect(help).toMatch(/^ {2}google revoke /m);
     expect(help.replace(/\s+/g, " ")).toContain(
-      'Rerun it until it reports "revoked"; if it reports the policy unreadable, it also says when to remove that file.',
+      'Rerun it until it reports "revoked". If the policy is unreadable, keep the file until revoke says that it may be removed.',
     );
     expect(help).not.toContain("sign-in");
   });

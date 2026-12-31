@@ -6,6 +6,7 @@
 // entries must be live and hold exactly the role the grant ratified. No read of
 // this file makes a Google call.
 
+import { createHash } from "node:crypto";
 import { closeSync, fstatSync, openSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -236,7 +237,7 @@ export function lanModelPinProblem(pin: unknown): string | undefined {
 export function googlePolicyProblem(value: unknown): string | undefined {
   if (!isRecord(value)) return "the policy is not an object";
   if (value.version === 1 || value.version === 2 || value.version === 3) {
-    return `policy version ${value.version} is not supported any more; once this file is removed, bob google setup writes a new one`;
+    return `policy version ${value.version} is no longer supported; once this file may be removed, bob google setup can write a new one on macOS with a usable login keychain`;
   }
   if (value.version !== GOOGLE_POLICY_VERSION) return "the policy version is not supported";
   const top = exactKeys(value, TOP_KEYS, "the policy");
@@ -355,7 +356,8 @@ export function googlePolicyPath(hostRoot: string, agent: string): string {
 
 /**
  * What a policy file can hold beside the policy: the grant's one refresh token, put there by a
- * sign-in. null: the token was here and is gone. No such key: the tokens are in the keychain.
+ * sign-in. null: the token was here and is gone. No such key: the grant keeps its tokens in the
+ * keychain; they can be deleted there already.
  */
 export type FileToken = Secret | null | undefined;
 
@@ -377,23 +379,48 @@ function splitToken(parsed: unknown): { rest: unknown; refreshToken: FileToken; 
   return { rest, refreshToken: new Secret(value), bad: false };
 }
 
-/** What a file whose policy is refused says of its token, for `bob google revoke`: the token, null
- * when it is gone, undefined when there is no such key. `unknown`: it can have held one that cannot
- * be read. */
-export function salvageRefreshToken(
-  hostRoot: string,
-  agent: string,
-): { readonly refreshToken: FileToken; readonly unknown: boolean } {
+/** The keys that only versions 1 to 3 had. Those versions kept every token in the keychain. */
+const OLD_KEYS = ["issuer", "principalId", "dmChannelId", "expiresAt"];
+
+/** Whether a file without a `refreshToken` is one that never had it: a version and keys that bob
+ * wrote. Any other key can be the damaged name of the token, or `refreshToken` with a value that
+ * is none. */
+function keepsTokensInKeychain(file: Record<string, unknown>): boolean {
+  const known: readonly string[] = [...TOP_KEYS, ...OLD_KEYS];
+  return (
+    [1, 2, 3, GOOGLE_POLICY_VERSION].includes(file.version as number) &&
+    Object.keys(file).every((key) => known.includes(key))
+  );
+}
+
+export interface DamagedGoogleGrant {
+  /** The token, null when the file says that it is gone, undefined when there is no such key. */
+  readonly refreshToken: FileToken;
+  /** The file can hold, or have held, a token that nobody can tell from the rest. */
+  readonly unknown: boolean;
+  /** Tells this content from another; undefined when the file cannot be read. */
+  readonly digest: string | undefined;
+}
+
+/** What `bob google revoke` can still take from a file whose policy is refused. */
+export function salvageGoogleGrant(hostRoot: string, agent: string): DamagedGoogleGrant {
+  let raw: Buffer;
   try {
-    const value: unknown = JSON.parse(readFileSync(googlePolicyPath(hostRoot, agent), "utf8"));
-    if (isRecord(value)) {
-      const { refreshToken, bad } = splitToken(value);
-      return { refreshToken, unknown: bad };
-    }
+    raw = readFileSync(googlePolicyPath(hostRoot, agent));
   } catch {
-    // unknown, as below
+    return { refreshToken: undefined, unknown: true, digest: undefined };
   }
-  return { refreshToken: undefined, unknown: true };
+  const digest = createHash("sha256").update(raw).digest("hex");
+  let value: unknown;
+  try {
+    value = JSON.parse(raw.toString("utf8"));
+  } catch {
+    value = undefined;
+  }
+  if (!isRecord(value)) return { refreshToken: undefined, unknown: true, digest };
+  const { refreshToken } = splitToken(value);
+  const unknown = refreshToken === undefined && !keepsTokensInKeychain(value);
+  return { refreshToken, unknown, digest };
 }
 
 /**
