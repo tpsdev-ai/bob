@@ -281,7 +281,9 @@ describe.skipIf(process.env.BOB_ACCOUNT_PROOFS !== "1")("private-talk-account.sh
       const keys =
         "GeneratedUID RealName UniqueID PrimaryGroupID NFSHomeDirectory UserShell Password IsHidden";
       const all = () =>
-        `${machine()}${asRoot(`dscl . -read /Users/_bobtalk ${keys} 2>&1 | sort`).text}`;
+        machine() +
+        asRoot(`dscl . -read /Users/_bobtalk ${keys} 2>&1 | sort; ls -lnR ${DIR} 2>&1`).text;
+      const mine = `mkdir ${DIR}; echo "private-talk-account.sh made this folder and:" > ${DIR}/made`;
       const none = `dscl . -create /Users/_bobtalk RealName "Other (none)"`;
       const empty = `dscl . -create /Users/_bobtalk RealName "Other ()"`;
       for (const [make, unmake] of [
@@ -291,14 +293,14 @@ describe.skipIf(process.env.BOB_ACCOUNT_PROOFS !== "1")("private-talk-account.sh
           `mkdir ${DIR}2; echo "private-talk-account.sh made this folder and:" > ${DIR}2/made; ln -s ${DIR}2 ${DIR}`,
           `rm -r ${DIR} ${DIR}2`,
         ],
+        // The right words, but not from root: the folder or the record is the administrator's.
+        [`${mine}; chown $SUDO_USER ${DIR}`, `rm -r ${DIR}`],
+        [`${mine}; chown $SUDO_USER ${DIR}/made`, `rm -r ${DIR}`],
         ["dscl . -create /Users/_bobtalk", "dscl . -delete /Users/_bobtalk"],
         // Without a record, or with one that names no account, no account is the script's.
         [none, "dscl . -delete /Users/_bobtalk"],
         [empty, "dscl . -delete /Users/_bobtalk"],
-        [
-          `mkdir ${DIR}; echo "private-talk-account.sh made this folder and:" > ${DIR}/made; ${none}`,
-          `rm -r ${DIR}; dscl . -delete /Users/_bobtalk`,
-        ],
+        [`${mine}; ${none}`, `rm -r ${DIR}; dscl . -delete /Users/_bobtalk`],
         [`mkdir ${LIVE}`, `rmdir ${LIVE}`],
         // On a case-insensitive volume that is the same name.
         [`mkdir ${dirname(LIVE)}/_BobTalk`, `rmdir ${dirname(LIVE)}/_BobTalk`],
@@ -311,11 +313,12 @@ describe.skipIf(process.env.BOB_ACCOUNT_PROOFS !== "1")("private-talk-account.sh
           ...[make, 1],
           expect.stringContaining("is there, but not from this script"),
         ]);
-        const removal = script("remove");
-        expect([make, removal.code, removal.text]).toEqual([
-          ...[make, make.includes(DIR) ? 1 : 0],
-          expect.stringMatching(/not from this script|nothing of this script/),
-        ]);
+        for (const removal of [script("remove"), script("remove --without-revoke")]) {
+          expect([make, removal.code, removal.text]).toEqual([
+            ...[make, make.includes(DIR) ? 1 : 0],
+            expect.stringMatching(/not from this script|nothing of this script/),
+          ]);
+        }
         expect(all()).toBe(other);
         asRoot(unmake);
       }
@@ -527,6 +530,9 @@ describe.skipIf(process.env.BOB_ACCOUNT_PROOFS !== "1")("private-talk-account.sh
         [`sed -i "" "s/ AAAA/ AAAB/" ${DIR}/keys`, oneKey],
         [`chmod 644 ${DIR}/login`, starts],
         [`echo id >> ${DIR}/login`, starts],
+        [`echo >> ${DIR}/login`, starts],
+        [`text=$(cat ${DIR}/login); printf %s "$text" > ${DIR}/login`, starts],
+        [`printf "\\0" >> ${DIR}/login`, starts],
         [`: > ${yaml}`, settings],
         [`sed -i "" "s/^  server:/server:/" ${yaml}`, settings],
         [`sed -i "" "s/program:/# program:/" ${yaml}`, settings],
@@ -617,7 +623,7 @@ describe.skipIf(process.env.BOB_ACCOUNT_PROOFS !== "1")("private-talk-account.sh
   );
 
   it(
-    "a command that fails is no answer, also with the right words: nothing changes",
+    "a command that fails is no answer, also with the right words",
     () => {
       const says = "macOS does not say";
       const unread = `the record in ${DIR} cannot be read`;
@@ -644,7 +650,8 @@ describe.skipIf(process.env.BOB_ACCOUNT_PROOFS !== "1")("private-talk-account.sh
           [
             ...[half("awk", "*tolower*"), half("find", `*"-maxdepth 0 -user"*`)],
             ...[
-              half("cat", "*/keys | */login"),
+              half("cat", "*/keys"),
+              half("cmp", "*"),
               half("dscl", "*IsHidden*"),
               half("dseditgroup", "*"),
             ],
@@ -1003,9 +1010,14 @@ describe.skipIf(process.env.BOB_ACCOUNT_PROOFS !== "1")("private-talk-account.sh
       expect(machine()).toBe(before);
       done(small);
       if (hasList) {
-        const { code, text } = after("dseditgroup() { echo no; return 70; }", "remove");
-        expect([code, text]).toEqual([1, expect.stringContaining("macOS does not say")]);
-        expect(asRoot("id _bobtalk").code).toBe(0);
+        const full = machine();
+        const no = "echo no _bobtalk is NOT a member of com.apple.access_ssh; return";
+        for (const answer of ["echo no; return 70", `${no} 70`, `echo error; ${no} 67`]) {
+          const { code, text } = after(`dseditgroup() { ${answer}; }`, "remove");
+          const said = expect.stringContaining("macOS does not say");
+          expect([answer, code, text]).toEqual([answer, 1, said]);
+          expect(machine()).toBe(full);
+        }
       }
       // It also goes on when nobody can say whether there is a grant.
       asRoot(`mkdir -p ${GRANT}; touch ${GRANT}/policy.json`);

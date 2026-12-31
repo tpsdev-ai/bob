@@ -34,9 +34,9 @@ stop() {
   exit 1
 }
 as() { sudo -H -u "$NAME" -- "$@"; }
-# A command can print a part of its answer and then fail. So what decides something is read first, with a
-# look at whether that worked, and then the shell compares. A `$(...)` in a condition, or a pipeline, would
-# lose the failure.
+# A command can print a matching answer and then fail. So what decides something is read first, with a
+# look at the status, and then the shell compares. A `$(...)` inside `[ ... ]` hides the status, and a
+# pipeline has only the one of its last command.
 ours() {
   if [ ! -d "$DIR" ] || [ -L "$DIR" ] || [ ! -f "$DIR/made" ]; then return 1; fi
   owners=$(stat -f %u "$DIR" "$DIR/made") || stop "macOS does not say whose $DIR is."
@@ -90,11 +90,12 @@ there() {
     rule) exists "$RULE" ;;
     entry)
       known /Groups "$LIST" || return 1
-      # It fails with its no, too. So a no is only the whole sentence.
-      said=$(dseditgroup -o checkmember -m "$NAME" "$LIST" 2>&1) || said="failed: $said"
-      case $said in
-        yes*) ;;
-        *"no $NAME is NOT a member of $LIST") return 1 ;;
+      # macOS says no with status 67. Another status is an error, also with the same words.
+      rc=0
+      said=$(dseditgroup -o checkmember -m "$NAME" "$LIST" 2>&1) || rc=$?
+      case $rc:$said in
+        0:yes*) ;;
+        "67:no $NAME is NOT a member of $LIST") return 1 ;;
         *) stop "macOS does not say whether $NAME is in $LIST." ;;
       esac
       ;;
@@ -391,7 +392,7 @@ check() {
     case $line in *"$BREAK"*) return 1 ;; "restrict,pty "*) ssh-keygen -lf "$DIR/keys" ;; *) return 1 ;; esac
   }
   starts_bob() {
-    as test -x "$DIR/login" && file=$(cat "$DIR/login") && text=$(login) && [ "$file" = "$text" ]
+    as test -x "$DIR/login" && text=$(login) && printf '%s\n' "$text" | cmp -s - "$DIR/login"
   }
   number_alone() { numbers && [ "$own" ] && ! taken "$own"; }
   whole_rule() { rule_first "${RULE%/*}" && rule_holds "$SSHD"; }
