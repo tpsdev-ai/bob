@@ -361,7 +361,7 @@ describe("bob#478 stage 2 — the token refresh", () => {
     }
   });
 
-  it("the holder serves a cached token while the grant on disk is the one it is for; any other policy clears it and refuses, also when only the keychain read or the token request saw it", async () => {
+  it("with a fixed grant snapshot, the holder serves a cached token while the grant on disk is that one; a mismatch at the lookup, after a completed keychain read or after a successful refresh clears it and refuses", async () => {
     const other: Array<[string, () => void]> = [
       ["revoked", () => writeGooglePolicy(hostRoot, basePolicy({ status: "revoking" }))],
       ["replaced", () => writeGooglePolicy(hostRoot, basePolicy({ revision: 2 }))],

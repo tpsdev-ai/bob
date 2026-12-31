@@ -67,7 +67,7 @@ import {
   type SetupProbeRequest,
 } from "../../src/shell/google-broker/setup.js";
 import { entryPresent } from "../../src/shell/google-broker/store.js";
-import { runGoogleCommand } from "../../src/shell/google-command.js";
+import { productionGoogleIo, runGoogleCommand } from "../../src/shell/google-command.js";
 import {
   ACCOUNT,
   AGENT,
@@ -1608,6 +1608,75 @@ describe("bob#478 stage 2 — bob google setup (CLI glue) and receipts", () => {
       });
       expect(await runGoogleCommand(["setup"], flags, t.io)).toBe(2);
       expect(t.err.join("\n")).toContain(why);
+    }
+  });
+
+  it("setup signs its receipts as the issuer that the grant request names: over the production receipt store, ten signed PUTs under that name", async () => {
+    const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+    const keyFile = join(hostRoot, "second-operator.key");
+    writeFileSync(keyFile, privateKey.export({ type: "pkcs8", format: "pem" }), { mode: 0o600 });
+    const puts: Array<{ method: string; path: string; signed: string; agentId: unknown }> = [];
+    const flair = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(req) {
+        const body = parsedOrNull(await req.text());
+        puts.push({
+          method: req.method,
+          path: new URL(req.url).pathname,
+          signed: req.headers.get("authorization") ?? "",
+          agentId: body?.agentId,
+        });
+        return new Response("{}");
+      },
+    });
+    writeOAuthClient(hostRoot);
+    const google = setupGoogle();
+    const term = terminal(google.consents);
+    const err: string[] = [];
+    try {
+      const code = await runGoogleCommand(
+        ["setup"],
+        {
+          agent: AGENT,
+          grant: writeGrant({ issuer: "second-operator" }),
+          "operator-key": keyFile,
+          "flair-url": `http://127.0.0.1:${flair.port}`,
+        },
+        {
+          ...productionGoogleIo(),
+          hostRoot,
+          egress: google.egress,
+          keychain: async () => memoryKeychain().store,
+          out: term.out,
+          err: (l: string) => err.push(l),
+          setup: { consentTimeoutMs: 5_000 },
+        },
+      );
+      expect(code, [...term.lines, ...err].join("\n")).toBe(0);
+    } finally {
+      await flair.stop(true);
+    }
+    // Five probes, each with an intent and a result.
+    expect(puts).toHaveLength(10);
+    for (const put of puts) {
+      const [scheme, fields] = put.signed.split(" ");
+      const [agentId, ts, nonce, sig] = (fields ?? "").split(":");
+      expect([put.method, put.agentId, scheme, agentId]).toEqual([
+        "PUT",
+        "second-operator",
+        "TPS-Ed25519",
+        "second-operator",
+      ]);
+      expect(
+        verify(
+          null,
+          Buffer.from(`${agentId}:${ts}:${nonce}:PUT:${put.path}`),
+          publicKey,
+          Buffer.from(sig ?? "", "base64"),
+        ),
+        put.path,
+      ).toBe(true);
     }
   });
 
