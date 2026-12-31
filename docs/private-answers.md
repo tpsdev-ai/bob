@@ -228,10 +228,10 @@ each question that the trail has; the README has the details.
 
 - One question: 8 model calls, 12 lookups and 90 seconds. A lookup that is still running then can hold
   up the next question a little longer. A calendar lookup covers at most 31 days.
-- The eighth model call gets no more lookups and writes the answer from what was found. It keeps its
-  lookups when none has given a result before, when one failed or left out something that it found,
-  and when a limit prevented one, other than a further look at the calendars or search of the
-  mailbox. If it then asks for another one, bob says that it could not check.
+- When the lookups gave a result and reported no gap, bob offers no tools in the eighth model call and
+  asks the model to answer. After a gap, or without a result, that call is like the others. A gap is,
+  for example, a message that could not be read, or a first search that a limit prevented. When the
+  model asks for a lookup in the eighth call, offered or not, the question ends without an answer.
 - When the model answers without a lookup, bob looks up the shorter of 14 days and one day less than
   the grant's `limits.task.windowDays`, but at least one day. Then it asks again.
   So a greeting reads the calendars too, and counts towards the grant's daily limits.

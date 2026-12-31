@@ -31,9 +31,12 @@ export const NO_ANSWER_LINE = "I couldn't check that. Please try again.";
 const MODEL_CALLS = 8;
 const LOOKUPS = 12;
 const OUTPUT_TOKENS = 900;
-/** Said with the results before the last model call of a question, when that call gets no tools. */
+/**
+ * Said after the last result when the eighth model call is to write the answer.
+ * A request to correct a weekday takes its place.
+ */
 const LAST_CALL =
-  "There are no more lookups. Write the answer to the question now, from what the lookups gave. Say plainly what you did not find or could not check.";
+  "There will be no more lookup results. Write the answer to the question now, from what the lookups gave. Say plainly what you did not find or could not check.";
 const TURN_MS = 90_000;
 /** How long the next turn may wait for a lookup that outlived this one to settle. */
 const SETTLE_MS = 35_000;
@@ -299,9 +302,11 @@ const DESCRIBED = "There is one. calendar_event reads it.";
 const isUnreadable = ({ note }: ReadItem) => note === "unreadable";
 
 /**
- * Whether a lookup failed, was prevented by a limit, or left out something that it found.
- * `further`: after a look at the calendars or a search of the mail that gave a result, another one.
- * A limit on that is no gap.
+ * Whether the read reported a gap: it failed, a limit prevented it, or a calendar, a message or the
+ * text of one could not be read or was left out by a limit.
+ * `further`: an earlier look at the calendars, or an earlier search, gave a result. Then it is no gap
+ * that a limit prevented this one or left out a calendar.
+ * Refused arguments, and what `resultText` leaves out for lack of room, are no gap.
  */
 const hasGap = (outcome: PrivateReadOutcome, further: boolean) =>
   outcome.status === "refused"
@@ -646,7 +651,8 @@ export function createPrivateAnswers(options: PrivateAnswersOptions): AnswerQues
         const often = (name: string) => repeats.filter((tool) => tool === name).length > 1;
         const offered = reads.tools.filter(({ name }) => !paused.has(name) && !often(name));
         paused.clear();
-        // After a gap, a model writes "there is none". It keeps its tools and is not asked to write.
+        // In a trial, a model that was asked to write after a gap said that there is no such mail.
+        // So after a gap, and without a result, the eighth call is like the others.
         const last = modelCalls === MODEL_CALLS && gave.size > 0 && !gaps;
         if (last && messages.at(-1)?.role === "toolResult")
           messages.push({ role: "user", content: LAST_CALL, timestamp: Date.now() });

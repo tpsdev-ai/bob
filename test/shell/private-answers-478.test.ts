@@ -823,9 +823,10 @@ describe("private answers (bob#478)", () => {
     expect(said[3].messages[0].text).toStartWith("a plan ");
   });
 
-  it("last-call: the eighth model call gets no tools and writes the answer, unless a lookup has a gap (bob#660)", async () => {
+  it("last-call: after a result and no reported gap, the eighth model call gets no tools and is asked to write, or to correct a weekday (bob#660)", async () => {
     type Call = [string, unknown];
     const noEvent: Call = ["calendar_event", { handle: "e" }];
+    const none = (n: number): Call[] => Array(n).fill(noEvent);
     /** Asks for these lookups and then for an event that is not there, as long as any is offered. */
     const eager =
       (...calls: Array<Call | ((body: Body) => Call)>): Step =>
@@ -837,7 +838,7 @@ describe("private answers (bob#478)", () => {
     const told = {
       role: "user",
       content:
-        "There are no more lookups. Write the answer to the question now, from what the lookups gave. Say plainly what you did not find or could not check.",
+        "There will be no more lookup results. Write the answer to the question now, from what the lookups gave. Say plainly what you did not find or could not check.",
     };
     const plan: Call = ["mail_search", { query: "plan" }];
     const other = (query: string): Call => ["mail_search", { query }];
@@ -863,14 +864,14 @@ describe("private answers (bob#478)", () => {
     });
     const without =
       (lost: RegExp, reply = inbox) =>
-      (req: fake.SeenRequest) =>
-        lost.test(`${req.url.pathname} ${req.url.searchParams.get("format")}`)
-          ? { status: 404 }
-          : reply(req);
-    for (const [about, step, setup, writes] of [
-      ["all read", list, {}, true],
+      (req: fake.SeenRequest) => {
+        const [format, q] = ["format", "q"].map((name) => req.url.searchParams.get(name));
+        return lost.test(`${req.url.pathname} ${format} ${q}`) ? { status: 404 } : reply(req);
+      };
+    for (const [about, step, setup, writes, held = []] of [
+      ["all read", list, {}, true, ["dentist", "school play"]],
       ["the same again", eager(...Array(7).fill(LOOKUP)), {}, true],
-      ["mail, all read", search, mail(), true],
+      ["mail, all read", search, mail(), true, ["dentist", "text of m1", "text of m2"]],
       ["a limit on searches", eager(plan, other("a"), other("b"), other("c")), mail(), true],
       ["one tool that is none", eager(["web_fetch", {}], LOOKUP), {}, true],
       ["only a tool that is none", eager(...Array(7).fill(["web_fetch", {}])), {}, false],
@@ -884,6 +885,9 @@ describe("private answers (bob#478)", () => {
       ["the search", search, mail(without(/\/messages /)), false],
       ["the search, by a limit", search, mail(inbox, { requests: 1 }), false],
       ["the first message", search, mail(without(/\/m1 /)), false],
+      ["that, then a result", eager(plan, LOOKUP), mail(without(/\/m1 /)), false],
+      ["that, in call seven", eager(LOOKUP, ...none(5), plan), mail(without(/\/m1 /)), false],
+      ["a second search", eager(plan, other("a")), mail(without(/\/messages null a$/)), false],
       ["the first message, by a limit", search, mail(inbox, { requests: 2 }), false],
       ["that of a second search", eager(plan, other("a")), mail(inbox, { requests: 4 }), false],
       ["the second message", search, mail(without(/\/m2 /)), false],
@@ -894,7 +898,7 @@ describe("private answers (bob#478)", () => {
       ["both messages again", eager(plan, read(0), read(1)), mail(), true],
       ["one, by a limit", eager(plan, read(0)), mail(inbox, { requests: 3 }), false],
       ["one of two", eager(plan, read(0), read(1)), mail(inbox, { requests: 4 }), false],
-    ] as Array<[string, Step, Setup, boolean]>) {
+    ] as Array<[string, Step, Setup, boolean, string[]?]>) {
       const h = harness([step], setup);
       expect([about, await h.ask("any plan?")]).toEqual([
         about,
@@ -906,10 +910,17 @@ describe("private answers (bob#478)", () => {
         messages.some((m) => m.content === told.content),
       );
       expect([about, saying]).toEqual([about, [...Array(7).fill(false), writes]]);
-      if (writes) expect(h.requests[7]?.messages.at(-1)).toEqual(told);
-      expect(h.requests[7]?.tools === undefined).toBe(writes);
+      // The eighth call has all that the seventh had, and the last result.
+      const [first, seventh, eighth] = [0, 6, 7].map((n) => h.requests[n] as Body);
+      const { messages } = eighth;
+      expect(messages[1]).toEqual({ role: "user", content: "any plan?" });
+      expect(messages.slice(0, seventh.messages.length)).toEqual(seventh.messages);
+      expect([about, results(eighth).length]).toEqual([about, 7]);
+      for (const text of held) expect(JSON.stringify(results(eighth))).toContain(text);
+      if (writes) expect(messages.at(-1)).toEqual(told);
+      expect([about, eighth.tools]).toEqual([about, writes ? undefined : first.tools]);
     }
-    // A correction of a weekday is the last word: the eighth call gets no tools and no other text.
+    // The request to correct a weekday stays the last message, and the eighth call gets no tools.
     const look: Said = { calls: [LOOKUP] };
     const wrong = { text: "It is on Thu, Dec 23." };
     const h = harness([...Array(6).fill(look), wrong, { text: "It is on Wed, Dec 23." }]);
