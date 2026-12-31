@@ -1609,7 +1609,7 @@ describe("private answers check (bob#478)", () => {
     block?: string;
     /** What the policy says instead of the set-up one's values, its raw text, or no policy. */
     policy?: object | string | null;
-    /** The token that the policy file holds; none: the tokens are in the keychain. */
+    /** The token that the policy file holds; left out for a grant that keeps its tokens in the keychain. */
     token?: string;
     capabilities?: string;
     line?: { status: string; detail: string; fix?: string };

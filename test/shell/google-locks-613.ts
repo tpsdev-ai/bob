@@ -21,7 +21,7 @@ export function holdLock(path: string): () => void {
   return release;
 }
 
-/** Whether another open holds `path`. */
+/** Whether `path` can not be taken now. */
 export function isHeld(path: string): boolean {
   const release = takeLock(path);
   release?.();
