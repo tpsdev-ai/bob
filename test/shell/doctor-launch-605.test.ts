@@ -197,7 +197,8 @@ describe("doctor: the check `launch config` (bob#605)", () => {
       const message = refusal();
       expect(message).toContain(file());
       for (const args of [
-        ["run", name, "--prompt", "hi"],
+        ["run", name, "hi"],
+        ["run", name],
         ["doctor", name],
       ]) {
         const done = await spawnNodeAsync([join(home, "dist", "cli.js"), ...args], {
