@@ -52,6 +52,9 @@ const script = (words: string, typed = "") =>
 /** The script in a shell that has run `first`; at its own end it says how many commands were counted. */
 const after = (first: string, words: string) =>
   asRoot(`exec 9>&1; ${first}; set -- ${words}; . ${SCRIPT}; echo COMMANDS \${n:-0} >&9`, "y\n");
+/** A `find` that fails in one place and works in the others. */
+const blindFor = (place: string) =>
+  `find() { [ "$1" != ${place} ] || return 70; command find "$@"; }`;
 const KILL = "{ echo CUT >&9; kill -9 \\$\\$; }";
 /** Says `CUT` and kills the script before its command number `n`. */
 const cutAt = (n: number, words: string) =>
@@ -631,7 +634,7 @@ describe.skipIf(process.env.BOB_ACCOUNT_PROOFS !== "1")("private-talk-account.sh
       expect([code, text]).toEqual([1, expect.stringContaining("there can be a grant in")]);
       // A search that fails has found out nothing.
       const record = asRoot(`cat ${DIR}/made`).text;
-      const blind = after("find() { return 70; }", "remove");
+      const blind = after(blindFor(LIVE), "remove");
       expect([blind.code, blind.text]).toEqual([
         1,
         expect.stringContaining("could not be searched"),
@@ -708,21 +711,28 @@ describe.skipIf(process.env.BOB_ACCOUNT_PROOFS !== "1")("private-talk-account.sh
       asRoot(`rm ${LIVE}/offline`);
       killed("refresh-3");
       // Three grants now: the ordinary one, the one that was aside, the .tmp. A search that fails has
-      // found out nothing, and a grant of another agent is nothing that this bob can revoke.
+      // found out nothing, for the home and in it. What could be a grant in the folder of another agent
+      // is not for this bob to revoke.
       const grants = () => asRoot(`grep -H "" ${GRANT}/policy.json*`).text;
       const three = grants();
       for (const n of [1, 2, 3]) expect(three).toContain(`refresh-${n}`);
-      const blind = after("find() { return 70; }", "remove");
-      expect([blind.code, blind.text]).toEqual([
-        1,
-        expect.stringContaining("could not be searched for a grant. The account stays."),
-      ]);
+      for (const [place, said] of [
+        [dirname(LIVE), `macOS does not say whether ${LIVE} is there`],
+        [LIVE, "could not be searched for a grant. The account stays."],
+      ] as const) {
+        const { code, text } = after(blindFor(place), "remove");
+        expect([place, code, text]).toEqual([place, 1, expect.stringContaining(said)]);
+        expect(grants()).toBe(three);
+        expect(revoked()).toEqual([]);
+      }
       const agentB = `${dirname(GRANT)}/agent-b`;
       asAccount(`umask 077; mkdir ${agentB}; cat > ${agentB}/policy.json`, signedIn);
       const stranger = script("remove");
       expect([stranger.code, stranger.text]).toEqual([
         1,
-        expect.stringContaining(`${agentB}/policy.json is a grant of another agent`),
+        expect.stringContaining(
+          `${agentB}/policy.json could hold a grant, and it is not in the folder of agent-a`,
+        ),
       ]);
       expect(asRoot(`cat ${agentB}/policy.json`).text).toBe(signedIn);
       expect(grants()).toBe(three);
@@ -843,20 +853,29 @@ describe.skipIf(process.env.BOB_ACCOUNT_PROOFS !== "1")("private-talk-account.sh
       );
       expect([kept.code, kept.text]).toEqual([0, expect.stringContaining(`macOS keeps ${temp}`)]);
       expect(kept.text).toContain("myaccount.google.com/connections");
-      expect(kept.text).toContain(`${agentB} is a grant of another agent`);
+      expect(kept.text).toContain(`${agentB} could hold a grant, and it is not in the folder of`);
       expect(kept.text).toContain("Removed: ");
       expect(asRoot(`ls -d ${DIR}`).code).not.toBe(0);
       expect(asRoot(`ls -d ${temp}`).code).toBe(0);
       asRoot(`rm -rf ${temp}`);
       expect(machine()).toBe(before);
+      done(small);
       if (hasList) {
-        done(small);
         const { code, text } = after("dseditgroup() { return 70; }", "remove");
         expect([code, text]).toEqual([1, expect.stringContaining("macOS does not say")]);
         expect(asRoot("id _bobtalk").code).toBe(0);
-        expect(script("remove")).toMatchObject({ code: 0 });
-        expect(machine()).toBe(before);
       }
+      // It also goes on when nobody can say whether there is a grant.
+      asRoot(`mkdir -p ${GRANT}; touch ${GRANT}/policy.json`);
+      const blind = after(blindFor(LIVE), "remove --without-revoke");
+      expect([blind.code, blind.text]).toEqual([
+        0,
+        expect.stringMatching(
+          /could not be searched for a grant\..* myaccount\.google\.com\/connections/,
+        ),
+      ]);
+      expect(blind.text).toContain("Removed: ");
+      expect(machine()).toBe(before);
     },
     LIMIT,
   );
@@ -904,12 +923,18 @@ describe.skipIf(process.env.BOB_ACCOUNT_PROOFS !== "1")("private-talk-account.sh
       ]);
       expect(outside()).toBe(then);
       // Without an id for the account there is no account, and no record of one.
-      for (const uuidgen of ["return 1", ":"]) {
-        const { code, text } = after(`uuidgen() { ${uuidgen}; }`, small);
-        expect([uuidgen, code, text]).toEqual([
-          ...[uuidgen, 1],
-          expect.stringContaining("macOS gives no id for the account"),
-        ]);
+      const noId = "macOS gives no id for the account";
+      for (const [broken, said] of [
+        ["uuidgen() { return 1; }", noId],
+        ["uuidgen() { :; }", noId],
+        ["uuidgen() { echo 1234; return 1; }", noId],
+        [
+          `sed() { case "$*" in *"^account"*) return 70;; esac; command sed "$@"; }`,
+          `the record in ${DIR} cannot be read`,
+        ],
+      ] as const) {
+        const { code, text } = after(broken, small);
+        expect([broken, code, text]).toEqual([broken, 1, expect.stringContaining(said)]);
         expect(outside()).toBe(then);
         expect(asRoot(`cat ${DIR}/made`).text).not.toMatch(/^account/m);
       }
