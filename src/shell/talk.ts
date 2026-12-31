@@ -20,6 +20,7 @@ import { needsSignIn } from "./google-broker/read-services.js";
 import { openLocked } from "./google-broker/store.js";
 import type { GoogleEgress } from "./google-broker/transport.js";
 import { type AnswerQuestion, createPrivateAnswers, NO_ANSWER_LINE } from "./private-answers.js";
+import { startPrivateModel } from "./private-model.js";
 import type { ProviderRegistry } from "./provider-registry.js";
 import { resolveRunConfig } from "./run.js";
 import { openTrail, type TrailRecorder, type TrailTurn } from "./trail/record.js";
@@ -37,6 +38,16 @@ export const SIGN_IN_NEEDED = 77;
 export function noAccess(name: string): string {
   return `bob needs a sign-in at Google for the mail and calendars of ${name}: "bob talk --ssh <login>" on your own computer, or "bob google setup" on the agent's.`;
 }
+
+/** What the talk says when its model program is gone. */
+const programEnded = (name: string, last: string): string =>
+  `The talk's model program has ended. ${last}`.trimEnd() +
+  `\nStart the talk again. If that does not help: "bob doctor ${name}" checks the setup.`;
+
+const LAPSED = "The Google grant has changed or ended: the talk ends.";
+
+/** `converse` sets `end`: the talk says the text and ends with the code. */
+type Ending = { end: (text: string, code: number) => void };
 
 /** Where a talk reads the questions and writes the answers. */
 export interface TalkStreams {
@@ -128,8 +139,18 @@ export async function runTalk(options: TalkOptions): Promise<number> {
   await withGooglePolicyLock(google.hostRoot, name, () => {});
   // bob#625: a talk is a process of its own, with one turn for each question.
   const trail = openTrail({ agent: name });
-  /** Set by the conversation; until then a sign-in is not needed (or the talk has not begun). */
-  const access = { ended: (): void => {} };
+  /** `converse` sets `end`. What calls it comes later: Google's answer, or the end of the program. */
+  const talk: Ending = { end: () => {} };
+  // `bob talk --ssh` tries a sign-in after 77. But not over a revoke that began in the meantime, whose
+  // own request can be why Google refuses the token.
+  const accessEnded = () =>
+    isCurrent() ? talk.end(noAccess(name), SIGN_IN_NEEDED) : talk.end(LAPSED, 1);
+  // The prompt does not wait for the model either: it is loaded while the first question is typed.
+  const { server: program, contextWindow } = run.privateAnswers ?? {};
+  const server =
+    program &&
+    contextWindow !== undefined &&
+    startPrivateModel(program, contextWindow, (last) => talk.end(programEnded(name, last), 1));
   const answer = (options.answers ?? createPrivateAnswers)({
     google,
     granted,
@@ -139,15 +160,16 @@ export async function runTalk(options: TalkOptions): Promise<number> {
     grantLost: () => {
       current = false;
     },
-    accessEnded: () => access.ended(),
+    accessEnded,
+    ...(server ? { server } : {}),
   });
   // A token in the grant's file is tried at Google now, while the prompt is up already. A grant with
   // its tokens in the keychain is not tried: that shows when a question first needs one.
   void needsSignIn(google.hostRoot, granted, options.egress).then(
-    (ended) => ended && access.ended(),
+    (ended) => ended && accessEnded(),
     () => {},
   );
-  return await converse(name, answer, isCurrent, trail, undefined, access);
+  return await converse(name, answer, isCurrent, trail, undefined, talk);
 }
 
 /** The questions-and-answers loop. Exported so a test drives it without a terminal. */
@@ -157,7 +179,7 @@ export async function converse(
   isCurrent: () => boolean,
   trail: TrailRecorder,
   streams: TalkStreams = { input: process.stdin, output: process.stdout },
-  access: { ended: () => void } = { ended: () => {} },
+  talk: Ending = { end: () => {} },
 ): Promise<number> {
   const { input, output } = streams;
   const lines = createInterface({ input, output, prompt: "> ", historySize: 0 });
@@ -194,16 +216,10 @@ export async function converse(
     // readline would go up by the rows of what was typed before, over the text.
     Object.assign(lines, { prevRows: 0 });
   };
-  const lapsed = (): void => {
-    say("The Google grant has changed or ended: the talk ends.");
-    end(1);
-  };
-  // A sign-in is needed: say so, and end the talk so that `bob talk --ssh` can try one. But not over
-  // a revoke that began in the meantime, whose own request can be why Google refuses the token.
-  access.ended = () => {
-    if (!isCurrent()) return lapsed();
-    say(noAccess(name));
-    end(SIGN_IN_NEEDED);
+  // A sign-in is needed, the grant has changed or ended, or the talk's model program is gone.
+  talk.end = (text, code) => {
+    say(text);
+    end(code);
   };
   const ask = async (question: string): Promise<void> => {
     // One question is one admission: its token is live until the answer has settled.
@@ -257,7 +273,7 @@ export async function converse(
       if (question !== "" && !over) {
         clearTimeout(idle);
         if (isCurrent()) await ask(question);
-        if (!isCurrent()) lapsed();
+        if (!isCurrent()) talk.end(LAPSED, 1);
         wait();
       }
       if (over) break;

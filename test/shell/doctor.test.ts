@@ -1693,6 +1693,17 @@ describe("private answers check (bob#478)", () => {
       },
       start: "on",
     },
+    "a grant that can look nothing up, with a model file that is not there": {
+      block: `${BLOCK}  server:\n    program: /bin/sh\n    model_file: /nowhere/model.gguf\n`,
+      policy: { operations: ["messages.get"] },
+      line: {
+        status: "fail",
+        detail:
+          "the Google grant allows neither events.list nor messages.list with messages.get, so there is nothing to look up",
+        fix: `run ${REVOKE} until it says revoked, add the operations to the grant, run ${SETUP}`,
+      },
+      start: "on",
+    },
     "a grant with mail and no calendar list": {
       policy: { operations: ["messages.list", "messages.get"] },
       line: { status: "ok", detail: SET_UP },
@@ -1707,6 +1718,77 @@ describe("private answers check (bob#478)", () => {
       block: `${BLOCK}  receipts_identity: receipts-a\n`,
       line: { status: "fail", detail: GONE, fix: YAML_FIX },
       start: GONE,
+    },
+    "a model program that may not be run": {
+      block: `${BLOCK}  server:\n    program: /etc/hosts\n    model_file: /etc/hosts\n`,
+      line: {
+        status: "fail",
+        detail:
+          'private_answers.server: the file of "program" is not there, or this account may not use it',
+        fix: "correct the path in bob.yaml or the file",
+      },
+      start: "on",
+    },
+    "a model file that is not there": {
+      block: `${BLOCK}  server:\n    program: /bin/sh\n    model_file: /nowhere/model.gguf\n`,
+      line: {
+        status: "fail",
+        detail:
+          'private_answers.server: the file of "model_file" is not there, or this account may not use it',
+        fix: "correct the path in bob.yaml or the file",
+      },
+      start: "on",
+    },
+    "a model program and a model file that are not there": {
+      block: `${BLOCK}  server:\n    program: /nowhere/program\n    model_file: /nowhere/model.gguf\n`,
+      line: {
+        status: "fail",
+        detail:
+          'private_answers.server: the file of "program" is not there, or this account may not use it',
+        fix: "correct the path in bob.yaml or the file",
+      },
+      start: "on",
+    },
+    "a folder in place of the model program": {
+      block: `${BLOCK}  server:\n    program: /bin\n    model_file: /etc/hosts\n`,
+      line: {
+        status: "fail",
+        detail:
+          'private_answers.server: the file of "program" is not there, or this account may not use it',
+        fix: "correct the path in bob.yaml or the file",
+      },
+      start: "on",
+    },
+    "a folder in place of the model file": {
+      block: `${BLOCK}  server:\n    program: /bin/sh\n    model_file: /etc\n`,
+      line: {
+        status: "fail",
+        detail:
+          'private_answers.server: the file of "model_file" is not there, or this account may not use it',
+        fix: "correct the path in bob.yaml or the file",
+      },
+      start: "on",
+    },
+    "a model program that is not there, without a policy": {
+      block: `${BLOCK}  server:\n    program: /nowhere/program\n    model_file: /etc/hosts\n`,
+      policy: null,
+      line: { status: "skip", detail: `off: the agent has no Google policy; ${SETUP} can add it` },
+      start: "no grant",
+    },
+    "a model file that this account may not read": {
+      block: `${BLOCK}  server:\n    program: /bin/sh\n    model_file: HOME/locked.gguf\n`,
+      line: {
+        status: "fail",
+        detail:
+          'private_answers.server: the file of "model_file" is not there, or this account may not use it',
+        fix: "correct the path in bob.yaml or the file",
+      },
+      start: "on",
+    },
+    "a model program and its file": {
+      block: `${BLOCK}  server:\n    program: /bin/sh\n    model_file: /etc/hosts\n`,
+      line: { status: "ok", detail: SET_UP },
+      start: "on",
     },
     "everything present": { line: { status: "ok", detail: SET_UP }, start: "on" },
     "everything present, the token in the policy file": {
@@ -1729,7 +1811,8 @@ describe("private answers check (bob#478)", () => {
     const { agentDir, flairKeysDir } = makeHealthyAgent({ home, name: fake.AGENT });
     const healthy = readFileSync(join(agentDir, "bob.yaml"), "utf8");
     // The tps-mail checks end the report, so the line has to come before them.
-    const yaml = `${healthy}capabilities: ${capabilities}\n${block}`;
+    const yaml = `${healthy}capabilities: ${capabilities}\n${block.replace("HOME", home)}`;
+    if (block.includes("HOME")) writeFileSync(join(home, "locked.gguf"), "", { mode: 0o000 });
     writeFileSync(join(agentDir, "bob.yaml"), yaml);
     const hostRoot = join(home, ".bob", "host");
     const shared = [OWNER, fake.SHARED_CALENDAR].map((id) => {
@@ -1764,7 +1847,9 @@ describe("private answers check (bob#478)", () => {
   }
 
   for (const [state, row] of Object.entries(STATES)) {
-    it(`reports ${state} as ${row.line?.status ?? "no line"}`, () => {
+    // The root account may read this file, too.
+    const rooted = process.getuid?.() === 0 && row.block?.includes("HOME");
+    it.skipIf(rooted === true)(`reports ${state} as ${row.line?.status ?? "no line"}`, () => {
       const { report, start } = look(row);
       const lines = report.checks.filter((c) => c.name === "private answers");
       const expected = row.line ? [{ name: "private answers", ...row.line }] : [];

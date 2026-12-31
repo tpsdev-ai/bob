@@ -657,6 +657,57 @@ describe("every bob.yaml reader takes a comment off the line (#619)", () => {
     );
   });
 
+  it("readPrivateAnswers: the talk's own model program has two absolute paths and nothing else", () => {
+    const lines = (...server: string[]) =>
+      [
+        "private_answers:",
+        "  model: llama3",
+        "  context_window: 16384",
+        "  time_zone: America/Chicago",
+        "  calendars:",
+        "    work: cal-1",
+        ...server,
+        "",
+      ].join("\n");
+    expect(readPrivateAnswers(lines())).toEqual({
+      model: "llama3",
+      contextWindow: 16384,
+      timeZone: "America/Chicago",
+      calendars: { work: "cal-1" },
+    });
+    const both = [
+      "  server:",
+      "    program: /opt/talk/llama-server",
+      "    model_file: /opt/talk/m.gguf",
+    ];
+    expect(readPrivateAnswers(lines(...both))).toEqual({
+      model: "llama3",
+      contextWindow: 16384,
+      timeZone: "America/Chicago",
+      calendars: { work: "cal-1" },
+      server: { program: "/opt/talk/llama-server", modelFile: "/opt/talk/m.gguf" },
+    });
+    const said =
+      '"server" must be absent, or "program" and "model_file", each with an absolute path.';
+    for (const refused of [
+      ["  server: /opt/talk/llama-server"],
+      ["  server:"],
+      ["  server:", "    program: /opt/talk/llama-server"],
+      ["  server:", "    program: /opt/talk/llama-server", "    model_file: model.gguf"],
+      ["  server:", "    program: /opt/talk/llama-server", "    model_file: 5"],
+      ["  server:", "    model_file: /opt/talk/m.gguf"],
+      ["  server:", "    program: llama-server", "    model_file: /opt/talk/m.gguf"],
+      ["  server:", "    program: [/opt/talk/a]", "    model_file: /opt/talk/m.gguf"],
+      ["  server:", '    program: "/opt/talk/a\\0b"', "    model_file: /opt/talk/m.gguf"],
+      ["  server:", "    program: /opt/talk/a", '    model_file: "/opt/talk/m\\0.gguf"'],
+      ["  server:", '    "model_file,program": /opt/talk/a'],
+      ["  server:", "    program: /opt/talk/a", "    model-file: /opt/talk/m.gguf"],
+      both.concat("    log_file: /tmp/log"),
+    ]) {
+      expect(() => readPrivateAnswers(lines(...refused))).toThrow(said);
+    }
+  });
+
   it("readProviderLimits and readProviderField (not line based)", () => {
     const yaml = [
       "provider: # a note",
