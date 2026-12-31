@@ -807,11 +807,15 @@ describe("bob talk --ssh: the real ssh (bob#613)", () => {
       const quoted = (text: string) => `'${text.replaceAll("'", "'\\''")}'`;
       const instead = (role: string) =>
         `exec env BOB_REMOTE_SSH_ROLE=${role} node ${quoted(FIXTURE)}`;
+      const variables = {
+        PATH: process.env.PATH ?? "",
+        BOB_REMOTE_SSH_JSON: t.env.BOB_REMOTE_SSH_JSON,
+      };
+      const exported = Object.entries(variables).map(([k, v]) => `export ${k}=${quoted(v)}`);
       const login = script
-        .replace("PATH=/usr/local/bin:$PATH", `export PATH=${quoted(process.env.PATH ?? "")}`)
+        .replace("PATH=/usr/local/bin:$PATH", exported.join("\n"))
         .replace("exec bob talk agent-a", instead("login-talk"))
-        .replace(/exec bob google sign-in .*/, instead("login-sign-in"))
-        .replace("\n", `\nexport BOB_REMOTE_SSH_JSON=${quoted(t.env.BOB_REMOTE_SSH_JSON)}\n`);
+        .replace(/exec bob google sign-in .*/, instead("login-sign-in"));
       expect(login.split("BOB_REMOTE_SSH_ROLE=")).toHaveLength(3);
       writeFileSync(at("login"), login, { mode: 0o700 });
       const server = [
