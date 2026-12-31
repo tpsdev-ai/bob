@@ -24,6 +24,7 @@ import {
   clearCachedTokens,
   fileTokens,
 } from "../../src/shell/google-broker/credentials.js";
+import * as keychains from "../../src/shell/google-broker/keychain.js";
 import {
   GoogleKeychainError,
   memoryKeychain,
@@ -41,7 +42,10 @@ import {
   withGooglePolicyLock,
   writeGooglePolicy,
 } from "../../src/shell/google-broker/policy.js";
-import { openPrivateReadServices } from "../../src/shell/google-broker/read-services.js";
+import {
+  needsSignIn,
+  openPrivateReadServices,
+} from "../../src/shell/google-broker/read-services.js";
 import { revokeGoogleGrant } from "../../src/shell/google-broker/revoke.js";
 import {
   AGENT,
@@ -53,6 +57,7 @@ import {
   TOKEN_URL,
   writeOAuthClient,
 } from "./google-fake-478.js";
+import { watchWrites } from "./google-locks-613.js";
 
 let hostRoot: string;
 
@@ -275,6 +280,8 @@ function googleRevoke(answer: (token: string) => { status: number; json?: unknow
   return { egress: e.egress, sent, seen: () => total };
 }
 
+const emptyKeychain = () => memoryKeychain().store;
+
 async function revokeFile(
   egress: ReturnType<typeof fakeEgress>["egress"],
   keychain: GoogleKeychainError | RefreshTokenStore = new GoogleKeychainError(
@@ -305,7 +312,13 @@ describe("bob#613 — revoke with the token in the file", () => {
       during = file;
       return { status: 200 };
     });
-    const r = await revokeFile(g.egress);
+    const writes = watchWrites(policyPath());
+    const r = await revokeFile(g.egress).finally(writes.stop);
+    // Two writes, one before Google is asked and one after: each syncs its file, renames it and syncs the folder.
+    expect(writes.seen.map((w) => w.at)).toEqual([
+      ...["file", "rename", "folder"],
+      ...["file", "rename", "folder"],
+    ]);
     expect(during.status).toBe("revoking");
     expect(during.revision).toBe(2);
     expect(during.refreshToken).toBe(TOKEN);
@@ -317,12 +330,15 @@ describe("bob#613 — revoke with the token in the file", () => {
     expect(readGoogleGrant(hostRoot, AGENT)?.refreshToken).toBeNull();
     expect(r.text).not.toContain(TOKEN);
     expect(r.lines).toContain(
-      "  keychain: could not be read; this grant keeps its token in the policy file",
+      "  keychain: gmail and calendar could not be checked; this grant does not keep its token there",
     );
 
     const before = g.seen();
     const again = await revokeFile(g.egress);
     expect(again.code).toBe(0);
+    expect(again.lines).toContain(
+      "  keychain: gmail and calendar could not be checked; this grant does not keep its token there",
+    );
     expect(g.seen()).toBe(before);
     expect(readGoogleGrant(hostRoot, AGENT)?.refreshToken).toBeNull();
   }, 20_000);
@@ -376,19 +392,98 @@ describe("bob#613 — revoke with the token in the file", () => {
     expect(r.lines).toContain("revoked; the policy is unreadable: remove it");
     expect(r.text).not.toContain(TOKEN);
 
-    handWritten("{");
-    const g2 = googleRevoke(() => ({ status: 200 }));
-    const broken = await revokeFile(g2.egress);
-    expect(g2.sent).toEqual([]);
-    expect(broken.text).toContain("myaccount.google.com/connections");
-    expect(broken.text).not.toContain(TOKEN);
+    // Google says no: the file has the one copy of the token, so nothing says to remove it.
+    const no = await revokeFile(googleRevoke(() => ({ status: 500 })).egress);
+    expect(no.code).toBe(1);
+    expect(no.lines).toContain(
+      "  token in the policy file: remote revocation pending (HTTP 500); kept",
+    );
+    expect(no.text).not.toContain("remove");
+    expect(onDisk().raw).toContain(TOKEN);
+
+    // The file says that there is no token any more, or never had one.
+    for (const refreshToken of [null, undefined]) {
+      handWritten({ ...basePolicy(), extra: "one", refreshToken });
+      const none = await revokeFile(googleRevoke(() => ({ status: 200 })).egress, emptyKeychain());
+      expect(none.code).toBe(1);
+      expect(none.lines).toContain(
+        "no credential of this grant remains; the policy is unreadable: remove it",
+      );
+      expect(none.text).not.toContain("myaccount.google.com/connections");
+    }
+
+    // A broken file, or one with a token that is none: nobody knows whether it held one.
+    for (const body of ["{", "[]", { ...basePolicy(), refreshToken: "a b" }]) {
+      handWritten(body);
+      const g2 = googleRevoke(() => ({ status: 200 }));
+      const broken = await revokeFile(g2.egress, emptyKeychain());
+      expect(g2.sent).toEqual([]);
+      expect(broken.code).toBe(1);
+      expect(broken.text).toContain("myaccount.google.com/connections");
+      expect(broken.lines).toContain(
+        "no credential is left in the keychain, but the unreadable policy can have held one: restore it and rerun bob google revoke, or remove bob's access at Google as said above and then remove the file",
+      );
+    }
   }, 20_000);
+
+  it.each([
+    ["another token", async () => new Secret("1//another"), "the grant changed or could not be"],
+    [
+      "no answer",
+      async () => {
+        throw new GoogleKeychainError("the keychain is locked");
+      },
+      "  gmail: the keychain entry could not be re-read",
+    ],
+  ] as const)(
+    "F9 revoke-compared: a file's grant, and a keychain entry that gives %s at the second look: nothing is revoked or deleted",
+    async (_name, second, expected) => {
+      withToken(basePolicy());
+      const k = memoryKeychain();
+      await k.store.write(AGENT, "gmail", new Secret("1//left-gmail"));
+      let reads = 0;
+      const store: RefreshTokenStore = {
+        ...k.store,
+        read: async (agent, service) => {
+          reads += 1;
+          return reads <= 2 ? k.store.read(agent, service) : second();
+        },
+      };
+      const g = googleRevoke(() => ({ status: 200 }));
+      const r = await revokeFile(g.egress, store);
+      expect(r.code).toBe(1);
+      expect(r.text).toContain(expected);
+      expect(g.sent).toEqual([]);
+      expect(k.entries.size).toBe(1);
+      expect(readGoogleGrant(hostRoot, AGENT)?.refreshToken?.reveal()).toBe(TOKEN);
+    },
+  );
+
+  it("F10 start: a grant with its tokens in the keychain opens no keychain and asks Google nothing", async () => {
+    const opened = spyOn(keychains, "openLoginKeychain").mockImplementation(async () => {
+      throw new GoogleKeychainError("a keychain was opened");
+    });
+    try {
+      const g = fakeEgress(() => ({ status: 400, json: { error: "invalid_grant" } }));
+      writeGooglePolicy(hostRoot, basePolicy());
+      expect(await needsSignIn(hostRoot, basePolicy(), g.egress)).toBe(false);
+      expect(opened).not.toHaveBeenCalled();
+      expect(g.seen).toEqual([]);
+      // The same call asks for a token that is in the file, so the two counts can see something.
+      withToken(basePolicy());
+      writeOAuthClient(hostRoot);
+      expect(await needsSignIn(hostRoot, basePolicy(), g.egress)).toBe(true);
+      expect(g.seen.map(({ url }) => url)).toEqual([TOKEN_URL]);
+    } finally {
+      opened.mockRestore();
+    }
+  });
 });
 
 describe("bob#613 — the reads use the file token", () => {
   const NOW = () => new Date("2026-12-01T12:00:00Z");
 
-  it("F6 reads-from-file: both services refresh with the file's token; null re-asks for consent; no key means none", async () => {
+  it("F6 reads-from-file: both services refresh with the file's token; null gives GOOGLE_REAUTH_REQUIRED; no key means none", async () => {
     const ctxFor = (egress: ReturnType<typeof fakeEgress>["egress"]) => ({
       hostRoot,
       granted: basePolicy() as never,

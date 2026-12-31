@@ -20,6 +20,8 @@ const { root, port, idleMs, turnMs, mails, title, googleMs, badToken, tokenHeld 
   process.env.BOB_TALK_TEST,
 );
 const hostRoot = join(root, "host");
+// Node gives this one to every program it starts, unless told otherwise. Set here, it is not for Node.
+process.env.NODE_V8_COVERAGE = join(root, "coverage");
 
 // Files with which the test changes things during a talk.
 const swapPolicy = (file) => {
@@ -53,9 +55,11 @@ let issued = 0;
 const google = fake.fakeEgress(async ({ url, headers }) => {
   if (url === fake.TOKEN_URL) {
     while (tokenHeld && !existsSync(join(root, "token-go"))) await sleep(20);
+    // What a revoke does while Google has the request.
+    swapPolicy("policy-at-answer.json");
     issued += 1;
     const json = { access_token: `access-${issued}`, expires_in: 3599 };
-    // The test waits for the answer before it types, so the token the talk holds is the cached one.
+    // The answer is on its way; the talk has not cached its token yet.
     writeFileSync(join(root, "token-answered"), "");
     return BAD_TOKENS[badToken] ?? { json };
   }

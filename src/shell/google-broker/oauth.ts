@@ -58,7 +58,7 @@ export function stateMatches(got: string | undefined, expected: string): boolean
   return a.length === b.length && timingSafeEqual(a, b);
 }
 
-/** The authorization URL for one consent, printed for the operator. */
+/** The authorization URL for one consent; the caller shows it or sends it on. */
 export function authorizationUrl(opts: {
   readonly clientId: string;
   readonly redirectUri: string;

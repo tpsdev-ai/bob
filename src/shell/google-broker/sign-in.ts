@@ -7,10 +7,11 @@
 // | in | {"code":"...","state":"..."} or {"error":"..."}: what the redirect carried |
 // | out, exit 0 | {"done":true,"account":"...","calendars":2}, and "days":7 when Google says that the permission ends by itself |
 // | out, exit 1 | {"refused":"...","now":"policy on disk: ..."}; without a trail only refused |
+// | out, exit 1 | {"unconfirmed":"...","now":"..."}: the new grant is in place, but not surely on the disk |
 //
 // The PKCE verifier and the tokens never go to the other program, so a code that is seen on its
-// way is of no use. Until the one rename the old grant stays. Nothing is revoked here: at
-// Google that ends every token of the account and the project.
+// way is of no use. Until the one rename the old grant stays, and `refused` is only said before
+// it. Nothing is revoked here: at Google that ends every token of the account and the project.
 
 import { execFile } from "node:child_process";
 import { isDeepStrictEqual, promisify } from "node:util";
@@ -48,6 +49,7 @@ import {
   readGrantRequest,
   SetupRefusal,
 } from "./setup.js";
+import { UnconfirmedWriteError } from "./store.js";
 import { bearerTransport, GoogleAuthError, type GoogleEgress, refuseProxy } from "./transport.js";
 
 /** How long the sign-in waits for the lines of the other program, in all. */
@@ -70,22 +72,16 @@ export interface GoogleSignInOptions {
   // Test seams.
   readonly random?: RandomBytes;
   readonly timeoutMs?: number;
-  readonly tmutil?: Tmutil;
 }
 
-type Tmutil = (verb: "isexcluded" | "addexclusion", dir: string) => Promise<{ stdout: string }>;
-
-/** The tool of Time Machine; there is none but on macOS. */
-const TMUTIL: Tmutil | undefined =
-  process.platform === "darwin"
-    ? (verb, dir) => promisify(execFile)("/usr/bin/tmutil", [verb, dir], { timeout: 60_000 })
-    : undefined;
-
-/** Takes the folder out of Time Machine, before a token is in it. That can take 11 s, the question
- * whether it is out already does not. */
-async function outOfTimeMachine(dir: string, tmutil: Tmutil): Promise<void> {
-  const { stdout } = await tmutil("isexcluded", dir);
-  if (!stdout.startsWith("[Excluded]")) await tmutil("addexclusion", dir);
+/** On macOS: takes the folder out of Time Machine, before the address is shown and before the new
+ * token is written. `addexclusion` can take 11 s, so it is asked first whether the folder is out. */
+async function outOfTimeMachine(dir: string): Promise<void> {
+  if (process.platform !== "darwin") return;
+  const tmutil = (verb: string) =>
+    promisify(execFile)("/usr/bin/tmutil", [verb, dir], { timeout: 60_000 });
+  const { stdout } = await tmutil("isexcluded");
+  if (!stdout.startsWith("[Excluded]")) await tmutil("addexclusion");
 }
 
 export async function* linesOf(input: GoogleSignInOptions["input"]): AsyncGenerator<string> {
@@ -137,10 +133,15 @@ function replaceable(opts: GoogleSignInOptions, grant: GrantRequest): GoogleGran
     prior = readGoogleGrant(opts.hostRoot, opts.agent);
   } catch (err) {
     throw new SetupRefusal(
-      `${(err as Error).message} Run bob google revoke, then remove that file.`,
+      `${(err as Error).message} Run bob google revoke, and remove that file only when it says so.`,
     );
   }
   if (prior === undefined || prior.policy.status === "revoked") return prior;
+  if (prior.policy.status === "revoking") {
+    throw new SetupRefusal(
+      "the agent's Google grant is revoking; finish it with bob google revoke first",
+    );
+  }
   if (prior.refreshToken === undefined) {
     throw new SetupRefusal(
       "the tokens of the agent's Google grant are in the keychain; run bob google revoke first",
@@ -183,9 +184,8 @@ async function signIn(
   const client = readOAuthClient(opts.hostRoot);
   const prior = replaceable(opts, grant);
   refuseProxy(opts.egress);
-  const tmutil = opts.tmutil ?? TMUTIL;
   try {
-    if (tmutil) await outOfTimeMachine(googlePolicyDir(opts.hostRoot, opts.agent), tmutil);
+    await outOfTimeMachine(googlePolicyDir(opts.hostRoot, opts.agent));
   } catch {
     throw new SetupRefusal("the folder of the grant could not be taken out of Time Machine");
   }
@@ -266,7 +266,7 @@ export async function runGoogleSignIn(opts: GoogleSignInOptions): Promise<number
       // nobody reads it
     }
   };
-  /** Whether a code went to Google: then a permission can be there that nothing here uses. */
+  /** Whether the exchange of a code was begun: then Google can have a permission that nothing here uses. */
   let asked = false;
   let lease: ReturnType<typeof takeGoogleLifecycleLock> | undefined;
   try {
@@ -277,12 +277,20 @@ export async function runGoogleSignIn(opts: GoogleSignInOptions): Promise<number
     say(done);
     return 0;
   } catch (err) {
+    if (err instanceof UnconfirmedWriteError) {
+      say({
+        unconfirmed:
+          "the new sign-in is in place, but the disk did not confirm it; after a power cut the old one can be back",
+        now: await describeGooglePolicyOnDisk(hostRoot, agent),
+      });
+      return 1;
+    }
     const known =
       err instanceof SetupRefusal ||
       err instanceof GoogleAuthError ||
       err instanceof GooglePolicyError;
     const left = asked
-      ? ". Google may list the permission of this sign-in (myaccount.google.com/connections); to remove it there ends every sign-in of bob with that account"
+      ? ". Google may list the permission of this sign-in (myaccount.google.com/connections); to remove it there also ends every other grant of bob for that Google account and the same app"
       : "";
     say({
       refused: `${known ? (err as Error).message : "an unexpected error"}${left}`,

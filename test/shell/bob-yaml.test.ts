@@ -695,6 +695,13 @@ describe("every bob.yaml reader takes a comment off the line (#619)", () => {
       ["  server:", "    program: /opt/talk/llama-server"],
       ["  server:", "    program: /opt/talk/llama-server", "    model_file: model.gguf"],
       ["  server:", "    program: /opt/talk/llama-server", "    model_file: 5"],
+      ["  server:", "    model_file: /opt/talk/m.gguf"],
+      ["  server:", "    program: llama-server", "    model_file: /opt/talk/m.gguf"],
+      ["  server:", "    program: [/opt/talk/a]", "    model_file: /opt/talk/m.gguf"],
+      ["  server:", '    program: "/opt/talk/a\\0b"', "    model_file: /opt/talk/m.gguf"],
+      ["  server:", "    program: /opt/talk/a", '    model_file: "/opt/talk/m\\0.gguf"'],
+      ["  server:", '    "model_file,program": /opt/talk/a'],
+      ["  server:", "    program: /opt/talk/a", "    model-file: /opt/talk/m.gguf"],
       both.concat("    log_file: /tmp/log"),
     ]) {
       expect(() => readPrivateAnswers(lines(...refused))).toThrow(said);

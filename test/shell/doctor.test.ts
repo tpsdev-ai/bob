@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import {
+  appendFileSync,
   chmodSync,
   mkdirSync,
   mkdtempSync,
@@ -1603,7 +1604,7 @@ describe("private answers check (bob#478)", () => {
     'bob: the Google policy for "agent-a" at ~/.bob/host/google/agent-a/policy.json is malformed (the policy has an unknown key; it may hold version, status, agent, account, operations, calendars, labels, fields, revision, limits, lanModelPins); refusing.';
   const WRONG_ROLE =
     'bob: the Google policy for "agent-a" at ~/.bob/host/google/agent-a/policy.json is malformed (a share calendar entry must be reader); refusing.';
-  const POLICY_FIX = `do what the message says; if nothing helps, run ${REVOKE}, remove the policy file, run ${SETUP}`;
+  const POLICY_FIX = `do what the message says; if nothing helps, run ${REVOKE}, remove the policy file only when that says so, then run ${SETUP}`;
   interface Row {
     block?: string;
     /** What the policy says instead of the set-up one's values, its raw text, or no policy. */
@@ -1621,7 +1622,7 @@ describe("private answers check (bob#478)", () => {
     "no block and no policy": { block: "", policy: null, start: "no grant" },
     "a block without a policy": {
       policy: null,
-      line: { status: "skip", detail: `off: the agent has no Google policy; ${SETUP} adds it` },
+      line: { status: "skip", detail: `off: the agent has no Google policy; ${SETUP} can add it` },
       start: "no grant",
     },
     "a policy without a block": {
@@ -1737,6 +1738,22 @@ describe("private answers check (bob#478)", () => {
       },
       start: "on",
     },
+    "a folder in place of the model file": {
+      block: `${BLOCK}  server:\n    program: /bin/sh\n    model_file: /etc\n`,
+      line: {
+        status: "fail",
+        detail:
+          'private_answers.server: the file of "model_file" is not there, or this account may not use it',
+        fix: "correct the path in bob.yaml or the file",
+      },
+      start: "on",
+    },
+    "a model program that is not there, without a policy": {
+      block: `${BLOCK}  server:\n    program: /nowhere/program\n    model_file: /etc/hosts\n`,
+      policy: null,
+      line: { status: "skip", detail: `off: the agent has no Google policy; ${SETUP} can add it` },
+      start: "no grant",
+    },
     "a model file that this account may not read": {
       block: `${BLOCK}  server:\n    program: /bin/sh\n    model_file: HOME/locked.gguf\n`,
       line: {
@@ -1809,7 +1826,7 @@ describe("private answers check (bob#478)", () => {
   }
 
   for (const [state, row] of Object.entries(STATES)) {
-    // The root account may read every file.
+    // The root account may read this file, too.
     const rooted = process.getuid?.() === 0 && row.block?.includes("HOME");
     it.skipIf(rooted === true)(`reports ${state} as ${row.line?.status ?? "no line"}`, () => {
       const { report, start } = look(row);
@@ -1819,6 +1836,21 @@ describe("private answers check (bob#478)", () => {
       expect(start).toBe(row.start);
     });
   }
+
+  it("tells an agent whose name can have no grant so, and names no command that would make one", () => {
+    const name = "a".repeat(65);
+    const { agentDir, flairKeysDir } = makeHealthyAgent({ home, name });
+    appendFileSync(join(agentDir, "bob.yaml"), BLOCK);
+    const dirs = { agentsRoot: join(home, "agents"), flairKeysDir, homeDir: home, pathEnv: home };
+    const report = runDoctor({ name, ...dirs });
+    expect(report.checks.filter((c) => c.name === "private answers")).toEqual([
+      {
+        name: "private answers",
+        status: "skip",
+        detail: "off: an agent with this name can have no Google grant",
+      },
+    ]);
+  });
 
   it("an agent whose bob.yaml has a receipts_identity line does not start", () => {
     const start = (row: Row) => {

@@ -825,9 +825,14 @@ function privateAnswersChecks(o: {
   if (yamlText === undefined) return [];
   try {
     const settings = readPrivateAnswers(yamlText);
-    const policy = canHoldGooglePolicy(o.name) ? readGooglePolicy(o.hostRoot, o.name) : undefined;
+    if (!canHoldGooglePolicy(o.name)) {
+      return settings ? say("skip", "off: an agent with this name can have no Google grant") : [];
+    }
+    const policy = readGooglePolicy(o.hostRoot, o.name);
     if (policy === undefined) {
-      return settings ? say("skip", `off: the agent has no Google policy; ${setup} adds it`) : [];
+      return settings
+        ? say("skip", `off: the agent has no Google policy; ${setup} can add it`)
+        : [];
     }
     if (settings === undefined) {
       return say("skip", "off: bob.yaml has no private_answers block; add one to turn them on");
@@ -866,7 +871,7 @@ function privateAnswersChecks(o: {
       "fail",
       err instanceof Error ? err.message : String(err),
       err instanceof GooglePolicyError
-        ? `do what the message says; if nothing helps, run ${revoke}, remove the policy file, run ${setup}`
+        ? `do what the message says; if nothing helps, run ${revoke}, remove the policy file only when that says so, then run ${setup}`
         : "correct what the message names",
     );
   }
