@@ -155,9 +155,8 @@ exec bob google sign-in --agent agent-a --grant "$HOME/grant.json"
   policy. The audit trail keeps its lines, and Google can still list the permission.
 - The token stays in the agent's account, in `~/.bob/host/google/agent-a/policy.json` (bob asks for mode 0600); on
   macOS bob takes that folder out of Time Machine. On your computer bob keeps only the id of the app at
-  Google, in `~/.bob/host/sign-ins/my-agent`, and from then on opens no page for another app. Two first
-  sign-ins at the same time can both open one; the app that is kept first stays, and the other command
-  ends with 1.
+  Google, in `~/.bob/host/sign-ins/my-agent`, and from then on opens no page for another app.
+- While a sign-in for the agent runs, its machine refuses a second one, and no page opens for that.
 - A new sign-in revokes nothing at Google; [`bob google revoke`](#stop) does.
 
 ## When there is no answer
