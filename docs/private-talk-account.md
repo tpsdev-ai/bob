@@ -116,7 +116,8 @@ Then it removes the account, the rule, the home and at last `/Library/bob-talk`,
 has removed. When macOS does not say whether the account, its home or its Remote Login entry is there, or
 which numbers are taken, `remove` stops. Without `--without-revoke` it also stops when the home cannot be
 searched for a grant, or when a file that could hold one is not where bob writes the one of this agent. A
-name that differs only in capital letters is such a case.
+name that differs only in capital letters or in its ending is such a case, and so is a link in the place of a
+folder on the way there.
 A temporary folder of the account that the script has never recorded, because macOS did not name it, stays; so
 does one that macOS does not let go.
 
