@@ -157,8 +157,9 @@ export function loadOverrides(agentDir: string): Overrides | undefined {
     let parsed: unknown;
     try {
       parsed = JSON.parse(raw as string);
-    } catch (err) {
-      refuse(`${docPath} is not valid JSON (${err instanceof Error ? err.message : String(err)}).`);
+    } catch {
+      // The parser's message can quote the file, so it is left out.
+      refuse(`${docPath} is not valid JSON. Correct the file, then run the command again.`);
     }
     const validated = validateOverrides(parsed, "overrides.json");
     declared = validated.files;

@@ -85,10 +85,14 @@ export function loadRoleFrom(roots: readonly string[], role: BobRole): RoleTempl
     const configPath = join(dir, "role.json");
     if (!existsSync(soulPath) || !existsSync(configPath)) continue;
     const soul = readFileSync(soulPath, "utf8");
-    const config = JSON.parse(readFileSync(configPath, "utf8")) as Omit<
-      RoleTemplate,
-      "soul" | "role"
-    > & { session?: unknown };
+    const raw = readFileSync(configPath, "utf8");
+    let config: Omit<RoleTemplate, "soul" | "role"> & { session?: unknown };
+    try {
+      config = JSON.parse(raw);
+    } catch {
+      // The parser's message can quote the file, so it is left out.
+      throw new Error(`${configPath} is not valid JSON. The file ships with bob: reinstall bob.`);
+    }
     let session: SessionBudget | undefined;
     if (config.session !== undefined) {
       if (
