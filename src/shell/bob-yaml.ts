@@ -613,12 +613,12 @@ function isCalendarNames(value: unknown): boolean {
 /** Absent, or the two paths and nothing else. */
 function isModelProgram(value: unknown): boolean {
   if (value === undefined) return true;
-  if (value === null || typeof value !== "object") return false;
+  if (value === null || typeof value !== "object" || Object.keys(value).length !== 2) return false;
   const paths = value as Record<string, unknown>;
-  return (
-    Object.keys(paths).sort().join() === "model_file,program" &&
-    Object.values(paths).every((path) => typeof path === "string" && isAbsolute(path))
-  );
+  return ["program", "model_file"].every((key) => {
+    const path = Object.hasOwn(paths, key) ? paths[key] : undefined;
+    return typeof path === "string" && isAbsolute(path) && !path.includes("\0");
+  });
 }
 
 /** Whether `value` names a model that the Ollama server runs itself. It passes one with the tag

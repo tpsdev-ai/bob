@@ -403,7 +403,7 @@ describe("bob#478 stage 2 — bob google revoke on a fake credential", () => {
     const malformed = await revoke(k2.store, google().egress);
     expect(malformed.code).toBe(1);
     expect(malformed.text).toContain("policy: unreadable, left in place");
-    expect(malformed.text).toContain("the policy is unreadable: restore or remove it");
+    expect(malformed.text).toContain("the unreadable policy can have held one: restore it");
     expect(k2.entries.size).toBe(0);
     expect(readFileSync(googlePolicyPath(hostRoot, AGENT), "utf8")).toBe("{not json");
   });
@@ -812,7 +812,7 @@ describe("bob#478 stage 2 round 3 — revoke's comparison reads and its lock err
 });
 
 describe("bob#478 stage 2 round 6 — revoke's remedy follows the policy on disk", () => {
-  it("(R6 1) a policy that turns unreadable after the pin: the remedy is to restore or remove it, then rerun; nothing revoked or deleted", async () => {
+  it("(R6 1) a policy that turns unreadable after the pin: the remedy is to restore it, then rerun; nothing revoked or deleted", async () => {
     writeGooglePolicy(hostRoot, basePolicy());
     const path = googlePolicyPath(hostRoot, AGENT);
     const k = seededKeychain();
@@ -832,7 +832,7 @@ describe("bob#478 stage 2 round 6 — revoke's remedy follows the policy on disk
     expect(lines.slice(-3)).toEqual([
       "the grant changed or could not be compared while revoke ran",
       `  policy on disk: unreadable (${path})`,
-      `restore or remove ${path}, then rerun bob google revoke`,
+      `restore ${path} if you can, then rerun bob google revoke; remove it only when that says so`,
     ]);
     expect(lines.join("\n")).not.toContain("the error above is resolved");
     expect(g.seen).toEqual([]);

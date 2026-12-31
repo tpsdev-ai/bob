@@ -1,10 +1,18 @@
 // bob#613: `bob talk --ssh <login>`, on the owner's own computer. ssh has the terminal, and only its
-// exit code comes back here. When that says that Google gives bob no access, a second ssh starts
-// `bob google sign-in`, the browser opens here, and what Google's redirect brings is passed on. The
-// verifier and the tokens never come here; the code is of no use without the verifier.
+// exit code comes back here. When that says that a sign-in is needed, a second ssh starts
+// `bob google sign-in`, bob starts the browser here, and what Google's redirect brings is passed on.
+// The verifier and the tokens never come here; the code is of no use without the verifier.
 
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  accessSync,
+  constants,
+  linkSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { dirname, join } from "node:path";
@@ -15,16 +23,18 @@ import { CLIENT_ID } from "./credentials.js";
 import { authorizationUrl, parseCallback, stateMatches } from "./oauth.js";
 import { ACCOUNT } from "./policy.js";
 import { linesOf, SIGN_IN_SCOPE } from "./sign-in.js";
+import { entryPresent } from "./store.js";
 
-/** No forwarding of the ssh agent, X11 or ports, no other ssh shares the connection, a dead one ends in a minute. */
+/** No forwarding of the ssh agent, X11 or ports, and no other ssh shares the connection. One that is
+ * up and gets no answer ends within a minute; how long ssh tries to connect is left to ssh. */
 const SSH = [
   ...["-a", "-x", "-o", "ClearAllForwardings=yes", "-o", "ControlPath=none"],
   ...["-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3", "--"],
 ];
 /** The logins that bob takes: fewer than ssh would, and never an option. */
 const LOGIN = /^[A-Za-z0-9_][A-Za-z0-9_.@-]{0,127}$/;
-/** A state or a challenge: 32 bytes. */
-const BYTES_32 = /^[\w-]{43}$/;
+/** A state or a challenge: 32 bytes in base64url, whose last character has only four bits. */
+const BYTES_32 = /^[\w-]{42}[AEIMQUYcgkosw048]$/;
 const PAGE = "bob has Google's answer. You can close this window and go back to the terminal.\n";
 
 type Options = { readonly login: string; readonly hostRoot: string };
@@ -122,7 +132,9 @@ function wanted(open: unknown, port: number) {
 
 function openBrowser(address: string): void {
   const failed = (): void =>
-    say(`No browser opened. Open this address in a browser on this computer:\n${address}`);
+    say(
+      `The browser program did not start or ended with an error. If no page opened, open this address on this computer:\n${address}`,
+    );
   const program = process.platform === "darwin" ? "open" : "xdg-open";
   const child = spawn(program, [address], { stdio: "ignore" });
   child.on("error", failed);
@@ -131,14 +143,68 @@ function openBrowser(address: string): void {
   });
 }
 
-/** One sign-in; whether the other machine has kept it. */
+/** The app at Google that this login's first sign-in had; undefined before that. */
+function keptApp(file: string): string | undefined {
+  let text: string;
+  try {
+    text = readFileSync(file, "utf8").trim();
+  } catch (err) {
+    // A link to a file that is not there is in the way all the same.
+    if ((err as NodeJS.ErrnoException).code === "ENOENT" && !entryPresent(file)) return undefined;
+    throw err;
+  }
+  if (!CLIENT_ID.test(text)) throw new Error("it holds no app of Google");
+  return text;
+}
+
+/** Keeps the app of a first sign-in, whole and never over one that is there; returns the one kept. */
+function keepApp(file: string, clientId: string): string | undefined {
+  const own = join(dirname(file), `.${process.pid}`); // no login starts with a dot
+  try {
+    writeFileSync(own, clientId, { mode: 0o600 });
+    linkSync(own, file);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+  } finally {
+    rmSync(own, { force: true });
+  }
+  return keptApp(file);
+}
+
+/** Whether `end` is the last line of a sign-in that worked, for this account. */
+const isDone = (end: Record<string, unknown> | undefined, account: string): boolean =>
+  end?.done === true &&
+  end.account === account &&
+  Number.isSafeInteger(end.calendars) &&
+  (end.days === undefined || Number.isSafeInteger(end.days));
+
+/** One sign-in; whether the other machine has confirmed it. */
 async function signIn({ login, hostRoot }: Options): Promise<boolean> {
+  const no = (why: string): false => {
+    say(`Not signed in: ${why}`);
+    return false;
+  };
+  // The first sign-in decides which app at Google this login has. That is read, and the folder
+  // tried, before anything is asked at Google.
+  const file = join(hostRoot, "sign-ins", login);
+  let known: string | undefined;
+  try {
+    mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+    accessSync(dirname(file), constants.W_OK | constants.X_OK);
+    known = keptApp(file);
+  } catch (err) {
+    return no(`${file} cannot be used, so no page opened: ${plain((err as Error).message)}`);
+  }
   const listener = await listen();
   const ssh = spawn("ssh", ["-T", ...SSH, login], { stdio: ["pipe", "pipe", "inherit"] });
   // A connection that ends is seen at its last line.
   ssh.on("error", () => {});
   ssh.stdin.on("error", () => {});
-  const send = (value: object) => ssh.stdin.write(`${JSON.stringify(value)}\n`);
+  /** Whether ssh took the line. */
+  const send = (value: object): Promise<boolean> =>
+    new Promise((resolve) => {
+      ssh.stdin.write(`${JSON.stringify(value)}\n`, (err) => resolve(!err));
+    });
   const lines = linesOf(ssh.stdout);
   const next = async (): Promise<Record<string, unknown> | undefined> => {
     try {
@@ -149,12 +215,8 @@ async function signIn({ login, hostRoot }: Options): Promise<boolean> {
       return undefined;
     }
   };
-  const no = (why: string): false => {
-    say(`Not signed in: ${why}`);
-    return false;
-  };
   try {
-    send({ port: listener.port });
+    void send({ port: listener.port });
     const first = await next();
     if (first?.refused !== undefined) return no(plain(first.refused));
     if (first === undefined) {
@@ -166,42 +228,49 @@ async function signIn({ login, hostRoot }: Options): Promise<boolean> {
         "the other machine asked for another page than Google's sign-in for bob, so none opened; is bob the same version on both?",
       );
     }
-    // The first sign-in decides which app at Google this login has.
-    const file = join(hostRoot, "sign-ins", login);
-    const known = existsSync(file) ? readFileSync(file, "utf8").trim() : undefined;
     if (known !== undefined && known !== sign.clientId) {
       return no(
-        `the other machine names another app at Google than last time, so no page opened; if you changed the app, remove ${file}`,
+        `the other machine names another app at Google than at its first sign-in, so no page opened; if you changed the app, remove ${file}`,
       );
     }
     listener.expect(sign.state);
     say(
-      `Google asks for a sign-in; your browser opens. Sign in as ${plain(sign.account)}, not with your own account, and tick both boxes. Ctrl-C stops this.`,
+      `bob starts your browser for a sign-in at Google. Sign in as ${plain(sign.account)}, not with your own account, and tick both boxes. Ctrl-C ends the wait here.`,
     );
     openBrowser(sign.address);
     const last = next();
     const answer = await Promise.race([listener.answer, last.then(() => undefined)]);
-    if (answer !== undefined) send(answer);
+    const sent = answer !== undefined && (await send(answer));
     const end = await last;
     if (end?.refused !== undefined) return no(plain(end.refused));
-    // Without a code from Google there is nothing that the other machine can have kept.
-    const passedOn = answer !== undefined && "code" in answer;
-    if (end?.done !== true || !passedOn) {
+    // Without a code that ssh has taken the other machine cannot have a new sign-in.
+    if (!sent || !("code" in answer)) {
       return no(
-        passedOn
-          ? "the connection ended after Google's code was passed on, so it may have worked all the same. Run the same command again."
-          : "the connection ended; nothing was changed. Run the same command again.",
+        "the other machine ended this without a code from Google, so there is no new sign-in. Run the same command again.",
       );
     }
-    mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
-    writeFileSync(file, sign.clientId, { mode: 0o600 });
-    say(`Signed in as ${plain(end.account)}. Calendars: ${plain(end.calendars)}.`);
-    if (end.days !== undefined) {
+    if (end?.unconfirmed !== undefined) {
+      say(`Not confirmed: ${plain(end.unconfirmed)}. Run the same command again.`);
+      return false;
+    }
+    if (!isDone(end, sign.account)) {
+      return no(
+        "the other machine did not confirm it after Google's code was sent, so it may have worked all the same. Run the same command again.",
+      );
+    }
+    say(`Signed in as ${sign.account}. Calendars: ${end?.calendars}.`);
+    if (end?.days !== undefined) {
       say(
-        `Google ends this access in ${plain(end.days)} days. If the app at Google is in "Testing", set it to "In production" and sign in again.`,
+        `Google ends this access in ${end.days} days. If the app at Google is in "Testing", set it to "In production" and sign in again.`,
       );
     }
-    return true;
+    try {
+      if (keepApp(file, sign.clientId) === sign.clientId) return true;
+      say(`Another sign-in kept another app at Google in ${file}; is that the right machine?`);
+    } catch (err) {
+      say(`The app at Google could not be kept in ${file}: ${plain((err as Error).message)}`);
+    }
+    return false;
   } finally {
     listener.close();
     ssh.kill();

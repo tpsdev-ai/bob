@@ -1,8 +1,10 @@
 // bob#613: `bob google sign-in` takes a sign-in from a browser on another computer, and the
 // token stays in the grant's own file. The other program is a PassThrough here; Google is a
-// fake that takes the code only for the address's own PKCE challenge and redirect.
+// fake that takes the one code only from bob's app, for the address's own PKCE challenge and
+// redirect, and answers a check only with the access token it gave for it.
 
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
+import * as childProcess from "node:child_process";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
@@ -19,9 +21,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { PassThrough } from "node:stream";
+import { isDeepStrictEqual } from "node:util";
 import type { BrokerReceiptStore } from "../../src/shell/google-broker/core.js";
 import { memoryKeychain, Secret } from "../../src/shell/google-broker/keychain.js";
-import { GOOGLE_SCOPES } from "../../src/shell/google-broker/oauth.js";
 import {
   type GooglePolicy,
   googleLifecycleLockPath,
@@ -52,14 +54,17 @@ import {
   USER_LABEL_ID,
   writeOAuthClient,
 } from "./google-fake-478.js";
-import { holdLock } from "./google-locks-613.js";
+import { holdLock, isHeld, watchWrites } from "./google-locks-613.js";
 
 const OLD_TOKEN = "1//old-refresh";
 const NEW_ACCESS = "ya29.new-access";
 const NEW_REFRESH = "1//new-refresh";
 const CODE_VALUE = "code-1";
 const PORT = 51234;
-const SCOPES = `${GOOGLE_SCOPES.gmail} ${GOOGLE_SCOPES.calendar}`;
+// Written out here: the two permissions are part of what the owner is asked.
+const MAIL_SCOPE = "https://www.googleapis.com/auth/gmail.readonly";
+const CALENDAR_SCOPE = "https://www.googleapis.com/auth/calendar.readonly";
+const SCOPES = `${MAIL_SCOPE} ${CALENDAR_SCOPE}`;
 
 let hostRoot: string;
 
@@ -102,6 +107,8 @@ interface GoogleOver {
   scope?: string | null;
   /** The answer's `refresh_token`: default NEW_REFRESH; null omits it. */
   refresh?: string | null;
+  /** The answer's `access_token`: default NEW_ACCESS; null omits it. */
+  access?: string | null;
   refreshExpiresIn?: number;
   tokenStatus?: number;
   account?: string;
@@ -122,17 +129,22 @@ function google(over: GoogleOver = {}) {
       if (over.tokenStatus !== undefined) {
         return { status: over.tokenStatus, json: { error: "invalid_grant" } };
       }
+      const { code_verifier: verifier, ...rest } = form;
+      const right = {
+        grant_type: "authorization_code",
+        code: CODE_VALUE,
+        client_id: CLIENT_ID,
+        client_secret: CLIENT_SECRET,
+        redirect_uri: redirectUri,
+      };
       const verifierOk =
-        typeof form.code_verifier === "string" &&
-        createHash("sha256").update(form.code_verifier, "ascii").digest("base64url") === challenge;
-      if (!verifierOk || form.redirect_uri !== redirectUri) {
+        typeof verifier === "string" &&
+        createHash("sha256").update(verifier, "ascii").digest("base64url") === challenge;
+      if (!verifierOk || !isDeepStrictEqual(rest, right)) {
         return { status: 400, json: { error: "invalid_grant" } };
       }
-      const json: Record<string, unknown> = {
-        access_token: NEW_ACCESS,
-        expires_in: 3599,
-        token_type: "Bearer",
-      };
+      const json: Record<string, unknown> = { expires_in: 3599, token_type: "Bearer" };
+      if (over.access !== null) json.access_token = over.access ?? NEW_ACCESS;
       if (over.scope !== null) json.scope = over.scope ?? SCOPES;
       if (over.refresh !== null) json.refresh_token = over.refresh ?? NEW_REFRESH;
       if (over.refreshExpiresIn !== undefined) {
@@ -141,6 +153,8 @@ function google(over: GoogleOver = {}) {
       return { json };
     }
     if (req.url === REVOKE_URL) return { status: 200, json: {} };
+    const bearer = new Headers(req.headers).get("authorization");
+    if (bearer !== `Bearer ${NEW_ACCESS}`) return { status: 401, json: {} };
     const path = new URL(req.url).pathname;
     if (path === "/gmail/v1/users/me/profile") {
       return { json: { emailAddress: over.account ?? ACCOUNT } };
@@ -183,11 +197,17 @@ interface RunOptions {
   status?: GooglePolicy["status"];
   revision?: number;
   account?: string;
+  /** Other fields of the policy that is there before the run. */
+  prior?: Partial<GooglePolicy>;
   grant?: Record<string, unknown>;
   grantRaw?: string;
   client?: boolean;
   googleOver?: GoogleOver;
-  tmutil?: (verb: string, dir: string) => Promise<{ stdout: string }>;
+  /** The system that the run sees: macOS (default), or one without Time Machine. */
+  platform?: NodeJS.Platform;
+  tmutil?: Tmutil;
+  /** The sync of the policy's write that fails. */
+  failSync?: "file" | "folder";
   timeoutMs?: number;
   /** Lines for the other program, before the run. */
   before?: (input: PassThrough) => void;
@@ -197,6 +217,29 @@ interface RunOptions {
   receipts?: BrokerReceiptStore;
   /** Runs after the grant that is there is written, before it is read as the before image. */
   afterPolicy?: () => void;
+}
+
+type Tmutil = (verb: string, dir: string) => Promise<{ stdout: string }>;
+
+/** Plays the system and the programs that it starts, and notes them; the function undoes both. */
+function playSystem(platform: NodeJS.Platform, order: string[], tmutil?: Tmutil): () => void {
+  const real = Object.getOwnPropertyDescriptor(process, "platform") as PropertyDescriptor;
+  Object.defineProperty(process, "platform", { ...real, value: platform });
+  type Done = (err: unknown, result?: { stdout: string }) => void;
+  const programs = spyOn(childProcess, "execFile").mockImplementation(((
+    file: string,
+    args: readonly [string, string],
+    _options: unknown,
+    done: Done,
+  ) => {
+    order.push([file, ...args].join(" "));
+    const result = tmutil?.(...args) ?? Promise.resolve({ stdout: `[Included]    ${args[1]}\n` });
+    result.then((value) => done(null, value), done);
+  }) as never);
+  return () => {
+    programs.mockRestore();
+    Object.defineProperty(process, "platform", real);
+  };
 }
 
 async function run(over: RunOptions = {}) {
@@ -209,6 +252,7 @@ async function run(over: RunOptions = {}) {
         status: over.status ?? "active",
         revision: over.revision ?? 4,
         account: over.account ?? ACCOUNT,
+        ...over.prior,
       }),
       over.tokenInFile === "none"
         ? undefined
@@ -243,24 +287,28 @@ async function run(over: RunOptions = {}) {
     }
     if (over.outThrows?.(line)) throw new Error("output closed");
   };
-  const code = await runGoogleSignIn({
-    hostRoot,
-    agent: AGENT,
-    grantPath: grantPath(),
-    egress: g.egress,
-    receipts: over.receipts ?? memoryReceipts().store,
-    input,
-    out,
-    random: (size: number) => {
-      draws += 1;
-      return Buffer.alloc(size, draws);
-    },
-    ...(over.timeoutMs !== undefined ? { timeoutMs: over.timeoutMs } : {}),
-    tmutil: async (verb, dir) => {
-      order.push(`${verb} ${dir}`);
-      return over.tmutil?.(verb, dir) ?? { stdout: `[Included]    ${dir}\n` };
-    },
-  });
+  const writes = watchWrites(path, over.failSync);
+  const undo = playSystem(over.platform ?? "darwin", order, over.tmutil);
+  let code: number;
+  try {
+    code = await runGoogleSignIn({
+      hostRoot,
+      agent: AGENT,
+      grantPath: grantPath(),
+      egress: g.egress,
+      receipts: over.receipts ?? memoryReceipts().store,
+      input,
+      out,
+      random: (size: number) => {
+        draws += 1;
+        return Buffer.alloc(size, draws);
+      },
+      ...(over.timeoutMs !== undefined ? { timeoutMs: over.timeoutMs } : {}),
+    });
+  } finally {
+    undo();
+    writes.stop();
+  }
   const text = lines.join("\n");
   return {
     code,
@@ -270,6 +318,7 @@ async function run(over: RunOptions = {}) {
     input,
     before,
     order,
+    writes: writes.seen,
     verifier: Buffer.alloc(32, 1).toString("base64url"),
   };
 }
@@ -285,11 +334,26 @@ const refusal = (lines: readonly string[]) => last(lines).refused as string;
 const NO_TRAIL =
   "the audit trail cannot be written; nothing was requested from Google, and no credential and no policy was stored";
 
+/** What bob starts to ask Time Machine about the folder, or to take it out. */
+const tmutilCall = (verb: string) => `/usr/bin/tmutil ${verb} ${googlePolicyDir(hostRoot, AGENT)}`;
+
+/** A grant that differs from the request in every field but the agent and the account. */
+const OTHER_GRANT = {
+  operations: ["events.list"],
+  calendars: [
+    { id: "old@group.calendar.google.com", role: "share", accessRole: "reader", deleted: false },
+  ],
+  labels: [{ id: "Label_1", name: "Old" }],
+  fields: ["summary"],
+  limits: { task: { requests: 3 }, daily: { requests: 10, items: 10, decodedBytes: 1024 } },
+  lanModelPins: ["192.168.1.99"],
+} as unknown as Partial<GooglePolicy>;
+
 const googlePath = (id: string) => `/calendar/v3/users/me/calendarList/${encodeURIComponent(id)}`;
 
 describe("bob#613 — bob google sign-in", () => {
-  it("A1 signs-in: the whole address, the last line, the whole file, and no secret on a line", async () => {
-    const r = await run();
+  it("A1 signs-in: the whole address, the last line, one write of the whole file, and no secret on a line", async () => {
+    const r = await run({ prior: OTHER_GRANT });
     expect(r.code).toBe(0);
     const url = new URL((JSON.parse(r.lines[0] ?? "{}") as { open: string }).open);
     expect(`${url.origin}${url.pathname}`).toBe("https://accounts.google.com/o/oauth2/v2/auth");
@@ -321,8 +385,15 @@ describe("bob#613 — bob google sign-in", () => {
       labels: [{ id: USER_LABEL_ID, name: "Receipts" }],
       refreshToken: NEW_REFRESH,
     });
-    const dir = googlePolicyDir(hostRoot, AGENT);
-    expect(r.order).toEqual([`isexcluded ${dir}`, `addexclusion ${dir}`, "out", "out"]);
+    // One write: the old file until the rename, then the whole new one.
+    const written = readFileSync(googlePolicyPath(hostRoot, AGENT), "utf8");
+    const old = r.before.toString("utf8");
+    expect(r.writes).toEqual([
+      { at: "file", file: old, tmp: written },
+      { at: "rename", file: old, tmp: written },
+      { at: "folder", file: written, tmp: undefined },
+    ]);
+    expect(r.order).toEqual([tmutilCall("isexcluded"), tmutilCall("addexclusion"), "out", "out"]);
     expect(r.google.paths()).toEqual([
       "token",
       "/gmail/v1/users/me/profile",
@@ -337,24 +408,79 @@ describe("bob#613 — bob google sign-in", () => {
       expect(line).not.toContain(OLD_TOKEN);
       expect(line).not.toContain(CLIENT_SECRET);
     }
+    expect(isHeld(googleLifecycleLockPath(hostRoot, AGENT))).toBe(false);
   });
 
   it("A12 first: without a grant; the folder is out of Time Machine already", async () => {
     const tmutil = async () => ({ stdout: "[Excluded]    x" });
     const r = await run({ tokenInFile: "no file", tmutil });
     expect(r.code, r.text).toBe(0);
-    expect(r.order).toEqual([`isexcluded ${googlePolicyDir(hostRoot, AGENT)}`, "out", "out"]);
+    expect(r.order).toEqual([tmutilCall("isexcluded"), "out", "out"]);
     const grant = readGoogleGrant(hostRoot, AGENT);
     expect(grant?.policy).toMatchObject({ status: "active", revision: 1 });
     expect(grant?.refreshToken?.reveal()).toBe(NEW_REFRESH);
     expect(statSync(googlePolicyPath(hostRoot, AGENT)).mode & 0o777).toBe(0o600);
   });
 
+  it("A13 elsewhere: a system without Time Machine starts no program", async () => {
+    const r = await run({ platform: "linux" });
+    expect(r.code, r.text).toBe(0);
+    expect(r.order).toEqual(["out", "out"]);
+  });
+
+  it("A14 not-written: a new file that the disk did not take is refused, and the old grant stays", async () => {
+    const r = await run({ failSync: "file" });
+    expect(r.code).toBe(1);
+    expect(refusal(r.lines)).toStartWith("an unexpected error");
+    expect(String(last(r.lines).now)).toContain("status active, revision 4");
+    expect(readFileSync(googlePolicyPath(hostRoot, AGENT)).equals(r.before)).toBe(true);
+    expect(existsSync(`${googlePolicyPath(hostRoot, AGENT)}.tmp`)).toBe(false);
+  });
+
+  it("A15 unconfirmed: a new grant in place, whose folder the disk did not confirm, is not called refused", async () => {
+    const r = await run({ failSync: "folder" });
+    expect(r.code).toBe(1);
+    expect(last(r.lines)).toEqual({
+      unconfirmed:
+        "the new sign-in is in place, but the disk did not confirm it; after a power cut the old one can be back",
+      now: `policy on disk: status active, revision 5 (${googlePolicyPath(hostRoot, AGENT)})`,
+    });
+    expect(readGoogleGrant(hostRoot, AGENT)?.refreshToken?.reveal()).toBe(NEW_REFRESH);
+    expect(r.writes.map((w) => w.at)).toEqual(["file", "rename", "folder"]);
+  });
+
+  it("A16 alone: no other command gets in from the exchange to the write, and the write waits for the policy lock", async () => {
+    const lifecycle = googleLifecycleLockPath(hostRoot, AGENT);
+    const policy = googlePolicyPath(hostRoot, AGENT);
+    const held: boolean[] = [];
+    let waited: { file: Buffer; tmp: boolean } | undefined;
+    const r = await run({
+      googleOver: {
+        onToken: () => held.push(isHeld(lifecycle)),
+        // The last answer before the write.
+        calendar: (id) => {
+          if (id === SHARED_CALENDAR) {
+            held.push(isHeld(lifecycle));
+            const release = holdLock(join(googlePolicyDir(hostRoot, AGENT), "policy.lock"));
+            setTimeout(() => {
+              waited = { file: readFileSync(policy), tmp: existsSync(`${policy}.tmp`) };
+              release();
+            }, 200);
+          }
+          return { json: { id, accessRole: id === OWN_CALENDAR ? "owner" : "reader" } };
+        },
+      },
+    });
+    expect(r.code, r.text).toBe(0);
+    expect(held).toEqual([true, true]);
+    expect(waited).toEqual({ file: r.before, tmp: false });
+    expect(readGoogleGrant(hostRoot, AGENT)?.policy.revision).toBe(5);
+  });
+
   it.each([
     ["active", "token"],
-    ["revoking", "token"],
     ["revoked", "null"],
-  ] as const)("A2 replaces: a %s grant with its token in the file", async (status, tokenInFile) => {
+  ] as const)("A2 replaces: a %s grant of an earlier sign-in", async (status, tokenInFile) => {
     const r = await run({ status, tokenInFile, googleOver: { refreshExpiresIn: 604799 } });
     expect(r.code, r.text).toBe(0);
     expect(last(r.lines)).toEqual({ done: true, account: ACCOUNT, calendars: 2, days: 7 });
@@ -368,12 +494,12 @@ describe("bob#613 — bob google sign-in", () => {
   const KEEPS: ReadonlyArray<readonly [string, RunOptions, string]> = [
     [
       "the box for calendars",
-      { googleOver: { scope: GOOGLE_SCOPES.gmail } },
+      { googleOver: { scope: MAIL_SCOPE } },
       "Google gave no permission to read calendars; sign in again and tick both boxes",
     ],
     [
       "the box for mail",
-      { googleOver: { scope: GOOGLE_SCOPES.calendar } },
+      { googleOver: { scope: CALENDAR_SCOPE } },
       "Google gave no permission to read mail; sign in again and tick both boxes",
     ],
     [
@@ -389,6 +515,16 @@ describe("bob#613 — bob google sign-in", () => {
     [
       "no refresh token",
       { googleOver: { refresh: null } },
+      "Google gave no usable tokens (TOKEN_RESPONSE_INCOMPLETE)",
+    ],
+    [
+      "no access token",
+      { googleOver: { access: null } },
+      "Google gave no usable tokens (TOKEN_RESPONSE_INCOMPLETE)",
+    ],
+    [
+      "an access token with a space",
+      { googleOver: { access: "ya29 new" } },
       "Google gave no usable tokens (TOKEN_RESPONSE_INCOMPLETE)",
     ],
     [
@@ -437,10 +573,9 @@ describe("bob#613 — bob google sign-in", () => {
     expect(String(last(r.lines).now)).toContain("revision 4");
     expect(r.text).not.toContain(NEW_REFRESH);
     expect(readFileSync(googlePolicyPath(hostRoot, AGENT)).equals(r.before)).toBe(true);
-    expect(readdirSync(googlePolicyDir(hostRoot, AGENT)).filter((n) => n.includes("tmp"))).toEqual(
-      [],
-    );
+    expect(r.writes).toEqual([]);
     expect(r.google.seen.some((s) => s.url === REVOKE_URL)).toBe(false);
+    expect(isHeld(googleLifecycleLockPath(hostRoot, AGENT))).toBe(false);
   });
 
   const noOperations = grantRequest();
@@ -451,6 +586,11 @@ describe("bob#613 — bob google sign-in", () => {
       "the tokens are in the keychain",
       { tokenInFile: "none" },
       "the tokens of the agent's Google grant are in the keychain; run bob google revoke first",
+    ],
+    [
+      "an unfinished revoke",
+      { status: "revoking" },
+      "the agent's Google grant is revoking; finish it with bob google revoke first",
     ],
     [
       "a grant for another account",
@@ -464,7 +604,7 @@ describe("bob#613 — bob google sign-in", () => {
           writeFileSync(googlePolicyPath(hostRoot, AGENT), "{");
         },
       },
-      "is not JSON; refusing. Run bob google revoke, then remove that file.",
+      "is not JSON; refusing. Run bob google revoke, and remove that file only when it says so.",
     ],
     [
       "no client file",
@@ -520,6 +660,14 @@ describe("bob#613 — bob google sign-in", () => {
       { before: (i) => i.write('{"port":"51234"}\n') },
       "the first line of the other program has no port",
     ],
+    ...[0, 1.5, -1, 65_536].map(
+      (port) =>
+        [
+          `the port ${port}`,
+          { before: (i: PassThrough) => i.write(`${JSON.stringify({ port })}\n`) },
+          "the first line of the other program has no port",
+        ] as const,
+    ),
     [
       "no JSON",
       { before: (i) => i.write("not json\n") },
@@ -532,6 +680,9 @@ describe("bob#613 — bob google sign-in", () => {
           i.write(`${JSON.stringify({ port: PORT })}\n`);
           i.write("x".repeat(9000));
         },
+        // Nothing more comes: the length ends it, not the time.
+        onOpen: () => {},
+        timeoutMs: 5_000,
       },
       "the connection ended before Google's answer",
     ],
@@ -551,6 +702,15 @@ describe("bob#613 — bob google sign-in", () => {
       "the connection ended before Google's answer",
     ],
     ["no answer", { onOpen: () => {}, timeoutMs: 50 }, "no answer from Google arrived in time"],
+    [
+      "two lines, each in time, that together are late",
+      {
+        before: (i) => void setTimeout(() => i.write(`${JSON.stringify({ port: PORT })}\n`), 180),
+        onOpen: (u, i) => void setTimeout(() => i.write(answer(u)), 180),
+        timeoutMs: 300,
+      },
+      "no answer from Google arrived in time",
+    ],
     [
       "error",
       { onOpen: (_u, i) => i.write(`${JSON.stringify({ error: "access_denied" })}\n`) },
@@ -626,6 +786,7 @@ describe("bob#613 — bob google sign-in", () => {
     const out: string[] = [];
     const err: string[] = [];
     input.write(`${JSON.stringify({ port: PORT })}\n`);
+    const undo = playSystem("darwin", []);
     const code = await runGoogleCommand(
       ["sign-in"],
       { agent: AGENT, grant: grantPath() },
@@ -646,9 +807,8 @@ describe("bob#613 — bob google sign-in", () => {
         },
         err: (line) => err.push(line),
         input,
-        signIn: { tmutil: async () => ({ stdout: "[Excluded]" }) },
       },
-    );
+    ).finally(undo);
     expect(code, out.join("\n")).toBe(0);
     expect(err).toEqual([]);
     const file = auditTrail(AGENT).files.at(-1);
@@ -735,7 +895,7 @@ describe("bob#613 — bob google sign-in", () => {
     expect(existsSync(googlePolicyPath(hostRoot, AGENT))).toBe(false);
   });
 
-  it("A11 built: the built command prints the address, and a killed one leaves its lock; the next reads its port and says the connection ended", async () => {
+  it("A11 built: the built command prints the address, and a killed one leaves its lock file; the next reads its port and says the connection ended", async () => {
     const CLI = join(import.meta.dir, "..", "..", "dist", "cli.js");
     expect(existsSync(CLI), `${CLI} is missing: run bun run build`).toBe(true);
     const home = join(hostRoot, "home");

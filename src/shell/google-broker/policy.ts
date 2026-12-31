@@ -368,14 +368,23 @@ function splitToken(parsed: unknown): { rest: unknown; refreshToken: FileToken; 
   return { rest, refreshToken: new Secret(value), bad: false };
 }
 
-/** The token of a file whose policy is refused, for `bob google revoke`; undefined without one. */
-export function salvageRefreshToken(hostRoot: string, agent: string): FileToken {
+/** What a file whose policy is refused says of its token, for `bob google revoke`: the token, null
+ * when it is gone, undefined when there is no such key. `unknown`: it can have held one that cannot
+ * be read. */
+export function salvageRefreshToken(
+  hostRoot: string,
+  agent: string,
+): { readonly refreshToken: FileToken; readonly unknown: boolean } {
   try {
-    return splitToken(JSON.parse(readFileSync(googlePolicyPath(hostRoot, agent), "utf8")))
-      .refreshToken;
+    const value: unknown = JSON.parse(readFileSync(googlePolicyPath(hostRoot, agent), "utf8"));
+    if (isRecord(value)) {
+      const { refreshToken, bad } = splitToken(value);
+      return { refreshToken, unknown: bad };
+    }
   } catch {
-    return undefined;
+    // unknown, as below
   }
+  return { refreshToken: undefined, unknown: true };
 }
 
 /**
@@ -485,7 +494,7 @@ export const POLICY_LOCK_ATTEMPTS = 100;
 export const POLICY_LOCK_WAIT_MS = 50;
 
 const heldMessage = (lock: string): string =>
-  `bob: another bob google command for this agent holds ${lock}; rerun once it has finished`;
+  `bob: another bob command for this agent holds ${lock}; rerun once it has finished`;
 
 /**
  * Run `fn` holding the agent's policy lock (`policy.lock`, created
