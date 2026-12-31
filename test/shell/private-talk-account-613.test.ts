@@ -55,6 +55,8 @@ const after = (first: string, words: string) =>
 /** A `find` that fails in one place and works in the others. */
 const blindFor = (place: string) =>
   `find() { [ "$1" != ${place} ] || return 70; command find "$@"; }`;
+/** macOS says which accounts there are, but not their numbers. */
+const numbers = `dscl() { case "$*" in *UniqueID) return 70;; esac; command dscl "$@"; }`;
 const KILL = "{ echo CUT >&9; kill -9 \\$\\$; }";
 /** Says `CUT` and kills the script before its command number `n`. */
 const cutAt = (n: number, words: string) =>
@@ -600,7 +602,6 @@ describe.skipIf(process.env.BOB_ACCOUNT_PROOFS !== "1")("private-talk-account.sh
     "no answer from macOS is not a no: the account, its home and the grant stay",
     () => {
       const says = "macOS does not say";
-      const numbers = `dscl() { case "$*" in *UniqueID) return 70;; esac; command dscl "$@"; }`;
       for (const [broken, then, said] of [
         ["dscl() { return 70; }", "remove", says],
         ["dscl() { return 70; }", words, says],
@@ -747,13 +748,38 @@ describe.skipIf(process.env.BOB_ACCOUNT_PROOFS !== "1")("private-talk-account.sh
       expect([stranger.code, stranger.text]).toEqual([
         1,
         expect.stringContaining(
-          `${agentB}/policy.json could hold a grant, and it is not in the folder of agent-a`,
+          `${agentB}/policy.json could hold a grant, and that is not where bob writes the one of agent-a`,
         ),
       ]);
       expect(asRoot(`cat ${agentB}/policy.json`).text).toBe(signedIn);
       expect(grants()).toBe(three);
       expect(revoked()).toEqual([]);
       asRoot(`rm -r ${agentB}`);
+      // The names of bob in other letters: on a case-insensitive volume a revoke would take or lose them.
+      // Then names that neither bob nor the script gives, and a link in the place of each folder on the
+      // way to the grant: the search does not look behind it.
+      const links = [`${LIVE}/.bob`, `${LIVE}/.bob/host`, dirname(GRANT), GRANT];
+      for (const [from, to, named] of [
+        // Three files are in there, and macOS names any of them first.
+        [`${LIVE}/.bob`, `${LIVE}/.Bob`, ""],
+        ...[
+          ["policy.json", "Policy.json"],
+          ["policy.json.tmp", "policy.json.TMP"],
+          ["policy.json.tmp", "policy.json.CUT.1.1"],
+          ["policy.json.tmp", "policy.json.cut.x.1"],
+          ["policy.json.tmp", "policy.json.bak"],
+        ].map(([from, to]) => [`${GRANT}/${from}`, `${GRANT}/${to}`, `${GRANT}/${to}`]),
+        ...links.map((link) => [link, `${LIVE}/elsewhere`, link]),
+      ]) {
+        const isLink = named === from;
+        expect(asRoot(`mv ${from} ${to}${isLink ? ` && ln -s ${to} ${from}` : ""}`).code).toBe(0);
+        const { code, text } = script("remove");
+        const said = `${named} could hold a grant, and that is not where bob writes the one of agent-a`;
+        expect([to, code, text]).toEqual([to, 1, expect.stringContaining(said)]);
+        expect(asRoot(`${isLink ? `rm ${from} && ` : ""}mv ${to} ${from}`).code).toBe(0);
+        expect(grants()).toBe(three);
+        expect(revoked()).toEqual([]);
+      }
       // On a case-insensitive volume, a home whose name has got other letters is still the home.
       const users = dirname(LIVE);
       expect(
@@ -792,7 +818,11 @@ describe.skipIf(process.env.BOB_ACCOUNT_PROOFS !== "1")("private-talk-account.sh
         write("policy.json", signedIn);
         const temp = temporary();
         isCut(command, cutBefore(command, "remove"));
-        expect(script("remove")).toMatchObject({ code: 0 });
+        // Before the account goes, its folder for temporary files is in the record. So the next run finds
+        // it there, also when macOS does not name it again.
+        const mute = `sudo() { case "$*" in *getconf*) return 70;; esac; command sudo "$@"; }`;
+        const next = command === "dscl*-delete*" ? after(mute, "remove") : script("remove");
+        expect([command, next]).toMatchObject([command, { code: 0 }]);
         expect([command, revoked()]).toEqual([command, [...tokens]]);
         expect(machine()).toBe(before);
         isGone(temp);
@@ -837,11 +867,19 @@ describe.skipIf(process.env.BOB_ACCOUNT_PROOFS !== "1")("private-talk-account.sh
         const { code, text } = script("remove");
         expect([code, text]).toEqual([1, expect.stringContaining("The account stays.")]);
       }
+      // With `--without-revoke` such a name gets its line. The file is not moved for it, and Google is not
+      // asked. On a case-insensitive volume bob takes the first one for its own .tmp and clears it away.
+      const names = ["policy.json.TMP", "policy.json.bak"];
+      for (const name of names) write(name, second);
       const { code, text } = script("remove --without-revoke");
       expect([code, text]).toEqual([
         0,
         expect.stringContaining("myaccount.google.com/connections"),
       ]);
+      for (const name of names) {
+        expect(text).toContain(`${GRANT}/${name} could hold a grant, and that is not where bob`);
+        expect(text).not.toContain(`${name} could not be moved`);
+      }
       expect(revoked()).toEqual([]);
       expect(machine()).toBe(before);
     },
@@ -863,7 +901,9 @@ describe.skipIf(process.env.BOB_ACCOUNT_PROOFS !== "1")("private-talk-account.sh
         ]);
         expect(asRoot("id _bobtalk").code).toBe(0);
       }
-      asRoot(`mv ${GRANT}/policy.json ${GRANT}/policy.json.tmp; chown root ${GRANT}`);
+      asRoot(
+        `mv ${GRANT}/policy.json ${GRANT}/policy.json.tmp; touch ${GRANT}/Policy.json; chown root ${GRANT}`,
+      );
       const agentB = `${dirname(GRANT)}/agent-b/policy.json`;
       asRoot(`mkdir ${dirname(agentB)}; touch ${agentB}`);
       // A folder for temporary files that macOS does not let go stays, and `remove` goes on.
@@ -874,7 +914,11 @@ describe.skipIf(process.env.BOB_ACCOUNT_PROOFS !== "1")("private-talk-account.sh
       );
       expect([kept.code, kept.text]).toEqual([0, expect.stringContaining(`macOS keeps ${temp}`)]);
       expect(kept.text).toContain("myaccount.google.com/connections");
-      expect(kept.text).toContain(`${agentB} could hold a grant, and it is not in the folder of`);
+      // What is not where bob writes it is named, and nothing is moved for it.
+      for (const file of [agentB, `${GRANT}/Policy.json`]) {
+        expect(kept.text).toContain(`${file} could hold a grant, and that is not where bob writes`);
+        expect(kept.text).not.toContain(`${file} could not be moved`);
+      }
       expect(kept.text).toContain("Removed: ");
       expect(asRoot(`ls -d ${DIR}`).code).not.toBe(0);
       expect(asRoot(`ls -d ${temp}`).code).toBe(0);
@@ -977,9 +1021,24 @@ describe.skipIf(process.env.BOB_ACCOUNT_PROOFS !== "1")("private-talk-account.sh
   );
 
   it(
-    "leaves alone what somebody else has made after a cut run, although the record names it",
+    "leaves foreign things alone after a cut run",
     () => {
       // Each `setup` goes on where the one before was cut.
+      const refused = (command: string, what: string, make: string, unmake: string) => {
+        expect([command, asRoot(make).code]).toEqual([command, 0]);
+        const all = () =>
+          `${machine()}${asRoot(`cat ${DIR}/made ${LIVE}/letter; ls ${LIVE}`).text}`;
+        const other = all();
+        for (const next of [small, "remove", "remove --without-revoke"]) {
+          const { code, text } = script(next, "y\n");
+          expect([command, next, code, text]).toEqual([
+            ...[command, next, 1],
+            expect.stringContaining(`${what} is there, but not from this script`),
+          ]);
+          expect(all()).toBe(other);
+        }
+        asRoot(unmake);
+      };
       for (const [command, what, make, unmake] of [
         [
           "mv*sshd_config.d*RULE?",
@@ -993,10 +1052,20 @@ describe.skipIf(process.env.BOB_ACCOUNT_PROOFS !== "1")("private-talk-account.sh
           "dscl . -create /Users/_bobtalk RealName Another",
           "dscl . -delete /Users/_bobtalk",
         ],
+        // The account has no number yet. A foreign directory has the number that it would get.
+        [
+          "dscl*UniqueID*id?",
+          `the home ${LIVE}`,
+          `id=499; while dscl . -list /Users UniqueID | grep -qw $id; do id=$((id - 1)); done;
+            mkdir ${LIVE}; echo mine > ${LIVE}/letter; chown $id ${LIVE};
+            [ $(stat -f %u ${LIVE}) = $id ]`,
+          `rm -r ${LIVE}`,
+        ],
+        // Nobody has this number, and it is not in the record.
         [
           "mv*new/home*LIVE?",
           `the home ${LIVE}`,
-          `mkdir ${LIVE}; echo mine > ${LIVE}/letter`,
+          `mkdir ${LIVE}; echo mine > ${LIVE}/letter; chown 31999 ${LIVE}`,
           `rm -r ${LIVE}`,
         ],
         [
@@ -1007,20 +1076,36 @@ describe.skipIf(process.env.BOB_ACCOUNT_PROOFS !== "1")("private-talk-account.sh
         ],
       ] as const) {
         isCut(command, cutBefore(command, small));
-        asRoot(make);
-        const all = () =>
-          `${machine()}${asRoot(`cat ${DIR}/made ${LIVE}/letter; ls ${LIVE}`).text}`;
-        const other = all();
-        for (const next of [small, "remove", "remove --without-revoke"]) {
-          const { code, text } = script(next, "y\n");
-          expect([command, next, code, text]).toEqual([
-            ...[command, next, 1],
-            expect.stringContaining(`${what} is there, but not from this script`),
-          ]);
-          expect(all()).toBe(other);
-        }
-        asRoot(unmake);
+        refused(command, what, make, unmake);
       }
+      const unsaid = "macOS does not say which numbers are taken";
+      // The account has its number now, and no home. Without an answer it gets no other number.
+      const half = machine();
+      const mute = after(numbers, "remove");
+      expect([mute.code, mute.text]).toEqual([1, expect.stringContaining(unsaid)]);
+      expect(machine()).toBe(half);
+      expect(script("remove")).toMatchObject({ code: 0 });
+      expect(machine()).toBe(before);
+      // `remove` is cut when the account and its home are gone. Another account gets the number, and a
+      // home in this place.
+      done(small);
+      const number = asRoot("id -u _bobtalk").text.trim();
+      // It has the number while the account is there, too: that takes the home from nobody.
+      asRoot(`dscl . -create /Users/_other UniqueID ${number}`);
+      const late = "find*DIR*exec*";
+      isCut(late, cutBefore(late, "remove"));
+      refused(
+        late,
+        `the home ${LIVE}`,
+        `mkdir ${LIVE}; echo mine > ${LIVE}/letter; chown ${number} ${LIVE}`,
+        `dscl . -delete /Users/_other; rm -r ${LIVE}`,
+      );
+      // With nobody else on the number the home is the script's, but only when macOS says so.
+      asRoot(`mkdir ${LIVE}; chown ${number} ${LIVE}`);
+      const orphan = machine();
+      const silent = after(numbers, "remove");
+      expect([silent.code, silent.text]).toEqual([1, expect.stringContaining(unsaid)]);
+      expect(machine()).toBe(orphan);
       expect(script("remove")).toMatchObject({ code: 0 });
       expect(machine()).toBe(before);
     },
