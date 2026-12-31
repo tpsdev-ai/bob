@@ -1693,6 +1693,17 @@ describe("private answers check (bob#478)", () => {
       },
       start: "on",
     },
+    "a grant that can look nothing up, with a model file that is not there": {
+      block: `${BLOCK}  server:\n    program: /bin/sh\n    model_file: /nowhere/model.gguf\n`,
+      policy: { operations: ["messages.get"] },
+      line: {
+        status: "fail",
+        detail:
+          "the Google grant allows neither events.list nor messages.list with messages.get, so there is nothing to look up",
+        fix: `run ${REVOKE} until it says revoked, add the operations to the grant, run ${SETUP}`,
+      },
+      start: "on",
+    },
     "a grant with mail and no calendar list": {
       policy: { operations: ["messages.list", "messages.get"] },
       line: { status: "ok", detail: SET_UP },

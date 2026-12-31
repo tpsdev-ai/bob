@@ -1,7 +1,9 @@
 // bob#613: the BUILT `bob talk` under Node, the runtime bob ships on, for test/shell/talk-613.test.ts.
 // The terminal, the policy, the broker, the model's HTTP and, on macOS, the locks are real.
 // Google and the receipt store are fakes.
-import { copyFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import childProcess from "node:child_process";
+import { closeSync, copyFileSync, existsSync, openSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileTokens, googleBrokerServices } from "../../../dist/shell/google-broker/credentials.js";
@@ -16,12 +18,28 @@ import { DEFAULT_PROVIDER_REGISTRY } from "../../../dist/shell/provider-registry
 import { runTalk } from "../../../dist/shell/talk.js";
 import * as fake from "../../shell/google-fake-478.ts";
 
-const { root, port, idleMs, turnMs, mails, title, googleMs, badToken, tokenHeld } = JSON.parse(
-  process.env.BOB_TALK_TEST,
-);
+const { root, port, idleMs, turnMs, mails, title, googleMs, badToken, tokenHeld, noFileLeft } =
+  JSON.parse(process.env.BOB_TALK_TEST);
 const hostRoot = join(root, "host");
 // Node gives this one to every program it starts, unless told otherwise. Set here, it is not for Node.
 process.env.NODE_V8_COVERAGE = join(root, "coverage");
+
+if (noFileLeft) {
+  // Node starts the program while this process has all the files open that it may open.
+  const { spawn } = childProcess;
+  childProcess.spawn = (...args) => {
+    const held = [];
+    try {
+      for (;;) held.push(openSync("/dev/null"));
+    } catch {}
+    try {
+      return spawn(...args);
+    } finally {
+      for (const file of held) closeSync(file);
+    }
+  };
+  syncBuiltinESMExports();
+}
 
 // Files with which the test changes things during a talk.
 const swapPolicy = (file) => {

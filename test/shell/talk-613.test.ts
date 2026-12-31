@@ -137,9 +137,13 @@ interface Settings {
     | "never ready"
     | "no model"
     | "dies"
+    | "ready and gone"
     | "missing"
     | "stubborn"
-    | "too long";
+    | "too long"
+    | "no file left";
+  /** The program is started while the talk can open no more files. */
+  noFileLeft?: boolean;
   /** Google answers for a token only when the test writes the file `token-go`. */
   tokenHeld?: boolean;
 }
@@ -172,7 +176,7 @@ function setUp({
     mkdirSync(join(root, name), { recursive: true });
   }
   const paths = { program: join(root, "program"), model_file: join(root, "model.gguf") };
-  // Longer than any system takes for the arguments of a program.
+  // Too long for the arguments of a program: its start fails at once, with E2BIG.
   if (program === "too long") paths.program = `/${"a".repeat(3_000_000)}`;
   const own = program && `  server: ${JSON.stringify(paths)}\n`;
   const yaml = YAML.replace("model: local-a", `model: ${name}`).replace(
@@ -1117,9 +1121,11 @@ describe("bob talk: a model program of its own (bob#613)", () => {
     LIMIT,
   );
 
-  // A line of the trail keeps a name of at most 64 characters of its own; bob adds `:local`.
+  // A line of the trail keeps a name of at most 64 characters of its own. bob adds `:local` to a name
+  // that does not end in it, in small letters or in capitals.
   for (const [model, kept] of [
     ["local-a", "local-a:local"],
+    ["local-a:LOCAL", "local-a:LOCAL"],
     [`local-${"a".repeat(53)}`, "other"],
   ] as const) {
     it(
@@ -1134,7 +1140,7 @@ describe("bob talk: a model program of its own (bob#613)", () => {
         const [file] = auditTrail(AGENT, join(t.root, "home")).files;
         const lines = file?.lines.filter((l) => l.k === "model" || l.k === "model.end") ?? [];
         expect(lines.map((l) => l.k)).toEqual(["model", "model.end", "model", "model.end"]);
-        expect(lines.filter((l) => l.k === "model").map((l) => l.model)).toEqual([kept, kept]);
+        expect(lines.map((l) => l.model)).toEqual([kept, kept, kept, kept]);
       },
       LIMIT,
     );
@@ -1145,12 +1151,16 @@ describe("bob talk: a model program of its own (bob#613)", () => {
     ["too long", false, /has ended\. spawn E2BIG/],
     ["missing", false, /has ended\. .*(not found|no such file)/i],
     ["dies", true, /has ended\. Start/],
+    ["ready and gone", false, /has ended\. Start/],
+    ["no file left", true, /has ended\. spawn \/bin\/sh EMFILE Start/],
   ] as const) {
     it(
       `own-model-ends: with a program that is or does "${program}", the talk says so and ends`,
       async () => {
         const t = setUp({ program });
-        const talk = t.open();
+        // A small limit: the harness has all these files open soon.
+        const few = ["sh", "-c", `ulimit -n 256; exec node '${HARNESS}'`];
+        const talk = program === "no file left" ? t.open({ noFileLeft: true }, few) : t.open();
         if (asks) talk.type("a secret\r");
         expect(await talk.ends()).toBe(1);
         const text = talk
@@ -1159,8 +1169,10 @@ describe("bob talk: a model program of its own (bob#613)", () => {
           .replaceAll("\r\n", " ")
           .replaceAll(/ {2,}/g, " ");
         expect(text).toMatch(said);
-        expect(text).toContain(`"bob doctor ${AGENT}" looks at the program's files.`);
+        expect(text).toContain(`"bob doctor ${AGENT}" checks the setup.`);
+        // No stack trace, and no line that came with or after the one that names the port.
         expect(text).not.toContain("node:");
+        expect(text).not.toContain("I srv");
         expect(talk.screen().split("has ended.")).toHaveLength(2);
         expect(t.requests).toEqual([]);
       },
@@ -1188,9 +1200,9 @@ describe("bob talk: a model program of its own (bob#613)", () => {
         await talk.shows("back");
         const over = Date.now();
         await gone();
-        // It is asked first, and has five seconds for its end.
+        // It is asked to stop. Only when it is still running after five seconds, it is killed.
         expect(existsSync(join(t.root, "program-told"))).toBe(true);
-        if (program === "stubborn") expect(Date.now() - over).toBeGreaterThan(3_500);
+        if (program === "stubborn") expect(Date.now() - over).toBeGreaterThan(4_700);
         expect(talk.child.exitCode).toBeNull();
       },
       LIMIT,

@@ -41,7 +41,7 @@ export function noAccess(name: string): string {
 /** What the talk says when its model program is gone. */
 const programEnded = (name: string, last: string): string =>
   `The talk's model program has ended. ${last}`.trimEnd() +
-  `\nStart the talk again. If that does not help: "bob doctor ${name}" looks at the program's files.`;
+  `\nStart the talk again. If that does not help: "bob doctor ${name}" checks the setup.`;
 
 const LAPSED = "The Google grant has changed or ended: the talk ends.";
 
@@ -215,7 +215,7 @@ export async function converse(
     // readline would go up by the rows of what was typed before, over the text.
     Object.assign(lines, { prevRows: 0 });
   };
-  // From outside the questions: a sign-in is needed, or the talk's model program is gone.
+  // A sign-in is needed, the grant has changed or ended, or the talk's model program is gone.
   talk.end = (text, code) => {
     say(text);
     end(code);

@@ -53,14 +53,15 @@ private_answers:
   has it, too. `model_file` is a GGUF file that has the model's chat template in it. The account of the
   talk should be able to run the program and to read the model file. Only the administrator should be able to
   change them or a folder above them. bob does not install or update them.
-- The talk starts the program. When the talk is over, also after a closed terminal or a killed bob, the
-  program is told to end, and after five seconds it is ended. It listens on 127.0.0.1 and takes a question
-  only with a key that this talk has made. The prompt does not wait for it: the model is loaded while you
-  type. A question that is faster waits for it, within its 90 seconds.
+- The talk starts the program. When the talk ends, also by a closed terminal or a killed bob, the program
+  is asked to stop. If it is still running after five seconds, it is killed. It listens on 127.0.0.1 and
+  takes a question only with a key that this talk has made. The prompt does not wait for it: the model is
+  loaded while you type. A question that is faster waits for it, within its 90 seconds.
 - The program loads `model_file`, whatever `model` says. `model` is still required and cannot be an Ollama
-  cloud model. With `:local` behind it, it is the name in the audit trail; one that is longer than 64
-  characters then, or has others than `A-Za-z0-9._:/-`, stands there as `other`. Plan the memory for
-  this model in addition to what other programs have loaded.
+  cloud model. It is also the name in the audit trail: bob appends `:local` unless the name already ends
+  in it, ignoring case. When the resulting name is longer than 64 characters or has others than
+  `A-Za-z0-9._:/-`, the trail has `other`. Plan the memory for this model in addition to what other
+  programs have loaded.
 
 ## What it needs
 
@@ -205,8 +206,9 @@ sign-in and ends with exit code 77. `bob talk --ssh` then tries one. During an u
 ends with 1 instead.
 
 `The talk's model program has ended.` comes before the end of the talk, with exit code 1. When the program
-ended before the model was loaded, its last line stands there, too. With an active grant, `bob doctor agent-a` looks whether both are files
-that this account can run and read. To see what the program says when it starts, run
+ended before the model was loaded, its last line stands there, too. After the settings and grant checks
+pass, `bob doctor agent-a` checks that the program is an executable regular file and the model file is a
+readable regular file, stopping at the first failure. To see what the program says when it starts, run
 `<program> --model <model_file> --host 127.0.0.1`.
 
 On macOS: when the file `~/.bob/host/google/agent-a/journal/writer.lock` has something in it, end every bob of
