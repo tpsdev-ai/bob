@@ -19,8 +19,8 @@ import {
   openPrivateReadServices,
   type PrivateReadServices,
 } from "./google-broker/read-services.js";
-import { DEFAULT_FLAIR_URL } from "./init.js";
 import { assertPrivateSessionTools } from "./private-composition.js";
+import type { PrivateModelServer } from "./private-model.js";
 import { assertPrivateModel, installProvenanceGuard, ProvenanceTag } from "./provenance-guard.js";
 import { DEFAULT_PROVIDER_REGISTRY, type ProviderRegistry } from "./provider-registry.js";
 import { recordModelCalls } from "./trail/model-call.js";
@@ -44,12 +44,15 @@ export interface PrivateAnswersOptions {
   readonly google: { readonly hostRoot: string; readonly agent: string };
   readonly granted: GooglePolicy;
   readonly settings?: PrivateAnswersBlock;
-  readonly flair?: { readonly url: string; readonly agentId: string };
+  /** The talk's own model program. Without it, the registry's local row answers. */
+  readonly server?: Promise<PrivateModelServer>;
   /** Called when a read finds that the grant has changed or ended. */
   readonly grantLost?: () => void;
+  /** Called when a refresh token that a lookup needs is missing, or Google refuses it. */
+  readonly accessEnded?: () => void;
   readonly registry?: Pick<ProviderRegistry, "find">;
-  /** The talk's recorder, when this process keeps a trail. */
-  readonly trail?: TrailRecorder | undefined;
+  /** The talk's recorder. Reads without it cannot be written. */
+  readonly trail: TrailRecorder;
   // Test seams.
   readonly openServices?: () => Promise<PrivateReadServices>;
   readonly now?: () => Date;
@@ -420,7 +423,8 @@ function resultText(
 async function openPrivateModel(
   registry: Pick<ProviderRegistry, "find">,
   { model: name, contextWindow }: PrivateAnswersBlock,
-  trail?: TrailRecorder,
+  trail: TrailRecorder,
+  started?: PrivateModelServer,
 ) {
   // bob#613: a name in Ollama can stand for a model on another host. Asked for with `:local`,
   // Ollama serves the model itself or refuses.
@@ -428,7 +432,8 @@ async function openPrivateModel(
   const row = registry.find(PROVIDER);
   if (row?.endpoint === undefined) throw new NoAnswer("no local model row");
   // The guard takes a loopback address, not a name that has to be resolved.
-  const endpoint = row.endpoint.replace(/^http:\/\/localhost(?=[:/])/, "http://127.0.0.1");
+  const endpoint =
+    started?.endpoint ?? row.endpoint.replace(/^http:\/\/localhost(?=[:/])/, "http://127.0.0.1");
   const runtime = await ModelRuntime.create({
     credentials: new InMemoryCredentialStore(),
     modelsPath: null,
@@ -447,8 +452,8 @@ async function openPrivateModel(
   tag.write("private", "google-read");
   const binding = { rows: [{ runtime: row.runtime, auth: row.auth, endpoint }], ratified: [] };
   const budget = { maxOutputTokens: OUTPUT_TOKENS, reasoning: "off" } as const;
-  installBaseUrlTransport(runtime, PROVIDER, endpoint, row.request, budget);
-  if (trail !== undefined) recordModelCalls(runtime, trail);
+  installBaseUrlTransport(runtime, PROVIDER, endpoint, row.request, budget, started?.key);
+  recordModelCalls(runtime, trail);
   installProvenanceGuard(runtime, { tag, binding });
   const model = runtime.getModel(PROVIDER, id);
   assertPrivateModel(binding, model);
@@ -457,7 +462,7 @@ async function openPrivateModel(
 }
 
 /** The names of the calendars the grant shares. A setting that does not fit it throws. */
-export function sharedNames(policy: GooglePolicy, settings: PrivateAnswersBlock, flairId?: string) {
+export function sharedNames(policy: GooglePolicy, settings: PrivateAnswersBlock) {
   const refuse = (detail: string) => new Error(`bob.yaml "private_answers:" block: ${detail}`);
   let names: string[];
   try {
@@ -467,9 +472,6 @@ export function sharedNames(policy: GooglePolicy, settings: PrivateAnswersBlock,
       `"calendars" must give one name to each calendar the Google grant shares, and to no other.`,
     );
   }
-  if ([policy.agent, policy.issuer, flairId].includes(settings.receiptsIdentity)) {
-    throw refuse(`"receipts_identity" must differ from the agent and from the grant's issuer.`);
-  }
   return names.filter((_, index) => policy.calendars[index]?.role === "share");
 }
 
@@ -478,9 +480,9 @@ export function createPrivateAnswers(options: PrivateAnswersOptions): AnswerQues
   const { google, granted, settings } = options;
   const off = (why: string) => new Error(`bob: private answers are off: ${why}`);
   if (settings === undefined) throw off("bob.yaml has no private_answers block");
-  const shared = sharedNames(granted, settings, options.flair?.agentId);
+  const shared = sharedNames(granted, settings);
   if (!grantIsCurrent(google.hostRoot, granted)) throw off("the Google grant is not active");
-  const { timeZone, receiptsIdentity, contextWindow, calendars: calendarNames } = settings;
+  const { timeZone, contextWindow, calendars: calendarNames } = settings;
   // One day less than the grant's window: a day can have 25 hours.
   const window = effectiveTaskLimits(granted).windowDays - 1;
   const upcomingDays = Math.max(1, Math.min(COMING_DAYS, window));
@@ -490,10 +492,15 @@ export function createPrivateAnswers(options: PrivateAnswersOptions): AnswerQues
   };
   const names = [...calendarTable(granted, calendarNames).byAlias.values()];
   const own = names.find((name) => !shared.includes(name));
-  const flairUrl = options.flair?.url ?? DEFAULT_FLAIR_URL;
   const openServices =
     options.openServices ??
-    (() => openPrivateReadServices({ ...google, granted, receiptsIdentity, flairUrl }));
+    (() =>
+      openPrivateReadServices({
+        ...google,
+        granted,
+        trail: options.trail,
+        ...(options.accessEnded === undefined ? {} : { accessEnded: options.accessEnded }),
+      }));
 
   return async (admission, question, show) => {
     const signal = AbortSignal.timeout(options.turnMs ?? TURN_MS);
@@ -527,7 +534,7 @@ export function createPrivateAnswers(options: PrivateAnswersOptions): AnswerQues
     const lookUp = async (reads: PrivateReads, call: ToolCall): Promise<string> => {
       const trail = options.trail;
       const tool = reads.tools.find(({ name }) => name === call.name)?.name;
-      const no = (why: string) => trail?.record("tool.no", { name: call.name, why });
+      const no = (why: string) => trail.record("tool.no", { name: call.name, why });
       if (lookups.length === LOOKUPS) {
         no("limit");
         throw new NoAnswer("lookup limit");
@@ -553,9 +560,9 @@ export function createPrivateAnswers(options: PrivateAnswersOptions): AnswerQues
         no("repeated");
         return JSON.stringify({ error: ASKED_BEFORE });
       }
-      const start = trail?.ms() ?? 0;
-      const step = trail?.record("tool", { name: tool });
-      if (trail !== undefined && step === undefined) throw new NoAnswer("no audit trail");
+      const start = trail.ms();
+      const step = trail.record("tool", { name: tool });
+      if (step === undefined) throw new NoAnswer("no audit trail");
       let end: Record<string, unknown> = { name: tool, res: "failed" };
       try {
         lookup = reads.execute(tool, input);
@@ -580,14 +587,15 @@ export function createPrivateAnswers(options: PrivateAnswersOptions): AnswerQues
         if (err instanceof NoAnswer && err.message === "time limit") end.res = "timeout";
         throw err;
       } finally {
-        trail?.record("tool.end", { ...end, ms: trail.ms() - start }, { step });
+        trail.record("tool.end", { ...end, ms: trail.ms() - start }, { step });
       }
     };
 
     /** Ask the model, run the lookups it wants, and return its text. */
     const answer = async (): Promise<string> => {
       const registry = options.registry ?? DEFAULT_PROVIDER_REGISTRY;
-      const local = openPrivateModel(registry, settings, options.trail);
+      const started = options.server && (await within(options.server, signal));
+      const local = openPrivateModel(registry, settings, options.trail, started);
       const { runtime, model } = await within(local.catch(orElse("local model refused")), signal);
       const token = admission.activeAdmission();
       if (token === undefined) throw new NoAnswer("not admitted");
@@ -599,7 +607,7 @@ export function createPrivateAnswers(options: PrivateAnswersOptions): AnswerQues
       const tools = reads.tools.map((tool) => tool.name);
       if (tools.length === 0) throw new NoAnswer("no read tool in the grant");
       assertPrivateSessionTools("google-read", tools);
-      options.trail?.setRegisteredTools(tools);
+      options.trail.setRegisteredTools(tools);
       const mail = tools.some((name) => name.startsWith("mail_"));
       const systemPrompt = privateSystemText(today, timeZone, shared, mail, own);
       const messages: Message[] = [{ role: "user", content: question, timestamp: Date.now() }];
@@ -661,7 +669,7 @@ export function createPrivateAnswers(options: PrivateAnswersOptions): AnswerQues
       text = await answer();
     } catch (err) {
       reason = err instanceof NoAnswer ? err.message : "error";
-      for (const { name } of waiting) options.trail?.record("tool.no", { name, why: "given-up" });
+      for (const { name } of waiting) options.trail.record("tool.no", { name, why: "given-up" });
     }
     // After the text, the reads close as soon as they are open: a lookup still running goes on to no other calendar.
     const closed = opening?.then((reads) => reads.close());

@@ -556,7 +556,6 @@ describe("bob#478 — production sessions of an agent with a Google policy", () 
         ["active", { status: "active" }],
         ["revoking", { status: "revoking" }],
         ["revoked", { status: "revoked" }],
-        ["expired", { status: "active", expiresAt: "2020-01-01T00:00:00Z" }],
       ] as const) {
         writeGooglePolicy(join(root, ".bob", "host"), basePolicy(over));
         await expect(start(), label).rejects.toThrow(REFUSED);

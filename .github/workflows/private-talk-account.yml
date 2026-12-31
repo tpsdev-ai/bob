@@ -1,0 +1,101 @@
+name: Private Talk Account
+
+# bob#613: makes the account of docs/private-talk-account.md on GitHub's Mac, signs in, asks and
+# removes it. No secret, no real Google, no real model. Its own workflow, because hosted macOS
+# runners are few and all repositories of the organization share them.
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/private-talk-account.yml"
+      - "scripts/junit-no-skips.sh"
+      - "scripts/private-talk-account.sh"
+      - "scripts/stage-package.mjs"
+      - "src/shell/bob-yaml.ts"
+      - "src/shell/google-broker/**"
+      - "src/shell/google-command.ts"
+      - "src/shell/private-answers.ts"
+      - "src/shell/private-model.ts"
+      - "src/shell/talk.ts"
+      - "test/fixtures/private-talk/**"
+      - "test/fixtures/talk/model-program.mjs"
+      - "test/shell/private-talk-account-613.test.ts"
+      - "test/shell/terminal-613.ts"
+  schedule:
+    # Tuesdays 09:30 UTC.
+    - cron: "30 9 * * 2"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: private-talk-account-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  account:
+    name: Private Talk Account
+    # `xcode-27` is GitHub's name for its Mac with macOS 27.
+    strategy:
+      fail-fast: false
+      matrix:
+        mac: [macos-latest, xcode-27]
+    runs-on: ${{ matrix.mac }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: "1.4.4"
+      - name: Lockfile release-age bake
+        run: bun --no-install scripts/check-lockfile-release-age.mjs
+      # GitHub's shell may do more than a person's: it has Full Disk Access. A login with ssh has not.
+      # So root's part runs from such a login, too.
+      - name: A login with ssh
+        run: |
+          set -eu
+          key=$RUNNER_TEMP/key
+          sw_vers
+          nc -z 127.0.0.1 22 || {
+            sudo launchctl enable system/com.openssh.sshd
+            sudo launchctl bootstrap system /System/Library/LaunchDaemons/ssh.plist
+          }
+          ssh-keygen -q -t ed25519 -N "" -f "$key"
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          cat "$key.pub" >>~/.ssh/authorized_keys
+          chmod 600 ~/.ssh/authorized_keys
+          printf 'Host *\n  IdentityFile %s\n  BatchMode yes\n  StrictHostKeyChecking accept-new\n' "$key" >~/.ssh/config
+          ssh 127.0.0.1 sudo id -u
+      # Where "Remote Login" is open to all users, macOS has no list under this name.
+      - name: Remote Login for all users
+        if: matrix.mac == 'xcode-27'
+        run: |
+          list=com.apple.access_ssh
+          ! dscl . -read "/Groups/$list" >/dev/null 2>&1 ||
+            sudo dscl . -change "/Groups/$list" RecordName "$list" "$list-disabled"
+          ssh 127.0.0.1 id -un
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      # The staged package, packed again with node and with what stands in for Google and the model.
+      - name: The package
+        run: |
+          set -eu
+          tar -xzf "$(node scripts/stage-package.mjs "$RUNNER_TEMP" | tail -n 1)" -C "$RUNNER_TEMP"
+          cp test/fixtures/private-talk/false-google.mjs test/fixtures/talk/model-program.mjs "$RUNNER_TEMP/package/"
+          cp "$(node -p process.execPath)" "$RUNNER_TEMP/package/real-node"
+          tar -czf "$RUNNER_TEMP/bob.tgz" -C "$RUNNER_TEMP" package
+      - name: Make, sign in, ask, check, cut, remove (no skips)
+        env:
+          BOB_ACCOUNT_PROOFS: "1"
+          BOB_ACCOUNT_KEY: ${{ runner.temp }}/key
+          BOB_ACCOUNT_PACKAGE: ${{ runner.temp }}/bob.tgz
+        run: |
+          set -eu
+          report="$RUNNER_TEMP/account.xml"
+          bun test test/shell/private-talk-account-613.test.ts --reporter=junit --reporter-outfile="$report"
+          scripts/junit-no-skips.sh "$report"

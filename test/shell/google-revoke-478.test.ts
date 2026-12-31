@@ -57,6 +57,7 @@ import {
   talkOrigin,
   writeOAuthClient,
 } from "./google-fake-478.js";
+import { heldMessage as held, holdLock, KERNEL_LOCK } from "./google-locks-613.js";
 
 let hostRoot: string;
 const opened: GoogleGrant[] = [];
@@ -207,15 +208,19 @@ describe("bob#478 stage 2 — the policy status", () => {
     }
   });
 
-  it("a policy of version 1 or 2 refuses, naming bob google setup; at version 3 an absent or unknown status refuses", () => {
+  it("a policy of version 1, 2 or 3 refuses, naming bob google setup; at version 4 an absent or unknown status refuses", () => {
     const { status: _status, ...noStatus } = basePolicy() as GooglePolicy;
     const path = googlePolicyPath(hostRoot, AGENT);
     mkdirSync(googlePolicyDir(hostRoot, AGENT), { recursive: true, mode: 0o700 });
     const old = (version: number) =>
-      `bob: the Google policy for "agent-a" at ${path} is malformed (policy version ${version} is not supported: revoke any remaining credentials with bob google revoke, move the unsupported policy file aside, then rerun bob google setup)`;
+      `bob: the Google policy for "agent-a" at ${path} is malformed (policy version ${version} is no longer supported; once this file may be removed, bob google setup can write a new one on macOS with a usable login keychain)`;
     const cases: Array<[unknown, string]> = [
       [{ ...noStatus, version: 1 }, old(1)],
       [{ ...basePolicy(), version: 2, principalId: "1", dmChannelId: "2" }, old(2)],
+      [
+        { ...basePolicy(), version: 3, issuer: "operator-a", expiresAt: "2099-01-01T00:00:00Z" },
+        old(3),
+      ],
       [noStatus, 'is missing "status"'],
       [{ ...noStatus, status: "enabled" }, "status must be active, revoking or revoked"],
       [{ ...noStatus, status: null }, "status must be active, revoking or revoked"],
@@ -398,7 +403,7 @@ describe("bob#478 stage 2 — bob google revoke on a fake credential", () => {
     const malformed = await revoke(k2.store, google().egress);
     expect(malformed.code).toBe(1);
     expect(malformed.text).toContain("policy: unreadable, left in place");
-    expect(malformed.text).toContain("the policy is unreadable: restore or remove it");
+    expect(malformed.text).toContain("the unreadable policy can have held one: restore it");
     expect(k2.entries.size).toBe(0);
     expect(readFileSync(googlePolicyPath(hostRoot, AGENT), "utf8")).toBe("{not json");
   });
@@ -422,7 +427,7 @@ describe("bob#478 stage 2 — bob google revoke on a fake credential", () => {
   it("a policy revoke cannot rewrite stops it before any acknowledgement or remote call", async () => {
     writeGooglePolicy(hostRoot, basePolicy());
     const lock = join(googlePolicyDir(hostRoot, AGENT), "policy.lock");
-    writeFileSync(lock, "1\n", { mode: 0o600 });
+    const release = holdLock(lock);
     const k = seededKeychain();
     const g = google();
     const r = await revoke(k.store, g.egress);
@@ -432,12 +437,15 @@ describe("bob#478 stage 2 — bob google revoke on a fake credential", () => {
     expect(r.text).toMatch(/policy on disk: not read \(.*policy\.lock/);
     // The whole line, so the refusal is pinned in full (a suffix would fail).
     expect(r.lines).toContain(
-      `  policy: not disabled: bob: ${lock} exists (held by a running command or left behind); if no bob google command for this agent is running, remove it and rerun`,
+      KERNEL_LOCK
+        ? `  policy: not disabled: ${held(lock)}`
+        : `  policy: not disabled: bob: ${lock} exists (held by a running command or left behind); if no bob google command for this agent is running, remove it and rerun`,
     );
     expect(g.seen).toEqual([]);
     expect(k.entries.size).toBe(2);
     expect(status()).toBe("active");
     expect(entryPresent(lock)).toBe(true);
+    release();
   }, 20_000);
 });
 
@@ -530,6 +538,7 @@ describe("bob#478 stage 2 — bob google revoke (CLI glue)", () => {
         },
         out: (line: string) => out.push(line),
         err: (line: string) => err.push(line),
+        input: (async function* () {})(),
       },
     };
   }
@@ -697,22 +706,25 @@ describe("bob#478 stage 2 round 2 — revoke's pin, the lifecycle lock, step (7)
     expect(k.entries.size).toBe(0);
   });
 
-  it("L: a stale lifecycle lock (its pid is not running) refuses revoke after the disable, with the remedy, and stays in place", async () => {
-    writeGooglePolicy(hostRoot, basePolicy());
-    const dead = spawnSync(process.execPath, ["--version"]).pid;
-    const lock = googleLifecycleLockPath(hostRoot, AGENT);
-    writeFileSync(lock, `${dead}\n`, { mode: 0o600 });
-    const k = seededKeychain();
-    const g = google();
-    const r = await revoke(k.store, g.egress);
-    expect(r.code).toBe(1);
-    expect(r.text).toContain(`no process ${dead} is running: remove ${lock} and rerun`);
-    expect(r.text).toMatch(/policy on disk: status revoking, revision 2 /);
-    expect(status()).toBe("revoking");
-    expect(g.seen).toEqual([]);
-    expect(k.entries.size).toBe(2);
-    expect(readFileSync(lock, "utf8")).toBe(`${dead}\n`);
-  });
+  it.skipIf(KERNEL_LOCK)(
+    "L: a stale lifecycle lock (its pid is not running) refuses revoke after the disable, with the remedy, and stays in place",
+    async () => {
+      writeGooglePolicy(hostRoot, basePolicy());
+      const dead = spawnSync(process.execPath, ["--version"]).pid;
+      const lock = googleLifecycleLockPath(hostRoot, AGENT);
+      writeFileSync(lock, `${dead}\n`, { mode: 0o600 });
+      const k = seededKeychain();
+      const g = google();
+      const r = await revoke(k.store, g.egress);
+      expect(r.code).toBe(1);
+      expect(r.text).toContain(`no process ${dead} is running: remove ${lock} and rerun`);
+      expect(r.text).toMatch(/policy on disk: status revoking, revision 2 /);
+      expect(status()).toBe("revoking");
+      expect(g.seen).toEqual([]);
+      expect(k.entries.size).toBe(2);
+      expect(readFileSync(lock, "utf8")).toBe(`${dead}\n`);
+    },
+  );
 });
 
 describe("bob#478 stage 2 round 3 — revoke's comparison reads and its lock errors", () => {
@@ -776,6 +788,7 @@ describe("bob#478 stage 2 round 3 — revoke's comparison reads and its lock err
     const { k, state, store } = flakyKeychain(true);
     const g = google();
     const lines: string[] = [];
+    let release: (() => void) | undefined;
     const code = await revokeGoogleGrant({
       hostRoot,
       agent: AGENT,
@@ -783,7 +796,7 @@ describe("bob#478 stage 2 round 3 — revoke's comparison reads and its lock err
       egress: g.egress,
       out: (line) => {
         lines.push(line);
-        if (line === "use disabled") writeFileSync(lock, "1\n", { mode: 0o600 });
+        if (line === "use disabled") release = holdLock(lock);
       },
     });
     const text = lines.join("\n");
@@ -794,11 +807,12 @@ describe("bob#478 stage 2 round 3 — revoke's comparison reads and its lock err
     expect(state.deletes).toBe(0);
     expect(k.entries.size).toBe(2);
     expect(status()).toBe("revoking");
+    release?.();
   }, 30_000);
 });
 
 describe("bob#478 stage 2 round 6 — revoke's remedy follows the policy on disk", () => {
-  it("(R6 1) a policy that turns unreadable after the pin: the remedy is to restore or remove it, then rerun; nothing revoked or deleted", async () => {
+  it("(R6 1) a policy that turns unreadable after the pin: the remedy is to restore it, then rerun; nothing revoked or deleted", async () => {
     writeGooglePolicy(hostRoot, basePolicy());
     const path = googlePolicyPath(hostRoot, AGENT);
     const k = seededKeychain();
@@ -818,7 +832,7 @@ describe("bob#478 stage 2 round 6 — revoke's remedy follows the policy on disk
     expect(lines.slice(-3)).toEqual([
       "the grant changed or could not be compared while revoke ran",
       `  policy on disk: unreadable (${path})`,
-      `restore or remove ${path}, then rerun bob google revoke`,
+      `restore ${path} if you can, then rerun bob google revoke; remove it only when that says so`,
     ]);
     expect(lines.join("\n")).not.toContain("the error above is resolved");
     expect(g.seen).toEqual([]);

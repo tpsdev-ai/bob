@@ -1,0 +1,1 @@
+- **A Google grant has no end date (#613).** `bob google revoke` ends it. When Google withdraws its permission, the reads that need it fail and the grant stays active until it is revoked. The grant request has no `expiresAt` key. bob refuses a policy file of version 1, 2 or 3; the error of its first policy check names the steps to a new one.

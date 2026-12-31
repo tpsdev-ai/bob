@@ -309,7 +309,7 @@ describe("bob#478 stage 2 — the token refresh", () => {
       (e: Error) => e,
     );
     expect(err?.message).toBe(
-      "GOOGLE_REAUTH_REQUIRED: Google refused the stored credential; rerun bob google setup",
+      "GOOGLE_REAUTH_REQUIRED: a refresh token is missing, or Google refuses it; sign in again",
     );
     expect(`${err?.message}${err?.stack}${inspect(err)}`).not.toContain("expired or revoked");
     expect(g.seen.map((s) => s.url)).toEqual([TOKEN_URL]);
@@ -361,7 +361,7 @@ describe("bob#478 stage 2 — the token refresh", () => {
     }
   });
 
-  it("the holder serves a cached token while the grant on disk is the one it is for; any other policy, or its expiry, clears it and refuses, also when only the keychain read or the token request saw it", async () => {
+  it("with a fixed grant snapshot, the holder serves a cached token while the grant on disk is that one; a mismatch at the lookup, after a completed keychain read or after a successful refresh clears it and refuses", async () => {
     const other: Array<[string, () => void]> = [
       ["revoked", () => writeGooglePolicy(hostRoot, basePolicy({ status: "revoking" }))],
       ["replaced", () => writeGooglePolicy(hostRoot, basePolicy({ revision: 2 }))],
@@ -398,14 +398,6 @@ describe("bob#478 stage 2 — the token refresh", () => {
       expect(await rejection(after.finally(back)), name).toStartWith("GRANT_STALE");
       expect([cachedTokenCount(AGENT), late.seen.length], name).toEqual([0, 1]);
     }
-    const { g, ctx } = context(tokenReply);
-    const until = Date.parse(basePolicy().expiresAt);
-    let at = until - 1;
-    const clocked = { ...ctx, now: () => new Date(at) };
-    await accessTokenFor(clocked, "gmail");
-    at = until;
-    expect(await rejection(accessTokenFor(clocked, "gmail"))).toStartWith("GRANT_STALE");
-    expect([cachedTokenCount(AGENT), g.seen.length]).toEqual([0, 1]);
   });
 
   it("a lost grant clears the tokens of both services, whichever is asked for", async () => {

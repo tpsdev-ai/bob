@@ -2,7 +2,6 @@
 // and Google are fakes; the model runtime, the broker and the policy file are the real ones.
 
 import { afterEach, describe, expect, it, spyOn } from "bun:test";
-import { generateKeyPairSync } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, writeSync } from "node:fs";
 import * as os from "node:os";
 import { tmpdir } from "node:os";
@@ -40,7 +39,6 @@ const BLOCK = `private_answers:
   calendars:
     personal: ${PERSONAL}
     family: ${FAMILY}
-  receipts_identity: receipts-a
 `;
 const MODEL = "http://127.0.0.1:11434/v1/chat/completions";
 const DAY = { start: "2026-12-23T00:00:00-06:00", end: "2026-12-24T00:00:00-06:00" };
@@ -134,7 +132,7 @@ function harness(steps: Step[], setup: Setup = {}) {
   cleanups.push(() => spy.mockRestore());
 
   const { services, seen: google } = fake.fakeGoogle(reply);
-  const receipts = fake.memoryReceipts("receipts-a");
+  const receipts = fake.memoryReceipts();
   const answer = createPrivateAnswers({
     google: { hostRoot, agent: AGENT },
     granted,
@@ -142,6 +140,7 @@ function harness(steps: Step[], setup: Setup = {}) {
     openServices: async () => ({ services, receipts: receipts.store }),
     now: () => new Date("2026-12-22T18:00:00Z"),
     ...seams,
+    trail: seams.trail ?? new TrailRecorder({ agent: AGENT, home: root }),
   });
   /** The texts for the owner, and why each question without an answer has none. */
   const shown: string[] = [];
@@ -912,9 +911,6 @@ describe("private answers (bob#478)", () => {
       ["family:", "Family:", "calendars"],
       [`family: ${FAMILY}`, "", "calendars"],
       [`family: ${FAMILY}`, "family: other@example.com", "calendars"],
-      ["identity: receipts-a", "identity: ../a", "receipts_identity"],
-      ["identity: receipts-a", "identity: operator-a", "receipts_identity"],
-      ["identity: receipts-a", `identity: ${AGENT}`, "receipts_identity"],
       ["  model:", "  modle:", "modle"],
     ] as const) {
       const message = refusal({ block: BLOCK.replace(from, to) });
@@ -1288,6 +1284,7 @@ describe("private answers (bob#478)", () => {
       steps: Step[],
       opts: {
         tokenStatus?: () => number;
+        tokenBody?: () => Record<string, unknown>;
         onKeychain?: (hostRoot: string, granted: ReturnType<typeof fake.basePolicy>) => void;
       } = {},
     ) => {
@@ -1306,14 +1303,6 @@ describe("private answers (bob#478)", () => {
       const home = join(root, "home");
       const homeFolder = spyOn(os, "homedir").mockReturnValue(home);
       cleanups.push(() => homeFolder.mockRestore());
-      const keysDir = join(home, ".flair", "keys");
-      mkdirSync(keysDir, { recursive: true, mode: 0o700 });
-      const { privateKey } = generateKeyPairSync("ed25519");
-      writeFileSync(
-        join(keysDir, "receipts-a.key"),
-        privateKey.export({ type: "pkcs8", format: "pem" }),
-        { mode: 0o600 },
-      );
       fake.writeOAuthClient(hostRoot);
       const granted = fake.basePolicy({ ...GRANT });
       writeGooglePolicy(hostRoot, granted);
@@ -1341,7 +1330,8 @@ describe("private answers (bob#478)", () => {
         }
         if (url === fake.TOKEN_URL) {
           const status = opts.tokenStatus?.() ?? 200;
-          if (status !== 200) return Response.json({ error: "server_error" }, { status });
+          if (status !== 200)
+            return Response.json(opts.tokenBody?.() ?? { error: "server_error" }, { status });
           return Response.json({
             access_token: "ya29.calendar-a",
             expires_in: 3599,
@@ -1355,22 +1345,26 @@ describe("private answers (bob#478)", () => {
         ) {
           return Response.json(calendars({ url: parsed }).json);
         }
-        if (parsed.origin === DEFAULT_FLAIR_URL && parsed.pathname.startsWith("/Memory/")) {
-          return Response.json({});
-        }
         unexpected.push(`${method} ${url}`);
         throw new Error(`unexpected fetch: ${method} ${url}`);
       };
       const fetchSpy = spyOn(globalThis, "fetch").mockImplementation(respond as never);
       cleanups.push(() => fetchSpy.mockRestore());
 
+      const trail = new TrailRecorder({ agent: AGENT, home });
+      const turn = { n: trail.record("turn", { org: "talk" }) };
       let lost = 0;
+      let accessEnded = 0;
       const answer = createPrivateAnswers({
         google: { hostRoot, agent: AGENT },
         granted,
         settings: readPrivateAnswers(BLOCK),
+        trail,
         grantLost: () => {
           lost += 1;
+        },
+        accessEnded: () => {
+          accessEnded += 1;
         },
         now: () => new Date("2026-12-22T18:00:00Z"),
       });
@@ -1378,10 +1372,27 @@ describe("private answers (bob#478)", () => {
       const reasons: Array<string | undefined> = [];
       const ask = async (question: string) => {
         const { admission } = fake.admissionDouble(fake.talkOrigin());
-        reasons.push(await answer(admission, question, (text) => shown.push(text)));
+        reasons.push(
+          await trail.runInTurn(turn, () =>
+            answer(admission, question, (text) => shown.push(text)),
+          ),
+        );
         return shown.at(-1);
       };
-      return { ask, reasons, requests, fetched, unexpected, login, lost: () => lost };
+      return {
+        ask,
+        reasons,
+        requests,
+        fetched,
+        unexpected,
+        login,
+        trail,
+        turn,
+        root,
+        home,
+        lost: () => lost,
+        accessEnded: () => accessEnded,
+      };
     };
     const of = (seen: Array<{ method: string; url: string }>, prefix: string) =>
       seen.filter(({ url }) => url.startsWith(prefix));
@@ -1396,10 +1407,14 @@ describe("private answers (bob#478)", () => {
     expect(of(a.fetched, "https://www.googleapis.com/calendar/")).toEqual([
       { method: "GET", url: expect.stringContaining(encodeURIComponent(PERSONAL)) },
     ]);
-    expect(of(a.fetched, `${DEFAULT_FLAIR_URL}/Memory/`).map((r) => r.method)).toEqual([
-      "PUT",
-      "PUT",
-    ]);
+    expect(of(a.fetched, `${DEFAULT_FLAIR_URL}/Memory/`)).toEqual([]);
+    const kinds = (auditTrail(AGENT, a.home).files[0]?.lines ?? [])
+      .filter(
+        (l) =>
+          l.turn === a.turn.n && ["tool", "tool.end", "read", "read.end"].includes(String(l.k)),
+      )
+      .map((l) => l.k);
+    expect(kinds).toEqual(["tool", "read", "read.end", "tool.end"]);
     await cleanUp();
 
     const b = await start([{ calls: [LOOKUP] }, { text: "unread" }], {
@@ -1427,6 +1442,17 @@ describe("private answers (bob#478)", () => {
     expect(c.unexpected).toEqual([]);
     expect(of(c.fetched, fake.TOKEN_URL)).toHaveLength(2);
     expect(of(c.fetched, "https://www.googleapis.com/calendar/")).toHaveLength(1);
+
+    // Google's own no: the callback is called once, and the question fails as before.
+    const d = await start([{ calls: [LOOKUP] }], {
+      tokenStatus: () => 400,
+      tokenBody: () => ({ error: "invalid_grant" }),
+    });
+    expect(await d.ask("what is on my calendar tomorrow?")).toBe(NO_ANSWER_LINE);
+    expect(d.reasons).toEqual(["reads unavailable"]);
+    expect(d.accessEnded()).toBe(1);
+    expect(d.unexpected).toEqual([]);
+    expect(of(d.fetched, fake.TOKEN_URL)).toHaveLength(1);
   });
 
   it("records lookup tool and tool.end lines with got, rows, bytes, step and turn (bob#625)", async () => {

@@ -6,20 +6,23 @@
 // entries must be live and hold exactly the role the grant ratified. No read of
 // this file makes a Google call.
 
-import {
-  closeSync,
-  constants as fsConstants,
-  openSync,
-  readFileSync,
-  unlinkSync,
-  writeFileSync,
-} from "node:fs";
+import { createHash } from "node:crypto";
+import { closeSync, fstatSync, openSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { AGENT_NAME } from "../agent-name.js";
-import { ensurePrivateDir, entryPresent, GoogleStoreError, writeFileDurable } from "./store.js";
+import { REFRESH_TOKEN, Secret } from "./keychain.js";
+import {
+  clearTemporary,
+  ensurePrivateDir,
+  entryPresent,
+  GoogleStoreError,
+  KERNEL_LOCK,
+  takeLock,
+  writeFileDurable,
+} from "./store.js";
 
-export const GOOGLE_POLICY_VERSION = 3;
+export const GOOGLE_POLICY_VERSION = 4;
 
 /**
  * Whether the grant may be used. Only `active` admits a dispatch; `bob google
@@ -106,14 +109,12 @@ export interface GoogleCalendarEntry {
 export interface GooglePolicy {
   readonly version: typeof GOOGLE_POLICY_VERSION;
   readonly status: GooglePolicyStatus;
-  readonly issuer: string;
   readonly agent: string;
   readonly account: string;
   readonly operations: readonly ReadOperationName[];
   readonly calendars: readonly GoogleCalendarEntry[];
   readonly labels: readonly GoogleLabel[];
   readonly fields: readonly GrantField[];
-  readonly expiresAt: string;
   readonly revision: number;
   readonly limits: { readonly task: Partial<TaskLimits>; readonly daily: DailyLimits };
   /** The host-ratified private model addresses (LAN-model pins), exact literals. */
@@ -127,8 +128,18 @@ export class GooglePolicyError extends Error {
   }
 }
 
-const ISSUER = /^[A-Za-z0-9._@-]{1,128}$/;
-const ACCOUNT = /^[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,189}$/;
+/** The policy file is there, but not usable: `problem` says why, and the message also what to do. The
+ * file can hold the only copy of the token. */
+export class UnusablePolicyError extends GooglePolicyError {
+  constructor(readonly problem: string) {
+    super(
+      `${problem} Restore the file, or run bob google revoke and remove the file only when that says so.`,
+    );
+  }
+}
+
+/** The address of a Google account. */
+export const ACCOUNT = /^[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,189}$/;
 const LABEL_ID = /^[A-Za-z0-9_-]{1,128}$/;
 const CALENDAR_ID = /^[A-Za-z0-9._@#+-]{1,256}$/;
 const NAME_FORBIDDEN = /[\p{Cc}\p{Zl}\p{Zp}]/u;
@@ -136,14 +147,12 @@ const NAME_FORBIDDEN = /[\p{Cc}\p{Zl}\p{Zp}]/u;
 const TOP_KEYS = [
   "version",
   "status",
-  "issuer",
   "agent",
   "account",
   "operations",
   "calendars",
   "labels",
   "fields",
-  "expiresAt",
   "revision",
   "limits",
   "lanModelPins",
@@ -228,8 +237,8 @@ export function lanModelPinProblem(pin: unknown): string | undefined {
 /** The one shape check every read runs. Returns the problem, or undefined. */
 export function googlePolicyProblem(value: unknown): string | undefined {
   if (!isRecord(value)) return "the policy is not an object";
-  if (value.version === 1 || value.version === 2) {
-    return `policy version ${value.version} is not supported: revoke any remaining credentials with bob google revoke, move the unsupported policy file aside, then rerun bob google setup`;
+  if (value.version === 1 || value.version === 2 || value.version === 3) {
+    return `policy version ${value.version} is no longer supported; once this file may be removed, bob google setup can write a new one on macOS with a usable login keychain`;
   }
   if (value.version !== GOOGLE_POLICY_VERSION) return "the policy version is not supported";
   const top = exactKeys(value, TOP_KEYS, "the policy");
@@ -237,7 +246,6 @@ export function googlePolicyProblem(value: unknown): string | undefined {
   if (!(GOOGLE_POLICY_STATUSES as readonly unknown[]).includes(value.status)) {
     return "status must be active, revoking or revoked";
   }
-  if (typeof value.issuer !== "string" || !ISSUER.test(value.issuer)) return "issuer is invalid";
   if (typeof value.agent !== "string" || !AGENT_NAME.test(value.agent)) return "agent is invalid";
   if (typeof value.account !== "string" || !ACCOUNT.test(value.account))
     return "account is invalid";
@@ -295,9 +303,6 @@ export function googlePolicyProblem(value: unknown): string | undefined {
   ) {
     return "fields must be distinct grant fields";
   }
-  if (typeof value.expiresAt !== "string" || Number.isNaN(Date.parse(value.expiresAt))) {
-    return "expiresAt is not a timestamp";
-  }
   if (!positiveInt(value.revision)) return "revision must be a positive integer";
   const limits = value.limits;
   if (!isRecord(limits)) return "limits is not an object";
@@ -335,13 +340,8 @@ function deepFreeze<T>(value: T): T {
   return value;
 }
 
-/** Whether a policy can name this agent: its name follows bob's rule. */
-export function canHoldGooglePolicy(agent: string): boolean {
-  return AGENT_NAME.test(agent);
-}
-
 export function googlePolicyDir(hostRoot: string, agent: string): string {
-  if (!canHoldGooglePolicy(agent))
+  if (!AGENT_NAME.test(agent))
     throw new GooglePolicyError("bob: invalid agent name for a Google policy");
   return join(hostRoot, "google", agent);
 }
@@ -351,60 +351,163 @@ export function googlePolicyPath(hostRoot: string, agent: string): string {
 }
 
 /**
- * Read and shape-check an agent's Google policy. Undefined ONLY when the
- * policy's directory entry is absent (ENOENT, and lstat agrees); every other
- * outcome is the policy or a refusal.
+ * What a policy file can hold beside the policy: the grant's one refresh token, put there by a
+ * sign-in. null: the token was here and is gone. No such key: the grant keeps its tokens in the
+ * keychain; they can be deleted there already.
  */
-export function readGooglePolicy(hostRoot: string, agent: string): GooglePolicy | undefined {
+export type FileToken = Secret | null | undefined;
+
+export interface GoogleGrantFile {
+  readonly policy: GooglePolicy;
+  readonly refreshToken: FileToken;
+}
+
+/** Splits the token from the rest of a parsed file, so that nothing else handles it. */
+function splitToken(parsed: unknown): { rest: unknown; refreshToken: FileToken; bad: boolean } {
+  if (!isRecord(parsed) || !Object.hasOwn(parsed, "refreshToken")) {
+    return { rest: parsed, refreshToken: undefined, bad: false };
+  }
+  const { refreshToken: value, ...rest } = parsed;
+  if (value === null) return { rest, refreshToken: null, bad: false };
+  if (typeof value !== "string" || !REFRESH_TOKEN.test(value)) {
+    return { rest, refreshToken: undefined, bad: true };
+  }
+  return { rest, refreshToken: new Secret(value), bad: false };
+}
+
+/** The keys that only versions 1 to 3 had. Those versions kept every token in the keychain. */
+const OLD_KEYS = ["issuer", "principalId", "dmChannelId", "expiresAt"];
+
+/** Whether a file without a `refreshToken` counts as one that never had it: its version is one of 1
+ * to 4, and each top-level key is one that one of them had. Any other name can be the damaged one of
+ * the token, and `refreshToken` itself is there with a value that is none. */
+function keepsTokensInKeychain(file: Record<string, unknown>): boolean {
+  const known: readonly string[] = [...TOP_KEYS, ...OLD_KEYS];
+  return (
+    [1, 2, 3, GOOGLE_POLICY_VERSION].includes(file.version as number) &&
+    Object.keys(file).every((key) => known.includes(key))
+  );
+}
+
+export interface DamagedGoogleGrant {
+  /** The token; null when the file says that it is gone; undefined when bob can take none from it. */
+  readonly refreshToken: FileToken;
+  /** The file can hold, or have held, a token that nobody can tell from the rest. */
+  readonly unknown: boolean;
+  /** Tells this content from another; undefined when the file cannot be read. */
+  readonly digest: string | undefined;
+}
+
+/** What `bob google revoke` can still take from a file whose policy is refused. */
+export function salvageGoogleGrant(hostRoot: string, agent: string): DamagedGoogleGrant {
+  let raw: Buffer;
+  try {
+    raw = readFileSync(googlePolicyPath(hostRoot, agent));
+  } catch {
+    return { refreshToken: undefined, unknown: true, digest: undefined };
+  }
+  const digest = createHash("sha256").update(raw).digest("hex");
+  let value: unknown;
+  try {
+    value = JSON.parse(raw.toString("utf8"));
+  } catch {
+    value = undefined;
+  }
+  if (!isRecord(value)) return { refreshToken: undefined, unknown: true, digest };
+  const { refreshToken } = splitToken(value);
+  const unknown = refreshToken === undefined && !keepsTokensInKeychain(value);
+  return { refreshToken, unknown, digest };
+}
+
+/**
+ * Read and shape-check an agent's Google grant file, token and policy apart. Undefined ONLY when
+ * the policy's directory entry is absent (ENOENT, and lstat agrees); every other outcome is the
+ * grant or a refusal.
+ */
+export function readGoogleGrant(hostRoot: string, agent: string): GoogleGrantFile | undefined {
   const path = googlePolicyPath(hostRoot, agent);
   let raw: string;
+  let shared = false;
   try {
-    raw = readFileSync(path, "utf8");
+    const fd = openSync(path, "r");
+    try {
+      shared = (fstatSync(fd).mode & 0o077) !== 0;
+      raw = readFileSync(fd, "utf8");
+    } finally {
+      closeSync(fd);
+    }
   } catch (err) {
     const code = (err as NodeJS.ErrnoException)?.code;
     if (code === "ENOENT" && !entryPresent(path)) return undefined;
-    throw new GooglePolicyError(
-      `bob: the Google policy for "${agent}" at ${path} is unreadable; refusing. Restore it or remove the entry.`,
+    throw new UnusablePolicyError(
+      `bob: the Google policy for "${agent}" at ${path} is unreadable; refusing.`,
     );
   }
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
   } catch {
-    throw new GooglePolicyError(
+    throw new UnusablePolicyError(
       `bob: the Google policy for "${agent}" at ${path} is not JSON; refusing.`,
     );
   }
-  const problem = googlePolicyProblem(parsed);
+  const { rest, refreshToken, bad } = splitToken(parsed);
+  const problem =
+    googlePolicyProblem(rest) ??
+    (bad ? "refreshToken is invalid" : undefined) ??
+    (refreshToken instanceof Secret && shared
+      ? "it holds a token and has group or other permission bits; set it to 0600 (chmod 600)"
+      : undefined);
   if (problem !== undefined) {
-    throw new GooglePolicyError(
+    throw new UnusablePolicyError(
       `bob: the Google policy for "${agent}" at ${path} is malformed (${problem}); refusing.`,
     );
   }
-  const policy = parsed as GooglePolicy;
+  const policy = rest as GooglePolicy;
   if (policy.agent !== agent) {
-    throw new GooglePolicyError(`bob: the Google policy at ${path} names another agent; refusing.`);
+    throw new UnusablePolicyError(
+      `bob: the Google policy at ${path} names another agent; refusing.`,
+    );
   }
-  return deepFreeze(policy);
+  return { policy: deepFreeze(policy), refreshToken };
 }
 
-/** Re-reads the policy file, then asks: is it readable, still `granted`, active, unexpired? */
-export function grantIsCurrent(
-  hostRoot: string,
-  granted: GooglePolicy,
-  now: () => number = Date.now,
-): boolean {
+/**
+ * Read and shape-check an agent's Google policy. Undefined ONLY when the
+ * policy's directory entry is absent (ENOENT, and lstat agrees); every other
+ * outcome is the policy or a refusal.
+ */
+export function readGooglePolicy(hostRoot: string, agent: string): GooglePolicy | undefined {
+  return readGoogleGrant(hostRoot, agent)?.policy;
+}
+
+/** Re-reads the policy file, then asks: is it readable, still `granted`, active? */
+export function grantIsCurrent(hostRoot: string, granted: GooglePolicy): boolean {
   try {
     if (!isDeepStrictEqual(readGooglePolicy(hostRoot, granted.agent), granted)) return false;
   } catch {
     return false;
   }
-  return granted.status === "active" && Date.parse(granted.expiresAt) > now();
+  return granted.status === "active";
 }
 
-/** Write a policy through a temp file and rename, into directories ensurePrivateDir accepts. */
-export function writeGooglePolicy(hostRoot: string, policy: GooglePolicy): string {
-  const problem = googlePolicyProblem(policy);
+/**
+ * Write a policy through a temp file and rename, into directories ensurePrivateDir accepts.
+ * It replaces the whole file: a caller that keeps a grant hands over the token it read, or the
+ * token is lost.
+ */
+export function writeGooglePolicy(
+  hostRoot: string,
+  policy: GooglePolicy,
+  refreshToken: FileToken,
+): string {
+  const problem =
+    googlePolicyProblem(policy) ??
+    (refreshToken !== undefined &&
+    refreshToken !== null &&
+    !REFRESH_TOKEN.test(refreshToken.reveal())
+      ? "refreshToken is invalid"
+      : undefined);
   if (problem !== undefined) {
     throw new GooglePolicyError(`bob: refusing to write a malformed Google policy (${problem})`);
   }
@@ -412,7 +515,11 @@ export function writeGooglePolicy(hostRoot: string, policy: GooglePolicy): strin
   const dir = googlePolicyDir(hostRoot, policy.agent);
   ensurePrivateDir(dir);
   const path = join(dir, "policy.json");
-  writeFileDurable(path, `${JSON.stringify(policy, null, 2)}\n`);
+  const file =
+    refreshToken === undefined
+      ? policy
+      : { ...policy, refreshToken: refreshToken === null ? null : refreshToken.reveal() };
+  writeFileDurable(path, `${JSON.stringify(file, null, 2)}\n`);
   return path;
 }
 
@@ -420,10 +527,13 @@ export function writeGooglePolicy(hostRoot: string, policy: GooglePolicy): strin
 export const POLICY_LOCK_ATTEMPTS = 100;
 export const POLICY_LOCK_WAIT_MS = 50;
 
+const heldMessage = (lock: string): string =>
+  `bob: another bob command for this agent holds ${lock}; rerun once it has finished`;
+
 /**
- * Run `fn` holding the agent's policy lock (`policy.lock`, created
- * exclusively). Setup and revoke, the policy's only writers, take it to read
- * and replace the policy, so each command's locked read-and-replace section
+ * Run `fn` holding the agent's policy lock (`policy.lock`, taken with takeLock
+ * in store.ts). Setup, sign-in and revoke, the policy's only writers, take it to
+ * read and replace the policy, so each command's locked read-and-replace section
  * runs alone. Setup reads the policy before it takes the lock and, under the
  * lock, compares that earlier read with the policy on disk before it writes;
  * revoke disables the current readable policy, including one setup wrote, and
@@ -440,37 +550,24 @@ export async function withGooglePolicyLock<T>(
   const dir = googlePolicyDir(hostRoot, agent);
   ensurePrivateDir(dir);
   const lock = join(dir, "policy.lock");
-  let fd: number | undefined;
-  for (let i = 0; i < attempts && fd === undefined; i += 1) {
-    try {
-      fd = openSync(
-        lock,
-        fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_WRONLY | fsConstants.O_NOFOLLOW,
-        0o600,
-      );
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException)?.code !== "EEXIST") throw err;
+  let release: (() => void) | undefined;
+  for (let i = 0; i < attempts && release === undefined; i += 1) {
+    release = takeLock(lock);
+    if (release === undefined)
       await new Promise((resolve) => setTimeout(resolve, POLICY_LOCK_WAIT_MS));
-    }
   }
-  if (fd === undefined) {
+  if (release === undefined) {
     throw new GooglePolicyError(
-      `bob: ${lock} exists (held by a running command or left behind); if no bob google command for this agent is running, remove it and rerun`,
+      KERNEL_LOCK
+        ? heldMessage(lock)
+        : `bob: ${lock} exists (held by a running command or left behind); if no bob google command for this agent is running, remove it and rerun`,
     );
   }
   try {
-    writeFileSync(fd, `${process.pid}\n`);
-  } finally {
-    closeSync(fd);
-  }
-  try {
+    clearTemporary(join(dir, "policy.json"));
     return await fn();
   } finally {
-    try {
-      unlinkSync(lock);
-    } catch {
-      // a lock that could not be removed refuses the next writer, naming the file
-    }
+    release();
   }
 }
 
@@ -570,13 +667,16 @@ export async function inspectGooglePolicyOnDisk(
   }
 }
 
-/** `<hostRoot>/google/<agent>/lifecycle.lock`: held by setup and revoke, never by the broker. */
+/** `<hostRoot>/google/<agent>/lifecycle.lock`: held by setup, sign-in and revoke, never by the broker. */
 export function googleLifecycleLockPath(hostRoot: string, agent: string): string {
   return join(googlePolicyDir(hostRoot, agent), "lifecycle.lock");
 }
 
 export interface GoogleLifecycleLease {
-  /** Remove the lock file, if it still names this process. */
+  /**
+   * Give the lock back: on macOS close it, elsewhere remove the file if it still names this
+   * process.
+   */
   release(): void;
 }
 
@@ -609,11 +709,10 @@ function lifecycleHeldMessage(lock: string, isRunning: (pid: number) => boolean)
 }
 
 /**
- * Take the agent's lifecycle lock without waiting (O_EXCL create, the holder
- * pid written). A held lock refuses at once with the path and the pid written
- * in it: a readable pid is probed and reported as running or not, an
- * unreadable one is reported as unknown. Its holder removes it when it
- * finishes; a lock left behind is never taken over or removed automatically.
+ * Take the agent's lifecycle lock without waiting. On macOS the kernel holds the lock, which ends
+ * with this process; elsewhere the file is the lock, with the holder pid written: it refuses at
+ * once with the path and the pid written in it, a readable pid is probed and reported as running
+ * or not, an unreadable one is reported as unknown, and a lock left behind is never taken over.
  */
 export function takeGoogleLifecycleLock(
   hostRoot: string,
@@ -623,42 +722,16 @@ export function takeGoogleLifecycleLock(
   ensurePrivateDir(join(hostRoot, "google"));
   ensurePrivateDir(googlePolicyDir(hostRoot, agent));
   const lock = googleLifecycleLockPath(hostRoot, agent);
-  let fd: number;
+  let release: (() => void) | undefined;
   try {
-    fd = openSync(
-      lock,
-      fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_WRONLY | fsConstants.O_NOFOLLOW,
-      0o600,
+    release = takeLock(lock);
+  } catch (err) {
+    throw new GooglePolicyError(`bob: cannot take ${lock}: ${(err as Error).message}`);
+  }
+  if (release === undefined) {
+    throw new GooglePolicyError(
+      KERNEL_LOCK ? heldMessage(lock) : lifecycleHeldMessage(lock, isRunning),
     );
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException)?.code === "EEXIST") {
-      throw new GooglePolicyError(lifecycleHeldMessage(lock, isRunning));
-    }
-    throw new GooglePolicyError(`bob: cannot create ${lock}: ${(err as Error).message}`);
   }
-  const holder = String(process.pid);
-  try {
-    writeFileSync(fd, `${holder}\n`);
-  } catch (err) {
-    closeSync(fd);
-    try {
-      unlinkSync(lock);
-    } catch {
-      // the next taker reports the file, naming it
-    }
-    throw new GooglePolicyError(`bob: cannot write ${lock}: ${(err as Error).message}`);
-  }
-  closeSync(fd);
-  let released = false;
-  return {
-    release() {
-      if (released) return;
-      released = true;
-      try {
-        if (readFileSync(lock, "utf8").trim() === holder) unlinkSync(lock);
-      } catch {
-        // already gone, or unreadable: never remove a lock this process cannot confirm is its own
-      }
-    },
-  };
+  return { release };
 }

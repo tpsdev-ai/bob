@@ -637,7 +637,7 @@ describe("bob#478 stage 3a — mail and calendar reads on one grant and token", 
       writeGooglePolicy(root, basePolicy({ fields: ["body", "summary"], limits: { task, daily } }));
     write(row.task);
     let last = false;
-    const receipts = memoryReceipts(undefined, (r) => {
+    const receipts = memoryReceipts((r) => {
       if (last && r.kind === "result" && row.narrowed !== undefined) write(row.narrowed);
     });
     const google = fakeGoogle((req) => {
@@ -947,19 +947,6 @@ describe("bob#478 stage 3a — one authority for the whole turn", () => {
       requests: 0,
     },
     {
-      name: "the grant expired",
-      arm: ({ root }) => writeGooglePolicy(root, basePolicy({ expiresAt: "2020-01-01T00:00:00Z" })),
-      requests: 0,
-    },
-    {
-      name: "the expiry passed, the policy unchanged",
-      policy: { expiresAt: "2026-11-01T13:00:00Z" },
-      arm: ({ clock }) => {
-        clock.at = new Date("2026-11-01T13:00:00Z");
-      },
-      requests: 0,
-    },
-    {
       name: "an origin that is not a talk, on a grant without calendars",
       policy: { calendars: [] },
       arm: ({ double }) => {
@@ -1051,16 +1038,15 @@ describe("bob#478 stage 3a — authority that goes while a call runs", () => {
   const own = { ...WEEK, calendar: "assistant" };
 
   it.each(["calendar_events", "calendar_event"] as const)(
-    "expired-in-call: %s returns no content when the grant expires during its last refusal receipt",
+    "revoked-in-call: %s returns no content when the grant is revoked during its last refusal receipt",
     async (name) => {
       let ctx: Context | undefined;
-      const receipts = memoryReceipts(undefined, (r) => {
+      const receipts = memoryReceipts((r) => {
         if (r.kind === "refusal" && ctx !== undefined)
-          ctx.clock.at = new Date("2026-11-01T13:00:00Z");
+          writeGooglePolicy(ctx.root, basePolicy({ status: "revoked" }));
       });
       ctx = await open({
         receipts,
-        policy: { expiresAt: "2026-11-01T13:00:00Z" },
         reply: (req) =>
           path(req).endsWith(`${OWN_CALENDAR}/events`) ? route(req) : { status: 404 },
       });
@@ -1098,7 +1084,7 @@ describe("bob#478 stage 3a — authority that goes while a call runs", () => {
         writeGooglePolicy(ctx.root, row.to());
         return true;
       };
-      const receipts = memoryReceipts(undefined, (r) => {
+      const receipts = memoryReceipts((r) => {
         if (r.kind === "intent") change("intent");
       });
       ctx = await open({
@@ -1132,12 +1118,6 @@ describe("bob#478 stage 3a — authority that goes while a call runs", () => {
     ["POLICY_INVALID", ({ root }) => writeFileSync(googlePolicyPath(root, AGENT), "{not json")],
     ["GRANT_REVOKED", ({ root }) => writeGooglePolicy(root, basePolicy({ status: "revoked" }))],
     ["GRANT_STALE", ({ root }) => writeGooglePolicy(root, reordered())],
-    [
-      "GRANT_EXPIRED",
-      ({ clock }) => {
-        clock.at = new Date(basePolicy().expiresAt);
-      },
-    ],
     ["NO_LIVE_ADMISSION", live({ token: {} })],
     ["ORIGIN_NOT_ADMITTED", live({ origin: { kind: "voice" } as never })],
   ];
@@ -1151,7 +1131,7 @@ describe("bob#478 stage 3a — authority that goes while a call runs", () => {
       let intents = 0;
       const double = admissionDouble(talkOrigin());
       const opened = { ...double.live };
-      const receipts = memoryReceipts(undefined, (r) => {
+      const receipts = memoryReceipts((r) => {
         if (ctx === undefined) return;
         if (r.kind === "intent" && ++intents === 2) change(ctx);
         if (r.kind !== "refusal") return;
@@ -1174,7 +1154,7 @@ describe("bob#478 stage 3a — authority that goes while a call runs", () => {
   it("closed-in-call: a reader closed during its first intent receipt has failed at once and sends nothing", async () => {
     let reads: PrivateReads | undefined;
     const failed: (boolean | undefined)[] = [];
-    const receipts = memoryReceipts(undefined, (r) => {
+    const receipts = memoryReceipts((r) => {
       if (r.kind !== "intent") return;
       failed.push(reads?.failed());
       reads?.close();
@@ -1205,7 +1185,7 @@ describe("bob#478 stage 3a — authority that goes while a call runs", () => {
       if (withdraw) writeGooglePolicy(root, listOnly());
       return { json: { access_token: "access-calendar", expires_in: 3599, token_type: "Bearer" } };
     });
-    const receipts = memoryReceipts(undefined, (r) => {
+    const receipts = memoryReceipts((r) => {
       if (r.kind === "refusal") writeGooglePolicy(root, basePolicy());
     });
     const { reads, grant } = await open({
@@ -1256,7 +1236,7 @@ describe("bob#478 stage 3a — calls made at the same time", () => {
     const log: string[] = [];
     let intents = 0;
     // The first intent receipt waits at the gate; the second fails.
-    const receipts = memoryReceipts(undefined, async (r) => {
+    const receipts = memoryReceipts(async (r) => {
       if (r.kind !== "intent") return;
       intents += 1;
       if (intents === 1) return gate.promise;
@@ -1285,7 +1265,7 @@ describe("bob#478 stage 3a — calls made at the same time", () => {
     const failed = Promise.withResolvers<void>();
     const log: string[] = [];
     // The first result receipt fails, and the refusal receipt after it waits at the gate.
-    const receipts = memoryReceipts(undefined, async (r) => {
+    const receipts = memoryReceipts(async (r) => {
       if (r.kind === "refusal") return gate.promise;
       if (r.kind !== "result" || log.includes("result receipt failed")) return;
       log.push("result receipt failed");
@@ -1661,7 +1641,7 @@ describe("bob#478 stage 3a — receipts that could not be written", () => {
 
     // Still down at the next open: the open refuses, naming the state and the remedy.
     await expect(open({ root: first.root, write: false, receipts })).rejects.toThrow(
-      "try again when the memory service answers",
+      "try again when the audit trail can be written",
     );
 
     // Back up: the open writes the pending receipt before any read.
@@ -1678,7 +1658,7 @@ describe("bob#478 stage 3a — receipts that could not be written", () => {
   it("receipts-unrecorded: a result receipt that can be neither written nor queued ends the turn", async () => {
     let root = "";
     let results = 0;
-    const receipts = memoryReceipts(undefined, (r) => {
+    const receipts = memoryReceipts((r) => {
       if (r.kind !== "result") return;
       results += 1;
       if (results === 1) return;

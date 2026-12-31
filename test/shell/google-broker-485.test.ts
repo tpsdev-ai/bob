@@ -146,7 +146,7 @@ describe("bob#485 refusal replay", () => {
   it("a replayed refusal's clear that fails at its rename stops the replay; the read whose result receipt started it returns ok", async () => {
     const queued: string[] = [];
     let failing = false;
-    const receipts = memoryReceipts(undefined, (r) => {
+    const receipts = memoryReceipts((r) => {
       if (r.kind !== "refusal") return;
       if (receipts.state.down) queued.push(r.receiptId);
       else if (!failing) {
@@ -185,7 +185,7 @@ describe("bob#485 refusal replay", () => {
     async () => {
       const queued: string[] = [];
       let readOnly = false;
-      const receipts = memoryReceipts(undefined, (r) => {
+      const receipts = memoryReceipts((r) => {
         if (r.kind !== "refusal") return;
         if (receipts.state.down) queued.push(r.receiptId);
         else if (!readOnly) {
@@ -342,7 +342,7 @@ describe("bob#485 reconciliation", () => {
     let waiting = false;
     let gate: Promise<void> | undefined;
     let storeWrites = 0;
-    const receipts = memoryReceipts(undefined, async (r) => {
+    const receipts = memoryReceipts(async (r) => {
       storeWrites += 1;
       if (r.kind === "result" && gate !== undefined) {
         waiting = true;
@@ -390,7 +390,7 @@ describe("bob#485 reconciliation", () => {
 
   it("two concurrent reconciliations share one pass and do not both write a pending result receipt", async () => {
     // Each store write yields to the timer queue, so the two calls overlap.
-    const receipts = memoryReceipts(undefined, () => new Promise((r) => setTimeout(r, 2)));
+    const receipts = memoryReceipts(() => new Promise((r) => setTimeout(r, 2)));
     const t = await withPendingResult(receipts);
     const both = await Promise.all([reconcileReceipts(t.grant), reconcileReceipts(t.grant)]);
     expect(both).toEqual([{ remaining: 0 }, { remaining: 0 }]);
@@ -417,7 +417,7 @@ describe("bob#485 reconciliation", () => {
       release = resolve;
     });
     let waiting = false;
-    const receipts = memoryReceipts(undefined, async (r) => {
+    const receipts = memoryReceipts(async (r) => {
       if (r.receiptId === ids[0]) {
         waiting = true;
         await gate;
@@ -439,7 +439,7 @@ describe("bob#485 reconciliation", () => {
     async () => {
       let readOnly = false;
       let storeWrites = 0;
-      const receipts = memoryReceipts(undefined, (r) => {
+      const receipts = memoryReceipts((r) => {
         storeWrites += 1;
         // The clear after this write cannot create its temp file.
         if (r.kind === "result" && readOnly) chmodSync(journalDir(), 0o500);
