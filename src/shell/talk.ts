@@ -32,8 +32,8 @@ const DOT_MS = 8_000;
 /** The exit code of a talk that needs a sign-in at Google; `bob talk --ssh` tries one then. */
 export const SIGN_IN_NEEDED = 77;
 
-/** What a talk says when it needs a sign-in: there is no grant or a revoked one, for an agent that can
- * have one, or the refresh token of an unchanged grant is missing or refused. */
+/** What a talk says when it starts without a grant or with a revoked one, for an agent that can have one,
+ * or finds that the refresh token is missing or refused while the grant is still the one from the start. */
 export function noAccess(name: string): string {
   return `bob needs a sign-in at Google for the mail and calendars of ${name}: "bob talk --ssh <login>" on your own computer, or "bob google setup" on the agent's.`;
 }

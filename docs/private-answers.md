@@ -130,9 +130,10 @@ Private talk with agent-a (bob 0.2.0). ...
 >
 ```
 
-- A sign-in is tried when the talk ends with exit code 77. For an agent that can have a grant, it does so
-  when there is none or a revoked one, and when it finds that the refresh token is missing or that Google
-  refuses it, while the grant has not changed. On any other day the command is only the talk.
+- A sign-in is tried when the first talk ends with exit code 77. For an agent that can have a grant, a talk
+  ends so when it starts without one or with a revoked one, and when it finds that the refresh token is
+  missing or that Google refuses it, while the grant is still the one from the start. On any other day the
+  command is only the talk.
 - No sign-in goes over an unfinished revoke or a grant from `bob google setup`: [revoke](#stop) first, until
   bob reports `revoked`.
 - When the program that opens the browser does not start, or ends with an error while bob waits for
