@@ -267,6 +267,12 @@ describe.skipIf(process.env.BOB_ACCOUNT_PROOFS !== "1")("private-talk-account.sh
         expect([setup, code, text]).toEqual([setup, 1, expect.stringContaining(said)]);
       }
       expect(machine()).toBe(before);
+      // What `setup` writes into an account, and the id that macOS gives it.
+      const keys =
+        "GeneratedUID RealName UniqueID PrimaryGroupID NFSHomeDirectory UserShell Password IsHidden";
+      const all = () =>
+        `${machine()}${asRoot(`dscl . -read /Users/_bobtalk ${keys} 2>&1 | sort`).text}`;
+      const none = `dscl . -create /Users/_bobtalk RealName "Other (none)"`;
       for (const [make, unmake] of [
         [`mkdir ${DIR}`, `rmdir ${DIR}`],
         [`mkdir ${DIR}; echo home > ${DIR}/made`, `rm -r ${DIR}`],
@@ -275,11 +281,17 @@ describe.skipIf(process.env.BOB_ACCOUNT_PROOFS !== "1")("private-talk-account.sh
           `rm -r ${DIR} ${DIR}2`,
         ],
         ["dscl . -create /Users/_bobtalk", "dscl . -delete /Users/_bobtalk"],
+        // Without a record, or with one that names no account, no account is the script's.
+        [none, "dscl . -delete /Users/_bobtalk"],
+        [
+          `mkdir ${DIR}; echo "private-talk-account.sh made this folder and:" > ${DIR}/made; ${none}`,
+          `rm -r ${DIR}; dscl . -delete /Users/_bobtalk`,
+        ],
         [`mkdir ${LIVE}`, `rmdir ${LIVE}`],
         [`echo "# of others" > ${RULE}`, `rm ${RULE}`],
       ] as const) {
         asRoot(make);
-        const other = machine();
+        const other = all();
         const { code, text } = script(words, "y\n");
         expect([make, code, text]).toEqual([
           ...[make, 1],
@@ -290,7 +302,7 @@ describe.skipIf(process.env.BOB_ACCOUNT_PROOFS !== "1")("private-talk-account.sh
           ...[make, make.includes(DIR) ? 1 : 0],
           expect.stringMatching(/not from this script|nothing of this script/),
         ]);
-        expect(machine()).toBe(other);
+        expect(all()).toBe(other);
         asRoot(unmake);
       }
       expect(machine()).toBe(before);

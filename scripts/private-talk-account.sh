@@ -65,7 +65,8 @@ known_again() {
     account)
       name=$(dscl . -read "/Users/$NAME" RealName) || stop "macOS does not say whose account $NAME is."
       mark=$(made account)
-      case $name in *"(${mark:-none})") ;; *) return 1 ;; esac
+      [ -n "$mark" ] || return 1
+      case $name in *"($mark)") ;; *) return 1 ;; esac
       ;;
     home) [ -d "$LIVE" ] && [ ! -L "$LIVE" ] && listed "number $(stat -f %u "$LIVE")" ;;
     rule) [ ! -L "$RULE" ] && listed "rule $(shasum -a 256 <"$RULE")" ;;
