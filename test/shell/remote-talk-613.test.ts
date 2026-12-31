@@ -321,6 +321,7 @@ describe("bob talk --ssh: the sign-in (bob#613)", () => {
 
   const blocked: Array<[string, (t: Fixture) => void]> = [
     ["a link to itself", (t) => symlinkSync(t.signIns, t.signIns)],
+    ["a link to nowhere", (t) => symlinkSync(join(t.root, "nowhere"), t.signIns)],
     ["a folder", (t) => mkdirSync(t.signIns)],
     ["two lines", (t) => writeFileSync(t.signIns, `${CLIENT_ID}\n${CLIENT_ID}`)],
     ["empty", (t) => writeFileSync(t.signIns, "")],
@@ -342,20 +343,27 @@ describe("bob talk --ssh: the sign-in (bob#613)", () => {
     );
   }
 
-  it(
-    "kept-app: a file in place of its folder stops the sign-in before a page opens",
-    async () => {
-      const t = setUp({ codes: [77, 0], mode: "signin", browser: "ok" });
-      mkdirSync(join(t.home, ".bob", "host"), { recursive: true });
-      writeFileSync(join(t.home, ".bob", "host", "sign-ins"), "");
-      const talk = t.open();
-      expect(await talk.ends()).toBe(1);
-      expect(talk.screen()).toContain(`Not signed in: ${t.signIns} cannot be used`);
-      expect(sshCalls(t)).toHaveLength(1);
-      expect(browserCalls(t)).toEqual([]);
-    },
-    LIMIT,
-  );
+  const folders: Array<[string, (folder: string) => void]> = [
+    ["is a file", (folder) => writeFileSync(folder, "")],
+    ["takes no new file", (folder) => mkdirSync(folder, { mode: 0o500 })],
+  ];
+  for (const [what, block] of folders) {
+    // The root account may write everywhere.
+    it.skipIf(what === "takes no new file" && process.getuid?.() === 0)(
+      `kept-app: when its folder ${what}, nothing is asked at Google and no page opens`,
+      async () => {
+        const t = setUp({ codes: [77, 0], mode: "signin", browser: "ok" });
+        mkdirSync(join(t.home, ".bob", "host"), { recursive: true });
+        block(join(t.home, ".bob", "host", "sign-ins"));
+        const talk = t.open();
+        expect(await talk.ends()).toBe(1);
+        expect(talk.screen()).toContain(`Not signed in: ${t.signIns} cannot be used`);
+        expect(sshCalls(t)).toHaveLength(1);
+        expect(browserCalls(t)).toEqual([]);
+      },
+      LIMIT,
+    );
+  }
 
   for (const [what, meanwhile, code] of [
     ["another app stays, and the command ends with 1", "another-client.apps.example.com", 1],
@@ -443,7 +451,9 @@ describe("bob talk --ssh: the sign-in (bob#613)", () => {
         const talk = t.open();
         expect(await talk.ends()).toBe(1);
         expect(talk.screen()).not.toContain("Signed in as");
-        expect(talk.screen()).toContain("may have worked all the same");
+        expect(talk.screen()).toContain(
+          mode === "deaf" ? "without a code from Google" : "may have worked all the same",
+        );
         expect(sshCalls(t)).toHaveLength(2);
         expect(existsSync(t.signIns)).toBe(false);
       },

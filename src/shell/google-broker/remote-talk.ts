@@ -23,9 +23,10 @@ import { CLIENT_ID } from "./credentials.js";
 import { authorizationUrl, parseCallback, stateMatches } from "./oauth.js";
 import { ACCOUNT } from "./policy.js";
 import { linesOf, SIGN_IN_SCOPE } from "./sign-in.js";
+import { entryPresent } from "./store.js";
 
 /** No forwarding of the ssh agent, X11 or ports, and no other ssh shares the connection. One that is
- * up and gets no answer ends in a minute; how long ssh tries to connect is left to ssh. */
+ * up and gets no answer ends within a minute; how long ssh tries to connect is left to ssh. */
 const SSH = [
   ...["-a", "-x", "-o", "ClearAllForwardings=yes", "-o", "ControlPath=none"],
   ...["-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3", "--"],
@@ -148,7 +149,8 @@ function keptApp(file: string): string | undefined {
   try {
     text = readFileSync(file, "utf8").trim();
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    // A link to a file that is not there is in the way all the same.
+    if ((err as NodeJS.ErrnoException).code === "ENOENT" && !entryPresent(file)) return undefined;
     throw err;
   }
   if (!CLIENT_ID.test(text)) throw new Error("it holds no app of Google");
@@ -241,8 +243,8 @@ async function signIn({ login, hostRoot }: Options): Promise<boolean> {
     const sent = answer !== undefined && (await send(answer));
     const end = await last;
     if (end?.refused !== undefined) return no(plain(end.refused));
-    // Without a code from Google the other machine cannot have a new sign-in.
-    if (answer === undefined || !("code" in answer)) {
+    // Without a code that ssh has taken the other machine cannot have a new sign-in.
+    if (!sent || !("code" in answer)) {
       return no(
         "the other machine ended this without a code from Google, so there is no new sign-in. Run the same command again.",
       );
@@ -251,7 +253,7 @@ async function signIn({ login, hostRoot }: Options): Promise<boolean> {
       say(`Not confirmed: ${plain(end.unconfirmed)}. Run the same command again.`);
       return false;
     }
-    if (!sent || !isDone(end, sign.account)) {
+    if (!isDone(end, sign.account)) {
       return no(
         "the other machine did not confirm it after Google's code was sent, so it may have worked all the same. Run the same command again.",
       );
