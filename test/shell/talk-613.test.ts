@@ -64,6 +64,10 @@ const [SHOW, SHOWN] = ["\r\u001B[J\u001B[?7l", `\u001B[?7h${PROMPT}`];
 const LIMIT = 90_000;
 const onMac = it.skipIf(process.platform !== "darwin");
 
+/** What the owner can do without access; the first words are on one row of the terminal. */
+const NO_ACCESS = "bob needs a sign-in at Google for";
+const REMEDY = `${NO_ACCESS} the mail and calendars of ${AGENT}: "bob talk --ssh <login>" on your own computer, or "bob google setup" on the agent's.`;
+
 const cleanups: Array<() => unknown> = [];
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
@@ -360,9 +364,6 @@ describe("bob talk: questions and answers (bob#613)", () => {
   const UNREAD = `${SHOW}  I couldn't check that. Please try again.\r\n\u001B[?7h${SHOW}  (reads unavailable)\r\n${SHOWN}`;
   /** The screen with the rows of a text joined again. */
   const unwrapped = (screen: string): string => screen.replaceAll("\r\n  ", " ");
-  /** What the owner can do then; the first words are on one row of the terminal. */
-  const NO_ACCESS = "bob needs a sign-in at Google for";
-  const REMEDY = `${NO_ACCESS} the mail and calendars of ${AGENT}: "bob talk --ssh <login>" on your own computer, or "bob google setup" on the agent's.`;
   for (const [badToken, asked] of [
     ["missing", []],
     // The calendar has been read by then.
@@ -983,7 +984,7 @@ describe("bob talk: the command (bob#613)", () => {
         [[AGENT, "what", "is", "on"], 2, "the questions are typed in the talk"],
         [[AGENT, "--model", "x"], 2, "talk takes the agent's name"],
         // The home of this test has no policy.
-        [[AGENT, "--agents-root", "agents"], 77, "bob needs a sign-in at Google"],
+        [[AGENT, "--agents-root", "agents"], 77, REMEDY],
         [[long, "--agents-root", "agents"], 1, `the name "${long}" can have no Google grant`],
       ] as const) {
         const talk = t.open({}, ["node", BOB, "talk", ...rest]);
@@ -996,7 +997,7 @@ describe("bob talk: the command (bob#613)", () => {
 
   for (const [status, said, code] of [
     ["active", process.platform === "darwin" ? PROMPT : "bob: bob talk runs on macOS", 1],
-    ["revoked", "bob needs a sign-in at Google", 77],
+    ["revoked", REMEDY, 77],
     ["revoking", "finish it with bob google revoke", 1],
   ] as const) {
     it(

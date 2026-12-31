@@ -657,7 +657,7 @@ describe("bob#613 — revoke with the token in the file", () => {
     },
   );
 
-  it("F10 start: a grant with its tokens in the keychain opens no keychain and asks Google nothing", async () => {
+  it("F16 start: a grant with its tokens in the keychain opens no keychain and asks Google nothing", async () => {
     const opened = spyOn(keychains, "openLoginKeychain").mockImplementation(async () => {
       throw new GoogleKeychainError("a keychain was opened");
     });
