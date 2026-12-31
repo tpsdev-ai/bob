@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from "bun:test";
 import {
   appendFileSync,
   cpSync,
@@ -7,6 +7,7 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -53,7 +54,10 @@ describe("doctor: the check `launch config` (bob#605)", () => {
     writeFileSync(join(keys, `${name}.pub`), "");
   });
 
-  afterEach(() => rmSync(home, { recursive: true, force: true }));
+  afterEach(() => {
+    mock.restore();
+    rmSync(home, { recursive: true, force: true });
+  });
 
   const report = () => runDoctor({ name, homeDir: home, ...roots });
   const check = () => report().checks.find((c) => c.name === "launch config");
@@ -155,27 +159,55 @@ describe("doctor: the check `launch config` (bob#605)", () => {
     ["position.json", () => join(roots.positionsRoot, "builder", "position.json"), "reinstall bob"],
     ["role.json", () => join(home, "roles", "coder", "role.json"), "reinstall bob"],
   ];
-  for (const [what, file, remedy] of malformed)
-    it(`names the file and the remedy, and no text of the file, when ${what} is not valid JSON`, () => {
-      adopt();
+  for (const [what, file, remedy] of malformed) {
+    /** Adopts the agent, with the roles in `home`, and makes the file one that is not valid JSON. */
+    const malform = () => {
       const roles = join(home, "roles");
       cpSync(join(DEFAULT_POSITIONS_ROOT, "..", "roles"), roles, { recursive: true });
-      const load = spyOn(roleLoader, "loadRole").mockImplementation((role) =>
+      spyOn(roleLoader, "loadRole").mockImplementation((role) =>
         roleLoader.loadRoleFrom([roles], role),
       );
-      try {
-        expect(check()?.status).toBe("ok");
-        rmSync(file());
-        writeFileSync(file(), '{ "a": CANARY40 }\n', { mode: 0o600 });
-        const found = report();
-        const launch = found.checks.find((c) => c.name === "launch config");
-        expect(launch?.status).toBe("fail");
-        expect(launch?.detail).toBe(refusal());
-        for (const part of [file(), "not valid JSON", remedy])
-          expect(launch?.detail).toContain(part);
-        expect(formatReport(found)).not.toContain("CANARY40");
-      } finally {
-        load.mockRestore();
-      }
+      adopt();
+      expect(check()?.status).toBe("ok");
+      rmSync(file());
+      writeFileSync(file(), '{ "a": CANARY40 }\n', { mode: 0o600 });
+    };
+
+    it(`names the file and the remedy, and no text of the file, when ${what} is not valid JSON`, () => {
+      malform();
+      const found = report();
+      const launch = found.checks.find((c) => c.name === "launch config");
+      expect(launch?.status).toBe("fail");
+      expect(launch?.detail).toBe(refusal());
+      for (const part of [file(), "not valid JSON", remedy]) expect(launch?.detail).toContain(part);
+      const output = formatReport(found);
+      const row = output.split("\n").find((line) => line.trimStart().startsWith("launch config "));
+      expect(row?.split("FAIL — ")[1]).toBe(launch?.detail);
+      expect(output).not.toContain("CANARY40");
     });
+
+    it(`the built \`bob run\` and \`bob doctor\` include that message when ${what} is not valid JSON`, async () => {
+      // With the built package next to its roles and positions, `home` is an installation of bob.
+      const repo = join(import.meta.dir, "../..");
+      cpSync(join(repo, "dist"), join(home, "dist"), { recursive: true });
+      cpSync(join(repo, "package.json"), join(home, "package.json"));
+      symlinkSync(join(repo, "node_modules"), join(home, "node_modules"), "dir");
+      roots.hostRoot = join(home, ".bob", "host");
+      malform();
+      const message = refusal();
+      expect(message).toContain(file());
+      for (const args of [
+        ["run", name, "--prompt", "hi"],
+        ["doctor", name],
+      ]) {
+        const done = await spawnNodeAsync([join(home, "dist", "cli.js"), ...args], {
+          env: { ...process.env, HOME: home },
+        });
+        const output = `${done.stdout}\n${done.stderr}`;
+        expect(output).toContain(message);
+        expect(output).not.toContain("CANARY40");
+        expect(done.code).toBe(1);
+      }
+    }, 30_000);
+  }
 });
