@@ -993,6 +993,14 @@ describe.skipIf(process.env.BOB_ACCOUNT_PROOFS !== "1")("private-talk-account.sh
           "dscl . -create /Users/_bobtalk RealName Another",
           "dscl . -delete /Users/_bobtalk",
         ],
+        // The account has no number yet, and somebody else gets the one that it would have had.
+        [
+          "dscl*UniqueID*id?",
+          `the home ${LIVE}`,
+          `id=499; while dscl . -list /Users UniqueID | awk '{ print $2 }' | grep -qx $id; do id=$((id - 1)); done;
+            mkdir ${LIVE}; echo mine > ${LIVE}/letter; chown $id ${LIVE}`,
+          `rm -r ${LIVE}`,
+        ],
         [
           "mv*new/home*LIVE?",
           `the home ${LIVE}`,

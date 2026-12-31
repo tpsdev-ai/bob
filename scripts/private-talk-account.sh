@@ -92,12 +92,14 @@ only_ours() {
 number() {
   numbers=$(dscl . -list /Users UniqueID) || stop "macOS does not say which numbers are taken."
   id=$(printf '%s\n' "$numbers" | awk -v name="$NAME" '$1 == name { print $2 }')
-  [ -z "$id" ] || return 0
-  # A number under 500 is hidden at the login screen. macOS takes new ones from below.
-  id=499
-  while printf '%s\n' "$numbers" | awk '{ print $2 }' | grep -qx "$id"; do id=$((id - 1)); done
+  if [ -z "$id" ]; then
+    # A number under 500 is hidden at the login screen. macOS takes new ones from below.
+    id=499
+    while printf '%s\n' "$numbers" | awk '{ print $2 }' | grep -qx "$id"; do id=$((id - 1)); done
+    dscl . -create "/Users/$NAME" UniqueID "$id"
+  fi
+  # The home is known by this number, so it is written down only when the account has it.
   listed "number $id" || echo "number $id" >>"$DIR/made"
-  dscl . -create "/Users/$NAME" UniqueID "$id"
 }
 # Runs a `pkill`. It says 1 when there is nothing to end.
 end_all() {
