@@ -249,8 +249,12 @@ setup() {
   { rule_first "$DIR/new/sshd_config.d" && rule_holds "$DIR/new/config"; } ||
     stop "sshd would not take the rule first and whole, because of $SSHD or a file in $SSHD.d. $AS_BEFORE"
 
-  # From here on the system changes. The programs and the login rule come before the account.
-  [ -n "$(made account)" ] || echo "account $(uuidgen)" >>"$DIR/made"
+  # Up to here the account, its home and the live rule for sshd are as before; $DIR with the staged
+  # files is there already. The programs and the login rule come before the account.
+  if [ -z "$(made account)" ]; then
+    { mark=$(uuidgen) && [ -n "$mark" ]; } || stop "macOS gives no id for the account. $AS_BEFORE"
+    echo "account $mark" >>"$DIR/made"
+  fi
   sum="rule $(shasum -a 256 <"$DIR/new/sshd_config.d/${RULE##*/}")"
   listed "$sum" || echo "$sum" >>"$DIR/made"
   echo "$agent" >"$DIR/new/agent"
@@ -293,7 +297,7 @@ setup() {
   check
 }
 
-# Says what is wrong, if anything is: what bob itself does not look at.
+# Checks the installation, the account and the values that sshd uses.
 check() {
   wrong=0
   must() { # a sentence, then the command that has to succeed
@@ -346,7 +350,19 @@ check() {
   echo "Ready: ssh $NAME@$(hostname)"
 }
 
+# Sets `left`: each file in the home that can hold a grant, one to a line. Without a home there is
+# none. bob's locks and its journal have other names.
+grants() {
+  left=
+  ! there home || left=$(find "$LIVE" -path "*/.bob/host/google/*/policy.json*")
+}
+# A grant that is not revoked stops `remove`, or gets a line with `--without-revoke`.
+unrevoked() {
+  [ "$mode" = --without-revoke ] || stop "$1. The account stays."
+  echo "$1. Take bob's access away yourself: myaccount.google.com/connections"
+}
 remove() {
+  mode=$1
   if [ ! -e "$DIR" ] && [ ! -L "$DIR" ]; then
     echo "There is nothing of this script to remove."
     return
@@ -363,23 +379,40 @@ remove() {
     end_all pkill -U "$id"
     agent=$(cat "$DIR/agent")
     grant=$LIVE/.bob/host/google/$agent/policy.json
+    grants || unrevoked "$LIVE could not be searched for a grant"
+    tmp=
+    while IFS= read -r file <&3; do
+      case $file in
+        "$grant.tmp") tmp=$file ;;
+        "" | "${grant%/*}/"*) ;;
+        *) unrevoked "$file is a grant of another agent" ;;
+      esac
+    done 3<<END
+$left
+END
     # A sign-in that was killed can leave its token in the .tmp, which the revoke would remove unread.
-    # So a .tmp gets a name of its own first. Then one file after the other is revoked, in the place of
-    # $grant, up to the first that fails.
-    cut=$grant.cut.$(date +%s).$$
-    for file in "$grant.tmp" "$grant" "$grant".cut.* "$cut"; do
-      [ -e "$file" ] || continue
-      if [ "$file" = "$grant.tmp" ]; then to=$cut; else to=$grant; fi
-      if [ "$file" != "$to" ] && ! as mv "$file" "$to"; then
-        failed="$file could not be moved, and nothing was asked of Google for it"
-      elif [ "$to" = "$cut" ] || as "$DIR/node" "$DIR/bob/bin/bob" google revoke --agent "$agent"; then
-        continue
+    # So a .tmp gets a name of its own first.
+    if [ "$tmp" ]; then
+      cut=$grant.cut.$(date +%s).$$
+      if as mv "$tmp" "$cut"; then
+        left="$left
+$cut"
       else
-        failed="the revoke or its cleanup did not finish: see bob's lines above"
+        unrevoked "$tmp could not be moved, and nothing was asked of Google for it"
       fi
-      [ "$1" = --without-revoke ] || stop "$failed. The account stays."
-      echo "$failed. Take bob's access away yourself: myaccount.google.com/connections"
-    done
+    fi
+    # Then one file after the other is revoked, in the place of $grant, up to the first that fails.
+    left=$(printf '%s\n' "$left" | sort)
+    while IFS= read -r file <&3; do
+      case $file in "$grant.tmp") continue ;; "${grant%/*}/"*) ;; *) continue ;; esac
+      if [ "$file" != "$grant" ] && ! as mv "$file" "$grant"; then
+        unrevoked "$file could not be moved, and nothing was asked of Google for it"
+      elif ! as "$DIR/node" "$DIR/bob/bin/bob" google revoke --agent "$agent"; then
+        unrevoked "the revoke or its cleanup did not finish: see bob's lines above"
+      fi
+    done 3<<END
+$left
+END
     # A run that is cut after this has nothing more to revoke.
     [ ! -e "${grant%/*}" ] || as rm -rf "${grant%/*}" || [ "$1" = --without-revoke ] ||
       stop "${grant%/*} cannot be removed."
@@ -393,9 +426,8 @@ remove() {
     end_all pkill -KILL -U "$id"
     dscl . -delete "/Users/$NAME"
     gone="${gone}the account $NAME, "
-  elif [ "$1" != --without-revoke ] && there home; then
-    left=$(find "$LIVE" -path "*/.bob/host/google/*/policy.json*") ||
-      stop "the account $NAME is gone, and $LIVE could not be searched for a grant. It stays."
+  elif [ "$1" != --without-revoke ]; then
+    grants || stop "the account $NAME is gone, and $LIVE could not be searched for a grant. It stays."
     [ -z "$left" ] ||
       stop "the account $NAME is gone, but there can be a grant in $left. The same setup makes the account again; then try remove again. Or use --without-revoke."
   fi

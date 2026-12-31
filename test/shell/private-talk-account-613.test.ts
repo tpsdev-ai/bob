@@ -72,8 +72,8 @@ const isCut = (what: unknown, { code, text }: { code: number; text: string }) =>
   asRoot("rm -rf /private/var/tmp/bob-talk.*");
 };
 /** Names, owners and modes beside the script's things, sshd's files, the accounts with their numbers,
- *  the list for Remote Login and what sshd does with the administrator; not what is in the script's
- *  own files. macOS keeps an empty line for the members of the list after the last one has gone. */
+ *  the list for Remote Login and what sshd does with the administrator. The content of the script's
+ *  own rule is in it, but not what is in the files under DIR and LIVE. macOS keeps an empty line for the members of the list after the last one has gone. */
 const machine = () => {
   const { text } = asRoot(
     `find /Library /Users /private/etc/ssh ${dirname(RULE)} -maxdepth 1 -print0 | sort -z |
@@ -705,6 +705,27 @@ describe.skipIf(process.env.BOB_ACCOUNT_PROOFS !== "1")("private-talk-account.sh
       // Then another one is killed. Its token must not take the place of the ones before.
       asRoot(`rm ${LIVE}/offline`);
       killed("refresh-3");
+      // Three grants now: the ordinary one, the one that was aside, the .tmp. A search that fails has
+      // found out nothing, and a grant of another agent is nothing that this bob can revoke.
+      const grants = () => asRoot(`grep -H "" ${GRANT}/policy.json*`).text;
+      const three = grants();
+      for (const n of [1, 2, 3]) expect(three).toContain(`refresh-${n}`);
+      const blind = after("find() { return 70; }", "remove");
+      expect([blind.code, blind.text]).toEqual([
+        1,
+        expect.stringContaining("could not be searched for a grant. The account stays."),
+      ]);
+      const agentB = `${dirname(GRANT)}/agent-b`;
+      asAccount(`umask 077; mkdir ${agentB}; cat > ${agentB}/policy.json`, signedIn);
+      const stranger = script("remove");
+      expect([stranger.code, stranger.text]).toEqual([
+        1,
+        expect.stringContaining(`${agentB}/policy.json is a grant of another agent`),
+      ]);
+      expect(asRoot(`cat ${agentB}/policy.json`).text).toBe(signedIn);
+      expect(grants()).toBe(three);
+      expect(revoked()).toEqual([]);
+      asRoot(`rm -r ${agentB}`);
       const late = script("remove");
       expect([late.code, late.text]).toEqual([
         0,
@@ -810,6 +831,8 @@ describe.skipIf(process.env.BOB_ACCOUNT_PROOFS !== "1")("private-talk-account.sh
         expect(asRoot("id _bobtalk").code).toBe(0);
       }
       asRoot(`mv ${GRANT}/policy.json ${GRANT}/policy.json.tmp; chown root ${GRANT}`);
+      const agentB = `${dirname(GRANT)}/agent-b/policy.json`;
+      asRoot(`mkdir ${dirname(agentB)}; touch ${agentB}`);
       // A folder for temporary files that macOS does not let go stays, and `remove` goes on.
       const temp = temporary();
       const kept = after(
@@ -818,6 +841,7 @@ describe.skipIf(process.env.BOB_ACCOUNT_PROOFS !== "1")("private-talk-account.sh
       );
       expect([kept.code, kept.text]).toEqual([0, expect.stringContaining(`macOS keeps ${temp}`)]);
       expect(kept.text).toContain("myaccount.google.com/connections");
+      expect(kept.text).toContain(`${agentB} is a grant of another agent`);
       expect(kept.text).toContain("Removed: ");
       expect(asRoot(`ls -d ${DIR}`).code).not.toBe(0);
       expect(asRoot(`ls -d ${temp}`).code).toBe(0);
@@ -836,7 +860,7 @@ describe.skipIf(process.env.BOB_ACCOUNT_PROOFS !== "1")("private-talk-account.sh
   );
 
   it(
-    "stops before the system changes when sshd would read another line before the rule",
+    "stops before the account, its home or the rule when sshd would read another line first",
     () => {
       const folder = dirname(RULE);
       asRoot(`cp ${SSHD} ${root}/sshd_config`);
@@ -877,7 +901,17 @@ describe.skipIf(process.env.BOB_ACCOUNT_PROOFS !== "1")("private-talk-account.sh
         expect.stringContaining("sshd would not take the rule first and whole"),
       ]);
       expect(outside()).toBe(then);
-      // What comes after the rule changes nothing for the account: no key from another place.
+      // Without an id for the account there is no account, and no record of one.
+      for (const uuidgen of ["return 1", ":"]) {
+        const { code, text } = after(`uuidgen() { ${uuidgen}; }`, small);
+        expect([uuidgen, code, text]).toEqual([
+          ...[uuidgen, 1],
+          expect.stringContaining("macOS gives no id for the account"),
+        ]);
+        expect(outside()).toBe(then);
+        expect(asRoot(`cat ${DIR}/made`).text).not.toMatch(/^account/m);
+      }
+      // A later file cannot replace these two `none` settings for the tested connection.
       const later = `${folder}/zz-other`;
       const keys = "AuthorizedKeysCommand /usr/bin/true\\n  AuthorizedKeysCommandUser nobody";
       asRoot(
@@ -961,7 +995,7 @@ describe.skipIf(process.env.BOB_ACCOUNT_PROOFS !== "1")("private-talk-account.sh
         for (const [command, time] of [
           ["mv*new*DIR?", 1],
           ["chown*made?", 1],
-          ["echo*uuidgen*made?", 1],
+          ["echo*mark*made?", 1],
           ["echo*sum*made?", 1],
           ["mv*new/*part*", 1],
           ["mv*sshd_config.d*RULE?", 1],

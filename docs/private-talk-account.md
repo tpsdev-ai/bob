@@ -93,7 +93,7 @@ for the sign-in at Google and opens the talk.
 | | A second run |
 |---|---|
 | `setup` | Repairs the folder, the account, its home and the rule, also after a cut run, when it knows them again from its record and has all it needs in the folder that you give it. Without a record that it knows it stops. A rule file that somebody has changed it does not know again: move that away first. The folders above and other files of sshd it leaves alone. `node`, `bob.tgz`, `llama-server` and `model.gguf` are not read from the folder again when the installed one has the right sum; bob is unpacked again. The settings, the grant request, the client and the key are written anew. The token stays. End the talk first. For another key, change `key.pub`; for another file, the folder and its sums |
-| `check` | Changes nothing. Run it after each update of macOS. It looks at the script's own files, the folders above, `sshd_config`, the order of sshd's files, and the values that a login from this Mac gets. It does not read every other file of sshd, and a WRONG line does not name the folder or file. It starts node, `llama-server` and bob with `--version`, and node once more to let bob read the settings. It does not log in |
+| `check` | Changes nothing. Run it after each update of macOS. It looks at the script's own files, the folders above, `sshd_config`, the order of sshd's files, and the values that a login from this Mac gets. It has sshd read its whole configuration, so a line that sshd refuses in any of its files gives WRONG, too. It does not check who may change those other files, and a WRONG line does not name the folder or file. It starts node, `llama-server` and bob with `--version`, and node once more to let bob read the settings. It does not log in |
 | `remove` | Goes on where a cut run stopped. With nothing left it says so |
 
 A run that is cut can leave a folder `bob-talk.*` in `/var/tmp`, with at most the script's record in it.
@@ -113,7 +113,8 @@ bob's access away yourself, signed in as the agent's account, at <https://myacco
 Without a grant there is nothing to revoke.
 
 Then it removes the account, the rule, the home and at last `/Library/bob-talk`, and says which of them it
-has removed. When macOS does not say whether the account or its Remote Login entry is there, `remove` stops.
+has removed. When macOS does not say whether the account or its Remote Login entry is there, or when the
+home cannot be searched for a grant, `remove` stops. A grant of another agent in the home stops it, too.
 If macOS does not name the account's temporary folder or does not let it go, that folder stays.
 
 `setup` for another agent needs `remove` first.
