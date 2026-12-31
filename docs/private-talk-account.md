@@ -92,7 +92,7 @@ for the sign-in at Google and opens the talk.
 
 | | A second run |
 |---|---|
-| `setup` | Repairs the folder, the account, its home and the rule, also after a cut run, when it knows them again from its record and has all it needs in the folder that you give it. Without a record that it knows it stops. A rule file that somebody has changed it does not know again: move that away first. The folders above and other files of sshd it leaves alone. `node`, `bob.tgz`, `llama-server` and `model.gguf` are not read from the folder again when the installed one has the right sum; bob is unpacked again. The settings, the grant request, the client and the key are written anew. The token stays. End the talk first. For another key, change `key.pub`; for another file, the folder and its sums |
+| `setup` | Repairs the folder, the account, its home and the rule, also after a cut run, when it knows them again from its record and has all it needs in the folder that you give it. Without a record that it knows it stops. It also stops when another account has the same number, before it changes anything. A rule file that somebody has changed it does not know again: move that away first. The folders above and other files of sshd it leaves alone. `node`, `bob.tgz`, `llama-server` and `model.gguf` are not read from the folder again when the installed one has the right sum; bob is unpacked again. The settings, the grant request, the client and the key are written anew. The token stays. End the talk first. For another key, change `key.pub`; for another file, the folder and its sums |
 | `check` | Changes nothing. Run it after each update of macOS. It looks at the script's own files, the folders above, `sshd_config`, the order of sshd's files, and the values that a login from this Mac gets. When the script's rule comes first, it also asks sshd to read its configuration, and one that sshd refuses gives WRONG. It does not check who may change those other files. A WRONG line names the check that failed, not always the file. It starts node, `llama-server` and bob with `--version`, and node once more to let bob read the settings. It does not log in |
 | `remove` | Goes on where a cut run stopped. With nothing left it says so |
 
@@ -104,20 +104,25 @@ A run that is cut can leave a folder `bob-talk.*` in `/var/tmp`, with at most th
 sudo sh private-talk-account.sh remove
 ```
 
-It lets the key in no more until the next `setup`, and ends the talk. Then it runs `bob google revoke` for
-one grant after the other that is in the home, also for one that a killed sign-in has left, up to the first
-that fails. In that case, and when such a file cannot be read or moved, the account stays: read bob's lines
-and run it again. The `.tmp` file of a killed sign-in is gone, though, when another talk has got as far as
-the lock of the policy since: bob removes it then. `remove --without-revoke` goes on all the same; then take
-bob's access away yourself, signed in as the agent's account, at <https://myaccount.google.com/connections>.
-Without a grant there is nothing to revoke.
+It first makes sure that the account is its own, and also the home and the rule if they are there, and that
+no other account has the account's number. Only then does it empty the key file, so that the key does not
+get in until the next `setup`, and end the talk. If it stops before that, the key can still work. Then it
+runs `bob google revoke` for one grant after the other that is in the home, also for one that a killed
+sign-in has left, up to the first that fails. In that case, and when such a file cannot be read or moved,
+the account stays: read bob's lines and run it again. The `.tmp` file of a killed sign-in is gone, though,
+when another talk has got as far as the lock of the policy since: bob removes it then.
+`remove --without-revoke` goes on all the same; then take bob's access away yourself, signed in as the agent's
+account, at <https://myaccount.google.com/connections>. Without a grant there is nothing to revoke.
 
 Then it removes the account, the rule, the home and at last `/Library/bob-talk`, and says which of them it
-has removed. When macOS does not say whether the account, its home or its Remote Login entry is there, or
-which numbers are taken, `remove` stops. Without `--without-revoke` it also stops when the home cannot be
-searched for a grant, or when a file that could hold one is not where bob writes the one of this agent. A
-name that differs only in capital letters or in its ending is such a case, and so is a link in the place of a
-folder on the way there.
+has removed. When macOS does not say whether the account, its home, the rule, the Remote Login entry or
+`/Library/bob-talk` is there, whose the home or `/Library/bob-talk` is, or which numbers are taken, when the
+record or the rule cannot be read, or when another account has the same number, `remove` stops. Without
+`--without-revoke` it also stops when the home cannot be searched for a grant, or when a file that could
+hold one is not where bob writes the one of this agent. It knows such a file by bob's name for it,
+`policy.json`, in any letters and with any ending. A link in the place of a folder on the way there stops
+it, too. It does not find a grant that somebody has given another name by hand.
+
 A temporary folder of the account that the script has never recorded, because macOS did not name it, stays; so
 does one that macOS does not let go.
 
