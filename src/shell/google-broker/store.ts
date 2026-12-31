@@ -27,8 +27,8 @@ export class GoogleStoreError extends Error {
 }
 
 /**
- * The new file is in place, but the disk did not confirm its folder: after a power cut the old one
- * can be back. Every other failure of a write leaves the old file.
+ * The new file is in place, but the disk did not confirm its folder: a power cut can undo the write.
+ * Every other failure of a write leaves what was there.
  */
 export class UnconfirmedWriteError extends GoogleStoreError {
   constructor(path: string) {

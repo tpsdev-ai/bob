@@ -819,7 +819,9 @@ function privateAnswersChecks(o: {
   const say = (status: CheckStatus, detail: string, fix?: string): DoctorCheck[] => [
     { name: "private answers", status, detail, ...(fix !== undefined ? { fix } : {}) },
   ];
-  const setup = `'bob google setup --agent ${o.name} --grant <file>' or, on your own computer, 'bob talk --ssh <login>'`;
+  const onTheMac = `'bob google setup --agent ${o.name} --grant <file>'`;
+  const fromYours = "or, on your own computer, 'bob talk --ssh <login>'";
+  const setup = `${onTheMac} ${fromYours}`;
   const revoke = `'bob google revoke --agent ${o.name}'`;
   const { yamlText } = o;
   if (yamlText === undefined) return [];
@@ -871,7 +873,7 @@ function privateAnswersChecks(o: {
       "fail",
       err instanceof Error ? err.message : String(err),
       err instanceof GooglePolicyError
-        ? `do what the message says; the revoke command is ${revoke}. Once the file may be removed and the revoke is complete, run ${setup} on macOS with a usable login keychain`
+        ? `do what the message says; the revoke command is ${revoke}. Once the file may be removed and the revoke is complete, run ${onTheMac} on macOS with a usable login keychain ${fromYours}`
         : "correct what the message names",
     );
   }

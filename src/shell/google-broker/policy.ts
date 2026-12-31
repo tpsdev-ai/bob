@@ -383,9 +383,9 @@ function splitToken(parsed: unknown): { rest: unknown; refreshToken: FileToken; 
 /** The keys that only versions 1 to 3 had. Those versions kept every token in the keychain. */
 const OLD_KEYS = ["issuer", "principalId", "dmChannelId", "expiresAt"];
 
-/** Whether a file without a `refreshToken` is one that never had it: a version and keys that bob
- * wrote. Any other key can be the damaged name of the token, or `refreshToken` with a value that
- * is none. */
+/** Whether a file without a `refreshToken` counts as one that never had it: its version is one of 1
+ * to 4, and each top-level key is one that one of them had. Any other name can be the damaged one of
+ * the token, and `refreshToken` itself is there with a value that is none. */
 function keepsTokensInKeychain(file: Record<string, unknown>): boolean {
   const known: readonly string[] = [...TOP_KEYS, ...OLD_KEYS];
   return (

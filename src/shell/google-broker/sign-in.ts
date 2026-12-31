@@ -114,7 +114,9 @@ function reader(opts: GoogleSignInOptions) {
       const line = await Promise.race([lines.next().catch(() => undefined), late]);
       if (line === "late") throw new SetupRefusal("no answer from Google arrived in time");
       if (line === undefined || line.done) {
-        throw new SetupRefusal("the connection ended before Google's answer");
+        throw new SetupRefusal(
+          "the input from the other program ended, failed or exceeded the line limit",
+        );
       }
       let value: unknown;
       try {
@@ -279,7 +281,7 @@ export async function runGoogleSignIn(opts: GoogleSignInOptions): Promise<number
     if (err instanceof UnconfirmedWriteError) {
       say({
         unconfirmed:
-          "the new sign-in is in place, but the disk did not confirm it; after a power cut the old one can be back",
+          "the new sign-in is in place, but the disk did not confirm it; a power cut can undo it",
         now: await describeGooglePolicyOnDisk(hostRoot, agent),
       });
       return 1;
