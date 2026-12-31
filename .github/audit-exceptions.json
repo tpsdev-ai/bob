@@ -4,5 +4,17 @@
     "package": "minimatch",
     "reason": "Slow compilation of extreme glob patterns. The fixed minimatch 11.0.25 passes the 7-day release-age bake on 2027-01-01. Move the pin and remove this exception then.",
     "expires": "2027-01-02"
+  },
+  {
+    "advisory": "GHSA-69rp-mmxg-f33g",
+    "package": "minimatch",
+    "reason": "A cache of compiled patterns can keep too much memory. The fix is in 11.0.23, and the pin moves to 11.0.25, which passes the 7-day release-age bake on 2027-01-01. Move the pin and remove this exception then.",
+    "expires": "2027-01-02"
+  },
+  {
+    "advisory": "GHSA-69rp-mmxg-f33g",
+    "package": "@isaacs/nonrecursive-glob-match",
+    "reason": "The same advisory for the matcher that minimatch uses. The fix is in 1.1.11, and minimatch 11.0.25 brings 1.1.13 or later. Remove this exception when the minimatch pin moves to 11.0.25 on 2027-01-01.",
+    "expires": "2027-01-02"
   }
 ]
