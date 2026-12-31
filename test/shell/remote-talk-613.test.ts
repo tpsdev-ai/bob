@@ -561,6 +561,30 @@ describe("bob talk --ssh: the sign-in (bob#613)", () => {
   }
 
   it(
+    "not-done: a command that ends too late is not believed when the timer here is late as well",
+    async () => {
+      const refusedLine = { done: true, account: ACCOUNT, calendars: 2 };
+      const more = { browser: "ok", refusedLine, lateMs: 5_500 };
+      const t = setUp({ codes: [77, 0], mode: "refused-line", ...more });
+      // bob's own program stands still from 4.7 to 6.2 seconds after the last line.
+      const still = "Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1500)";
+      const busy = `const real = globalThis.setTimeout;
+        globalThis.setTimeout = (run, ms, ...rest) => {
+          if (ms === 5000) real(() => ${still}, 4700);
+          return real(run, ms, ...rest);
+        };`;
+      t.env.NODE_OPTIONS = `--import=data:text/javascript,${encodeURIComponent(busy)}`;
+      const talk = t.open();
+      expect(await talk.ends()).toBe(1);
+      expect(talk.screen()).not.toContain("Signed in as");
+      expect(talk.screen()).toContain("may have worked all the same");
+      expect(sshCalls(t)).toHaveLength(2);
+      expect(existsSync(t.signIns)).toBe(false);
+    },
+    LIMIT,
+  );
+
+  it(
     "unconfirmed: a sign-in that the other machine's disk did not confirm is shown as that",
     async () => {
       const refusedLine = { unconfirmed: "the new sign-in is in place, but", now: "x" };

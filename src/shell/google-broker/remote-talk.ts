@@ -230,13 +230,16 @@ async function signIn({ login, hostRoot }: Options): Promise<boolean> {
   /** Whether the other machine says nothing more, and its command ends with 0 in time. */
   const over = async (): Promise<boolean> => {
     ssh.stdin.end();
+    // A busy computer can run the timer late, so the clock decides too.
+    const latest = performance.now() + END_MS;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const late = new Promise<false>((resolve) => {
       timer = setTimeout(() => resolve(false), END_MS);
     });
     const clean = async (): Promise<boolean> => {
       const rest = await lines.next().catch(() => undefined);
-      return rest?.done === true && rest.value === "" && (await ended) === 0;
+      const ok = rest?.done === true && rest.value === "" && (await ended) === 0;
+      return ok && performance.now() <= latest;
     };
     return await Promise.race([clean(), late]).finally(() => clearTimeout(timer));
   };
