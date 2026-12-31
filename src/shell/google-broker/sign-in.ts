@@ -57,6 +57,8 @@ export const SIGN_IN_TIMEOUT_MS = 10 * 60_000;
 /** The longest line that is read. */
 const MAX_LINE_CHARS = 8192;
 const SCOPES = Object.values(GOOGLE_SCOPES);
+/** Both permissions of one consent, as the address names them. */
+export const SIGN_IN_SCOPE = SCOPES.join(" ");
 
 export interface GoogleSignInOptions {
   readonly hostRoot: string;
@@ -82,17 +84,22 @@ async function outOfTimeMachine(dir: string): Promise<void> {
   if (!stdout.startsWith("[Excluded]")) await tmutil("addexclusion");
 }
 
-async function* linesOf(input: GoogleSignInOptions["input"]): AsyncGenerator<string> {
+/** The lines of `input`. The end gives what was read and not given as a line: what came after the last
+ * line break, or all that is held once a line is too long. */
+export async function* linesOf(
+  input: GoogleSignInOptions["input"],
+): AsyncGenerator<string, string> {
   let held = "";
   for await (const chunk of input) {
     held += typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("latin1");
     for (let end = held.indexOf("\n"); end >= 0; end = held.indexOf("\n")) {
-      if (end > MAX_LINE_CHARS) return;
+      if (end > MAX_LINE_CHARS) return held;
       yield held.slice(0, end);
       held = held.slice(end + 1);
     }
-    if (held.length > MAX_LINE_CHARS) return;
+    if (held.length > MAX_LINE_CHARS) return held;
   }
+  return held;
 }
 
 /** Reads the next line as an object. The deadline is one for all lines. */
@@ -193,7 +200,7 @@ async function signIn(
   const open = authorizationUrl({
     clientId: client.clientId,
     redirectUri,
-    scope: SCOPES.join(" "),
+    scope: SIGN_IN_SCOPE,
     state,
     challenge: pkce.challenge,
     account: grant.account,

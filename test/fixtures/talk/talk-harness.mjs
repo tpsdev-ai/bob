@@ -4,7 +4,7 @@
 import { copyFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { googleBrokerServices } from "../../../dist/shell/google-broker/credentials.js";
+import { fileTokens, googleBrokerServices } from "../../../dist/shell/google-broker/credentials.js";
 import {
   keychainEntryName,
   memoryKeychain,
@@ -16,7 +16,7 @@ import { DEFAULT_PROVIDER_REGISTRY } from "../../../dist/shell/provider-registry
 import { runTalk } from "../../../dist/shell/talk.js";
 import * as fake from "../../shell/google-fake-478.ts";
 
-const { root, port, idleMs, turnMs, mails, title, googleMs, badToken } = JSON.parse(
+const { root, port, idleMs, turnMs, mails, title, googleMs, badToken, tokenHeld } = JSON.parse(
   process.env.BOB_TALK_TEST,
 );
 const hostRoot = join(root, "host");
@@ -47,13 +47,21 @@ const BAD_TOKENS = {
   refused: { status: 400, json: { error: "invalid_grant" } },
   "answered with 401": { status: 401 },
   "answered with 500": { status: 500 },
+  // Only both together say that the refresh token is of no use any more.
+  "answered with 400 and another error": { status: 400, json: { error: "invalid_request" } },
+  "answered with 500 and invalid_grant": { status: 500, json: { error: "invalid_grant" } },
   "answered with nonsense": { json: { access_token: 5 } },
 };
 let issued = 0;
-const google = fake.fakeEgress(({ url, headers }) => {
+const google = fake.fakeEgress(async ({ url, headers }) => {
   if (url === fake.TOKEN_URL) {
+    while (tokenHeld && !existsSync(join(root, "token-go"))) await sleep(20);
+    // What a revoke does while Google has the request.
+    swapPolicy("policy-at-answer.json");
     issued += 1;
     const json = { access_token: `access-${issued}`, expires_in: 3599 };
+    // The answer is on its way; the talk has not cached its token yet.
+    writeFileSync(join(root, "token-answered"), "");
     return BAD_TOKENS[badToken] ?? { json };
   }
   const withdrawn = badToken === "withdrawn" && headers.authorization === "Bearer access-1";
@@ -70,8 +78,16 @@ const read = (...entry) => {
   return store.read(...entry);
 };
 const granted = readGooglePolicy(hostRoot, fake.AGENT);
+/** Set by `runTalk`'s answers: what to do when Google gives no access. */
+let accessEnded = () => {};
+// A token in the grant's own file wins over the keychain, as in production.
+const keychain = fileTokens(hostRoot, fake.AGENT) ?? { ...store, read };
 const { calendar, gmail } = googleBrokerServices({
-  ...{ hostRoot, granted, keychain: { ...store, read }, egress: google.egress },
+  hostRoot,
+  granted,
+  keychain,
+  egress: google.egress,
+  accessEnded: () => accessEnded(),
 });
 /** Puts the grant back that a question found changed. */
 const putBack = () => swapPolicy("policy-back.json");
@@ -111,6 +127,7 @@ process.exit(
     agentsRoot: join(root, "agents"),
     hostRoot,
     answers: (options) => {
+      accessEnded = options.accessEnded ?? (() => {});
       const today = () => new Date("2026-12-22T18:00:00Z");
       const more = { registry, openServices, now: today, turnMs };
       const serve = createPrivateAnswers({ ...options, ...more });
@@ -126,5 +143,6 @@ process.exit(
     },
     // `bob talk` refuses other systems; the tests that need no lock run there too.
     ...(process.platform === "darwin" ? {} : { lock: () => {} }),
+    egress: google.egress,
   }),
 );

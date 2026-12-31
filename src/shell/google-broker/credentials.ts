@@ -31,7 +31,8 @@ export interface OAuthClient {
   readonly clientSecret: Secret;
 }
 
-const CLIENT_ID = /^[A-Za-z0-9._-]{1,256}$/;
+/** The id of an app at Google. */
+export const CLIENT_ID = /^[A-Za-z0-9._-]{1,256}$/;
 const CLIENT_SECRET = /^[A-Za-z0-9._~+/=-]{1,256}$/;
 const ACCESS_TOKEN = /^[A-Za-z0-9._~+/=-]{1,4096}$/;
 
@@ -152,6 +153,13 @@ export interface CredentialContext {
   readonly keychain: RefreshTokens;
   readonly egress: GoogleEgress;
   readonly now?: () => Date;
+  /** Called when the service's refresh token is missing, or Google refuses it. */
+  readonly accessEnded?: () => void;
+}
+
+/** The service's refresh token is missing, or Google refuses it: that service needs a sign-in. */
+export function isReauth(err: unknown): boolean {
+  return err instanceof GoogleAuthError && err.code === "GOOGLE_REAUTH_REQUIRED";
 }
 
 /** Drops the agent's tokens and refuses, unless the grant on disk is the one the tokens are for. */
@@ -235,11 +243,23 @@ export async function accessTokenFor(
  * and after a 401 the held token is dropped.
  */
 export function googleBrokerServices(ctx: CredentialContext): BrokerServices {
+  const token = (service: GoogleCredentialService) => async (): Promise<Secret> => {
+    try {
+      return await accessTokenFor(ctx, service);
+    } catch (err) {
+      if (isReauth(err)) ctx.accessEnded?.();
+      throw err;
+    }
+  };
   const transport = (service: GoogleCredentialService) => () =>
-    bearerTransport(
-      ctx.egress,
-      () => accessTokenFor(ctx, service),
-      () => holder.delete(ctx.granted.agent, service),
-    );
+    bearerTransport(ctx.egress, token(service), () => holder.delete(ctx.granted.agent, service));
   return Object.freeze({ gmail: transport("gmail"), calendar: transport("calendar") });
+}
+
+/** Whether the calendar's refresh token is missing or Google refuses it; false after any other failure. */
+export async function googleSaysNo(ctx: CredentialContext): Promise<boolean> {
+  return accessTokenFor(ctx, "calendar").then(
+    () => false,
+    (err: unknown) => isReauth(err),
+  );
 }

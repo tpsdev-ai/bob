@@ -312,6 +312,7 @@ describe("the places that write a memory: simple receivers and the literal route
       "shell/google-broker/core.ts state.receipts",
       "shell/google-broker/core.ts state.receipts",
       "shell/google-broker/html-text.ts parser",
+      "shell/google-broker/remote-talk.ts ssh.stdin", // lines to the other machine
       "shell/google-broker/setup.ts opts.receipts",
       "shell/google-broker/setup.ts opts.keychain",
       "shell/pr-memory.ts client +source",

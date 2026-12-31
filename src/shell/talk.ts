@@ -16,7 +16,9 @@ import {
   readGooglePolicy,
   withGooglePolicyLock,
 } from "./google-broker/policy.js";
+import { needsSignIn } from "./google-broker/read-services.js";
 import { openLocked } from "./google-broker/store.js";
+import type { GoogleEgress } from "./google-broker/transport.js";
 import { type AnswerQuestion, createPrivateAnswers, NO_ANSWER_LINE } from "./private-answers.js";
 import type { ProviderRegistry } from "./provider-registry.js";
 import { resolveRunConfig } from "./run.js";
@@ -26,6 +28,15 @@ import { openTrail, type TrailRecorder, type TrailTurn } from "./trail/record.js
 const IDLE_MS = 10 * 60_000;
 /** How often a dot shows that the answer is on its way. */
 const DOT_MS = 8_000;
+
+/** The exit code of a talk that needs a sign-in at Google; `bob talk --ssh` tries one then. */
+export const SIGN_IN_NEEDED = 77;
+
+/** What a talk says when it starts without a grant or with a revoked one, for an agent that can have one,
+ * or finds that the refresh token is missing or refused while the grant is still the one from the start. */
+export function noAccess(name: string): string {
+  return `bob needs a sign-in at Google for the mail and calendars of ${name}: "bob talk --ssh <login>" on your own computer, or "bob google setup" on the agent's.`;
+}
 
 /** Where a talk reads the questions and writes the answers. */
 export interface TalkStreams {
@@ -41,6 +52,7 @@ export interface TalkOptions {
   readonly hostRoot?: string;
   readonly answers?: typeof createPrivateAnswers;
   readonly lock?: (path: string) => void;
+  readonly egress?: GoogleEgress;
 }
 
 /** `text` without control, format, unassigned and ignorable characters, and with a space after a
@@ -92,9 +104,18 @@ export async function runTalk(options: TalkOptions): Promise<number> {
   const agentsRoot = options.agentsRoot ?? join(homedir(), "agents");
   const run = resolveRunConfig({ name, agentsRoot, registry, hostRoot });
   const google = run.config.googleSetPoint;
-  const granted = google && readGooglePolicy(google.hostRoot, name);
-  if (google === undefined || granted === undefined) {
-    throw new Error(`bob: agent "${name}" has no Google grant; bob google setup makes one`);
+  if (google === undefined) {
+    throw new Error(`bob: an agent with the name "${name}" can have no Google grant`);
+  }
+  const granted = readGooglePolicy(google.hostRoot, name);
+  if (granted?.status === "revoking") {
+    throw new Error(
+      `bob: the Google grant of "${name}" is revoking; finish it with bob google revoke`,
+    );
+  }
+  if (granted?.status !== "active") {
+    console.log(noAccess(name));
+    return SIGN_IN_NEEDED;
   }
   let current = true;
   /** Whether the grant is still the one from the start. After a no, here or in a read, it stays no. */
@@ -107,6 +128,8 @@ export async function runTalk(options: TalkOptions): Promise<number> {
   await withGooglePolicyLock(google.hostRoot, name, () => {});
   // bob#625: a talk is a process of its own, with one turn for each question.
   const trail = openTrail({ agent: name });
+  /** Set by the conversation; until then a sign-in is not needed (or the talk has not begun). */
+  const access = { ended: (): void => {} };
   const answer = (options.answers ?? createPrivateAnswers)({
     google,
     granted,
@@ -116,8 +139,15 @@ export async function runTalk(options: TalkOptions): Promise<number> {
     grantLost: () => {
       current = false;
     },
+    accessEnded: () => access.ended(),
   });
-  return await converse(name, answer, isCurrent, trail);
+  // A token in the grant's file is tried at Google now, while the prompt is up already. A grant with
+  // its tokens in the keychain is not tried: that shows when a question first needs one.
+  void needsSignIn(google.hostRoot, granted, options.egress).then(
+    (ended) => ended && access.ended(),
+    () => {},
+  );
+  return await converse(name, answer, isCurrent, trail, undefined, access);
 }
 
 /** The questions-and-answers loop. Exported so a test drives it without a terminal. */
@@ -127,6 +157,7 @@ export async function converse(
   isCurrent: () => boolean,
   trail: TrailRecorder,
   streams: TalkStreams = { input: process.stdin, output: process.stdout },
+  access: { ended: () => void } = { ended: () => {} },
 ): Promise<number> {
   const { input, output } = streams;
   const lines = createInterface({ input, output, prompt: "> ", historySize: 0 });
@@ -162,6 +193,17 @@ export async function converse(
     output.write(`${up}\r\u001B[J${terminalText(text, output.columns || 80)}`);
     // readline would go up by the rows of what was typed before, over the text.
     Object.assign(lines, { prevRows: 0 });
+  };
+  const lapsed = (): void => {
+    say("The Google grant has changed or ended: the talk ends.");
+    end(1);
+  };
+  // A sign-in is needed: say so, and end the talk so that `bob talk --ssh` can try one. But not over
+  // a revoke that began in the meantime, whose own request can be why Google refuses the token.
+  access.ended = () => {
+    if (!isCurrent()) return lapsed();
+    say(noAccess(name));
+    end(SIGN_IN_NEEDED);
   };
   const ask = async (question: string): Promise<void> => {
     // One question is one admission: its token is live until the answer has settled.
@@ -215,10 +257,7 @@ export async function converse(
       if (question !== "" && !over) {
         clearTimeout(idle);
         if (isCurrent()) await ask(question);
-        if (!isCurrent()) {
-          say("The Google grant has changed or ended: the talk ends.");
-          end(1);
-        }
+        if (!isCurrent()) lapsed();
         wait();
       }
       if (over) break;

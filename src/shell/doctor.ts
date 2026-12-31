@@ -818,15 +818,22 @@ function privateAnswersChecks(o: {
   const say = (status: CheckStatus, detail: string, fix?: string): DoctorCheck[] => [
     { name: "private answers", status, detail, ...(fix !== undefined ? { fix } : {}) },
   ];
-  const setup = `'bob google setup --agent ${o.name} --grant <file>'`;
+  const onTheMac = `'bob google setup --agent ${o.name} --grant <file>'`;
+  const fromYours = "or, on your own computer, 'bob talk --ssh <login>'";
+  const setup = `${onTheMac} ${fromYours}`;
   const revoke = `'bob google revoke --agent ${o.name}'`;
   const { yamlText } = o;
   if (yamlText === undefined) return [];
   try {
     const settings = readPrivateAnswers(yamlText);
-    const policy = canHoldGooglePolicy(o.name) ? readGooglePolicy(o.hostRoot, o.name) : undefined;
+    if (!canHoldGooglePolicy(o.name)) {
+      return settings ? say("skip", "off: an agent with this name can have no Google grant") : [];
+    }
+    const policy = readGooglePolicy(o.hostRoot, o.name);
     if (policy === undefined) {
-      return settings ? say("skip", `off: the agent has no Google policy; ${setup} adds it`) : [];
+      return settings
+        ? say("skip", `off: the agent has no Google policy; ${setup} can add it`)
+        : [];
     }
     if (settings === undefined) {
       return say("skip", "off: bob.yaml has no private_answers block; add one to turn them on");
@@ -851,7 +858,7 @@ function privateAnswersChecks(o: {
       "fail",
       err instanceof Error ? err.message : String(err),
       err instanceof GooglePolicyError
-        ? `do what the message says; the revoke command is ${revoke}. Once the file may be removed and the revoke is complete, run ${setup} on macOS with a usable login keychain`
+        ? `do what the message says; the revoke command is ${revoke}. Once the file may be removed and the revoke is complete, run ${onTheMac} on macOS with a usable login keychain ${fromYours}`
         : "correct what the message names",
     );
   }

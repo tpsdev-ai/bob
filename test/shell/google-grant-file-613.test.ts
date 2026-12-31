@@ -29,6 +29,7 @@ import {
   fileTokens,
 } from "../../src/shell/google-broker/credentials.js";
 import { GrantJournal } from "../../src/shell/google-broker/journal.js";
+import * as keychains from "../../src/shell/google-broker/keychain.js";
 import {
   GoogleKeychainError,
   memoryKeychain,
@@ -47,7 +48,10 @@ import {
   withGooglePolicyLock,
   writeGooglePolicy,
 } from "../../src/shell/google-broker/policy.js";
-import { openPrivateReadServices } from "../../src/shell/google-broker/read-services.js";
+import {
+  needsSignIn,
+  openPrivateReadServices,
+} from "../../src/shell/google-broker/read-services.js";
 import { revokeGoogleGrant } from "../../src/shell/google-broker/revoke.js";
 import {
   AGENT,
@@ -790,6 +794,35 @@ describe("bob#613 — revoke with the token in the file", () => {
       }
     },
   );
+
+  it("F16 start: a grant with its tokens in the keychain opens no keychain and asks Google nothing", async () => {
+    const opened = spyOn(keychains, "openLoginKeychain").mockImplementation(async () => {
+      throw new GoogleKeychainError("a keychain was opened");
+    });
+    try {
+      const g = fakeEgress(() => ({ status: 400, json: { error: "invalid_grant" } }));
+      writeGooglePolicy(hostRoot, basePolicy());
+      expect(await needsSignIn(hostRoot, basePolicy(), g.egress)).toBe(false);
+      expect(opened).not.toHaveBeenCalled();
+      expect(g.seen).toEqual([]);
+      // The same call asks for a token that is in the file, so the two counts can see something.
+      withToken(basePolicy());
+      writeOAuthClient(hostRoot);
+      expect(await needsSignIn(hostRoot, basePolicy(), g.egress)).toBe(true);
+      expect(g.seen.map(({ url }) => url)).toEqual([TOKEN_URL]);
+      // One half of that answer is not enough.
+      for (const [status, error] of [
+        [400, "invalid_request"],
+        [500, "invalid_grant"],
+      ] as const) {
+        const other = fakeEgress(() => ({ status, json: { error } }));
+        expect(await needsSignIn(hostRoot, basePolicy(), other.egress)).toBe(false);
+        expect(other.seen).toHaveLength(1);
+      }
+    } finally {
+      opened.mockRestore();
+    }
+  });
 });
 
 describe("bob#613 — the reads use the file token", () => {

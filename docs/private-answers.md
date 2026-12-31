@@ -116,18 +116,65 @@ Private talk with agent-a (bob 0.2.0). bob saves no question and no answer. A qu
   that a terminal makes no link of most addresses, it adds a space after a colon between a letter and a
   character that is not a space, and after a dot before two letters.
 
+## From your own computer
+
+For an agent in an account of its own that you reach with ssh. bob is installed on both machines, in
+the same version.
+
+```
+$ bob talk --ssh my-agent
+...
+bob tries to open your browser for a sign-in at Google. Sign in as agent-a@example.com, not with your own account, and tick both boxes. Ctrl-C ends the wait here.
+Signed in as agent-a@example.com. Calendars: 2.
+Private talk with agent-a (bob 0.2.0). ...
+>
+```
+
+- A sign-in is tried when the first talk ends with exit code 77. For an agent that can have a grant, a talk
+  ends so when it starts without one or with a revoked one, and when it finds that the refresh token is
+  missing or that Google refuses it, while the grant is still the one from the start. On any other day the
+  command is only the talk.
+- No sign-in goes over an unfinished revoke or a grant from `bob google setup`: [revoke](#stop) first, until
+  bob reports `revoked`.
+- When the program that opens the browser does not start, or ends with an error while bob waits for
+  Google's answer, bob shows the address, and you open it on the same computer. Ctrl-C ends the wait
+  there; a code that was already sent can still become a sign-in.
+- Your own computer can be a Mac or run Linux; `bob talk` on the agent's machine needs macOS. `my-agent`
+  is a name from your `~/.ssh/config`, a host name or `user@host`: 1 to 128 characters of `A-Za-z0-9_.@-`, the
+  first one of `A-Za-z0-9_`.
+- The login of that account has to start bob, whatever the client asks for: the talk with a terminal, the
+  sign-in without one. For example, a `ForceCommand` in the configuration of sshd can name this script:
+
+```sh
+#!/bin/sh
+PATH=/usr/local/bin:$PATH # where node and bob are: sshd gives a short one
+if [ -t 0 ]; then exec bob talk agent-a; fi
+exec bob google sign-in --agent agent-a --grant "$HOME/grant.json"
+```
+
+- When you leave a box empty or sign in with another account, bob stores no new token and writes no
+  policy. The audit trail keeps its lines, and Google can still list the permission.
+- The token stays in the agent's account, in `~/.bob/host/google/agent-a/policy.json` (bob asks for mode 0600); on
+  macOS bob takes that folder out of Time Machine. On your computer bob keeps only the id of the app at
+  Google, in `~/.bob/host/sign-ins/my-agent`, and from then on opens no page for another app.
+- While a sign-in for the agent runs, its machine refuses a second one, and no page opens for that.
+- A new sign-in revokes nothing at Google; [`bob google revoke`](#stop) does.
+
 ## When there is no answer
 
 While the grant holds, bob shows `I couldn't check that. Please try again.` and a reason, for example:
 
 - `(model error)`: for example, Ollama is not running, is older than 0.18.0 or does not have the model
   itself.
-- `(reads unavailable)`: for example, bob has no usable Google token, bob could not write the line
-  of a read to its audit trail, or another bob process is using the grant's journal. Without a token there is one attempt and no guess from the
-  model; the next question that needs one tries again.
+- `(reads unavailable)`: for example, bob could not write the line of a read to its audit trail, or
+  another bob process is using the grant's journal.
 - `(no audit trail)`: bob could not write the line of a lookup to its audit trail.
 - `(output limit)`: the model stopped at its output limit. bob asks for at most 900 tokens.
 - `(time limit)`, `(model call limit)` or `(lookup limit)`: see [Limits](#limits).
+
+When the talk finds that the refresh token is missing or that Google refuses it, it says that bob needs a
+sign-in and ends with exit code 77. `bob talk --ssh` then tries one. When the grant has changed since the
+talk began, as during a revoke, the talk ends with 1 instead.
 
 On macOS: when the file `~/.bob/host/google/agent-a/journal/writer.lock` has something in it, end every bob of
 this agent, then remove the file.
@@ -180,9 +227,9 @@ and then revokes the Google credentials. Rerun it until it reports `revoked`. Un
 `private_answers` block, `bob doctor` reports the revoked grant as a failure. To start again, run the
 setup command.
 
-bob sets no end date for a grant. When Google withdraws its permission, the reads that need it fail and
-the grant stays active: revoke it, then run the setup command again.
+bob sets no end date for a grant. When Google refuses the refresh token, the reads that need it fail and
+the grant stays active: `bob talk --ssh` tries a new sign-in. A grant from `bob google setup` has to be
+revoked first, and then made again.
 
-A policy file that cannot be read stops the start of the agent and of a talk. Restore it. Without a copy, move it aside and run the
-revoke command until it reports `revoked`, before you run the setup command: a revoke that is still
-unfinished would end the new grant.
+A policy file that bob cannot use stops the start of the agent and of a talk. Restore the file, or run
+`bob google revoke` and remove the file only when that says so: it can hold the one copy of the token.

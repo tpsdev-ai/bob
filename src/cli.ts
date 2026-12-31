@@ -8,6 +8,7 @@
 
 import { join } from "node:path";
 import { providerBaseUrlRefusal, readBobYamlText } from "./shell/bob-yaml.js";
+import { talkOverSsh } from "./shell/google-broker/remote-talk.js";
 import { runGoogleCommand } from "./shell/google-command.js";
 import {
   type Args,
@@ -16,6 +17,7 @@ import {
   boolFlag,
   buildIdentityLine,
   DEFAULT_FLAIR_URL,
+  defaultHostRoot,
   describeProvisioning,
   down,
   formatReport,
@@ -129,6 +131,9 @@ Commands:
   talk <agent>        Ask about mail and calendars in this terminal, on macOS. The
                       agent needs a Google grant and need not run.
                       Flags: --agents-root <dir>
+  talk --ssh <login>  The same from your own computer: ssh opens the talk of an
+                      agent whose account starts bob at the login. When that
+                      talk needs a sign-in at Google, bob tries it here.
   audit <agent>       Show what the agent did: its starts, stops, turns and tool
                       calls, with holes. Flags: --from <time> --to <time>
                              --json --check
@@ -142,6 +147,9 @@ Commands:
   google setup        Prepare an agent's read-only Gmail and Calendar grant: two
                       consents in a browser, then probes that check the account,
                       labels and calendars; refresh tokens go to the login keychain.
+                      Flags: --agent <id> --grant <file>
+  google sign-in      The agent's half of 'talk --ssh': the login starts it, and
+                      it speaks with the other half in lines, not with a person.
                       Flags: --agent <id> --grant <file>
   google revoke       Disable an agent's Google read grant, then revoke its Google
                       credentials and delete their keychain entries. Rerun it
@@ -805,6 +813,16 @@ async function main(): Promise<number> {
       }
       case "talk": {
         const [name, ...extra] = args.positional;
+        if (args.flags.ssh !== undefined) {
+          const login = stringFlag(args.flags, "ssh");
+          const beside = Object.keys(args.flags).filter((flag) => flag !== "ssh");
+          if (login === undefined || name !== undefined || extra.length > 0 || beside.length > 0) {
+            throw new UsageError(
+              "talk --ssh takes one ssh login and nothing else; that login knows the agent (usage: bob talk --ssh <login>)",
+            );
+          }
+          return await talkOverSsh({ login, hostRoot: defaultHostRoot() });
+        }
         const { "agents-root": _, ...others } = args.flags;
         if (name === undefined || extra.length > 0 || Object.keys(others).length > 0) {
           throw new UsageError(
