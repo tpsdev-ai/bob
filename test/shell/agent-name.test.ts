@@ -17,7 +17,7 @@ it("the .ts files under src/ have `AGENT_NAME =` or `AGENT_NAME: RegExp =` once 
   expect(defines).toEqual([join("shell", "agent-name.ts")]);
 });
 
-it("rejects each excluded character by itself", () => {
+it("rejects a dot, a slash, `<`, a space or a line break by itself", () => {
   for (const bad of [".", "/", "<", " ", "\n", "\r", "\u2028", "\u2029"]) {
     expect([bad, AGENT_NAME.test(`a${bad}b`)]).toEqual([bad, false]);
   }
