@@ -309,7 +309,7 @@ describe("bob#478 stage 2 — the token refresh", () => {
       (e: Error) => e,
     );
     expect(err?.message).toBe(
-      "GOOGLE_REAUTH_REQUIRED: no token is stored, or Google refuses it; sign in again",
+      "GOOGLE_REAUTH_REQUIRED: a refresh token is missing, or Google refuses it; sign in again",
     );
     expect(`${err?.message}${err?.stack}${inspect(err)}`).not.toContain("expired or revoked");
     expect(g.seen.map((s) => s.url)).toEqual([TOKEN_URL]);

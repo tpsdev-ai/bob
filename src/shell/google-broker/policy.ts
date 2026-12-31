@@ -368,8 +368,9 @@ function splitToken(parsed: unknown): { rest: unknown; refreshToken: FileToken; 
   return { rest, refreshToken: new Secret(value), bad: false };
 }
 
-/** The token of a file whose policy is refused, for `bob google revoke`; undefined without one.
- * `unknown`: the file can have held one that cannot be read. */
+/** What a file whose policy is refused says of its token, for `bob google revoke`: the token, null
+ * when it is gone, undefined when there is no such key. `unknown`: it can have held one that cannot
+ * be read. */
 export function salvageRefreshToken(
   hostRoot: string,
   agent: string,

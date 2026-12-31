@@ -54,7 +54,7 @@ import {
   USER_LABEL_ID,
   writeOAuthClient,
 } from "./google-fake-478.js";
-import { holdLock, isHeld, type SyncSeen, watchWrites } from "./google-locks-613.js";
+import { holdLock, isHeld, watchWrites } from "./google-locks-613.js";
 
 const OLD_TOKEN = "1//old-refresh";
 const NEW_ACCESS = "ya29.new-access";
@@ -207,7 +207,7 @@ interface RunOptions {
   platform?: NodeJS.Platform;
   tmutil?: Tmutil;
   /** The sync of the policy's write that fails. */
-  failSync?: SyncSeen["at"];
+  failSync?: "file" | "folder";
   timeoutMs?: number;
   /** Lines for the other program, before the run. */
   before?: (input: PassThrough) => void;
@@ -337,7 +337,7 @@ const NO_TRAIL =
 /** What bob starts to ask Time Machine about the folder, or to take it out. */
 const tmutilCall = (verb: string) => `/usr/bin/tmutil ${verb} ${googlePolicyDir(hostRoot, AGENT)}`;
 
-/** A grant that differs from the request in every field that the request has. */
+/** A grant that differs from the request in every field but the agent and the account. */
 const OTHER_GRANT = {
   operations: ["events.list"],
   calendars: [
@@ -387,8 +387,10 @@ describe("bob#613 — bob google sign-in", () => {
     });
     // One write: the old file until the rename, then the whole new one.
     const written = readFileSync(googlePolicyPath(hostRoot, AGENT), "utf8");
+    const old = r.before.toString("utf8");
     expect(r.writes).toEqual([
-      { at: "file", file: r.before.toString("utf8"), tmp: written },
+      { at: "file", file: old, tmp: written },
+      { at: "rename", file: old, tmp: written },
       { at: "folder", file: written, tmp: undefined },
     ]);
     expect(r.order).toEqual([tmutilCall("isexcluded"), tmutilCall("addexclusion"), "out", "out"]);
@@ -444,7 +446,7 @@ describe("bob#613 — bob google sign-in", () => {
       now: `policy on disk: status active, revision 5 (${googlePolicyPath(hostRoot, AGENT)})`,
     });
     expect(readGoogleGrant(hostRoot, AGENT)?.refreshToken?.reveal()).toBe(NEW_REFRESH);
-    expect(r.writes.map((w) => w.at)).toEqual(["file", "folder"]);
+    expect(r.writes.map((w) => w.at)).toEqual(["file", "rename", "folder"]);
   });
 
   it("A16 alone: no other command gets in from the exchange to the write, and the write waits for the policy lock", async () => {
