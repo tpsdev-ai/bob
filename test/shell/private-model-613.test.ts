@@ -89,13 +89,15 @@ server.then(say);
   return { out: lines.map((line) => JSON.parse(line)), err: node.stderr.toString() };
 }
 
-it("own-model-lines: under Node, a line that came together with the one that names the port is not told", () => {
+it.each([
+  "listening on http://localhost:4242",
+  "server is listening on http://127.0.0.1:4242 - starting the main loop",
+])("own-model-lines: under Node, a line that came together with '%s' is not told", (ready) => {
   const root = mkdtempSync(join(tmpdir(), "bob-613-model-"));
   cleanups.push(() => rmSync(root, { recursive: true, force: true }));
   const program = join(root, "program");
   // One write for both lines, and then the end.
-  const both = "listening on http://localhost:4242\\nmark-text\\n";
-  writeFileSync(program, `#!/bin/sh\nprintf '${both}'\n`, { mode: 0o755 });
+  writeFileSync(program, `#!/bin/sh\nprintf '${ready}\\nmark-text\\n'\n`, { mode: 0o755 });
   const { out, err } = underNode(program);
   expect(err).toBe("");
   const key = expect.stringMatching(/^[0-9a-f]{64}$/);

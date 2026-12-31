@@ -64,7 +64,8 @@ describe("leak check (#221)", () => {
           cwd: REPO_ROOT,
           stdio: ["ignore", "pipe", "pipe"],
           env: { ...process.env, TMPDIR: tmpRoot, BOB_LEAK_CHECK_CHILD: "1" },
-          timeout: 600_000,
+          // The whole suite takes eight to ten minutes on GitHub's Linux.
+          timeout: 1_200_000,
           // The check reads Bun's run summary from the child's stderr; an output buffer overflow fails the check.
           maxBuffer: 256 * 1024 * 1024,
         });
@@ -98,6 +99,6 @@ describe("leak check (#221)", () => {
         rmSync(tmpRoot, { recursive: true, force: true });
       }
     },
-    600_000,
+    1_260_000,
   );
 });
