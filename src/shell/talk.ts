@@ -10,8 +10,13 @@ import { createInterface } from "node:readline";
 import { wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { UsageError } from "./argv.js";
 import { readBuildInfo } from "./build-info.js";
-import { openLocked } from "./google-broker/journal.js";
-import { googlePolicyDir, grantIsCurrent, readGooglePolicy } from "./google-broker/policy.js";
+import {
+  googlePolicyDir,
+  grantIsCurrent,
+  readGooglePolicy,
+  withGooglePolicyLock,
+} from "./google-broker/policy.js";
+import { openLocked } from "./google-broker/store.js";
 import { type AnswerQuestion, createPrivateAnswers, NO_ANSWER_LINE } from "./private-answers.js";
 import type { ProviderRegistry } from "./provider-registry.js";
 import { resolveRunConfig } from "./run.js";
@@ -98,6 +103,8 @@ export async function runTalk(options: TalkOptions): Promise<number> {
     return current;
   };
   (options.lock ?? lockTalk)(join(googlePolicyDir(google.hostRoot, name), "talk.lock"));
+  // Taking this lock removes what a killed sign-in or revoke left: a file that can hold a token.
+  await withGooglePolicyLock(google.hostRoot, name, () => {});
   // bob#625: a talk is a process of its own, with one turn for each question.
   const trail = openTrail({ agent: name });
   const answer = (options.answers ?? createPrivateAnswers)({

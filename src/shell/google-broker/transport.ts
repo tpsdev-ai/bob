@@ -80,6 +80,14 @@ function isApiUrl(url: string): boolean {
   return API_ORIGINS.some((origin) => url.startsWith(`${origin}/`));
 }
 
+/** Refuse in this process while a proxy variable is set (the guard's variables and presence rule). */
+export function refuseProxy(egress: GoogleEgress): void {
+  const env = (egress.env ?? (() => process.env))();
+  if (PROXY_VARIABLES.some((name) => env[name] !== undefined)) {
+    throw new GoogleAuthError("GOOGLE_TRANSPORT_PROXY_REFUSED");
+  }
+}
+
 /**
  * Send one request to Google. Refuses before any request while a proxy
  * variable is set, for a URL other than the token or revoke endpoint or an API
@@ -94,10 +102,7 @@ export async function sendToGoogle(
     readonly form?: URLSearchParams;
   },
 ): Promise<TransportResponse> {
-  const env = (egress.env ?? (() => process.env))();
-  if (PROXY_VARIABLES.some((name) => env[name] !== undefined)) {
-    throw new GoogleAuthError("GOOGLE_TRANSPORT_PROXY_REFUSED");
-  }
+  refuseProxy(egress);
   const api = isApiUrl(request.url);
   const auth = request.url === GOOGLE_TOKEN_ENDPOINT || request.url === GOOGLE_REVOKE_ENDPOINT;
   if ((!api && !auth) || (request.bearer !== undefined && !api)) {

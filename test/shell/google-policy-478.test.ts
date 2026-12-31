@@ -20,11 +20,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import {
-  GrantJournal,
-  MAX_DAILY_DATES,
-  openLocked,
-} from "../../src/shell/google-broker/journal.js";
+import { GrantJournal, MAX_DAILY_DATES } from "../../src/shell/google-broker/journal.js";
 import {
   effectiveTaskLimits,
   googlePolicyPath,
@@ -34,7 +30,7 @@ import {
   TASK_MAXIMA,
   writeGooglePolicy,
 } from "../../src/shell/google-broker/policy.js";
-import { writeFileDurable } from "../../src/shell/google-broker/store.js";
+import { openLocked, writeFileDurable } from "../../src/shell/google-broker/store.js";
 import { AGENT, basePolicy, SHARED_CALENDAR } from "./google-fake-478.js";
 
 // A receipt ID, a handle and a cursor in the formats the broker mints.

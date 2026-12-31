@@ -75,6 +75,16 @@ describe("help matches dispatch (#161)", () => {
     expect(probe.ok).toBe(true);
   });
 
+  // The program for the other computer is not here yet, so the help does not send anybody to it.
+  it("the help has google setup and google revoke, and not google sign-in (#613)", () => {
+    expect(help).toMatch(/^ {2}google setup /m);
+    expect(help).toMatch(/^ {2}google revoke /m);
+    expect(help.replace(/\s+/g, " ")).toContain(
+      'Rerun it until it reports "revoked". If the policy is unreadable, keep the file until revoke says that it may be removed.',
+    );
+    expect(help).not.toContain("sign-in");
+  });
+
   // Guard against a vacuous pass: if the parser found nothing, every
   // per-command case below would be skipped and the test would appear green.
   it("the help lists a non-trivial set of commands", () => {

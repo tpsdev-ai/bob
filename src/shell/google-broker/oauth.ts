@@ -58,25 +58,27 @@ export function stateMatches(got: string | undefined, expected: string): boolean
   return a.length === b.length && timingSafeEqual(a, b);
 }
 
-/** The authorization URL for one service's consent, printed for the operator. */
+/** The authorization URL for one consent; the caller shows it or sends it on. */
 export function authorizationUrl(opts: {
   readonly clientId: string;
   readonly redirectUri: string;
-  readonly service: GoogleCredentialService;
+  readonly scope: string;
   readonly state: string;
   readonly challenge: string;
+  readonly account?: string;
 }): string {
   const query = new URLSearchParams({
     client_id: opts.clientId,
     redirect_uri: opts.redirectUri,
     response_type: "code",
-    scope: GOOGLE_SCOPES[opts.service],
+    scope: opts.scope,
     access_type: "offline",
     prompt: "consent",
     state: opts.state,
     code_challenge: opts.challenge,
     code_challenge_method: "S256",
   });
+  if (opts.account !== undefined) query.set("login_hint", opts.account);
   return `${GOOGLE_AUTH_ENDPOINT}?${query.toString()}`;
 }
 
@@ -96,7 +98,7 @@ export interface CallbackListener {
 }
 
 const MAX_CALLBACK_URL_CHARS = 4096;
-const CODE = /^[A-Za-z0-9._~/+=-]{1,2048}$/;
+export const CODE = /^[A-Za-z0-9._~/+=-]{1,2048}$/;
 const PAGE = "bob: the Google consent step is finished. You can close this window.\n";
 
 /**
@@ -178,6 +180,8 @@ export interface ExchangedTokens {
   readonly unusable: readonly Secret[];
   /** The response's `scope`, as Google sent it. */
   readonly scope: string | undefined;
+  /** How many days the access lasts, rounded, when Google says that it ends by itself. */
+  readonly days: number | undefined;
 }
 
 const ACCESS_TOKEN = /^[A-Za-z0-9._~+/=-]{1,4096}$/;
@@ -222,5 +226,9 @@ export async function exchangeCode(
     refreshToken: accept(json.refresh_token, REFRESH_TOKEN),
     unusable,
     scope: typeof json.scope === "string" ? json.scope : undefined,
+    days:
+      typeof json.refresh_token_expires_in === "number"
+        ? Math.round(json.refresh_token_expires_in / 86_400)
+        : undefined,
   };
 }

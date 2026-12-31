@@ -2,9 +2,10 @@
 // (agent, service). Every request for a token asks whether the grant on disk is
 // still the one the tokens are for; if not, all of the agent's cached tokens are
 // cleared and the request is refused. An expired token is dropped and refreshed:
-// that reads the refresh token from the keychain and posts it to the fixed token
-// endpoint. The grant is checked again once the keychain has answered, also without
-// an entry, and after a successful refresh, before the token is held or returned.
+// that reads the refresh token from where the grant keeps it, the keychain or the
+// grant's own file, and posts it to the fixed token endpoint. The grant is checked
+// again after that read, also when there was no token, and after a successful
+// refresh, before the token is held or returned.
 // Google's invalid_grant is GOOGLE_REAUTH_REQUIRED: nothing here starts a consent,
 // opens a listener or prints an authorization URL.
 
@@ -13,7 +14,7 @@ import { join } from "node:path";
 import { inspect } from "node:util";
 import type { BrokerServices } from "./dispatch.js";
 import { type GoogleCredentialService, type RefreshTokenStore, Secret } from "./keychain.js";
-import { type GooglePolicy, grantIsCurrent } from "./policy.js";
+import { type GooglePolicy, grantIsCurrent, readGoogleGrant } from "./policy.js";
 import { ensurePrivateDir } from "./store.js";
 import {
   bearerTransport,
@@ -135,11 +136,20 @@ export function cachedTokenCount(agent: string): number {
   return holder.size(agent);
 }
 
+/** Where a refresh reads the token: the keychain, or the grant's own file. */
+export type RefreshTokens = Pick<RefreshTokenStore, "read">;
+
+/** Reads the token from the grant's own file, for both services; undefined when it has no such key. */
+export function fileTokens(hostRoot: string, agent: string): RefreshTokens | undefined {
+  const token = () => readGoogleGrant(hostRoot, agent)?.refreshToken;
+  return token() === undefined ? undefined : { read: async () => token() ?? undefined };
+}
+
 export interface CredentialContext {
   readonly hostRoot: string;
   /** The grant that the tokens are for. */
   readonly granted: GooglePolicy;
-  readonly keychain: RefreshTokenStore;
+  readonly keychain: RefreshTokens;
   readonly egress: GoogleEgress;
   readonly now?: () => Date;
 }

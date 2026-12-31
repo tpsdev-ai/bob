@@ -655,6 +655,21 @@ describe("bob talk: the end and the locks (bob#613)", () => {
   );
 
   it(
+    "leftover: the start of a talk removes the temporary file that a killed sign-in left",
+    async () => {
+      const t = setUp();
+      const tmp = `${googlePolicyPath(t.hostRoot, AGENT)}.tmp`;
+      writeFileSync(tmp, "half a sign-in", { mode: 0o600 });
+      const talk = t.open();
+      await talk.shows(PROMPT);
+      expect(existsSync(tmp)).toBe(false);
+      talk.type("exit\r");
+      expect(await talk.ends()).toBe(0);
+    },
+    LIMIT,
+  );
+
+  it(
     "in-use: while another process holds the journal, a question fails",
     async () => {
       const t = setUp();
