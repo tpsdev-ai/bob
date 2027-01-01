@@ -184,12 +184,13 @@ function printable(text) {
 
 /** The state each step shares: the expected handshake, the limits, the output,
  *  and a take that stops waiting when the person asks to skip. */
-function stepContext({ expect, lim, write, stream, skip, health }) {
+function stepContext({ expect, lim, write, stream, skip, health, send }) {
   return {
     expect,
     lim,
     write,
     health,
+    send,
     async take(ms) {
       const pending = stream.take(ms);
       const result = await Promise.race([pending.promise, skip]);
@@ -260,6 +261,8 @@ const STEPS = [
   { name: "phrase", run: stepPhrase },
   { name: "pause", run: stepPause },
   { name: "talk", run: stepTalk },
+  { name: "playback", run: stepPlayback },
+  { name: "long-line", run: stepLongLine },
 ];
 
 /** The next transcript, or `none` when the wait runs out, or `skip`. */
@@ -348,6 +351,127 @@ async function stepTalk(ctx) {
     reason: named === 0 ? undefined : `${named} of the transcripts had the name`,
     note: `without-name ${quiet}, with-name ${named}`,
   };
+}
+
+/** Send one `say` and watch its playback lines: `started`, then `ended`. A
+ *  transcript from the send until `ended` plus the quiet window fails the step;
+ *  one in the echo window after it fails when it holds the sentence. */
+async function sayAndWatch(ctx, { text, onStarted, onEnded }) {
+  const playbackId = `play_${randomUUID()}`;
+  const sent = nowMs();
+  try {
+    await ctx.send("say", { text, playbackId });
+  } catch {
+    return { result: "failed", reason: "the say did not leave the command" };
+  }
+  let startedAt = 0;
+  let endedAt = 0;
+
+  // `started`, within the say budget.
+  let deadline = sent + ctx.lim.say;
+  for (;;) {
+    const left = deadline - nowMs();
+    if (left <= 0) {
+      return { result: "failed", reason: `no started within ${ctx.lim.say} ms` };
+    }
+    const next = await ctx.take(left);
+    if (next.skip) return { result: "skipped" };
+    if (next.fatal) throw ctx.fatal(next.fatal);
+    if (next.timeout) continue;
+    const item = next.item;
+    if (item.kind === "playback" && item.playback.playbackId === playbackId) {
+      if (item.playback.phase !== "started") {
+        return {
+          result: "failed",
+          reason: `the playback ${item.playback.phase} before it started`,
+        };
+      }
+      startedAt = nowMs();
+      onStarted?.(startedAt - sent);
+      break;
+    }
+    if (item.kind === "transcript") {
+      ctx.transcript(item.transcript.text);
+      return { result: "failed", reason: "a transcript arrived before the sound started" };
+    }
+  }
+
+  // `ended`, within the say budget from `started`, with no transcript in between.
+  deadline = startedAt + ctx.lim.say;
+  for (;;) {
+    const left = deadline - nowMs();
+    if (left <= 0) return { result: "failed", reason: `no ended within ${ctx.lim.say} ms` };
+    const next = await ctx.take(left);
+    if (next.skip) return { result: "skipped" };
+    if (next.fatal) throw ctx.fatal(next.fatal);
+    if (next.timeout) continue;
+    const item = next.item;
+    if (item.kind === "playback" && item.playback.playbackId === playbackId) {
+      if (item.playback.phase === "ended") {
+        endedAt = nowMs();
+        onEnded?.(endedAt - startedAt);
+        break;
+      }
+      if (item.playback.phase === "failed" || item.playback.phase === "cancelled") {
+        return { result: "failed", reason: `the playback ${item.playback.phase}` };
+      }
+      continue;
+    }
+    if (item.kind === "transcript") {
+      ctx.transcript(item.transcript.text);
+      return { result: "failed", reason: "a transcript arrived during the playback" };
+    }
+  }
+
+  // The quiet window, then the echo window.
+  deadline = endedAt + ctx.lim.quiet;
+  for (;;) {
+    const left = deadline - nowMs();
+    if (left <= 0) break;
+    const next = await ctx.take(left);
+    if (next.skip) return { result: "skipped" };
+    if (next.fatal) throw ctx.fatal(next.fatal);
+    if (next.timeout) break;
+    if (next.item.kind === "transcript") {
+      ctx.transcript(next.item.transcript.text);
+      return { result: "failed", reason: "a transcript arrived just after the playback" };
+    }
+  }
+  deadline = nowMs() + ctx.lim.echo;
+  for (;;) {
+    const left = deadline - nowMs();
+    if (left <= 0) break;
+    const next = await ctx.take(left);
+    if (next.skip) return { result: "skipped" };
+    if (next.fatal) throw ctx.fatal(next.fatal);
+    if (next.timeout) break;
+    if (next.item.kind !== "transcript") continue;
+    const heard = next.item.transcript.text;
+    ctx.transcript(heard);
+    if (holdsSentence(heard)) {
+      return { result: "failed", reason: "a transcript in the echo window holds the sentence" };
+    }
+  }
+  return { result: "ok", times: { start: startedAt - sent, play: endedAt - startedAt } };
+}
+
+/** 5. `playback`: the device says a sentence that carries the wake name. */
+async function stepPlayback(ctx) {
+  ctx.write("The device will say one sentence; stay quiet until it ends.");
+  return sayAndWatch(ctx, {
+    text: playbackSentence(ctx.expect.wakeName),
+    onStarted: (ms) => ctx.write(`started ${ms} ms after the send`),
+  });
+}
+
+/** 6. `long-line`: the same with 500 characters. */
+async function stepLongLine(ctx) {
+  ctx.write("The device will read a long line; stay quiet until it ends.");
+  return sayAndWatch(ctx, {
+    text: LONG_LINE,
+    onStarted: (ms) => ctx.write(`started ${ms} ms after the send`),
+    onEnded: (ms) => ctx.write(`ended ${ms} ms after it started`),
+  });
 }
 
 /** The `configure` write plus the reply that decides the mouth. */
@@ -474,7 +598,15 @@ export async function listeningTest({ socket, expect, only, lines, out, limits }
       let outcome;
       try {
         outcome = await step.run(
-          stepContext({ expect, lim, write, stream, skip: arm(), health: opened.health }),
+          stepContext({
+            expect,
+            lim,
+            write,
+            stream,
+            skip: arm(),
+            health: opened.health,
+            send: (command, args) => client.send(command, args),
+          }),
         );
       } catch (err) {
         if (!(err instanceof FatalRun)) throw err;

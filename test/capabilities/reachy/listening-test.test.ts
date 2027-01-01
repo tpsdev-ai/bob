@@ -353,3 +353,75 @@ describe("bob#356 — the phrase, pause and talk steps", () => {
     expect(result.exit).toBe(1);
   });
 });
+
+const playback = (playbackId: string, phase: string) => ({ type: "playback", playbackId, phase });
+
+/** Answer a say with `started` and then `ended`. */
+function answerSay(stub: Stub, opts: { between?: () => void; afterEnd?: number } = {}) {
+  return (cmd: Record<string, unknown>) => {
+    if (cmd.command !== "say") return;
+    const id = (cmd.args as Record<string, unknown>).playbackId as string;
+    setTimeout(() => stub.write(playback(id, "started")), 5);
+    setTimeout(() => {
+      opts.between?.();
+      stub.write(playback(id, "ended"));
+      if (opts.afterEnd !== undefined) {
+        setTimeout(
+          () => stub.write(transcript("Hey jarvis, this is the listening test.")),
+          opts.afterEnd,
+        );
+      }
+    }, 30);
+  };
+}
+
+describe("bob#356 — the playback and long-line steps", () => {
+  it("passes both when the device answers started and ended", async () => {
+    let stub: Stub;
+    stub = await startStub((cmd, s) => {
+      if (cmd.command === "configure") s.write(healthLine());
+      answerSay(stub)(cmd);
+    });
+    const result = await runListening(stub, { only: ["playback", "long-line"] });
+    expect(result.rows.map((r) => `${r.step} ${r.result}`)).toEqual([
+      "handshake ok",
+      "playback ok",
+      "long-line ok",
+    ]);
+    expect(result.exit).toBe(0);
+    const say = stub.commands.find((c) => c.command === "say");
+    expect((say?.args as Record<string, unknown>).text).toBe(playbackSentence("jarvis"));
+    expect(result.text).toContain("ended ");
+  });
+
+  it("fails playback when a transcript arrives during the sound", async () => {
+    let stub: Stub;
+    stub = await startStub((cmd, s) => {
+      if (cmd.command === "configure") s.write(healthLine());
+      answerSay(stub, { between: () => stub.write(transcript("something else")) })(cmd);
+    });
+    const result = await runListening(stub, { only: ["playback"] });
+    expect(result.rows[1].result).toBe("failed");
+    expect(result.rows[1].reason).toContain("during the playback");
+  });
+
+  it("fails playback when its own sentence comes back 2 s after the end", async () => {
+    let stub: Stub;
+    stub = await startStub((cmd, s) => {
+      if (cmd.command === "configure") s.write(healthLine());
+      answerSay(stub, { afterEnd: 60 })(cmd);
+    });
+    const result = await runListening(stub, { only: ["playback"] });
+    expect(result.rows[1].result).toBe("failed");
+    expect(result.rows[1].reason).toContain("echo window");
+  });
+
+  it("fails when the playback never starts", async () => {
+    const stub = await startStub((cmd, s) => {
+      if (cmd.command === "configure") s.write(healthLine());
+    });
+    const result = await runListening(stub, { only: ["playback"], limits: { say: 100 } });
+    expect(result.rows[1].result).toBe("failed");
+    expect(result.rows[1].reason).toContain("no started");
+  });
+});
