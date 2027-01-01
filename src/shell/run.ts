@@ -132,6 +132,7 @@ import {
   roundOutcomeFromRun,
   writePrMemoryRound,
 } from "./pr-memory.js";
+import { presenceIdentityProblem } from "./presence-identity.js";
 import {
   DEFAULT_PROVIDER_REGISTRY,
   type ProviderRecord,
@@ -2983,6 +2984,16 @@ export function resolveRunConfig(opts: ResolveRunConfigOptions): ResolvedRunConf
     workspaceRoot: join(agentDir, "work"),
   });
 
+  // bob#675: the heartbeats are signed as presence.agentId, so it has to be this agent's name.
+  const presence = capabilities.find((c) => c.name === "presence");
+  if (presence !== undefined) {
+    const problem = presenceIdentityProblem(presence.config, opts.name);
+    if (problem !== undefined) {
+      throw new Error(
+        `bob: refusing to start: ${problem} Set presence.agentId to ${JSON.stringify(opts.name)}, or remove the presence capability.`,
+      );
+    }
+  }
   // bob#254 — the Flair coordinates the session bootstrap calls at start, when
   // the agent configures the flair capability. Resolved here (sync) from the
   // SAME validated capability config the session loads; the async call happens
