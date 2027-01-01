@@ -129,9 +129,11 @@ On macOS, with the grant and the settings from above. The agent need not run.
 
 ```
 $ bob talk agent-a
-Private talk with agent-a (bob 0.2.0). bob saves no question and no answer. A question does not know the one before. "exit" ends the talk.
+Private talk with agent-a (bob 0.2.0). bob saves no question and no answer. It remembers the last three until the talk ends. "exit" ends the talk.
 > what is on tomorrow?
   Tomorrow at 15:00: dentist.
+> and on thursday?
+  Thursday at 12:30: lunch with Kim.
 > exit
 ```
 
@@ -238,7 +240,11 @@ each question that the trail has; the README has the details.
   the grant's `limits.task.windowDays`, but at least one day. Then it asks again.
   So a greeting reads the calendars too, and counts towards the grant's daily limits.
 - One UTC day: the `limits.daily` of the grant. Lookups past it are refused until the next day.
-- Each question is answered by itself: the model does not see earlier ones.
+- With a question the model gets the last three of the same talk and their answers, so that it understands
+  "and on thursday?". Each is cut, a question after 500 and an answer after 1,000 characters, and the
+  oldest are left out when all together would take more characters than a quarter of `context_window`.
+  bob holds them in memory only, until the talk ends. They do not replace a lookup: the question is
+  looked up anew, and when the model answers without that, the rule above applies.
 
 ## Mail
 

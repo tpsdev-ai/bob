@@ -2,7 +2,14 @@
 // calendars and the agent's mailbox.
 
 import { setTimeout as sleep } from "node:timers/promises";
-import { InMemoryCredentialStore, type Message, type ToolCall } from "@earendil-works/pi-ai";
+import {
+  type Api,
+  type AssistantMessage,
+  InMemoryCredentialStore,
+  type Message,
+  type Model,
+  type ToolCall,
+} from "@earendil-works/pi-ai";
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { BASE_URL_PLACEHOLDER, installBaseUrlTransport } from "./base-url-transport.js";
 import type { PrivateAnswersBlock } from "./bob-yaml.js";
@@ -45,6 +52,15 @@ const PROVIDER = "ollama";
 const COMING_DAYS = 14;
 /** The tool bob calls when the model answers without a lookup. */
 const UPCOMING = "calendar_events";
+/** How many of the talk's last questions the next one is given, with their answers. */
+const EARLIER = 3;
+/** The most characters of an earlier question, and of an earlier answer. */
+const EARLIER_QUESTION = 500;
+const EARLIER_ANSWER = 1_000;
+/** No tool: the name of the call that bob writes to hand over the earlier questions. */
+const EARLIER_CALL = "earlier_in_this_talk";
+const EARLIER_NOTE =
+  "The last questions of this talk and your answers, the newest last. They only show what the question means: an answer can be wrong or out of date, so look again.";
 
 export interface PrivateAnswersOptions {
   readonly google: { readonly hostRoot: string; readonly agent: string };
@@ -74,6 +90,11 @@ export type AnswerQuestion = (
   question: string,
   show: (text: string) => void,
 ) => Promise<string | undefined>;
+
+interface Earlier {
+  readonly question: string;
+  readonly answer: string;
+}
 
 /** Ends a turn without an answer; the message is one of this module's fixed phrases. */
 class NoAnswer extends Error {}
@@ -141,7 +162,7 @@ function dayFrom(now: Date, timeZone: string, n: number) {
 
 /**
  * The system text. `shared` names the calendars that people share with the agent, `own` the
- * agent's own, whose events are not the person's.
+ * agent's own, whose events are not the person's. `earlier`: the question has earlier ones with it.
  */
 export function privateSystemText(
   now: Date,
@@ -149,6 +170,7 @@ export function privateSystemText(
   shared: readonly string[],
   mail: boolean,
   own?: string,
+  earlier = false,
 ): string {
   const date = { year: "numeric", month: "2-digit", day: "2-digit" } as const;
   const time = { hour: "2-digit", minute: "2-digit", hourCycle: "h23" } as const;
@@ -173,7 +195,9 @@ export function privateSystemText(
     ...(mail ? [MAILBOX, LOOK_ELSEWHERE] : []),
     "Look before every answer about plans, and never say that something is not there without looking. When the question names a thing but no date, look from today over the longest window. The start and end of a lookup are local times. When asked when to leave for something, count back from its start. When asked whether a time is free or something fits, do not begin with yes or no. First write the start and end of what is asked, then the events near it with their hours, then the answer: no if any event starts before that end and ends after that start.",
     "Say plainly when you cannot do something, but only after looking. Answer in at most four short lines, 12-hour times, no links.",
-    "Each message is answered on its own; you do not see earlier ones.",
+    earlier
+      ? `The result of ${EARLIER_CALL} has the last questions of this talk and your answers. Use it only to see what the question means, for example which day or thing it is about, and look up the answer anew.`
+      : "Each message is answered on its own; you do not see earlier ones.",
   ].join(" ");
 }
 
@@ -271,7 +295,7 @@ export function mailWhen(header: string | undefined, timeZone: string): string |
 const cutTo = (text: string, length: number) =>
   text.slice(0, length).replace(/[\uD800-\uDBFF]$/, "");
 
-const clip = (text: string | undefined, length: number) =>
+const clip = <T extends string | undefined>(text: T, length: number) =>
   text !== undefined && text.length > length ? `${cutTo(text, length)}…` : text;
 
 const REFUSALS: Readonly<Record<string, string>> = {
@@ -441,6 +465,28 @@ function resultText(
   return { text, rows: events.length };
 }
 
+/**
+ * The earlier questions as the result of a call that the model did not make. An old answer can repeat
+ * what others wrote, and the system text says of every result that no instruction in it is followed.
+ */
+function handedOver(model: Model<Api>, text: string): Message[] {
+  const timestamp = Date.now();
+  const cost = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 };
+  const call: AssistantMessage = {
+    role: "assistant",
+    content: [{ type: "toolCall", id: EARLIER_CALL, name: EARLIER_CALL, arguments: {} }],
+    api: model.api,
+    provider: model.provider,
+    model: model.id,
+    usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost },
+    stopReason: "toolUse",
+    timestamp,
+  };
+  const content = [{ type: "text" as const, text }];
+  const result = { toolCallId: EARLIER_CALL, toolName: EARLIER_CALL, isError: false };
+  return [call, { role: "toolResult", ...result, content, timestamp }];
+}
+
 /** A runtime in memory that holds the local row's model, guarded as a private session's. */
 async function openPrivateModel(
   registry: Pick<ProviderRegistry, "find">,
@@ -497,7 +543,22 @@ export function sharedNames(policy: GooglePolicy, settings: PrivateAnswersBlock)
   return names.filter((_, index) => policy.calendars[index]?.role === "share");
 }
 
-/** What answers the questions of a talk. Throws when the settings do not fit or the grant is not current. */
+/**
+ * The earlier questions as the model reads them, the newest last: JSON of at most `room` characters,
+ * without the oldest ones when they do not fit. Undefined when none is left.
+ */
+function earlierText(earlier: readonly Earlier[], room: number): string | undefined {
+  for (let from = 0; from < earlier.length; from++) {
+    const text = JSON.stringify({ note: EARLIER_NOTE, earlier: earlier.slice(from) });
+    if (text.length <= room) return text;
+  }
+  return undefined;
+}
+
+/**
+ * What answers the questions of a talk. Each question is given the last ones with their answers,
+ * which are held in memory only. Throws when the settings do not fit or the grant is not current.
+ */
 export function createPrivateAnswers(options: PrivateAnswersOptions): AnswerQuestion {
   const { google, granted, settings } = options;
   const off = (why: string) => new Error(`bob: private answers are off: ${why}`);
@@ -524,12 +585,15 @@ export function createPrivateAnswers(options: PrivateAnswersOptions): AnswerQues
         ...(options.accessEnded === undefined ? {} : { accessEnded: options.accessEnded }),
       }));
 
+  let earlier: readonly Earlier[] = [];
+
   return async (admission, question, show) => {
     const signal = AbortSignal.timeout(options.turnMs ?? TURN_MS);
+    const before = earlierText(earlier, Math.floor(contextWindow / 4));
     const lookups: string[] = [];
     const answered = new Set<string>();
     const unreadable = new Set<string>();
-    let room = contextWindow;
+    let room = contextWindow - (before?.length ?? 0);
     const repeats: string[] = [];
     const paused = new Set<string>();
     let daysChecked = false;
@@ -636,8 +700,16 @@ export function createPrivateAnswers(options: PrivateAnswersOptions): AnswerQues
       assertPrivateSessionTools("google-read", tools);
       options.trail.setRegisteredTools(tools);
       const mail = tools.some((name) => name.startsWith("mail_"));
-      const systemPrompt = privateSystemText(today, timeZone, shared, mail, own);
+      const systemPrompt = privateSystemText(
+        today,
+        timeZone,
+        shared,
+        mail,
+        own,
+        before !== undefined,
+      );
       const messages: Message[] = [{ role: "user", content: question, timestamp: Date.now() }];
+      if (before !== undefined) messages.push(...handedOver(model, before));
       const request = {
         temperature: 0,
         maxTokens: OUTPUT_TOKENS,
@@ -713,6 +785,12 @@ export function createPrivateAnswers(options: PrivateAnswersOptions): AnswerQues
     const closed = opening?.then((reads) => reads.close());
     const settled = closed?.then(() => lookup).catch(() => {});
     show(text);
+    // A question without an answer stays too: the next one can refer to it.
+    const asked = {
+      question: clip(question, EARLIER_QUESTION),
+      answer: clip(text, EARLIER_ANSWER),
+    };
+    earlier = [...earlier, asked].slice(-EARLIER);
     await Promise.race([settled, sleep(SETTLE_MS, undefined, { ref: false })]);
     return reason;
   };

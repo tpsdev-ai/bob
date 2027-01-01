@@ -281,7 +281,7 @@ export async function converse(
     return await finished;
   };
   output.write(
-    `Private talk with ${name} (bob ${readBuildInfo().version}). bob saves no question and no answer. A question does not know the one before. "exit" ends the talk.\n`,
+    `Private talk with ${name} (bob ${readBuildInfo().version}). bob saves no question and no answer. It remembers the last three until the talk ends. "exit" ends the talk.\n`,
   );
   return await Promise.race([finished, questions()]);
 }

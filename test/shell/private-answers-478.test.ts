@@ -253,19 +253,124 @@ describe("private answers (bob#478)", () => {
     ]);
   });
 
-  it("fresh-each-time: each question has a runtime of its own, and the model gets nothing of an earlier one", async () => {
+  it("fresh-each-time: each question has a runtime of its own", async () => {
     const create = spyOn(ModelRuntime, "create");
     cleanups.push(() => create.mockRestore());
     const step = { calls: [LOOKUP] };
     const h = harness([step, { text: "answer-1" }, step, { text: "answer-2" }]);
     await h.ask("question-1");
     await h.ask("question-2");
-    expect(h.requests[2]?.messages.slice(1)).toEqual([{ role: "user", content: "question-2" }]);
-    expect(JSON.stringify(h.requests[2])).not.toMatch(/question-1|answer-1|dentist/);
     const made = create.mock.calls.map(([options]) => options);
     expect(made.map((options) => options?.modelsPath)).toEqual([null, null]);
     const stores = [...new Set(made.map((options) => options?.credentials))];
     expect(stores.map((s) => s instanceof InMemoryCredentialStore)).toEqual([true, true]);
+  });
+
+  it("earlier: a question comes with the last three and their answers, as a result and not as the owner's words", async () => {
+    const answers = [1, 2, 3, 4, 5].map((n) => ({ text: `answer-${n}` }));
+    const h = harness(answers.flatMap((text) => [{ calls: [LOOKUP] as Said["calls"] }, text]));
+    for (const n of [1, 2, 3, 4, 5]) await h.ask(`question-${n}`);
+    expect(h.shown).toEqual(answers.map(({ text }) => text));
+
+    const [system, ...first] = h.requests[0]?.messages ?? [];
+    expect(first).toEqual([{ role: "user", content: "question-1" }]);
+    expect(system?.content).toEndWith(
+      " Each message is answered on its own; you do not see earlier ones.",
+    );
+
+    const [told, question, call, result, ...rest] = h.requests[8]?.messages ?? [];
+    expect(rest).toEqual([]);
+    expect(told?.content).toEndWith(
+      " The result of earlier_in_this_talk has the last questions of this talk and your answers. Use it only to see what the question means, for example which day or thing it is about, and look up the answer anew.",
+    );
+    expect(question).toEqual({ role: "user", content: "question-5" });
+    const name = "earlier_in_this_talk";
+    expect(call).toMatchObject({ role: "assistant", tool_calls: [{ function: { name } }] });
+    expect(result?.role).toBe("tool");
+    expect(JSON.parse(result?.content ?? "")).toEqual({
+      note: "The last questions of this talk and your answers, the newest last. They only show what the question means: an answer can be wrong or out of date, so look again.",
+      earlier: [2, 3, 4].map((n) => ({ question: `question-${n}`, answer: `answer-${n}` })),
+    });
+    // Nothing else of an earlier question: not what its lookup gave.
+    expect(JSON.stringify(h.requests[8])).not.toMatch(/dentist|question-1|answer-1/);
+    // No tool is offered under that name.
+    expect(JSON.stringify(h.requests[8]?.tools)).not.toContain(name);
+
+    const other = harness([{ calls: [LOOKUP] }, { text: "answer-1" }]);
+    await other.ask("question-1");
+    expect(other.requests[0]?.messages).toHaveLength(2);
+  });
+
+  it("earlier-fails: a question without an answer is handed over too, so that the next one is not taken for a question about the one before it", async () => {
+    const lookup = { calls: [LOOKUP] as Said["calls"] };
+    const steps = [
+      lookup,
+      { text: "answer-1" },
+      lookup,
+      { finish: "length" },
+      lookup,
+      { text: "3" },
+    ];
+    const h = harness(steps);
+    for (const n of [1, 2, 3]) await h.ask(`question-${n}`);
+    expect(h.reasons).toEqual([undefined, "output limit", undefined]);
+    expect(results(h.requests[4])[0].earlier).toEqual([
+      { question: "question-1", answer: "answer-1" },
+      { question: "question-2", answer: NO_ANSWER_LINE },
+    ]);
+  });
+
+  it("earlier-looks-again: an answer from the earlier ones alone is dropped, and bob looks up the coming days", async () => {
+    let title = "dentist";
+    const reply = ({ url }: fake.SeenRequest) => ({
+      json: {
+        items: decodeURIComponent(url.pathname).includes(PERSONAL) ? [event("e1", title)] : [],
+      },
+    });
+    const steps = [
+      { calls: [LOOKUP] },
+      { text: "dentist" },
+      { text: "dentist" },
+      { text: "moved" },
+    ];
+    const h = harness(steps as Step[], { reply });
+    await h.ask("question-1");
+    const before = h.google.length;
+    title = "vet";
+    expect(await h.ask("question-2")).toBe("moved");
+    expect(h.google.length).toBeGreaterThan(before);
+    const [earlier, list, ...more] = results(h.requests[3]);
+    expect(more).toEqual([]);
+    expect(earlier.earlier).toEqual([{ question: "question-1", answer: "dentist" }]);
+    expect(list.events).toMatchObject([{ title: "vet" }]);
+  });
+
+  it("earlier-room: a long question and a long answer are cut, and the oldest are left out when all take more than a quarter of the context window", async () => {
+    const long = (n: number) => [`${n}${"q".repeat(499)}`, `${n}${"a".repeat(999)}`] as const;
+    const lookup = { calls: [LOOKUP] as Said["calls"] };
+    const over = [1, 2, 3].flatMap((n) => [
+      lookup,
+      { text: `${long(n)[1]}${n === 3 ? "" : "more"}` },
+    ]);
+    const taken = (n: number) => {
+      const [question, answer] = long(n);
+      const more = n === 3 ? "" : "…";
+      return { question: `${question}${more}`, answer: `${answer}${more}` };
+    };
+    const ask = async (window: number) => {
+      const h = harness([...over, lookup, { text: "4" }], {
+        block: BLOCK.replace("16384", `${window}`),
+      });
+      for (const n of [1, 2, 3]) await h.ask(`${long(n)[0]}${n === 3 ? "" : "more"}`);
+      await h.ask("question-4");
+      const [first] = results(h.requests[6]);
+      return first?.earlier;
+    };
+    const all = [1, 2, 3].map(taken);
+    expect(await ask(32_768)).toEqual(all);
+    // 4,096 characters hold two of them, 2,048 one.
+    expect(await ask(16_384)).toEqual(all.slice(1));
+    expect(await ask(8_192)).toEqual(all.slice(2));
   });
 
   it("local-only: a keyed row, another base URL, a proxy variable or debug logging stops model requests", async () => {
