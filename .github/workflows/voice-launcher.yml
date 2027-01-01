@@ -136,8 +136,9 @@ jobs:
           scripts/junit-no-skips.sh "$report"
       # bob#356 V2b 1b: the speech-to-text program. Two builds in different
       # folders, one from the network and one from a checkout, must give the
-      # same bytes and print the commit and the sha256; the checkout stays
-      # clean. The proofs run the first.
+      # same bytes and print the commit and the sha256. git may use no
+      # network for the second, and the checkout stays clean. The proofs run
+      # the first.
       - name: Build the speech-to-text program twice
         run: |
           set -eu
@@ -151,7 +152,7 @@ jobs:
           git -C "$checkout" checkout -q --detach FETCH_HEAD
           mkdir "$RUNNER_TEMP/stt-one" "$RUNNER_TEMP/stt-another"
           one=$(TMPDIR="$RUNNER_TEMP/stt-one" "$script" "$RUNNER_TEMP/reachy-stt")
-          another=$(TMPDIR="$RUNNER_TEMP/stt-another" "$script" --source "$checkout" "$RUNNER_TEMP/reachy-stt-again")
+          another=$(TMPDIR="$RUNNER_TEMP/stt-another" GIT_ALLOW_PROTOCOL=file "$script" --source "$checkout" "$RUNNER_TEMP/reachy-stt-again")
           cmp "$RUNNER_TEMP/reachy-stt" "$RUNNER_TEMP/reachy-stt-again"
           sha256=$(shasum -a 256 "$RUNNER_TEMP/reachy-stt" | cut -d ' ' -f 1)
           expected=$(printf 'commit=%s\nsha256=%s' "$commit" "$sha256")

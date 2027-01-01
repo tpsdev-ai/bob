@@ -301,7 +301,7 @@ int whisper_full(struct whisper_context *, struct whisper_full_params, const flo
 int whisper_full_n_segments(struct whisper_context *);
 const char *whisper_full_get_segment_text(struct whisper_context *, int);
 `;
-// STAND_IN is the number of text bytes to give, in two parts, or "hang" or "fail".
+// STAND_IN is the number of text bytes to give, in two parts, or "hang", "abort" or "fail".
 const HARNESS = `#define main stt_main
 #define _exit harness_exit
 #include ${JSON.stringify(join(DIR, "stt.c"))}
@@ -663,7 +663,8 @@ describe.skipIf(!PROOFS)("bob#356 V2b 1b — build-stt.sh refuses before it buil
     const build = () =>
       spawnSync(BUILD, ["--source", folder, output], {
         encoding: "utf8",
-        env: { PATH: tools(), TMPDIR: scratch },
+        // git may use no network here: the commit has to come from the folder.
+        env: { PATH: tools(), TMPDIR: scratch, GIT_ALLOW_PROTOCOL: "file" },
       });
     const state = () =>
       spawnSync("/usr/bin/git", ["-C", folder, "status", "--porcelain", "--ignored"], {
