@@ -97,6 +97,13 @@ async function browser(address) {
   const state = auth.searchParams.get("state") ?? "";
   writeFileSync(join(dir, "port"), String(port));
   if (conf.browser === "exit1") process.exit(1);
+  if (conf.browser === "late-error") {
+    // It answers, and ends with an error after the sign-in has its answer.
+    await hit(port, `/?code=${CODE}&state=${encodeURIComponent(state)}`);
+    writeFileSync(join(dir, "browser-done"), "1");
+    await sleep(conf.delayMs ?? 300);
+    process.exit(1);
+  }
   if (conf.browser === "delay") {
     await sleep(conf.delayMs ?? 60_000);
     return;
@@ -150,6 +157,7 @@ function hit(port, path, method = "GET") {
 /** The sign-in half. `conf.mode` decides what the other machine sends. */
 async function signIn() {
   if (conf.mode === "lines") {
+    if (conf.hearPort === true) log({ role: "port", line: JSON.parse(await firstLine()) });
     const lines = conf.lines ?? ["hi"];
     for (const line of lines) process.stdout.write(`${line}\n`);
     if (conf.stay === true) {

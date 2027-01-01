@@ -24,7 +24,7 @@ import { UsageError } from "../argv.js";
 import { SIGN_IN_NEEDED } from "../talk.js";
 import { CLIENT_ID } from "./credentials.js";
 import { authorizationUrl, parseCallback, stateMatches } from "./oauth.js";
-import { ACCOUNT } from "./policy.js";
+import { ACCOUNT, MAX_CALENDARS } from "./policy.js";
 import { linesOf, SIGN_IN_SCOPE } from "./sign-in.js";
 import { entryPresent } from "./store.js";
 
@@ -40,13 +40,21 @@ const LOGIN = /^[A-Za-z0-9_][A-Za-z0-9_.@-]{0,127}$/;
 const BYTES_32 = /^[\w-]{42}[AEIMQUYcgkosw048]$/;
 /** How long the other machine has to end its command after its last line. */
 const END_MS = 5_000;
+/** The whole sign-in, from the connection to its last line; then it is given up. */
+const SIGN_IN_LIMIT_MS = 10 * 60_000;
 const PAGE = "bob has Google's answer. You can close this window and go back to the terminal.\n";
 
-type Options = { readonly login: string; readonly hostRoot: string };
+type Options = {
+  readonly login: string;
+  readonly hostRoot: string;
+  /** A test's shorter limit for the whole sign-in; the command never sets it. */
+  readonly signInLimitMs?: number;
+};
 
 const say = console.log;
-/** A text of the other machine, as one short line. */
-const plain = (text: unknown): string => String(text).replace(/\p{C}/gu, " ").slice(0, 1000);
+/** A text of the other machine, as one short line; anything but a string says nothing readable. */
+const plain = (text: unknown): string =>
+  (typeof text === "string" ? text : "(no readable reason)").replace(/\p{C}/gu, " ").slice(0, 1000);
 
 /** The talk in this terminal; its exit code. ssh takes no keys for itself: `~` and Ctrl-Z would
  * stop it alone. */
@@ -135,17 +143,25 @@ function wanted(open: unknown, port: number) {
   return right ? { address: open, clientId, state, account } : undefined;
 }
 
-function openBrowser(address: string): void {
+/** Opens the address; the returned function stops listening to the program. */
+function openBrowser(address: string): () => void {
   const failed = (): void =>
     say(
       `The browser program did not start or ended with an error. If no page opened, open this address on this computer:\n${address}`,
     );
   const program = process.platform === "darwin" ? "open" : "xdg-open";
   const child = spawn(program, [address], { stdio: "ignore" });
-  child.on("error", failed);
-  child.on("exit", (code) => {
+  const onError = (): void => failed();
+  const onExit = (code: number | null): void => {
     if (code !== 0) failed();
-  });
+  };
+  child.on("error", onError);
+  child.on("exit", onExit);
+  return () => {
+    child.off("error", onError);
+    child.off("exit", onExit);
+    child.unref();
+  };
 }
 
 /** The app at Google that this login's first sign-in had; undefined before that. */
@@ -186,10 +202,15 @@ const isDone = (end: Record<string, unknown> | undefined, account: string): bool
   end?.done === true &&
   end.account === account &&
   Number.isSafeInteger(end.calendars) &&
-  (end.days === undefined || Number.isSafeInteger(end.days));
+  (end.calendars as number) >= 0 &&
+  (end.calendars as number) <= MAX_CALENDARS &&
+  (end.days === undefined || (Number.isSafeInteger(end.days) && (end.days as number) >= 0));
+
+/** The sign-in ran past its limit; `signIn` catches it. */
+class TooLong extends Error {}
 
 /** One sign-in; true only when the other machine has confirmed it and the id of its app is kept here. */
-async function signIn({ login, hostRoot }: Options): Promise<boolean> {
+async function signIn({ login, hostRoot, signInLimitMs }: Options): Promise<boolean> {
   const no = (why: string): false => {
     say(`Not signed in: ${why}`);
     return false;
@@ -243,9 +264,17 @@ async function signIn({ login, hostRoot }: Options): Promise<boolean> {
     };
     return await Promise.race([clean(), late]).finally(() => clearTimeout(timer));
   };
+  // The whole conversation has one limit; the timer alone never holds the process up.
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new TooLong()), signInLimitMs ?? SIGN_IN_LIMIT_MS);
+    timer.unref();
+  });
+  const within = <T>(work: Promise<T>): Promise<T> => Promise.race([work, late]);
+  let stopBrowser: (() => void) | undefined;
   try {
     void send({ port: listener.port });
-    const first = await next();
+    const first = await within(next());
     if (first?.refused !== undefined) return no(plain(first.refused));
     if (first === undefined) {
       return no(`the login ${login} did not start bob's sign-in (docs/private-answers.md)`);
@@ -271,11 +300,13 @@ async function signIn({ login, hostRoot }: Options): Promise<boolean> {
     say(
       `bob tries to open your browser for a sign-in at Google. Sign in as ${plain(sign.account)}, not with your own account, and tick both boxes. Ctrl-C ends the wait here.`,
     );
-    openBrowser(sign.address);
+    stopBrowser = openBrowser(sign.address);
     const last = next();
-    const answer = await Promise.race([listener.answer, last.then(() => undefined)]);
-    const sent = answer !== undefined && (await send(answer));
-    const end = await last;
+    const answer = await within(Promise.race([listener.answer, last.then(() => undefined)]));
+    // The sign-in has its answer: what the browser prints after that is not part of it.
+    stopBrowser();
+    const sent = answer !== undefined && (await within(send(answer)));
+    const end = await within(last);
     if (end?.refused !== undefined) return no(plain(end.refused));
     // Without a code that ssh has taken the other machine cannot have a new sign-in.
     if (!sent || !("code" in answer)) {
@@ -287,7 +318,7 @@ async function signIn({ login, hostRoot }: Options): Promise<boolean> {
       say(`Not confirmed: ${plain(end.unconfirmed)}. Run the same command again.`);
       return false;
     }
-    if (!isDone(end, sign.account) || !(await over())) {
+    if (!isDone(end, sign.account) || !(await within(over()))) {
       return no(
         "the other machine did not confirm it after Google's code was sent, so it may have worked all the same. Run the same command again.",
       );
@@ -299,13 +330,27 @@ async function signIn({ login, hostRoot }: Options): Promise<boolean> {
       );
     }
     try {
-      if (keepApp(file, sign.clientId) === sign.clientId) return true;
+      const kept = keepApp(file, sign.clientId);
+      if (kept === sign.clientId) return true;
+      if (kept === undefined) {
+        say(`Nothing is kept in ${file} any more. Run the same command again.`);
+        return false;
+      }
       say(`Another sign-in kept another app at Google in ${file}; is that the right machine?`);
     } catch (err) {
       say(`The app at Google could not be kept in ${file}: ${plain((err as Error).message)}`);
     }
     return false;
+  } catch (err) {
+    if (err instanceof TooLong) {
+      return no(
+        "the other machine gave no answer within ten minutes of the sign-in, so this one was given up. Run the same command again.",
+      );
+    }
+    throw err;
   } finally {
+    if (timer !== undefined) clearTimeout(timer);
+    stopBrowser?.();
     listener.close();
     ssh.kill();
   }
