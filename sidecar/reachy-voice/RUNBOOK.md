@@ -786,7 +786,9 @@ With capture on the sidecar reads the account's decision before it opens the
 input. Refused: it opens nothing and its ears report
 `VOICE_MIC_PERMISSION_REQUIRED` until the next `configure` or another device. Not
 decided: it opens the input, and reports that code until sound comes. Otherwise
-`VOICE_CAPTURE_INCONCLUSIVE` holds until the first sample that is not 0.
+`VOICE_CAPTURE_INCONCLUSIVE` holds until the first sample that is not 0. Once sound
+came, it is not reported again after a `say` or a mute; after capture was off, or
+the device was gone, it is.
 
 **The grant probe.** `voice-launcher --grant-probe` makes one microphone
 request from the installed launcher itself. Run it as `$SIDECAR_USER`, at a

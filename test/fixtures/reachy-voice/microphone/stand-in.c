@@ -173,6 +173,7 @@ OSStatus AudioObjectGetPropertyData(AudioObjectID object, const AudioObjectPrope
     if (changes) {
         while_read = 0;
         if (object == kAudioObjectSystemObject) plug(7, "the uid", "", 'usb ', 48000, 1, 0);
+        else if (address->mSelector == kAudioDevicePropertyDeviceIsAlive) die(object);
         else set_mute(object, 1);
     }
     return status;
@@ -301,12 +302,13 @@ OSStatus AudioQueueStart(AudioQueueRef queue, const AudioTimeStamp *start) {
     return noErr;
 }
 
-/* It hands over what the next buffer holds so far, as a real one may. */
+/* It hands over two buffers with a part of their sound; the second says it has none. */
 OSStatus AudioQueueStop(AudioQueueRef queue, Boolean now) {
-    AudioQueueBufferRef buffer = buffers[0];
     int waited = empty;
-    if (runs) {
-        memset(buffer->mAudioData, 1, buffer->mAudioDataByteSize = 20);
+    for (int i = 0; runs && i < 2; i++) {
+        AudioQueueBufferRef buffer = buffers[i];
+        memset(buffer->mAudioData, 1, 20);
+        buffer->mAudioDataByteSize = i == 0 ? 20 : 0;
         AudioTimeStamp start = {0};
         callback(callback_data, queue, buffer, &start, 10, NULL);
         if (empty != waited) note("a buffer was given to a stream that stops", "");

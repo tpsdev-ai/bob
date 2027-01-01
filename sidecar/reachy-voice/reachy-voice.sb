@@ -10,7 +10,7 @@
 ;;   SOCKET         the one UNIX socket the sidecar listens on
 ;;   STT_SOCKET     the speech-to-text job's socket (connect)
 ;;   STT_MODEL      that job's model file (read: the sidecar reports its sha256)
-;;   MICROPHONE     the record that names the microphone (read; capture)
+;;   MICROPHONE     the microphone's record; only whether it is given counts here
 ;;
 ;; Without the last three the profile still loads, and refuses what they allow:
 ;; a job whose command is from before them goes on speaking.
@@ -91,5 +91,4 @@
 ;; microphone: without it the answer reads as a refusal.
 (when (param "MICROPHONE")
       (allow device-microphone)
-      (allow file-read* (literal (param "MICROPHONE")))
       (allow mach-lookup (global-name "com.apple.tccd")))

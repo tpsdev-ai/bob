@@ -464,7 +464,7 @@ import importlib.util,json,sys
 spec = importlib.util.spec_from_file_location("launch", sys.argv[1])
 launch = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(launch)
-print(json.dumps([launch.LABEL, launch.PLIST, launch.STT_LABEL, launch.STT_PLIST, launch.LAUNCHER, launch.LAUNCHER_RECORD, list(launch.FORBIDDEN_DIRECTORIES), [launch.STT_PLIST, launch.STT_PROGRAM, launch.STT_RECORD, launch.STT_MODEL], launch.MICROPHONE_RECORD]))
+print(json.dumps([launch.LABEL, launch.PLIST, launch.STT_LABEL, launch.STT_PLIST, launch.LAUNCHER, launch.LAUNCHER_RECORD, list(launch.FORBIDDEN_DIRECTORIES), [launch.STT_PLIST, launch.STT_PROGRAM, launch.STT_RECORD, launch.STT_MODEL], [launch.INSTALL, launch.MICROPHONE_RECORD]]))
 `,
         tool,
       ],
@@ -480,7 +480,8 @@ print(json.dumps([launch.LABEL, launch.PLIST, launch.STT_LABEL, launch.STT_PLIST
       "/usr/local/libexec/bob/reachy-voice/voice-launcher.record",
       ["/Library/LaunchDaemons", "/Library/LaunchAgents"],
       STT_FILES,
-      MICROPHONE_RECORD,
+      // The record lies in the folder that the profile lets the sidecar read.
+      ["/usr/local/libexec/bob/reachy-voice", MICROPHONE_RECORD],
     ]);
   });
 

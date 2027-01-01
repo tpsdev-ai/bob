@@ -455,6 +455,16 @@ describe("bob#356 V2b 3c-1 — the sidecar listens", () => {
     expect(await b.take(1)).toEqual(["text: what time is it"]);
   });
 
+  it.concurrent("bob is answered while each call that other threads left for the loop leaves the next one", async () => {
+    const sc = await start();
+    const b = await bob(sc);
+    await b.take(1);
+    await sc.run("globals().update(again=it._later(lambda: again())) or again()");
+    await b.send("state");
+    expect(await b.take(1)).toEqual(["listening"]);
+    await sc.run("globals().update(again=lambda: None)");
+  });
+
   it.concurrent("the mute: on, unreadable and off; the input is open only when it is off, and a say is refused", async () => {
     const sc = await start({ mute: "unknown" });
     const b = await bob(sc);

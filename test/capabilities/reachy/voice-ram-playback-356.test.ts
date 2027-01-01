@@ -16,6 +16,7 @@ import { createHash } from "node:crypto";
 import {
   appendFileSync,
   chmodSync,
+  copyFileSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -107,12 +108,13 @@ function start(
   mute = "absent",
   [program, ...before]: string[] = [python(), "-I", "-c", GUARD],
   options: string[] = [],
+  sidecar = SIDECAR,
 ) {
   const proc = spawn(
     program,
     [
       ...before,
-      SIDECAR,
+      sidecar,
       "--socket",
       inst.sock,
       "--work-dir",
@@ -645,7 +647,13 @@ describe.skipIf(!DARWIN)("bob#356 V2b — the sidecar under its profile", () => 
       const socket = join(inst.base, "stt.sock");
       const model = join(inst.base, "stt-model");
       writeFileSync(model, "fixture model");
-      const record = join(inst.base, "microphone.record");
+      // As the RUNBOOK installs it: the record lies beside sidecar.py.
+      const folder = join(inst.base, "sidecar");
+      mkdirSync(folder);
+      for (const file of ["sidecar.py", "microphone.py"]) {
+        copyFileSync(join(DIR, file), join(folder, file));
+      }
+      const record = join(folder, "microphone.record");
       writeFileSync(record, "no such device\n");
       const [prefix, real] = JSON.parse(
         spawnSync(
@@ -660,7 +668,7 @@ describe.skipIf(!DARWIN)("bob#356 V2b — the sidecar under its profile", () => 
       );
       const parameters = {
         PYTHON_PREFIX: prefix,
-        SIDECAR_DIR: DIR,
+        SIDECAR_DIR: folder,
         TTS_DIR: inst.tts,
         WORK_DIR: inst.work,
         SOCKET: inst.sock,
@@ -679,7 +687,7 @@ describe.skipIf(!DARWIN)("bob#356 V2b — the sidecar under its profile", () => 
         ...(named ? ["--stt-socket", socket, "--stt-model", model] : []),
         ...(recorded ? ["--microphone", record] : []),
       ];
-      const sc = start(inst, {}, "absent", confined, options);
+      const sc = start(inst, {}, "absent", confined, options, join(folder, "sidecar.py"));
       await waitFor(() => sc.log().includes("listening") || sc.exit() !== undefined, "listening");
       expect(sc.exit(), sc.log()).toBeUndefined();
       const { conn, lines } = await configuredLines(inst.sock, true);
@@ -698,7 +706,8 @@ describe.skipIf(!DARWIN)("bob#356 V2b — the sidecar under its profile", () => 
       const code = "VOICE_DEVICE_UNAVAILABLE";
       expect(lines[0]).toMatchObject({ type: "health", ears: { code, sttModelHash } });
       // Under the profile it read the record, and asked CoreAudio for that device.
-      if (recorded) expect(sc.log()).toContain(`input.no_device code=${code} reason=no-device`);
+      const asked = `input.no_device code=${code} reason=no-device`;
+      if (recorded) await waitFor(() => sc.log().includes(asked), asked);
     },
     30_000,
   );

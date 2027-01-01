@@ -191,13 +191,11 @@ class System:
         return None if mute is None else mute != 0
 
     def find(self, uid):
-        """The accepted device with this UID; raises Refused."""
+        """The number of the accepted device with this UID; raises Refused."""
         found = [device for device in self.devices() if self.read_text(device, UID) == uid]
         if len(found) != 1:
             raise Refused("two-devices" if found else "no-device")
         device = found[0]
-        if self.read(device, ALIVE, NUMBER()) != 1:
-            raise Refused("not-alive")
         if self.read(device, TRANSPORT, NUMBER()) not in ACCEPTED_TRANSPORTS:
             raise Refused("transport")
         if not self.size(device, INPUT_STREAMS):
@@ -237,8 +235,7 @@ class Microphone:
     def __init__(self, record):
         self._record = record
         self._system = None
-        self._uid = None
-        self._device = None
+        self._device = None  # its number and its UID
         self._watched = []  # what has a listener: a device, or HARDWARE, and an address
         self._changed = None
         self._take = None
@@ -259,8 +256,8 @@ class Microphone:
                 uid = source.read()
             if not RECORD.fullmatch(uid):
                 raise Refused("record")
-            self._uid = uid.rstrip("\n")
-            device = self._system.find(self._uid)
+            uid = uid.rstrip("\n")
+            device = self._system.find(uid), uid
         except Exception:
             self._unwatch(but=HARDWARE)
             self._device = None
@@ -268,14 +265,17 @@ class Microphone:
         if device != self._device:
             self._unwatch(but=HARDWARE)
             self._device = device
-        if not self._watch(device, ALIVE):
+        number = device[0]
+        if not self._watch(number, ALIVE):
             raise Refused("no-listener")
-        watched = self._watch(device, INPUT_MUTE)
-        return device, self._system.mute(device) if watched else None
+        if self._system.read(number, ALIVE, NUMBER()) != 1:
+            raise Refused("not-alive")
+        watched = self._watch(number, INPUT_MUTE)
+        return device, self._system.mute(number) if watched else None
 
     def leave(self):
         self._unwatch()
-        self._device = self._changed = None
+        self._device = None
 
     def _watch(self, device, which):
         """Whether the property has a listener now."""
@@ -315,13 +315,13 @@ class Microphone:
         return PERMISSION_REQUIRED if status == NOT_DETERMINED else CAPTURE_INCONCLUSIVE
 
     def _start(self):
-        system, queue = self._system, POINTER()
+        system, queue, wanted = self._system, POINTER(), self._device[1]
         must(
             system.AudioQueueNewInput,
             *(ctypes.byref(PCM), self._on_sound, None, None, None, 0, ctypes.byref(queue)),
         )
         self._queue = queue
-        uid = system.string(self._uid)
+        uid = system.string(wanted)
         try:
             must(system.AudioQueueSetProperty, queue, CURRENT_DEVICE, ctypes.byref(uid), ctypes.sizeof(uid))
         finally:
@@ -333,7 +333,7 @@ class Microphone:
         must(system.AudioQueueStart, queue, None)
         used, size = POINTER(), NUMBER(ctypes.sizeof(POINTER))
         must(system.AudioQueueGetProperty, queue, CURRENT_DEVICE, ctypes.byref(used), ctypes.byref(size))
-        if not used or system.text(used) != self._uid:
+        if not used or system.text(used) != wanted:
             raise Refused("another-device")
 
     def _sound(self, _, queue, buffer, *rest):
@@ -342,11 +342,13 @@ class Microphone:
         size, data = buffer.contents.size, buffer.contents.data
         if runs and size:
             take((ctypes.c_ubyte * size).from_address(data))  # which copies it
-        ctypes.memset(data, 0, size)
+        ctypes.memset(data, 0, buffer.contents.capacity)
         if runs:
             self._system.AudioQueueEnqueueBuffer(queue, buffer, 0, None)
 
     def close(self):
+        # AudioQueue.h: a stop waits for the callbacks, and after the disposal, which
+        # frees the buffers, none comes. Both hold outside of a callback.
         queue, self._queue, self._take = self._queue, None, None
         if queue is not None:
             self._system.AudioQueueStop(queue, 1)  # the device may be gone

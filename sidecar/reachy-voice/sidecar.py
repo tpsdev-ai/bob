@@ -46,7 +46,8 @@ Listening (capture on):
     VOICE_MIC_PERMISSION_REQUIRED while macOS has no answer about the
     microphone, else VOICE_CAPTURE_INCONCLUSIVE. Once sound came they report
     `listening`, also after the input was closed and opened again, until the
-    device is another one or gone;
+    device is another one or gone, no client asks for capture, or the input opens
+    while macOS has no answer;
   - when CoreAudio says that the list of devices, the device or its mute changed,
     the device and its mute are read again. What was heard is dropped and the
     input is closed when the device is another one or gone, or its mute changed;
@@ -161,6 +162,7 @@ MODEL_UNAVAILABLE = "VOICE_MODEL_UNAVAILABLE"
 WAKE_MODEL_MISMATCH = "VOICE_WAKE_MODEL_MISMATCH"
 MUTE_UNREADABLE = "VOICE_MUTE_UNREADABLE"
 PLAYBACK_UNCERTAIN = "VOICE_PLAYBACK_UNCERTAIN"
+PERMISSION_REQUIRED = "VOICE_MIC_PERMISSION_REQUIRED"
 CAPTURE_INCONCLUSIVE = "VOICE_CAPTURE_INCONCLUSIVE"
 
 
@@ -567,9 +569,10 @@ class Hearing:
     Only the loop calls this.
 
     The microphone is an object with four calls; each but leave() may raise:
-      look(changed)  its device, and the device's mute: True, False, or None when
-                     it cannot be read. Raises when there is no device. From then
-                     on any thread may call changed(): look again.
+      look(changed)  its device, as a value that no other device has, and the
+                     device's mute: True, False, or None when it cannot be read.
+                     Raises when there is no device. From then on any thread may
+                     call changed(): look again.
       leave()        the end of that.
       open(take)     opens the input of that device; then any thread may call
                      take(block). Returns the code that holds until the first
@@ -626,7 +629,8 @@ class Hearing:
         return True
 
     def leave(self):
-        """No client asks for capture any more: the device is not watched."""
+        """No client asks for capture any more: the device is forgotten, not watched."""
+        self.device = self.mute = None
         if self._microphone is not None:
             self._microphone.leave()
 
@@ -665,7 +669,7 @@ class Hearing:
             self._input = None
             self._no_input("input.open_failed", err)
             return
-        if self.silent is not None:
+        if self.silent is not None or silent == PERMISSION_REQUIRED:
             self.silent = silent
 
     def drop(self):
