@@ -308,8 +308,11 @@ describe("bob talk: questions and answers (bob#613)", () => {
     async () => {
       const t = setUp({ program: "answers", title: "mark-title" });
       const talk = t.open();
-      talk.type("mark-question\r");
-      await talk.shows("own: mark-question");
+      // The second question comes with the first and its answer.
+      for (const question of ["mark-question", "mark-second"]) {
+        talk.type(`${question}\r`);
+        await talk.shows(`own: ${question}`);
+      }
       talk.type("exit\r");
       expect(await talk.ends()).toBe(0);
       const files = (readdirSync(t.root, { recursive: true }) as string[])
@@ -324,24 +327,30 @@ describe("bob talk: questions and answers (bob#613)", () => {
   it(
     "nothing-saved: no file holds a word of the question, the mail or the answer",
     async () => {
-      const marks = ["mark-question", "mark-title", "mark-mail", "mark-answer"];
-      const [question = "", title = "", mail = "", text = ""] = marks;
+      const marks = ["mark-question", "mark-title", "mark-mail", "mark-answer", "mark-second"];
+      const [question = "", title = "", mail = "", text = "", second = ""] = marks;
       const t = setUp({
         title,
         mails: [{ id: "m1", subject: mail, text: mail }],
         policy: { operations: ["events.list", "events.get", "messages.list", "messages.get"] },
         say: (body) => {
-          if (lookedUp(body)) return { text };
+          if (lookedUp(body)) return { text: `${text} to ${asked(body)}` };
           return { calls: [...(LOOKUP.calls ?? []), ["mail_search", { query: "mark" }]] };
         },
       });
       const talk = t.open();
-      talk.type(`${question}\r`);
-      await talk.shows(text);
+      for (const typed of [question, second]) {
+        talk.type(`${typed}\r`);
+        await talk.shows(`${text} to ${typed}`);
+      }
       talk.type("exit\r");
       expect(await talk.ends()).toBe(0);
       const seen = JSON.stringify(t.requests.at(-1));
-      for (const mark of [question, title, mail]) expect(seen).toContain(mark);
+      for (const mark of [second, title, mail]) expect(seen).toContain(mark);
+      const given = t.requests
+        .at(-1)
+        ?.messages.find((m) => m.tool_call_id === "earlier_in_this_talk");
+      for (const mark of [question, text]) expect(given?.content).toContain(mark);
       const files = (readdirSync(t.root, { recursive: true }) as string[])
         .map((file) => join(t.root, file))
         .filter((file) => statSync(file).isFile());

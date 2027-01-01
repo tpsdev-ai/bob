@@ -33,7 +33,9 @@ const server = createServer(async (req, res) => {
   say("0.1 I srv a long line".repeat(20_000));
   const day = { start: "2026-12-23T00:00:00", end: "2026-12-24T00:00:00" };
   const call = { name: "calendar_events", arguments: JSON.stringify(day) };
-  const said = messages.some(({ role }) => role === "tool")
+  // What bob hands over of earlier questions comes as a result too, and is no lookup.
+  const lookedUp = (m) => m.role === "tool" && m.tool_call_id !== "earlier_in_this_talk";
+  const said = messages.some(lookedUp)
     ? { delta: { content: `own: ${question}` }, finish_reason: "stop" }
     : {
         delta: { tool_calls: [{ index: 0, id: "c", type: "function", function: call }] },

@@ -1,3 +1,4 @@
-- **`bob talk` understands a question that refers to the one before it (#613)**, such as "and on Thursday?". With each
-  question the model gets the last three of the same talk and their answers. bob holds them in memory only,
-  until the talk ends, and each question is still looked up anew.
+- **`bob talk` hands over earlier questions of the same talk (#613)**, for a question like "and on Thursday?". The
+  model gets up to three, each with what was shown for it; the oldest are left out when they take too much room.
+  bob holds them in memory only, until the talk ends. Until a lookup is made for the new question itself, and not
+  refused, bob does not show the model's text.

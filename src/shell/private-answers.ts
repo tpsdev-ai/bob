@@ -52,7 +52,7 @@ const PROVIDER = "ollama";
 const COMING_DAYS = 14;
 /** The tool bob calls when the model answers without a lookup. */
 const UPCOMING = "calendar_events";
-/** How many of the talk's last questions the next one is given, with their answers. */
+/** The most of the talk's last questions, with what was shown for each, that the next one is given. */
 const EARLIER = 3;
 /** Characters kept of an earlier question, and of an earlier answer; a longer one is cut, with "…". */
 const EARLIER_QUESTION = 500;
@@ -556,8 +556,9 @@ function earlierText(earlier: readonly Earlier[], room: number): string | undefi
 }
 
 /**
- * What answers the questions of a talk. Each question is given the last ones with their answers,
- * which are held in memory only. Throws when the settings do not fit or the grant is not current.
+ * What answers the questions of a talk. Each question is given up to three before it, with what was
+ * shown for them; bob holds them in memory only. Throws when the settings do not fit or the grant is
+ * not current.
  */
 export function createPrivateAnswers(options: PrivateAnswersOptions): AnswerQuestion {
   const { google, granted, settings } = options;
@@ -597,6 +598,7 @@ export function createPrivateAnswers(options: PrivateAnswersOptions): AnswerQues
     const repeats: string[] = [];
     const paused = new Set<string>();
     let daysChecked = false;
+    let comingLooked = false;
     let gaps = false;
     const gave = new Set<string>();
     const now = options.now ?? (() => new Date());
@@ -735,7 +737,10 @@ export function createPrivateAnswers(options: PrivateAnswersOptions): AnswerQues
         if (!["stop", "toolUse"].includes(said.stopReason)) throw new NoAnswer("model error");
         let content = said.content.filter((part) => part.type !== "thinking");
         if (waiting.length === 0) {
-          if (lookups.some((name) => name !== "unknown")) {
+          // With earlier questions a refused lookup is none: the text could be an old answer.
+          const looked =
+            before === undefined ? lookups.some((name) => name !== "unknown") : gave.size > 0;
+          if (looked) {
             const written = content.map((part) => (part.type === "text" ? part.text : "")).join("");
             const wrong = daysChecked ? undefined : wrongWeekdays(written, today);
             if (wrong === undefined || modelCalls === MODEL_CALLS) return written;
@@ -749,7 +754,8 @@ export function createPrivateAnswers(options: PrivateAnswersOptions): AnswerQues
             messages.push({ role: "user", content: check, timestamp: Date.now() });
             continue;
           }
-          if (!tools.includes(UPCOMING)) throw new NoAnswer("no lookup");
+          if (!tools.includes(UPCOMING) || comingLooked) throw new NoAnswer("no lookup");
+          comingLooked = true;
           // A text without a lookup is dropped: bob looks up the coming days and asks again.
           const list = { id: UPCOMING, name: UPCOMING, arguments: comingDays() };
           waiting = [{ type: "toolCall", ...list }];
