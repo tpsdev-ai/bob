@@ -760,8 +760,10 @@ export function wireReachyCapability(opts: WireOptions): WiredReachy {
     if (decoded.kind === "presence") return { kind: "none" }; // the body profile
 
     if (decoded.kind === "transcript") {
-      // bob#356 V2b: a `voice`-profile transcript passes the capture gate before
-      // anything is kept or judged. It subsumes the ears-error drop below: an
+      // bob#356 V2b: on a ready, unmuted link a `voice`-profile transcript passes
+      // the capture gate first, before the echo guard sees it, before it is kept
+      // as `lastTranscript` and before its wake name is looked for. The gate
+      // subsumes the ears-error drop below: an
       // ears view other than `listening` is refused here, with its own reason.
       if (state.profile === "voice") {
         const gate = voiceTranscriptRefusal();
@@ -988,9 +990,9 @@ export function wireReachyCapability(opts: WireOptions): WiredReachy {
     link.ears = null;
     link.earsRefused = new Set();
     lastTranscript = null;
-    // bob#356 V2b: a new connection cannot know what was already playing, so
-    // the guard drops transcripts until a 500-character line's estimate plus
-    // the window has passed.
+    // bob#356 V2b: a new connection cannot know what was already playing, so the
+    // voice gate drops transcripts until the estimated playback of a
+    // 500-character line plus the window has passed.
     echo.connected(monotonic());
     voiceUtterances.clear();
     const epoch = link.epoch;

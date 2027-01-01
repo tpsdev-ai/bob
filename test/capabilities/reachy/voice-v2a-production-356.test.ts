@@ -416,7 +416,7 @@ describe("bob#356 V2a — a voice turn on the production path (startPersistent, 
       expect(sessionFiles(agentDir)).toEqual(filesBefore);
       // The runtime's mode flag survived the non-persistent build.
       expect(process.env.BOB_PERSISTENT).toBe("1");
-      // The resident path still works.
+      // The same channel can still run a turn.
       await handle.admitTurn(channel, "after the voice turn");
       expect(requests.some((r) => r.text.includes("after the voice turn"))).toBe(true);
 

@@ -30,8 +30,8 @@ export function captureOnOptions(clock: { now: () => number }): {
   return { ...TEST_CAPTURE_ON, monotonicMs: clock.now };
 }
 
-/** A clock a test moves: `advance` moves it past the wait after a new
- *  connection; `now` is the capability's `monotonicMs` seam. */
+/** A clock a test moves: `advance` adds what it is given; `now` is the
+ *  capability's `monotonicMs` seam. */
 export function testClock(start = 0): { now: () => number; advance: (ms: number) => void } {
   let now = start;
   return {
@@ -92,8 +92,9 @@ export async function handshake(
   return wired.handleLine(healthLine(wired, state, over));
 }
 
-/** A health line for a capture-on sidecar whose ears pass for this wake name:
- *  trained for the name, listening, both model hashes equal to the pins. */
+/** A health line for a capture-on sidecar. By default its ears pass for this
+ *  wake name: trained for it, listening, both model hashes equal to the pins;
+ *  `over` replaces fields. */
 export function captureOnHealth(
   wired: WiredReachy,
   state: { profile: string; wakeName: string },
@@ -109,10 +110,10 @@ export function captureOnHealth(
   });
 }
 
-/** Gives a voice-profile test a link that takes transcripts: connect,
- *  answer with a capture-on listening health line, then move the clock past the
- *  wait after the new connection (bob#356 V2b points 3 and 4). `waitMs` is the
- *  guard's own wait when a case replaces its estimate or window. */
+/** Connect, answer with a capture-on health line, then move the clock `waitMs`
+ *  and one more on (bob#356 V2b points 3 and 4). With the default health line
+ *  and wait the link then takes transcripts; a case that replaces the guard's
+ *  estimate or window gives the wait that follows from them. */
 export async function readyVoiceLink(
   wired: WiredReachy,
   state: { profile: string; wakeName: string },

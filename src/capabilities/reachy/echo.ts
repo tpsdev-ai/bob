@@ -15,17 +15,19 @@
 //     of it can arrive after the window has ended; the estimate, not the
 //     device, sets the bound.
 //     Normalization is NFKC, lowercase, punctuation and whitespace folded to
-//     single spaces. A line matches when the WHOLE line matches, when the
-//     whole transcript is a PART of the line, or when the transcript CONTAINS
-//     a PART of the line, each within the same length-based edit allowance,
-//     `floor((1 - 0.9) * length + 1e-9)` edits. A part of a line of 24 or more
-//     characters is 24 characters in a row; a shorter line (8 to 23) counts as
-//     one part, and a line under 8 characters has none. An empty transcript
-//     does not match.
-//   * A new connection has no playback history: from `connected()` on,
-//     transcripts drop for the estimate of a 500-character line plus the
-//     window, so a fresh guard does not accept the tail of something already
-//     playing.
+//     single spaces. Characters are Unicode code points, as the speech schema
+//     counts them. A line matches when the WHOLE line matches, when the whole
+//     transcript, however short, stands somewhere in the line, or when the
+//     transcript CONTAINS a PART of the line, each within the same length-based
+//     edit allowance, `floor((1 - 0.9) * length + 1e-9)` edits. For this last
+//     rule a part of a line of 24 or more characters is 24 characters in a row;
+//     a line of 8 to 23 characters counts as one part, and a shorter one has
+//     none. An empty transcript does not match.
+//   * A new connection has no playback history. `connected()` sets a time, the
+//     estimate of a 500-character line plus the window later, and the `voice`
+//     capability drops transcripts until then (`quietActive`; `check` does not
+//     ask it). So the tail of a line that was already playing is not accepted
+//     while the estimate of the longest line covers it.
 //
 // This heuristic does not certify AEC. Under the `voice` profile it is a
 // deterministic drop, applied before a transcript is retained or submitted for
@@ -54,8 +56,13 @@ export function normalizeSpeech(text: string): string {
     .trim();
 }
 
-function levenshtein(a: string, b: string): number {
-  if (a === b) return 0;
+/** The characters of a text as the speech schema and the sidecar count them:
+ *  code points, so a letter that takes two UTF-16 units is one. */
+export function characters(text: string): string[] {
+  return Array.from(text);
+}
+
+function levenshtein(a: readonly string[], b: readonly string[]): number {
   if (a.length === 0) return b.length;
   if (b.length === 0) return a.length;
   let previous = Array.from({ length: b.length + 1 }, (_, i) => i);
@@ -74,7 +81,7 @@ function levenshtein(a: string, b: string): number {
 }
 
 export function editDistance(a: string, b: string): number {
-  return levenshtein(a, b);
+  return a === b ? 0 : levenshtein(characters(a), characters(b));
 }
 
 /** 1 for identical strings (two empty strings included); 0 when the length gap
@@ -82,11 +89,11 @@ export function editDistance(a: string, b: string): number {
  *  match (the walk is skipped); otherwise `1 - distance / max`. */
 export function editSimilarity(a: string, b: string): number {
   if (a === b) return 1;
-  const max = Math.max(a.length, b.length);
-  if (max === 0) return 1;
+  const [left, right] = [characters(a), characters(b)];
+  const max = Math.max(left.length, right.length);
   // A length gap larger than the edit allowance does not match: skip the walk.
-  if (Math.abs(a.length - b.length) > editAllowance(max)) return 0;
-  return 1 - levenshtein(a, b) / max;
+  if (Math.abs(left.length - right.length) > editAllowance(max)) return 0;
+  return 1 - levenshtein(left, right) / max;
 }
 
 /**
@@ -105,7 +112,7 @@ export function editAllowance(length: number, threshold: number = ECHO_SIMILARIT
 /** The smallest edit distance between `pattern` and any substring of `text`
  *  (the characters before the substring are free; the ones after it are not
  *  charged either, because the answer is the smallest value on the last row). */
-export function substringDistance(pattern: string, text: string): number {
+export function substringDistance(pattern: readonly string[], text: readonly string[]): number {
   let previous = new Array<number>(text.length + 1).fill(0);
   for (let i = 1; i <= pattern.length; i++) {
     const current = new Array<number>(text.length + 1);
@@ -126,33 +133,32 @@ const MAX_PART_CHARS = 31;
 
 /** A heard text, prepared for many searches.
  *
- *  `contains` takes one step per character of the text, whatever the text says
- *  (Myers' bit-parallel edit distance, with a free start and end), so a line
- *  and a transcript that repeat the same words cost no more than others. */
+ *  `contains` goes over the text at most once and stops at the first match
+ *  (Myers' bit-parallel edit distance, with a free start and end). Words that
+ *  a line and a transcript both repeat add no further steps. */
 export class HeardText {
   private readonly ids = new Map<string, number>();
   private readonly codes: Int32Array;
 
-  constructor(text: string) {
-    this.codes = new Int32Array(text.length);
-    for (let j = 0; j < text.length; j++) {
-      const unit = text.charAt(j);
-      const id = this.ids.get(unit) ?? this.ids.size + 1;
-      this.ids.set(unit, id);
-      this.codes[j] = id;
-    }
+  constructor(text: readonly string[]) {
+    this.codes = Int32Array.from(text, (character) => {
+      const id = this.ids.get(character) ?? this.ids.size + 1;
+      this.ids.set(character, id);
+      return id;
+    });
   }
 
-  /** True when some substring of the text is within `limit` edits of `part`. */
-  contains(part: string, limit: number): boolean {
-    if (part.length <= limit) return true;
+  /** True when some substring of the text is within `limit` edits of `part`,
+   *  which has at most `MAX_PART_CHARS` characters. */
+  contains(part: readonly string[], limit: number): boolean {
     if (part.length > MAX_PART_CHARS) {
       throw new RangeError(`a part has at most ${MAX_PART_CHARS} characters`);
     }
+    if (part.length <= limit) return true;
     const codes = this.codes;
     const masks = new Int32Array(this.ids.size + 1);
-    for (let i = 0; i < part.length; i++) {
-      const id = this.ids.get(part.charAt(i));
+    for (const [i, character] of part.entries()) {
+      const id = this.ids.get(character);
       if (id !== undefined) masks[id] = (masks[id] ?? 0) | (1 << i);
     }
     // One bit per character of the part: where the column of distances rises
@@ -182,7 +188,7 @@ export class HeardText {
 
 /** True when the whole transcript is a PART of the line: some substring of
  *  the line is within an allowance of the transcript's own length. */
-function transcriptIsPartOfLine(transcript: string, line: string): boolean {
+function transcriptIsPartOfLine(transcript: readonly string[], line: readonly string[]): boolean {
   const allowance = editAllowance(transcript.length);
   // A substring of the line can be no longer than the line: a length gap the
   // allowance cannot cover never matches.
@@ -192,7 +198,7 @@ function transcriptIsPartOfLine(transcript: string, line: string): boolean {
 
 /** True when the transcript CONTAINS a part of the line: a 24-character
  *  window of the line, or the whole line when it is 8 to 23 characters. */
-function transcriptContainsLinePart(transcript: HeardText, line: string): boolean {
+function transcriptContainsLinePart(transcript: HeardText, line: readonly string[]): boolean {
   if (line.length >= ECHO_PART_CHARS) {
     const limit = editAllowance(ECHO_PART_CHARS);
     for (let i = 0; i + ECHO_PART_CHARS <= line.length; i++) {
@@ -209,11 +215,12 @@ function transcriptContainsLinePart(transcript: HeardText, line: string): boolea
 /** The estimated playback window of a line: no upper cap, so a long line is
  *  estimated at its own length rather than at a fixed bound. */
 export function estimatedPlaybackMs(text: string): number {
-  return Math.max(1_000, 600 + 60 * text.length);
+  return Math.max(1_000, 600 + 60 * characters(text).length);
 }
 
 interface Spoken {
-  normalized: string;
+  /** The characters of the normalized line. */
+  normalized: readonly string[];
   atMs: number;
   playbackUntilMs: number;
 }
@@ -236,7 +243,7 @@ export class EchoGuard {
    *  can still fail; the record stands either way). */
   record(text: string, nowMs: number): void {
     this.spoken.push({
-      normalized: normalizeSpeech(text),
+      normalized: characters(normalizeSpeech(text)),
       atMs: nowMs,
       playbackUntilMs: nowMs + this.playbackMs(text),
     });
@@ -257,7 +264,7 @@ export class EchoGuard {
    *  starts at that line's ESTIMATED playback end (`playbackMs`), so a long line
    *  keeps its window for as long as its estimated playback lasts. */
   matchesRecentSay(text: string, nowMs: number): boolean {
-    const normalized = normalizeSpeech(text);
+    const normalized = characters(normalizeSpeech(text));
     if (normalized.length === 0) return false;
     const heard = new HeardText(normalized);
     return this.spoken.some((s) => {
@@ -268,7 +275,7 @@ export class EchoGuard {
       const allowance = editAllowance(Math.max(normalized.length, s.normalized.length));
       if (
         Math.abs(normalized.length - s.normalized.length) <= allowance &&
-        editDistance(normalized, s.normalized) <= allowance
+        levenshtein(normalized, s.normalized) <= allowance
       ) {
         return true;
       }
@@ -286,17 +293,19 @@ export class EchoGuard {
     return null;
   }
 
-  /** A new connection: forget the recorded lines and accept nothing for the
-   *  estimate of a 500-character line plus the window. A fresh guard cannot
-   *  know what was already playing, so the wait covers a line in flight. It is
-   *  computed from this guard's own estimate and window, so test values count. */
+  /** A new connection: forget the recorded lines, and let `quietActive` say
+   *  yes for the estimate of a 500-character line plus the window. A fresh guard
+   *  cannot know what was already playing; the longest line the schema takes is
+   *  over by then, as far as the estimate goes. Both values are this guard's
+   *  own, so test values count. */
   connected(nowMs: number): void {
     this.clear();
     this.quietUntilMs =
       nowMs + this.playbackMs("x".repeat(ECHO_CONNECT_LINE_CHARS)) + this.windowMs;
   }
 
-  /** True until the wait after the last new connection has passed. */
+  /** True until the wait after the last new connection has passed. `check`
+   *  does not ask this; the capability does, before it. */
   quietActive(nowMs: number): boolean {
     return nowMs < this.quietUntilMs;
   }

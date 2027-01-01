@@ -61,8 +61,9 @@ def main() -> int:
             "wakeName": current.get("wakeName"),
             "muted": False,
             "ok": True,
-            # What bob configured: a capture-on sidecar has trained, listening
-            # ears with the model hashes bob pinned.
+            # With capture on this stand-in says that its ears are trained and
+            # listening; the two hashes come from its environment. The shipped
+            # sidecar reports capture off.
             "capture": capture,
             "mode": "trained" if capture else "off",
             "trainedPhrase": current.get("wakeName") if capture else None,
