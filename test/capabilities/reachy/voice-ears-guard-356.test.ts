@@ -335,6 +335,9 @@ describe("bob#356 V2b — a short line is a part of itself only from 8 character
     guard.record(line, 0);
     expect(guard.matchesRecentSay("jarvis, the meeting at noon was moved", 1)).toBe(true);
     expect(guard.matchesRecentSay("jarvis, meeting at noon", 1)).toBe(true);
+    // 15 characters may differ in one: a misheard letter is still the line.
+    expect(guard.matchesRecentSay("jarvis, the meating at noon was moved", 1)).toBe(true);
+    expect(guard.matchesRecentSay("jarvis, the meating at moon was moved", 1)).toBe(false);
   });
 
   it("a line of 7 characters inside a longer transcript does not match", () => {
@@ -391,6 +394,14 @@ describe("bob#356 V2b — the part search agrees with a plain search", () => {
     // Both answers came up often enough to mean something.
     expect(answers.same).toBeGreaterThan(50);
     expect(answers.other).toBeGreaterThan(50);
+  });
+
+  it("a part with no more characters than the limit is in every text", () => {
+    for (const text of ["", "xyz"]) {
+      expect(new HeardText(text).contains("", 0)).toBe(true);
+      expect(new HeardText(text).contains("ab", 2)).toBe(true);
+      expect(new HeardText(text).contains("abc", 2)).toBe(false);
+    }
   });
 
   it("a part longer than a search can hold is refused, not searched wrongly", () => {
