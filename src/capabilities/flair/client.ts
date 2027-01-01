@@ -190,8 +190,8 @@ export interface FlairWriteOptions {
   supersedes?: string;
   visibility?: string;
   authorId?: string;
-  // Flair's Memory.metadata is a String and refuses anything else. An object is
-  // sent as its JSON (bob#497), a nonempty string unchanged; an empty one is omitted.
+  // Flair's Memory.metadata is a String that can be null; anything else is refused. An
+  // object is sent as its JSON (bob#497), a nonempty string unchanged; an empty one is omitted.
   metadata?: Record<string, unknown> | string;
   tags?: string[];
   subject?: string;

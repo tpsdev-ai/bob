@@ -7,7 +7,9 @@
 //   * the Memory OWNER guard: a non-admin agent may only write a Memory whose
 //     body `agentId` is itself (403 otherwise — what Flair's Memory.put does
 //     for a body owned by another agent);
-//   * the type of `metadata`, a String when it is there (400 otherwise, bob#497).
+//   * the type of `metadata`: a string, null or nothing (400 otherwise, bob#497).
+// A GET of a Memory by its id answers the signing agent with the row that it wrote, and 404 when
+// there is none or it is another agent's.
 // When it is given a bootstrap context, it also models Flair's MemoryBootstrap
 // identity check (bob#356 V2a: the session bootstrap a warm session loads): a
 // signed POST /BootstrapMemories whose body `agentId` is the SIGNING agent, or
@@ -40,6 +42,7 @@ export async function startFlairDouble(
   const audits: FlairDouble["audits"] = [];
   const memories: FlairDouble["memories"] = [];
   const refusals: FlairDouble["refusals"] = [];
+  const rows = new Map<string, { agentId?: string }>();
   const keys = new Map(Object.entries(agents).map(([id, k]) => [id, createPublicKey(k)]));
   const server: Server = createServer((req, res) => {
     let body = "";
@@ -89,8 +92,8 @@ export async function startFlairDouble(
           return refuse(403, `owner ${parsed.agentId} is not the signing agent ${agentId}`);
         }
         memories.push(parsed);
-        // As Flair's schema, where `metadata` is a String (bob#497).
-        if (parsed.metadata !== undefined && typeof parsed.metadata !== "string") {
+        // As Flair's schema, where `metadata` is a String that can be null (bob#497).
+        if (parsed.metadata != null && typeof parsed.metadata !== "string") {
           return refuse(400, "metadata must be a string");
         }
         try {
@@ -99,8 +102,15 @@ export async function startFlairDouble(
         } catch {
           /* a memory that is not an OrgEvent */
         }
+        rows.set(path, parsed);
         res.writeHead(200, { "content-type": "application/json" });
         res.end("{}");
+        return;
+      }
+      const row = req.method === "GET" ? rows.get(path) : undefined;
+      if (row !== undefined && row.agentId === agentId) {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify(row));
         return;
       }
       res.writeHead(404, { "content-type": "application/json" });
