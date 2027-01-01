@@ -235,9 +235,8 @@ describe("provider controls", () => {
       pathEnv: "",
       registry,
     });
-    expect(report.checks.find((check) => check.name === "provider.context_window")?.status).toBe(
-      "ok",
-    );
+    for (const name of ["provider.context_window", "launch config"])
+      expect(report.checks.find((check) => check.name === name)?.status).toBe("ok");
   });
 
   it("permits only the built-in shared-runtime relationship", () => {
