@@ -97,8 +97,8 @@ const SHOWN_FIELDS = [
   "_safetyFlags",
 ];
 
-// The same agent-id rule bob uses for agent names: lowercase letters, digits
-// and hyphens.
+// A Flair agent id: lowercase letters, digits and hyphens. Unlike the rule for
+// bob's agent names (src/shell/agent-name.ts), this one has no limit of length.
 const AGENT_ID = /^[a-z0-9-]+$/;
 
 function ok(text: string): { content: Array<{ type: "text"; text: string }>; details: unknown } {

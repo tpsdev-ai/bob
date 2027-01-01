@@ -137,6 +137,12 @@ describe("CodeRabbit grant shape", () => {
       }),
     ).rejects.toThrow(expected);
   });
+
+  it("positionDiff rejects a bad agent name before reading the grant", () => {
+    expect(() =>
+      positionDiff({ name: "../x", agentsRoot: s.agentsRoot, hostRoot: s.hostRoot }),
+    ).toThrow(/invalid agent name/);
+  });
 });
 
 it("hire rejects direct Flair opt-in before scaffolding", async () => {

@@ -638,6 +638,7 @@ export interface LifecycleOptions extends ServiceOpsDeps {
 // `enable --now` (start now + start on boot; persistence across logout needs
 // `loginctl enable-linger`, a one-time host setup).
 export async function up(opts: LifecycleOptions): Promise<void> {
+  assertName(opts.name);
   if (detectPlatform(opts.platform) === "launchd") {
     const path = plistPath(opts.name, opts.home);
     const domain = guiDomain(resolveUid(opts));
@@ -659,6 +660,7 @@ export async function up(opts: LifecycleOptions): Promise<void> {
 // `bob down <agent>` — stop + unload the unit. launchd: bootout. systemd:
 // `disable --now` (stop + don't start on boot).
 export async function down(opts: LifecycleOptions): Promise<void> {
+  assertName(opts.name);
   if (detectPlatform(opts.platform) === "launchd") {
     const path = plistPath(opts.name, opts.home);
     const domain = guiDomain(resolveUid(opts));
@@ -683,6 +685,7 @@ export async function down(opts: LifecycleOptions): Promise<void> {
 // durable on-disk state + Flair memory mean the agent comes back warm. Also the
 // "apply changes" step for the evolve loop (align / new capability → restart).
 export async function restart(opts: LifecycleOptions): Promise<void> {
+  assertName(opts.name);
   if (detectPlatform(opts.platform) === "launchd") {
     const domain = guiDomain(resolveUid(opts));
     const target = `${domain}/${serviceLabel(opts.name)}`;
