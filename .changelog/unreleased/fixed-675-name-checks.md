@@ -1,1 +1,1 @@
-- **`bob up`, `bob down`, `bob restart`, `bob position diff` and `bob align` check the agent's name first (#675).** With a name that bob does not allow, they stop with "invalid agent name" before they look for a file or call the service manager.
+- **`bob up`, `bob down`, `bob restart`, `bob position diff` and `bob align` check the agent's name first (#675).** With a name that bob does not allow, they stop with "invalid agent name" before they look for the agent's files or call the service manager.

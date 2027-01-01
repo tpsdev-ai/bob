@@ -481,7 +481,7 @@ describe("--key=value boolean flags (parser-to-CLI)", () => {
     rmSync(home, { recursive: true, force: true });
   });
 
-  it("bob align refuses an invalid agent name BEFORE it reads a flag or a file", () => {
+  it("bob align refuses an invalid agent name before it says that the check starts", () => {
     const home = scratchHome();
     let status = 0;
     let out = "";
