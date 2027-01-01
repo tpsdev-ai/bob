@@ -1,0 +1,779 @@
+// bob#356 V2b slice 1b: proofs for the speech-to-text program (stt.c), its
+// build script's refusals and its profile (reachy-stt.sb), run by the macOS CI
+// job (.github/workflows/voice-launcher.yml, "macos-launcher"), opt-in elsewhere.
+//
+//   BOB_STT_PROOFS=1      runs this file. It needs BOB_STT_PROGRAM, the
+//                         program that build-stt.sh built, and BOB_STT_MODEL, a
+//                         whisper.cpp model file for English.
+//   BOB_LAUNCHD_PROOFS=1  in addition, bootstraps one temporary socket job into
+//                         this account's GUI domain and boots it out afterwards.
+//                         Without a GUI session it FAILS with NO_GUI_SESSION.
+//
+// The speech comes from /usr/bin/say, which writes it to a file here. Nothing
+// plays sound and nothing opens a microphone.
+
+import { afterAll, describe, expect, it } from "bun:test";
+import { spawn, spawnSync } from "node:child_process";
+import {
+  chmodSync,
+  closeSync,
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  openSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { type AddressInfo, createServer } from "node:net";
+import { tmpdir, userInfo } from "node:os";
+import { join } from "node:path";
+
+const DARWIN = process.platform === "darwin";
+const PROOFS = DARWIN && process.env.BOB_STT_PROOFS === "1";
+const LAUNCHD_PROOFS = PROOFS && process.env.BOB_LAUNCHD_PROOFS === "1";
+const ROOT = realpathSync(join(import.meta.dirname, "../../.."));
+const DIR = join(ROOT, "sidecar/reachy-voice");
+const BUILD = join(DIR, "build-stt.sh");
+const PROFILE = join(DIR, "reachy-stt.sb");
+const MAX_SOUND = 544_000;
+const PROOF_TIMEOUT = 60_000;
+// stt.c's exit codes, written out: a changed number fails here.
+const CODE = {
+  ok: 0,
+  usage: 10,
+  setup: 11,
+  read: 12,
+  empty: 13,
+  tooLong: 14,
+  odd: 15,
+  model: 16,
+  whisper: 17,
+  textLong: 18,
+  write: 19,
+  deadline: 20,
+};
+
+const scratch = realpathSync(mkdtempSync(join(tmpdir(), "rv-stt-")));
+afterAll(() => rmSync(scratch, { recursive: true, force: true }));
+
+/** The real path of the file that the environment variable names. */
+function required(name: "BOB_STT_PROGRAM" | "BOB_STT_MODEL"): string {
+  const path = process.env[name];
+  if (!path) throw new Error(`BOB_STT_PROOFS=1 needs ${name}`);
+  return realpathSync(path);
+}
+const program = () => required("BOB_STT_PROGRAM");
+const model = () => required("BOB_STT_MODEL");
+
+let speech: Buffer | undefined;
+/** "Hey Jarvis, what is the weather in Berlin tomorrow?" as 16 kHz s16le mono. */
+function sentence(): Buffer {
+  if (!speech) {
+    const file = join(scratch, "sentence.wav");
+    const said = spawnSync(
+      "/usr/bin/say",
+      [
+        "-o",
+        file,
+        "--data-format=LEI16@16000",
+        "Hey Jarvis, what is the weather in Berlin tomorrow?",
+      ],
+      { encoding: "utf8", timeout: 30_000 },
+    );
+    expect(said.status, said.stderr).toBe(0);
+    const wav = readFileSync(file);
+    // The chunks of a WAV file: a name, a length, that many bytes, even-padded.
+    for (let at = 12; at + 8 <= wav.length; ) {
+      const size = wav.readUInt32LE(at + 4);
+      if (wav.toString("latin1", at, at + 4) === "data") {
+        speech = wav.subarray(at + 8, at + 8 + size);
+      }
+      at += 8 + size + (size % 2);
+    }
+  }
+  if (!speech?.length) throw new Error("say wrote no sound");
+  return speech;
+}
+
+/** The sentence again and again, `size` bytes of it. */
+function longSpeech(size: number): Buffer {
+  return Buffer.alloc(size, sentence());
+}
+
+function run(sound: Buffer, args = [model()], command = [program()]) {
+  const result = spawnSync(command[0], [...command.slice(1), ...args], {
+    input: sound,
+    timeout: 30_000,
+  });
+  return {
+    status: result.status,
+    text: result.stdout.toString(),
+    stderr: result.stderr.toString(),
+  };
+}
+
+function compile(source: string, output: string, flags: string[] = []) {
+  const cc = spawnSync(
+    "/usr/bin/xcrun",
+    ["clang", "-std=c11", "-Wall", "-Wextra", "-Werror", ...flags, "-o", output, source],
+    { encoding: "utf8" },
+  );
+  expect(cc.status, cc.stderr).toBe(0);
+  return output;
+}
+
+describe.skipIf(!PROOFS)("bob#356 V2b 1b — the speech-to-text program (BOB_STT_PROOFS)", () => {
+  it(
+    "turns a sentence into text with its key words, and writes nothing on stderr",
+    () => {
+      const result = run(sentence());
+      expect(result.status).toBe(CODE.ok);
+      expect(result.text).toMatch(/weather/i);
+      expect(result.text).toMatch(/berlin/i);
+      expect(result.stderr).toBe("");
+    },
+    PROOF_TIMEOUT,
+  );
+
+  it(
+    "takes exactly 544,000 bytes of sound",
+    () => {
+      const result = run(longSpeech(MAX_SOUND));
+      expect(result.status).toBe(CODE.ok);
+      expect(result.text).toMatch(/weather/i);
+      expect(result.stderr).toBe("");
+    },
+    PROOF_TIMEOUT,
+  );
+
+  it.each([
+    ["one byte too many", MAX_SOUND + 1, CODE.tooLong],
+    ["one sample too many", MAX_SOUND + 2, CODE.tooLong],
+    ["an odd number of bytes", 32_001, CODE.odd],
+    ["no sound", 0, CODE.empty],
+  ])(
+    "refuses %s with its own code and no text",
+    (_name, size, code) => {
+      expect(run(longSpeech(size))).toEqual({ status: code, text: "", stderr: "" });
+    },
+    PROOF_TIMEOUT,
+  );
+
+  it("refuses any number of arguments but one", () => {
+    for (const args of [[], [model(), model()]]) {
+      expect(run(sentence(), args)).toEqual({ status: CODE.usage, text: "", stderr: "" });
+    }
+  });
+
+  it("refuses a missing model and a file that is no model, and survives a damaged one", () => {
+    const noModel = join(scratch, "no-model.bin");
+    writeFileSync(noModel, "this is no model\n".repeat(4096));
+    for (const path of [join(scratch, "missing.bin"), noModel]) {
+      expect(run(sentence(), [path]), path).toEqual({ status: CODE.model, text: "", stderr: "" });
+    }
+    // whisper.cpp aborts on this one; the program still ends with a code.
+    const cut = join(scratch, "cut-model.bin");
+    writeFileSync(cut, readFileSync(model()).subarray(0, 1000));
+    expect(run(sentence(), [cut])).toEqual({ status: CODE.whisper, text: "", stderr: "" });
+  });
+
+  it("ends with its own code when stdin cannot be read", () => {
+    const folder = openSync(scratch, "r");
+    try {
+      const result = spawnSync(program(), [model()], { stdio: [folder, "pipe", "pipe"] });
+      expect(result.status).toBe(CODE.read);
+      expect(result.stdout.toString()).toBe("");
+    } finally {
+      closeSync(folder);
+    }
+  });
+
+  // stdout is a datagram socket, where each write() arrives as one message; then
+  // a pipe whose reader has gone.
+  it(
+    "writes the text with one write, and ends with its own code when nobody reads it",
+    () => {
+      const sound = join(scratch, "sentence.pcm");
+      writeFileSync(sound, sentence());
+      const code = `
+import json, os, socket, subprocess, sys
+program, model, sound = sys.argv[1:]
+ours, theirs = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)
+first = subprocess.run([program, model], stdin=open(sound, "rb"), stdout=theirs, timeout=30)
+ours.setblocking(False)
+messages = []
+while True:
+    try:
+        messages.append(ours.recv(65536).decode())
+    except BlockingIOError:
+        break
+reader, writer = os.pipe()
+os.close(reader)
+second = subprocess.run([program, model], stdin=open(sound, "rb"), stdout=writer, timeout=30)
+print(json.dumps({"first": first.returncode, "messages": messages, "second": second.returncode}))
+`;
+      const result = spawnSync("/usr/bin/python3", ["-I", "-c", code, program(), model(), sound], {
+        encoding: "utf8",
+      });
+      expect(result.status, result.stderr).toBe(0);
+      const seen = JSON.parse(result.stdout);
+      expect(seen.first).toBe(CODE.ok);
+      expect(seen.messages).toHaveLength(1);
+      expect(seen.messages[0]).toMatch(/weather.*berlin/i);
+      expect(seen.second).toBe(CODE.write);
+    },
+    PROOF_TIMEOUT,
+  );
+});
+
+// Starts argv[1:] with SIGALRM ignored and blocked, as a parent could leave it.
+const DEAF = `
+import os, signal, sys
+signal.signal(signal.SIGALRM, signal.SIG_IGN)
+signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGALRM})
+os.execv(sys.argv[1], sys.argv[1:])
+`;
+
+describe.skipIf(!PROOFS)("bob#356 V2b 1b — the program's five seconds", () => {
+  it("ends about 5 s after its start while stdin stays open, also when its parent ignored and blocked the alarm", async () => {
+    const started = Date.now();
+    const open = [
+      [program(), model()],
+      ["/usr/bin/python3", "-I", "-c", DEAF, program(), model()],
+    ].map(([command, ...args]) => spawn(command, args, { stdio: ["pipe", "pipe", "pipe"] }));
+    try {
+      const ends = await Promise.all(
+        open.map(async (child) => {
+          let output = "";
+          for (const stream of [child.stdout, child.stderr]) {
+            stream.on("data", (chunk) => {
+              output += chunk;
+            });
+          }
+          child.stdin.write(sentence());
+          const code = await new Promise((resolve) => child.on("exit", resolve));
+          return { code, output, seconds: (Date.now() - started) / 1000 };
+        }),
+      );
+      for (const { code, output, seconds } of ends) {
+        expect(code).toBe(CODE.deadline);
+        expect(output).toBe("");
+        expect(seconds).toBeGreaterThan(4);
+        expect(seconds).toBeLessThan(7);
+      }
+    } finally {
+      for (const child of open) child.kill("SIGKILL");
+    }
+  }, 20_000);
+});
+
+// ─── stt.c over a stand-in for whisper.cpp ─────────────────────────────────
+//
+// For a text of a chosen length, a call that hangs and the state of the process
+// at its end. The harness includes stt.c and replaces _exit, to report on fd 3.
+
+const STAND_IN_HEADER = `#include <stdbool.h>
+#include <stddef.h>
+enum ggml_log_level { GGML_LOG_LEVEL_INFO = 2 };
+typedef void (*ggml_log_callback)(enum ggml_log_level, const char *, void *);
+enum whisper_sampling_strategy { WHISPER_SAMPLING_GREEDY, WHISPER_SAMPLING_BEAM_SEARCH };
+struct whisper_context;
+struct whisper_context_params { bool use_gpu; };
+struct whisper_full_params {
+    enum whisper_sampling_strategy strategy;
+    int n_threads;
+    const char *language;
+    bool no_context, no_timestamps, single_segment;
+    bool print_progress, print_realtime, print_timestamps, print_special;
+};
+void whisper_log_set(ggml_log_callback, void *);
+struct whisper_context_params whisper_context_default_params(void);
+struct whisper_context *whisper_init_from_file_with_params(const char *, struct whisper_context_params);
+struct whisper_full_params whisper_full_default_params(enum whisper_sampling_strategy);
+int whisper_full(struct whisper_context *, struct whisper_full_params, const float *, int);
+int whisper_full_n_segments(struct whisper_context *);
+const char *whisper_full_get_segment_text(struct whisper_context *, int);
+`;
+// STAND_IN is the number of text bytes to give, in two parts, or "hang" or "fail".
+const HARNESS = `#define main stt_main
+#define _exit harness_exit
+#include ${JSON.stringify(join(DIR, "stt.c"))}
+#undef main
+#undef _exit
+#include <stdio.h>
+#include <stdlib.h>
+#include <sys/stat.h>
+static ggml_log_callback logger;
+static struct whisper_full_params used;
+static int gpu = -1, given = -1, held = 0;
+static float first[3];
+static char part[2][8192];
+static int zero(const void *from, size_t size) {
+    for (size_t i = 0; i < size; i++)
+        if (((const unsigned char *)from)[i] != 0) return 0;
+    return 1;
+}
+void harness_exit(int code) {
+    struct stat err, null;
+    struct rlimit core;
+    fstat(STDERR_FILENO, &err);
+    stat("/dev/null", &null);
+    getrlimit(RLIMIT_CORE, &core);
+    int wiped = zero(sound, sizeof sound) && zero(samples, sizeof samples) && zero(text, sizeof text);
+    dprintf(3, "{\\"null\\":%s,\\"core\\":%d,\\"alarm\\":%u,\\"log\\":%s,\\"held\\":%d,\\"wiped\\":%s,",
+            S_ISCHR(err.st_mode) && err.st_rdev == null.st_rdev ? "true" : "false",
+            (int)(core.rlim_cur + core.rlim_max), alarm(0), logger ? "true" : "false", held,
+            wiped ? "true" : "false");
+    dprintf(3, "\\"gpu\\":%d,\\"given\\":%d,\\"first\\":[%.9g,%.9g,%.9g],\\"greedy\\":%d,\\"threads\\":%d,", gpu,
+            given, first[0], first[1], first[2], used.strategy == WHISPER_SAMPLING_GREEDY, used.n_threads);
+    dprintf(3, "\\"language\\":\\"%s\\",\\"on\\":[%d,%d,%d],\\"print\\":[%d,%d,%d,%d]}",
+            used.language ? used.language : "", used.no_context, used.no_timestamps, used.single_segment,
+            used.print_progress, used.print_realtime, used.print_timestamps, used.print_special);
+    _Exit(code);
+}
+void whisper_log_set(ggml_log_callback callback, void *data) { (void)data; logger = callback; }
+struct whisper_context_params whisper_context_default_params(void) {
+    return (struct whisper_context_params){true};
+}
+struct whisper_context *whisper_init_from_file_with_params(const char *path, struct whisper_context_params p) {
+    gpu = p.use_gpu;
+    return (struct whisper_context *)(strcmp(path, "none") == 0 ? NULL : part);
+}
+struct whisper_full_params whisper_full_default_params(enum whisper_sampling_strategy strategy) {
+    return (struct whisper_full_params){strategy, 4, "auto", false, false, false, true, true, true, true};
+}
+int whisper_full(struct whisper_context *w, struct whisper_full_params p, const float *pcm, int count) {
+    (void)w;
+    used = p;
+    given = count;
+    for (int i = 0; i < 3 && i < count; i++) first[i] = pcm[i];
+    /* The three buffers hold something now, so that finding them empty later counts. */
+    memset(text, 1, 1);
+    held = !zero(sound, sizeof sound) && !zero(samples, sizeof samples) && !zero(text, sizeof text);
+    const char *wanted = getenv("STAND_IN");
+    if (strcmp(wanted, "hang") == 0) for (;;) pause();
+    if (strcmp(wanted, "fail") == 0) return 1;
+    int size = atoi(wanted);
+    if (size > 0) { memset(part[0], 'a', (size_t)size - 1); part[1][0] = 'b'; }
+    return 0;
+}
+int whisper_full_n_segments(struct whisper_context *w) { (void)w; return 2; }
+const char *whisper_full_get_segment_text(struct whisper_context *w, int i) { (void)w; return part[i]; }
+int main(int argc, char **argv) { return stt_main(argc, argv); }
+`;
+
+let harness: string | undefined;
+function harnessed(): string {
+  if (!harness) {
+    const dir = join(scratch, "stand-in");
+    mkdirSync(dir);
+    writeFileSync(join(dir, "whisper.h"), STAND_IN_HEADER);
+    writeFileSync(join(dir, "harness.c"), HARNESS);
+    harness = compile(join(dir, "harness.c"), join(dir, "harness"), ["-I", dir]);
+  }
+  return harness;
+}
+// Three samples: the lowest, the highest and one in between.
+const THREE = Buffer.from([0x00, 0x80, 0xff, 0x7f, 0x00, 0x40]);
+function standIn(mode: string, args = ["model"], sound = THREE) {
+  const command = harnessed();
+  const file = join(scratch, "stand-in/report.json");
+  const report = openSync(file, "w");
+  const result = spawnSync(command, args, {
+    input: sound,
+    env: { STAND_IN: mode },
+    stdio: ["pipe", "pipe", "pipe", report],
+    timeout: 30_000,
+  });
+  closeSync(report);
+  return {
+    status: result.status,
+    text: result.stdout.toString(),
+    report: JSON.parse(readFileSync(file, "utf8")),
+  };
+}
+
+describe.skipIf(!PROOFS)("bob#356 V2b 1b — stt.c over a stand-in for whisper.cpp", () => {
+  it("sends stderr to /dev/null, allows no core dump, sets the alarm and drops the log before anything else", () => {
+    // Without an argument nothing else has happened yet.
+    const { status, report } = standIn("1", []);
+    expect(status).toBe(CODE.usage);
+    expect(report).toMatchObject({ null: true, core: 0, log: true, gpu: -1, given: -1 });
+    expect(report.alarm).toBeGreaterThan(3);
+    expect(report.alarm).toBeLessThanOrEqual(5);
+  });
+
+  it("gives whisper.cpp the samples and the agreed settings", () => {
+    const { status, report } = standIn("1");
+    expect(status).toBe(CODE.ok);
+    const cores = Number(
+      spawnSync("/usr/sbin/sysctl", ["-n", "hw.activecpu"], { encoding: "utf8" }).stdout,
+    );
+    expect(report).toMatchObject({
+      given: 3,
+      first: [-1, 0.999969482, 0.5],
+      gpu: 0,
+      greedy: 1,
+      language: "en",
+      on: [1, 1, 1], // no context, no timestamps, one segment
+      print: [0, 0, 0, 0],
+      threads: Math.min(8, cores),
+    });
+  });
+
+  it("writes a text of 4,096 bytes and refuses one of 4,097 without writing any of it", () => {
+    const most = standIn("4096");
+    expect(most.status).toBe(CODE.ok);
+    expect(most.text).toBe(`${"a".repeat(4095)}b`);
+    const more = standIn("4097");
+    expect(more.status).toBe(CODE.textLong);
+    expect(more.text).toBe("");
+  });
+
+  it("writes nothing and ends well when whisper.cpp finds no text", () => {
+    expect(standIn("0")).toMatchObject({ status: CODE.ok, text: "" });
+  });
+
+  it("ends with the code of the step that failed", () => {
+    expect(standIn("1", ["none"])).toMatchObject({ status: CODE.model, text: "" });
+    expect(standIn("fail")).toMatchObject({ status: CODE.whisper, text: "" });
+  });
+
+  it(
+    "overwrites its sound, samples and text with zeros before it ends, also at the deadline",
+    () => {
+      for (const [mode, code] of [
+        ["20", CODE.ok],
+        ["4097", CODE.textLong],
+        ["fail", CODE.whisper],
+        ["hang", CODE.deadline],
+      ] as const) {
+        const { status, report } = standIn(mode);
+        expect(status, mode).toBe(code);
+        expect(report, mode).toMatchObject({ held: 1, wiped: true });
+      }
+    },
+    PROOF_TIMEOUT,
+  );
+});
+
+// ─── The profile ───────────────────────────────────────────────────────────
+
+/** The arguments that run `command` under a profile, as the job will. */
+function confined(command: string, readable: string, profile = PROFILE): string[] {
+  return [
+    "/usr/bin/sandbox-exec",
+    "-f",
+    profile,
+    "-D",
+    `STT_PROGRAM=${command}`,
+    "-D",
+    `STT_MODEL=${readable}`,
+    command,
+  ];
+}
+
+// One operation for each run: prints "ok", or "refused" and the errno.
+const PROBE = `#include <errno.h>
+#include <fcntl.h>
+#include <netinet/in.h>
+#include <spawn.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <sys/wait.h>
+#include <unistd.h>
+static int say(int failed) {
+    if (failed) printf("refused %d\\n", errno);
+    else puts("ok");
+    return 0;
+}
+int main(int argc, char **argv) {
+    if (argc != 3) return 2;
+    const char *what = argv[1], *to = argv[2];
+    char byte;
+    if (strcmp(what, "read") == 0) {
+        int fd = open(to, O_RDONLY);
+        return say(fd < 0 || read(fd, &byte, 1) != 1);
+    }
+    if (strcmp(what, "write") == 0) return say(open(to, O_CREAT | O_EXCL | O_WRONLY, 0600) < 0);
+    if (strcmp(what, "bind") == 0) {
+        struct sockaddr_un at = {.sun_family = AF_UNIX};
+        strlcpy(at.sun_path, to, sizeof at.sun_path);
+        return say(bind(socket(AF_UNIX, SOCK_STREAM, 0), (void *)&at, sizeof at) != 0);
+    }
+    if (strcmp(what, "connect") == 0 || strcmp(what, "bind-port") == 0) {
+        struct sockaddr_in at = {.sin_family = AF_INET, .sin_port = htons((unsigned short)atoi(to))};
+        at.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        int fd = socket(AF_INET, SOCK_STREAM, 0);
+        return say((what[0] == 'c' ? connect : bind)(fd, (void *)&at, sizeof at) != 0);
+    }
+    if (strcmp(what, "start") == 0) {
+        char *const args[] = {"echo", "ok", NULL};
+        pid_t child;
+        errno = posix_spawn(&child, to, NULL, NULL, args, NULL);
+        if (errno != 0) return say(1);
+        return waitpid(child, NULL, 0) == child ? 0 : 3;
+    }
+    if (strcmp(what, "become") == 0) {
+        execl(to, "echo", "ok", (char *)NULL);
+        return say(1);
+    }
+    return 2;
+}
+`;
+const EPERM = "refused 1\n";
+
+describe.skipIf(!PROOFS)("bob#356 V2b 1b — the program's profile (reachy-stt.sb)", () => {
+  it(
+    "turns a sentence into text under the profile",
+    () => {
+      const result = run(sentence(), [model()], confined(program(), model()));
+      expect(result.status).toBe(CODE.ok);
+      expect(result.text).toMatch(/weather.*berlin/i);
+      expect(result.stderr).toBe("");
+    },
+    PROOF_TIMEOUT,
+  );
+
+  it(
+    "holds no rule that the sentence does without",
+    () => {
+      const lines = readFileSync(PROFILE, "utf8").split("\n");
+      const rules = lines.filter((line) => /^\((allow|import) /.test(line));
+      expect(rules.length).toBeGreaterThan(0);
+      for (const rule of rules) {
+        const less = join(scratch, "less.sb");
+        writeFileSync(less, lines.filter((line) => line !== rule).join("\n"));
+        const result = run(sentence(), [model()], confined(program(), model(), less));
+        expect(result.status, rule).not.toBe(CODE.ok);
+        expect(result.text, rule).toBe("");
+      }
+    },
+    PROOF_TIMEOUT,
+  );
+
+  it("ends with its own code when it cannot send its stderr to /dev/null", () => {
+    const lines = readFileSync(PROFILE, "utf8").split("\n");
+    const without = join(scratch, "no-dev-null.sb");
+    writeFileSync(
+      without,
+      lines.filter((line) => !/^\(allow .*"\/dev\/null"/.test(line)).join("\n"),
+    );
+    expect(run(sentence(), [model()], confined(program(), model(), without))).toEqual({
+      status: CODE.setup,
+      text: "",
+      stderr: "",
+    });
+  });
+
+  it(
+    "refuses a probe the files, the network and other programs, each of which works without the profile",
+    async () => {
+      const source = join(scratch, "probe.c");
+      writeFileSync(source, PROBE);
+      const probe = compile(source, join(scratch, "probe"));
+      const readable = join(scratch, "readable");
+      writeFileSync(readable, "x");
+      const home = mkdtempSync(join(userInfo().homedir, ".bob-stt-proof-"));
+      const server = createServer((socket) => socket.destroy());
+      try {
+        const atHome = join(home, "file");
+        writeFileSync(atHome, "x");
+        await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+        const { port } = server.address() as AddressInfo;
+        const attempts: [string, (run: string) => string][] = [
+          ["write", (run) => join(scratch, `written-${run}`)],
+          ["bind", (run) => join(scratch, `${run}.sock`)],
+          ["bind-port", () => "0"],
+          ["connect", () => String(port)],
+          ["start", () => "/bin/echo"],
+          ["become", () => "/bin/echo"],
+          ["read", () => atHome],
+        ];
+        for (const [what, target] of attempts) {
+          const free = spawnSync(probe, [what, target("free")], { encoding: "utf8" });
+          expect(free.stdout, what).toBe("ok\n");
+          const [command, ...args] = confined(probe, readable);
+          const held = spawnSync(command, [...args, what, target("held")], { encoding: "utf8" });
+          expect(held.stdout, what).toBe(EPERM);
+        }
+        expect(existsSync(join(scratch, "written-held"))).toBe(false);
+        // The probe itself works there: it reads the one file it may read.
+        const [command, ...args] = confined(probe, readable);
+        const allowed = spawnSync(command, [...args, "read", readable], { encoding: "utf8" });
+        expect(allowed.stdout).toBe("ok\n");
+      } finally {
+        server.close();
+        rmSync(home, { recursive: true, force: true });
+      }
+    },
+    PROOF_TIMEOUT,
+  );
+});
+
+// ─── The build script's refusals ───────────────────────────────────────────
+
+describe.skipIf(!PROOFS)("bob#356 V2b 1b — build-stt.sh refuses before it builds", () => {
+  // A cmake that fails, so that no case here can go on to a build.
+  function tools(): string {
+    const bin = join(scratch, "bin");
+    mkdirSync(bin, { recursive: true });
+    writeFileSync(join(bin, "cmake"), "#!/bin/sh\nexit 1\n");
+    chmodSync(join(bin, "cmake"), 0o755);
+    return `${bin}:/usr/bin:/bin`;
+  }
+  const output = join(scratch, "built");
+
+  it.each([
+    ["an output path that is not absolute", ["built"], "BUILD_OUTPUT_NOT_ABSOLUTE"],
+    ["an output path that exists", [scratch], "BUILD_OUTPUT_EXISTS"],
+    [
+      "a source folder whose HEAD is another commit",
+      ["--source", ROOT, output],
+      "BUILD_SOURCE_OTHER_COMMIT",
+    ],
+    [
+      "a source folder that is not there",
+      ["--source", join(scratch, "absent"), output],
+      "BUILD_SOURCE_UNREADABLE",
+    ],
+  ])("refuses %s", (_name, args, code) => {
+    const result = spawnSync(BUILD, args, { encoding: "utf8", env: { PATH: tools() } });
+    expect(result.status).toBe(1);
+    expect(result.stderr).toBe(`build-stt: ${code}\n`);
+    expect(result.stdout).toBe("");
+    expect(existsSync(output)).toBe(false);
+  });
+
+  it("says that cmake is missing", () => {
+    const result = spawnSync(BUILD, [output], { encoding: "utf8", env: { PATH: "/usr/bin:/bin" } });
+    expect(result.status).toBe(1);
+    expect(result.stderr).toBe("build-stt: BUILD_CMAKE_MISSING\n");
+    expect(existsSync(output)).toBe(false);
+  });
+});
+
+// ─── The socket job ────────────────────────────────────────────────────────
+
+// argv: the socket, the program, the sound. Holds two connections open until
+// each has its process, then asks on both; then leaves one connection early.
+const TALK = `
+import json, os, socket, stat, subprocess, sys, time
+path, program, sound = sys.argv[1], sys.argv[2], open(sys.argv[3], "rb").read()
+
+def running():
+    listing = subprocess.run(["/bin/ps", "-axww", "-o", "pid=,command="], capture_output=True, text=True, check=True).stdout
+    rows = [line.split(None, 1) for line in listing.splitlines()]
+    return sorted(int(row[0]) for row in rows if len(row) == 2 and row[1].startswith(program + " "))
+
+def wait_for(count):
+    until = time.monotonic() + 4
+    while len(running()) != count and time.monotonic() < until:
+        time.sleep(0.05)
+    return running()
+
+def connect():
+    client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    client.settimeout(15)
+    client.connect(path)
+    return client
+
+def answer(client):
+    client.sendall(sound)
+    client.shutdown(socket.SHUT_WR)
+    text = b""
+    while True:
+        part = client.recv(65536)
+        if not part:
+            return text.decode()
+        text += part
+
+info = os.lstat(path)
+seen = {"socket": stat.S_ISSOCK(info.st_mode), "mode": stat.S_IMODE(info.st_mode), "before": running()}
+pair = [connect(), connect()]
+seen["two"] = wait_for(2)
+seen["texts"] = [answer(client) for client in pair]
+seen["after"] = wait_for(0)
+early = connect()
+seen["early"] = wait_for(1)
+early.sendall(sound)
+early.close()
+time.sleep(3)
+seen["left"] = running()
+print(json.dumps(seen))
+`;
+
+function launchctl(args: string[]) {
+  return spawnSync("/bin/launchctl", args, { encoding: "utf8" });
+}
+
+describe.skipIf(!LAUNCHD_PROOFS)(
+  "bob#356 V2b 1b — the program as a socket job (BOB_LAUNCHD_PROOFS)",
+  () => {
+    it("answers two connections with two processes, and keeps none for a connection that left early", () => {
+      const uid = process.getuid?.() as number;
+      const session = launchctl(["print", `gui/${uid}`]);
+      if (session.status !== 0) {
+        throw new Error(
+          `NO_GUI_SESSION: launchctl print gui/${uid} exited ${session.status}: the socket job proof cannot run (it is not skipped)`,
+        );
+      }
+      const label = `dev.tps.reachy-voice.stt-proof-${process.pid}`;
+      const service = `gui/${uid}/${label}`;
+      // A copy at a path of its own, by which ps finds its processes.
+      const copy = join(scratch, "reachy-stt");
+      copyFileSync(program(), copy);
+      chmodSync(copy, 0o755);
+      const sound = join(scratch, "job.pcm");
+      writeFileSync(sound, sentence());
+      const socket = join(scratch, "stt.sock");
+      const plist = join(scratch, `${label}.plist`);
+      const job = {
+        Label: label,
+        ProgramArguments: [...confined(copy, model()), model()],
+        inetdCompatibility: { Wait: false },
+        Sockets: { Listeners: { SockPathName: socket, SockPathMode: 0o600 } },
+      };
+      const written = spawnSync(
+        "/usr/bin/python3",
+        [
+          "-I",
+          "-c",
+          "import json,plistlib,sys; plistlib.dump(json.loads(sys.argv[2]), open(sys.argv[1], 'wb'))",
+          plist,
+          JSON.stringify(job),
+        ],
+        { encoding: "utf8" },
+      );
+      expect(written.status, written.stderr).toBe(0);
+      try {
+        const loaded = launchctl(["bootstrap", `gui/${uid}`, plist]);
+        expect(loaded.status, loaded.stderr).toBe(0);
+        const talk = spawnSync("/usr/bin/python3", ["-I", "-c", TALK, socket, copy, sound], {
+          encoding: "utf8",
+          timeout: 60_000,
+        });
+        expect(talk.status, talk.stderr).toBe(0);
+        const seen = JSON.parse(talk.stdout);
+        expect(seen).toMatchObject({ socket: true, mode: 0o600, before: [], after: [], left: [] });
+        expect(seen.two).toHaveLength(2);
+        expect(seen.texts).toHaveLength(2);
+        for (const text of seen.texts) expect(text).toMatch(/weather.*berlin/i);
+        expect(seen.early).toHaveLength(1);
+      } finally {
+        launchctl(["bootout", service]);
+      }
+      // launchd may still be taking the job down when bootout returns.
+      for (let i = 0; i < 25 && launchctl(["print", service]).status === 0; i++) {
+        Bun.sleepSync(200);
+      }
+      expect(launchctl(["print", service]).status).not.toBe(0);
+    }, 120_000);
+  },
+);
