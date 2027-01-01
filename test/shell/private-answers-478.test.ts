@@ -318,17 +318,21 @@ describe("private answers (bob#478)", () => {
       lookup,
       { text: " \u200B\n" },
       lookup,
-      { text: "4" },
+      { text: `\u200B${"x".repeat(1_000)}` },
+      lookup,
+      { text: "5" },
     ];
     const h = harness(steps);
-    for (const n of [1, 2, 3, 4]) await h.ask(`question-${n}`);
-    expect(h.reasons).toEqual([undefined, "output limit", undefined, undefined]);
+    for (const n of [1, 2, 3, 4, 5]) await h.ask(`question-${n}`);
+    expect(h.reasons).toEqual([undefined, "output limit", undefined, undefined, undefined]);
     // The terminal shows a link with a space in it, and an answer with nothing to show as none.
     expect(results(h.requests[6])[0].earlier).toEqual([
       { question: "question-1", answer: "see a. example" },
       { question: "question-2", answer: NO_ANSWER_LINE },
       { question: "question-3", answer: NO_ANSWER_LINE },
     ]);
+    // What the terminal leaves out takes none of the 1,000 characters.
+    expect(results(h.requests[8])[0].earlier[2].answer).toBe("x".repeat(1_000));
   });
 
   it("earlier-looks-again: an answer from the earlier ones alone is dropped, and bob looks up the coming days", async () => {
@@ -377,7 +381,32 @@ describe("private answers (bob#478)", () => {
       expect(h.google.length).toBeGreaterThan(before);
     });
 
-    it("when that is refused too, there is no answer, but a lookup that gave nothing counts", async () => {
+    it("when that is refused too, the model goes on, and the earlier question takes none of its calls and lookups", async () => {
+      // This day has 25 hours, so the coming days are more than the one day that the grant allows.
+      const now = () => new Date("2026-11-01T18:00:00Z");
+      const policy = { limits: { ...fake.basePolicy(GRANT).limits, task: { windowDays: 1 } } };
+      const none = (n: number) => ["calendar_event", { handle: `none-${n}` }] as [string, unknown];
+      const pairs = [1, 3, 5, 7].map((n) => ({ calls: [none(n), none(n + 1)] }));
+      const last = { calls: [none(9), LOOKUP] } as Said;
+      const first = [{ calls: [LOOKUP] }, old] as Step[];
+      const steps = [...first, { calls: [none(0)] }, old, ...pairs, last, { text: "new" }];
+      const h = harness(steps, { now, policy });
+      await h.ask("question-1");
+      const before = h.google.length;
+      expect(await h.ask("question-2")).toBe("new");
+      // Eight calls to the model and twelve lookups are all that a question has.
+      expect(h.requests).toHaveLength(2 + 8);
+      expect(h.requests[9]?.tools ?? []).toEqual([]);
+      const [earlier, ...said] = results(h.requests[9]);
+      expect(earlier.earlier).toEqual([{ question: "question-1", answer: "old answer" }]);
+      expect(said).toHaveLength(12);
+      expect(said.filter(({ error }) => error !== undefined)).toHaveLength(11);
+      expect(said[1].error).toContain("The end must be after the start and at most 1 days later.");
+      expect(said[11].events).toMatchObject([{ title: "dentist" }]);
+      expect(h.google).toHaveLength(before + 1);
+    });
+
+    it("with the day's requests used up there is no answer, but a lookup that gave nothing counts", async () => {
       const limits = { ...fake.basePolicy(GRANT).limits };
       // The day's requests are used up by the first question.
       const policy = { limits: { ...limits, daily: { ...limits.daily, requests: 1 } } };
@@ -439,6 +468,16 @@ describe("private answers (bob#478)", () => {
     expect(second.messages).toHaveLength(2);
     expect(second.messages[0]).toEqual(first.messages[0]);
     expect(second.messages[1]).toMatchObject({ role: "user", content: "question-2" });
+
+    // Then a refused lookup counts, as for a first question. The first one used up the day's request.
+    const { limits } = fake.basePolicy(GRANT);
+    const policy = { limits: { ...limits, daily: { ...limits.daily, requests: 1 } } };
+    const again = [...steps.slice(0, 2), { calls: [LOOKUP] }, { text: "2" }] as Step[];
+    const spent = harness(again, { block: BLOCK.replace("16384", "8192"), policy });
+    await spent.ask('"'.repeat(500));
+    expect(await spent.ask("question-2")).toBe("2");
+    expect(spent.requests).toHaveLength(4);
+    expect(results(spent.requests[3])).toEqual([{ error: "A limit prevented this lookup." }]);
   });
 
   it("earlier-shares: the results share the characters that the earlier questions leave", async () => {
@@ -1544,6 +1583,21 @@ describe("private answers (bob#478)", () => {
     const search: Said = { calls: [["mail_search", { query: "plan" }]] };
     const h = harness([search, { text: "One." }], setup);
     expect(await h.ask("any mail?")).toBe("One.");
+
+    // With an earlier question a refused lookup is none here too.
+    let handle = "";
+    const keep = (body: Body): Said => {
+      handle = results(body)[0].messages[0].handle;
+      return { text: "One." };
+    };
+    const stale = (): Said => ({ calls: [["mail_read", { handle }]] });
+    const two = harness([search, keep, stale, { text: "One." }], setup);
+    await two.ask("any mail?");
+    const before = two.google.length;
+    expect(await two.ask("what does it say?")).toBe(NO_ANSWER_LINE);
+    expect(two.reasons).toEqual([undefined, "no lookup"]);
+    expect(two.requests).toHaveLength(4);
+    expect(two.google).toHaveLength(before);
   });
 
   it("mail-times: a Date header in the zone, with its year; one that names no instant is left out", () => {

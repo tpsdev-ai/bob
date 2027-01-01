@@ -242,9 +242,10 @@ each question that the trail has; the README has the details.
 - One UTC day: the `limits.daily` of the grant. Lookups past it are refused until the next day.
 - With a question the model gets up to three before it in the same talk, each with the text that was
   shown for it, without a reason in brackets. They are there for a question like "and on
-  thursday?". Each is cut, a question after 500 and an answer after 1,000 characters, and the oldest
-  are left out until the rest takes no more characters than a quarter of `context_window`; that can
-  leave none. bob holds them in memory only, until the talk ends. They do not replace a lookup: when
+  thursday?". Each is cut, a question after 500 and an answer after 1,000 characters, with "…" for
+  the rest, and the oldest are left out until what is left takes no more characters than a quarter
+  of `context_window`; that can leave none. A character is a UTF-16 code unit here: an emoji takes
+  two or more. bob holds them in memory only, until the talk ends. They do not replace a lookup: when
   any are handed over, bob does not show the model's text until a lookup for the question itself was
   made and not refused. Without one, bob looks up the coming days as above, once, when the grant
   allows `events.list` and a model call and a lookup are left, and asks again. When there is

@@ -35,9 +35,10 @@ import type { TrailRecorder } from "./trail/record.js";
 import type { TurnAdmission } from "./turn-admission.js";
 
 export const NO_ANSWER_LINE = "I couldn't check that. Please try again.";
-/** What the terminal shows of `text`: without control, format, unassigned and ignorable characters,
- *  and with a space after a colon between a letter and a non-space, and after a dot before a letter
- *  and another letter or combining mark: most addresses are no links then. */
+/** What the terminal shows of `text`: each line break as LF, without other control, format,
+ *  unassigned and ignorable characters, and with a space after a colon between a letter and a
+ *  non-space, and after a dot before a letter and another letter or combining mark: most addresses
+ *  are no links then. */
 export const clean = (text: string): string =>
   text
     .normalize("NFC")
@@ -65,7 +66,7 @@ const COMING_DAYS = 14;
 const UPCOMING = "calendar_events";
 /** The most of the talk's last questions, with what was shown for each, that the next one is given. */
 const EARLIER = 3;
-/** Characters kept of an earlier question, and of an earlier answer; a longer one is cut, with "…". */
+/** UTF-16 code units kept of an earlier question, and of an earlier answer; a longer one is cut, with "…". */
 const EARLIER_QUESTION = 500;
 const EARLIER_ANSWER = 1_000;
 /** No tool: the name of the call that bob writes to hand over the earlier questions. */
@@ -302,7 +303,7 @@ export function mailWhen(header: string | undefined, timeZone: string): string |
   return `${p.weekday} ${p.month} ${p.day} ${p.year}, ${p.hour}:${p.minute} ${p.dayPeriod}`;
 }
 
-/** The first `length` characters, less one when the cut would leave half of a character. */
+/** The first `length` UTF-16 code units, less one when the cut would leave half of a character. */
 const cutTo = (text: string, length: number) =>
   text.slice(0, length).replace(/[\uD800-\uDBFF]$/, "");
 
@@ -555,8 +556,8 @@ export function sharedNames(policy: GooglePolicy, settings: PrivateAnswersBlock)
 }
 
 /**
- * The earlier questions as the model reads them, the newest last: JSON of at most `room` characters,
- * without the oldest ones when they do not fit. Undefined when none is left.
+ * The earlier questions as the model reads them, the newest last: JSON of at most `room` UTF-16
+ * code units, without the oldest ones when they do not fit. Undefined when none is left.
  */
 function earlierText(earlier: readonly Earlier[], room: number): string | undefined {
   for (let from = 0; from < earlier.length; from++) {
