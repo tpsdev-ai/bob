@@ -27,6 +27,7 @@ import {
   mkdtempSync,
   openSync,
   readFileSync,
+  readSync,
   realpathSync,
   rmSync,
   utimesSync,
@@ -460,19 +461,20 @@ function harnessed(): string {
 const THREE = Buffer.from([0x00, 0x80, 0xff, 0x7f, 0x00, 0x40]);
 function standIn(mode: string, args = ["model"], sound = THREE) {
   const command = harnessed();
-  const file = join(scratch, "stand-in/report");
-  const report = openSync(file, "w");
+  const report = openSync(join(scratch, "stand-in/report"), "w+");
   const result = spawnSync(command, args, {
     input: sound,
     env: { STAND_IN: mode },
     stdio: ["pipe", "pipe", "pipe", report],
     timeout: 30_000,
   });
+  const bytes = Buffer.alloc(200); // twice what the harness writes
+  const length = readSync(report, bytes, 0, bytes.length, 0);
   closeSync(report);
   return {
     status: result.status,
     text: result.stdout.toString(),
-    report: decoded(readFileSync(file)),
+    report: decoded(bytes.subarray(0, length)),
   };
 }
 
