@@ -20,7 +20,7 @@ import {
   editAllowance,
   editDistance,
   estimatedPlaybackMs,
-  partWithin,
+  HeardText,
 } from "../../../src/capabilities/reachy/echo.js";
 import {
   admitAction,
@@ -335,6 +335,9 @@ describe("bob#356 V2b — a short line is a part of itself only from 8 character
     guard.record(line, 0);
     expect(guard.matchesRecentSay("jarvis, the meeting at noon was moved", 1)).toBe(true);
     expect(guard.matchesRecentSay("jarvis, meeting at noon", 1)).toBe(true);
+    // 15 characters may differ in one: a misheard letter is still the line.
+    expect(guard.matchesRecentSay("jarvis, the meating at noon was moved", 1)).toBe(true);
+    expect(guard.matchesRecentSay("jarvis, the meating at moon was moved", 1)).toBe(false);
   });
 
   it("a line of 7 characters inside a longer transcript does not match", () => {
@@ -364,40 +367,65 @@ function seeded(seed: number): () => number {
   };
 }
 
-describe("bob#356 V2b — the part shortcut agrees with a plain search", () => {
+describe("bob#356 V2b — the part search agrees with a plain search", () => {
   it("a few hundred random short pairs get the same answer", () => {
     const random = seeded(356_101);
     const alphabet = "abcde fghij";
+    const pick = (below: number) => Math.floor(random() * below);
     const make = (length: number) =>
-      Array.from({ length }, () => alphabet[Math.floor(random() * alphabet.length)] ?? "a").join(
-        "",
-      );
+      Array.from({ length }, () => alphabet.charAt(pick(alphabet.length))).join("");
+    const answers = { same: 0, other: 0 };
     for (let i = 0; i < 400; i++) {
-      const part = make(8 + Math.floor(random() * 17)); // 8 to 24 characters
-      const text = make(Math.floor(random() * 60));
+      const part = make(1 + pick(31)); // up to the longest part a search takes
       const limit = editAllowance(part.length);
-      expect(partWithin(part, text, limit)).toBe(plainPart(part, text, limit));
+      let text = make(pick(60));
+      if (i % 2 === 0) {
+        // The part itself with up to four characters changed, added or left out.
+        const units = part.split("");
+        for (let edits = pick(5); edits > 0; edits--) {
+          units.splice(pick(units.length + 1), pick(2), make(pick(2)));
+        }
+        text = make(pick(12)) + units.join("") + make(pick(12));
+      }
+      const expected = plainPart(part, text, limit);
+      answers[expected ? "same" : "other"] += 1;
+      expect(new HeardText(text).contains(part, limit)).toBe(expected);
+    }
+    // Both answers came up often enough to mean something.
+    expect(answers.same).toBeGreaterThan(50);
+    expect(answers.other).toBeGreaterThan(50);
+  });
+
+  it("a part with no more characters than the limit is in every text", () => {
+    for (const text of ["", "xyz"]) {
+      expect(new HeardText(text).contains("", 0)).toBe(true);
+      expect(new HeardText(text).contains("ab", 2)).toBe(true);
+      expect(new HeardText(text).contains("abc", 2)).toBe(false);
     }
   });
 
-  it("one check on the worst case (4,096-character transcript, five 500-character lines) stays under 50 ms", () => {
+  it("a part longer than a search can hold is refused, not searched wrongly", () => {
+    expect(() => new HeardText("x".repeat(40)).contains("x".repeat(32), 3)).toThrow("31");
+  });
+
+  it("lines and a transcript that repeat the same words take no longer than others", () => {
+    const random = seeded(356_102);
+    const word = (length: number) =>
+      Array.from({ length }, () => String.fromCharCode(97 + Math.floor(random() * 26))).join("");
+    /** One long word again and again, with other letters between. */
+    const repeated = (length: number, between: number) => {
+      let text = "";
+      while (text.length < length) text += `appointment ${word(between)} `;
+      return text.slice(0, length).trim();
+    };
     const guard = new EchoGuard();
-    const base =
-      "the quick brown fox jumps over the lazy dog and keeps running through the open field";
-    const line = base.repeat(8).slice(0, 500);
-    expect(line.length).toBe(500);
-    for (let i = 0; i < 5; i++) guard.record(line, 0);
-    const transcript =
-      "lorem ipsum dolor sit amet consectetur adipiscing elit sed do eiusmod tempor"
-        .repeat(60)
-        .slice(0, 4096);
-    expect(transcript.length).toBe(4096);
+    for (let i = 0; i < 5; i++) guard.record(repeated(500, 7), 0);
+    const transcript = repeated(4_096, 3);
     // Past the estimated playback (600 + 60 * 500), inside the say-match window.
-    const at = 30_601;
     const started = performance.now();
-    const reason = guard.check(transcript, at);
-    const elapsed = performance.now() - started;
-    expect(reason).toBeNull();
-    expect(elapsed).toBeLessThan(50);
+    expect(guard.check(transcript, 30_601)).toBeNull();
+    // About 30 ms on a laptop. A search that compares around every place where a
+    // piece of the line occurs took 33 s here, so the bound leaves a slow runner room.
+    expect(performance.now() - started).toBeLessThan(1_000);
   });
 });
