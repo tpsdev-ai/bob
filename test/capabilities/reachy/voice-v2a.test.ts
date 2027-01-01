@@ -412,6 +412,24 @@ describe("bob#356 — `afterName` returns what the transcript says after the nam
       expected: "-5 degrees, is that cold?",
     },
     {
+      title: "takes a letter and its separate accent in the name as one letter",
+      text: "Hey Jose\u0301, open the door",
+      name: "jos\u00e9",
+      expected: "open the door",
+    },
+    {
+      title: "takes only whole words as the name",
+      text: "a Sherlockian, no doubt",
+      name: "sherlock",
+      expected: undefined,
+    },
+    {
+      title: "gives undefined when the transcript has fewer words than the name",
+      text: "jarvis",
+      name: "hey-jarvis",
+      expected: undefined,
+    },
+    {
       title: "drops a blank at the end",
       text: "Jarvis, what time is it? ",
       name: "jarvis",
@@ -451,25 +469,32 @@ describe("bob#356 — `afterName` returns what the transcript says after the nam
     expect(afterName(text, name)).toBe(expected);
   });
 
-  it("an empty name is undefined", () => {
-    expect(afterName("Hey Jarvis, what time is it?", "")).toBeUndefined();
+  it.each(["", "?!"])("a name without a letter or a digit (%p) is undefined", (name) => {
+    expect(afterName("Hey Jarvis, what time is it?", name)).toBeUndefined();
   });
 });
 
 // ── the turn's text is the rest after the name, over the socket ─────────────
 describe("bob#356 — a voice turn is submitted with only what follows the name", () => {
-  it("words before the name are not part of the turn's text", async () => {
-    const sidecar = startSidecar();
-    const bob = await connectBob(sidecar);
-    try {
-      sidecar.send(bob.transcript("The door is open. Hey Jarvis, what time is it?"));
-      await waitFor(() => bob.admissions.length === 1, "the voice admission");
-      await bob.settle();
-      expect(must(bob.admissions[0], "the admission").text).toBe("what time is it?");
-    } finally {
-      bob.close();
-    }
-  }, 30_000);
+  it.each([
+    ["The door is open. Hey Jarvis, what time is it?", "what time is it?"],
+    ["The door is open. Hey Jarvis, 5.", "5."],
+  ])(
+    "words before the name are not part of the turn's text: %s",
+    async (said, rest) => {
+      const sidecar = startSidecar();
+      const bob = await connectBob(sidecar);
+      try {
+        sidecar.send(bob.transcript(said));
+        await waitFor(() => bob.admissions.length === 1, "the voice admission");
+        await bob.settle();
+        expect(must(bob.admissions[0], "the admission").text).toBe(rest);
+      } finally {
+        bob.close();
+      }
+    },
+    30_000,
+  );
 
   it.each(["Hey Jarvis.", "Hey Jarvis. \u00bf?"])(
     "%s is not admitted: nothing after the name",

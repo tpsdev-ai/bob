@@ -185,6 +185,15 @@ describe("reachy S3 policy (bob#180 §3.3/§4)", () => {
     expect(h.memory.writes).toHaveLength(1);
   });
 
+  it("bob#356: the reachy profile takes the whole transcript, also with nothing after the name", async () => {
+    const h = await harness({ "spk-1": "member-1" });
+    const said = ["The door is open. Hey Jarvis, remember the fire drill.", "Hey Jarvis."];
+    for (const text of said) {
+      expect(await h.wired.handleLine(transcriptLine({ text }))).toMatchObject({ kind: "memory" });
+    }
+    expect(h.memory.writes.map(({ content }) => content)).toEqual(said);
+  });
+
   it("(d) egress: EVERY memory jarvis wrote is private", async () => {
     const h = await harness({ "spk-1": "member-1", "spk-2": "member-2" });
     await h.wired.handleLine(transcriptLine({ text: "jarvis, note A", speakerId: "spk-1" }));
