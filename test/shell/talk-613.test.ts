@@ -309,10 +309,10 @@ describe("bob talk: questions and answers (bob#613)", () => {
       const t = setUp({ program: "answers", title: "mark-title" });
       const talk = t.open();
       // The second question comes with the first and its answer.
-      for (const question of ["mark-question", "mark-second"]) {
-        talk.type(`${question}\r`);
-        await talk.shows(`own: ${question}`);
-      }
+      talk.type("mark-question\r");
+      await talk.shows("own: mark-question");
+      talk.type("mark-second\r");
+      await talk.shows("own: mark-second, after mark-question");
       talk.type("exit\r");
       expect(await talk.ends()).toBe(0);
       const files = (readdirSync(t.root, { recursive: true }) as string[])

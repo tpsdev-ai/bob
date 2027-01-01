@@ -308,7 +308,7 @@ describe("private answers (bob#478)", () => {
     expect(other.requests[0]?.messages).toHaveLength(2);
   });
 
-  it("earlier-fails: a question without an answer is handed over too, with what was shown for it", async () => {
+  it("earlier-fails: a question without an answer is handed over too, with the line that says so", async () => {
     const lookup = { calls: [LOOKUP] as Said["calls"] };
     const steps = [
       lookup,
@@ -331,7 +331,7 @@ describe("private answers (bob#478)", () => {
       { question: "question-2", answer: NO_ANSWER_LINE },
       { question: "question-3", answer: NO_ANSWER_LINE },
     ]);
-    // What the terminal leaves out takes none of the 1,000 characters.
+    // What `clean` takes out uses up none of the 1,000 characters.
     expect(results(h.requests[8])[0].earlier[2].answer).toBe("x".repeat(1_000));
   });
 
@@ -426,7 +426,8 @@ describe("private answers (bob#478)", () => {
   });
 
   it("earlier-room: a long question and a long answer are cut, and the oldest are left out when all take more than a quarter of the context window", async () => {
-    const long = (n: number) => [`${n}${"q".repeat(499)}`, `${n}${"a".repeat(999)}`] as const;
+    // 500 and 1,000 UTF-16 code units; the emoji is two.
+    const long = (n: number) => [`${n}😀${"q".repeat(497)}`, `${n}😀${"a".repeat(997)}`] as const;
     const lookup = { calls: [LOOKUP] as Said["calls"] };
     const over = [1, 2, 3].flatMap((n) => [
       lookup,
@@ -456,6 +457,17 @@ describe("private answers (bob#478)", () => {
     const quarter = JSON.stringify(three).length;
     expect((await ask(4 * quarter)).earlier).toEqual(all);
     expect((await ask(4 * quarter - 1)).earlier).toEqual(all.slice(1));
+  });
+
+  it("earlier-pair: a cut that would leave half of an emoji comes one code unit earlier", async () => {
+    const [question, answer] = ["q".repeat(499), "a".repeat(999)];
+    const lookup = { calls: [LOOKUP] as Said["calls"] };
+    const h = harness([lookup, { text: `${answer}😀` }, lookup, { text: "2" }]);
+    await h.ask(`${question}😀`);
+    await h.ask("question-2");
+    expect(results(h.requests[2])[0].earlier).toEqual([
+      { question: `${question}…`, answer: `${answer}…` },
+    ]);
   });
 
   it("earlier-none-fits: when the last one alone takes more than a quarter of the context window, the question is asked like a first one", async () => {
@@ -496,7 +508,7 @@ describe("private answers (bob#478)", () => {
     };
     const first = { text: "a".repeat(1_000) };
     const h = harness([search, read, first, search, read, { text: "ok" }], setup);
-    await h.ask("q".repeat(500));
+    await h.ask("😀".repeat(250));
     expect(await h.ask("what is the plan?")).toBe("ok");
     const sizes = (body: Body | undefined) =>
       (body?.messages ?? []).filter((m) => m.role === "tool").map((m) => m.content.length);

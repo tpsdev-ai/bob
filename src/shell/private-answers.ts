@@ -35,10 +35,10 @@ import type { TrailRecorder } from "./trail/record.js";
 import type { TurnAdmission } from "./turn-admission.js";
 
 export const NO_ANSWER_LINE = "I couldn't check that. Please try again.";
-/** What the terminal shows of `text`: each line break as LF, without other control, format,
- *  unassigned and ignorable characters, and with a space after a colon between a letter and a
- *  non-space, and after a dot before a letter and another letter or combining mark: most addresses
- *  are no links then. */
+/** What the terminal is given of `text`: CRLF, CR, U+2028 and U+2029 as LF, a tab as a space,
+ *  trimmed at both ends, without other control, format, unassigned and ignorable characters, and
+ *  with a space after a colon between a letter and a non-space, and after a dot before a letter and
+ *  another letter or combining mark: most addresses are no links then. */
 export const clean = (text: string): string =>
   text
     .normalize("NFC")
@@ -64,9 +64,10 @@ const PROVIDER = "ollama";
 const COMING_DAYS = 14;
 /** The tool bob calls when the model answers without a lookup. */
 const UPCOMING = "calendar_events";
-/** The most of the talk's last questions, with what was shown for each, that the next one is given. */
+/** The most of the talk's last questions, with the answer to each, that the next one is given. */
 const EARLIER = 3;
-/** UTF-16 code units kept of an earlier question, and of an earlier answer; a longer one is cut, with "…". */
+/** UTF-16 code units kept of an earlier question, and of an earlier answer; a longer one is cut,
+ *  with "…", one earlier when the cut would halve a character. */
 const EARLIER_QUESTION = 500;
 const EARLIER_ANSWER = 1_000;
 /** No tool: the name of the call that bob writes to hand over the earlier questions. */
@@ -568,8 +569,8 @@ function earlierText(earlier: readonly Earlier[], room: number): string | undefi
 }
 
 /**
- * What answers the questions of a talk. Each question is given up to three before it, with what was
- * shown for them; bob holds them in memory only. Throws when the settings do not fit or the grant is
+ * What answers the questions of a talk. Each question is given up to three before it, with the
+ * answer to each as `clean` left it; bob holds them in memory only. Throws when the settings do not fit or the grant is
  * not current.
  */
 export function createPrivateAnswers(options: PrivateAnswersOptions): AnswerQuestion {
@@ -803,7 +804,7 @@ export function createPrivateAnswers(options: PrivateAnswersOptions): AnswerQues
     const closed = opening?.then((reads) => reads.close());
     const settled = closed?.then(() => lookup).catch(() => {});
     show(text);
-    // What the terminal shows. A question without an answer stays too: the next one can refer to it.
+    // What the terminal is given. A question without an answer stays too: the next one can refer to it.
     const asked = {
       question: clip(question, EARLIER_QUESTION),
       answer: clip(clean(text) || NO_ANSWER_LINE, EARLIER_ANSWER),

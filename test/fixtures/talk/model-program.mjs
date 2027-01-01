@@ -1,5 +1,6 @@
 // bob#613: stands in for llama-server in test/shell/talk-613.test.ts. It asks for the key, and
-// answers a question with a lookup first and then with `own: <question>`. It writes no question down.
+// answers a question with a lookup first and then with `own: <question>`, and `after <question>` for
+// the one before it, when that came with its own answer. It writes no question down.
 import { appendFileSync, writeFileSync, writeSync } from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";
@@ -34,9 +35,13 @@ const server = createServer(async (req, res) => {
   const day = { start: "2026-12-23T00:00:00", end: "2026-12-24T00:00:00" };
   const call = { name: "calendar_events", arguments: JSON.stringify(day) };
   // What bob hands over of earlier questions comes as a result too, and is no lookup.
-  const lookedUp = (m) => m.role === "tool" && m.tool_call_id !== "earlier_in_this_talk";
+  const isEarlier = (m) => m.role === "tool" && m.tool_call_id === "earlier_in_this_talk";
+  const lookedUp = (m) => m.role === "tool" && !isEarlier(m);
+  const handedOver = messages.find(isEarlier);
+  const last = handedOver && JSON.parse(handedOver.content).earlier.at(-1);
+  const after = last?.answer.startsWith(`own: ${last.question}`) ? `, after ${last.question}` : "";
   const said = messages.some(lookedUp)
-    ? { delta: { content: `own: ${question}` }, finish_reason: "stop" }
+    ? { delta: { content: `own: ${question}${after}` }, finish_reason: "stop" }
     : {
         delta: { tool_calls: [{ index: 0, id: "c", type: "function", function: call }] },
         finish_reason: "tool_calls",
