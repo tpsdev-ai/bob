@@ -109,7 +109,7 @@ export function captureOnHealth(
   });
 }
 
-/** The ONE way a voice-profile test gets a link that takes transcripts: connect,
+/** Gives a voice-profile test a link that takes transcripts: connect,
  *  answer with a capture-on listening health line, then move the clock past the
  *  wait after the new connection (bob#356 V2b points 3 and 4). `waitMs` is the
  *  guard's own wait when a case replaces its estimate or window. */

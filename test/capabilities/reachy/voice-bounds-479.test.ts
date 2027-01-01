@@ -6,7 +6,7 @@
 // (createTurnAdmission) with fake sessions. Bound cases drive the capability's
 // monotonic clock seam; the echo clock cases keep the production clocks
 // (the default monotonic clock, `state.nowMs` on Date.now).
-import { describe, expect, it, spyOn } from "bun:test";
+import { afterEach, describe, expect, it, spyOn } from "bun:test";
 import {
   handleLineDetached,
   type MemoryWriter,
@@ -21,11 +21,18 @@ import type { TurnOrigin } from "../../../src/shell/turn-origin.js";
 import { createBoundAdmission as createTurnAdmission } from "../../shell/bound-admission.js";
 import {
   captureOnHealth,
+  must,
   readyVoiceLink,
   TEST_CAPTURE_ON,
   TEST_SIDECAR_VERSION,
   testClock,
 } from "./handshake.js";
+
+/** The moved sources of the default clock; each case puts its own back. */
+const movedClocks: Array<{ mockRestore(): void }> = [];
+afterEach(() => {
+  for (const moved of movedClocks.splice(0)) moved.mockRestore();
+});
 
 class NoPi implements PiLike {
   registerTool(): void {}
@@ -106,9 +113,14 @@ function world(
   const sent: string[] = [];
   let submissions = 0;
   let wall = Date.now();
-  // bob#356 V2b: the clock the guard's connection wait moves, on top of the
-  // case's own monotonic clock.
+  // bob#356 V2b: how far `ready` has moved the clock past the guard's wait after
+  // a connection. A case with a clock of its own gets it on top of that one; the
+  // others keep the capability's default clock, whose source is moved instead.
   const clock = testClock();
+  if (o.clock === undefined) {
+    const real = performance.now.bind(performance);
+    movedClocks.push(spyOn(performance, "now").mockImplementation(() => real() + clock.now()));
+  }
   const admission = createTurnAdmission({
     log: () => {},
     voiceSession: async () => ({
@@ -155,7 +167,7 @@ function world(
       submissions += 1;
       return admit(origin, text, preflight);
     },
-    monotonicMs: () => (o.clock?.() ?? 0) + clock.now(),
+    ...(o.clock !== undefined ? { monotonicMs: () => must(o.clock, "clock")() + clock.now() } : {}),
     log: (m) => logs.push(m),
   });
   return {

@@ -264,8 +264,8 @@ export class EchoGuard {
     return this.spoken.some((s) => {
       if (s.normalized.length === 0) return false;
       if (nowMs > s.playbackUntilMs + this.windowMs) return false;
-      // The whole line, then the two part rules. The length gap that the
-      // allowance cannot cover is rejected before either edit walk.
+      // The whole line, then the two part rules. A length gap larger than the
+      // allowance skips the edit walk over the whole line.
       const allowance = editAllowance(Math.max(normalized.length, s.normalized.length));
       if (
         Math.abs(normalized.length - s.normalized.length) <= allowance &&
