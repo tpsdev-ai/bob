@@ -47,8 +47,9 @@ Listening (capture on):
     microphone, else VOICE_CAPTURE_INCONCLUSIVE. Once sound came they report
     `listening`, also after the input was closed and opened again, until the
     device is another one or gone;
-  - when the list of devices, the device or its mute changes, what was heard is
-    dropped, the input is closed, and the device is looked up again;
+  - when CoreAudio says that the list of devices, the device or its mute changed,
+    the device and its mute are read again. What was heard is dropped and the
+    input is closed when the device is another one or gone, or its mute changed;
   - ears.py beside this file turns sound into utterances, with the packages in
     the Piper install's lib and its models/silero_vad.onnx;
   - each utterance goes to the socket --stt-socket, and its text comes back
@@ -1044,15 +1045,18 @@ class Sidecar:
             self._end = end
 
     def _look(self, configured=False):
-        """Drops what was heard, and reads the microphone's device and its mute:
-        when bob asks for capture, and when CoreAudio says that they changed."""
+        """Reads the microphone's device and its mute: when bob asks for capture,
+        and when CoreAudio says that something changed. When neither is different,
+        the input stays as it is: opening it can change the list of devices."""
         if self._link is None or not self._link.capture:
             return  # what CoreAudio said came late
-        self._drop_heard()
-        if self._hearing.look(self._device_changed) or configured:
+        another = self._hearing.look(self._device_changed)
+        mute = self._hearing.mute if self._hearing.device is not None else self._mute_without
+        if another or mute is not self._mute:
+            self._drop_heard()
+        self._mute = mute
+        if another or configured:
             self._hearing.prepare()
-        there = self._hearing.device is not None
-        self._mute = self._hearing.mute if there else self._mute_without
 
     def _leave(self):
         """Without capture the device is not read, nor its mute."""

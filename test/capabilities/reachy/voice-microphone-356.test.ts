@@ -271,12 +271,13 @@ describe.skipIf(!DARWIN)("bob#356 V2b 3c-2 — the microphone, with a stand-in f
       await next.reply("since then");
       expect(await b.take(1)).toEqual(["text: since then"]);
     }
-    // Another device that comes: what was heard is dropped, and it goes on listening.
-    await sc.run("say_aloud(0.5, end=False) and notes()");
+    // Another device that comes and goes does not close the input.
+    await calls(sc);
     await sc.run("plug(9, 'another', transport='blue')");
     await settled(sc);
-    expect(await calls(sc)).toEqual([...CLOSED, ...OPENED]);
-    expect([b.seen, await sc.run("dirty()")]).toEqual([[], 0]);
+    await sc.run("audio.unplug(9)");
+    await settled(sc);
+    expect([b.seen, await calls(sc)]).toEqual([[], []]);
   });
 
   it.concurrent("the mute of the device: read and watched while a client with capture on is connected; off it is what --device-mute says, and so without the device", async () => {
@@ -367,13 +368,33 @@ describe.skipIf(!DARWIN)("bob#356 V2b 3c-2 — the microphone, with a stand-in f
     expect(sc.log()).toContain("microphone.not_loaded error=TypeError\n");
   });
 
-  it.concurrent("bob is answered although each start of a stream changes the list of devices", async () => {
+  it.concurrent("a change that is told after capture went off, or after the client left, reads no device", async () => {
+    const sc = await room("plug()");
+    const b = await client(sc);
+    await b.take(1);
+    const listeners = "[audio.listening(1), audio.listening(7)]";
+    expect(await sc.run(listeners)).toEqual([1, 2]);
+    await b.configure(2, false);
+    expect(await b.take(1)).toEqual(["off"]);
+    await sc.run("it._device_changed()");
+    await settled(sc);
+    expect(await sc.run(listeners)).toEqual([0, 0]);
+    b.conn.destroy();
+    await until(() => sc.log().includes("disconnected"), "the end");
+    await sc.run("it._device_changed()");
+    await settled(sc);
+    expect(await sc.run(listeners)).toEqual([0, 0]);
+    expect(await (await client(sc)).take(1)).toEqual([SILENT]);
+  });
+
+  it.concurrent("when each start of a stream changes the list of devices, the input stays open and hears", async () => {
     const sc = await room("put(starts_noisily=1) or plug()");
     const b = await client(sc);
-    for (let i = 0; i < 3; i++) {
-      await b.send("state");
-      expect((await b.take(1))[0]).toBe(SILENT);
-    }
+    expect(await b.take(1)).toEqual([SILENT]);
+    await settled(sc);
+    await sc.run("say_aloud()");
+    expect(await b.take(2)).toEqual(["listening", TEXT]);
+    expect(await calls(sc)).toEqual(OPENED);
   });
 
   it("--list prints each device with an input, as its record needs it, and opens no stream", () => {
