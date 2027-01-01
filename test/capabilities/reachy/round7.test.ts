@@ -141,7 +141,7 @@ describe("reachy round 7 item 1: the read side accepts only a `written` event th
 
     const why = (orgEventId: string) =>
       explainMemory("mem_1", {
-        getMemory: () => Promise.resolve({ metadata: { orgEventId } }),
+        getMemory: () => Promise.resolve({ metadata: JSON.stringify({ orgEventId }) }),
         store,
       });
 
@@ -176,7 +176,7 @@ describe("reachy round 7 item 2: success needs the store to hold the EXACT pre-g
     expect(failed!.summary).toContain("IdMismatch");
     // No readable `written` event under the pre-generated id → nothing to explain.
     const why = await explainMemory("mem-written-1", {
-      getMemory: () => Promise.resolve({ metadata: h.memory.last!.metadata }),
+      getMemory: () => Promise.resolve({ metadata: JSON.stringify(h.memory.last!.metadata) }),
       store,
     });
     expect(why).toBeNull();
@@ -195,7 +195,10 @@ describe("reachy round 7 item 2: success needs the store to hold the EXACT pre-g
     const why = await explainMemory("mem-written-1", {
       getMemory: () =>
         Promise.resolve({
-          metadata: { orgEventId: h.memory.last!.metadata.orgEventId, speakerId: "spk-1" },
+          metadata: JSON.stringify({
+            orgEventId: h.memory.last!.metadata.orgEventId,
+            speakerId: "spk-1",
+          }),
         }),
       store,
     });
@@ -325,7 +328,8 @@ describe("reachy round 7 item 1b: shape validation at the membership site", () =
 
     // Now explainMemory calls getById which returns a string targetIds.
     const why = await explainMemory("mem-1", {
-      getMemory: () => Promise.resolve({ metadata: { orgEventId: orgEventRecordId(written) } }),
+      getMemory: () =>
+        Promise.resolve({ metadata: JSON.stringify({ orgEventId: orgEventRecordId(written) }) }),
       store: bstore as unknown as OrgEventStore,
     });
     // The Array.isArray check at the membership site rejects the string.
@@ -345,7 +349,7 @@ describe("reachy round 7 item 2b: a string targetIds in readback → ReadbackTar
     expect(failed!.summary).toContain("ReadbackTargets");
     // No memory success: explainMemory also returns null.
     const why = await explainMemory("mem-written-1", {
-      getMemory: () => Promise.resolve({ metadata: h.memory.last!.metadata }),
+      getMemory: () => Promise.resolve({ metadata: JSON.stringify(h.memory.last!.metadata) }),
       store,
     });
     expect(why).toBeNull();
@@ -368,7 +372,7 @@ describe("reachy round 9 item 3c: a store whose write PERSISTS the written outco
     // The SAME store the handler used: explainMemory returns the persisted event
     // for the handler-created memory (id "mem-written-1").
     const why = await explainMemory("mem-written-1", {
-      getMemory: () => Promise.resolve({ metadata: h.memory.last!.metadata }),
+      getMemory: () => Promise.resolve({ metadata: JSON.stringify(h.memory.last!.metadata) }),
       store,
     });
     expect(why).not.toBeNull(); // assertion: the persisted event explains the memory

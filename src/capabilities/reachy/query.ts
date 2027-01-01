@@ -8,7 +8,7 @@ import type { OrgEvent } from "./policy.js";
 
 export interface ExplainDeps {
   /** Exact read of a memory by id (the orgEventId lives in its metadata). */
-  getMemory: (id: string) => Promise<{ metadata?: Record<string, unknown> } | null>;
+  getMemory: (id: string) => Promise<{ metadata?: unknown } | null>;
   /** The same durable store the audit was written to (a binary exact-id read). */
   store: OrgEventStore;
 }
@@ -21,13 +21,29 @@ export interface MemoryExplanation {
   speakerId?: string;
 }
 
+/** The metadata object that Flair stores as JSON text. Anything else (no metadata, an
+ *  object rather than text, text that is not JSON, a JSON number, `null` or a list)
+ *  is not metadata: undefined. */
+function metadataObject(metadata: unknown): Record<string, unknown> | undefined {
+  if (typeof metadata !== "string") return undefined;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(metadata);
+  } catch {
+    return undefined;
+  }
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return undefined;
+  return parsed as Record<string, unknown>;
+}
+
 /** The persisted OrgEvent that created `memoryId`, or null. */
 export async function explainMemory(
   memoryId: string,
   deps: ExplainDeps,
 ): Promise<MemoryExplanation | null> {
   const mem = await deps.getMemory(memoryId);
-  const orgEventId = mem?.metadata?.orgEventId;
+  const metadata = metadataObject(mem?.metadata);
+  const orgEventId = metadata?.orgEventId;
   if (typeof orgEventId !== "string") return null;
   const event = await deps.store.getById(orgEventId);
   if (!event) return null;
@@ -39,7 +55,7 @@ export async function explainMemory(
   if (!Array.isArray(event.targetIds) || !event.targetIds.includes(memoryId)) return null;
   // The memory's metadata carries the speakerId (the `written` event's targetIds
   // carry the memory id, not the speaker).
-  const speakerId = mem?.metadata?.speakerId;
+  const speakerId = metadata?.speakerId;
   return {
     memoryId,
     orgEvent: event,
