@@ -24,11 +24,11 @@ Protocol (reachy-voice/2, one JSON object per line, bob -> sidecar commands
      ears {state "off", code null, sttModelHash null}.
   3. after that: `say` {text, playbackId} speaks one line; `state` and `health`
      answer with the current health line; another `configure` re-configures.
-     For a `say` whose playbackId is valid, the sidecar sends `playback` lines
-     on THIS connection: `started` just before the sound goes out, then exactly
-     one `ended` (the output confirmed its end) or `failed` (every other way
-     out of `speak`, including a refused or muted `say`). Logs keep a digest of
-     the id.
+     For a `say` whose playbackId is valid, a capture-on connection sends
+     `playback` lines on it: `started` just before the sound goes out, then
+     exactly one `ended` (the output confirmed its end) or `failed` (every
+     other way out of `speak`, including a refused or muted `say`). A
+     capture-off connection sends none. Logs keep a digest of the id.
 
 Speech (local text-to-speech with Piper, played from memory):
   - the text is validated again here (one line, 1-500 characters);
@@ -82,7 +82,7 @@ import subprocess
 import sys
 import time
 
-SIDECAR_VERSION = "0.3.0"
+SIDECAR_VERSION = "0.2.0"
 PROTOCOL = "reachy-voice/2"
 PROFILE = "voice"  # the device profile: a speakerphone, no body (V1 drives only the speaker)
 MAX_LINE_BYTES = 64 * 1024
@@ -249,8 +249,9 @@ class Mouth:
             failed("say.play_failed", error=type(err).__name__)
             return
         # stop() returned and close() succeeded: the output confirmed its end.
-        report("ended")
+        # The log goes first: if bob is gone, the log still has it.
         log("say.spoken", playback=tag)
+        report("ended")
 
 
 def voice_rate(model):
@@ -303,6 +304,10 @@ def load_output(piper):
 class Session:
     """One bob connection: the handshake, then commands."""
 
+    # This sidecar has no ears, so a connection never takes capture; part 3
+    # sets this on the connection whose qualification turns capture on.
+    capture = False
+
     def __init__(self, conn, mouth, device_muted):
         self.conn = conn
         self.mouth = mouth
@@ -316,6 +321,8 @@ class Session:
         """A reporter for this say, bound to THIS connection."""
 
         def report(phase):
+            if not self.capture:
+                return
             self.send({"type": "playback", "playbackId": playback_id, "phase": phase})
 
         return report
@@ -332,7 +339,7 @@ class Session:
             # The mouth's status: no speech file exists to leave behind.
             "ok": True,
             # The ears part: none here, so capture is reported off.
-            "capture": False,
+            "capture": self.capture,
             "mode": "off",
             "trainedPhrase": None,
             "modelHash": None,

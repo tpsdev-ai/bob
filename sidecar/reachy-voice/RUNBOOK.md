@@ -18,7 +18,7 @@ Files in this directory:
 
 | File | What it is |
 | --- | --- |
-| `sidecar.py` | The sidecar (Python 3.9+; it plays speech with sounddevice from `$PIPER_DIR/lib`). Reports version `0.3.0`. |
+| `sidecar.py` | The sidecar (Python 3.9+; it plays speech with sounddevice from `$PIPER_DIR/lib`). Reports version `0.2.0`. |
 | `reachy-voice.sb` | The deny-default seatbelt profile it runs under. |
 | `launch.py` | Fixed derivation of the GUI-domain job and its check (`--check`, run as root; step 5). |
 | `voice-launcher.c` | The intended microphone grant holder: leads the job and spawns only the profile-chain shape (step 5); with `--grant-probe` alone it spawns nothing and makes one microphone request (step 7). |
@@ -532,7 +532,7 @@ by real path, outside `$PIPER_DIR/lib`, when that library's real path is not
 where its wheel bundles it (startup compares the path; install and the release
 check compare its bytes with `portaudio.sha256`), when no output stream opens at that rate, or while a speech
 file an earlier version left cannot be removed. Its log names a digest of each
-playback id, never the id itself. For each `say` with a valid playback id it sends a `playback` line on that same connection: `started` just before the sound, then exactly one `ended` or `failed`.
+playback id, never the id itself. For each `say` with a valid playback id it sends no `playback` line yet: the line goes out only on a capture-on connection, and this sidecar reports capture off.
 
 The log is content-free (including event names, playback-id digests, error classes — never the
 spoken text). Core dumps are disabled in the process.
@@ -548,7 +548,7 @@ voice:
 
 reachy:
   socket: /usr/local/var/bob/reachy-voice/run/voice.sock
-  sidecarVersion: 0.3.0     # must equal the sidecar's reported version
+  sidecarVersion: 0.2.0     # must equal the sidecar's reported version
   profile: voice            # the default; `reachy` adds the body tools
   roomSpeechOrigins: [discord:<channel id>, cron:<job name>]
 ```

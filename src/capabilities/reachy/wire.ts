@@ -17,7 +17,7 @@
 //     including speakerId)
 //   {"type":"proposal","action":…,"args":{…},"confidence":num,"inputs":[id]}
 //   {"type":"presence","count":n,"known":[id]}
-//   {"type":"playback","playbackId":"play_…","phase":"started|ended|failed"}
+//   {"type":"playback","playbackId":"play_…","phase":"started|ended|failed|cancelled"}
 //     (bob#356 V2b: the sidecar's report for a `say` bob sent on this
 //     connection; strict, no other field)
 //   {"type":"health","protocol":"reachy-voice/2",…}   (bob#356, below)
@@ -231,8 +231,9 @@ export const UNRECOGNISED_LINE_REASON =
   "unrecognised line type (not transcript, proposal, presence, playback or health)";
 
 /** The phases a playback line may carry (bob#356 V2b). `started` is sent just
- *  before the sound goes out; exactly one `ended` or `failed` follows. */
-export const PLAYBACK_PHASES = ["started", "ended", "failed"] as const;
+ *  before the sound goes out; exactly one `ended`, `failed` or `cancelled`
+ *  follows. The sidecar does not send `cancelled` yet. */
+export const PLAYBACK_PHASES = ["started", "ended", "failed", "cancelled"] as const;
 export type PlaybackPhase = (typeof PLAYBACK_PHASES)[number];
 
 /** The id form bob issues for a `say` (`play_` and a UUID). A playback line
@@ -244,7 +245,12 @@ const PLAYBACK_LINE = Type.Object(
   {
     type: Type.Literal("playback"),
     playbackId: Type.String({ pattern: PLAYBACK_ID_PATTERN }),
-    phase: Type.Union([Type.Literal("started"), Type.Literal("ended"), Type.Literal("failed")]),
+    phase: Type.Union([
+      Type.Literal("started"),
+      Type.Literal("ended"),
+      Type.Literal("failed"),
+      Type.Literal("cancelled"),
+    ]),
   },
   // The line carries nothing else: an extra field is malformed.
   { additionalProperties: false },

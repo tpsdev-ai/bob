@@ -6,10 +6,11 @@
 //
 //   * PLAYBACK INTERLOCK: a transcript that arrives during a recorded line's
 //     playback window is dropped. The window starts at the line's estimated
-//     playback end, and on a capture-on link a `playback` line for that say
-//     moves it to the LATER of the estimate and its `ended`/`failed` plus
-//     `PLAYBACK_TAIL_MS`. The estimate comes from the line's text
-//     (`estimatedPlaybackMs`, with no upper cap).
+//     playback end, and on a capture-on link the sidecar's `started` moves it
+//     to the LATER of the estimate and `started` plus the estimate, and its
+//     terminal (`ended`, `failed`, `cancelled`) then adds `PLAYBACK_TAIL_MS`.
+//     The estimate comes from the line's text (`estimatedPlaybackMs`, with no
+//     upper cap).
 //   * SAY-MATCH: a transcript that closely matches a line recorded for an
 //     attempted `say` (recorded BEFORE the send, which can fail) is dropped
 //     for `windowMs` after that line's playback end (the later point above).
@@ -38,9 +39,13 @@ export const ECHO_WINDOW_MS = 10_000;
 /** bob#356 V2b: the tail after a terminal `playback` phase before the line's
  *  playback ends. */
 export const PLAYBACK_TAIL_MS = 500;
-/** bob#356 V2b: the time after the estimated playback end in which a terminal
- *  `playback` phase must arrive; past it bob closes the link. */
-export const PLAYBACK_UNCONFIRMED_MS = 5_000;
+/** bob#356 V2b: how long a sent `say` may take to reach `started`. A default
+ *  the qualification on the device replaces; `opts.synthesisAllowanceMs` is the
+ *  test seam. */
+export const SYNTHESIS_ALLOWANCE_MS = 10_000;
+/** bob#356 V2b: the time after a line's estimated playback end in which its
+ *  terminal `playback` phase must arrive; past it bob closes the link. */
+export const PLAYBACK_MARGIN_MS = 5_000;
 /** Similarity at or above which a transcript counts as a recorded line. */
 export const ECHO_SIMILARITY = 0.9;
 /** The length of the part of a long line that say-match looks for. */
@@ -264,14 +269,26 @@ export class EchoGuard {
     return this.spoken.some((s) => nowMs < s.playbackUntilMs);
   }
 
+  /** bob#356 V2b: the sidecar reported `started` for this id at `atMs`. The
+   *  line's playback ends at the LATER of what the guard had and `atMs` plus
+   *  its estimate, so a late start keeps the guard. Returns false when no
+   *  recorded line carries this id. */
+  confirmStarted(id: string, atMs: number, playbackMs: number): boolean {
+    const line = this.spoken.find((s) => s.id === id);
+    if (line === undefined) return false;
+    const until = atMs + playbackMs;
+    if (until > line.playbackUntilMs) line.playbackUntilMs = until;
+    return true;
+  }
+
   /** bob#356 V2b: a terminal `playback` phase for this id arrived at `atMs`.
-   *  The line's playback ends at the LATER of its estimate and the terminal
-   *  plus `tailMs`, so an early terminal never shortens the guard and a late
-   *  one keeps it. Returns false when no recorded line carries this id. */
+   *  The line's playback ends at the LATER of what the guard had and `atMs`,
+   *  plus `tailMs`: the tail comes on top of the estimate too. Returns false
+   *  when no recorded line carries this id. */
   confirmPlayback(id: string, atMs: number, tailMs: number = PLAYBACK_TAIL_MS): boolean {
     const line = this.spoken.find((s) => s.id === id);
     if (line === undefined) return false;
-    const until = atMs + tailMs;
+    const until = Math.max(line.playbackUntilMs, atMs) + tailMs;
     if (until > line.playbackUntilMs) line.playbackUntilMs = until;
     return true;
   }

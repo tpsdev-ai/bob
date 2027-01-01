@@ -217,8 +217,7 @@ export type Decision =
   | { kind: "admitted"; action: string; orgEvent: OrgEvent }
   | { kind: "refused"; action: string; reason: string };
 
-const WORD_CHAR = /[\p{L}\p{N}]/u;
-const WORD_RUN = /[\p{L}\p{N}]+/gu;
+const WORD_RUN = /[\p{L}\p{N}\p{M}]+/gu;
 
 /** One original word run and the normalized words it produced. */
 interface OriginalWord {
@@ -280,16 +279,13 @@ export function afterName(text: string, wakeName: string): string | null {
 
   const last = originals[fromOriginal[bestStart + name.length - 1] ?? -1];
   if (last === undefined) return null;
-  let cut = last.end;
-  while (cut < text.length && !WORD_CHAR.test(text[cut] ?? "")) cut++;
-  return text.slice(cut);
+  return text.slice(last.end).replace(/^[^\p{L}\p{N}]+/u, "");
 }
 
 /** True when a transcript is addressed to the wake name: `afterName` found a
- *  window and something follows it. */
+ *  window (an empty rest is still addressed; the voice branch checks it). */
 export function addressed(text: string, wakeName: string): boolean {
-  const spoken = afterName(text, wakeName);
-  return spoken !== null && spoken.length > 0;
+  return afterName(text, wakeName) !== null;
 }
 
 /** `speakerVerified` = speakerId maps to an enrolled member in BOB's enrolment. */

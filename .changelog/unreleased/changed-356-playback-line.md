@@ -1,5 +1,5 @@
-- **The sidecar reports playback, and a voice turn gets only the words after the wake name (#356).**
-  For each `say` the sidecar sends `started`, then one `ended` or `failed`; bob
-  keeps its echo guard until that terminal plus a short tail and closes the
-  link with `PLAYBACK_UNCONFIRMED` when no terminal arrives. The bundled
-  sidecar is version `0.3.0`; `voice.capture` still accepts only `false`.
+- **bob confirms a `say`'s playback only on a capture-on link, and none does yet; a voice turn gets the words after the wake name (#356).**
+  A capture-on link sends one `say` at a time and keeps its echo guard until the
+  sidecar's `started` and terminal phases confirm the line. `voice.capture`
+  still accepts only `false`, so no shipped link sends those lines; the bundled
+  sidecar is version `0.2.0`.
