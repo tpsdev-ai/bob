@@ -25,6 +25,9 @@ Files in this directory:
 | `voice-launcher-Info.plist` | Embedded in the launcher (`__TEXT,__info_plist`): its identifier and `NSMicrophoneUsageDescription`. |
 | `voice-launcher.entitlements` | The launcher's one entitlement, audio input (the hardened runtime withholds it otherwise). |
 | `build-voice-launcher.sh` | Builds, ad-hoc signs and verifies the launcher; prints its identifier, cdhash and sha256. |
+| `stt.c` | The speech-to-text program. Nothing uses it yet (last section). |
+| `reachy-stt.sb` | Its deny-default seatbelt profile. |
+| `build-stt.sh` | Builds it with whisper.cpp from source; prints the whisper.cpp commit and the program's sha256. |
 | `piper-entry.py` | Installed as `$PIPER_DIR/piper`: synthesizes with piper-tts under the sidecar's interpreter, raw PCM on stdout (step 3). |
 | `piper-requirements.txt` | The pinned wheel set piper-tts and sounddevice are installed from, with a sha256 per wheel (step 3). |
 | `portaudio.sha256` | The sha256 of the PortAudio library the sounddevice wheel bundles, by its path under `$PIPER_DIR/lib` (steps 3 and 8). |
@@ -810,3 +813,23 @@ and [P9] requires it to be empty. It fails by name when nothing accepts the
 connect, when no line arrives within the limit, or when the reply is not a
 `reachy-voice/2` health line or fails the mouth check. **A proof that is skipped, fails or is
 missing fails the check.**
+
+## The speech-to-text program (nothing uses it yet)
+
+`stt.c` turns one utterance into text with whisper.cpp, on the CPU. The sidecar
+does not start it, `launch.py` does not know it, and no step above installs it.
+
+Building it needs cmake, the Command Line Tools and, for whisper.cpp's source,
+the network:
+
+```sh
+BUILT=$(mktemp -d)/reachy-stt
+$REPO/sidecar/reachy-voice/build-stt.sh "$BUILT"   # commit=..., sha256=...
+shasum -a 256 "$BUILT"                             # the same sha256, read from the file
+```
+
+`commit` is the whisper.cpp commit, which the script fixes. The same tools give
+the same sha256 in another folder; another version of the compiler, the linker
+or the SDK can give another one. With `--source <folder>` the script takes
+whisper.cpp from a clean checkout of that commit instead of the network, and
+`build-stt.sh --verify <program>` checks a program that is already built.
