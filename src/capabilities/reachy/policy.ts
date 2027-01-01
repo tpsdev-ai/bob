@@ -227,14 +227,13 @@ function wordRuns(text: string): Array<{ run: string; end: number }> {
   for (const character of text) {
     if (/[\p{L}\p{N}\p{M}]/u.test(character.normalize("NFKC"))) {
       run += character;
-    } else if (run !== "") {
-      runs.push({ run, end: at });
+    } else {
+      runs.push({ run, end: at }); // an empty one has no words
       run = "";
     }
     at += character.length;
   }
-  if (run !== "") runs.push({ run, end: at });
-  return runs;
+  return [...runs, { run, end: at }];
 }
 
 /** The original text after the wake name, or null when no window matches.
