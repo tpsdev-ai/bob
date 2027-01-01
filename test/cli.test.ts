@@ -107,6 +107,44 @@ describe("bob CLI", () => {
     expect(failure("run")).toStartWith("bob: bob run nobody: config not found at ");
   });
 
+  it.each([
+    ["onboard", "Bad.Name"],
+    ["onboard", "a".repeat(65)],
+    ["init", "Bad.Name"],
+    ["init", "a".repeat(65)],
+  ])("%s refuses the invalid agent name %s, with and without --dry-run (#675)", (command, name) => {
+    const home = scratchDir("bob-name-");
+    const args = [
+      CLI,
+      command,
+      name,
+      "--context-window",
+      "200000",
+      "--role",
+      "ea",
+      "--no-flair",
+      "--no-interactive",
+    ];
+    try {
+      const run = (extra: string[]): string => {
+        try {
+          spawnNode([...args, ...extra], { env: { ...process.env, HOME: home } });
+        } catch (err) {
+          const e = err as SpawnError;
+          expect(e.stdout).toContain(`invalid agent name: ${JSON.stringify(name)}`);
+          return e.stdout;
+        }
+        throw new Error(`expected ${command} ${name} to fail`);
+      };
+      const dryRunOut = run(["--dry-run"]);
+      run([]);
+      expect(dryRunOut).not.toContain("PLAN");
+      expect(existsSync(join(home, "agents"))).toBe(false);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
   it("init is a soft alias for onboard (with deprecation hint)", () => {
     const out = spawnNode([
       CLI,
