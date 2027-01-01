@@ -229,6 +229,16 @@ async function signIn({ login, hostRoot, signInLimitMs }: Options): Promise<bool
     return unusable(err);
   }
   const listener = await listen();
+  // The whole conversation has one limit, from before ssh starts. The clock decides too, as in `over`.
+  const limitMs = signInLimitMs ?? SIGN_IN_LIMIT_MS;
+  const latest = performance.now() + limitMs;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new TooLong()), limitMs);
+  });
+  const inTime = (): void => {
+    if (performance.now() > latest) throw new TooLong();
+  };
   const ssh = spawn("ssh", ["-T", ...SSH, login], { stdio: ["pipe", "pipe", "inherit"] });
   // A connection that ends is seen at its last line.
   ssh.on("error", () => {});
@@ -264,16 +274,6 @@ async function signIn({ login, hostRoot, signInLimitMs }: Options): Promise<bool
       return ok && performance.now() <= latest;
     };
     return await Promise.race([clean(), late]).finally(() => clearTimeout(timer));
-  };
-  // The whole conversation has one limit. The clock decides too, as in `over`.
-  const limitMs = signInLimitMs ?? SIGN_IN_LIMIT_MS;
-  const latest = performance.now() + limitMs;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const late = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new TooLong()), limitMs);
-  });
-  const inTime = (): void => {
-    if (performance.now() > latest) throw new TooLong();
   };
   const within = async <T>(work: Promise<T>): Promise<T> => {
     const got = await Promise.race([work, late]);

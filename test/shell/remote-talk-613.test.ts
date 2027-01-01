@@ -1097,6 +1097,33 @@ globalThis.setTimeout = (run, ms, ...rest) => {
     );
   }
 
+  it(
+    "limit: the time begins before ssh starts",
+    async () => {
+      const t = setUp({ codes: [77, 0], mode: "refused-line", browser: "ok", refusedLine: DONE });
+      // bob's own program stands still for 1.4 seconds while it gets ready for the connection.
+      const slow = `import childProcess from "node:child_process";
+import { syncBuiltinESMExports } from "node:module";
+const real = childProcess.spawn;
+childProcess.spawn = (command, args, ...rest) => {
+  const child = real(command, args, ...rest);
+  if (command === "ssh" && args.includes("-T"))
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1400);
+  return child;
+};
+syncBuiltinESMExports();`;
+      t.env.NODE_OPTIONS = `--import=data:text/javascript,${encodeURIComponent(slow)}`;
+      const talk = terminal(cleanups, ["node", driver(t, "driver-start.mjs", 900)], t.env, t.root);
+      expect(await talk.ends()).toBe(1);
+      expect(talk.screen()).toContain("was not finished within ten minutes. Run the same");
+      expect(talk.screen()).not.toContain("Signed in as");
+      expect(browserCalls(t)).toEqual([]);
+      expect(sshCalls(t)).toHaveLength(2);
+      expect(existsSync(join(t.host, "sign-ins", LOGIN))).toBe(false);
+    },
+    LIMIT,
+  );
+
   /** A hook for node: what the callback of bob's second line to ssh (Google's code) is. */
   const secondWrite = (took: string): string => {
     const preload = `import childProcess from "node:child_process";
