@@ -8,11 +8,13 @@ Ears takes the device's sound in blocks and gives back one utterance at a time:
                 or 3.0 s while less than 420 ms of speech followed the wake word;
   Ring          up to 2.0 s of sound before the wake word was heard.
 
-Sound is 16-bit little-endian PCM with one channel, in bytes-like objects.
-The classes start no thread, open no device, log and print nothing and write no
-file. Buffers of their own hold the sound that they keep between two calls, and
-those are overwritten where this file says so. What the packages keep, and copies
-made while a call runs, are not overwritten.
+Sound is 16-bit little-endian PCM with one channel, in bytes or a bytearray;
+Ears.feed also takes a buffer of samples. The classes start no Python thread, log
+and print nothing and write no file. They load nothing for sound devices: from
+the lib folder only numpy, onnxruntime and WAKE_PACKAGES, and through ctypes only
+WAKE_LIBRARY. Buffers of their own hold the sound that they keep between two
+calls, and those are overwritten where this file says so. What the packages keep,
+and copies made while a call runs, are not overwritten.
 
 Python 3.9+. Importing this file needs the standard library alone. Downsampler,
 WakeWord and EndOfSpeech import numpy and the packages when they are made; the
@@ -57,15 +59,15 @@ WAKE_OUTPUT = (3, (1, 1), 0.00390625, 0)
 SPEECH_MODEL_SHA256 = "a35ebf52fd3ce5f1469b2a36158dba761bc47b973ea3382b3186ca15b1f5af28"
 SPEECH_THRESHOLD = 0.5  # a score from here on is speech
 SPEECH_FRAME_BYTES = RATE * 30 // 1000 * SAMPLE_BYTES  # 30 ms, what the model takes
-SPEECH_END_FRAMES = 20  # 600 ms without speech end a request
-# From 420 ms of speech behind the hit, in all, there is a request. The hit can
-# come before the name ends: in takes of generated voices, some of them slowed to
-# 1.5 times the length, at most 12 frames of speech were left.
+SPEECH_END_FRAMES = 20  # 600 ms without speech end an utterance with a request
+PAUSE_END_FRAMES = 100  # 3.0 s without speech end one without
+# What counts as a request: this many frames of speech behind the hit, 420 ms in
+# all. Measured: "Hey Jarvis" alone left at most 12 behind its hit, in takes of
+# generated voices, some of them slowed to 1.5 times the length.
 REQUEST_FRAMES = 14
-PAUSE_END_FRAMES = 100  # 3.0 s without speech end an utterance with less speech
 
 # A file or package is missing, cannot be read or loaded, lies outside the lib
-# folder, or the file has another SHA-256.
+# folder, or the file has another SHA-256; or a part's reset failed without a code.
 MODEL_UNAVAILABLE = "VOICE_MODEL_UNAVAILABLE"
 # The wake word model's tensors are not the recorded ones.
 WAKE_MODEL_MISMATCH = "VOICE_WAKE_MODEL_MISMATCH"
@@ -174,11 +176,17 @@ class WakeWord:
             import pymicro_features  # noqa: F401
             from pymicro_wakeword import MicroWakeWord, MicroWakeWordFeatures
 
-            for name in WAKE_PACKAGES:
-                if not inside(getattr(sys.modules.get(name), "__file__", None), self._lib_dir):
-                    raise EarsError(MODEL_UNAVAILABLE)
+            modules = [m for n, m in sys.modules.items() if n.partition(".")[0] in WAKE_PACKAGES]
+            if not all(inside(getattr(m, "__file__", None), self._lib_dir) for m in modules):
+                raise EarsError(MODEL_UNAVAILABLE)
+
+            class Model(MicroWakeWord):
+                # The package's __del__ reads both, also when its constructor
+                # failed before it set them.
+                model = interpreter = None
+
             self._features = MicroWakeWordFeatures()
-            self._model = MicroWakeWord(
+            self._model = Model(
                 "hey_jarvis",
                 wake_word="Hey Jarvis",
                 tflite_model=model,
@@ -216,8 +224,9 @@ class WakeWord:
         )
 
     def scores(self, samples_16k):
-        """The package's score for each 10 ms of sound: every third is the mean of
-        the model's last five scores, the others and the first ones are 0.0."""
+        """The package's scores: the first after 30 ms of sound, then one for each
+        10 ms. Every third is the mean of the model's last five scores, the others
+        and the first ones are 0.0."""
         frames = self._features.process_streaming(bytes(samples_16k))
         return [self._model.process_streaming_prob(features) for features in frames]
 
@@ -336,15 +345,20 @@ class Ears:
         self._utterance = bytearray(MAX_UTTERANCE_BYTES)
         self._length = 0  # bytes of it in use while collecting
         self._limit = None  # the length at which it is dropped; None while waiting
+        self._failed = None  # the code of a reset that failed
 
     def feed(self, block_48k):
-        """One block from the device, at most 500 ms. Returns None, or a finished
-        utterance: a new bytearray that the caller owns and has to wipe. After an
-        EarsError the caller calls stop()."""
-        if len(block_48k) > MAX_BLOCK_BYTES:
+        """One contiguous block from the device, at most 500 ms. Returns None, or a
+        finished utterance: a new bytearray that the caller owns and has to wipe.
+        When a reset failed, this raises an EarsError with its code until a stop()
+        raises none."""
+        if self._failed:
+            raise EarsError(self._failed)
+        block = memoryview(block_48k).cast("B")
+        if len(block) > MAX_BLOCK_BYTES:
             raise ValueError("a block holds at most 500 ms")
         finished = None
-        for frame in self._frames.cut(self._downsampler.step(block_48k)):
+        for frame in self._frames.cut(self._downsampler.step(block)):
             if self._limit is None:
                 self._listen(frame)
             else:
@@ -362,21 +376,27 @@ class Ears:
         self._utterance[self._length : end] = frame
         self._length = end
         finished = self._end_of_speech.step(frame)
-        if not finished and end < self._limit:
-            return None
-        self._reset_models()
-        utterance = None
-        if finished:
-            with memoryview(self._utterance) as view:
-                utterance = bytearray(view[:end])
-        else:
+        if not finished:
+            if end < self._limit:
+                return None
             self.too_long += 1
+        self._reset(self._end_of_speech, self._wake)
+        with memoryview(self._utterance) as view:
+            utterance = bytearray(view[:end]) if finished else None
         self._forget()
         return utterance
 
-    def _reset_models(self):
-        self._end_of_speech.reset()
-        self._wake.reset()
+    def _reset(self, *parts):
+        """Resets every part, also after one that failed; raises the first error."""
+        self._failed = None
+        for part in parts:
+            try:
+                part.reset()
+            except Exception as err:  # the packages raise classes of their own
+                code = err.code if isinstance(err, EarsError) else MODEL_UNAVAILABLE
+                self._failed = self._failed or code
+        if self._failed:
+            raise EarsError(self._failed)
 
     def _forget(self):
         """Overwrites every buffer of this class and waits with an empty ring."""
@@ -389,5 +409,4 @@ class Ears:
         """For mute, playback and disconnect: drops what was collected, overwrites
         the buffers, then resets the parts. The next block starts a new stream."""
         self._forget()
-        self._downsampler.reset()
-        self._reset_models()
+        self._reset(self._downsampler, self._end_of_speech, self._wake)

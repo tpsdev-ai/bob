@@ -29,10 +29,10 @@ Protocol (reachy-voice/2, one JSON object per line, bob -> sidecar commands
      answer with the current health line; another `configure` re-configures.
      For a `say` whose playbackId is valid, a capture-on connection sends
      `playback` lines on it: `started` just before the sound goes out, then
-     exactly one `ended` (the output confirmed its end) or `failed` (every
-     other way out, including a refused or muted `say`). A capture-off
-     connection sends none, and there the next command waits until the line has
-     played. Logs keep a digest of the id.
+     exactly one `ended` (the output confirmed its end) or `failed`. A `say`
+     that never starts to sound (refused, muted, or an error before that) gets
+     its `failed` alone. A capture-off connection sends none, and there the next
+     command waits until the line has played. Logs keep a digest of the id.
   4. with capture on, each change of the ears or the mute sends a health line,
      and each utterance that gave a text sends one `transcript` line.
 
@@ -123,7 +123,7 @@ PROTOCOL = "reachy-voice/2"
 PROFILE = "voice"  # the device profile: a speakerphone, no body (V1 drives only the speaker)
 MAX_LINE_BYTES = 64 * 1024
 WAKE_NAME = re.compile(r"^[a-z]+(?:[ -][a-z]+)*$")
-PLAYBACK_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+PLAYBACK_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}\Z")
 SHA256 = re.compile(r"^[0-9a-f]{64}$")
 TTS_DIR_PREFIX = "tts-"
 SYNTH_TIMEOUT_S = 30

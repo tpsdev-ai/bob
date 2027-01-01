@@ -18,7 +18,7 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
+import { release, tmpdir } from "node:os";
 import { join, sep } from "node:path";
 import { piperInstallProblems } from "../../../scripts/check-reachy-isolation.mjs";
 import { pipCase, pythonWithPip } from "./runbook-pip-gate.js";
@@ -47,15 +47,25 @@ function step3Block(text: string): string {
 // fixture pins, since the stand-in installs hold fixture files.
 const PORTAUDIO_PIN = '"$REPO/sidecar/reachy-voice/portaudio.sha256"';
 const WAKEWORD_PIN = '"$REPO/sidecar/reachy-voice/wakeword.sha256"';
+const PIN_FIXTURES = [
+  [PORTAUDIO_PIN, '"$PORTAUDIO_RECORD"'],
+  [WAKEWORD_PIN, '"$WAKEWORD_RECORD"'],
+] as const;
 const RUNBOOK_BLOCK = step3Block(readFileSync(RUNBOOK, "utf8")).replaceAll("<voice>", "voice");
-const withFixturePins = (block: string) =>
-  block.replace(PORTAUDIO_PIN, '"$PORTAUDIO_RECORD"').replace(WAKEWORD_PIN, '"$WAKEWORD_RECORD"');
-const BLOCK = withFixturePins(RUNBOOK_BLOCK);
+const BLOCK = PIN_FIXTURES.reduce(
+  (block, [pin, fixture]) => block.replace(pin, fixture),
+  RUNBOOK_BLOCK,
+);
 const PORTAUDIO = "_sounddevice_data/portaudio-binaries/libportaudio.dylib";
 const PORTAUDIO_BYTES = "fixture portaudio\n";
 const WAKE_LIBRARY = "pymicro_wakeword/lib/libtensorflowlite_c.dylib";
 const WAKE_MODEL = "pymicro_wakeword/models/hey_jarvis.tflite";
 const WAKE_BYTES = "fixture wake word file\n";
+const pinLine = (path: string, bytes: string) =>
+  `${createHash("sha256").update(bytes).digest("hex")}  ${path}\n`;
+const LIBRARY_LINE = pinLine(WAKE_LIBRARY, WAKE_BYTES);
+const MODEL_LINE = pinLine(WAKE_MODEL, WAKE_BYTES);
+const OTHER_LINE = pinLine("installed.txt", "installed\n"); // a file every install here holds
 
 // A `sudo` stand-in. It drops the ownership flags and the root chown; the pip
 // install becomes a directory with one file, the fixture PortAudio library
@@ -166,6 +176,7 @@ type Injection = {
   pip?: boolean;
   portaudio?: boolean;
   wakeFile?: string;
+  wakeRecord?: string[];
   machine?: string;
   macos?: string;
   inspect?: boolean;
@@ -199,8 +210,7 @@ function run(
     `${createHash("sha256").update(PORTAUDIO_BYTES).digest("hex")}  ${PORTAUDIO}\n`,
   );
   const wakewordRecord = join(d, "wakeword.sha256");
-  const wakeSha = createHash("sha256").update(WAKE_BYTES).digest("hex");
-  writeFileSync(wakewordRecord, `${wakeSha}  ${WAKE_LIBRARY}\n${wakeSha}  ${WAKE_MODEL}\n`);
+  writeFileSync(wakewordRecord, (inject.wakeRecord ?? [LIBRARY_LINE, MODEL_LINE]).join(""));
   if (seed.libOld) {
     mkdirSync(join(piper, "lib.old"), { mode: 0o755 });
     writeFileSync(join(piper, "lib.old/old.txt"), "old\n");
@@ -209,10 +219,17 @@ function run(
   mkdirSync(bin, { mode: 0o755 });
   writeFileSync(join(bin, "sudo"), SHIM);
   chmodSync(join(bin, "sudo"), 0o755);
-  // The Mac the block looks at: uname's machine and sw_vers' version.
-  writeFileSync(join(bin, "uname"), `#!/bin/sh\necho "${inject.machine ?? "arm64"}"\n`);
-  writeFileSync(join(bin, "sw_vers"), `#!/bin/sh\necho "${inject.macos ?? "15.0"}"\n`);
-  for (const tool of ["uname", "sw_vers"]) chmodSync(join(bin, tool), 0o755);
+  // The Mac the block looks at: each stand-in answers the one question it is for.
+  for (const [tool, question, answer] of [
+    ["uname", "-m", inject.machine ?? "arm64"],
+    ["sw_vers", "-productVersion", inject.macos ?? "15.0"],
+  ] as const) {
+    writeFileSync(
+      join(bin, tool),
+      `#!/bin/sh\n[ "$*" = "${question}" ] || exit 64\necho "${answer}"\n`,
+    );
+    chmodSync(join(bin, tool), 0o755);
+  }
   const env: Record<string, string> = {
     PATH: `${bin}:${process.env.PATH ?? "/usr/bin:/bin"}`,
     PIPER_DIR: piper,
@@ -287,16 +304,43 @@ describe("bob#356 V2b — RUNBOOK step 5's record of the microphone", () => {
 });
 
 describe("bob#356 — RUNBOOK step 3's failure orders", () => {
+  /** The wake word's files were not verified, and the install from before is as it was. */
+  function expectUnverified(r: ReturnType<typeof run>) {
+    expect(r.state).toBe("wakeword-unverified");
+    expect(r.status).not.toBe(0);
+    expect([r.lib, r.installed, r.libNew, r.libOld]).toEqual([true, false, true, false]);
+    expect([r.entry, r.voice, r.voiceJson]).toEqual(["old entry\n", "old voice\n", "{}\n"]);
+    expect(r.output).toContain(
+      "could not be verified against wakeword.sha256 (PIPER_INSTALL=wakeword-unverified)",
+    );
+  }
+
   it("runs the block the RUNBOOK holds, not a copy", () => {
-    // Only the two pin files' paths are replaced, each once.
-    for (const pin of [PORTAUDIO_PIN, WAKEWORD_PIN]) {
-      expect(RUNBOOK_BLOCK.split(pin).length - 1, pin).toBe(1);
+    // With the two pin files' paths put back, each in its one place, BLOCK is the
+    // RUNBOOK's block, in which the operator has filled in the voice.
+    let restored = BLOCK;
+    for (const [pin, fixture] of PIN_FIXTURES) {
+      expect(BLOCK.split(fixture), fixture).toHaveLength(2);
+      restored = restored.replace(fixture, pin);
     }
-    expect(BLOCK).toBe(withFixturePins(RUNBOOK_BLOCK));
+    expect(restored).toBe(RUNBOOK_BLOCK);
     expect(BLOCK).toContain("PIPER_INSTALL=failed");
     expect(BLOCK).toContain("swap-dir-present");
     expect(BLOCK).toContain("inspect-failed");
     expect(BLOCK).toContain("restore-failed");
+  });
+
+  it("each link inside the RUNBOOK leads to one of its headings", () => {
+    const text = readFileSync(RUNBOOK, "utf8");
+    const anchors = [...text.matchAll(/^#+ (.*)$/gm)].map(([, heading = ""]) =>
+      heading
+        .toLowerCase()
+        .replace(/[^\w\- ]/g, "")
+        .replaceAll(" ", "-"),
+    );
+    const links = [...text.matchAll(/\]\(#([^)]*)\)/g)].map(([, link]) => link);
+    expect(links).toContain("the-speech-to-text-program");
+    expect(links.filter((link = "") => !anchors.includes(link))).toEqual([]);
   });
 
   it("a successful install exits 0 and hashes the installed files", () => {
@@ -339,17 +383,26 @@ describe("bob#356 — RUNBOOK step 3's failure orders", () => {
     "a %s that does not match its pin stops the install before the swap",
     (wakeFile) => {
       const r = run({ wakeFile });
-      expect(r.state).toBe("wakeword-mismatch");
-      expect(r.status).not.toBe(0);
-      expect(r.lib).toBe(true);
-      expect(r.installed).toBe(false);
-      expect(r.libNew).toBe(true);
-      expect(r.entry).toBe("old entry\n");
-      expect(r.output).toContain(
-        "does not match wakeword.sha256 (PIPER_INSTALL=wakeword-mismatch)",
-      );
+      expectUnverified(r);
     },
   );
+
+  // Every hash in these records is the installed file's own.
+  it.each([
+    ["without the model's line", [LIBRARY_LINE]],
+    ["without the library's line", [MODEL_LINE]],
+    ["with a broken line", [LIBRARY_LINE, MODEL_LINE.replace("  ", " ")]],
+    ["with the model's line without a hash", [LIBRARY_LINE, `${WAKE_MODEL}\n`]],
+    ["with the library's line without a hash", [`${WAKE_LIBRARY}\n`, MODEL_LINE]],
+    ["with the same line twice", [LIBRARY_LINE, LIBRARY_LINE]],
+    ["with another path for the model", [LIBRARY_LINE, OTHER_LINE]],
+    ["with another path for the library", [OTHER_LINE, MODEL_LINE]],
+    ["with both lines and one of them again", [LIBRARY_LINE, MODEL_LINE, MODEL_LINE]],
+    ["with a third line", [LIBRARY_LINE, MODEL_LINE, OTHER_LINE]],
+    ["that is empty", []],
+  ])("a wakeword.sha256 %s stops the install before the swap", (_, wakeRecord) => {
+    expectUnverified(run({ wakeRecord }));
+  });
 
   it.each([
     ["an Intel Mac", { machine: "x86_64" }],
@@ -364,6 +417,21 @@ describe("bob#356 — RUNBOOK step 3's failure orders", () => {
     expect(r.entry).toBe("old entry\n");
     expect(r.output).toContain("PIPER_INSTALL=wrong-mac");
   });
+
+  it.skipIf(process.platform !== "darwin")(
+    "the condition for the Mac is true on one with Apple's chip and macOS 15 or later, with the real programs under zsh",
+    () => {
+      const condition = /^if ! \{ (.+); \}; then$/m.exec(RUNBOOK_BLOCK)?.[1];
+      const r = spawnSync("/bin/zsh", ["-f", "-c", condition ?? "exit 99"], {
+        env: { PATH: "/usr/bin:/bin" },
+        encoding: "utf8",
+      });
+      expect(r.stderr).toBe("");
+      // macOS 15 is Darwin 24.
+      const supported = process.arch === "arm64" && Number.parseInt(release(), 10) >= 24;
+      expect(r.status).toBe(supported ? 0 : 1);
+    },
+  );
 
   it("names the same platform for pip as the macOS job does", () => {
     const args = run().pipArgs ?? [];

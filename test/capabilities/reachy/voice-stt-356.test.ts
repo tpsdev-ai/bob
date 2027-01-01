@@ -892,6 +892,15 @@ describe.skipIf(!PROOFS)("bob#356 V2b 1b — build-stt.sh refuses before it buil
     expect(existsSync(output)).toBe(false);
   }, 60_000);
 
+  it("prints the usage and exits 2 for a wrong call", () => {
+    for (const args of [[], ["--verify"], ["--source", ROOT], ["--other"], [output, output]]) {
+      const result = spawnSync(BUILD, args, { encoding: "utf8", env: { PATH: tools() } });
+      expect(result.status, args.join(" ")).toBe(2);
+      expect(result.stderr).toStartWith("usage: build-stt.sh ");
+    }
+    expect(existsSync(output)).toBe(false);
+  });
+
   it("says that cmake is missing", () => {
     const result = spawnSync(BUILD, [output], { encoding: "utf8", env: { PATH: "/usr/bin:/bin" } });
     expect(result.status).toBe(1);

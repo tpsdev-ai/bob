@@ -28,6 +28,8 @@ const WAKE_PIN = "b".repeat(64);
 const STT_PIN = "c".repeat(64);
 const OTHER_HASH = "d".repeat(64);
 const ADDRESSED = "jarvis, what time is it";
+/** The turn's text: the transcript without the wake name. */
+const TURN_TEXT = "what time is it";
 
 type Tool = {
   name: string;
@@ -164,7 +166,7 @@ describe("bob#356 V2b — a capture-on core whose ears pass (the control for the
     expect(c.wired.link().ears).toBe("listening");
     expect(c.earsRefused()).toEqual([]);
     expect(await c.transcript()).toEqual({ kind: "admitted", action: "voice" });
-    expect(c.submitted).toEqual(["what time is it"]);
+    expect(c.submitted).toEqual([TURN_TEXT]);
     expect(await c.say()).toBe("say: Standup in five minutes.");
   });
 

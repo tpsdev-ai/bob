@@ -200,7 +200,7 @@ export function speechCallerRefusal(caller: Caller, state: PolicyState): string 
 import type { TurnOrigin } from "../../shell/turn-origin.js";
 import type { OrgEventRecord } from "../observatory/snapshot.js";
 import type { ReachyProfile } from "./config.js";
-import { characters, editDistance, normalizeSpeech } from "./echo.js";
+import { characters, editDistance } from "./echo.js";
 /** The reachy audit event IS the record the rest of bob emits (observatory). */
 export type OrgEvent = OrgEventRecord;
 
@@ -217,74 +217,48 @@ export type Decision =
   | { kind: "admitted"; action: string; orgEvent: OrgEvent }
   | { kind: "refused"; action: string; reason: string };
 
-/** The runs of characters that belong to words, each with its end in `text`. A
- *  character belongs when its NFKC form has a letter, a digit or a mark, so a
- *  letter in a circle counts as `normalizeSpeech` counts it. */
-function wordRuns(text: string): Array<{ run: string; end: number }> {
-  const runs: Array<{ run: string; end: number }> = [];
-  let at = 0;
-  let run = "";
-  for (const character of text) {
-    if (/[\p{L}\p{N}\p{M}]/u.test(character.normalize("NFKC"))) {
-      run += character;
-    } else {
-      runs.push({ run, end: at }); // an empty one has no words
-      run = "";
-    }
-    at += character.length;
-  }
-  return [...runs, { run, end: at }];
-}
-
-/** The original text after the wake name, or null when no window matches.
- *
- *  The match runs on the normalized words (the same NFKC, lowercase and
- *  punctuation folding as the echo guard): among all windows of `wakeName`'s
- *  word count within the length-based edit allowance, the one with the fewest
- *  edits, and of those the earliest. The cut is made on the ORIGINAL text at
- *  the end of the window's last original word, skipping the punctuation and
- *  spaces directly after the name; the text keeps its capitals and
- *  punctuation. An empty string means the name was found but nothing follows
- *  it. A normalized word index is not a character offset (`don't` becomes two
- *  normalized words, and NFKC can change lengths), so each normalized word is
- *  mapped back to the original word run it came from. */
-export function afterName(text: string, wakeName: string): string | null {
-  const name = normalizeSpeech(wakeName).split(" ").filter(Boolean);
-  if (name.length === 0) return null;
+/** What a transcript says after the wake name; undefined when the name is not in it. The name
+ *  is the run of words with the fewest edits from it, and of those the earliest. */
+export function afterName(text: string, wakeName: string): string | undefined {
+  const normalizedText = text.normalize("NFKC");
+  const name = Array.from(wakeName.normalize("NFKC").matchAll(/[\p{L}\p{N}]+/gu), (m) =>
+    m[0].toLowerCase(),
+  );
+  if (name.length === 0) return undefined;
+  const words = Array.from(normalizedText.matchAll(/[\p{L}\p{N}]+/gu));
+  if (words.length < name.length) return undefined;
   const phrase = name.join(" ");
   // The bound, by the normalized phrase's length: 1 edit for four characters or
   // fewer, 2 up to eight, 3 beyond that. It accepts "dervis" for jarvis (two
   // edits) and rejects "travis" (three edits from a six-letter name).
   const maxEdits = phrase.length <= 4 ? 1 : phrase.length <= 8 ? 2 : 3;
-
-  const words: string[] = [];
-  // For each normalized word, where its original word run ends in `text`.
-  const ends: number[] = [];
-  for (const { run, end } of wordRuns(text)) {
-    for (const word of normalizeSpeech(run).split(" ").filter(Boolean)) {
-      words.push(word);
-      ends.push(end);
+  let best = -1;
+  let bestEdits = Infinity;
+  for (let i = 0; i + name.length <= words.length; i++) {
+    const run = words
+      .slice(i, i + name.length)
+      .map((word) => word[0].toLowerCase())
+      .join(" ");
+    const edits = editDistance(run, phrase);
+    if (edits <= maxEdits && edits < bestEdits) {
+      best = i;
+      bestEdits = edits;
     }
   }
-
-  let cut: number | undefined;
-  let fewest = maxEdits + 1;
-  for (let end = name.length; end <= words.length; end++) {
-    const edits = editDistance(words.slice(end - name.length, end).join(" "), phrase);
-    // Fewer edits wins; on a tie the earliest window stays.
-    if (edits < fewest) {
-      fewest = edits;
-      cut = ends[end - 1];
-    }
-  }
-  if (cut === undefined) return null;
-  return text.slice(cut).replace(/^[^\p{L}\p{N}]+/u, "");
+  if (best < 0) return undefined;
+  const lastWord = words[best + name.length - 1];
+  const end = (lastWord.index ?? 0) + lastWord[0].length;
+  return normalizedText
+    .slice(end)
+    .replace(/^\p{P}*\s*(?:\p{Pd}\s+)?/u, "")
+    .trimEnd();
 }
 
-/** True when a transcript is addressed to the wake name: `afterName` found a
- *  window (an empty rest is still addressed; the voice branch checks it). */
+/** `addressed` = `afterName` finds the wake name, or a window of words within
+ *  its edit allowance, in the transcript; recomputed in bob and never taken
+ *  from the sidecar's `wakeHeard` flag. */
 export function addressed(text: string, wakeName: string): boolean {
-  return afterName(text, wakeName) !== null;
+  return afterName(text, wakeName) !== undefined;
 }
 
 /** `speakerVerified` = speakerId maps to an enrolled member in BOB's enrolment. */

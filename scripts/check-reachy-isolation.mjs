@@ -431,9 +431,14 @@ export function pinnedPortAudio(record = PORTAUDIO_RECORD) {
   return pinnedFiles(record, 1)?.[0];
 }
 
-/** The two pins of wakeword.sha256, the library and the model, or undefined. */
+/** The two pins of wakeword.sha256, or undefined unless it names the library and the model. */
 export function pinnedWakeWord(record = WAKEWORD_RECORD) {
-  return pinnedFiles(record, 2);
+  const pins = pinnedFiles(record, 2);
+  const named = pins?.map((pin) => pin.path) ?? [];
+  const both =
+    named.includes("pymicro_wakeword/lib/libtensorflowlite_c.dylib") &&
+    named.includes("pymicro_wakeword/models/hey_jarvis.tflite");
+  return both ? pins : undefined;
 }
 
 /** One installed file under `lib` against its pin: problems, none when it matches. */

@@ -112,7 +112,7 @@ describe("initAgent", () => {
   it("writes bob.yaml with provider + model + tools", () => {
     const res = initAgent({ ...baseOpts(), provider: "exe-dev-gateway", model: "claude-opus-4-7" });
     const yaml = readFileSync(join(res.agentDir, "bob.yaml"), "utf8");
-    expect(yaml).toContain("id: testbot");
+    expect(yaml).toContain('id: "testbot"');
     expect(yaml).toContain("role: ea");
     expect(yaml).toContain("name: exe-dev-gateway");
     expect(yaml).toContain("model: claude-opus-4-7");
@@ -274,11 +274,28 @@ describe("initAgent", () => {
     expect(yaml).toContain("capabilities:");
     expect(yaml).toContain("- flair");
     expect(yaml).toContain("flair:");
-    expect(yaml).toContain("agentId: memo");
+    expect(yaml).toContain('agentId: "memo"');
     expect(yaml).toContain("keyFile: ~/.flair/keys/memo.key");
     // No dead OpenClaw-era mcp__flair__* names anywhere.
     expect(yaml).not.toContain("mcp__flair__");
   });
+
+  // Without quotes, YAML reads 123 and 001 as numbers and true as a boolean; a "-" there is an error.
+  it.each([
+    ["testbot", "Testbot"],
+    ["123", "123"],
+    ["001", "001"],
+    ["true", "True"],
+    ["-", "-"],
+  ])(
+    "the bob.yaml written for an agent named %s is read with that name, and %s to show",
+    (name, shown) => {
+      initAgent({ ...baseOpts(), name, capabilities: ["flair"] });
+      const { agent, config } = resolveRunConfig({ name, agentsRoot: tmpRoot });
+      expect(agent).toMatchObject({ id: name, name: shown });
+      expect(JSON.parse(config.capabilityEnv.BOB_CAP_FLAIR ?? "{}").agentId).toBe(name);
+    },
+  );
 
   it("generates an executable bin/<name> launcher", () => {
     const res = initAgent(baseOpts());
