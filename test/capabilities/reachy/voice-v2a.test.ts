@@ -445,6 +445,13 @@ describe("bob#356 V2a — an addressed transcript goes through admitTurn as voic
         dispose() {},
         async prompt() {
           spoken = await pi.call("reachy_say", { text: "It is noon." });
+          // One say at a time on a capture-on link: confirm the first line so
+          // the bridged call below is judged for its authorization, not its
+          // playback state.
+          const said = store.all.find((e) => e.kind === "reachy.say");
+          const id = said?.targetIds?.find((t) => t.startsWith("play_"));
+          await wired.handleLine({ type: "playback", playbackId: id, phase: "started" });
+          await wired.handleLine({ type: "playback", playbackId: id, phase: "ended" });
           // The FRESH session's reachy_say goes through this function (the
           // runtime hands it the resident capability's speech bridge).
           bridgedKinds.push((await wired.speak("It is noon.")).kind);

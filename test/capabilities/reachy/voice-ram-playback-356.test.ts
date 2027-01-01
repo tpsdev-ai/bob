@@ -38,6 +38,7 @@ const PROFILE = join(DIR, "reachy-voice.sb");
 const FIXTURES = join(import.meta.dirname, "..", "..", "fixtures", "reachy-voice");
 const AFPLAY = "/usr/bin/afplay";
 const digest = (id: string) => createHash("sha256").update(id).digest("hex").slice(0, 16);
+const CAPTURE_ON = { RV_TEST_CAPTURE: "1" };
 
 const scratch: string[] = [];
 const procs: ChildProcess[] = [];
@@ -75,11 +76,14 @@ if os.environ.get("RV_TEST_SYS_PATH"):
 for name in filter(None, os.environ.get("RV_TEST_PREIMPORT", "").split(",")):
     __import__(name)
 sys.argv = sys.argv[1:]
-if os.environ.get("RV_TEST_SYNTH_TIMEOUT"):
+if os.environ.get("RV_TEST_SYNTH_TIMEOUT") or os.environ.get("RV_TEST_CAPTURE"):
     spec = importlib.util.spec_from_file_location("reachy_sidecar", sys.argv[0])
     sidecar = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(sidecar)
-    sidecar.SYNTH_TIMEOUT_S = float(os.environ["RV_TEST_SYNTH_TIMEOUT"])
+    if os.environ.get("RV_TEST_CAPTURE"):
+        sidecar.Session.capture = True
+    if os.environ.get("RV_TEST_SYNTH_TIMEOUT"):
+        sidecar.SYNTH_TIMEOUT_S = float(os.environ["RV_TEST_SYNTH_TIMEOUT"])
     raise SystemExit(sidecar.main(sys.argv[1:]))
 runpy.run_path(sys.argv[0], run_name="__main__")
 `;
@@ -327,7 +331,7 @@ describe("bob#356 V2b 1a — a Piper that stalls", () => {
   it("times out at the synthesis deadline: say.timeout, the child killed and reaped, nothing played, and the sidecar keeps serving", async () => {
     const inst = install();
     // A 1 s deadline; the stand-in Piper writes 4 bytes, then stalls 20 s.
-    const sc = start(inst, { RV_TEST_SYNTH_TIMEOUT: "1" });
+    const sc = start(inst, { RV_TEST_SYNTH_TIMEOUT: "1", ...CAPTURE_ON });
     await waitFor(() => sc.log().includes("listening"), "listening", 5_000);
     const conn = await configured(inst.sock);
     try {
@@ -624,10 +628,10 @@ describe.skipIf(!DARWIN)("bob#356 V2b 1a — the afplay deny under the real sand
   });
 });
 
-describe("bob#356 V2b 1b — the sidecar reports each say's playback", () => {
+describe("bob#356 V2b 1b — a capture-on sidecar reports each say's playback", () => {
   it("a spoken line sends started then ended, for this say's id, and nothing else", async () => {
     const inst = install();
-    const sc = start(inst);
+    const sc = start(inst, CAPTURE_ON);
     await waitFor(() => sc.log().includes("listening"), "listening");
     const { conn, lines } = await configuredLines(inst.sock);
     try {
@@ -640,6 +644,7 @@ describe("bob#356 V2b 1b — the sidecar reports each say's playback", () => {
       { playbackId: "play_1", phase: "started" },
       { playbackId: "play_1", phase: "ended" },
     ]);
+    expect(lines[0]).toMatchObject({ type: "health", capture: true });
     expect(sc.log()).toContain(`say.spoken playback=${digest("play_1")}`);
   }, 30_000);
 
@@ -652,7 +657,7 @@ describe("bob#356 V2b 1b — the sidecar reports each say's playback", () => {
     "%s sends one failed and no started",
     async (_name, text, event) => {
       const inst = install();
-      const sc = start(inst);
+      const sc = start(inst, CAPTURE_ON);
       await waitFor(() => sc.log().includes("listening"), "listening");
       const { conn, lines } = await configuredLines(inst.sock);
       try {
@@ -672,7 +677,7 @@ describe("bob#356 V2b 1b — the sidecar reports each say's playback", () => {
 
   it("a synthesis timeout sends one failed", async () => {
     const inst = install();
-    const sc = start(inst, { RV_TEST_SYNTH_TIMEOUT: "1" });
+    const sc = start(inst, { RV_TEST_SYNTH_TIMEOUT: "1", ...CAPTURE_ON });
     await waitFor(() => sc.log().includes("listening"), "listening", 5_000);
     const { conn, lines } = await configuredLines(inst.sock);
     try {
@@ -691,7 +696,7 @@ describe("bob#356 V2b 1b — the sidecar reports each say's playback", () => {
 
   it("an OSError sends one failed", async () => {
     const inst = install();
-    const sc = start(inst);
+    const sc = start(inst, CAPTURE_ON);
     await waitFor(() => sc.log().includes("listening"), "listening");
     // The synthesis child's working directory is gone: Popen raises OSError.
     rmSync(inst.work, { recursive: true, force: true });
@@ -713,7 +718,7 @@ describe("bob#356 V2b 1b — the sidecar reports each say's playback", () => {
 
   it("a playback failure sends started then failed", async () => {
     const inst = install();
-    const sc = start(inst);
+    const sc = start(inst, CAPTURE_ON);
     await waitFor(() => sc.log().includes("listening"), "listening");
     writeFileSync(join(inst.lib, "write-fails"), "");
     const { conn, lines } = await configuredLines(inst.sock);
@@ -737,7 +742,7 @@ describe("bob#356 V2b 1b — the sidecar reports each say's playback", () => {
 
   it("a muted say sends one failed", async () => {
     const inst = install();
-    const sc = start(inst, {}, "unknown");
+    const sc = start(inst, CAPTURE_ON, "unknown");
     await waitFor(() => sc.log().includes("listening"), "listening");
     const { conn, lines } = await configuredLines(inst.sock);
     try {
@@ -755,7 +760,7 @@ describe("bob#356 V2b 1b — the sidecar reports each say's playback", () => {
 
   it("a say refused after its id was read sends one failed", async () => {
     const inst = install();
-    const sc = start(inst);
+    const sc = start(inst, CAPTURE_ON);
     await waitFor(() => sc.log().includes("listening"), "listening");
     const { conn, lines } = await configuredLines(inst.sock);
     try {
@@ -769,5 +774,64 @@ describe("bob#356 V2b 1b — the sidecar reports each say's playback", () => {
     }
     expect(playback(lines)).toEqual([{ playbackId: "play_bad_text", phase: "failed" }]);
     expect(sc.log()).toContain(`say.refused playback=${digest("play_bad_text")} reason=text`);
+  }, 30_000);
+
+  it("without capture no playback line goes out on any way out of speak", async () => {
+    const inst = install();
+    const sc = start(inst);
+    await waitFor(() => sc.log().includes("listening"), "listening");
+    const { conn, lines } = await configuredLines(inst.sock);
+    try {
+      say(conn, "hello there", "play_spoken");
+      await waitFor(
+        () => sc.log().includes(`say.spoken playback=${digest("play_spoken")}`),
+        "say.spoken",
+      );
+      say(conn, "piper-fails", "play_synth");
+      await waitFor(
+        () => sc.log().includes(`say.synth_failed playback=${digest("play_synth")}`),
+        "say.synth_failed",
+      );
+      say(conn, "piper-silent", "play_empty");
+      await waitFor(
+        () => sc.log().includes(`say.synth_empty playback=${digest("play_empty")}`),
+        "say.synth_empty",
+      );
+      say(conn, "two\nlines", "play_bad");
+      await waitFor(
+        () => sc.log().includes(`say.refused playback=${digest("play_bad")} reason=text`),
+        "say.refused",
+      );
+      writeFileSync(join(inst.lib, "write-fails"), "");
+      say(conn, "hello", "play_write");
+      await waitFor(
+        () =>
+          sc
+            .log()
+            .includes(`say.play_failed error=PortAudioError playback=${digest("play_write")}`),
+        "say.play_failed",
+      );
+    } finally {
+      conn.destroy();
+    }
+    expect(lines[0]).toMatchObject({ type: "health", capture: false });
+    expect(playback(lines)).toEqual([]);
+  }, 30_000);
+
+  it("without capture a muted say sends no playback line", async () => {
+    const inst = install();
+    const sc = start(inst, {}, "unknown");
+    await waitFor(() => sc.log().includes("listening"), "listening");
+    const { conn, lines } = await configuredLines(inst.sock);
+    try {
+      say(conn, "hello", "play_muted");
+      await waitFor(
+        () => sc.log().includes(`say.muted playback=${digest("play_muted")}`),
+        "say.muted",
+      );
+    } finally {
+      conn.destroy();
+    }
+    expect(playback(lines)).toEqual([]);
   }, 30_000);
 });
