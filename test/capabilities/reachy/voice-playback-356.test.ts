@@ -383,9 +383,30 @@ describe("bob#356 V2b — the playback line moves the guard's end", () => {
     },
   );
 
-  it("the two waits are 10 s and 5 s on top of each by default", () => {
+  it("by default a say waits 10 s plus 5 s for its started, then the estimate plus 5 s, and holds no process open", async () => {
     expect(SYNTHESIS_ALLOWANCE_MS).toBe(10_000);
     expect(PLAYBACK_MARGIN_MS).toBe(5_000);
+    const { w } = await setup({ playbackMs: () => 2_000 });
+    const real = globalThis.setTimeout;
+    const armed: { ms: number; timer: ReturnType<typeof setTimeout> }[] = [];
+    const timers = spyOn(globalThis, "setTimeout").mockImplementation(((
+      run: () => void,
+      ms = 0,
+    ) => {
+      const timer = real(run, ms);
+      // The helpers of this file ask again every few milliseconds.
+      if (ms > 1_000) armed.push({ ms, timer });
+      return timer;
+    }) as typeof setTimeout);
+    try {
+      const id = await w.say("the meeting is at noon");
+      expect(armed.map((a) => a.ms)).toEqual([15_000]);
+      await w.deliver({ type: "playback", playbackId: id, phase: "started" });
+      expect(armed.map((a) => a.ms)).toEqual([15_000, 7_000]);
+      expect(armed.map((a) => a.timer.hasRef())).toEqual([false, false]);
+    } finally {
+      timers.mockRestore();
+    }
   });
 
   it("no started in time closes the link: open after the allowance alone, closed after the margin too", async () => {
@@ -678,6 +699,23 @@ describe("bob#356 V2b — one line at a time on a capture-on link", () => {
     await w.deliver({ type: "playback", playbackId: id, phase: "ended" });
     expect(w.wired.link().phase).toBe("ready");
     w.state.mute = false;
+    expect(w.wired.link().phase).toBe("ready");
+    expect(await w.wired.speak("after the line")).toMatchObject({ kind: "admitted" });
+  });
+
+  it("the sidecar's mute does not swallow the started and the ended of a line in flight", async () => {
+    const { w } = await setup({ playbackMs: () => 1_000 });
+    const id = await w.say("a long line");
+    const muted = (on: boolean) =>
+      w.wired.handleLine({ ...(w.wired.link().health as object), muted: on });
+    await muted(true);
+    expect(w.wired.link().effectiveMuted).toBe(true);
+    for (const phase of ["started", "ended"]) {
+      expect(await w.deliver({ type: "playback", playbackId: id, phase })).toEqual({
+        kind: "none",
+      });
+    }
+    await muted(false);
     expect(w.wired.link().phase).toBe("ready");
     expect(await w.wired.speak("after the line")).toMatchObject({ kind: "admitted" });
   });

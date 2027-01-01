@@ -26,9 +26,10 @@ Protocol (reachy-voice/2, one JSON object per line, bob -> sidecar commands
      answer with the current health line; another `configure` re-configures.
      For a `say` whose playbackId is valid, a capture-on connection sends
      `playback` lines on it: `started` just before the sound goes out, then
-     exactly one `ended` (the output confirmed its end) or `failed` (every
-     other way out of `speak`, including a refused or muted `say`). A
-     capture-off connection sends none. Logs keep a digest of the id.
+     exactly one `ended` (the output confirmed its end) or `failed`. A `say`
+     that never starts to sound (refused, muted, or an error before that) gets
+     its `failed` alone. A capture-off connection sends none. Logs keep a
+     digest of the id.
 
 Speech (local text-to-speech with Piper, played from memory):
   - the text is validated again here (one line, 1-500 characters);

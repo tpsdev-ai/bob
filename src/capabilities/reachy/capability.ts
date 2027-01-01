@@ -245,8 +245,8 @@ export function wireReachyCapability(opts: WireOptions): WiredReachy {
   const echo = new EchoGuard(opts.echoWindowMs, opts.playbackMs);
   const voiceUtterances = new Map<string, { addressed: boolean }>();
   // bob#356 V2b: the ONE `say` bob sent on this connection and awaits a
-  // `playback` report for; a second line waits for its terminal. A capture-off
-  // link keeps none (see `capture`).
+  // `playback` report for; a second line is refused until its terminal. A
+  // capture-off link keeps none (see `capture`).
   let pending: PendingPlayback | undefined;
   /** bob#356 V2b: whether this link takes the sidecar's playback reports. */
   const capture = opts.capture === true;
