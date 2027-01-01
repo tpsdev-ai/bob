@@ -364,8 +364,9 @@ export function loadPosition(name: string, opts: { root?: string } = {}): Loaded
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
-  } catch (err) {
-    fail(`${manifestPath} is not valid JSON: ${err instanceof Error ? err.message : String(err)}`);
+  } catch {
+    // The parser's message can quote the file, so it is left out.
+    fail(`${manifestPath} is not valid JSON. The file ships with bob: reinstall bob.`);
   }
   const manifest = validateManifest(parsed, "position.json");
   if (manifest.name !== name) {

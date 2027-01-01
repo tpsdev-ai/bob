@@ -1,0 +1,1 @@
+- **The message about a host grant, override, position or role file that is not valid JSON names the file and the remedy (#605).** It holds no text of the file. `bob run` and `bob doctor` both include the same message of the resolver in their output.

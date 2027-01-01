@@ -262,9 +262,10 @@ export function readGrant(hostRoot: string, agent: string): HostGrant | undefine
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
-  } catch (err) {
+  } catch {
+    // The parser's message can quote the file, so it is left out.
     throw new Error(
-      `bob: the host grant for "${agent}" at ${p} is unparsable (${err instanceof Error ? err.message : String(err)}). Refusing to boot an adopted agent whose trust root cannot be read. Restore a valid host grant with the operator.`,
+      `bob: the host grant for "${agent}" at ${p} is unparsable (it is not valid JSON). Refusing to boot an adopted agent whose trust root cannot be read. Restore a valid host grant with the operator.`,
     );
   }
   if (!isHostGrant(parsed)) {

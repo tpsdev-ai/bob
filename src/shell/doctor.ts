@@ -19,6 +19,8 @@
 //     session for that model refuses to start without it), naming the exact
 //     line to add; SKIPS when it declares no provider.model; OK when it
 //     declares both
+//   - launch config (bob#605): calls resolveRunConfig, as `bob run` does, and FAILS with its
+//     message when it refuses bob.yaml or the adopted position
 //   - bun version (bob#355): the host's installed bun against the version
 //     package.json's packageManager declares (the version bob's lockfile is
 //     written with). Host-level, so it is checked before the agent directory
@@ -105,6 +107,7 @@ import {
   effectiveCapabilities,
   mapBobProviderToPi,
   resolveAgentToolPolicy,
+  resolveRunConfig,
 } from "./run.js";
 import {
   auditToolNames,
@@ -366,6 +369,15 @@ export function runDoctor(opts: DoctorOptions): DoctorReport {
   // bob#579 slice 4: the provider-refusal episode file. Never reads or prints
   // content that did not pass the shared reader.
   checks.push(providerRefusalCheck(agentDir, join(agentDir, "bob.yaml"), opts.registry));
+
+  // bob#605: the refusal of resolveRunConfig, which `bob run` calls before a session.
+  checks.push(
+    launchConfigCheck({
+      ...opts,
+      agentsRoot,
+      hostRoot: opts.hostRoot ?? join(home, ".bob", "host"),
+    }),
+  );
 
   // Launcher — exists + executable
   const launcherPath = join(agentDir, "bin", opts.name);
@@ -918,6 +930,32 @@ function webFetchHealth(): DoctorCheck {
     name,
     status: "ok",
     detail: "the fetch path refuses a loopback literal and admits a public URL (no network I/O)",
+  };
+}
+
+function launchConfigCheck(opts: DoctorOptions & { agentsRoot: string }): DoctorCheck {
+  const name = "launch config";
+  const { agentsRoot, hostRoot, positionsRoot, registry } = opts;
+  try {
+    resolveRunConfig({
+      name: opts.name,
+      agentsRoot,
+      ...(hostRoot !== undefined ? { hostRoot } : {}),
+      ...(positionsRoot !== undefined ? { positionsRoot } : {}),
+      ...(registry !== undefined ? { registry } : {}),
+    });
+  } catch (err) {
+    return {
+      name,
+      status: "fail",
+      detail: err instanceof Error ? err.message : String(err),
+      fix: `correct what the message names, then re-run 'bob doctor ${opts.name}'`,
+    };
+  }
+  return {
+    name,
+    status: "ok",
+    detail: "`bob run` can resolve bob.yaml and, if there is one, the adopted position",
   };
 }
 
