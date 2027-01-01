@@ -107,6 +107,33 @@ describe("bob CLI", () => {
     expect(failure("run")).toStartWith("bob: bob run nobody: config not found at ");
   });
 
+  it.each([
+    ["onboard", "Bad.Name"],
+    ["onboard", "a".repeat(65)],
+    ["init", "Bad.Name"],
+    ["init", "a".repeat(65)],
+  ])("%s refuses the invalid agent name %s, with and without --dry-run (#675)", (command, name) => {
+    const home = scratchDir("bob-name-");
+    const renamed = command === "init" ? "bob init: renamed to `bob onboard`. Forwarding…\n" : "";
+    const refused = `bob: invalid agent name: ${JSON.stringify(name)} (must match /^[a-z0-9-]{1,64}$/)\n`;
+    const others = ["--context-window", "200000", "--role", "ea", "--no-flair", "--no-interactive"];
+    try {
+      // The name comes first: without the other flags, one of which is required, the line is the same.
+      for (const flags of [[...others, "--dry-run"], others, ["--dry-run"], []]) {
+        let out: string | undefined;
+        try {
+          spawnNode([CLI, command, name, ...flags], { env: { ...process.env, HOME: home } });
+        } catch (err) {
+          out = (err as SpawnError).stdout;
+        }
+        expect(out, flags.join(" ")).toBe(renamed + refused);
+      }
+      expect(existsSync(join(home, "agents"))).toBe(false);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
   it("init is a soft alias for onboard (with deprecation hint)", () => {
     const out = spawnNode([
       CLI,

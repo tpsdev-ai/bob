@@ -384,6 +384,7 @@ export function serviceCommandArgs(
   opts: Pick<RenderServiceOptions, "interpreter" | "bobBin" | "name" | "model"> &
     NodeResolutionDeps,
 ): string[] {
+  assertName(opts.name);
   const args = [opts.interpreter ?? resolveNodeExecutable(opts), opts.bobBin, "run", opts.name];
   if (opts.model) args.push("--model", opts.model);
   return args;
@@ -399,6 +400,7 @@ function guiDomain(uid: number): string {
 
 // The launchd Label for an agent's unit. Stable + unique per agent.
 export function serviceLabel(name: string): string {
+  assertName(name);
   return `ai.tpsdev.bob.${name}`;
 }
 
@@ -467,6 +469,7 @@ function xmlEscape(s: string): string {
 
 // The systemd unit name for an agent. Stable + unique per agent.
 export function systemdUnitName(name: string): string {
+  assertName(name);
   return `bob-${name}.service`;
 }
 
