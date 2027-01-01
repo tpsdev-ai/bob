@@ -355,6 +355,8 @@ describe("bob#356 — RUNBOOK step 3's failure orders", () => {
     ["without the model's line", [LIBRARY_LINE]],
     ["without the library's line", [MODEL_LINE]],
     ["with a broken line", [LIBRARY_LINE, MODEL_LINE.replace("  ", " ")]],
+    ["with the model's line without a hash", [LIBRARY_LINE, `${WAKE_MODEL}\n`]],
+    ["with the library's line without a hash", [`${WAKE_LIBRARY}\n`, MODEL_LINE]],
     ["with the same line twice", [LIBRARY_LINE, LIBRARY_LINE]],
     ["with another path for the model", [LIBRARY_LINE, OTHER_LINE]],
     ["with another path for the library", [OTHER_LINE, MODEL_LINE]],

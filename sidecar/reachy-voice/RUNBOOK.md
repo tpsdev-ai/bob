@@ -166,6 +166,7 @@ elif sudo /usr/bin/python3 -I -m pip install --no-deps --only-binary=:all: --req
     PIPER_INSTALL=portaudio-mismatch
   WAKEWORD="$REPO/sidecar/reachy-voice/wakeword.sha256"
   (cd "$PIPER_DIR/lib.new" && /usr/bin/shasum -a 256 -s -c "$WAKEWORD" &&
+    ! grep -qvE '^[0-9a-f]{64}  ' "$WAKEWORD" &&
     [ "$(sed -E 's/^[0-9a-f]{64}  //' "$WAKEWORD" | sort)" = "$(printf '%s\n' \
       pymicro_wakeword/lib/libtensorflowlite_c.dylib pymicro_wakeword/models/hey_jarvis.tflite)" ]) ||
     PIPER_INSTALL=wakeword-unverified

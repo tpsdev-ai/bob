@@ -99,8 +99,10 @@ class Third:
     def __init__(self):
         self.seen = self.resets = 0
     def step(self, block):
+        if memoryview(block).format != "B":
+            raise TypeError("a view of anything but bytes")
         samples = array.array("h")
-        samples.frombytes(block)  # refuses a view of anything but bytes
+        samples.frombytes(block)
         kept = samples[(2 - self.seen) % 3 :: 3]
         self.seen = (self.seen + len(samples)) % 3
         return kept.tobytes()
