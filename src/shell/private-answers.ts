@@ -35,6 +35,17 @@ import type { TrailRecorder } from "./trail/record.js";
 import type { TurnAdmission } from "./turn-admission.js";
 
 export const NO_ANSWER_LINE = "I couldn't check that. Please try again.";
+/** What the terminal shows of `text`: without control, format, unassigned and ignorable characters,
+ *  and with a space after a colon between a letter and a non-space, and after a dot before a letter
+ *  and another letter or combining mark: most addresses are no links then. */
+export const clean = (text: string): string =>
+  text
+    .normalize("NFC")
+    .replace(/\r\n?|[\u2028\u2029]/g, "\n")
+    .replace(/\t/g, " ")
+    .replace(/[^\P{C}\n]|\p{DI}/gu, "")
+    .replace(/(?<=\p{L}):(?=\S)|[.\u3002\uFF0E\uFF61](?=\p{L}[\p{L}\p{M}])/gu, "$& ")
+    .trim();
 const MODEL_CALLS = 8;
 const LOOKUPS = 12;
 const OUTPUT_TOKENS = 900;
@@ -791,10 +802,10 @@ export function createPrivateAnswers(options: PrivateAnswersOptions): AnswerQues
     const closed = opening?.then((reads) => reads.close());
     const settled = closed?.then(() => lookup).catch(() => {});
     show(text);
-    // A question without an answer stays too: the next one can refer to it.
+    // What the terminal shows. A question without an answer stays too: the next one can refer to it.
     const asked = {
       question: clip(question, EARLIER_QUESTION),
-      answer: clip(text, EARLIER_ANSWER),
+      answer: clip(clean(text) || NO_ANSWER_LINE, EARLIER_ANSWER),
     };
     earlier = [...earlier, asked].slice(-EARLIER);
     await Promise.race([settled, sleep(SETTLE_MS, undefined, { ref: false })]);

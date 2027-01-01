@@ -312,18 +312,22 @@ describe("private answers (bob#478)", () => {
     const lookup = { calls: [LOOKUP] as Said["calls"] };
     const steps = [
       lookup,
-      { text: "answer-1" },
+      { text: "see a.example" },
       lookup,
       { finish: "length" },
       lookup,
-      { text: "3" },
+      { text: " \u200B\n" },
+      lookup,
+      { text: "4" },
     ];
     const h = harness(steps);
-    for (const n of [1, 2, 3]) await h.ask(`question-${n}`);
-    expect(h.reasons).toEqual([undefined, "output limit", undefined]);
-    expect(results(h.requests[4])[0].earlier).toEqual([
-      { question: "question-1", answer: "answer-1" },
+    for (const n of [1, 2, 3, 4]) await h.ask(`question-${n}`);
+    expect(h.reasons).toEqual([undefined, "output limit", undefined, undefined]);
+    // The terminal shows a link with a space in it, and an answer with nothing to show as none.
+    expect(results(h.requests[6])[0].earlier).toEqual([
+      { question: "question-1", answer: "see a. example" },
       { question: "question-2", answer: NO_ANSWER_LINE },
+      { question: "question-3", answer: NO_ANSWER_LINE },
     ]);
   });
 

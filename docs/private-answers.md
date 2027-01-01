@@ -240,15 +240,15 @@ each question that the trail has; the README has the details.
   the grant's `limits.task.windowDays`, but at least one day. Then it asks again.
   So a greeting reads the calendars too, and counts towards the grant's daily limits.
 - One UTC day: the `limits.daily` of the grant. Lookups past it are refused until the next day.
-- With a question the model gets up to three before it in the same talk, each with what was shown for
-  it, also when that was "I couldn't check that". They are there for a question like "and on
+- With a question the model gets up to three before it in the same talk, each with the text that was
+  shown for it, without a reason in brackets. They are there for a question like "and on
   thursday?". Each is cut, a question after 500 and an answer after 1,000 characters, and the oldest
   are left out until the rest takes no more characters than a quarter of `context_window`; that can
   leave none. bob holds them in memory only, until the talk ends. They do not replace a lookup: when
   any are handed over, bob does not show the model's text until a lookup for the question itself was
   made and not refused. Without one, bob looks up the coming days as above, once, when the grant
-  allows `events.list` and a model call and a lookup are left. Otherwise, or when that lookup is
-  refused too, the question ends without an answer.
+  allows `events.list` and a model call and a lookup are left, and asks again. When there is
+  still no such lookup, the question ends without an answer.
 
 ## Mail
 
