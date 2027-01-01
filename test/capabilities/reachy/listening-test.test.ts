@@ -12,6 +12,7 @@ import {
   listeningTest,
   playbackSentence,
 } from "../../../scripts/lib/reachy-listening-test.mjs";
+import { estimatedPlaybackMs } from "../../../src/capabilities/reachy/echo.js";
 import { VOICE_PROTOCOL } from "../../../src/capabilities/reachy/wire.js";
 import { TEST_SIDECAR_VERSION, TEST_STT_PIN, TEST_WAKE_PIN } from "./handshake.js";
 
@@ -186,6 +187,7 @@ describe("bob#356 — the guided listening test", () => {
     expect(DEFAULT_LIMITS.phrase).toBe(20_000);
     expect(DEFAULT_LIMITS.quiet).toBe(500);
     expect(DEFAULT_LIMITS.echo).toBe(10_000);
+    expect(DEFAULT_LIMITS.say).toBe(15_000);
     expect(LONG_LINE.length).toBe(500);
     expect(LONG_LINE.endsWith(".")).toBe(true);
     expect(holdsSentence(playbackSentence("jarvis"))).toBe(true);
@@ -339,6 +341,14 @@ describe("bob#356 — the phrase, pause and talk steps", () => {
     expect(result.exit).toBe(0);
   });
 
+  it("refuses a step that does not exist, before it connects", async () => {
+    const stub = await startStub(() => {});
+    await expect(runListening(stub, { only: ["listening", "playbak"] })).rejects.toThrow(
+      'there is no step "playbak"; the steps are listening, phrase, pause, talk, playback, long-line, mute, cable',
+    );
+    expect(stub.connections()).toBe(0);
+  });
+
   it("Enter alone skips the step that runs", async () => {
     const stub = await startStub((cmd, s) => {
       if (cmd.command === "configure") s.write(healthLine());
@@ -394,6 +404,26 @@ describe("bob#356 — the playback and long-line steps", () => {
     const say = stub.commands.find((c) => c.command === "say") as Record<string, unknown>;
     expect((say.args as Record<string, unknown>).text).toBe(playbackSentence("jarvis"));
     expect(result.text).toContain("ended ");
+    // The limits for the end are bob's own: the estimate for the line, and five seconds.
+    const limits = [playbackSentence("jarvis"), LONG_LINE].map(
+      (line) => estimatedPlaybackMs(line) + 5_000,
+    );
+    expect(result.out.flatMap((line) => line.match(/it has (\d+) ms to end/)?.[1] ?? [])).toEqual(
+      limits.map(String),
+    );
+    expect(limits[1]).toBe(35_600);
+  });
+
+  it("fails when the playback starts and does not end", async () => {
+    let stub: Stub;
+    stub = await startStub((cmd, s) => {
+      if (cmd.command === "configure") s.write(healthLine());
+      if (cmd.command !== "say") return;
+      stub.write(playback((cmd.args as Record<string, unknown>).playbackId as string, "started"));
+    });
+    const result = await runListening(stub, { only: ["playback"], limits: { ended: 60 } });
+    expect(result.rows[1].reason).toBe("no ended within 60 ms");
+    expect(result.exit).toBe(1);
   });
 
   it("fails playback when a transcript arrives during the sound", async () => {

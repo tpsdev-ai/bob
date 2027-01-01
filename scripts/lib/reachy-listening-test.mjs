@@ -5,6 +5,11 @@
 // every judge below is imported from the built capability, never copied.
 import { randomUUID } from "node:crypto";
 import { UnixSocketReachyClient } from "../../dist/capabilities/reachy/client.js";
+import {
+  estimatedPlaybackMs,
+  PLAYBACK_MARGIN_MS,
+  SYNTHESIS_ALLOWANCE_MS,
+} from "../../dist/capabilities/reachy/echo.js";
 import { afterName } from "../../dist/capabilities/reachy/policy.js";
 import {
   checkEarsHealth,
@@ -14,7 +19,8 @@ import {
   earsFailureLabel,
 } from "../../dist/capabilities/reachy/wire.js";
 
-/** Every wait, in milliseconds; a test passes smaller ones. */
+/** Every wait, in milliseconds; a test passes smaller ones. `say` is how long bob waits for
+ *  `started`. The wait for `ended` depends on the line, as in bob; a test sets it as `ended`. */
 export const DEFAULT_LIMITS = {
   connect: 3_000,
   handshake: 5_000,
@@ -22,7 +28,7 @@ export const DEFAULT_LIMITS = {
   phrase: 20_000,
   pause: 20_000,
   talk: 60_000,
-  say: 30_000,
+  say: SYNTHESIS_ALLOWANCE_MS + PLAYBACK_MARGIN_MS,
   quiet: 500,
   echo: 10_000,
   mute: 30_000,
@@ -432,8 +438,9 @@ async function stepCable(ctx) {
 /** Send one `say` and watch its playback lines: `started`, then `ended`. A
  *  transcript from the send until `ended` plus the quiet window fails the step;
  *  one in the echo window after it fails when it holds the sentence. */
-async function sayAndWatch(ctx, { text, onStarted, onEnded }) {
+async function sayAndWatch(ctx, { text, onEnded }) {
   const playbackId = `play_${randomUUID()}`;
+  const endLimit = ctx.lim.ended ?? estimatedPlaybackMs(text) + PLAYBACK_MARGIN_MS;
   const sent = nowMs();
   try {
     await ctx.send("say", { text, playbackId });
@@ -463,7 +470,7 @@ async function sayAndWatch(ctx, { text, onStarted, onEnded }) {
         };
       }
       startedAt = nowMs();
-      onStarted?.(startedAt - sent);
+      ctx.write(`started ${startedAt - sent} ms after the send; it has ${endLimit} ms to end`);
       break;
     }
     if (item.kind === "transcript") {
@@ -472,11 +479,11 @@ async function sayAndWatch(ctx, { text, onStarted, onEnded }) {
     }
   }
 
-  // `ended`, within the say budget from `started`, with no transcript in between.
-  deadline = startedAt + ctx.lim.say;
+  // `ended`, as long after `started` as bob waits for this line, with no transcript in between.
+  deadline = startedAt + endLimit;
   for (;;) {
     const left = deadline - nowMs();
-    if (left <= 0) return { result: "failed", reason: `no ended within ${ctx.lim.say} ms` };
+    if (left <= 0) return { result: "failed", reason: `no ended within ${endLimit} ms` };
     const next = await ctx.take(left);
     if (next.skip) return { result: "skipped" };
     if (next.fatal) throw ctx.fatal(next.fatal);
@@ -536,7 +543,6 @@ async function stepPlayback(ctx) {
   ctx.write("The device will say one sentence; stay quiet until it ends.");
   return sayAndWatch(ctx, {
     text: playbackSentence(ctx.expect.wakeName),
-    onStarted: (ms) => ctx.write(`started ${ms} ms after the send`),
   });
 }
 
@@ -545,7 +551,6 @@ async function stepLongLine(ctx) {
   ctx.write("The device will read a long line; stay quiet until it ends.");
   return sayAndWatch(ctx, {
     text: LONG_LINE,
-    onStarted: (ms) => ctx.write(`started ${ms} ms after the send`),
     onEnded: (ms) => ctx.write(`ended ${ms} ms after it started`),
   });
 }
@@ -642,6 +647,11 @@ async function handshake({ client, stream, expect, lim }) {
  * terminal output, `limits` replaces any wait. Returns `{ exit, rows }`.
  */
 export async function listeningTest({ socket, expect, only, lines, out, limits } = {}) {
+  const names = STEPS.map((step) => step.name);
+  const unknown = (only ?? []).find((name) => !names.includes(name));
+  if (unknown !== undefined) {
+    throw new Error(`there is no step "${unknown}"; the steps are ${names.join(", ")}`);
+  }
   const lim = { ...DEFAULT_LIMITS, ...(limits ?? {}) };
   const write = (line) => {
     if (out) out(line);
@@ -658,7 +668,7 @@ export async function listeningTest({ socket, expect, only, lines, out, limits }
   });
   client.onClose(() => stream.fail("the sidecar closed the connection"));
   const arm = skipSource(lines);
-  const want = new Set(only && only.length > 0 ? only : STEPS.map((step) => step.name));
+  const want = new Set(only && only.length > 0 ? only : names);
   const rows = [];
   let blocked = null;
   try {
