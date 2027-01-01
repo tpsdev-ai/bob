@@ -160,19 +160,11 @@ elif sudo /usr/bin/python3 -I -m pip install --no-deps --only-binary=:all: --req
   PIPER_INSTALL=ok
   # The PortAudio library, the TensorFlow Lite library and the wake word model
   # that the wheels bundle, against their pins, before the new lib replaces the
-  # old one. pinned takes a record and the paths that it has to name. It succeeds
-  # only when the record holds one line for each path (64 hex digits, two blanks,
-  # the path) and no other line, and the files have these hashes. shasum alone
-  # passes over a line that it cannot read.
+  # old one. pinned takes a record and the paths that it has to name, and succeeds
+  # only when the record is, byte for byte, what shasum prints for these files.
   pinned() {
-    (cd "$PIPER_DIR/lib.new" && /usr/bin/awk '
-      BEGIN { while (ARGC > 2) { missing[ARGV[--ARGC]] = 1; paths++ } }
-      $0 == ($1 "  " $2) && $1 ~ /^[0-9a-f]+$/ && length($1) == 64 && $2 in missing {
-        delete missing[$2]
-        good++
-      }
-      END { exit !(good == paths && NR == paths) }' "$@" &&
-      /usr/bin/shasum -a 256 -s -c "$1")
+    (record=$1 && shift && cd "$PIPER_DIR/lib.new" &&
+      sums=$(/usr/bin/shasum -a 256 "$@") && printf '%s\n' "$sums" | /usr/bin/cmp -s - "$record")
   }
   pinned "$REPO/sidecar/reachy-voice/portaudio.sha256" \
     _sounddevice_data/portaudio-binaries/libportaudio.dylib || PIPER_INSTALL=portaudio-mismatch
@@ -849,13 +841,15 @@ are each a regular file, 0600, owned by the agent, and refused to the sidecar us
 process only `stat`s them, and the sidecar user's attempt only opens; [P7] the
 installed files at the pinned install root match the checkout, the installed
 Piper entry equals `piper-entry.py`, the installed wheels (piper-tts,
-sounddevice, pymicro-wakeword and their dependencies) are the pinned set with files matching
-their RECORD hashes, the PortAudio library sounddevice bundles matches
+sounddevice, pymicro-wakeword and their dependencies) are the pinned set, and each
+file in `lib` for which a `RECORD` gives a hash matches it (step 3 names the exception
+for recompiled bytecode), the PortAudio library sounddevice bundles matches
 `portaudio.sha256`, the library and the model pymicro-wakeword bundles match
 `wakeword.sha256`, the GUI-domain
 plist matches `launch.py`'s derivation, led by the launcher at its pinned path
-with the sha256 and the signing its record holds, and no plist for the label sits in
-`/Library/LaunchDaemons` or `/Library/LaunchAgents` (where launchd loaded the
+with the sha256 and the signing its record holds, and nothing is at
+`/Library/LaunchDaemons/dev.tps.reachy-voice.plist` or
+`/Library/LaunchAgents/dev.tps.reachy-voice.plist` (where launchd loaded the
 label is step 5's `--check`, run as root before this check; it must be green); [P8] the
 DEPLOYED socket at `/usr/local/var/bob/reachy-voice/run/voice.sock` is 0660
 `jarvis-sidecar:jarvis-voice` in a 0750 directory of that owner and group, and
