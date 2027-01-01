@@ -228,6 +228,10 @@ each question that the trail has; the README has the details.
 
 - One question: 8 model calls, 12 lookups and 90 seconds. A lookup that is still running then can hold
   up the next question a little longer. A calendar lookup covers at most 31 days.
+- When the lookups gave a result and reported no gap, bob offers no tools in the eighth model call and
+  asks the model to answer. After a gap, or without a result, that call is like the others. A gap is,
+  for example, a message that could not be read, or a first search that a limit prevented. When the
+  model asks for a lookup in the eighth call, offered or not, the question ends without an answer.
 - When the model answers without a lookup, bob looks up the shorter of 14 days and one day less than
   the grant's `limits.task.windowDays`, but at least one day. Then it asks again.
   So a greeting reads the calendars too, and counts towards the grant's daily limits.
@@ -251,7 +255,9 @@ to it.
 
 ## What to know
 
-- An answer can be wrong. Check the calendar or the mail when it matters.
+- An answer can be wrong. Check the calendar or the mail when it matters. In tests with made-up
+  calendars and mail, a model with 12 and one with 27 billion parameters were wrong in about one answer
+  in five, most often in sums about free time. Compare such an answer with the times that stand in it.
 - Text that others wrote into an event or a mail can influence the wording of an answer, not where it goes:
   an answer goes to the terminal that asked.
 - The model runs on the same machine as the agent, and that machine is trusted with the text of

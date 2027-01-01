@@ -823,6 +823,122 @@ describe("private answers (bob#478)", () => {
     expect(said[3].messages[0].text).toStartWith("a plan ");
   });
 
+  it("last-call: after a result and no reported gap, the eighth model call gets no tools and is asked to write, or to correct a weekday (bob#660)", async () => {
+    type Call = [string, unknown];
+    const noEvent: Call = ["calendar_event", { handle: "e" }];
+    const none = (n: number): Call[] => Array(n).fill(noEvent);
+    /** Asks for these lookups and then for an event that is not there, as long as any is offered. */
+    const eager =
+      (...calls: Array<Call | ((body: Body) => Call)>): Step =>
+      (body) => {
+        if (!Array.isArray(body.tools) || body.tools.length === 0) return { text: "Not found." };
+        const next = calls[body.messages.length / 2 - 1] ?? noEvent;
+        return { calls: [typeof next === "function" ? next(body) : next] };
+      };
+    const told = {
+      role: "user",
+      content:
+        "There will be no more lookup results. Write the answer to the question now, from what the lookups gave. Say plainly what you did not find or could not check.",
+    };
+    const plan: Call = ["mail_search", { query: "plan" }];
+    const other = (query: string): Call => ["mail_search", { query }];
+    const search = eager(LOOKUP, plan);
+    const read =
+      (n: number) =>
+      (body: Body): Call => ["mail_read", { handle: results(body)[0]?.messages[n]?.handle }];
+    const day: Call = ["calendar_events", DAY];
+    const list = eager(LOOKUP, day);
+    const next = { start: DAY.end, end: "2026-12-25T00:00:00-06:00", calendar: "personal" };
+    const tomorrow: Call = ["calendar_events", next];
+    const firstEvent = (body: Body): Call => [
+      "calendar_event",
+      { handle: results(body)[0]?.events[0]?.handle },
+    ];
+    const inbox = withMail([{ id: "m1" }, { id: "m2" }]);
+    const texts = withMail(["m1", "m2"].map((id) => ({ id, text: id.repeat(2_048) })));
+    const mail = (reply = inbox, task = {}): Setup => {
+      return { policy: { ...WITH_MAIL, limits: { ...fake.basePolicy().limits, task } }, reply };
+    };
+    const pages = (calendarPages: number) => ({
+      policy: { limits: { ...fake.basePolicy().limits, task: { calendarPages } } },
+    });
+    const without =
+      (lost: RegExp, reply = inbox) =>
+      (req: fake.SeenRequest) => {
+        const [format, q] = ["format", "q"].map((name) => req.url.searchParams.get(name));
+        return lost.test(`${req.url.pathname} ${format} ${q}`) ? { status: 404 } : reply(req);
+      };
+    const refused = "Not looked up. Use a handle from a result to this message.";
+    // Google has no further page of these, and bob has no room for all of them.
+    const events = Array.from({ length: 40 }, (_, i) => event(`e${i}`, "x".repeat(200)));
+    const mails = ["m1", "m2", "m3", "m4", "m5"].map((id) => ({ id, subject: '"'.repeat(200) }));
+    const many = (req: fake.SeenRequest) =>
+      req.url.pathname.startsWith("/gmail/") ? withMail(mails)(req) : { json: { items: events } };
+    const full = eager(LOOKUP, ["mail_search", { query: "plan", limit: 5 }]);
+    const small = { ...mail(many), block: BLOCK.replace("16384", "8192") };
+    const more = ["events", "messages"].map((rows) => `There are more ${rows} than these.`);
+    for (const [about, step, setup, writes, held = []] of [
+      ["all read", list, {}, true, ["dentist", "school play", refused]],
+      ["the same again", eager(...Array(7).fill(LOOKUP)), {}, true],
+      ["mail, all read", search, mail(), true, ["dentist", "text of m1", "text of m2"]],
+      ["no room for all rows", full, small, true, more],
+      ["a limit on searches", eager(plan, other("a"), other("b"), other("c")), mail(), true],
+      ["one tool that is none", eager(["web_fetch", {}], LOOKUP), {}, true],
+      ["only a tool that is none", eager(...Array(7).fill(["web_fetch", {}])), {}, false],
+      ["no lookup with a result", eager(), {}, false],
+      ["a calendar", list, { reply: without(/team-share/, calendars) }, false],
+      ["a calendar of a further look, by a limit", list, pages(2), true],
+      ["a further look, by a limit", eager(LOOKUP, tomorrow), pages(1), true],
+      ["a calendar, by a limit", eager(plan, day), mail(inbox, { requests: 4 }), false],
+      ["all calendars, by a limit", eager(plan, day), mail(inbox, { requests: 3 }), false],
+      ["an event, by a limit", eager(LOOKUP, firstEvent), mail(inbox, { requests: 1 }), false],
+      ["the search", search, mail(without(/\/messages /)), false],
+      ["the search, by a limit", search, mail(inbox, { requests: 1 }), false],
+      ["the first message", search, mail(without(/\/m1 /)), false],
+      ["that, then a result", eager(plan, LOOKUP), mail(without(/\/m1 /)), false],
+      ["that, in call seven", eager(LOOKUP, ...none(5), plan), mail(without(/\/m1 /)), false],
+      ["a second search", eager(plan, other("a")), mail(without(/\/messages null a$/)), false],
+      ["the first message, by a limit", search, mail(inbox, { requests: 2 }), false],
+      ["that of a second search", eager(plan, other("a")), mail(inbox, { requests: 4 }), false],
+      ["the second message", search, mail(without(/\/m2 /)), false],
+      ["the second message, by a limit", search, mail(inbox, { requests: 3 }), false],
+      ["the text of the second message", search, mail(without(/\/m2 full/)), false],
+      ["that text, then a limit", search, mail(without(/\/m2 full/), { requests: 4 }), false],
+      ["that text, by a limit", search, mail(texts, { decodedBytes: 8_191 }), false],
+      ["both messages again", eager(plan, read(0), read(1)), mail(), true],
+      ["one, by a limit", eager(plan, read(0)), mail(inbox, { requests: 3 }), false],
+      ["one of two", eager(plan, read(0), read(1)), mail(inbox, { requests: 4 }), false],
+    ] as Array<[string, Step, Setup, boolean, string[]?]>) {
+      const h = harness([step], setup);
+      expect([about, await h.ask("any plan?")]).toEqual([
+        about,
+        writes ? "Not found." : NO_ANSWER_LINE,
+      ]);
+      expect(h.reasons).toEqual([writes ? undefined : "model call limit"]);
+      expect(h.requests).toHaveLength(8);
+      const saying = h.requests.map(({ messages }) =>
+        messages.some((m) => m.content === told.content),
+      );
+      expect([about, saying]).toEqual([about, [...Array(7).fill(false), writes]]);
+      // The eighth call has all that the seventh had, and the last result.
+      const [first, seventh, eighth] = [0, 6, 7].map((n) => h.requests[n] as Body);
+      const { messages } = eighth;
+      expect(messages[1]).toEqual({ role: "user", content: "any plan?" });
+      expect(messages.slice(0, seventh.messages.length)).toEqual(seventh.messages);
+      expect([about, results(eighth).length]).toEqual([about, 7]);
+      for (const text of held) expect(JSON.stringify(results(eighth))).toContain(text);
+      if (writes) expect(messages.at(-1)).toEqual(told);
+      expect([about, eighth.tools]).toEqual([about, writes ? undefined : first.tools]);
+    }
+    // The request to correct a weekday stays the last message, and the eighth call gets no tools.
+    const look: Said = { calls: [LOOKUP] };
+    const wrong = { text: "It is on Thu, Dec 23." };
+    const h = harness([...Array(6).fill(look), wrong, { text: "It is on Wed, Dec 23." }]);
+    expect(await h.ask("when?")).toBe("It is on Wed, Dec 23.");
+    expect(h.requests[7]?.tools).toBeUndefined();
+    expect(h.requests[7]?.messages.at(-1)?.content).toStartWith("Dec 23, 2026 is a Wednesday.");
+  });
+
   it("bounded: a question without an answer ends in one fixed line, and the next one works", async () => {
     for (const [each, reason, calls] of [
       [{ calls: [LOOKUP] }, "model call limit", 8],
