@@ -93,6 +93,17 @@ export function loadRoleFrom(roots: readonly string[], role: BobRole): RoleTempl
       // The parser's message can quote the file, so it is left out.
       throw new Error(`${configPath} is not valid JSON. The file ships with bob: reinstall bob.`);
     }
+    if (config === null || typeof config !== "object" || Array.isArray(config)) {
+      throw new Error(
+        `${configPath} must be a JSON object. The file ships with bob: reinstall bob.`,
+      );
+    }
+    const allow: unknown = (config.tools as { allow?: unknown } | null | undefined)?.allow;
+    if (!Array.isArray(allow) || !allow.every((name) => typeof name === "string")) {
+      throw new Error(
+        `${configPath}: "tools.allow" must be a list of tool names. The file ships with bob: reinstall bob.`,
+      );
+    }
     let session: SessionBudget | undefined;
     if (config.session !== undefined) {
       if (

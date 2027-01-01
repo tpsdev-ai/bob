@@ -1,0 +1,1 @@
+- **A `role.json` without a list of tools is refused by name (#674).** A `role.json` that is `null` ended in a TypeError that did not name the file. One that is an object without `tools.allow`, or a list, loaded as a role without a list of tools. bob now refuses both and names the file and the remedy. An empty list of tools still loads.
