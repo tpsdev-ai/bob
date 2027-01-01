@@ -364,13 +364,48 @@ describe("private answers (bob#478)", () => {
       for (const n of [1, 2, 3]) await h.ask(`${long(n)[0]}${n === 3 ? "" : "more"}`);
       await h.ask("question-4");
       const [first] = results(h.requests[6]);
-      return first?.earlier;
+      return first;
     };
     const all = [1, 2, 3].map(taken);
-    expect(await ask(32_768)).toEqual(all);
+    const three = await ask(32_768);
+    expect(three.earlier).toEqual(all);
     // 4,096 characters hold two of them, 2,048 one.
-    expect(await ask(16_384)).toEqual(all.slice(1));
-    expect(await ask(8_192)).toEqual(all.slice(2));
+    expect((await ask(16_384)).earlier).toEqual(all.slice(1));
+    expect((await ask(8_192)).earlier).toEqual(all.slice(2));
+    // A quarter of this window is exactly what the three take; of the next one it is a character less.
+    const quarter = JSON.stringify(three).length;
+    expect((await ask(4 * quarter)).earlier).toEqual(all);
+    expect((await ask(4 * quarter - 1)).earlier).toEqual(all.slice(1));
+  });
+
+  it("earlier-shares: what the earlier questions take is missing for the results, so that all stay within the context window", async () => {
+    const room = 8_192;
+    const mails = ["m1", "m2", "m3"].map((id) => ({ id, text: "a plan ".repeat(3_000) }));
+    const search: Said = { calls: [["mail_search", { query: "plan" }]] };
+    const read = (body: Body): Said => ({
+      calls: results(body)
+        .find(({ messages }) => messages !== undefined)
+        .messages.map(({ handle }: { handle: string }) => ["mail_read", { handle }]),
+    });
+    const setup = {
+      policy: WITH_MAIL,
+      reply: withMail(mails),
+      block: BLOCK.replace("16384", String(room)),
+    };
+    const first = { text: "a".repeat(1_000) };
+    const h = harness([search, read, first, search, read, { text: "ok" }], setup);
+    await h.ask("q".repeat(500));
+    expect(await h.ask("what is the plan?")).toBe("ok");
+    const [earlier, ...said] = results(h.requests[5]).map(
+      (result) => JSON.stringify(result).length,
+    );
+    expect(said).toHaveLength(4);
+    expect(earlier).toBeGreaterThan(1_500);
+    const taken = said.reduce((sum, size) => sum + size, 0);
+    expect(taken).toBeLessThan(room - earlier);
+    // Without an earlier question the same lookups take more than that.
+    const alone = results(h.requests[2]).map((result) => JSON.stringify(result).length);
+    expect(alone.reduce((sum, size) => sum + size, 0)).toBeGreaterThan(room - earlier);
   });
 
   it("local-only: a keyed row, another base URL, a proxy variable or debug logging stops model requests", async () => {
