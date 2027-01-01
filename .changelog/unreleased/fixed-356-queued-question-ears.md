@@ -1,1 +1,1 @@
-- **A spoken question that waits behind another turn is not answered when the sidecar's ears failed or stopped meanwhile (#356).** `voice.capture` still accepts only `false`.
+- **A spoken question that waited behind another turn is not answered when the sidecar's ears are off or in error at its start (#356).** `voice.capture` still accepts only `false`.

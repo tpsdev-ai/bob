@@ -1653,10 +1653,16 @@ describe("bob#356 V2a — mute or disconnect while a voice turn is queued", () =
     expect(world.voicePrompts).toEqual([]);
   });
 
-  it("ears that report playing while the voice turn waits do not stop it", async () => {
+  it.each([
+    ["playing", ["playing"]],
+    ["off and then listening again", ["off", "listening"]],
+  ])("ears that report %s while the voice turn waits do not stop it", async (_name, states) => {
     const { world, result } = await queuedThenRestored(async (w) => {
       const line = captureOnHealth(w.wired, w.state) as { ears: object };
-      await w.wired.handleLine({ ...line, ears: { ...line.ears, state: "playing" } });
+      for (const state of states) {
+        await w.wired.handleLine({ ...line, ears: { ...line.ears, state } });
+        expect(w.wired.link().ears).toBe(state as never);
+      }
     });
     expect(result).toEqual({ kind: "admitted", action: "voice" });
     expect(world.voicePrompts).toHaveLength(1);
