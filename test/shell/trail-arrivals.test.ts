@@ -22,7 +22,12 @@ import { launcherTurnRunner, MailConsumer } from "../../src/shell/mail-consumer.
 import { auditTrail } from "../../src/shell/trail/audit.js";
 import { openTrail, type TrailRecorder } from "../../src/shell/trail/record.js";
 import { notTaken } from "../../src/shell/trail/tell.js";
-import { readyLink, TEST_SIDECAR_VERSION } from "../capabilities/reachy/handshake.js";
+import {
+  readyVoiceLink,
+  TEST_CAPTURE_ON,
+  TEST_SIDECAR_VERSION,
+  testClock,
+} from "../capabilities/reachy/handshake.js";
 import {
   keyResolver,
   mailRecord,
@@ -299,7 +304,7 @@ type AdmitTurn = ReturnType<typeof createBoundAdmission>["admitTurn"];
 /** The reachy core on a ready link; `admitVoiceTurn` absent is the core with no voice admission.
  *  `clock.ms` is its monotonic clock, and `logs` has its log lines. */
 async function reachy(admitVoiceTurn?: AdmitTurn) {
-  const clock = { ms: 0 };
+  const clock = testClock();
   const logs: string[] = [];
   const state: PolicyState = {
     profile: "voice",
@@ -320,11 +325,12 @@ async function reachy(admitVoiceTurn?: AdmitTurn) {
     store: new NoStore(),
     state,
     sidecarVersion: TEST_SIDECAR_VERSION,
-    monotonicMs: () => clock.ms,
+    ...TEST_CAPTURE_ON,
+    monotonicMs: clock.now,
     ...(admitVoiceTurn !== undefined ? { admitVoiceTurn } : {}),
     log: (text) => logs.push(text),
   });
-  await readyLink(wired, state);
+  await readyVoiceLink(wired, state, clock);
   return Object.assign(wired, { state, clock, logs });
 }
 
@@ -375,7 +381,7 @@ describe("the reachy capability's drops", () => {
     );
     const first = wired.handleLine(transcript("jarvis, one"));
     // Late enough for the rate limit.
-    wired.clock.ms += VOICE_ADMISSION_INTERVAL_MS;
+    wired.clock.advance(VOICE_ADMISSION_INTERVAL_MS);
     expect(await wired.handleLine(transcript("jarvis, two"))).toEqual({ kind: "drop" });
     expect(wired.logs.join()).toContain("VOICE_CAPACITY_FULL");
     expect(lines()).toEqual([line(2, { org: "voice", why: "busy" })]);
@@ -416,7 +422,7 @@ describe("the reachy capability's drops", () => {
       a.start();
       const wired = await reachy(a.admitTurn);
       await wired.handleLine(transcript(`jarvis, ${MARK}`));
-      wired.clock.ms += VOICE_ADMISSION_INTERVAL_MS;
+      wired.clock.advance(VOICE_ADMISSION_INTERVAL_MS);
       wired.disconnected();
       expect(wired.state.mute).toBe(false);
       await wired.handleLine(transcript(`jarvis, ${MARK}`));
