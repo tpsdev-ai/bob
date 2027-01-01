@@ -851,15 +851,21 @@ describe.skipIf(!PROOFS)("bob#356 V2b 1b — build-stt.sh refuses before it buil
     const args = ["-x", BUILD, "--source", required("BOB_STT_SOURCE"), output];
     const env = { PATH: tools(), TMPDIR: scratch };
     const { stderr } = spawnSync("/bin/sh", args, { encoding: "utf8", env });
-    // The shell's trace of each git command, but for those whose errors the script drops.
+    // What the shell's trace says of the protocol and of git, in order.
+    const order = stderr.split("\n").flatMap((line) => {
+      const [, protocol, git] =
+        /^\++ (?:(PROTOCOL=.*)|clean \/usr\/bin\/git (?:-C \S+ )?(\S+).*)$/.exec(line) ?? [];
+      return protocol ?? git ?? [];
+    });
+    const git = ["rev-parse", "status", "init", "fetch", "checkout", "rev-parse"];
+    expect(order).toEqual(["PROTOCOL=file", ...git, "PROTOCOL=file"]);
+    // What clean gives git. The script drops the first command's errors, and with them this line.
     const traced = stderr.split("\n").filter((line) => /\/env -i .* \/usr\/bin\/git /.test(line));
     const given = traced.map((line) => [
       /GIT_ALLOW_PROTOCOL=(\S*)/.exec(line)?.[1],
       / \/usr\/bin\/git (?:-C \S+ )?(\S+)/.exec(line)?.[1],
     ]);
-    expect(given).toEqual(
-      ["status", "init", "fetch", "checkout", "rev-parse"].map((command) => ["file", command]),
-    );
+    expect(given).toEqual(git.slice(1).map((command) => ["file", command]));
     const [, tree = "", , build = "", ...settings] = readFileSync(asked, "utf8").split("\n");
     expect(build).toBe(join(tree, "../build"));
     const names = `-ffile-prefix-map='${tree}'=whisper.cpp`;
