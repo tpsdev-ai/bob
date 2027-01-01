@@ -194,6 +194,11 @@ describe("role.json value validation (#365, #600)", () => {
     expect(tools).toEqual({ allow: ["bash", "read"], allowResidentShell: true });
     expect(stampedToolAllowlist(tools.allow)).toEqual(["bash", "read"]);
   });
+
+  it("leaves another blank character in a tool name, so that a session refuses it as before", () => {
+    writeRole({ tools: { allow: ["\u00a0bash"] } });
+    expect(loadRoleFrom([rolesRoot], "custom").tools.allow).toEqual(["\u00a0bash"]);
+  });
   it.each(["true", 1, null])("refuses privateMemories %j, naming the file and the key", (value) => {
     const configPath = writeRole({ privateMemories: value });
     expect(() => loadRoleFrom([rolesRoot], "custom")).toThrow(
