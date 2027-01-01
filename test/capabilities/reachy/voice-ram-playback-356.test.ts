@@ -635,15 +635,18 @@ describe.skipIf(!DARWIN)("bob#356 V2b 1a — the afplay deny under the real sand
 
 describe.skipIf(!DARWIN)("bob#356 V2b — the sidecar under its profile", () => {
   it.each([
-    ["with a command that names the speech-to-text job's socket and model", true],
-    ["with the command from before that job", false],
+    ["with a command that names the speech-to-text job's socket and model", true, false],
+    ["with a command that also names a microphone's record", true, true],
+    ["with the command from before that job", false, false],
   ])(
-    "%s, it speaks and reports the model it was given",
-    async (_name, named) => {
+    "%s, it speaks and reports the model it was given and that no device is there",
+    async (_name, named, recorded) => {
       const inst = install();
       const socket = join(inst.base, "stt.sock");
       const model = join(inst.base, "stt-model");
       writeFileSync(model, "fixture model");
+      const record = join(inst.base, "microphone.record");
+      writeFileSync(record, "no such device\n");
       const [prefix, real] = JSON.parse(
         spawnSync(
           "/usr/bin/python3",
@@ -662,6 +665,7 @@ describe.skipIf(!DARWIN)("bob#356 V2b — the sidecar under its profile", () => 
         WORK_DIR: inst.work,
         SOCKET: inst.sock,
         ...(named ? { STT_SOCKET: socket, STT_MODEL: model } : {}),
+        ...(recorded ? { MICROPHONE: record } : {}),
       };
       const confined = [
         "/usr/bin/sandbox-exec",
@@ -671,7 +675,10 @@ describe.skipIf(!DARWIN)("bob#356 V2b — the sidecar under its profile", () => 
         real,
         "-I",
       ];
-      const options = named ? ["--stt-socket", socket, "--stt-model", model] : [];
+      const options = [
+        ...(named ? ["--stt-socket", socket, "--stt-model", model] : []),
+        ...(recorded ? ["--microphone", record] : []),
+      ];
       const sc = start(inst, {}, "absent", confined, options);
       await waitFor(() => sc.log().includes("listening") || sc.exit() !== undefined, "listening");
       expect(sc.exit(), sc.log()).toBeUndefined();
@@ -688,7 +695,10 @@ describe.skipIf(!DARWIN)("bob#356 V2b — the sidecar under its profile", () => 
       const sttModelHash = named
         ? createHash("sha256").update("fixture model").digest("hex")
         : null;
-      expect(lines[0]).toMatchObject({ type: "health", ears: { sttModelHash } });
+      const code = "VOICE_DEVICE_UNAVAILABLE";
+      expect(lines[0]).toMatchObject({ type: "health", ears: { code, sttModelHash } });
+      // Under the profile it read the record, and asked CoreAudio for that device.
+      if (recorded) expect(sc.log()).toContain(`input.no_device code=${code} reason=no-device`);
     },
     30_000,
   );

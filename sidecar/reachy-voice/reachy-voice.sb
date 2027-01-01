@@ -10,9 +10,10 @@
 ;;   SOCKET         the one UNIX socket the sidecar listens on
 ;;   STT_SOCKET     the speech-to-text job's socket (connect)
 ;;   STT_MODEL      that job's model file (read: the sidecar reports its sha256)
+;;   MICROPHONE     the record that names the microphone (read; capture)
 ;;
-;; Without the last two the profile still loads, and refuses what they allow: a
-;; job whose command is from before them goes on speaking.
+;; Without the last three the profile still loads, and refuses what they allow:
+;; a job whose command is from before them goes on speaking.
 ;;
 ;; P1/P3 in test/capabilities/reachy/isolation.test.ts show each probed operation
 ;; succeeding without this profile first (unregistered mach names are excluded).
@@ -79,9 +80,16 @@
 
 ;; Audio OUTPUT for the sidecar's own PortAudio stream: the HAL and the
 ;; component registrar only (no analytics, no preferences daemon, no
-;; network-capable service). Nothing here opens an input device; capture is
-;; out of V1 entirely.
+;; network-capable service).
 (allow mach-lookup
        (global-name "com.apple.audio.audiohald")
        (global-name "com.apple.audio.coreaudiod")
        (global-name "com.apple.audio.AudioComponentRegistrar"))
+
+;; Audio INPUT, only for a command with MICROPHONE: the launch job's has it,
+;; proof.py's have not. tccd answers what the account decided about the
+;; microphone: without it the answer reads as a refusal.
+(when (param "MICROPHONE")
+      (allow device-microphone)
+      (allow file-read* (literal (param "MICROPHONE")))
+      (allow mach-lookup (global-name "com.apple.tccd")))

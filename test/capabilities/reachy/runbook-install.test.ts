@@ -271,6 +271,21 @@ function run(
   };
 }
 
+describe("bob#356 V2b — RUNBOOK step 5's record of the microphone", () => {
+  it("its block writes the UID as one line, mode 0644 under any umask, with root's ownership", () => {
+    const text = readFileSync(RUNBOOK, "utf8");
+    const block = /^```sh\n(MICROPHONE_UID=[\s\S]*?)^```$/m.exec(text)?.[1] ?? "";
+    expect(block).toContain("sudo chown root:wheel $INSTALL/microphone.record\n");
+    const uid = "Maker:Speaker phone $HOME:1,2";
+    const filled = `umask 077; mkdir "$INSTALL"\n${block.replace("<the uid>", uid)}`;
+    const { install, output } = run({}, {}, { block: filled });
+    const record = join(install, "microphone.record");
+    expect(existsSync(record), output).toBe(true);
+    expect(readFileSync(record, "utf8")).toBe(`${uid}\n`);
+    expect(statSync(record).mode & 0o777).toBe(0o644);
+  });
+});
+
 describe("bob#356 — RUNBOOK step 3's failure orders", () => {
   it("runs the block the RUNBOOK holds, not a copy", () => {
     // Only the two pin files' paths are replaced, each once.
@@ -301,13 +316,14 @@ describe("bob#356 — RUNBOOK step 3's failure orders", () => {
     }
   });
 
-  it("installs the sidecar, the ears, both profiles, the proof tools and the job's derivation", () => {
+  it("installs the sidecar, the ears, the microphone, both profiles, the proof tools and the job's derivation", () => {
     const { install } = run();
     const files = readdirSync(install).sort();
     expect(files).toEqual([
       "ears.py",
       "egress-probe.py",
       "launch.py",
+      "microphone.py",
       "proof.py",
       "reachy-stt.sb",
       "reachy-voice.sb",

@@ -1,9 +1,10 @@
 # reachy-voice sidecar — operator runbook (bob#356 V1, "mouth")
 
 The voice sidecar speaks for a jarvis-class agent; its intended output is a USB
-speakerphone, which is unverified until the step 7 playback check passes. As
-started here it only **speaks**: it has no microphone, loads no wake model, uses
-no speech-to-text, and reports wake mode `off`. It is untrusted (bob#180 §3.2):
+speakerphone, which is unverified until the step 7 playback check passes. For
+bob it only **speaks**: bob asks for no capture yet, and for a client that asks
+for none the sidecar opens no microphone, loads no wake model, uses no
+speech-to-text, and reports wake mode `off`. It is untrusted (bob#180 §3.2):
 it runs as its own unprivileged macOS user, under the deny-default seatbelt
 profile `reachy-voice.sb`, and listens on one UNIX socket. For every `say` bob
 SENDS, bob applies its policy and writes its audit record first; a process that
@@ -18,8 +19,9 @@ Files in this directory:
 
 | File | What it is |
 | --- | --- |
-| `sidecar.py` | The sidecar (Python 3.9+; it plays speech with sounddevice from `$PIPER_DIR/lib`). Reports version `0.2.0`. It can listen for a bob that asks for capture, but not as started here: it has no microphone, and then reports `VOICE_DEVICE_UNAVAILABLE` and goes on speaking. |
-| `ears.py` | The ears without a microphone: the filter to 16 kHz, the wake word, the 2.0 s before it, and the silence that ends an utterance: 600 ms, or 3.0 s while less than 420 ms of speech followed the wake word. `sidecar.py` loads it only when it has a microphone. |
+| `sidecar.py` | The sidecar (Python 3.9+; it plays speech with sounddevice from `$PIPER_DIR/lib`). Reports version `0.2.0`. It listens for a client that asks for capture, with the microphone that step 5's record names; without it, it reports `VOICE_DEVICE_UNAVAILABLE` and goes on speaking. |
+| `microphone.py` | The microphone: the one CoreAudio device with the record's UID. With `--list` it prints the devices with an input (step 5). |
+| `ears.py` | The ears without a microphone: the filter to 16 kHz, the wake word, the 2.0 s before it, and the silence that ends an utterance: 600 ms, or 3.0 s while less than 420 ms of speech followed the wake word. `sidecar.py` loads it only when it has a microphone and a client asks for capture. |
 | `reachy-voice.sb` | The deny-default seatbelt profile it runs under. |
 | `launch.py` | Fixed derivation of the two GUI-domain jobs, the sidecar's and with `--stt` the speech-to-text one, and their check (`--check`, run as root; step 5). |
 | `voice-launcher.c` | The intended microphone grant holder: leads the job and spawns only the profile-chain shape (step 5); with `--grant-probe` alone it spawns nothing and makes one microphone request (step 7). |
@@ -40,7 +42,8 @@ Files in this directory:
 **What bob's audit covers.** bob audits every `say` it sends. The socket below
 is 0660, owner `jarvis-sidecar`, group `jarvis-voice`: any process with access
 to it — bob's own OS user, or another member of that group — can make the
-sidecar speak without bob's policy or audit. Keep that group to bob's user.
+sidecar speak, and with `capture` in its `configure` listen and get the text,
+without bob's policy or audit. Keep that group to bob's user.
 
 ## 0. Set the names once
 
@@ -122,11 +125,12 @@ The `nobody` line is the OUTSIDER: the proof shows a user outside
 `jarvis-voice` cannot connect to the socket ([P4] on a scratch socket with the
 deployed mode and group, [P8] on the deployed one).
 
-**Re-review this rule before V2 grants `jarvis-sidecar` the microphone.** The
-`sidecar` subcommand runs a proof's stand-in Piper and output module as that user,
-confined by the profile — which allows
-the audio HAL; once that user holds the microphone, that is a capture path
-around bob's gates.
+**This rule and the microphone.** The `probe` and `sidecar` subcommands run under
+the profile without its `MICROPHONE` parameter, and then the profile refuses the
+microphone, whatever grant `jarvis-sidecar` has ([P1], [P3]). The command with the
+parameter is the launch job's (step 5): root, or that account itself, loads it, and
+it runs as that account. bob's user cannot start it through this rule, and another
+account can start that command only as itself.
 
 ## 3. Install the sidecar and Piper (root-owned, hash-recorded)
 
@@ -142,13 +146,13 @@ step 5 is done.
 ```sh
 sudo install -d -o root -g wheel -m 0755 $INSTALL $PIPER_DIR
 sudo install -o root -g wheel -m 0644 $REPO/sidecar/reachy-voice/sidecar.py \
-  $REPO/sidecar/reachy-voice/ears.py \
+  $REPO/sidecar/reachy-voice/ears.py $REPO/sidecar/reachy-voice/microphone.py \
   $REPO/sidecar/reachy-voice/reachy-voice.sb $REPO/sidecar/reachy-voice/reachy-stt.sb \
   $REPO/sidecar/reachy-voice/proof.py \
   $REPO/sidecar/reachy-voice/egress-probe.py $REPO/sidecar/reachy-voice/launch.py $INSTALL/
 # Piper: piper-tts and its dependencies from the pinned wheel set, installed
 # into a fresh $PIPER_DIR/lib.new (wheels only, no dependency resolution, no
-# bytecode compiled), with the wake word packages, which nothing uses yet, plus
+# bytecode compiled), with the wake word packages, which only ears.py uses, plus
 # the entry script the sidecar runs under its own interpreter. PIPER_INSTALL
 # records the outcome; the install commands after this block run only when it
 # is "ok". A failed swap attempts to move the old lib back and reports a failed
@@ -319,7 +323,7 @@ sudo -u $AGENT_USER sudo -n -u $SIDECAR_USER $PYTHON -I $INSTALL/proof.py open /
 ```
 
 Record those hashes in the host's install log. The release check (step 8)
-verifies the installed `sidecar.py`, `ears.py`, `reachy-voice.sb`,
+verifies the installed `sidecar.py`, `ears.py`, `microphone.py`, `reachy-voice.sb`,
 `reachy-stt.sb`, `proof.py`, `egress-probe.py` and `launch.py` are byte-identical to the reviewed checkout
 and root-owned, and that `$PIPER_DIR/piper` is byte-identical to
 `sidecar/reachy-voice/piper-entry.py` and root-owned. Under `$PIPER_DIR/lib` it
@@ -397,11 +401,12 @@ build printed. Keep the build's output in the host's install log: an ad-hoc
 grant is pinned to the cdhash; a Developer ID signature carries the designated
 requirement, and whether TCC keys the grant to it is a host measurement
 (step 7). The launcher whose fixed command names the speech-to-text job's socket
-and model comes from a changed source, so its cdhash and sha256 differ from the
-earlier build's: a host updating to it rebuilds, writes its install record,
-renders the plist again below, and does step 7's reset and consent. This
-launcher refuses the earlier command: where the sidecar's job is loaded, boot it
-out before the block below, and do this whole step before you bootstrap it.
+and model and the microphone's record comes from a changed source, so its cdhash
+and sha256 differ from the earlier build's: a host updating to it rebuilds, writes
+its install record, renders the plist again below, and does step 7's reset and
+consent. This launcher refuses the earlier command: where the sidecar's job is
+loaded, boot it out before the block below, and do this whole step before you
+bootstrap it.
 
 ```sh
 LAUNCHER=/usr/local/libexec/bob/voice-launcher
@@ -529,6 +534,30 @@ sudo launchctl bootout system/dev.tps.reachy-voice
 sudo rm /Library/LaunchDaemons/dev.tps.reachy-voice.plist
 ```
 
+**The microphone's record.** It is one line, the UID of the device that the
+sidecar opens for capture. A speakerphone can be two devices with one name; only
+the one with an input is in this list:
+
+```sh
+$PYTHON -I $INSTALL/microphone.py --list   # {"name": ..., "uid": ..., "transport": "usb", "rate": 48000.0, "muteReadable": true}
+```
+
+Write the `uid` of its line into the record, with the speakerphone plugged in:
+
+```sh
+MICROPHONE_UID='<the uid>'
+printf '%s\n' "$MICROPHONE_UID" | sudo tee $INSTALL/microphone.record >/dev/null
+sudo chown root:wheel $INSTALL/microphone.record
+sudo chmod 0644 $INSTALL/microphone.record
+```
+
+The sidecar takes a device only when it is the one device with this UID, its
+`transport` is `usb` or `bltn` (built in) and its `rate` is 48000. Otherwise, and
+without the record, its ears report `VOICE_DEVICE_UNAVAILABLE`, its log names the
+reason (`input.no_device`), and it goes on speaking. It reads the record again at
+each `configure` with capture and when the devices change, so a new record needs no
+new bootstrap. `--check` prints the UID, or `null` without a record.
+
 Render the two plists from the installed `launch.py`, with real paths for the
 profile parameters and arguments, and check them. **`--check` fails before the
 bootstrap** (`LAUNCH_NOT_LOADED`), so its red-to-green transition after the
@@ -557,7 +586,7 @@ that session's domain, then runs `--check` again; it must be green:
 sudo launchctl bootstrap gui/$SIDECAR_UID $PLIST
 sudo launchctl bootstrap gui/$SIDECAR_UID $STT_PLIST
 sudo /usr/bin/env -i DEVELOPER_DIR=/Library/Developer/CommandLineTools \
-  /usr/bin/python3 -I $INSTALL/launch.py --check   # green: {"interpreter": ..., "domain": "gui/<uid>", "launcher": ..., "stt": ...}
+  /usr/bin/python3 -I $INSTALL/launch.py --check   # green: {"interpreter": ..., "domain": "gui/<uid>", "launcher": ..., "stt": ..., "microphone": ...}
 ```
 
 **The speech-to-text job.** launchd holds the socket `$STATE/run/stt.sock` and
@@ -608,6 +637,7 @@ executed or times out.
 | `LAUNCH_STT_PROGRAM_RECORD`, `LAUNCH_STT_PROGRAM_HASH` | a record that is not the `commit=` and `sha256=` lines of `build-stt.sh`; a program whose sha256 differs from it |
 | `LAUNCH_STT_PROGRAM_NOT_ARM64`, `LAUNCH_STT_PROGRAM_LIBRARY` | a program for another processor than Apple's, or for more than one; a program that links a library outside `/System/Library` and `/usr/lib`, or whose libraries `otool` does not list |
 | `LAUNCH_STT_MODEL_HASH` | a model whose sha256 is not the one pinned in `launch.py` |
+| `LAUNCH_MICROPHONE_PATH`, `LAUNCH_MICROPHONE_MODE`, `LAUNCH_MICROPHONE_RECORD` | a microphone's record that is no regular file at its pinned path, or behind a link; one not owned by root or not mode exactly 0644; one that is not one line. No record is no refusal |
 | `LAUNCH_STT_SOCKET_PATH`, `LAUNCH_STT_SOCKET_MODE` | no socket at `$STATE/run/stt.sock`; a socket not owned by `$SIDECAR_USER` or not mode exactly 0600 |
 | `LAUNCH_NOT_LOADED`, `LAUNCH_LOADED_TWICE`, `LAUNCH_NOT_SIDECAR_GUI_DOMAIN` | either label loaded in zero domains, in two, or in one that is not `gui/<sidecar uid>` (`system`, `user/<uid>`, another account's GUI domain) |
 | `LAUNCH_LOADED_FROM_OTHER_PLIST`, `LAUNCH_DOMAIN_UNREADABLE` | a GUI job loaded from another plist; a domain whose `launchctl print` exits nonzero with any status but 112 or 113 (from any domain) or 125 (from a `gui/` domain only; `system` and `user/` domains never accept it) |
@@ -631,12 +661,13 @@ another setting (`KeepAlive`, `RunAtLoad`, a log path) did. A launcher rebuild
 at its fixed path changes neither; the bootout and bootstrap load the job
 again, configured as before, with the new binary at the same path.
 
-The mute bob sees is the **sidecar-reported mute**. V1's sidecar does not read
-the speakerphone's hardware switch: `--device-mute absent` is the operator's
-statement that no capture device is read in V1, and the sidecar then reports
-`muted: false`. Without it the sidecar reports `muted: true` (unknown is muted)
-and bob refuses every `say`. V2 replaces this with the HID mute reader; a
-software-only mute does not qualify.
+The mute bob sees is the **sidecar-reported mute**. While a client with capture on
+is connected and the microphone is there, it is the mute that CoreAudio has for
+that device's input: on, the sidecar closes the input and refuses each `say`; not
+readable, it does the same and reports `VOICE_MUTE_UNREADABLE`. Otherwise it is
+what `--device-mute` says: with `absent`, as in the job's command, `muted: false`;
+without it `muted: true` (unknown is muted), and bob refuses every `say`. Whether
+the button on the speakerphone moves CoreAudio's mute is a host measurement.
 
 The sidecar plays speech from memory: it reads Piper's PCM into memory and plays
 it with sounddevice on the session's default output device; it writes no speech
@@ -661,7 +692,7 @@ capabilities:
   - reachy
 
 voice:
-  wakeName: jarvis          # bob-owned; pushed to the sidecar (it does not listen yet)
+  wakeName: jarvis          # bob-owned; pushed to the sidecar (no capture yet)
 
 reachy:
   socket: /usr/local/var/bob/reachy-voice/run/voice.sock
@@ -748,8 +779,14 @@ appears and that it names the launcher (not `sandbox-exec` or Python) before
 anyone clicks **Allow**; if it names anything else, deny it and stop. A missed or denied dialog is
 fixed there in **System Settings > Privacy & Security > Microphone** (switch
 `voice-launcher` on); that list has no "+" button, and an MDM profile cannot
-grant Microphone. In this release the sidecar opens no input (it is started
-without a microphone): the one request is the grant probe's.
+grant Microphone. In this release bob asks for no capture, so the one request is
+the grant probe's.
+
+With capture on the sidecar reads the account's decision before it opens the
+input. Refused: it opens nothing and its ears report
+`VOICE_MIC_PERMISSION_REQUIRED` until the next `configure` or another device. Not
+decided: it opens the input, and reports that code until sound comes. Otherwise
+`VOICE_CAPTURE_INCONCLUSIVE` holds until the first sample that is not 0.
 
 **The grant probe.** `voice-launcher --grant-probe` makes one microphone
 request from the installed launcher itself. Run it as `$SIDECAR_USER`, at a
@@ -894,7 +931,8 @@ account database); the agents root is `<that account's home>/agents`. It require
 [P1]/[P3] deny-default confinement, as this user and as `jarvis-sidecar`: the
 probed operations are each denied — TCP (IPv4, IPv6), UDP, mDNS and
 other-UNIX-socket connects, a forked child's TCP connect, an exec of
-`/usr/bin/true`, the probed mach service lookups, and a file read and a write
+`/usr/bin/true`, the probed mach service lookups, the microphone (the proof asks
+the sandbox and opens none), and a file read and a write
 outside the sidecar's directories (the profile allows fork and its named exec
 paths, so a child is not itself denied; its network call is) — each probed denial shown
 to succeed unconfined first — as THIS user, since the sudo rule allows no
@@ -939,7 +977,7 @@ missing fails the check.**
 
 `stt.c` turns one utterance into text with whisper.cpp, on the CPU. Step 3
 installs it with its model, and step 5 its job. The sidecar connects to the job's
-socket for an utterance, and only when it listens, so nothing starts the program
+socket for an utterance, and only when it listens, which bob does not ask for
 yet.
 
 Building it needs cmake, the Command Line Tools and, for whisper.cpp's source,
@@ -951,8 +989,9 @@ whisper.cpp from a clean checkout of that commit instead of the network, and
 
 ## Third-party parts of the ears
 
-Step 3 installs these for `ears.py`, which no sidecar loads as started here, and
-for the speech-to-text program. bob's repository holds none of these files.
+Step 3 installs these for `ears.py`, which the sidecar loads only for a client that
+asks for capture, and for the speech-to-text program. bob's repository holds none of
+these files.
 
 | Part | Source | Licence (SPDX) |
 | --- | --- | --- |

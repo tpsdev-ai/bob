@@ -10,7 +10,8 @@
 //        shown to SUCCEED unconfined (a mach service name this macOS does not
 //        register has no control and is excluded; at least two must have one).
 //        Connecting to the speech-to-text job's socket and reading its model
-//        work; moving or removing that socket is refused.
+//        work; moving or removing that socket is refused, and so is the
+//        microphone: proof.py's command names none.
 //   [P2] The REAL sidecar under that profile round-trips the reachy-voice/2
 //        handshake and a `say` with bob's REAL client over the one authorized
 //        socket; the speech artifact is 0600 in a 0700 directory while it plays
@@ -127,6 +128,7 @@ const DARWIN = process.platform === "darwin";
 const INSTALLED_FILES = [
   "sidecar.py",
   "ears.py",
+  "microphone.py",
   "reachy-voice.sb",
   "reachy-stt.sb",
   "proof.py",
@@ -477,6 +479,7 @@ async function proveConfinement(as: string | undefined) {
       unixOther: net.otherSock,
       mdns: "/var/run/mDNSResponder",
       mach: MACH_SERVICES,
+      microphone: true,
       childTcp4: net.p4,
       exec: "/usr/bin/true",
       readOutside: join(l.outside, "control-0644"),
@@ -522,6 +525,7 @@ async function proveConfinement(as: string | undefined) {
       "writeOutside",
       "moveStt",
       "removeStt",
+      "microphone",
     ]) {
       expect(confined[name]?.err, name).toContain("PermissionError");
     }
@@ -660,7 +664,7 @@ async function proveRoundTrip(as: string | undefined) {
 
 describe("reachy-voice isolation — deny-default confinement (seatbelt)", () => {
   proof(
-    "[P1] the shipped profile denies the probed TCP/UDP/mDNS/UNIX connects, a child's TCP connect, an exec, mach lookups and file read/write outside — each control succeeds unconfined; it allows a connect to the speech-to-text job's socket and a read of its model, and denies moving or removing that socket",
+    "[P1] the shipped profile denies the probed TCP/UDP/mDNS/UNIX connects, a child's TCP connect, an exec, mach lookups, the microphone and file read/write outside — each control succeeds unconfined; it allows a connect to the speech-to-text job's socket and a read of its model, and denies moving or removing that socket",
     seatbeltSkip,
     () => proveConfinement(undefined),
     60_000,

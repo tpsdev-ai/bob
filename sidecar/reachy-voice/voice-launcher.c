@@ -1,8 +1,8 @@
 /*
  * voice-launcher: the reachy-voice sidecar's intended microphone grant holder
- * (bob#356 V2b, slice 1a). Capture is off in this release: nothing it starts
- * requests the microphone. Its grant probe (below) does, when an operator
- * runs it.
+ * (bob#356 V2b, slice 1a). The sidecar that it starts opens the microphone only
+ * for a client that asks for capture, and bob asks for none yet. Its grant probe
+ * (below) opens it when an operator runs it.
  *
  * macOS attributes a microphone request to a "responsible" process. A platform
  * binary (/usr/bin/sandbox-exec) cannot hold a grant, and a grant to an
@@ -52,6 +52,7 @@
 #define PIPER "/usr/local/libexec/bob/piper"
 #define STATE "/usr/local/var/bob/reachy-voice"
 #define STT_MODEL "/usr/local/libexec/bob/stt/ggml-small.en.bin"
+#define MICROPHONE_RECORD "/usr/local/libexec/bob/reachy-voice/microphone.record"
 #define CLT_PYTHON "/Library/Developer/CommandLineTools/Library/Frameworks/Python3.framework"
 #define VERSIONS CLT_PYTHON "/Versions/"
 
@@ -103,6 +104,8 @@ static const struct token COMMAND[] = {
     {LITERAL, "STT_SOCKET=" STATE "/run/stt.sock"},
     {LITERAL, "-D"},
     {LITERAL, "STT_MODEL=" STT_MODEL},
+    {LITERAL, "-D"},
+    {LITERAL, "MICROPHONE=" MICROPHONE_RECORD},
     {INTERPRETER, NULL},
     {LITERAL, "-I"},
     {LITERAL, INSTALL "/sidecar.py"},
@@ -124,6 +127,8 @@ static const struct token COMMAND[] = {
     {LITERAL, STATE "/run/stt.sock"},
     {LITERAL, "--stt-model"},
     {LITERAL, STT_MODEL},
+    {LITERAL, "--microphone"},
+    {LITERAL, MICROPHONE_RECORD},
 };
 #define COMMAND_LENGTH (sizeof(COMMAND) / sizeof(COMMAND[0]))
 

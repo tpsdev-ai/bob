@@ -128,6 +128,7 @@ describe("bob#356 — proof.py, the one command the sudoers rule names", () => {
     refuse({ exec: "/private/tmp/rv-x/tts/piper" }, "spec field exec may only be /usr/bin/true");
     refuse({ mdns: "/private/tmp/rv-x/other.sock" }, "spec field mdns may only be");
     refuse({ mach: ["com.apple.trustd"] }, "spec field mach may only name the fixed services");
+    refuse({ microphone: "x" }, "spec field microphone may only be true");
     refuse({ readOutside: "/etc/hosts" }, "is not under /private/tmp/rv-");
     refuse({ listAudio: ["/Users"] }, "is not under /private/tmp/rv-");
     refuse({ tcp4: "9926" }, "spec field tcp4 must be a port");

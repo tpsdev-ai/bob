@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """reachy-voice sidecar (bob#356): it speaks, and with capture on it can listen.
 
-The voice-profile sidecar. Started as it is today it has NO microphone: for a
-bob that asks for capture it reports its ears as VOICE_DEVICE_UNAVAILABLE and
-goes on speaking. main() takes an object for the microphone; only the tests
-give one. The sidecar is UNTRUSTED by design (bob#180 §3.2): it runs as its own
+The voice-profile sidecar. It opens the microphone only while a client that
+asked for capture is connected; bob asks for none yet. The device is the one
+that the record --microphone names (microphone.py); without it the ears report
+VOICE_DEVICE_UNAVAILABLE and the mouth goes on.
+The sidecar is UNTRUSTED by design (bob#180 §3.2): it runs as its own
 unprivileged OS user under the deny-default sandbox profile beside it
 (reachy-voice.sb), and it listens on one UNIX socket. bob applies its policy
 and writes its audit record before each `say` it SENDS (`configure` and state
@@ -18,8 +19,9 @@ Protocol (reachy-voice/2, one JSON object per line, bob -> sidecar commands
      generation, capture}. Until it does, every other command is ignored.
   2. the sidecar answers with a strict health line: its own version and device
      profile (never bob's), the wake name and generation bob pushed, its mute
-     (what --device-mute says; the hardware switch is not read) and ok (the
-     mouth's status); then its ears part: capture as bob asked, the mode
+     (with capture on and the device there, the device's own; else what
+     --device-mute says) and ok (the mouth's status); then its ears part:
+     capture as bob asked, the mode
      ("trained" with a loaded wake word model, else "off"), that model's
      trainedPhrase and modelHash (or null), and ears {state, code,
      sttModelHash} (see Sidecar). With capture off: "off" and null.
@@ -36,9 +38,17 @@ Protocol (reachy-voice/2, one JSON object per line, bob -> sidecar commands
 
 Threads: the main one runs the loop (Sidecar.turn): bob's connection, the ears,
 the connection to the speech-to-text program and the timers. Speaker's runs
-Piper and the output. The microphone's only copies a block into a queue.
+Piper and the output. CoreAudio's only copy a block into a queue, or leave the
+loop a note that the devices or the mute changed.
 
 Listening (capture on):
+  - until the first sample that is not 0 the ears report a code:
+    VOICE_MIC_PERMISSION_REQUIRED while macOS has no answer about the
+    microphone, else VOICE_CAPTURE_INCONCLUSIVE. Once sound came they report
+    `listening`, also after the input was closed and opened again, until the
+    device is another one or gone;
+  - when the list of devices, the device or its mute changes, what was heard is
+    dropped, the input is closed, and the device is looked up again;
   - ears.py beside this file turns sound into utterances, with the packages in
     the Piper install's lib and its models/silero_vad.onnx;
   - each utterance goes to the socket --stt-socket, and its text comes back
@@ -68,7 +78,7 @@ Speech (local text-to-speech with Piper, played from memory):
     checks that path, not the bytes; install and the release check compare
     the bytes with portaudio.sha256. At startup an output stream is opened and closed at the voice's rate. Any of
     these failing refuses startup, as a model-hash mismatch does.
-  - This file opens no input device: a microphone is an object given to main().
+  - sounddevice opens no input: the microphone is microphone.py's.
   - Speech files an earlier version left in --work-dir (tts-*) are removed at
     startup; a sidecar that cannot remove them refuses to start.
 
@@ -80,9 +90,10 @@ Usage (normally via the operator's launcher; see RUNBOOK.md):
   sidecar.py --socket PATH --work-dir PATH --piper PATH --piper-model PATH
              --piper-model-sha256 HEX [--device-mute unknown|absent]
              [--socket-mode 0660] [--stt-socket PATH] [--stt-model PATH]
+             [--microphone PATH]
 
 Python 3.9+: the standard library, sounddevice from the Piper install, and with
-capture on what ears.py needs.
+capture on what ears.py and microphone.py need.
 """
 
 import argparse
@@ -149,6 +160,7 @@ MODEL_UNAVAILABLE = "VOICE_MODEL_UNAVAILABLE"
 WAKE_MODEL_MISMATCH = "VOICE_WAKE_MODEL_MISMATCH"
 MUTE_UNREADABLE = "VOICE_MUTE_UNREADABLE"
 PLAYBACK_UNCERTAIN = "VOICE_PLAYBACK_UNCERTAIN"
+CAPTURE_INCONCLUSIVE = "VOICE_CAPTURE_INCONCLUSIVE"
 
 
 def log(event, **fields):
@@ -358,14 +370,30 @@ def model_sha256(path):
         return None
 
 
+def load_beside(name):
+    """The module in the file <name>.py beside this one."""
+    path = os.path.join(os.path.dirname(os.path.realpath(__file__)), name + ".py")
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def load_microphone(record):
+    """microphone.py's Microphone for this record; None without one, or when the
+    file does not load: the mouth needs neither."""
+    try:
+        return load_beside("microphone").Microphone(record) if record else None
+    except Exception as err:
+        log("microphone.not_loaded", error=type(err).__name__)
+        return None
+
+
 def load_ears(install):
     """ears.py beside this file, with the packages and models of the Piper install
     (load_output put its lib first on sys.path). Returns the Ears and the sha256
     of the wake word model; raises an EarsError, or what an import raises."""
-    path = os.path.join(os.path.dirname(os.path.realpath(__file__)), "ears.py")
-    spec = importlib.util.spec_from_file_location("ears", path)
-    ears = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(ears)
+    ears = load_beside("ears")
     wake_word = ears.WakeWord(os.path.join(install, "lib"))
     end_of_speech = ears.EndOfSpeech(os.path.join(install, "models", "silero_vad.onnx"))
     return ears.Ears(ears.Downsampler(), wake_word, end_of_speech), wake_word.model_sha256
@@ -537,9 +565,15 @@ class Hearing:
     """Sound in, text out: the microphone, ears.py and the speech-to-text program.
     Only the loop calls this.
 
-    The microphone is an object with open(take) and close(). Between the two, a
-    thread of its own calls take(block). Either may raise; after an open that
-    raised it is closed."""
+    The microphone is an object with four calls; each but leave() may raise:
+      look(changed)  its device, and the device's mute: True, False, or None when
+                     it cannot be read. Raises when there is no device. From then
+                     on any thread may call changed(): look again.
+      leave()        the end of that.
+      open(take)     opens the input of that device; then any thread may call
+                     take(block). Returns the code that holds until the first
+                     sound, or None. After an open that raised it is closed.
+      close()        the end of that."""
 
     def __init__(self, microphone, install, stt_socket, stt_sha256, waker):
         self._microphone = microphone
@@ -554,7 +588,10 @@ class Hearing:
         self._dropped = 0  # of the Input's counter, what was counted here
         self.stt_sha256 = stt_sha256
         self.wake_sha256 = None  # the loaded model's; None when none is loaded
+        self.device = None  # what the microphone's look() gave
+        self.mute = None  # that device's
         self.fault = None  # the code for which it does not listen
+        self.silent = None  # the code until the device gives its first sound
 
     def _count(self, name, by=1):
         self._counts[name] += by
@@ -567,10 +604,35 @@ class Hearing:
         self._ears = self.wake_sha256 = None
         log("ears.failed", error=type(err).__name__, code=self.fault)
 
+    def _no_input(self, event, err):
+        """The microphone raised: its code, or that there is no device."""
+        reason = getattr(err, "reason", type(err).__name__)
+        self.fault = getattr(err, "code", DEVICE_UNAVAILABLE)
+        log(event, code=self.fault, reason=reason)
+
+    def look(self, changed):
+        """Reads the microphone's device and its mute. True when it is another one
+        than before, or gone: then only sound shows again that it works."""
+        before, self.device, self.mute = self.device, None, None
+        if self._microphone is not None:
+            try:
+                self.device, self.mute = self._microphone.look(changed)
+            except Exception as err:
+                self._no_input("input.no_device", err)
+        if self.device == before:
+            return False
+        self.silent = CAPTURE_INCONCLUSIVE
+        return True
+
+    def leave(self):
+        """No client asks for capture any more: the device is not watched."""
+        if self._microphone is not None:
+            self._microphone.leave()
+
     def prepare(self):
         """Loads what listening needs, or sets the fault."""
         self.fault = None
-        if self._microphone is None:
+        if self.device is None:
             self.fault = DEVICE_UNAVAILABLE
         elif self.stt_sha256 is None or not self._stt_listens():
             self.fault = MODEL_UNAVAILABLE
@@ -596,12 +658,14 @@ class Hearing:
         self._input = Input(self._waker)
         self._dropped = 0
         try:
-            self._microphone.open(self._input.take)
+            silent = self._microphone.open(self._input.take)
         except Exception as err:
-            log("input.open_failed", error=type(err).__name__)
             self._input.close()
             self._input = None
-            self.fault = DEVICE_UNAVAILABLE
+            self._no_input("input.open_failed", err)
+            return
+        if self.silent is not None:
+            self.silent = silent
 
     def drop(self):
         """Closes the input, overwrites our buffers and hangs up on the program:
@@ -613,8 +677,7 @@ class Hearing:
             try:
                 self._microphone.close()
             except Exception as err:
-                log("input.close_failed", error=type(err).__name__)
-                self.fault = DEVICE_UNAVAILABLE
+                self._no_input("input.close_failed", err)
             try:
                 self._ears.stop()
             except Exception as err:  # the buffers are overwritten all the same
@@ -630,6 +693,11 @@ class Hearing:
         """Gives ears.py the blocks that wait now, and an utterance to the program."""
         for _ in range(self._input.waiting() if self._input else 0):
             block = self._input.pop()
+            if self.silent is not None:
+                if block.count(0) == len(block):
+                    continue  # nothing but zeros, and not for the ears
+                self.silent = None
+                log("input.sound")
             try:
                 utterance = self._ears.feed(block)
             except Exception as err:
@@ -784,7 +852,8 @@ class Sidecar:
 
     The ears, as bob sees them: `off` with capture off; `playing` from before a
     line's synthesis to 500 ms after its end; `error` with a code; else
-    `listening`, and then the input is open unless the sidecar reports muted."""
+    `listening`. The input is open while they are `listening`, or `error` only
+    because the device gave no sound yet, unless the sidecar reports muted."""
 
     def __init__(self, server, mouth, mute, hearing, waker):
         self._server = server
@@ -793,6 +862,8 @@ class Sidecar:
         self._calls = collections.deque()  # what other threads left for the loop
         self._speaker = Speaker(mouth, self._later(self._started), self._later(self._spoken))
         self._mute = mute  # True or False; None: it cannot be read, so muted
+        self._mute_without = mute  # without a device that is watched
+        self._device_changed = self._later(self._look)
         self._link = None
         self._says = 0  # lines that the speaker has not finished
         self._tail_until = None
@@ -801,10 +872,6 @@ class Sidecar:
     @property
     def muted(self):
         return self._mute is not False
-
-    def set_mute(self, mute):
-        """The device's mute: True, False, or None when it cannot be read. Any thread."""
-        self._later(self._mute_read)(mute)
 
     def _later(self, method):
         """A function for other threads: the loop makes the call."""
@@ -820,7 +887,7 @@ class Sidecar:
         before text and sound: what it discards does not go out."""
         readable, writable = self._wait()
         self._waker.clear()
-        while self._calls:
+        for _ in range(len(self._calls)):  # what one of them leaves is for the next round
             method, args = self._calls.popleft()
             method(*args)
             self._settle()
@@ -889,6 +956,7 @@ class Sidecar:
     def _end_link_if_over(self):
         if self._link is not None and self._link.over:
             self._drop_heard()
+            self._leave()
             self._link.close()
             self._link = None
             log("disconnected")
@@ -902,13 +970,21 @@ class Sidecar:
         """Opens the input when it may be open, and tells bob what changed."""
         if self._link is None or self._link.configured is None:
             return
-        if self._ears_state() == ("listening", None) and not self.muted and not self._hearing.is_open():
+        if self._closed_for() is None and not self.muted and not self._hearing.is_open():
             self._hearing.open()
         if self._link.announced != (self._ears_state(), self.muted):
             self._send_health()
 
     def _ears_state(self):
         """The ears' state and code."""
+        closed = self._closed_for()
+        if closed is not None:
+            return closed
+        silent = self._hearing.silent
+        return ("listening", None) if silent is None else ("error", silent)
+
+    def _closed_for(self):
+        """The state and code for which the input is closed. None: it is open, but for a mute."""
         if not self._link.capture:
             return "off", None
         if self._hearing.fault is not None:
@@ -921,7 +997,7 @@ class Sidecar:
             return "playing", None
         if self._tail_until is not None:
             return ("error", PLAYBACK_UNCERTAIN) if self._end == UNCERTAIN else ("playing", None)
-        return "listening", None
+        return None
 
     def _send_health(self):
         link = self._link
@@ -967,11 +1043,21 @@ class Sidecar:
         if self._end != STUCK:
             self._end = end
 
-    def _mute_read(self, mute):
-        if mute is not self._mute:
-            self._mute = mute
-            if self._link is not None:
-                self._drop_heard()
+    def _look(self, configured=False):
+        """Drops what was heard, and reads the microphone's device and its mute:
+        when bob asks for capture, and when CoreAudio says that they changed."""
+        if self._link is None or not self._link.capture:
+            return  # what CoreAudio said came late
+        self._drop_heard()
+        if self._hearing.look(self._device_changed) or configured:
+            self._hearing.prepare()
+        there = self._hearing.device is not None
+        self._mute = self._hearing.mute if there else self._mute_without
+
+    def _leave(self):
+        """Without capture the device is not read, nor its mute."""
+        self._hearing.leave()
+        self._mute = self._mute_without
 
     def _command(self, cmd):
         if not isinstance(cmd, dict):
@@ -1014,7 +1100,9 @@ class Sidecar:
         self._link.announced = None
         log("configured", generation=gen)
         if self._link.capture:
-            self._hearing.prepare()
+            self._look(configured=True)
+        else:
+            self._leave()
 
     def _say(self, args):
         text = args.get("text")
@@ -1049,7 +1137,7 @@ class Sidecar:
 
 
 def main(argv=None, microphone=None):
-    """Runs the sidecar. microphone: see Hearing; without one it never listens."""
+    """Runs the sidecar. microphone: see Hearing; else the one of --microphone."""
     ap = argparse.ArgumentParser(description="reachy-voice sidecar")
     ap.add_argument("--socket", required=True)
     ap.add_argument("--work-dir", required=True)
@@ -1060,13 +1148,13 @@ def main(argv=None, microphone=None):
         "--device-mute",
         choices=("unknown", "absent"),
         default="unknown",
-        help="unknown: the hardware mute cannot be read, so report muted (fail closed); "
-        "absent: report unmuted — V1 does not read the speakerphone's microphone or its "
-        "mute switch at all (mouth only)",
+        help="what holds while no device of --microphone is read: unknown: report muted "
+        "(fail closed); absent: report unmuted",
     )
     ap.add_argument("--socket-mode", default="0660")
     ap.add_argument("--stt-socket", help="the socket of the speech-to-text program, for capture")
     ap.add_argument("--stt-model", help="that program's model file; its sha256 is reported to bob")
+    ap.add_argument("--microphone", help="the record that names the microphone, for capture")
     opts = ap.parse_args(argv)
 
     # No core dumps: a crash must not write process memory (speech text) to disk.
@@ -1108,6 +1196,7 @@ def main(argv=None, microphone=None):
     mute = False if opts.device_mute == "absent" else None
     waker = Waker()
     install = os.path.dirname(os.path.realpath(opts.piper))
+    microphone = microphone or load_microphone(opts.microphone)
     hearing = Hearing(microphone, install, opts.stt_socket, model_sha256(opts.stt_model), waker)
 
     if os.path.lexists(opts.socket):

@@ -24,6 +24,7 @@ const env = { DEVELOPER_DIR: "/Library/Developer/CommandLineTools" };
 const LABEL = "dev.tps.reachy-voice";
 const PLIST = "/usr/local/libexec/bob/reachy-voice/dev.tps.reachy-voice.plist";
 const STT_PLIST = "/usr/local/libexec/bob/reachy-voice/dev.tps.reachy-stt.plist";
+const MICROPHONE_RECORD = "/usr/local/libexec/bob/reachy-voice/microphone.record";
 const LAUNCHER_BYTES = "fixture launcher";
 const LAUNCHER_SHA = createHash("sha256").update(LAUNCHER_BYTES).digest("hex");
 
@@ -463,7 +464,7 @@ import importlib.util,json,sys
 spec = importlib.util.spec_from_file_location("launch", sys.argv[1])
 launch = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(launch)
-print(json.dumps([launch.LABEL, launch.PLIST, launch.STT_LABEL, launch.STT_PLIST, launch.LAUNCHER, launch.LAUNCHER_RECORD, list(launch.FORBIDDEN_DIRECTORIES), [launch.STT_PLIST, launch.STT_PROGRAM, launch.STT_RECORD, launch.STT_MODEL]]))
+print(json.dumps([launch.LABEL, launch.PLIST, launch.STT_LABEL, launch.STT_PLIST, launch.LAUNCHER, launch.LAUNCHER_RECORD, list(launch.FORBIDDEN_DIRECTORIES), [launch.STT_PLIST, launch.STT_PROGRAM, launch.STT_RECORD, launch.STT_MODEL], launch.MICROPHONE_RECORD]))
 `,
         tool,
       ],
@@ -479,6 +480,7 @@ print(json.dumps([launch.LABEL, launch.PLIST, launch.STT_LABEL, launch.STT_PLIST
       "/usr/local/libexec/bob/reachy-voice/voice-launcher.record",
       ["/Library/LaunchDaemons", "/Library/LaunchAgents"],
       STT_FILES,
+      MICROPHONE_RECORD,
     ]);
   });
 
@@ -769,6 +771,7 @@ def runner(args):
     return (1, "", "")
 launch.check_job = check_job
 launch.check_stt_job = check_stt_job
+launch.check_microphone = lambda: calls.append(["check_microphone"]) or "the uid"
 launch.check_domains = check_domains
 launch.check_stt_socket = lambda uid: calls.append(["check_stt_socket", uid])
 launch.launch_spec = lambda: {"ProgramArguments": ["the sidecar's"]}
@@ -814,11 +817,13 @@ finally:
         domain: "gui/501",
         launcher: { ...fields, designated },
         stt: { commit: "c", sha256: "s" },
+        microphone: "the uid",
       });
       const where = [501, [0, 501]];
       expect(run.calls).toEqual([
         ["check_job", PLIST],
         ["check_stt_job", STT_PLIST],
+        ["check_microphone"],
         ["check_domains", LABEL, PLIST, ["the sidecar's"], ...where],
         ["check_domains", "dev.tps.reachy-stt", STT_PLIST, ["the program's"], ...where],
         ["check_stt_socket", 501],
@@ -1251,23 +1256,38 @@ describe("bob#356 V2b — launch.py --stt", () => {
     });
   });
 
-  it.skipIf(!DARWIN)("the sidecar's command names that job's socket and model", () => {
-    const job = JSON.parse(check(null).stdout);
-    const args = job.ProgramArguments as string[];
-    const socket = join(scratch, "state/run/stt.sock");
-    const model = sttJob().ProgramArguments.at(-1);
-    expect(args.slice(-4)).toEqual(["--stt-socket", socket, "--stt-model", model]);
-    for (const parameter of [`STT_SOCKET=${socket}`, `STT_MODEL=${model}`]) {
-      expect(args[args.indexOf(parameter) - 1], parameter).toBe("-D");
-      expect(args.indexOf(parameter), parameter).toBeLessThan(args.indexOf("-I"));
-    }
-  });
+  it.skipIf(!DARWIN)(
+    "the sidecar's command names that job's socket and model, and the microphone's record",
+    () => {
+      const job = JSON.parse(check(null).stdout);
+      const args = job.ProgramArguments as string[];
+      const socket = join(scratch, "state/run/stt.sock");
+      const model = sttJob().ProgramArguments.at(-1);
+      expect(args.slice(-6)).toEqual([
+        "--stt-socket",
+        socket,
+        "--stt-model",
+        model,
+        "--microphone",
+        MICROPHONE_RECORD,
+      ]);
+      for (const parameter of [
+        `STT_SOCKET=${socket}`,
+        `STT_MODEL=${model}`,
+        `MICROPHONE=${MICROPHONE_RECORD}`,
+      ]) {
+        expect(args[args.indexOf(parameter) - 1], parameter).toBe("-D");
+        expect(args.indexOf(parameter), parameter).toBeLessThan(args.indexOf("-I"));
+      }
+    },
+  );
 });
 
-// --check on a whole fixture install of both jobs, each case with one thing
-// changed. The files, their modes and the socket are real; launchctl, dscl, lipo
-// and otool are answered by the fixture, and launch_spec() is a fixed command,
-// since the real one needs the Command Line Tools. One python3 runs all cases.
+// --check on a whole fixture install of both jobs and a microphone's record, each
+// case with one thing changed. The files, their modes and the socket are real;
+// launchctl, dscl, lipo and otool are answered by the fixture, and launch_spec() is
+// a fixed command, since the real one needs the Command Line Tools. One python3
+// runs all cases.
 const PAIR = `
 import contextlib,importlib.util,io,json,os,plistlib,pwd,socket,stat,sys,types
 ${PINS}
@@ -1278,7 +1298,7 @@ shipped = dict(vars(launch))
 me = os.getuid()
 
 def write(path, text, mode):
-    with open(path, "w") as out:
+    with open(path, "w", encoding="utf-8") as out:
         out.write(text)
     os.chmod(path, mode)
 
@@ -1295,6 +1315,8 @@ def install(root):
     launch.STT_PLIST = launch.INSTALL + "/dev.tps.reachy-stt.plist"
     launch.STT_PROGRAM, launch.STT_RECORD = root + "/stt/reachy-stt", root + "/stt/reachy-stt.record"
     launch.STT_MODEL = root + "/stt/ggml-small.en.bin"
+    launch.MICROPHONE_RECORD = root + "/install/microphone.record"
+    write(launch.MICROPHONE_RECORD, "Caf\u00e9 1:2\\n", 0o644)
     launch.SIDECAR_USER = pwd.getpwuid(me).pw_name
     launch.run_codesign = lambda args: (0, "designated => x\\n", "Signature=adhoc\\n")
     os.geteuid = lambda: 0
@@ -1346,6 +1368,18 @@ def other_account(w):
     launch.sidecar_uid = lambda: me + 1
     w.live = {name.replace(w.gui, "gui/%d/" % (me + 1)): job for name, job in w.live.items()}
 
+def microphone_of_another(w):
+    checked = launch.check_stt_job
+    def then(path):
+        stt = checked(path)
+        launch.INSTALL_OWNER = me + 1  # whom the next file should belong to
+        return stt
+    launch.check_stt_job = then
+
+def record_to_nothing(w):
+    os.unlink(launch.MICROPHONE_RECORD)
+    os.symlink("nothing", launch.MICROPHONE_RECORD)
+
 other = ["/usr/bin/true"]
 cases = {
     "valid": lambda w: None,
@@ -1382,6 +1416,13 @@ cases = {
     "socket path a plain file": plain_socket,
     "socket 0660": lambda w: os.chmod(w.socket, 0o660),
     "socket of another account": other_account,
+    "microphone without a record": lambda w: os.unlink(launch.MICROPHONE_RECORD),
+    "microphone's record behind a link": lambda w: link(w, launch.MICROPHONE_RECORD),
+    "microphone's record a link to nothing": record_to_nothing,
+    "microphone's record of another account": microphone_of_another,
+    "microphone's record 0666": lambda w: os.chmod(launch.MICROPHONE_RECORD, 0o666),
+    "microphone's record empty": lambda w: write(launch.MICROPHONE_RECORD, "", 0o644),
+    "microphone's record of two lines": lambda w: write(launch.MICROPHONE_RECORD, "a\\nb\\n", 0o644),
 }
 seen = {}
 for at, (name, change) in enumerate(cases.items()):
@@ -1450,9 +1491,32 @@ describe("bob#356 V2b — --check covers the speech-to-text job", () => {
     ["socket path a plain file", "LAUNCH_STT_SOCKET_PATH", /\/run\/stt\.sock is missing/],
     ["socket 0660", "LAUNCH_STT_SOCKET_MODE", /\/run\/stt\.sock is owned .* mode 0660; /],
     ["socket of another account", "LAUNCH_STT_SOCKET_MODE", /\/run\/stt\.sock is owned /],
+    [
+      "microphone's record behind a link",
+      "LAUNCH_MICROPHONE_PATH",
+      /\/microphone\.record is missing/,
+    ],
+    [
+      "microphone's record a link to nothing",
+      "LAUNCH_MICROPHONE_PATH",
+      /\/microphone\.record is missing/,
+    ],
+    [
+      "microphone's record of another account",
+      "LAUNCH_MICROPHONE_MODE",
+      /\/microphone\.record is owned by .* mode 0644; write it root:wheel/,
+    ],
+    [
+      "microphone's record 0666",
+      "LAUNCH_MICROPHONE_MODE",
+      / mode 0666; write it root:wheel mode 0644 /,
+    ],
+    ["microphone's record empty", "LAUNCH_MICROPHONE_RECORD", /\/microphone\.record must /],
+    ["microphone's record of two lines", "LAUNCH_MICROPHONE_RECORD", /\/microphone\.record must /],
   ];
 
-  it("accepts the two installed and loaded jobs, and prints the program's record", () => {
+  it("accepts the two installed and loaded jobs, and prints the program's record and the microphone's UID, or null without its record", () => {
+    expect(pair("microphone without a record")).toMatchObject({ microphone: null });
     expect(pair("valid")).toMatchObject({
       interpreter: "/fixture/python3",
       domain: `gui/${process.getuid?.()}`,
@@ -1461,6 +1525,7 @@ describe("bob#356 V2b — --check covers the speech-to-text job", () => {
         commit: "c".repeat(40),
         sha256: createHash("sha256").update("the program").digest("hex"),
       },
+      microphone: "Caf\u00e9 1:2",
     });
   });
 
@@ -1473,6 +1538,16 @@ describe("bob#356 V2b — --check covers the speech-to-text job", () => {
 
   it("fails without the job's plist: the sidecar's job alone is not enough", () => {
     expect(pair("plist absent")).toMatch(/^FileNotFoundError .*dev\.tps\.reachy-stt\.plist'$/);
+  });
+
+  it("holds the microphone's record to the form that microphone.py reads", () => {
+    const pattern = (file: string, name: string) => {
+      const source = readFileSync(join(tool, "..", file), "utf8");
+      return new RegExp(`^${name} = re\\.compile\\(r"(.+)"\\)`, "m").exec(source)?.[1];
+    };
+    const read = pattern("microphone.py", "RECORD");
+    expect(read).toBeTruthy();
+    expect(pattern("launch.py", "MICROPHONE_UID")?.replace(/[()]/g, "")).toBe(read ?? "");
   });
 
   it("has a row for each of its codes in the RUNBOOK's table", () => {

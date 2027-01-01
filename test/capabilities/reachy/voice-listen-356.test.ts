@@ -466,16 +466,16 @@ describe("bob#356 V2b 3c-1 — the sidecar listens", () => {
     expect(await b.take(1)).toEqual(["listening muted"]);
     await b.say("hello");
     expect(await b.take(1)).toEqual(["failed"]);
-    // Two changes that the loop sees at once are two lines.
+    // Of two changes at once the loop reads the last, and the input stays closed.
     await sc.run("gate.shut() or it.set_mute(False) or it.set_mute(True)");
     await settled(sc);
-    expect(await b.take(2)).toEqual(["listening", "listening muted"]);
+    expect(b.seen).toEqual([]);
     await sc.run("it.set_mute(None)");
     expect(await b.take(1)).toEqual(["error VOICE_MUTE_UNREADABLE muted"]);
     await sc.run("it.set_mute(False)");
     expect(await b.take(1)).toEqual(["listening"]);
     const log = await sc.run("[what for what, _ in microphone.log]");
-    expect(log).toEqual(["open", "close", "open", "close", "open"]);
+    expect(log).toEqual(["open", "close", "open"]);
   });
 
   it.concurrent("a mute, a configure and a disconnect while a line plays: it plays on, its end goes to its own connection, and the input stays closed until 500 ms after it", async () => {

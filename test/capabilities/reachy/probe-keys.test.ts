@@ -22,6 +22,7 @@ it("P1/P3 probe key checks reject missing or extra results in either run", () =>
         unixOther: "/nonexistent/reachy.sock",
         mdns: "/nonexistent/mdns.sock",
         mach: MACH_SERVICES,
+        microphone: true,
         childTcp4: 9,
         exec: "/usr/bin/true",
         readOutside: "/nonexistent/read",
