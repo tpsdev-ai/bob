@@ -1,5 +1,5 @@
 // bob#356 V2b part 3b — ears.py, the sidecar's ears without a microphone. The
-// cases start /usr/bin/python3 -I, load the file and read one JSON value.
+// Python cases start /usr/bin/python3 -I, load the file and read one JSON value.
 // The first part needs nothing installed: Ring, and Ears with parts made here.
 // The second part runs the pinned packages and models from the folder that
 // $BOB_REACHY_PIPER_LANE names, as voice-real-packages-356.test.ts does; the
@@ -177,6 +177,54 @@ def ends(*counts):
         if end.step(samples[at : at + 960]):
             return at // 960 + 1
     return None
+`;
+
+// Parts that fail. FAIL is a sample that sound() does not give.
+const FAILING = `
+FAIL = 30001
+
+def breaks(part, method, error, failing=lambda: None):
+    """From now on part's reset() raises the error after its work, or its step()
+    does so for sound that holds FAIL."""
+    works = getattr(part, method)
+    def broken(*sound):
+        result = works(*sound)
+        if not sound or FAIL in array.array("h", bytes(sound[0])):
+            failing()
+            raise error
+        return result
+    setattr(part, method, broken)
+
+def holds(views):
+    return any(any(v) for v in views)
+
+def run(broken, length=30080, ends=[30000], fail=None):
+    """Feeds a hit and what follows until a part fails, then a block, stop() and a
+    block; then, with the parts as they were, stop() and a whole utterance."""
+    listener = made()
+    parts = {"down": listener._downsampler, "end": listener._end_of_speech, "wake": listener._wake}
+    before, held = memory(listener), []
+    for name, method, error in broken:
+        breaks(parts[name], method, error, lambda: held.append(holds(before)))
+    whole = sound(length, hits=[20000], ends=ends)
+    if fail:
+        whole[fail] = FAIL
+    def heard():
+        return [parts["end"].heard, parts["wake"].heard]
+    errors = [refused(lambda: feed(listener, whole))]
+    left, first = holds(before), heard()
+    errors.append(refused(lambda: listener.feed(bytes(960))))
+    nothing = [heard() == first]
+    errors.append(refused(listener.stop))
+    first = heard()
+    errors.append(refused(lambda: listener.feed(bytes(960))))
+    nothing.append(heard() == first)
+    resets = [part.resets for part in parts.values()]
+    for name, method, _ in broken:
+        vars(parts[name]).pop(method)
+    errors.append(refused(listener.stop))
+    whole = sound(20000, hits=[8000], ends=[16000])
+    return [errors, held[0], left, nothing, resets, places(whole, feed(listener, whole)), listener.too_long]
 `;
 
 describe("bob#356 V2b 3b — ears.py without packages", () => {
@@ -375,45 +423,53 @@ show([run(40160, [40000]), run(272160, [])])`);
     ]);
   });
 
-  it("after a reset that failed, feed() raises its error and hears nothing until a stop() in which every reset worked; each stop() overwrites the buffers and tries every part; a drop is counted once", () => {
-    const seen = ears(`
-class Weak(Hears):
-    error = None
-    def reset(self):
-        super().reset()
-        if self.error:
-            raise self.error
-def run(wake, end, length=30080, ends=[30000]):
-    listener = ears.Ears(Third(), Weak(HIT), Weak(END))
-    parts = (listener._downsampler, listener._end_of_speech, listener._wake)
-    listener._wake.error, listener._end_of_speech.error = wake, end
-    before = memory(listener)
-    errors = [refused(lambda: feed(listener, sound(length, hits=[20000], ends=ends)))]
-    heard = [p.heard for p in parts[1:]]
-    errors.append(refused(lambda: listener.feed(bytes(960))))
-    held = any(any(v) for v in before)
-    errors.append(refused(listener.stop))
-    left = any(any(v) for v in before)
-    errors.append(refused(lambda: listener.feed(bytes(960))))
-    heard = heard == [p.heard for p in parts[1:]]
-    resets = [p.resets for p in parts]
-    listener._wake.error = listener._end_of_speech.error = None
-    errors.append(refused(listener.stop))
-    whole = sound(20000, hits=[8000], ends=[16000])
-    after = places(whole, feed(listener, whole))
-    return [errors, held, left, heard, resets, after, listener.too_long]
+  it("when a reset fails after an utterance or a drop, the listener's buffers hold only zeros at once, and feed() refuses with the first failure's code, or with VOICE_MODEL_UNAVAILABLE for an error without one, and hears nothing until a stop() in which every reset worked; every part is tried each time; a drop is counted once, and an end at exactly 15 s is not counted", () => {
+    const seen = ears(`${FAILING}
+def after(*broken, **more):
+    return run([(part, "reset", error) for part, error in broken], **more)
 own, other = ears.EarsError("OWN"), ears.EarsError("OTHER")
-show([run(own, None), run(None, own), run(other, own), run(RuntimeError("a text with /a/path"), None), run(own, None, 260160, [])])`);
-    const after = (code: string, dropped: number) => [
+plain = RuntimeError("a text with /a/path")
+show([after(("wake", own)), after(("end", own)), after(("wake", other), ("end", own)), after(("wake", plain)),
+      after(("wake", own), length=260160, ends=[]), after(("wake", own), length=260160, ends=[260100])])`);
+    const refusals = (code: string, dropped: number) => [
       [...Array(4).fill([code, code]), null],
-      ...[true, false, true],
+      ...[true, false, [true, true]],
       ...[[1, 2, 2], [[0, 16160]], dropped],
     ];
-    const own = after("OWN", 0);
-    expect(seen).toEqual([own, own, own, after(UNAVAILABLE, 0), after("OWN", 1)]);
+    const own = refusals("OWN", 0);
+    expect(seen).toEqual([own, own, own, refusals(UNAVAILABLE, 0), refusals("OWN", 1), own]);
   });
 
-  it("a block of 500 ms is taken, in bytes or as a view of 16-bit samples, with the same utterance; a longer one and a view with gaps are refused before anything hears them", () => {
+  it("when a step() fails, the same holds until the next stop(); the utterance counts as dropped only when the speech check fails in its last frame at 15 s", () => {
+    const seen = ears(`${FAILING}
+own, plain = ears.EarsError("OWN"), RuntimeError("a text with /a/path")
+show([
+    run([("end", "step", plain)], length=270000, ends=[], fail=260159),
+    run([("end", "step", plain)], length=270000, ends=[], fail=259999),
+    run([("end", "step", own)], fail=25000),
+    run([("wake", "step", plain)], fail=15000),
+    run([("down", "step", plain)], fail=25000),
+])`);
+    const refusals = (code: string, dropped: number) => [
+      [[code, code], [code, code], null, null, null],
+      ...[true, false, [true, false]],
+      ...[[1, 1, 1], [[0, 16160]], dropped],
+    ];
+    const plain = refusals(UNAVAILABLE, 0);
+    expect(seen).toEqual([refusals(UNAVAILABLE, 1), plain, refusals("OWN", 0), plain, plain]);
+  });
+
+  it("a stop() in which a reset fails has overwritten the buffers too, and feed() refuses after it", () => {
+    const seen = ears(`${FAILING}
+listener = made()
+breaks(listener._wake, "reset", ears.EarsError("OWN"))
+feed(listener, sound(25000, hits=[20000]))
+before = memory(listener)
+show([holds(before), refused(listener.stop), holds(before), refused(lambda: listener.feed(bytes(960)))])`);
+    expect(seen).toEqual([true, ["OWN", "OWN"], false, ["OWN", "OWN"]]);
+  });
+
+  it("a block of 500 ms is taken, in bytes or as a view of 16-bit samples, with the same utterance; a longer one, half a sample and a view with gaps are refused before anything hears them", () => {
     const seen = ears(`
 def samples(data):
     return memoryview(data).cast("h")
@@ -429,10 +485,10 @@ def refusal(block):
         listener.feed(block)
     except (TypeError, ValueError) as err:
         return [type(err).__name__, listener._downsampler.seen, listener._wake.heard]
-show([run(bytes), run(samples), refusal(bytes(48002)), refusal(samples(bytes(48002))), refusal(memoryview(bytes(960))[::2])])`);
+show([run(bytes), run(samples), refusal(bytes(48002)), refusal(samples(bytes(48002))), refusal(bytes(961)), refusal(memoryview(bytes(960))[::2])])`);
     const utterance = [[0, 30080]];
-    const long = ["ValueError", 0, 0];
-    expect(seen).toEqual([utterance, utterance, long, long, ["TypeError", 0, 0]]);
+    const value = ["ValueError", 0, 0];
+    expect(seen).toEqual([utterance, utterance, value, value, value, ["TypeError", 0, 0]]);
   });
 });
 
@@ -951,14 +1007,27 @@ show([plain, paused, uneven * 7 // 480, middle, same, [len(v) for v in before], 
     expect(rest).toEqual([[true, false], true, [960], true, false, ["CPUExecutionProvider"], 1, 1]);
   });
 
-  it("EndOfSpeech refuses a model that is missing or has one more byte", () => {
-    const other = join(folder(), "silero_vad.onnx");
-    writeFileSync(other, Buffer.concat([readFileSync(silero), Buffer.from("x")]));
-    const seen = real(
-      `show([refused(lambda: ears.EndOfSpeech(p)) for p in (args[3], args[3] + ".missing", args[1])])`,
-      [other],
-    );
-    expect(seen).toEqual([[UNAVAILABLE, UNAVAILABLE], [UNAVAILABLE, UNAVAILABLE], null]);
+  it("EndOfSpeech refuses a model that is missing, and the real one when another sha256 is expected, before it makes a session; with the recorded sha256 it takes it", () => {
+    const seen = real(`
+import onnxruntime
+sessions, make = [], onnxruntime.InferenceSession
+def noted(*model, **options):
+    sessions.append(len(model[0]))
+    return make(*model, **options)
+onnxruntime.InferenceSession = noted
+def refusal(path, sha256):
+    good, ears.SPEECH_MODEL_SHA256 = ears.SPEECH_MODEL_SHA256, sha256
+    got = refused(lambda: ears.EndOfSpeech(path))
+    ears.SPEECH_MODEL_SHA256 = good
+    return [got, len(sessions)]
+pin = ears.SPEECH_MODEL_SHA256
+show([refusal(args[1] + ".missing", pin), refusal(args[1], "0" * 64), refusal(args[1], pin)])`);
+    const error = [UNAVAILABLE, UNAVAILABLE];
+    expect(seen).toEqual([
+      [error, 0],
+      [error, 0],
+      [null, 1],
+    ]);
   });
 
   it("the first recording in quiet noise gives one utterance from before the phrase to after the question, the second gives none; from ears.py's load on Python starts no thread, opens no file for writing, and loads the named packages and the one library", () => {
@@ -1011,6 +1080,33 @@ errors += [refused(lambda: feed(quiet(4))), refused(listener.stop)]
 show([errors, feed(quiet(4)), len(feed(recording("hey-jarvis") + quiet(4)))])`);
     const error = [UNAVAILABLE, UNAVAILABLE];
     expect(seen).toEqual([[error, error, error, null], [], 1]);
+  });
+
+  it("when onnxruntime refuses the last frame at 15 s, the utterance is counted once as dropped and the listener's buffers hold only zeros; after stop() the next utterance comes", () => {
+    const seen = real(`
+phrase = recording("hey-jarvis")
+listener = ears.Ears(ears.Downsampler(), ears.WakeWord(args[2]), ears.EndOfSpeech(args[1]))
+own = [listener._frames._frame, listener._ring._buffer, listener._utterance]
+def talk():
+    for block in blocks(phrase + phrase[96000:] * 15, 480):
+        if listener._limit and listener._length + ears.FRAME_BYTES == listener._limit:
+            held.append([any(b) for b in own])
+            listener._end_of_speech._h = np.zeros((1, 1, 1), np.float32)
+        listener.feed(block)
+held = []
+errors = [refused(talk), refused(lambda: listener.feed(bytes(960)))]
+left = [any(b) for b in own]
+dropped = [listener.too_long, refused(listener.stop), listener.too_long]
+after = [u for u in map(listener.feed, blocks(phrase + quiet(1))) if u is not None]
+show([held, errors, left, dropped, len(after)])`);
+    const error = [UNAVAILABLE, UNAVAILABLE];
+    expect(seen).toEqual([
+      [[true, true, true]],
+      [error, error],
+      [false, false, false],
+      [1, null, 1],
+      1,
+    ]);
   });
 
   it("a pause of 1.0 s or 2.5 s after the name does not end the utterance before the question, and the name alone gives one that ends about 3.0 s after it", () => {
