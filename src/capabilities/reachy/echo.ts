@@ -62,7 +62,7 @@ export function characters(text: string): string[] {
   return Array.from(text);
 }
 
-function levenshtein(a: readonly string[], b: readonly string[]): number {
+function levenshtein(a: ArrayLike<string>, b: ArrayLike<string>): number {
   if (a.length === 0) return b.length;
   if (b.length === 0) return a.length;
   let previous = Array.from({ length: b.length + 1 }, (_, i) => i);
@@ -80,8 +80,10 @@ function levenshtein(a: readonly string[], b: readonly string[]): number {
   return previous[b.length] ?? 0;
 }
 
+/** The edits between two texts, in UTF-16 units: the wake name's check counts
+ *  this way, under both profiles. The echo guard counts `characters`. */
 export function editDistance(a: string, b: string): number {
-  return a === b ? 0 : levenshtein(characters(a), characters(b));
+  return levenshtein(a, b);
 }
 
 /** 1 for identical strings (two empty strings included); 0 when the length gap
