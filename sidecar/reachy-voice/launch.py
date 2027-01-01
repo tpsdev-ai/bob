@@ -451,10 +451,11 @@ def check_stt_job(path):
 
 
 def check_stt_socket(uid):
-    """The speech-to-text job's socket is there, for the sidecar account alone."""
-    listener = stt_spec()["Sockets"]["Listeners"]
+    """The speech-to-text job's socket is at its fixed path, for the sidecar account
+    alone. Not at the derived path: a link, which that account can put there, leads
+    that one elsewhere."""
     check_place(
-        listener["SockPathName"], stat.S_ISSOCK, uid, listener["SockPathMode"],
+        STATE + "/run/stt.sock", stat.S_ISSOCK, uid, stt_spec()["Sockets"]["Listeners"]["SockPathMode"],
         ("LAUNCH_STT_SOCKET_PATH", "LAUNCH_STT_SOCKET_MODE"),
         "boot " + STT_LABEL + " out and bootstrap it again (RUNBOOK step 5)",
     )

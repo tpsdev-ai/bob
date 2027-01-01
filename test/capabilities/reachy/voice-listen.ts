@@ -349,7 +349,38 @@ async function program(path: string, first: Manner) {
   return state;
 }
 
+// A server that runs the real program for each connection, as launchd will: under
+// its profile, with the connection as its stdin and stdout.
+const SERVER = `
+import socket, subprocess, sys
+server = socket.socket(socket.AF_UNIX)
+server.bind(sys.argv[1])
+server.listen()
+print("ready", flush=True)
+while True:
+    conn, _ = server.accept()
+    with conn:
+        subprocess.run(sys.argv[2:], stdin=conn, stdout=conn)
+`;
+
+async function realProgram(path: string, { program, model }: { program: string; model: string }) {
+  const profile = ["-f", join(SIDECAR, "../reachy-stt.sb")];
+  const values = ["-D", `STT_PROGRAM=${program}`, "-D", `STT_MODEL=${model}`];
+  const command = ["/usr/bin/sandbox-exec", ...profile, ...values, program, model];
+  const proc = spawn(PYTHON, ["-I", "-c", SERVER, path, ...command], {
+    stdio: ["ignore", "pipe", "inherit"],
+  });
+  procs.push(proc);
+  let said = "";
+  proc.stdout?.on("data", (b: Buffer) => {
+    said += b.toString();
+  });
+  await until(() => said, "the speech-to-text server");
+}
+
 export interface Options {
+  /** The built speech-to-text program and its model, in place of the server here. */
+  stt?: { program: string; model: string };
   manner?: Manner;
   capture?: boolean;
   mute?: "absent" | "unknown";
@@ -377,14 +408,16 @@ export async function start(options: Options = {}) {
   writeFileSync(at("tts/voice.json"), JSON.stringify({ audio: { sample_rate: 16000 } }));
   writeFileSync(at("stt.bin"), "a speech-to-text model");
   const voice = options.lane === undefined ? at("tts/voice") : join(options.lane, "voice.onnx");
-  const stt = await program(at("stt.sock"), options.manner ?? { answer: "what time is it" });
+  if (options.stt) await realProgram(at("stt.sock"), options.stt);
+  const standIn = options.stt ? "unused.sock" : "stt.sock";
+  const stt = await program(at(standIn), options.manner ?? { answer: "what time is it" });
   const args = [
     ...["--socket", at("s.sock"), "--work-dir", at("work")],
     ...["--piper", options.lane === undefined ? at("tts/piper") : join(options.lane, "piper")],
     ...["--piper-model", voice, "--piper-model-sha256", sha256(readFileSync(voice))],
     ...["--device-mute", options.mute ?? "absent"],
     ...["--stt-socket", at(options.noSocket ? "none.sock" : "stt.sock")],
-    ...["--stt-model", at(options.noModel ? "none.bin" : "stt.bin")],
+    ...["--stt-model", options.stt?.model ?? at(options.noModel ? "none.bin" : "stt.bin")],
   ];
   if (options.record !== undefined) {
     writeFileSync(at("microphone.record"), options.record);

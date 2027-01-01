@@ -356,6 +356,35 @@ describe("bob#356 V2b 3c-1 — the sidecar listens", () => {
       expect(await sc.run("dirty()")).toBe(0);
       expect(b.problems).toEqual([]);
     });
+
+    it.concurrent.each([
+      ["a line to speak", (b: Bob) => b.say("since then")],
+      ["a new configure", (b: Bob) => b.configure(2)],
+      ["the end of the connection", async (b: Bob) => void b.conn.end()],
+    ] as const)(
+      "a text that waits is not sent when bob can read again and %s is there as well",
+      async (_, ask) => {
+        const sc = await start({ manner: { answer: "from before" } });
+        const b = await bob(sc, { reads: false });
+        await until(() => sc.run("it._hearing.is_open()"), "the open input");
+        // Few lines, so that one send could take them all and the text after them.
+        while ((await sc.run("it._link.unsent()")) < 5) await b.send("state");
+        await sc.run("say_aloud()");
+        await until(() => sc.run("any(entry[2] for entry in it._link._out)"), "the waiting text");
+        await sc.run("gate.shut()");
+        const closed = new Promise((done) => b.conn.once("close", done));
+        await ask(b);
+        b.conn.resume();
+        const conn = "[it._link.conn]";
+        const ready = `[len(got) for got in real_select.select(${conn}, ${conn}, [], 0)[:2]] == [1, 1]`;
+        await until(() => sc.run(ready), "a connection that can be read and written");
+        await settled(sc);
+        b.conn.end();
+        await closed;
+        expect(b.seen.length).toBeGreaterThan(0);
+        expect(b.seen).not.toContain("text: from before");
+      },
+    );
   });
 
   it.concurrent("a bob that does not read for 256 KB is disconnected, and a text that waited for him is overwritten", async () => {

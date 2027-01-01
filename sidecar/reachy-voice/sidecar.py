@@ -145,7 +145,7 @@ MAX_SAYS = 5  # the line that plays and those that wait, with capture on
 MAX_UNSENT_BYTES = 256 * 1024  # for a client that does not read
 
 # How a playback ended.
-CERTAIN = "certain"  # stop() and close() returned, or the output never opened
+CERTAIN = "certain"  # close() returned and stop() did not raise, or the output never opened
 UNCERTAIN = "uncertain"  # stop() raised, close() returned
 STUCK = "stuck"  # close() raised: the sound may go on
 TAIL_S = 0.5  # from the end of a playback to the next open input
@@ -576,7 +576,8 @@ class Hearing:
       leave()        the end of that.
       open(take)     opens the input of that device; then any thread may call
                      take(block). Returns the code that holds until the first
-                     sound, or None. After an open that raised it is closed.
+                     sound, or None. An open that raises closes the input itself:
+                     close() is not called after it.
       close()        the end of that."""
 
     def __init__(self, microphone, install, stt_socket, stt_sha256, waker):
@@ -941,8 +942,6 @@ class Sidecar:
             self._link = Link(conn)
         if self._link is None:
             return
-        if self._link.conn in writable:
-            self._link.flush()
         if self._link.conn in readable:
             self._link.receive()
         while not self._held():
@@ -956,6 +955,9 @@ class Sidecar:
                 continue
             self._command(cmd)
             self._settle()
+        # After his commands: a text that one of them discards is not sent.
+        if self._link.conn in writable:
+            self._link.flush()
         self._end_link_if_over()
 
     def _end_link_if_over(self):
