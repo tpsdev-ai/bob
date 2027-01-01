@@ -511,6 +511,7 @@ describe("bob#356 — a voice turn is submitted with only what follows the name"
         "say: The meeting is at noon today.",
       );
       await waitFor(() => sidecar.command("say"), "the say command");
+      await bob.played();
       sidecar.send(bob.transcript("The meeting is at noon today. Hey Jarvis, what time is it?"));
       await waitFor(
         () => bob.logs.some((m) => m.includes("echo guard: say-match")),
