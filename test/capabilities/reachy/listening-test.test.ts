@@ -421,7 +421,10 @@ describe("bob#356 — the playback and long-line steps", () => {
       if (cmd.command !== "say") return;
       stub.write(playback((cmd.args as Record<string, unknown>).playbackId as string, "started"));
     });
-    const result = await runListening(stub, { only: ["playback"], limits: { ended: 60 } });
+    const result = await runListening(stub, {
+      only: ["playback"],
+      limits: { ended: 60, say: 20_000 },
+    });
     expect(result.rows[1].reason).toBe("no ended within 60 ms");
     expect(result.exit).toBe(1);
   });
