@@ -18,9 +18,11 @@ import {
   wireReachyCapability,
 } from "../../../src/capabilities/reachy/capability.js";
 import { UnixSocketReachyClient } from "../../../src/capabilities/reachy/client.js";
+import { EchoGuard } from "../../../src/capabilities/reachy/echo.js";
 import type { OrgEvent, PolicyState } from "../../../src/capabilities/reachy/policy.js";
 import { afterName } from "../../../src/capabilities/reachy/policy.js";
 import { decodeLine, VOICE_PROTOCOL } from "../../../src/capabilities/reachy/wire.js";
+import type { TurnOrigin } from "../../../src/shell/turn-origin.js";
 import {
   AFTER_CONNECT_MS,
   TEST_CAPTURE_ON,
@@ -199,6 +201,8 @@ function world(path: string, writeLine: (line: unknown) => void, over: WorldOpti
   const tools = new Map<string, Parameters<PiLike["registerTool"]>[0]>();
   const logs: string[] = [];
   const submitted: string[] = [];
+  /** Who calls a tool now, and what a voice turn does. */
+  const running = { origin: { kind: "run" } as TurnOrigin, turn: async () => {} };
   const clock = testClock();
   const capture = over.capture ?? true;
   const state: PolicyState = {
@@ -239,9 +243,12 @@ function world(path: string, writeLine: (line: unknown) => void, over: WorldOpti
       ? {}
       : { synthesisAllowanceMs: over.synthesisAllowanceMs }),
     ...(over.playbackMarginMs === undefined ? {} : { playbackMarginMs: over.playbackMarginMs }),
-    readOrigin: () => ({ kind: "run" }),
-    admitVoiceTurn: async (_origin, text) => {
+    readOrigin: () => running.origin,
+    admitVoiceTurn: async (origin, text) => {
       submitted.push(text);
+      running.origin = origin;
+      await running.turn();
+      running.origin = { kind: "run" };
       return [];
     },
     log: (m) => logs.push(m),
@@ -278,6 +285,7 @@ function world(path: string, writeLine: (line: unknown) => void, over: WorldOpti
     store,
     logs,
     submitted,
+    running,
     clock,
     state,
     client,
@@ -412,6 +420,19 @@ describe("bob#356 V2b — the playback line moves the guard's end", () => {
   }, 5_000);
 });
 
+describe("bob#356 V2b — a report moves the end of its own line alone", () => {
+  it("the other line's say-match window ends when it did", () => {
+    const guard = new EchoGuard(10, () => 100);
+    guard.record("the first line", 0, "play_1");
+    guard.record("something else entirely", 0, "play_2");
+    guard.playsUntil("play_1", 1_000, 5);
+    expect(guard.matchesRecentSay("the first line", 1_015)).toBe(true);
+    expect(guard.matchesRecentSay("the first line", 1_016)).toBe(false);
+    expect(guard.matchesRecentSay("something else entirely", 110)).toBe(true);
+    expect(guard.matchesRecentSay("something else entirely", 111)).toBe(false);
+  });
+});
+
 describe("bob#356 V2b — a timer that is no longer needed is stopped", () => {
   const short = { playbackMs: () => 60_000, synthesisAllowanceMs: 40, playbackMarginMs: 10 };
   const quiet = async (w: Awaited<ReturnType<typeof setup>>["w"]) => {
@@ -453,6 +474,75 @@ describe("bob#356 V2b — a timer that is no longer needed is stopped", () => {
     await quiet(w);
     await w.connect();
     expect(await w.wired.speak("on the new connection")).toMatchObject({ kind: "admitted" });
+  });
+});
+
+describe("bob#356 V2b — nothing of a connection outlives it", () => {
+  const forgotten = { deviceMuted: undefined, health: null, ears: null, effectiveMuted: true };
+  const ways: Array<[string, string, (w: Awaited<ReturnType<typeof setup>>["w"]) => unknown]> = [
+    ["a disconnect", "disconnected", (w) => w.wired.disconnected()],
+    [
+      "a refused health line",
+      "disconnected",
+      async (w) => {
+        const health = { ...(w.wired.link().health as object), version: "another" };
+        const field = "version";
+        expect(await w.wired.handleLine(health)).toEqual({
+          kind: "refused",
+          action: "handshake",
+          reason: `handshake failed: ${field}`,
+        });
+        expect(w.logs).toContain(`reachy: sidecar handshake refused (${field}); disconnected`);
+        expect(w.store.all.at(-1)?.summary).toBe(
+          `refused the sidecar link: ${field} did not match the ${VOICE_PROTOCOL} handshake; disconnected`,
+        );
+      },
+    ],
+    [
+      "a new connection without a disconnect",
+      "configuring",
+      (w) => {
+        spyOn(w.client, "send").mockReturnValue(new Promise(() => {}));
+        void w.wired.connected();
+      },
+    ],
+  ];
+  it.each(ways)("%s: what it said, and the wait for the line", async (_name, phase, end) => {
+    const { w } = await setup({ synthesisAllowanceMs: 40, playbackMarginMs: 10 });
+    await w.transcript("the calendar is full"); // not addressed: no turn
+    expect(w.wired.lastTranscript()).not.toBeNull();
+    await w.say("the meeting is at noon");
+    await end(w);
+    expect(w.wired.link()).toMatchObject({ phase, ...forgotten });
+    expect(w.wired.lastTranscript()).toBeNull();
+    await sleep(150); // past the wait for started
+    expect(w.logs).not.toContain(unconfirmed);
+  });
+
+  it("a line that came before the configure command was written", async () => {
+    const { w } = await setup();
+    const send = spyOn(w.client, "send").mockReturnValue(new Promise(() => {}));
+    void w.wired.connected();
+    expect(await w.transcript("a line too early")).toEqual({ kind: "none" }); // held
+    w.wired.disconnected();
+    void w.wired.connected();
+    expect(await w.transcript("the first line of this connection")).toEqual({ kind: "none" });
+    expect(w.wired.link().phase).toBe("configuring");
+    send.mockRestore();
+  });
+
+  it("the question that a running voice turn answers: its line is not spoken on the next one", async () => {
+    const { w, sidecar } = await setup();
+    const spoken: string[] = [];
+    w.running.turn = async () => {
+      spoken.push((await w.wired.speak("one")).kind);
+      w.disconnect();
+      await w.connect();
+      spoken.push((await w.wired.speak("two")).kind);
+    };
+    await w.transcript("jarvis, what is on the calendar");
+    expect(spoken).toEqual(["admitted", "refused"]);
+    expect(sidecar.says.map(({ text }) => text)).toEqual(["one"]);
   });
 });
 
@@ -551,11 +641,8 @@ describe("bob#356 V2b — a capture-off link keeps none of it", () => {
     await until(() => sidecar.says.length === 3, "the three says at the sidecar");
     await sleep(150); // past the allowance and the margin
     expect(w.wired.link().phase).toBe("ready");
-    await w.deliver({
-      type: "playback",
-      playbackId: "play_55555555-5555-4555-8555-555555555555",
-      phase: "started",
-    });
+    const stray = { type: "playback", playbackId: "play_55555555-5555-4555-8555-555555555555" };
+    expect(await w.deliver({ ...stray, phase: "started" })).toEqual({ kind: "drop" });
     expect(w.logs).toContain("reachy: dropped a playback line (capture is off); no change");
     expect(w.store.all.every((e) => e.kind === "reachy.say")).toBe(true);
     expect(w.wired.link().phase).toBe("ready");
