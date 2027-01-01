@@ -39,12 +39,13 @@ export const ECHO_WINDOW_MS = 10_000;
 /** bob#356 V2b: the tail after a terminal `playback` phase before the line's
  *  playback ends. */
 export const PLAYBACK_TAIL_MS = 500;
-/** bob#356 V2b: how long a sent `say` may take to reach `started`. A default
- *  the qualification on the device replaces; `opts.synthesisAllowanceMs` is the
- *  test seam. */
+/** bob#356 V2b: how long a sent `say` may take to reach `started`, before
+ *  `PLAYBACK_MARGIN_MS` is added. A default the qualification on the device
+ *  replaces; `opts.synthesisAllowanceMs` is the test seam. */
 export const SYNTHESIS_ALLOWANCE_MS = 10_000;
-/** bob#356 V2b: the time after a line's estimated playback end in which its
- *  terminal `playback` phase must arrive; past it bob closes the link. */
+/** bob#356 V2b: what bob adds to each of its two waits, the one for `started`
+ *  and the one for the terminal phase (the estimate of the line); past either
+ *  bob closes the link. */
 export const PLAYBACK_MARGIN_MS = 5_000;
 /** Similarity at or above which a transcript counts as a recorded line. */
 export const ECHO_SIMILARITY = 0.9;
@@ -240,7 +241,8 @@ interface Spoken {
 export type EchoReason = "playback" | "say-match";
 
 /** The guard's state. One instance per capability; the capability clears it on
- *  a refused link, a disconnect, a new connection and a device mute flip. */
+ *  a refused link, a disconnect and a new connection. A device mute flip
+ *  leaves it alone: a line can play on across the flip. */
 export class EchoGuard {
   private readonly spoken: Spoken[] = [];
   // The wait after a new connection: `quietActive` is true until this time.
@@ -340,7 +342,7 @@ export class EchoGuard {
     return this.spoken.length;
   }
 
-  /** Forget the recorded lines (mute flip, disconnect, new connection). */
+  /** Forget the recorded lines (refused link, disconnect, new connection). */
   clear(): void {
     this.spoken.length = 0;
   }

@@ -390,7 +390,7 @@ class Session:
             tag = digest(playback_id)
             report = self.playback_reporter(playback_id)
             if set(args.keys()) != {"text", "playbackId"}:
-                log("say.refused", reason="fields")
+                log("say.refused", playback=tag, reason="fields")
                 report("failed")
                 return
             if (
