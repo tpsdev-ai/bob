@@ -200,6 +200,7 @@ While the grant holds, bob shows `I couldn't check that. Please try again.` and 
 - `(reads unavailable)`: for example, bob could not write the line of a read to its audit trail, or
   another bob process is using the grant's journal.
 - `(no audit trail)`: bob could not write the line of a lookup to its audit trail.
+- `(empty answer)`: the answer that the model wrote holds nothing to show.
 - `(output limit)`: the model stopped at its output limit. bob asks for at most 900 tokens.
 - `(time limit)`, `(model call limit)` or `(lookup limit)`: see [Limits](#limits).
 
@@ -231,7 +232,8 @@ each question that the trail has; the README has the details.
 - When the lookups gave a result and reported no gap, bob offers no tools in the eighth model call and
   asks the model to answer. After a gap, or without a result, that call is like the others. A gap is,
   for example, a message that could not be read, or a first search that a limit prevented. When the
-  model asks for a lookup in the eighth call, offered or not, the question ends without an answer.
+  model asks for a lookup in the eighth call, offered or not, bob does not make it, and the question ends
+  without an answer.
 - When the model answers without a lookup, bob looks up the shorter of 14 days and one day less than
   the grant's `limits.task.windowDays`, but at least one day. Then it asks again.
   So a greeting reads the calendars too, and counts towards the grant's daily limits.
