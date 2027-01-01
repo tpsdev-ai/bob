@@ -81,9 +81,11 @@ export function isValidProposal(p: unknown): boolean {
  * `inputs` lives in `admitAction`).
  *
  * BOUNDS (round 7 item 3): spec §3.3 names no range for `look_at{yaw,pitch}`, so
- * these are the v1 bounds — yaw in [-180, 180], pitch in [-90, 90]. A speech line is ONE line (no CR/LF) at most 500 chars.
+ * these are the v1 bounds — yaw in [-180, 180], pitch in [-90, 90]. A speech line is ONE line (no CR/LF) at most 500 chars; a line from a voice origin is at most `VOICE_SPEECH_MAX_CHARS`, so the model can say it shorter.
  */
 const SPEECH_TEXT = Type.String({ minLength: 1, maxLength: 500, pattern: "^[^\\r\\n]*$" });
+/** The bound on one spoken line from a voice origin (bob#356 V2b). */
+export const VOICE_SPEECH_MAX_CHARS = 160;
 export const ACTION_ARG_SCHEMAS: Record<ProposalAction, TSchema> = {
   ignore: Type.Object({}, { additionalProperties: false }),
   look: Type.Object(
@@ -198,7 +200,7 @@ export function speechCallerRefusal(caller: Caller, state: PolicyState): string 
 import type { TurnOrigin } from "../../shell/turn-origin.js";
 import type { OrgEventRecord } from "../observatory/snapshot.js";
 import type { ReachyProfile } from "./config.js";
-import { editDistance, normalizeSpeech } from "./echo.js";
+import { characters, editDistance, normalizeSpeech } from "./echo.js";
 /** The reachy audit event IS the record the rest of bob emits (observatory). */
 export type OrgEvent = OrgEventRecord;
 
@@ -383,6 +385,21 @@ export function admitAction(
   if (isSpeech) {
     const refusal = speechCallerRefusal(caller, state);
     if (refusal !== null) return { kind: "refused", action, reason: refusal };
+    // bob#356 V2b: of the lines that the schema takes (500 characters at most),
+    // a voice turn speaks only a short one; the reason names the limit so the
+    // model can say the same thing shorter. No other caller has this limit.
+    const text = typeof args.text === "string" ? args.text : "";
+    if (
+      caller.path === "tool" &&
+      caller.origin?.kind === "voice" &&
+      characters(text).length > VOICE_SPEECH_MAX_CHARS
+    ) {
+      return {
+        kind: "refused",
+        action,
+        reason: `a voice turn speaks at most ${VOICE_SPEECH_MAX_CHARS} characters; say it shorter`,
+      };
+    }
   }
   if (
     action === "look" ||
