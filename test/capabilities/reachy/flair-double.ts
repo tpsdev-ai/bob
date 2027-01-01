@@ -29,7 +29,7 @@ export interface FlairDouble {
   url: string;
   /** OrgEvents written (parsed from the Memory content), in order. */
   audits: Array<{ kind: string; summary: string; owner: string }>;
-  /** The body of every signed Memory PUT, in order, refused or not. */
+  /** The body of each Memory PUT with a valid signature and valid JSON, in order, refused or not. */
   memories: Array<Record<string, unknown>>;
   /** Every refusal, with its reason. */
   refusals: Array<{ status: number; reason: string }>;
