@@ -291,7 +291,7 @@ const unconfirmed = "reachy: playback not confirmed (PLAYBACK_UNCONFIRMED); disc
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 describe("bob#356 V2b — the playback line moves the guard's end", () => {
-  it("sends the say first, then started, then a terminal; the tail comes on top of the estimate", async () => {
+  it("sends the say first, then started, then a terminal", async () => {
     const { w, sidecar } = await setup({ playbackMs: () => 100 });
     const id = await w.say("the meeting is at noon");
     await until(() => sidecar.says.length === 1, "the say at the sidecar");
@@ -304,6 +304,20 @@ describe("bob#356 V2b — the playback line moves the guard's end", () => {
     expect(await w.transcript("jarvis, what is on the calendar")).toEqual({ kind: "none" });
     expect(w.logs).toContain(droppedByPlayback);
     w.clock.advance(1); // 900
+    expect(await w.transcript("jarvis, what is on the calendar")).toMatchObject({
+      kind: "admitted",
+    });
+  });
+
+  it("the tail comes on top of the estimate too", async () => {
+    const { w } = await setup({ playbackMs: () => 1_000 });
+    const id = await w.say("the meeting is at noon");
+    await w.deliver({ type: "playback", playbackId: id, phase: "started" });
+    w.clock.advance(100);
+    await w.deliver({ type: "playback", playbackId: id, phase: "ended" });
+    w.clock.advance(1_399); // 1,499: the estimate (1,000) plus the tail (500) is not over
+    expect(await w.transcript("jarvis, what is on the calendar")).toEqual({ kind: "none" });
+    w.clock.advance(1); // 1,500
     expect(await w.transcript("jarvis, what is on the calendar")).toMatchObject({
       kind: "admitted",
     });
