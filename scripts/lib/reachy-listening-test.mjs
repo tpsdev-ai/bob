@@ -126,7 +126,7 @@ function skipSource(lines) {
   (async () => {
     try {
       for await (const line of lines ?? []) {
-        if (armed && typeof line === "string" && line.trim() === "") {
+        if (armed && typeof line === "string" && line === "") {
           const fire = deliver;
           armed = false;
           deliver = () => {};
@@ -430,7 +430,7 @@ async function stepCable(ctx) {
 }
 
 /** Send one `say` and watch its playback lines: `started`, then `ended`. A
- *  transcript from the send until the end of bob's echo window fails the step. */
+ *  transcript from the send until `ECHO_WINDOW_MS` after the end fails the step. */
 async function sayAndWatch(ctx, { text, onEnded }) {
   const playbackId = `play_${randomUUID()}`;
   const endLimit = ctx.lim.ended ?? estimatedPlaybackMs(text) + PLAYBACK_MARGIN_MS;
@@ -499,7 +499,7 @@ async function sayAndWatch(ctx, { text, onEnded }) {
     }
   }
 
-  // Nobody speaks in this step, so each transcript in bob's echo window is the device's own sound.
+  // Nobody speaks in this step, so a transcript that comes now is the device's own sound.
   deadline = endedAt + ctx.lim.echo;
   for (;;) {
     const left = deadline - nowMs();

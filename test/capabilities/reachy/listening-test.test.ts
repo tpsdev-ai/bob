@@ -389,7 +389,7 @@ describe("bob#356 — the phrase, pause and talk steps", () => {
     expect(stub.connections()).toBe(0);
   });
 
-  it("Enter alone skips the step that runs", async () => {
+  it("Enter alone skips the step that runs, and a line with anything in it does not", async () => {
     const stub = await startStub((cmd, s) => {
       if (cmd.command === "configure") s.write(healthLine());
     });
@@ -398,9 +398,11 @@ describe("bob#356 — the phrase, pause and talk steps", () => {
       only: ["phrase"],
       lines: source.lines,
       onOut: (text) => {
-        if (text.startsWith("Say: ")) source.push("");
+        if (text.endsWith("(1/5)")) for (const line of [" ", "\t", "go on"]) source.push(line);
+        if (text.endsWith("(2/5)")) source.push("");
       },
     });
+    expect(result.out.filter((line) => line.startsWith("Say: "))).toHaveLength(2);
     expect(result.rows[1]).toMatchObject({ step: "phrase", result: "skipped" });
     expect(result.exit).toBe(1);
   });
@@ -478,6 +480,16 @@ describe("bob#356 — the playback and long-line steps", () => {
     const result = await runListening(stub, { only: ["playback"] });
     expect(result.rows[1].result).toBe("failed");
     expect(result.rows[1].reason).toContain("during the playback");
+  });
+
+  it("fails playback when a transcript arrives before the sound", async () => {
+    const stub = await startStub((cmd, s) => {
+      if (cmd.command === "configure") s.write(healthLine());
+      if (cmd.command === "say") s.write(transcript("something else"));
+    });
+    const result = await runListening(stub, { only: ["playback"] });
+    expect(result.rows[1].reason).toBe("a transcript arrived before the sound started");
+    expect(result.exit).toBe(1);
   });
 
   it.each([
