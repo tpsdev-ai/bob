@@ -239,50 +239,52 @@ async function signIn({ login, hostRoot, signInLimitMs }: Options): Promise<bool
   const inTime = (): void => {
     if (performance.now() > latest) throw new TooLong();
   };
-  const ssh = spawn("ssh", ["-T", ...SSH, login], { stdio: ["pipe", "pipe", "inherit"] });
-  // A connection that ends is seen at its last line.
-  ssh.on("error", () => {});
-  const ended = new Promise<number | null>((resolve) => ssh.on("close", resolve));
-  ssh.stdin.on("error", () => {});
-  /** Whether ssh took the line. */
-  const send = (value: object): Promise<boolean> =>
-    new Promise((resolve) => {
-      ssh.stdin.write(`${JSON.stringify(value)}\n`, (err) => resolve(!err));
-    });
-  const lines = linesOf(ssh.stdout);
-  const next = async (): Promise<Record<string, unknown> | undefined> => {
-    try {
-      const { value, done } = await lines.next();
-      const parsed = done ? undefined : JSON.parse(value);
-      return parsed !== null && typeof parsed === "object" ? parsed : undefined;
-    } catch {
-      return undefined;
-    }
-  };
-  /** Whether the other machine says nothing more, and its command ends with 0 in time. */
-  const over = async (): Promise<boolean> => {
-    ssh.stdin.end();
-    // A busy computer can run the timer late, so the clock decides too.
-    const latest = performance.now() + END_MS;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const late = new Promise<false>((resolve) => {
-      timer = setTimeout(() => resolve(false), END_MS);
-    });
-    const clean = async (): Promise<boolean> => {
-      const rest = await lines.next().catch(() => undefined);
-      const ok = rest?.done === true && rest.value === "" && (await ended) === 0;
-      return ok && performance.now() <= latest;
-    };
-    return await Promise.race([clean(), late]).finally(() => clearTimeout(timer));
-  };
-  const within = async <T>(work: Promise<T>): Promise<T> => {
-    const got = await Promise.race([work, late]);
-    inTime();
-    return got;
-  };
+  let stop = (): unknown => undefined;
   /** Whether ssh has taken Google's code for the other machine. */
   let codeSent = false;
   try {
+    const ssh = spawn("ssh", ["-T", ...SSH, login], { stdio: ["pipe", "pipe", "inherit"] });
+    stop = () => ssh.kill();
+    // A connection that ends is seen at its last line.
+    ssh.on("error", () => {});
+    const ended = new Promise<number | null>((resolve) => ssh.on("close", resolve));
+    ssh.stdin.on("error", () => {});
+    /** Whether ssh took the line. */
+    const send = (value: object): Promise<boolean> =>
+      new Promise((resolve) => {
+        ssh.stdin.write(`${JSON.stringify(value)}\n`, (err) => resolve(!err));
+      });
+    const lines = linesOf(ssh.stdout);
+    const next = async (): Promise<Record<string, unknown> | undefined> => {
+      try {
+        const { value, done } = await lines.next();
+        const parsed = done ? undefined : JSON.parse(value);
+        return parsed !== null && typeof parsed === "object" ? parsed : undefined;
+      } catch {
+        return undefined;
+      }
+    };
+    /** Whether no more output comes from the other machine, and its command ends with 0 in time. */
+    const over = async (): Promise<boolean> => {
+      ssh.stdin.end();
+      // A busy computer can run the timer late, so the clock decides too.
+      const latest = performance.now() + END_MS;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const late = new Promise<false>((resolve) => {
+        timer = setTimeout(() => resolve(false), END_MS);
+      });
+      const clean = async (): Promise<boolean> => {
+        const rest = await lines.next().catch(() => undefined);
+        const ok = rest?.done === true && rest.value === "" && (await ended) === 0;
+        return ok && performance.now() <= latest;
+      };
+      return await Promise.race([clean(), late]).finally(() => clearTimeout(timer));
+    };
+    const within = async <T>(work: Promise<T>): Promise<T> => {
+      const got = await Promise.race([work, late]);
+      inTime();
+      return got;
+    };
     void send({ port: listener.port });
     const first = await within(next());
     if (first?.refused !== undefined) return no(plain(first.refused));
@@ -370,6 +372,6 @@ async function signIn({ login, hostRoot, signInLimitMs }: Options): Promise<bool
   } finally {
     clearTimeout(timer);
     listener.close();
-    ssh.kill();
+    stop();
   }
 }

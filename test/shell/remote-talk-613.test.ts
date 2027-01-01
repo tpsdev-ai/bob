@@ -1101,25 +1101,60 @@ globalThis.setTimeout = (run, ms, ...rest) => {
     "limit: the time begins before ssh starts",
     async () => {
       const t = setUp({ codes: [77, 0], mode: "refused-line", browser: "ok", refusedLine: DONE });
-      // bob's own program stands still for 1.4 seconds while it gets ready for the connection.
+      // bob's own program stands still for 1.4 seconds while it gets ready for the connection. The
+      // timer runs late as well, so that the clock has to decide.
       const slow = `import childProcess from "node:child_process";
 import { syncBuiltinESMExports } from "node:module";
 const real = childProcess.spawn;
+const later = globalThis.setTimeout;
+let timer = "no timer";
+globalThis.setTimeout = (work, ms, ...rest) => {
+  if (ms === 900) timer = "the timer";
+  return later(work, ms === 900 ? 6000 : ms, ...rest);
+};
 childProcess.spawn = (command, args, ...rest) => {
   const child = real(command, args, ...rest);
-  if (command === "ssh" && args.includes("-T"))
+  if (command === "ssh" && args.includes("-T")) {
+    console.log("before ssh: " + timer);
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1400);
+  }
   return child;
 };
 syncBuiltinESMExports();`;
       t.env.NODE_OPTIONS = `--import=data:text/javascript,${encodeURIComponent(slow)}`;
       const talk = terminal(cleanups, ["node", driver(t, "driver-start.mjs", 900)], t.env, t.root);
       expect(await talk.ends()).toBe(1);
+      expect(talk.screen()).toContain("before ssh: the timer");
       expect(talk.screen()).toContain("was not finished within ten minutes. Run the same");
       expect(talk.screen()).not.toContain("Signed in as");
       expect(browserCalls(t)).toEqual([]);
       expect(sshCalls(t)).toHaveLength(2);
       expect(existsSync(join(t.host, "sign-ins", LOGIN))).toBe(false);
+    },
+    LIMIT,
+  );
+
+  it(
+    "when ssh cannot even be started, nothing stays open and no limit ends later",
+    async () => {
+      const t = setUp({ codes: [77, 0] });
+      const broken = `import childProcess from "node:child_process";
+import { syncBuiltinESMExports } from "node:module";
+const real = childProcess.spawn;
+childProcess.spawn = (command, args, ...rest) => {
+  if (command === "ssh" && args.includes("-T")) throw new Error("no more processes");
+  return real(command, args, ...rest);
+};
+syncBuiltinESMExports();`;
+      t.env.NODE_OPTIONS = `--import=data:text/javascript,${encodeURIComponent(broken)}`;
+      const path = driver(t, "driver-broken.mjs", 900);
+      const caught = `.catch((err) => console.log("caught: " + err.message));`;
+      writeFileSync(path, readFileSync(path, "utf8").replace(/;\n$/, caught));
+      const talk = terminal(cleanups, ["node", path], t.env, t.root);
+      // The program ends by itself: the address on this machine is closed, the timer is gone.
+      expect(await talk.ends()).toBe(0);
+      expect(talk.screen()).toContain("caught: no more processes");
+      expect(talk.screen()).not.toContain("TooLong");
     },
     LIMIT,
   );
