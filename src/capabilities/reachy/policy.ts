@@ -219,13 +219,6 @@ export type Decision =
 
 const WORD_RUN = /[\p{L}\p{N}\p{M}]+/gu;
 
-/** One original word run and the normalized words it produced. */
-interface OriginalWord {
-  start: number;
-  end: number;
-  words: string[];
-}
-
 /** The original text after the wake name, or null when no window matches.
  *
  *  The match runs on the normalized words (the same NFKC, lowercase and
@@ -239,7 +232,6 @@ interface OriginalWord {
  *  normalized words, and NFKC can change lengths), so each normalized word is
  *  mapped back to the original word run it came from. */
 export function afterName(text: string, wakeName: string): string | null {
-  if (!wakeName) return null;
   const name = normalizeSpeech(wakeName).split(" ").filter(Boolean);
   if (name.length === 0) return null;
   const phrase = name.join(" ");
@@ -248,38 +240,28 @@ export function afterName(text: string, wakeName: string): string | null {
   // edits) and rejects "travis" (three edits from a six-letter name).
   const maxEdits = phrase.length <= 4 ? 1 : phrase.length <= 8 ? 2 : 3;
 
-  const originals: OriginalWord[] = [];
   const words: string[] = [];
-  const fromOriginal: number[] = [];
+  // For each normalized word, where its original word run ends in `text`.
+  const ends: number[] = [];
   for (const match of text.matchAll(WORD_RUN)) {
-    const parts = normalizeSpeech(match[0]).split(" ").filter(Boolean);
-    if (parts.length === 0) continue;
-    const at = originals.length;
-    originals.push({ start: match.index, end: match.index + match[0].length, words: parts });
-    for (const word of parts) {
+    for (const word of normalizeSpeech(match[0]).split(" ").filter(Boolean)) {
       words.push(word);
-      fromOriginal.push(at);
+      ends.push(match.index + match[0].length);
     }
   }
-  if (words.length < name.length) return null;
 
-  let bestStart = -1;
-  let bestEdits = Infinity;
-  for (let i = 0; i + name.length <= words.length; i++) {
-    const window = words.slice(i, i + name.length).join(" ");
-    const edits = editDistance(window, phrase);
-    if (edits > maxEdits) continue;
+  let cut: number | undefined;
+  let fewest = maxEdits + 1;
+  for (let end = name.length; end <= words.length; end++) {
+    const edits = editDistance(words.slice(end - name.length, end).join(" "), phrase);
     // Fewer edits wins; on a tie the earliest window stays.
-    if (edits < bestEdits) {
-      bestEdits = edits;
-      bestStart = i;
+    if (edits < fewest) {
+      fewest = edits;
+      cut = ends[end - 1];
     }
   }
-  if (bestStart < 0) return null;
-
-  const last = originals[fromOriginal[bestStart + name.length - 1] ?? -1];
-  if (last === undefined) return null;
-  return text.slice(last.end).replace(/^[^\p{L}\p{N}]+/u, "");
+  if (cut === undefined) return null;
+  return text.slice(cut).replace(/^[^\p{L}\p{N}]+/u, "");
 }
 
 /** True when a transcript is addressed to the wake name: `afterName` found a

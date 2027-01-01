@@ -174,7 +174,7 @@ interface PendingPlayback {
   id: string;
   estimateMs: number;
   started: boolean;
-  timer: ReturnType<typeof setTimeout> | undefined;
+  timer: ReturnType<typeof setTimeout>;
 }
 
 /** The link to the sidecar as bob sees it (bob#356). Bob's own facts, apart
@@ -348,9 +348,24 @@ export function wireReachyCapability(opts: WireOptions): WiredReachy {
     return { kind: "refused", action, reason };
   }
 
+  /** Forget everything the last connection said, its turns in flight and its
+   *  pending `say`. The echo guard is the caller's: a new connection also
+   *  starts its wait. */
+  function forgetConnection(): void {
+    link.held = undefined;
+    link.epoch++;
+    link.deviceMuted = undefined;
+    link.health = null;
+    link.ears = null;
+    link.earsRefused = new Set();
+    lastTranscript = null;
+    clearPending();
+    voiceUtterances.clear();
+  }
+
   /** Forget the pending `say` on this connection and stop its timer. */
   function clearPending(): void {
-    if (pending?.timer !== undefined) clearTimeout(pending.timer);
+    clearTimeout(pending?.timer);
     pending = undefined;
   }
 
@@ -378,21 +393,20 @@ export function wireReachyCapability(opts: WireOptions): WiredReachy {
       log("reachy: dropped a playback line (capture is off); no change");
       return { kind: "drop" };
     }
-    if (pending === undefined || pending.id !== playback.playbackId) {
+    if (pending?.id !== playback.playbackId) {
       return malformed("a playback line for an id that is not pending");
     }
     if (playback.phase === "started") {
       if (pending.started) return malformed("a second started for a pending say");
       pending.started = true;
-      if (pending.timer !== undefined) clearTimeout(pending.timer);
-      echo.confirmStarted(pending.id, monotonic(), pending.estimateMs);
+      clearTimeout(pending.timer);
+      echo.playsUntil(pending.id, monotonic() + pending.estimateMs);
       pending.timer = armPlayback(pending.estimateMs + playbackMarginMs);
       return { kind: "none" };
     }
     if (!pending.started) return linkRefused(["PLAYBACK_UNCONFIRMED"], "playback");
-    const id = pending.id;
+    echo.playsUntil(pending.id, monotonic(), PLAYBACK_TAIL_MS);
     clearPending();
-    echo.confirmPlayback(id, monotonic(), PLAYBACK_TAIL_MS);
     return { kind: "none" };
   }
 
@@ -433,16 +447,8 @@ export function wireReachyCapability(opts: WireOptions): WiredReachy {
     kind: "handshake" | "playback" = "handshake",
   ): Promise<DecisionSummary> {
     link.phase = "disconnected";
-    link.held = undefined;
-    link.epoch++;
-    link.deviceMuted = undefined;
-    link.health = null;
-    link.ears = null;
-    link.earsRefused = new Set();
-    lastTranscript = null;
+    forgetConnection();
     echo.clear();
-    clearPending();
-    voiceUtterances.clear();
     try {
       commands.disconnect?.();
     } catch (err) {
@@ -507,7 +513,8 @@ export function wireReachyCapability(opts: WireOptions): WiredReachy {
     if (effectiveMuted()) return { kind: "drop" };
     // A capture-on link takes ONE `say` at a time: while one waits for its
     // playback report, new speech is refused with PLAYBACK_PENDING.
-    if (pending !== undefined && (action === "say" || action === "ask")) {
+    const isSpeech = action === "say" || action === "ask";
+    if (pending !== undefined && isSpeech) {
       return refuse(action, "PLAYBACK_PENDING: a say is waiting for its playback");
     }
     const epoch = link.epoch;
@@ -517,7 +524,6 @@ export function wireReachyCapability(opts: WireOptions): WiredReachy {
     if (decision.kind === "refused") return refuse(decision.action, decision.reason);
     // Speech carries a bob-issued playback id; the audit event names it, so the
     // record and the sidecar's playback correlate without the spoken text.
-    const isSpeech = decision.action === "say" || decision.action === "ask";
     const playbackId = isSpeech ? `play_${uuid()}` : undefined;
     if (playbackId !== undefined) {
       decision.orgEvent.targetIds = [...(decision.orgEvent.targetIds ?? []), playbackId];
@@ -552,20 +558,18 @@ export function wireReachyCapability(opts: WireOptions): WiredReachy {
             ? "frame"
             : "say";
     // bob#356 V2a: record the text of this attempted say for the echo guard,
-    // before the send (which can fail). V2b: on a capture-on link the record
-    // carries the playback id, and ONE pending say waits for its reports.
-    if (isSpeech && typeof args.text === "string") {
-      const estimateMs = (opts.playbackMs ?? estimatedPlaybackMs)(args.text);
-      if (capture && playbackId !== undefined) {
-        echo.record(args.text, monotonic(), playbackId);
+    // before the send (which can fail). V2b: on a capture-on link ONE pending
+    // say waits for its reports.
+    if (playbackId !== undefined) {
+      const text = args.text as string; // checked by the action's schema
+      echo.record(text, monotonic(), playbackId);
+      if (capture) {
         pending = {
           id: playbackId,
-          estimateMs,
+          estimateMs: (opts.playbackMs ?? estimatedPlaybackMs)(text),
           started: false,
           timer: armPlayback(synthesisAllowanceMs + playbackMarginMs),
         };
-      } else {
-        echo.record(args.text, monotonic());
       }
     }
     // The audit said ADMITTED, so a send that then fails must not look like a
@@ -575,8 +579,8 @@ export function wireReachyCapability(opts: WireOptions): WiredReachy {
       await commands.send(cmd, playbackId !== undefined ? { ...args, playbackId } : args);
     } catch {
       // The say never left: no report can arrive, so drop its pending entry
-      // and timer.
-      if (capture && playbackId !== undefined) clearPending();
+      // and timer. Another action's failed send leaves a pending say alone.
+      if (pending?.id === playbackId) clearPending();
       // bob#479: fixed text, never the send error's.
       log(`reachy: command '${decision.action}' admitted but the sidecar send failed`);
       return refuse(decision.action, "sidecar send failed", orgEventRecordId(decision.orgEvent));
@@ -820,12 +824,10 @@ export function wireReachyCapability(opts: WireOptions): WiredReachy {
 
   async function handleLine(raw: unknown): Promise<DecisionSummary> {
     const decoded: DecodedLine = decodeLine(raw);
-    // bob#356 V2b: a `playback` line of a READY link is status traffic for a
-    // say bob sent, so bob's own mute (which drops the room's input) must not
-    // swallow the report that ends the line's guard.
-    if (state.mute && !(decoded.kind === "playback" && link.phase === "ready")) {
-      return { kind: "drop" };
-    }
+    // bob#356 V2b: a `playback` line is status traffic for a say bob sent, so
+    // bob's own mute (which drops the room's input) must not swallow the report
+    // that ends the line's guard.
+    if (state.mute && decoded.kind !== "playback") return { kind: "drop" };
     // A line with no live connection behind it (it raced a disconnect) is
     // dropped: nothing it says is current, and dropping it bounds the audit.
     if (link.phase === "disconnected") return { kind: "drop" };
@@ -1119,21 +1121,13 @@ export function wireReachyCapability(opts: WireOptions): WiredReachy {
   }
 
   async function connected(): Promise<void> {
-    link.epoch++;
     link.generation++;
     link.phase = "configuring";
-    link.held = undefined;
-    link.deviceMuted = undefined;
-    link.health = null;
-    link.ears = null;
-    link.earsRefused = new Set();
-    lastTranscript = null;
+    forgetConnection();
     // bob#356 V2b: a new connection cannot know what was already playing, so the
     // voice gate drops transcripts until the estimated playback of a
     // 500-character line plus the window has passed.
     echo.connected(monotonic());
-    clearPending();
-    voiceUtterances.clear();
     const epoch = link.epoch;
     try {
       // Configure is the first command; its write must succeed before health
@@ -1155,16 +1149,8 @@ export function wireReachyCapability(opts: WireOptions): WiredReachy {
 
   function disconnected(): void {
     link.phase = "disconnected";
-    link.held = undefined;
-    link.epoch++;
-    link.deviceMuted = undefined;
-    link.health = null;
-    link.ears = null;
-    link.earsRefused = new Set();
-    lastTranscript = null;
+    forgetConnection();
     echo.clear();
-    clearPending();
-    voiceUtterances.clear();
   }
 
   log(`reachy capability: profile ${state.profile}; registered ${tools.join(" / ")}`);

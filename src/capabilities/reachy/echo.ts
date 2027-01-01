@@ -230,7 +230,7 @@ export function estimatedPlaybackMs(text: string): number {
 
 interface Spoken {
   /** The bob-issued playback id, when the caller has one. */
-  id?: string;
+  id: string | undefined;
   /** The characters of the normalized line. */
   normalized: readonly string[];
   atMs: number;
@@ -253,10 +253,10 @@ export class EchoGuard {
 
   /** Record the text of an attempted say or ask, before it is sent (the send
    *  can still fail; the record stands either way). `id` is the bob-issued
-   *  playback id, so a terminal `playback` line can move the line's end. */
+   *  playback id, so a `playback` report can move the line's end. */
   record(text: string, nowMs: number, id?: string): void {
     this.spoken.push({
-      ...(id !== undefined ? { id } : {}),
+      id,
       normalized: characters(normalizeSpeech(text)),
       atMs: nowMs,
       playbackUntilMs: nowMs + this.playbackMs(text),
@@ -269,37 +269,24 @@ export class EchoGuard {
   }
 
   /** Playback interlock: some recorded text is still inside its playback
-   *  window (see `confirmPlayback`). */
+   *  window (see `playsUntil`). */
   playbackActive(nowMs: number): boolean {
     return this.spoken.some((s) => nowMs < s.playbackUntilMs);
   }
 
-  /** bob#356 V2b: the sidecar reported `started` for this id at `atMs`. The
-   *  line's playback ends at the LATER of what the guard had and `atMs` plus
-   *  its estimate, so a late start keeps the guard. Returns false when no
-   *  recorded line carries this id. */
-  confirmStarted(id: string, atMs: number, playbackMs: number): boolean {
-    const line = this.spoken.find((s) => s.id === id);
-    if (line === undefined) return false;
-    const until = atMs + playbackMs;
-    if (until > line.playbackUntilMs) line.playbackUntilMs = until;
-    return true;
-  }
-
-  /** bob#356 V2b: a terminal `playback` phase for this id arrived at `atMs`.
-   *  The line's playback ends at the LATER of what the guard had and `atMs`,
-   *  plus `tailMs`: the tail comes on top of the estimate too. Returns false
-   *  when no recorded line carries this id. */
-  confirmPlayback(id: string, atMs: number, tailMs: number = PLAYBACK_TAIL_MS): boolean {
-    const line = this.spoken.find((s) => s.id === id);
-    if (line === undefined) return false;
-    const until = Math.max(line.playbackUntilMs, atMs) + tailMs;
-    if (until > line.playbackUntilMs) line.playbackUntilMs = until;
-    return true;
+  /** bob#356 V2b: a `playback` report for this id. The line's playback ends at
+   *  the LATER of what the guard had and `untilMs`, plus `tailMs`: a late start
+   *  keeps the guard, and the tail comes on top of the estimate too. */
+  playsUntil(id: string, untilMs: number, tailMs = 0): void {
+    for (const line of this.spoken) {
+      if (line.id === id) {
+        line.playbackUntilMs = Math.max(line.playbackUntilMs, untilMs) + tailMs;
+      }
+    }
   }
 
   /** Say-match: the transcript matches text recorded for an attempted say. The window
-   *  starts at that line's playback end (see `confirmPlayback`), so a long line
+   *  starts at that line's playback end (see `playsUntil`), so a long line
    *  keeps its window for as long as its playback lasts. */
   matchesRecentSay(text: string, nowMs: number): boolean {
     const normalized = characters(normalizeSpeech(text));

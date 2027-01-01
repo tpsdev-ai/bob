@@ -5,7 +5,7 @@
 // exercised through the real capability on a REAL local UNIX socket, with a
 // sidecar stand-in that answers the handshake and writes `playback` lines;
 // `afterName` is checked on its own table and once through the capability.
-import { afterAll, describe, expect, it } from "bun:test";
+import { afterAll, describe, expect, it, spyOn } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { createServer, type Server, type Socket } from "node:net";
 import { tmpdir } from "node:os";
@@ -53,7 +53,10 @@ describe("bob#356 V2b — the playback line is strict", () => {
       { ...line, playbackId: "play_1" },
       { ...line, phase: "begun" },
     ]) {
-      expect(decodeLine(bad).kind).toBe("malformed");
+      expect(decodeLine(bad)).toEqual({
+        kind: "malformed",
+        reason: "playback line failed its schema",
+      });
     }
     for (const phase of ["ended", "failed", "cancelled"]) {
       expect(decodeLine({ ...line, phase }).kind).toBe("playback");
@@ -79,6 +82,9 @@ describe("bob#356 V2b — afterName keeps the original text after the best match
     ["we spoke with Jarvis. Hey Jarvis, stop", jarvis, "Hey Jarvis, stop"],
     ["Dervis, and Jarvis, open the door", jarvis, "open the door"],
     ["Hey jose\u0301, open the door", "jos\u00e9", "open the door"],
+    ["jarvis", "", null],
+    ["jarvis", "?!", null],
+    ["jarvis", "hey jarvis", null],
   ])("%s (name %s)", (text, name, expected) => {
     expect(afterName(text, name)).toBe(expected as string | null);
   });
@@ -97,8 +103,6 @@ class FakeStore implements OrgEventStore {
     return this.byId.get(id) ?? null;
   }
 }
-const noPi: PiLike = { registerTool() {} };
-
 async function until(cond: () => boolean, what: string, ms = 5_000): Promise<void> {
   const end = Date.now() + ms;
   while (!cond()) {
@@ -192,6 +196,7 @@ interface WorldOptions {
 
 function world(path: string, writeLine: (line: unknown) => void, over: WorldOptions = {}) {
   const store = new FakeStore();
+  const tools = new Map<string, Parameters<PiLike["registerTool"]>[0]>();
   const logs: string[] = [];
   const submitted: string[] = [];
   const clock = testClock();
@@ -213,7 +218,11 @@ function world(path: string, writeLine: (line: unknown) => void, over: WorldOpti
     chain = chain.then(() => wired.handleLine(line));
   });
   wired = wireReachyCapability({
-    pi: noPi,
+    pi: {
+      registerTool(tool) {
+        tools.set(tool.name, tool);
+      },
+    },
     commands: client,
     memory: {
       async writePrivate() {
@@ -243,11 +252,12 @@ function world(path: string, writeLine: (line: unknown) => void, over: WorldOpti
     await until(() => wired.link().phase === "ready", "the handshake");
     clock.advance(AFTER_CONNECT_MS + 1);
   };
-  const deliver = async (line: unknown): Promise<void> => {
+  /** The sidecar sends `line`; gives bob's decision about it. */
+  const deliver = async (line: unknown): Promise<unknown> => {
     const before = seen.length;
     writeLine(line);
     await until(() => seen.length > before, "the playback line");
-    await chain;
+    return chain;
   };
   const say = async (text: string): Promise<string> => {
     expect(await wired.speak(text)).toMatchObject({ kind: "admitted" });
@@ -255,6 +265,11 @@ function world(path: string, writeLine: (line: unknown) => void, over: WorldOpti
     const id = event?.targetIds?.find((t) => UUID.test(t));
     if (id === undefined) throw new Error("the say carries no playback id");
     return id;
+  };
+  /** What the tool tells the model. */
+  const tool = async (name: string, args: Record<string, unknown>): Promise<string> => {
+    const result = await tools.get(name)?.execute("tc", args as never);
+    return result?.content[0]?.text ?? "no such tool";
   };
   const transcript = (text: string) =>
     wired.handleLine({ type: "transcript", text, ts: "t", wakeHeard: true });
@@ -269,6 +284,7 @@ function world(path: string, writeLine: (line: unknown) => void, over: WorldOpti
     connect,
     deliver,
     say,
+    tool,
     transcript,
     disconnect: () => {
       client.disconnect();
@@ -360,12 +376,15 @@ describe("bob#356 V2b — the playback line moves the guard's end", () => {
     async (phase) => {
       const { w } = await setup({ playbackMs: () => 10_000 });
       const id = await w.say("the meeting is at noon");
-      await w.deliver({ type: "playback", playbackId: id, phase });
+      expect(await w.deliver({ type: "playback", playbackId: id, phase })).toEqual({
+        kind: "refused",
+        action: "playback",
+        reason: "playback not confirmed: PLAYBACK_UNCONFIRMED",
+      });
       expect(w.wired.link().phase).toBe("disconnected");
       expect(w.logs).toContain(unconfirmed);
       const event = w.store.all.find((e) => e.kind === "reachy.link.refused");
-      expect(event?.summary).toContain("PLAYBACK_UNCONFIRMED");
-      expect(event?.summary).not.toContain("handshake");
+      expect(event?.summary).toBe("closed the sidecar link: PLAYBACK_UNCONFIRMED; disconnected");
     },
   );
 
@@ -393,6 +412,50 @@ describe("bob#356 V2b — the playback line moves the guard's end", () => {
   }, 5_000);
 });
 
+describe("bob#356 V2b — a timer that is no longer needed is stopped", () => {
+  const short = { playbackMs: () => 60_000, synthesisAllowanceMs: 40, playbackMarginMs: 10 };
+  const quiet = async (w: Awaited<ReturnType<typeof setup>>["w"]) => {
+    await sleep(150); // past every limit that was running
+    expect(w.logs).not.toContain(unconfirmed);
+    expect(w.store.all.some((e) => e.kind === "reachy.link.refused")).toBe(false);
+  };
+
+  it("started stops the wait for started", async () => {
+    const { w } = await setup(short);
+    const id = await w.say("the meeting is at noon");
+    await w.deliver({ type: "playback", playbackId: id, phase: "started" });
+    await quiet(w);
+    expect(w.wired.link().phase).toBe("ready");
+  });
+
+  it("a terminal stops the wait for the terminal", async () => {
+    const { w } = await setup({ playbackMs: () => 40, playbackMarginMs: 10 });
+    const id = await w.say("the meeting is at noon");
+    await w.deliver({ type: "playback", playbackId: id, phase: "started" });
+    await w.deliver({ type: "playback", playbackId: id, phase: "ended" });
+    await quiet(w);
+    expect(w.wired.link().phase).toBe("ready");
+  });
+
+  it("a say whose send fails leaves no timer and no pending say", async () => {
+    const { w } = await setup(short);
+    const send = spyOn(w.client, "send").mockRejectedValue(new Error("the socket is gone"));
+    expect(await w.wired.speak("a line that stays here")).toMatchObject({ kind: "refused" });
+    send.mockRestore();
+    await quiet(w);
+    expect(await w.wired.speak("the next line")).toMatchObject({ kind: "admitted" });
+  });
+
+  it("a disconnect takes the pending say and its timer along", async () => {
+    const { w } = await setup(short);
+    await w.say("the meeting is at noon");
+    w.disconnect();
+    await quiet(w);
+    await w.connect();
+    expect(await w.wired.speak("on the new connection")).toMatchObject({ kind: "admitted" });
+  });
+});
+
 describe("bob#356 V2b — one line at a time on a capture-on link", () => {
   it("refuses a second say with PLAYBACK_PENDING, and allows it after the terminal", async () => {
     const { w, sidecar } = await setup({ playbackMs: () => 10_000 });
@@ -400,7 +463,8 @@ describe("bob#356 V2b — one line at a time on a capture-on link", () => {
     const second = await w.wired.speak("the second line");
     expect(second).toMatchObject({ kind: "refused", action: "say" });
     expect(second.kind === "refused" ? second.reason : "").toContain(pendingRefusal);
-    expect(w.store.all.some((e) => e.kind === "reachy.refused")).toBe(true);
+    // Refused before anything else: one say is on record, and the refusal.
+    expect(w.store.all.map((e) => e.kind)).toEqual(["reachy.say", "reachy.refused"]);
     await until(() => sidecar.says.length === 1, "the first say at the sidecar");
     await w.deliver({ type: "playback", playbackId: id, phase: "started" });
     await w.deliver({ type: "playback", playbackId: id, phase: "ended" });
@@ -413,7 +477,30 @@ describe("bob#356 V2b — one line at a time on a capture-on link", () => {
     const [a, b] = await Promise.all([w.wired.speak("one line"), w.wired.speak("another line")]);
     const kinds = [a.kind, b.kind].sort();
     expect(kinds).toEqual(["admitted", "refused"]);
+    expect([a, b].find((r) => r.kind === "refused")).toMatchObject({ reason: pendingRefusal });
     await until(() => sidecar.says.length === 1, "the one say at the sidecar");
+  });
+
+  it("a body action goes out while a say is pending, and its failed send leaves the say pending", async () => {
+    const { w } = await setup({ profile: "reachy", playbackMs: () => 10_000 });
+    const look = () => {
+      w.state.lastAcknowledgeAtMs = -Infinity; // one body action in a minute; not the rule here
+      return w.tool("reachy_look", { yaw: 10, pitch: 0 });
+    };
+    const [said, looked] = await Promise.all([w.wired.speak("one line"), look()]);
+    expect(said).toMatchObject({ kind: "admitted" });
+    expect(looked).not.toContain("refused");
+    expect(await look()).not.toContain("refused");
+    const send = spyOn(w.client, "send").mockRejectedValue(new Error("the socket is gone"));
+    expect(await look()).toBe("refused: sidecar send failed");
+    send.mockRestore();
+    expect(await w.wired.speak("another line")).toMatchObject({ reason: pendingRefusal });
+    const ask = { action: "ask", args: { text: "shall I?" }, confidence: 1, inputs: [] };
+    expect(await w.deliver({ type: "proposal", ...ask })).toEqual({
+      kind: "refused",
+      action: "ask",
+      reason: pendingRefusal,
+    });
   });
 
   it("an id that is not pending, and a second started, are malformed and move nothing", async () => {
@@ -440,6 +527,7 @@ describe("bob#356 V2b — one line at a time on a capture-on link", () => {
     const id = await w.say("a long line");
     await w.deliver({ type: "playback", playbackId: id, phase: "started" });
     w.state.mute = true;
+    expect(await w.transcript("jarvis, what is on the calendar")).toEqual({ kind: "drop" });
     await w.deliver({ type: "playback", playbackId: id, phase: "ended" });
     expect(w.wired.link().phase).toBe("ready");
     w.state.mute = false;
@@ -469,6 +557,7 @@ describe("bob#356 V2b — a capture-off link keeps none of it", () => {
       phase: "started",
     });
     expect(w.logs).toContain("reachy: dropped a playback line (capture is off); no change");
+    expect(w.store.all.every((e) => e.kind === "reachy.say")).toBe(true);
     expect(w.wired.link().phase).toBe("ready");
   }, 5_000);
 
