@@ -24,13 +24,16 @@
 //
 // The resident session first serves a channel turn: its request carries the Flair
 // bootstrap, the prior-round memory and the turn itself (the control). Then the
-// sidecar sends one addressed transcript. The voice turn's model requests must
-// not carry those markers, must offer `reachy_say` alone and use the
-// custody-held key; the
-// model's `reachy_say` must reach the sidecar as a `say` through the resident
-// capability's speech bridge; no session file may appear for the voice turn; and
-// the runtime's BOB_PERSISTENT must survive the voice session's build.
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+// sidecar sends one addressed transcript. `voice.capture` can only be off in this
+// release, so the transcript opens no turn: no voice session is built, no say is
+// sent, and no request carries the transcript.
+//
+// Then the same words come as a voice turn through the runtime's own admission.
+// Its model requests must not carry the markers, must offer `reachy_say` alone and
+// use the custody-held key; no session file may appear for it; and the runtime's
+// BOB_PERSISTENT must survive the voice session's build. The reachy capability
+// admitted no utterance for this turn, so it must refuse the say.
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { type ChildProcess, spawn } from "node:child_process";
 import { generateKeyPairSync } from "node:crypto";
 import {
@@ -279,7 +282,7 @@ describe("bob#356 V2a — the sidecar output parser", () => {
 });
 
 describe("bob#356 V2a — a voice turn on the production path (startPersistent, the real factory, the built reachy extension)", () => {
-  it("the voice model sees no resident history, bootstrap or prior-round memory, speaks through the resident bridge, and leaves no session file", async () => {
+  it("with capture off an addressed transcript opens no turn; a voice turn sees no resident history, bootstrap or prior-round memory and leaves no session file", async () => {
     expect(existsSync(BUILT), "the reachy extension must be built (bun run build)").toBe(true);
     const registryPath = join(root, "providers.yaml");
     writeFileSync(registryPath, REGISTRY_YAML);
@@ -301,6 +304,12 @@ describe("bob#356 V2a — a voice turn on the production path (startPersistent, 
     // seeds prMemory on the runtime's config, as a launcher's PR recall would,
     // and grants the reachy tools (see the header).
     const builds: Build[] = [];
+    const logs: string[] = [];
+    // The reachy extension logs through console.error; capture it to see the
+    // capability's fixed drop reason.
+    const stderr = spyOn(console, "error").mockImplementation((...args: unknown[]) => {
+      logs.push(args.map((a) => String(a)).join(" "));
+    });
     let voiceDisposals = 0;
     const realFactory = defaultPersistentFactory(registry);
     const sessionFactory = async (config: RunSessionConfig): Promise<RunSession> => {
@@ -337,7 +346,7 @@ describe("bob#356 V2a — a voice turn on the production path (startPersistent, 
       sessionFactory,
       installSignalHandlers: false,
       keepAlive: async () => {},
-      log: () => {},
+      log: (m) => logs.push(m),
     });
     try {
       await waitFor(() => room.out().includes("READY"), "the reachy-voice/1 handshake");
@@ -356,7 +365,8 @@ describe("bob#356 V2a — a voice turn on the production path (startPersistent, 
       expect(filesBefore.length).toBeGreaterThan(0); // the warm session is durable
       expect(process.env.BOB_PERSISTENT).toBe("1");
 
-      // ── the voice turn: the fixture SENDS an addressed transcript ──
+      // ── capture is off through the loader: the addressed transcript opens no
+      // turn and bob keeps nothing it heard ──
       room.send({
         send: {
           type: "transcript",
@@ -365,16 +375,26 @@ describe("bob#356 V2a — a voice turn on the production path (startPersistent, 
           wakeHeard: true,
         },
       });
-      await waitFor(() => room.commands("say").length === 1, "the say on the sidecar");
-      expect(room.commands("say")[0]?.args?.text).toBe(SPOKEN);
-      // A second admitted turn queues behind the voice turn, so once it returns
-      // the voice turn has settled.
-      await handle.admitTurn(channel, "after the voice turn");
-      expect(voiceDisposals).toBe(1); // the fresh voice session lived one turn
+      await waitFor(
+        () => logs.some((m) => m.includes("dropped a transcript (CAPTURE_OFF)")),
+        "the capture gate's drop",
+      );
+      expect(room.commands("say")).toEqual([]);
+      expect(voiceDisposals).toBe(0); // no voice session was built
+      expect(requests.filter((r) => r.text.includes(TRANSCRIPT))).toEqual([]);
+      expect(builds.some((b) => b.config.voiceSpeech !== undefined)).toBe(false);
 
-      const voice = requests.filter((r) => r.text.includes(TRANSCRIPT));
+      // ── a voice turn through the runtime's admission ──
+      const heardBefore = requests.length;
+      await handle.admitTurn(
+        { kind: "voice", speakerVerified: false, utteranceId: "utt_1", correlationId: "corr_1" },
+        TRANSCRIPT,
+      );
+      expect(voiceDisposals).toBe(1); // the fresh voice session lived one turn
+      const voice = requests.slice(heardBefore);
       expect(voice).toHaveLength(2); // the tool call, then the turn's end
       for (const request of voice) {
+        expect(request.text).toContain(TRANSCRIPT);
         expect(request.text).not.toContain(BOOTSTRAP);
         expect(request.text).not.toContain(PR_MEMORY);
         expect(request.text).not.toContain(RESIDENT_PROMPT);
@@ -389,19 +409,20 @@ describe("bob#356 V2a — a voice turn on the production path (startPersistent, 
       );
       expect(users).toHaveLength(1);
       expect(JSON.stringify(users[0])).toContain(TRANSCRIPT);
-
-      // The say was the voice turn's, audited under the agent's own identity.
-      expect(flair.audits.some((a) => a.kind === "reachy.say" && a.owner === AGENT)).toBe(true);
+      // The capability knows no utterance for this turn: the say is refused for that.
+      expect(must(voice[1], "the second voice request").text).toContain(
+        "a voice-origin call needs its own current addressed utterance from this turn",
+      );
+      expect(room.commands("say")).toEqual([]);
       // The voice turn wrote no session file; the warm session kept its own.
       expect(sessionFiles(agentDir)).toEqual(filesBefore);
       // The runtime's mode flag survived the non-persistent build.
       expect(process.env.BOB_PERSISTENT).toBe("1");
+      // The same channel can still run a turn.
+      await handle.admitTurn(channel, "after the voice turn");
+      expect(requests.some((r) => r.text.includes("after the voice turn"))).toBe(true);
 
       // What the runtime asked its factory for, and what pi loaded for it.
-      const voiceBuild = must(
-        builds.find((b) => b.config.voiceSpeech !== undefined),
-        "the voice session build",
-      );
       const warmBuild = must(
         builds.find((b) => b.config.persistent === true),
         "the warm session build",
@@ -415,6 +436,11 @@ describe("bob#356 V2a — a voice turn on the production path (startPersistent, 
         "the flair source",
       )[0];
       expect(warmBuild.loaded).toContain(flairSource);
+      expect(warmBuild.loaded).toContain(reachySource);
+      const voiceBuild = must(
+        builds.find((b) => b.config.voiceSpeech !== undefined),
+        "the voice session build",
+      );
       expect(voiceBuild.config.persistent).toBe(false);
       expect(voiceBuild.config.tools).toEqual(["reachy_say"]);
       expect(voiceBuild.config.excludeTools).toEqual([]);
@@ -428,8 +454,8 @@ describe("bob#356 V2a — a voice turn on the production path (startPersistent, 
       // ── a scheduled job (bob#234): its own session speaks as the job, through the one
       // sidecar link, which the resident capability holds ──
       await handle.admitTurn({ kind: "cron", job: "standup" }, JOB_PROMPT);
-      await waitFor(() => room.commands("say").length === 2, "the job's say on the sidecar");
-      expect(room.commands("say").map((say) => say.args?.text)).toEqual([SPOKEN, JOB_SPOKEN]);
+      await waitFor(() => room.commands("say").length === 1, "the job's say on the sidecar");
+      expect(room.commands("say").map((say) => say.args?.text)).toEqual([JOB_SPOKEN]);
       const job = requests.filter((r) => r.text.includes(JOB_PROMPT));
       expect(job).toHaveLength(2);
       for (const { text } of job) {
@@ -439,6 +465,7 @@ describe("bob#356 V2a — a voice turn on the production path (startPersistent, 
       }
       expect(sessionFiles(agentDir)).toHaveLength(filesBefore.length + 1);
     } finally {
+      stderr.mockRestore();
       await handle.shutdown();
     }
   }, 90_000);

@@ -42,7 +42,16 @@ import {
 import { boundOrigin } from "../../../src/shell/turn-admission.js";
 import type { TurnOrigin } from "../../../src/shell/turn-origin.js";
 import { createBoundAdmission as createTurnAdmission } from "../../shell/bound-admission.js";
-import { handshake, healthLine, must, TEST_MODEL_HASH, TEST_SIDECAR_VERSION } from "./handshake.js";
+import {
+  handshake,
+  healthLine,
+  must,
+  readyVoiceLink,
+  TEST_CAPTURE_ON,
+  TEST_MODEL_HASH,
+  TEST_SIDECAR_VERSION,
+  testClock,
+} from "./handshake.js";
 
 type Tool = {
   name: string;
@@ -141,8 +150,10 @@ function harness(
   };
   const store = new FakeStore(order);
   const logs: string[] = [];
+  const profile = opts.profile ?? "voice";
+  const clock = testClock();
   const state: PolicyState = {
-    profile: opts.profile ?? "voice",
+    profile,
     wakeName: "jarvis",
     enrolment: opts.enrolment ?? {},
     mute: opts.mute ?? false,
@@ -158,6 +169,7 @@ function harness(
     store,
     state,
     sidecarVersion: TEST_SIDECAR_VERSION,
+    ...(profile === "voice" ? { ...TEST_CAPTURE_ON, monotonicMs: clock.now } : {}),
     ...(opts.noReader ? {} : { readOrigin: () => origin }),
     log: (m) => logs.push(m),
   });
@@ -174,7 +186,10 @@ function harness(
       origin = o;
     },
     ready: async (over: Record<string, unknown> = {}) => {
-      const r = await handshake(wired, state, over);
+      const r =
+        profile === "voice"
+          ? await readyVoiceLink(wired, state, clock, over)
+          : await handshake(wired, state, over);
       commands.sent.length = 0;
       order.length = 0;
       return r;
@@ -437,7 +452,7 @@ describe("bob#356 V1 — the handshake: control/status first, mismatch disconnec
           profile: "voice",
           wakeName: "jarvis",
           generation: 1,
-          capture: false,
+          capture: true,
         },
       },
     ]);
