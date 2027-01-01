@@ -481,12 +481,15 @@ describe("--key=value boolean flags (parser-to-CLI)", () => {
     rmSync(home, { recursive: true, force: true });
   });
 
-  it("bob align refuses an invalid agent name before it says that the check starts", () => {
+  it.each([
+    ["with Flair, before it reads bob.yaml", []],
+    ["with --no-flair, before it says that the check starts", ["--no-flair"]],
+  ])("bob align refuses an invalid agent name %s", (_label, flags) => {
     const home = scratchHome();
     let status = 0;
     let out = "";
     try {
-      spawnNode([CLI, "align", "Bad.Name", "--no-flair"], {
+      spawnNode([CLI, "align", "Bad.Name", ...flags], {
         env: { ...process.env, HOME: home },
       });
     } catch (err: unknown) {

@@ -139,6 +139,9 @@ describe("CodeRabbit grant shape", () => {
   });
 
   it("positionDiff rejects a bad agent name before reading the grant", () => {
+    // The grant path of "../x" is x.json in the host root: reading it would fail on its JSON.
+    mkdirSync(s.hostRoot, { recursive: true });
+    writeFileSync(grantPath(s.hostRoot, "../x"), "{");
     expect(() =>
       positionDiff({ name: "../x", agentsRoot: s.agentsRoot, hostRoot: s.hostRoot }),
     ).toThrow(/invalid agent name/);

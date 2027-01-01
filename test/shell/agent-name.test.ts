@@ -5,7 +5,19 @@ import { AGENT_NAME } from "../../src/shell/agent-name.js";
 
 const SRC = resolve(import.meta.dir, "../../src");
 
-it("the `^[a-z0-9-]{1,64}$` text appears exactly once under src/, in shell/agent-name.ts", () => {
+it("the .ts files under src/ have `AGENT_NAME =` or `AGENT_NAME: RegExp =` once (bob#638)", () => {
+  const files = readdirSync(SRC, { recursive: true, encoding: "utf8" });
+  const defines = files
+    .filter((file) => file.endsWith(".ts"))
+    .flatMap((file) =>
+      [
+        ...readFileSync(join(SRC, file), "utf8").matchAll(/\bAGENT_NAME\s*(?::\s*RegExp\s*)?=/g),
+      ].map(() => file),
+    );
+  expect(defines).toEqual([join("shell", "agent-name.ts")]);
+});
+
+it("the .ts files under src/ have the text `^[a-z0-9-]{1,64}$` once, in shell/agent-name.ts", () => {
   const files = readdirSync(SRC, { recursive: true, encoding: "utf8" });
   const counts = files
     .filter((file) => file.endsWith(".ts"))
