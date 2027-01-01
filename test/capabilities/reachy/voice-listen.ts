@@ -1,0 +1,404 @@
+// bob#356 V2b part 3c-1: the real sidecar.py under /usr/bin/python3 -I, in a child
+// that replaces its edges: the microphone object, the audio output, Piper's entry,
+// and, unless a test asks for the real ones, the three parts of ears.py that need
+// packages. The speech-to-text server on a UNIX socket is here, and so is bob's end
+// of the connection. Nothing opens a sound device, plays sound or starts a launchd
+// job. Node built-ins only: the macOS job runs voice-listen-real-356.test.ts
+// without an install.
+import { type ChildProcess, spawn } from "node:child_process";
+import { createHash, randomUUID } from "node:crypto";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { createConnection, createServer, type Server, type Socket } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+const PYTHON = "/usr/bin/python3";
+export const SIDECAR = join(import.meta.dirname, "../../../sidecar/reachy-voice/sidecar.py");
+const FIXTURES = join(import.meta.dirname, "../../fixtures/reachy-voice/ears");
+export const sha256 = (data: Buffer | string) => createHash("sha256").update(data).digest("hex");
+
+const scratch: string[] = [];
+const procs: ChildProcess[] = [];
+const servers: Server[] = [];
+/** Ends and removes what the tests started; for afterAll. */
+export function cleanUp(): void {
+  for (const p of procs) p.kill("SIGKILL");
+  for (const s of servers) s.close();
+  for (const d of scratch) rmSync(d, { recursive: true, force: true });
+}
+
+// The child: sidecar.py with the parts made here, in its main thread, and a second
+// thread that evaluates what the test sends on stdin, one expression a line.
+const CHILD = `
+import array, importlib.util, json, os, random, socket, sys, threading, time, wave
+import select as real_select
+sys.dont_write_bytecode = True
+options = json.loads(sys.argv[2])
+
+def load(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+sidecar = load("reachy_sidecar", sys.argv[1])
+EARS = os.path.join(os.path.dirname(sys.argv[1]), "ears.py")
+opened = []
+sys.addaudithook(lambda event, details: event == "open" and opened.append(str(details[0])))
+
+# Every bytearray that sidecar.py and ears.py make from now on.
+buffers = []
+class Recorded(bytearray):
+    def __init__(self, *args):
+        super().__init__(*args)
+        buffers.append(self)
+
+def dirty():
+    """How many of those buffers hold anything but zeros, between two rounds of the loop."""
+    if gate.passes.is_set():
+        settle()
+    return sum(b.count(0) != len(b) for b in buffers)
+
+class Gate:
+    """select for sidecar.py. While it is shut the loop waits behind it, and then
+    sees at once whatever came meanwhile."""
+    def __init__(self):
+        self.passes, self.held = threading.Event(), threading.Event()
+        self.passes.set()
+    def shut(self):
+        """Returns when the loop waits behind it."""
+        self.held.clear()
+        self.passes.clear()
+        it._waker()
+        self.held.wait(10)
+    def select(self, *args):
+        got = real_select.select(*args)
+        if threading.current_thread() is threading.main_thread() and not self.passes.is_set():
+            self.held.set()
+            self.passes.wait()
+            got = real_select.select(*args[:3], 0)
+        return got
+
+class Output:
+    """The audio output: it takes the sound and waits for \`plays\`."""
+    def __init__(self):
+        self.log, self.fails, self.plays = [], set(), threading.Event()
+        self.plays.set()
+    def RawOutputStream(self, **_):
+        return self
+    def did(self, what):
+        self.log.append([what, time.time()])
+        if what in self.fails:
+            raise RuntimeError("the test's")
+    def start(self):
+        self.did("start")
+    def write(self, pcm):
+        self.did("write")
+        self.plays.wait()
+    def stop(self):
+        self.did("stop")
+    def close(self):
+        self.did("close")
+
+class Microphone:
+    def __init__(self):
+        self.log, self.fails, self.takes = [], set(), []
+    def did(self, what):
+        self.log.append([what, time.time()])
+        if what in self.fails:
+            raise RuntimeError("the test's")
+    def open(self, take):
+        self.did("open")
+        self.takes.append(take)
+    def close(self):
+        self.did("close")
+    def hear(self, data, take=-1, hurry=False):
+        """Hands over 48-kHz sound in blocks of 20 ms, as the audio library would."""
+        for at in range(0, len(data), 1920):
+            while not hurry and waiting() > 50:
+                time.sleep(0.001)
+            self.takes[take](data[at : at + 1920])
+
+def waiting():
+    now = it._hearing._input
+    return now.waiting() if now is not None else 0
+
+# Sound of random samples. HIT is the wake word and END the end of speech for the
+# stand-ins, each with the 10-ms frame that holds the sample.
+HIT, END = 32767, -32768
+
+class Third:
+    """Every third sample: the blocks here hold whole threes."""
+    def step(self, block):
+        return array.array("h", bytes(block))[::3].tobytes()
+    def reset(self):
+        pass
+
+class Hears:
+    def __init__(self, mark):
+        self.mark = mark
+    def step(self, sound):
+        return self.mark in array.array("h", bytes(sound))
+    def reset(self):
+        pass
+
+def speech(seconds=0.2, hit=True, end=True):
+    """16-kHz samples: 20 ms, the wake word, and the end in the last 10 ms."""
+    samples = array.array("h", (random.randrange(1, 30000) for _ in range(int(16000 * seconds))))
+    if hit:
+        samples[330] = HIT
+    if end:
+        samples[-1] = END
+    return samples
+
+def at_48k(samples):
+    return array.array("h", (s for s in samples for _ in range(3))).tobytes()
+
+def say_aloud(seconds=0.2, **marks):
+    """One utterance into the microphone; the sha256 of what the ears must give."""
+    samples = speech(seconds, **marks)
+    microphone.hear(at_48k(samples))
+    return sidecar.hashlib.sha256(samples.tobytes()).hexdigest()
+
+def load_ears(install):
+    global ears
+    ears = load("ears", EARS)
+    ears.bytearray = Recorded
+    if options.get("ears") == "mismatch":
+        raise ears.EarsError(ears.WAKE_MODEL_MISMATCH)
+    return ears.Ears(Third(), Hears(HIT), Hears(END)), ears.WAKE_MODEL_SHA256
+
+def load_output(piper):
+    sys.path.insert(0, os.path.join(os.path.dirname(piper), "lib"))
+    return output
+
+class Watched(sidecar.Sidecar):
+    def __init__(self, *args):
+        global it
+        super().__init__(*args)
+        it = self
+
+def settle():
+    """Returns when the loop has finished a round that began after the call."""
+    for _ in range(2):
+        seen = threading.Event()
+        it._later(seen.set)()
+        if not seen.wait(10):
+            return False
+    return True
+
+def quiet(seconds, seed):
+    """Quiet noise, 48 kHz, as a microphone gives it."""
+    chance = random.Random(seed)
+    samples = (round(chance.gauss(0, 33)) for _ in range(int(48000 * seconds)))
+    return array.array("h", samples).tobytes()
+
+def recording(name):
+    with wave.open(os.path.join(options["fixtures"], name + ".wav")) as source:
+        return source.readframes(source.getnframes())
+
+def expected(data):
+    """The utterances that ears.py by itself gives for the same sound."""
+    listener, _ = sidecar.load_ears(options["lane"])
+    got = (listener.feed(data[at : at + 1920]) for at in range(0, len(data), 1920))
+    return [sidecar.hashlib.sha256(u).hexdigest() for u in got if u is not None]
+
+def dead_socket(path):
+    """A socket file that nobody listens on."""
+    with socket.socket(socket.AF_UNIX) as made:
+        made.bind(path)
+
+def control():
+    for line in sys.stdin:
+        value = eval(line, globals())
+        sys.stdout.write(json.dumps(value) + "\\n")
+        sys.stdout.flush()
+    os._exit(0)
+
+gate, output = Gate(), Output()
+microphone = Microphone() if options.get("microphone", True) else None
+sidecar.select, sidecar.load_output, sidecar.Sidecar = gate, load_output, Watched
+if options.get("ears") != "real":
+    sidecar.bytearray = Recorded
+    sidecar.load_ears = load_ears
+threading.Thread(target=control, daemon=True).start()
+threading.Timer(120, os._exit, (1,)).start()  # whatever hangs, this ends
+sidecar.main(sys.argv[3:], microphone)
+`;
+
+// Piper's entry: 10 ms of sound. It notes when it started. "hold" waits for a
+// file \`go\` beside it first, or the end of the sidecar; "fail" gives no sound.
+const PIPER = `
+import os, sys, time
+here, sidecar = os.path.dirname(os.path.realpath(__file__)), os.getppid()
+with open(os.path.join(here, "started"), "a") as out:
+    out.write(str(time.time()) + "\\n")
+text = sys.stdin.buffer.read().decode("utf-8")
+while text.startswith("hold") and not os.path.exists(os.path.join(here, "go")):
+    if os.getppid() != sidecar:
+        sys.exit(1)
+    time.sleep(0.005)
+if text.startswith("fail"):
+    sys.exit(5)
+sys.stdout.buffer.write(b"\\1\\0" * 160)
+`;
+
+export async function until<T>(get: () => T | Promise<T>, what: string, ms = 20_000): Promise<T> {
+  const end = Date.now() + ms;
+  for (;;) {
+    const got = await get();
+    if (got) return got;
+    if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
+    await new Promise((r) => setTimeout(r, 2));
+  }
+}
+
+/** What the speech-to-text server does with a connection: an answer after the
+ *  whole sound, `wait` for the test's reply(), `hang up`, or `deaf` (reads nothing). */
+export type Manner = { answer: string | Buffer } | "wait" | "hang up" | "deaf";
+
+/** One connection that it got. */
+export class Utterance {
+  readonly parts: Buffer[] = [];
+  whole = false;
+  over = false;
+  constructor(readonly conn: Socket) {
+    conn.on("data", (part: Buffer) => this.parts.push(part));
+    conn.on("end", () => {
+      this.whole = true;
+    });
+    conn.on("close", () => {
+      this.over = true;
+    });
+    conn.on("error", () => {});
+  }
+  get sound(): Buffer {
+    return Buffer.concat(this.parts);
+  }
+  /** Resolves when the kernel has the text. */
+  reply(text: string | Buffer): Promise<void> {
+    return new Promise((done) => this.conn.end(text, () => done()));
+  }
+}
+
+async function program(path: string, first: Manner) {
+  const got: Utterance[] = [];
+  const state = { manner: first, got };
+  const server = createServer({ allowHalfOpen: true, pauseOnConnect: true }, (conn) => {
+    const { manner } = state;
+    const utterance = new Utterance(conn);
+    got.push(utterance);
+    if (manner === "hang up") conn.destroy();
+    else if (manner === "deaf") conn.pause();
+    else {
+      conn.resume();
+      if (manner !== "wait") conn.on("end", () => void utterance.reply(manner.answer));
+    }
+  });
+  servers.push(server);
+  await new Promise<void>((done) => server.listen(path, done));
+  return state;
+}
+
+export interface Options {
+  manner?: Manner;
+  capture?: boolean;
+  mute?: "absent" | "unknown";
+  /** `mismatch`: the wake word model is another; `real`: ears.py with its packages. */
+  ears?: "mismatch" | "real";
+  microphone?: boolean;
+  noSocket?: boolean;
+  noModel?: boolean;
+  lane?: string;
+}
+
+/** A started sidecar, its speech-to-text server, and the means to look into it. */
+export async function start(options: Options = {}) {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), "rv-listen-")));
+  scratch.push(base);
+  const at = (name: string) => join(base, name);
+  mkdirSync(at("work"), { mode: 0o700 });
+  mkdirSync(at("tts"));
+  writeFileSync(at("tts/piper"), PIPER);
+  writeFileSync(at("tts/voice"), "a voice");
+  writeFileSync(at("tts/voice.json"), JSON.stringify({ audio: { sample_rate: 16000 } }));
+  writeFileSync(at("stt.bin"), "a speech-to-text model");
+  const voice = options.lane === undefined ? at("tts/voice") : join(options.lane, "voice.onnx");
+  const stt = await program(at("stt.sock"), options.manner ?? { answer: "what time is it" });
+  const args = [
+    ...["--socket", at("s.sock"), "--work-dir", at("work")],
+    ...["--piper", options.lane === undefined ? at("tts/piper") : join(options.lane, "piper")],
+    ...["--piper-model", voice, "--piper-model-sha256", sha256(readFileSync(voice))],
+    ...["--device-mute", options.mute ?? "absent"],
+    ...["--stt-socket", at(options.noSocket ? "none.sock" : "stt.sock")],
+    ...["--stt-model", at(options.noModel ? "none.bin" : "stt.bin")],
+  ];
+  const given = JSON.stringify({ ...options, fixtures: FIXTURES });
+  const proc = spawn(PYTHON, ["-I", "-c", CHILD, SIDECAR, given, ...args], {
+    cwd: base,
+    env: { PATH: "/usr/bin:/bin", HOME: base, TMPDIR: base },
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+  procs.push(proc);
+  let log = "";
+  proc.stderr?.on("data", (b: Buffer) => {
+    log += b.toString();
+  });
+  const answers: string[] = [];
+  let rest = "";
+  proc.stdout?.on("data", (b: Buffer) => {
+    rest += b.toString();
+    const lines = rest.split("\n");
+    rest = lines.pop() ?? "";
+    answers.push(...lines);
+  });
+  let asked = 0;
+  /** The value of a Python expression in the child. */
+  const run = async (expression: string) => {
+    const mine = asked++;
+    proc.stdin?.write(`${expression}\n`);
+    const line = await until(() => answers[mine], expression);
+    return JSON.parse(line);
+  };
+  await until(() => log.includes("reachy-voice: listening"), `the start\n${log}`);
+  return { at, stt, run, log: () => log, proc };
+}
+export type Started = Awaited<ReturnType<typeof start>>;
+
+/** bob's end of a connection: it sends `configure` and hands on every line. */
+export async function connect(
+  sc: Started,
+  { capture, generation, reads }: { capture: boolean; generation: number; reads: boolean },
+  onLine: (line: string) => void,
+) {
+  const conn = createConnection(sc.at("s.sock"));
+  await new Promise<void>((done, reject) => {
+    conn.once("error", reject);
+    conn.once("connect", done);
+  });
+  conn.on("error", () => {});
+  if (!reads) conn.pause();
+  let rest = "";
+  conn.on("data", (chunk: Buffer) => {
+    rest += chunk.toString();
+    const lines = rest.split("\n");
+    rest = lines.pop() ?? "";
+    for (const line of lines) onLine(line);
+  });
+  const send = (command: string, args: Record<string, unknown> = {}) =>
+    new Promise<void>((done) => conn.write(`${JSON.stringify({ command, args })}\n`, () => done()));
+  const configure = (next: number) =>
+    send("configure", {
+      protocol: "reachy-voice/2",
+      profile: "voice",
+      wakeName: "jarvis",
+      generation: next,
+      capture,
+    });
+  const say = (text: string) => send("say", { text, playbackId: `play_${randomUUID()}` });
+  await configure(generation);
+  return { conn, send, configure, say };
+}
+
+/** Opens the gate and waits until the loop has dealt with what was there. */
+export const settled = (sc: Started) => sc.run("gate.passes.set() or settle()");

@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""reachy-voice sidecar, V1 "mouth" (bob#356).
+"""reachy-voice sidecar (bob#356): it speaks, and with capture on it can listen.
 
-The voice-profile sidecar: it speaks, and it does nothing else. It has NO
-microphone code at all — no capture, no wake model, no speech-to-text — so its
-health reports mode "off". It is UNTRUSTED by design (bob#180 §3.2): it runs as
-its own unprivileged OS user under the deny-default sandbox profile beside it
+The voice-profile sidecar. Started as it is today it has NO microphone: for a
+bob that asks for capture it reports its ears as VOICE_DEVICE_UNAVAILABLE and
+goes on speaking. main() takes an object for the microphone; only the tests
+give one. The sidecar is UNTRUSTED by design (bob#180 §3.2): it runs as its own
+unprivileged OS user under the deny-default sandbox profile beside it
 (reachy-voice.sb), and it listens on one UNIX socket. bob applies its policy
 and writes its audit record before each `say` it SENDS (`configure` and state
 requests are not audited actions); this process cannot tell bob's commands
@@ -18,17 +19,34 @@ Protocol (reachy-voice/2, one JSON object per line, bob -> sidecar commands
   2. the sidecar answers with a strict health line: its own version and device
      profile (never bob's), the wake name and generation bob pushed, its mute
      (what --device-mute says; the hardware switch is not read) and ok (the
-     mouth's status); then its ears part: capture false whatever bob asked
-     (this sidecar has no ears, so bob refuses capture-on ears and the mouth
-     continues), its wake mode ("off"), trainedPhrase/modelHash (null) and
-     ears {state "off", code null, sttModelHash null}.
+     mouth's status); then its ears part: capture as bob asked, the mode
+     ("trained" with a loaded wake word model, else "off"), that model's
+     trainedPhrase and modelHash (or null), and ears {state, code,
+     sttModelHash} (see Sidecar). With capture off: "off" and null.
   3. after that: `say` {text, playbackId} speaks one line; `state` and `health`
      answer with the current health line; another `configure` re-configures.
      For a `say` whose playbackId is valid, a capture-on connection sends
      `playback` lines on it: `started` just before the sound goes out, then
      exactly one `ended` (the output confirmed its end) or `failed` (every
-     other way out of `speak`, including a refused or muted `say`). A
-     capture-off connection sends none. Logs keep a digest of the id.
+     other way out, including a refused or muted `say`). A capture-off
+     connection sends none, and there the next command waits until the line has
+     played. Logs keep a digest of the id.
+  4. with capture on, each change of the ears or the mute sends a health line,
+     and each utterance that gave a text sends one `transcript` line.
+
+Threads: the main one runs the loop (Sidecar.turn): bob's connection, the ears,
+the connection to the speech-to-text program and the timers. Speaker's runs
+Piper and the output. The microphone's only copies a block into a queue.
+
+Listening (capture on):
+  - ears.py beside this file turns sound into utterances, with the packages in
+    the Piper install's lib and its models/silero_vad.onnx;
+  - each utterance goes to the socket --stt-socket, and its text comes back
+    (stt.c); --stt-model is hashed at startup for the health line;
+  - what was heard before a `say`, a mute, a `configure` or the end of the
+    connection does not go out after it, except the rest of a line of which a
+    part is out. Of the sound and the text, buffers that we own are overwritten;
+    the copies that Python and the packages make are not.
 
 Speech (local text-to-speech with Piper, played from memory):
   - the text is validated again here (one line, 1-500 characters);
@@ -50,7 +68,7 @@ Speech (local text-to-speech with Piper, played from memory):
     checks that path, not the bytes; install and the release check compare
     the bytes with portaudio.sha256. At startup an output stream is opened and closed at the voice's rate. Any of
     these failing refuses startup, as a model-hash mismatch does.
-  - Nothing captured: this process never opens an input device.
+  - This file opens no input device: a microphone is an object given to main().
   - Speech files an earlier version left in --work-dir (tts-*) are removed at
     startup; a sidecar that cannot remove them refuses to start.
 
@@ -61,17 +79,20 @@ spoken text, never a path inside an artifact. Core dumps are disabled.
 Usage (normally via the operator's launcher; see RUNBOOK.md):
   sidecar.py --socket PATH --work-dir PATH --piper PATH --piper-model PATH
              --piper-model-sha256 HEX [--device-mute unknown|absent]
-             [--socket-mode 0660]
+             [--socket-mode 0660] [--stt-socket PATH] [--stt-model PATH]
 
-Python 3.9+: the standard library, and sounddevice from the Piper install.
+Python 3.9+: the standard library, sounddevice from the Piper install, and with
+capture on what ears.py needs.
 """
 
 import argparse
+import collections
 import hashlib
 import importlib.machinery
 import importlib.util
 import json
 import os
+import queue
 import re
 import resource
 import select
@@ -80,7 +101,9 @@ import socket
 import stat
 import subprocess
 import sys
+import threading
 import time
+import unicodedata
 
 SIDECAR_VERSION = "0.2.0"
 PROTOCOL = "reachy-voice/2"
@@ -105,6 +128,27 @@ OUTPUT_MODULES = ("sounddevice", "_sounddevice", "_cffi_backend")
 OUTPUT_PACKAGES = ("cffi", "_sounddevice_data")
 # Piper environment: inherited LANG, fixed PATH, work-directory HOME.
 CHILD_ENV_KEYS = ("LANG",)
+MAX_SAYS = 5  # the line that plays and those that wait, with capture on
+MAX_UNSENT_BYTES = 256 * 1024  # for a client that does not read
+
+# How a playback ended.
+CERTAIN = "certain"  # stop() and close() returned, or the output never opened
+UNCERTAIN = "uncertain"  # stop() raised, close() returned
+STUCK = "stuck"  # close() raised: the sound may go on
+TAIL_S = 0.5  # from the end of a playback to the next open input
+
+WAKE_PHRASE = "jarvis"  # bob's name for what ears.py's model hears
+# The microphone's blocks, at most 500 ms each (ears.py takes no longer one).
+MAX_BLOCK_BYTES = 48000
+MAX_BLOCKS = 100  # blocks that wait for the loop; 2.0 s at 20 ms each
+STT_DEADLINE_S = 5  # for one utterance: connect, send, read
+MAX_ANSWER_BYTES = 4096  # as stt.c; no more characters than bob's schema takes
+
+DEVICE_UNAVAILABLE = "VOICE_DEVICE_UNAVAILABLE"
+MODEL_UNAVAILABLE = "VOICE_MODEL_UNAVAILABLE"
+WAKE_MODEL_MISMATCH = "VOICE_WAKE_MODEL_MISMATCH"
+MUTE_UNREADABLE = "VOICE_MUTE_UNREADABLE"
+PLAYBACK_UNCERTAIN = "VOICE_PLAYBACK_UNCERTAIN"
 
 
 def log(event, **fields):
@@ -128,6 +172,12 @@ def sha256_file(path):
         for chunk in iter(lambda: fh.read(1 << 20), b""):
             h.update(chunk)
     return h.hexdigest()
+
+
+def wipe(buffer):
+    """Overwrites a bytearray with zeros, in place."""
+    with memoryview(buffer) as view:
+        view[:] = bytes(len(view))
 
 
 def private_dir(path):
@@ -207,51 +257,50 @@ class Mouth:
             return None, "say.synth_failed"
         return b"".join(chunks), None
 
-    def speak(self, text, playback_id, report):
+    def speak(self, text, playback_id, started):
+        """Speaks one line and returns its last phase, `ended` or `failed`, with
+        CERTAIN, UNCERTAIN or STUCK. Calls started() just before the sound."""
         tag = digest(playback_id)
 
-        def failed(event, **fields):
+        def failed(event, end=CERTAIN, **fields):
             log(event, playback=tag, **fields)
-            report("failed")
+            return "failed", end
 
         try:
             pcm, refused = self.synthesize(text)
         except subprocess.TimeoutExpired:
-            failed("say.timeout")
-            return
+            return failed("say.timeout")
         except OSError as err:
-            failed("say.error", error=type(err).__name__)
-            return
+            return failed("say.error", error=type(err).__name__)
         if refused:
-            failed(refused)
-            return
+            return failed(refused)
         if not pcm:
-            failed("say.synth_empty")
-            return
+            return failed("say.synth_empty")
         if len(pcm) % SAMPLE_BYTES:
-            failed("say.synth_misaligned")
-            return
+            return failed("say.synth_misaligned")
         # Not a with-block: sounddevice's __enter__ starts the stream, and a
         # start that raises skips __exit__, which would leave the native stream
         # open. Once the stream is constructed, close() is called in every case,
         # including after start() or write() raises.
+        end = CERTAIN
         try:
             stream = self.output.RawOutputStream(samplerate=self.rate, channels=1, dtype="int16")
             try:
                 stream.start()
-                # The sound is about to go out.
-                report("started")
+                started()
                 stream.write(pcm)
+                end = UNCERTAIN
                 stream.stop()  # plays out what the stream accepted
+                end = CERTAIN
             finally:
+                before_close, end = end, STUCK
                 stream.close()
+                end = before_close
         except Exception as err:  # sounddevice raises PortAudioError and others
-            failed("say.play_failed", error=type(err).__name__)
-            return
+            return failed("say.play_failed", end, error=type(err).__name__)
         # stop() returned and close() succeeded: the output confirmed its end.
-        # The log goes first: if bob is gone, the log still has it.
         log("say.spoken", playback=tag)
-        report("ended")
+        return "ended", end
 
 
 def voice_rate(model):
@@ -301,52 +350,630 @@ def load_output(piper):
     return module
 
 
-class Session:
-    """One bob connection: the handshake, then commands."""
+def model_sha256(path):
+    """The sha256 of a model file; None without a path or a readable file."""
+    try:
+        return sha256_file(path) if path else None
+    except OSError:
+        return None
 
-    # This sidecar has no ears, so a connection never takes capture; part 3
-    # sets this on the connection whose qualification turns capture on.
-    capture = False
 
-    def __init__(self, conn, mouth, device_muted):
-        self.conn = conn
-        self.mouth = mouth
-        self.device_muted = device_muted
-        self.configured = None  # {wakeName, generation} once bob configured us
+def load_ears(install):
+    """ears.py beside this file, with the packages and models of the Piper install
+    (load_output put its lib first on sys.path). Returns the Ears and the sha256
+    of the wake word model; raises an EarsError, or what an import raises."""
+    path = os.path.join(os.path.dirname(os.path.realpath(__file__)), "ears.py")
+    spec = importlib.util.spec_from_file_location("ears", path)
+    ears = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ears)
+    wake_word = ears.WakeWord(os.path.join(install, "lib"))
+    end_of_speech = ears.EndOfSpeech(os.path.join(install, "models", "silero_vad.onnx"))
+    return ears.Ears(ears.Downsampler(), wake_word, end_of_speech), wake_word.model_sha256
 
-    def send(self, obj):
-        self.conn.sendall((json.dumps(obj, separators=(",", ":")) + "\n").encode("utf-8"))
 
-    def playback_reporter(self, playback_id):
-        """A reporter for this say, bound to THIS connection."""
+def one_line(text):
+    """The text with each run of whitespace as one space, without the other
+    control and format characters, and without spaces at its ends."""
+    kept = (c for c in text if c.isspace() or unicodedata.category(c) not in ("Cc", "Cf"))
+    return " ".join("".join(kept).split())
 
-        def report(phase):
-            if not self.capture:
+
+class Waker:
+    """A pipe that ends the loop's select. Any thread may call this; it never waits."""
+
+    def __init__(self):
+        self.fd, self._write = os.pipe()
+        os.set_blocking(self.fd, False)
+        os.set_blocking(self._write, False)
+
+    def __call__(self):
+        try:
+            os.write(self._write, b"\0")
+        except BlockingIOError:
+            pass  # full: the loop wakes up anyway
+
+    def clear(self):
+        try:
+            while os.read(self.fd, 4096):
+                pass
+        except BlockingIOError:
+            pass
+
+
+class Speaker:
+    """The mouth's thread. It speaks one line at a time, in arrival order. It calls
+    started(link, id) just before the sound of a line, and spoken(link, id, phase,
+    end, time) once for every line, whatever became of it."""
+
+    def __init__(self, mouth, started, spoken):
+        self._mouth = mouth
+        self._started = started
+        self._spoken = spoken
+        self._lines = queue.SimpleQueue()
+        threading.Thread(target=self._run, daemon=True).start()
+
+    def say(self, link, text, playback_id):
+        self._lines.put((link, text, playback_id))
+
+    def _run(self):
+        while True:
+            link, text, playback_id = self._lines.get()
+            try:
+                phase, end = self._mouth.speak(
+                    text, playback_id, lambda: self._started(link, playback_id)
+                )
+            except Exception as err:  # text that is no UTF-8, for one
+                log("say.error", playback=digest(playback_id), error=type(err).__name__)
+                phase, end = "failed", CERTAIN
+            self._spoken(link, playback_id, phase, end, time.monotonic())
+
+
+class Input:
+    """One opening of the microphone: a bounded queue of sound. The audio
+    library's thread calls take(); everything else is the loop's."""
+
+    def __init__(self, waker):
+        self._waker = waker
+        self._blocks = collections.deque()
+        self._closed = False
+        self.dropped = 0  # blocks for which there was no room, or too long ones
+
+    def take(self, block):
+        """Copies one block, 48 kHz and 16 bits, and wakes the loop. Never waits."""
+        if self._closed:
+            return
+        if len(self._blocks) < MAX_BLOCKS and len(block) <= MAX_BLOCK_BYTES:
+            self._blocks.append(bytearray(block))
+            if self._closed:  # the loop closed it meanwhile
+                self.close()
+        else:
+            self.dropped += 1
+        self._waker()
+
+    def waiting(self):
+        return len(self._blocks)
+
+    def pop(self):
+        """The oldest block, or None. The caller overwrites it."""
+        try:
+            return self._blocks.popleft()
+        except IndexError:
+            return None
+
+    def close(self):
+        """Takes nothing any more, and overwrites what waits."""
+        self._closed = True
+        while True:
+            block = self.pop()
+            if block is None:
                 return
-            self.send({"type": "playback", "playbackId": playback_id, "phase": phase})
+            wipe(block)
 
-        return report
 
-    def health(self):
-        return {
-            "type": "health",
-            "protocol": PROTOCOL,
-            "version": SIDECAR_VERSION,
-            "profile": PROFILE,
-            "generation": self.configured["generation"],
-            "wakeName": self.configured["wakeName"],
-            "muted": self.device_muted,
-            # The mouth's status: no speech file exists to leave behind.
-            "ok": True,
-            # The ears part: none here, so capture is reported off.
-            "capture": self.capture,
-            "mode": "off",
-            "trainedPhrase": None,
-            "modelHash": None,
-            "ears": {"state": "off", "code": None, "sttModelHash": None},
-        }
+class NoText(Exception):
+    """An utterance that gave no text; the name of its counter."""
 
-    def handle(self, cmd):
+
+class Transcription:
+    """One utterance and its connection to the speech-to-text program: the sound
+    goes out, then the text comes back. No call waits."""
+
+    def __init__(self, path, sound):
+        self.began = time.monotonic()
+        self.deadline = self.began + STT_DEADLINE_S
+        self.sending = True
+        self._sound = sound
+        self._sent = 0
+        self._answer = bytearray(MAX_ANSWER_BYTES + 1)  # one more, to notice it
+        self._length = 0
+        self.conn = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.conn.setblocking(False)
+        try:
+            self.conn.connect(path)
+        except OSError:
+            self.close()
+            raise NoText("stt_unreachable") from None
+
+    def step(self):
+        """Sends or reads what the connection takes or has. None while it goes on,
+        then the text; raises NoText."""
+        try:
+            if self.sending:
+                with memoryview(self._sound) as sound:
+                    self._sent += self.conn.send(sound[self._sent :])
+                if self._sent == len(self._sound):
+                    wipe(self._sound)
+                    self.sending = False
+                    self.conn.shutdown(socket.SHUT_WR)
+                return None
+            with memoryview(self._answer) as answer:
+                got = self.conn.recv_into(answer[self._length :])
+        except BlockingIOError:
+            return None
+        except OSError:
+            raise NoText("stt_broken") from None
+        self._length += got
+        if self._length > MAX_ANSWER_BYTES:
+            raise NoText("stt_answer_too_long")
+        if got:
+            return None
+        try:
+            with memoryview(self._answer) as answer:
+                text = one_line(str(answer[: self._length], "utf-8"))
+        except UnicodeDecodeError:
+            raise NoText("stt_not_utf8") from None
+        if not text:
+            raise NoText("stt_empty")
+        return text
+
+    def close(self):
+        """Hangs up and overwrites both buffers."""
+        self.conn.close()
+        wipe(self._sound)
+        wipe(self._answer)
+
+
+class Hearing:
+    """Sound in, text out: the microphone, ears.py and the speech-to-text program.
+    Only the loop calls this.
+
+    The microphone is an object with open(take) and close(). Between the two, a
+    thread of its own calls take(block). Either may raise; after an open that
+    raised it is closed."""
+
+    def __init__(self, microphone, install, stt_socket, stt_sha256, waker):
+        self._microphone = microphone
+        self._install = install
+        self._stt_socket = stt_socket
+        self._waker = waker
+        self._ears = None
+        self._input = None
+        self._text = None  # the Transcription that runs
+        self._counts = collections.Counter()
+        self._too_long = 0  # of the Ears' counter, what was counted here
+        self._dropped = 0  # of the Input's counter, what was counted here
+        self.stt_sha256 = stt_sha256
+        self.wake_sha256 = None  # the loaded model's; None when none is loaded
+        self.fault = None  # the code for which it does not listen
+
+    def _count(self, name, by=1):
+        self._counts[name] += by
+        log("ears." + name, count=self._counts[name])
+
+    def _ears_failed(self, err):
+        """A model or package did not load, or broke; the next prepare() loads again."""
+        code = getattr(err, "code", None)
+        self.fault = WAKE_MODEL_MISMATCH if code == WAKE_MODEL_MISMATCH else MODEL_UNAVAILABLE
+        self._ears = self.wake_sha256 = None
+        log("ears.failed", error=type(err).__name__, code=self.fault)
+
+    def prepare(self):
+        """Loads what listening needs, or sets the fault."""
+        self.fault = None
+        if self._microphone is None:
+            self.fault = DEVICE_UNAVAILABLE
+        elif self.stt_sha256 is None or not self._stt_listens():
+            self.fault = MODEL_UNAVAILABLE
+        elif self._ears is None:
+            try:
+                self._ears, self.wake_sha256 = load_ears(self._install)
+                self._too_long = 0
+            except Exception as err:  # an EarsError, or an import's
+                self._ears_failed(err)
+
+    def _stt_listens(self):
+        """Whether the path is a socket; connecting would start the program."""
+        try:
+            return stat.S_ISSOCK(os.lstat(self._stt_socket or "").st_mode)
+        except OSError:
+            return False
+
+    def is_open(self):
+        return self._input is not None
+
+    def open(self):
+        """Opens the input, with nothing in any buffer."""
+        self._input = Input(self._waker)
+        self._dropped = 0
+        try:
+            self._microphone.open(self._input.take)
+        except Exception as err:
+            log("input.open_failed", error=type(err).__name__)
+            self._input.close()
+            self._input = None
+            self.fault = DEVICE_UNAVAILABLE
+
+    def drop(self):
+        """Closes the input, overwrites our buffers and hangs up on the program:
+        nothing that was heard before this comes out after it."""
+        self._count_dropped()
+        if self._input is not None:
+            self._input.close()
+            self._input = None
+            try:
+                self._microphone.close()
+            except Exception as err:
+                log("input.close_failed", error=type(err).__name__)
+                self.fault = DEVICE_UNAVAILABLE
+            try:
+                self._ears.stop()
+            except Exception as err:  # the buffers are overwritten all the same
+                self._ears_failed(err)
+        self._hang_up()
+
+    def _hang_up(self):
+        if self._text is not None:
+            self._text.close()
+            self._text = None
+
+    def feed(self):
+        """Gives ears.py the blocks that wait now, and an utterance to the program."""
+        for _ in range(self._input.waiting() if self._input else 0):
+            block = self._input.pop()
+            try:
+                utterance = self._ears.feed(block)
+            except Exception as err:
+                self.drop()
+                self._ears_failed(err)
+                return
+            finally:
+                wipe(block)
+            if self._ears.too_long != self._too_long:
+                self._too_long = self._ears.too_long
+                self._count("utterances_too_long")
+            if utterance is not None and not self._transcribe(utterance):
+                return
+        self._count_dropped()
+
+    def _count_dropped(self):
+        if self._input is not None and self._input.dropped != self._dropped:
+            dropped = self._input.dropped
+            self._count("blocks_dropped", dropped - self._dropped)
+            self._dropped = dropped
+
+    def _transcribe(self, utterance):
+        """Starts one connection for the utterance. False when there is no program."""
+        if self._text is not None:  # one at a time
+            wipe(utterance)
+            self._count("utterances_dropped")
+            return True
+        try:
+            self._text = Transcription(self._stt_socket, utterance)
+        except NoText as none:
+            self._count(str(none))
+            self.drop()
+            self.fault = MODEL_UNAVAILABLE
+            return False
+        return True
+
+    def waits_for(self):
+        """The running connection's socket, whether it is to be written, and its
+        deadline; three times None without one."""
+        if self._text is None:
+            return None, None, None
+        return self._text.conn, self._text.sending, self._text.deadline
+
+    def step(self, ready):
+        """Moves the connection on when it is ready; gives the text once it is there."""
+        if self._text is None:
+            return None
+        text = None
+        try:
+            if time.monotonic() >= self._text.deadline:
+                raise NoText("stt_deadline")
+            if self._text.conn in ready:
+                text = self._text.step()
+            if text is None:
+                return None
+            log("ears.text", ms=round((time.monotonic() - self._text.began) * 1000))
+        except NoText as none:
+            self._count(str(none))
+        self._hang_up()
+        return text
+
+
+class Link:
+    """One bob connection: lines in, lines out. No call waits for bob."""
+
+    def __init__(self, conn):
+        conn.setblocking(False)
+        self.conn = conn
+        self.over = False  # bob is gone, or does not read
+        self.configured = None  # {wakeName, generation} once bob configured us
+        self.capture = False  # as bob's last configure asked
+        self.announced = None  # what the last health line said of ears and mute
+        self._in = b""
+        self._discarding = False
+        self._out = collections.deque()  # [line, bytes sent, whether it is a transcript]
+
+    def receive(self):
+        """Reads once. At bob's end of the connection, it is over."""
+        try:
+            chunk = self.conn.recv(4096)
+        except BlockingIOError:
+            return
+        except OSError:
+            chunk = b""
+        self._in += chunk
+        if not chunk:
+            self.over = True
+
+    def next_line(self):
+        """The next complete line, or None. A line over MAX_LINE_BYTES is skipped."""
+        while True:
+            line, newline, rest = self._in.partition(b"\n")
+            if not newline:
+                if len(line) > MAX_LINE_BYTES:
+                    self._in = b""
+                    self._discarding = True
+                return None
+            self._in = rest
+            if self._discarding:
+                self._discarding = False
+            elif len(line) <= MAX_LINE_BYTES and line.strip():
+                return line
+
+    def send(self, obj, transcript=False):
+        line = bytearray((json.dumps(obj, separators=(",", ":")) + "\n").encode("utf-8"))
+        self._out.append([line, 0, transcript])
+        self.flush()
+        if sum(len(line) for line, _, _ in self._out) > MAX_UNSENT_BYTES:
+            log("send.not_read")
+            self.over = True
+
+    def unsent(self):
+        return len(self._out)
+
+    def flush(self):
+        """Sends what the connection takes now, and overwrites each line that is out."""
+        while self._out and not self.over:
+            line, sent, _ = self._out[0]
+            try:
+                with memoryview(line) as view:
+                    sent += self.conn.send(view[sent:])
+            except BlockingIOError:
+                return
+            except OSError as err:
+                log("send.failed", error=type(err).__name__)
+                self.over = True
+                return
+            self._out[0][1] = sent
+            if sent == len(line):
+                wipe(line)
+                self._out.popleft()
+
+    def forget(self):
+        """Overwrites each transcript of which no byte is out, and never sends it."""
+        for entry in list(self._out):
+            line, sent, transcript = entry
+            if transcript and not sent:
+                wipe(line)
+                self._out.remove(entry)
+
+    def close(self):
+        self.conn.close()
+        for line, _, _ in self._out:
+            wipe(line)
+        self._out.clear()
+
+
+class Sidecar:
+    """bob's connection, the mouth and the ears in one loop; turn() is one round of
+    it. Only the thread that calls turn() touches the ears, the connections and
+    the state. Other threads leave it a call and wake it.
+
+    The ears, as bob sees them: `off` with capture off; `playing` from before a
+    line's synthesis to 500 ms after its end; `error` with a code; else
+    `listening`, and then the input is open unless the sidecar reports muted."""
+
+    def __init__(self, server, mouth, mute, hearing, waker):
+        self._server = server
+        self._hearing = hearing
+        self._waker = waker
+        self._calls = collections.deque()  # what other threads left for the loop
+        self._speaker = Speaker(mouth, self._later(self._started), self._later(self._spoken))
+        self._mute = mute  # True or False; None: it cannot be read, so muted
+        self._link = None
+        self._says = 0  # lines that the speaker has not finished
+        self._tail_until = None
+        self._end = CERTAIN  # the last playback's; STUCK stays
+
+    @property
+    def muted(self):
+        return self._mute is not False
+
+    def set_mute(self, mute):
+        """The device's mute: True, False, or None when it cannot be read. Any thread."""
+        self._later(self._mute_read)(mute)
+
+    def _later(self, method):
+        """A function for other threads: the loop makes the call."""
+
+        def call(*args):
+            self._calls.append((method, args))
+            self._waker()
+
+        return call
+
+    def turn(self):
+        """Waits until there is something to do, and does it. What bob asks comes
+        before text and sound: what it discards does not go out."""
+        readable, writable = self._wait()
+        self._waker.clear()
+        while self._calls:
+            method, args = self._calls.popleft()
+            method(*args)
+            self._settle()
+        self._serve(readable, writable)
+        if self._tail_until is not None and time.monotonic() >= self._tail_until:
+            self._tail_until = None
+        text = self._hearing.step(readable + writable)
+        if text is not None:
+            now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+            line = {"type": "transcript", "text": text, "ts": now, "wakeHeard": True}
+            self._link.send(line, transcript=True)
+        self._hearing.feed()
+        self._settle()
+        self._end_link_if_over()
+
+    def _wait(self):
+        reads, writes = [self._waker.fd], []
+        if self._link is None:
+            reads.append(self._server)
+        else:
+            if not self._held():
+                reads.append(self._link.conn)
+            if self._link.unsent():
+                writes.append(self._link.conn)
+        conn, sending, deadline = self._hearing.waits_for()
+        if conn is not None:
+            (writes if sending else reads).append(conn)
+        times = [at for at in (deadline, self._tail_until) if at is not None]
+        left = max(0, min(times) - time.monotonic()) if times else None
+        readable, writable, _ = select.select(reads, writes, [], left)
+        return readable, writable
+
+    def _held(self):
+        """With capture off, bob's next command waits until the line has played."""
+        link = self._link
+        return link.configured is not None and not link.capture and self._says > 0
+
+    def _serve(self, readable, writable):
+        """Takes a new connection, or bob's commands."""
+        if self._server in readable:
+            try:
+                conn, _ = self._server.accept()
+            except (BlockingIOError, ConnectionAbortedError):
+                return  # it was gone again
+            log("connected")
+            self._link = Link(conn)
+        if self._link is None:
+            return
+        if self._link.conn in writable:
+            self._link.flush()
+        if self._link.conn in readable:
+            self._link.receive()
+        while not self._held():
+            line = self._link.next_line()
+            if line is None:
+                break
+            try:
+                cmd = json.loads(line)
+            except ValueError:
+                log("command.malformed")
+                continue
+            self._command(cmd)
+            self._settle()
+        self._end_link_if_over()
+
+    def _end_link_if_over(self):
+        if self._link is not None and self._link.over:
+            self._drop_heard()
+            self._link.close()
+            self._link = None
+            log("disconnected")
+
+    def _drop_heard(self):
+        """Nothing that was heard until now goes out after this."""
+        self._hearing.drop()
+        self._link.forget()
+
+    def _settle(self):
+        """Opens the input when it may be open, and tells bob what changed."""
+        if self._link is None or self._link.configured is None:
+            return
+        if self._ears_state() == ("listening", None) and not self.muted and not self._hearing.is_open():
+            self._hearing.open()
+        if self._link.announced != (self._ears_state(), self.muted):
+            self._send_health()
+
+    def _ears_state(self):
+        """The ears' state and code."""
+        if not self._link.capture:
+            return "off", None
+        if self._hearing.fault is not None:
+            return "error", self._hearing.fault
+        if self._end == STUCK:
+            return "error", PLAYBACK_UNCERTAIN
+        if self._mute is None:
+            return "error", MUTE_UNREADABLE
+        if self._says:
+            return "playing", None
+        if self._tail_until is not None:
+            return ("error", PLAYBACK_UNCERTAIN) if self._end == UNCERTAIN else ("playing", None)
+        return "listening", None
+
+    def _send_health(self):
+        link = self._link
+        state, code = self._ears_state()
+        wake_sha256 = self._hearing.wake_sha256 if link.capture else None
+        trained = wake_sha256 is not None
+        link.announced = ((state, code), self.muted)
+        link.send(
+            {
+                "type": "health",
+                "protocol": PROTOCOL,
+                "version": SIDECAR_VERSION,
+                "profile": PROFILE,
+                "generation": link.configured["generation"],
+                "wakeName": link.configured["wakeName"],
+                "muted": self.muted,
+                # The mouth's status: no speech file exists to leave behind.
+                "ok": True,
+                "capture": link.capture,
+                "mode": "trained" if trained else "off",
+                "trainedPhrase": WAKE_PHRASE if trained else None,
+                "modelHash": wake_sha256,
+                "ears": {
+                    "state": state,
+                    "code": code,
+                    "sttModelHash": self._hearing.stt_sha256 if link.capture else None,
+                },
+            }
+        )
+
+    def _report(self, link, playback_id, phase):
+        """A playback line, on the connection that the say came on."""
+        if link is self._link and link.capture:
+            link.send({"type": "playback", "playbackId": playback_id, "phase": phase})
+
+    def _started(self, link, playback_id):
+        self._report(link, playback_id, "started")
+
+    def _spoken(self, link, playback_id, phase, end, at):
+        self._report(link, playback_id, phase)
+        self._says -= 1
+        self._tail_until = at + TAIL_S
+        if self._end != STUCK:
+            self._end = end
+
+    def _mute_read(self, mute):
+        if mute is not self._mute:
+            self._mute = mute
+            if self._link is not None:
+                self._drop_heard()
+
+    def _command(self, cmd):
         if not isinstance(cmd, dict):
             return
         name = cmd.get("command")
@@ -354,100 +981,76 @@ class Session:
         if not isinstance(args, dict):
             args = {}
         if name == "configure":
-            gen = args.get("generation")
-            wake = args.get("wakeName")
-            if (
-                args.get("protocol") == PROTOCOL
-                and isinstance(args.get("capture"), bool)
-                and isinstance(gen, int)
-                and not isinstance(gen, bool)
-                and gen >= 1
-                and isinstance(wake, str)
-                and 2 <= len(wake) <= 32
-                and WAKE_NAME.match(wake)
-            ):
-                # The profile bob asked for is NOT adopted: the health line
-                # reports this sidecar's own hardware, and bob compares.
-                self.configured = {"wakeName": wake, "generation": gen}
-                log("configured", generation=gen)
-                self.send(self.health())
-            else:
-                log("configure.refused")
-            return
-        if self.configured is None:
+            self._configure(args)
+        elif self._link.configured is None:
             log("command.before_configure")
-            return
-        if name in ("state", "health"):
-            self.send(self.health())
-            return
-        if name == "say":
-            text = args.get("text")
-            playback_id = args.get("playbackId")
-            # Read the id first: every refusal after this point reports failed.
-            if not isinstance(playback_id, str) or not PLAYBACK_ID.match(playback_id):
-                log("say.refused", reason="playbackId")
-                return
-            tag = digest(playback_id)
-            report = self.playback_reporter(playback_id)
-            if set(args.keys()) != {"text", "playbackId"}:
-                log("say.refused", reason="fields")
-                report("failed")
-                return
-            if (
-                not isinstance(text, str)
-                or not (1 <= len(text) <= MAX_TEXT_CHARS)
-                or "\r" in text
-                or "\n" in text
-            ):
-                log("say.refused", playback=tag, reason="text")
-                report("failed")
-                return
-            if self.device_muted:
-                log("say.muted", playback=tag)
-                report("failed")
-                return
-            self.mouth.speak(text, playback_id, report)
-            return
-        log("command.unsupported")
+        elif name in ("state", "health"):
+            self._send_health()
+        elif name == "say":
+            self._say(args)
+        else:
+            log("command.unsupported")
 
-    def serve(self):
-        buf = b""
-        discarding = False
-        while True:
-            try:
-                chunk = self.conn.recv(4096)
-            except OSError:
-                return
-            if not chunk:
-                return
-            buf += chunk
-            while True:
-                nl = buf.find(b"\n")
-                if nl == -1:
-                    if len(buf) > MAX_LINE_BYTES:
-                        buf = b""
-                        discarding = True
-                    break
-                line, buf = buf[:nl], buf[nl + 1 :]
-                if discarding:
-                    discarding = False
-                    continue
-                if len(line) > MAX_LINE_BYTES or not line.strip():
-                    continue
-                try:
-                    cmd = json.loads(line)
-                except ValueError:
-                    log("command.malformed")
-                    continue
-                try:
-                    self.handle(cmd)
-                except OSError as err:
-                    log("send.failed", error=type(err).__name__)
-                    return
+    def _configure(self, args):
+        gen = args.get("generation")
+        wake = args.get("wakeName")
+        if not (
+            args.get("protocol") == PROTOCOL
+            and isinstance(args.get("capture"), bool)
+            and isinstance(gen, int)
+            and not isinstance(gen, bool)
+            and gen >= 1
+            and isinstance(wake, str)
+            and 2 <= len(wake) <= 32
+            and WAKE_NAME.match(wake)
+        ):
+            log("configure.refused")
+            return
+        # The profile bob asked for is NOT adopted: the health line
+        # reports this sidecar's own hardware, and bob compares.
+        self._drop_heard()
+        self._link.configured = {"wakeName": wake, "generation": gen}
+        self._link.capture = args["capture"]
+        self._link.announced = None
+        log("configured", generation=gen)
+        if self._link.capture:
+            self._hearing.prepare()
+
+    def _say(self, args):
+        text = args.get("text")
+        playback_id = args.get("playbackId")
+        # Read the id first: every refusal after this point reports failed.
+        if not isinstance(playback_id, str) or not PLAYBACK_ID.match(playback_id):
+            log("say.refused", reason="playbackId")
+            return
+        refused = None
+        if set(args.keys()) != {"text", "playbackId"}:
+            refused = "say.refused", {"reason": "fields"}
+        elif (
+            not isinstance(text, str)
+            or not (1 <= len(text) <= MAX_TEXT_CHARS)
+            or "\r" in text
+            or "\n" in text
+        ):
+            refused = "say.refused", {"reason": "text"}
+        elif self.muted:
+            refused = "say.muted", {}
+        elif self._says >= MAX_SAYS:
+            refused = "say.refused", {"reason": "waiting"}
+        if refused is not None:
+            event, fields = refused
+            log(event, playback=digest(playback_id), **fields)
+            self._report(self._link, playback_id, "failed")
+            return
+        # The input is closed before the synthesis starts.
+        self._drop_heard()
+        self._says += 1
+        self._speaker.say(self._link, text, playback_id)
 
 
-def main(argv=None):
-    ap = argparse.ArgumentParser(description="reachy-voice V1 mouth sidecar")
+def main(argv=None, microphone=None):
+    """Runs the sidecar. microphone: see Hearing; without one it never listens."""
+    ap = argparse.ArgumentParser(description="reachy-voice sidecar")
     ap.add_argument("--socket", required=True)
     ap.add_argument("--work-dir", required=True)
     ap.add_argument("--piper", required=True)
@@ -462,6 +1065,8 @@ def main(argv=None):
         "mute switch at all (mouth only)",
     )
     ap.add_argument("--socket-mode", default="0660")
+    ap.add_argument("--stt-socket", help="the socket of the speech-to-text program, for capture")
+    ap.add_argument("--stt-model", help="that program's model file; its sha256 is reported to bob")
     opts = ap.parse_args(argv)
 
     # No core dumps: a crash must not write process memory (speech text) to disk.
@@ -500,7 +1105,10 @@ def main(argv=None):
         mouth.sweep()
     except OSError:
         raise SystemExit("reachy-voice: a stale speech artifact cannot be removed; refusing to start")
-    device_muted = opts.device_mute != "absent"
+    mute = False if opts.device_mute == "absent" else None
+    waker = Waker()
+    install = os.path.dirname(os.path.realpath(opts.piper))
+    hearing = Hearing(microphone, install, opts.stt_socket, model_sha256(opts.stt_model), waker)
 
     if os.path.lexists(opts.socket):
         os.unlink(opts.socket)
@@ -508,16 +1116,12 @@ def main(argv=None):
     server.bind(opts.socket)
     os.chmod(opts.socket, int(opts.socket_mode, 8))
     server.listen(1)
-    log("listening", version=SIDECAR_VERSION, profile=PROFILE, muted=device_muted)
+    server.setblocking(False)
+    sidecar = Sidecar(server, mouth, mute, hearing, waker)
+    log("listening", version=SIDECAR_VERSION, profile=PROFILE, muted=sidecar.muted)
     try:
         while True:
-            conn, _ = server.accept()
-            log("connected")
-            try:
-                Session(conn, mouth, device_muted).serve()
-            finally:
-                conn.close()
-                log("disconnected")
+            sidecar.turn()
     except KeyboardInterrupt:
         return 0
     finally:

@@ -1,9 +1,9 @@
 # reachy-voice sidecar — operator runbook (bob#356 V1, "mouth")
 
 The voice sidecar speaks for a jarvis-class agent; its intended output is a USB
-speakerphone, which is unverified until the step 7 playback check passes. In
-V1 it only **speaks**: it has no microphone code, no wake model and no
-speech-to-text, and it reports wake mode `off`. It is untrusted (bob#180 §3.2):
+speakerphone, which is unverified until the step 7 playback check passes. As
+started here it only **speaks**: it has no microphone, loads no wake model, uses
+no speech-to-text, and reports wake mode `off`. It is untrusted (bob#180 §3.2):
 it runs as its own unprivileged macOS user, under the deny-default seatbelt
 profile `reachy-voice.sb`, and listens on one UNIX socket. For every `say` bob
 SENDS, bob applies its policy and writes its audit record first; a process that
@@ -18,15 +18,15 @@ Files in this directory:
 
 | File | What it is |
 | --- | --- |
-| `sidecar.py` | The sidecar (Python 3.9+; it plays speech with sounddevice from `$PIPER_DIR/lib`). Reports version `0.2.0`. |
-| `ears.py` | The ears without a microphone: the filter to 16 kHz, the wake word, the 2.0 s before it, and the silence that ends an utterance: 600 ms, or 3.0 s while less than 420 ms of speech followed the wake word. Nothing uses it yet, and no step installs it. |
+| `sidecar.py` | The sidecar (Python 3.9+; it plays speech with sounddevice from `$PIPER_DIR/lib`). Reports version `0.2.0`. It can listen for a bob that asks for capture, but not as started here: it has no microphone, and then reports `VOICE_DEVICE_UNAVAILABLE` and goes on speaking. |
+| `ears.py` | The ears without a microphone: the filter to 16 kHz, the wake word, the 2.0 s before it, and the silence that ends an utterance: 600 ms, or 3.0 s while less than 420 ms of speech followed the wake word. `sidecar.py` loads it only when it has a microphone; no step installs it. |
 | `reachy-voice.sb` | The deny-default seatbelt profile it runs under. |
 | `launch.py` | Fixed derivation of the GUI-domain job and its check (`--check`, run as root; step 5). |
 | `voice-launcher.c` | The intended microphone grant holder: leads the job and spawns only the profile-chain shape (step 5); with `--grant-probe` alone it spawns nothing and makes one microphone request (step 7). |
 | `voice-launcher-Info.plist` | Embedded in the launcher (`__TEXT,__info_plist`): its identifier and `NSMicrophoneUsageDescription`. |
 | `voice-launcher.entitlements` | The launcher's one entitlement, audio input (the hardened runtime withholds it otherwise). |
 | `build-voice-launcher.sh` | Builds, ad-hoc signs and verifies the launcher; prints its identifier, cdhash and sha256. |
-| `stt.c` | The speech-to-text program. Nothing uses it yet (last section). |
+| `stt.c` | The speech-to-text program. No job starts it yet (section before the last). |
 | `reachy-stt.sb` | Its deny-default seatbelt profile. |
 | `build-stt.sh` | Builds it with whisper.cpp from source; prints the whisper.cpp commit and the program's sha256. |
 | `piper-entry.py` | Installed as `$PIPER_DIR/piper`: synthesizes with piper-tts under the sidecar's interpreter, raw PCM on stdout (step 3). |
@@ -248,7 +248,7 @@ fi
 [ "$PIPER_INSTALL" = ok ]
 ```
 
-Then Silero's model, which tells speech from silence. Nothing reads it yet. The
+Then Silero's model, which tells speech from silence. Only `ears.py` reads it. The
 address names the commit that the tag `v4.0` points to, and the file is installed
 only when its sha256 is the one below:
 
@@ -572,7 +572,8 @@ by real path, outside `$PIPER_DIR/lib`, when that library's real path is not
 where its wheel bundles it (startup compares the path; install and the release
 check compare its bytes with `portaudio.sha256`), when no output stream opens at that rate, or while a speech
 file an earlier version left cannot be removed. Its log names a digest of each
-playback id, never the id itself. It sends no `playback` line yet: one goes out only on a connection with capture on, and this sidecar reports capture off.
+playback id, never the id itself. It sends `playback` lines only on a
+connection whose `configure` asks for capture, and bob's asks for none yet.
 
 The log is content-free (including event names, playback-id digests, error classes — never the
 spoken text). Core dumps are disabled in the process.
@@ -584,7 +585,7 @@ capabilities:
   - reachy
 
 voice:
-  wakeName: jarvis          # bob-owned; pushed to the sidecar (V1 has no ears)
+  wakeName: jarvis          # bob-owned; pushed to the sidecar (it does not listen yet)
 
 reachy:
   socket: /usr/local/var/bob/reachy-voice/run/voice.sock
@@ -671,8 +672,8 @@ appears and that it names the launcher (not `sandbox-exec` or Python) before
 anyone clicks **Allow**; if it names anything else, deny it and stop. A missed or denied dialog is
 fixed there in **System Settings > Privacy & Security > Microphone** (switch
 `voice-launcher` on); that list has no "+" button, and an MDM profile cannot
-grant Microphone. In this release the sidecar opens no input (capture is off):
-the one request is the grant probe's.
+grant Microphone. In this release the sidecar opens no input (it is started
+without a microphone): the one request is the grant probe's.
 
 **The grant probe.** `voice-launcher --grant-probe` makes one microphone
 request from the installed launcher itself. Run it as `$SIDECAR_USER`, at a
@@ -852,10 +853,12 @@ connect, when no line arrives within the limit, or when the reply is not a
 `reachy-voice/2` health line or fails the mouth check. **A proof that is skipped, fails or is
 missing fails the check.**
 
-## The speech-to-text program (nothing uses it yet)
+## The speech-to-text program (no job starts it yet)
 
 `stt.c` turns one utterance into text with whisper.cpp, on the CPU. The sidecar
-does not start it, `launch.py` does not know it, and no step above installs it.
+does not start it: it connects to the UNIX socket that `--stt-socket` names, and
+only when it listens. `launch.py` does not know the program or that option, and
+no step above installs it.
 
 Building it needs cmake, the Command Line Tools and, for whisper.cpp's source,
 the network:
@@ -874,7 +877,7 @@ whisper.cpp from a clean checkout of that commit instead of the network, and
 
 ## Third-party parts of the ears
 
-Step 3 installs these for `ears.py`, which nothing uses yet. bob's repository
+Step 3 installs these for `ears.py`, which no sidecar loads as started here. bob's repository
 holds none of these files.
 
 | Part | Source | Licence (SPDX) |

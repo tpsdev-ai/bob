@@ -38,7 +38,6 @@ const PROFILE = join(DIR, "reachy-voice.sb");
 const FIXTURES = join(import.meta.dirname, "..", "..", "fixtures", "reachy-voice");
 const AFPLAY = "/usr/bin/afplay";
 const digest = (id: string) => createHash("sha256").update(id).digest("hex").slice(0, 16);
-const CAPTURE_ON = { RV_TEST_CAPTURE: "1" };
 
 const scratch: string[] = [];
 const procs: ChildProcess[] = [];
@@ -76,14 +75,11 @@ if os.environ.get("RV_TEST_SYS_PATH"):
 for name in filter(None, os.environ.get("RV_TEST_PREIMPORT", "").split(",")):
     __import__(name)
 sys.argv = sys.argv[1:]
-if os.environ.get("RV_TEST_SYNTH_TIMEOUT") or os.environ.get("RV_TEST_CAPTURE"):
+if os.environ.get("RV_TEST_SYNTH_TIMEOUT"):
     spec = importlib.util.spec_from_file_location("reachy_sidecar", sys.argv[0])
     sidecar = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(sidecar)
-    if os.environ.get("RV_TEST_CAPTURE"):
-        sidecar.Session.capture = True
-    if os.environ.get("RV_TEST_SYNTH_TIMEOUT"):
-        sidecar.SYNTH_TIMEOUT_S = float(os.environ["RV_TEST_SYNTH_TIMEOUT"])
+    sidecar.SYNTH_TIMEOUT_S = float(os.environ["RV_TEST_SYNTH_TIMEOUT"])
     raise SystemExit(sidecar.main(sys.argv[1:]))
 runpy.run_path(sys.argv[0], run_name="__main__")
 `;
@@ -148,14 +144,14 @@ async function waitFor(cond: () => boolean, what: string, ms = 15_000): Promise<
   }
 }
 
-async function configured(sock: string): Promise<Socket> {
+async function configured(sock: string, capture = false): Promise<Socket> {
   const conn = createConnection(sock);
   await new Promise<void>((resolve, reject) => {
     conn.once("error", reject);
     conn.once("connect", resolve);
   });
   conn.write(
-    `${JSON.stringify({ command: "configure", args: { protocol: "reachy-voice/2", wakeName: "jarvis", generation: 1, capture: false } })}\n`,
+    `${JSON.stringify({ command: "configure", args: { protocol: "reachy-voice/2", wakeName: "jarvis", generation: 1, capture } })}\n`,
   );
   return conn;
 }
@@ -181,7 +177,7 @@ function collect(conn: Socket): Record<string, unknown>[] {
 }
 
 /** A configured connection and a collector for everything it receives. */
-async function configuredLines(sock: string) {
+async function configuredLines(sock: string, capture: boolean) {
   const conn = createConnection(sock);
   await new Promise<void>((resolve, reject) => {
     conn.once("error", reject);
@@ -189,7 +185,7 @@ async function configuredLines(sock: string) {
   });
   const lines = collect(conn);
   conn.write(
-    `${JSON.stringify({ command: "configure", args: { protocol: "reachy-voice/2", wakeName: "jarvis", generation: 1, capture: false } })}\n`,
+    `${JSON.stringify({ command: "configure", args: { protocol: "reachy-voice/2", wakeName: "jarvis", generation: 1, capture } })}\n`,
   );
   await waitFor(() => lines.some((line) => line.type === "health"), "the health line");
   return { conn, lines };
@@ -331,9 +327,9 @@ describe("bob#356 V2b 1a — a Piper that stalls", () => {
   it("times out at the synthesis deadline: say.timeout, the child killed and reaped, nothing played, and the sidecar keeps serving", async () => {
     const inst = install();
     // A 1 s deadline; the stand-in Piper writes 4 bytes, then stalls 20 s.
-    const sc = start(inst, { RV_TEST_SYNTH_TIMEOUT: "1", ...CAPTURE_ON });
+    const sc = start(inst, { RV_TEST_SYNTH_TIMEOUT: "1" });
     await waitFor(() => sc.log().includes("listening"), "listening", 5_000);
-    const conn = await configured(inst.sock);
+    const conn = await configured(inst.sock, true);
     try {
       say(conn, "piper-stalls", "play_stall");
       say(conn, "ok", "play_ok");
@@ -631,9 +627,9 @@ describe.skipIf(!DARWIN)("bob#356 V2b 1a — the afplay deny under the real sand
 describe("bob#356 V2b 1b — a capture-on sidecar reports each say's playback", () => {
   it("a spoken line sends started then ended, for this say's id, and nothing else", async () => {
     const inst = install();
-    const sc = start(inst, CAPTURE_ON);
+    const sc = start(inst);
     await waitFor(() => sc.log().includes("listening"), "listening");
-    const { conn, lines } = await configuredLines(inst.sock);
+    const { conn, lines } = await configuredLines(inst.sock, true);
     try {
       say(conn, "hello there", "play_1");
       await waitFor(() => playback(lines).some((line) => line.phase === "ended"), "the ended line");
@@ -657,9 +653,9 @@ describe("bob#356 V2b 1b — a capture-on sidecar reports each say's playback", 
     "%s sends one failed and no started",
     async (_name, text, event) => {
       const inst = install();
-      const sc = start(inst, CAPTURE_ON);
+      const sc = start(inst);
       await waitFor(() => sc.log().includes("listening"), "listening");
-      const { conn, lines } = await configuredLines(inst.sock);
+      const { conn, lines } = await configuredLines(inst.sock, true);
       try {
         say(conn, text as string, "play_refused");
         await waitFor(
@@ -677,9 +673,9 @@ describe("bob#356 V2b 1b — a capture-on sidecar reports each say's playback", 
 
   it("a synthesis timeout sends one failed", async () => {
     const inst = install();
-    const sc = start(inst, { RV_TEST_SYNTH_TIMEOUT: "1", ...CAPTURE_ON });
+    const sc = start(inst, { RV_TEST_SYNTH_TIMEOUT: "1" });
     await waitFor(() => sc.log().includes("listening"), "listening", 5_000);
-    const { conn, lines } = await configuredLines(inst.sock);
+    const { conn, lines } = await configuredLines(inst.sock, true);
     try {
       say(conn, "piper-stalls", "play_stall");
       await waitFor(
@@ -696,11 +692,11 @@ describe("bob#356 V2b 1b — a capture-on sidecar reports each say's playback", 
 
   it("an OSError sends one failed", async () => {
     const inst = install();
-    const sc = start(inst, CAPTURE_ON);
+    const sc = start(inst);
     await waitFor(() => sc.log().includes("listening"), "listening");
     // The synthesis child's working directory is gone: Popen raises OSError.
     rmSync(inst.work, { recursive: true, force: true });
-    const { conn, lines } = await configuredLines(inst.sock);
+    const { conn, lines } = await configuredLines(inst.sock, true);
     try {
       say(conn, "hello", "play_error");
       await waitFor(
@@ -718,10 +714,10 @@ describe("bob#356 V2b 1b — a capture-on sidecar reports each say's playback", 
 
   it("a playback failure sends started then failed", async () => {
     const inst = install();
-    const sc = start(inst, CAPTURE_ON);
+    const sc = start(inst);
     await waitFor(() => sc.log().includes("listening"), "listening");
     writeFileSync(join(inst.lib, "write-fails"), "");
-    const { conn, lines } = await configuredLines(inst.sock);
+    const { conn, lines } = await configuredLines(inst.sock, true);
     try {
       say(conn, "hello", "play_write");
       await waitFor(
@@ -742,9 +738,9 @@ describe("bob#356 V2b 1b — a capture-on sidecar reports each say's playback", 
 
   it("a muted say sends one failed", async () => {
     const inst = install();
-    const sc = start(inst, CAPTURE_ON, "unknown");
+    const sc = start(inst, {}, "unknown");
     await waitFor(() => sc.log().includes("listening"), "listening");
-    const { conn, lines } = await configuredLines(inst.sock);
+    const { conn, lines } = await configuredLines(inst.sock, true);
     try {
       say(conn, "hello", "play_muted");
       await waitFor(
@@ -760,9 +756,9 @@ describe("bob#356 V2b 1b — a capture-on sidecar reports each say's playback", 
 
   it("a say refused after its id was read sends one failed", async () => {
     const inst = install();
-    const sc = start(inst, CAPTURE_ON);
+    const sc = start(inst);
     await waitFor(() => sc.log().includes("listening"), "listening");
-    const { conn, lines } = await configuredLines(inst.sock);
+    const { conn, lines } = await configuredLines(inst.sock, true);
     try {
       say(conn, "two\nlines", "play_bad_text");
       await waitFor(
@@ -780,7 +776,7 @@ describe("bob#356 V2b 1b — a capture-on sidecar reports each say's playback", 
     const inst = install();
     const sc = start(inst);
     await waitFor(() => sc.log().includes("listening"), "listening");
-    const { conn, lines } = await configuredLines(inst.sock);
+    const { conn, lines } = await configuredLines(inst.sock, false);
     try {
       say(conn, "hello there", "play_spoken");
       await waitFor(
@@ -822,7 +818,7 @@ describe("bob#356 V2b 1b — a capture-on sidecar reports each say's playback", 
     const inst = install();
     const sc = start(inst, {}, "unknown");
     await waitFor(() => sc.log().includes("listening"), "listening");
-    const { conn, lines } = await configuredLines(inst.sock);
+    const { conn, lines } = await configuredLines(inst.sock, false);
     try {
       say(conn, "hello", "play_muted");
       await waitFor(

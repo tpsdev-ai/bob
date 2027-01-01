@@ -216,7 +216,7 @@ describe("bob#356 V1 — the real voice sidecar", () => {
     }
   }, 30_000);
 
-  it("bob#356 V2b: the sidecar refuses a reachy-voice/1 configure and one without a boolean capture; a /2 configure then answers with capture off", async () => {
+  it("bob#356 V2b: the sidecar refuses a reachy-voice/1 configure and one without a boolean capture; a /2 configure is answered, and a sidecar without a microphone says so when asked for capture", async () => {
     const inst = install();
     const sc = start(inst, ["--device-mute", "absent"]);
     await waitFor(() => sc.log().includes("listening"), "listening");
@@ -243,15 +243,17 @@ describe("bob#356 V1 — the real voice sidecar", () => {
         "the four refusals",
       );
       expect(received).toBe("");
-      // this sidecar has no ears: it reports capture off even when asked for it
+      // started like this it has no microphone: an ears error, and the mouth is ok
       configure({ ...base, protocol: "reachy-voice/2", generation: 3, capture: true });
       await waitFor(() => received.endsWith("\n"), "the health line");
       expect(JSON.parse(received)).toMatchObject({
         type: "health",
         protocol: "reachy-voice/2",
         generation: 3,
-        capture: false,
-        ears: { state: "off", code: null, sttModelHash: null },
+        ok: true,
+        capture: true,
+        mode: "off",
+        ears: { state: "error", code: "VOICE_DEVICE_UNAVAILABLE", sttModelHash: null },
       });
     } finally {
       conn.destroy();
@@ -492,7 +494,7 @@ describe("bob#356 V1 — the real voice sidecar", () => {
     }
   }, 30_000);
 
-  it("contains no audio-capture code path (V1 has no ears)", () => {
+  it("names no call that opens an input device", () => {
     // A static guard beside the fs audits: the sidecar names no input-device
     // API, and the one sounddevice stream it opens is an output stream.
     expect(SIDECAR_SOURCE.match(/\w*Stream\(/g)).toEqual(["RawOutputStream(", "RawOutputStream("]);

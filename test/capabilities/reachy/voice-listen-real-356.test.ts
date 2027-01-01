@@ -1,0 +1,39 @@
+// bob#356 V2b part 3c-1 — from 48-kHz sound to the transcript line, with the
+// pinned packages, models and recordings. They are in the folder that
+// $BOB_REACHY_PIPER_LANE names, as in voice-real-packages-356.test.ts; the macOS
+// job has it and fails a skip. No case opens a sound device.
+import { afterAll, describe, expect, it } from "bun:test";
+import { cleanUp, connect, settled, sha256, start, until } from "./voice-listen.js";
+
+const LANE = process.env.BOB_REACHY_PIPER_LANE;
+afterAll(cleanUp);
+
+describe.skipIf(!LANE)("bob#356 V2b 3c-1 — the sidecar listens with the real packages", () => {
+  it("the recording of the wake word and a question gives the program ears.py's utterance and bob one line; the other recording gives nothing", async () => {
+    const sc = await start({ ears: "real", lane: LANE ?? "" });
+    const seen: string[] = [];
+    const b = await connect(sc, { capture: true, generation: 1, reads: true }, (line) => {
+      const got = JSON.parse(line);
+      seen.push(got.type === "health" ? `${got.ears.state} ${got.mode}` : `text: ${got.text}`);
+    });
+    const take = async () => {
+      await until(() => seen.length > 0, "a line");
+      return seen.splice(0);
+    };
+    expect(await take()).toEqual(["listening trained"]);
+    const utterances = await sc.run(
+      "[sound := quiet(1, 1) + recording('hey-jarvis') + quiet(1.5, 2), microphone.hear(sound)] and expected(sound)",
+    );
+    expect(utterances).toHaveLength(1);
+    expect(await take()).toEqual(["text: what time is it"]);
+    await sc.run("microphone.hear(quiet(1, 3) + recording('hey-travis') + quiet(4, 4))");
+    await until(() => sc.run("waiting() == 0"), "the ears");
+    await settled(sc);
+    expect(sc.stt.got.map((u) => sha256(u.sound))).toEqual(utterances);
+    await b.configure(2);
+    expect(await take()).toEqual(["listening trained"]); // the models are reset, not loaded again
+    await sc.run("microphone.hear(sound)");
+    expect(await take()).toEqual(["text: what time is it"]);
+    expect(sc.stt.got.map((u) => sha256(u.sound))).toEqual([utterances[0], utterances[0]]);
+  }, 60_000);
+});
