@@ -617,6 +617,18 @@ describe("bob talk --ssh: the sign-in (bob#613)", () => {
   );
 
   it(
+    "done: no calendar and no day is confirmed",
+    async () => {
+      const refusedLine = { ...DONE, calendars: 0, days: 0 };
+      const t = setUp({ codes: [77, 0], mode: "refused-line", browser: "ok", refusedLine });
+      const talk = t.open();
+      expect(await talk.ends()).toBe(0);
+      expect(talk.screen()).toContain(`Signed in as ${ACCOUNT}. Calendars: 0.`);
+    },
+    LIMIT,
+  );
+
+  it(
     "not-done: a command that ends too late is not believed when the timer here is late as well",
     async () => {
       const refusedLine = { done: true, account: ACCOUNT, calendars: 2 };
