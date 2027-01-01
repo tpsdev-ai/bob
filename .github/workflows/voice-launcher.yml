@@ -144,7 +144,6 @@ jobs:
             test/capabilities/reachy/voice-ram-playback-356.test.ts \
             test/capabilities/reachy/voice-real-packages-356.test.ts \
             test/capabilities/reachy/voice-ears-python-356.test.ts \
-            test/capabilities/reachy/voice-listen-real-356.test.ts \
             --reporter=junit --reporter-outfile="$report"
           scripts/junit-no-skips.sh "$report"
       # bob#356 V2b 1b: the speech-to-text program. Two builds in different
@@ -200,9 +199,11 @@ jobs:
           BOB_STT_PROGRAM: ${{ runner.temp }}/reachy-stt
           BOB_STT_MODEL: ${{ runner.temp }}/ggml-tiny.en.bin
           BOB_STT_SOURCE: ${{ runner.temp }}/whisper-source
+          BOB_REACHY_PIPER_LANE: ${{ runner.temp }}/piper-lane
         run: |
           set -eu
           report="$RUNNER_TEMP/stt-proofs.xml"
           bun test test/capabilities/reachy/voice-stt-356.test.ts \
+            test/capabilities/reachy/voice-listen-real-356.test.ts \
             --reporter=junit --reporter-outfile="$report"
           scripts/junit-no-skips.sh "$report"

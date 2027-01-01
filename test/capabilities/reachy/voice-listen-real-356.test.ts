@@ -1,11 +1,16 @@
 // bob#356 V2b part 3c-1 — from 48-kHz sound to the transcript line, with the
 // pinned packages, models and recordings. They are in the folder that
-// $BOB_REACHY_PIPER_LANE names, as in voice-real-packages-356.test.ts; the macOS
-// job has it and fails a skip. No case opens a sound device.
+// $BOB_REACHY_PIPER_LANE names, as in voice-real-packages-356.test.ts. The last
+// case also needs the built speech-to-text program and its model, as
+// voice-stt-356.test.ts does. The macOS job has them all and fails a skip. No case
+// opens a sound device.
 import { afterAll, describe, expect, it } from "bun:test";
+import { readFileSync, realpathSync } from "node:fs";
 import { cleanUp, connect, settled, sha256, start, until } from "./voice-listen.js";
 
 const LANE = process.env.BOB_REACHY_PIPER_LANE;
+const PROGRAM = process.env.BOB_STT_PROGRAM;
+const MODEL = process.env.BOB_STT_MODEL;
 afterAll(cleanUp);
 
 describe.skipIf(!LANE)("bob#356 V2b 3c-1 — the sidecar listens with the real packages", () => {
@@ -36,4 +41,29 @@ describe.skipIf(!LANE)("bob#356 V2b 3c-1 — the sidecar listens with the real p
     expect(await take()).toEqual(["text: what time is it"]);
     expect(sc.stt.got.map((u) => sha256(u.sound))).toEqual([utterances[0], utterances[0]]);
   }, 60_000);
+
+  it.skipIf(!PROGRAM || !MODEL)(
+    "the built program makes the text of the recording, and bob gets it as one line with the model's sha256 before it",
+    async () => {
+      const stt = { program: realpathSync(PROGRAM ?? ""), model: realpathSync(MODEL ?? "") };
+      const sc = await start({ ears: "real", lane: LANE ?? "", stt });
+      const seen: string[] = [];
+      await connect(sc, { capture: true, generation: 1, reads: true }, (line) => seen.push(line));
+      await until(() => seen.length > 0, "the health line");
+      const health = JSON.parse(seen[0] ?? "");
+      expect(health.ears).toMatchObject({
+        state: "listening",
+        sttModelHash: sha256(readFileSync(stt.model)),
+      });
+      await sc.run("microphone.hear(quiet(1, 1) + recording('hey-jarvis') + quiet(1.5, 2))");
+      await until(() => seen.length > 1, "the text");
+      const { text, ...rest } = JSON.parse(seen[1] ?? "");
+      expect(text).toMatch(/jarvis.*time/i);
+      expect(rest).toEqual({ type: "transcript", ts: expect.any(String), wakeHeard: true });
+      await settled(sc);
+      expect(seen).toHaveLength(2);
+      expect(sc.stt.got).toEqual([]);
+    },
+    60_000,
+  );
 });
