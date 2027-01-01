@@ -145,8 +145,8 @@ export interface WireOptions {
   echoWindowMs?: number;
   playbackMs?: (text: string) => number;
   /** bob#356 V2b: the time a `say` may take to reach `started` (the device
-   *  qualification replaces the default) and the margin after a line's
-   *  estimated end before its terminal is due. Test seams. */
+   *  qualification replaces the default), and the margin on top of it and on
+   *  top of a line's estimate before its terminal is due. Test seams. */
   synthesisAllowanceMs?: number;
   playbackMarginMs?: number;
   /** bob#479: the monotonic duration clock the echo window and the voice
@@ -694,7 +694,6 @@ export function wireReachyCapability(opts: WireOptions): WiredReachy {
     // flips back before its audit returns — is refused as stale (bob#356).
     if (link.deviceMuted !== undefined && link.deviceMuted !== health.muted) {
       lastTranscript = null;
-      echo.clear();
       voiceUtterances.clear();
       link.epoch++;
     }
@@ -895,8 +894,8 @@ export function wireReachyCapability(opts: WireOptions): WiredReachy {
       // bob#356 V2b: on a ready, unmuted link a `voice`-profile transcript passes
       // the capture gate first, before the echo guard sees it, before it is kept
       // as `lastTranscript` and before its wake name is looked for. The gate
-      // subsumes the ears-error drop below: an
-      // ears view other than `listening` is refused here, with its own reason.
+      // subsumes the ears-error drop below: an ears view other than `listening`
+      // is refused here. The first condition that fails gives the reason.
       if (state.profile === "voice") {
         const gate = voiceTranscriptRefusal();
         if (gate !== null) {

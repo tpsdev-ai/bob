@@ -217,7 +217,24 @@ export type Decision =
   | { kind: "admitted"; action: string; orgEvent: OrgEvent }
   | { kind: "refused"; action: string; reason: string };
 
-const WORD_RUN = /[\p{L}\p{N}\p{M}]+/gu;
+/** The runs of characters that belong to words, each with its end in `text`. A
+ *  character belongs when its NFKC form has a letter, a digit or a mark, so a
+ *  letter in a circle counts as `normalizeSpeech` counts it. */
+function wordRuns(text: string): Array<{ run: string; end: number }> {
+  const runs: Array<{ run: string; end: number }> = [];
+  let at = 0;
+  let run = "";
+  for (const character of text) {
+    if (/[\p{L}\p{N}\p{M}]/u.test(character.normalize("NFKC"))) {
+      run += character;
+    } else {
+      runs.push({ run, end: at }); // an empty one has no words
+      run = "";
+    }
+    at += character.length;
+  }
+  return [...runs, { run, end: at }];
+}
 
 /** The original text after the wake name, or null when no window matches.
  *
@@ -243,10 +260,10 @@ export function afterName(text: string, wakeName: string): string | null {
   const words: string[] = [];
   // For each normalized word, where its original word run ends in `text`.
   const ends: number[] = [];
-  for (const match of text.matchAll(WORD_RUN)) {
-    for (const word of normalizeSpeech(match[0]).split(" ").filter(Boolean)) {
+  for (const { run, end } of wordRuns(text)) {
+    for (const word of normalizeSpeech(run).split(" ").filter(Boolean)) {
       words.push(word);
-      ends.push(match.index + match[0].length);
+      ends.push(end);
     }
   }
 

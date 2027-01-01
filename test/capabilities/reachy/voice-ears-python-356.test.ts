@@ -546,6 +546,42 @@ show(refused(lambda: ears.WakeWord(args[0])))`,
   });
 });
 
+describe("bob#356 V2b 3b — EndOfSpeech with stand-in packages", () => {
+  const PIN = `
+import hashlib
+ears.SPEECH_MODEL_SHA256 = hashlib.sha256(b"model").hexdigest()
+`;
+  /** The model file, and a lib folder whose onnxruntime makes its session with this line. */
+  function standIns(session: string) {
+    const lib = folder();
+    const model = join(folder(), "silero_vad.onnx");
+    writeFileSync(model, "model");
+    writeFileSync(
+      join(lib, "numpy.py"),
+      "int64 = float32 = None\ndef array(value, kind): return value\ndef zeros(shape, kind): return 0\n",
+    );
+    writeFileSync(
+      join(lib, "onnxruntime.py"),
+      `class Fail(Exception): pass
+class SessionOptions: pass
+def InferenceSession(model, options, providers):
+    ${session}
+`,
+    );
+    return { lib, model };
+  }
+  const refusal = (model: string, lib: string) =>
+    python(`${PIN}show(refused(lambda: ears.EndOfSpeech(args[0])))`, [model], lib);
+
+  it("a package that is missing or fails to load the model is refused with a fixed code alone", () => {
+    const works = standIns("return None");
+    expect(refusal(works.model, works.lib)).toBeNull();
+    expect(refusal(works.model, "")).toEqual([UNAVAILABLE, UNAVAILABLE]);
+    const fails = standIns('raise Fail("Load model from /a/path/silero_vad.onnx failed")');
+    expect(refusal(fails.model, fails.lib)).toEqual([UNAVAILABLE, UNAVAILABLE]);
+  });
+});
+
 describe.skipIf(!LANE)("bob#356 V2b 3b — ears.py with the real packages (macOS job lane)", () => {
   const lane = LANE ?? ""; // the describe body runs even when skipped
   const lib = join(lane, "lib");
@@ -834,13 +870,12 @@ show([plain, paused, uneven * 7 // 480, middle, same, [len(v) for v in before], 
   it("the first recording in quiet noise gives one utterance from before the phrase to after the question, the second gives none; Python opens no file for writing and starts no thread", () => {
     const seen = real(`
 import os, threading
-parts = ears.Downsampler(), ears.WakeWord(args[2]), ears.EndOfSpeech(args[1])
 writes = []
 def watch(event, details):
     if event == "open" and (details[2] or 0) & (os.O_WRONLY | os.O_RDWR | os.O_CREAT):
         writes.append(str(details[0]))
 sys.addaudithook(watch)
-listener = ears.Ears(*parts)
+listener = ears.Ears(ears.Downsampler(), ears.WakeWord(args[2]), ears.EndOfSpeech(args[1]))
 def run(name, before):
     sound_48k = quiet(before, 2) + recording(name) + quiet(1, 3)
     got = [u for u in map(listener.feed, blocks(sound_48k)) if u is not None]
