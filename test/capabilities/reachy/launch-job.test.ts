@@ -1380,6 +1380,8 @@ cases = {
     "model with other bytes": lambda w: write(launch.STT_MODEL, "m" * (1 << 20) + "odes", 0o644),
     "socket missing": lambda w: os.unlink(w.socket),
     "socket path a plain file": plain_socket,
+    "socket behind a link": lambda w: link(w, w.socket),
+    "socket in a linked folder": lambda w: link(w, os.path.dirname(w.socket)),
     "socket 0660": lambda w: os.chmod(w.socket, 0o660),
     "socket of another account": other_account,
 }
@@ -1448,6 +1450,16 @@ describe("bob#356 V2b — --check covers the speech-to-text job", () => {
     ["model with other bytes", "LAUNCH_STT_MODEL_HASH", /\/ggml-small\.en\.bin is not /],
     ["socket missing", "LAUNCH_STT_SOCKET_PATH", /\/run\/stt\.sock is missing/],
     ["socket path a plain file", "LAUNCH_STT_SOCKET_PATH", /\/run\/stt\.sock is missing/],
+    [
+      "socket behind a link",
+      "LAUNCH_STT_SOCKET_PATH",
+      /\/run\/stt\.sock is missing, .* behind a link/,
+    ],
+    [
+      "socket in a linked folder",
+      "LAUNCH_STT_SOCKET_PATH",
+      /\/run\/stt\.sock is missing, .* behind a link/,
+    ],
     ["socket 0660", "LAUNCH_STT_SOCKET_MODE", /\/run\/stt\.sock is owned .* mode 0660; /],
     ["socket of another account", "LAUNCH_STT_SOCKET_MODE", /\/run\/stt\.sock is owned /],
   ];
