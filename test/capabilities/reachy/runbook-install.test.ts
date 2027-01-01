@@ -353,7 +353,7 @@ describe("bob#356 — RUNBOOK step 3's failure orders", () => {
     },
   );
 
-  // Every hash in these records is the installed file's own.
+  // Each whole hash in these records is the installed file's own.
   it.each([
     ["without the model's line", [LIBRARY_LINE]],
     ["without the library's line", [MODEL_LINE]],
