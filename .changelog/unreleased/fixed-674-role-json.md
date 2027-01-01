@@ -1,0 +1,1 @@
+- **A tool name with blanks around it in a role's `role.json` is taken as the name itself when an agent is made, as it already was when a session starts (#674).** Fields named `role` or `soul` in `role.json` no longer replace the role's name and its `soul.md`.
