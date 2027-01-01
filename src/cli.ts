@@ -7,6 +7,7 @@
 // runtime.
 
 import { join } from "node:path";
+import { AGENT_NAME } from "./shell/agent-name.js";
 import { providerBaseUrlRefusal, readBobYamlText } from "./shell/bob-yaml.js";
 import { talkOverSsh } from "./shell/google-broker/remote-talk.js";
 import { runGoogleCommand } from "./shell/google-command.js";
@@ -394,6 +395,9 @@ async function align(
   flags: Record<string, string | boolean>,
   registry: ProviderRegistry,
 ): Promise<void> {
+  if (!AGENT_NAME.test(name)) {
+    throw new Error(`invalid agent name: ${JSON.stringify(name)} (must match ${AGENT_NAME})`);
+  }
   // #155 — the check-in runs on the agent's OWN provider and model, read from
   // its bob.yaml by runAlign. A flag replaces only the field it names, and it is
   // read the way `bob run` and `bob install-service` read one: a bare flag (no
