@@ -1,0 +1,214 @@
+import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from "bun:test";
+import {
+  appendFileSync,
+  cpSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { formatReport, runDoctor } from "../../src/shell/doctor.js";
+import { writeGrant } from "../../src/shell/host-grant.js";
+import { initAgent } from "../../src/shell/init.js";
+import { adoptAgent } from "../../src/shell/position-runtime.js";
+import { DEFAULT_POSITIONS_ROOT } from "../../src/shell/positions.js";
+import * as roleLoader from "../../src/shell/role-loader.js";
+import { resolveRunConfig } from "../../src/shell/run.js";
+import { spawnNodeAsync } from "../cli-spawn.js";
+
+describe("doctor: the check `launch config` (bob#605)", () => {
+  const name = "coder-a";
+  let home: string;
+  let roots: { agentsRoot: string; hostRoot: string; positionsRoot: string };
+  let yaml: string;
+
+  beforeEach(() => {
+    home = realpathSync(mkdtempSync(join(tmpdir(), "bob-605-")));
+    roots = {
+      agentsRoot: join(home, "agents"),
+      hostRoot: join(home, "host"),
+      positionsRoot: join(home, "positions"),
+    };
+    cpSync(DEFAULT_POSITIONS_ROOT, roots.positionsRoot, { recursive: true });
+    const { agentDir } = initAgent({
+      name,
+      role: "coder",
+      provider: "ollama",
+      model: "m",
+      contextWindow: 262_144,
+      baseUrl: "http://127.0.0.1:11434/v1",
+      agentsRoot: roots.agentsRoot,
+      capabilities: [],
+      toolAllow: ["read", "bash", "write", "edit", "grep", "find"],
+      skipFlair: true,
+    });
+    yaml = join(agentDir, "bob.yaml");
+    const keys = join(home, ".flair", "keys");
+    mkdirSync(keys, { recursive: true });
+    writeFileSync(join(keys, `${name}.key`), "", { mode: 0o600 });
+    writeFileSync(join(keys, `${name}.pub`), "");
+  });
+
+  afterEach(() => {
+    mock.restore();
+    rmSync(home, { recursive: true, force: true });
+  });
+
+  const report = () => runDoctor({ name, homeDir: home, ...roots });
+  const check = () => report().checks.find((c) => c.name === "launch config");
+  /** The words with which a launch refuses the agent. */
+  const refusal = (): string => {
+    try {
+      resolveRunConfig({ name, ...roots });
+    } catch (err) {
+      return (err as Error).message;
+    }
+    return "none";
+  };
+  const adopt = () => adoptAgent({ name, positionName: "builder", ...roots });
+
+  it("is ok for an agent and for the same agent in a position", () => {
+    expect(check()?.status).toBe("ok");
+    adopt();
+    expect(check()?.status).toBe("ok");
+  });
+
+  it("is the one failure of a healthy agent after its position changed", () => {
+    adopt();
+    expect(report().summary.fail).toBe(0);
+    appendFileSync(join(roots.positionsRoot, "builder", "soul.md"), "one more line\n");
+    const after = report();
+    expect(after.checks.filter((c) => c.status === "fail").map((c) => c.name)).toEqual([
+      "launch config",
+    ]);
+    expect(after.summary.fail).toBe(1);
+  });
+
+  it("makes `bob doctor` exit with 1, and with 0 before", async () => {
+    // The CLI reads the positions that bob ships, so the ratified hash is changed, not the file.
+    const { agentsRoot } = roots;
+    const hostRoot = join(home, ".bob", "host");
+    const { grant } = adoptAgent({ name, positionName: "builder", agentsRoot, hostRoot });
+    const failures = () => runDoctor({ name, homeDir: home }).summary.fail;
+    const cli = join(import.meta.dir, "../../dist/cli.js");
+    const doctor = () =>
+      spawnNodeAsync([cli, "doctor", name], { env: { ...process.env, HOME: home } });
+    expect(failures()).toBe(0);
+    expect((await doctor()).code).toBe(0);
+
+    const position = { ...grant.position, hash: "0".repeat(64) };
+    writeGrant(hostRoot, { ...grant, position });
+    expect(failures()).toBe(1);
+    const after = await doctor();
+    expect(after.stdout).toContain("does not match the host-ratified hash");
+    expect(after.stdout).toMatch(/ 1 of \d+ checks FAILING/);
+    expect(after.code).toBe(1);
+  }, 30_000);
+
+  const cases: Array<[string, RegExp, () => void]> = [
+    [
+      "a position whose soul.md changed after the adoption",
+      /does not match the host-ratified hash/,
+      () => {
+        adopt();
+        appendFileSync(join(roots.positionsRoot, "builder", "soul.md"), "one more line\n");
+      },
+    ],
+    [
+      "a tool outside the position",
+      /web_fetch/,
+      () => {
+        adopt();
+        writeFileSync(
+          yaml,
+          readFileSync(yaml, "utf8").replace("    - read\n", "    - read\n    - web_fetch\n"),
+        );
+      },
+    ],
+    [
+      "a flair: block with a nested mapping",
+      /nested mappings are not supported/,
+      () =>
+        writeFileSync(
+          yaml,
+          `${readFileSync(yaml, "utf8").replace(/^capabilities:.*$/m, "capabilities: [flair]")}\nflair:\n  url:\n    host: a\n`,
+        ),
+    ],
+  ];
+  for (const [what, words, change] of cases)
+    it(`fails with the message of the launch for ${what}`, () => {
+      change();
+      const found = check();
+      expect(found?.status).toBe("fail");
+      expect(found?.detail).toMatch(words);
+      expect(found?.detail).toBe(refusal());
+    });
+
+  const malformed: Array<[string, () => string, string]> = [
+    [
+      "the host grant",
+      () => join(roots.hostRoot, "grants", `${name}.json`),
+      "Restore a valid host grant",
+    ],
+    ["overrides.json", () => join(yaml, "..", "overrides", "overrides.json"), "Correct the file"],
+    ["position.json", () => join(roots.positionsRoot, "builder", "position.json"), "reinstall bob"],
+    ["role.json", () => join(home, "roles", "coder", "role.json"), "reinstall bob"],
+  ];
+  for (const [what, file, remedy] of malformed) {
+    /** Adopts the agent, with the roles in `home`, and makes the file one that is not valid JSON. */
+    const malform = () => {
+      const roles = join(home, "roles");
+      cpSync(join(DEFAULT_POSITIONS_ROOT, "..", "roles"), roles, { recursive: true });
+      spyOn(roleLoader, "loadRole").mockImplementation((role) =>
+        roleLoader.loadRoleFrom([roles], role),
+      );
+      adopt();
+      expect(check()?.status).toBe("ok");
+      rmSync(file());
+      writeFileSync(file(), '{ "a": CANARY40 }\n', { mode: 0o600 });
+    };
+
+    it(`names the file and the remedy, and no text of the file, when ${what} is not valid JSON`, () => {
+      malform();
+      const found = report();
+      const launch = found.checks.find((c) => c.name === "launch config");
+      expect(launch?.status).toBe("fail");
+      expect(launch?.detail).toBe(refusal());
+      for (const part of [file(), "not valid JSON", remedy]) expect(launch?.detail).toContain(part);
+      const output = formatReport(found);
+      const row = output.split("\n").find((line) => line.trimStart().startsWith("launch config "));
+      expect(row?.split("FAIL — ")[1]).toBe(launch?.detail);
+      expect(output).not.toContain("CANARY40");
+    });
+
+    it(`the built \`bob run\` and \`bob doctor\` include that message when ${what} is not valid JSON`, async () => {
+      // With the built package next to its roles and positions, `home` is an installation of bob.
+      const repo = join(import.meta.dir, "../..");
+      cpSync(join(repo, "dist"), join(home, "dist"), { recursive: true });
+      cpSync(join(repo, "package.json"), join(home, "package.json"));
+      symlinkSync(join(repo, "node_modules"), join(home, "node_modules"), "dir");
+      roots.hostRoot = join(home, ".bob", "host");
+      malform();
+      const message = refusal();
+      expect(message).toContain(file());
+      for (const args of [
+        ["run", name, "hi"],
+        ["run", name],
+        ["doctor", name],
+      ]) {
+        const done = await spawnNodeAsync([join(home, "dist", "cli.js"), ...args], {
+          env: { ...process.env, HOME: home },
+        });
+        const output = `${done.stdout}\n${done.stderr}`;
+        expect(output).toContain(message);
+        expect(output).not.toContain("CANARY40");
+        expect(done.code).toBe(1);
+      }
+    }, 30_000);
+  }
+});

@@ -10,6 +10,7 @@ import { createHash } from "node:crypto";
 import { closeSync, fstatSync, openSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import { AGENT_NAME } from "../agent-name.js";
 import { REFRESH_TOKEN, Secret } from "./keychain.js";
 import {
   clearTemporary,
@@ -137,7 +138,6 @@ export class UnusablePolicyError extends GooglePolicyError {
   }
 }
 
-const AGENT_NAME = /^[a-z0-9-]{1,64}$/;
 /** The address of a Google account. */
 export const ACCOUNT = /^[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,189}$/;
 const LABEL_ID = /^[A-Za-z0-9_-]{1,128}$/;
@@ -340,13 +340,8 @@ function deepFreeze<T>(value: T): T {
   return value;
 }
 
-/** Whether a policy can name this agent; bob accepts longer agent names than a policy does. */
-export function canHoldGooglePolicy(agent: string): boolean {
-  return AGENT_NAME.test(agent);
-}
-
 export function googlePolicyDir(hostRoot: string, agent: string): string {
-  if (!canHoldGooglePolicy(agent))
+  if (!AGENT_NAME.test(agent))
     throw new GooglePolicyError("bob: invalid agent name for a Google policy");
   return join(hostRoot, "google", agent);
 }

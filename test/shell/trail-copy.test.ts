@@ -565,15 +565,17 @@ it("refuses each wrong flag combination with exit 2 and copies nothing", () => {
     2,
     `bob audit: '${join(root, "nope")}' is not a folder that I can read\n`,
   ]);
-  const evil = spawnSync(process.execPath, [builtCli, "audit", "/tmp/evil", "--copy", folder], {
-    env: { ...process.env, HOME: flagsHome, BOB_STATE_DIR: join(flagsHome, ".bob") },
-    encoding: "utf8",
-    timeout: 20_000,
-  });
-  expect([evil.status, evil.stdout]).toEqual([
-    2,
-    "bob audit: '/tmp/evil' is not a valid agent name\n",
-  ]);
+  for (const name of ["/tmp/evil", "a".repeat(65)]) {
+    const wrong = spawnSync(process.execPath, [builtCli, "audit", name, "--copy", folder], {
+      env: { ...process.env, HOME: flagsHome, BOB_STATE_DIR: join(flagsHome, ".bob") },
+      encoding: "utf8",
+      timeout: 20_000,
+    });
+    expect([wrong.status, wrong.stdout]).toEqual([
+      2,
+      `bob audit: '${name}' is not a valid agent name\n`,
+    ]);
+  }
   expect(() => readdirSync(join(flagsHome, ".bob"))).toThrow();
 });
 

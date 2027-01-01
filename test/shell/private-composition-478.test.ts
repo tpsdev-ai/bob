@@ -486,7 +486,7 @@ describe("bob#478 — production sessions of an agent with a Google policy", () 
     expect(registered.filter((name) => names.includes(name))).toEqual([]);
   });
 
-  it("policy-source: a malformed installed policy refuses before the session composes; an absent one starts, as does a name no policy can hold", async () => {
+  it("policy-source: a malformed installed policy refuses before the session composes; an absent one starts; a name of 65 characters is refused with the config", async () => {
     delete process.env.BOB_CAP_DISCORD;
     writeFileSync(googlePolicyPath(hostRoot, AGENT), "{}\n");
     await expect(BUILDERS.createPiRunSession(jarvis("office"))).rejects.toThrow(
@@ -497,10 +497,7 @@ describe("bob#478 — production sessions of an agent with a Google policy", () 
     rmSync(googlePolicyPath(hostRoot, AGENT));
     expect(await BUILDERS.createPiRunSession(jarvis("office"))).toContain("discord_reply");
     const name = "a".repeat(65);
-    scaffold(name);
-    expect(await BUILDERS.createPiRunSession(jarvis("office", { name }))).toContain(
-      "discord_reply",
-    );
+    expect(() => resolveRunConfig({ name, agentsRoot, hostRoot })).toThrow(/invalid agent name/);
   });
 
   it("policy-timing: a policy installed after the config was resolved applies, for a 64-character name", async () => {

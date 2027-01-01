@@ -115,9 +115,7 @@ export async function runTalk(options: TalkOptions): Promise<number> {
   const agentsRoot = options.agentsRoot ?? join(homedir(), "agents");
   const run = resolveRunConfig({ name, agentsRoot, registry, hostRoot });
   const google = run.config.googleSetPoint;
-  if (google === undefined) {
-    throw new Error(`bob: an agent with the name "${name}" can have no Google grant`);
-  }
+  if (google === undefined) throw new Error(`bob: "${name}" has no folder for a Google grant`);
   const granted = readGooglePolicy(google.hostRoot, name);
   if (granted?.status === "revoking") {
     throw new Error(

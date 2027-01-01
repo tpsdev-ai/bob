@@ -314,6 +314,24 @@ describe("initAgent", () => {
     expect(res.files.length).toBeGreaterThan(0);
   });
 
+  it("takes a name of 64 characters and refuses one of 65 before it makes the agent's directory", () => {
+    for (const skipFlair of [false, true]) {
+      const name = "a".repeat(65);
+      expect(() =>
+        initAgent({
+          ...baseOpts(),
+          name,
+          skipFlair,
+          beforePublish: (path) => {
+            throw new Error(`published ${path}`);
+          },
+        }),
+      ).toThrow(/^invalid agent name/);
+      expect(existsSync(join(tmpRoot, name))).toBe(false);
+    }
+    expect(initAgent({ ...baseOpts(), name: "a".repeat(64) }).files.length).toBeGreaterThan(0);
+  });
+
   it("rejects invalid agent names (path-traversal guard)", () => {
     expect(() => initAgent({ ...baseOpts(), name: "../etc" })).toThrow(/invalid agent name/);
   });

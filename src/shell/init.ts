@@ -63,9 +63,6 @@ import { PI_BUILTIN_TOOLS } from "./tool-allowlist.js";
 
 export type { PublishedEntry } from "./publication-ledger.js";
 
-// Same character class loadRole uses — agent names are filesystem paths,
-// keep them strict-safe.
-
 // The flair capability's name in bob.yaml's `capabilities:` list. Named so the
 // `--no-flair` opt-out (skipFlair) can drop this entry.
 export const FLAIR_CAPABILITY = "flair";

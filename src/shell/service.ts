@@ -38,11 +38,7 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, parse, sep } from "node:path";
-
-// Strict class init.ts/run.ts use — agent names are filesystem paths AND get
-// embedded in the unit Label / file name / ExecStart, so this doubles as path,
-// XML, and unit-injection defense (no `..`, `/`, `<`, whitespace, newlines).
-const AGENT_NAME = /^[a-z0-9-]+$/;
+import { AGENT_NAME } from "./agent-name.js";
 
 export type ServicePlatform = "launchd" | "systemd";
 

@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import {
-  appendFileSync,
   chmodSync,
   mkdirSync,
   mkdtempSync,
@@ -311,6 +310,11 @@ describe("runDoctor", () => {
         "  id: testbot",
         "  role: reviewer",
         "",
+        "provider:",
+        "  name: anthropic",
+        "  model: claude-x",
+        "  context_window: 262144",
+        "",
         "tools:",
         "  allow:",
         "    - read",
@@ -318,6 +322,11 @@ describe("runDoctor", () => {
         "",
         "capabilities:",
         "  - flair",
+        "",
+        "flair:",
+        "  url: http://127.0.0.1:19926",
+        "  agentId: testbot",
+        "  keyFile: ~/.flair/keys/testbot.key",
         "",
       ].join("\n"),
     );
@@ -698,13 +707,14 @@ describe("runDoctor", () => {
     expect(mail?.status).toBe("warn");
   });
 
-  it("rejects path-traversal in name", () => {
+  it("rejects path-traversal in name, and a name of 65 characters", () => {
     expect(() =>
       runDoctor({
         name: "../../etc",
         homeDir: home,
       }),
     ).toThrow(/invalid agent name/);
+    expect(() => runDoctor({ name: "a".repeat(65), homeDir: home })).toThrow(/invalid agent name/);
   });
 
   it("counts mail items in new + cur", () => {
@@ -1043,6 +1053,8 @@ describe("runDoctor — tps-mail", () => {
         "",
         "provider:",
         "  name: anthropic",
+        "  model: claude-x",
+        "  context_window: 262144",
         "",
         ...(o.legacy ? ["channels:", "  tps_mail:", "    inbox: ~/.tps/mail/testbot", ""] : []),
         "tools:",
@@ -1857,21 +1869,6 @@ describe("private answers check (bob#478)", () => {
       expect(start).toBe(row.start);
     });
   }
-
-  it("tells an agent whose name can have no grant so, and names no command that would make one", () => {
-    const name = "a".repeat(65);
-    const { agentDir, flairKeysDir } = makeHealthyAgent({ home, name });
-    appendFileSync(join(agentDir, "bob.yaml"), BLOCK);
-    const dirs = { agentsRoot: join(home, "agents"), flairKeysDir, homeDir: home, pathEnv: home };
-    const report = runDoctor({ name, ...dirs });
-    expect(report.checks.filter((c) => c.name === "private answers")).toEqual([
-      {
-        name: "private answers",
-        status: "skip",
-        detail: "off: an agent with this name can have no Google grant",
-      },
-    ]);
-  });
 
   it("an agent whose bob.yaml has a receipts_identity line does not start", () => {
     const start = (row: Row) => {

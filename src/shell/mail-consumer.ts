@@ -90,8 +90,8 @@ import {
   type ReplySender,
   tpsCliReplySender,
 } from "../capabilities/tps-mail/reply.js";
+import { AGENT_NAME } from "./agent-name.js";
 import { readBlock, readBobYamlText } from "./bob-yaml.js";
-import { ORIGIN_FIELD_LIMITS } from "./origin-limits.js";
 import { type GroupOps, NODE_GROUP_OPS } from "./process-group.js";
 import type { TRAIL_IN_NO_WHY } from "./trail/record.js";
 import { notTaken } from "./trail/tell.js";
@@ -429,7 +429,6 @@ export interface MailConsumerStats {
 export const HOLD_REASONS = ["marker-malformed"] as const;
 export type HoldReason = (typeof HOLD_REASONS)[number];
 
-const AGENT_NAME = /^[a-z0-9-]+$/;
 const DEFAULT_TURN_TIMEOUT_MS = 10 * 60_000;
 const DEFAULT_MAX_REPLY_CHARS = 4000;
 
@@ -664,11 +663,9 @@ export class MailConsumer {
   private turnController?: AbortController;
 
   constructor(opts: MailConsumerOptions) {
-    if (!AGENT_NAME.test(opts.name)) {
+    // `test` reads null and undefined as the names "null" and "undefined".
+    if (typeof opts.name !== "string" || !AGENT_NAME.test(opts.name)) {
       throw new Error(`invalid agent name: ${opts.name} (must match ${AGENT_NAME})`);
-    }
-    if (opts.name.length > ORIGIN_FIELD_LIMITS.mailFrom) {
-      throw new Error(`invalid agent name: exceeds ${ORIGIN_FIELD_LIMITS.mailFrom} characters`);
     }
     if (!TPS_AGENT_ID.test(opts.identity)) {
       throw new Error(`tps-mail: invalid agent identity ${JSON.stringify(opts.identity)}`);
