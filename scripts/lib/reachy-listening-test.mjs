@@ -1,0 +1,400 @@
+// bob#356 — the guided listening test for the real device, as a library.
+//
+// A person sits in front of the speakerphone and follows the steps; the
+// transcripts reach this terminal and nothing else. The rules are bob's own:
+// every judge below is imported from the built capability, never copied.
+import { randomUUID } from "node:crypto";
+import { UnixSocketReachyClient } from "../../dist/capabilities/reachy/client.js";
+import { afterName } from "../../dist/capabilities/reachy/policy.js";
+import {
+  checkEarsHealth,
+  checkMouthHealth,
+  configureArgs,
+  decodeLine,
+  earsFailureLabel,
+} from "../../dist/capabilities/reachy/wire.js";
+
+/** Every wait, in milliseconds; a test passes smaller ones. */
+export const DEFAULT_LIMITS = {
+  connect: 3_000,
+  handshake: 5_000,
+  listen: 60_000,
+  phrase: 20_000,
+  pause: 20_000,
+  talk: 60_000,
+  say: 30_000,
+  quiet: 500,
+  echo: 10_000,
+  mute: 30_000,
+  cable: 30_000,
+};
+
+/** The step of `playback`: a sentence that carries the wake name. */
+export function playbackSentence(wakeName) {
+  return `Hey ${wakeName}, this is the listening test. Nobody has to answer this.`;
+}
+
+/** The step of `long-line`: 500 characters, the last one a full stop, no name. */
+export const LONG_LINE = `${"This line is long on purpose. ".repeat(18).slice(0, 499)}.`;
+
+/** A transcript holds the sentence when its letters, small and without
+ *  anything that is no letter or digit, contain `thelisteningtest`. */
+export function holdsSentence(text) {
+  const letters = text
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, "")
+    .normalize("NFKC");
+  return letters.includes("thelisteningtest");
+}
+
+const TIMEOUT = Symbol("timeout");
+const SKIP = Symbol("skip");
+
+function nowMs() {
+  return Number(process.hrtime.bigint() / 1_000_000n);
+}
+
+/** Race a promise against `ms`; resolves TIMEOUT when the wait runs out. */
+function bounded(promise, ms) {
+  let timer;
+  const late = new Promise((resolve) => {
+    timer = setTimeout(() => resolve(TIMEOUT), ms);
+  });
+  return Promise.race([promise, late]).finally(() => clearTimeout(timer));
+}
+
+/** The lines from the sidecar, in order, with a bounded take. */
+function createStream() {
+  const items = [];
+  const waiters = [];
+  let fatal = null;
+  function flush() {
+    while (waiters.length > 0 && (items.length > 0 || fatal !== null)) {
+      const waiter = waiters.shift();
+      waiter(items.length > 0 ? { item: items.shift() } : { fatal });
+    }
+  }
+  return {
+    push(item) {
+      items.push(item);
+      flush();
+    },
+    fail(reason) {
+      if (fatal === null) fatal = reason;
+      flush();
+    },
+    take(ms) {
+      if (items.length > 0) {
+        return { promise: Promise.resolve({ item: items.shift() }), cancel: () => {} };
+      }
+      if (fatal !== null) return { promise: Promise.resolve({ fatal }), cancel: () => {} };
+      let cancel = () => {};
+      const promise = new Promise((resolve) => {
+        let live = true;
+        const waiter = (result) => {
+          if (!live) return;
+          live = false;
+          clearTimeout(timer);
+          resolve(result);
+        };
+        const timer = setTimeout(() => {
+          if (!live) return;
+          live = false;
+          const at = waiters.indexOf(waiter);
+          if (at >= 0) waiters.splice(at, 1);
+          resolve({ timeout: true });
+        }, ms);
+        waiters.push(waiter);
+        // A caller that stops waiting (a skip) takes its waiter out again, so a
+        // later line is never handed to a step that has already ended.
+        cancel = () => {
+          if (!live) return;
+          live = false;
+          clearTimeout(timer);
+          const at = waiters.indexOf(waiter);
+          if (at >= 0) waiters.splice(at, 1);
+        };
+      });
+      return { promise, cancel };
+    },
+  };
+}
+
+/** Enter alone (an empty line) asks to skip the step that runs. One reader for
+ *  the whole run; a line that is not empty is ignored. */
+function skipSource(lines) {
+  let armed = false;
+  let deliver = () => {};
+  (async () => {
+    try {
+      for await (const line of lines ?? []) {
+        if (armed && typeof line === "string" && line.trim() === "") {
+          const fire = deliver;
+          armed = false;
+          deliver = () => {};
+          fire();
+        }
+      }
+    } catch {
+      // The input ended: there is nothing left that could ask for a skip.
+    }
+  })();
+  return function arm() {
+    armed = true;
+    return new Promise((resolve) => {
+      deliver = () => resolve(SKIP);
+    });
+  };
+}
+
+/** The table at the end: the step, its result and the times it measured, with
+ *  no transcript in it. */
+export function renderTable(rows) {
+  const out = ["--- steps ---"];
+  for (const row of rows) {
+    const times = Object.entries(row.times ?? {})
+      .map(([key, value]) => `${key}=${Math.round(value)}ms`)
+      .join(" ");
+    const reason = row.reason ? `: ${row.reason}` : "";
+    out.push(`${row.step}  ${row.result}${reason}${times ? `  ${times}` : ""}`);
+  }
+  return out;
+}
+
+/** What the person can do about the two codes that a setup fixes. */
+const CODE_HINTS = {
+  VOICE_MIC_PERMISSION_REQUIRED: "allow the microphone on the screen of the sidecar's account",
+  VOICE_DEVICE_UNAVAILABLE: "check the cable and the record of the microphone",
+};
+
+/** The run ends here: a line the decoder refuses, or a closed connection. The
+ *  reason never carries the line's text. */
+class FatalRun extends Error {
+  constructor(reason) {
+    super(reason);
+    this.reason = reason;
+  }
+}
+
+/** A transcript is printed as one line; control characters are not printed. */
+function printable(text) {
+  return text.replace(/[\p{Cc}\p{Cf}]+/gu, " ");
+}
+
+/** The state each step shares: the expected handshake, the limits, the output,
+ *  and a take that stops waiting when the person asks to skip. */
+function stepContext({ expect, lim, write, stream, skip, health }) {
+  return {
+    expect,
+    lim,
+    write,
+    health,
+    async take(ms) {
+      const pending = stream.take(ms);
+      const result = await Promise.race([pending.promise, skip]);
+      if (result === SKIP) {
+        pending.cancel();
+        return { skip: true };
+      }
+      return result;
+    },
+    fatal(reason) {
+      return new FatalRun(reason);
+    },
+    transcript(text) {
+      write(`heard: ${printable(text)}`);
+    },
+  };
+}
+
+/** 1. `listening`: the ears report `listening` and the ears check is empty. */
+async function stepListening(ctx) {
+  const started = nowMs();
+  const printed = new Set();
+  let health = ctx.health;
+  for (;;) {
+    if (health) {
+      const ears = health.ears;
+      const code = ears && typeof ears === "object" ? ears.code : null;
+      if (typeof code === "string" && !printed.has(code)) {
+        printed.add(code);
+        const hint = CODE_HINTS[code];
+        ctx.write(`code ${code}${hint ? `: ${hint}` : ""}`);
+      }
+      const failed = checkEarsHealth(health, ctx.expect).map(earsFailureLabel);
+      if (ears && ears.state === "listening" && failed.length === 0) {
+        return { result: "ok", times: { wait: nowMs() - started } };
+      }
+      if (failed.length > 0 && !code) {
+        ctx.write(`ears: ${failed.join(", ")}`);
+      }
+    }
+    const left = started + ctx.lim.listen - nowMs();
+    if (left <= 0) {
+      return {
+        result: "failed",
+        reason: `the ears did not report listening within ${ctx.lim.listen} ms`,
+        times: { wait: nowMs() - started },
+      };
+    }
+    const next = await ctx.take(left);
+    if (next.skip) return { result: "skipped" };
+    if (next.timeout) {
+      return {
+        result: "failed",
+        reason: `the ears did not report listening within ${ctx.lim.listen} ms`,
+        times: { wait: nowMs() - started },
+      };
+    }
+    if (next.fatal) throw ctx.fatal(next.fatal);
+    if (next.item.kind === "health") health = next.item.health;
+    else if (next.item.kind === "transcript") ctx.transcript(next.item.transcript.text);
+  }
+}
+
+/** The steps in the order the person meets them. */
+const STEPS = [{ name: "listening", run: stepListening }];
+
+/** The `configure` write plus the reply that decides the mouth. */
+async function handshake({ client, stream, expect, lim }) {
+  const started = nowMs();
+  const time = () => ({ connect: nowMs() - started });
+  const opened = await bounded(
+    client.connect().then(
+      () => "ok",
+      () => "refused",
+    ),
+    lim.connect,
+  );
+  if (opened !== "ok") {
+    return {
+      row: {
+        step: "handshake",
+        result: "failed",
+        reason:
+          opened === TIMEOUT
+            ? `no listener accepted the connect within ${lim.connect} ms`
+            : "no listener on the socket accepted the connect (the sidecar serves one connection at a time)",
+        times: time(),
+      },
+    };
+  }
+  const sent = await bounded(
+    client.send("configure", configureArgs(expect)).then(
+      () => "ok",
+      () => "failed",
+    ),
+    lim.handshake,
+  );
+  if (sent !== "ok") {
+    return {
+      row: {
+        step: "handshake",
+        result: "failed",
+        reason:
+          sent === TIMEOUT
+            ? `the configure write did not complete within ${lim.handshake} ms`
+            : "the configure write failed",
+        times: time(),
+      },
+    };
+  }
+  const first = await stream.take(lim.handshake);
+  const reply = await first.promise;
+  if (reply.timeout) {
+    return {
+      row: {
+        step: "handshake",
+        result: "failed",
+        reason: `no health line arrived within ${lim.handshake} ms`,
+        times: time(),
+      },
+    };
+  }
+  if (reply.fatal) {
+    return {
+      row: { step: "handshake", result: "failed", reason: reply.fatal, times: time() },
+    };
+  }
+  const line = reply.item;
+  if (line.kind !== "health") {
+    return {
+      row: {
+        step: "handshake",
+        result: "failed",
+        reason: `the first line is not a health line (${line.kind})`,
+        times: time(),
+      },
+    };
+  }
+  const bad = checkMouthHealth(line.health, expect);
+  if (bad.length > 0) {
+    return {
+      row: {
+        step: "handshake",
+        result: "failed",
+        reason: `the health line fails bob's mouth check (${bad.join(", ")})`,
+        times: time(),
+      },
+    };
+  }
+  return { row: { step: "handshake", result: "ok", times: time() }, health: line.health };
+}
+
+/**
+ * Drive the sidecar through the guided test. `lines` is an async iterable of
+ * what the person types (Enter alone asks for a skip), `out` takes one line of
+ * terminal output, `limits` replaces any wait. Returns `{ exit, rows }`.
+ */
+export async function listeningTest({ socket, expect, only, lines, out, limits } = {}) {
+  const lim = { ...DEFAULT_LIMITS, ...(limits ?? {}) };
+  const write = (line) => {
+    if (out) out(line);
+  };
+  const stream = createStream();
+  const client = new UnixSocketReachyClient({ socket });
+  client.onLine((raw) => {
+    const decoded = decodeLine(raw);
+    if (decoded.kind === "malformed") {
+      stream.fail(`the sidecar sent a line the decoder refuses (${decoded.reason})`);
+    } else {
+      stream.push(decoded);
+    }
+  });
+  client.onClose(() => stream.fail("the sidecar closed the connection"));
+  const arm = skipSource(lines);
+  const want = new Set(only && only.length > 0 ? only : STEPS.map((step) => step.name));
+  const rows = [];
+  let blocked = null;
+  try {
+    const opened = await handshake({ client, stream, expect, lim });
+    rows.push(opened.row);
+    if (opened.row.result !== "ok") blocked = "the mouth check failed";
+    for (const step of STEPS) {
+      if (!want.has(step.name)) continue;
+      if (blocked) {
+        rows.push({ step: step.name, result: "skipped", reason: blocked });
+        continue;
+      }
+      let outcome;
+      try {
+        outcome = await step.run(
+          stepContext({ expect, lim, write, stream, skip: arm(), health: opened.health }),
+        );
+      } catch (err) {
+        if (!(err instanceof FatalRun)) throw err;
+        rows.push({ step: step.name, result: "failed", reason: err.reason });
+        blocked = `the run ended: ${err.reason}`;
+        continue;
+      }
+      rows.push({ step: step.name, ...outcome });
+      if (step.name === "listening" && outcome.result !== "ok") {
+        blocked = "the listening step did not pass";
+      }
+    }
+  } finally {
+    client.disconnect();
+  }
+  for (const line of renderTable(rows)) write(line);
+  return { exit: rows.every((row) => row.result === "ok") ? 0 : 1, rows };
+}
