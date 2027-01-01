@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { trimBlanks } from "./bob-yaml.js";
 import { invalidFinalMarkerNote, parseFinalMarkers } from "./compaction-contract.js";
 import { ExplorationBudgetError, parseExplorationBudget } from "./exploration-budget.js";
 import type { BobRole } from "./index.js";
@@ -147,9 +148,10 @@ export function loadRoleFrom(roots: readonly string[], role: BobRole): RoleTempl
       }
     }
     return {
+      ...config,
       role,
       soul,
-      ...config,
+      tools: { ...config.tools, allow: allow.map(trimBlanks) },
       ...(session !== undefined ? { session } : {}),
       ...(explorationBudget !== undefined ? { exploration_budget: explorationBudget } : {}),
       ...(requireEditOrBlocked !== undefined
