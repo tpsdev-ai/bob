@@ -603,7 +603,7 @@ describe.skipIf(!PROOFS)("bob#356 V2b 1b — the program's profile (reachy-stt.s
     PROOF_TIMEOUT,
   );
 
-  it("ends with its own code when it cannot send its stderr to /dev/null", () => {
+  it("ends with the setup code when it cannot send its stderr to /dev/null", () => {
     const lines = readFileSync(PROFILE, "utf8").split("\n");
     const without = join(scratch, "no-dev-null.sb");
     writeFileSync(
