@@ -231,9 +231,7 @@ describe("provider.base_url containment", () => {
       timeout: 10_000,
     });
     expect(underNode.status).toBe(1);
-    const output = underNode.stdout + underNode.stderr;
-    expect(output).toContain(message);
-    expect(output).not.toContain("CANARY40");
+    expect([underNode.stdout, underNode.stderr]).toEqual(["", `bob: ${message}\n`]);
     expect(readFileSync(path, "utf8")).toBe(malformed);
   });
 
