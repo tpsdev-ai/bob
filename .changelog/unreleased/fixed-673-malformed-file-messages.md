@@ -1,0 +1,1 @@
+- **When a JSON file cannot be parsed, bob names the file and what to do, and holds no text of the file (#673).** `bob models`, `bob position diff`, `bob run` and `bob doctor` all say so instead of the parser's message.

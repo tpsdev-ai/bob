@@ -24,6 +24,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { serializeMailTurnInput } from "../../src/capabilities/tps-mail/prompt.js";
 import { runDoctor } from "../../src/shell/doctor.js";
 import {
@@ -57,6 +58,7 @@ import {
   type SessionRunner,
   writeGrant,
 } from "../../src/shell/index.js";
+import { spawnNodeAsync } from "../cli-spawn.js";
 
 interface Scratch {
   base: string;
@@ -918,6 +920,51 @@ describe("bob#195 blocker 7 — adoption requires equal before/after; diff cover
     expect(diff.tools.removed).toEqual([]);
     expect(diff.excludeTools.added).toEqual(["ls"]);
     expect(diff.empty).toBe(false);
+  });
+
+  it("names a baseline that is not valid JSON, and no text of it, under Bun and Node", async () => {
+    await hireBuilder("d2");
+    const file = baselinePath(s.hostRoot, "d2");
+    writeFileSync(file, '{ "a": CANARY40 }\n', { mode: 0o600 });
+    let err: unknown;
+    try {
+      positionDiff({
+        name: "d2",
+        agentsRoot: s.agentsRoot,
+        hostRoot: s.hostRoot,
+        positionsRoot: DEFAULT_POSITIONS_ROOT,
+      });
+    } catch (e) {
+      err = e;
+    }
+    const message = String((err as Error)?.message);
+    expect(message).toContain(file);
+    expect(message).toContain("is not valid JSON");
+    expect(message).toContain("Restore a valid baseline record");
+    expect(message).not.toContain("CANARY40");
+    const module = join(import.meta.dir, "../../dist/shell/position-runtime.js");
+    const underNode = await spawnNodeAsync([
+      "--input-type=module",
+      "-e",
+      `const { positionDiff } = await import(process.argv[1]);
+       try {
+         positionDiff(JSON.parse(process.argv[2]));
+       } catch (e) {
+         console.log(JSON.stringify({ message: e.message }));
+       }`,
+      pathToFileURL(module).href,
+      JSON.stringify({
+        name: "d2",
+        agentsRoot: s.agentsRoot,
+        hostRoot: s.hostRoot,
+        positionsRoot: DEFAULT_POSITIONS_ROOT,
+      }),
+    ]);
+    const out = JSON.parse(underNode.stdout);
+    expect(out.message).toContain(file);
+    expect(out.message).toContain("is not valid JSON");
+    expect(out.message).toContain("Restore a valid baseline record");
+    expect(out.message).not.toContain("CANARY40");
   });
 });
 

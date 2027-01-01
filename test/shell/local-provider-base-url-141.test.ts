@@ -217,6 +217,37 @@ describe("provider.base_url containment", () => {
     });
   });
 
+  it("names a models.json that is not valid JSON, and no text of it, under Bun and Node", () => {
+    const res = initAgent(baseOpts({ baseUrl: LOCAL_URL }));
+    const path = modelsPath(res.agentDir);
+    writeFileSync(path, '{ "a": CANARY40 }\n', { mode: 0o600 });
+    let err: unknown;
+    try {
+      applyModelScaffold("newton", tmpRoot);
+    } catch (e) {
+      err = e;
+    }
+    const message = String((err as Error)?.message);
+    expect(message).toContain(path);
+    expect(message).toContain("is not valid JSON");
+    expect(message).toContain("Correct the file, then run the command again");
+    expect(message).not.toContain("CANARY40");
+    let spawnErr: SpawnError | undefined;
+    try {
+      spawnModels();
+    } catch (e) {
+      spawnErr = e as SpawnError;
+    }
+    expect(spawnErr).toBeDefined();
+    const out = spawnErr?.stdout ?? "";
+    expect(out).toContain(path);
+    expect(out).toContain("is not valid JSON");
+    expect(out).toContain("Correct the file, then run the command again");
+    expect(out).not.toContain("CANARY40");
+    // The file is still exactly the malformed text.
+    expect(readFileSync(path, "utf8")).toBe('{ "a": CANARY40 }\n');
+  });
+
   it("never follows models.json swapped to a symlink before writing", () => {
     const res = initAgent(baseOpts({ baseUrl: LOCAL_URL }));
     const path = modelsPath(res.agentDir);
