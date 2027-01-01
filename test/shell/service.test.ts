@@ -223,6 +223,33 @@ describe("plistPath", () => {
   });
 });
 
+describe("service functions refuse an invalid agent name themselves (#675)", () => {
+  const cases: Array<[string, (name: string) => unknown]> = [
+    ["serviceLabel", (name) => serviceLabel(name)],
+    ["plistPath", (name) => plistPath(name, "/home/x")],
+    ["systemdUnitName", (name) => systemdUnitName(name)],
+    ["systemdUnitPath", (name) => systemdUnitPath(name, "/home/x")],
+    [
+      "servicePath (launchd)",
+      (name) => servicePath(name, { platform: "launchd", home: "/home/x" }),
+    ],
+    [
+      "servicePath (systemd)",
+      (name) => servicePath(name, { platform: "systemd", home: "/home/x" }),
+    ],
+    [
+      "serviceCommandArgs",
+      (name) => serviceCommandArgs({ interpreter: "/usr/bin/node", bobBin: "/opt/bob", name }),
+    ],
+  ];
+  it.each(cases)("%s", (_title, call) => {
+    expect(() => call("pulse")).not.toThrow();
+    for (const bad of ["../x", "a b", "", "a".repeat(65)]) {
+      expect(() => call(bad)).toThrow(/^invalid agent name: /);
+    }
+  });
+});
+
 describe("installService (launchd)", () => {
   it("writes the plist to the LaunchAgents path via the injected writer", async () => {
     const written: Array<{ path: string; contents: string }> = [];
