@@ -936,7 +936,13 @@ describe("private answers (bob#478)", () => {
     const h = harness([...Array(6).fill(look), wrong, { text: "It is on Wed, Dec 23." }]);
     expect(await h.ask("when?")).toBe("It is on Wed, Dec 23.");
     expect(h.requests[7]?.tools).toBeUndefined();
-    expect(h.requests[7]?.messages.at(-1)?.content).toStartWith("Dec 23, 2026 is a Wednesday.");
+    // No lookup can follow, so the request names none.
+    expect(h.requests[7]?.messages.at(-1)?.content).toBe(
+      "Dec 23, 2026 is a Wednesday. Write only the corrected answer, whole, as if it were your first.",
+    );
+    const sixth = harness([...Array(5).fill(look), wrong, { text: "It is on Wed, Dec 23." }]);
+    expect(await sixth.ask("when?")).toBe("It is on Wed, Dec 23.");
+    expect(sixth.requests[6]?.messages.at(-1)?.content).toContain("look up the right one now");
   });
 
   it("bounded: a question without an answer ends in one fixed line, and the next one works", async () => {
@@ -1853,7 +1859,7 @@ describe("private answers (bob#478)", () => {
     return ["calendar_events", { start, end, calendar: "personal" }];
   };
 
-  it("records what each lookup gave, also after the last model call of a question (bob#625)", async () => {
+  it("records what each lookup gave, and makes none that the eighth model call asks for (bob#625, bob#677)", async () => {
     const home = mkdtempSync(join(tmpdir(), "bob-478-trail-"));
     cleanups.push(() => rmSync(home, { recursive: true, force: true }));
     const trail = new TrailRecorder({ agent: AGENT, home });
@@ -1865,10 +1871,22 @@ describe("private answers (bob#478)", () => {
     expect(await trail.runInTurn({ n: turn }, () => h.ask("what is on?"))).toBe(NO_ANSWER_LINE);
     expect(h.reasons).toEqual(["model call limit"]);
     expect(h.requests).toHaveLength(8);
+    expect(h.google).toHaveLength(7);
     const lines = auditTrail(AGENT, home).files[0]?.lines ?? [];
     const ends = lines.filter((l) => l.k === "tool.end");
-    expect(ends).toHaveLength(8);
+    expect(ends).toHaveLength(7);
     for (const end of ends) expect(end).toMatchObject({ res: "ok", got: 1, rows: 1, bytes: 158 });
+    const no = lines.filter((l) => l.k === "tool.no");
+    expect(no).toMatchObject([{ name: "calendar_events", why: "given-up", turn }]);
+    // After a gap the eighth call is offered the tools, and its lookup is not made either.
+    const gap = harness(
+      Array.from({ length: 8 }, (_, i) => ({ calls: [day(i)] })),
+      { reply: () => ({ status: 404 }) },
+    );
+    expect(await gap.ask("what is on?")).toBe(NO_ANSWER_LINE);
+    expect(gap.reasons).toEqual(["model call limit"]);
+    expect(gap.requests[7]?.tools).toEqual(gap.requests[0]?.tools);
+    expect(gap.google).toHaveLength(7);
   });
 
   it("records tool.no for each call that is left when the question ends before bob comes to it (bob#625)", async () => {
