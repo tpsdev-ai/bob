@@ -1,12 +1,15 @@
-"""Fixed launch-job derivation and check; run with /usr/bin/python3 -I and a fixed env.
+"""Fixed derivation of the two launch jobs, and their check; run with
+/usr/bin/python3 -I and a fixed env.
 
-With no argument it prints the job definition (JSON; RUNBOOK step 5 converts
-it to the plist). The job is configured for the sidecar account's GUI domain,
+With no argument it prints the sidecar's job definition (JSON; RUNBOOK step 5
+converts it to the plist). The job is configured for the sidecar account's GUI domain,
 to start when bootstrapped into that account's GUI session (the RUNBOOK has an
 operator do that; nothing here bootstraps it); it is led by the signed voice-launcher, which spawns the sandbox-exec chain
-(bob#356 V2b 1a). With --check, run as root, it verifies the deployed job, the
-launcher and the domains launchd loaded the label in. It never bootstraps or
-installs anything.
+(bob#356 V2b 1a). With --stt it prints the speech-to-text job's definition, for
+the same domain: launchd holds its socket and starts stt.c's program for each
+connection. With --check, run as root, it verifies both deployed jobs, the
+launcher, the speech-to-text program, its model and its socket, and the domains
+launchd loaded the two labels in. It never bootstraps or installs anything.
 """
 
 import datetime
@@ -32,20 +35,30 @@ PLIST = "/usr/local/libexec/bob/reachy-voice/dev.tps.reachy-voice.plist"
 LAUNCHER = "/usr/local/libexec/bob/voice-launcher"
 LAUNCHER_RECORD = "/usr/local/libexec/bob/reachy-voice/voice-launcher.record"
 LAUNCHER_IDENTIFIER = "dev.tps.reachy-voice.launcher"
+# The speech-to-text job (bob#356 V2b): its definition; the program stt.c and
+# what build-stt.sh printed for it; its model, by the sha256 of the one file
+# RUNBOOK step 3 fetches. All root-owned.
+STT_LABEL = "dev.tps.reachy-stt"
+STT_PLIST = "/usr/local/libexec/bob/reachy-voice/dev.tps.reachy-stt.plist"
+STT_PROGRAM = "/usr/local/libexec/bob/stt/reachy-stt"
+STT_RECORD = "/usr/local/libexec/bob/stt/reachy-stt.record"
+STT_MODEL = "/usr/local/libexec/bob/stt/ggml-small.en.bin"
+STT_MODEL_SHA256 = "c6138d6d58ecc8322097e0f987c32f1be8bb0a18532a3f88f734d1bbf9c41e5d"
 # The Apple Team ID of the launcher's Developer ID certificate (its subject
 # OU), read by build-voice-launcher.sh too. Empty until the certificate is
 # imported: Developer ID mode refuses while it is not ten digits or capitals.
 TEAM_ID = ""
 CODESIGN = "/usr/bin/codesign"
-# How RUNBOOK step 5 installs the launcher: root:wheel, mode 0755, so the
-# sidecar account can execute it and no account but root can rewrite it.
-LAUNCHER_OWNER = 0
-LAUNCHER_MODE = 0o755
-# launchd loads these for the system domain and for every GUI user.
-FORBIDDEN_PLISTS = (
-    "/Library/LaunchDaemons/dev.tps.reachy-voice.plist",
-    "/Library/LaunchAgents/dev.tps.reachy-voice.plist",
-)
+LIPO = "/usr/bin/lipo"
+OTOOL = "/usr/bin/otool"
+# How the RUNBOOK installs the launcher, the speech-to-text program and its
+# model: root:wheel, so that no account but root can rewrite them, and the two
+# programs executable by the sidecar account.
+INSTALL_OWNER = 0
+PROGRAM_MODE = 0o755
+MODEL_MODE = 0o644
+# launchd loads the plists here for the system domain and for every GUI user.
+FORBIDDEN_DIRECTORIES = ("/Library/LaunchDaemons", "/Library/LaunchAgents")
 SIDECAR_USER = "jarvis-sidecar"
 LAUNCHCTL = "/bin/launchctl"
 DSCL = "/usr/bin/dscl"
@@ -68,6 +81,7 @@ DEVELOPER_ID_RECORD = re.compile(
     r"mode=developer-id\nsha256=([0-9a-f]{64})\nleaf=([0-9a-f]{40})\n"
     r"notafter=([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z)\n?"
 )
+STT_BUILD_RECORD = re.compile(r"commit=([0-9a-f]{40})\nsha256=([0-9a-f]{64})\n?")
 
 
 class LaunchCheckError(ValueError):
@@ -79,8 +93,25 @@ class LaunchCheckError(ValueError):
 
 
 def file_sha256(path):
+    digest = hashlib.sha256()
     with open(path, "rb") as source:
-        return hashlib.sha256(source.read()).hexdigest()
+        for chunk in iter(lambda: source.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def read_record(path):
+    """An install record's text; empty when it cannot be read as ASCII."""
+    try:
+        with open(path, encoding="ascii") as source:
+            return source.read()
+    except (OSError, ValueError):
+        return ""
+
+
+def run_command(command):
+    done = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, env={}, timeout=30)
+    return done.returncode, done.stdout.decode("utf-8", "replace"), done.stderr.decode("utf-8", "replace")
 
 
 def expected_requirement(leaf, team=None):
@@ -111,11 +142,7 @@ def utc_now():
 def read_launcher_record():
     """The install record: {"mode": "adhoc", "sha256"} or {"mode": "developer-id", "sha256", "leaf",
     "notafter"}, notafter the certificate's NotAfter as a UTC YYYY-MM-DDTHH:MM:SSZ that parses."""
-    try:
-        with open(LAUNCHER_RECORD, encoding="ascii") as source:
-            recorded = source.read()
-    except (OSError, ValueError):
-        recorded = ""
+    recorded = read_record(LAUNCHER_RECORD)
     adhoc = ADHOC_RECORD.fullmatch(recorded)
     if adhoc:
         return {"mode": "adhoc", "sha256": adhoc.group(1)}
@@ -142,10 +169,7 @@ def notafter_time(notafter):
 
 
 def run_codesign(args):
-    done = subprocess.run(
-        [CODESIGN] + args, stdin=subprocess.DEVNULL, capture_output=True, env={}, timeout=30
-    )
-    return done.returncode, done.stdout.decode("utf-8", "replace"), done.stderr.decode("utf-8", "replace")
+    return run_command([CODESIGN] + args)
 
 
 def check_launcher_signing(record, runner=None):
@@ -194,6 +218,10 @@ def launcher_audit(runner=None):
     return dict(read_launcher_record(), designated=designated.strip())
 
 
+def stt_socket():
+    return os.path.realpath(STATE + "/run/stt.sock")
+
+
 def launch_spec():
     real = os.path.realpath
     python = real("/Library/Developer/CommandLineTools/usr/bin/python3")
@@ -204,6 +232,7 @@ def launch_spec():
     work, socket = real(state + "/work"), real(state + "/run/voice.sock")
     model = real(piper + "/voice.onnx")
     model_sha = file_sha256(model)
+    stt_sock, stt_model = stt_socket(), real(STT_MODEL)
     args = [LAUNCHER, "/usr/bin/sandbox-exec", "-f", real(install + "/reachy-voice.sb")]
     for name, value in [
         ("PYTHON_PREFIX", prefix),
@@ -211,6 +240,8 @@ def launch_spec():
         ("TTS_DIR", piper),
         ("WORK_DIR", work),
         ("SOCKET", socket),
+        ("STT_SOCKET", stt_sock),
+        ("STT_MODEL", stt_model),
     ]:
         args.extend(["-D", name + "=" + value])
     args.extend([
@@ -219,6 +250,7 @@ def launch_spec():
         "--piper", real(piper + "/piper"), "--piper-model", model,
         "--piper-model-sha256", model_sha,
         "--device-mute", "absent", "--socket-mode", "0660",
+        "--stt-socket", stt_sock, "--stt-model", stt_model,
     ])
     return {
         "Label": LABEL,
@@ -226,6 +258,26 @@ def launch_spec():
         "KeepAlive": True,
         "RunAtLoad": True,
         "StandardErrorPath": real(state + "/log/sidecar.log"),
+    }
+
+
+def stt_spec():
+    """The speech-to-text job: launchd holds the socket and starts the program,
+    under its own profile, for each connection, which is its stdin and stdout."""
+    real = os.path.realpath
+    program, model = real(STT_PROGRAM), real(STT_MODEL)
+    return {
+        "Label": STT_LABEL,
+        "ProgramArguments": [
+            "/usr/bin/sandbox-exec", "-f", real(INSTALL + "/reachy-stt.sb"),
+            "-D", "STT_PROGRAM=" + program, "-D", "STT_MODEL=" + model,
+            program, model,
+        ],
+        "inetdCompatibility": {"Wait": False},
+        "Sockets": {"Listeners": {"SockPathName": stt_socket(), "SockPathMode": 0o600}},
+        # Without it stderr is the connection too, and an error of sandbox-exec
+        # would reach the sidecar as the text of an utterance.
+        "StandardErrorPath": "/dev/null",
     }
 
 
@@ -243,25 +295,62 @@ def check_no_player(args, where):
         )
 
 
-def check_job(path):
-    """The deployed job definition and its launcher; returns the interpreter."""
-    for forbidden in FORBIDDEN_PLISTS:
+def read_job(path, label):
+    """The deployed definition of the job with this label. Refused: a plist for
+    the label in FORBIDDEN_DIRECTORIES, one that is no dictionary, and one that
+    names an account."""
+    for directory in FORBIDDEN_DIRECTORIES:
+        forbidden = directory + "/" + label + ".plist"
         if os.path.lexists(forbidden):
             raise LaunchCheckError(
                 "LAUNCH_DAEMON_PLIST",
-                "a plist for " + LABEL + " exists at " + forbidden
+                "a plist for " + label + " exists at " + forbidden
                 + "; boot it out and remove it: the job is configured only for the sidecar account's GUI domain",
             )
     with open(path, "rb") as source:
         deployed = plistlib.load(source)
     if not isinstance(deployed, dict):
-        raise LaunchCheckError("LAUNCH_PLIST_DIFFERS", "the deployed plist is not a dictionary")
+        raise LaunchCheckError("LAUNCH_PLIST_DIFFERS", path + " is not a dictionary")
     for key in ("UserName", "GroupName"):
         if key in deployed:
             raise LaunchCheckError(
                 "LAUNCH_USER_KEY",
-                "the deployed plist carries " + key + "; a GUI-domain job runs as its account and names none",
+                path + " carries " + key + "; a GUI-domain job runs as its account and names none",
             )
+    return deployed
+
+
+def check_derived(path, deployed, expected):
+    if deployed != expected:
+        raise LaunchCheckError("LAUNCH_PLIST_DIFFERS", path + " differs from the fixed launch specification")
+
+
+def check_place(path, kind, owner, mode, codes, remedy):
+    """At path itself, with no link on the way, is a file of this kind (a
+    stat.S_IS... function) with this owner and exactly this mode. codes: the one
+    for the place, the one for owner and mode."""
+    try:
+        found = os.lstat(path)
+    except OSError:
+        found = None
+    if found is None or not kind(found.st_mode) or os.path.realpath(path) != path:
+        raise LaunchCheckError(codes[0], path + " is missing, of another kind or behind a link; " + remedy)
+    if found.st_uid != owner or stat.S_IMODE(found.st_mode) != mode:
+        raise LaunchCheckError(
+            codes[1],
+            path
+            + " is owned by uid "
+            + str(found.st_uid)
+            + " with mode "
+            + format(stat.S_IMODE(found.st_mode), "04o")
+            + "; "
+            + remedy,
+        )
+
+
+def check_job(path):
+    """The deployed sidecar job and its launcher; returns the interpreter."""
+    deployed = read_job(path, LABEL)
     args = deployed.get("ProgramArguments")
     if isinstance(args, list):
         check_no_player(args, "the deployed plist")
@@ -270,29 +359,11 @@ def check_job(path):
             "LAUNCH_NOT_LAUNCHER_LED",
             "the job's executable is not " + LAUNCHER + " (no Program key, ProgramArguments[0] the launcher)",
         )
-    if os.path.realpath(LAUNCHER) != LAUNCHER or not os.path.isfile(LAUNCHER):
-        raise LaunchCheckError(
-            "LAUNCH_LAUNCHER_PATH",
-            LAUNCHER + " is missing or resolves elsewhere; install the built launcher there, not a link",
-        )
-    try:
-        installed = os.lstat(LAUNCHER)
-    except OSError:
-        raise LaunchCheckError(
-            "LAUNCH_LAUNCHER_PATH",
-            LAUNCHER + " is missing or resolves elsewhere; install the built launcher there, not a link",
-        ) from None
-    mode = stat.S_IMODE(installed.st_mode)
-    if installed.st_uid != LAUNCHER_OWNER or mode != LAUNCHER_MODE:
-        raise LaunchCheckError(
-            "LAUNCH_LAUNCHER_MODE",
-            LAUNCHER
-            + " is owned by uid "
-            + str(installed.st_uid)
-            + " with mode "
-            + format(mode, "04o")
-            + "; install it root:wheel mode 0755 (RUNBOOK step 5)",
-        )
+    check_place(
+        LAUNCHER, stat.S_ISREG, INSTALL_OWNER, PROGRAM_MODE,
+        ("LAUNCH_LAUNCHER_PATH", "LAUNCH_LAUNCHER_MODE"),
+        "install it root:wheel mode 0755 (RUNBOOK step 5)",
+    )
     record = read_launcher_record()
     if file_sha256(LAUNCHER) != record["sha256"]:
         if record["mode"] == "developer-id":
@@ -312,18 +383,76 @@ def check_job(path):
     if len(args) > index and isinstance(args[index], str):
         interpreter = args[index]
         args[index] = os.path.realpath(interpreter)
-    if deployed != expected:
-        raise LaunchCheckError(
-            "LAUNCH_PLIST_DIFFERS", "deployed launch job differs from the fixed launch specification"
-        )
+    check_derived(path, deployed, expected)
     return interpreter
 
 
-def run_launchctl(args):
-    done = subprocess.run(
-        [LAUNCHCTL] + args, stdin=subprocess.DEVNULL, capture_output=True, env={}, timeout=30
+def check_stt_build():
+    """What build-stt.sh --verify reads back from the program: it is for arm64
+    alone and links no library from outside the system."""
+    status, out, _ = run_command([LIPO, "-archs", STT_PROGRAM])
+    if status != 0 or out.strip() != "arm64":
+        raise LaunchCheckError(
+            "LAUNCH_STT_PROGRAM_NOT_ARM64", STT_PROGRAM + " is not for arm64 alone; build it again (RUNBOOK step 3)"
+        )
+    status, out, _ = run_command([OTOOL, "-L", STT_PROGRAM])
+    libraries = [line.strip() for line in out.splitlines()[1:]]
+    if (
+        status != 0
+        or not libraries
+        or not all(library.startswith(("/System/Library/", "/usr/lib/")) for library in libraries)
+    ):
+        raise LaunchCheckError(
+            "LAUNCH_STT_PROGRAM_LIBRARY",
+            STT_PROGRAM + " links a library from outside the system, or otool lists none; build it again (RUNBOOK step 3)",
+        )
+
+
+def check_stt_job(path):
+    """The deployed speech-to-text job, its program and its model; returns the program's record."""
+    check_derived(path, read_job(path, STT_LABEL), stt_spec())
+    check_place(
+        STT_PROGRAM, stat.S_ISREG, INSTALL_OWNER, PROGRAM_MODE,
+        ("LAUNCH_STT_PROGRAM_PATH", "LAUNCH_STT_PROGRAM_MODE"),
+        "install it root:wheel mode 0755 (RUNBOOK step 3)",
     )
-    return done.returncode, done.stdout.decode("utf-8", "replace"), done.stderr.decode("utf-8", "replace")
+    record = STT_BUILD_RECORD.fullmatch(read_record(STT_RECORD))
+    if record is None:
+        raise LaunchCheckError(
+            "LAUNCH_STT_PROGRAM_RECORD",
+            STT_RECORD + " must hold the commit= and sha256= that build-stt.sh printed (RUNBOOK step 3)",
+        )
+    commit, sha256 = record.groups()
+    if file_sha256(STT_PROGRAM) != sha256:
+        raise LaunchCheckError(
+            "LAUNCH_STT_PROGRAM_HASH",
+            STT_PROGRAM + " is not the program whose sha256 was recorded; build and install it again (RUNBOOK step 3)",
+        )
+    check_stt_build()
+    check_place(
+        STT_MODEL, stat.S_ISREG, INSTALL_OWNER, MODEL_MODE,
+        ("LAUNCH_STT_MODEL_PATH", "LAUNCH_STT_MODEL_MODE"),
+        "install it root:wheel mode 0644 (RUNBOOK step 3)",
+    )
+    if file_sha256(STT_MODEL) != STT_MODEL_SHA256:
+        raise LaunchCheckError(
+            "LAUNCH_STT_MODEL_HASH", STT_MODEL + " is not the model launch.py pins; install it again (RUNBOOK step 3)"
+        )
+    return {"commit": commit, "sha256": sha256}
+
+
+def check_stt_socket(uid):
+    """The speech-to-text job's socket is there, for the sidecar account alone."""
+    listener = stt_spec()["Sockets"]["Listeners"]
+    check_place(
+        listener["SockPathName"], stat.S_ISSOCK, uid, listener["SockPathMode"],
+        ("LAUNCH_STT_SOCKET_PATH", "LAUNCH_STT_SOCKET_MODE"),
+        "boot " + STT_LABEL + " out and bootstrap it again (RUNBOOK step 5)",
+    )
+
+
+def run_launchctl(args):
+    return run_command([LAUNCHCTL] + args)
 
 
 def sidecar_uid(lookup=pwd.getpwnam):
@@ -335,15 +464,10 @@ def sidecar_uid(lookup=pwd.getpwnam):
 
 def list_directory():
     """`dscl . -list /Users UniqueID`: every account in the local directory."""
-    done = subprocess.run(
-        [DSCL, ".", "-list", "/Users", "UniqueID"],
-        stdin=subprocess.DEVNULL, capture_output=True, env={}, timeout=30,
-    )
-    if done.returncode != 0:
-        raise LaunchCheckError(
-            "LAUNCH_DIRECTORY_UNREADABLE", "dscl . -list /Users UniqueID exited " + str(done.returncode)
-        )
-    return done.stdout.decode("utf-8", "replace")
+    status, out, _ = run_command([DSCL, ".", "-list", "/Users", "UniqueID"])
+    if status != 0:
+        raise LaunchCheckError("LAUNCH_DIRECTORY_UNREADABLE", "dscl . -list /Users UniqueID exited " + str(status))
+    return out
 
 
 ACCOUNT_LINE = re.compile(r"(\S+)\s+(-?[0-9]+)")
@@ -390,7 +514,7 @@ def live_job(output):
     )
 
 
-def check_live_job(domain, output, expected):
+def check_live_job(domain, output, expected, plist):
     """The job launchd holds is the derived command. check_job reads the plist
     on disk; a plist replaced after the bootstrap does not change the job
     launchd loaded from it. The live program and arguments must equal the
@@ -402,24 +526,20 @@ def check_live_job(domain, output, expected):
         raise LaunchCheckError(
             "LAUNCH_LIVE_JOB_DIFFERS",
             "the job launchd holds in " + domain + " does not run the derived command; boot it out and "
-            "bootstrap " + PLIST + " again (RUNBOOK step 5)",
+            "bootstrap " + plist + " again (RUNBOOK step 5)",
         )
 
 
-def check_domains(runner=run_launchctl, uid=None, uids=None, lister=list_directory, derived=None):
-    """The label is loaded exactly once among the domains read, in gui/<sidecar uid>,
-    from the pinned plist, and the job launchd holds runs the derived command.
+def check_domains(label, plist, derived, uid, uids, runner=run_launchctl):
+    """The label is loaded exactly once among the domains read, in gui/<uid>,
+    from plist, and the job launchd holds runs the command derived.
 
-    It reads system and the gui/ and user/ domains of every account in the
-    local directory (uids, when given, replaces that listing). derived, when
-    given, replaces launch_spec()'s ProgramArguments."""
-    uid = sidecar_uid() if uid is None else uid
-    uids = directory_uids(lister) if uids is None else uids
+    uid: the sidecar account's. It reads system and the gui/ and user/ domains
+    of uid and of every account in uids."""
     expected = "gui/%d" % uid
-    domains = query_domains(uid, uids)
     loaded = {}
-    for domain in domains:
-        status, out, _ = runner(["print", domain + "/" + LABEL])
+    for domain in query_domains(uid, uids):
+        status, out, _ = runner(["print", domain + "/" + label])
         if status == 0:
             loaded[domain] = out
         elif status in NOT_LOADED or (domain.startswith("gui/") and status == NO_GUI_SESSION):
@@ -427,38 +547,39 @@ def check_domains(runner=run_launchctl, uid=None, uids=None, lister=list_directo
         else:
             raise LaunchCheckError(
                 "LAUNCH_DOMAIN_UNREADABLE",
-                "launchctl print " + domain + "/" + LABEL + " exited " + str(status) + "; run --check as root",
+                "launchctl print " + domain + "/" + label + " exited " + str(status) + "; run --check as root",
             )
     if not loaded:
         raise LaunchCheckError(
             "LAUNCH_NOT_LOADED",
-            LABEL + " is loaded in no domain; after the sidecar account's GUI login run: "
-            "launchctl bootstrap " + expected + " " + PLIST,
+            label + " is loaded in no domain; after the sidecar account's GUI login run: "
+            "launchctl bootstrap " + expected + " " + plist,
         )
     if len(loaded) > 1:
         raise LaunchCheckError(
             "LAUNCH_LOADED_TWICE",
-            LABEL + " is loaded in " + ", ".join(sorted(loaded)) + "; boot it out of all but " + expected,
+            label + " is loaded in " + ", ".join(sorted(loaded)) + "; boot it out of all but " + expected,
         )
     domain, output = next(iter(loaded.items()))
     if domain != expected:
         raise LaunchCheckError(
             "LAUNCH_NOT_SIDECAR_GUI_DOMAIN",
-            LABEL + " is loaded in " + domain + ", not " + expected + "; boot it out and bootstrap " + expected,
+            label + " is loaded in " + domain + ", not " + expected + "; boot it out and bootstrap " + expected,
         )
     source = re.search(r"^\tpath = (.*)$", output, re.MULTILINE)
-    if source is None or source.group(1) != PLIST:
+    if source is None or source.group(1) != plist:
         raise LaunchCheckError(
             "LAUNCH_LOADED_FROM_OTHER_PLIST",
-            expected + "/" + LABEL + " was not loaded from " + PLIST + "; boot it out and bootstrap that plist",
+            expected + "/" + label + " was not loaded from " + plist + "; boot it out and bootstrap that plist",
         )
-    check_live_job(domain, output, launch_spec()["ProgramArguments"] if derived is None else derived)
+    check_live_job(domain, output, derived, plist)
     return domain
 
 
 def main(argv):
-    """The command line: no argument prints the derived job, --check checks
-    the deployed one. A refusal exits 1 with its code on stderr."""
+    """The command line: no argument prints the sidecar's derived job, --stt the
+    speech-to-text job, --check checks the two deployed ones. A refusal exits 1
+    with its code on stderr."""
     try:
         if argv == ["--check"]:
             if os.geteuid() != 0:
@@ -466,12 +587,20 @@ def main(argv):
                     "LAUNCH_CHECK_NOT_ROOT", "run --check as root: only root reads every account's launchd domains"
                 )
             interpreter = check_job(PLIST)
-            domain = check_domains()
-            json.dump({"interpreter": interpreter, "domain": domain, "launcher": launcher_audit()}, sys.stdout)
+            stt = check_stt_job(STT_PLIST)
+            uid, uids = sidecar_uid(), directory_uids()
+            domain = check_domains(LABEL, PLIST, launch_spec()["ProgramArguments"], uid, uids)
+            check_domains(STT_LABEL, STT_PLIST, stt_spec()["ProgramArguments"], uid, uids)
+            check_stt_socket(uid)
+            json.dump(
+                {"interpreter": interpreter, "domain": domain, "launcher": launcher_audit(), "stt": stt}, sys.stdout
+            )
         elif not argv:
             json.dump(launch_spec(), sys.stdout)
+        elif argv == ["--stt"]:
+            json.dump(stt_spec(), sys.stdout)
         else:
-            raise SystemExit("usage: launch.py [--check]")
+            raise SystemExit("usage: launch.py [--stt | --check]")
     except LaunchCheckError as error:
         raise SystemExit("launch.py --check: " + str(error))
 

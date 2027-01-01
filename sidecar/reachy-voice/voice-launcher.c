@@ -51,6 +51,7 @@
 #define INSTALL "/usr/local/libexec/bob/reachy-voice"
 #define PIPER "/usr/local/libexec/bob/piper"
 #define STATE "/usr/local/var/bob/reachy-voice"
+#define STT_MODEL "/usr/local/libexec/bob/stt/ggml-small.en.bin"
 #define CLT_PYTHON "/Library/Developer/CommandLineTools/Library/Frameworks/Python3.framework"
 #define VERSIONS CLT_PYTHON "/Versions/"
 
@@ -98,6 +99,10 @@ static const struct token COMMAND[] = {
     {LITERAL, "WORK_DIR=" STATE "/work"},
     {LITERAL, "-D"},
     {LITERAL, "SOCKET=" STATE "/run/voice.sock"},
+    {LITERAL, "-D"},
+    {LITERAL, "STT_SOCKET=" STATE "/run/stt.sock"},
+    {LITERAL, "-D"},
+    {LITERAL, "STT_MODEL=" STT_MODEL},
     {INTERPRETER, NULL},
     {LITERAL, "-I"},
     {LITERAL, INSTALL "/sidecar.py"},
@@ -115,6 +120,10 @@ static const struct token COMMAND[] = {
     {LITERAL, "absent"},
     {LITERAL, "--socket-mode"},
     {LITERAL, "0660"},
+    {LITERAL, "--stt-socket"},
+    {LITERAL, STATE "/run/stt.sock"},
+    {LITERAL, "--stt-model"},
+    {LITERAL, STT_MODEL},
 };
 #define COMMAND_LENGTH (sizeof(COMMAND) / sizeof(COMMAND[0]))
 

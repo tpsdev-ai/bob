@@ -11,9 +11,11 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -250,6 +252,7 @@ function run(
   };
   return {
     piper,
+    install: join(d, "install"),
     portaudioRecord,
     wakewordRecord,
     status: r.status,
@@ -295,6 +298,24 @@ describe("bob#356 — RUNBOOK step 3's failure orders", () => {
     const wake = createHash("sha256").update(WAKE_BYTES).digest("hex");
     for (const file of [WAKE_LIBRARY, WAKE_MODEL]) {
       expect(r.output).toContain(`${wake}  ${r.piper}/lib/${file}`);
+    }
+  });
+
+  it("installs the sidecar, the ears, both profiles, the proof tools and the job's derivation", () => {
+    const { install } = run();
+    const files = readdirSync(install).sort();
+    expect(files).toEqual([
+      "ears.py",
+      "egress-probe.py",
+      "launch.py",
+      "proof.py",
+      "reachy-stt.sb",
+      "reachy-voice.sb",
+      "sidecar.py",
+    ]);
+    for (const file of files) {
+      const source = readFileSync(join(ROOT, "sidecar/reachy-voice", file));
+      expect(readFileSync(join(install, file)).equals(source), file).toBe(true);
     }
   });
 
@@ -660,4 +681,166 @@ describe("bob#356 — RUNBOOK step 3's Silero model", () => {
       expect(workflow).toContain(`${name}: ${pinned(name)}\n`);
     }
   });
+});
+
+// The RUNBOOK's blocks for the speech-to-text program and its model, with
+// stand-ins for build-stt.sh, curl and sudo.
+describe("bob#356 — RUNBOOK step 3's speech-to-text program and model", () => {
+  const runbook = readFileSync(RUNBOOK, "utf8");
+  const blockFrom = (first: string) =>
+    runbook
+      .split("```sh\n")
+      .find((part) => part.startsWith(first))
+      ?.split("```")[0] ?? "exit 99";
+  const PROGRAM = blockFrom("STT_BUILD=");
+  const MODEL = blockFrom("STT_MODEL_COMMIT=");
+  const pinned = (name: string) => new RegExp(`^${name}=([0-9a-f]+)$`, "m").exec(MODEL)?.[1];
+  const COMMIT = "c".repeat(40);
+  const sha = (text: string) => createHash("sha256").update(text).digest("hex");
+
+  /** Runs a block over an earlier install's three files. */
+  function runBlock(block: string, status = 0) {
+    const d = realpathSync(mkdtempSync(join(tmpdir(), "rv-stt-")));
+    scratch.push(d);
+    const bin = join(d, "bin");
+    const stt = join(d, "stt");
+    const sources = join(d, "repo/sidecar/reachy-voice");
+    for (const dir of [bin, stt, sources]) mkdirSync(dir, { recursive: true });
+    const files = ["reachy-stt", "reachy-stt.record", "ggml-small.en.bin"];
+    for (const file of files) writeFileSync(join(stt, file), "earlier");
+    writeFileSync(join(bin, "sudo"), SHIM);
+    writeFileSync(
+      join(bin, "curl"),
+      `#!/bin/bash\nout=\nwhile [ $# -gt 1 ]; do [ "$1" = -o ] && out=$2; shift; done\n` +
+        `printf '%s\\n' "$1" > "$URL_FILE"\nprintf 'model' > "$out"\nexit ${status}\n`,
+    );
+    writeFileSync(
+      join(sources, "build-stt.sh"),
+      `#!/bin/bash\nprintf 'program' > "$1"\n` +
+        `printf 'commit=${COMMIT}\\nsha256=${sha("program")}\\n'\nexit ${status}\n`,
+    );
+    for (const tool of [join(bin, "sudo"), join(bin, "curl"), join(sources, "build-stt.sh")]) {
+      chmodSync(tool, 0o755);
+    }
+    const r = spawnSync("bash", ["-c", block], {
+      env: {
+        PATH: `${bin}:/usr/bin:/bin`,
+        REPO: join(d, "repo"),
+        STT_DIR: stt,
+        TMPDIR: d,
+        URL_FILE: join(d, "url"),
+      },
+      encoding: "utf8",
+      timeout: 30_000,
+    });
+    const read = (file: string) => readFileSync(join(stt, file), "utf8");
+    const mode = (file: string) => statSync(join(stt, file)).mode & 0o777;
+    return { r, d, files: files.map(read), modes: files.map(mode) };
+  }
+
+  it("installs the built program with what the build printed as its record", () => {
+    const { r, files, modes } = runBlock(PROGRAM);
+    expect(r.status, r.stderr).toBe(0);
+    const record = `commit=${COMMIT}\nsha256=${sha("program")}\n`;
+    expect(files).toEqual(["program", record, "earlier"]);
+    expect(modes.slice(0, 2)).toEqual([0o755, 0o644]);
+    expect(r.stdout).toBe(record);
+  });
+
+  it("leaves the earlier program and record when the build fails", () => {
+    const { r, files } = runBlock(PROGRAM, 1);
+    expect(r.status).toBe(1);
+    expect(files).toEqual(["earlier", "earlier", "earlier"]);
+    expect(r.stderr).toContain("it was not installed");
+  });
+
+  it("installs the model it fetched by its commit when the sha256 is the recorded one", () => {
+    const block = MODEL.replace(/^STT_MODEL_SHA256=.*$/m, `STT_MODEL_SHA256=${sha("model")}`);
+    const { r, d, files, modes } = runBlock(block);
+    expect(r.status, r.stderr).toBe(0);
+    expect(readFileSync(join(d, "url"), "utf8").trim()).toBe(
+      `https://huggingface.co/ggerganov/whisper.cpp/resolve/${pinned("STT_MODEL_COMMIT")}/ggml-small.en.bin`,
+    );
+    expect(files).toEqual(["earlier", "earlier", "model"]);
+    expect(modes[2]).toBe(0o644);
+    expect(r.stdout).toContain(sha("model"));
+  });
+
+  it("leaves the earlier model when the sha256 differs or the fetch fails", () => {
+    const block = MODEL.replace(/^STT_MODEL_SHA256=.*$/m, `STT_MODEL_SHA256=${sha("model")}`);
+    for (const { r, files } of [runBlock(MODEL), runBlock(block, 22)]) {
+      expect(r.status).toBe(1);
+      expect(files).toEqual(["earlier", "earlier", "earlier"]);
+      expect(r.stderr).toContain("it was not installed");
+    }
+  });
+
+  it("names launch.py's paths and sha256, and the commit the macOS job fetches by", () => {
+    const launch = readFileSync(join(ROOT, "sidecar/reachy-voice/launch.py"), "utf8");
+    const constant = (name: string) => new RegExp(`^${name} = "([^"]+)"$`, "m").exec(launch)?.[1];
+    const dir = /^STT_DIR=(.+)$/m.exec(runbook)?.[1];
+    expect(constant("STT_PROGRAM")).toBe(`${dir}/reachy-stt`);
+    expect(constant("STT_RECORD")).toBe(`${dir}/reachy-stt.record`);
+    expect(constant("STT_MODEL")).toBe(`${dir}/ggml-small.en.bin`);
+    expect(constant("STT_MODEL_SHA256")).toBe(pinned("STT_MODEL_SHA256") ?? "missing");
+    const workflow = readFileSync(join(ROOT, ".github/workflows/voice-launcher.yml"), "utf8");
+    expect(workflow).toContain(`MODEL_REVISION: ${pinned("STT_MODEL_COMMIT")}\n`);
+  });
+});
+
+// Step 5's blocks from the render on, with stand-ins for launch.py, launchctl
+// and sudo; plutil is the real one.
+describe.skipIf(process.platform !== "darwin")("bob#356 — RUNBOOK step 5's two jobs", () => {
+  it("renders both plists, bootstraps both, and takes the speech-to-text job alone out again", () => {
+    const runbook = readFileSync(RUNBOOK, "utf8");
+    const blocks = runbook.split("```sh\n").map((part) => part.split("```")[0] ?? "");
+    const one = (pattern: RegExp) => {
+      const found = blocks.filter((block) => pattern.test(block));
+      expect(found, String(pattern)).toHaveLength(1);
+      return found[0];
+    };
+    const names = runbook.match(/^(?:STT_)?PLIST=.*$/gm) ?? [];
+    expect(names).toHaveLength(2);
+    const d = realpathSync(mkdtempSync(join(tmpdir(), "rv-step5-")));
+    scratch.push(d);
+    const at = (path: string) => join(d, path);
+    for (const dir of ["bin", "install", "state/run"]) mkdirSync(at(dir), { recursive: true });
+    writeFileSync(at("bin/sudo"), SHIM);
+    writeFileSync(at("bin/launchctl"), `#!/bin/bash\nprintf '%s\\n' "$*" >> "$CALLS"\n`);
+    for (const tool of ["bin/sudo", "bin/launchctl"]) chmodSync(at(tool), 0o755);
+    writeFileSync(
+      at("install/launch.py"),
+      'import json, sys\njson.dump({"Label": "job " + " ".join(sys.argv[1:])}, sys.stdout)\n',
+    );
+    writeFileSync(at("state/run/stt.sock"), "");
+    writeFileSync(at("state/run/voice.sock"), "");
+    const calls = () => readFileSync(at("calls"), "utf8").trim().split("\n");
+    const sh = (block: string) => {
+      const r = spawnSync("bash", ["-c", `${names.join("\n")}\n${block}`], {
+        env: {
+          PATH: `${at("bin")}:/usr/bin:/bin`,
+          INSTALL: at("install"),
+          STATE: at("state"),
+          SIDECAR_UID: "4242",
+          CALLS: at("calls"),
+        },
+        encoding: "utf8",
+        timeout: 30_000,
+      });
+      expect(r.status, r.stderr).toBe(0);
+    };
+    const plists = ["reachy-voice", "reachy-stt"].map((name) =>
+      at(`install/dev.tps.${name}.plist`),
+    );
+
+    sh(one(/^\/usr\/bin\/env -i [\s\S]*launch\.py \|/));
+    expect(readFileSync(plists[0], "utf8")).toContain("<string>job </string>");
+    expect(readFileSync(plists[1], "utf8")).toContain("<string>job --stt</string>");
+    sh(one(/^sudo launchctl bootstrap /));
+    expect(calls()).toEqual(plists.map((plist) => `bootstrap gui/4242 ${plist}`));
+    sh(one(/^sudo launchctl bootout gui\/\$SIDECAR_UID\/dev\.tps\.reachy-stt\n/));
+    expect(calls().slice(2)).toEqual(["bootout gui/4242/dev.tps.reachy-stt"]);
+    expect(readdirSync(at("install")).sort()).toEqual(["dev.tps.reachy-voice.plist", "launch.py"]);
+    expect(readdirSync(at("state/run"))).toEqual(["voice.sock"]);
+  }, 30_000);
 });

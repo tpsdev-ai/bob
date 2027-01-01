@@ -96,6 +96,11 @@ def read_file(path):
         fh.read(1)
 
 
+def move(path):
+    os.rename(path, path + ".moved")
+    os.rename(path + ".moved", path)
+
+
 def write_file(path):
     fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
     os.close(fd)
@@ -122,6 +127,14 @@ if "readOutside" in spec:
     record("readOutside", lambda: read_file(spec["readOutside"]))
 if "writeOutside" in spec:
     record("writeOutside", lambda: write_file(spec["writeOutside"]))
+if "unixStt" in spec:
+    record("unixStt", lambda: unix(spec["unixStt"]))
+if "moveStt" in spec:
+    record("moveStt", lambda: move(spec["moveStt"]))
+if "removeStt" in spec:
+    record("removeStt", lambda: os.unlink(spec["removeStt"]))
+if "readModel" in spec:
+    record("readModel", lambda: read_file(spec["readModel"]))
 if "listAudio" in spec:
     # The fs audit, as the sidecar user: every file left under the given roots.
     found = []

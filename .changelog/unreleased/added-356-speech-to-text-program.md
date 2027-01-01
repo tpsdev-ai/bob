@@ -3,4 +3,4 @@
   turns it into text with whisper.cpp on the CPU, writes the text to stdout and
   ends; its own deadline is 5 s. `build-stt.sh` builds it from a fixed
   whisper.cpp commit and prints its sha256, and `reachy-stt.sb` is its
-  deny-default profile. No job starts it, and no step installs it.
+  deny-default profile.

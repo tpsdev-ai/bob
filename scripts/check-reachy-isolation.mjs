@@ -70,6 +70,14 @@ export const PINNED_DEVELOPER_DIR = "/Library/Developer/CommandLineTools";
 export const LAUNCH_PLIST = "/usr/local/libexec/bob/reachy-voice/dev.tps.reachy-voice.plist";
 export const VOICE_LAUNCHER = "/usr/local/libexec/bob/voice-launcher";
 export const VOICE_LAUNCHER_RECORD = "/usr/local/libexec/bob/reachy-voice/voice-launcher.record";
+// The speech-to-text job's plist, program, build record and model. Their
+// contents are `launch.py --check`'s.
+export const STT_FILES = [
+  "/usr/local/libexec/bob/reachy-voice/dev.tps.reachy-stt.plist",
+  "/usr/local/libexec/bob/stt/reachy-stt",
+  "/usr/local/libexec/bob/stt/reachy-stt.record",
+  "/usr/local/libexec/bob/stt/ggml-small.en.bin",
+];
 
 export function checkLaunchJob({
   python = PINNED_PYTHON,
