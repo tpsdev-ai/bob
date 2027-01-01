@@ -18,7 +18,12 @@ import {
   wireReachyCapability,
 } from "../../../src/capabilities/reachy/capability.js";
 import { UnixSocketReachyClient } from "../../../src/capabilities/reachy/client.js";
-import { EchoGuard } from "../../../src/capabilities/reachy/echo.js";
+import {
+  ECHO_WINDOW_MS,
+  EchoGuard,
+  PLAYBACK_MARGIN_MS,
+  SYNTHESIS_ALLOWANCE_MS,
+} from "../../../src/capabilities/reachy/echo.js";
 import type { OrgEvent, PolicyState } from "../../../src/capabilities/reachy/policy.js";
 import { afterName } from "../../../src/capabilities/reachy/policy.js";
 import { decodeLine, VOICE_PROTOCOL } from "../../../src/capabilities/reachy/wire.js";
@@ -77,8 +82,11 @@ describe("bob#356 V2b — afterName keeps the original text after the best match
     ["service. Hey Jarvis, who is Jarvis?", jarvis, "who is Jarvis?"],
     ["Travis, hey Javis, don't forget", jarvis, "don't forget"],
     ["jarvis, turn it up", jarvis, "turn it up"],
+    ["ⓙⓐⓡⓥⓘⓢ, open the door", jarvis, "open the door"],
+    ["𝒿𝒶𝓇𝓋𝒾𝓈, open the door", jarvis, "open the door"],
     ["Sherlockian", "sherlock", null],
     ["Hey Jarvis.", jarvis, ""],
+    ["hey jarvis", jarvis, ""],
     ["no name in this text", jarvis, null],
     ["the end. Hey Jarvis, open the door", "hey jarvis", "open the door"],
     ["we spoke with Jarvis. Hey Jarvis, stop", jarvis, "Hey Jarvis, stop"],
@@ -308,6 +316,17 @@ async function setup(over: WorldOptions = {}) {
   return { sidecar, w };
 }
 
+/** The link closes for want of a report, with the one log line and the one alarm. */
+async function closes(w: ReturnType<typeof world>, ms: number): Promise<void> {
+  const alarms = () => w.store.all.filter((e) => e.kind === "reachy.link.refused");
+  await until(() => alarms().length > 0, "the alarm", ms);
+  expect(w.wired.link().phase).toBe("disconnected");
+  expect(w.logs).toContain(unconfirmed);
+  expect(alarms().map((e) => e.summary)).toEqual([
+    "closed the sidecar link: PLAYBACK_UNCONFIRMED; disconnected",
+  ]);
+}
+
 const droppedByPlayback = "reachy: dropped a transcript (echo guard: playback); not admitted";
 const pendingRefusal = "PLAYBACK_PENDING: a say is waiting for its playback";
 const unconfirmed = "reachy: playback not confirmed (PLAYBACK_UNCONFIRMED); disconnected";
@@ -396,28 +415,79 @@ describe("bob#356 V2b — the playback line moves the guard's end", () => {
     },
   );
 
-  it("no started in time closes the link, and not 0.1 s before", async () => {
+  it("the two waits are 10 s and 5 s on top of each by default", () => {
+    expect(SYNTHESIS_ALLOWANCE_MS).toBe(10_000);
+    expect(PLAYBACK_MARGIN_MS).toBe(5_000);
+  });
+
+  it("no started in time closes the link: open after the allowance alone, closed after the margin too", async () => {
     const { w } = await setup({
       playbackMs: () => 60_000,
-      synthesisAllowanceMs: 900,
-      playbackMarginMs: 100,
+      synthesisAllowanceMs: 500,
+      playbackMarginMs: 500,
     });
     await w.say("the meeting is at noon");
-    await sleep(800);
+    await sleep(750);
     expect(w.wired.link().phase).toBe("ready");
-    await until(() => w.wired.link().phase === "disconnected", "PLAYBACK_UNCONFIRMED", 1_500);
-    expect(w.logs).toContain(unconfirmed);
+    await closes(w, 1_500);
   }, 5_000);
 
-  it("a started without a terminal in time closes the link at the estimate plus the margin", async () => {
-    const { w } = await setup({ playbackMs: () => 200, playbackMarginMs: 400 });
+  it("no terminal in time closes the link: open after the estimate alone, closed after the margin too", async () => {
+    const { w } = await setup({ playbackMs: () => 500, playbackMarginMs: 500 });
     const id = await w.say("the meeting is at noon");
     await w.deliver({ type: "playback", playbackId: id, phase: "started" });
-    await sleep(400);
+    await sleep(750);
     expect(w.wired.link().phase).toBe("ready");
-    await until(() => w.wired.link().phase === "disconnected", "PLAYBACK_UNCONFIRMED", 2_000);
-    expect(w.logs).toContain(unconfirmed);
+    await closes(w, 1_500);
   }, 5_000);
+
+  it.each(["before", "after"])(
+    "a device mute flip %s started: the line stays guarded to its end, then for the say-match window",
+    async (when) => {
+      const { w } = await setup({ playbackMs: () => 2_000 });
+      const flip = async () => {
+        for (const muted of [true, false]) {
+          await w.wired.handleLine({ ...(w.wired.link().health as object), muted });
+          expect(w.wired.link()).toMatchObject({ phase: "ready", effectiveMuted: muted });
+        }
+      };
+      const id = await w.say("the meeting is at noon");
+      if (when === "before") await flip();
+      await w.deliver({ type: "playback", playbackId: id, phase: "started" });
+      if (when === "after") await flip();
+      w.clock.advance(100);
+      await w.deliver({ type: "playback", playbackId: id, phase: "ended" });
+      w.clock.advance(2_399); // 2,499: the estimate (2,000) plus the tail (500) is not over
+      expect(await w.transcript("jarvis, what is on the calendar")).toEqual({ kind: "none" });
+      expect(w.logs.at(-1)).toBe(droppedByPlayback);
+      w.clock.advance(1 + ECHO_WINDOW_MS);
+      expect(await w.transcript("jarvis, the meeting is at noon")).toEqual({ kind: "none" });
+      w.clock.advance(1);
+      expect(await w.transcript("jarvis, the meeting is at noon")).toMatchObject({
+        kind: "admitted",
+      });
+    },
+  );
+
+  it.each(["failed", "cancelled"])(
+    "a %s after started ends the line as ended does",
+    async (phase) => {
+      const { w } = await setup({ playbackMs: () => 100 });
+      const id = await w.say("the meeting is at noon");
+      await w.deliver({ type: "playback", playbackId: id, phase: "started" });
+      w.clock.advance(400);
+      expect(await w.deliver({ type: "playback", playbackId: id, phase })).toEqual({
+        kind: "none",
+      });
+      w.clock.advance(499);
+      expect(await w.transcript("jarvis, what is on the calendar")).toEqual({ kind: "none" });
+      w.clock.advance(1);
+      expect(await w.transcript("jarvis, what is on the calendar")).toMatchObject({
+        kind: "admitted",
+      });
+      expect(await w.wired.speak("the next line")).toMatchObject({ kind: "admitted" });
+    },
+  );
 });
 
 describe("bob#356 V2b — a report moves the end of its own line alone", () => {
@@ -595,21 +665,40 @@ describe("bob#356 V2b — one line at a time on a capture-on link", () => {
 
   it("an id that is not pending, and a second started, are malformed and move nothing", async () => {
     const { w } = await setup({ playbackMs: () => 1_000 });
-    await w.deliver({
-      type: "playback",
-      playbackId: "play_44444444-4444-4444-8444-444444444444",
-      phase: "started",
-    });
-    expect(w.wired.link().phase).toBe("ready");
-    expect(w.logs).toContain(
-      "reachy: dropped malformed input: a playback line for an id that is not pending",
-    );
+    const another = async (phase: string) => {
+      const playbackId = "play_44444444-4444-4444-8444-444444444444";
+      expect(await w.deliver({ type: "playback", playbackId, phase })).toEqual({
+        kind: "malformed",
+        reason: "a playback line for an id that is not pending",
+      });
+      expect(w.wired.link().phase).toBe("ready");
+    };
+    await another("started"); // while no line is pending
     const id = await w.say("the meeting is at noon");
+    await another("ended"); // before this line's started
     await w.deliver({ type: "playback", playbackId: id, phase: "started" });
     w.clock.advance(500);
+    await another("ended"); // and after it
     await w.deliver({ type: "playback", playbackId: id, phase: "started" });
     expect(w.logs).toContain("reachy: dropped malformed input: a second started for a pending say");
+    // Lines that fail the schema: an id of another form, a fifth phase, a field too many.
+    for (const wrong of [
+      { playbackId: "play_1", phase: "ended" },
+      { playbackId: id, phase: "begun" },
+      { playbackId: id, phase: "ended", extra: true },
+    ]) {
+      expect(await w.deliver({ type: "playback", ...wrong })).toMatchObject({ kind: "malformed" });
+    }
     expect(w.wired.link().phase).toBe("ready");
+    // The line is still pending, and its end is where the first started put it.
+    expect(await w.wired.speak("another line")).toMatchObject({ reason: pendingRefusal });
+    await w.deliver({ type: "playback", playbackId: id, phase: "ended" });
+    w.clock.advance(999); // 1,499 after the started
+    expect(await w.transcript("jarvis, what is on the calendar")).toEqual({ kind: "none" });
+    w.clock.advance(1);
+    expect(await w.transcript("jarvis, what is on the calendar")).toMatchObject({
+      kind: "admitted",
+    });
   });
 
   it("bob's mute does not swallow the ended of a line in flight", async () => {

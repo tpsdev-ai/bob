@@ -29,6 +29,7 @@ import {
   mkdtempSync,
   openSync,
   readFileSync,
+  readSync,
   realpathSync,
   rmSync,
   utimesSync,
@@ -462,19 +463,20 @@ function harnessed(): string {
 const THREE = Buffer.from([0x00, 0x80, 0xff, 0x7f, 0x00, 0x40]);
 function standIn(mode: string, args = ["model"], sound = THREE) {
   const command = harnessed();
-  const file = join(scratch, "stand-in/report");
-  const report = openSync(file, "w");
+  const report = openSync(join(scratch, "stand-in/report"), "w+");
   const result = spawnSync(command, args, {
     input: sound,
     env: { STAND_IN: mode },
     stdio: ["pipe", "pipe", "pipe", report],
     timeout: 30_000,
   });
+  const bytes = Buffer.alloc(200); // twice what the harness writes
+  const length = readSync(report, bytes, 0, bytes.length, 0);
   closeSync(report);
   return {
     status: result.status,
     text: result.stdout.toString(),
-    report: decoded(readFileSync(file)),
+    report: decoded(bytes.subarray(0, length)),
   };
 }
 
@@ -853,15 +855,21 @@ describe.skipIf(!PROOFS)("bob#356 V2b 1b — build-stt.sh refuses before it buil
     const args = ["-x", BUILD, "--source", required("BOB_STT_SOURCE"), output];
     const env = { PATH: tools(), TMPDIR: scratch };
     const { stderr } = spawnSync("/bin/sh", args, { encoding: "utf8", env });
-    // The shell's trace of each git command, but for those whose errors the script drops.
+    // What the shell's trace says of the protocol and of git, in order.
+    const order = stderr.split("\n").flatMap((line) => {
+      const [, protocol, git] =
+        /^\++ (?:(PROTOCOL=.*)|clean \/usr\/bin\/git (?:-C \S+ )?(\S+).*)$/.exec(line) ?? [];
+      return protocol ?? git ?? [];
+    });
+    const git = ["rev-parse", "status", "init", "fetch", "checkout", "rev-parse"];
+    expect(order).toEqual(["PROTOCOL=file", ...git, "PROTOCOL=file"]);
+    // What clean gives git. The script drops the first command's errors, and with them this line.
     const traced = stderr.split("\n").filter((line) => /\/env -i .* \/usr\/bin\/git /.test(line));
     const given = traced.map((line) => [
       /GIT_ALLOW_PROTOCOL=(\S*)/.exec(line)?.[1],
       / \/usr\/bin\/git (?:-C \S+ )?(\S+)/.exec(line)?.[1],
     ]);
-    expect(given).toEqual(
-      ["status", "init", "fetch", "checkout", "rev-parse"].map((command) => ["file", command]),
-    );
+    expect(given).toEqual(git.slice(1).map((command) => ["file", command]));
     const [, tree = "", , build = "", ...settings] = readFileSync(asked, "utf8").split("\n");
     expect(build).toBe(join(tree, "../build"));
     const names = `-ffile-prefix-map='${tree}'=whisper.cpp`;

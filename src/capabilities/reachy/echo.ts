@@ -39,12 +39,13 @@ export const ECHO_WINDOW_MS = 10_000;
 /** bob#356 V2b: the tail after a terminal `playback` phase before the line's
  *  playback ends. */
 export const PLAYBACK_TAIL_MS = 500;
-/** bob#356 V2b: how long a sent `say` may take to reach `started`. A default
- *  the qualification on the device replaces; `opts.synthesisAllowanceMs` is the
- *  test seam. */
+/** bob#356 V2b: how long a sent `say` may take to reach `started`, before
+ *  `PLAYBACK_MARGIN_MS` is added. A default the qualification on the device
+ *  replaces; `opts.synthesisAllowanceMs` is the test seam. */
 export const SYNTHESIS_ALLOWANCE_MS = 10_000;
-/** bob#356 V2b: the time after a line's estimated playback end in which its
- *  terminal `playback` phase must arrive; past it bob closes the link. */
+/** bob#356 V2b: what bob adds to each of its two waits, the one for `started`
+ *  and the one for the terminal phase (the estimate of the line); past either
+ *  bob closes the link. */
 export const PLAYBACK_MARGIN_MS = 5_000;
 /** Similarity at or above which a transcript counts as a recorded line. */
 export const ECHO_SIMILARITY = 0.9;
@@ -72,7 +73,7 @@ export function characters(text: string): string[] {
   return Array.from(text);
 }
 
-function levenshtein(a: readonly string[], b: readonly string[]): number {
+function levenshtein(a: ArrayLike<string>, b: ArrayLike<string>): number {
   if (a.length === 0) return b.length;
   if (b.length === 0) return a.length;
   let previous = Array.from({ length: b.length + 1 }, (_, i) => i);
@@ -90,8 +91,10 @@ function levenshtein(a: readonly string[], b: readonly string[]): number {
   return previous[b.length] ?? 0;
 }
 
+/** The edits between two texts, in UTF-16 units: the wake name's check counts
+ *  this way, under both profiles. The echo guard counts `characters`. */
 export function editDistance(a: string, b: string): number {
-  return a === b ? 0 : levenshtein(characters(a), characters(b));
+  return levenshtein(a, b);
 }
 
 /** 1 for identical strings (two empty strings included); 0 when the length gap
@@ -240,10 +243,11 @@ interface Spoken {
 export type EchoReason = "playback" | "say-match";
 
 /** The guard's state. One instance per capability; the capability clears it on
- *  a refused link, a disconnect, a new connection and a device mute flip. */
+ *  a refused link, a disconnect and a new connection. A device mute flip
+ *  leaves it alone: a line can play on across the flip. */
 export class EchoGuard {
   private readonly spoken: Spoken[] = [];
-  // The wait after a new connection: transcripts drop until this time.
+  // The wait after a new connection: `quietActive` is true until this time.
   private quietUntilMs = -Infinity;
 
   constructor(
@@ -340,7 +344,7 @@ export class EchoGuard {
     return this.spoken.length;
   }
 
-  /** Forget the recorded lines (mute flip, disconnect, new connection). */
+  /** Forget the recorded lines (refused link, disconnect, new connection). */
   clear(): void {
     this.spoken.length = 0;
   }

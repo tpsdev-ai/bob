@@ -834,22 +834,52 @@ describe("bob#356 V2b 1b — a capture-on sidecar reports each say's playback", 
     expect(sc.log()).toContain(`say.muted playback=${digest("play_muted")}`);
   }, 30_000);
 
-  it("a say refused after its id was read sends one failed", async () => {
+  it.each([
+    ["a text of two lines", { text: "two\nlines" }, "text"],
+    ["a field too many", { text: "hello", voice: "another" }, "fields"],
+  ])(
+    "a say refused after its id was read, for %s, sends one failed",
+    async (_name, args, reason) => {
+      const inst = install();
+      const sc = start(inst);
+      await waitFor(() => sc.log().includes("listening"), "listening");
+      const { conn, lines } = await configuredLines(inst.sock, true);
+      try {
+        const line = { command: "say", args: { ...args, playbackId: "play_bad" } };
+        conn.write(`${JSON.stringify(line)}\n`);
+        await waitFor(() => playback(lines).length > 0, "the failed line");
+        // The next line comes after everything that the refused one sent.
+        say(conn, "ok", "play_ok");
+        await waitFor(() => playback(lines).some(({ phase }) => phase === "ended"), "the control");
+      } finally {
+        conn.destroy();
+      }
+      expect(playback(lines)).toEqual([
+        { playbackId: "play_bad", phase: "failed" },
+        { playbackId: "play_ok", phase: "started" },
+        { playbackId: "play_ok", phase: "ended" },
+      ]);
+      expect(sc.log()).toContain(`say.refused playback=${digest("play_bad")} reason=${reason}`);
+    },
+    30_000,
+  );
+
+  it("an output that does not start sends one failed and no started", async () => {
     const inst = install();
     const sc = start(inst);
     await waitFor(() => sc.log().includes("listening"), "listening");
+    writeFileSync(join(inst.lib, "start-fails"), "");
     const { conn, lines } = await configuredLines(inst.sock, true);
     try {
-      say(conn, "two\nlines", "play_bad_text");
-      await waitFor(
-        () => playback(lines).some((line) => line.phase === "failed"),
-        "the failed line",
-      );
+      say(conn, "hello", "play_start");
+      await waitFor(() => playback(lines).length > 0, "the failed line");
     } finally {
       conn.destroy();
     }
-    expect(playback(lines)).toEqual([{ playbackId: "play_bad_text", phase: "failed" }]);
-    expect(sc.log()).toContain(`say.refused playback=${digest("play_bad_text")} reason=text`);
+    expect(playback(lines)).toEqual([{ playbackId: "play_start", phase: "failed" }]);
+    expect(sc.log()).toContain(
+      `say.play_failed error=PortAudioError playback=${digest("play_start")}`,
+    );
   }, 30_000);
 
   it("without capture no playback line goes out on any way out of speak", async () => {

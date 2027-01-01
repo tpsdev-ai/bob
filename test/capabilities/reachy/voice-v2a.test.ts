@@ -1771,17 +1771,18 @@ describe("bob#356 V2a — wireReachyCapability clears its echo guard on link cha
     expect(await world.receive(SAID)).toMatchObject({ kind: "admitted", action: "voice" });
   });
 
-  it("a device mute flip (unmuted, muted, unmuted) on the same link: cleared", async () => {
+  it("a device mute flip (unmuted, muted, unmuted) on the same link: the line still drops", async () => {
     const world = await echoWorld();
     await world.wired.handleLine(captureOnHealth(world.wired, world.state, { muted: true }));
     expect(world.wired.link().effectiveMuted).toBe(true);
     await world.wired.handleLine(captureOnHealth(world.wired, world.state, { muted: false }));
     expect(world.wired.link().phase).toBe("ready");
     expect(world.wired.link().effectiveMuted).toBe(false);
-    expect(await world.receive(SAID)).toMatchObject({ kind: "admitted", action: "voice" });
+    expect(await world.receive(SAID)).toEqual({ kind: "none" });
+    expect(world.admissions).toEqual([]);
   });
 
-  it("each of the four link changes clears the guard itself", async () => {
+  it("each of the three link changes clears the guard itself, and a mute flip does not", async () => {
     // A later handshake also clears, so the behaviour above does not tell a
     // disconnect's or a refusal's own clear from the reconnect's. Count them.
     const clears = spyOn(EchoGuard.prototype, "clear");
@@ -1796,13 +1797,11 @@ describe("bob#356 V2a — wireReachyCapability clears its echo guard on link cha
       await world.wired.handleLine(captureOnHealth(world.wired, world.state));
       expect(count()).toBe(at + 2); // the first health line of a link is no change
       await world.wired.handleLine(captureOnHealth(world.wired, world.state, { muted: true }));
-      expect(count()).toBe(at + 3);
-      await world.wired.handleLine(captureOnHealth(world.wired, world.state, { muted: true }));
-      expect(count()).toBe(at + 3); // no flip, no clear
+      expect(count()).toBe(at + 2);
       await world.wired.handleLine(
         healthLine(world.wired, world.state, { version: "another-sidecar" }),
       );
-      expect(count()).toBe(at + 4);
+      expect(count()).toBe(at + 3);
     } finally {
       clears.mockRestore();
     }
