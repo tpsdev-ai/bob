@@ -26,6 +26,7 @@ import {
   ACL_UNCHECKED,
   pinnedPiperVersion,
   pinnedPortAudio,
+  pinnedWakeWord,
   piperInstallProblems,
   readDeploymentRecord,
   releaseTrustProblems,
@@ -50,11 +51,20 @@ const PINNED: Array<[string, string]> = [
   ["pathvalidate", "3.3.1"],
   ["protobuf", "6.33.6"],
   ["pycparser", "2.23"],
+  ["pymicro-features", "2.0.2"],
+  ["pymicro-wakeword", "2.5.0"],
   ["sympy", "1.14.0"],
 ];
 // The PortAudio library the fixture's sounddevice bundles, and its pin.
 const PORTAUDIO = "_sounddevice_data/portaudio-binaries/libportaudio.dylib";
 const PORTAUDIO_BYTES = "fixture portaudio\n";
+// The two files the fixture's pymicro-wakeword bundles, and their pins.
+const WAKE_LIBRARY = "pymicro_wakeword/lib/libtensorflowlite_c.dylib";
+const WAKE_MODEL = "pymicro_wakeword/models/hey_jarvis.tflite";
+const WAKE_FILES: Array<[string, string]> = [
+  [WAKE_LIBRARY, "fixture tensorflow lite\n"],
+  [WAKE_MODEL, "fixture wake word model\n"],
+];
 const scratch: string[] = [];
 afterAll(() => {
   for (const d of scratch) {
@@ -136,6 +146,14 @@ function fixture() {
     join(f, "source/portaudio.sha256"),
     0o644,
     `${createHash("sha256").update(PORTAUDIO_BYTES).digest("hex")}  ${PORTAUDIO}\n`,
+  );
+  for (const [rel, body] of WAKE_FILES) file(join(f, "piper/lib", rel), 0o644, body);
+  file(
+    join(f, "source/wakeword.sha256"),
+    0o644,
+    WAKE_FILES.map(
+      ([rel, body]) => `${createHash("sha256").update(body).digest("hex")}  ${rel}\n`,
+    ).join(""),
   );
   // mkdir's mode is masked by umask: set every directory explicitly
   for (const d of [
@@ -490,6 +508,7 @@ describe("bob#356 [P7] — the installed Piper entry and its pinned version", ()
     piperDir: join(f, "piper"),
     entrySource: join(f, "source/piper-entry.py"),
     portaudioRecord: join(f, "source/portaudio.sha256"),
+    wakewordRecord: join(f, "source/wakeword.sha256"),
     owners: [0, ME],
   });
 
@@ -538,6 +557,53 @@ describe("bob#356 [P7] — the installed Piper entry and its pinned version", ()
     rmSync(pin);
     if (body !== null) writeFileSync(pin, body);
     expect(piperInstallProblems(args(f))).toEqual([`the PortAudio pin cannot be read from ${pin}`]);
+  });
+
+  it("the shipped wake word pins name the library and the model in pymicro-wakeword 2.5.0's wheel, by sha256", () => {
+    expect(pinnedWakeWord()).toEqual([
+      {
+        sha256: "e77597b3710e43f58f1c37a9c8979a82901ed9f3a11de71e95f2154a4c9ce6d7",
+        path: WAKE_LIBRARY,
+      },
+      {
+        sha256: "21a7976add39ee24ec96c63d96b7aaa18e24d1d9824b963e451da8feb4b78b77",
+        path: WAKE_MODEL,
+      },
+    ]);
+  });
+
+  it.each(WAKE_FILES)(
+    "%s that differs from its pin, is missing, or resolves outside lib is refused",
+    (rel, body) => {
+      const { f } = fixture();
+      const installed = join(f, "piper/lib", rel);
+      writeFileSync(installed, "other bytes\n");
+      expect(piperInstallProblems(args(f))).toEqual([
+        `${installed} does not match the sha256 in ${f}/source/wakeword.sha256`,
+      ]);
+      rmSync(installed);
+      expect(piperInstallProblems(args(f))).toEqual([`${installed} cannot be read`]);
+      writeFileSync(join(f, "outside"), body);
+      symlinkSync(join(f, "outside"), installed);
+      expect(piperInstallProblems(args(f))).toEqual([
+        `${installed} resolves outside ${f}/piper/lib (${f}/outside)`,
+      ]);
+    },
+  );
+
+  it.each([
+    ["missing", null],
+    ["one line", `${"ab".repeat(32)}  x.dylib\n`],
+    ["three lines", `${"ab".repeat(32)}  x\n${"ab".repeat(32)}  y\n${"ab".repeat(32)}  z\n`],
+    ["a path climbing out of lib", `${"ab".repeat(32)}  x\n${"ab".repeat(32)}  ../y\n`],
+  ])("wake word pins that are %s cannot be read, and are refused", (_, body) => {
+    const { f } = fixture();
+    const pin = join(f, "source/wakeword.sha256");
+    rmSync(pin);
+    if (body !== null) writeFileSync(pin, body);
+    expect(piperInstallProblems(args(f))).toEqual([
+      `the wake word pins cannot be read from ${pin}`,
+    ]);
   });
 
   it("an entry that differs from the reviewed script is refused", () => {

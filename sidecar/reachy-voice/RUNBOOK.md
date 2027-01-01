@@ -29,8 +29,9 @@ Files in this directory:
 | `reachy-stt.sb` | Its deny-default seatbelt profile. |
 | `build-stt.sh` | Builds it with whisper.cpp from source; prints the whisper.cpp commit and the program's sha256. |
 | `piper-entry.py` | Installed as `$PIPER_DIR/piper`: synthesizes with piper-tts under the sidecar's interpreter, raw PCM on stdout (step 3). |
-| `piper-requirements.txt` | The pinned wheel set piper-tts and sounddevice are installed from, with a sha256 per wheel (step 3). |
+| `piper-requirements.txt` | The pinned wheel set piper-tts, sounddevice and pymicro-wakeword are installed from, with a sha256 per wheel (step 3). |
 | `portaudio.sha256` | The sha256 of the PortAudio library the sounddevice wheel bundles, by its path under `$PIPER_DIR/lib` (steps 3 and 8). |
+| `wakeword.sha256` | The same for the TensorFlow Lite library and the wake word model the pymicro-wakeword wheel bundles. |
 | `proof.py` | The installed command for release-host separate-user proofs (steps 2–3). |
 | `egress-probe.py` | Confined via `proof.py`; the test runs its source directly as bob with `PY -I -c <source> <spec-json>` for the unconfined control. |
 | `RUNBOOK.md` | This file. |
@@ -138,23 +139,31 @@ sudo install -o root -g wheel -m 0644 $REPO/sidecar/reachy-voice/sidecar.py \
   $REPO/sidecar/reachy-voice/egress-probe.py $REPO/sidecar/reachy-voice/launch.py $INSTALL/
 # Piper: piper-tts and its dependencies from the pinned wheel set, installed
 # into a fresh $PIPER_DIR/lib.new (wheels only, no dependency resolution, no
-# bytecode compiled), plus
+# bytecode compiled), with the wake word packages, which nothing uses yet, plus
 # the entry script the sidecar runs under its own interpreter. PIPER_INSTALL
 # records the outcome; the install commands after this block run only when it
 # is "ok". A failed swap attempts to move the old lib back and reports a failed
 # restore; it does not delete the only copy.
 sudo rm -rf "${PIPER_DIR:?}/lib.new"
 PIPER_INSTALL=failed
-if sudo test -e "$PIPER_DIR/lib.new" || sudo test -L "$PIPER_DIR/lib.new" ||
+# pip picks wheels for the platform it is told and does not look at the Mac, so
+# the Mac is checked here: Apple's chip, macOS 15 or later.
+if ! { [ "$(uname -m)" = arm64 ] && [ "$(sw_vers -productVersion | cut -d. -f1)" -ge 15 ]; }; then
+  PIPER_INSTALL=wrong-mac
+elif sudo test -e "$PIPER_DIR/lib.new" || sudo test -L "$PIPER_DIR/lib.new" ||
   sudo test -e "$PIPER_DIR/lib.old" || sudo test -L "$PIPER_DIR/lib.old"; then
   PIPER_INSTALL=swap-dir-present
 elif sudo /usr/bin/python3 -I -m pip install --no-deps --only-binary=:all: --require-hashes \
-  --no-compile --target "$PIPER_DIR/lib.new" -r $REPO/sidecar/reachy-voice/piper-requirements.txt; then
+  --platform macosx_15_0_arm64 --no-compile --target "$PIPER_DIR/lib.new" \
+  -r $REPO/sidecar/reachy-voice/piper-requirements.txt; then
   PIPER_INSTALL=ok
-  # The PortAudio library the sounddevice wheel bundles, against its pin,
-  # before the new lib replaces the old one.
+  # The PortAudio library, the TensorFlow Lite library and the wake word model
+  # that the wheels bundle, against their pins, before the new lib replaces the
+  # old one.
   (cd "$PIPER_DIR/lib.new" && /usr/bin/shasum -a 256 -s -c "$REPO/sidecar/reachy-voice/portaudio.sha256") ||
     PIPER_INSTALL=portaudio-mismatch
+  (cd "$PIPER_DIR/lib.new" && /usr/bin/shasum -a 256 -s -c "$REPO/sidecar/reachy-voice/wakeword.sha256") ||
+    PIPER_INSTALL=wakeword-mismatch
 fi
 if [ "$PIPER_INSTALL" = ok ]; then
   # Absent is fine; any other inspection failure is a distinct state and stops.
@@ -214,6 +223,10 @@ if [ "$PIPER_INSTALL" = ok ]; then
 fi
 if [ "$PIPER_INSTALL" = swap-dir-present ]; then
   echo "reachy-voice: $PIPER_DIR/lib.new or $PIPER_DIR/lib.old exists after the cleanup step; refusing to start the swap. Remove or inspect it and rerun this step." >&2
+elif [ "$PIPER_INSTALL" = wrong-mac ]; then
+  echo "reachy-voice: the pinned wheels are for a Mac with Apple's chip and macOS 15 or later (PIPER_INSTALL=wrong-mac); pip did not run and $PIPER_DIR/lib was not replaced. Stop here." >&2
+elif [ "$PIPER_INSTALL" = wakeword-mismatch ]; then
+  echo "reachy-voice: the TensorFlow Lite library or the wake word model in $PIPER_DIR/lib.new does not match wakeword.sha256 (PIPER_INSTALL=wakeword-mismatch); $PIPER_DIR/lib was not replaced. Stop here." >&2
 elif [ "$PIPER_INSTALL" = portaudio-mismatch ]; then
   echo "reachy-voice: the PortAudio library in $PIPER_DIR/lib.new does not match portaudio.sha256 (PIPER_INSTALL=portaudio-mismatch); $PIPER_DIR/lib was not replaced. Stop here." >&2
 elif [ "$PIPER_INSTALL" = restore-failed ]; then
@@ -227,9 +240,31 @@ elif [ "$PIPER_INSTALL" != ok ]; then
 fi
 if [ "$PIPER_INSTALL" = ok ]; then
   shasum -a 256 $INSTALL/* $PIPER_DIR/piper $PIPER_DIR/voice.onnx \
-    $PIPER_DIR/lib/_sounddevice_data/portaudio-binaries/libportaudio.dylib
+    $PIPER_DIR/lib/_sounddevice_data/portaudio-binaries/libportaudio.dylib \
+    $PIPER_DIR/lib/pymicro_wakeword/lib/libtensorflowlite_c.dylib \
+    $PIPER_DIR/lib/pymicro_wakeword/models/hey_jarvis.tflite
 fi
 [ "$PIPER_INSTALL" = ok ]
+```
+
+Then Silero's model, which tells speech from silence. Nothing reads it yet. The
+address names the commit that the tag `v4.0` points to, and the file is installed
+only when its sha256 is the one below:
+
+```sh
+SILERO_COMMIT=915dd3d639b8333a52e001af095f87c5b7f1e0ac
+SILERO_SHA256=a35ebf52fd3ce5f1469b2a36158dba761bc47b973ea3382b3186ca15b1f5af28
+SILERO=$(mktemp -d)/silero_vad.onnx
+if curl -fsSL --retry 3 -o "$SILERO" \
+  "https://raw.githubusercontent.com/snakers4/silero-vad/$SILERO_COMMIT/files/silero_vad.onnx" &&
+  printf '%s  %s\n' "$SILERO_SHA256" "$SILERO" | /usr/bin/shasum -a 256 -s -c; then
+  sudo install -d -o root -g wheel -m 0755 $PIPER_DIR/models &&
+    sudo install -o root -g wheel -m 0644 "$SILERO" $PIPER_DIR/models/silero_vad.onnx &&
+    shasum -a 256 $PIPER_DIR/models/silero_vad.onnx   # the same sha256, read from the installed file
+else
+  echo "reachy-voice: Silero's model could not be fetched or does not match its sha256; it was not installed." >&2
+  false
+fi
 ```
 
 Step 2's rule admits the installed proof command; check that once:
@@ -252,9 +287,10 @@ a `RECORD` that resolves outside `lib` or has no line for its own path. A hashle
 line is accepted only for the distribution's own `RECORD` and for a `.pyc` under
 `__pycache__` that pip recompiled at install (its bytes can differ from the
 wheel's copy, so the hashed line for that same path is not compared). A file `RECORD` does
-not list is not enumerated. The PortAudio library at the path `portaudio.sha256`
-names under `lib` must resolve inside `lib` and match that sha256; step 3 checks
-the same pin before the swap. `--piper-model-sha256`
+not list is not enumerated. The files that `portaudio.sha256` and
+`wakeword.sha256` name under `lib` must each resolve inside `lib` and match their
+sha256; step 3 checks the same pins before the swap. The release check does not
+read `$PIPER_DIR/models/silero_vad.onnx`. `--piper-model-sha256`
 is the voice model's: the sidecar refuses to start when the model differs, and
 when `--work-dir` is not an absolute path.
 
@@ -799,7 +835,8 @@ installed files at the pinned install root match the checkout, the installed
 Piper entry equals `piper-entry.py`, the installed wheels (piper-tts,
 sounddevice and their dependencies) are the pinned set with files matching
 their RECORD hashes, the PortAudio library sounddevice bundles matches
-`portaudio.sha256`, the GUI-domain
+`portaudio.sha256`, the library and the model pymicro-wakeword bundles match
+`wakeword.sha256`, the GUI-domain
 plist matches `launch.py`'s derivation, led by the launcher at its pinned path
 with the sha256 and the signing its record holds, and no plist for the label sits in
 `/Library/LaunchDaemons` or `/Library/LaunchAgents` (where launchd loaded the
@@ -833,3 +870,15 @@ the same sha256 in another folder; another version of the compiler, the linker
 or the SDK can give another one. With `--source <folder>` the script takes
 whisper.cpp from a clean checkout of that commit instead of the network, and
 `build-stt.sh --verify <program>` checks a program that is already built.
+
+## Third-party parts of the ears
+
+Step 3 installs these; nothing uses them yet. bob's repository holds none of them.
+
+| Part | Source | Licence (SPDX) |
+| --- | --- | --- |
+| `pymicro-wakeword` 2.5.0 | [OHF-Voice/pymicro-wakeword](https://github.com/OHF-Voice/pymicro-wakeword/blob/v2.5.0/LICENSE), tag `v2.5.0`; the wheel from PyPI | `Apache-2.0` |
+| `pymicro-features` 2.0.2 | [rhasspy/pymicro-features](https://github.com/rhasspy/pymicro-features/blob/v2.0.2/LICENSE), tag `v2.0.2`; the wheel from PyPI | `Apache-2.0` |
+| The wake word model "Hey Jarvis" by Kevin Ahrendt, for [microWakeWord](https://github.com/kahrendt/microWakeWord) | `hey_jarvis.tflite` in pymicro-wakeword's wheel, the same bytes as `models/v2/hey_jarvis.tflite` in [esphome/micro-wake-word-models](https://github.com/esphome/micro-wake-word-models#license) | `Apache-2.0` |
+| TensorFlow Lite's C library 2.17.1 | `libtensorflowlite_c.dylib` in pymicro-wakeword's wheel, which takes it from [tphakala/tflite_c](https://github.com/tphakala/tflite_c); its source is [tensorflow/tensorflow](https://github.com/tensorflow/tensorflow/blob/v2.17.1/LICENSE), tag `v2.17.1` | `Apache-2.0` |
+| Silero's voice activity model, `v4.0` | [snakers4/silero-vad](https://github.com/snakers4/silero-vad/blob/915dd3d639b8333a52e001af095f87c5b7f1e0ac/LICENSE), by the commit in step 3 | `MIT` |
