@@ -121,6 +121,7 @@ describe("bob#356 round 2 — reachy's Flair writes are owned by the signing age
     expect(await voicebot.get("one")).toEqual({ ...voicebot.own, id: "one", metadata: "x" });
     expect(await voicebot.get("two")).toEqual({ ...voicebot.own, id: "two", metadata: null });
     expect(await voicebot.get("none")).toBeNull();
+    expect(await otherbot.get("none")).toBeNull();
     expect(await otherbot.get("one")).toBeNull();
   });
 
