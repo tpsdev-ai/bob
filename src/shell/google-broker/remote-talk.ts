@@ -264,7 +264,7 @@ async function signIn({ login, hostRoot, signInLimitMs }: Options): Promise<bool
         return undefined;
       }
     };
-    /** Whether no more output comes from the other machine, and its command ends with 0 in time. */
+    /** Whether the other machine's standard output is over, and its command ends with 0 in time. */
     const over = async (): Promise<boolean> => {
       ssh.stdin.end();
       // A busy computer can run the timer late, so the clock decides too.
