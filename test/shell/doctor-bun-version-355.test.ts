@@ -5,6 +5,7 @@
 // is absent, unreadable, not JSON or not a JSON object each become a named
 // finding.
 import { afterEach, describe, expect, it } from "bun:test";
+import { spawnSync } from "node:child_process";
 import {
   chmodSync,
   mkdirSync,
@@ -16,6 +17,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import {
   BUN_VERSION_CHECK,
   bunVersionFinding,
@@ -70,13 +72,26 @@ describe("readDeclaredBunVersion", () => {
     expect(readDeclaredBunVersion(path)).toEqual({ packageManager: "bun@1.3.10" });
   });
 
-  it("keeps the parse error of an invalid manifest", () => {
+  it("names a package.json that is not valid JSON, and no text of it, under Bun and Node", () => {
     const dir = scratch();
     const path = join(dir, "package.json");
-    writeFileSync(path, "{ not json\n");
-    const result = readDeclaredBunVersion(path);
-    expect("error" in result).toBe(true);
-    if ("error" in result) expect(result.error).toContain("could not be parsed");
+    writeFileSync(path, '{ "a": CANARY40 }\n', { mode: 0o600 });
+    const expected = { error: "package.json could not be parsed: it is not valid JSON" };
+    expect(readDeclaredBunVersion(path)).toEqual(expected);
+    const module = join(import.meta.dir, "../../dist/shell/doctor.js");
+    const underNode = spawnSync(
+      "node",
+      [
+        "--input-type=module",
+        "-e",
+        `const { readDeclaredBunVersion } = await import(process.argv[1]); console.log(JSON.stringify(readDeclaredBunVersion(process.argv[2])));`,
+        pathToFileURL(module).href,
+        path,
+      ],
+      { encoding: "utf8", timeout: 10_000 },
+    );
+    expect(JSON.parse(underNode.stdout)).toEqual(expected);
+    expect(underNode.stderr).toBe("");
   });
 
   it("reports a valid-JSON manifest that is not an object as an invalid shape, not a parse error", () => {
