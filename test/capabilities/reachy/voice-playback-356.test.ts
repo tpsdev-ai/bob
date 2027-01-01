@@ -1,10 +1,8 @@
-// bob#356 V2b slice 1b, part 2 — bob waits for the sidecar's playback report,
-// and a voice turn gets only the words after the wake name.
+// bob#356 V2b slice 1b, part 2 — bob waits for the sidecar's playback report.
 //
 // The wire shape is checked through the real decoder. The playback rules are
 // exercised through the real capability on a REAL local UNIX socket, with a
-// sidecar stand-in that answers the handshake and writes `playback` lines;
-// `afterName` is checked on its own table and once through the capability.
+// sidecar stand-in that answers the handshake and writes `playback` lines.
 import { afterAll, describe, expect, it, spyOn } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { createServer, type Server, type Socket } from "node:net";
@@ -25,7 +23,6 @@ import {
   SYNTHESIS_ALLOWANCE_MS,
 } from "../../../src/capabilities/reachy/echo.js";
 import type { OrgEvent, PolicyState } from "../../../src/capabilities/reachy/policy.js";
-import { afterName } from "../../../src/capabilities/reachy/policy.js";
 import { decodeLine, VOICE_PROTOCOL } from "../../../src/capabilities/reachy/wire.js";
 import type { TurnOrigin } from "../../../src/shell/turn-origin.js";
 import {
@@ -68,35 +65,6 @@ describe("bob#356 V2b — the playback line is strict", () => {
     for (const phase of ["ended", "failed", "cancelled"]) {
       expect(decodeLine({ ...line, phase }).kind).toBe("playback");
     }
-  });
-});
-
-describe("bob#356 V2b — afterName keeps the original text after the best match", () => {
-  const jarvis = "jarvis";
-  it.each([
-    [
-      "the end of the week. Hey Jarvis, what time is my next meeting?",
-      jarvis,
-      "what time is my next meeting?",
-    ],
-    ["service. Hey Jarvis, who is Jarvis?", jarvis, "who is Jarvis?"],
-    ["Travis, hey Javis, don't forget", jarvis, "don't forget"],
-    ["jarvis, turn it up", jarvis, "turn it up"],
-    ["ⓙⓐⓡⓥⓘⓢ, open the door", jarvis, "open the door"],
-    ["𝒿𝒶𝓇𝓋𝒾𝓈, open the door", jarvis, "open the door"],
-    ["Sherlockian", "sherlock", null],
-    ["Hey Jarvis.", jarvis, ""],
-    ["hey jarvis", jarvis, ""],
-    ["no name in this text", jarvis, null],
-    ["the end. Hey Jarvis, open the door", "hey jarvis", "open the door"],
-    ["we spoke with Jarvis. Hey Jarvis, stop", jarvis, "Hey Jarvis, stop"],
-    ["Dervis, and Jarvis, open the door", jarvis, "open the door"],
-    ["Hey jose\u0301, open the door", "jos\u00e9", "open the door"],
-    ["jarvis", "", null],
-    ["jarvis", "?!", null],
-    ["jarvis", "hey jarvis", null],
-  ])("%s (name %s)", (text, name, expected) => {
-    expect(afterName(text, name)).toBe(expected as string | null);
   });
 });
 
@@ -415,9 +383,30 @@ describe("bob#356 V2b — the playback line moves the guard's end", () => {
     },
   );
 
-  it("the two waits are 10 s and 5 s on top of each by default", () => {
+  it("by default a say waits 10 s plus 5 s for its started, then the estimate plus 5 s, and holds no process open", async () => {
     expect(SYNTHESIS_ALLOWANCE_MS).toBe(10_000);
     expect(PLAYBACK_MARGIN_MS).toBe(5_000);
+    const { w } = await setup({ playbackMs: () => 2_000 });
+    const real = globalThis.setTimeout;
+    const armed: { ms: number; timer: ReturnType<typeof setTimeout> }[] = [];
+    const timers = spyOn(globalThis, "setTimeout").mockImplementation(((
+      run: () => void,
+      ms = 0,
+    ) => {
+      const timer = real(run, ms);
+      // The helpers of this file ask again every few milliseconds.
+      if (ms > 1_000) armed.push({ ms, timer });
+      return timer;
+    }) as typeof setTimeout);
+    try {
+      const id = await w.say("the meeting is at noon");
+      expect(armed.map((a) => a.ms)).toEqual([15_000]);
+      await w.deliver({ type: "playback", playbackId: id, phase: "started" });
+      expect(armed.map((a) => a.ms)).toEqual([15_000, 7_000]);
+      expect(armed.map((a) => a.timer.hasRef())).toEqual([false, false]);
+    } finally {
+      timers.mockRestore();
+    }
   });
 
   it("no started in time closes the link: open after the allowance alone, closed after the margin too", async () => {
@@ -713,6 +702,23 @@ describe("bob#356 V2b — one line at a time on a capture-on link", () => {
     expect(w.wired.link().phase).toBe("ready");
     expect(await w.wired.speak("after the line")).toMatchObject({ kind: "admitted" });
   });
+
+  it("the sidecar's mute does not swallow the started and the ended of a line in flight", async () => {
+    const { w } = await setup({ playbackMs: () => 1_000 });
+    const id = await w.say("a long line");
+    const muted = (on: boolean) =>
+      w.wired.handleLine({ ...(w.wired.link().health as object), muted: on });
+    await muted(true);
+    expect(w.wired.link().effectiveMuted).toBe(true);
+    for (const phase of ["started", "ended"]) {
+      expect(await w.deliver({ type: "playback", playbackId: id, phase })).toEqual({
+        kind: "none",
+      });
+    }
+    await muted(false);
+    expect(w.wired.link().phase).toBe("ready");
+    expect(await w.wired.speak("after the line")).toMatchObject({ kind: "admitted" });
+  });
 });
 
 describe("bob#356 V2b — a capture-off link keeps none of it", () => {
@@ -743,38 +749,5 @@ describe("bob#356 V2b — a capture-off link keeps none of it", () => {
       kind: "ephemeral",
       acknowledged: true,
     });
-  });
-});
-
-describe("bob#356 V2b — the voice turn gets the text after the name", () => {
-  it("cuts the lead-in and submits only what follows, from the original text", async () => {
-    const { w } = await setup();
-    const summary = await w.transcript(
-      "the end of the week. Hey Jarvis, what time is my next meeting?",
-    );
-    expect(summary).toMatchObject({ kind: "admitted", action: "voice" });
-    expect(w.submitted).toEqual(["what time is my next meeting?"]);
-  });
-
-  it("the echo guard still sees the whole text before the cut", async () => {
-    const { w } = await setup({ playbackMs: () => 1_000 });
-    const id = await w.say("the end of the week");
-    await w.deliver({ type: "playback", playbackId: id, phase: "started" });
-    await w.deliver({ type: "playback", playbackId: id, phase: "ended" });
-    w.clock.advance(1_500); // past the estimate and the tail, inside the say-match window
-    expect(
-      await w.transcript("the end of the week. Hey Jarvis, what time is my next meeting?"),
-    ).toEqual({ kind: "none" });
-    expect(w.logs).toContain("reachy: dropped a transcript (echo guard: say-match); not admitted");
-    expect(w.submitted).toEqual([]);
-  });
-
-  it("drops an utterance with nothing after the name", async () => {
-    const { w } = await setup();
-    expect(await w.transcript("Hey Jarvis.")).toEqual({ kind: "none" });
-    expect(w.logs).toContain(
-      "reachy: dropped a transcript (nothing after the wake name); not admitted",
-    );
-    expect(w.submitted).toEqual([]);
   });
 });

@@ -591,12 +591,22 @@ describe("bob#356 [P7] — the installed Piper entry and its pinned version", ()
     },
   );
 
+  // Every hash in these records is the installed file's own.
+  const line = (rel: string, body: string) =>
+    `${createHash("sha256").update(body).digest("hex")}  ${rel}\n`;
+  const [library = "", model = ""] = WAKE_FILES.map(([rel, body]) => line(rel, body));
+  const other = line(PORTAUDIO, PORTAUDIO_BYTES);
   it.each([
-    ["missing", null],
-    ["one line", `${"ab".repeat(32)}  x.dylib\n`],
-    ["three lines", `${"ab".repeat(32)}  x\n${"ab".repeat(32)}  y\n${"ab".repeat(32)}  z\n`],
-    ["a path climbing out of lib", `${"ab".repeat(32)}  x\n${"ab".repeat(32)}  ../y\n`],
-  ])("wake word pins that are %s cannot be read, and are refused", (_, body) => {
+    ["is missing", null],
+    ["lacks the model's line", library],
+    ["lacks the library's line", model],
+    ["has a broken line", library + model.replace("  ", " ")],
+    ["has the same line twice", library + library],
+    ["names another path for the model", library + other],
+    ["names another path for the library", other + model],
+    ["has both lines and one of them again", library + model + model],
+    ["has a third line", library + model + other],
+  ])("a wakeword.sha256 that %s is refused", (_, body) => {
     const { f } = fixture();
     const pin = join(f, "source/wakeword.sha256");
     rmSync(pin);

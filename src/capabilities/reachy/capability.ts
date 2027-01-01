@@ -245,8 +245,8 @@ export function wireReachyCapability(opts: WireOptions): WiredReachy {
   const echo = new EchoGuard(opts.echoWindowMs, opts.playbackMs);
   const voiceUtterances = new Map<string, { addressed: boolean }>();
   // bob#356 V2b: the ONE `say` bob sent on this connection and awaits a
-  // `playback` report for; a second line waits for its terminal. A capture-off
-  // link keeps none (see `capture`).
+  // `playback` report for; a second line is refused until its terminal. A
+  // capture-off link keeps none (see `capture`).
   let pending: PendingPlayback | undefined;
   /** bob#356 V2b: whether this link takes the sidecar's playback reports. */
   const capture = opts.capture === true;
@@ -917,12 +917,12 @@ export function wireReachyCapability(opts: WireOptions): WiredReachy {
       // before the memory write.
       const epoch = link.epoch;
       // bob#356 V2a — the VOICE-profile transcript path, gated before admission:
-      // echo guard, then bob's own wake-name match. The echo guard sees the
-      // WHOLE text; V2b then cuts the lead-in before the name, and the voice
-      // turn gets only what follows it. Until speaker authentication exists
-      // (V3), a sidecar-supplied `speakerId` does not make a room transcript
-      // eligible for a memory write, even when it matches the enrolment map:
-      // the memory path below stays unreachable under `voice`.
+      // echo guard (over the whole transcript), then bob's own `afterName` cut.
+      // The turn gets only what follows the name; a transcript with nothing after
+      // it is dropped. Until speaker authentication exists (V3), a sidecar-supplied
+      // `speakerId` does not make a room transcript eligible for a memory write,
+      // even when it matches the enrolment map: the memory path below stays
+      // unreachable under `voice`.
       if (state.profile === "voice") {
         // Until the sidecar reports the end of a say, its playback is not over,
         // however long the estimate was.
@@ -933,18 +933,18 @@ export function wireReachyCapability(opts: WireOptions): WiredReachy {
           return { kind: "none" };
         }
         lastTranscript = decoded.transcript;
-        const spoken = afterName(decoded.transcript.text, state.wakeName);
-        if (spoken === null) {
+        const rest = afterName(decoded.transcript.text, state.wakeName);
+        if (rest === undefined) {
           log(
             `reachy: dropped an un-addressed transcript (bob recomputed addressed=false; wakeHeard=${decoded.transcript.wakeHeard} alone is not addressing)`,
           );
           return { kind: "none" };
         }
-        if (spoken.length === 0) {
-          log("reachy: dropped a transcript (nothing after the wake name); not admitted");
+        if (!/[\p{L}\p{N}]/u.test(rest)) {
+          log("reachy: dropped a transcript (nothing after the name); not admitted");
           return { kind: "none" };
         }
-        return await admitVoiceTranscript({ ...decoded.transcript, text: spoken });
+        return await admitVoiceTranscript({ ...decoded.transcript, text: rest });
       }
       lastTranscript = decoded.transcript;
       const decision = decideTranscript(decoded.transcript, state);

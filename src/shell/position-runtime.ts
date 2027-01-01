@@ -712,14 +712,6 @@ export function positionDiff(input: {
   return computePositionDiff(baseline, effective, soulHashOf(agentDir));
 }
 
-// Read the position binding for an agent, for diagnostics.
-export function readPositionBinding(
-  hostRoot: string | undefined,
-  name: string,
-): HostGrant | undefined {
-  return readGrant(hostRoot ?? defaultHostRoot(), name);
-}
-
 // Read the binding marker for an agent, for diagnostics.
 export function readPositionMarker(agentDir: string): PositionBindingMarker | undefined {
   return readBindingMarker(agentDir);

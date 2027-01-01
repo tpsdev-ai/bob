@@ -854,6 +854,30 @@ describe("bob#356 V2b 1b — a capture-on sidecar reports each say's playback", 
     30_000,
   );
 
+  it("a say without a valid id is refused and sends no playback line", async () => {
+    const inst = install();
+    const sc = start(inst);
+    await waitFor(() => sc.log().includes("listening"), "listening");
+    const { conn, lines } = await configuredLines(inst.sock, true);
+    const ids = [undefined, null, 7, "", "two words", "play_line\n", "x".repeat(65)];
+    try {
+      for (const playbackId of ids) {
+        const line = { command: "say", args: { text: "hello", playbackId } };
+        conn.write(`${JSON.stringify(line)}\n`);
+      }
+      // The next line comes after everything that the refused ones sent.
+      say(conn, "ok", "play_ok");
+      await waitFor(() => playback(lines).some(({ phase }) => phase === "ended"), "the control");
+    } finally {
+      conn.destroy();
+    }
+    expect(playback(lines)).toEqual([
+      { playbackId: "play_ok", phase: "started" },
+      { playbackId: "play_ok", phase: "ended" },
+    ]);
+    expect(sc.log().split("say.refused reason=playbackId")).toHaveLength(ids.length + 1);
+  }, 30_000);
+
   it("an output that does not start sends one failed and no started", async () => {
     const inst = install();
     const sc = start(inst);
