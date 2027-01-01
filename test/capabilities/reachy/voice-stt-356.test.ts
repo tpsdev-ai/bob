@@ -280,7 +280,8 @@ describe.skipIf(!PROOFS)("bob#356 V2b 1b — the program's five seconds", () => 
 // For a text of a chosen length, a call that hangs and the state of the process
 // at its end. The harness includes stt.c and replaces _exit, to report on fd 3:
 // one write of numbers, because a signal handler can be what ends the process.
-// It also counts the calls of write, and can let setrlimit fail or write stop early.
+// It also counts the calls of write, notes the seconds asked of alarm and where stderr went before
+// setrlimit, and can let a setup step fail or write stop early.
 
 const STAND_IN_HEADER = `#include <stdbool.h>
 #include <stddef.h>
@@ -305,8 +306,8 @@ int whisper_full_n_segments(struct whisper_context *);
 const char *whisper_full_get_segment_text(struct whisper_context *, int);
 `;
 // STAND_IN is the number of text bytes to give, in two parts, or "hang", "abort" or "fail".
-// "hang-worker" and "abort-worker" do it with the signal in another thread. "no-limit": setrlimit
-// fails. "short": a text of 20 bytes, of which stdout takes 19.
+// "hang-worker" and "abort-worker" do it with the signal in another thread. "no-limit",
+// "no-alarm", "no-abort", "no-pipe", "no-mask" and "no-cores": that setup step fails. "short": a text of 20 bytes, of which stdout takes 19.
 const HARNESS = `#define _DARWIN_C_SOURCE
 #include <pthread.h>
 #include <signal.h>
@@ -316,10 +317,31 @@ const HARNESS = `#define _DARWIN_C_SOURCE
 #include <sys/stat.h>
 #include <unistd.h>
 _Noreturn void harness_exit(int);
-static int writes = 0;
+static int writes = 0, silent_first = 0;
+static unsigned int asked = 0;
 static int mode(const char *name) { return strcmp(getenv("STAND_IN"), name) == 0; }
+static int silent(void) {
+    struct stat err, null;
+    return fstat(STDERR_FILENO, &err) == 0 && stat("/dev/null", &null) == 0 && S_ISCHR(err.st_mode) &&
+           err.st_rdev == null.st_rdev;
+}
 static int harness_setrlimit(int which, const struct rlimit *limit) {
+    silent_first = silent();
     return mode("no-limit") ? -1 : setrlimit(which, limit);
+}
+static int harness_sigaction(int sig, const struct sigaction *to, struct sigaction *from) {
+    return mode(sig == SIGALRM ? "no-alarm" : "no-abort") ? -1 : sigaction(sig, to, from);
+}
+static void (*harness_signal(int sig, void (*to)(int)))(int) {
+    return mode("no-pipe") ? SIG_ERR : signal(sig, to);
+}
+static int harness_sigprocmask(int how, const sigset_t *to, sigset_t *from) {
+    return mode("no-mask") ? -1 : sigprocmask(how, to, from);
+}
+static long harness_sysconf(int name) { return mode("no-cores") ? -1 : sysconf(name); }
+static unsigned int harness_alarm(unsigned int seconds) {
+    asked = seconds;
+    return alarm(seconds);
 }
 static ssize_t harness_write(int to, const void *from, size_t size) {
     writes++;
@@ -329,11 +351,22 @@ static ssize_t harness_write(int to, const void *from, size_t size) {
 #define _exit harness_exit
 #define setrlimit harness_setrlimit
 #define write harness_write
+/* With their arguments, so that struct sigaction keeps its name. */
+#define sigaction(sig, to, from) harness_sigaction(sig, to, from)
+#define signal(sig, to) harness_signal(sig, to)
+#define sigprocmask(how, to, from) harness_sigprocmask(how, to, from)
+#define sysconf(name) harness_sysconf(name)
+#define alarm(seconds) harness_alarm(seconds)
 #include ${JSON.stringify(join(DIR, "stt.c"))}
 #undef main
 #undef _exit
 #undef setrlimit
 #undef write
+#undef sigaction
+#undef signal
+#undef sigprocmask
+#undef sysconf
+#undef alarm
 static ggml_log_callback logger;
 static struct whisper_full_params used;
 static int gpu = -1, given = -1, held = 0, english = 0;
@@ -346,19 +379,16 @@ static int zero(const void *from, size_t size) {
     return 1;
 }
 void harness_exit(int code) {
-    struct stat err, null;
     struct rlimit core;
-    fstat(STDERR_FILENO, &err);
-    stat("/dev/null", &null);
     getrlimit(RLIMIT_CORE, &core);
     int wiped = zero(sound, sizeof sound) && zero(samples, sizeof samples) && zero(text, sizeof text);
     const float report[] = {
-        S_ISCHR(err.st_mode) && err.st_rdev == null.st_rdev, (float)(core.rlim_cur + core.rlim_max),
+        (float)silent(), (float)(core.rlim_cur + core.rlim_max),
         (float)alarm(0), logger != NULL, (float)held, (float)wiped, !pthread_equal(pthread_self(), main_thread),
         (float)gpu, (float)given, used.strategy == WHISPER_SAMPLING_GREEDY, (float)used.n_threads, (float)english,
         first[0], first[1], first[2], used.no_context, used.no_timestamps, used.single_segment,
         used.print_progress, used.print_realtime, used.print_timestamps, used.print_special,
-        (float)writes,
+        (float)writes, (float)silent_first, (float)asked,
     };
     if (write(3, report, sizeof report) != (ssize_t)sizeof report) _Exit(99);
     _Exit(code);
@@ -448,7 +478,7 @@ function standIn(mode: string, args = ["model"], sound = THREE) {
 
 /** The harness's numbers by name. */
 function decoded(report: Buffer) {
-  expect(report).toHaveLength(23 * 4);
+  expect(report).toHaveLength(25 * 4);
   const at = (index: number) => report.readFloatLE(index * 4);
   const [nullDevice, core, alarm, log, held, wiped, elsewhere, gpu, given, greedy, threads, en] =
     Array.from({ length: 12 }, (_, index) => at(index));
@@ -459,6 +489,8 @@ function decoded(report: Buffer) {
     on: [15, 16, 17].map(at),
     print: [18, 19, 20, 21].map(at),
     writes: at(22),
+    nullAtLimit: at(23),
+    asked: at(24),
   };
 }
 
@@ -467,14 +499,23 @@ describe.skipIf(!PROOFS)("bob#356 V2b 1b — stt.c over a stand-in for whisper.c
     // The core limit is the step after stderr; here it fails.
     const early = standIn("no-limit");
     expect(early).toMatchObject({ status: CODE.setup, text: "" });
-    expect(early.report).toMatchObject({ null: 1, alarm: 0, log: 0 });
+    expect(early.report).toMatchObject({ null: 1, nullAtLimit: 1, asked: 0, log: 0 });
     // Without an argument it ends after these four steps.
     const { status, report } = standIn("1", []);
     expect(status).toBe(CODE.usage);
-    expect(report).toMatchObject({ null: 1, core: 0, log: 1, gpu: -1, given: -1 });
+    expect(report).toMatchObject({ null: 1, core: 0, asked: 5, log: 1, gpu: -1, given: -1 });
     expect(report.alarm).toBeGreaterThan(3);
     expect(report.alarm).toBeLessThanOrEqual(5);
   });
+
+  it.each(["no-alarm", "no-abort", "no-pipe", "no-mask", "no-cores"])(
+    "ends with the code for a failed setup step, wiped and without a text: %s",
+    (step) => {
+      const { report, ...end } = standIn(step);
+      expect(end).toEqual({ status: CODE.setup, text: "" });
+      expect(report).toMatchObject({ null: 1, core: 0, wiped: 1, given: -1 });
+    },
+  );
 
   it("gives whisper.cpp the samples and the agreed settings", () => {
     const { status, report } = standIn("1");
@@ -702,14 +743,16 @@ describe.skipIf(!PROOFS)("bob#356 V2b 1b — the program's profile (reachy-stt.s
 
 describe.skipIf(!PROOFS)("bob#356 V2b 1b — build-stt.sh refuses before it builds", () => {
   // A cmake that fails, so that no case here can go on to a build. It notes its
-  // environment.
+  // environment and its arguments. The script finds no other command on PATH.
   const seen = join(scratch, "cmake-environment");
+  const asked = join(scratch, "cmake-arguments");
   function tools(): string {
     const bin = join(scratch, "bin");
     mkdirSync(bin, { recursive: true });
-    writeFileSync(join(bin, "cmake"), `#!/bin/sh\n/usr/bin/env >'${seen}'\nexit 1\n`);
+    const notes = `/usr/bin/env >'${seen}'\nprintf '%s\\n' "$@" >'${asked}'`;
+    writeFileSync(join(bin, "cmake"), `#!/bin/sh\n${notes}\nexit 1\n`);
     chmodSync(join(bin, "cmake"), 0o755);
-    return `${bin}:/usr/bin:/bin`;
+    return bin;
   }
   const output = join(scratch, "built");
 
@@ -801,6 +844,41 @@ describe.skipIf(!PROOFS)("bob#356 V2b 1b — build-stt.sh refuses before it buil
       if (path === readme) writeFileSync(path, before);
       else rmSync(path);
     }
+    expect(existsSync(output)).toBe(false);
+  }, 60_000);
+
+  it("with --source gives git no transport but the local one, from the first command on, and cmake these settings", () => {
+    const args = ["-x", BUILD, "--source", required("BOB_STT_SOURCE"), output];
+    const env = { PATH: tools(), TMPDIR: scratch };
+    const { stderr } = spawnSync("/bin/sh", args, { encoding: "utf8", env });
+    // The shell's trace of each git command, but for those whose errors the script drops.
+    const traced = stderr.split("\n").filter((line) => /\/env -i .* \/usr\/bin\/git /.test(line));
+    const given = traced.map((line) => [
+      /GIT_ALLOW_PROTOCOL=(\S*)/.exec(line)?.[1],
+      / \/usr\/bin\/git (?:-C \S+ )?(\S+)/.exec(line)?.[1],
+    ]);
+    expect(given).toEqual(
+      ["status", "init", "fetch", "checkout", "rev-parse"].map((command) => ["file", command]),
+    );
+    const [, tree = "", , build = "", ...settings] = readFileSync(asked, "utf8").split("\n");
+    expect(build).toBe(join(tree, "../build"));
+    const names = `-ffile-prefix-map='${tree}'=whisper.cpp`;
+    expect(settings).toEqual([
+      `-DCMAKE_C_FLAGS=${names}`,
+      `-DCMAKE_CXX_FLAGS=${names}`,
+      "-DCMAKE_BUILD_TYPE=Release",
+      "-DBUILD_SHARED_LIBS=OFF",
+      "-DGGML_ACCELERATE=ON",
+      "-DGGML_BLAS=ON",
+      "-DGGML_CCACHE=OFF",
+      "-DGGML_METAL=OFF",
+      "-DGGML_NATIVE=OFF",
+      "-DGGML_OPENMP=OFF",
+      "-DWHISPER_BUILD_EXAMPLES=OFF",
+      "-DWHISPER_BUILD_SERVER=OFF",
+      "-DWHISPER_BUILD_TESTS=OFF",
+      "",
+    ]);
     expect(existsSync(output)).toBe(false);
   }, 60_000);
 

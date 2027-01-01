@@ -80,7 +80,7 @@ esac
 { [ -e "$TARGET" ] || [ -L "$TARGET" ]; } && refuse "BUILD_OUTPUT_EXISTS"
 CMAKE=$(command -v cmake) || refuse "BUILD_CMAKE_MISSING"
 
-HERE=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
+HERE=$(CDPATH='' cd -- "$(/usr/bin/dirname -- "$0")" && pwd -P)
 WORK=$(/usr/bin/mktemp -d "${TMPDIR:-/tmp}/reachy-stt.XXXXXX")
 trap '/bin/rm -rf "$WORK"' EXIT
 trap 'exit 1' HUP INT TERM
@@ -91,9 +91,9 @@ LOG=$WORK/build.log
 BINARY=$WORK/reachy-stt
 
 # Runs git or a build step with a fixed environment in place of the caller's, so
-# without its compiler flags, PATH and settings for git. Two things do come from
-# the caller: which cmake it is (found on PATH above) and where the temporary
-# folder lies. git reads no configuration but the folder's own, does not refresh
+# without its compiler flags, PATH and settings for git. Two things of the
+# caller's reach these commands: which cmake it is (found on PATH above) and where
+# the temporary folder lies. git reads no configuration but the folder's own, does not refresh
 # the source's index, and uses no transport but PROTOCOL.
 PROTOCOL=file
 clean() {
