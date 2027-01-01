@@ -1635,7 +1635,7 @@ describe("bob#356 V2a — mute or disconnect while a voice turn is queued", () =
     expect(world.disposed()).toBe(1); // the fresh session, built then discarded
   });
 
-  /** The sidecar reports `state` for its ears; an error comes without a wake model. */
+  /** The sidecar reports `state` for its ears; for an error, that the device is gone. */
   async function earsReport(w: ReturnType<typeof queuedWorld>, state: string): Promise<void> {
     const line = captureOnHealth(w.wired, w.state) as { ears: object };
     const failed = { mode: "off", trainedPhrase: null, modelHash: null };
