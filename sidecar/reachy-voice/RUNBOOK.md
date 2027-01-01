@@ -160,16 +160,24 @@ elif sudo /usr/bin/python3 -I -m pip install --no-deps --only-binary=:all: --req
   PIPER_INSTALL=ok
   # The PortAudio library, the TensorFlow Lite library and the wake word model
   # that the wheels bundle, against their pins, before the new lib replaces the
-  # old one. shasum passes over a line that it cannot read, so wakeword.sha256 has
-  # to name exactly its two files, each behind a hash.
-  (cd "$PIPER_DIR/lib.new" && /usr/bin/shasum -a 256 -s -c "$REPO/sidecar/reachy-voice/portaudio.sha256") ||
-    PIPER_INSTALL=portaudio-mismatch
-  WAKEWORD="$REPO/sidecar/reachy-voice/wakeword.sha256"
-  (cd "$PIPER_DIR/lib.new" && /usr/bin/shasum -a 256 -s -c "$WAKEWORD" &&
-    ! grep -qvE '^[0-9a-f]{64}  ' "$WAKEWORD" &&
-    [ "$(sed -E 's/^[0-9a-f]{64}  //' "$WAKEWORD" | sort)" = "$(printf '%s\n' \
-      pymicro_wakeword/lib/libtensorflowlite_c.dylib pymicro_wakeword/models/hey_jarvis.tflite)" ]) ||
-    PIPER_INSTALL=wakeword-unverified
+  # old one. pinned takes a record and the paths that it has to name. It succeeds
+  # only when the record holds one line for each path (64 hex digits, two blanks,
+  # the path) and no other line, and the files have these hashes. shasum alone
+  # passes over a line that it cannot read.
+  pinned() {
+    (cd "$PIPER_DIR/lib.new" && /usr/bin/awk '
+      BEGIN { while (ARGC > 2) { missing[ARGV[--ARGC]] = 1; paths++ } }
+      $0 == ($1 "  " $2) && $1 ~ /^[0-9a-f]+$/ && length($1) == 64 && $2 in missing {
+        delete missing[$2]
+        good++
+      }
+      END { exit !(good == paths && NR == paths) }' "$@" &&
+      /usr/bin/shasum -a 256 -s -c "$1")
+  }
+  pinned "$REPO/sidecar/reachy-voice/portaudio.sha256" \
+    _sounddevice_data/portaudio-binaries/libportaudio.dylib || PIPER_INSTALL=portaudio-mismatch
+  pinned "$REPO/sidecar/reachy-voice/wakeword.sha256" pymicro_wakeword/lib/libtensorflowlite_c.dylib \
+    pymicro_wakeword/models/hey_jarvis.tflite || PIPER_INSTALL=wakeword-unverified
 fi
 if [ "$PIPER_INSTALL" = ok ]; then
   # Absent is fine; any other inspection failure is a distinct state and stops.
@@ -234,7 +242,7 @@ elif [ "$PIPER_INSTALL" = wrong-mac ]; then
 elif [ "$PIPER_INSTALL" = wakeword-unverified ]; then
   echo "reachy-voice: the TensorFlow Lite library and the wake word model in $PIPER_DIR/lib.new could not be verified against wakeword.sha256 (PIPER_INSTALL=wakeword-unverified); $PIPER_DIR/lib was not replaced. Stop here." >&2
 elif [ "$PIPER_INSTALL" = portaudio-mismatch ]; then
-  echo "reachy-voice: the PortAudio library in $PIPER_DIR/lib.new does not match portaudio.sha256 (PIPER_INSTALL=portaudio-mismatch); $PIPER_DIR/lib was not replaced. Stop here." >&2
+  echo "reachy-voice: the PortAudio library in $PIPER_DIR/lib.new could not be verified against portaudio.sha256 (PIPER_INSTALL=portaudio-mismatch); $PIPER_DIR/lib was not replaced. Stop here." >&2
 elif [ "$PIPER_INSTALL" = restore-failed ]; then
   echo "reachy-voice: the swap failed and the previous $PIPER_DIR/lib could not be moved back from $PIPER_DIR/lib.old (PIPER_INSTALL=restore-failed). $PIPER_DIR/lib may be missing. Stop here: inspect both directories and move the good one to $PIPER_DIR/lib by hand before rerunning this step; the entry install did not run." >&2
 elif [ "$PIPER_INSTALL" = install-failed ]; then
@@ -296,7 +304,8 @@ wheel's copy, so the hashed line for that same path is not compared). A file `RE
 not list is not enumerated. The files that `portaudio.sha256` and
 `wakeword.sha256` name under `lib` must each resolve inside `lib` and match their
 sha256; step 3 checks the same pins before the swap. Both refuse a `wakeword.sha256`
-that does not hold one line for each of its two files and nothing else. The release
+that does not hold one line for each of its two files and nothing else, and step 3
+a `portaudio.sha256` that holds anything but the line for its one file. The release
 check does not read `$PIPER_DIR/models/silero_vad.onnx`. `--piper-model-sha256`
 is the voice model's: the sidecar refuses to start when the model differs, and
 when `--work-dir` is not an absolute path.
@@ -840,7 +849,7 @@ are each a regular file, 0600, owned by the agent, and refused to the sidecar us
 process only `stat`s them, and the sidecar user's attempt only opens; [P7] the
 installed files at the pinned install root match the checkout, the installed
 Piper entry equals `piper-entry.py`, the installed wheels (piper-tts,
-sounddevice and their dependencies) are the pinned set with files matching
+sounddevice, pymicro-wakeword and their dependencies) are the pinned set with files matching
 their RECORD hashes, the PortAudio library sounddevice bundles matches
 `portaudio.sha256`, the library and the model pymicro-wakeword bundles match
 `wakeword.sha256`, the GUI-domain

@@ -64,7 +64,7 @@ describe.skipIf(!LANE)("bob#356 V2b 1a — the real packages (macOS job lane)", 
   const model = join(lane, "voice.onnx");
   const rate = (): number => JSON.parse(readFileSync(`${model}.json`, "utf8")).audio.sample_rate;
 
-  it("the release check passes on the lane: the entry, the pinned wheel set as installed, and the PortAudio pin", () => {
+  it("the release check passes on the lane: the entry, the pinned wheel set as installed, and the pins of the PortAudio library and the wake word's files", () => {
     // Owners: the lane is the runner's, not root's.
     expect(piperInstallProblems({ piperDir: lane, owners: [ME] })).toEqual([]);
   });

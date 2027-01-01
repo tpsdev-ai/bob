@@ -44,9 +44,9 @@ jobs:
   # requests the microphone. Its proof steps have no step condition: they run whenever this
   # workflow runs and the steps before them succeed. scripts/junit-no-skips.sh fails the proof step when its JUnit report
   # holds a skipped test, no test, or is missing (test/junit-no-skips.test.ts
-  # runs it on real bun reports in the Linux unit suite). No dependency
-  # install: the files it tests (and the local check script they import) use
-  # only bun and node built-ins.
+  # runs it on real bun reports in the Linux unit suite). No npm install: the
+  # files it tests (and the local check script they import) use only bun and node
+  # built-ins. The Python packages come from the real-package lane below.
   macos-launcher:
     name: macOS Voice Launcher Proofs
     runs-on: macos-latest
