@@ -76,6 +76,7 @@ export interface Stub {
   write: (obj: unknown) => void;
   close: () => void;
   socket: () => Socket | undefined;
+  connections: () => number;
 }
 
 export async function startStub(
@@ -97,6 +98,7 @@ export async function startStub(
       if (last) last.destroy();
     },
     socket: () => sockets[sockets.length - 1],
+    connections: () => sockets.length,
   };
   const server = createServer((socket) => {
     sockets.push(socket);
@@ -473,5 +475,134 @@ describe("bob#356 — the mute and cable steps", () => {
     const result = await runListening(stub, { only: ["cable"], limits: { cable: 80 } });
     expect(result.rows[1].result).toBe("failed");
     expect(result.rows[1].reason).toContain("no VOICE_DEVICE_UNAVAILABLE");
+  });
+});
+
+const COMMAND = join(import.meta.dirname, "..", "..", "..", "scripts", "reachy-listening-test.mjs");
+
+describe("bob#356 — the command", () => {
+  it("runs the command file as a process", async () => {
+    const stub = await startStub((cmd, s) => {
+      if (cmd.command === "configure") {
+        s.write(healthLine({ generation: (cmd.args as Record<string, unknown>).generation }));
+      }
+    });
+    const proc = Bun.spawn(
+      [
+        "node",
+        COMMAND,
+        "--socket",
+        stub.path,
+        "--wake-name",
+        "jarvis",
+        "--version",
+        TEST_SIDECAR_VERSION,
+        "--wake-model-sha256",
+        TEST_WAKE_PIN,
+        "--stt-model-sha256",
+        TEST_STT_PIN,
+        "--only",
+        "listening",
+      ],
+      { stdin: "ignore", stdout: "pipe", stderr: "pipe" },
+    );
+    const code = await proc.exited;
+    const text = await new Response(proc.stdout).text();
+    expect(code).toBe(0);
+    expect(text).toContain("listening  ok");
+  });
+});
+
+describe("bob#356 — the whole run", () => {
+  /** A stand-in that answers every step. */
+  async function fullStub() {
+    let stub: Stub;
+    stub = await startStub((cmd, s) => {
+      if (cmd.command === "configure") s.write(healthLine());
+      answerSay(stub)(cmd);
+    });
+    return stub;
+  }
+
+  const driver = (stub: Stub) => (text: string) => {
+    if (text.startsWith("Say: ")) {
+      setTimeout(() => stub.write(transcript("Hey jarvis, what time is it?")), 1);
+    }
+    if (text.startsWith("Talk for")) {
+      setTimeout(() => stub.write(transcript("weather report forty two")), 1);
+    }
+    if (text.startsWith("Press the mute"))
+      setTimeout(() => stub.write(healthLine({ muted: true })), 1);
+    if (text === "Press it again.") setTimeout(() => stub.write(healthLine()), 1);
+    if (text === "Pull out the cable.") {
+      setTimeout(
+        () =>
+          stub.write(
+            healthLine({
+              ears: {
+                state: "error",
+                code: "VOICE_DEVICE_UNAVAILABLE",
+                sttModelHash: TEST_STT_PIN,
+              },
+            }),
+          ),
+        1,
+      );
+    }
+    if (text === "Plug it in again.") setTimeout(() => stub.write(healthLine()), 1);
+  };
+
+  it("passes every step and keeps the transcripts out of the table", async () => {
+    const stub = await fullStub();
+    const result = await runListening(stub, { onOut: driver(stub) });
+    expect(result.exit).toBe(0);
+    expect(result.rows.map((r) => r.step)).toEqual([
+      "handshake",
+      "listening",
+      "phrase",
+      "pause",
+      "talk",
+      "playback",
+      "long-line",
+      "mute",
+      "cable",
+    ]);
+    expect(result.rows.every((r) => r.result === "ok")).toBe(true);
+    const table = result.text.slice(result.text.indexOf("--- steps ---"));
+    expect(table).not.toContain("what time is it");
+    expect(table).not.toContain("weather report");
+    expect(result.text).toContain("heard: Hey jarvis, what time is it?");
+  });
+
+  it("skips every later step when listening fails", async () => {
+    const stub = await startStub((cmd, s) => {
+      if (cmd.command === "configure") {
+        s.write(healthLine({ ears: { state: "error", code: null, sttModelHash: TEST_STT_PIN } }));
+      }
+    });
+    const result = await runListening(stub, { onOut: driver(stub), limits: { listen: 60 } });
+    expect(result.exit).toBe(1);
+    expect(result.rows.map((r) => `${r.step} ${r.result}`)).toEqual([
+      "handshake ok",
+      "listening failed",
+      "phrase skipped",
+      "pause skipped",
+      "talk skipped",
+      "playback skipped",
+      "long-line skipped",
+      "mute skipped",
+      "cable skipped",
+    ]);
+  });
+
+  it("asks for capture on one connection only", async () => {
+    const stub = await fullStub();
+    const result = await runListening(stub, { onOut: driver(stub) });
+    expect(result.exit).toBe(0);
+    expect(stub.commands[0]).toMatchObject({
+      command: "configure",
+      args: { capture: true, profile: "voice", wakeName: "jarvis" },
+    });
+    expect(stub.connections()).toBe(1);
   });
 });

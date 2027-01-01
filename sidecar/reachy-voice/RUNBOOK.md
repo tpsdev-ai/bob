@@ -814,6 +814,28 @@ connect, when no line arrives within the limit, or when the reply is not a
 `reachy-voice/2` health line or fails the mouth check. **A proof that is skipped, fails or is
 missing fails the check.**
 
+## 9. The listening test on the real device
+
+Before bob may accept `voice.capture: true`, one person checks the listening
+sidecar on the real speakerphone once: the ears start listening, the wake name
+is heard with the question and after a pause, a minute without the name stays
+quiet, the device's own speech does not come back as a transcript, and the mute
+button and the cable report as the sidecar says. The command drives the
+sidecar's socket with `capture: true` and prints each transcript to this
+terminal only; it writes no file. **Stop bob's reachy capability first**: the
+sidecar serves one connection at a time. From a built checkout:
+
+```sh
+export PATH=/path/to/bun:$PATH     # only to build
+bun run build
+node scripts/reachy-listening-test.mjs --socket "$SOCKET" --wake-name "$NAME" \
+  --version "$SIDECAR_VERSION" --wake-model-sha256 "$WAKE_SHA256" \
+  --stt-model-sha256 "$STT_SHA256"
+```
+
+`--only mute,cable` runs only the named steps; Enter alone skips the step that
+runs. The command exits 0 only when every step it ran is `ok`.
+
 ## The speech-to-text program (nothing uses it yet)
 
 `stt.c` turns one utterance into text with whisper.cpp, on the CPU. The sidecar
