@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { stampedToolAllowlist } from "../../src/shell/init.js";
 import { loadRole, loadRoleFrom } from "../../src/shell/role-loader.js";
 import { resolveToolNames } from "../../src/shell/tool-allowlist.js";
 
@@ -179,6 +180,20 @@ describe("role.json value validation (#365, #600)", () => {
     }
   });
 
+  it("takes the role's name and its soul.md, not fields of role.json with these names", () => {
+    writeRole({ role: "other", soul: "another text" });
+    expect(loadRoleFrom([rolesRoot], "custom")).toMatchObject({
+      role: "custom",
+      soul: "You are a fixture role.",
+    });
+  });
+
+  it("reads a tool name with blanks around it as the name, in a new bob.yaml as in a session", () => {
+    writeRole({ tools: { allow: [" bash", "read\t"], allowResidentShell: true } });
+    const { tools } = loadRoleFrom([rolesRoot], "custom");
+    expect(tools).toEqual({ allow: ["bash", "read"], allowResidentShell: true });
+    expect(stampedToolAllowlist(tools.allow)).toEqual(["bash", "read"]);
+  });
   it.each(["true", 1, null])("refuses privateMemories %j, naming the file and the key", (value) => {
     const configPath = writeRole({ privateMemories: value });
     expect(() => loadRoleFrom([rolesRoot], "custom")).toThrow(
