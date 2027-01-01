@@ -32,8 +32,8 @@ import { PROFILE_TOOLS } from "./config.js";
 import { EchoGuard } from "./echo.js";
 import {
   ACTION_ARG_SCHEMAS,
-  addressed,
   admitAction,
+  afterName,
   type Caller,
   decideTranscript,
   isValidActionArgs,
@@ -786,12 +786,12 @@ export function wireReachyCapability(opts: WireOptions): WiredReachy {
       // before the memory write.
       const epoch = link.epoch;
       // bob#356 V2a — the VOICE-profile transcript path, gated before admission:
-      // echo guard, then bob's own `addressed` recompute. An addressed
-      // transcript that passes both is submitted for admission as a voice-origin
-      // turn (the admission can still refuse it). Until speaker
-      // authentication exists (V3), a sidecar-supplied `speakerId` does not make a
-      // room transcript eligible for a memory write, even when it matches the
-      // enrolment map: the memory path below stays unreachable under `voice`.
+      // echo guard (over the whole transcript), then bob's own `afterName` cut.
+      // The turn gets only what follows the name; a transcript with nothing after
+      // it is dropped. Until speaker authentication exists (V3), a sidecar-supplied
+      // `speakerId` does not make a room transcript eligible for a memory write,
+      // even when it matches the enrolment map: the memory path below stays
+      // unreachable under `voice`.
       if (state.profile === "voice") {
         const echoReason = echo.check(decoded.transcript.text, monotonic());
         if (echoReason !== null) {
@@ -799,13 +799,18 @@ export function wireReachyCapability(opts: WireOptions): WiredReachy {
           return { kind: "none" };
         }
         lastTranscript = decoded.transcript;
-        if (!addressed(decoded.transcript.text, state.wakeName)) {
+        const rest = afterName(decoded.transcript.text, state.wakeName);
+        if (rest === undefined) {
           log(
             `reachy: dropped an un-addressed transcript (bob recomputed addressed=false; wakeHeard=${decoded.transcript.wakeHeard} alone is not addressing)`,
           );
           return { kind: "none" };
         }
-        return await admitVoiceTranscript(decoded.transcript);
+        if (!/[\p{L}\p{N}]/u.test(rest)) {
+          log("reachy: dropped a transcript (nothing after the name); not admitted");
+          return { kind: "none" };
+        }
+        return await admitVoiceTranscript({ ...decoded.transcript, text: rest });
       }
       lastTranscript = decoded.transcript;
       const decision = decideTranscript(decoded.transcript, state);

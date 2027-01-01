@@ -1,0 +1,1 @@
+- **A voice turn holds only what was said after the wake name; a transcript with nothing after it is dropped.** bob cuts a voice transcript at the name before it submits the turn, so words the sidecar kept from before the name are not in the turn.

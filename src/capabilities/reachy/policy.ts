@@ -200,7 +200,7 @@ export function speechCallerRefusal(caller: Caller, state: PolicyState): string 
 import type { TurnOrigin } from "../../shell/turn-origin.js";
 import type { OrgEventRecord } from "../observatory/snapshot.js";
 import type { ReachyProfile } from "./config.js";
-import { characters, editDistance, normalizeSpeech } from "./echo.js";
+import { characters, editDistance } from "./echo.js";
 /** The reachy audit event IS the record the rest of bob emits (observatory). */
 export type OrgEvent = OrgEventRecord;
 
@@ -217,29 +217,48 @@ export type Decision =
   | { kind: "admitted"; action: string; orgEvent: OrgEvent }
   | { kind: "refused"; action: string; reason: string };
 
-/** `addressed` = the transcript text contains the wake name OR a window of
- *  words within the length-based edit allowance below of it, recomputed in bob
- *  and not taken from the sidecar's `wakeHeard` flag. This is a TEXT matcher
- *  over normalized words, so a transcript that renders the name as a near-miss
- *  ("Hey Dervis" for jarvis) still counts. It accepts "dervis" (two
- *  edits from a six-letter name) and rejects "travis" (three). */
-export function addressed(text: string, wakeName: string): boolean {
-  if (!wakeName) return false;
-  const name = normalizeSpeech(wakeName).split(" ").filter(Boolean);
-  if (name.length === 0) return false;
-  const words = normalizeSpeech(text).split(" ").filter(Boolean);
-  if (words.length < name.length) return false;
+/** What a transcript says after the wake name; undefined when the name is not in it. The name
+ *  is the run of words with the fewest edits from it, and of those the earliest. */
+export function afterName(text: string, wakeName: string): string | undefined {
+  const normalizedText = text.normalize("NFKC");
+  const name = Array.from(wakeName.normalize("NFKC").matchAll(/[\p{L}\p{N}]+/gu), (m) =>
+    m[0].toLowerCase(),
+  );
+  if (name.length === 0) return undefined;
+  const words = Array.from(normalizedText.matchAll(/[\p{L}\p{N}]+/gu));
+  if (words.length < name.length) return undefined;
   const phrase = name.join(" ");
   // The bound, by the normalized phrase's length: 1 edit for four characters or
   // fewer, 2 up to eight, 3 beyond that. It accepts "dervis" for jarvis (two
   // edits) and rejects "travis" (three edits from a six-letter name).
   const maxEdits = phrase.length <= 4 ? 1 : phrase.length <= 8 ? 2 : 3;
+  let best = -1;
+  let bestEdits = Infinity;
   for (let i = 0; i + name.length <= words.length; i++) {
-    if (name.every((part, k) => words[i + k] === part)) return true;
-    const window = words.slice(i, i + name.length).join(" ");
-    if (editDistance(window, phrase) <= maxEdits) return true;
+    const run = words
+      .slice(i, i + name.length)
+      .map((word) => word[0].toLowerCase())
+      .join(" ");
+    const edits = editDistance(run, phrase);
+    if (edits <= maxEdits && edits < bestEdits) {
+      best = i;
+      bestEdits = edits;
+    }
   }
-  return false;
+  if (best < 0) return undefined;
+  const lastWord = words[best + name.length - 1];
+  const end = (lastWord.index ?? 0) + lastWord[0].length;
+  return normalizedText
+    .slice(end)
+    .replace(/^\p{P}*\s*(?:\p{Pd}\s+)?/u, "")
+    .trimEnd();
+}
+
+/** `addressed` = `afterName` finds the wake name, or a window of words within
+ *  its edit allowance, in the transcript; recomputed in bob and never taken
+ *  from the sidecar's `wakeHeard` flag. */
+export function addressed(text: string, wakeName: string): boolean {
+  return afterName(text, wakeName) !== undefined;
 }
 
 /** `speakerVerified` = speakerId maps to an enrolled member in BOB's enrolment. */
