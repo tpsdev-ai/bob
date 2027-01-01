@@ -3,8 +3,12 @@
 /** How long a test waits on a process that it started. */
 export const WAIT_MS = 20_000;
 
-export async function until(reached: () => boolean, what: () => string): Promise<void> {
-  const limit = Date.now() + WAIT_MS;
+export async function until(
+  reached: () => boolean,
+  what: () => string,
+  waitMs = WAIT_MS,
+): Promise<void> {
+  const limit = Date.now() + waitMs;
   while (!reached()) {
     if (Date.now() > limit) throw new Error(`not reached: ${what()}`);
     await Bun.sleep(20);
@@ -17,6 +21,7 @@ export function terminal(
   command: string[],
   env: Record<string, string>,
   cwd: string,
+  waitMs = WAIT_MS,
 ) {
   let screen = "";
   const decoder = new TextDecoder();
@@ -43,11 +48,13 @@ export function terminal(
       until(
         () => screen.includes(text),
         () => `${JSON.stringify(text)} in ${JSON.stringify(screen)}`,
+        waitMs,
       ),
     ends: async () => {
       await until(
         () => child.exitCode !== null || child.signalCode !== null,
         () => `the end, after ${JSON.stringify(screen)}`,
+        waitMs,
       );
       return child.signalCode ?? child.exitCode;
     },

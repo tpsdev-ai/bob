@@ -150,7 +150,7 @@ Private talk with agent-a (bob 0.2.0). bob saves no question and no answer. A qu
 ## From your own computer
 
 For an agent in an account of its own that you reach with ssh. bob is installed on both machines, in
-the same version.
+the same version. On a Mac, [a script makes that account](private-talk-account.md).
 
 ```
 $ bob talk --ssh my-agent
