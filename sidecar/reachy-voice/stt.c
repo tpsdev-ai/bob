@@ -7,7 +7,7 @@
  * writes the text to stdout and ends. build-stt.sh builds it, and it is meant
  * to run under reachy-stt.sb.
  */
-#define __STDC_WANT_LIB_EXT1__ 1 /* memset_s */
+#define _DARWIN_C_SOURCE /* sigaction and the rest of POSIX beside -std=c11 */
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
@@ -44,12 +44,18 @@ static unsigned char sound[MAX_SOUND + 1];
 static float samples[MAX_SOUND / 2];
 static char text[MAX_TEXT];
 
+/* No library function, because a signal handler calls it: memset_s is not among
+ * the functions that macOS allows there. volatile keeps the writes. */
+static void wipe(volatile unsigned char *at, size_t size) {
+    while (size-- > 0) *at++ = 0;
+}
+
 /* Ends the process. Overwrites the three buffers above first; whisper.cpp's own
  * copies are not touched. */
 static _Noreturn void leave(int code) {
-    memset_s(sound, sizeof(sound), 0, sizeof(sound));
-    memset_s(samples, sizeof(samples), 0, sizeof(samples));
-    memset_s(text, sizeof(text), 0, sizeof(text));
+    wipe(sound, sizeof(sound));
+    wipe((volatile unsigned char *)samples, sizeof(samples));
+    wipe((volatile unsigned char *)text, sizeof(text));
     _exit(code);
 }
 
@@ -76,7 +82,9 @@ static void silence_stderr(void) {
 static void set_deadline(void) {
     sigset_t none;
     sigemptyset(&none);
-    if (signal(SIGALRM, on_signal) == SIG_ERR || signal(SIGABRT, on_signal) == SIG_ERR ||
+    struct sigaction ending = {.sa_handler = on_signal};
+    sigemptyset(&ending.sa_mask);
+    if (sigaction(SIGALRM, &ending, NULL) != 0 || sigaction(SIGABRT, &ending, NULL) != 0 ||
         signal(SIGPIPE, SIG_IGN) == SIG_ERR || sigprocmask(SIG_SETMASK, &none, NULL) != 0)
         leave(STT_SETUP);
     alarm(DEADLINE_SECONDS);

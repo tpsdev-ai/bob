@@ -29,6 +29,7 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { type AddressInfo, createServer } from "node:net";
@@ -277,7 +278,8 @@ describe.skipIf(!PROOFS)("bob#356 V2b 1b — the program's five seconds", () => 
 // ─── stt.c over a stand-in for whisper.cpp ─────────────────────────────────
 //
 // For a text of a chosen length, a call that hangs and the state of the process
-// at its end. The harness includes stt.c and replaces _exit, to report on fd 3.
+// at its end. The harness includes stt.c and replaces _exit, to report on fd 3:
+// one write of numbers, because a signal handler can be what ends the process.
 
 const STAND_IN_HEADER = `#include <stdbool.h>
 #include <stddef.h>
@@ -302,18 +304,20 @@ int whisper_full_n_segments(struct whisper_context *);
 const char *whisper_full_get_segment_text(struct whisper_context *, int);
 `;
 // STAND_IN is the number of text bytes to give, in two parts, or "hang", "abort" or "fail".
+// "hang-worker" and "abort-worker" do it with the signal in another thread.
 const HARNESS = `#define main stt_main
 #define _exit harness_exit
 #include ${JSON.stringify(join(DIR, "stt.c"))}
 #undef main
 #undef _exit
-#include <stdio.h>
+#include <pthread.h>
 #include <stdlib.h>
 #include <sys/stat.h>
 static ggml_log_callback logger;
 static struct whisper_full_params used;
-static int gpu = -1, given = -1, held = 0;
+static int gpu = -1, given = -1, held = 0, english = 0;
 static float first[3];
+static pthread_t main_thread;
 static char part[2][8192];
 static int zero(const void *from, size_t size) {
     for (size_t i = 0; i < size; i++)
@@ -327,15 +331,14 @@ void harness_exit(int code) {
     stat("/dev/null", &null);
     getrlimit(RLIMIT_CORE, &core);
     int wiped = zero(sound, sizeof sound) && zero(samples, sizeof samples) && zero(text, sizeof text);
-    dprintf(3, "{\\"null\\":%s,\\"core\\":%d,\\"alarm\\":%u,\\"log\\":%s,\\"held\\":%d,\\"wiped\\":%s,",
-            S_ISCHR(err.st_mode) && err.st_rdev == null.st_rdev ? "true" : "false",
-            (int)(core.rlim_cur + core.rlim_max), alarm(0), logger ? "true" : "false", held,
-            wiped ? "true" : "false");
-    dprintf(3, "\\"gpu\\":%d,\\"given\\":%d,\\"first\\":[%.9g,%.9g,%.9g],\\"greedy\\":%d,\\"threads\\":%d,", gpu,
-            given, first[0], first[1], first[2], used.strategy == WHISPER_SAMPLING_GREEDY, used.n_threads);
-    dprintf(3, "\\"language\\":\\"%s\\",\\"on\\":[%d,%d,%d],\\"print\\":[%d,%d,%d,%d]}",
-            used.language ? used.language : "", used.no_context, used.no_timestamps, used.single_segment,
-            used.print_progress, used.print_realtime, used.print_timestamps, used.print_special);
+    const float report[] = {
+        S_ISCHR(err.st_mode) && err.st_rdev == null.st_rdev, (float)(core.rlim_cur + core.rlim_max),
+        (float)alarm(0), logger != NULL, (float)held, (float)wiped, !pthread_equal(pthread_self(), main_thread),
+        (float)gpu, (float)given, used.strategy == WHISPER_SAMPLING_GREEDY, (float)used.n_threads, (float)english,
+        first[0], first[1], first[2], used.no_context, used.no_timestamps, used.single_segment,
+        used.print_progress, used.print_realtime, used.print_timestamps, used.print_special,
+    };
+    if (write(3, report, sizeof report) != (ssize_t)sizeof report) _Exit(99);
     _Exit(code);
 }
 void whisper_log_set(ggml_log_callback callback, void *data) { (void)data; logger = callback; }
@@ -349,15 +352,30 @@ struct whisper_context *whisper_init_from_file_with_params(const char *path, str
 struct whisper_full_params whisper_full_default_params(enum whisper_sampling_strategy strategy) {
     return (struct whisper_full_params){strategy, 0, "auto", false, false, false, true, true, true, true};
 }
+static void *worker(void *wanted) {
+    if (strcmp(wanted, "abort-worker") == 0) abort();
+    for (;;) pause();
+}
 int whisper_full(struct whisper_context *w, struct whisper_full_params p, const float *pcm, int count) {
     (void)w;
     used = p;
+    english = strcmp(p.language, "en") == 0;
     given = count;
     for (int i = 0; i < 3 && i < count; i++) first[i] = pcm[i];
     /* The three buffers hold something now, so that finding them empty later counts. */
     memset(text, 1, 1);
     held = !zero(sound, sizeof sound) && !zero(samples, sizeof samples) && !zero(text, sizeof text);
     const char *wanted = getenv("STAND_IN");
+    if (strstr(wanted, "-worker") != NULL) {
+        /* Only the worker takes the alarm. */
+        pthread_t other;
+        sigset_t deadline;
+        sigemptyset(&deadline);
+        sigaddset(&deadline, SIGALRM);
+        if (pthread_create(&other, NULL, worker, getenv("STAND_IN")) != 0) return 1;
+        pthread_sigmask(SIG_BLOCK, &deadline, NULL);
+        pthread_join(other, NULL);
+    }
     if (strcmp(wanted, "hang") == 0) for (;;) pause();
     if (strcmp(wanted, "abort") == 0) abort();
     if (strcmp(wanted, "fail") == 0) return 1;
@@ -367,7 +385,10 @@ int whisper_full(struct whisper_context *w, struct whisper_full_params p, const 
 }
 int whisper_full_n_segments(struct whisper_context *w) { (void)w; return 2; }
 const char *whisper_full_get_segment_text(struct whisper_context *w, int i) { (void)w; return part[i]; }
-int main(int argc, char **argv) { return stt_main(argc, argv); }
+int main(int argc, char **argv) {
+    main_thread = pthread_self();
+    return stt_main(argc, argv);
+}
 `;
 
 let harness: string | undefined;
@@ -385,7 +406,7 @@ function harnessed(): string {
 const THREE = Buffer.from([0x00, 0x80, 0xff, 0x7f, 0x00, 0x40]);
 function standIn(mode: string, args = ["model"], sound = THREE) {
   const command = harnessed();
-  const file = join(scratch, "stand-in/report.json");
+  const file = join(scratch, "stand-in/report");
   const report = openSync(file, "w");
   const result = spawnSync(command, args, {
     input: sound,
@@ -397,7 +418,22 @@ function standIn(mode: string, args = ["model"], sound = THREE) {
   return {
     status: result.status,
     text: result.stdout.toString(),
-    report: JSON.parse(readFileSync(file, "utf8")),
+    report: decoded(readFileSync(file)),
+  };
+}
+
+/** The harness's numbers by name. */
+function decoded(report: Buffer) {
+  expect(report).toHaveLength(22 * 4);
+  const at = (index: number) => report.readFloatLE(index * 4);
+  const [nullDevice, core, alarm, log, held, wiped, elsewhere, gpu, given, greedy, threads, en] =
+    Array.from({ length: 12 }, (_, index) => at(index));
+  return {
+    ...{ null: nullDevice, core, alarm, log, held, wiped, elsewhere },
+    ...{ gpu, given, greedy, threads, english: en },
+    first: [12, 13, 14].map(at),
+    on: [15, 16, 17].map(at),
+    print: [18, 19, 20, 21].map(at),
   };
 }
 
@@ -406,7 +442,7 @@ describe.skipIf(!PROOFS)("bob#356 V2b 1b — stt.c over a stand-in for whisper.c
     // Without an argument nothing else has happened yet.
     const { status, report } = standIn("1", []);
     expect(status).toBe(CODE.usage);
-    expect(report).toMatchObject({ null: true, core: 0, log: true, gpu: -1, given: -1 });
+    expect(report).toMatchObject({ null: 1, core: 0, log: 1, gpu: -1, given: -1 });
     expect(report.alarm).toBeGreaterThan(3);
     expect(report.alarm).toBeLessThanOrEqual(5);
   });
@@ -419,10 +455,10 @@ describe.skipIf(!PROOFS)("bob#356 V2b 1b — stt.c over a stand-in for whisper.c
     );
     expect(report).toMatchObject({
       given: 3,
-      first: [-1, 0.999969482, 0.5],
+      first: [-1, 32_767 / 32_768, 0.5],
       gpu: 0,
       greedy: 1,
-      language: "en",
+      english: 1,
       on: [1, 1, 1], // no context, no timestamps, one segment
       print: [0, 0, 0, 0],
       threads: Math.min(8, cores),
@@ -450,16 +486,19 @@ describe.skipIf(!PROOFS)("bob#356 V2b 1b — stt.c over a stand-in for whisper.c
   it(
     "overwrites its sound, samples and text with zeros before it ends, also at the deadline and when whisper.cpp aborts",
     () => {
-      for (const [mode, code] of [
-        ["20", CODE.ok],
-        ["4097", CODE.textLong],
-        ["fail", CODE.whisper],
-        ["abort", CODE.whisper],
-        ["hang", CODE.deadline],
+      // The last number: whether another thread than the first one ended the process.
+      for (const [mode, code, elsewhere] of [
+        ["20", CODE.ok, 0],
+        ["4097", CODE.textLong, 0],
+        ["fail", CODE.whisper, 0],
+        ["abort", CODE.whisper, 0],
+        ["abort-worker", CODE.whisper, 1],
+        ["hang", CODE.deadline, 0],
+        ["hang-worker", CODE.deadline, 1],
       ] as const) {
         const { status, report } = standIn(mode);
         expect(status, mode).toBe(code);
-        expect(report, mode).toMatchObject({ held: 1, wiped: true });
+        expect(report, mode).toMatchObject({ held: 1, wiped: 1, elsewhere });
       }
     },
     PROOF_TIMEOUT,
@@ -555,7 +594,7 @@ describe.skipIf(!PROOFS)("bob#356 V2b 1b — the program's profile (reachy-stt.s
       expect(rules.length).toBeGreaterThan(0);
       for (const rule of rules) {
         const less = join(scratch, "less.sb");
-        writeFileSync(less, lines.filter((line) => line !== rule).join("\n"));
+        writeFileSync(less, lines.toSpliced(lines.indexOf(rule), 1).join("\n"));
         const result = run(sentence(), [model()], confined(program(), model(), less));
         expect(result.status, rule).not.toBe(CODE.ok);
         expect(result.text, rule).toBe("");
@@ -610,7 +649,7 @@ describe.skipIf(!PROOFS)("bob#356 V2b 1b — the program's profile (reachy-stt.s
           expect(held.stdout, what).toBe(EPERM);
         }
         expect(existsSync(join(scratch, "written-held"))).toBe(false);
-        // The probe itself works there: it reads the one file it may read.
+        // The probe itself works there: it reads the file given as STT_MODEL.
         const [command, ...args] = confined(probe, readable);
         const allowed = spawnSync(command, [...args, "read", readable], { encoding: "utf8" });
         expect(allowed.stdout).toBe("ok\n");
@@ -626,11 +665,13 @@ describe.skipIf(!PROOFS)("bob#356 V2b 1b — the program's profile (reachy-stt.s
 // ─── The build script's refusals ───────────────────────────────────────────
 
 describe.skipIf(!PROOFS)("bob#356 V2b 1b — build-stt.sh refuses before it builds", () => {
-  // A cmake that fails, so that no case here can go on to a build.
+  // A cmake that fails, so that no case here can go on to a build. It notes its
+  // environment.
+  const seen = join(scratch, "cmake-environment");
   function tools(): string {
     const bin = join(scratch, "bin");
     mkdirSync(bin, { recursive: true });
-    writeFileSync(join(bin, "cmake"), "#!/bin/sh\nexit 1\n");
+    writeFileSync(join(bin, "cmake"), `#!/bin/sh\n/usr/bin/env >'${seen}'\nexit 1\n`);
     chmodSync(join(bin, "cmake"), 0o755);
     return `${bin}:/usr/bin:/bin`;
   }
@@ -657,27 +698,60 @@ describe.skipIf(!PROOFS)("bob#356 V2b 1b — build-stt.sh refuses before it buil
     expect(existsSync(output)).toBe(false);
   });
 
-  it("takes a clean checkout as far as cmake, and refuses one with a changed, an untracked or an ignored file", () => {
+  it("takes a clean checkout as far as cmake, whatever the caller's settings, and refuses one with a changed, an untracked or an ignored file", () => {
     const folder = join(scratch, "whisper-source");
     cpSync(required("BOB_STT_SOURCE"), folder, { recursive: true });
+    const git = (...args: string[]) => {
+      const { status, stdout, stderr } = spawnSync("/usr/bin/git", ["-C", folder, ...args], {
+        encoding: "utf8",
+        env: { PATH: "/usr/bin:/bin", GIT_OPTIONAL_LOCKS: "0" },
+      });
+      expect(status, stderr).toBe(0);
+      return stdout;
+    };
+    const state = () => git("status", "--porcelain", "--ignored", "--untracked-files=all");
+    // Settings of the caller that would change what git and the compiler do.
+    const settings = join(scratch, "caller.gitconfig");
+    writeFileSync(settings, '[url "https://example.invalid/"]\n\tinsteadOf = /\n');
+    const caller = {
+      ...{ GIT_DIR: join(scratch, "absent"), GIT_INDEX_FILE: join(scratch, "absent-index") },
+      ...{ GIT_CONFIG_GLOBAL: settings, GIT_ALLOW_PROTOCOL: "https" },
+      ...{ GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "core.bare", GIT_CONFIG_VALUE_0: "true" },
+      ...{ CFLAGS: "-DFROM_THE_CALLER", MACOSX_DEPLOYMENT_TARGET: "10.0", SDKROOT: scratch },
+    };
     const build = () =>
       spawnSync(BUILD, ["--source", folder, output], {
         encoding: "utf8",
-        // git may use no network here: the commit has to come from the folder.
-        env: { PATH: tools(), TMPDIR: scratch, GIT_ALLOW_PROTOCOL: "file" },
+        env: { PATH: tools(), TMPDIR: scratch, ...caller },
       });
-    const state = () =>
-      spawnSync("/usr/bin/git", ["-C", folder, "status", "--porcelain", "--ignored"], {
-        encoding: "utf8",
-      }).stdout;
-    // The stand-in for cmake fails: the clean checkout got past the check.
-    expect(state()).toBe("");
-    expect(build()).toMatchObject({
+    const failed = (code: string) => ({
       status: 1,
       stdout: "",
-      stderr: "build-stt: BUILD_CMAKE_FAILED\n",
+      stderr: `build-stt: ${code}\n`,
     });
+    // The folder's own setting hides untracked files from a plain `git status`.
+    git("config", "status.showUntrackedFiles", "no");
+    expect(state()).toBe("");
+    // A file with the same content and another time: git would note it in the index.
     const readme = join(folder, "README.md");
+    utimesSync(readme, 1, 1);
+    const index = readFileSync(join(folder, ".git/index"));
+    // The stand-in for cmake fails: the clean checkout got past the check.
+    expect(build()).toMatchObject(failed("BUILD_CMAKE_FAILED"));
+    expect(readFileSync(join(folder, ".git/index")).equals(index)).toBe(true);
+    const environment = readFileSync(seen, "utf8")
+      .trimEnd()
+      .split("\n")
+      .filter((line) => !/^(_|PWD|SHLVL|OLDPWD|HOME|TMPDIR)=/.test(line)); // the shell's own, and paths
+    expect(environment.sort()).toEqual([
+      "GIT_ALLOW_PROTOCOL=file",
+      "GIT_CONFIG_GLOBAL=/dev/null",
+      "GIT_CONFIG_NOSYSTEM=1",
+      "GIT_OPTIONAL_LOCKS=0",
+      "LC_ALL=C",
+      "PATH=/usr/bin:/bin:/usr/sbin:/sbin",
+    ]);
+
     const before = readFileSync(readme);
     const cases: [string, string][] = [
       [" M README.md\n", readme],
@@ -687,11 +761,7 @@ describe.skipIf(!PROOFS)("bob#356 V2b 1b — build-stt.sh refuses before it buil
     for (const [listed, path] of cases) {
       writeFileSync(path, "x");
       expect(state()).toBe(listed);
-      expect(build(), listed).toMatchObject({
-        status: 1,
-        stdout: "",
-        stderr: "build-stt: BUILD_SOURCE_NOT_CLEAN\n",
-      });
+      expect(build(), listed).toMatchObject(failed("BUILD_SOURCE_NOT_CLEAN"));
       if (path === readme) writeFileSync(path, before);
       else rmSync(path);
     }
@@ -718,7 +788,7 @@ describe.skipIf(!PROOFS)("bob#356 V2b 1b — build-stt.sh --verify reads a progr
     expect(verify(program())).toEqual({ status: 0, stdout: `sha256=${sha256}\n`, stderr: "" });
   });
 
-  it("refuses a program for another processor, for two, with a library from elsewhere, and what is no program", () => {
+  it("refuses a program for another processor, for two, with a library from elsewhere, an object file, a source file, an unreadable and a missing one", () => {
     const source = join(scratch, "small.c");
     writeFileSync(source, "int other(void);\nint main(void) { return 0; }\n");
     const arm = ["-arch", "arm64"];
@@ -746,6 +816,9 @@ describe.skipIf(!PROOFS)("bob#356 V2b 1b — build-stt.sh --verify reads a progr
     );
     expect(verify(source)).toEqual(refused("BUILD_NOT_ARM64"));
     expect(verify(join(scratch, "absent"))).toEqual(refused("BUILD_PROGRAM_UNREADABLE"));
+    const closed = compile(source, join(scratch, "closed"), arm);
+    chmodSync(closed, 0o000);
+    expect(verify(closed)).toEqual(refused("BUILD_PROGRAM_UNREADABLE"));
   });
 });
 
@@ -794,8 +867,7 @@ early = connect()
 seen["early"] = wait_for(1)
 early.sendall(sound)
 early.close()
-time.sleep(3)
-seen["left"] = running()
+seen["left"] = wait_for(0)
 print(json.dumps(seen))
 `;
 

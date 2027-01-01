@@ -12,16 +12,18 @@
 #   commit=<the whisper.cpp commit it was built from>
 #   sha256=<the program's sha256>
 #
-# --source takes the commit from a git checkout that is already there, without
-# the network. Its HEAD must be COMMIT and it must hold no changed, untracked
-# or ignored file. The build works on a copy and writes nothing into it.
+# --source takes the commit from a git checkout that is already there; git then
+# uses no network. Its HEAD must be COMMIT and it must hold no changed, untracked
+# or ignored file. The commit is fetched into the temporary folder and built
+# there. Keep TMPDIR and the output path outside the checkout.
 #
 # --verify only reads a program back, as each build does before it moves one to
 # the output path: it must be for arm64 alone and link no library from outside
 # the system. It prints the sha256 line.
 #
 # A build needs cmake; both need the Xcode command-line tools. Each refusal
-# exits 1 with a fixed code on stderr and writes no output file.
+# exits 1 with a fixed code on stderr. The move to the output path is the last
+# step: a refusal before it leaves no output file.
 set -eu
 umask 022
 LC_ALL=C
@@ -78,23 +80,6 @@ esac
 { [ -e "$TARGET" ] || [ -L "$TARGET" ]; } && refuse "BUILD_OUTPUT_EXISTS"
 CMAKE=$(command -v cmake) || refuse "BUILD_CMAKE_MISSING"
 
-# git reads the folders named here, whatever repository the caller is in, not
-# the caller's configuration files, and does not refresh the source's index.
-unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY
-GIT_CONFIG_GLOBAL=/dev/null
-GIT_CONFIG_NOSYSTEM=1
-GIT_OPTIONAL_LOCKS=0
-export GIT_CONFIG_GLOBAL GIT_CONFIG_NOSYSTEM GIT_OPTIONAL_LOCKS
-
-if [ -n "$SOURCE" ]; then
-	SOURCE=$(CDPATH='' cd -- "$SOURCE" 2>/dev/null && pwd -P) || refuse "BUILD_SOURCE_UNREADABLE"
-	head=$(/usr/bin/git -C "$SOURCE" rev-parse HEAD 2>/dev/null) || refuse "BUILD_SOURCE_UNREADABLE"
-	[ "$head" = "$COMMIT" ] || refuse "BUILD_SOURCE_OTHER_COMMIT"
-	changes=$(/usr/bin/git -C "$SOURCE" status --porcelain --ignored) || refuse "BUILD_SOURCE_UNREADABLE"
-	[ -z "$changes" ] || refuse "BUILD_SOURCE_NOT_CLEAN"
-	REPOSITORY=$SOURCE
-fi
-
 HERE=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
 WORK=$(/usr/bin/mktemp -d "${TMPDIR:-/tmp}/reachy-stt.XXXXXX")
 trap '/bin/rm -rf "$WORK"' EXIT
@@ -105,19 +90,40 @@ BUILD=$WORK/build
 LOG=$WORK/build.log
 BINARY=$WORK/reachy-stt
 
-/usr/bin/git init -q "$TREE" || refuse "BUILD_FETCH_FAILED"
-/usr/bin/git -C "$TREE" fetch -q --depth 1 "$REPOSITORY" "$COMMIT" || refuse "BUILD_FETCH_FAILED"
-/usr/bin/git -C "$TREE" checkout -q --detach FETCH_HEAD || refuse "BUILD_FETCH_FAILED"
-[ "$(/usr/bin/git -C "$TREE" rev-parse HEAD)" = "$COMMIT" ] || refuse "BUILD_COMMIT_MISMATCH"
+# Runs git or a build step with a fixed environment: no variable of the caller
+# reaches it, so no compiler flags, no PATH and no settings for git. git reads no
+# configuration but the folder's own, does not refresh the source's index, and
+# uses no transport but PROTOCOL.
+PROTOCOL=file
+clean() {
+	/usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME="$WORK" TMPDIR="$WORK" LC_ALL=C \
+		GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_OPTIONAL_LOCKS=0 \
+		GIT_ALLOW_PROTOCOL="$PROTOCOL" "$@"
+}
 
-# Runs a build step with a fixed environment: compiler flags and a PATH set by
-# the caller do not reach it. Its output goes to the log; a failure prints the
-# log's end.
+if [ -n "$SOURCE" ]; then
+	SOURCE=$(CDPATH='' cd -- "$SOURCE" 2>/dev/null && pwd -P) || refuse "BUILD_SOURCE_UNREADABLE"
+	head=$(clean /usr/bin/git -C "$SOURCE" rev-parse HEAD 2>/dev/null) || refuse "BUILD_SOURCE_UNREADABLE"
+	[ "$head" = "$COMMIT" ] || refuse "BUILD_SOURCE_OTHER_COMMIT"
+	changes=$(clean /usr/bin/git -C "$SOURCE" status --porcelain --ignored --untracked-files=all) ||
+		refuse "BUILD_SOURCE_UNREADABLE"
+	[ -z "$changes" ] || refuse "BUILD_SOURCE_NOT_CLEAN"
+	REPOSITORY=$SOURCE
+else
+	PROTOCOL=https
+fi
+
+clean /usr/bin/git init -q "$TREE" || refuse "BUILD_FETCH_FAILED"
+clean /usr/bin/git -C "$TREE" fetch -q --depth 1 "$REPOSITORY" "$COMMIT" || refuse "BUILD_FETCH_FAILED"
+clean /usr/bin/git -C "$TREE" checkout -q --detach FETCH_HEAD || refuse "BUILD_FETCH_FAILED"
+[ "$(clean /usr/bin/git -C "$TREE" rev-parse HEAD)" = "$COMMIT" ] || refuse "BUILD_COMMIT_MISMATCH"
+PROTOCOL=file # whisper.cpp's own build runs git too
+
+# A build step. Its output goes to the log; a failure prints the log's end.
 step() {
 	code=$1
 	shift
-	/usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME="$WORK" TMPDIR="$WORK" LC_ALL=C \
-		"$@" >"$LOG" 2>&1 || {
+	clean "$@" >"$LOG" 2>&1 || {
 		/usr/bin/tail -n 20 "$LOG" >&2
 		refuse "$code"
 	}
