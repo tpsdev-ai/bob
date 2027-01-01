@@ -190,9 +190,8 @@ export interface FlairWriteOptions {
   supersedes?: string;
   visibility?: string;
   authorId?: string;
-  // Flair's Memory.metadata is a String JSON blob. A nonempty string is
-  // forwarded unchanged (an empty one is omitted); an object is forwarded as
-  // before (bob#497 tracks that path).
+  // Flair's Memory.metadata is a String that can be null; anything else is refused. An
+  // object is sent as its JSON (bob#497), a nonempty string unchanged; an empty one is omitted.
   metadata?: Record<string, unknown> | string;
   tags?: string[];
   subject?: string;
@@ -618,7 +617,10 @@ export class FlairHttpClient implements FlairClient {
     // Optional provenance (reachy S3): visibility / author label / metadata.
     // The signature is still over the agent's own key — authorId is a label.
     if (opts.visibility) body.visibility = opts.visibility;
-    if (opts.metadata) body.metadata = opts.metadata;
+    if (opts.metadata) {
+      body.metadata =
+        typeof opts.metadata === "string" ? opts.metadata : JSON.stringify(opts.metadata);
+    }
     if (opts.tags && opts.tags.length > 0) body.tags = opts.tags;
     if (opts.subject) body.subject = opts.subject;
     if (opts.source) body.source = opts.source;

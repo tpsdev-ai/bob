@@ -1,12 +1,17 @@
 // A local HTTP Flair double for the reachy audit path (bob#356 round 2). It is a
-// real HTTP server the real FlairHttpClient talks to, and it models the two
-// Flair checks a Memory PUT meets:
+// real HTTP server the real FlairHttpClient talks to, and it models these
+// Flair checks of a Memory PUT, in this order, and no other:
 //   * the TPS-Ed25519 signature: `Authorization: TPS-Ed25519
 //     <agentId>:<tsMs>:<nonce>:<sig>` over `<agentId>:<ts>:<nonce>:<METHOD>:<path>`,
 //     verified with the agent's public key (401 when it does not verify);
+//   * the address: a body `id` is the id in the path, and a row that is there is
+//     the signing agent's own (403 otherwise);
+//   * the type of `metadata`: a string, null or nothing (400 otherwise, bob#497);
 //   * the Memory OWNER guard: a non-admin agent may only write a Memory whose
 //     body `agentId` is itself (403 otherwise — what Flair's Memory.put does
 //     for a body owned by another agent).
+// A GET of a Memory by its id answers the signing agent with its own row, and 404 when there is
+// none or it is another agent's.
 // When it is given a bootstrap context, it also models Flair's MemoryBootstrap
 // identity check (bob#356 V2a: the session bootstrap a warm session loads): a
 // signed POST /BootstrapMemories whose body `agentId` is the SIGNING agent, or
@@ -24,8 +29,7 @@ export interface FlairDouble {
   url: string;
   /** OrgEvents written (parsed from the Memory content), in order. */
   audits: Array<{ kind: string; summary: string; owner: string }>;
-  /** The body of every Memory PUT that passed the signature and owner checks, in order, also of
-   *  one that `refuseObjectMetadata` then refused. */
+  /** The body of each Memory PUT with a valid signature and valid JSON, in order, refused or not. */
   memories: Array<Record<string, unknown>>;
   /** Every refusal, with its reason. */
   refusals: Array<{ status: number; reason: string }>;
@@ -34,12 +38,12 @@ export interface FlairDouble {
 
 export async function startFlairDouble(
   agents: Record<string, KeyObject>,
-  // `refuseObjectMetadata`: as Flair's schema, where `metadata` is a String (bob#497).
-  opts: { bootstrap?: string; refuseObjectMetadata?: boolean } = {},
+  opts: { bootstrap?: string } = {},
 ): Promise<FlairDouble> {
   const audits: FlairDouble["audits"] = [];
   const memories: FlairDouble["memories"] = [];
   const refusals: FlairDouble["refusals"] = [];
+  const rows = new Map<string, { id: string; agentId?: string }>();
   const keys = new Map(Object.entries(agents).map(([id, k]) => [id, createPublicKey(k)]));
   const server: Server = createServer((req, res) => {
     let body = "";
@@ -79,18 +83,23 @@ export async function startFlairDouble(
         return;
       }
       if (req.method === "PUT" && path.startsWith("/Memory/")) {
-        let parsed: { agentId?: string; content?: string; metadata?: unknown };
+        let parsed: { id?: string; agentId?: string; content?: string; metadata?: unknown };
         try {
           parsed = JSON.parse(body);
         } catch {
           return refuse(400, "not JSON");
         }
+        memories.push(parsed);
+        const id = decodeURIComponent(path.slice("/Memory/".length));
+        const owner = rows.get(path)?.agentId ?? agentId;
+        if ((parsed.id ?? id) !== id) return refuse(403, "the body names another id");
+        if (owner !== agentId) return refuse(403, `the row belongs to ${owner}`);
+        // As Flair's schema, where `metadata` is a String that can be null (bob#497).
+        if (parsed.metadata != null && typeof parsed.metadata !== "string") {
+          return refuse(400, "metadata must be a string");
+        }
         if (parsed.agentId !== agentId) {
           return refuse(403, `owner ${parsed.agentId} is not the signing agent ${agentId}`);
-        }
-        memories.push(parsed);
-        if (opts.refuseObjectMetadata && typeof parsed.metadata === "object") {
-          return refuse(400, "metadata must be a string");
         }
         try {
           const event = JSON.parse(parsed.content ?? "") as { kind: string; summary: string };
@@ -98,8 +107,15 @@ export async function startFlairDouble(
         } catch {
           /* a memory that is not an OrgEvent */
         }
+        rows.set(path, { ...parsed, id });
         res.writeHead(200, { "content-type": "application/json" });
         res.end("{}");
+        return;
+      }
+      const row = req.method === "GET" ? rows.get(path) : undefined;
+      if (row !== undefined && row.agentId === agentId) {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify(row));
         return;
       }
       res.writeHead(404, { "content-type": "application/json" });
