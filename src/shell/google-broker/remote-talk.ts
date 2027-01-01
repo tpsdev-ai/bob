@@ -272,9 +272,12 @@ async function signIn({ login, hostRoot, signInLimitMs }: Options): Promise<bool
   const late = new Promise<never>((_, reject) => {
     timer = setTimeout(() => reject(new TooLong()), limitMs);
   });
+  const inTime = (): void => {
+    if (performance.now() > latest) throw new TooLong();
+  };
   const within = async <T>(work: Promise<T>): Promise<T> => {
     const got = await Promise.race([work, late]);
-    if (performance.now() > latest) throw new TooLong();
+    inTime();
     return got;
   };
   /** Whether ssh has taken Google's code for the other machine. */
@@ -303,6 +306,7 @@ async function signIn({ login, hostRoot, signInLimitMs }: Options): Promise<bool
         `the other machine names another app at Google than at its first sign-in, so no page opened; if you changed the app, remove ${file}`,
       );
     }
+    inTime(); // the file was read once more
     listener.expect(sign.state);
     say(
       `bob tries to open your browser for a sign-in at Google. Sign in as ${plain(sign.account)}, not with your own account, and tick both boxes. Ctrl-C ends the wait here.`,

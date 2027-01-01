@@ -108,7 +108,7 @@ interface Entry {
   role: string;
   argv?: string[];
   terminal?: boolean[];
-  line?: { open?: string };
+  line?: { open?: string; port?: number };
 }
 
 /** A home of its own, an agent's host root, and a PATH whose ssh, open and xdg-open are the stand-in. */
@@ -164,7 +164,7 @@ function setUp(options: Options = {}) {
     hearPort: options.hearPort,
   };
   writeFileSync(join(state, "codes.json"), JSON.stringify(options.codes ?? [0]));
-  const env = {
+  const env: Record<string, string> = {
     PATH: `${bin}:${process.env.PATH ?? ""}`,
     HOME: home,
     TMPDIR: root,
@@ -686,7 +686,7 @@ describe("bob talk --ssh: the sign-in (bob#613)", () => {
   );
 
   it(
-    "plain: the two line breaks of Unicode in a reason are blanks",
+    "plain: the JSON escapes of the two line breaks of Unicode in a reason are blanks",
     async () => {
       const lines = [String.raw`{"refused":"one\u2028two\u2029three"}`];
       const t = setUp({ codes: [77, 0], mode: "lines", lines });
@@ -993,6 +993,8 @@ syncBuiltinESMExports();`;
         expect(
           screen.includes("Google's code was already sent, so it may have worked all the same"),
         ).toBe(sent);
+        // bob did not wait until the other machine ended the connection.
+        expect(t.log().some(({ role }) => role === "held")).toBe(false);
         const port = Number(t.log().find(({ role }) => role === "port")?.line?.port);
         expect(await reach(port)).toBe(false);
       },
@@ -1000,12 +1002,42 @@ syncBuiltinESMExports();`;
     );
   }
 
-  for (const [what, limitMs, waits, preload] of [
-    ["two waits that are shorter, but together longer, than the limit", 3_000, [2_000, 2_000], ""],
+  it(
+    "limit: no page opens after the limit, also when the time passed in reading the kept app again",
+    async () => {
+      const t = setUp({ codes: [77, 0], mode: "refused-line", browser: "ok", refusedLine: DONE });
+      // The second time that bob reads the file, it stands still for 2.5 seconds.
+      const slow = `import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+const real = fs.readFileSync;
+let times = 0;
+fs.readFileSync = (path, ...rest) => {
+  if (String(path).includes("/sign-ins/") && ++times === 2)
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2500);
+  return real(path, ...rest);
+};
+syncBuiltinESMExports();`;
+      t.env.NODE_OPTIONS = `--import=data:text/javascript,${encodeURIComponent(slow)}`;
+      const path = driver(t, "driver-read.mjs", 2_000);
+      const talk = terminal(cleanups, ["node", path], t.env, t.root);
+      expect(await talk.ends()).toBe(1);
+      expect(talk.screen()).toContain("was not finished within ten minutes. Run the same");
+      expect(talk.screen()).not.toContain("bob tries to open your browser");
+      expect(browserCalls(t)).toEqual([]);
+    },
+    LIMIT,
+  );
+
+  for (const [what, limitMs, waits, lastLine, preload] of [
+    [
+      "two waits that are shorter, but together longer, than the limit",
+      ...([3_000, [2_000, 2_000], false, ""] as const),
+    ],
     [
       "a last line that comes after the limit, while the timer here is late as well",
       4_000,
-      [0, 3_800],
+      [0, 4_200],
+      true,
       // bob's own program stands still from 3.5 to 5.5 seconds after the start.
       `const real = globalThis.setTimeout;
 globalThis.setTimeout = (run, ms, ...rest) => {
@@ -1028,7 +1060,9 @@ globalThis.setTimeout = (run, ms, ...rest) => {
         expect(talk.screen()).toContain("was not finished within ten minutes. Google's code was");
         expect(talk.screen()).not.toContain("Signed in as");
         expect(sshCalls(t)).toHaveLength(2);
-        expect(existsSync(t.signIns)).toBe(false);
+        // Whether the other machine came to its last line before bob gave up.
+        expect(t.log().some(({ role }) => role === "last-line")).toBe(lastLine);
+        expect(existsSync(join(t.host, "sign-ins", LOGIN))).toBe(false);
       },
       LIMIT,
     );
@@ -1084,15 +1118,19 @@ syncBuiltinESMExports();`;
         surviveMs: 2000,
         hearPort: true,
       });
-      // The hook shortens the timer of ten minutes, and no other.
+      // The hook shortens the timer of ten minutes, and no other, and says so.
       const sooner = `const real = globalThis.setTimeout;
-globalThis.setTimeout = (run, ms, ...rest) => real(run, ms === 600000 ? 500 : ms, ...rest);`;
+globalThis.setTimeout = (run, ms, ...rest) => {
+  if (ms === 600000) console.log("a timer of ten minutes");
+  return real(run, ms === 600000 ? 500 : ms, ...rest);
+};`;
       t.env.NODE_OPTIONS = `--import=data:text/javascript,${encodeURIComponent(sooner)}`;
       const talk = t.open();
       expect(await talk.ends()).toBe(1);
       expect(talk.screen()).toContain(
         "Not signed in: the sign-in was not finished within ten minutes. Run the same command again.",
       );
+      expect(talk.screen()).toContain("a timer of ten minutes");
       const port = Number(t.log().find(({ role }) => role === "port")?.line?.port);
       expect(await reach(port)).toBe(false);
     },
@@ -1100,7 +1138,7 @@ globalThis.setTimeout = (run, ms, ...rest) => real(run, ms === 600000 ? 500 : ms
   );
 
   it(
-    "limit: a sign-in confirmed in time is not given up while the command there ends, within its five seconds",
+    "limit: a sign-in whose code was taken and confirmed in time is not given up while the command there ends, within its five seconds",
     async () => {
       const t = setUp({
         codes: [77, 0],
@@ -1112,6 +1150,7 @@ globalThis.setTimeout = (run, ms, ...rest) => real(run, ms === 600000 ? 500 : ms
       const talk = terminal(cleanups, ["node", driver(t, "driver-over.mjs", 900)], t.env, t.root);
       expect(await talk.ends()).toBe(0);
       expect(talk.screen()).toContain(`Signed in as ${ACCOUNT}. Calendars: 2.`);
+      expect(existsSync(join(t.host, "sign-ins", LOGIN))).toBe(true);
     },
     LIMIT,
   );

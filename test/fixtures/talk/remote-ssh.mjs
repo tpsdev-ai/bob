@@ -190,6 +190,7 @@ async function signIn() {
     if (conf.hearPort === true) log({ role: "port", line: hello });
     process.stdout.write(`${JSON.stringify({ open: tampered(hello.port) })}\n`);
     await sleep(conf.holdMs ?? 60_000);
+    log({ role: "held" });
     return;
   }
   if (conf.mode === "cut-before" || conf.mode === "cut-after" || conf.mode === "refused-line") {
@@ -203,6 +204,7 @@ async function signIn() {
     await firstLine();
     await sleep(conf.lineMs ?? 0);
     if (conf.mode === "refused-line") {
+      log({ role: "last-line" });
       process.stdout.write(`${JSON.stringify(conf.refusedLine ?? { refused: "no" })}\n`);
       process.stdout.write(conf.after ?? "");
       if (conf.stay === true) await sleep(60_000);
