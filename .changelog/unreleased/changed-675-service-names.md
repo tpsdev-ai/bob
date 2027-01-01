@@ -1,0 +1,1 @@
+- **The functions that give the path, the label or the command of an agent's service refuse an invalid agent name themselves (#675).** So does `readPositionBinding`.

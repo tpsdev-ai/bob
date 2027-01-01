@@ -717,6 +717,7 @@ export function readPositionBinding(
   hostRoot: string | undefined,
   name: string,
 ): HostGrant | undefined {
+  if (!AGENT_NAME.test(name)) refuse(`invalid agent name ${JSON.stringify(name)}.`);
   return readGrant(hostRoot ?? defaultHostRoot(), name);
 }
 

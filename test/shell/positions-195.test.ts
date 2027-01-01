@@ -59,6 +59,7 @@ import {
   type SessionRunner,
   writeGrant,
 } from "../../src/shell/index.js";
+import { readPositionBinding } from "../../src/shell/position-runtime.js";
 
 interface Scratch {
   base: string;
@@ -2280,5 +2281,13 @@ describe("bob#195 pass 6 — preserve occupied directory entries", () => {
     expect(readGrant(s.hostRoot, name)).toBeUndefined();
     expect(readBaseline(s.hostRoot, name)).toBeUndefined();
     expect(existsSync(bindingMarkerPath(agentDirFor(name)))).toBe(false);
+  });
+});
+
+describe("readPositionBinding refuses an invalid agent name itself (#675)", () => {
+  it("gives undefined for a valid name in an empty host root and refuses an invalid one", () => {
+    const hostRoot = mkdtempSync(join(tmpdir(), "bob-pos-"));
+    expect(readPositionBinding(hostRoot, "pulse")).toBeUndefined();
+    expect(() => readPositionBinding(hostRoot, "../x")).toThrow(/invalid agent name/);
   });
 });
