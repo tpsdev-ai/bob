@@ -25,7 +25,7 @@ export interface FlairDouble {
   /** OrgEvents written (parsed from the Memory content), in order. */
   audits: Array<{ kind: string; summary: string; owner: string }>;
   /** The body of every Memory PUT that passed the signature and owner checks, in order, also of
-   *  one that `refuseObjectMetadata` then refused. */
+   *  one that was then refused for its `metadata`. */
   memories: Array<Record<string, unknown>>;
   /** Every refusal, with its reason. */
   refusals: Array<{ status: number; reason: string }>;
@@ -34,8 +34,7 @@ export interface FlairDouble {
 
 export async function startFlairDouble(
   agents: Record<string, KeyObject>,
-  // `refuseObjectMetadata`: as Flair's schema, where `metadata` is a String (bob#497).
-  opts: { bootstrap?: string; refuseObjectMetadata?: boolean } = {},
+  opts: { bootstrap?: string } = {},
 ): Promise<FlairDouble> {
   const audits: FlairDouble["audits"] = [];
   const memories: FlairDouble["memories"] = [];
@@ -89,7 +88,8 @@ export async function startFlairDouble(
           return refuse(403, `owner ${parsed.agentId} is not the signing agent ${agentId}`);
         }
         memories.push(parsed);
-        if (opts.refuseObjectMetadata && typeof parsed.metadata === "object") {
+        // As Flair's schema, where `metadata` is a String (bob#497).
+        if (parsed.metadata !== undefined && typeof parsed.metadata !== "string") {
           return refuse(400, "metadata must be a string");
         }
         try {
