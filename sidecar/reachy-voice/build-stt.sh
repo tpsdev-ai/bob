@@ -2,6 +2,7 @@
 # Build the speech-to-text program from source (bob#356 V2b, slice 1b).
 #
 #   sidecar/reachy-voice/build-stt.sh [--source <folder>] <absolute output path>
+#   sidecar/reachy-voice/build-stt.sh --verify <program>
 #
 # It fetches whisper.cpp at COMMIT into a temporary folder, builds it there as
 # static libraries (for the CPU, with Accelerate; without Metal, OpenMP and
@@ -15,8 +16,12 @@
 # the network. Its HEAD must be COMMIT and it must hold no changed, untracked
 # or ignored file. The build works on a copy and writes nothing into it.
 #
-# It needs cmake and the Xcode command-line tools. Each refusal exits 1 with a
-# fixed code on stderr and writes no output file.
+# --verify only reads a program back, as each build does before it moves one to
+# the output path: it must be for arm64 alone and link no library from outside
+# the system. It prints the sha256 line.
+#
+# A build needs cmake; both need the Xcode command-line tools. Each refusal
+# exits 1 with a fixed code on stderr and writes no output file.
 set -eu
 umask 022
 LC_ALL=C
@@ -32,8 +37,30 @@ refuse() {
 
 usage() {
 	printf 'usage: build-stt.sh [--source <folder>] <absolute output path>\n' >&2
+	printf '       build-stt.sh --verify <program>\n' >&2
 	exit 2
 }
+
+# Reads the program $1 back and sets sha256.
+verify() {
+	[ "$(/usr/bin/lipo -archs "$1" 2>/dev/null)" = arm64 ] || refuse "BUILD_NOT_ARM64"
+	listing=$(/usr/bin/otool -L "$1") || refuse "BUILD_LIBRARIES_UNREADABLE"
+	libraries=$(printf '%s\n' "$listing" | /usr/bin/sed 1d)
+	[ -n "$libraries" ] || refuse "BUILD_LIBRARIES_UNREADABLE"
+	foreign=$(printf '%s\n' "$libraries" |
+		/usr/bin/sed -e '/^[[:space:]]*\/System\/Library\//d' -e '/^[[:space:]]*\/usr\/lib\//d')
+	[ -z "$foreign" ] || refuse "BUILD_FOREIGN_LIBRARY"
+	sha256=$(/usr/bin/shasum -a 256 "$1" | /usr/bin/cut -d ' ' -f 1)
+	[ ${#sha256} -eq 64 ] || refuse "BUILD_NO_FINGERPRINT"
+}
+
+if [ "${1-}" = --verify ]; then
+	[ $# -eq 2 ] && [ -n "$2" ] || usage
+	{ [ -f "$2" ] && [ -r "$2" ]; } || refuse "BUILD_PROGRAM_UNREADABLE"
+	verify "$2"
+	printf 'sha256=%s\n' "$sha256"
+	exit 0
+fi
 
 SOURCE=
 if [ "${1-}" = --source ]; then
@@ -125,16 +152,6 @@ step "BUILD_LINK_FAILED" /usr/bin/xcrun clang++ -o "$BINARY" "$WORK/stt.o" \
 	"$BUILD/ggml/src/libggml-base.a" \
 	-framework Accelerate
 
-# Read the program back: for arm64, and no library from outside the system.
-[ "$(/usr/bin/lipo -archs "$BINARY")" = arm64 ] || refuse "BUILD_NOT_ARM64"
-listing=$(/usr/bin/otool -L "$BINARY") || refuse "BUILD_LIBRARIES_UNREADABLE"
-libraries=$(printf '%s\n' "$listing" | /usr/bin/sed 1d)
-[ -n "$libraries" ] || refuse "BUILD_LIBRARIES_UNREADABLE"
-foreign=$(printf '%s\n' "$libraries" |
-	/usr/bin/sed -e '/^[[:space:]]*\/System\/Library\//d' -e '/^[[:space:]]*\/usr\/lib\//d')
-[ -z "$foreign" ] || refuse "BUILD_FOREIGN_LIBRARY"
-sha256=$(/usr/bin/shasum -a 256 "$BINARY" | /usr/bin/cut -d ' ' -f 1)
-[ ${#sha256} -eq 64 ] || refuse "BUILD_NO_FINGERPRINT"
-
+verify "$BINARY"
 /bin/mv "$BINARY" "$TARGET" || refuse "BUILD_OUTPUT_FAILED"
 printf 'commit=%s\nsha256=%s\n' "$COMMIT" "$sha256"

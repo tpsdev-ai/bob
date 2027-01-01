@@ -831,4 +831,5 @@ shasum -a 256 "$BUILT"                             # the same sha256, read from 
 `commit` is the whisper.cpp commit, which the script fixes. The same tools give
 the same sha256 in another folder; another version of the compiler, the linker
 or the SDK can give another one. With `--source <folder>` the script takes
-whisper.cpp from a clean checkout of that commit instead of the network.
+whisper.cpp from a clean checkout of that commit instead of the network, and
+`build-stt.sh --verify <program>` checks a program that is already built.

@@ -135,15 +135,29 @@ jobs:
             --reporter=junit --reporter-outfile="$report"
           scripts/junit-no-skips.sh "$report"
       # bob#356 V2b 1b: the speech-to-text program. Two builds in different
-      # folders must give the same bytes; the proofs run the first.
+      # folders, one from the network and one from a checkout, must give the
+      # same bytes and print the commit and the sha256; the checkout stays
+      # clean. The proofs run the first.
       - name: Build the speech-to-text program twice
         run: |
           set -eu
           cmake --version
+          script=sidecar/reachy-voice/build-stt.sh
+          commit=$(sed -n 's/^COMMIT=\([0-9a-f]*\) .*/\1/p' "$script")
+          test "${#commit}" -eq 40
+          checkout="$RUNNER_TEMP/whisper-source"
+          git init -q "$checkout"
+          git -C "$checkout" fetch -q --depth 1 https://github.com/ggml-org/whisper.cpp "$commit"
+          git -C "$checkout" checkout -q --detach FETCH_HEAD
           mkdir "$RUNNER_TEMP/stt-one" "$RUNNER_TEMP/stt-another"
-          TMPDIR="$RUNNER_TEMP/stt-one" sidecar/reachy-voice/build-stt.sh "$RUNNER_TEMP/reachy-stt"
-          TMPDIR="$RUNNER_TEMP/stt-another" sidecar/reachy-voice/build-stt.sh "$RUNNER_TEMP/reachy-stt-again"
+          one=$(TMPDIR="$RUNNER_TEMP/stt-one" "$script" "$RUNNER_TEMP/reachy-stt")
+          another=$(TMPDIR="$RUNNER_TEMP/stt-another" "$script" --source "$checkout" "$RUNNER_TEMP/reachy-stt-again")
           cmp "$RUNNER_TEMP/reachy-stt" "$RUNNER_TEMP/reachy-stt-again"
+          sha256=$(shasum -a 256 "$RUNNER_TEMP/reachy-stt" | cut -d ' ' -f 1)
+          expected=$(printf 'commit=%s\nsha256=%s' "$commit" "$sha256")
+          test "$one" = "$expected"
+          test "$another" = "$expected"
+          test -z "$(git -C "$checkout" status --porcelain --ignored)"
       - name: Speech-to-text model cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -171,6 +185,7 @@ jobs:
           BOB_LAUNCHD_PROOFS: "1"
           BOB_STT_PROGRAM: ${{ runner.temp }}/reachy-stt
           BOB_STT_MODEL: ${{ runner.temp }}/ggml-tiny.en.bin
+          BOB_STT_SOURCE: ${{ runner.temp }}/whisper-source
         run: |
           set -eu
           report="$RUNNER_TEMP/stt-proofs.xml"

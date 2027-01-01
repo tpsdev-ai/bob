@@ -3,8 +3,10 @@
 // job (.github/workflows/voice-launcher.yml, "macos-launcher"), opt-in elsewhere.
 //
 //   BOB_STT_PROOFS=1      runs this file. It needs BOB_STT_PROGRAM, the
-//                         program that build-stt.sh built, and BOB_STT_MODEL, a
-//                         whisper.cpp model file for English.
+//                         program that build-stt.sh built, BOB_STT_MODEL, a
+//                         whisper.cpp model file for English, and
+//                         BOB_STT_SOURCE, a clean checkout of whisper.cpp at
+//                         the commit that build-stt.sh names.
 //   BOB_LAUNCHD_PROOFS=1  in addition, bootstraps one temporary socket job into
 //                         this account's GUI domain and boots it out afterwards.
 //                         Without a GUI session it FAILS with NO_GUI_SESSION.
@@ -14,10 +16,12 @@
 
 import { afterAll, describe, expect, it } from "bun:test";
 import { spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
   chmodSync,
   closeSync,
   copyFileSync,
+  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -59,8 +63,8 @@ const CODE = {
 const scratch = realpathSync(mkdtempSync(join(tmpdir(), "rv-stt-")));
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 
-/** The real path of the file that the environment variable names. */
-function required(name: "BOB_STT_PROGRAM" | "BOB_STT_MODEL"): string {
+/** The real path of what the environment variable names. */
+function required(name: "BOB_STT_PROGRAM" | "BOB_STT_MODEL" | "BOB_STT_SOURCE"): string {
   const path = process.env[name];
   if (!path) throw new Error(`BOB_STT_PROOFS=1 needs ${name}`);
   return realpathSync(path);
@@ -343,7 +347,7 @@ struct whisper_context *whisper_init_from_file_with_params(const char *path, str
     return (struct whisper_context *)(strcmp(path, "none") == 0 ? NULL : part);
 }
 struct whisper_full_params whisper_full_default_params(enum whisper_sampling_strategy strategy) {
-    return (struct whisper_full_params){strategy, 4, "auto", false, false, false, true, true, true, true};
+    return (struct whisper_full_params){strategy, 0, "auto", false, false, false, true, true, true, true};
 }
 int whisper_full(struct whisper_context *w, struct whisper_full_params p, const float *pcm, int count) {
     (void)w;
@@ -355,6 +359,7 @@ int whisper_full(struct whisper_context *w, struct whisper_full_params p, const 
     held = !zero(sound, sizeof sound) && !zero(samples, sizeof samples) && !zero(text, sizeof text);
     const char *wanted = getenv("STAND_IN");
     if (strcmp(wanted, "hang") == 0) for (;;) pause();
+    if (strcmp(wanted, "abort") == 0) abort();
     if (strcmp(wanted, "fail") == 0) return 1;
     int size = atoi(wanted);
     if (size > 0) { memset(part[0], 'a', (size_t)size - 1); part[1][0] = 'b'; }
@@ -443,12 +448,13 @@ describe.skipIf(!PROOFS)("bob#356 V2b 1b — stt.c over a stand-in for whisper.c
   });
 
   it(
-    "overwrites its sound, samples and text with zeros before it ends, also at the deadline",
+    "overwrites its sound, samples and text with zeros before it ends, also at the deadline and when whisper.cpp aborts",
     () => {
       for (const [mode, code] of [
         ["20", CODE.ok],
         ["4097", CODE.textLong],
         ["fail", CODE.whisper],
+        ["abort", CODE.whisper],
         ["hang", CODE.deadline],
       ] as const) {
         const { status, report } = standIn(mode);
@@ -651,11 +657,94 @@ describe.skipIf(!PROOFS)("bob#356 V2b 1b — build-stt.sh refuses before it buil
     expect(existsSync(output)).toBe(false);
   });
 
+  it("takes a clean checkout as far as cmake, and refuses one with a changed, an untracked or an ignored file", () => {
+    const folder = join(scratch, "whisper-source");
+    cpSync(required("BOB_STT_SOURCE"), folder, { recursive: true });
+    const build = () =>
+      spawnSync(BUILD, ["--source", folder, output], {
+        encoding: "utf8",
+        env: { PATH: tools(), TMPDIR: scratch },
+      });
+    const state = () =>
+      spawnSync("/usr/bin/git", ["-C", folder, "status", "--porcelain", "--ignored"], {
+        encoding: "utf8",
+      }).stdout;
+    // The stand-in for cmake fails: the clean checkout got past the check.
+    expect(state()).toBe("");
+    expect(build()).toMatchObject({
+      status: 1,
+      stdout: "",
+      stderr: "build-stt: BUILD_CMAKE_FAILED\n",
+    });
+    const readme = join(folder, "README.md");
+    const before = readFileSync(readme);
+    const cases: [string, string][] = [
+      [" M README.md\n", readme],
+      ["?? added.txt\n", join(folder, "added.txt")],
+      ["!! added.o\n", join(folder, "added.o")],
+    ];
+    for (const [listed, path] of cases) {
+      writeFileSync(path, "x");
+      expect(state()).toBe(listed);
+      expect(build(), listed).toMatchObject({
+        status: 1,
+        stdout: "",
+        stderr: "build-stt: BUILD_SOURCE_NOT_CLEAN\n",
+      });
+      if (path === readme) writeFileSync(path, before);
+      else rmSync(path);
+    }
+    expect(existsSync(output)).toBe(false);
+  }, 60_000);
+
   it("says that cmake is missing", () => {
     const result = spawnSync(BUILD, [output], { encoding: "utf8", env: { PATH: "/usr/bin:/bin" } });
     expect(result.status).toBe(1);
     expect(result.stderr).toBe("build-stt: BUILD_CMAKE_MISSING\n");
     expect(existsSync(output)).toBe(false);
+  });
+});
+
+describe.skipIf(!PROOFS)("bob#356 V2b 1b — build-stt.sh --verify reads a program back", () => {
+  const verify = (path: string) => {
+    const { status, stdout, stderr } = spawnSync(BUILD, ["--verify", path], { encoding: "utf8" });
+    return { status, stdout, stderr };
+  };
+  const refused = (code: string) => ({ status: 1, stdout: "", stderr: `build-stt: ${code}\n` });
+
+  it("prints the sha256 of the built program", () => {
+    const sha256 = createHash("sha256").update(readFileSync(program())).digest("hex");
+    expect(verify(program())).toEqual({ status: 0, stdout: `sha256=${sha256}\n`, stderr: "" });
+  });
+
+  it("refuses a program for another processor, for two, with a library from elsewhere, and what is no program", () => {
+    const source = join(scratch, "small.c");
+    writeFileSync(source, "int other(void);\nint main(void) { return 0; }\n");
+    const arm = ["-arch", "arm64"];
+    const intel = ["-arch", "x86_64"];
+    // The same source for arm64 alone passes, so each refusal below is about the difference.
+    expect(verify(compile(source, join(scratch, "small"), arm)).status).toBe(0);
+    for (const [name, flags] of [
+      ["intel", intel],
+      ["both", [...arm, ...intel]],
+    ] as const) {
+      expect(verify(compile(source, join(scratch, name), [...flags])), name).toEqual(
+        refused("BUILD_NOT_ARM64"),
+      );
+    }
+    const code = join(scratch, "other.c");
+    writeFileSync(code, "int other(void) { return 0; }\n");
+    const library = join(scratch, "libother.dylib");
+    compile(code, library, [...arm, "-dynamiclib", "-install_name", library]);
+    expect(verify(compile(source, join(scratch, "linked"), [...arm, library]))).toEqual(
+      refused("BUILD_FOREIGN_LIBRARY"),
+    );
+    // An object file is for arm64 too, but names no library.
+    expect(verify(compile(source, join(scratch, "small.o"), [...arm, "-c"]))).toEqual(
+      refused("BUILD_LIBRARIES_UNREADABLE"),
+    );
+    expect(verify(source)).toEqual(refused("BUILD_NOT_ARM64"));
+    expect(verify(join(scratch, "absent"))).toEqual(refused("BUILD_PROGRAM_UNREADABLE"));
   });
 });
 
