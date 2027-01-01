@@ -425,3 +425,53 @@ describe("bob#356 — the playback and long-line steps", () => {
     expect(result.rows[1].reason).toContain("no started");
   });
 });
+
+describe("bob#356 — the mute and cable steps", () => {
+  const withEars = (ears: Record<string, unknown>, over: Record<string, unknown> = {}) =>
+    healthLine({ ...over, ears: { ...(healthLine().ears as Record<string, unknown>), ...ears } });
+
+  it("passes both when the button and the cable answer", async () => {
+    const stub = await startStub((cmd, s) => {
+      if (cmd.command === "configure") s.write(healthLine());
+    });
+    const result = await runListening(stub, {
+      only: ["mute", "cable"],
+      onOut: (text) => {
+        if (text.startsWith("Press the mute"))
+          setTimeout(() => stub.write(healthLine({ muted: true })), 5);
+        if (text === "Press it again.") setTimeout(() => stub.write(healthLine()), 5);
+        if (text === "Pull out the cable.") {
+          setTimeout(
+            () => stub.write(withEars({ state: "error", code: "VOICE_DEVICE_UNAVAILABLE" })),
+            5,
+          );
+        }
+        if (text === "Plug it in again.") setTimeout(() => stub.write(healthLine()), 5);
+      },
+    });
+    expect(result.rows.map((r) => `${r.step} ${r.result}`)).toEqual([
+      "handshake ok",
+      "mute ok",
+      "cable ok",
+    ]);
+    expect(result.exit).toBe(0);
+  });
+
+  it("fails mute when the button never reports muted", async () => {
+    const stub = await startStub((cmd, s) => {
+      if (cmd.command === "configure") s.write(healthLine());
+    });
+    const result = await runListening(stub, { only: ["mute"], limits: { mute: 80 } });
+    expect(result.rows[1].result).toBe("failed");
+    expect(result.rows[1].reason).toContain("no muted line");
+  });
+
+  it("fails cable when the device code never comes", async () => {
+    const stub = await startStub((cmd, s) => {
+      if (cmd.command === "configure") s.write(healthLine());
+    });
+    const result = await runListening(stub, { only: ["cable"], limits: { cable: 80 } });
+    expect(result.rows[1].result).toBe("failed");
+    expect(result.rows[1].reason).toContain("no VOICE_DEVICE_UNAVAILABLE");
+  });
+});

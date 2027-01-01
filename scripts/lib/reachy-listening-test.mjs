@@ -263,6 +263,8 @@ const STEPS = [
   { name: "talk", run: stepTalk },
   { name: "playback", run: stepPlayback },
   { name: "long-line", run: stepLongLine },
+  { name: "mute", run: stepMute },
+  { name: "cable", run: stepCable },
 ];
 
 /** The next transcript, or `none` when the wait runs out, or `skip`. */
@@ -351,6 +353,80 @@ async function stepTalk(ctx) {
     reason: named === 0 ? undefined : `${named} of the transcripts had the name`,
     note: `without-name ${quiet}, with-name ${named}`,
   };
+}
+
+/** The next health line that satisfies `ok`, or `timeout`/`skip`. Transcripts
+ *  are printed as they come. */
+async function waitHealth(ctx, ms, ok) {
+  const deadline = nowMs() + ms;
+  for (;;) {
+    const left = deadline - nowMs();
+    if (left <= 0) return { timeout: true };
+    const next = await ctx.take(left);
+    if (next.skip) return { skip: true };
+    if (next.fatal) throw ctx.fatal(next.fatal);
+    if (next.timeout) return { timeout: true };
+    const item = next.item;
+    if (item.kind === "health" && ok(item.health)) return { health: item.health };
+    if (item.kind === "transcript") ctx.transcript(item.transcript.text);
+  }
+}
+
+/** 7. `mute`: the hardware button reports muted, then unmuted and listening. */
+async function stepMute(ctx) {
+  const started = nowMs();
+  ctx.write("Press the mute button on the device.");
+  const on = await waitHealth(ctx, ctx.lim.mute, (h) => h.muted === true);
+  if (on.skip) return { result: "skipped" };
+  if (on.timeout) {
+    return { result: "failed", reason: `no muted line within ${ctx.lim.mute} ms` };
+  }
+  const muted = nowMs() - started;
+  ctx.write("Press it again.");
+  const off = await waitHealth(
+    ctx,
+    ctx.lim.mute,
+    (h) => h.muted === false && h.ears?.state === "listening",
+  );
+  if (off.skip) return { result: "skipped" };
+  if (off.timeout) {
+    return {
+      result: "failed",
+      reason: `no unmuted, listening line within ${ctx.lim.mute} ms`,
+      times: { muted },
+    };
+  }
+  return { result: "ok", times: { muted, unmuted: nowMs() - started - muted } };
+}
+
+/** 8. `cable`: the device reports unavailable, then listens again. */
+async function stepCable(ctx) {
+  const started = nowMs();
+  ctx.write("Pull out the cable.");
+  const out = await waitHealth(
+    ctx,
+    ctx.lim.cable,
+    (h) => h.ears?.code === "VOICE_DEVICE_UNAVAILABLE",
+  );
+  if (out.skip) return { result: "skipped" };
+  if (out.timeout) {
+    return {
+      result: "failed",
+      reason: `no VOICE_DEVICE_UNAVAILABLE within ${ctx.lim.cable} ms`,
+    };
+  }
+  const unplugged = nowMs() - started;
+  ctx.write("Plug it in again.");
+  const back = await waitHealth(ctx, ctx.lim.cable, (h) => h.ears?.state === "listening");
+  if (back.skip) return { result: "skipped" };
+  if (back.timeout) {
+    return {
+      result: "failed",
+      reason: `no listening line within ${ctx.lim.cable} ms after the cable went back`,
+      times: { unplugged },
+    };
+  }
+  return { result: "ok", times: { unplugged, replugged: nowMs() - started - unplugged } };
 }
 
 /** Send one `say` and watch its playback lines: `started`, then `ended`. A
