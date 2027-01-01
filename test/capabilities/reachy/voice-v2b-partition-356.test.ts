@@ -164,7 +164,7 @@ describe("bob#356 V2b — a capture-on core whose ears pass (the control for the
     expect(c.wired.link().ears).toBe("listening");
     expect(c.earsRefused()).toEqual([]);
     expect(await c.transcript()).toEqual({ kind: "admitted", action: "voice" });
-    expect(c.submitted).toEqual([ADDRESSED]);
+    expect(c.submitted).toEqual(["what time is it"]);
     expect(await c.say()).toBe("say: Standup in five minutes.");
   });
 

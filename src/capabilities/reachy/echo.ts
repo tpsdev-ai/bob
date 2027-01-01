@@ -4,16 +4,17 @@
 // The shipped sidecar sends no transcripts (V2b adds that producer); V2a's
 // transcripts come from tests. bob keeps a text heuristic as a backstop:
 //
-//   * PLAYBACK INTERLOCK: a transcript that arrives during bob's ESTIMATED
-//     playback window is dropped. The window is estimated from the line's text
-//     (`estimatedPlaybackMs`, with no upper cap), not reported by the sidecar;
-//     bob observes no actual playback completion.
+//   * PLAYBACK INTERLOCK: a transcript that arrives during a recorded line's
+//     playback window is dropped. The window starts at the line's estimated
+//     playback end, and on a capture-on link a `playback` line for that say
+//     moves it to the LATER of the estimate and its `ended`/`failed` plus
+//     `PLAYBACK_TAIL_MS`. The estimate comes from the line's text
+//     (`estimatedPlaybackMs`, with no upper cap).
 //   * SAY-MATCH: a transcript that closely matches a line recorded for an
 //     attempted `say` (recorded BEFORE the send, which can fail) is dropped
-//     for `windowMs` after that line's ESTIMATED playback end.
-//     If a device takes longer to play a line than its estimate, a transcript
-//     of it can arrive after the window has ended; the estimate, not the
-//     device, sets the bound.
+//     for `windowMs` after that line's playback end (the later point above).
+//     A transcript of a line the device is still playing therefore drops
+//     until the sidecar confirms the end plus the tail.
 //     Normalization is NFKC, lowercase, punctuation and whitespace folded to
 //     single spaces. A line matches when the WHOLE line matches, when the
 //     whole transcript is a PART of the line, or when the transcript CONTAINS
@@ -32,8 +33,14 @@
 // admission, and it is deliberately conservative: genuine barge-in during the
 // estimated playback is dropped too.
 
-/** The say-match window after a recorded line's estimated playback end. */
+/** The say-match window after a recorded line's playback end. */
 export const ECHO_WINDOW_MS = 10_000;
+/** bob#356 V2b: the tail after a terminal `playback` phase before the line's
+ *  playback ends. */
+export const PLAYBACK_TAIL_MS = 500;
+/** bob#356 V2b: the time after the estimated playback end in which a terminal
+ *  `playback` phase must arrive; past it bob closes the link. */
+export const PLAYBACK_UNCONFIRMED_MS = 5_000;
 /** Similarity at or above which a transcript counts as a recorded line. */
 export const ECHO_SIMILARITY = 0.9;
 /** The length of the part of a long line that say-match looks for. */
@@ -186,6 +193,8 @@ export function estimatedPlaybackMs(text: string): number {
 }
 
 interface Spoken {
+  /** The bob-issued playback id, when the caller has one. */
+  id?: string;
   normalized: string;
   atMs: number;
   playbackUntilMs: number;
@@ -206,9 +215,11 @@ export class EchoGuard {
   ) {}
 
   /** Record the text of an attempted say or ask, before it is sent (the send
-   *  can still fail; the record stands either way). */
-  record(text: string, nowMs: number): void {
+   *  can still fail; the record stands either way). `id` is the bob-issued
+   *  playback id, so a terminal `playback` line can move the line's end. */
+  record(text: string, nowMs: number, id?: string): void {
     this.spoken.push({
+      ...(id !== undefined ? { id } : {}),
       normalized: normalizeSpeech(text),
       atMs: nowMs,
       playbackUntilMs: nowMs + this.playbackMs(text),
@@ -220,15 +231,27 @@ export class EchoGuard {
     this.prune(nowMs);
   }
 
-  /** Playback interlock: some recorded text is still inside its estimated
-   *  playback window. */
+  /** Playback interlock: some recorded text is still inside its playback
+   *  window (see `confirmPlayback`). */
   playbackActive(nowMs: number): boolean {
     return this.spoken.some((s) => nowMs < s.playbackUntilMs);
   }
 
+  /** bob#356 V2b: a terminal `playback` phase for this id arrived at `atMs`.
+   *  The line's playback ends at the LATER of its estimate and the terminal
+   *  plus `tailMs`, so an early terminal never shortens the guard and a late
+   *  one keeps it. Returns false when no recorded line carries this id. */
+  confirmPlayback(id: string, atMs: number, tailMs: number = PLAYBACK_TAIL_MS): boolean {
+    const line = this.spoken.find((s) => s.id === id);
+    if (line === undefined) return false;
+    const until = atMs + tailMs;
+    if (until > line.playbackUntilMs) line.playbackUntilMs = until;
+    return true;
+  }
+
   /** Say-match: the transcript matches text recorded for an attempted say. The window
-   *  starts at that line's ESTIMATED playback end (`playbackMs`), so a long line
-   *  keeps its window for as long as its estimated playback lasts. */
+   *  starts at that line's playback end (see `confirmPlayback`), so a long line
+   *  keeps its window for as long as its playback lasts. */
   matchesRecentSay(text: string, nowMs: number): boolean {
     const normalized = normalizeSpeech(text);
     if (normalized.length === 0) return false;

@@ -217,29 +217,79 @@ export type Decision =
   | { kind: "admitted"; action: string; orgEvent: OrgEvent }
   | { kind: "refused"; action: string; reason: string };
 
-/** `addressed` = the transcript text contains the wake name OR a window of
- *  words within the length-based edit allowance below of it, recomputed in bob
- *  and not taken from the sidecar's `wakeHeard` flag. This is a TEXT matcher
- *  over normalized words, so a transcript that renders the name as a near-miss
- *  ("Hey Dervis" for jarvis) still counts. It accepts "dervis" (two
- *  edits from a six-letter name) and rejects "travis" (three). */
-export function addressed(text: string, wakeName: string): boolean {
-  if (!wakeName) return false;
+const WORD_CHAR = /[\p{L}\p{N}]/u;
+const WORD_RUN = /[\p{L}\p{N}]+/gu;
+
+/** One original word run and the normalized words it produced. */
+interface OriginalWord {
+  start: number;
+  end: number;
+  words: string[];
+}
+
+/** The original text after the wake name, or null when no window matches.
+ *
+ *  The match runs on the normalized words (the same NFKC, lowercase and
+ *  punctuation folding as the echo guard): among all windows of `wakeName`'s
+ *  word count within the length-based edit allowance, the one with the fewest
+ *  edits, and of those the earliest. The cut is made on the ORIGINAL text at
+ *  the end of the window's last original word, skipping the punctuation and
+ *  spaces directly after the name; the text keeps its capitals and
+ *  punctuation. An empty string means the name was found but nothing follows
+ *  it. A normalized word index is not a character offset (`don't` becomes two
+ *  normalized words, and NFKC can change lengths), so each normalized word is
+ *  mapped back to the original word run it came from. */
+export function afterName(text: string, wakeName: string): string | null {
+  if (!wakeName) return null;
   const name = normalizeSpeech(wakeName).split(" ").filter(Boolean);
-  if (name.length === 0) return false;
-  const words = normalizeSpeech(text).split(" ").filter(Boolean);
-  if (words.length < name.length) return false;
+  if (name.length === 0) return null;
   const phrase = name.join(" ");
   // The bound, by the normalized phrase's length: 1 edit for four characters or
   // fewer, 2 up to eight, 3 beyond that. It accepts "dervis" for jarvis (two
   // edits) and rejects "travis" (three edits from a six-letter name).
   const maxEdits = phrase.length <= 4 ? 1 : phrase.length <= 8 ? 2 : 3;
-  for (let i = 0; i + name.length <= words.length; i++) {
-    if (name.every((part, k) => words[i + k] === part)) return true;
-    const window = words.slice(i, i + name.length).join(" ");
-    if (editDistance(window, phrase) <= maxEdits) return true;
+
+  const originals: OriginalWord[] = [];
+  const words: string[] = [];
+  const fromOriginal: number[] = [];
+  for (const match of text.matchAll(WORD_RUN)) {
+    const parts = normalizeSpeech(match[0]).split(" ").filter(Boolean);
+    if (parts.length === 0) continue;
+    const at = originals.length;
+    originals.push({ start: match.index, end: match.index + match[0].length, words: parts });
+    for (const word of parts) {
+      words.push(word);
+      fromOriginal.push(at);
+    }
   }
-  return false;
+  if (words.length < name.length) return null;
+
+  let bestStart = -1;
+  let bestEdits = Infinity;
+  for (let i = 0; i + name.length <= words.length; i++) {
+    const window = words.slice(i, i + name.length).join(" ");
+    const edits = editDistance(window, phrase);
+    if (edits > maxEdits) continue;
+    // Fewer edits wins; on a tie the earliest window stays.
+    if (edits < bestEdits) {
+      bestEdits = edits;
+      bestStart = i;
+    }
+  }
+  if (bestStart < 0) return null;
+
+  const last = originals[fromOriginal[bestStart + name.length - 1] ?? -1];
+  if (last === undefined) return null;
+  let cut = last.end;
+  while (cut < text.length && !WORD_CHAR.test(text[cut] ?? "")) cut++;
+  return text.slice(cut);
+}
+
+/** True when a transcript is addressed to the wake name: `afterName` found a
+ *  window and something follows it. */
+export function addressed(text: string, wakeName: string): boolean {
+  const spoken = afterName(text, wakeName);
+  return spoken !== null && spoken.length > 0;
 }
 
 /** `speakerVerified` = speakerId maps to an enrolled member in BOB's enrolment. */

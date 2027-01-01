@@ -17,6 +17,9 @@
 //     including speakerId)
 //   {"type":"proposal","action":…,"args":{…},"confidence":num,"inputs":[id]}
 //   {"type":"presence","count":n,"known":[id]}
+//   {"type":"playback","playbackId":"play_…","phase":"started|ended|failed"}
+//     (bob#356 V2b: the sidecar's report for a `say` bob sent on this
+//     connection; strict, no other field)
 //   {"type":"health","protocol":"reachy-voice/2",…}   (bob#356, below)
 //
 // bob#356 — the `reachy-voice/2` handshake. On every connection bob first
@@ -184,6 +187,7 @@ export type DecodedLine =
   | { kind: "transcript"; transcript: Transcript }
   | { kind: "proposal"; proposal: Proposal }
   | { kind: "presence"; presence: { count: number; known: string[] } }
+  | { kind: "playback"; playback: { playbackId: string; phase: PlaybackPhase } }
   | { kind: "health"; health: SidecarHealth }
   // `protocol: true` marks a health line that failed the strict schema: a
   // handshake failure (disconnect and an attempted alarm), not a per-line audit.
@@ -224,7 +228,27 @@ export const OVERSIZED_LINE: unique symbol = Symbol("reachy.oversized-line");
 
 /** The fixed reason for a line whose `type` is missing or not one bob knows. */
 export const UNRECOGNISED_LINE_REASON =
-  "unrecognised line type (not transcript, proposal, presence or health)";
+  "unrecognised line type (not transcript, proposal, presence, playback or health)";
+
+/** The phases a playback line may carry (bob#356 V2b). `started` is sent just
+ *  before the sound goes out; exactly one `ended` or `failed` follows. */
+export const PLAYBACK_PHASES = ["started", "ended", "failed"] as const;
+export type PlaybackPhase = (typeof PLAYBACK_PHASES)[number];
+
+/** The id form bob issues for a `say` (`play_` and a UUID). A playback line
+ *  whose id is any other shape is malformed. */
+export const PLAYBACK_ID_PATTERN =
+  "^play_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$";
+
+const PLAYBACK_LINE = Type.Object(
+  {
+    type: Type.Literal("playback"),
+    playbackId: Type.String({ pattern: PLAYBACK_ID_PATTERN }),
+    phase: Type.Union([Type.Literal("started"), Type.Literal("ended"), Type.Literal("failed")]),
+  },
+  // The line carries nothing else: an extra field is malformed.
+  { additionalProperties: false },
+);
 
 /** Decode one line (a raw string or an already-parsed object) into a DecodedLine. */
 export function decodeLine(raw: unknown): DecodedLine {
@@ -271,6 +295,12 @@ export function decodeLine(raw: unknown): DecodedLine {
       presence: { count: obj.count as number, known: obj.known as string[] },
     };
   }
+  if (type === "playback" && Value.Check(PLAYBACK_LINE, obj)) {
+    return {
+      kind: "playback",
+      playback: { playbackId: obj.playbackId as string, phase: obj.phase as PlaybackPhase },
+    };
+  }
   if (type === "health") {
     if (Value.Check(HEALTH_LINE, obj)) return { kind: "health", health: obj as SidecarHealth };
     // Content-free: name the protocol failure, never echo the sidecar's values.
@@ -283,7 +313,7 @@ export function decodeLine(raw: unknown): DecodedLine {
   // Content-free: a known type that failed its schema is named by that type;
   // another `type`, or none, gets the fixed reason, and no value from the line is copied
   // into the reason, the log or the audit.
-  if (type === "proposal" || type === "presence")
+  if (type === "proposal" || type === "presence" || type === "playback")
     return { kind: "malformed", reason: `${type} line failed its schema` };
   return { kind: "malformed", reason: UNRECOGNISED_LINE_REASON };
 }

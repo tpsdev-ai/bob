@@ -374,7 +374,7 @@ describe("bob#356 V2a — an addressed transcript goes through admitTurn as voic
       await waitFor(() => bob.admissions.length === 1, "the voice admission");
       await bob.settle();
       const call = must(bob.admissions[0], "the admission");
-      expect(call.text).toBe("Hey Dervis, what time is it?");
+      expect(call.text).toBe("what time is it?");
       expect(call.origin).toMatchObject({ kind: "voice", speakerVerified: false });
       if (call.origin.kind !== "voice") throw new Error("not a voice origin");
       expect(call.origin.utteranceId).toMatch(/^utt_[0-9a-f-]{36}$/);

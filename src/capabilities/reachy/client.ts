@@ -19,7 +19,7 @@ import { OVERSIZED_LINE } from "./wire.js";
 export const MAX_LINE_BYTES = 64 * 1024;
 
 export interface SidecarLine {
-  type: "transcript" | "proposal" | "presence" | "health";
+  type: "transcript" | "proposal" | "presence" | "playback" | "health";
   [k: string]: unknown;
 }
 

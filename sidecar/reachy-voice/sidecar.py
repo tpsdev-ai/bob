@@ -24,6 +24,11 @@ Protocol (reachy-voice/2, one JSON object per line, bob -> sidecar commands
      ears {state "off", code null, sttModelHash null}.
   3. after that: `say` {text, playbackId} speaks one line; `state` and `health`
      answer with the current health line; another `configure` re-configures.
+     For a `say` whose playbackId is valid, the sidecar sends `playback` lines
+     on THIS connection: `started` just before the sound goes out, then exactly
+     one `ended` (the output confirmed its end) or `failed` (every other way
+     out of `speak`, including a refused or muted `say`). Logs keep a digest of
+     the id.
 
 Speech (local text-to-speech with Piper, played from memory):
   - the text is validated again here (one line, 1-500 characters);
@@ -77,7 +82,7 @@ import subprocess
 import sys
 import time
 
-SIDECAR_VERSION = "0.2.0"
+SIDECAR_VERSION = "0.3.0"
 PROTOCOL = "reachy-voice/2"
 PROFILE = "voice"  # the device profile: a speakerphone, no body (V1 drives only the speaker)
 MAX_LINE_BYTES = 64 * 1024
@@ -202,25 +207,30 @@ class Mouth:
             return None, "say.synth_failed"
         return b"".join(chunks), None
 
-    def speak(self, text, playback_id):
+    def speak(self, text, playback_id, report):
         tag = digest(playback_id)
+
+        def failed(event, **fields):
+            log(event, playback=tag, **fields)
+            report("failed")
+
         try:
             pcm, refused = self.synthesize(text)
         except subprocess.TimeoutExpired:
-            log("say.timeout", playback=tag)
-            return False
+            failed("say.timeout")
+            return
         except OSError as err:
-            log("say.error", playback=tag, error=type(err).__name__)
-            return False
+            failed("say.error", error=type(err).__name__)
+            return
         if refused:
-            log(refused, playback=tag)
-            return False
+            failed(refused)
+            return
         if not pcm:
-            log("say.synth_empty", playback=tag)
-            return False
+            failed("say.synth_empty")
+            return
         if len(pcm) % SAMPLE_BYTES:
-            log("say.synth_misaligned", playback=tag)
-            return False
+            failed("say.synth_misaligned")
+            return
         # Not a with-block: sounddevice's __enter__ starts the stream, and a
         # start that raises skips __exit__, which would leave the native stream
         # open. Once the stream is constructed, close() is called in every case,
@@ -229,15 +239,18 @@ class Mouth:
             stream = self.output.RawOutputStream(samplerate=self.rate, channels=1, dtype="int16")
             try:
                 stream.start()
+                # The sound is about to go out.
+                report("started")
                 stream.write(pcm)
                 stream.stop()  # plays out what the stream accepted
             finally:
                 stream.close()
         except Exception as err:  # sounddevice raises PortAudioError and others
-            log("say.play_failed", playback=tag, error=type(err).__name__)
-            return False
+            failed("say.play_failed", error=type(err).__name__)
+            return
+        # stop() returned and close() succeeded: the output confirmed its end.
+        report("ended")
         log("say.spoken", playback=tag)
-        return True
 
 
 def voice_rate(model):
@@ -299,6 +312,14 @@ class Session:
     def send(self, obj):
         self.conn.sendall((json.dumps(obj, separators=(",", ":")) + "\n").encode("utf-8"))
 
+    def playback_reporter(self, playback_id):
+        """A reporter for this say, bound to THIS connection."""
+
+        def report(phase):
+            self.send({"type": "playback", "playbackId": playback_id, "phase": phase})
+
+        return report
+
     def health(self):
         return {
             "type": "health",
@@ -355,13 +376,16 @@ class Session:
         if name == "say":
             text = args.get("text")
             playback_id = args.get("playbackId")
-            if set(args.keys()) != {"text", "playbackId"}:
-                log("say.refused", reason="fields")
-                return
+            # Read the id first: every refusal after this point reports failed.
             if not isinstance(playback_id, str) or not PLAYBACK_ID.match(playback_id):
                 log("say.refused", reason="playbackId")
                 return
             tag = digest(playback_id)
+            report = self.playback_reporter(playback_id)
+            if set(args.keys()) != {"text", "playbackId"}:
+                log("say.refused", reason="fields")
+                report("failed")
+                return
             if (
                 not isinstance(text, str)
                 or not (1 <= len(text) <= MAX_TEXT_CHARS)
@@ -369,11 +393,13 @@ class Session:
                 or "\n" in text
             ):
                 log("say.refused", playback=tag, reason="text")
+                report("failed")
                 return
             if self.device_muted:
                 log("say.muted", playback=tag)
+                report("failed")
                 return
-            self.mouth.speak(text, playback_id)
+            self.mouth.speak(text, playback_id, report)
             return
         log("command.unsupported")
 
