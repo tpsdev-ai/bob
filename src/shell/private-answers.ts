@@ -35,7 +35,7 @@ import type { TrailRecorder } from "./trail/record.js";
 import type { TurnAdmission } from "./turn-admission.js";
 
 export const NO_ANSWER_LINE = "I couldn't check that. Please try again.";
-/** What the terminal is given of `text`: CRLF, CR, U+2028 and U+2029 as LF, a tab as a space,
+/** `text` cleaned, before `terminalText` wraps it: CRLF, CR, U+2028 and U+2029 as LF, a tab as a space,
  *  trimmed at both ends, without other control, format, unassigned and ignorable characters, and
  *  with a space after a colon between a letter and a non-space, and after a dot before a letter and
  *  another letter or combining mark: most addresses are no links then. */
@@ -804,7 +804,7 @@ export function createPrivateAnswers(options: PrivateAnswersOptions): AnswerQues
     const closed = opening?.then((reads) => reads.close());
     const settled = closed?.then(() => lookup).catch(() => {});
     show(text);
-    // What the terminal is given. A question without an answer stays too: the next one can refer to it.
+    // Cleaned, and not wrapped. A question without an answer stays too: the next one can refer to it.
     const asked = {
       question: clip(question, EARLIER_QUESTION),
       answer: clip(clean(text) || NO_ANSWER_LINE, EARLIER_ANSWER),
