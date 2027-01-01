@@ -160,11 +160,16 @@ elif sudo /usr/bin/python3 -I -m pip install --no-deps --only-binary=:all: --req
   PIPER_INSTALL=ok
   # The PortAudio library, the TensorFlow Lite library and the wake word model
   # that the wheels bundle, against their pins, before the new lib replaces the
-  # old one.
+  # old one. shasum passes over a line that it cannot read, so wakeword.sha256 has
+  # to name exactly its two files, each behind a hash.
   (cd "$PIPER_DIR/lib.new" && /usr/bin/shasum -a 256 -s -c "$REPO/sidecar/reachy-voice/portaudio.sha256") ||
     PIPER_INSTALL=portaudio-mismatch
-  (cd "$PIPER_DIR/lib.new" && /usr/bin/shasum -a 256 -s -c "$REPO/sidecar/reachy-voice/wakeword.sha256") ||
-    PIPER_INSTALL=wakeword-mismatch
+  WAKEWORD="$REPO/sidecar/reachy-voice/wakeword.sha256"
+  (cd "$PIPER_DIR/lib.new" && /usr/bin/shasum -a 256 -s -c "$WAKEWORD" &&
+    ! grep -qvE '^[0-9a-f]{64}  ' "$WAKEWORD" &&
+    [ "$(sed -E 's/^[0-9a-f]{64}  //' "$WAKEWORD" | sort)" = "$(printf '%s\n' \
+      pymicro_wakeword/lib/libtensorflowlite_c.dylib pymicro_wakeword/models/hey_jarvis.tflite)" ]) ||
+    PIPER_INSTALL=wakeword-unverified
 fi
 if [ "$PIPER_INSTALL" = ok ]; then
   # Absent is fine; any other inspection failure is a distinct state and stops.
@@ -226,8 +231,8 @@ if [ "$PIPER_INSTALL" = swap-dir-present ]; then
   echo "reachy-voice: $PIPER_DIR/lib.new or $PIPER_DIR/lib.old exists after the cleanup step; refusing to start the swap. Remove or inspect it and rerun this step." >&2
 elif [ "$PIPER_INSTALL" = wrong-mac ]; then
   echo "reachy-voice: the pinned wheels are for a Mac with Apple's chip and macOS 15 or later (PIPER_INSTALL=wrong-mac); pip did not run and $PIPER_DIR/lib was not replaced. Stop here." >&2
-elif [ "$PIPER_INSTALL" = wakeword-mismatch ]; then
-  echo "reachy-voice: the TensorFlow Lite library or the wake word model in $PIPER_DIR/lib.new does not match wakeword.sha256 (PIPER_INSTALL=wakeword-mismatch); $PIPER_DIR/lib was not replaced. Stop here." >&2
+elif [ "$PIPER_INSTALL" = wakeword-unverified ]; then
+  echo "reachy-voice: the TensorFlow Lite library and the wake word model in $PIPER_DIR/lib.new could not be verified against wakeword.sha256 (PIPER_INSTALL=wakeword-unverified); $PIPER_DIR/lib was not replaced. Stop here." >&2
 elif [ "$PIPER_INSTALL" = portaudio-mismatch ]; then
   echo "reachy-voice: the PortAudio library in $PIPER_DIR/lib.new does not match portaudio.sha256 (PIPER_INSTALL=portaudio-mismatch); $PIPER_DIR/lib was not replaced. Stop here." >&2
 elif [ "$PIPER_INSTALL" = restore-failed ]; then
@@ -290,8 +295,9 @@ line is accepted only for the distribution's own `RECORD` and for a `.pyc` under
 wheel's copy, so the hashed line for that same path is not compared). A file `RECORD` does
 not list is not enumerated. The files that `portaudio.sha256` and
 `wakeword.sha256` name under `lib` must each resolve inside `lib` and match their
-sha256; step 3 checks the same pins before the swap. The release check does not
-read `$PIPER_DIR/models/silero_vad.onnx`. `--piper-model-sha256`
+sha256; step 3 checks the same pins before the swap. Both refuse a `wakeword.sha256`
+that does not hold one line for each of its two files and nothing else. The release
+check does not read `$PIPER_DIR/models/silero_vad.onnx`. `--piper-model-sha256`
 is the voice model's: the sidecar refuses to start when the model differs, and
 when `--work-dir` is not an absolute path.
 
