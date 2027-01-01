@@ -113,7 +113,6 @@ export function editAllowance(length: number, threshold: number = ECHO_SIMILARIT
  *  (the characters before the substring are free; the ones after it are not
  *  charged either, because the answer is the smallest value on the last row). */
 export function substringDistance(pattern: string, text: string): number {
-  if (pattern.length === 0) return 0;
   let previous = new Array<number>(text.length + 1).fill(0);
   for (let i = 1; i <= pattern.length; i++) {
     const current = new Array<number>(text.length + 1);
@@ -287,8 +286,8 @@ export class EchoGuard {
     return this.spoken.some((s) => {
       if (s.normalized.length === 0) return false;
       if (nowMs > s.playbackUntilMs + this.windowMs) return false;
-      // The whole line, then the two part rules. The length gap that the
-      // allowance cannot cover is rejected before either edit walk.
+      // The whole line, then the two part rules. A length gap larger than the
+      // allowance skips the edit walk over the whole line.
       const allowance = editAllowance(Math.max(normalized.length, s.normalized.length));
       if (
         Math.abs(normalized.length - s.normalized.length) <= allowance &&

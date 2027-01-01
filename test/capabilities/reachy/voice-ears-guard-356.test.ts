@@ -4,7 +4,7 @@
 // The gate (capture on, a trained and listening ears part, the wait after a new
 // connection) is exercised through the real capability; the echo guard's part
 // rules through `EchoGuard` itself and against a plain search over every
-// substring. Each case fails without the line it is for.
+// substring.
 import { describe, expect, it } from "bun:test";
 import {
   type OrgEventStore,
@@ -56,11 +56,20 @@ type Health = Record<string, unknown>;
 
 /** A voice-profile capability on a recorder channel, capture on and listening
  *  by default, on a clock the case moves. */
-function world(o: { capture?: boolean; over?: Health } = {}) {
+function world(
+  o: {
+    capture?: boolean;
+    playbackMs?: (text: string) => number;
+    echoWindowMs?: number;
+    /** Runs inside an admitted voice turn, with that turn's own origin. */
+    during?: () => Promise<unknown>;
+  } = {},
+) {
   const store = new FakeStore();
   const logs: string[] = [];
   const submitted: string[] = [];
   const clock = testClock();
+  let origin: TurnOrigin = { kind: "run" };
   const state: PolicyState = {
     profile: "voice",
     wakeName: "jarvis",
@@ -86,10 +95,15 @@ function world(o: { capture?: boolean; over?: Health } = {}) {
     sidecarVersion: TEST_SIDECAR_VERSION,
     ...TEST_CAPTURE_ON,
     ...(o.capture === false ? { capture: false } : {}),
+    ...(o.playbackMs !== undefined ? { playbackMs: o.playbackMs } : {}),
+    ...(o.echoWindowMs !== undefined ? { echoWindowMs: o.echoWindowMs } : {}),
     monotonicMs: clock.now,
-    readOrigin: () => ({ kind: "run" }),
-    admitVoiceTurn: async (_origin, text) => {
+    readOrigin: () => origin,
+    admitVoiceTurn: async (voice, text) => {
       submitted.push(text);
+      origin = voice;
+      await o.during?.();
+      origin = { kind: "run" };
       return [];
     },
     log: (m) => logs.push(m),
@@ -123,14 +137,14 @@ const LONG_LINE =
   "the two signed pages and your badge. The door code is on the badge, and the coffee machine is " +
   "in the corner by the window. Tell the people at the front desk that you are expected, and take " +
   "the stairs on the left rather than the lift. If the room is locked, call the office and someone " +
-  "will come up with the key within a few minutes of your call.";
+  "will come up with the key within a few minutes of your call. Lunch is at one and we can walk over to the old garden then.";
 
 const dropLine = (text: string) => `reachy: dropped a transcript (${text}); not admitted`;
 
 describe("bob#356 V2b — the playback interlock counts a long line in full", () => {
   it("an addressed transcript unrelated to a 500-character line, 20 s into it, drops", async () => {
-    expect(LONG_LINE.length).toBeGreaterThan(400);
-    expect(estimatedPlaybackMs("x".repeat(500))).toBe(30_600);
+    expect(LONG_LINE.length).toBe(500);
+    expect(estimatedPlaybackMs(LONG_LINE)).toBe(30_600);
     const w = world();
     await w.connect();
     expect(await w.speak(LONG_LINE)).toMatchObject({ kind: "admitted" });
@@ -196,6 +210,47 @@ describe("bob#356 V2b — say-match also knows the parts of a long line", () => 
       await w.transcript("jarvis, before that the printxd agenda is in the room, what else"),
     ).toEqual({ kind: "none" });
     expect(w.logs).toContain("reachy: dropped a transcript (echo guard: say-match); not admitted");
+  });
+
+  it("a few words out of the line drop, one misheard letter included; two are another sentence", async () => {
+    const line = "the room is on the second floor and the door code is on your badge";
+    const guard = new EchoGuard();
+    guard.record(line, 0);
+    const after = estimatedPlaybackMs(line) + 1;
+    // 13 characters, too few for a 24-character part: one edit is allowed.
+    expect(guard.check("on your badge", after)).toBe("say-match");
+    expect(guard.check("on yoor badge", after)).toBe("say-match");
+    expect(guard.check("on yoor bagge", after)).toBeNull();
+
+    const w = world();
+    await w.connect();
+    const named = "jarvis, the door code is on your badge and the coffee is fresh";
+    await w.speak(named);
+    w.clock.advance(estimatedPlaybackMs(named) + 1);
+    expect(await w.transcript("jarvis, the door code")).toEqual({ kind: "none" });
+    expect(w.logs).toContain("reachy: dropped a transcript (echo guard: say-match); not admitted");
+  });
+
+  it("24 characters of the line with two edits are a part of it, 23 are not", () => {
+    const guard = new EchoGuard();
+    guard.record("abcdefghijklmnopqrstuvwxyz0123456789", 0);
+    const heard = (part: string) =>
+      guard.matchesRecentSay(`${"é".repeat(20)}${part}${"é".repeat(20)}`, 1);
+    // From `f` on, with `n` and `v` misheard; what stands around it is not in the line.
+    expect(heard("fghijklméopqrstuéwxyz012")).toBe(true);
+    expect(heard("fghijklméopqrstuéwxyz01")).toBe(false);
+    // The last 24 characters of the line.
+    expect(heard("mnopqrstévwxyz012345é789")).toBe(true);
+  });
+
+  it("the whole line with as many edits as its own length allows is the line", () => {
+    const guard = new EchoGuard();
+    guard.record("abcdefghijklmnopqrstuvwxyz0123", 0);
+    // 30 characters allow three edits. They stand so that each 24 in a row hold all three.
+    // One left out and two misheard; three left out; then a fourth.
+    expect(guard.matchesRecentSay("abcdefghiéklmnpqrstévwxyz0123", 1)).toBe(true);
+    expect(guard.matchesRecentSay("abcdefghiklmnpqrstvwxyz0123", 1)).toBe(true);
+    expect(guard.matchesRecentSay("abcdefghiéklénpqrstévwxyz0123", 1)).toBe(false);
   });
 
   it("an addressed question with words of its own is admitted", async () => {
@@ -274,17 +329,35 @@ describe("bob#356 V2b — the gate before the echo guard", () => {
     });
   });
 
-  it("the wait is the guard's own estimate of a 500-character line plus its window", async () => {
+  it("the wait is the guard's own estimate of a 500-character line plus its own window", async () => {
     expect(AFTER_CONNECT_MS).toBe(
       estimatedPlaybackMs("x".repeat(ECHO_CONNECT_LINE_CHARS)) + ECHO_WINDOW_MS,
     );
-    const w = world();
-    await w.connect();
-    // The helper moved exactly one millisecond past the wait.
-    expect(w.clock.now()).toBe(AFTER_CONNECT_MS + 1);
+    // 10 ms a character and a window of 60 s: 65 s, longer than with the defaults.
+    const w = world({ playbackMs: (text) => 10 * text.length, echoWindowMs: 60_000 });
+    await w.connect({}, false);
+    w.clock.advance(64_999);
+    expect(await w.transcript("jarvis, what is on the calendar")).toEqual({ kind: "drop" });
+    expect(w.logs).toContain(dropLine("CONNECT_GUARD"));
+    w.clock.advance(1);
     expect(await w.transcript("jarvis, what is on the calendar")).toMatchObject({
       kind: "admitted",
     });
+  });
+
+  it("a refused transcript leaves the last accepted one as it was", async () => {
+    const w = world();
+    await w.connect();
+    // Not addressed: kept, and no turn.
+    await w.transcript("what is on the calendar");
+    const kept = w.wired.lastTranscript();
+    expect(kept).not.toBeNull();
+    await w.wired.handleLine(
+      w.health({ ears: { state: "playing", code: null, sttModelHash: TEST_STT_PIN } }),
+    );
+    expect(await w.transcript("jarvis, and on thursday")).toEqual({ kind: "drop" });
+    expect(w.logs).toContain(dropLine("EARS_NOT_LISTENING"));
+    expect(w.wired.lastTranscript()).toEqual(kept);
   });
 });
 
@@ -316,6 +389,18 @@ describe("bob#356 V2b — a voice turn speaks at most 160 characters", () => {
     expect((refused as { reason: string }).reason).toContain("shorter");
   });
 
+  it("inside an admitted voice turn a line of 161 characters is refused and one of 160 is spoken", async () => {
+    const spoken: unknown[] = [];
+    const w = world({
+      during: async () => {
+        spoken.push(await w.speak("x".repeat(161)), await w.speak("x".repeat(160)));
+      },
+    });
+    await w.connect();
+    await w.transcript("jarvis, what is on the calendar");
+    expect(spoken).toMatchObject([{ kind: "refused" }, { kind: "admitted", action: "say" }]);
+  });
+
   it("161 characters from an operator's turn are admitted", () => {
     expect(
       admitAction("say", { text: "x".repeat(161) }, 1, [], state, {
@@ -338,6 +423,19 @@ describe("bob#356 V2b — a short line is a part of itself only from 8 character
     // 15 characters may differ in one: a misheard letter is still the line.
     expect(guard.matchesRecentSay("jarvis, the meating at noon was moved", 1)).toBe(true);
     expect(guard.matchesRecentSay("jarvis, the meating at moon was moved", 1)).toBe(false);
+  });
+
+  it("the shortest and the longest line that count as one part", () => {
+    for (const [line, transcript] of [
+      ["by three", "jarvis, come by three then"],
+      ["bring the agenda at two", "jarvis, did you bring the agenda at two or not"],
+    ] as const) {
+      const guard = new EchoGuard();
+      guard.record(line, 0);
+      expect(guard.matchesRecentSay(transcript, 1)).toBe(true);
+    }
+    expect("by three").toHaveLength(8);
+    expect("bring the agenda at two").toHaveLength(ECHO_PART_CHARS - 1);
   });
 
   it("a line of 7 characters inside a longer transcript does not match", () => {
@@ -408,7 +506,7 @@ describe("bob#356 V2b — the part search agrees with a plain search", () => {
     expect(() => new HeardText("x".repeat(40)).contains("x".repeat(32), 3)).toThrow("31");
   });
 
-  it("lines and a transcript that repeat the same words take no longer than others", () => {
+  it("lines and a transcript that repeat the same words take well under a second", () => {
     const random = seeded(356_102);
     const word = (length: number) =>
       Array.from({ length }, () => String.fromCharCode(97 + Math.floor(random() * 26))).join("");
