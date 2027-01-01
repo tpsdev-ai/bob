@@ -480,6 +480,30 @@ describe("--key=value boolean flags (parser-to-CLI)", () => {
     expect(readFileSync(soul, "utf8")).toBe(before);
     rmSync(home, { recursive: true, force: true });
   });
+
+  it.each([
+    ["Bad.Name", "with Flair, before it reads bob.yaml", []],
+    ["Bad.Name", "with --no-flair, before it says that the check starts", ["--no-flair"]],
+    ["a".repeat(65), "with Flair, before it reads bob.yaml", []],
+    ["a".repeat(65), "with --no-flair, before it says that the check starts", ["--no-flair"]],
+  ])("bob align refuses the agent name %s %s", (name, _label, flags) => {
+    const home = scratchHome();
+    let status = 0;
+    let out = "";
+    try {
+      spawnNode([CLI, "align", name, ...flags], {
+        env: { ...process.env, HOME: home },
+      });
+    } catch (err: unknown) {
+      const e = err as SpawnError;
+      status = e.code ?? -1;
+      out = (e.stdout ?? "") + (e.stderr ?? "");
+    }
+    expect(status).not.toBe(0);
+    expect(out).toContain("invalid agent name");
+    expect(out).not.toContain("starting alignment check");
+    rmSync(home, { recursive: true, force: true });
+  });
 });
 
 // The real operator transports, end to end: the built CLI, its real fetch, and
