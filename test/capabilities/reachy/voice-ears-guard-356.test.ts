@@ -182,12 +182,14 @@ const LONG_LINE =
 const dropLine = (text: string) => `reachy: dropped a transcript (${text}); not admitted`;
 
 describe("bob#356 V2b — the playback interlock counts a long line in full", () => {
-  it("an addressed transcript unrelated to a 500-character line, 20 s into it, drops", async () => {
+  it("an addressed transcript unrelated to a 500-character line, 20 s into its estimate, drops, also when the line ended early", async () => {
     expect(LONG_LINE.length).toBe(500);
     expect(estimatedPlaybackMs(LONG_LINE)).toBe(30_600);
     const w = world();
     await w.connect();
     expect(await w.speak(LONG_LINE)).toMatchObject({ kind: "admitted" });
+    await w.report("started");
+    await w.report("ended");
     w.clock.advance(20_000);
     expect(await w.transcript("jarvis, what is on the calendar")).toEqual({ kind: "none" });
     expect(w.logs).toContain("reachy: dropped a transcript (echo guard: playback); not admitted");
@@ -198,6 +200,8 @@ describe("bob#356 V2b — the playback interlock counts a long line in full", ()
     const w = world();
     await w.connect();
     expect(await w.speak(LONG_LINE)).toMatchObject({ kind: "admitted" });
+    await w.report("started");
+    await w.report("ended");
     w.clock.advance(2_000);
     expect(await w.transcript(LONG_LINE)).toEqual({ kind: "none" });
     expect(w.logs).toContain("reachy: dropped a transcript (echo guard: playback); not admitted");

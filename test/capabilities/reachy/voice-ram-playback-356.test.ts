@@ -331,7 +331,7 @@ describe("bob#356 V2b 1a — a Piper that stalls", () => {
   it("times out at the synthesis deadline: say.timeout, the child killed and reaped, nothing played, and the sidecar keeps serving", async () => {
     const inst = install();
     // A 1 s deadline; the stand-in Piper writes 4 bytes, then stalls 20 s.
-    const sc = start(inst, { RV_TEST_SYNTH_TIMEOUT: "1", ...CAPTURE_ON });
+    const sc = start(inst, { RV_TEST_SYNTH_TIMEOUT: "1" });
     await waitFor(() => sc.log().includes("listening"), "listening", 5_000);
     const conn = await configured(inst.sock);
     try {
@@ -628,8 +628,8 @@ describe.skipIf(!DARWIN)("bob#356 V2b 1a — the afplay deny under the real sand
   });
 });
 
-describe("bob#356 V2b 1b — a capture-on sidecar reports each say's playback", () => {
-  it("a spoken line sends started then ended, for this say's id, and nothing else", async () => {
+describe("bob#356 V2b 1b — a capture-on sidecar reports the playback of a say with a valid id", () => {
+  it("a spoken line sends started then ended, for this say's id", async () => {
     const inst = install();
     const sc = start(inst, CAPTURE_ON);
     await waitFor(() => sc.log().includes("listening"), "listening");
@@ -716,7 +716,7 @@ describe("bob#356 V2b 1b — a capture-on sidecar reports each say's playback", 
     );
   }, 30_000);
 
-  it("a playback failure sends started then failed", async () => {
+  it("a write that fails sends started then failed", async () => {
     const inst = install();
     const sc = start(inst, CAPTURE_ON);
     await waitFor(() => sc.log().includes("listening"), "listening");
@@ -739,6 +739,41 @@ describe("bob#356 V2b 1b — a capture-on sidecar reports each say's playback", 
       `say.play_failed error=PortAudioError playback=${digest("play_write")}`,
     );
   }, 30_000);
+
+  it.each(["stop", "close"])(
+    "a %s() that reports an error after the write sends started then failed; the stream is closed, and the log has no say.spoken",
+    async (call) => {
+      const inst = install();
+      const sc = start(inst, CAPTURE_ON);
+      await waitFor(() => sc.log().includes("listening"), "listening");
+      const marker = join(inst.lib, `${call}-fails`);
+      writeFileSync(marker, "");
+      const { conn, lines } = await configuredLines(inst.sock);
+      try {
+        say(conn, "hello", "play_end");
+        await waitFor(() => playback(lines).length > 1, "the two lines");
+        rmSync(marker);
+        // The next line comes after everything that the failed one sent.
+        say(conn, "ok", "play_ok");
+        await waitFor(() => playback(lines).some(({ phase }) => phase === "ended"), "the control");
+      } finally {
+        conn.destroy();
+      }
+      expect(playback(lines)).toEqual([
+        { playbackId: "play_end", phase: "started" },
+        { playbackId: "play_end", phase: "failed" },
+        { playbackId: "play_ok", phase: "started" },
+        { playbackId: "play_ok", phase: "ended" },
+      ]);
+      const tag = digest("play_end");
+      expect(sc.log()).toContain(`say.play_failed error=PortAudioError playback=${tag}`);
+      expect(sc.log()).not.toContain(`say.spoken playback=${tag}`);
+      // After the startup check's open and close: this say's stream.
+      const events = outputEvents(sc.log()).slice(2, 6);
+      expect(events.map(({ event }) => event)).toEqual(["open", "write", "stop", "close"]);
+    },
+    30_000,
+  );
 
   it("a muted say sends one failed", async () => {
     const inst = install();
@@ -788,6 +823,31 @@ describe("bob#356 V2b 1b — a capture-on sidecar reports each say's playback", 
     30_000,
   );
 
+  it("a text with half of a surrogate pair is refused with one failed; the next say, with a whole pair, plays", async () => {
+    const inst = install();
+    const sc = start(inst, CAPTURE_ON);
+    await waitFor(() => sc.log().includes("listening"), "listening");
+    const { conn, lines } = await configuredLines(inst.sock);
+    // The first and the last of the high halves, and of the low ones.
+    const halves = ["\ud800", "\udbff after", "before \udc00", "\udfff"];
+    try {
+      for (const [i, text] of halves.entries()) say(conn, text, `play_half${i}`);
+      // Beside the pair: the characters just before and just after the halves.
+      say(conn, "\ud7ff \ud83d\ude00 \ue000", "play_whole");
+      await waitFor(() => playback(lines).some(({ phase }) => phase === "ended"), "the whole pair");
+    } finally {
+      conn.destroy();
+    }
+    expect(playback(lines)).toEqual([
+      ...halves.map((_, i) => ({ playbackId: `play_half${i}`, phase: "failed" })),
+      { playbackId: "play_whole", phase: "started" },
+      { playbackId: "play_whole", phase: "ended" },
+    ]);
+    for (const i of halves.keys()) {
+      expect(sc.log()).toContain(`say.refused playback=${digest(`play_half${i}`)} reason=text`);
+    }
+  }, 30_000);
+
   it("a say without a valid id is refused and sends no playback line", async () => {
     const inst = install();
     const sc = start(inst, CAPTURE_ON);
@@ -830,7 +890,7 @@ describe("bob#356 V2b 1b — a capture-on sidecar reports each say's playback", 
     );
   }, 30_000);
 
-  it("without capture no playback line goes out on any way out of speak", async () => {
+  it("without capture a say sends no playback line: spoken, failed in synthesis, silent, refused, or failed at the write", async () => {
     const inst = install();
     const sc = start(inst);
     await waitFor(() => sc.log().includes("listening"), "listening");
