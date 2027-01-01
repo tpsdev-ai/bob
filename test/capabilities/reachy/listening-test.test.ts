@@ -156,7 +156,12 @@ export function lineSource(): { lines: AsyncIterable<string>; push: (text: strin
 /** Run the test against `stub`'s socket, collecting the terminal output. */
 export async function runListening(
   stub: Stub,
-  opts: { only?: string[]; lines?: AsyncIterable<string>; limits?: Record<string, number> } = {},
+  opts: {
+    only?: string[];
+    lines?: AsyncIterable<string>;
+    limits?: Record<string, number>;
+    onOut?: (text: string) => void;
+  } = {},
 ) {
   const out: string[] = [];
   const result = await listeningTest({
@@ -164,7 +169,10 @@ export async function runListening(
     expect: TEST_EXPECT,
     only: opts.only,
     lines: opts.lines ?? noLines(),
-    out: (text) => out.push(text),
+    out: (text) => {
+      out.push(text);
+      opts.onOut?.(text);
+    },
     limits: { ...TEST_LIMITS, ...(opts.limits ?? {}) },
   });
   return { ...result, out, text: out.join("\n") };
@@ -185,7 +193,7 @@ describe("bob#356 — the guided listening test", () => {
     const stub = await startStub((cmd, s) => {
       if (cmd.command === "configure") s.write(healthLine());
     });
-    const result = await runListening(stub);
+    const result = await runListening(stub, { only: ["listening"] });
     expect(result.exit).toBe(0);
     expect(result.rows.map((r) => `${r.step} ${r.result}`)).toEqual([
       "handshake ok",
@@ -246,5 +254,102 @@ describe("bob#356 — the guided listening test", () => {
     expect(result.rows[1].result).toBe("failed");
     expect(result.rows[1].reason).toContain("refuses");
     expect(result.text).not.toContain("private words");
+  });
+});
+
+const transcript = (text: string) => ({
+  type: "transcript",
+  text,
+  ts: "2027-01-01T00:00:00Z",
+  wakeHeard: true,
+});
+
+/** Answer every "Say:" prompt with the spoken phrase, up to `answers` times. */
+function answerPhrase(stub: Stub, answers = 99): (text: string) => void {
+  let left = answers;
+  return (text) => {
+    if (!text.startsWith("Say: ") || left <= 0) return;
+    left -= 1;
+    setTimeout(() => stub.write(transcript("Hey jarvis, what time is it?")), 1);
+  };
+}
+
+describe("bob#356 — the phrase, pause and talk steps", () => {
+  it("passes phrase and pause when every attempt gives the name", async () => {
+    const stub = await startStub((cmd, s) => {
+      if (cmd.command === "configure") s.write(healthLine());
+    });
+    const result = await runListening(stub, {
+      only: ["phrase", "pause"],
+      onOut: answerPhrase(stub),
+    });
+    expect(result.rows.map((r) => `${r.step} ${r.result}`)).toEqual([
+      "handshake ok",
+      "phrase ok",
+      "pause ok",
+    ]);
+    expect(result.exit).toBe(0);
+    expect(result.text).toContain("after: what time is it?");
+  });
+
+  it("fails phrase when only three of five give a text after the name", async () => {
+    const stub = await startStub((cmd, s) => {
+      if (cmd.command === "configure") s.write(healthLine());
+    });
+    const result = await runListening(stub, {
+      only: ["phrase"],
+      onOut: answerPhrase(stub, 3),
+      limits: { phrase: 60 },
+    });
+    const row = result.rows[1];
+    expect(row.result).toBe("failed");
+    expect(row.reason).toContain("only 3 of 5");
+    expect(result.exit).toBe(1);
+  });
+
+  it("fails talk when a transcript has the name", async () => {
+    const stub = await startStub((cmd, s) => {
+      if (cmd.command === "configure") s.write(healthLine());
+    });
+    const result = await runListening(stub, {
+      only: ["talk"],
+      onOut: (text) => {
+        if (!text.startsWith("Talk for")) return;
+        setTimeout(() => {
+          stub.write(transcript("so the weather is fine today"));
+          stub.write(transcript("Hey jarvis, what time is it?"));
+        }, 1);
+      },
+      limits: { talk: 150 },
+    });
+    const row = result.rows[1];
+    expect(row.result).toBe("failed");
+    expect(row.reason).toContain("had the name");
+    expect(result.text).toContain("without-name 1, with-name 1");
+  });
+
+  it("--only runs only what it names", async () => {
+    const stub = await startStub((cmd, s) => {
+      if (cmd.command === "configure") s.write(healthLine());
+    });
+    const result = await runListening(stub, { only: ["pause"], onOut: answerPhrase(stub) });
+    expect(result.rows.map((r) => r.step)).toEqual(["handshake", "pause"]);
+    expect(result.exit).toBe(0);
+  });
+
+  it("Enter alone skips the step that runs", async () => {
+    const stub = await startStub((cmd, s) => {
+      if (cmd.command === "configure") s.write(healthLine());
+    });
+    const source = lineSource();
+    const result = await runListening(stub, {
+      only: ["phrase"],
+      lines: source.lines,
+      onOut: (text) => {
+        if (text.startsWith("Say: ")) source.push("");
+      },
+    });
+    expect(result.rows[1]).toMatchObject({ step: "phrase", result: "skipped" });
+    expect(result.exit).toBe(1);
   });
 });

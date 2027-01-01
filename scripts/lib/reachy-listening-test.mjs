@@ -156,7 +156,8 @@ export function renderTable(rows) {
       .map(([key, value]) => `${key}=${Math.round(value)}ms`)
       .join(" ");
     const reason = row.reason ? `: ${row.reason}` : "";
-    out.push(`${row.step}  ${row.result}${reason}${times ? `  ${times}` : ""}`);
+    const note = row.note ? `  ${row.note}` : "";
+    out.push(`${row.step}  ${row.result}${reason}${note}${times ? `  ${times}` : ""}`);
   }
   return out;
 }
@@ -210,6 +211,7 @@ function stepContext({ expect, lim, write, stream, skip, health }) {
 /** 1. `listening`: the ears report `listening` and the ears check is empty. */
 async function stepListening(ctx) {
   const started = nowMs();
+  ctx.write("Wait while the ears start listening; do not speak.");
   const printed = new Set();
   let health = ctx.health;
   for (;;) {
@@ -253,7 +255,100 @@ async function stepListening(ctx) {
 }
 
 /** The steps in the order the person meets them. */
-const STEPS = [{ name: "listening", run: stepListening }];
+const STEPS = [
+  { name: "listening", run: stepListening },
+  { name: "phrase", run: stepPhrase },
+  { name: "pause", run: stepPause },
+  { name: "talk", run: stepTalk },
+];
+
+/** The next transcript, or `none` when the wait runs out, or `skip`. */
+async function waitTranscript(ctx, ms) {
+  const deadline = nowMs() + ms;
+  for (;;) {
+    const left = deadline - nowMs();
+    if (left <= 0) return { none: true };
+    const next = await ctx.take(left);
+    if (next.skip) return { skip: true };
+    if (next.fatal) throw ctx.fatal(next.fatal);
+    if (next.timeout) return { none: true };
+    if (next.item.kind === "transcript") return { transcript: next.item.transcript.text };
+  }
+}
+
+/** One sentence for the person, and what the transcript gave after the name. */
+async function onePhrase(ctx, label, ms) {
+  ctx.write(label);
+  const got = await waitTranscript(ctx, ms);
+  if (got.skip) return { skip: true };
+  if (got.none || got.transcript === undefined) return { heard: false };
+  ctx.transcript(got.transcript);
+  const after = afterName(got.transcript, ctx.expect.wakeName);
+  ctx.write(`after: ${after === undefined ? "(nothing)" : after}`);
+  return { heard: after !== undefined };
+}
+
+/** 2. `phrase`: the name and the question, five times. */
+async function stepPhrase(ctx) {
+  const say = `Say: Hey ${ctx.expect.wakeName}, what time is it?`;
+  let heard = 0;
+  for (let i = 1; i <= 5; i++) {
+    const got = await onePhrase(ctx, `${say} (${i}/5)`, ctx.lim.phrase);
+    if (got.skip) return { result: "skipped" };
+    if (got.heard) heard += 1;
+  }
+  return {
+    result: heard >= 4 ? "ok" : "failed",
+    reason: heard >= 4 ? undefined : `only ${heard} of 5 gave a text after the name`,
+    note: `after-name ${heard}/5`,
+  };
+}
+
+/** 3. `pause`: the name, two seconds, then the question. */
+async function stepPause(ctx) {
+  ctx.write("Say the name, wait two seconds, then ask the question, three times.");
+  let heard = 0;
+  for (let i = 1; i <= 3; i++) {
+    const got = await onePhrase(
+      ctx,
+      `Say: Hey ${ctx.expect.wakeName}, what time is it? (${i}/3)`,
+      ctx.lim.pause,
+    );
+    if (got.skip) return { result: "skipped" };
+    if (got.heard) heard += 1;
+  }
+  return {
+    result: heard >= 2 ? "ok" : "failed",
+    reason: heard >= 2 ? undefined : `only ${heard} of 3 gave a text after the name`,
+    note: `after-name ${heard}/3`,
+  };
+}
+
+/** 4. `talk`: 60 s without the name; no transcript may carry it. */
+async function stepTalk(ctx) {
+  ctx.write(`Talk for ${Math.round(ctx.lim.talk / 1000)} seconds without the name.`);
+  const deadline = nowMs() + ctx.lim.talk;
+  let quiet = 0;
+  let named = 0;
+  for (;;) {
+    const left = deadline - nowMs();
+    if (left <= 0) break;
+    const next = await ctx.take(left);
+    if (next.skip) return { result: "skipped" };
+    if (next.fatal) throw ctx.fatal(next.fatal);
+    if (next.timeout) break;
+    if (next.item.kind !== "transcript") continue;
+    const text = next.item.transcript.text;
+    ctx.transcript(text);
+    if (afterName(text, ctx.expect.wakeName) === undefined) quiet += 1;
+    else named += 1;
+  }
+  return {
+    result: named === 0 ? "ok" : "failed",
+    reason: named === 0 ? undefined : `${named} of the transcripts had the name`,
+    note: `without-name ${quiet}, with-name ${named}`,
+  };
+}
 
 /** The `configure` write plus the reply that decides the mouth. */
 async function handshake({ client, stream, expect, lim }) {
@@ -388,6 +483,9 @@ export async function listeningTest({ socket, expect, only, lines, out, limits }
         continue;
       }
       rows.push({ step: step.name, ...outcome });
+      write(
+        `${step.name}: ${outcome.result === "failed" ? `failed: ${outcome.reason}` : outcome.result}`,
+      );
       if (step.name === "listening" && outcome.result !== "ok") {
         blocked = "the listening step did not pass";
       }
