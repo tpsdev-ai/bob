@@ -1257,7 +1257,7 @@ describe("bob talk: the command (bob#613)", () => {
         [[AGENT, "--model", "x"], 2, "talk takes the agent's name"],
         // The home of this test has no policy.
         [[AGENT, "--agents-root", "agents"], 77, REMEDY],
-        [[long, "--agents-root", "agents"], 1, `the name "${long}" can have no Google grant`],
+        [[long, "--agents-root", "agents"], 1, `invalid agent name: "${long}"`],
       ] as const) {
         const talk = t.open({}, ["node", BOB, "talk", ...rest]);
         expect(await talk.ends()).toBe(code);

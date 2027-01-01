@@ -49,6 +49,7 @@ import {
   parseMailTurnInput,
 } from "../capabilities/tps-mail/prompt.js";
 import { parseTaskBinding, type TaskBinding } from "../capabilities/work/task-binding.js";
+import { AGENT_NAME } from "./agent-name.js";
 import {
   type PrivateAnswersBlock,
   type ProviderFallbackEntry,
@@ -118,7 +119,6 @@ import {
   loadFlairBootstrapContext,
   flairBootstrapTarget as resolveFlairBootstrapTarget,
 } from "./flair-bootstrap.js";
-import { canHoldGooglePolicy } from "./google-broker/policy.js";
 import { defaultHostRoot } from "./host-grant.js";
 import type { BobRole, CronEntry } from "./index.js";
 import { repromptWhileNarrating } from "./narration-retry.js";
@@ -179,10 +179,6 @@ import {
   rejectUnrecoveredEmptyResponse,
   UnrecoveredEmptyResponseError,
 } from "./unrecovered-empty-response.js";
-
-// Same regex as init.ts AGENT_NAME — names are filesystem paths, keep them
-// strict-safe (no `..`, no `/`, no newlines).
-const AGENT_NAME = /^[a-z0-9-]+$/;
 
 // --- Run-log sizing + retention (see issue #146) --------------------------------
 //
@@ -719,9 +715,8 @@ export interface RunSessionConfig {
   allowResidentShell?: boolean;
   allowResidentWeb?: boolean;
   // bob#478 — where this agent's Google policy would be: the host root and the
-  // agent's directory name. resolveRunConfig sets it for a name a policy can
-  // hold (canHoldGooglePolicy). The session factory reads the policy there; with
-  // no policy file the session is unchanged.
+  // agent's directory name, set by resolveRunConfig. The session factory reads
+  // the policy there; with no policy file the session is unchanged.
   googleSetPoint?: PrivateSetPoints["google"];
   // bob#230 — the agent's credential files, from bob's own PARSED config
   // (collectCredentialPaths: identity.key_file, the flair block's keyFile, each
@@ -3012,9 +3007,7 @@ export function resolveRunConfig(opts: ResolveRunConfigOptions): ResolvedRunConf
     resident: toolPolicy.resident,
     allowResidentShell: toolPolicy.allowResidentShell,
     allowResidentWeb: toolPolicy.allowResidentWeb === true,
-    ...(canHoldGooglePolicy(opts.name)
-      ? { googleSetPoint: { hostRoot: opts.hostRoot ?? defaultHostRoot(), agent: opts.name } }
-      : {}),
+    googleSetPoint: { hostRoot: opts.hostRoot ?? defaultHostRoot(), agent: opts.name },
     ...(credentials.ok
       ? { credentialPaths: credentials.paths }
       : { credentialPathsUnavailable: credentials.reason }),

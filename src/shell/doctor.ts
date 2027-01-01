@@ -70,6 +70,7 @@ import { validateWebConfig } from "../capabilities/web/config.js";
 import { resolveWebSettings, type WebSettings } from "../capabilities/web/core.js";
 import { isWebFetchError } from "../capabilities/web/errors.js";
 import { admitUrl, WEB_PORTS } from "../capabilities/web/url-admission.js";
+import { AGENT_NAME } from "./agent-name.js";
 import {
   type ProviderLimitsBlock,
   parseBobYamlBlock,
@@ -87,11 +88,7 @@ import {
 import { lookupCapability } from "./capability-catalog.js";
 import { conditionalToolRefusals, projectPrivateMemories } from "./capability-loader.js";
 import { WORK_ROOT_MAX_CHILD_DIRECTORIES, workTreeCandidates } from "./edit-evidence.js";
-import {
-  canHoldGooglePolicy,
-  GooglePolicyError,
-  readGooglePolicy,
-} from "./google-broker/policy.js";
+import { GooglePolicyError, readGooglePolicy } from "./google-broker/policy.js";
 import { offeredReadTools } from "./google-broker/private-reads.js";
 import type { BobRole } from "./index.js";
 import { SUBSCRIPTION_PROVIDERS, subscriptionCredentialCheck } from "./login.js";
@@ -116,8 +113,6 @@ import {
   residentDroppedWebTools,
   type ToolPolicy,
 } from "./tool-allowlist.js";
-
-const AGENT_NAME = /^[a-z0-9-]+$/;
 
 export type CheckStatus = "ok" | "fail" | "skip" | "warn";
 
@@ -839,9 +834,6 @@ function privateAnswersChecks(o: {
   if (yamlText === undefined) return [];
   try {
     const settings = readPrivateAnswers(yamlText);
-    if (!canHoldGooglePolicy(o.name)) {
-      return settings ? say("skip", "off: an agent with this name can have no Google grant") : [];
-    }
     const policy = readGooglePolicy(o.hostRoot, o.name);
     if (policy === undefined) {
       return settings

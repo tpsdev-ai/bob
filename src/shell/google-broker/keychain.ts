@@ -14,6 +14,7 @@ import { execFile } from "node:child_process";
 import { lstatSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import { inspect } from "node:util";
+import { AGENT_NAME } from "../agent-name.js";
 
 export type GoogleCredentialService = "gmail" | "calendar";
 export const CREDENTIAL_SERVICES: readonly GoogleCredentialService[] = Object.freeze([
@@ -63,8 +64,6 @@ export class GoogleKeychainError extends Error {
     this.name = "GoogleKeychainError";
   }
 }
-
-const AGENT_NAME = /^[a-z0-9-]{1,64}$/;
 
 /** The keychain entry (service name) that holds an agent's refresh token for one Google service. */
 export function keychainEntryName(agent: string, service: GoogleCredentialService): string {

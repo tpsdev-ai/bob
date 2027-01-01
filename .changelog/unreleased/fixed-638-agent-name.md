@@ -1,0 +1,1 @@
+- **bob's rule for an agent's name has Flair's limit of 64 characters (#638).**

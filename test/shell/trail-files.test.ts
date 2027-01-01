@@ -581,7 +581,7 @@ describe("the recorder", () => {
   });
 
   it("keeps a line of every kind but `gap` at most 900 bytes, with long names and large numbers", () => {
-    const agent = "a".repeat(255);
+    const agent = "a".repeat(64);
     const tool = "t".repeat(64);
     const job = "j".repeat(64);
     const big = Number.MAX_SAFE_INTEGER - 1;
@@ -2638,6 +2638,11 @@ describe("the reader", () => {
         args: ["audit", "/tmp/evil"],
         stream: "stdout" as const,
         text: "bob audit: '/tmp/evil' is not a valid agent name",
+      },
+      {
+        args: ["audit", "a".repeat(65)],
+        stream: "stdout" as const,
+        text: `bob audit: '${"a".repeat(65)}' is not a valid agent name`,
       },
     ];
     for (const c of cases) {

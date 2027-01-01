@@ -13,15 +13,13 @@
 
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
+import { AGENT_NAME } from "./agent-name.js";
 import type { SessionRunner } from "./onboard.js";
 import { type ProviderRegistry, providerRecord } from "./provider-registry.js";
 import { mapBobProviderToPi, type RunSessionConfig, resolveRunConfig } from "./run.js";
 import { runInteractiveSession, SETUP_TOOL_POLICY } from "./session.js";
 import { openTrail } from "./trail/record.js";
 import { bindSetupSoulTarget } from "./write-soul.js";
-
-// Same path-traversal + prompt-injection defense as runOnboard.
-const AGENT_NAME = /^[a-z0-9-]+$/;
 
 export interface AlignOptions {
   name: string;

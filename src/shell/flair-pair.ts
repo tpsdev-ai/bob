@@ -43,8 +43,7 @@ import {
   normalizeEd25519PrivateKey,
   normalizeEd25519PublicKey,
 } from "../lib/ed25519-key.js";
-
-const AGENT_NAME = /^[a-z0-9-]+$/;
+import { AGENT_NAME } from "./agent-name.js";
 
 export interface FlairPairOptions {
   name: string;

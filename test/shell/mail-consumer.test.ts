@@ -237,7 +237,7 @@ describe("accepting mail (§2)", () => {
     );
   });
 
-  it("rejects an agent name beyond the shared origin limit (bob#147 ORIGIN_FIELD_LIMITS.mailFrom)", () => {
+  it("rejects an agent name of 65 characters (bob#638)", () => {
     expect(
       () =>
         new MailConsumer({
@@ -247,7 +247,23 @@ describe("accepting mail (§2)", () => {
           senders: ["flint"],
           resolveKey: keyResolver({}),
         }),
-    ).toThrow(/64 characters/);
+    ).toThrow(/invalid agent name: a{65} /);
+  });
+
+  it("rejects a missing agent name, also with a launcher path of its own (bob#638)", () => {
+    for (const name of [null, undefined]) {
+      expect(
+        () =>
+          new MailConsumer({
+            name: name as unknown as string,
+            identity: "testbot",
+            inboxRoot: inbox,
+            senders: ["flint"],
+            resolveKey: keyResolver({}),
+            launcherPath: join(inbox, "launcher"),
+          }),
+      ).toThrow(`invalid agent name: ${name} `);
+    }
   });
 });
 
