@@ -239,6 +239,18 @@ describe("bob#356 V2b — say-match also knows the parts of a long line", () => 
     // From `f` on, with `n` and `v` misheard; what stands around it is not in the line.
     expect(heard("fghijklméopqrstuéwxyz012")).toBe(true);
     expect(heard("fghijklméopqrstuéwxyz01")).toBe(false);
+    // The last 24 characters of the line.
+    expect(heard("mnopqrstévwxyz012345é789")).toBe(true);
+  });
+
+  it("the whole line with as many edits as its own length allows is the line", () => {
+    const guard = new EchoGuard();
+    guard.record("abcdefghijklmnopqrstuvwxyz0123", 0);
+    // 30 characters allow three edits. They stand so that each 24 in a row hold all three.
+    // One left out and two misheard; three left out; then a fourth.
+    expect(guard.matchesRecentSay("abcdefghiéklmnpqrstévwxyz0123", 1)).toBe(true);
+    expect(guard.matchesRecentSay("abcdefghiklmnpqrstvwxyz0123", 1)).toBe(true);
+    expect(guard.matchesRecentSay("abcdefghiéklénpqrstévwxyz0123", 1)).toBe(false);
   });
 
   it("an addressed question with words of its own is admitted", async () => {

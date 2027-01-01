@@ -690,7 +690,7 @@ export function wireReachyCapability(opts: WireOptions): WiredReachy {
   function voiceTranscriptRefusal(): string | null {
     if (!(opts.capture ?? false)) return "CAPTURE_OFF";
     const health = link.health as unknown as EarsHealth | null;
-    if (health === null || health.mode !== "trained") return "EARS_MODE_NOT_TRAINED";
+    if (health?.mode !== "trained") return "EARS_MODE_NOT_TRAINED";
     if (link.ears !== "listening") return "EARS_NOT_LISTENING";
     if (echo.quietActive(monotonic())) return "CONNECT_GUARD";
     return null;

@@ -106,7 +106,6 @@ export function editAllowance(length: number, threshold: number = ECHO_SIMILARIT
  *  (the characters before the substring are free; the ones after it are not
  *  charged either, because the answer is the smallest value on the last row). */
 export function substringDistance(pattern: string, text: string): number {
-  if (pattern.length === 0) return 0;
   let previous = new Array<number>(text.length + 1).fill(0);
   for (let i = 1; i <= pattern.length; i++) {
     const current = new Array<number>(text.length + 1);
