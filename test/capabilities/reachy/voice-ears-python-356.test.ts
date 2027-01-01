@@ -142,6 +142,40 @@ def places(samples, utterances):
 `;
 const ears = (code: string) => python(STAND_INS + code);
 
+// EndOfSpeech's own counting without its packages: a frame of 30 ms scores 0.5,
+// the least that is speech, when it holds the sample TALK, and else just below.
+const SCRIPTED = `
+TALK = 31000
+
+class Zeros:
+    float32 = None
+    def zeros(self, shape, kind):
+        return None
+
+class Scripted(ears.EndOfSpeech):
+    def __init__(self):
+        self._np = Zeros()
+        self._frames = ears.Frames(ears.SPEECH_FRAME_BYTES)
+        self.reset()
+    def _score(self, frame):
+        return 0.5 if TALK in array.array("h", bytes(frame)) else 0.4999
+
+def talk(*counts):
+    """Frames of 30 ms: so many with speech, so many without, and so on."""
+    samples = array.array("h")
+    for at, count in enumerate(counts):
+        samples.extend([1 if at % 2 else TALK] * (480 * count))
+    return samples
+
+def ends(*counts):
+    """How many frames it takes until the first end, or None."""
+    end, samples = Scripted(), talk(*counts).tobytes()
+    for at in range(0, len(samples), 960):
+        if end.step(samples[at : at + 960]):
+            return at // 960 + 1
+    return None
+`;
+
 describe("bob#356 V2b 3b — ears.py without packages", () => {
   it("imports without numpy and the packages, and its error is one fixed code", () => {
     const seen = python(`
@@ -223,6 +257,50 @@ show([counts([40000]), counts([])])`);
     expect(seen).toEqual([
       [32160 + 290000 - 40160 - (290000 % 160), 8000, 1, 1, 0, 0],
       [32160 + 290000 - 272160 - (290000 % 160), 240000, 1, 1, 0, 1],
+    ]);
+  });
+
+  it("less than 14 frames of speech since the reset end after 100 quiet frames, 14 and more after 20, in one piece or with pauses between", () => {
+    const seen = ears(`${SCRIPTED}
+show({
+    "none": [ends(0, 99), ends(0, 100)],
+    "13": [ends(13, 99), ends(13, 100)],
+    "14": [ends(14, 19), ends(14, 20)],
+    "15": [ends(15, 19), ends(15, 20)],
+    "1 after a pause of 99": [ends(13, 99, 1, 19), ends(13, 99, 1, 20)],
+    "13 in two pieces": [ends(6, 50, 7, 99), ends(6, 50, 7, 100)],
+    "a pause of 19 in the request": [ends(14, 19, 1, 19), ends(14, 19, 1, 20)],
+    "one step of 500 ms": [Scripted().step(talk(0, 20).tobytes()), Scripted().step(talk(14, 20).tobytes())],
+})`);
+    expect(seen).toEqual({
+      none: [null, 100],
+      "13": [null, 113],
+      "14": [null, 34],
+      "15": [null, 35],
+      "1 after a pause of 99": [null, 133],
+      "13 in two pieces": [null, 163],
+      "a pause of 19 in the request": [null, 54],
+      "one step of 500 ms": [false, true],
+    });
+  });
+
+  it("the count of speech starts anew with each utterance, after a drop at 15 s and after stop(); 3.0 s without a request still give the utterance", () => {
+    const seen = ears(`${SCRIPTED}
+def after(*counts):
+    """A hit in a frame of 10 ms, and what follows it."""
+    return array.array("h", [HIT] + [1] * 159) + talk(*counts)
+listener = ears.Ears(Third(), Hears(HIT), Scripted())
+def run(*counts):
+    """The length behind the hit of each utterance, in frames of 30 ms."""
+    return [(len(u) // 2 - 160) / 480 for u in feed(listener, after(*counts), block=480)]
+first = [run(14, 20), run(13, 100), run(0, 100)]
+dropped = [run(500), listener.too_long, run(13, 100)]
+stopped = [run(14, 19), listener.stop(), run(13, 100)]
+show([first, dropped, stopped])`);
+    expect(seen).toEqual([
+      [[34], [113], [100]],
+      [[], 1, [113]],
+      [[], null, [113]],
     ]);
   });
 
@@ -785,6 +863,45 @@ show([run("hey-jarvis", 1), run("hey-jarvis", 2.5), run("hey-travis", 1), listen
     expect(long.utterances[0][0]).toBeGreaterThan(0);
     expect(second.utterances).toEqual([]);
     expect(rest).toEqual([0, [], 1]);
+  });
+
+  it("a pause of 1.0 s or 2.5 s after the name does not end the utterance before the question, and the name alone gives one that ends about 3.0 s after it", () => {
+    const seen = real(`
+phrase = recording("hey-jarvis")
+name, question = phrase[:96000], phrase[96000:]
+listener = ears.Ears(ears.Downsampler(), ears.WakeWord(args[2]), ears.EndOfSpeech(args[1]))
+def run(*parts):
+    """All in seconds: the speech, its longest pause, and the utterances."""
+    sound_48k = b"".join((quiet(1, 2),) + parts + (quiet(4, 3),))
+    got = [u for u in map(listener.feed, blocks(sound_48k)) if u is not None]
+    listener.stop()
+    sound = ears.Downsampler().step(sound_48k)
+    spoken = [at * 0.03 for at, yes in enumerate(speech_frames(sound)) if yes]
+    pause = max(b - a - 0.03 for a, b in zip(spoken, spoken[1:]))
+    starts = [sound.index(bytes(u)) / 32000 for u in got]
+    return {"speech": [spoken[0], spoken[-1] + 0.03], "pause": pause,
+            "utterances": [[at, at + len(u) / 32000] for at, u in zip(starts, got)]}
+# The recording itself has 0.27 s between the name and the question.
+show([run(phrase), run(name, quiet(0.73), question), run(name, quiet(2.23), question), run(name)])`);
+    const pauses = [0.27, 1, 2.5];
+    for (const [at, { speech, pause, utterances }] of seen.entries()) {
+      expect(utterances).toHaveLength(1);
+      const [from, to] = utterances[0];
+      const silence = to - speech[1];
+      console.log(
+        `pause ${pause.toFixed(2)} s: ends ${silence.toFixed(2)} s after the last speech`,
+      );
+      expect(from).toBe(0);
+      if (at < pauses.length) {
+        expect(Math.abs(pause - pauses[at])).toBeLessThan(0.07);
+        expect(Math.abs(silence - 0.6)).toBeLessThan(0.04);
+      } else {
+        expect(speech[1]).toBeLessThan(2);
+        expect(silence).toBeGreaterThan(2.8);
+        expect(silence).toBeLessThan(3.05);
+      }
+    }
+    expect(seen).toHaveLength(4);
   });
 
   it("a minute of quiet noise goes through Ears in under 3 s while it waits", () => {

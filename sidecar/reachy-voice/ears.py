@@ -3,7 +3,8 @@
 Ears takes the device's sound in blocks and gives back one utterance at a time:
   Downsampler   48 kHz to 16 kHz;
   WakeWord      "Hey Jarvis", with pymicro-wakeword's library and model;
-  EndOfSpeech   600 ms without speech, with Silero's model;
+  EndOfSpeech   the silence that ends an utterance, with Silero's model: 600 ms,
+                or 3.0 s while less than 420 ms of speech followed the wake word;
   Ring          the 2.0 s of sound before the wake word was heard.
 
 Sound is 16-bit little-endian PCM with one channel, in bytes-like objects.
@@ -35,8 +36,8 @@ FRAME_BYTES = RATE * 10 // 1000 * SAMPLE_BYTES  # 10 ms, the step in which Ears 
 LEAD_IN_BYTES = RATE * 2 * SAMPLE_BYTES  # 2.0 s up to the hit
 MAX_AFTER_HIT_BYTES = RATE * 15 * SAMPLE_BYTES  # 15 s behind the hit
 MAX_UTTERANCE_BYTES = LEAD_IN_BYTES + MAX_AFTER_HIT_BYTES  # 544,000
-# 500 ms: shorter than the silence that ends an utterance, so that one block
-# cannot hold the ends of two.
+# 500 ms: shorter than the shortest silence that ends an utterance, so that one
+# block cannot hold the ends of two.
 MAX_BLOCK_BYTES = DEVICE_RATE // 2 * SAMPLE_BYTES
 
 WAKE_THRESHOLD = 0.50  # the mean of the last scores has to be above this
@@ -55,7 +56,12 @@ WAKE_OUTPUT = (3, (1, 1), 0.00390625, 0)
 SPEECH_MODEL_SHA256 = "a35ebf52fd3ce5f1469b2a36158dba761bc47b973ea3382b3186ca15b1f5af28"
 SPEECH_THRESHOLD = 0.5  # a score from here on is speech
 SPEECH_FRAME_BYTES = RATE * 30 // 1000 * SAMPLE_BYTES  # 30 ms, what the model takes
-SPEECH_END_FRAMES = 20  # 600 ms without speech
+SPEECH_END_FRAMES = 20  # 600 ms without speech end a request
+# From 420 ms of speech behind the hit, in all, there is a request. The hit can
+# come before the name ends: in takes of generated voices, some of them slowed to
+# 1.5 times the length, at most 12 frames of speech were left.
+REQUEST_FRAMES = 14
+PAUSE_END_FRAMES = 100  # 3.0 s without speech end an utterance with less speech
 
 # A file or package is missing, cannot be read or loaded, lies outside the lib
 # folder, or the file has another SHA-256.
@@ -249,12 +255,17 @@ class EndOfSpeech:
         self.reset()
 
     def step(self, samples_16k):
-        """True when 600 ms without speech are complete, counted from the last
-        speech or the reset."""
+        """True when the silence since the last speech or the reset is long enough:
+        600 ms after REQUEST_FRAMES of speech since the reset, 3.0 s after fewer."""
         ended = False
         for frame in self._frames.cut(samples_16k):
-            self._quiet = 0 if self._score(frame) >= SPEECH_THRESHOLD else self._quiet + 1
-            ended = ended or self._quiet >= SPEECH_END_FRAMES
+            if self._score(frame) >= SPEECH_THRESHOLD:
+                self._speech += 1
+                self._quiet = 0
+            else:
+                self._quiet += 1
+            request = self._speech >= REQUEST_FRAMES
+            ended = ended or self._quiet >= (SPEECH_END_FRAMES if request else PAUSE_END_FRAMES)
         return ended
 
     def _score(self, frame):
@@ -267,7 +278,8 @@ class EndOfSpeech:
     def reset(self):
         """Forgets the sound so far and overwrites the part of a frame it holds."""
         self._frames.wipe()
-        self._quiet = 0
+        self._speech = 0  # frames since the reset
+        self._quiet = 0  # frames since the last speech or the reset
         self._h = self._np.zeros((2, 1, 64), self._np.float32)
         self._c = self._np.zeros((2, 1, 64), self._np.float32)
 
@@ -309,8 +321,9 @@ class Ring:
 
 
 class Ears:
-    """Waits for the wake word, collects what follows until the end of speech, and
-    waits again. The three parts are handed in; each has step() and reset()."""
+    """Waits for the wake word, collects what follows until end_of_speech says that
+    it ended or 15 s are full, and waits again. The three parts are handed in; each
+    has step() and reset()."""
 
     def __init__(self, downsampler, wake, end_of_speech):
         self.too_long = 0  # utterances dropped at 15 s

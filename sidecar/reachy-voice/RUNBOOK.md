@@ -19,7 +19,7 @@ Files in this directory:
 | File | What it is |
 | --- | --- |
 | `sidecar.py` | The sidecar (Python 3.9+; it plays speech with sounddevice from `$PIPER_DIR/lib`). Reports version `0.2.0`. |
-| `ears.py` | The ears without a microphone: the filter to 16 kHz, the wake word, the end of speech and the 2.0 s before the wake word. Nothing uses it yet, and no step installs it. |
+| `ears.py` | The ears without a microphone: the filter to 16 kHz, the wake word, the 2.0 s before it, and the silence that ends an utterance: 600 ms, or 3.0 s while less than 420 ms of speech followed the wake word. Nothing uses it yet, and no step installs it. |
 | `reachy-voice.sb` | The deny-default seatbelt profile it runs under. |
 | `launch.py` | Fixed derivation of the GUI-domain job and its check (`--check`, run as root; step 5). |
 | `voice-launcher.c` | The intended microphone grant holder: leads the job and spawns only the profile-chain shape (step 5); with `--grant-probe` alone it spawns nothing and makes one microphone request (step 7). |
