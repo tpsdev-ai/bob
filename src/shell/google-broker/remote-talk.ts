@@ -311,6 +311,7 @@ async function signIn({ login, hostRoot, signInLimitMs }: Options): Promise<bool
     say(
       `bob tries to open your browser for a sign-in at Google. Sign in as ${plain(sign.account)}, not with your own account, and tick both boxes. Ctrl-C ends the wait here.`,
     );
+    inTime(); // a terminal that is held up holds up the line above
     const stopBrowser = openBrowser(sign.address);
     const last = next();
     const answer = await within(Promise.race([listener.answer, last.then(() => undefined)]));

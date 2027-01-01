@@ -673,17 +673,37 @@ describe("bob talk --ssh: the sign-in (bob#613)", () => {
     LIMIT,
   );
 
-  it(
-    "plain: an object with no usable toString in refused is one fixed line",
-    async () => {
-      const refusedLine = { refused: { toString: 1 } };
-      const t = setUp({ codes: [77, 0], mode: "refused-line", browser: "ok", refusedLine });
-      const talk = t.open();
-      expect(await talk.ends()).toBe(1);
-      expect(talk.screen()).toContain("Not signed in: (no readable reason)");
-    },
-    LIMIT,
-  );
+  for (const [what, reason] of [
+    ["an object with no usable toString", { toString: 1 }],
+    ["a number", 42],
+    ["a list", ["hello"]],
+  ] as const) {
+    it(
+      `plain: ${what} in refused is one fixed line`,
+      async () => {
+        const refusedLine = { refused: reason };
+        const t = setUp({ codes: [77, 0], mode: "refused-line", browser: "ok", refusedLine });
+        const talk = t.open();
+        expect(await talk.ends()).toBe(1);
+        expect(talk.screen()).toContain("Not signed in: (no readable reason)");
+      },
+      LIMIT,
+    );
+
+    it(
+      `plain: ${what} in unconfirmed is one fixed line`,
+      async () => {
+        const refusedLine = { unconfirmed: reason };
+        const t = setUp({ codes: [77, 0], mode: "refused-line", browser: "ok", refusedLine });
+        const talk = t.open();
+        expect(await talk.ends()).toBe(1);
+        expect(talk.screen()).toContain(
+          "Not confirmed: (no readable reason). Run the same command again.",
+        );
+      },
+      LIMIT,
+    );
+  }
 
   it(
     "plain: the JSON escapes of the two line breaks of Unicode in a reason are blanks",
@@ -693,20 +713,6 @@ describe("bob talk --ssh: the sign-in (bob#613)", () => {
       const talk = t.open();
       expect(await talk.ends()).toBe(1);
       expect(talk.screen()).toContain("Not signed in: one two three");
-    },
-    LIMIT,
-  );
-
-  it(
-    "plain: an object with no usable toString in unconfirmed is one fixed line",
-    async () => {
-      const refusedLine = { unconfirmed: { toString: 1 } };
-      const t = setUp({ codes: [77, 0], mode: "refused-line", browser: "ok", refusedLine });
-      const talk = t.open();
-      expect(await talk.ends()).toBe(1);
-      expect(talk.screen()).toContain(
-        "Not confirmed: (no readable reason). Run the same command again.",
-      );
     },
     LIMIT,
   );
@@ -960,8 +966,14 @@ syncBuiltinESMExports();`;
       );
       const talk = terminal(cleanups, ["node", driver], t.env, t.root);
       expect(await talk.ends()).toBe(1);
-      expect(talk.screen()).toContain("Not signed in:");
-      expect(talk.screen()).toContain("ten minutes");
+      expect(
+        talk
+          .screen()
+          .trim()
+          .split(/[\r\n]+/),
+      ).toEqual([
+        "Not signed in: the sign-in was not finished within ten minutes. Run the same command again.",
+      ]);
       const port = Number(t.log().find(({ role }) => role === "port")?.line?.port);
       expect(await reach(port)).toBe(false);
       // The stand-in would write this two seconds after it read the line with the port.
@@ -1002,12 +1014,12 @@ syncBuiltinESMExports();`;
     );
   }
 
-  it(
-    "limit: no page opens after the limit, also when the time passed in reading the kept app again",
-    async () => {
-      const t = setUp({ codes: [77, 0], mode: "refused-line", browser: "ok", refusedLine: DONE });
+  for (const [what, said, slow] of [
+    [
+      "reading the kept app again",
+      false,
       // The second time that bob reads the file, it stands still for 2.5 seconds.
-      const slow = `import fs from "node:fs";
+      `import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 const real = fs.readFileSync;
 let times = 0;
@@ -1016,17 +1028,34 @@ fs.readFileSync = (path, ...rest) => {
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2500);
   return real(path, ...rest);
 };
-syncBuiltinESMExports();`;
-      t.env.NODE_OPTIONS = `--import=data:text/javascript,${encodeURIComponent(slow)}`;
-      const path = driver(t, "driver-read.mjs", 2_000);
-      const talk = terminal(cleanups, ["node", path], t.env, t.root);
-      expect(await talk.ends()).toBe(1);
-      expect(talk.screen()).toContain("was not finished within ten minutes. Run the same");
-      expect(talk.screen()).not.toContain("bob tries to open your browser");
-      expect(browserCalls(t)).toEqual([]);
-    },
-    LIMIT,
-  );
+syncBuiltinESMExports();`,
+    ],
+    [
+      "a terminal that took bob's line late",
+      true,
+      `const real = process.stdout.write.bind(process.stdout);
+process.stdout.write = (text, ...rest) => {
+  if (String(text).includes("bob tries to open"))
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2500);
+  return real(text, ...rest);
+};`,
+    ],
+  ] as const) {
+    it(
+      `limit: no page opens after the limit, also when the time passed in ${what}`,
+      async () => {
+        const t = setUp({ codes: [77, 0], mode: "refused-line", browser: "ok", refusedLine: DONE });
+        t.env.NODE_OPTIONS = `--import=data:text/javascript,${encodeURIComponent(slow)}`;
+        const path = driver(t, "driver-read.mjs", 2_000);
+        const talk = terminal(cleanups, ["node", path], t.env, t.root);
+        expect(await talk.ends()).toBe(1);
+        expect(talk.screen()).toContain("was not finished within ten minutes. Run the same");
+        expect(talk.screen().includes("bob tries to open your browser")).toBe(said);
+        expect(browserCalls(t)).toEqual([]);
+      },
+      LIMIT,
+    );
+  }
 
   for (const [what, limitMs, waits, lastLine, preload] of [
     [
@@ -1068,19 +1097,9 @@ globalThis.setTimeout = (run, ms, ...rest) => {
     );
   }
 
-  for (const [what, took, sent] of [
-    ["ssh never says that it took Google's code", "() => {}", false],
-    [
-      "ssh took Google's code, and bob learns it after the limit",
-      "() => { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 3000); done(); }",
-      true,
-    ],
-  ] as const) {
-    it(
-      `limit: ${what}: given up after the limit, and what it says is true then`,
-      async () => {
-        const t = setUp({ codes: [77, 0], mode: "open-hold", browser: "ok", hearPort: true });
-        const preload = `import childProcess from "node:child_process";
+  /** A hook for node: what the callback of bob's second line to ssh (Google's code) is. */
+  const secondWrite = (took: string): string => {
+    const preload = `import childProcess from "node:child_process";
 import { syncBuiltinESMExports } from "node:module";
 const real = childProcess.spawn;
 childProcess.spawn = (command, ...rest) => {
@@ -1093,7 +1112,36 @@ childProcess.spawn = (command, ...rest) => {
   return child;
 };
 syncBuiltinESMExports();`;
-        t.env.NODE_OPTIONS = `--import=data:text/javascript,${encodeURIComponent(preload)}`;
+    return `--import=data:text/javascript,${encodeURIComponent(preload)}`;
+  };
+
+  it(
+    "done: the last line may come before bob learns that ssh took Google's code",
+    async () => {
+      const t = setUp({ codes: [77, 0], mode: "refused-line", browser: "ok", refusedLine: DONE });
+      t.env.NODE_OPTIONS = secondWrite("(err) => setTimeout(() => done(err), 1500)");
+      const path = driver(t, "driver-early.mjs", 20_000);
+      const talk = terminal(cleanups, ["node", path], t.env, t.root);
+      expect(await talk.ends()).toBe(0);
+      expect(talk.screen()).toContain(`Signed in as ${ACCOUNT}. Calendars: 2.`);
+      expect(existsSync(join(t.host, "sign-ins", LOGIN))).toBe(true);
+    },
+    LIMIT,
+  );
+
+  for (const [what, took, sent] of [
+    ["ssh never says that it took Google's code", "() => {}", false],
+    [
+      "ssh took Google's code, and bob learns it after the limit",
+      "() => { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 3000); done(); }",
+      true,
+    ],
+  ] as const) {
+    it(
+      `limit: ${what}: given up after the limit, and what it says is true then`,
+      async () => {
+        const t = setUp({ codes: [77, 0], mode: "open-hold", browser: "ok", hearPort: true });
+        t.env.NODE_OPTIONS = secondWrite(took);
         const path = driver(t, "driver-write.mjs", 2_500);
         const talk = terminal(cleanups, ["node", path], t.env, t.root);
         expect(await talk.ends()).toBe(1);
@@ -1147,8 +1195,15 @@ globalThis.setTimeout = (run, ms, ...rest) => {
         refusedLine: DONE,
         lateMs: 1_500,
       });
+      const says = `const real = globalThis.setTimeout;
+globalThis.setTimeout = (run, ms, ...rest) => {
+  if (ms === 5000) console.log("a timer of five seconds");
+  return real(run, ms, ...rest);
+};`;
+      t.env.NODE_OPTIONS = `--import=data:text/javascript,${encodeURIComponent(says)}`;
       const talk = terminal(cleanups, ["node", driver(t, "driver-over.mjs", 900)], t.env, t.root);
       expect(await talk.ends()).toBe(0);
+      expect(talk.screen()).toContain("a timer of five seconds");
       expect(talk.screen()).toContain(`Signed in as ${ACCOUNT}. Calendars: 2.`);
       expect(existsSync(join(t.host, "sign-ins", LOGIN))).toBe(true);
     },
