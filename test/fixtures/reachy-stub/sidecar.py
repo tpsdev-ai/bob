@@ -19,7 +19,7 @@ Protocol (bob#356 V1):
      "replayEnd": true) and closes. With `hold` it first waits until bob hangs up,
      for a test that goes on after the replay.
 It answers `state` with its current health line; action commands get no reply.
-With `hold` it writes each of them to its stdout, as the line that came.
+With `hold` it also prints them, for a test that waits for a `say`.
 
 Usage: sidecar.py SOCKET [EVENTS] [VERSION] [hold]
 """

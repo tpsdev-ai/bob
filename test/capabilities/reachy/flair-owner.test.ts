@@ -76,29 +76,46 @@ describe("bob#356 round 2 — reachy's Flair writes are owned by the signing age
     expect(flair.refusals.filter((r) => r.status === 400)).toEqual([]);
   });
 
-  it("CONTROL: the stand-in refuses metadata that is neither a string nor null, keeps its body, and gives a row to its owner alone", async () => {
-    const path = "/Memory/control";
-    const put = async (metadata: unknown) => {
+  it("CONTROL: what the stand-in refuses changes no row, and a row goes to its owner alone", async () => {
+    const put = async (agentId: string, id: string, body: object) => {
+      const path = `/Memory/${id}`;
       const [tsMs, nonce] = [Date.now(), crypto.randomUUID()];
-      const signer = { agentId: "voicebot", key: privateKey };
+      const signer = { agentId, key: privateKey };
       const authorization = tpsEd25519AuthHeader({ ...signer, method: "PUT", path, tsMs, nonce });
-      const body = JSON.stringify({ agentId: "voicebot", content: "x", metadata });
       const headers = { authorization, "content-type": "application/json" };
-      return (await fetch(`${flair.url}${path}`, { method: "PUT", headers, body })).status;
+      const request = { method: "PUT", headers, body: JSON.stringify(body) };
+      return (await fetch(`${flair.url}${path}`, request)).status;
     };
+    type Agent = { own: object; get: (id: string) => Promise<unknown> };
+    const [voicebot, otherbot] = ["voicebot", "otherbot"].map((agentId) => {
+      const reader = new FlairHttpClient({ url: flair.url, agentId, keyFile });
+      return { own: { agentId, content: `of ${agentId}` }, get: (id: string) => reader.get(id) };
+    }) as [Agent, Agent];
     const [bodies, refusals] = [flair.memories.length, flair.refusals.length];
-    const refused = [{ kind: "x" }, ["x"], 1, true];
-    for (const metadata of refused) expect(await put(metadata)).toBe(400);
-    expect(await client.get("control")).toBeNull();
-    for (const metadata of ["x", null]) expect(await put(metadata)).toBe(200);
-    const sent = flair.memories.slice(bodies).map((body) => body.metadata);
-    expect(sent).toEqual([...refused, "x", null]);
-    expect(flair.refusals.slice(refusals).map(({ status }) => status)).toEqual([
-      400, 400, 400, 400,
-    ]);
-    expect(await client.get("control")).toMatchObject({ content: "x", metadata: null });
-    const other = new FlairHttpClient({ url: flair.url, agentId: "otherbot", keyFile });
-    expect(await other.get("control")).toBeNull();
+    const metadata = { kind: "x" };
+    const cases: Array<[signer: string, id: string, body: object, status: number]> = [
+      ["voicebot", "one", { ...voicebot.own, metadata }, 400],
+      ["voicebot", "one", { ...voicebot.own, metadata: ["x"] }, 400],
+      ["voicebot", "one", { ...voicebot.own, metadata: 1 }, 400],
+      ["voicebot", "one", { ...voicebot.own, metadata: true }, 400],
+      ["voicebot", "none", { ...otherbot.own, metadata }, 400],
+      ["voicebot", "none", otherbot.own, 403],
+      ["voicebot", "none", { ...voicebot.own, id: "one" }, 403],
+      ["voicebot", "one", { ...voicebot.own, id: "one", metadata: "x" }, 200],
+      ["voicebot", "two", { ...voicebot.own, metadata: null }, 200],
+      ["otherbot", "one", { ...otherbot.own, metadata }, 403],
+      ["voicebot", "one", { ...voicebot.own, content: "new", metadata: 1 }, 400],
+    ];
+    for (const [signer, id, body, status] of cases) {
+      expect(await put(signer, id, body), JSON.stringify([signer, id, body])).toBe(status);
+    }
+    expect(flair.memories.slice(bodies)).toEqual(cases.map(([, , body]) => ({ ...body })));
+    const refused = cases.map(([, , , status]) => status).filter((status) => status !== 200);
+    expect(flair.refusals.slice(refusals).map(({ status }) => status)).toEqual(refused);
+    expect(await voicebot.get("one")).toEqual({ ...voicebot.own, id: "one", metadata: "x" });
+    expect(await voicebot.get("two")).toEqual({ ...voicebot.own, id: "two", metadata: null });
+    expect(await voicebot.get("none")).toBeNull();
+    expect(await otherbot.get("one")).toBeNull();
   });
 
   it("CONTROL: a body owned by another agent (round 1's `authorId: jarvis`) is REFUSED by the guard", async () => {
