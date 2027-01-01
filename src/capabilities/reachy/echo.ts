@@ -6,19 +6,26 @@
 //
 //   * PLAYBACK INTERLOCK: a transcript that arrives during bob's ESTIMATED
 //     playback window is dropped. The window is estimated from the line's text
-//     (`estimatedPlaybackMs`, capped at 15 s), not reported by the sidecar;
+//     (`estimatedPlaybackMs`, with no upper cap), not reported by the sidecar;
 //     bob observes no actual playback completion.
-//   * SAY-MATCH: a transcript whose text closely matches a line recorded for
-//     an attempted `say` (recorded BEFORE the send, which can fail) is dropped
+//   * SAY-MATCH: a transcript that closely matches a line recorded for an
+//     attempted `say` (recorded BEFORE the send, which can fail) is dropped
 //     for `windowMs` after that line's ESTIMATED playback end.
 //     If a device takes longer to play a line than its estimate, a transcript
 //     of it can arrive after the window has ended; the estimate, not the
 //     device, sets the bound.
 //     Normalization is NFKC, lowercase, punctuation and whitespace folded to
-//     single spaces. A line matches when its edit distance is within a fixed
-//     length-based allowance, `floor((1 - 0.9) * length + 1e-9)` edits, where
-//     length is the longer of the two normalized lines. An empty transcript
+//     single spaces. A line matches when the WHOLE line matches, when the
+//     whole transcript is a PART of the line, or when the transcript CONTAINS
+//     a PART of the line, each within the same length-based edit allowance,
+//     `floor((1 - 0.9) * length + 1e-9)` edits. A part of a line of 24 or more
+//     characters is 24 characters in a row; a shorter line (8 to 23) counts as
+//     one part, and a line under 8 characters has none. An empty transcript
 //     does not match.
+//   * A new connection has no playback history: from `connected()` on,
+//     transcripts drop for the estimate of a 500-character line plus the
+//     window, so a fresh guard does not accept the tail of something already
+//     playing.
 //
 // This heuristic does not certify AEC. Under the `voice` profile it is a
 // deterministic drop, applied before a transcript is retained or submitted for
@@ -29,6 +36,13 @@
 export const ECHO_WINDOW_MS = 10_000;
 /** Similarity at or above which a transcript counts as a recorded line. */
 export const ECHO_SIMILARITY = 0.9;
+/** The length of the part of a long line that say-match looks for. */
+export const ECHO_PART_CHARS = 24;
+/** The length of the line the wait after a new connection estimates. */
+export const ECHO_CONNECT_LINE_CHARS = 500;
+/** The shortest line that counts as a part of itself when it is under
+ *  `ECHO_PART_CHARS` long. */
+export const ECHO_SHORT_PART_MIN = 8;
 
 /** NFKC + lowercase, punctuation folded to spaces, whitespace collapsed. */
 export function normalizeSpeech(text: string): string {
@@ -88,9 +102,87 @@ export function editAllowance(length: number, threshold: number = ECHO_SIMILARIT
   return Math.floor((1 - threshold) * length + 1e-9);
 }
 
-/** The bounded window a recorded line is estimated to play for. */
+/** The smallest edit distance between `pattern` and any substring of `text`
+ *  (the characters before the substring are free; the ones after it are not
+ *  charged either, because the answer is the smallest value on the last row). */
+export function substringDistance(pattern: string, text: string): number {
+  if (pattern.length === 0) return 0;
+  let previous = new Array<number>(text.length + 1).fill(0);
+  for (let i = 1; i <= pattern.length; i++) {
+    const current = new Array<number>(text.length + 1);
+    current[0] = i;
+    for (let j = 1; j <= text.length; j++) {
+      const substitution = (previous[j - 1] ?? 0) + (pattern[i - 1] === text[j - 1] ? 0 : 1);
+      const insertion = (current[j - 1] ?? 0) + 1;
+      const deletion = (previous[j] ?? 0) + 1;
+      current[j] = Math.min(substitution, insertion, deletion);
+    }
+    previous = current;
+  }
+  return previous.reduce((min, value) => (value < min ? value : min), Infinity);
+}
+
+/** True when some substring of `text` is within `limit` edits of `part`.
+ *
+ *  A part with at most `limit` edits keeps at least one of `limit + 1` equal
+ *  pieces unchanged, so only an alignment around an occurrence of such a
+ *  piece can match; the whole text is never walked for each candidate. */
+export function partWithin(part: string, text: string, limit: number): boolean {
+  if (part.length === 0) return true;
+  if (limit === 0) return text.includes(part);
+  const pieces = limit + 1;
+  const size = Math.floor(part.length / pieces);
+  if (size === 0) return substringDistance(part, text) <= limit;
+  for (let k = 0; k < pieces; k++) {
+    const piece = part.slice(k * size, k * size + size);
+    const offset = k * size;
+    let at = text.indexOf(piece);
+    while (at !== -1) {
+      for (let shift = -limit; shift <= limit; shift++) {
+        const start = at - offset - shift;
+        if (start < 0) continue;
+        for (let extra = -limit; extra <= limit; extra++) {
+          const end = start + part.length + extra;
+          if (end > text.length) continue;
+          if (levenshtein(part, text.slice(start, end)) <= limit) return true;
+        }
+      }
+      at = text.indexOf(piece, at + 1);
+    }
+  }
+  return false;
+}
+
+/** True when the whole transcript is a PART of the line: some substring of
+ *  the line is within an allowance of the transcript's own length. */
+function transcriptIsPartOfLine(transcript: string, line: string): boolean {
+  const allowance = editAllowance(transcript.length);
+  // A substring of the line can be no longer than the line: a length gap the
+  // allowance cannot cover never matches.
+  if (transcript.length > line.length + allowance) return false;
+  return substringDistance(transcript, line) <= allowance;
+}
+
+/** True when the transcript CONTAINS a part of the line: a 24-character
+ *  window of the line, or the whole line when it is 8 to 23 characters. */
+function transcriptContainsLinePart(transcript: string, line: string): boolean {
+  if (line.length >= ECHO_PART_CHARS) {
+    const limit = editAllowance(ECHO_PART_CHARS);
+    for (let i = 0; i + ECHO_PART_CHARS <= line.length; i++) {
+      if (partWithin(line.slice(i, i + ECHO_PART_CHARS), transcript, limit)) return true;
+    }
+    return false;
+  }
+  if (line.length >= ECHO_SHORT_PART_MIN) {
+    return partWithin(line, transcript, editAllowance(line.length));
+  }
+  return false;
+}
+
+/** The estimated playback window of a line: no upper cap, so a long line is
+ *  estimated at its own length rather than at a fixed bound. */
 export function estimatedPlaybackMs(text: string): number {
-  return Math.min(15_000, Math.max(1_000, 600 + 60 * text.length));
+  return Math.max(1_000, 600 + 60 * text.length);
 }
 
 interface Spoken {
@@ -105,6 +197,8 @@ export type EchoReason = "playback" | "say-match";
  *  a refused link, a disconnect, a new connection and a device mute flip. */
 export class EchoGuard {
   private readonly spoken: Spoken[] = [];
+  // The wait after a new connection: transcripts drop until this time.
+  private quietUntilMs = -Infinity;
 
   constructor(
     private readonly windowMs: number = ECHO_WINDOW_MS,
@@ -141,9 +235,18 @@ export class EchoGuard {
     return this.spoken.some((s) => {
       if (s.normalized.length === 0) return false;
       if (nowMs > s.playbackUntilMs + this.windowMs) return false;
+      // The whole line, then the two part rules. The length gap that the
+      // allowance cannot cover is rejected before either edit walk.
+      const allowance = editAllowance(Math.max(normalized.length, s.normalized.length));
+      if (
+        Math.abs(normalized.length - s.normalized.length) <= allowance &&
+        editDistance(normalized, s.normalized) <= allowance
+      ) {
+        return true;
+      }
       return (
-        editDistance(normalized, s.normalized) <=
-        editAllowance(Math.max(normalized.length, s.normalized.length))
+        transcriptIsPartOfLine(normalized, s.normalized) ||
+        transcriptContainsLinePart(normalized, s.normalized)
       );
     });
   }
@@ -153,6 +256,21 @@ export class EchoGuard {
     if (this.playbackActive(nowMs)) return "playback";
     if (this.matchesRecentSay(text, nowMs)) return "say-match";
     return null;
+  }
+
+  /** A new connection: forget the recorded lines and accept nothing for the
+   *  estimate of a 500-character line plus the window. A fresh guard cannot
+   *  know what was already playing, so the wait covers a line in flight. It is
+   *  computed from this guard's own estimate and window, so test values count. */
+  connected(nowMs: number): void {
+    this.clear();
+    this.quietUntilMs =
+      nowMs + this.playbackMs("x".repeat(ECHO_CONNECT_LINE_CHARS)) + this.windowMs;
+  }
+
+  /** True until the wait after the last new connection has passed. */
+  quietActive(nowMs: number): boolean {
+    return nowMs < this.quietUntilMs;
   }
 
   /** How many recorded lines the guard holds (for tests). */

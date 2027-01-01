@@ -51,6 +51,7 @@ def main() -> int:
             conn.sendall((json.dumps(obj) + "\n").encode())
 
     def health(extra=None):
+        capture = bool(current.get("capture"))
         line = {
             "type": "health",
             "protocol": PROTOCOL,
@@ -60,11 +61,17 @@ def main() -> int:
             "wakeName": current.get("wakeName"),
             "muted": False,
             "ok": True,
-            "capture": False,
-            "mode": "off",
-            "trainedPhrase": None,
-            "modelHash": None,
-            "ears": {"state": "off", "code": None, "sttModelHash": None},
+            # What bob configured: a capture-on sidecar has trained, listening
+            # ears with the model hashes bob pinned.
+            "capture": capture,
+            "mode": "trained" if capture else "off",
+            "trainedPhrase": current.get("wakeName") if capture else None,
+            "modelHash": os.environ.get("STUB_WAKE_PIN") if capture else None,
+            "ears": {
+                "state": "listening" if capture else "off",
+                "code": None,
+                "sttModelHash": os.environ.get("STUB_STT_PIN") if capture else None,
+            },
         }
         if extra:
             line.update(extra)
@@ -100,6 +107,7 @@ def main() -> int:
                         profile=args.get("profile"),
                         wakeName=args.get("wakeName"),
                         generation=args.get("generation"),
+                        capture=args.get("capture"),
                     )
                     send(health())
                     configured.set()

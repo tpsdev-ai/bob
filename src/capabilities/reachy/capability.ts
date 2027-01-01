@@ -682,6 +682,20 @@ export function wireReachyCapability(opts: WireOptions): WiredReachy {
     }
   }
 
+  /** bob#356 V2b: the fixed reason a `voice`-profile transcript is refused
+   *  BEFORE the echo guard, or null when bob accepts transcripts at all: bob's
+   *  configured capture, the ears mode of the last accepted health line, the
+   *  link's ears view, and the wait after a new connection. Only fixed labels,
+   *  never text from the sidecar. */
+  function voiceTranscriptRefusal(): string | null {
+    if (!(opts.capture ?? false)) return "CAPTURE_OFF";
+    const health = link.health as unknown as EarsHealth | null;
+    if (health === null || health.mode !== "trained") return "EARS_MODE_NOT_TRAINED";
+    if (link.ears !== "listening") return "EARS_NOT_LISTENING";
+    if (echo.quietActive(monotonic())) return "CONNECT_GUARD";
+    return null;
+  }
+
   async function handleLine(raw: unknown): Promise<DecisionSummary> {
     const decoded: DecodedLine = decodeLine(raw);
     if (state.mute) return { kind: "drop" };
@@ -746,7 +760,18 @@ export function wireReachyCapability(opts: WireOptions): WiredReachy {
     if (decoded.kind === "presence") return { kind: "none" }; // the body profile
 
     if (decoded.kind === "transcript") {
-      // bob#356 V2b: while bob's ears view is `error`, transcripts drop.
+      // bob#356 V2b: a `voice`-profile transcript passes the capture gate before
+      // anything is kept or judged. It subsumes the ears-error drop below: an
+      // ears view other than `listening` is refused here, with its own reason.
+      if (state.profile === "voice") {
+        const gate = voiceTranscriptRefusal();
+        if (gate !== null) {
+          log(`reachy: dropped a transcript (${gate}); not admitted`);
+          return { kind: "drop" };
+        }
+      }
+      // bob#356 V2b: while bob's ears view is `error`, transcripts drop. This
+      // is the body profile's path; the voice gate above covers the voice one.
       if (link.ears === "error") {
         log("reachy: dropped a transcript (EARS_REFUSED); not admitted");
         return { kind: "drop" };
@@ -963,7 +988,10 @@ export function wireReachyCapability(opts: WireOptions): WiredReachy {
     link.ears = null;
     link.earsRefused = new Set();
     lastTranscript = null;
-    echo.clear();
+    // bob#356 V2b: a new connection cannot know what was already playing, so
+    // the guard drops transcripts until a 500-character line's estimate plus
+    // the window has passed.
+    echo.connected(monotonic());
     voiceUtterances.clear();
     const epoch = link.epoch;
     try {

@@ -19,7 +19,13 @@ import type { OrgEvent, PolicyState } from "../../../src/capabilities/reachy/pol
 import { boundOrigin } from "../../../src/shell/turn-admission.js";
 import type { TurnOrigin } from "../../../src/shell/turn-origin.js";
 import { createBoundAdmission as createTurnAdmission } from "../../shell/bound-admission.js";
-import { readyLink, TEST_SIDECAR_VERSION } from "./handshake.js";
+import {
+  captureOnHealth,
+  readyVoiceLink,
+  TEST_CAPTURE_ON,
+  TEST_SIDECAR_VERSION,
+  testClock,
+} from "./handshake.js";
 
 class NoPi implements PiLike {
   registerTool(): void {}
@@ -100,6 +106,9 @@ function world(
   const sent: string[] = [];
   let submissions = 0;
   let wall = Date.now();
+  // bob#356 V2b: the clock the guard's connection wait moves, on top of the
+  // case's own monotonic clock.
+  const clock = testClock();
   const admission = createTurnAdmission({
     log: () => {},
     voiceSession: async () => ({
@@ -140,12 +149,13 @@ function world(
     store,
     state,
     sidecarVersion: TEST_SIDECAR_VERSION,
+    ...TEST_CAPTURE_ON,
     readOrigin: o.readOrigin ?? (() => boundOrigin({ admission })),
     admitVoiceTurn: (origin, text, preflight) => {
       submissions += 1;
       return admit(origin, text, preflight);
     },
-    ...(o.clock !== undefined ? { monotonicMs: o.clock } : {}),
+    monotonicMs: () => (o.clock?.() ?? 0) + clock.now(),
     log: (m) => logs.push(m),
   });
   return {
@@ -161,7 +171,8 @@ function world(
     jumpWall: (ms: number) => {
       wall += ms;
     },
-    ready: () => readyLink(wired, state),
+    ready: () => readyVoiceLink(wired, state, clock),
+    captureOnHealth: () => captureOnHealth(wired, state),
   };
 }
 
@@ -203,7 +214,7 @@ describe("bob#479 — voice admission bounds, reserved before any await", () => 
     const w = world({ clock: () => mono });
     await w.ready();
     expect(await w.wired.handleLine(line("jarvis, first"))).toEqual(ADMITTED);
-    mono += 59_999;
+    mono += 10_000;
     expect(await w.wired.handleLine(line("jarvis, second"))).toEqual({ kind: "drop" });
     expect(w.wired.lastTranscript()).toBeNull();
     expect(w.store.all).toEqual([]);
@@ -211,7 +222,7 @@ describe("bob#479 — voice admission bounds, reserved before any await", () => 
     await w.ready();
     w.jumpWall(86_400_000);
     expect(await w.wired.handleLine(line("jarvis, third"))).toEqual({ kind: "drop" });
-    mono += 1; // a minute after the first reservation
+    mono += 19_400; // past the minute since the first reservation
     expect(await w.wired.handleLine(line("jarvis, fourth"))).toEqual(ADMITTED);
     expect(w.voicePrompts).toEqual(["jarvis, first", "jarvis, fourth"]);
     expect(w.logs.filter((m) => m === rateLimited)).toHaveLength(2);

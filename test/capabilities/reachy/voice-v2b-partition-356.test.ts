@@ -22,7 +22,7 @@ import {
   readVoiceCapture,
   resolveCapabilities,
 } from "../../../src/shell/capability-loader.js";
-import { healthLine, TEST_SIDECAR_VERSION } from "./handshake.js";
+import { AFTER_CONNECT_MS, healthLine, TEST_SIDECAR_VERSION, testClock } from "./handshake.js";
 
 const WAKE_PIN = "b".repeat(64);
 const STT_PIN = "c".repeat(64);
@@ -69,6 +69,7 @@ function core(o: { capture: boolean; pins?: boolean }) {
   const sent: Array<{ command: string; args?: Record<string, unknown> }> = [];
   const submitted: string[] = [];
   const logs: string[] = [];
+  const clock = testClock();
   let disconnects = 0;
   const state: PolicyState = {
     profile: "voice",
@@ -99,6 +100,7 @@ function core(o: { capture: boolean; pins?: boolean }) {
     sidecarVersion: TEST_SIDECAR_VERSION,
     capture: o.capture,
     ...(o.pins !== false ? { wakeModelSha256: WAKE_PIN, sttModelSha256: STT_PIN } : {}),
+    monotonicMs: clock.now,
     readOrigin: () => ({ kind: "run" }),
     admitVoiceTurn: async (_origin, text) => {
       submitted.push(text);
@@ -124,12 +126,15 @@ function core(o: { capture: boolean; pins?: boolean }) {
       for (const key of omit) delete line[key];
       return line;
     },
-    /** Connect and answer `configure` with one health line. */
+    /** Connect and answer `configure` with one health line, then move the
+     *  clock past the wait after the new connection. */
     handshake: async (over: Record<string, unknown> = {}, omit: string[] = []) => {
       await wired.connected();
       const line = healthLine(wired, state, over);
       for (const key of omit) delete line[key];
-      return wired.handleLine(line);
+      const result = await wired.handleLine(line);
+      clock.advance(AFTER_CONNECT_MS + 1);
+      return result;
     },
     transcript: () =>
       wired.handleLine({ type: "transcript", text: ADDRESSED, ts: "t1", wakeHeard: true }),
@@ -379,7 +384,8 @@ describe("bob#356 V2b — the model pins are compared only when capture is on", 
     expect(c.wired.link().phase).toBe("ready");
     expect(c.wired.link().ears).toBe("off");
     expect(c.earsRefused()).toEqual([]);
-    expect(await c.transcript()).toEqual({ kind: "admitted", action: "voice" });
+    // bob does not accept a transcript while its own capture is off.
+    expect(await c.transcript()).toEqual({ kind: "drop" });
   });
 
   it("with capture on and no pin configured, a reported hash fails closed as an ears refusal", async () => {

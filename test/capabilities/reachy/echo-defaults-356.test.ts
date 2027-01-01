@@ -20,9 +20,10 @@ describe("bob#356 V2a — EchoGuard with its production defaults", () => {
     const text =
       "The meeting is at noon today. Bring the printed agenda and the two signed pages. " +
       "The room is on the second floor, and the door code is on your badge.";
+    // The default estimate has no upper cap: a 500-character line is 30,600 ms.
     const playback = estimatedPlaybackMs(text);
-    // The default estimate is a bounded function of the line's length.
-    expect(playback).toBe(Math.min(15_000, Math.max(1_000, 600 + 60 * text.length)));
+    expect(playback).toBe(Math.max(1_000, 600 + 60 * text.length));
+    expect(estimatedPlaybackMs("x".repeat(500))).toBe(30_600);
     const at = 1_000;
     guard.record(text, at);
     expect(guard.playbackActive(at + playback - 1)).toBe(true);
@@ -49,11 +50,11 @@ describe("bob#356 V2a — EchoGuard with its production defaults", () => {
     guard.record("abcdefghi", 1_000);
     expect(guard.matchesRecentSay("abcdefghX", 1_000)).toBe(false);
     // 20 characters, TWO edits: 0.9; three edits are below it.
-    const twenty = "abcdefghijklmnopqrst";
+    const twenty = "klmnopqrstuvwxyzabcd";
     expect(editAllowance(20)).toBe(2);
     guard.record(twenty, 1_000);
-    expect(guard.matchesRecentSay("abcdefghijklmnopqrXY", 1_000)).toBe(true);
-    expect(guard.matchesRecentSay("abcdefghijklmnopqXYZ", 1_000)).toBe(false);
+    expect(guard.matchesRecentSay("klmnopqrstuvwxyzabXY", 1_000)).toBe(true);
+    expect(guard.matchesRecentSay("klmnopqrstuvwxyzaXYZ", 1_000)).toBe(false);
     expect(ECHO_SIMILARITY).toBe(0.9);
   });
 
@@ -93,12 +94,12 @@ describe("bob#356 V2a — EchoGuard with its production defaults", () => {
 
   it("record prunes expired lines from the front, keeping one behind an unexpired older line", () => {
     const guard = new EchoGuard();
-    const long = "x".repeat(400); // a 15 s estimate: kept until 25 s
+    const long = "x".repeat(400); // 400 chars estimate 24.6 s: kept until 34.6 s
     guard.record(long, 0);
     guard.record("short", 1_000); // a 1 s estimate: expired after 12 s
     guard.record("short", 13_000); // the front line is unexpired, so nothing goes
     expect(guard.size).toBe(3);
-    guard.record("later", 26_000); // the front line has expired: it and both shorts go
+    guard.record("later", 34_601); // the front line has expired: it and both shorts go
     expect(guard.size).toBe(1);
   });
 
