@@ -178,7 +178,7 @@ async function signIn() {
     return;
   }
   if (conf.mode === "open-refused") {
-    // The address and a refusal in one write: the refusal is read before the browser's error.
+    // The address and a refusal in one write, so the refusal can arrive before the browser's error.
     const openPort = Number(JSON.parse(await firstLine()).port);
     const address = `${JSON.stringify({ open: tampered(openPort) })}\n`;
     process.stdout.write(`${address}${JSON.stringify(conf.refusedLine ?? { refused: "no" })}\n`);
