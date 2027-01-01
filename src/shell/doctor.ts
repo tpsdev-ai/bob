@@ -94,6 +94,7 @@ import type { BobRole } from "./index.js";
 import { SUBSCRIPTION_PROVIDERS, subscriptionCredentialCheck } from "./login.js";
 import { readTpsMailIdentity, type TpsMailIdentity, tpsMailStatsPath } from "./mail-consumer.js";
 import { loadOverrides } from "./overrides.js";
+import { presenceIdentityProblem } from "./presence-identity.js";
 import { sharedNames } from "./private-answers.js";
 import { nextProvider, readProviderEpisode } from "./provider-episode.js";
 import { type ProviderRegistry, providerRecord } from "./provider-registry.js";
@@ -633,6 +634,9 @@ export function runDoctor(opts: DoctorOptions): DoctorReport {
   // bob#600: a flair.private_memories value that a session with the flair capability refuses.
   checks.push(...privateMemoriesChecks({ name: opts.name, agentDir, yamlText, ...roots }));
 
+  // bob#675: a presence block whose agentId is not the agent's own name.
+  checks.push(...presenceIdentityChecks({ name: opts.name, agentDir, yamlText, ...roots }));
+
   checks.push(
     ...privateAnswersChecks({
       ...{ name: opts.name, yamlText, hostRoot },
@@ -771,6 +775,27 @@ export function webChecks(yamlText: string | undefined): DoctorCheck[] {
   return checks;
 }
 
+// An adopted agent's overrides can switch a capability off, and an adopted agent's
+// grant can narrow the set further: no session reads the value then. The shared gate
+// of the private_memories and presence-identity findings — a finding is only reported
+// when the session would actually read the value.
+function capabilitySwitchedOff(
+  o: { name: string; agentDir: string; yamlText: string; hostRoot: string; positionsRoot?: string },
+  capability: string,
+): boolean {
+  try {
+    // An adopted agent's overrides can switch the capability off: no session reads the value then.
+    if (!effectiveCapabilities({ ...o }).names.includes(capability)) return true;
+  } catch {
+    // The agent cannot start, for this value or for another reason. Its overrides still
+    // say whether the capability is off. If they cannot be read, the finding stays.
+    try {
+      if (loadOverrides(o.agentDir)?.disable.capabilities.includes(capability)) return true;
+    } catch {}
+  }
+  return false;
+}
+
 // bob#600: flair.private_memories, judged by the function a session's config
 // resolution uses. Only a refusal is a finding. A role that cannot be loaded is
 // the tool allowlist check's finding.
@@ -795,16 +820,7 @@ function privateMemoriesChecks(o: {
     projectPrivateMemories(block, yamlText, role);
     return [];
   } catch (err) {
-    try {
-      // An adopted agent's overrides can switch flair off: no session reads the value then.
-      if (!effectiveCapabilities({ ...o, yamlText }).names.includes("flair")) return [];
-    } catch {
-      // The agent cannot start, for this value or for another reason. Its overrides still
-      // say whether flair is off. If they cannot be read, the finding stays.
-      try {
-        if (loadOverrides(o.agentDir)?.disable.capabilities.includes("flair")) return [];
-      } catch {}
-    }
+    if (capabilitySwitchedOff({ ...o, yamlText }, "flair")) return [];
     return [
       {
         name: "private memories",
@@ -814,6 +830,36 @@ function privateMemoriesChecks(o: {
       },
     ];
   }
+}
+
+// bob#675: a presence block whose agentId is not this agent's own name would
+// make every heartbeat fail. Only a mismatch is a finding.
+function presenceIdentityChecks(o: {
+  name: string;
+  agentDir: string;
+  yamlText: string | undefined;
+  hostRoot: string;
+  positionsRoot?: string;
+}): DoctorCheck[] {
+  const { yamlText } = o;
+  if (yamlText === undefined || !readCapabilities(yamlText).includes("presence")) return [];
+  let block: Record<string, unknown>;
+  try {
+    block = readBlock(yamlText, "presence") ?? {};
+  } catch {
+    return [];
+  }
+  const problem = presenceIdentityProblem(block, o.name);
+  if (problem === undefined) return [];
+  if (capabilitySwitchedOff({ ...o, yamlText }, "presence")) return [];
+  return [
+    {
+      name: "presence identity",
+      status: "fail",
+      detail: problem,
+      fix: `set presence.agentId: ${o.name} in bob.yaml, or remove the presence capability`,
+    },
+  ];
 }
 
 // bob#478: the answers of `bob talk`, from local files. The settings, the policy and

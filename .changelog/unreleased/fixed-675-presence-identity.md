@@ -1,0 +1,1 @@
+- **bob refuses to start when `presence.agentId` is not the agent's own name, and `bob doctor` says so (#675).** Before, bob started, and only the log said that every heartbeat had failed.
