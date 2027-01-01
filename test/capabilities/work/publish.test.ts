@@ -37,7 +37,6 @@ import {
 } from "../../../src/capabilities/work/index.js";
 import { writeJournalAtomic } from "../../../src/capabilities/work/publish.js";
 import type { TaskBinding } from "../../../src/capabilities/work/task-binding.js";
-import { spawnNodeAsync } from "../../cli-spawn.js";
 
 let scratch: string;
 beforeEach(() => {
@@ -1236,6 +1235,7 @@ describe("publish — storage and authority", () => {
     expect(out.message).toContain("does not authorize PR creation");
     expect(existsSync(fx.stateRoot)).toBe(false);
   });
+
   it.each([
     ["candidate record", candidateRecordPath, "candidate_id"],
     ["publication journal", publishJournalPath, "publication_id"],
@@ -1249,7 +1249,8 @@ describe("publish — storage and authority", () => {
       writeFileSync(file, '{ "a": CANARY40 }\n', { mode: 0o600 });
       const input = { binding: b, params: params(fx, built), stateRoot: fx.stateRoot };
       const module = join(import.meta.dir, "../../../dist/capabilities/work/publish.js");
-      const underNode = await spawnNodeAsync(
+      const underNode = spawnSync(
+        "node",
         [
           "--input-type=module",
           "-e",
@@ -1257,7 +1258,7 @@ describe("publish — storage and authority", () => {
           pathToFileURL(module).href,
           JSON.stringify(input),
         ],
-        { env: gitEnv() },
+        { env: gitEnv(), encoding: "utf8", timeout: 10_000 },
       );
       for (const out of [
         await publish({ ...input, deps: { git: realGit, runCheck: okCheck } }),

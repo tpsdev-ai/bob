@@ -10,6 +10,7 @@
 // behaviour on head 3b874cb that the test fails against.
 
 import { afterAll, afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { spawnSync } from "node:child_process";
 import {
   existsSync,
   lstatSync,
@@ -58,7 +59,6 @@ import {
   type SessionRunner,
   writeGrant,
 } from "../../src/shell/index.js";
-import { spawnNodeAsync } from "../cli-spawn.js";
 
 interface Scratch {
   base: string;
@@ -925,46 +925,28 @@ describe("bob#195 blocker 7 — adoption requires equal before/after; diff cover
   it("names a baseline that is not valid JSON, and no text of it, under Bun and Node", async () => {
     await hireBuilder("d2");
     const file = baselinePath(s.hostRoot, "d2");
-    writeFileSync(file, '{ "a": CANARY40 }\n', { mode: 0o600 });
-    let err: unknown;
-    try {
-      positionDiff({
-        name: "d2",
-        agentsRoot: s.agentsRoot,
-        hostRoot: s.hostRoot,
-        positionsRoot: DEFAULT_POSITIONS_ROOT,
-      });
-    } catch (e) {
-      err = e;
-    }
-    const message = String((err as Error)?.message);
-    expect(message).toContain(file);
-    expect(message).toContain("is not valid JSON");
-    expect(message).toContain("Restore a valid baseline record");
-    expect(message).not.toContain("CANARY40");
+    writeFileSync(file, '{ "a": CANARY40 }\n');
+    const input = {
+      name: "d2",
+      agentsRoot: s.agentsRoot,
+      hostRoot: s.hostRoot,
+      positionsRoot: DEFAULT_POSITIONS_ROOT,
+    };
+    const message = `bob: the baseline record for "d2" at ${file} is not valid JSON. Restore a valid baseline record with the operator.`;
+    expect(() => positionDiff(input)).toThrow(new Error(message));
     const module = join(import.meta.dir, "../../dist/shell/position-runtime.js");
-    const underNode = await spawnNodeAsync([
-      "--input-type=module",
-      "-e",
-      `const { positionDiff } = await import(process.argv[1]);
-       try {
-         positionDiff(JSON.parse(process.argv[2]));
-       } catch (e) {
-         console.log(JSON.stringify({ message: e.message }));
-       }`,
-      pathToFileURL(module).href,
-      JSON.stringify({
-        name: "d2",
-        agentsRoot: s.agentsRoot,
-        hostRoot: s.hostRoot,
-        positionsRoot: DEFAULT_POSITIONS_ROOT,
-      }),
-    ]);
-    const out = JSON.parse(underNode.stdout);
-    expect(out.message).toContain(file);
-    expect(out.message).toContain("is not valid JSON");
-    expect(out.message).toContain("Restore a valid baseline record");
-    expect(out.message).not.toContain("CANARY40");
+    const underNode = spawnSync(
+      "node",
+      [
+        "--input-type=module",
+        "-e",
+        `const { positionDiff } = await import(process.argv[1]); try { positionDiff(JSON.parse(process.argv[2])); } catch (e) { console.log(e.message); }`,
+        pathToFileURL(module).href,
+        JSON.stringify(input),
+      ],
+      { encoding: "utf8", timeout: 10_000 },
+    );
+    expect(underNode.stdout).toBe(`${message}\n`);
   });
 });
 

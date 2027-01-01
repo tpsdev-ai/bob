@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
+import { spawnSync } from "node:child_process";
 import {
   chmodSync,
   closeSync,
@@ -220,32 +221,20 @@ describe("provider.base_url containment", () => {
   it("names a models.json that is not valid JSON, and no text of it, under Bun and Node", () => {
     const res = initAgent(baseOpts({ baseUrl: LOCAL_URL }));
     const path = modelsPath(res.agentDir);
-    writeFileSync(path, '{ "a": CANARY40 }\n', { mode: 0o600 });
-    let err: unknown;
-    try {
-      applyModelScaffold("newton", tmpRoot);
-    } catch (e) {
-      err = e;
-    }
-    const message = String((err as Error)?.message);
-    expect(message).toContain(path);
-    expect(message).toContain("is not valid JSON");
-    expect(message).toContain("Correct the file, then run the command again");
-    expect(message).not.toContain("CANARY40");
-    let spawnErr: SpawnError | undefined;
-    try {
-      spawnModels();
-    } catch (e) {
-      spawnErr = e as SpawnError;
-    }
-    expect(spawnErr).toBeDefined();
-    const out = spawnErr?.stdout ?? "";
-    expect(out).toContain(path);
-    expect(out).toContain("is not valid JSON");
-    expect(out).toContain("Correct the file, then run the command again");
-    expect(out).not.toContain("CANARY40");
-    // The file is still exactly the malformed text.
-    expect(readFileSync(path, "utf8")).toBe('{ "a": CANARY40 }\n');
+    const malformed = '{ "a": CANARY40 }\n';
+    writeFileSync(path, malformed);
+    const message = `bob models: ${path} is not valid JSON. Correct the file, then run the command again.`;
+    expect(() => applyModelScaffold("newton", tmpRoot)).toThrow(new Error(message));
+    const cli = join(import.meta.dir, "../../dist/cli.js");
+    const underNode = spawnSync("node", [cli, "models", "newton", "--agents-root", tmpRoot], {
+      encoding: "utf8",
+      timeout: 10_000,
+    });
+    expect(underNode.status).toBe(1);
+    const output = underNode.stdout + underNode.stderr;
+    expect(output).toContain(message);
+    expect(output).not.toContain("CANARY40");
+    expect(readFileSync(path, "utf8")).toBe(malformed);
   });
 
   it("never follows models.json swapped to a symlink before writing", () => {
