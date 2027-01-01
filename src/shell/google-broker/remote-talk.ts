@@ -269,9 +269,8 @@ async function signIn({ login, hostRoot, signInLimitMs }: Options): Promise<bool
     timer = setTimeout(() => reject(new TooLong()), signInLimitMs ?? SIGN_IN_LIMIT_MS);
   });
   const within = <T>(work: Promise<T>): Promise<T> => Promise.race([work, late]);
-  let stopBrowser: (() => void) | undefined;
-  /** Whether Google's code has been sent to the other machine; the limit says what that means. */
-  let sending = false;
+  /** Whether ssh has taken Google's code for the other machine. */
+  let codeSent = false;
   try {
     void send({ port: listener.port });
     const first = await within(next());
@@ -300,17 +299,17 @@ async function signIn({ login, hostRoot, signInLimitMs }: Options): Promise<bool
     say(
       `bob tries to open your browser for a sign-in at Google. Sign in as ${plain(sign.account)}, not with your own account, and tick both boxes. Ctrl-C ends the wait here.`,
     );
-    stopBrowser = openBrowser(sign.address);
+    const stopBrowser = openBrowser(sign.address);
     const last = next();
     const answer = await within(Promise.race([listener.answer, last.then(() => undefined)]));
-    // The sign-in has its answer: what the browser prints after that is not part of it.
+    // Nobody waits for the browser any more: a later failure of its program is not shown.
     stopBrowser();
-    if (answer !== undefined) sending = true;
     const sent = answer !== undefined && (await within(send(answer)));
+    codeSent = sent && "code" in answer;
     const end = await within(last);
     if (end?.refused !== undefined) return no(plain(end.refused));
     // Without a code that ssh has taken the other machine cannot have a new sign-in.
-    if (!sent || !("code" in answer)) {
+    if (!codeSent) {
       return no(
         "the other machine ended this without a code from Google, so there is no new sign-in. Run the same command again.",
       );
@@ -345,7 +344,7 @@ async function signIn({ login, hostRoot, signInLimitMs }: Options): Promise<bool
   } catch (err) {
     if (err instanceof TooLong) {
       return no(
-        sending
+        codeSent
           ? "the sign-in was not finished within ten minutes. Google's code was already sent, so it may have worked all the same. Run the same command again."
           : "the sign-in was not finished within ten minutes. Run the same command again.",
       );
@@ -353,7 +352,6 @@ async function signIn({ login, hostRoot, signInLimitMs }: Options): Promise<bool
     throw err;
   } finally {
     clearTimeout(timer);
-    stopBrowser?.();
     listener.close();
     ssh.kill();
   }

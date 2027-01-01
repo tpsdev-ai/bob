@@ -947,7 +947,7 @@ syncBuiltinESMExports();`;
       expect(talk.screen()).toContain("ten minutes");
       const port = Number(t.log().find(({ role }) => role === "port")?.line?.port);
       expect(await reach(port)).toBe(false);
-      // The stand-in would write this two seconds after it was told nothing more comes.
+      // The stand-in would write this two seconds after it read the line with the port.
       await Bun.sleep(1500);
       expect(existsSync(join(t.state, "survived"))).toBe(false);
     },
@@ -957,6 +957,7 @@ syncBuiltinESMExports();`;
   for (const [what, browser, sent] of [
     ["the wait for Google's answer", "none", false],
     ["the wait for the last line", "ok", true],
+    ["the wait for the last line after a refusal at Google", "deny", false],
   ] as const) {
     it(
       `limit: ${what} is given up after the limit, and what it says is true then`,
@@ -1020,7 +1021,6 @@ globalThis.setTimeout = (run, ms, ...rest) => real(run, ms === 600000 ? 500 : ms
       });
       const talk = terminal(cleanups, ["node", driver(t, "driver-over.mjs", 900)], t.env, t.root);
       expect(await talk.ends()).toBe(0);
-      expect(talk.screen()).toContain(`Signed in as ${ACCOUNT}. Calendars: 2.`);
       expect(talk.screen()).toContain(`Signed in as ${ACCOUNT}. Calendars: 2.`);
     },
     LIMIT,
