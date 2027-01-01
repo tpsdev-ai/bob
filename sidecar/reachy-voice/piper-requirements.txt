@@ -1,11 +1,16 @@
-# piper-tts, sounddevice and every dependency, for CPython 3.9 on macOS arm64,
-# wheels only. Generated with:
+# piper-tts, sounddevice, pymicro-wakeword and every dependency, for CPython 3.9
+# on macOS arm64, wheels only. Generated with:
 #   pip download --platform macosx_11_0_arm64 --python-version 3.9 \
 #     --implementation cp --only-binary=:all: piper-tts==1.8.0
 #   pip download --platform macosx_11_0_arm64 --python-version 3.9 \
 #     --implementation cp --only-binary=:all: sounddevice==0.5.6
+#   pip download --platform macosx_15_0_arm64 --python-version 3.9 \
+#     --implementation cp --only-binary=:all: --no-deps \
+#     pymicro-wakeword==2.5.0 pymicro-features==2.0.2
 #   pip hash <each downloaded wheel>
 # sounddevice's wheel bundles the PortAudio library; portaudio.sha256 records it.
+# pymicro-wakeword's wheel bundles the TensorFlow Lite library and the wake word
+# model; wakeword.sha256 records both.
 # RUNBOOK step 3 installs it with --no-deps --only-binary=:all: --require-hashes.
 piper-tts==1.8.0 \
     --hash=sha256:33e7425933e9290fe651ae127916ed1ca6104cfa3d94e9049295dd3a5c449382
@@ -33,5 +38,9 @@ protobuf==6.33.6 \
     --hash=sha256:9720e6961b251bde64edfdab7d500725a2af5280f3f4c87e57c0208376aa8c3a
 pycparser==2.23 \
     --hash=sha256:e5c6e8d3fbad53479cab09ac03729e0a9faf2bee3db8208a550daf5af81a5934
+pymicro-features==2.0.2 \
+    --hash=sha256:a8f8b115cf825c44c7a1fddc0af154e2fb0c52f8d1a4597e1f1a113b91ff8324
+pymicro-wakeword==2.5.0 \
+    --hash=sha256:950336248aefc9e7d0334f1894f878a3e319e2850b165d592c69b48bc706c823
 sympy==1.14.0 \
     --hash=sha256:e091cc3e99d2141a0ba2847328f5479b05d94a6635cb96148ccb3f34671bd8f5
