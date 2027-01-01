@@ -91,6 +91,7 @@ describe("readDeclaredBunVersion", () => {
       { encoding: "utf8", timeout: 10_000 },
     );
     expect(JSON.parse(underNode.stdout)).toEqual(expected);
+    expect(underNode.stderr).toBe("");
   });
 
   it("reports a valid-JSON manifest that is not an object as an invalid shape, not a parse error", () => {

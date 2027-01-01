@@ -28,6 +28,7 @@ import {
   type GitInvocation,
   type GitResult,
 } from "../../../src/capabilities/work/apply-patch.js";
+import { publishResultText } from "../../../src/capabilities/work/capability.js";
 import {
   type CheckReport,
   type CheckRunner,
@@ -1237,11 +1238,11 @@ describe("publish — storage and authority", () => {
   });
 
   it.each([
-    ["candidate record", candidateRecordPath, "candidate_id"],
-    ["publication journal", publishJournalPath, "publication_id"],
+    ["candidate record", candidateRecordPath, "candidate_id", "could not be read"],
+    ["publication journal", publishJournalPath, "publication_id", "is not readable"],
   ] as const)(
     "names a %s that is not valid JSON, and no text of it, under Bun and Node",
-    async (what, pathOf, id) => {
+    async (what, pathOf, id, how) => {
       const { fx, b, built } = candidate();
       const before = remoteOid(fx);
       const file = pathOf(fx.stateRoot, { ...b, ...built }[id]);
@@ -1260,14 +1261,17 @@ describe("publish — storage and authority", () => {
         ],
         { env: gitEnv(), encoding: "utf8", timeout: 10_000 },
       );
+      const message = `publish refused: the ${what} ${file} ${how} (it is not valid JSON).`;
+      expect(underNode.stderr).toBe("");
       for (const out of [
         await publish({ ...input, deps: { git: realGit, runCheck: okCheck } }),
         JSON.parse(underNode.stdout),
       ]) {
-        expect(out.status).toBe("refused");
-        expect(out.reason).toBe("storage_failed");
-        for (const part of [what, file, "not valid JSON"]) expect(out.message).toContain(part);
+        expect(out).toMatchObject({ status: "refused", reason: "storage_failed", message });
         expect(JSON.stringify(out)).not.toContain("CANARY40");
+        expect(publishResultText(out).split("\n")[0]).toBe(
+          `publish: REFUSED ${b.publication_id} — ${message}`,
+        );
       }
       expect(remoteOid(fx)).toBe(before);
     },

@@ -946,7 +946,7 @@ describe("bob#195 blocker 7 — adoption requires equal before/after; diff cover
       ],
       { encoding: "utf8", timeout: 10_000 },
     );
-    expect(underNode.stdout).toBe(`${message}\n`);
+    expect([underNode.stdout, underNode.stderr]).toEqual([`${message}\n`, ""]);
   });
 });
 
