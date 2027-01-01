@@ -380,7 +380,7 @@ describe("bob#356 V2b — the gate before the echo guard", () => {
 
   it("the echo guard and the wake name's check run only after the gate let a transcript through", async () => {
     const check = spyOn(EchoGuard.prototype, "check");
-    const named = spyOn(policy, "addressed");
+    const named = spyOn(policy, "afterName");
     try {
       const w = world();
       await w.connect(ears("off"));

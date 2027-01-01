@@ -41,7 +41,7 @@ import {
   estimatedPlaybackMs,
 } from "../../../src/capabilities/reachy/echo.js";
 import type { OrgEvent, PolicyState } from "../../../src/capabilities/reachy/policy.js";
-import { addressed } from "../../../src/capabilities/reachy/policy.js";
+import { addressed, afterName } from "../../../src/capabilities/reachy/policy.js";
 import {
   checkEarsHealth,
   checkMouthHealth,
@@ -364,6 +364,181 @@ describe("bob#356 V2a — bob recomputes `addressed`; wakeHeard alone does not a
   }, 30_000);
 });
 
+// ── afterName: a voice turn gets only what follows the name ────────────────
+describe("bob#356 — `afterName` returns what the transcript says after the name", () => {
+  it.each([
+    {
+      title: "cuts at the name",
+      text: "Hey Jarvis, what time is it?",
+      name: "jarvis",
+      expected: "what time is it?",
+    },
+    {
+      title: "cuts words from before the name that the sidecar kept",
+      text: "The door is open. Hey Jarvis, what time is it?",
+      name: "jarvis",
+      expected: "what time is it?",
+    },
+    {
+      title: "cuts at the name even when an earlier word is close to it",
+      text: "Davis said so. Hey Jarvis, is Ann in?",
+      name: "jarvis",
+      expected: "is Ann in?",
+    },
+    {
+      // "dervis" is two edits from jarvis; "jervis" is one, so the later run
+      // wins and the rest behind it is empty.
+      title: "takes the nearer of two near names, not the first",
+      text: "Hey Dervis, call Jervis.",
+      name: "jarvis",
+      expected: "",
+    },
+    {
+      title: "takes the earliest of two equal names",
+      text: "Jarvis, what does Jarvis mean?",
+      name: "jarvis",
+      expected: "what does Jarvis mean?",
+    },
+    {
+      title: "drops a dash that stands alone after the name",
+      text: "Jarvis - what time is it?",
+      name: "jarvis",
+      expected: "what time is it?",
+    },
+    {
+      title: "keeps a minus sign that belongs to a number",
+      text: "Jarvis, -5 degrees, is that cold?",
+      name: "jarvis",
+      expected: "-5 degrees, is that cold?",
+    },
+    {
+      title: "takes a letter and its separate accent in the name as one letter",
+      text: "Hey Jose\u0301, open the door",
+      name: "jos\u00e9",
+      expected: "open the door",
+    },
+    {
+      title: "takes only whole words as the name",
+      text: "a Sherlockian, no doubt",
+      name: "sherlock",
+      expected: undefined,
+    },
+    {
+      title: "gives undefined when the transcript has fewer words than the name",
+      text: "jarvis",
+      name: "hey-jarvis",
+      expected: undefined,
+    },
+    {
+      title: "drops a blank at the end",
+      text: "Jarvis, what time is it? ",
+      name: "jarvis",
+      expected: "what time is it?",
+    },
+    {
+      title: "reads full-width letters in the transcript as plain ones",
+      text: "Hey \uff2a\uff41\uff52\uff56\uff49\uff53, what time is it?",
+      name: "jarvis",
+      expected: "what time is it?",
+    },
+    {
+      title: "reads full-width letters in the name as plain ones",
+      text: "Hey Jarvis, what time is it?",
+      name: "\uff2a\uff41\uff52\uff56\uff49\uff53",
+      expected: "what time is it?",
+    },
+    {
+      title: "gives an empty rest when nothing follows the name",
+      text: "Hey Jarvis.",
+      name: "jarvis",
+      expected: "",
+    },
+    {
+      title: "gives undefined when the name is not in the transcript",
+      text: "what time is it",
+      name: "jarvis",
+      expected: undefined,
+    },
+    {
+      title: "reads a two-word name as one run",
+      text: "Oh. Hey Rocky, good morning",
+      name: "hey-rocky",
+      expected: "good morning",
+    },
+  ])("$title", ({ text, name, expected }) => {
+    expect(afterName(text, name)).toBe(expected);
+  });
+
+  it.each(["", "?!"])("a name without a letter or a digit (%p) is undefined", (name) => {
+    expect(afterName("Hey Jarvis, what time is it?", name)).toBeUndefined();
+  });
+});
+
+// ── the turn's text is the rest after the name, over the socket ─────────────
+describe("bob#356 — a voice turn is submitted with only what follows the name", () => {
+  it.each([
+    ["The door is open. Hey Jarvis, what time is it?", "what time is it?"],
+    ["The door is open. Hey Jarvis, 5.", "5."],
+  ])(
+    "words before the name are not part of the turn's text: %s",
+    async (said, rest) => {
+      const sidecar = startSidecar();
+      const bob = await connectBob(sidecar);
+      try {
+        sidecar.send(bob.transcript(said));
+        await waitFor(() => bob.admissions.length === 1, "the voice admission");
+        await bob.settle();
+        expect(must(bob.admissions[0], "the admission").text).toBe(rest);
+      } finally {
+        bob.close();
+      }
+    },
+    30_000,
+  );
+
+  it.each(["Hey Jarvis.", "Hey Jarvis. \u00bf?"])(
+    "%s is not admitted: nothing after the name",
+    async (text) => {
+      const sidecar = startSidecar();
+      const bob = await connectBob(sidecar);
+      try {
+        sidecar.send(bob.transcript(text));
+        await waitFor(
+          () => bob.logs.some((m) => m.includes("dropped a transcript (nothing after the name)")),
+          "the empty-rest drop",
+        );
+        await bob.settle();
+        expect(bob.admissions).toEqual([]);
+        expect(bob.logs.some((m) => m.includes("nothing after the name"))).toBe(true);
+      } finally {
+        bob.close();
+      }
+    },
+    30_000,
+  );
+
+  it("a line bob just said before the name is still dropped by the echo guard", async () => {
+    const sidecar = startSidecar();
+    const bob = await connectBob(sidecar, { echoWindowMs: 10_000, playbackMs: () => 0 });
+    try {
+      expect(await bob.pi.call("reachy_say", { text: "The meeting is at noon today." })).toBe(
+        "say: The meeting is at noon today.",
+      );
+      await waitFor(() => sidecar.command("say"), "the say command");
+      sidecar.send(bob.transcript("The meeting is at noon today. Hey Jarvis, what time is it?"));
+      await waitFor(
+        () => bob.logs.some((m) => m.includes("echo guard: say-match")),
+        "the say-match drop",
+      );
+      await bob.settle();
+      expect(bob.admissions).toEqual([]);
+      expect(bob.logs.some((m) => m.includes("echo guard: say-match"))).toBe(true);
+    } finally {
+      bob.close();
+    }
+  }, 30_000);
+});
+
 // ── gate 3: an addressed transcript is submitted for admission as voice ─────
 describe("bob#356 V2a — an addressed transcript goes through admitTurn as voice", () => {
   it("submits with speakerVerified:false and bob-issued utterance/correlation ids", async () => {
@@ -374,7 +549,7 @@ describe("bob#356 V2a — an addressed transcript goes through admitTurn as voic
       await waitFor(() => bob.admissions.length === 1, "the voice admission");
       await bob.settle();
       const call = must(bob.admissions[0], "the admission");
-      expect(call.text).toBe("Hey Dervis, what time is it?");
+      expect(call.text).toBe("what time is it?");
       expect(call.origin).toMatchObject({ kind: "voice", speakerVerified: false });
       if (call.origin.kind !== "voice") throw new Error("not a voice origin");
       expect(call.origin.utteranceId).toMatch(/^utt_[0-9a-f-]{36}$/);
