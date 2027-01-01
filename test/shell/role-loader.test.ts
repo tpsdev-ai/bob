@@ -201,6 +201,40 @@ describe("role.json value validation (#365, #600)", () => {
     },
   );
 
+  it.each([
+    ["null", "null"],
+    ["a list", "[]"],
+    ["a text", '"CANARY674"'],
+    ["a number", "1"],
+  ])("refuses a role.json that is %s, naming the file and the remedy", (_label, text) => {
+    const configPath = writeRole({});
+    writeFileSync(configPath, text);
+    expect(() => loadRoleFrom([rolesRoot], "custom")).toThrow(
+      new Error(`${configPath} must be a JSON object. The file ships with bob: reinstall bob.`),
+    );
+  });
+
+  it.each([
+    ["no tools", undefined],
+    ["tools null", null],
+    ["tools as a list", ["read"]],
+    ["tools without allow", {}],
+    ["allow as a text", { allow: "read" }],
+    ["allow with a number in it", { allow: ["read", 1] }],
+  ])("refuses a role.json with %s, naming the file, the key and the remedy", (_label, tools) => {
+    const configPath = writeRole({ tools });
+    expect(() => loadRoleFrom([rolesRoot], "custom")).toThrow(
+      new Error(
+        `${configPath}: "tools.allow" must be a list of tool names. The file ships with bob: reinstall bob.`,
+      ),
+    );
+  });
+
+  it("loads a role whose list of tools is empty", () => {
+    writeRole({ tools: { allow: [] } });
+    expect(loadRoleFrom([rolesRoot], "custom").tools.allow).toEqual([]);
+  });
+
   it("a role that declares no final_markers loads without them", () => {
     writeRole({});
     expect(loadRoleFrom([rolesRoot], "custom").final_markers).toBeUndefined();
