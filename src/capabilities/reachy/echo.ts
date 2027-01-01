@@ -122,35 +122,63 @@ export function substringDistance(pattern: string, text: string): number {
   return previous.reduce((min, value) => (value < min ? value : min), Infinity);
 }
 
-/** True when some substring of `text` is within `limit` edits of `part`.
+/** The longest part `HeardText.contains` can look for: one bit per character. */
+const MAX_PART_CHARS = 31;
+
+/** A heard text, prepared for many searches.
  *
- *  A part with at most `limit` edits keeps at least one of `limit + 1` equal
- *  pieces unchanged, so only an alignment around an occurrence of such a
- *  piece can match; the whole text is never walked for each candidate. */
-export function partWithin(part: string, text: string, limit: number): boolean {
-  if (part.length === 0) return true;
-  if (limit === 0) return text.includes(part);
-  const pieces = limit + 1;
-  const size = Math.floor(part.length / pieces);
-  if (size === 0) return substringDistance(part, text) <= limit;
-  for (let k = 0; k < pieces; k++) {
-    const piece = part.slice(k * size, k * size + size);
-    const offset = k * size;
-    let at = text.indexOf(piece);
-    while (at !== -1) {
-      for (let shift = -limit; shift <= limit; shift++) {
-        const start = at - offset - shift;
-        if (start < 0) continue;
-        for (let extra = -limit; extra <= limit; extra++) {
-          const end = start + part.length + extra;
-          if (end > text.length) continue;
-          if (levenshtein(part, text.slice(start, end)) <= limit) return true;
-        }
-      }
-      at = text.indexOf(piece, at + 1);
+ *  `contains` takes one step per character of the text, whatever the text says
+ *  (Myers' bit-parallel edit distance, with a free start and end), so a line
+ *  and a transcript that repeat the same words cost no more than others. */
+export class HeardText {
+  private readonly ids = new Map<string, number>();
+  private readonly codes: Int32Array;
+
+  constructor(text: string) {
+    this.codes = new Int32Array(text.length);
+    for (let j = 0; j < text.length; j++) {
+      const unit = text.charAt(j);
+      const id = this.ids.get(unit) ?? this.ids.size + 1;
+      this.ids.set(unit, id);
+      this.codes[j] = id;
     }
   }
-  return false;
+
+  /** True when some substring of the text is within `limit` edits of `part`. */
+  contains(part: string, limit: number): boolean {
+    if (part.length <= limit) return true;
+    if (part.length > MAX_PART_CHARS) {
+      throw new RangeError(`a part has at most ${MAX_PART_CHARS} characters`);
+    }
+    const codes = this.codes;
+    const masks = new Int32Array(this.ids.size + 1);
+    for (let i = 0; i < part.length; i++) {
+      const id = this.ids.get(part.charAt(i));
+      if (id !== undefined) masks[id] = (masks[id] ?? 0) | (1 << i);
+    }
+    // One bit per character of the part: where the column of distances rises
+    // (`up`) and falls (`down`) from one row to the next.
+    let up = -1;
+    let down = 0;
+    let distance = part.length;
+    const last = 1 << (part.length - 1);
+    for (let j = 0; j < codes.length; j++) {
+      const same = (masks[codes[j] ?? 0] ?? 0) | down;
+      const diagonal = (((same & up) + up) ^ up) | same;
+      let right = down | ~(diagonal | up);
+      let left = up & diagonal;
+      if (right & last) distance++;
+      else if (left & last) {
+        distance--;
+        if (distance <= limit) return true;
+      }
+      right <<= 1;
+      left <<= 1;
+      up = left | ~(diagonal | right);
+      down = right & diagonal;
+    }
+    return false;
+  }
 }
 
 /** True when the whole transcript is a PART of the line: some substring of
@@ -165,16 +193,16 @@ function transcriptIsPartOfLine(transcript: string, line: string): boolean {
 
 /** True when the transcript CONTAINS a part of the line: a 24-character
  *  window of the line, or the whole line when it is 8 to 23 characters. */
-function transcriptContainsLinePart(transcript: string, line: string): boolean {
+function transcriptContainsLinePart(transcript: HeardText, line: string): boolean {
   if (line.length >= ECHO_PART_CHARS) {
     const limit = editAllowance(ECHO_PART_CHARS);
     for (let i = 0; i + ECHO_PART_CHARS <= line.length; i++) {
-      if (partWithin(line.slice(i, i + ECHO_PART_CHARS), transcript, limit)) return true;
+      if (transcript.contains(line.slice(i, i + ECHO_PART_CHARS), limit)) return true;
     }
     return false;
   }
   if (line.length >= ECHO_SHORT_PART_MIN) {
-    return partWithin(line, transcript, editAllowance(line.length));
+    return transcript.contains(line, editAllowance(line.length));
   }
   return false;
 }
@@ -232,6 +260,7 @@ export class EchoGuard {
   matchesRecentSay(text: string, nowMs: number): boolean {
     const normalized = normalizeSpeech(text);
     if (normalized.length === 0) return false;
+    const heard = new HeardText(normalized);
     return this.spoken.some((s) => {
       if (s.normalized.length === 0) return false;
       if (nowMs > s.playbackUntilMs + this.windowMs) return false;
@@ -246,7 +275,7 @@ export class EchoGuard {
       }
       return (
         transcriptIsPartOfLine(normalized, s.normalized) ||
-        transcriptContainsLinePart(normalized, s.normalized)
+        transcriptContainsLinePart(heard, s.normalized)
       );
     });
   }
