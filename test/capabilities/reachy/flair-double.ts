@@ -1,12 +1,13 @@
 // A local HTTP Flair double for the reachy audit path (bob#356 round 2). It is a
-// real HTTP server the real FlairHttpClient talks to, and it models the two
-// Flair checks a Memory PUT meets:
+// real HTTP server the real FlairHttpClient talks to, and it models these
+// Flair checks of a Memory PUT:
 //   * the TPS-Ed25519 signature: `Authorization: TPS-Ed25519
 //     <agentId>:<tsMs>:<nonce>:<sig>` over `<agentId>:<ts>:<nonce>:<METHOD>:<path>`,
 //     verified with the agent's public key (401 when it does not verify);
 //   * the Memory OWNER guard: a non-admin agent may only write a Memory whose
 //     body `agentId` is itself (403 otherwise — what Flair's Memory.put does
-//     for a body owned by another agent).
+//     for a body owned by another agent);
+//   * the type of `metadata`, a String when it is there (400 otherwise, bob#497).
 // When it is given a bootstrap context, it also models Flair's MemoryBootstrap
 // identity check (bob#356 V2a: the session bootstrap a warm session loads): a
 // signed POST /BootstrapMemories whose body `agentId` is the SIGNING agent, or
@@ -25,7 +26,7 @@ export interface FlairDouble {
   /** OrgEvents written (parsed from the Memory content), in order. */
   audits: Array<{ kind: string; summary: string; owner: string }>;
   /** The body of every Memory PUT that passed the signature and owner checks, in order, also of
-   *  one that `refuseObjectMetadata` then refused. */
+   *  one that was then refused for its `metadata`. */
   memories: Array<Record<string, unknown>>;
   /** Every refusal, with its reason. */
   refusals: Array<{ status: number; reason: string }>;
@@ -34,8 +35,7 @@ export interface FlairDouble {
 
 export async function startFlairDouble(
   agents: Record<string, KeyObject>,
-  // `refuseObjectMetadata`: as Flair's schema, where `metadata` is a String (bob#497).
-  opts: { bootstrap?: string; refuseObjectMetadata?: boolean } = {},
+  opts: { bootstrap?: string } = {},
 ): Promise<FlairDouble> {
   const audits: FlairDouble["audits"] = [];
   const memories: FlairDouble["memories"] = [];
@@ -89,7 +89,8 @@ export async function startFlairDouble(
           return refuse(403, `owner ${parsed.agentId} is not the signing agent ${agentId}`);
         }
         memories.push(parsed);
-        if (opts.refuseObjectMetadata && typeof parsed.metadata === "object") {
+        // As Flair's schema, where `metadata` is a String (bob#497).
+        if (parsed.metadata !== undefined && typeof parsed.metadata !== "string") {
           return refuse(400, "metadata must be a string");
         }
         try {

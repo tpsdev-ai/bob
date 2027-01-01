@@ -69,6 +69,31 @@ describe("bob#356 round 2 — reachy's Flair writes are owned by the signing age
     expect(flair.refusals.filter((r) => r.status === 403)).toEqual([]);
   });
 
+  it("metadata goes out as a string, the only form that Flair takes (#497)", async () => {
+    await flairOrgEventStore(client).write(event);
+    const { id, metadata } = flair.memories.at(-1) ?? {};
+    expect(metadata).toBe(JSON.stringify({ kind: "reachy.say", orgEventId: id }));
+    await client.write("a receipt", { metadata: '{ "v": 1 }' });
+    expect(flair.memories.at(-1)?.metadata).toBe('{ "v": 1 }');
+    await client.write("without any", { metadata: "" });
+    expect(Object.hasOwn(flair.memories.at(-1) ?? {}, "metadata")).toBe(false);
+    expect(flair.refusals.filter((r) => r.status === 400)).toEqual([]);
+  });
+
+  it("CONTROL: the stand-in refuses metadata that is no string", async () => {
+    const path = "/Memory/control";
+    const put = async (metadata: unknown) => {
+      const [tsMs, nonce] = [Date.now(), crypto.randomUUID()];
+      const signer = { agentId: "voicebot", key: privateKey };
+      const authorization = tpsEd25519AuthHeader({ ...signer, method: "PUT", path, tsMs, nonce });
+      const body = JSON.stringify({ agentId: "voicebot", content: "x", metadata });
+      const sent = { method: "PUT", headers: { authorization }, body };
+      return (await fetch(`${flair.url}${path}`, sent)).status;
+    };
+    for (const metadata of [{ kind: "x" }, null, 1]) expect(await put(metadata)).toBe(400);
+    expect(await put("x")).toBe(200);
+  });
+
   it("CONTROL: a body owned by another agent (round 1's `authorId: jarvis`) is REFUSED by the guard", async () => {
     await expect(client.write(JSON.stringify(event), { authorId: "jarvis" })).rejects.toThrow();
     expect(flair.refusals.at(-1)).toMatchObject({ status: 403 });
@@ -83,14 +108,13 @@ describe("the source of reachy's records (#604)", () => {
   const FIELDS = ["id", "agentId", "content", "durability", "createdAt", "visibility", "metadata"];
   const ENV = ["BOB_CAP_REACHY", "BOB_CAP_FLAIR"] as const;
 
-  /** Starts the stub sidecar's replay, waits until the transcript's memory was refused, then
+  /** Starts the stub sidecar's replay, waits until the transcript's memory is written, then
    *  calls `reachy_say` in a job's turn; the rest of the replay may come later. Gives the
-   *  bodies of the records that the extension tried to write. The double refuses each one for
-   *  its object `metadata` (#497), so the transcript is not sent and no speech command goes out. */
+   *  bodies of the records that the extension wrote. */
   async function replay(name: string, setting: object): Promise<Array<Record<string, unknown>>> {
-    const own = await startFlairDouble({ voicebot: privateKey }, { refuseObjectMetadata: true });
+    const own = await startFlairDouble({ voicebot: privateKey });
     const send = spyOn(UnixSocketReachyClient.prototype, "send");
-    const attempted = (text: string) => own.memories.some((m) => String(m.content).includes(text));
+    const written = (text: string) => own.memories.some((m) => String(m.content).includes(text));
     const until = async (what: string, done: () => boolean) => {
       const deadline = Date.now() + 10_000;
       while (!done()) {
@@ -130,9 +154,9 @@ describe("the source of reachy's records (#604)", () => {
           if (event === "session_shutdown") shutdown = handler;
         },
       } as never);
-      await until("the refusal of the transcript's memory", () => attempted("refused memory"));
-      expect(attempted("the fire drill is on Tuesday")).toBe(false);
-      expect(attempted('"kind":"reachy.say"')).toBe(false);
+      await until("the transcript's memory is written", () => written("reachy.memory.written"));
+      expect(written("the fire drill is on Tuesday")).toBe(true);
+      expect(written('"kind":"reachy.say"')).toBe(false);
       let end: ((event: object) => void) | undefined;
       const session = {
         subscribe(next: (event: object) => void) {
@@ -149,9 +173,10 @@ describe("the source of reachy's records (#604)", () => {
       } as never;
       admission.bind(session);
       await admission.admitTurn({ kind: "cron", job: "brief" }, "say it");
-      expect(attempted('"kind":"reachy.say"')).toBe(true);
+      expect(written('"kind":"reachy.say"')).toBe(true);
       const commands = send.mock.calls.map(([command]) => command);
-      expect([commands.includes("configure"), commands.includes("say")]).toEqual([true, false]);
+      expect([commands.includes("configure"), commands.includes("say")]).toEqual([true, true]);
+      expect(own.refusals).toEqual([]);
       return own.memories;
     } finally {
       shutdown();
@@ -166,7 +191,7 @@ describe("the source of reachy's records (#604)", () => {
     }
   }
 
-  it("with private_memories each attempted record is `voice` and `private`, also in a job's turn", async () => {
+  it("with private_memories each record is `voice` and `private`, also in a job's turn", async () => {
     const bodies = await replay("on", { private_memories: true });
     const source = '{"v":1,"via":"voice","author":"unknown","label":"private"}';
     expect(bodies.length).toBeGreaterThan(2);
@@ -176,10 +201,9 @@ describe("the source of reachy's records (#604)", () => {
     }
   }, 30_000);
 
-  // The writer that the extension builds for a transcript, called directly: in `replay` the
-  // refused audit ends the exchange before it. The double refuses the object metadata.
+  // The writer that the extension builds for a transcript, called directly.
   async function checkTranscript(setting: object, fields: readonly string[]) {
-    const own = await startFlairDouble({ voicebot: privateKey }, { refuseObjectMetadata: true });
+    const own = await startFlairDouble({ voicebot: privateKey });
     const wire = spyOn(reachyCapability, "wireReachyCapability");
     const quiet = spyOn(console, "error").mockImplementation(() => {});
     const saved = ENV.map((variable) => process.env[variable]);
@@ -195,14 +219,13 @@ describe("the source of reachy's records (#604)", () => {
       const pi = { events: runtimeEventBus({ admission }), registerTool() {}, on() {} };
       await reachyExtension(pi as never);
       expect(wire).toHaveBeenCalledTimes(1);
-      const write = wire.mock.calls[0]?.[0].memory.writePrivate({
+      await wire.mock.calls[0]?.[0].memory.writePrivate({
         content: "the fire drill is on Tuesday",
         visibility: "private",
         authorId: "jarvis",
         metadata: { speakerId: "spk-1", correlationId: "c", orgEventId: "o" },
       });
-      await expect(write).rejects.toThrow("400");
-      expect(own.refusals.map((refusal) => refusal.status)).toEqual([400]);
+      expect(own.refusals).toEqual([]);
       expect(own.memories).toHaveLength(1);
       expect(own.memories[0]).toMatchObject({ agentId: "voicebot", visibility: "private" });
       expect(Object.keys(own.memories[0] ?? {})).toEqual([...fields]);
@@ -228,7 +251,7 @@ describe("the source of reachy's records (#604)", () => {
     ["absent", {}],
     ["false", { private_memories: false }],
   ])(
-    "private_memories %s: no attempted record has a source",
+    "private_memories %s: no record has a source",
     async (name, setting) => {
       await checkTranscript(setting, FIELDS);
       const bodies = await replay(name, setting);

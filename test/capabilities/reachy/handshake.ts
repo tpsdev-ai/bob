@@ -6,6 +6,41 @@ import { VOICE_PROTOCOL } from "../../../src/capabilities/reachy/wire.js";
 
 export const TEST_SIDECAR_VERSION = "test-sidecar-1";
 export const TEST_MODEL_HASH = "a".repeat(64);
+/** The wake and speech-to-text pins a capture-on test core carries. */
+export const TEST_WAKE_PIN = "e".repeat(64);
+export const TEST_STT_PIN = "f".repeat(64);
+/** The options a capture-on test core passes to `wireReachyCapability`. */
+export const TEST_CAPTURE_ON = {
+  capture: true,
+  wakeModelSha256: TEST_WAKE_PIN,
+  sttModelSha256: TEST_STT_PIN,
+};
+/** The wait after a new connection, from the production values: the estimate
+ *  of a 500-character line (600 + 60 * 500) plus the 10 s window. */
+export const AFTER_CONNECT_MS = 40_600;
+
+/** The options a capture-on test core passes to `wireReachyCapability`, on the
+ *  test's own clock. */
+export function captureOnOptions(clock: { now: () => number }): {
+  capture: true;
+  wakeModelSha256: string;
+  sttModelSha256: string;
+  monotonicMs: () => number;
+} {
+  return { ...TEST_CAPTURE_ON, monotonicMs: clock.now };
+}
+
+/** A clock a test moves: `advance` adds what it is given; `now` is the
+ *  capability's `monotonicMs` seam. */
+export function testClock(start = 0): { now: () => number; advance: (ms: number) => void } {
+  let now = start;
+  return {
+    now: () => now,
+    advance: (ms: number) => {
+      now += ms;
+    },
+  };
+}
 
 /** A reachy-voice/2 health line for this link (overridable field by field): a
  *  capture-off sidecar, its ears `off` with a null code and STT model hash. */
@@ -55,6 +90,41 @@ export async function handshake(
 ) {
   await wired.connected();
   return wired.handleLine(healthLine(wired, state, over));
+}
+
+/** A health line for a capture-on sidecar. By default its ears pass for this
+ *  wake name: trained for it, listening, both model hashes equal to the pins;
+ *  `over` replaces fields. */
+export function captureOnHealth(
+  wired: WiredReachy,
+  state: { profile: string; wakeName: string },
+  over: Record<string, unknown> = {},
+): Record<string, unknown> {
+  return healthLine(wired, state, {
+    capture: true,
+    mode: "trained",
+    trainedPhrase: state.wakeName,
+    modelHash: TEST_WAKE_PIN,
+    ears: { state: "listening", code: null, sttModelHash: TEST_STT_PIN },
+    ...over,
+  });
+}
+
+/** Connect, answer with a capture-on health line, then move the clock `waitMs`
+ *  and one more on (bob#356 V2b points 3 and 4). With the default health line
+ *  and wait the link then takes transcripts; a case that replaces the guard's
+ *  estimate or window gives the wait that follows from them. */
+export async function readyVoiceLink(
+  wired: WiredReachy,
+  state: { profile: string; wakeName: string },
+  clock: { advance: (ms: number) => void },
+  over: Record<string, unknown> = {},
+  waitMs: number = AFTER_CONNECT_MS,
+): Promise<{ kind: string }> {
+  await wired.connected();
+  const summary = await wired.handleLine(captureOnHealth(wired, state, over));
+  clock.advance(waitMs + 1);
+  return summary as { kind: string };
 }
 
 /** The value, or a thrown error naming what was missing (instead of `!`). */

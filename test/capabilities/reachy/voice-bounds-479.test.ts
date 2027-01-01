@@ -6,7 +6,7 @@
 // (createTurnAdmission) with fake sessions. Bound cases drive the capability's
 // monotonic clock seam; the echo clock cases keep the production clocks
 // (the default monotonic clock, `state.nowMs` on Date.now).
-import { describe, expect, it, spyOn } from "bun:test";
+import { afterEach, describe, expect, it, spyOn } from "bun:test";
 import {
   handleLineDetached,
   type MemoryWriter,
@@ -19,7 +19,20 @@ import type { OrgEvent, PolicyState } from "../../../src/capabilities/reachy/pol
 import { boundOrigin } from "../../../src/shell/turn-admission.js";
 import type { TurnOrigin } from "../../../src/shell/turn-origin.js";
 import { createBoundAdmission as createTurnAdmission } from "../../shell/bound-admission.js";
-import { readyLink, TEST_SIDECAR_VERSION } from "./handshake.js";
+import {
+  captureOnHealth,
+  must,
+  readyVoiceLink,
+  TEST_CAPTURE_ON,
+  TEST_SIDECAR_VERSION,
+  testClock,
+} from "./handshake.js";
+
+/** The moved sources of the default clock; each case puts its own back. */
+const movedClocks: Array<{ mockRestore(): void }> = [];
+afterEach(() => {
+  for (const moved of movedClocks.splice(0)) moved.mockRestore();
+});
 
 class NoPi implements PiLike {
   registerTool(): void {}
@@ -100,6 +113,14 @@ function world(
   const sent: string[] = [];
   let submissions = 0;
   let wall = Date.now();
+  // bob#356 V2b: how far `ready` has moved the clock past the guard's wait after
+  // a connection. A case with a clock of its own gets it on top of that one; the
+  // others keep the capability's default clock, whose source is moved instead.
+  const clock = testClock();
+  if (o.clock === undefined) {
+    const real = performance.now.bind(performance);
+    movedClocks.push(spyOn(performance, "now").mockImplementation(() => real() + clock.now()));
+  }
   const admission = createTurnAdmission({
     log: () => {},
     voiceSession: async () => ({
@@ -140,12 +161,13 @@ function world(
     store,
     state,
     sidecarVersion: TEST_SIDECAR_VERSION,
+    ...TEST_CAPTURE_ON,
     readOrigin: o.readOrigin ?? (() => boundOrigin({ admission })),
     admitVoiceTurn: (origin, text, preflight) => {
       submissions += 1;
       return admit(origin, text, preflight);
     },
-    ...(o.clock !== undefined ? { monotonicMs: o.clock } : {}),
+    ...(o.clock !== undefined ? { monotonicMs: () => must(o.clock, "clock")() + clock.now() } : {}),
     log: (m) => logs.push(m),
   });
   return {
@@ -161,7 +183,8 @@ function world(
     jumpWall: (ms: number) => {
       wall += ms;
     },
-    ready: () => readyLink(wired, state),
+    ready: () => readyVoiceLink(wired, state, clock),
+    captureOnHealth: () => captureOnHealth(wired, state),
   };
 }
 
@@ -194,7 +217,7 @@ describe("bob#479 — voice admission bounds, reserved before any await", () => 
     store.release();
     await resident;
     expect(await first).toEqual(ADMITTED);
-    expect(w.voicePrompts).toEqual(["jarvis, what time is it"]);
+    expect(w.voicePrompts).toEqual(["what time is it"]);
     expect(w.submissions()).toBe(1);
   }, 10_000);
 
@@ -203,7 +226,7 @@ describe("bob#479 — voice admission bounds, reserved before any await", () => 
     const w = world({ clock: () => mono });
     await w.ready();
     expect(await w.wired.handleLine(line("jarvis, first"))).toEqual(ADMITTED);
-    mono += 59_999;
+    mono += 10_000;
     expect(await w.wired.handleLine(line("jarvis, second"))).toEqual({ kind: "drop" });
     expect(w.wired.lastTranscript()).toBeNull();
     expect(w.store.all).toEqual([]);
@@ -211,9 +234,9 @@ describe("bob#479 — voice admission bounds, reserved before any await", () => 
     await w.ready();
     w.jumpWall(86_400_000);
     expect(await w.wired.handleLine(line("jarvis, third"))).toEqual({ kind: "drop" });
-    mono += 1; // a minute after the first reservation
+    mono += 19_400; // past the minute since the first reservation
     expect(await w.wired.handleLine(line("jarvis, fourth"))).toEqual(ADMITTED);
-    expect(w.voicePrompts).toEqual(["jarvis, first", "jarvis, fourth"]);
+    expect(w.voicePrompts).toEqual(["first", "fourth"]);
     expect(w.logs.filter((m) => m === rateLimited)).toHaveLength(2);
   }, 10_000);
 
@@ -226,7 +249,7 @@ describe("bob#479 — voice admission bounds, reserved before any await", () => 
     const w = world({
       clock: () => mono,
       voicePrompt: async (text) => {
-        if (text === "jarvis, first") await firstHeld;
+        if (text === "first") await firstHeld;
       },
     });
     await w.ready();
@@ -250,9 +273,9 @@ describe("bob#479 — voice admission bounds, reserved before any await", () => 
       action: "voice",
       reason: "VOICE_PENDING_EXPIRED",
     });
-    expect(w.voicePrompts).toEqual(["jarvis, first"]);
+    expect(w.voicePrompts).toEqual(["first"]);
     expect(await w.wired.handleLine(line("jarvis, fourth"))).toEqual(ADMITTED);
-    expect(w.voicePrompts).toEqual(["jarvis, first", "jarvis, fourth"]);
+    expect(w.voicePrompts).toEqual(["first", "fourth"]);
     expect(w.store.all.map((e) => e.summary)).toEqual(["refused voice: VOICE_PENDING_EXPIRED"]);
   }, 10_000);
 
@@ -306,7 +329,7 @@ describe("bob#479 — voice admission bounds, reserved before any await", () => 
   it("a pending admission that waited 5 s still starts", async () => {
     const { w, result } = await queuedFor(5_000);
     expect(result).toEqual(ADMITTED);
-    expect(w.voicePrompts).toEqual(["jarvis, are you there"]);
+    expect(w.voicePrompts).toEqual(["are you there"]);
   }, 10_000);
 
   it("a pending admission that is both expired and muted is dropped, with no refusal audit", async () => {

@@ -34,7 +34,13 @@ import {
 } from "../../../src/capabilities/reachy/capability.js";
 import { MAX_LINE_BYTES, UnixSocketReachyClient } from "../../../src/capabilities/reachy/client.js";
 import { parseConfig } from "../../../src/capabilities/reachy/config.js";
-import { EchoGuard } from "../../../src/capabilities/reachy/echo.js";
+import {
+  ECHO_CONNECT_LINE_CHARS,
+  ECHO_WINDOW_MS,
+  EchoGuard,
+  estimatedPlaybackMs,
+  PLAYBACK_TAIL_MS,
+} from "../../../src/capabilities/reachy/echo.js";
 import type { OrgEvent, PolicyState } from "../../../src/capabilities/reachy/policy.js";
 import { addressed } from "../../../src/capabilities/reachy/policy.js";
 import {
@@ -57,7 +63,18 @@ import {
 import { boundOrigin, runtimeEventBus } from "../../../src/shell/turn-admission.js";
 import type { TurnOrigin } from "../../../src/shell/turn-origin.js";
 import { createBoundAdmission as createTurnAdmission } from "../../shell/bound-admission.js";
-import { healthLine, must, TEST_SIDECAR_VERSION } from "./handshake.js";
+import {
+  captureOnHealth,
+  captureOnOptions,
+  healthLine,
+  must,
+  readyVoiceLink,
+  TEST_CAPTURE_ON,
+  TEST_SIDECAR_VERSION,
+  TEST_STT_PIN,
+  TEST_WAKE_PIN,
+  testClock,
+} from "./handshake.js";
 
 const REPO = join(import.meta.dirname, "..", "..", "..");
 const DRIVEN = join(REPO, "test", "fixtures", "reachy-stub", "driven-sidecar.py");
@@ -136,6 +153,7 @@ function startSidecar() {
   const socketPath = join(dir, "sidecar.sock");
   const proc = spawn("python3", ["-I", DRIVEN, socketPath, TEST_SIDECAR_VERSION], {
     stdio: ["pipe", "pipe", "pipe"],
+    env: { ...process.env, STUB_WAKE_PIN: TEST_WAKE_PIN, STUB_STT_PIN: TEST_STT_PIN },
   });
   procs.push(proc);
   let stdout = "";
@@ -202,6 +220,9 @@ async function connectBob(
   const client = new UnixSocketReachyClient({ socket: sidecar.socketPath });
   const admissions: Admissions = [];
   const logs: string[] = [];
+  // bob#356 V2b: the fake sidecar listens and capture is on, so the clock is
+  // moved past the wait after the connection before a transcript is sent.
+  const clock = testClock();
   const wired = wireReachyCapability({
     pi,
     commands: client as ReachyCommands,
@@ -209,6 +230,8 @@ async function connectBob(
     store,
     state,
     sidecarVersion: TEST_SIDECAR_VERSION,
+    ...TEST_CAPTURE_ON,
+    monotonicMs: clock.now,
     readOrigin: () => ({ kind: "run" }),
     admitVoiceTurn:
       opts.admitVoiceTurn ??
@@ -249,6 +272,13 @@ async function connectBob(
     }
     await wired.connected();
     await waitFor(() => wired.link().phase === "ready", "the reachy-voice/1 handshake");
+    // The guard's own wait after the connection: its estimate of a
+    // 500-character line plus its window.
+    clock.advance(
+      (opts.playbackMs ?? estimatedPlaybackMs)("x".repeat(ECHO_CONNECT_LINE_CHARS)) +
+        (opts.echoWindowMs ?? ECHO_WINDOW_MS) +
+        1,
+    );
   } catch (err) {
     client.close();
     sidecar.close();
@@ -276,6 +306,16 @@ async function connectBob(
     results,
     settle,
     transcript,
+    /** The sidecar reports the start and the end of the last say, and its tail passes. */
+    played: async () => {
+      const said = store.all.findLast((e) => e.kind === "reachy.say");
+      const playbackId = said?.targetIds?.find((t) => t.startsWith("play_"));
+      const before = results.length;
+      for (const phase of ["started", "ended"])
+        sidecar.send({ send: { type: "playback", playbackId, phase } });
+      await waitFor(() => results.length === before + 2, "the two playback lines");
+      clock.advance(PLAYBACK_TAIL_MS);
+    },
     close: () => {
       client.close();
       sidecar.close();
@@ -345,7 +385,7 @@ describe("bob#356 V2a — an addressed transcript goes through admitTurn as voic
       await waitFor(() => bob.admissions.length === 1, "the voice admission");
       await bob.settle();
       const call = must(bob.admissions[0], "the admission");
-      expect(call.text).toBe("Hey Dervis, what time is it?");
+      expect(call.text).toBe("what time is it?");
       expect(call.origin).toMatchObject({ kind: "voice", speakerVerified: false });
       if (call.origin.kind !== "voice") throw new Error("not a voice origin");
       expect(call.origin.utteranceId).toMatch(/^utt_[0-9a-f-]{36}$/);
@@ -416,6 +456,13 @@ describe("bob#356 V2a — an addressed transcript goes through admitTurn as voic
         dispose() {},
         async prompt() {
           spoken = await pi.call("reachy_say", { text: "It is noon." });
+          // One say at a time on a capture-on link: confirm the first line so
+          // the bridged call below is judged for its authorization, not its
+          // playback state.
+          const said = store.all.find((e) => e.kind === "reachy.say");
+          const id = said?.targetIds?.find((t) => t.startsWith("play_"));
+          await wired.handleLine({ type: "playback", playbackId: id, phase: "started" });
+          await wired.handleLine({ type: "playback", playbackId: id, phase: "ended" });
           // The FRESH session's reachy_say goes through this function (the
           // runtime hands it the resident capability's speech bridge).
           bridgedKinds.push((await wired.speak("It is noon.")).kind);
@@ -425,6 +472,7 @@ describe("bob#356 V2a — an addressed transcript goes through admitTurn as voic
     const pi = new FakePi();
     const sent: Array<{ command: string }> = [];
     const store = new FakeStore();
+    const clock = testClock();
     const state: PolicyState = {
       profile: "voice",
       wakeName: "jarvis",
@@ -445,12 +493,12 @@ describe("bob#356 V2a — an addressed transcript goes through admitTurn as voic
       store,
       state,
       sidecarVersion: TEST_SIDECAR_VERSION,
+      ...captureOnOptions(clock),
       readOrigin: () => boundOrigin({ admission }),
       admitVoiceTurn: admission.admitTurn,
       log: () => {},
     });
-    await wired.connected();
-    await wired.handleLine(healthLine(wired, state));
+    await readyVoiceLink(wired, state, clock);
     expect(wired.link().phase).toBe("ready");
     admission.bind({
       subscribe: () => () => {},
@@ -510,6 +558,7 @@ describe("bob#356 V2a — a malformed transcript is dropped, not admitted", () =
 function recorderWorld() {
   const store = new FakeStore();
   const logs: string[] = [];
+  const clock = testClock();
   const state: PolicyState = {
     profile: "voice",
     wakeName: "jarvis",
@@ -529,12 +578,12 @@ function recorderWorld() {
     store,
     state,
     sidecarVersion: TEST_SIDECAR_VERSION,
+    ...captureOnOptions(clock),
     readOrigin: () => undefined,
     log: (m) => logs.push(m),
   });
   const ready = async (over: Record<string, unknown> = {}) => {
-    await wired.connected();
-    await wired.handleLine(healthLine(wired, state, over));
+    await readyVoiceLink(wired, state, clock, over);
     expect(wired.link().phase).toBe("ready");
   };
   const traces = () => ({
@@ -661,6 +710,7 @@ describe("bob#356 V2a — with the audit store failing, a voice turn still refus
       nowMs: () => Date.now(),
       roomSpeechOrigins: [],
     };
+    const clock = testClock();
     let spoken: string | undefined;
     const admission = createTurnAdmission({
       log: () => {},
@@ -686,12 +736,12 @@ describe("bob#356 V2a — with the audit store failing, a voice turn still refus
       store,
       state,
       sidecarVersion: TEST_SIDECAR_VERSION,
+      ...captureOnOptions(clock),
       readOrigin: () => boundOrigin({ admission }),
       admitVoiceTurn: admission.admitTurn,
       log: (m) => logs.push(m),
     });
-    await wired.connected();
-    await wired.handleLine(healthLine(wired, state));
+    await readyVoiceLink(wired, state, clock);
     expect(wired.link().phase).toBe("ready");
     sent.length = 0; // only what the voice turn causes
 
@@ -748,6 +798,7 @@ describe("bob#356 V2a — the echo guard drops text recorded for an attempted sa
         "say: The meeting is at noon today.",
       );
       await waitFor(() => sidecar.command("say"), "the say command");
+      await bob.played();
       // NFKC/case/punctuation-insensitive near-match of the emitted line.
       sidecar.send(bob.transcript("the meeting is at noon today"));
       await waitFor(
@@ -792,6 +843,7 @@ describe("bob#356 V2a — the echo guard records a say's text before the send", 
     const pi = new FakePi();
     const logs: string[] = [];
     const admissions: Admissions = [];
+    const clock = testClock();
     const state: PolicyState = {
       profile: "voice",
       wakeName: "jarvis",
@@ -812,6 +864,7 @@ describe("bob#356 V2a — the echo guard records a say's text before the send", 
       store: new FakeStore(),
       state,
       sidecarVersion: TEST_SIDECAR_VERSION,
+      ...captureOnOptions(clock),
       readOrigin: () => ({ kind: "run" }),
       admitVoiceTurn: async (origin, text) => {
         admissions.push({ origin, text });
@@ -821,8 +874,7 @@ describe("bob#356 V2a — the echo guard records a say's text before the send", 
       playbackMs: () => 0,
       log: (m) => logs.push(m),
     });
-    await wired.connected();
-    await wired.handleLine(healthLine(wired, state));
+    await readyVoiceLink(wired, state, clock, {}, 600_000);
     expect(wired.link().phase).toBe("ready");
     expect(await pi.call("reachy_say", { text: SAID })).toContain("sidecar send failed");
     const result = await wired.handleLine({
@@ -1137,6 +1189,7 @@ describe("bob#356 V2a — a voice transcript is ineligible for a memory write", 
       roomSpeechOrigins: [],
     };
     const admissions: Admissions = [];
+    const clock = testClock();
     const wired = wireReachyCapability({
       pi,
       commands: {
@@ -1148,6 +1201,7 @@ describe("bob#356 V2a — a voice transcript is ineligible for a memory write", 
       store,
       state,
       sidecarVersion: TEST_SIDECAR_VERSION,
+      ...captureOnOptions(clock),
       readOrigin: () => ({ kind: "run" }),
       admitVoiceTurn: async (origin, text) => {
         admissions.push({ origin, text });
@@ -1155,8 +1209,7 @@ describe("bob#356 V2a — a voice transcript is ineligible for a memory write", 
       },
       log: () => {},
     });
-    await wired.connected();
-    await wired.handleLine(healthLine(wired, state));
+    await readyVoiceLink(wired, state, clock);
     expect(wired.link().phase).toBe("ready");
     const summary = await wired.handleLine({
       type: "transcript",
@@ -1176,6 +1229,7 @@ describe("bob#356 V2a — a voice utterance authorizes its own turn, not a later
   it("a call AFTER the admitted turn fails, and a foreign correlationId does not match", async () => {
     const pi = new FakePi();
     const sent: string[] = [];
+    const clock = testClock();
     let correlationId = "";
     const state: PolicyState = {
       profile: "voice",
@@ -1197,6 +1251,7 @@ describe("bob#356 V2a — a voice utterance authorizes its own turn, not a later
       store: new FakeStore(),
       state,
       sidecarVersion: TEST_SIDECAR_VERSION,
+      ...captureOnOptions(clock),
       // A voice origin that STAYS bound after the turn: the stale reader the
       // cleanup must defeat on its own.
       readOrigin: () => ({
@@ -1227,8 +1282,7 @@ describe("bob#356 V2a — a voice utterance authorizes its own turn, not a later
         return () => `u${++n}`;
       })(),
     });
-    await wired.connected();
-    await wired.handleLine(healthLine(wired, state));
+    await readyVoiceLink(wired, state, clock);
     expect(wired.link().phase).toBe("ready");
     const summary = await wired.handleLine({
       type: "transcript",
@@ -1256,6 +1310,7 @@ describe("bob#356 V2a — a voice utterance authorizes its own turn, not a later
 describe("bob#356 V2a — mute or disconnect while a voice turn is queued", () => {
   function queuedWorld() {
     const pi = new FakePi();
+    const clock = testClock();
     const voicePrompts: string[] = [];
     let disposals = 0;
     let releaseResident!: () => void;
@@ -1300,17 +1355,25 @@ describe("bob#356 V2a — mute or disconnect while a voice turn is queued", () =
       store: new FakeStore(),
       state,
       sidecarVersion: TEST_SIDECAR_VERSION,
+      ...captureOnOptions(clock),
       readOrigin: () => boundOrigin({ admission }),
       admitVoiceTurn: admission.admitTurn,
       log: () => {},
     });
-    return { wired, state, admission, voicePrompts, releaseResident, disposed: () => disposals };
+    return {
+      wired,
+      state,
+      clock,
+      admission,
+      voicePrompts,
+      releaseResident,
+      disposed: () => disposals,
+    };
   }
 
   it("a mute while the voice turn waits drops it before its prompt", async () => {
     const world = queuedWorld();
-    await world.wired.connected();
-    await world.wired.handleLine(healthLine(world.wired, world.state));
+    await readyVoiceLink(world.wired, world.state, world.clock);
     expect(world.wired.link().phase).toBe("ready");
     const holding = world.admission.admitTurn({ kind: "discord", channelId: "100" }, "hold");
     const queued = world.wired.handleLine({
@@ -1331,8 +1394,7 @@ describe("bob#356 V2a — mute or disconnect while a voice turn is queued", () =
 
   it("a disconnect while the voice turn waits drops it before its prompt", async () => {
     const world = queuedWorld();
-    await world.wired.connected();
-    await world.wired.handleLine(healthLine(world.wired, world.state));
+    await readyVoiceLink(world.wired, world.state, world.clock);
     const holding = world.admission.admitTurn({ kind: "discord", channelId: "100" }, "hold");
     const queued = world.wired.handleLine({
       type: "transcript",
@@ -1356,8 +1418,7 @@ describe("bob#356 V2a — mute or disconnect while a voice turn is queued", () =
     restore: (world: ReturnType<typeof queuedWorld>) => Promise<void>,
   ) {
     const world = queuedWorld();
-    await world.wired.connected();
-    await world.wired.handleLine(healthLine(world.wired, world.state));
+    await readyVoiceLink(world.wired, world.state, world.clock);
     const holding = world.admission.admitTurn({ kind: "discord", channelId: "100" }, "hold");
     const queued = world.wired.handleLine({
       type: "transcript",
@@ -1377,8 +1438,10 @@ describe("bob#356 V2a — mute or disconnect while a voice turn is queued", () =
   it("a reconnect to a fresh READY link while the voice turn waits refuses it as stale", async () => {
     const { world, result } = await queuedThenRestored(async (w) => {
       w.wired.disconnected();
+      // No new transcript is accepted after this reconnect: the queued turn is
+      // refused as stale, so the guard's wait is not needed here.
       await w.wired.connected();
-      await w.wired.handleLine(healthLine(w.wired, w.state));
+      await w.wired.handleLine(captureOnHealth(w.wired, w.state));
     });
     expect(result).toEqual({ kind: "refused", action: "voice", reason: "VOICE_LINK_STALE" });
     expect(world.voicePrompts).toEqual([]);
@@ -1387,9 +1450,9 @@ describe("bob#356 V2a — mute or disconnect while a voice turn is queued", () =
 
   it("a device mute and unmute while the voice turn waits refuses it as stale", async () => {
     const { world, result } = await queuedThenRestored(async (w) => {
-      await w.wired.handleLine(healthLine(w.wired, w.state, { muted: true }));
+      await w.wired.handleLine(captureOnHealth(w.wired, w.state, { muted: true }));
       expect(w.wired.link().effectiveMuted).toBe(true);
-      await w.wired.handleLine(healthLine(w.wired, w.state, { muted: false }));
+      await w.wired.handleLine(captureOnHealth(w.wired, w.state, { muted: false }));
     });
     expect(result).toEqual({ kind: "refused", action: "voice", reason: "VOICE_LINK_STALE" });
     expect(world.voicePrompts).toEqual([]);
@@ -1410,6 +1473,7 @@ describe("bob#356 V2a — mute or disconnect while a voice turn is queued", () =
    *  `wired()` reads the capability lazily, so the admission can drive it. */
   function failingWorld(make: (world: { wired: () => Wired; state: PolicyState }) => AdmitVoice) {
     const store = new FakeStore();
+    const clock = testClock();
     const state: PolicyState = {
       profile: "voice",
       wakeName: "jarvis",
@@ -1431,11 +1495,12 @@ describe("bob#356 V2a — mute or disconnect while a voice turn is queued", () =
       store,
       state,
       sidecarVersion: TEST_SIDECAR_VERSION,
+      ...captureOnOptions(clock),
       readOrigin: () => undefined,
       admitVoiceTurn,
       log: () => {},
     });
-    return { wired, state, store };
+    return { wired, state, store, clock };
   }
   const addressedLine = {
     type: "transcript",
@@ -1450,8 +1515,7 @@ describe("bob#356 V2a — mute or disconnect while a voice turn is queued", () =
       wired().disconnected(); // the link goes away mid-turn
       throw new Error("the voice turn failed after it started");
     });
-    await world.wired.connected();
-    await world.wired.handleLine(healthLine(world.wired, world.state));
+    await readyVoiceLink(world.wired, world.state, world.clock);
     const result = await world.wired.handleLine(addressedLine);
     expect(world.wired.link().effectiveMuted).toBe(true); // quiet when caught
     expect(result).toMatchObject({ kind: "refused", action: "voice" });
@@ -1467,15 +1531,14 @@ describe("bob#356 V2a — mute or disconnect while a voice turn is queued", () =
       const admission = createTurnAdmission({
         log: () => {},
         voiceSession: async () => {
-          await wired().handleLine(healthLine(wired(), state, { muted: true }));
+          await wired().handleLine(captureOnHealth(wired(), state, { muted: true }));
           throw new Error("the voice session could not start");
         },
       });
       admission.bind({ subscribe: () => () => {}, dispose() {}, async prompt() {} });
       return admission.admitTurn;
     });
-    await world.wired.connected();
-    await world.wired.handleLine(healthLine(world.wired, world.state));
+    await readyVoiceLink(world.wired, world.state, world.clock);
     const result = await world.wired.handleLine(addressedLine);
     expect(world.wired.link().effectiveMuted).toBe(true); // quiet when caught
     expect(result).toMatchObject({ kind: "refused", action: "voice" });
@@ -1528,6 +1591,7 @@ describe("bob#356 V2a — a voice turn sees no resident history", () => {
     const sent: string[] = [];
     const residentHistory: string[] = [];
     const voiceHistories: string[][] = [];
+    const clock = testClock();
     let inVoice = false;
     let admission!: ReturnType<typeof createTurnAdmission>;
 
@@ -1583,20 +1647,22 @@ describe("bob#356 V2a — a voice turn sees no resident history", () => {
         roomSpeechOrigins: ["run"],
       },
       sidecarVersion: TEST_SIDECAR_VERSION,
+      ...captureOnOptions(clock),
       readOrigin: () => boundOrigin({ admission }),
       admitVoiceTurn: admission.admitTurn,
       log: () => {},
     });
-    await wired.connected();
-    await wired.handleLine(
-      healthLine(wired, {
+    await readyVoiceLink(
+      wired,
+      {
         profile: "voice",
         wakeName: "jarvis",
         enrolment: {},
         mute: false,
         nowMs: () => Date.now(),
         roomSpeechOrigins: ["run"],
-      }),
+      },
+      clock,
     );
     admission.bind(resident);
     // The resident session has seen the private value.
@@ -1630,6 +1696,7 @@ describe("bob#356 V2a — wireReachyCapability clears its echo guard on link cha
     const pi = new FakePi();
     const admissions: Admissions = [];
     const logs: string[] = [];
+    const clock = testClock();
     const state: PolicyState = {
       profile: "voice",
       wakeName: "jarvis",
@@ -1638,10 +1705,12 @@ describe("bob#356 V2a — wireReachyCapability clears its echo guard on link cha
       nowMs: () => Date.now(),
       roomSpeechOrigins: ["run"],
     };
+    let playbackId: unknown;
     const wired = wireReachyCapability({
       pi,
       commands: {
-        async send() {
+        async send(command, args) {
+          if (command === "say") playbackId = args.playbackId;
           return null;
         },
       },
@@ -1649,6 +1718,7 @@ describe("bob#356 V2a — wireReachyCapability clears its echo guard on link cha
       store: new FakeStore(),
       state,
       sidecarVersion: TEST_SIDECAR_VERSION,
+      ...captureOnOptions(clock),
       readOrigin: () => ({ kind: "run" }),
       admitVoiceTurn: async (origin, text) => {
         admissions.push({ origin, text });
@@ -1659,16 +1729,18 @@ describe("bob#356 V2a — wireReachyCapability clears its echo guard on link cha
       log: (m) => logs.push(m),
     });
     const handshake = async () => {
-      await wired.connected();
-      await wired.handleLine(healthLine(wired, state));
+      await readyVoiceLink(wired, state, clock, {}, 600_000);
       expect(wired.link().phase).toBe("ready");
     };
     const receive = (text: string) =>
       wired.handleLine({ type: "transcript", text, ts: "t", wakeHeard: true });
     await handshake();
-    // bob sends the line as a `say`, and the same text sent back as a
-    // transcript is dropped by the say-match: the control.
+    // bob sends the line as a `say`, it is played, and the same text sent back
+    // as a transcript is dropped by the say-match: the control.
     expect(await pi.call("reachy_say", { text: SAID })).toBe(`say: ${SAID}`);
+    for (const phase of ["started", "ended"])
+      await wired.handleLine({ type: "playback", playbackId, phase });
+    clock.advance(PLAYBACK_TAIL_MS);
     expect(await receive(SAID)).toEqual({ kind: "none" });
     expect(logs.some((m) => m.includes("echo guard: say-match"))).toBe(true);
     expect(admissions).toEqual([]);
@@ -1701,9 +1773,9 @@ describe("bob#356 V2a — wireReachyCapability clears its echo guard on link cha
 
   it("a device mute flip (unmuted, muted, unmuted) on the same link: cleared", async () => {
     const world = await echoWorld();
-    await world.wired.handleLine(healthLine(world.wired, world.state, { muted: true }));
+    await world.wired.handleLine(captureOnHealth(world.wired, world.state, { muted: true }));
     expect(world.wired.link().effectiveMuted).toBe(true);
-    await world.wired.handleLine(healthLine(world.wired, world.state, { muted: false }));
+    await world.wired.handleLine(captureOnHealth(world.wired, world.state, { muted: false }));
     expect(world.wired.link().phase).toBe("ready");
     expect(world.wired.link().effectiveMuted).toBe(false);
     expect(await world.receive(SAID)).toMatchObject({ kind: "admitted", action: "voice" });
@@ -1721,11 +1793,11 @@ describe("bob#356 V2a — wireReachyCapability clears its echo guard on link cha
       expect(count()).toBe(at + 1);
       await world.wired.connected();
       expect(count()).toBe(at + 2);
-      await world.wired.handleLine(healthLine(world.wired, world.state));
+      await world.wired.handleLine(captureOnHealth(world.wired, world.state));
       expect(count()).toBe(at + 2); // the first health line of a link is no change
-      await world.wired.handleLine(healthLine(world.wired, world.state, { muted: true }));
+      await world.wired.handleLine(captureOnHealth(world.wired, world.state, { muted: true }));
       expect(count()).toBe(at + 3);
-      await world.wired.handleLine(healthLine(world.wired, world.state, { muted: true }));
+      await world.wired.handleLine(captureOnHealth(world.wired, world.state, { muted: true }));
       expect(count()).toBe(at + 3); // no flip, no clear
       await world.wired.handleLine(
         healthLine(world.wired, world.state, { version: "another-sidecar" }),

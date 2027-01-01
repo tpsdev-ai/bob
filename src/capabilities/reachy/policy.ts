@@ -81,9 +81,11 @@ export function isValidProposal(p: unknown): boolean {
  * `inputs` lives in `admitAction`).
  *
  * BOUNDS (round 7 item 3): spec §3.3 names no range for `look_at{yaw,pitch}`, so
- * these are the v1 bounds — yaw in [-180, 180], pitch in [-90, 90]. A speech line is ONE line (no CR/LF) at most 500 chars.
+ * these are the v1 bounds — yaw in [-180, 180], pitch in [-90, 90]. A speech line is ONE line (no CR/LF) at most 500 chars; a line from a voice origin is at most `VOICE_SPEECH_MAX_CHARS`, so the model can say it shorter.
  */
 const SPEECH_TEXT = Type.String({ minLength: 1, maxLength: 500, pattern: "^[^\\r\\n]*$" });
+/** The bound on one spoken line from a voice origin (bob#356 V2b). */
+export const VOICE_SPEECH_MAX_CHARS = 160;
 export const ACTION_ARG_SCHEMAS: Record<ProposalAction, TSchema> = {
   ignore: Type.Object({}, { additionalProperties: false }),
   look: Type.Object(
@@ -198,7 +200,7 @@ export function speechCallerRefusal(caller: Caller, state: PolicyState): string 
 import type { TurnOrigin } from "../../shell/turn-origin.js";
 import type { OrgEventRecord } from "../observatory/snapshot.js";
 import type { ReachyProfile } from "./config.js";
-import { editDistance, normalizeSpeech } from "./echo.js";
+import { characters, editDistance, normalizeSpeech } from "./echo.js";
 /** The reachy audit event IS the record the rest of bob emits (observatory). */
 export type OrgEvent = OrgEventRecord;
 
@@ -215,29 +217,57 @@ export type Decision =
   | { kind: "admitted"; action: string; orgEvent: OrgEvent }
   | { kind: "refused"; action: string; reason: string };
 
-/** `addressed` = the transcript text contains the wake name OR a window of
- *  words within the length-based edit allowance below of it, recomputed in bob
- *  and not taken from the sidecar's `wakeHeard` flag. This is a TEXT matcher
- *  over normalized words, so a transcript that renders the name as a near-miss
- *  ("Hey Dervis" for jarvis) still counts. It accepts "dervis" (two
- *  edits from a six-letter name) and rejects "travis" (three). */
-export function addressed(text: string, wakeName: string): boolean {
-  if (!wakeName) return false;
+const WORD_RUN = /[\p{L}\p{N}\p{M}]+/gu;
+
+/** The original text after the wake name, or null when no window matches.
+ *
+ *  The match runs on the normalized words (the same NFKC, lowercase and
+ *  punctuation folding as the echo guard): among all windows of `wakeName`'s
+ *  word count within the length-based edit allowance, the one with the fewest
+ *  edits, and of those the earliest. The cut is made on the ORIGINAL text at
+ *  the end of the window's last original word, skipping the punctuation and
+ *  spaces directly after the name; the text keeps its capitals and
+ *  punctuation. An empty string means the name was found but nothing follows
+ *  it. A normalized word index is not a character offset (`don't` becomes two
+ *  normalized words, and NFKC can change lengths), so each normalized word is
+ *  mapped back to the original word run it came from. */
+export function afterName(text: string, wakeName: string): string | null {
   const name = normalizeSpeech(wakeName).split(" ").filter(Boolean);
-  if (name.length === 0) return false;
-  const words = normalizeSpeech(text).split(" ").filter(Boolean);
-  if (words.length < name.length) return false;
+  if (name.length === 0) return null;
   const phrase = name.join(" ");
   // The bound, by the normalized phrase's length: 1 edit for four characters or
   // fewer, 2 up to eight, 3 beyond that. It accepts "dervis" for jarvis (two
   // edits) and rejects "travis" (three edits from a six-letter name).
   const maxEdits = phrase.length <= 4 ? 1 : phrase.length <= 8 ? 2 : 3;
-  for (let i = 0; i + name.length <= words.length; i++) {
-    if (name.every((part, k) => words[i + k] === part)) return true;
-    const window = words.slice(i, i + name.length).join(" ");
-    if (editDistance(window, phrase) <= maxEdits) return true;
+
+  const words: string[] = [];
+  // For each normalized word, where its original word run ends in `text`.
+  const ends: number[] = [];
+  for (const match of text.matchAll(WORD_RUN)) {
+    for (const word of normalizeSpeech(match[0]).split(" ").filter(Boolean)) {
+      words.push(word);
+      ends.push(match.index + match[0].length);
+    }
   }
-  return false;
+
+  let cut: number | undefined;
+  let fewest = maxEdits + 1;
+  for (let end = name.length; end <= words.length; end++) {
+    const edits = editDistance(words.slice(end - name.length, end).join(" "), phrase);
+    // Fewer edits wins; on a tie the earliest window stays.
+    if (edits < fewest) {
+      fewest = edits;
+      cut = ends[end - 1];
+    }
+  }
+  if (cut === undefined) return null;
+  return text.slice(cut).replace(/^[^\p{L}\p{N}]+/u, "");
+}
+
+/** True when a transcript is addressed to the wake name: `afterName` found a
+ *  window (an empty rest is still addressed; the voice branch checks it). */
+export function addressed(text: string, wakeName: string): boolean {
+  return afterName(text, wakeName) !== null;
 }
 
 /** `speakerVerified` = speakerId maps to an enrolled member in BOB's enrolment. */
@@ -383,6 +413,21 @@ export function admitAction(
   if (isSpeech) {
     const refusal = speechCallerRefusal(caller, state);
     if (refusal !== null) return { kind: "refused", action, reason: refusal };
+    // bob#356 V2b: of the lines that the schema takes (500 characters at most),
+    // a voice turn speaks only a short one; the reason names the limit so the
+    // model can say the same thing shorter. No other caller has this limit.
+    const text = typeof args.text === "string" ? args.text : "";
+    if (
+      caller.path === "tool" &&
+      caller.origin?.kind === "voice" &&
+      characters(text).length > VOICE_SPEECH_MAX_CHARS
+    ) {
+      return {
+        kind: "refused",
+        action,
+        reason: `a voice turn speaks at most ${VOICE_SPEECH_MAX_CHARS} characters; say it shorter`,
+      };
+    }
   }
   if (
     action === "look" ||
