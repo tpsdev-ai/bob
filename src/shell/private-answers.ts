@@ -54,7 +54,7 @@ const COMING_DAYS = 14;
 const UPCOMING = "calendar_events";
 /** How many of the talk's last questions the next one is given, with their answers. */
 const EARLIER = 3;
-/** The most characters of an earlier question, and of an earlier answer. */
+/** Characters kept of an earlier question, and of an earlier answer; a longer one is cut, with "…". */
 const EARLIER_QUESTION = 500;
 const EARLIER_ANSWER = 1_000;
 /** No tool: the name of the call that bob writes to hand over the earlier questions. */

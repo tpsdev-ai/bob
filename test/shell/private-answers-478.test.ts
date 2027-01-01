@@ -378,6 +378,18 @@ describe("private answers (bob#478)", () => {
     expect((await ask(4 * quarter - 1)).earlier).toEqual(all.slice(1));
   });
 
+  it("earlier-none-fits: when the last one alone takes more than a quarter of the context window, the question is asked like a first one", async () => {
+    // JSON writes each quotation mark as two characters: 3,000 of them, and 2,048 are allowed.
+    const steps = [{ calls: [LOOKUP] }, { text: '"'.repeat(1_000) }, { text: "2" }, { text: "2" }];
+    const h = harness(steps as Step[], { block: BLOCK.replace("16384", "8192") });
+    await h.ask('"'.repeat(500));
+    await h.ask("question-2");
+    const [first, , second] = h.requests;
+    expect(second.messages).toHaveLength(2);
+    expect(second.messages[0]).toEqual(first.messages[0]);
+    expect(second.messages[1]).toMatchObject({ role: "user", content: "question-2" });
+  });
+
   it("earlier-shares: what the earlier questions take is missing for the results, so that all stay within the context window", async () => {
     const room = 8_192;
     const mails = ["m1", "m2", "m3"].map((id) => ({ id, text: "a plan ".repeat(3_000) }));
