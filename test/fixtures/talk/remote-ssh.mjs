@@ -177,6 +177,21 @@ async function signIn() {
     process.stdout.write(`${JSON.stringify(conf.refusedLine)}\n`);
     return;
   }
+  if (conf.mode === "open-refused") {
+    // The address and a refusal in one write: the refusal is read before the browser's error.
+    const openPort = Number(JSON.parse(await firstLine()).port);
+    const address = `${JSON.stringify({ open: tampered(openPort) })}\n`;
+    process.stdout.write(`${address}${JSON.stringify(conf.refusedLine ?? { refused: "no" })}\n`);
+    return;
+  }
+  if (conf.mode === "open-hold") {
+    // It names its address and then says nothing more, for as long as the test lets it.
+    const hello = JSON.parse(await firstLine());
+    if (conf.hearPort === true) log({ role: "port", line: hello });
+    process.stdout.write(`${JSON.stringify({ open: tampered(hello.port) })}\n`);
+    await sleep(conf.holdMs ?? 60_000);
+    return;
+  }
   if (conf.mode === "cut-before" || conf.mode === "cut-after" || conf.mode === "refused-line") {
     const openPort = Number(JSON.parse(await firstLine()).port);
     process.stdout.write(`${JSON.stringify({ open: tampered(openPort) })}\n`);

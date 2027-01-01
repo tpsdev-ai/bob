@@ -143,24 +143,23 @@ function wanted(open: unknown, port: number) {
   return right ? { address: open, clientId, state, account } : undefined;
 }
 
-/** Opens the address; the returned function stops listening to the program. */
+/** Opens the address; after the returned function is called, what becomes of the program is not shown. */
 function openBrowser(address: string): () => void {
-  const failed = (): void =>
+  let shown = true;
+  const failed = (): void => {
+    if (!shown) return;
     say(
       `The browser program did not start or ended with an error. If no page opened, open this address on this computer:\n${address}`,
     );
+  };
   const program = process.platform === "darwin" ? "open" : "xdg-open";
   const child = spawn(program, [address], { stdio: "ignore" });
-  const onError = (): void => failed();
-  const onExit = (code: number | null): void => {
+  child.on("error", failed);
+  child.on("exit", (code) => {
     if (code !== 0) failed();
-  };
-  child.on("error", onError);
-  child.on("exit", onExit);
+  });
   return () => {
-    child.off("error", onError);
-    child.off("exit", onExit);
-    child.unref();
+    shown = false;
   };
 }
 
@@ -272,6 +271,8 @@ async function signIn({ login, hostRoot, signInLimitMs }: Options): Promise<bool
   });
   const within = <T>(work: Promise<T>): Promise<T> => Promise.race([work, late]);
   let stopBrowser: (() => void) | undefined;
+  /** Whether Google's code has been sent to the other machine; the limit says what that means. */
+  let sending = false;
   try {
     void send({ port: listener.port });
     const first = await within(next());
@@ -305,6 +306,7 @@ async function signIn({ login, hostRoot, signInLimitMs }: Options): Promise<bool
     const answer = await within(Promise.race([listener.answer, last.then(() => undefined)]));
     // The sign-in has its answer: what the browser prints after that is not part of it.
     stopBrowser();
+    if (answer !== undefined) sending = true;
     const sent = answer !== undefined && (await within(send(answer)));
     const end = await within(last);
     if (end?.refused !== undefined) return no(plain(end.refused));
@@ -318,7 +320,7 @@ async function signIn({ login, hostRoot, signInLimitMs }: Options): Promise<bool
       say(`Not confirmed: ${plain(end.unconfirmed)}. Run the same command again.`);
       return false;
     }
-    if (!isDone(end, sign.account) || !(await within(over()))) {
+    if (!isDone(end, sign.account) || !(await over())) {
       return no(
         "the other machine did not confirm it after Google's code was sent, so it may have worked all the same. Run the same command again.",
       );
@@ -344,7 +346,9 @@ async function signIn({ login, hostRoot, signInLimitMs }: Options): Promise<bool
   } catch (err) {
     if (err instanceof TooLong) {
       return no(
-        "the other machine gave no answer within ten minutes of the sign-in, so this one was given up. Run the same command again.",
+        sending
+          ? "the sign-in was not finished within ten minutes. Google's code was already sent, so it may have worked all the same. Run the same command again."
+          : "the sign-in was not finished within ten minutes. Run the same command again.",
       );
     }
     throw err;

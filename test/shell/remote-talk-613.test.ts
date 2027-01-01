@@ -92,6 +92,8 @@ interface Options {
   exit?: number;
   /** How long after its last line the command there ends, whatever it is told. */
   lateMs?: number;
+  /** How long the other machine keeps its connection open after its address. */
+  holdMs?: number;
   /** The browser makes the folder for the app's id unusable before it passes on the code. */
   spoil?: boolean;
   /** The other machine logs the port that the talk names. */
@@ -152,6 +154,7 @@ function setUp(options: Options = {}) {
     after: options.after,
     exit: options.exit,
     lateMs: options.lateMs,
+    holdMs: options.holdMs,
     spoil: options.spoil && dirname(signIns),
     hearPort: options.hearPort,
   };
@@ -191,6 +194,19 @@ const browserCalls = (t: Fixture) => t.log().filter(({ role }) => role.endsWith(
 const askedFor = (t: Fixture) => t.log().find(({ line }) => line?.open !== undefined)?.line?.open;
 /** The files that keep the app of a login, and what a sign-in left beside them. */
 const keptFiles = (t: Fixture) => readdirSync(join(t.home, ".bob", "host", "sign-ins"));
+const MODULE = fileURLToPath(
+  new URL("../../dist/shell/google-broker/remote-talk.js", import.meta.url),
+);
+/** A program that calls the built `talkOverSsh` itself: the command ends with process.exit at once. */
+function driver(t: Fixture, name: string, limitMs?: number): string {
+  const path = join(t.root, name);
+  const limit = limitMs === undefined ? "" : `, signInLimitMs: ${limitMs}`;
+  writeFileSync(
+    path,
+    `import { talkOverSsh } from ${JSON.stringify(MODULE)};\nprocess.exitCode = await talkOverSsh({ login: ${JSON.stringify(LOGIN)}, hostRoot: ${JSON.stringify(t.host)}${limit} });\n`,
+  );
+  return path;
+}
 const SSH_ARGS = [
   "-a",
   "-x",
@@ -806,6 +822,28 @@ describe("bob talk --ssh: the sign-in (bob#613)", () => {
     LIMIT,
   );
 
+  it(
+    "browser: a refusal read before the missing program's error leaves no stack trace",
+    async () => {
+      const t = setUp({
+        codes: [77],
+        mode: "open-refused",
+        refusedLine: { refused: "the other machine has no such login" },
+      });
+      // Only the stand-in ssh and node: a search that goes on would find the real browser program.
+      for (const opener of ["open", "xdg-open"]) rmSync(join(t.bin, opener));
+      symlinkSync(Bun.which("node") ?? "", join(t.bin, "node"));
+      t.env.PATH = t.bin;
+      const talk = terminal(cleanups, ["node", driver(t, "driver-browser.mjs")], t.env, t.root);
+      expect(await talk.ends()).toBe(1);
+      const screen = talk.screen();
+      expect(screen).toContain("Not signed in: the other machine has no such login");
+      expect(screen).not.toContain("node:events");
+      expect(screen).not.toContain("ENOENT");
+    },
+    LIMIT,
+  );
+
   for (const [what, browser] of [
     ["cannot start", "ok"],
     ["ends with 1", "exit1"],
@@ -900,6 +938,78 @@ syncBuiltinESMExports();`;
       // The stand-in would write this two seconds after it was told nothing more comes.
       await Bun.sleep(1500);
       expect(existsSync(join(t.state, "survived"))).toBe(false);
+    },
+    LIMIT,
+  );
+
+  for (const [what, browser, sent] of [
+    ["the wait for Google's answer", "none", false],
+    ["the wait for the last line", "ok", true],
+  ] as const) {
+    it(
+      `limit: ${what} is given up after the limit, and what it says is true then`,
+      async () => {
+        const t = setUp({
+          codes: [77],
+          mode: "open-hold",
+          browser,
+          holdMs: 5_000,
+          hearPort: true,
+        });
+        const talk = terminal(cleanups, ["node", driver(t, "driver-wait.mjs", 800)], t.env, t.root);
+        expect(await talk.ends()).toBe(1);
+        const screen = talk.screen();
+        expect(screen).toContain("Not signed in: the sign-in was not finished within ten minutes.");
+        expect(
+          screen.includes("Google's code was already sent, so it may have worked all the same"),
+        ).toBe(sent);
+        const port = Number(t.log().find(({ role }) => role === "port")?.line?.port);
+        expect(await reach(port)).toBe(false);
+      },
+      LIMIT,
+    );
+  }
+
+  it(
+    "limit: the command itself sets a limit of ten minutes on a sign-in",
+    async () => {
+      const t = setUp({
+        codes: [77],
+        mode: "lines",
+        lines: [],
+        stay: true,
+        surviveMs: 2000,
+        hearPort: true,
+      });
+      // The hook shortens the timer of ten minutes, and no other.
+      const sooner = `const real = globalThis.setTimeout;
+globalThis.setTimeout = (run, ms, ...rest) => real(run, ms === 600000 ? 500 : ms, ...rest);`;
+      t.env.NODE_OPTIONS = `--import=data:text/javascript,${encodeURIComponent(sooner)}`;
+      const talk = t.open();
+      expect(await talk.ends()).toBe(1);
+      expect(talk.screen()).toContain(
+        "Not signed in: the sign-in was not finished within ten minutes. Run the same command again.",
+      );
+      const port = Number(t.log().find(({ role }) => role === "port")?.line?.port);
+      expect(await reach(port)).toBe(false);
+    },
+    LIMIT,
+  );
+
+  it(
+    "limit: a sign-in that the other machine confirmed is not given up while its command ends",
+    async () => {
+      const t = setUp({
+        codes: [77, 0],
+        mode: "refused-line",
+        browser: "ok",
+        refusedLine: DONE,
+        lateMs: 1_500,
+      });
+      const talk = terminal(cleanups, ["node", driver(t, "driver-over.mjs", 900)], t.env, t.root);
+      expect(await talk.ends()).toBe(0);
+      expect(talk.screen()).toContain(`Signed in as ${ACCOUNT}. Calendars: 2.`);
+      expect(talk.screen()).toContain(`Signed in as ${ACCOUNT}. Calendars: 2.`);
     },
     LIMIT,
   );
