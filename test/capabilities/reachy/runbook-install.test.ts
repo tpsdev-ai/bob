@@ -321,7 +321,7 @@ describe("bob#356 — RUNBOOK step 3's failure orders", () => {
         .replaceAll(" ", "-"),
     );
     const links = [...text.matchAll(/\]\(#([^)]*)\)/g)].map(([, link]) => link);
-    expect(links).toContain("the-speech-to-text-program-nothing-uses-it-yet");
+    expect(links).toContain("the-speech-to-text-program-no-job-starts-it-yet");
     expect(links.filter((link = "") => !anchors.includes(link))).toEqual([]);
   });
 

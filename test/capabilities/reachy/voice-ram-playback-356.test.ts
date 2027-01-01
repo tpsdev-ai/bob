@@ -786,9 +786,9 @@ describe("bob#356 V2b 1b — a capture-on sidecar reports each say's playback", 
 
   it("a say without a valid id is refused and sends no playback line", async () => {
     const inst = install();
-    const sc = start(inst, CAPTURE_ON);
+    const sc = start(inst);
     await waitFor(() => sc.log().includes("listening"), "listening");
-    const { conn, lines } = await configuredLines(inst.sock);
+    const { conn, lines } = await configuredLines(inst.sock, true);
     const ids = [undefined, null, 7, "", "two words", "play_line\n", "x".repeat(65)];
     try {
       for (const playbackId of ids) {

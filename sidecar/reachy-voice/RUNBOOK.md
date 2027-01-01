@@ -26,7 +26,7 @@ Files in this directory:
 | `voice-launcher-Info.plist` | Embedded in the launcher (`__TEXT,__info_plist`): its identifier and `NSMicrophoneUsageDescription`. |
 | `voice-launcher.entitlements` | The launcher's one entitlement, audio input (the hardened runtime withholds it otherwise). |
 | `build-voice-launcher.sh` | Builds, ad-hoc signs and verifies the launcher; prints its identifier, cdhash and sha256. |
-| `stt.c` | The speech-to-text program. No job starts it yet (section before the last). |
+| `stt.c` | [The speech-to-text program](#the-speech-to-text-program-no-job-starts-it-yet). |
 | `reachy-stt.sb` | Its deny-default seatbelt profile. |
 | `build-stt.sh` | Builds it with whisper.cpp from source; prints the whisper.cpp commit and the program's sha256. |
 | `piper-entry.py` | Installed as `$PIPER_DIR/piper`: synthesizes with piper-tts under the sidecar's interpreter, raw PCM on stdout (step 3). |
