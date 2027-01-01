@@ -21,19 +21,17 @@ export interface MemoryExplanation {
   speakerId?: string;
 }
 
-/** The metadata object that Flair stores as JSON text. Anything else (no metadata, an
- *  object rather than text, text that is not JSON, a JSON number, `null` or a list)
- *  is not metadata: undefined. */
-function metadataObject(metadata: unknown): Record<string, unknown> | undefined {
+/** What the JSON text holds that Flair gives back as a memory's metadata; undefined for
+ *  anything but text, and for text that is not JSON. */
+function readMetadata(
+  metadata: unknown,
+): { orgEventId?: unknown; speakerId?: unknown } | null | undefined {
   if (typeof metadata !== "string") return undefined;
-  let parsed: unknown;
   try {
-    parsed = JSON.parse(metadata);
+    return JSON.parse(metadata);
   } catch {
     return undefined;
   }
-  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return undefined;
-  return parsed as Record<string, unknown>;
 }
 
 /** The persisted OrgEvent that created `memoryId`, or null. */
@@ -42,7 +40,7 @@ export async function explainMemory(
   deps: ExplainDeps,
 ): Promise<MemoryExplanation | null> {
   const mem = await deps.getMemory(memoryId);
-  const metadata = metadataObject(mem?.metadata);
+  const metadata = readMetadata(mem?.metadata);
   const orgEventId = metadata?.orgEventId;
   if (typeof orgEventId !== "string") return null;
   const event = await deps.store.getById(orgEventId);

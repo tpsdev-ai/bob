@@ -337,13 +337,14 @@ describe("reachy round 7 item 1b: shape validation at the membership site", () =
   });
 });
 
-describe("reachy round 7 item 1b: metadata that is not the JSON text of an object explains nothing", () => {
+describe("reachy round 7 item 1b: metadata that holds no event id as JSON text explains nothing", () => {
   const written = ev({ id: "evt_md_valid", kind: "reachy.memory.written", targetIds: ["mem-1"] });
   const validId = orgEventRecordId(written);
   const rows: Array<[string, { metadata?: unknown }]> = [
     ["no metadata", {}],
     ["null", { metadata: null }],
     ["an object with a valid orgEventId", { metadata: { orgEventId: validId } }],
+    ["a list with the right text in it", { metadata: [JSON.stringify({ orgEventId: validId })] }],
     ["text that is not JSON", { metadata: "not json" }],
     ["the JSON of a number", { metadata: "5" }],
     ["the JSON null", { metadata: "null" }],
@@ -351,8 +352,8 @@ describe("reachy round 7 item 1b: metadata that is not the JSON text of an objec
   ];
 
   it.each(rows)("%s gives null", async (_name, memory) => {
-    // The store WOULD answer the valid event, so a row that got past the metadata
-    // check would return it instead of null.
+    // The store answers the valid id, so the two rows that hold it, but not as text, would
+    // give the event if they were read.
     const store: OrgEventStore = {
       async write() {
         return { id: "orgevent-unused" };
