@@ -217,7 +217,7 @@ describe("bob#479 — voice admission bounds, reserved before any await", () => 
     store.release();
     await resident;
     expect(await first).toEqual(ADMITTED);
-    expect(w.voicePrompts).toEqual(["jarvis, what time is it"]);
+    expect(w.voicePrompts).toEqual(["what time is it"]);
     expect(w.submissions()).toBe(1);
   }, 10_000);
 
@@ -236,7 +236,7 @@ describe("bob#479 — voice admission bounds, reserved before any await", () => 
     expect(await w.wired.handleLine(line("jarvis, third"))).toEqual({ kind: "drop" });
     mono += 19_400; // past the minute since the first reservation
     expect(await w.wired.handleLine(line("jarvis, fourth"))).toEqual(ADMITTED);
-    expect(w.voicePrompts).toEqual(["jarvis, first", "jarvis, fourth"]);
+    expect(w.voicePrompts).toEqual(["first", "fourth"]);
     expect(w.logs.filter((m) => m === rateLimited)).toHaveLength(2);
   }, 10_000);
 
@@ -249,7 +249,7 @@ describe("bob#479 — voice admission bounds, reserved before any await", () => 
     const w = world({
       clock: () => mono,
       voicePrompt: async (text) => {
-        if (text === "jarvis, first") await firstHeld;
+        if (text === "first") await firstHeld;
       },
     });
     await w.ready();
@@ -273,9 +273,9 @@ describe("bob#479 — voice admission bounds, reserved before any await", () => 
       action: "voice",
       reason: "VOICE_PENDING_EXPIRED",
     });
-    expect(w.voicePrompts).toEqual(["jarvis, first"]);
+    expect(w.voicePrompts).toEqual(["first"]);
     expect(await w.wired.handleLine(line("jarvis, fourth"))).toEqual(ADMITTED);
-    expect(w.voicePrompts).toEqual(["jarvis, first", "jarvis, fourth"]);
+    expect(w.voicePrompts).toEqual(["first", "fourth"]);
     expect(w.store.all.map((e) => e.summary)).toEqual(["refused voice: VOICE_PENDING_EXPIRED"]);
   }, 10_000);
 
@@ -329,7 +329,7 @@ describe("bob#479 — voice admission bounds, reserved before any await", () => 
   it("a pending admission that waited 5 s still starts", async () => {
     const { w, result } = await queuedFor(5_000);
     expect(result).toEqual(ADMITTED);
-    expect(w.voicePrompts).toEqual(["jarvis, are you there"]);
+    expect(w.voicePrompts).toEqual(["are you there"]);
   }, 10_000);
 
   it("a pending admission that is both expired and muted is dropped, with no refusal audit", async () => {
