@@ -3,7 +3,7 @@
 // The first part needs nothing installed: Ring, and Ears with parts made here.
 // The second part runs the pinned packages and models from the folder that
 // $BOB_REACHY_PIPER_LANE names, as voice-real-packages-356.test.ts does; the
-// macOS job fails a skip. No case opens a sound device.
+// macOS job fails a skip.
 import { afterAll, describe, expect, it } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -99,7 +99,8 @@ class Third:
     def __init__(self):
         self.seen = self.resets = 0
     def step(self, block):
-        samples = array.array("h", bytes(block))
+        samples = array.array("h")
+        samples.frombytes(block)  # refuses a view of anything but bytes
         kept = samples[(2 - self.seen) % 3 :: 3]
         self.seen = (self.seen + len(samples)) % 3
         return kept.tobytes()
@@ -222,7 +223,7 @@ show([[len(v) for v in before], any(any(v) for v in before), ring.copy_into(byte
     expect(seen).toEqual([[64000], false, 0, [0, 0, 0, 0, 0, 0]]);
   });
 
-  it("an utterance is the 2.0 s up to the hit and everything up to the end of speech; what follows in the same block opens the next one", () => {
+  it("with a full ring an utterance is the 2.0 s up to the hit and everything up to the end of speech; what follows in the same block opens the next one", () => {
     const seen = ears(`
 whole = sound(80000, hits=[50000, 62000], ends=[60005, 70000])
 listener = made()
@@ -270,7 +271,7 @@ show({
     "1 after a pause of 99": [ends(13, 99, 1, 19), ends(13, 99, 1, 20)],
     "13 in two pieces": [ends(6, 50, 7, 99), ends(6, 50, 7, 100)],
     "a pause of 19 in the request": [ends(14, 19, 1, 19), ends(14, 19, 1, 20)],
-    "one step of 500 ms": [Scripted().step(talk(0, 20).tobytes()), Scripted().step(talk(14, 20).tobytes())],
+    "single steps of 600 ms and 1,020 ms": [Scripted().step(talk(0, 20).tobytes()), Scripted().step(talk(14, 20).tobytes())],
 })`);
     expect(seen).toEqual({
       none: [null, 100],
@@ -280,7 +281,7 @@ show({
       "1 after a pause of 99": [null, 133],
       "13 in two pieces": [null, 163],
       "a pause of 19 in the request": [null, 54],
-      "one step of 500 ms": [false, true],
+      "single steps of 600 ms and 1,020 ms": [false, true],
     });
   });
 
@@ -304,7 +305,7 @@ show([first, dropped, stopped])`);
     ]);
   });
 
-  it("an end of speech at exactly 15 s gives 544,000 bytes; one frame later the whole utterance is dropped and counted, and it waits again", () => {
+  it("with a full ring an end of speech at exactly 15 s gives 544,000 bytes; one frame later the whole utterance is dropped and counted, and it waits again", () => {
     const seen = ears(`
 def run(end):
     whole = sound(300000, hits=[32010, 280000], ends=[end, 290000])
@@ -357,7 +358,7 @@ show([places(whole, feed(made(), whole, block)) for block in (1, 7, 480, 960, 48
     expect(seen).toEqual([same, same, same, same, same]);
   });
 
-  it("after an utterance and after a drop no buffer holds old sound, and the caller's copy is its own", () => {
+  it("after an utterance and after a drop the listener's own bytearrays hold only zeros, and the caller's copy is its own", () => {
     const seen = ears(`
 def run(length, ends):
     listener = made()
@@ -372,35 +373,64 @@ show([run(40160, [40000]), run(272160, [])])`);
     ]);
   });
 
-  it("when a part cannot be reset, feed() and stop() raise its error, and stop() has overwritten every buffer and waits", () => {
+  it("after a reset that failed, feed() raises its error and hears nothing until a stop() in which every reset worked; each stop() overwrites the buffers and tries every part; a drop is counted once", () => {
     const seen = ears(`
-class Broken(Hears):
+class Weak(Hears):
+    error = None
     def reset(self):
-        raise ears.EarsError(ears.MODEL_UNAVAILABLE)
-listener = ears.Ears(Third(), Broken(HIT), Hears(END))
-before = memory(listener)
-whole = sound(60000, hits=[20000, 50000], ends=[30000])
-fed = refused(lambda: feed(listener, whole[:30080]))
-held = any(any(v) for v in before)
-stopped = refused(listener.stop)
-left = any(any(v) for v in before)
-heard = listener._wake.heard
-feed(listener, whole[30080:32000])
-show([fed, held, stopped, left, listener._wake.heard - heard])`);
-    const error = [UNAVAILABLE, UNAVAILABLE];
-    expect(seen).toEqual([error, true, error, false, 1920]);
+        super().reset()
+        if self.error:
+            raise self.error
+def run(wake, end, length=30080, ends=[30000]):
+    listener = ears.Ears(Third(), Weak(HIT), Weak(END))
+    parts = (listener._downsampler, listener._end_of_speech, listener._wake)
+    listener._wake.error, listener._end_of_speech.error = wake, end
+    before = memory(listener)
+    errors = [refused(lambda: feed(listener, sound(length, hits=[20000], ends=ends)))]
+    heard = [p.heard for p in parts[1:]]
+    errors.append(refused(lambda: listener.feed(bytes(960))))
+    held = any(any(v) for v in before)
+    errors.append(refused(listener.stop))
+    left = any(any(v) for v in before)
+    errors.append(refused(lambda: listener.feed(bytes(960))))
+    heard = heard == [p.heard for p in parts[1:]]
+    resets = [p.resets for p in parts]
+    listener._wake.error = listener._end_of_speech.error = None
+    errors.append(refused(listener.stop))
+    whole = sound(20000, hits=[8000], ends=[16000])
+    after = places(whole, feed(listener, whole))
+    return [errors, held, left, heard, resets, after, listener.too_long]
+own, other = ears.EarsError("OWN"), ears.EarsError("OTHER")
+show([run(own, None), run(None, own), run(other, own), run(RuntimeError("a text with /a/path"), None), run(own, None, 260160, [])])`);
+    const after = (code: string, dropped: number) => [
+      [...Array(4).fill([code, code]), null],
+      ...[true, false, true],
+      ...[[1, 2, 2], [[0, 16160]], dropped],
+    ];
+    const own = after("OWN", 0);
+    expect(seen).toEqual([own, own, own, after(UNAVAILABLE, 0), after("OWN", 1)]);
   });
 
-  it("a block of 500 ms is taken; a longer one is refused before anything hears it", () => {
+  it("a block of 500 ms is taken, in bytes or as a view of 16-bit samples, with the same utterance; a longer one and a view with gaps are refused before anything hears them", () => {
     const seen = ears(`
-listener = made()
-listener.feed(bytes(48000))
-heard = listener._wake.heard
-try:
-    listener.feed(bytes(48002))
-except ValueError:
-    show([heard, listener._wake.heard])`);
-    expect(seen).toEqual([8000, 8000]);
+def samples(data):
+    return memoryview(data).cast("h")
+def run(block):
+    whole = sound(40000, hits=[20000], ends=[30000])
+    data = array.array("h", (s for s in whole for _ in range(3))).tobytes()
+    listener = made()
+    got = [listener.feed(block(data[at : at + 48000])) for at in range(0, len(data), 48000)]
+    return places(whole, [u for u in got if u is not None])
+def refusal(block):
+    listener = made()
+    try:
+        listener.feed(block)
+    except (TypeError, ValueError) as err:
+        return [type(err).__name__, listener._downsampler.seen, listener._wake.heard]
+show([run(bytes), run(samples), refusal(bytes(48002)), refusal(samples(bytes(48002))), refusal(memoryview(bytes(960))[::2])])`);
+    const utterance = [[0, 30080]];
+    const long = ["ValueError", 0, 0];
+    expect(seen).toEqual([utterance, utterance, long, long, ["TypeError", 0, 0]]);
   });
 });
 
@@ -518,6 +548,32 @@ show([good, refused(wake.reset), pymicro_wakeword.seen[2:]])`,
     ]);
   });
 
+  it.each([
+    ["pymicro_features", "pymicro_features/__init__.py"],
+    ["micro_features_cpp", "micro_features_cpp.py"],
+    ["pymicro_wakeword", "pymicro_wakeword/__init__.py"],
+    ["pymicro_wakeword.part", "pymicro_wakeword/part.py"],
+  ])(
+    "%s from another folder is refused, with everything else from the lib folder",
+    (name, file) => {
+      const lib = standIns();
+      const other = standIns();
+      for (const d of [lib, other]) writeFileSync(join(d, "pymicro_wakeword/part.py"), "");
+      const from = (d: string) =>
+        python(
+          `${PINS}
+found = importlib.util.spec_from_file_location(args[1], args[2])
+sys.modules[args[1]] = importlib.util.module_from_spec(found)
+found.loader.exec_module(sys.modules[args[1]])
+show(refused(lambda: ears.WakeWord(args[0])))`,
+          [lib, name, join(d, file)],
+          lib,
+        );
+      expect(from(lib)).toBeNull();
+      expect(from(other)).toEqual([UNAVAILABLE, UNAVAILABLE]);
+    },
+  );
+
   it("a package that comes from another folder, is missing, or fails to load is refused with a fixed code alone", () => {
     const lib = standIns();
     const files = folder(); // the two checked files, and no package
@@ -581,6 +637,27 @@ def InferenceSession(model, options, providers):
     expect(refusal(fails.model, fails.lib)).toEqual([UNAVAILABLE, UNAVAILABLE]);
   });
 });
+
+// Notes what Python itself does from here on, and loads ears.py once more. ctypes
+// is imported before, because its import opens the running program as a library.
+const WATCH = `
+import _thread, ctypes, os, threading
+threads, writes, loaded = [], [], []
+def noted(start):
+    def starts(*details, **more):
+        threads.append(str(details))
+        return start(*details, **more)
+    return starts
+threading.Thread.start = noted(threading.Thread.start)
+_thread.start_new_thread = noted(_thread.start_new_thread)
+def watch(event, details):
+    if event == "open" and (details[2] or 0) & (os.O_WRONLY | os.O_RDWR | os.O_CREAT):
+        writes.append(str(details[0]))
+    elif event == "ctypes.dlopen":
+        loaded.append(details[0])
+sys.addaudithook(watch)
+spec.loader.exec_module(ears)
+`;
 
 describe.skipIf(!LANE)("bob#356 V2b 3b — ears.py with the real packages (macOS job lane)", () => {
   const lane = LANE ?? ""; // the describe body runs even when skipped
@@ -693,7 +770,7 @@ def compare(change=lambda wake: None, reset=True):
     }
   });
 
-  it("Downsampler and WakeWord give every score that the package by itself gave for the two recordings", () => {
+  it("Downsampler and WakeWord give the scores that the package by itself gave for the two recordings, each to within 1/256", () => {
     const seen = real(`${SCORES}show(compare())`);
     for (const name of ["hey-jarvis", "hey-travis"]) {
       const { frames, worst } = seen[name];
@@ -737,11 +814,14 @@ once = wake.scores(data)
 wake.reset()
 wake.scores(data[: 32 * 950])
 wake.reset()
-show([jarvis[0], travis, wake.scores(data) == once])`);
+again = wake.scores(data) == once
+wake.reset()
+counts = [len(wake.scores(b)) for b in blocks(data, 160)[:6]]
+show([jarvis[0], travis, again, counts])`);
     const { recordings } = JSON.parse(readFileSync(join(FIXTURES, "scores.json"), "utf8"));
     const first = recordings["hey-jarvis"].scores.findIndex((score: number) => score > 0.5);
-    // The first score needs 30 ms of sound, and each further one 10 ms more.
-    expect(seen).toEqual([first + 2, [], true]);
+    // The first score comes with the third 10 ms.
+    expect(seen).toEqual([first + 2, [], true, [0, 0, 1, 1, 1, 1]]);
   });
 
   /** A lib folder of its own with the wake word's packages; numpy comes from the lane. */
@@ -792,6 +872,18 @@ show([refused(lambda: ears.WakeWord(args[3])), loaded])`;
     },
     30_000,
   );
+
+  it("WakeWord refuses a library that does not load, and the half-made object of the package prints nothing when it goes", () => {
+    const seen = real(`
+import ctypes, gc
+def fails(*names, **options):
+    raise OSError("a text with /a/path")
+ctypes.CDLL = fails
+got = refused(lambda: ears.WakeWord(args[2]))
+gc.collect()
+show(got)`);
+    expect(seen).toEqual([UNAVAILABLE, UNAVAILABLE]);
+  });
 
   it("WakeWord refuses a model whose tensors differ from the recorded ones in any value", () => {
     const seen = real(`
@@ -867,14 +959,9 @@ show([plain, paused, uneven * 7 // 480, middle, same, [len(v) for v in before], 
     expect(seen).toEqual([[UNAVAILABLE, UNAVAILABLE], [UNAVAILABLE, UNAVAILABLE], null]);
   });
 
-  it("the first recording in quiet noise gives one utterance from before the phrase to after the question, the second gives none; Python opens no file for writing and starts no thread", () => {
-    const seen = real(`
-import os, threading
-writes = []
-def watch(event, details):
-    if event == "open" and (details[2] or 0) & (os.O_WRONLY | os.O_RDWR | os.O_CREAT):
-        writes.append(str(details[0]))
-sys.addaudithook(watch)
+  it("the first recording in quiet noise gives one utterance from before the phrase to after the question, the second gives none; from ears.py's load on Python starts no thread, opens no file for writing, and loads the named packages and the one library", () => {
+    const seen = python(
+      `${WATCH}${REAL}
 listener = ears.Ears(ears.Downsampler(), ears.WakeWord(args[2]), ears.EndOfSpeech(args[1]))
 def run(name, before):
     sound_48k = quiet(before, 2) + recording(name) + quiet(1, 3)
@@ -885,7 +972,13 @@ def run(name, before):
     starts = [sound.index(bytes(u)) for u in got]
     return {"speech": [speech[0] * 0.03, speech[-1] * 0.03 + 0.03],
             "utterances": [[at / 32000, (at + len(u)) / 32000] for at, u in zip(starts, got)]}
-show([run("hey-jarvis", 1), run("hey-jarvis", 2.5), run("hey-travis", 1), listener.too_long, writes, threading.active_count()])`);
+got = [run("hey-jarvis", 1), run("hey-jarvis", 2.5), run("hey-travis", 1), listener.too_long]
+origins = ((name, getattr(module, "__file__", None)) for name, module in sys.modules.items())
+packages = {name.partition(".")[0] for name, file in origins if ears.inside(file, args[2])}
+show(got + [threads, writes, loaded, sorted(packages)])`,
+      [FIXTURES, silero, realpathSync(lib)],
+      lib,
+    );
     const [short, long, second, ...rest] = seen;
     for (const { speech, utterances } of [short, long]) {
       expect(utterances).toHaveLength(1);
@@ -897,7 +990,25 @@ show([run("hey-jarvis", 1), run("hey-jarvis", 2.5), run("hey-travis", 1), listen
     expect(short.utterances[0][0]).toBe(0);
     expect(long.utterances[0][0]).toBeGreaterThan(0);
     expect(second.utterances).toEqual([]);
-    expect(rest).toEqual([0, [], 1]);
+    expect(rest).toEqual([
+      ...[0, [], []],
+      [join(realpathSync(lib), LIBRARY)],
+      ["micro_features_cpp", "numpy", "onnxruntime", "pymicro_features", "pymicro_wakeword"],
+    ]);
+  });
+
+  it("when the model's file is refused behind a hit, nothing of the phrase opens an utterance after the next stop()", () => {
+    const seen = real(`
+listener = ears.Ears(ears.Downsampler(), ears.WakeWord(args[2]), ears.EndOfSpeech(args[1]))
+def feed(sound):
+    return [len(u) for u in map(listener.feed, blocks(sound)) if u is not None]
+good, ears.WAKE_MODEL_SHA256 = ears.WAKE_MODEL_SHA256, "0" * 64
+errors = [refused(lambda: feed(recording("hey-jarvis") + quiet(4))), refused(listener.stop)]
+ears.WAKE_MODEL_SHA256 = good
+errors += [refused(lambda: feed(quiet(4))), refused(listener.stop)]
+show([errors, feed(quiet(4)), len(feed(recording("hey-jarvis") + quiet(4)))])`);
+    const error = [UNAVAILABLE, UNAVAILABLE];
+    expect(seen).toEqual([[error, error, error, null], [], 1]);
   });
 
   it("a pause of 1.0 s or 2.5 s after the name does not end the utterance before the question, and the name alone gives one that ends about 3.0 s after it", () => {
