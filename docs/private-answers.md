@@ -244,9 +244,11 @@ each question that the trail has; the README has the details.
   it, also when that was "I couldn't check that". They are there for a question like "and on
   thursday?". Each is cut, a question after 500 and an answer after 1,000 characters, and the oldest
   are left out until the rest takes no more characters than a quarter of `context_window`; that can
-  leave none. bob holds them in memory only, until the talk ends. They do not replace a lookup: until
-  one is made for the question itself, and not refused, bob does not show the model's text. Then bob
-  looks up the coming days, as above, when the grant has calendars, and otherwise gives no answer.
+  leave none. bob holds them in memory only, until the talk ends. They do not replace a lookup: when
+  any are handed over, bob does not show the model's text until a lookup for the question itself was
+  made and not refused. Without one, bob looks up the coming days as above, once, when the grant
+  allows `events.list` and a model call and a lookup are left. Otherwise, or when that lookup is
+  refused too, the question ends without an answer.
 
 ## Mail
 
