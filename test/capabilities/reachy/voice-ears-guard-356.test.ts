@@ -417,6 +417,8 @@ describe("bob#356 V2b — the gate before the echo guard", () => {
   it("after a new connection, one millisecond before the wait ends drops and at its end admits", async () => {
     const w = world();
     await w.connect({}, false);
+    await w.refuses("jarvis, xylophone on monday", "CONNECT_GUARD");
+    await w.refuses("marzipan without the name", "CONNECT_GUARD");
     await w.speak("the printed agenda is on the desk");
     await w.refuses("jarvis, a word during the playback", "CONNECT_GUARD");
     await w.refuses("pistachio during the playback", "CONNECT_GUARD");
