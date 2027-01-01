@@ -1,21 +1,24 @@
 // bob#356 — the guided listening test for the real device, as a library.
 //
 // A person sits in front of the speakerphone and follows the steps; the
-// transcripts reach this terminal and nothing else. The rules are bob's own:
-// every judge below is imported from the built capability, never copied.
+// transcripts reach this terminal and nothing else. What a line from the sidecar
+// means is decided by bob's own functions, imported from the built capability;
+// how often a step has to succeed is decided here.
 import { randomUUID } from "node:crypto";
 import { UnixSocketReachyClient } from "../../dist/capabilities/reachy/client.js";
 import {
+  ECHO_WINDOW_MS,
   estimatedPlaybackMs,
   PLAYBACK_MARGIN_MS,
   SYNTHESIS_ALLOWANCE_MS,
 } from "../../dist/capabilities/reachy/echo.js";
-import { afterName } from "../../dist/capabilities/reachy/policy.js";
+import { afterName, saysSomething } from "../../dist/capabilities/reachy/policy.js";
 import {
   checkEarsHealth,
   checkMouthHealth,
   configureArgs,
   decodeLine,
+  EARS_CODES,
   earsFailureLabel,
 } from "../../dist/capabilities/reachy/wire.js";
 
@@ -29,8 +32,7 @@ export const DEFAULT_LIMITS = {
   pause: 20_000,
   talk: 60_000,
   say: SYNTHESIS_ALLOWANCE_MS + PLAYBACK_MARGIN_MS,
-  quiet: 500,
-  echo: 10_000,
+  echo: ECHO_WINDOW_MS,
   mute: 30_000,
   cable: 30_000,
 };
@@ -42,16 +44,6 @@ export function playbackSentence(wakeName) {
 
 /** The step of `long-line`: 500 characters, the last one a full stop, no name. */
 export const LONG_LINE = `${"This line is long on purpose. ".repeat(18).slice(0, 499)}.`;
-
-/** A transcript holds the sentence when its letters, small and without
- *  anything that is no letter or digit, contain `thelisteningtest`. */
-export function holdsSentence(text) {
-  const letters = text
-    .toLowerCase()
-    .replace(/[^\p{L}\p{N}]+/gu, "")
-    .normalize("NFKC");
-  return letters.includes("thelisteningtest");
-}
 
 const TIMEOUT = Symbol("timeout");
 const SKIP = Symbol("skip");
@@ -224,8 +216,9 @@ async function stepListening(ctx) {
   for (;;) {
     if (health) {
       const ears = health.ears;
-      const code = ears && typeof ears === "object" ? ears.code : null;
-      if (typeof code === "string" && !printed.has(code)) {
+      // Only a code that bob knows is printed.
+      const code = EARS_CODES.find((known) => known === ears?.code);
+      if (code !== undefined && !printed.has(code)) {
         printed.add(code);
         const hint = CODE_HINTS[code];
         ctx.write(`code ${code}${hint ? `: ${hint}` : ""}`);
@@ -295,8 +288,9 @@ async function onePhrase(ctx, label, ms) {
   if (got.none || got.transcript === undefined) return { heard: false };
   ctx.transcript(got.transcript);
   const after = afterName(got.transcript, ctx.expect.wakeName);
-  ctx.write(`after: ${after === undefined ? "(nothing)" : after}`);
-  return { heard: after !== undefined };
+  const heard = saysSomething(after);
+  ctx.write(`after: ${heard ? printable(after) : "(nothing)"}`);
+  return { heard };
 }
 
 /** 2. `phrase`: the name and the question, five times. */
@@ -436,8 +430,7 @@ async function stepCable(ctx) {
 }
 
 /** Send one `say` and watch its playback lines: `started`, then `ended`. A
- *  transcript from the send until `ended` plus the quiet window fails the step;
- *  one in the echo window after it fails when it holds the sentence. */
+ *  transcript from the send until the end of bob's echo window fails the step. */
 async function sayAndWatch(ctx, { text, onEnded }) {
   const playbackId = `play_${randomUUID()}`;
   const endLimit = ctx.lim.ended ?? estimatedPlaybackMs(text) + PLAYBACK_MARGIN_MS;
@@ -506,8 +499,8 @@ async function sayAndWatch(ctx, { text, onEnded }) {
     }
   }
 
-  // The quiet window, then the echo window.
-  deadline = endedAt + ctx.lim.quiet;
+  // Nobody speaks in this step, so each transcript in bob's echo window is the device's own sound.
+  deadline = endedAt + ctx.lim.echo;
   for (;;) {
     const left = deadline - nowMs();
     if (left <= 0) break;
@@ -517,22 +510,7 @@ async function sayAndWatch(ctx, { text, onEnded }) {
     if (next.timeout) break;
     if (next.item.kind === "transcript") {
       ctx.transcript(next.item.transcript.text);
-      return { result: "failed", reason: "a transcript arrived just after the playback" };
-    }
-  }
-  deadline = nowMs() + ctx.lim.echo;
-  for (;;) {
-    const left = deadline - nowMs();
-    if (left <= 0) break;
-    const next = await ctx.take(left);
-    if (next.skip) return { result: "skipped" };
-    if (next.fatal) throw ctx.fatal(next.fatal);
-    if (next.timeout) break;
-    if (next.item.kind !== "transcript") continue;
-    const heard = next.item.transcript.text;
-    ctx.transcript(heard);
-    if (holdsSentence(heard)) {
-      return { result: "failed", reason: "a transcript in the echo window holds the sentence" };
+      return { result: "failed", reason: "a transcript arrived after the playback" };
     }
   }
   return { result: "ok", times: { start: startedAt - sent, play: endedAt - startedAt } };
@@ -540,7 +518,7 @@ async function sayAndWatch(ctx, { text, onEnded }) {
 
 /** 5. `playback`: the device says a sentence that carries the wake name. */
 async function stepPlayback(ctx) {
-  ctx.write("The device will say one sentence; stay quiet until it ends.");
+  ctx.write("The device will say one sentence; stay quiet until this step ends.");
   return sayAndWatch(ctx, {
     text: playbackSentence(ctx.expect.wakeName),
   });
@@ -548,7 +526,7 @@ async function stepPlayback(ctx) {
 
 /** 6. `long-line`: the same with 500 characters. */
 async function stepLongLine(ctx) {
-  ctx.write("The device will read a long line; stay quiet until it ends.");
+  ctx.write("The device will read a long line; stay quiet until this step ends.");
   return sayAndWatch(ctx, {
     text: LONG_LINE,
     onEnded: (ms) => ctx.write(`ended ${ms} ms after it started`),

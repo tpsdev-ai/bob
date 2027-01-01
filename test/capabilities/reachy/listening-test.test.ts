@@ -7,7 +7,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   DEFAULT_LIMITS,
-  holdsSentence,
   LONG_LINE,
   listeningTest,
   playbackSentence,
@@ -31,7 +30,6 @@ export const TEST_LIMITS = {
   pause: 120,
   talk: 200,
   say: 500,
-  quiet: 40,
   echo: 120,
   mute: 300,
   cable: 300,
@@ -46,6 +44,8 @@ export const TEST_EXPECT = {
   wakeModelSha256: TEST_WAKE_PIN,
   sttModelSha256: TEST_STT_PIN,
 };
+
+const EARS = { state: "listening", code: null, sttModelHash: TEST_STT_PIN };
 
 /** A capture-on, trained, listening health line. */
 export function healthLine(over: Record<string, unknown> = {}): Record<string, unknown> {
@@ -62,7 +62,7 @@ export function healthLine(over: Record<string, unknown> = {}): Record<string, u
     mode: "trained",
     trainedPhrase: "jarvis",
     modelHash: TEST_WAKE_PIN,
-    ears: { state: "listening", code: null, sttModelHash: TEST_STT_PIN },
+    ears: EARS,
     ...over,
   };
 }
@@ -185,12 +185,11 @@ describe("bob#356 — the guided listening test", () => {
   it("keeps the real limits as defaults", () => {
     expect(DEFAULT_LIMITS.listen).toBe(60_000);
     expect(DEFAULT_LIMITS.phrase).toBe(20_000);
-    expect(DEFAULT_LIMITS.quiet).toBe(500);
     expect(DEFAULT_LIMITS.echo).toBe(10_000);
     expect(DEFAULT_LIMITS.say).toBe(15_000);
     expect(LONG_LINE.length).toBe(500);
     expect(LONG_LINE.endsWith(".")).toBe(true);
-    expect(holdsSentence(playbackSentence("jarvis"))).toBe(true);
+    expect(playbackSentence("jarvis")).toContain("Hey jarvis");
   });
 
   it("passes the mouth check and the listening step", async () => {
@@ -231,6 +230,25 @@ describe("bob#356 — the guided listening test", () => {
 
   const notListening = healthLine({
     ears: { state: "error", code: "VOICE_CAPTURE_INCONCLUSIVE", sttModelHash: TEST_STT_PIN },
+  });
+
+  it("fails listening when bob's own check refuses the ears, and prints no unknown code", async () => {
+    const wrong = healthLine({ ears: { ...EARS, sttModelHash: "0".repeat(64) } });
+    const odd = healthLine({ ears: { ...EARS, state: "error", code: "\u001b[2Jodd" } });
+    const stub = await startStub((cmd, s) => {
+      if (cmd.command !== "configure") return;
+      s.write(wrong);
+      s.write(odd);
+    });
+    const result = await runListening(stub, { only: ["listening", "mute"] });
+    expect(result.rows.map((row) => `${row.step} ${row.result}`)).toEqual([
+      "handshake ok",
+      "listening failed",
+      "mute skipped",
+    ]);
+    expect(result.out.filter((line) => line.startsWith("ears: "))).toHaveLength(2);
+    expect(result.text).not.toContain("odd");
+    expect(result.exit).toBe(1);
   });
 
   it("ends the run when the connection closes", async () => {
@@ -311,6 +329,28 @@ describe("bob#356 — the phrase, pause and talk steps", () => {
     expect(result.exit).toBe(1);
   });
 
+  it("does not count the name alone, and prints no control characters", async () => {
+    const stub = await startStub((cmd, s) => {
+      if (cmd.command === "configure") s.write(healthLine());
+    });
+    const said = ["Hey jarvis.", "Hey jarvis, ...", "Hey jarvis, \u001b[31mwhat\u202e time\u0007?"];
+    const result = await runListening(stub, {
+      only: ["pause"],
+      onOut: (text) => {
+        if (text.startsWith("Say: ")) stub.write(transcript(said.shift() as string));
+      },
+    });
+    expect(result.rows[1]).toMatchObject({ result: "failed", note: "after-name 1/3" });
+    expect(result.out.filter((line) => /^(heard|after): /.test(line))).toEqual([
+      "heard: Hey jarvis.",
+      "after: (nothing)",
+      "heard: Hey jarvis, ...",
+      "after: (nothing)",
+      "heard: Hey jarvis,  [31mwhat  time ?",
+      "after:  [31mwhat  time ?",
+    ]);
+  });
+
   it("fails talk when a transcript has the name", async () => {
     const stub = await startStub((cmd, s) => {
       if (cmd.command === "configure") s.write(healthLine());
@@ -369,7 +409,10 @@ describe("bob#356 — the phrase, pause and talk steps", () => {
 const playback = (playbackId: string, phase: string) => ({ type: "playback", playbackId, phase });
 
 /** Answer a say with `started` and then `ended`. */
-function answerSay(stub: Stub, opts: { between?: () => void; afterEnd?: number } = {}) {
+function answerSay(
+  stub: Stub,
+  opts: { between?: () => void; afterEnd?: number; text?: string } = {},
+) {
   return (cmd: Record<string, unknown>) => {
     if (cmd.command !== "say") return;
     const id = (cmd.args as Record<string, unknown>).playbackId as string;
@@ -378,10 +421,7 @@ function answerSay(stub: Stub, opts: { between?: () => void; afterEnd?: number }
       opts.between?.();
       stub.write(playback(id, "ended"));
       if (opts.afterEnd !== undefined) {
-        setTimeout(
-          () => stub.write(transcript("Hey jarvis, this is the listening test.")),
-          opts.afterEnd,
-        );
+        setTimeout(() => stub.write(transcript(opts.text ?? "")), opts.afterEnd);
       }
     }, 30);
   };
@@ -440,15 +480,19 @@ describe("bob#356 — the playback and long-line steps", () => {
     expect(result.rows[1].reason).toContain("during the playback");
   });
 
-  it("fails playback when its own sentence comes back 2 s after the end", async () => {
+  it.each([
+    ["playback", "Hey jarvis, this is the listening test."],
+    ["playback", "something else"],
+    ["long-line", "This line is long on purpose."],
+  ])("fails %s when a transcript comes after the end: %s", async (step, text) => {
     let stub: Stub;
     stub = await startStub((cmd, s) => {
       if (cmd.command === "configure") s.write(healthLine());
-      answerSay(stub, { afterEnd: 60 })(cmd);
+      answerSay(stub, { afterEnd: 60, text })(cmd);
     });
-    const result = await runListening(stub, { only: ["playback"] });
-    expect(result.rows[1].result).toBe("failed");
-    expect(result.rows[1].reason).toContain("echo window");
+    const result = await runListening(stub, { only: [step] });
+    expect(result.rows[1].reason).toBe("a transcript arrived after the playback");
+    expect(result.exit).toBe(1);
   });
 
   it("fails when the playback never starts", async () => {

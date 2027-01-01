@@ -818,11 +818,11 @@ missing fails the check.**
 
 Before bob may accept `voice.capture: true`, one person checks the listening
 sidecar on the real speakerphone once: the ears start listening, the wake name
-is heard with the question and after a pause, a minute without the name stays
-quiet, the device's own speech does not come back as a transcript, and the mute
-button and the cable report as the sidecar says. The command drives the
-sidecar's socket with `capture: true` and prints each transcript to this
-terminal only; it writes no file. **Stop bob's reachy capability first**: the
+is heard with the question, also after a pause, a minute of talk without the
+name gives no transcript that holds it, the device's own speech does not come
+back as a transcript, and the mute button and the cable are reported. The
+command opens the sidecar's socket with capture on and prints each transcript
+to this terminal only; it writes no file. **Stop bob's reachy capability first**: the
 sidecar serves one connection at a time. From a built checkout:
 
 ```sh
@@ -834,7 +834,7 @@ node scripts/reachy-listening-test.mjs --socket "$SOCKET" --wake-name "$NAME" \
 ```
 
 `--only mute,cable` runs only the named steps; Enter alone skips the step that
-runs. The command exits 0 only when every step it ran is `ok`.
+runs. The command exits 0 only when every step that was asked for is `ok`.
 
 ## The speech-to-text program (nothing uses it yet)
 

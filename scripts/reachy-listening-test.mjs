@@ -5,8 +5,8 @@
 //     --version <sidecar version> --wake-model-sha256 <hex> --stt-model-sha256 <hex> \
 //     [--only <step>[,<step>...]]
 //
-// Run from a built checkout. Every rule lives in bob's own modules; this file
-// only parses the arguments, reads the person's Enter and prints lines.
+// Run from a built checkout. The steps are in lib/reachy-listening-test.mjs; this
+// file only parses the arguments, reads the person's Enter and prints lines.
 import { randomInt } from "node:crypto";
 import { writeSync } from "node:fs";
 import { createInterface } from "node:readline";
