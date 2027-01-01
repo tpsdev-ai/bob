@@ -389,8 +389,8 @@ describe("bob#356 — the playback and long-line steps", () => {
       "long-line ok",
     ]);
     expect(result.exit).toBe(0);
-    const say = stub.commands.find((c) => c.command === "say");
-    expect((say?.args as Record<string, unknown>).text).toBe(playbackSentence("jarvis"));
+    const say = stub.commands.find((c) => c.command === "say") as Record<string, unknown>;
+    expect((say.args as Record<string, unknown>).text).toBe(playbackSentence("jarvis"));
     expect(result.text).toContain("ended ");
   });
 
