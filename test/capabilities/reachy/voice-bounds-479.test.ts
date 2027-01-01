@@ -472,6 +472,19 @@ describe("bob#479 — lastTranscript clears when the voice admission settles", (
     expect(w.wired.lastTranscript()).toBeNull();
   }, 10_000);
 
+  it("is the whole transcript, the name included, while the voice turn runs", async () => {
+    let during: string | undefined;
+    const w = world({
+      clock: () => 0,
+      voicePrompt: async () => {
+        during = w.wired.lastTranscript()?.text;
+      },
+    });
+    await w.ready();
+    expect(await w.wired.handleLine(line("jarvis, what time is it"))).toEqual(ADMITTED);
+    expect(during).toBe("jarvis, what time is it");
+  }, 10_000);
+
   it("is null after a refused voice admission settles", async () => {
     const w = world({
       clock: () => 0,

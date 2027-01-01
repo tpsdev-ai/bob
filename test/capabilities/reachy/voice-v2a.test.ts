@@ -412,6 +412,24 @@ describe("bob#356 — `afterName` returns what the transcript says after the nam
       expected: "-5 degrees, is that cold?",
     },
     {
+      title: "drops a blank at the end",
+      text: "Jarvis, what time is it? ",
+      name: "jarvis",
+      expected: "what time is it?",
+    },
+    {
+      title: "reads full-width letters in the transcript as plain ones",
+      text: "Hey \uff2a\uff41\uff52\uff56\uff49\uff53, what time is it?",
+      name: "jarvis",
+      expected: "what time is it?",
+    },
+    {
+      title: "reads full-width letters in the name as plain ones",
+      text: "Hey Jarvis, what time is it?",
+      name: "\uff2a\uff41\uff52\uff56\uff49\uff53",
+      expected: "what time is it?",
+    },
+    {
       title: "gives an empty rest when nothing follows the name",
       text: "Hey Jarvis.",
       name: "jarvis",
@@ -453,22 +471,26 @@ describe("bob#356 — a voice turn is submitted with only what follows the name"
     }
   }, 30_000);
 
-  it("a transcript with nothing after the name is not admitted", async () => {
-    const sidecar = startSidecar();
-    const bob = await connectBob(sidecar);
-    try {
-      sidecar.send(bob.transcript("Hey Jarvis."));
-      await waitFor(
-        () => bob.logs.some((m) => m.includes("dropped a transcript (nothing after the name)")),
-        "the empty-rest drop",
-      );
-      await bob.settle();
-      expect(bob.admissions).toEqual([]);
-      expect(bob.logs.some((m) => m.includes("nothing after the name"))).toBe(true);
-    } finally {
-      bob.close();
-    }
-  }, 30_000);
+  it.each(["Hey Jarvis.", "Hey Jarvis. \u00bf?"])(
+    "%s is not admitted: nothing after the name",
+    async (text) => {
+      const sidecar = startSidecar();
+      const bob = await connectBob(sidecar);
+      try {
+        sidecar.send(bob.transcript(text));
+        await waitFor(
+          () => bob.logs.some((m) => m.includes("dropped a transcript (nothing after the name)")),
+          "the empty-rest drop",
+        );
+        await bob.settle();
+        expect(bob.admissions).toEqual([]);
+        expect(bob.logs.some((m) => m.includes("nothing after the name"))).toBe(true);
+      } finally {
+        bob.close();
+      }
+    },
+    30_000,
+  );
 
   it("a line bob just said before the name is still dropped by the echo guard", async () => {
     const sidecar = startSidecar();
