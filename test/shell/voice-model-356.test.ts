@@ -1,0 +1,534 @@
+// bob#356: `voice.provider`, the local model that answers a spoken question.
+//
+// Real: bob.yaml on disk, bob's readers, `bob models`, startPersistent with its own session
+// factory, pi, and the built reachy extension. Not real: the two models. A stubbed fetch
+// answers the agent's own provider, which has an HTTPS address and a key, and an HTTP server on
+// 127.0.0.1 is the voice provider. No shipped role allows reachy_say, so the factory seam adds
+// it to the resident session's tools; the seam also registers the speech bridge, because the
+// built extension and the runtime under test have a copy each of the module that holds it.
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { readVoiceProvider } from "../../src/shell/capability-loader.js";
+import { writeGooglePolicy } from "../../src/shell/google-broker/policy.js";
+import { applyModelScaffold } from "../../src/shell/models.js";
+import { defaultPersistentFactory, startPersistent } from "../../src/shell/persistent.js";
+import { deriveOperatorVariable } from "../../src/shell/provider-custody.js";
+import { loadProviderRegistry, type ProviderRegistry } from "../../src/shell/provider-registry.js";
+import type { RunSession, RunSessionConfig } from "../../src/shell/run.js";
+import { registerVoiceSpeech } from "../../src/shell/turn-admission.js";
+import { basePolicy } from "./google-fake-478.js";
+
+const AGENT = "listener";
+const OWN = "https://own.example/v1";
+const OWN_KEY = deriveOperatorVariable("own");
+const LOOPBACK_KEY = deriveOperatorVariable("keyed-loopback");
+// The agent's own provider, a keyed row at a loopback address, and a keyless row whose name is
+// not pi's.
+const REGISTRY_YAML = `version: 1
+providers:
+  - id: own
+    aliases: []
+    runtime: own-runtime
+    auth: bob/env
+    endpoint: ${OWN}
+    api: openai-completions
+  - id: keyed-loopback
+    aliases: []
+    runtime: keyed-loopback-runtime
+    auth: bob/env
+    endpoint: https://127.0.0.1/v1
+    api: openai-completions
+  - id: room
+    aliases: []
+    runtime: room-runtime
+    auth: bob/none
+    endpoint: http://127.0.0.1:11434/v1
+    api: openai-completions
+    override: {}
+`;
+const OWN_PROVIDER = ["  name: own", "  model: own-model", "  context_window: 200000"];
+const SPOKEN = "what time is it";
+const VOICE = {
+  kind: "voice",
+  speakerVerified: false,
+  utteranceId: "utt_1",
+  correlationId: "corr_1",
+} as const;
+const CHANNEL = { kind: "discord", channelId: "100", guildId: "900" } as const;
+const ENV_KEYS = [
+  OWN_KEY,
+  LOOPBACK_KEY,
+  "OPENROUTER_API_KEY",
+  "HTTP_PROXY",
+  "BOB_PERSISTENT",
+  "BOB_CAP_REACHY",
+] as const;
+
+let root: string;
+let savedEnv: Map<string, string | undefined>;
+const servers: Server[] = [];
+const realFetch = globalThis.fetch;
+
+beforeEach(() => {
+  root = mkdtempSync(join(tmpdir(), "bob-356-model-"));
+  savedEnv = new Map(ENV_KEYS.map((key) => [key, process.env[key]]));
+  process.env[OWN_KEY] = "sk-fixture-own-NOT-A-SECRET";
+  process.env[LOOPBACK_KEY] = "sk-fixture-loopback-NOT-A-SECRET";
+  process.env.OPENROUTER_API_KEY = "sk-fixture-openrouter-NOT-A-SECRET";
+});
+
+afterEach(async () => {
+  globalThis.fetch = realFetch;
+  for (const server of servers.splice(0)) {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+  for (const [key, value] of savedEnv) {
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
+  rmSync(root, { recursive: true, force: true });
+});
+
+function registry(): ProviderRegistry {
+  const path = join(root, "providers.yaml");
+  writeFileSync(path, REGISTRY_YAML);
+  return loadProviderRegistry({ path });
+}
+
+/** The agent on disk. `reachy.mute` keeps the capability from looking for a sidecar. */
+function writeAgent(voice: string[], own: string[] = OWN_PROVIDER): string {
+  const dir = join(root, AGENT);
+  mkdirSync(join(dir, "work"), { recursive: true });
+  mkdirSync(join(dir, ".pi-agent"), { recursive: true });
+  writeFileSync(
+    join(dir, "bob.yaml"),
+    [
+      "agent:",
+      `  id: ${AGENT}`,
+      "  role: reviewer",
+      "provider:",
+      ...own,
+      "capabilities:",
+      "  - reachy",
+      "reachy:",
+      "  socket: /nonexistent/voice.sock",
+      "  sidecarVersion: 0.0.0",
+      "  mute: true",
+      "voice:",
+      "  wakeName: jarvis",
+      ...voice,
+      "tools:",
+      "  allow:",
+      "    - read",
+      "",
+    ].join("\n"),
+  );
+  return dir;
+}
+
+const entry = (name: string, baseUrl?: string, model = "voice-model") => [
+  "  provider:",
+  `    name: ${name}`,
+  `    model: ${model}`,
+  "    context_window: 65536",
+  ...(baseUrl !== undefined ? [`    base_url: ${baseUrl}`] : []),
+];
+
+// ── the two models ───────────────────────────────────────────────────────────
+
+interface Asked {
+  model: string;
+  tools?: Array<{ function: { name: string } }>;
+  messages: Array<{ role: string }>;
+}
+
+const sse = (delta: object, finish: string) =>
+  `data: ${JSON.stringify({ id: "1", choices: [{ index: 0, delta, finish_reason: finish }] })}\n\ndata: [DONE]\n\n`;
+
+/** The voice provider: it calls reachy_say, and ends the turn after the tool's result. */
+async function voiceServer(status = 200): Promise<{ baseUrl: string; asked: Asked[] }> {
+  const asked: Asked[] = [];
+  const server = createServer(async (req, res) => {
+    let text = "";
+    for await (const part of req) text += part;
+    const body = JSON.parse(text) as Asked;
+    asked.push(body);
+    res.writeHead(status, { "content-type": "text/event-stream" });
+    const call = { name: "reachy_say", arguments: '{"text":"It is noon."}' };
+    res.end(
+      body.messages.at(-1)?.role === "tool"
+        ? sse({ content: "done" }, "stop")
+        : sse(
+            { tool_calls: [{ index: 0, id: "c1", type: "function", function: call }] },
+            "tool_calls",
+          ),
+    );
+  });
+  servers.push(server);
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+  return { baseUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`, asked };
+}
+
+/** The agent's own provider. Every other address is the real fetch's. */
+function ownProvider(): string[] {
+  const asked: string[] = [];
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    if (String(input) !== `${OWN}/chat/completions`) return realFetch(input, init);
+    asked.push(String(init?.body));
+    return new Response(sse({ content: "noted" }, "stop"), {
+      headers: { "content-type": "text/event-stream" },
+    });
+  }) as typeof globalThis.fetch;
+  return asked;
+}
+
+// ── the runtime ──────────────────────────────────────────────────────────────
+
+interface Built {
+  config: RunSessionConfig;
+  session: RunSession;
+  disposals: number;
+}
+
+/** startPersistent on its own factory. `change` is what a factory that is wrong does to the
+ *  config of a voice session. */
+async function start(change: (config: RunSessionConfig) => RunSessionConfig = (c) => c) {
+  const reg = registry();
+  const factory = defaultPersistentFactory(reg);
+  const built: Built[] = [];
+  const handle = await startPersistent({
+    name: AGENT,
+    agentsRoot: root,
+    hostRoot: join(root, "host"),
+    registry: reg,
+    installSignalHandlers: false,
+    log: () => {},
+    sessionFactory: async (config) => {
+      if (config.persistent === true && config.turnAdmission !== undefined) {
+        config.tools = [...config.tools, "reachy_say", "reachy_state"];
+        registerVoiceSpeech(config.turnAdmission, async () => ({ kind: "drop" }));
+      }
+      const asked = config.voiceSpeech === undefined ? config : change(config);
+      const session = await factory(asked);
+      const one: Built = { config, session, disposals: 0 };
+      const dispose = session.dispose.bind(session);
+      session.dispose = () => {
+        one.disposals += 1;
+        dispose();
+      };
+      built.push(one);
+      return session;
+    },
+  });
+  return { handle, voice: () => built.filter((b) => b.config.voiceSpeech !== undefined), built };
+}
+
+describe("a voice turn and its model (#356)", () => {
+  it("asks the voice provider from a private session that holds reachy_say, and the next channel turn asks the agent's own provider", async () => {
+    const own = ownProvider();
+    const voice = await voiceServer();
+    writeAgent(entry("room", voice.baseUrl));
+    applyModelScaffold(AGENT, root, registry());
+    const world = await start();
+    try {
+      await world.handle.admitTurn(CHANNEL, "before");
+      expect(own).toHaveLength(1);
+      await world.handle.admitTurn(VOICE, SPOKEN);
+      expect(voice.asked.map(({ model }) => model)).toEqual(["voice-model", "voice-model"]);
+      expect(voice.asked[0]?.tools?.map((tool) => tool.function.name)).toEqual(["reachy_say"]);
+      expect(JSON.stringify(voice.asked[0]?.messages)).toContain(SPOKEN);
+      expect(own).toHaveLength(1);
+      const [session] = world.voice();
+      expect(session?.session.provenance?.reasons).toEqual(["voice-transcript"]);
+      expect(session?.disposals).toBe(1);
+      await world.handle.admitTurn(CHANNEL, "after");
+      expect(own).toHaveLength(2);
+      expect(own[1]).toContain("after");
+      expect(own.join()).not.toContain(SPOKEN);
+      expect(voice.asked).toHaveLength(2);
+      const others = world.built.filter((b) => b.config.voiceSpeech === undefined);
+      expect(others.map((b) => b.session.provenance?.reasons)).toEqual(others.map(() => []));
+    } finally {
+      await world.handle.shutdown();
+    }
+  }, 60_000);
+
+  it("without voice.provider a voice turn is refused by name: no session is built and nothing is asked", async () => {
+    const own = ownProvider();
+    writeAgent([]);
+    const world = await start();
+    try {
+      await expect(world.handle.admitTurn(VOICE, SPOKEN)).rejects.toThrow(
+        "bob.yaml sets no voice.provider",
+      );
+      expect(world.built).toHaveLength(1); // the resident session
+      expect(own).toEqual([]);
+    } finally {
+      await world.handle.shutdown();
+    }
+  }, 60_000);
+
+  it("a session that the factory did not tag is not prompted, and is closed", async () => {
+    const own = ownProvider();
+    const voice = await voiceServer();
+    writeAgent(entry("ollama", voice.baseUrl));
+    applyModelScaffold(AGENT, root, registry());
+    const world = await start(({ privateSession: _dropped, ...config }) => config);
+    try {
+      await expect(world.handle.admitTurn(VOICE, SPOKEN)).rejects.toThrow(
+        "the voice session is not tagged private for voice-transcript",
+      );
+      expect(world.voice().map((b) => b.disposals)).toEqual([1]);
+      expect([own, voice.asked]).toEqual([[], []]);
+    } finally {
+      await world.handle.shutdown();
+    }
+  }, 60_000);
+
+  it("a session that is private for another reason is not prompted either", async () => {
+    const voice = await voiceServer();
+    writeAgent(entry("ollama", voice.baseUrl));
+    applyModelScaffold(AGENT, root, registry());
+    const world = await start((config) => ({
+      ...config,
+      privateSession: "broker-result",
+      tools: [],
+    }));
+    try {
+      await expect(world.handle.admitTurn(VOICE, SPOKEN)).rejects.toThrow(
+        "the voice session is not tagged private for voice-transcript",
+      );
+      expect(world.voice().map((b) => b.disposals)).toEqual([1]);
+      expect(voice.asked).toEqual([]);
+    } finally {
+      await world.handle.shutdown();
+    }
+  }, 60_000);
+
+  it("the factory refuses a voice session with another tool", async () => {
+    const voice = await voiceServer();
+    writeAgent(entry("ollama", voice.baseUrl));
+    applyModelScaffold(AGENT, root, registry());
+    const world = await start((config) => ({ ...config, tools: ["reachy_say", "reachy_state"] }));
+    try {
+      await expect(world.handle.admitTurn(VOICE, SPOKEN)).rejects.toThrow(
+        "reachy_state is not on the voice-transcript session's tool allow-list",
+      );
+      expect(voice.asked).toEqual([]);
+    } finally {
+      await world.handle.shutdown();
+    }
+  }, 60_000);
+
+  it("a voice provider that refuses is not recorded as a refusal of the agent's own provider", async () => {
+    ownProvider();
+    const voice = await voiceServer(500);
+    const dir = writeAgent(entry("ollama", voice.baseUrl));
+    applyModelScaffold(AGENT, root, registry());
+    const world = await start();
+    try {
+      await expect(world.handle.admitTurn(VOICE, SPOKEN)).rejects.toThrow(
+        "the provider ollama refused voice-model: down",
+      );
+      expect(voice.asked).toHaveLength(1);
+      expect(existsSync(join(dir, "provider-refusal.json"))).toBe(false);
+    } finally {
+      await world.handle.shutdown();
+    }
+  }, 60_000);
+});
+
+describe("voice.provider at the start (#356)", () => {
+  /** What the start says, and how many sessions it built. */
+  async function startOf(voice: string[], own?: string[]) {
+    writeAgent(voice, own);
+    let sessions = 0;
+    const handle = await startPersistent({
+      name: AGENT,
+      agentsRoot: root,
+      hostRoot: join(root, "host"),
+      registry: registry(),
+      installSignalHandlers: false,
+      log: () => {},
+      sessionFactory: async () => {
+        sessions += 1;
+        return { subscribe: () => () => {}, async prompt() {}, dispose() {} };
+      },
+    }).catch((err: Error) => err);
+    if (handle instanceof Error) return { said: handle.message, sessions };
+    await handle.shutdown();
+    return { said: "started", sessions };
+  }
+
+  it.each([
+    [
+      "an unknown key",
+      [...entry("ollama"), "    window: 1"],
+      'voice.provider: unknown key "window" — supported keys are name, model, context_window, base_url.',
+    ],
+    [
+      "no name",
+      ["  provider:", "    model: m", "    context_window: 65536"],
+      'voice.provider: needs a "name" (the provider of voice turns).',
+    ],
+    [
+      "no model",
+      ["  provider:", "    name: ollama", "    context_window: 65536"],
+      'voice.provider: needs a "model" (the model id to run on ollama).',
+    ],
+    [
+      "no window",
+      ["  provider:", "    name: ollama", "    model: m"],
+      'voice.provider: needs a "context_window" (the tokens ollama/m may hold).',
+    ],
+    [
+      "a name alone",
+      ["  provider: ollama"],
+      "voice.provider: must be a mapping with name, model and context_window.",
+    ],
+    [
+      "no value",
+      ["  provider:"],
+      "voice.provider: must be a mapping with name, model and context_window.",
+    ],
+  ])("refuses %s, with the line of the key", async (_title, voice, said) => {
+    const start = await startOf(voice);
+    expect(start.said).toMatch(/^bob\.yaml "voice:" block, line \d+: /);
+    const line = Number(/line (\d+)/.exec(start.said)?.[1]);
+    const yaml = readFileSync(join(root, AGENT, "bob.yaml"), "utf8").split("\n");
+    expect(yaml[line - 1]).toMatch(/^ {2}provider:/);
+    expect(start.said).toContain(said);
+    expect(start.sessions).toBe(0);
+  });
+
+  const NOT_LOCAL = "is not loopback or a host-ratified address";
+  it.each([
+    ["a hosted provider", entry("anthropic"), 'provider row "anthropic" has no endpoint bob bound'],
+    ["a hosted provider with a key", entry("openrouter"), `"openrouter" ${NOT_LOCAL}`],
+    [
+      "a provider with a key on this machine",
+      entry("keyed-loopback"),
+      "is env-authenticated; only a keyless row serves a private session",
+    ],
+    ["ollama's own localhost", entry("ollama"), `"ollama" ${NOT_LOCAL}`],
+    [
+      "another machine's address",
+      entry("ollama", "http://192.168.1.20:11434/v1"),
+      `"ollama" ${NOT_LOCAL}`,
+    ],
+  ])("refuses %s in the guard's words, and names the setting", async (_title, voice, said) => {
+    const start = await startOf(voice);
+    expect(start.said).toStartWith("bob: voice.provider: ");
+    expect(start.said).toContain(said);
+    expect(start.said).toContain("base_url: http://127.0.0.1:11434/v1");
+    expect(start.sessions).toBe(0);
+  });
+
+  it("refuses while a proxy variable is set, as the guard does", async () => {
+    process.env.HTTP_PROXY = "http://127.0.0.1:1";
+    const start = await startOf(entry("ollama", "http://127.0.0.1:11434/v1"));
+    expect(start.said).toContain(
+      "bob: voice.provider: the proxy variable HTTP_PROXY is set in this process",
+    );
+    expect(start.sessions).toBe(0);
+  });
+
+  it("starts with ollama at 127.0.0.1 once `bob models` has written its model", async () => {
+    const voice = entry("ollama", "http://127.0.0.1:11434/v1");
+    const before = await startOf(voice);
+    expect(before.said).toContain("bob: voice.provider: a keyless entry needs");
+    expect(before.said).toContain(`run bob models ${AGENT}.`);
+    expect(before.sessions).toBe(0);
+    applyModelScaffold(AGENT, root, registry());
+    expect(await startOf(voice)).toEqual({ said: "started", sessions: 1 });
+  });
+
+  it("starts with an address in the private network that the host's Google policy lists", async () => {
+    const voice = entry("ollama", "http://192.168.1.20:11434/v1");
+    writeAgent(voice);
+    applyModelScaffold(AGENT, root, registry());
+    expect((await startOf(voice)).said).toContain(NOT_LOCAL);
+    writeGooglePolicy(join(root, "host"), basePolicy({ agent: AGENT }));
+    expect((await startOf(voice)).said).toBe("started");
+  });
+
+  it("refuses when the own provider's stored key is a variable, which a voice session can remove", async () => {
+    const voice = entry("ollama", "http://127.0.0.1:11434/v1");
+    const own = ["  name: openai", "  model: gpt-5.6-sol", "  context_window: 200000"];
+    writeAgent(voice, own);
+    applyModelScaffold(AGENT, root, registry());
+    const store = (key: string) =>
+      writeFileSync(
+        join(root, AGENT, ".pi-agent", "auth.json"),
+        JSON.stringify({ openai: { type: "api_key", key } }),
+      );
+    store("$OPENAI_API_KEY");
+    expect((await startOf(voice, own)).said).toBe(
+      `bob: provider: the stored key for openai refers to an environment variable, which bob does not support with voice.provider. Remedy: store the key itself with bob login ${AGENT} openai.`,
+    );
+    store("sk-fixture");
+    expect((await startOf(voice, own)).said).toBe("started");
+  });
+
+  it("refuses a voice block that is not a mapping, and an unknown key in it, with the line", () => {
+    const keys = "wakeName, capture, provider.";
+    expect(() => readVoiceProvider("agent:\n  id: a\nvoice: jarvis\n")).toThrow(
+      `bob.yaml "voice:" block, line 3: must be a mapping with the keys ${keys}`,
+    );
+    expect(() => readVoiceProvider("voice:\n  capture: false\n  bogus: 1\n")).toThrow(
+      `bob.yaml "voice:" block, line 3: unknown key "bogus" — supported keys are ${keys}`,
+    );
+  });
+
+  it("starts with the README's example", async () => {
+    const readme = readFileSync(join(import.meta.dir, "../../README.md"), "utf8");
+    const example = /The model of a voice turn[\s\S]*?```yaml\n([\s\S]*?)```/;
+    const [block, name, ...provider] = (example.exec(readme)?.[1] ?? "").trimEnd().split("\n");
+    expect([block, name, provider[0]]).toEqual(["voice:", "  wakeName: jarvis", "  provider:"]);
+    writeAgent(provider);
+    applyModelScaffold(AGENT, root, registry());
+    expect((await startOf(provider)).said).toBe("started");
+  });
+});
+
+describe("bob models writes the voice provider's model (#356)", () => {
+  const LOCAL = "http://127.0.0.1:11434/v1";
+  const OLLAMA = ["  name: ollama", "  model: own-model", "  context_window: 65536"];
+  const scaffold = () =>
+    JSON.parse(readFileSync(applyModelScaffold(AGENT, root, registry()), "utf8")).providers;
+
+  it("keeps the address of the agent's other models on the same provider", () => {
+    writeAgent(entry("ollama", LOCAL), OLLAMA);
+    const own = { baseUrl: "http://localhost:11434/v1", api: "openai-completions" };
+    writeFileSync(
+      join(root, AGENT, ".pi-agent", "models.json"),
+      JSON.stringify({ providers: { ollama: { ...own, models: [{ id: "own-model" }] } } }),
+    );
+    const { ollama } = scaffold();
+    expect(ollama).toMatchObject(own);
+    expect(ollama.models).toEqual([
+      { id: "own-model" },
+      expect.objectContaining({ id: "voice-model", contextWindow: 65536, baseUrl: LOCAL }),
+    ]);
+  });
+
+  it("refuses one model at two addresses, and takes it at one", () => {
+    writeAgent(entry("ollama", LOCAL, "own-model"), OLLAMA);
+    expect(scaffold).toThrow(
+      "bob models: provider and voice.provider name one model at two addresses",
+    );
+    expect(existsSync(join(root, AGENT, ".pi-agent", "models.json"))).toBe(false);
+    writeAgent(entry("ollama", LOCAL, "own-model"), [...OLLAMA, `  base_url: ${LOCAL}`]);
+    expect(scaffold().ollama.models).toHaveLength(1);
+    // An own provider without a base_url is at its row's address.
+    const room = [OLLAMA[0]?.replace("ollama", "room") ?? "", ...OLLAMA.slice(1)];
+    writeAgent(entry("room", LOCAL, "own-model"), room);
+    expect(scaffold()["room-runtime"].models).toHaveLength(1);
+    writeAgent(entry("ollama", LOCAL, "own-model"));
+    expect(scaffold().ollama.models).toHaveLength(1);
+  });
+});

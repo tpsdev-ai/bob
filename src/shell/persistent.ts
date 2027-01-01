@@ -47,6 +47,7 @@ import {
 import { createProviderEpisode } from "./provider-episode.js";
 import { PROBE_IDLE_TIMEOUT } from "./provider-evidence.js";
 import {
+  assertVoiceProvider,
   fallbackSessionConfig,
   fallbacksLogLine,
   type PreparedFallbacks,
@@ -170,6 +171,7 @@ export async function startPersistent(opts: RunPersistentOptions): Promise<Persi
     toolLoopLimit,
     noticeChannel,
     fallbacks,
+    voiceProvider,
   } = resolveRunConfig({
     name: opts.name,
     ...(opts.hostRoot !== undefined ? { hostRoot: opts.hostRoot } : {}),
@@ -209,6 +211,18 @@ export async function startPersistent(opts: RunPersistentOptions): Promise<Persi
       ...(noticeChannel !== undefined ? { noticeChannel } : {}),
     });
     log(fallbacksLogLine(fallbackEntries.length));
+  }
+  // bob#356: also before the first session.
+  if (voiceProvider !== undefined) {
+    await assertVoiceProvider(
+      {
+        agent: opts.name,
+        config,
+        agentDir: config.piAgentDir,
+        ...(opts.registry !== undefined ? { registry: opts.registry } : {}),
+      },
+      voiceProvider,
+    );
   }
   // #145: the STANDING CONTRACT, and it lives in the SYSTEM PROMPT — the one
   // place pi's compaction cannot reach. It is built from the agent's bob.yaml
@@ -279,7 +293,9 @@ export async function startPersistent(opts: RunPersistentOptions): Promise<Persi
     }
   };
   // bob#356 V2a: a voice turn that starts runs in its OWN session, built fresh
-  // from the same factory (a turn refused before that does not run). Its config
+  // from the same factory (a turn refused before that does not run). bob#356: it runs on
+  // `voice.provider`, never on the agent's own provider, and is private from its creation,
+  // so the provenance guard refuses it a model that is not local. Its config
   // drops the private bootstrap (flairBootstrap) and prior-round (prMemory)
   // context, loads the reachy capability, and allows the speech
   // tool, which the agent's own policy must already allow. It has no
@@ -289,6 +305,10 @@ export async function startPersistent(opts: RunPersistentOptions): Promise<Persi
   // contract and pi's own prompt template (which names the working directory)
   // still reach its system prompt.
   async function voiceSession(): Promise<RunSession> {
+    if (voiceProvider === undefined)
+      throw new Error(
+        "bob: bob.yaml sets no voice.provider; refusing to start a voice turn, because only a local model may get what was said in the room",
+      );
     const speak = getRegisteredVoiceSpeech(admission);
     if (speak === undefined)
       throw new Error(
@@ -302,7 +322,11 @@ export async function startPersistent(opts: RunPersistentOptions): Promise<Persi
       throw new Error(
         "bob: this agent's tool policy does not allow reachy_say (absent from its allowlist, or excluded); refusing to start a voice turn that could not speak",
       );
-    const { flairBootstrap: _bootstrap, prMemory: _prMemory, ...base } = config;
+    const {
+      flairBootstrap: _bootstrap,
+      prMemory: _prMemory,
+      ...base
+    } = fallbackSessionConfig(config, voiceProvider, opts.registry);
     const reachySources = config.extensionSources.filter(
       (source) => config.capabilityBySource?.[source] === "reachy",
     );
@@ -310,7 +334,7 @@ export async function startPersistent(opts: RunPersistentOptions): Promise<Persi
       ...base,
       extensionSources: reachySources,
       capabilityBySource: Object.fromEntries(reachySources.map((source) => [source, "reachy"])),
-      persistent: false,
+      privateSession: "voice-transcript",
       tools: ["reachy_say"],
       excludeTools: [],
       turnAdmission: admission,

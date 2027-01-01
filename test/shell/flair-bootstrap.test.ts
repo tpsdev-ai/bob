@@ -30,6 +30,7 @@ import {
 } from "../../src/shell/run.js";
 import { auditTrail } from "../../src/shell/trail/audit.js";
 import { registerVoiceSpeech } from "../../src/shell/turn-admission.js";
+import { addVoiceProvider, voiceTagged } from "./bound-admission.js";
 
 const SKILLS_CONTEXT = "## Identity\nrole: reviewer\n\n## Active Skills\n- skill-x (source: org)";
 
@@ -490,6 +491,7 @@ describe("entry paths carry the Flair bootstrap", () => {
 
   it("the fresh voice configuration carries the identity once", async () => {
     scaffold(root, "testbot", { url: "http://127.0.0.1:1", keyFile });
+    addVoiceProvider(root, "testbot");
     const configs: RunSessionConfig[] = [];
     const handle = await startPersistent({
       name: "testbot",
@@ -502,7 +504,7 @@ describe("entry paths carry the Flair bootstrap", () => {
           config.tools = [...config.tools, "reachy_say"];
           registerVoiceSpeech(config.turnAdmission, async () => ({}));
         }
-        return scriptedSession();
+        return voiceTagged(scriptedSession());
       },
     });
     try {

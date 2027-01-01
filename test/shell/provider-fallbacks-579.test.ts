@@ -231,7 +231,11 @@ describe("readProviderLimits — provider.fallbacks (#579)", () => {
       ["    - name: ollama-newton", "      model: m", "      window: 1"],
       "unknown key",
     ],
-    ["a missing name", ["    - model: m", "      context_window: 65536"], 'needs a "name"'],
+    [
+      "a missing name",
+      ["    - model: m", "      context_window: 65536"],
+      'needs a "name" (the provider to fall back to).',
+    ],
     [
       "a name that is a number",
       ["    - name: 5", "      model: m", "      context_window: 65536"],
@@ -281,7 +285,11 @@ describe("readProviderLimits — provider.fallbacks (#579)", () => {
       ],
       'resolve to pi\'s "anthropic" provider',
     ],
-    ["an entry that is not a mapping", ["    - ollama-newton"], "must be a mapping"],
+    [
+      "an entry that is not a mapping",
+      ["    - ollama-newton"],
+      "each entry must be a mapping with name, model and context_window.",
+    ],
     ["an empty entry", ["    -"], "must be a mapping"],
     ["an entry that is a list", ["    - [ollama-newton]"], "must be a mapping"],
     [

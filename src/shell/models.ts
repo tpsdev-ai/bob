@@ -33,7 +33,7 @@ export function applyModelScaffold(
   agentsRoot = join(homedir(), "agents"),
   registry?: ProviderRegistry,
 ): string {
-  const { agentDir, provider, model, config } = resolveRunConfig({
+  const { agentDir, provider, model, config, voiceProvider } = resolveRunConfig({
     name,
     agentsRoot,
     ...(registry !== undefined ? { registry } : {}),
@@ -47,6 +47,8 @@ export function applyModelScaffold(
     model: string;
     baseUrl: string;
     contextWindow?: number;
+    // bob#356: keep the address the provider has in models.json; its other models use it.
+    beside?: true;
   }> = [];
   if (limits.baseUrl !== undefined) {
     if (config.modelLimits === undefined) {
@@ -67,6 +69,21 @@ export function applyModelScaffold(
       baseUrl: entry.baseUrl,
       contextWindow: entry.contextWindow,
     });
+  }
+  if (voiceProvider?.baseUrl !== undefined) {
+    const voice = {
+      provider: resolveRuntimeProviderName(voiceProvider.name, registry),
+      model: voiceProvider.model,
+      baseUrl: voiceProvider.baseUrl,
+      contextWindow: voiceProvider.contextWindow,
+    };
+    const own = limits.baseUrl ?? config.providerRecord?.endpoint;
+    if (voice.provider === provider && voice.model === model && voice.baseUrl !== own) {
+      throw new Error(
+        "bob models: provider and voice.provider name one model at two addresses, and models.json holds one address for a model. Give both the same base_url.",
+      );
+    }
+    targets.push({ ...voice, beside: true });
   }
   if (targets.length === 0) throw new Error("bob models: provider.base_url is required");
   // The emitted adapter is CONSUMED from the row, never a literal: a new keyless
@@ -155,7 +172,9 @@ export function applyModelScaffold(
       );
       Object.assign(updated[updated.length - 1] as object, update);
     }
-    providers[target.provider] = { ...current, ...update, models: updated };
+    providers[target.provider] = target.beside
+      ? { ...update, ...current, models: updated }
+      : { ...current, ...update, models: updated };
   }
   document.providers = providers;
   const content = `${JSON.stringify(document, null, 2)}\n`;

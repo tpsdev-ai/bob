@@ -35,6 +35,7 @@ import { auditTrail, formatReport, readPaths } from "../../src/shell/trail/audit
 import { createTrailExtension } from "../../src/shell/trail/extension.js";
 import { TrailRecorder } from "../../src/shell/trail/record.js";
 import { createTurnAdmission } from "../../src/shell/turn-admission.js";
+import { voiceTagged } from "./bound-admission.js";
 
 const STUB_PROVIDER = "bob-trail-stub";
 const STUB_PROVIDER_TWO = "bob-trail-stub-other";
@@ -896,7 +897,7 @@ async function voiceTurn(names: string[], trail: TrailRecorder) {
   const admission = createTurnAdmission({
     log: () => {},
     trail,
-    voiceSession: async () => session as RunSession,
+    voiceSession: async () => voiceTagged(session as RunSession),
   });
   const built = await buildLiveSession({
     trail,
@@ -1177,7 +1178,7 @@ describe("an interactive launch records one turn per agent run", () => {
         const admission = createTurnAdmission({
           log: () => {},
           ...(trail && { trail }),
-          voiceSession: async () => session as RunSession,
+          voiceSession: async () => voiceTagged(session as RunSession),
         });
         const refreshed = Promise.withResolvers<void>();
         const refused = async (options: SimpleStreamOptions | undefined, status: number) =>
@@ -1249,7 +1250,7 @@ describe("an interactive launch records one turn per agent run", () => {
       };
       const trail = new TrailRecorder({ agent: "testbot", home: root, write });
       let session: RunSession | undefined;
-      const voiceSession = async () => session as RunSession;
+      const voiceSession = async () => voiceTagged(session as RunSession);
       const admission = createTurnAdmission({ log: () => {}, trail, voiceSession });
       const over = Promise.withResolvers<void>();
       const { left, before } = leaveBehind(

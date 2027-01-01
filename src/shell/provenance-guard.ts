@@ -42,8 +42,8 @@
 
 import { lazyStream } from "@earendil-works/pi-ai";
 import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
-import { lanModelPinProblem } from "./google-broker/policy.js";
-import type { ProviderAuth } from "./provider-registry.js";
+import { type GooglePolicy, lanModelPinProblem } from "./google-broker/policy.js";
+import type { ProviderAuth, ProviderRecord } from "./provider-registry.js";
 
 export const PRIVATE_REASONS = [
   "google-read",
@@ -237,6 +237,22 @@ export interface ProvenanceBinding {
   readonly ratified: readonly string[];
   /** The process environment the proxy check reads (test seam; default process.env). */
   readonly env?: () => Readonly<Record<string, string | undefined>>;
+}
+
+/**
+ * What the guard of a session on `row` reads. A keyless row is bound at `baseUrl` when the
+ * session has one; the ratified addresses are those of the host's Google policy.
+ */
+export function provenanceBinding(
+  row: ProviderRecord | undefined,
+  baseUrl: string | undefined,
+  policy: GooglePolicy | undefined,
+): ProvenanceBinding {
+  const endpoint = row?.auth.kind === "none" ? (baseUrl ?? row.endpoint) : row?.endpoint;
+  return {
+    rows: row === undefined ? [] : [{ runtime: row.runtime, auth: row.auth, endpoint }],
+    ratified: policy?.lanModelPins ?? [],
+  };
 }
 
 /**

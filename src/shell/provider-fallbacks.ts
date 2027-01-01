@@ -11,11 +11,14 @@ import {
   readStoredCredential,
 } from "@earendil-works/pi-coding-agent";
 import type { ProviderFallbackEntry } from "./bob-yaml.js";
+import { readGooglePolicy } from "./google-broker/policy.js";
 import { storedCredentialFingerprint } from "./login.js";
 import { compactionSettingsFor } from "./model-budget.js";
+import { privateModelRefusal, provenanceBinding } from "./provenance-guard.js";
 import { piConfigValueEnvVarNames } from "./provider-custody.js";
 import {
   DEFAULT_PROVIDER_REGISTRY,
+  type ProviderRecord,
   type ProviderRegistry,
   resolveRuntimeProviderName,
 } from "./provider-registry.js";
@@ -99,6 +102,82 @@ function refusal(where: string, detail: string): Error {
   return new Error(`bob: ${where}: ${detail}`);
 }
 
+/** Refuse a primary whose key in auth.json refers to an environment variable: building a
+ *  session on another provider, here one of `setting`, can remove that variable. */
+function assertPrimaryKeyIsStored(
+  { agent, agentDir, config }: Pick<PrepareFallbacksInput, "agent" | "agentDir" | "config">,
+  setting: string,
+): void {
+  const kind = config.providerRecord?.auth.kind;
+  // An `env` or keyless row takes no key from auth.json.
+  if (kind === "env" || kind === "none") return;
+  const stored = readStoredCredential(config.provider, join(agentDir, "auth.json"));
+  if (stored?.type !== "api_key" || piConfigValueEnvVarNames(stored.key).length === 0) return;
+  // `bob login` refuses a damaged store, so the login is no remedy there.
+  const check = storedCredentialFingerprint(agentDir, config.provider);
+  if (!check.ok) throw refusal("provider", `${check.reason}. ${REPAIR}`);
+  throw refusal(
+    "provider",
+    `the stored key for ${config.provider} refers to an environment variable, which bob does not support with ${setting}. Remedy: store the key itself with bob login ${agent} ${config.provider}.`,
+  );
+}
+
+/** Refuse a keyless entry whose model pi does not serve at the entry's address. */
+function assertKeylessModel(
+  where: string,
+  agent: string,
+  entry: ProviderFallbackEntry,
+  row: ProviderRecord | undefined,
+  model: { baseUrl: string; api: string } | undefined,
+): void {
+  const address = entry.baseUrl ?? row?.endpoint;
+  if (model !== undefined && model.baseUrl === address && model.api === "openai-completions")
+    return;
+  const remedy =
+    entry.baseUrl === undefined
+      ? `give this entry a base_url and run bob models ${agent}.`
+      : `check the model id and run bob models ${agent}.`;
+  throw refusal(
+    where,
+    `a keyless entry needs an openai-completions model at ${address ?? "its row's endpoint"} in models.json — ${remedy}`,
+  );
+}
+
+/**
+ * bob#356: refuse a start whose `voice.provider` the provenance guard would refuse to a
+ * private session, with the guard's own decision, or whose model pi does not serve.
+ */
+export async function assertVoiceProvider(
+  input: Pick<PrepareFallbacksInput, "agent" | "agentDir" | "config" | "registry">,
+  entry: ProviderFallbackEntry,
+): Promise<void> {
+  const where = "voice.provider";
+  const { googleSetPoint: google } = input.config;
+  const { provider, providerRecord: row } = fallbackSessionConfig(
+    input.config,
+    entry,
+    input.registry,
+  );
+  const binding = provenanceBinding(
+    row,
+    entry.baseUrl,
+    google && readGooglePolicy(google.hostRoot, google.agent),
+  );
+  const refused = privateModelRefusal(binding, { provider, baseUrl: binding.rows[0]?.endpoint });
+  if (refused !== undefined) {
+    throw refusal(
+      where,
+      `${refused}. A voice turn runs only on a local model without a key, for example name: ollama with base_url: http://127.0.0.1:11434/v1.`,
+    );
+  }
+  assertPrimaryKeyIsStored(input, where);
+  const modelRuntime = await ModelRuntime.create({
+    authPath: join(input.agentDir, "auth.json"),
+    modelsPath: join(input.agentDir, "models.json"),
+  });
+  assertKeylessModel(where, input.agent, entry, row, modelRuntime.getModel(provider, entry.model));
+}
+
 /**
  * Check every listed entry and take its key into custody, BEFORE the first
  * session is built. It returns only the custody map: the resident config is
@@ -137,18 +216,7 @@ export async function prepareFallbacks(input: PrepareFallbacksInput): Promise<Pr
         `${primary}/${primaryModel} is not supported with provider.fallbacks yet: bob cannot limit its requests. Remedy: remove provider.fallbacks or change the provider.`,
       );
     }
-    // An `env` or keyless row takes no key from auth.json.
-    const stored =
-      kind === "env" || kind === "none" ? undefined : readStoredCredential(primary, authPath);
-    if (stored?.type === "api_key" && piConfigValueEnvVarNames(stored.key).length > 0) {
-      // `bob login` refuses a damaged store, so the login is no remedy there.
-      const check = storedCredentialFingerprint(input.agentDir, primary);
-      if (!check.ok) throw refusal("provider", `${check.reason}. ${REPAIR}`);
-      throw refusal(
-        "provider",
-        `the stored key for ${primary} refers to an environment variable, which bob does not support with provider.fallbacks. Remedy: store the key itself with bob login ${input.agent} ${primary}.`,
-      );
-    }
+    assertPrimaryKeyIsStored(input, "provider.fallbacks");
   }
 
   for (const [index, entry] of input.entries.entries()) {
@@ -216,17 +284,7 @@ export async function prepareFallbacks(input: PrepareFallbacksInput): Promise<Pr
     // (b) the model pi knows, at the address the entry runs at. An env row is
     // built in memory, so models.json decides nothing for it.
     if (kind === "none" && row !== undefined) {
-      const address = entry.baseUrl ?? row.endpoint;
-      if (model === undefined || model.baseUrl !== address || model.api !== "openai-completions") {
-        const remedy =
-          entry.baseUrl === undefined
-            ? `give this entry a base_url and run bob models ${input.agent}.`
-            : `check the model id and run bob models ${input.agent}.`;
-        throw refusal(
-          where,
-          `a keyless entry needs an openai-completions model at ${address ?? "its row's endpoint"} in models.json — ${remedy}`,
-        );
-      }
+      assertKeylessModel(where, input.agent, entry, row, model);
     } else if (kind !== "env") {
       if (model === undefined) {
         throw refusal(

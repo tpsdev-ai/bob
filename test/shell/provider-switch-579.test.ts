@@ -1149,7 +1149,7 @@ describe("a voice turn (#579 slice 4)", () => {
     expect(voice.unsubscribes).toBe(1);
   }, 20_000);
 
-  it("asks no provider service and reports its answer as provider 0", async () => {
+  it("asks no provider service, and its answer is not reported as a listed provider's", async () => {
     const voice = scriptedVoice({ answer: "done" });
     const calls = { choose: 0, answered: [] as number[], refused: [] as number[], sessions: 0 };
     const fallback = residentStub();
@@ -1180,10 +1180,10 @@ describe("a voice turn (#579 slice 4)", () => {
       admission.close();
       await admission.drain();
     }
-    expect(calls).toEqual({ choose: 0, answered: [0], refused: [], sessions: 0 });
+    expect(calls).toEqual({ choose: 0, answered: [], refused: [], sessions: 0 });
   }, 20_000);
 
-  it("reports a refusal as provider 0, keeps its tool names off the reply, and starts nothing else", async () => {
+  it("does not report a refusal as a listed provider's, keeps its tool names off the reply, and starts nothing else", async () => {
     const voice = scriptedVoice({ toolStarts: 1, refusal: "limit" });
     const calls = { choose: 0, answered: 0, refused: [] as number[], sessions: 0 };
     const fallback = residentStub();
@@ -1221,7 +1221,7 @@ describe("a voice turn (#579 slice 4)", () => {
       admission.close();
       await admission.drain();
     }
-    expect(calls).toEqual({ choose: 0, answered: 0, refused: [0], sessions: 0 });
+    expect(calls).toEqual({ choose: 0, answered: 0, refused: [], sessions: 0 });
     expect(fallback.prompts).toBe(0);
   }, 20_000);
 });

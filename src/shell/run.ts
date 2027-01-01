@@ -75,6 +75,7 @@ import {
   assertConditionalTools,
   capabilityConfigEnv,
   type ResolvedCapability,
+  readVoiceProvider,
   resolveCapabilities,
 } from "./capability-loader.js";
 import {
@@ -133,6 +134,7 @@ import {
   writePrMemoryRound,
 } from "./pr-memory.js";
 import { presenceIdentityProblem } from "./presence-identity.js";
+import type { PrivateReason, ProvenanceTag } from "./provenance-guard.js";
 import {
   DEFAULT_PROVIDER_REGISTRY,
   type ProviderRecord,
@@ -608,6 +610,8 @@ export interface RunSession {
   beginTurn?(): void;
   // pi's own: drop what is queued.
   clearQueue?(): unknown;
+  // bob#356: the provenance tag that bob's session factory guarded this session with.
+  provenance?: Pick<ProvenanceTag, "reasons">;
   dispose(): void;
 }
 
@@ -683,6 +687,9 @@ export interface RunSessionConfig {
   // fresh voice session, so its `reachy_say` reaches the one live sidecar link
   // instead of opening a second connection. Absent everywhere else.
   voiceSpeech?: (text: string) => Promise<unknown>;
+  // bob#356: this session is private from its creation, for this reason
+  // (BobFactoryInput.privateSession).
+  privateSession?: PrivateReason;
   // bob#356: the origin the runtime DECLARES for a session no admission serves:
   // `{kind:"run"}` only for an operator's one-shot `bob run` (the CLI entry
   // passes RunOptions.sessionOrigin); absent for `bob launch`, a mail turn and
@@ -2287,6 +2294,9 @@ export interface ResolvedRunConfig {
   // the block declares none; the persistent runtime checks and takes each
   // entry's key before the first session is built.
   fallbacks?: ProviderFallbackEntry[];
+  // bob#356 — `voice.provider`, when declared: the persistent runtime checks it before the
+  // first session is built and runs voice turns on it.
+  voiceProvider?: ProviderFallbackEntry;
   // bob#279 — the effective exploration budget: bob.yaml `run.exploration_budget`
   // over the role's role.json `exploration_budget`. Absent when neither sets one,
   // which leaves the budget off.
@@ -2841,6 +2851,7 @@ export function resolveRunConfig(opts: ResolveRunConfigOptions): ResolvedRunConf
 
   const yamlText = readBobYaml(agentDir, opts.name);
   const providerLimits = readProviderLimits(yamlText, opts.registry);
+  const voiceProvider = readVoiceProvider(yamlText, opts.registry);
   const {
     provider,
     providerRecord: selectedRow,
@@ -3054,6 +3065,7 @@ export function resolveRunConfig(opts: ResolveRunConfigOptions): ResolvedRunConf
     ...(requireEditOrBlocked ? { requireEditOrBlocked: true as const } : {}),
     ...(noticeChannel !== undefined ? { noticeChannel } : {}),
     ...(providerLimits.fallbacks !== undefined ? { fallbacks: providerLimits.fallbacks } : {}),
+    ...(voiceProvider !== undefined ? { voiceProvider } : {}),
     ...(finalMarkers !== undefined ? { finalMarkers } : {}),
     ...(flairBootstrapTarget !== undefined ? { flairBootstrapTarget } : {}),
   };
@@ -3114,6 +3126,7 @@ export async function createPiRunSession(
     ...(config.googleSetPoint !== undefined
       ? { privateSetPoints: { google: config.googleSetPoint } }
       : {}),
+    ...(config.privateSession !== undefined ? { privateSession: config.privateSession } : {}),
   });
   const { session } = await factory({
     cwd: config.cwd,
