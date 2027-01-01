@@ -94,9 +94,6 @@ describe("bob#356 round 2 — reachy's Flair writes are owned by the signing age
     const metadata = { kind: "x" };
     const mismatch = { ...voicebot.own, id: "one", metadata };
     const [bodies, refusals] = [flair.memories.length, flair.refusals.length];
-    // The signature comes first: this request has every other fault too.
-    const stranger = generateKeyPairSync("ed25519").privateKey;
-    expect(await put("voicebot", "none", mismatch, stranger)).toBe(401);
     const cases: Array<[signer: string, id: string, body: object, status: number]> = [
       ["voicebot", "one", { ...voicebot.own, metadata }, 400],
       ["voicebot", "one", { ...voicebot.own, metadata: ["x"] }, 400],
@@ -115,9 +112,12 @@ describe("bob#356 round 2 — reachy's Flair writes are owned by the signing age
     for (const [signer, id, body, status] of cases) {
       expect(await put(signer, id, body), JSON.stringify([signer, id, body])).toBe(status);
     }
+    // The signature comes first: the id, the row's owner, the metadata and the body's owner are wrong too.
+    const stranger = generateKeyPairSync("ed25519").privateKey;
+    expect(await put("otherbot", "one", { ...mismatch, id: "two" }, stranger)).toBe(401);
     expect(flair.memories.slice(bodies)).toEqual(cases.map(([, , body]) => ({ ...body })));
     const refused = cases.map(([, , , status]) => status).filter((status) => status !== 200);
-    expect(flair.refusals.slice(refusals).map(({ status }) => status)).toEqual([401, ...refused]);
+    expect(flair.refusals.slice(refusals).map(({ status }) => status)).toEqual([...refused, 401]);
     expect(await voicebot.get("one")).toEqual({ ...voicebot.own, id: "one", metadata: "x" });
     expect(await voicebot.get("two")).toEqual({ ...voicebot.own, id: "two", metadata: null });
     expect(await voicebot.get("none")).toBeNull();
