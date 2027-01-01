@@ -194,12 +194,14 @@ async function signIn() {
   }
   if (conf.mode === "cut-before" || conf.mode === "cut-after" || conf.mode === "refused-line") {
     const openPort = Number(JSON.parse(await firstLine()).port);
+    await sleep(conf.openMs ?? 0);
     process.stdout.write(`${JSON.stringify({ open: tampered(openPort) })}\n`);
     if (conf.mode === "cut-before") {
       if (conf.refusedLine) process.stdout.write(`${JSON.stringify(conf.refusedLine)}\n`);
       return;
     }
     await firstLine();
+    await sleep(conf.lineMs ?? 0);
     if (conf.mode === "refused-line") {
       process.stdout.write(`${JSON.stringify(conf.refusedLine ?? { refused: "no" })}\n`);
       process.stdout.write(conf.after ?? "");

@@ -92,6 +92,9 @@ interface Options {
   exit?: number;
   /** How long after its last line the command there ends, whatever it is told. */
   lateMs?: number;
+  /** How long the other machine waits before its first line, and before its last one. */
+  openMs?: number;
+  lineMs?: number;
   /** How long the other machine keeps its connection open after its address. */
   holdMs?: number;
   /** The browser makes the folder for the app's id unusable before it passes on the code. */
@@ -155,6 +158,8 @@ function setUp(options: Options = {}) {
     exit: options.exit,
     lateMs: options.lateMs,
     holdMs: options.holdMs,
+    openMs: options.openMs,
+    lineMs: options.lineMs,
     spoil: options.spoil && dirname(signIns),
     hearPort: options.hearPort,
   };
@@ -681,6 +686,18 @@ describe("bob talk --ssh: the sign-in (bob#613)", () => {
   );
 
   it(
+    "plain: the two line breaks of Unicode in a reason are blanks",
+    async () => {
+      const lines = [String.raw`{"refused":"one\u2028two\u2029three"}`];
+      const t = setUp({ codes: [77, 0], mode: "lines", lines });
+      const talk = t.open();
+      expect(await talk.ends()).toBe(1);
+      expect(talk.screen()).toContain("Not signed in: one two three");
+    },
+    LIMIT,
+  );
+
+  it(
     "plain: an object with no usable toString in unconfirmed is one fixed line",
     async () => {
       const refusedLine = { unconfirmed: { toString: 1 } };
@@ -983,6 +1000,79 @@ syncBuiltinESMExports();`;
     );
   }
 
+  for (const [what, limitMs, waits, preload] of [
+    ["two waits that are shorter, but together longer, than the limit", 3_000, [2_000, 2_000], ""],
+    [
+      "a last line that comes after the limit, while the timer here is late as well",
+      4_000,
+      [0, 3_800],
+      // bob's own program stands still from 3.5 to 5.5 seconds after the start.
+      `const real = globalThis.setTimeout;
+globalThis.setTimeout = (run, ms, ...rest) => {
+  if (ms === 4000) real(() => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2000), 3500);
+  return real(run, ms, ...rest);
+};`,
+    ],
+  ] as const) {
+    it(
+      `limit: ${what}: no sign-in, and nothing is kept`,
+      async () => {
+        const [openMs, lineMs] = waits;
+        const more = { browser: "ok", refusedLine: DONE, openMs, lineMs };
+        const t = setUp({ codes: [77, 0], mode: "refused-line", ...more });
+        if (preload)
+          t.env.NODE_OPTIONS = `--import=data:text/javascript,${encodeURIComponent(preload)}`;
+        const path = driver(t, "driver-clock.mjs", limitMs);
+        const talk = terminal(cleanups, ["node", path], t.env, t.root);
+        expect(await talk.ends()).toBe(1);
+        expect(talk.screen()).toContain("was not finished within ten minutes. Google's code was");
+        expect(talk.screen()).not.toContain("Signed in as");
+        expect(sshCalls(t)).toHaveLength(2);
+        expect(existsSync(t.signIns)).toBe(false);
+      },
+      LIMIT,
+    );
+  }
+
+  for (const [what, took, sent] of [
+    ["ssh never says that it took Google's code", "() => {}", false],
+    [
+      "ssh took Google's code, and bob learns it after the limit",
+      "() => { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 3000); done(); }",
+      true,
+    ],
+  ] as const) {
+    it(
+      `limit: ${what}: given up after the limit, and what it says is true then`,
+      async () => {
+        const t = setUp({ codes: [77, 0], mode: "open-hold", browser: "ok", hearPort: true });
+        const preload = `import childProcess from "node:child_process";
+import { syncBuiltinESMExports } from "node:module";
+const real = childProcess.spawn;
+childProcess.spawn = (command, ...rest) => {
+  const child = real(command, ...rest);
+  if (command === "ssh") {
+    const write = child.stdin.write.bind(child.stdin);
+    let lines = 0;
+    child.stdin.write = (line, done) => write(line, ++lines === 2 ? ${took} : done);
+  }
+  return child;
+};
+syncBuiltinESMExports();`;
+        t.env.NODE_OPTIONS = `--import=data:text/javascript,${encodeURIComponent(preload)}`;
+        const path = driver(t, "driver-write.mjs", 2_500);
+        const talk = terminal(cleanups, ["node", path], t.env, t.root);
+        expect(await talk.ends()).toBe(1);
+        const screen = talk.screen();
+        expect(screen).toContain("Not signed in: the sign-in was not finished within ten minutes.");
+        expect(screen.includes("Google's code was already sent")).toBe(sent);
+        const port = Number(t.log().find(({ role }) => role === "port")?.line?.port);
+        expect(await reach(port)).toBe(false);
+      },
+      LIMIT,
+    );
+  }
+
   it(
     "limit: the command itself sets a limit of ten minutes on a sign-in",
     async () => {
@@ -1010,7 +1100,7 @@ globalThis.setTimeout = (run, ms, ...rest) => real(run, ms === 600000 ? 500 : ms
   );
 
   it(
-    "limit: a sign-in that the other machine confirmed is not given up while its command ends",
+    "limit: a sign-in confirmed in time is not given up while the command there ends, within its five seconds",
     async () => {
       const t = setUp({
         codes: [77, 0],

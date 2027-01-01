@@ -54,7 +54,9 @@ type Options = {
 const say = console.log;
 /** A text of the other machine, as one short line; anything but a string says nothing readable. */
 const plain = (text: unknown): string =>
-  (typeof text === "string" ? text : "(no readable reason)").replace(/\p{C}/gu, " ").slice(0, 1000);
+  (typeof text === "string" ? text : "(no readable reason)")
+    .replace(/[\p{C}\p{Zl}\p{Zp}]/gu, " ")
+    .slice(0, 1000);
 
 /** The talk in this terminal; its exit code. ssh takes no keys for itself: `~` and Ctrl-Z would
  * stop it alone. */
@@ -263,12 +265,18 @@ async function signIn({ login, hostRoot, signInLimitMs }: Options): Promise<bool
     };
     return await Promise.race([clean(), late]).finally(() => clearTimeout(timer));
   };
-  // The whole conversation has one limit.
+  // The whole conversation has one limit. The clock decides too, as in `over`.
+  const limitMs = signInLimitMs ?? SIGN_IN_LIMIT_MS;
+  const latest = performance.now() + limitMs;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const late = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new TooLong()), signInLimitMs ?? SIGN_IN_LIMIT_MS);
+    timer = setTimeout(() => reject(new TooLong()), limitMs);
   });
-  const within = <T>(work: Promise<T>): Promise<T> => Promise.race([work, late]);
+  const within = async <T>(work: Promise<T>): Promise<T> => {
+    const got = await Promise.race([work, late]);
+    if (performance.now() > latest) throw new TooLong();
+    return got;
+  };
   /** Whether ssh has taken Google's code for the other machine. */
   let codeSent = false;
   try {
@@ -304,8 +312,12 @@ async function signIn({ login, hostRoot, signInLimitMs }: Options): Promise<bool
     const answer = await within(Promise.race([listener.answer, last.then(() => undefined)]));
     // Nobody waits for the browser any more: a later failure of its program is not shown.
     stopBrowser();
-    const sent = answer !== undefined && (await within(send(answer)));
-    codeSent = sent && "code" in answer;
+    if (answer !== undefined) {
+      const sending = send(answer).then((sent) => {
+        codeSent = sent && "code" in answer;
+      });
+      await within(sending);
+    }
     const end = await within(last);
     if (end?.refused !== undefined) return no(plain(end.refused));
     // Without a code that ssh has taken the other machine cannot have a new sign-in.
