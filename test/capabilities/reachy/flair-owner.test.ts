@@ -29,7 +29,7 @@ beforeAll(async () => {
   keyFile = join(dir, "voicebot.key");
   writeFileSync(keyFile, privateKey.export({ type: "pkcs8", format: "pem" }));
   chmodSync(keyFile, 0o600);
-  flair = await startFlairDouble({ voicebot: privateKey });
+  flair = await startFlairDouble({ voicebot: privateKey, otherbot: privateKey });
   client = new FlairHttpClient({ url: flair.url, agentId: "voicebot", keyFile });
 });
 afterAll(() => {
@@ -76,7 +76,7 @@ describe("bob#356 round 2 — reachy's Flair writes are owned by the signing age
     expect(flair.refusals.filter((r) => r.status === 400)).toEqual([]);
   });
 
-  it("CONTROL: the stand-in refuses metadata that is neither a string nor null, and keeps its body", async () => {
+  it("CONTROL: the stand-in refuses metadata that is neither a string nor null, keeps its body, and gives a row to its owner alone", async () => {
     const path = "/Memory/control";
     const put = async (metadata: unknown) => {
       const [tsMs, nonce] = [Date.now(), crypto.randomUUID()];
@@ -97,6 +97,8 @@ describe("bob#356 round 2 — reachy's Flair writes are owned by the signing age
       400, 400, 400, 400,
     ]);
     expect(await client.get("control")).toMatchObject({ content: "x", metadata: null });
+    const other = new FlairHttpClient({ url: flair.url, agentId: "otherbot", keyFile });
+    expect(await other.get("control")).toBeNull();
   });
 
   it("CONTROL: a body owned by another agent (round 1's `authorId: jarvis`) is REFUSED by the guard", async () => {
@@ -113,9 +115,10 @@ describe("the source of reachy's records (#604)", () => {
   const FIELDS = ["id", "agentId", "content", "durability", "createdAt", "visibility", "metadata"];
   const ENV = ["BOB_CAP_REACHY", "BOB_CAP_FLAIR"] as const;
 
-  /** Starts the stub sidecar's replay, waits until the transcript's memory is written and read
-   *  back, then calls `reachy_say` in a job's turn and waits until the line is at the sidecar; the
-   *  rest of the replay may come later. Gives the bodies of the records that the extension sent. */
+  /** Starts the stub sidecar's replay, waits until the transcript's memory is written and its audit
+   *  record read back, then calls `reachy_say` in a job's turn and waits until the line is at the
+   *  sidecar; the rest of the replay may come later. Gives the bodies of the records that the
+   *  extension sent. */
   async function replay(name: string, setting: object): Promise<Array<Record<string, unknown>>> {
     const own = await startFlairDouble({ voicebot: privateKey });
     // What bob decided about the transcript of the enrolled speaker.
@@ -194,7 +197,7 @@ describe("the source of reachy's records (#604)", () => {
       admission.bind(session);
       await admission.admitTurn({ kind: "cron", job: "brief" }, "say it");
       expect(written('"kind":"reachy.say"')).toBe(true);
-      await until("the line is at the sidecar", () => received.includes("the brief is ready"));
+      await until("the line is at the sidecar", () => /the brief is ready.*\n/.test(received));
       const commands = received
         .trim()
         .split("\n")
