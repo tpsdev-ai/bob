@@ -437,6 +437,8 @@ describe("bob#356 V2b — a voice turn speaks at most 160 characters", () => {
     const wide = (count: number) => ({ text: "𐐀".repeat(count) });
     expect(admitAction("say", wide(160), 1, [], state, caller).kind).toBe("admitted");
     expect(admitAction("say", wide(161), 1, [], state, caller).kind).toBe("refused");
+    // The schema refuses a say without text before this; the limit itself has nothing to count.
+    expect(() => admitAction("say", {}, 1, [], state, caller)).not.toThrow();
   });
 
   it("inside an admitted voice turn a line of 161 characters is refused and one of 160 is spoken", async () => {

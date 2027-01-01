@@ -409,8 +409,10 @@ describe("bob#356 V2a — a voice turn on the production path (startPersistent, 
       );
       expect(users).toHaveLength(1);
       expect(JSON.stringify(users[0])).toContain(TRANSCRIPT);
-      // The capability knows no utterance for this turn: the say is refused.
-      expect(must(voice[1], "the second voice request").text).toContain("refused: ");
+      // The capability knows no utterance for this turn: the say is refused for that.
+      expect(must(voice[1], "the second voice request").text).toContain(
+        "a voice-origin call needs its own current addressed utterance from this turn",
+      );
       expect(room.commands("say")).toEqual([]);
       // The voice turn wrote no session file; the warm session kept its own.
       expect(sessionFiles(agentDir)).toEqual(filesBefore);
