@@ -5,7 +5,7 @@ Ears takes the device's sound in blocks and gives back one utterance at a time:
   WakeWord      "Hey Jarvis", with pymicro-wakeword's library and model;
   EndOfSpeech   the silence that ends an utterance, with Silero's model: 600 ms,
                 or 3.0 s while less than 420 ms of speech followed the wake word;
-  Ring          the 2.0 s of sound before the wake word was heard.
+  Ring          up to 2.0 s of sound before the wake word was heard.
 
 Sound is 16-bit little-endian PCM with one channel, in bytes-like objects.
 The classes start no thread, open no device, log and print nothing and write no
