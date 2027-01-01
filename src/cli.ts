@@ -199,7 +199,7 @@ function contextWindowFlag(
 // onboard` and `bob hire` REQUIRE the flag and refuse before anything is
 // written — before the scaffold, the keypair and the Flair registration —
 // rather than scaffold an agent whose interview cannot open. onboard's
-// --dry-run refuses the same way, so its plan never shows a run that would fail.
+// --dry-run refuses the same way.
 function requireContextWindowFlag(
   flags: Record<string, string | boolean>,
   command: string,
@@ -214,12 +214,19 @@ function requireContextWindowFlag(
   return contextWindow;
 }
 
+function requireAgentName(name: string): void {
+  if (!AGENT_NAME.test(name)) {
+    throw new Error(`invalid agent name: ${JSON.stringify(name)} (must match ${AGENT_NAME})`);
+  }
+}
+
 async function onboard(
   name: string,
   flags: Record<string, string | boolean>,
   adminPassFromEnv: string | undefined,
   registry: ProviderRegistry,
 ): Promise<void> {
+  requireAgentName(name);
   // Value flags go through stringFlag: a bare `--model`, or the empty
   // `--model=` form, means "not given" — the default applies — never the
   // literal id "true" or an empty id written into bob.yaml and models.json.
@@ -395,9 +402,7 @@ async function align(
   flags: Record<string, string | boolean>,
   registry: ProviderRegistry,
 ): Promise<void> {
-  if (!AGENT_NAME.test(name)) {
-    throw new Error(`invalid agent name: ${JSON.stringify(name)} (must match ${AGENT_NAME})`);
-  }
+  requireAgentName(name);
   // #155 — the check-in runs on the agent's OWN provider and model, read from
   // its bob.yaml by runAlign. A flag replaces only the field it names, and it is
   // read the way `bob run` and `bob install-service` read one: a bare flag (no
