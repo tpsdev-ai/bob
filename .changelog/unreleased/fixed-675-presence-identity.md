@@ -1,0 +1,1 @@
+- **With presence enabled, bob refuses to start when `presence.agentId` is not the agent's own name, and `bob doctor` says so (#675).** Before, a persistent agent could sign its heartbeats as that other agent.

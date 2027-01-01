@@ -1,0 +1,1 @@
+- **`bob onboard` writes the agent's name in quotes, so an agent named `123`, `true` or `-` can start (#675).** Before, it wrote a `bob.yaml` that bob refused to read.

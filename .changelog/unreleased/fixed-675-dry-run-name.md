@@ -1,0 +1,1 @@
+- **`bob onboard --dry-run` refuses an invalid agent name, as the command without `--dry-run` does (#675).** Before, it printed a plan for it.
